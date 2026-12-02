@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.20] - 2026-12-02
+
+### Fixed — board: the lease ladder's post-#2100 prod regressions — the #2044 orbit cap trips, first-observation renewals, paused rows, renewal auditability
+
+Two PRs, code-anchored at the v0.44.19 prod forensics (probe task 615a8cf1: claimed 22:44:02, parked 22:44:06, silently renewed every ~45m for 2.5 days while paused, first nudge at park+90.87m, no_advance_renews pinned at 0, wedged only once the responder went silent):
+
+- **PR #2119 — heartbeat responses count, never credit**: the response arm's motion predicate (`observedProgressAt > stage_entered_at`) was vacuously true for any responder stamping `now()` — so `no_advance_renewals` reset to 0 on every response and the `NoAdvanceHeartbeatCap` orbit could never trip. The handler now counts every response (declared or arrival-only) as a strike, never writes `last_progress_at` from a client stamp, and renews only below cap; the only motion resets are observer-side (movement/busy-backed renewals, claim/persona mints). Pins: born-red 2044-C, rewritten 2043-C/2044-D/2044-E.
+- **PR #2121 — first-observation zero-baseline, paused rows in the ladder, renewal auditability**: (R2) first observation baselines EVERY cursor leg at current stamps — the free first-expiry renewal that ate the park+45m nudge window is gone (cursor maps are process-local; restarts/replicas re-armed it); (R3) the victim scan carries the effective #1747 pause predicate — paused rows skip every ladder arm and lapse per the documented semantics (`paused_lapse` reclaim reason); (R4) one `board_events` row per ladder renewal (action=renew, source + old/new expiry + budget counters; id-keyed on the replaced expiry, re-sweep-idempotent) — the 2.5-day zombie was invisible on every operator surface before this.
+- **PR #2122 — dependency bumps (govulncheck clears, #2120)**: otel 1.44.0→1.47.0 (GO-2026-6974), gorilla/websocket 1.5.3→1.5.4-pre (GO-2026-6278) — fresh OSV disclosures reached from existing call sites; go.mod/go.sum only.
+
 ### Fixed — board: the lease ladder's three post-#2100 prod regressions — first-observation renewal, paused rows in the ladder, renewal auditability
 
 The probe row's 2.5-day zombie (task `615a8cf1`: claimed 22:44:02, parked 22:44:06, silently renewed every ~45m from 23:29:33 for 2.5 days, first nudge at park+90.87m, paused 23:30:59 and still renewed, wedged only 2026-11-22T19:06Z). Code-anchored at tag v0.44.19, all three with born-red pins.
