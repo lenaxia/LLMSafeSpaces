@@ -137,16 +137,24 @@ func isStoryShortID(s string) bool {
 // counts ride the audit event. Both classes name themselves; a
 // stateless truth composes the generic line (never empty — the dress
 // is the visibility).
+// pendingWaitReasonPrefix is the composed reason's stable head — the
+// SINGLE definition the composer and the stage arm's refresh predicate
+// share. It marks a wait_reason the COUPLING wrote: a refresh may only
+// rewrite a reason carrying this prefix (class transitions); a DECLARED
+// reason (board_wait's own prose — richer, worker-authored) never
+// matches and is never clobbered by the coupling.
+const pendingWaitReasonPrefix = "worker session holds"
+
 func composePendingWaitReason(st PendingInputState) string {
 	switch {
 	case st.PendingPermissions > 0 && st.PendingQuestions > 0:
-		return "worker session holds unanswered permission and question asks (waiting on a human)"
+		return pendingWaitReasonPrefix + " unanswered permission and question asks (waiting on a human)"
 	case st.PendingPermissions > 0:
-		return "worker session holds an unanswered permission ask (waiting on a human)"
+		return pendingWaitReasonPrefix + " an unanswered permission ask (waiting on a human)"
 	case st.PendingQuestions > 0:
-		return "worker session holds an unanswered question ask (waiting on a human)"
+		return pendingWaitReasonPrefix + " an unanswered question ask (waiting on a human)"
 	default:
-		return "worker session holds an unanswered ask (waiting on a human)"
+		return pendingWaitReasonPrefix + " an unanswered ask (waiting on a human)"
 	}
 }
 

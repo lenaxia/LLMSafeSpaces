@@ -136,3 +136,72 @@ func (s *BoardSuite) TestPin_2127_NoAskNoStageNoReason() {
 	s.Empty(waitOn)
 	s.Empty(waitReason)
 }
+
+// TestPin_2127_ReasonRefreshesOnClassChange (round-0 finding 4): the
+// staged wait_reason FOLLOWS the ask class, not the first stage's
+// snapshot — a permission ask answered while a question ask rises must
+// not leave board_health naming the wrong class until full resolution.
+// The refresh is a row write, never a second stage EVENT (the
+// id-keyed pending_stage id is idempotent); the refresh leg is
+// worker-origin-only by construction.
+func (s *BoardSuite) TestPin_2127_ReasonRefreshesOnClassChange() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "2127-class-change", nil, false)
+
+	s.claimOrFail(ws)
+	assignee := s.reloadTask(task.ID).AssigneeSession
+
+	// Stage on a permission ask.
+	s.pending.setState(assignee, board.PendingInputState{HasPendingInput: true, PendingPermissions: 1})
+	res := s.sweep()
+	s.Equal(1, res.PendingStaged)
+	s.parkedPin(task.ID, board.StageInProgress, board.PendingOriginWorker)
+	_, reason := s.waitDress(task.ID)
+	s.Contains(reason, "permission")
+
+	// Class transition: the permission is answered, a question rises.
+	s.pending.setState(assignee, board.PendingInputState{HasPendingInput: true, PendingQuestions: 1})
+	res = s.sweep()
+	s.Equal(1, res.PendingStaged, "the refresh writes the row (the stage arm's row predicate matched)")
+	_, reason = s.waitDress(task.ID)
+	s.Contains(reason, "question", "the reason follows the ask class")
+	s.NotContains(reason, "permission")
+	s.Equal(1, s.countEvents("pending_stage"),
+		"the refresh mints NO second audit event (the id-keyed stage id is idempotent)")
+}
+
+// TestPin_2127_DeclaredReasonNotClobbered (the refresh leg's guard):
+// a DECLARED user-wait's reason is worker-authored prose — richer than
+// the coupling's composed line and authoritative. The coupling may
+// refresh only its OWN staged reasons (the composer's prefix); a
+// declared reason survives the sweep even while the session still
+// holds the ask the declaration was about.
+func (s *BoardSuite) TestPin_2127_DeclaredReasonNotClobbered() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "2127-declared", nil, false)
+
+	c := s.claimOrFail(ws)
+	assignee := s.reloadTask(task.ID).AssigneeSession
+
+	// The worker declares a user-wait with its own reason.
+	declared := "owner decision: runtime bump scope"
+	_, err := s.svc.DeclareWait(context.Background(), s.agent(assignee, c.ClaimToken), task.ID, "",
+		board.WaitOnUser, declared, "", "")
+	s.Require().NoError(err)
+	waitOn, reason := s.waitDress(task.ID)
+	s.Equal("user", waitOn)
+	s.Equal(declared, reason)
+
+	// The sweep sees the SAME still-pending ask — the composed reason
+	// differs, but the declared prose is NOT the coupling's to rewrite.
+	s.pending.setState(assignee, board.PendingInputState{HasPendingInput: true, PendingPermissions: 1})
+	res := s.sweep()
+	s.Equal(0, res.PendingStaged, "a declared wait is not a stage-arm write")
+	_, reason = s.waitDress(task.ID)
+	s.Equal(declared, reason, "the declared reason survives the coupling sweep")
+	s.True(s.rawTask(task.ID).PendingInput)
+}

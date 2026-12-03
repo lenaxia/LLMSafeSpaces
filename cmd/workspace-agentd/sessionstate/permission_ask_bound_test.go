@@ -390,3 +390,65 @@ func TestPin_2127_UnwiredWorkersGateInert(t *testing.T) {
 	require.Empty(t, h.actor.answersOf())
 	require.Equal(t, []string{"per_w1"}, pendingIDsOf(t, h.a, "ses_worker"))
 }
+
+// hangActor parks every answer forward until the caller's budget cuts
+// it (the worst-case harness: the POST never completes on its own).
+type hangActor struct {
+	mu      sync.Mutex
+	entered int
+}
+
+func (h *hangActor) Act(ctx context.Context, _ string, _ *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
+	h.mu.Lock()
+	h.entered++
+	h.mu.Unlock()
+	<-ctx.Done() // the hang: only the caller's deadline can end it
+	return nil, ctx.Err()
+}
+
+func (h *hangActor) enteredOf() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.entered
+}
+
+// PIN 2127-I (the pass budget — round-0's blocker): the deny arm is
+// bounded by ONE pass budget. Three aged candidates against a hung
+// harness complete the Reconcile pass within ~1 budget cycle — never
+// N × answerForwardBudget serial forwards on the single watchdog
+// goroutine (which would delay lease convergence for every session on
+// the pod, the exact #2127 incident class the arm exists to end). The
+// un-bounded candidates retry on the next pass (idempotent per ask).
+func TestPin_2127_DenyArmPassBounded(t *testing.T) {
+	actor := &hangActor{}
+	store := &askRegistryStore{}
+	a := newAuthority(t, sessionstate.Config{
+		PlatformDir:        t.TempDir(),
+		Parser:             &fixtureParser{},
+		Store:              store,
+		Passwords:          []string{"agentd-password"},
+		Actor:              actor,
+		BoardWorkers:       func(string) bool { return true },
+		PermissionAskBound: 40 * time.Millisecond,
+	})
+	a.SetReconcileTimeoutForTest(250 * time.Millisecond)
+
+	for i := 1; i <= 3; i++ {
+		sid := fmt.Sprintf("ses_w%d", i)
+		id := fmt.Sprintf("per_w%d", i)
+		a.IngestForTest(askPermission(sid, id))
+		store.register(sid, &abiv1.InputRequest{Id: id, Kind: abiv1.InputKind_INPUT_KIND_PERMISSION})
+	}
+	time.Sleep(60 * time.Millisecond) // all three past the bound
+
+	t0 := time.Now()
+	stats := a.Reconcile(context.Background())
+	elapsed := time.Since(t0)
+
+	require.Less(t, elapsed, 1500*time.Millisecond,
+		"the arm must complete within ~1 pass budget (250ms), not N x answerForwardBudget serial forwards — took %s", elapsed)
+	require.Equal(t, 0, stats.PermissionAskDenied, "a hung harness denies nothing this pass")
+	require.GreaterOrEqual(t, actor.enteredOf(), 1, "the arm attempted at least one forward before the budget cut")
+	require.Equal(t, []string{"per_w1"}, pendingIDsOf(t, a, "ses_w1"),
+		"the un-forwarded candidates survive for the next pass (idempotent per ask)")
+}

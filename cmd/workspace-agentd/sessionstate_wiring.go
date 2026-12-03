@@ -247,7 +247,6 @@ func permissionToABI(p *agent.PermissionRequest) *abiv1.InputRequest {
 	return in
 }
 
-// platformDirFromEnv resolves the platform/ PVC subPath mount (US-69.2).
 // permissionAskDenyBound resolves the #2127 knob: how long an
 // unanswered PERMISSION ask on a board-worker session may suspend the
 // turn before the sessionstate reconcile pass resolves it DENIED. Env
@@ -267,6 +266,7 @@ func permissionAskDenyBound() time.Duration {
 	return time.Duration(secs) * time.Second
 }
 
+// platformDirFromEnv resolves the platform/ PVC subPath mount (US-69.2).
 func platformDirFromEnv() string {
 	if v := os.Getenv("LLMSAFESPACES_PLATFORM_DIR"); v != "" {
 		return v

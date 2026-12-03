@@ -1364,9 +1364,23 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		if err != nil {
 			return staged, resumed, err
 		}
+		// r1 (round-0 finding 4): the reason REFRESHES on a class
+		// transition — a permission ask answered while a question ask
+		// rises must not leave board_health naming the wrong class until
+		// full resolution. The refresh leg is worker-origin-only (another
+		// origin's park — escalated, drift_review — owns its own dress)
+		// AND coupling-marked-only: wait_reason LIKE the composer's own
+		// prefix (pendingWaitReasonPrefix) — a DECLARED reason
+		// (board_wait's worker-authored prose) never matches and is never
+		// clobbered. The audit event stays id-keyed/idempotent — a
+		// refresh re-runs the no-op conflict, the ROW write is the
+		// observable.
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=$2, updated_at=now()
-			WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, r.id, reason)
+			WHERE id=$1 AND stage='in_progress'
+			  AND (NOT pending_input
+			       OR (pending_origin='worker' AND wait_reason IS DISTINCT FROM $2 AND wait_reason LIKE $3))`,
+			r.id, reason, pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return staged, resumed, err

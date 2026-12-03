@@ -528,6 +528,16 @@ func (a *Authority) enforcePermissionAskBound(ctx context.Context, now time.Time
 	if len(cands) == 0 {
 		return 0
 	}
+	// #2127 r1 (the round-0 blocker): the arm carries its OWN pass-budget
+	// deadline — N aged asks x answerForwardBudget serial forwards must
+	// never exceed one reconcile cycle on the SINGLE watchdog goroutine
+	// (main.go:280), delaying lease convergence for every session on the
+	// pod: the exact #2127 incident class this arm exists to end. The
+	// budget is the pass's own reconcileTimeout; a candidate whose
+	// forward fails with the budget expired is left for the next pass
+	// (the arm is idempotent per ask).
+	actx, cancel := context.WithTimeout(ctx, a.reconcileTimeout())
+	defer cancel()
 	resolved := 0
 	for _, c := range cands {
 		req := &abiv1.ActionRequest{
@@ -540,10 +550,17 @@ func (a *Authority) enforcePermissionAskBound(ctx context.Context, now time.Time
 				},
 			},
 		}
-		if _, err := a.actAnswer(ctx, req); err != nil {
+		if _, err := a.actAnswer(actx, req); err != nil {
 			a.logger.Warn("sessionstate: permission-ask deny forward failed — retried next pass",
 				zap.String("session", c.sessionID), zap.String("input", c.inputID),
 				zap.Duration("age", c.age), zap.Error(err))
+			// The arm budget is spent: stop forwarding — the remaining
+			// candidates retry on the next pass (idempotent per ask), and
+			// the watchdog goroutine reaches the store-evidence sweep
+			// within ONE cycle as every other pass does.
+			if actx.Err() != nil {
+				break
+			}
 			continue
 		}
 		resolved++
@@ -552,7 +569,11 @@ func (a *Authority) enforcePermissionAskBound(ctx context.Context, now time.Time
 		a.mu.Unlock()
 	}
 	if resolved > 0 {
-		zap.L().Info("sessionstate: permission-ask deny bound freed stalled board workers",
+		// r1: the authority's own logger (zap.L() is a nop global in this
+		// binary — no ReplaceGlobals in cmd/workspace-agentd); the
+		// watchdog's own outcome line (sessionstate_metrics.go) stays the
+		// per-pass surface.
+		a.logger.Info("sessionstate: permission-ask deny bound freed stalled board workers",
 			zap.Int("resolved", resolved))
 	}
 	return resolved
