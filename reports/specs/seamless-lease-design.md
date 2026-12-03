@@ -36,12 +36,22 @@ were themselves among the eaten rows — the board cannot land its own rescue.
    `nudge_id` — overwritten on each nudge, nothing older tracked. The nudge requires the worker to
    RESPOND via `board_heartbeat` FIRST (the response channel — item 6 amendment below), then
    continue / advance / declare failure.
-3. **Next expiry → the ordinal check: any session events AFTER the sentinel's transcript
-   position, or any heartbeat AFTER the sentinel was sent?**
-   - **Neither → WEDGED**: `failed` with evidence, reclaim. (Even a thinking model emits
-     turn-start; a delivered message plus a callable tool is the minimal harness capability —
-     silence on BOTH channels after a positioned sentinel is a machine verdict, not a guess.)
-   - **Either → back to 1.** (The worker self-advances or self-fails per the nudge prose.)
+ 3. **Next expiry → the ordinal check: did the worker ANSWER after the sentinel's transcript
+    position (a real tool call), or with any heartbeat AFTER the sentinel was sent?**
+    (#2130 amendment, owner ruling 2026-12-03: the answer requires evidence beyond turn-start.
+    A delivered nudge AUTO-STARTS the claimant's turn, so that turn's own events — the
+    turn-start message shells, the model's reasoning/text streaming, the delivered message's
+    message_count bump — are the harness's echo, never the worker: they read as reaction
+    pre-fix and held probe B's wedge off until the 90m #2043 lapse arm, park→wedge 1h50m20s.
+    Post-fix the reaction class is TOOL-part evidence only, and the episode's movement fact is
+    the reaction class too — message-only non-response reaches the quiet arms on the FIRST
+    sentinel, wedging within one measure window (~10-20m). The lapse arm stays the backstop
+    for sources that cannot classify beyond turn-start.)
+    - **Neither → WEDGED**: `failed` with evidence, reclaim. (A delivered message plus a
+      callable tool is the minimal harness capability — silence of the ANSWERING kind on BOTH
+      channels after a positioned sentinel is a machine verdict, not a guess. Turn-start alone
+      is not an answer: the harness emits it for every delivered nudge.)
+    - **Either → back to 1.** (The worker self-advances or self-fails per the nudge prose.)
 
 ### The sentinel (clock-skew solution, by position not time)
 
@@ -56,11 +66,12 @@ if you cannot complete it. Do NOT restart — assess your current state.
 
 - Rides the existing `agentmessage v1` additive grammar + the existing `WorkerMessenger` seam
   (one more directive alongside halt/resume).
-- **The wedge question is ordinal**: "are there session events after the message carrying this
-  nudgeId, OR a heartbeat whose arrival postdates the nudge?" — answered in the harness's
-  totally-ordered event log plus the row's server-clock `last_heartbeat_at`. No timestamp is
-  ever compared across processes. The engine's wait window is engine-local and only decides
-  WHEN TO ASK.
+- **The wedge question is ordinal**: "did the worker ANSWER after the message carrying this
+  nudgeId (reaction-class evidence — a real tool call; #2130: turn-start/message-only events
+  are the harness's own echo and never count), OR a heartbeat whose arrival postdates the
+  nudge?" — answered in the harness's totally-ordered event log plus the row's server-clock
+  `last_heartbeat_at`. No timestamp is ever compared across processes. The engine's wait
+  window is engine-local and only decides WHEN TO ASK.
 - **No attestation machinery** (single-tenant ruling: forged nudge at worst talks a worker into a
   recoverable attempt-burn; the sentinel is an operational marker, not an auth token).
 - The heartbeat response is the REQUIRED reply (owner ruling: "when we nudge, we also require
