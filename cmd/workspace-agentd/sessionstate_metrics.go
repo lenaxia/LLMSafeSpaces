@@ -43,6 +43,7 @@ var sessionStateMetrics = struct {
 	leaseGatherFails       prometheus.Counter
 	orphanPartsAborted     prometheus.Counter
 	answerBudgetExceeded   prometheus.Counter
+	permissionAsksDenied   prometheus.Counter
 	boardTurnEndsPublished prometheus.Counter
 	boardTurnEndProbeFails prometheus.Counter
 }{
@@ -120,6 +121,10 @@ var sessionStateMetrics = struct {
 	answerBudgetExceeded: promauto.NewCounter(prometheus.CounterOpts{
 		Name: "llmsafespaces_answer_budget_exceeded_total",
 		Help: "Answer forwards that exceeded their 5s deadline budget (#1396) — every count is a would-be multi-minute hang surfaced as a typed retryable DeadlineExceeded instead.",
+	}),
+	permissionAsksDenied: promauto.NewCounter(prometheus.CounterOpts{
+		Name: "llmsafespaces_permission_asks_denied_total",
+		Help: "Permission asks on board-worker sessions resolved DENIED past the #2127 unanswered-ask bound — every count is a turn that was suspended on an ask no human answered and proceeded instead of parking forever.",
 	}),
 	boardTurnEndsPublished: promauto.NewCounter(prometheus.CounterOpts{
 		Name: "llmsafespaces_board_turn_ends_published_total",
@@ -278,6 +283,30 @@ func answerBudgetDelta(workspaceID string, cumulative int64) int64 {
 	return cumulative - prev
 }
 
+// permissionAskLast carries the last cumulative #2127 permission-ask
+// deny count per workspace (the delta helper's state).
+var permissionAskLast = struct {
+	mu sync.Mutex
+	m  map[string]int64
+}{m: map[string]int64{}}
+
+// permissionAskDeniedDelta is the #2127 deny counter's delta helper
+// (the answerBudgetDelta convention: first scrape counts the whole
+// cumulative, a baseline reset after authority recreation counts 0).
+func permissionAskDeniedDelta(workspaceID string, cumulative int64) int64 {
+	permissionAskLast.mu.Lock()
+	defer permissionAskLast.mu.Unlock()
+	prev, seen := permissionAskLast.m[workspaceID]
+	permissionAskLast.m[workspaceID] = cumulative
+	if !seen {
+		return cumulative
+	}
+	if cumulative < prev {
+		return 0 // baseline reset after authority recreation: no double count
+	}
+	return cumulative - prev
+}
+
 // boardTurnEndLast carries the last cumulative #2061/#2064 board
 // turn-end counters per workspace — same delta convention as
 // answerBudgetLast (first scrape carries the full cumulative; a
@@ -385,6 +414,12 @@ func recordSessionStateMetrics(workspaceID string, a *sessionstate.Authority) {
 	if d := answerBudgetDelta(workspaceID, m.AnswerBudgetExceeded); d > 0 {
 		sessionStateMetrics.answerBudgetExceeded.Add(float64(d))
 	}
+	// #2127: permission asks resolved DENIED past the unanswered-ask
+	// bound — same delta convention (the authority exposes the
+	// cumulative; the scrape is periodic).
+	if d := permissionAskDeniedDelta(workspaceID, m.PermissionAskDenied); d > 0 {
+		sessionStateMetrics.permissionAsksDenied.Add(float64(d))
+	}
 	// #2061/#2064 story 1: the board turn-end publication's counters —
 	// same delta convention. The pi leg journals on the shared volume
 	// (its contained failures live in the supervise-pi process and do
@@ -436,6 +471,10 @@ func runSessionStateWatchdog(ctx context.Context, workspaceID string, a *session
 			if rec.LeaseResolved+rec.LeaseAppeared > 0 {
 				log.Info("agentd: sessionstate reconcile — pending leases converged",
 					zap.Int("resolvedByAbsence", rec.LeaseResolved), zap.Int("appearedFromTruth", rec.LeaseAppeared))
+			}
+			if rec.PermissionAskDenied > 0 {
+				log.Info("agentd: sessionstate reconcile — permission-ask deny bound freed stalled board workers",
+					zap.Int("permissionAsksDenied", rec.PermissionAskDenied))
 			}
 			// Counter export rides recordSessionStateMetrics' delta
 			// bridge below — the SINGLE export path, so reseed-embedded

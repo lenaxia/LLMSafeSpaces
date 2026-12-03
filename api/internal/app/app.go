@@ -1842,6 +1842,20 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// semantics); delivery failure falls back to a
 				// fresh-implementer spawn inside pkg/board.
 				board.WithBounceRedispatcher(newBoardRedispatcher(boardScopeFor(boardPool), boardSender)),
+				// #2127: the pending-input coupling's production source —
+				// the automatic user-wait. A board-spawned worker whose
+				// tool call raised an unanswered permission ask gets the
+				// row staged pending_input (wait_on='user', the ask named
+				// in the wait_reason) on the sweep cadence: visible in
+				// board_health's waiting section, the ladder suspended
+				// (the RC1 scan's flag predicate), instead of the ask
+				// suspending the turn invisibly until the wedge verdict
+				// burns an attempt. The source reads the harness's live
+				// ask registry through the same adapter + phrase
+				// resolution the comms seams ride; agentd-side, the
+				// PermissionAskBound resolves what stays unanswered
+				// DENIED so the turn proceeds.
+				board.WithPendingInputSource(newBoardPendingInputSource(agentAdapter, boardPhraseLookupFor(boardPool))),
 				// #1832 WS4: the stillborn guard's evidence source —
 				// the session index's message_count (positive-zero
 				// refuses heartbeat extension; errors fail open).

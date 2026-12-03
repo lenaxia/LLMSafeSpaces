@@ -130,22 +130,55 @@ func (f *fakeDriftSource) askCount() int {
 	return f.asks
 }
 
-// fakePendingSource is the sessionstate pending-input projection fixture.
+// fakePendingSource is the pending-input truth fixture.
 type fakePendingSource struct {
 	mu   sync.Mutex
-	pend map[string]bool
+	pend map[string]board.PendingInputState
+	ws   map[string]string // assignee → last workspace argument seen
 }
 
-func (f *fakePendingSource) PendingInput(_ context.Context, assignee string) (board.PendingInputState, error) {
+func (f *fakePendingSource) PendingInput(_ context.Context, workspaceID, assignee string) (board.PendingInputState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return board.PendingInputState{HasPendingInput: f.pend[assignee]}, nil
+	if f.ws == nil {
+		f.ws = map[string]string{}
+	}
+	f.ws[assignee] = workspaceID
+	return f.pend[assignee], nil
 }
 
+// set is the boolean compatibility setter (existing pins: pending or not).
 func (f *fakePendingSource) set(assignee string, pending bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pend[assignee] = pending
+	if f.pend == nil {
+		f.pend = map[string]board.PendingInputState{}
+	}
+	if pending {
+		f.pend[assignee] = board.PendingInputState{HasPendingInput: true, PendingPermissions: 1}
+	} else {
+		delete(f.pend, assignee)
+	}
+}
+
+// setState sets the full per-kind answer (#2127 pins: the reason dress).
+func (f *fakePendingSource) setState(assignee string, st board.PendingInputState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pend == nil {
+		f.pend = map[string]board.PendingInputState{}
+	}
+	if !st.HasPendingInput && st.PendingPermissions == 0 && st.PendingQuestions == 0 {
+		delete(f.pend, assignee)
+		return
+	}
+	f.pend[assignee] = st
+}
+
+func (f *fakePendingSource) workspaceOf(assignee string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ws[assignee]
 }
 
 // failpoints is the crash-between-action-and-effect fault seam.
@@ -284,7 +317,7 @@ func (s *BoardSuite) SetupTest() {
 	s.spawner = &fakeSpawner{}
 	s.aborter = &fakeAborter{}
 	s.drift = &fakeDriftSource{prs: map[int]board.PRState{}}
-	s.pending = &fakePendingSource{pend: map[string]bool{}}
+	s.pending = &fakePendingSource{pend: map[string]board.PendingInputState{}}
 	s.fps = newFailpoints()
 	s.svc = board.NewService(s.pool, s.cfg,
 		board.WithWorkerSpawner(s.spawner.Spawn),

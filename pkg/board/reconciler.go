@@ -1377,6 +1377,11 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 
 // pendingCoupling: worker-origin pending-input auto-stage (token-keeping)
 // and resolution resume (lease re-armed, NO mint — the r11 preserve-case).
+// #2127: the coupling is production-wired (the app-layer PendingInputSource
+// reads the harness's live ask registry); the source consult is
+// workspace-scoped (the project's target — the pod holding the session),
+// and the staged wait_reason names the ask class so board_health's
+// waiting section says WHAT the worker is blocked on.
 func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err error) {
 	if s.pending == nil {
 		return 0, 0, nil
@@ -1387,18 +1392,19 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	// unanswered question/permission. Token + identity + provenance flag
 	// are all untouched (the other token-keeping write).
 	rows, err := s.q().Query(ctx, `
-		SELECT id, project_id, assignee_session FROM tasks
-		WHERE stage='in_progress' AND assignee_session IS NOT NULL`)
+		SELECT t.id, t.project_id, p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		WHERE t.stage='in_progress' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
 		return 0, 0, err
 	}
 	type rowT struct {
-		id, project, assignee string
+		id, project, workspace, assignee string
 	}
 	var live []rowT
 	for rows.Next() {
 		var r rowT
-		if err := rows.Scan(&r.id, &r.project, &r.assignee); err != nil {
+		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
@@ -1406,24 +1412,54 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	}
 	rows.Close()
 	for _, r := range live {
-		st, err := s.pending.PendingInput(ctx, r.assignee)
+		st, err := s.pending.PendingInput(ctx, r.workspace, r.assignee)
 		if err != nil || !st.HasPendingInput {
 			continue
 		}
+		reason := composePendingWaitReason(st)
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
 			return staged, resumed, err
 		}
+		// r1 (round-0 finding 4): the reason REFRESHES on a class
+		// transition — a permission ask answered while a question ask
+		// rises must not leave board_health naming the wrong class until
+		// full resolution. The refresh leg is worker-origin-only (another
+		// origin's park — escalated, drift_review — owns its own dress)
+		// AND coupling-marked-only: wait_reason LIKE the composer's own
+		// prefix (pendingWaitReasonPrefix) — a DECLARED reason
+		// (board_wait's worker-authored prose) never matches and is never
+		// clobbered.
+		//
+		// r2 (round-1's blocker — event-wait-restage-clobber): the
+		// predicate also carries a wait_on GUARD. An EVENT-WAIT row is
+		// pending_input=false by design (declareEvent clears the flag,
+		// wait.go) — the first disjunct `NOT pending_input` matched it,
+		// so a sweep that saw a live ask on the assignee's session would
+		// flip the row to a user-wait and REPLACE the declared reason,
+		// silently destroying the declared event-wait (the coupling now
+		// being live made this reachable production behavior). NULL and
+		// 'user' rows are unaffected (NULL IS DISTINCT FROM 'event').
+		// The audit event stays id-keyed/idempotent — a refresh re-runs
+		// the no-op conflict, the ROW write is the observable.
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, r.id)
+			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=$2, updated_at=now()
+			WHERE id=$1 AND stage='in_progress' AND wait_on IS DISTINCT FROM 'event'
+			  AND (NOT pending_input
+			       OR (pending_origin='worker' AND wait_reason IS DISTINCT FROM $2 AND wait_reason LIKE $3))`,
+			r.id, reason, pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return staged, resumed, err
 		}
 		if tag.RowsAffected() > 0 {
 			evt, err := recordEventTx(ctx, tx, r.project, "reconciler:pending:"+r.id, "pending_stage",
-				"task", r.id, sys, map[string]any{"task_id": r.id})
+				"task", r.id, sys, map[string]any{
+					"task_id":             r.id,
+					"wait_reason":         reason,
+					"pending_permissions": st.PendingPermissions,
+					"pending_questions":   st.PendingQuestions,
+				})
 			if err != nil {
 				_ = tx.Rollback(ctx)
 				return staged, resumed, err
@@ -1444,15 +1480,16 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	// stage never moved); the held token is unchanged, so the
 	// provenance flag is untouched.
 	rows, err = s.q().Query(ctx, `
-		SELECT id, project_id, assignee_session FROM tasks
-		WHERE pending_input AND pending_origin='worker' AND assignee_session IS NOT NULL`)
+		SELECT t.id, t.project_id, p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		WHERE t.pending_input AND t.pending_origin='worker' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
 		return staged, resumed, err
 	}
 	var pend []rowT
 	for rows.Next() {
 		var r rowT
-		if err := rows.Scan(&r.id, &r.project, &r.assignee); err != nil {
+		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
 			return staged, resumed, err
 		}
@@ -1460,7 +1497,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	}
 	rows.Close()
 	for _, r := range pend {
-		st, err := s.pending.PendingInput(ctx, r.assignee)
+		st, err := s.pending.PendingInput(ctx, r.workspace, r.assignee)
 		if err != nil || st.HasPendingInput {
 			continue
 		}

@@ -247,6 +247,25 @@ func permissionToABI(p *agent.PermissionRequest) *abiv1.InputRequest {
 	return in
 }
 
+// permissionAskDenyBound resolves the #2127 knob: how long an
+// unanswered PERMISSION ask on a board-worker session may suspend the
+// turn before the sessionstate reconcile pass resolves it DENIED. Env
+// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND (seconds; default 600 =
+// 10m). Unset, malformed, or non-positive ⇒ the default — a broken
+// knob must never widen into a zero bound.
+func permissionAskDenyBound() time.Duration {
+	const def = 600
+	v := strings.TrimSpace(os.Getenv("LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND"))
+	if v == "" {
+		return def * time.Second
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		return def * time.Second
+	}
+	return time.Duration(secs) * time.Second
+}
+
 // platformDirFromEnv resolves the platform/ PVC subPath mount (US-69.2).
 func platformDirFromEnv() string {
 	if v := os.Getenv("LLMSAFESPACES_PLATFORM_DIR"); v != "" {
@@ -301,6 +320,12 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		// is LLMSAFESPACES_BOARD_PRESENCEV2, the same env the engine
 		// half reads; default ON — the class-kill is the fix).
 		BoardTurnEndUngated: boardTransportV2Enabled(),
+		// #2127: the permission-ask deny bound — BOARD WORKERS ONLY (the
+		// spawner-minted registry; user chats keep their asks for the
+		// human for as long as the human takes), bounded by
+		// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND seconds (default 600).
+		BoardWorkers:       boardWorkerSessions.isWorker,
+		PermissionAskBound: permissionAskDenyBound(),
 	}
 	a, err := sessionstate.New(cfg)
 	if err != nil {
