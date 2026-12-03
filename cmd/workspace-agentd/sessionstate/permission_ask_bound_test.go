@@ -265,7 +265,7 @@ func TestPin_2127_DenyFailureRetriedNextPass(t *testing.T) {
 func TestPin_2127_SeededAskBoundedFromSeed(t *testing.T) {
 	dir := t.TempDir()
 	actor := &denyRecordingActor{}
-	seedStore := &seedStore{seeds: map[string]sessionstate.SessionSeed{
+	st := &askSeedStore{seeds: map[string]sessionstate.SessionSeed{
 		"ses_worker": {
 			Status: abiv1.SessionStatus_SESSION_STATUS_BUSY,
 			PendingInputs: []*abiv1.InputRequest{
@@ -275,7 +275,7 @@ func TestPin_2127_SeededAskBoundedFromSeed(t *testing.T) {
 	}}
 	cfg := permissionAskConfig(t, actor, func(sid string) bool { return sid == "ses_worker" }, 40*time.Millisecond)
 	cfg.PlatformDir = dir
-	cfg.Store = seedStore
+	cfg.Store = st
 	a := newAuthority(t, cfg)
 	require.NoError(t, a.Reseed(context.Background(), sessionstate.ReseedReasonBoot))
 	require.Equal(t, []string{"per_seed"}, pendingIDsOf(t, a, "ses_worker"))
@@ -289,20 +289,20 @@ func TestPin_2127_SeededAskBoundedFromSeed(t *testing.T) {
 	require.Len(t, actor.answersOf(), 1)
 }
 
-// seedStore is a mapStore whose SessionStates carries pending inputs.
-type seedStore struct {
+// askSeedStore is a mapStore whose SessionStates carries pending inputs.
+type askSeedStore struct {
 	seeds map[string]sessionstate.SessionSeed
 }
 
-func (s *seedStore) SessionStates(context.Context) (map[string]sessionstate.SessionSeed, error) {
+func (s *askSeedStore) SessionStates(context.Context) (map[string]sessionstate.SessionSeed, error) {
 	return s.seeds, nil
 }
 
-func (s *seedStore) MessagePresence(_ context.Context, _ string, _ []string) (map[string]bool, error) {
+func (s *askSeedStore) MessagePresence(_ context.Context, _ string, _ []string) (map[string]bool, error) {
 	return map[string]bool{}, nil
 }
 
-func (s *seedStore) PendingInputs(context.Context) (map[string][]*abiv1.InputRequest, error) {
+func (s *askSeedStore) PendingInputs(context.Context) (map[string][]*abiv1.InputRequest, error) {
 	return map[string][]*abiv1.InputRequest{}, nil
 }
 
