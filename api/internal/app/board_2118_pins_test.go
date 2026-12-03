@@ -288,17 +288,12 @@ func TestPin_2118_BoardOnlyShape_TurnEndLandsFoldDueMarkAndNudge(t *testing.T) {
 	// The DUE-MARK landed: lease_expires_at collapses to now() — within
 	// one sweep bound (the engine's cadence is 30s in production; the
 	// rig's is 1s, the wait bound covers both postures).
-	dueDeadline := time.After(5 * time.Second)
-	for {
-		if r.leaseDue(t) {
-			break
-		}
-		select {
-		case <-dueDeadline:
-			t.Fatal("the due-mark never landed — the board-only turn-end was lost (the #2118 hole)")
-		case <-time.After(20 * time.Millisecond):
-		}
+	dueDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(dueDeadline) && !r.leaseDue(t) {
+		time.Sleep(20 * time.Millisecond)
 	}
+	require.True(t, r.leaseDue(t),
+		"the due-mark never landed — the board-only turn-end was lost (the #2118 hole)")
 
 	// ONE sweep nudges (the #2100 compression, now in the board-only
 	// topology): the sentinel goes out, the row stays in_progress.

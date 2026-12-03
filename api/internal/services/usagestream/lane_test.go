@@ -24,7 +24,6 @@ type laneFakeClient struct {
 	mu        sync.Mutex
 	onEvent   func(evt *abiv1.Event, seq uint64)
 	connected chan struct{}
-	killed    bool
 	connects  int
 	// onStream lets a test observe each Stream invocation (the
 	// reconnect-count seam).
