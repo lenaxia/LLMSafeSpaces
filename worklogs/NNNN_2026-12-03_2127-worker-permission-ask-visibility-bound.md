@@ -213,6 +213,42 @@ classified it not-a-finding. Every #2127-family and adjacent family
 (DeclareWait / PendingInput / FlaggedRows) pin is green and
 deterministic (-count=3).
 
+## §5c Review round 2 (the second bounce's blocker)
+
+Round 1's verdict (a REAL new finding — the round-0 items were
+verified fixed by that round):
+
+1. **BLOCKER — event-wait-restage-clobber** (`pkg/board/reconciler.go`):
+   the stage arm's row predicate had no `wait_on` guard — its first
+   disjunct `NOT pending_input` matches an EVENT-WAIT row
+   (`declareEvent` clears the flag to `pending_input=false,
+   wait_on='event'`), so a sweep that sees a live ask on the
+   assignee's session flips the row to a user-wait and REPLACES the
+   declared reason — silently destroying the declared event-wait
+   (contradicting wait.go's own "must not re-stage the row out from
+   under the event-wait"). Reachable production behavior exactly now
+   because this PR wires the coupling live. Fix: `AND wait_on IS
+   DISTINCT FROM 'event'` in the stage predicate (NULL/'user'
+   unaffected). The reviewer's empirical reproduction armed
+   `TestPendingCoupling_IgnoresEventWaits` — the pin is now ARMED
+   (a live permission ask on the assignee at sweep time) so the guard
+   is locked born-red: **mutation-G** (guard removed) ⇒ the armed pin
+   FAILS exactly as the reviewer reproduced; restored ⇒ green.
+2. **Rebase onto origin/main** (main gained #2131 + #2134 — both
+   lanes touched pkg/board/reconciler.go): rebased; CHANGELOG/
+   COORDINATE resolved as lane-row unions; the full pkg/board
+   integration suite re-run as the semantic check — green (63.0s).
+   Control: plain origin/main green (61.8s). One residual flake
+   observation: `TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost`
+   reddened once across three full-suite runs on this runner (5/5 in
+   isolation) — the timing-shaped pin of the pre-#2134 flake family;
+   #2134's causality fix is IN this tree via the rebase.
+3. CI process: Secrets Integration + Security scan (Trivy) to run on
+   the new head (they never fired on d284ceb47 — the #1844 push-event
+   drop); Trivy is the documented disclosure-driven non-finding
+   (frontend dep-bump lane, #2122 precedent); the origin-plugin freeze
+   pin flake → `gh run rerun --failed` if it recurs.
+
 ## §5 Gates
 
 - `go test ./cmd/workspace-agentd/sessionstate/` — full suite green

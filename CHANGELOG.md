@@ -35,6 +35,7 @@ Review round 1 (r1 remediation — all four findings, same branch/PR):
 - **Deny-success log** rides the authority's own logger (`zap.L()` is a nop global in this binary).
 - **The wiring godocs** re-attached (platformDirFromEnv keeps its own).
 - **The staged wait_reason refreshes on a class transition** (permission answered, question rises — board_health names the live class, never a stale snapshot), worker-origin- AND coupling-marked-only: the refresh predicate keys on the composer-owned prefix (`pendingWaitReasonPrefix`, one definition shared by composer and predicate), so a DECLARED user-wait's worker-authored reason is never clobbered. Pins `TestPin_2127_ReasonRefreshesOnClassChange` + `TestPin_2127_DeclaredReasonNotClobbered`, both mutation-verified red.
+- **Round 2 — the stage predicate carries an event-wait guard**: its `NOT pending_input` disjunct matched an EVENT-WAIT row (the flag is false by design there), so a live ask on the assignee's session would flip the declared event-wait into a user-wait and replace its reason — silently destroying the declared wait, reachable exactly now that the coupling is live. `AND wait_on IS DISTINCT FROM 'event'` guards the stage arm; the hygiene pin `TestPendingCoupling_IgnoresEventWaits` is ARMED with a live ask (mutation-verified red without the guard).
 
 ## [0.44.20] - 2026-12-02
 
