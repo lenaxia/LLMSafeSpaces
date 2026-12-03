@@ -1621,10 +1621,15 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// #2043 two-clock split: the progress clock's staleness
 				// bound; <=0 falls back to the engine's 90m default.
 				HeartbeatLapseThreshold: time.Duration(cfg.Board.HeartbeatLapseSeconds) * time.Second,
-				// #2100: the challenge's measure window — decoupled from
-				// the lease (floor 5m at the loader; engine floors <=0 at
-				// the 10m default).
-				NudgeMeasureWindow: time.Duration(max(cfg.Board.NudgeMeasureWindowSeconds, 300)) * time.Second,
+			// #2100: the challenge's measure window — decoupled from
+			// the lease (floor 5m at the loader; engine floors <=0 at
+			// the 10m default).
+			NudgeMeasureWindow: time.Duration(max(cfg.Board.NudgeMeasureWindowSeconds, 300)) * time.Second,
+			// #2128: the fresh-due-mark renewal veto's window — the
+			// observation plane's trailing-frame lag bound. <=0 keeps
+			// the engine guard DISABLED (pre-#2128 behavior verbatim,
+			// the rollback lever); the loader's default arms 1000ms.
+			DueMarkObservationLag: time.Duration(cfg.Board.DueMarkObservationLagMs) * time.Millisecond,
 				// #2100: the store-native evidence transport — the
 				// engine-side half of the kill-switch (the agentd half
 				// reads the same env).
