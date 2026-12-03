@@ -1000,6 +1000,9 @@ func applyBoardEnvOverrides(config *Config) {
 	if n, ok := envInt("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW"); ok {
 		config.Board.NudgeMeasureWindowSeconds = n
 	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS"); ok {
+		config.Board.DueMarkObservationLagMs = n
+	}
 	if v, ok := envBool("LLMSAFESPACES_BOARD_PRESENCEV2"); ok {
 		config.Board.PresenceV2 = v
 	}

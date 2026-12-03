@@ -52,17 +52,17 @@ func seed2128Task(t *testing.T, pool *pgxpool.Pool) (taskID, assignee string) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO projects (id, short_id, user_id, name, target_workspace_id, worker_slots, tags)
-		VALUES ($1::uuid, 'prj-due2128', $2, 'due-2128-proj', $3::uuid, 2, '{}')`, projID, owner, wsID)
+		VALUES ($1::uuid, 'prj-due-mark-guard-2128', $2, 'due-2128-proj', $3::uuid, 2, '{}')`, projID, owner, wsID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO epics (id, project_id, short_id, title, project_name, status)
-		VALUES ($1::uuid, $2::uuid, 'epc-due2128', 'due 2128 epic', 'due-2128-proj', 'active')`, epicID, projID)
+		VALUES ($1::uuid, $2::uuid, 'epc-due-mark-guard-2128', 'due 2128 epic', 'due-2128-proj', 'active')`, epicID, projID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO tasks (id, project_id, epic_id, short_id, title, description, stage, kind,
 		                   project_name, epic_name, tags, acceptance_criteria,
 		                   assignee_session, claim_token, lease_expires_at, stage_entered_at)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, 'tsk-due2128a', 'belt pin', 'charter', 'in_progress', 'story',
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'tsk-due-mark-guard-2128', 'belt pin', 'charter', 'in_progress', 'story',
 		        'due-2128-proj', 'due 2128 epic', '{}',
 		        '[{"text":"c1"}]'::jsonb,
 		        $4, gen_random_uuid(), now() - interval '1 millisecond', now())`,
@@ -78,11 +78,11 @@ func applyRenewFor(t *testing.T, pool *pgxpool.Pool, taskID string, lag time.Dur
 	t.Helper()
 	ctx := context.Background()
 	svc := NewService(pool, EngineConfig{
-		AttemptsCap:           3,
-		LeaseDuration:         10 * time.Minute,
-		NudgeMeasureWindow:    300 * time.Millisecond,
+		AttemptsCap:             3,
+		LeaseDuration:           10 * time.Minute,
+		NudgeMeasureWindow:      300 * time.Millisecond,
 		HeartbeatLapseThreshold: 90 * time.Minute,
-		DueMarkObservationLag: lag,
+		DueMarkObservationLag:   lag,
 	})
 	var v victim
 	require.NoError(t, pool.QueryRow(ctx,
