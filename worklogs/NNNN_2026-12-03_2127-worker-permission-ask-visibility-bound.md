@@ -161,6 +161,58 @@ pins cannot compile on main, so the mutation is the honest red):
   failed to nudge you"): answered with `board_heartbeat` first, then
   work continued (the anti-stall rule this PR implements, lived).
 
+## §5b Review round 1 (the bounce remediation)
+
+The round-0 review FAILED the row on one blocker + three minors (the
+CI AI reviewer's round-0 REQUEST_CHANGES mirrored them). All four
+fixed on the same branch/PR:
+
+1. **BLOCKER — the deny arm's forward budget was unbounded**: the arm
+   ran before the pass-deadline context with no collective bound — N
+   aged asks × 5s answerForwardBudget serial forwards on the SINGLE
+   watchdog goroutine (main.go:280) could delay lease convergence for
+   every session on the pod — the exact #2127 incident class. Fix: the
+   arm derives `context.WithTimeout(ctx, a.reconcileTimeout())` and
+   BREAKS at expiry (remaining candidates retry next pass, idempotent
+   per ask). Pin `TestPin_2127_DenyArmPassBounded`: a hang actor
+   (parks until the caller's deadline) + 3 aged candidates + a 250ms
+   pass budget — the pass must complete well under 1.5s.
+   **Mutation-D**: the budget removed ⇒ the pin FAILS at **15.01s**
+   (3 × 5s serial — the reviewer's scenario exactly); restored ⇒
+   0.4s.
+2. **minor — the deny-success line logged via `zap.L()`** (a nop
+   global in this binary — no ReplaceGlobals): now `a.logger`; the
+   watchdog's own outcome line stays the per-pass surface.
+3. **minor — the wiring godocs**: my insertion had put
+   platformDirFromEnv's doc line atop permissionAskDenyBound's block;
+   split and re-attached.
+4. **minor — the staged wait_reason was write-once per flag
+   episode**: a permission answered while a question rises left
+   board_health naming the wrong class. The stage arm's row predicate
+   now refreshes (`NOT pending_input OR (pending_origin='worker' AND
+   wait_reason IS DISTINCT FROM $2 AND wait_reason LIKE $3)` with $3 =
+   the composer's prefix) — worker-origin-only AND
+   **coupling-marked-only**: the LIKE keys on the composer-owned
+   `pendingWaitReasonPrefix` (single definition in wait.go, shared by
+   composer and predicate), so a DECLARED user-wait's worker-authored
+   prose is never clobbered — the declared surface stays
+   authoritative (a semantic gap the r1 fix closed on its own;
+   pinned). Pins: `TestPin_2127_ReasonRefreshesOnClassChange`
+   (mutation-E: refresh leg removed ⇒ red) and
+   `TestPin_2127_DeclaredReasonNotClobbered` (mutation-F: prefix guard
+   removed ⇒ red — the declared reason gets overwritten). A refresh
+   mints NO second audit event (the id-keyed `pending_stage` id is
+   idempotent; the ROW write is the observable).
+
+Full-suite note: pkg/board's full integration suite reddens
+run-to-run on this runner at BOTH c17d4eb8c (the round-0-reviewed
+head) and the r1 head — the documented #2129 race family
+(TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost &
+order-dependent neighbors), fix PR #2134 open; the round-0 handoff
+classified it not-a-finding. Every #2127-family and adjacent family
+(DeclareWait / PendingInput / FlaggedRows) pin is green and
+deterministic (-count=3).
+
 ## §5 Gates
 
 - `go test ./cmd/workspace-agentd/sessionstate/` — full suite green
