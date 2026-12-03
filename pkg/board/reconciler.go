@@ -1372,12 +1372,22 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		// AND coupling-marked-only: wait_reason LIKE the composer's own
 		// prefix (pendingWaitReasonPrefix) — a DECLARED reason
 		// (board_wait's worker-authored prose) never matches and is never
-		// clobbered. The audit event stays id-keyed/idempotent — a
-		// refresh re-runs the no-op conflict, the ROW write is the
-		// observable.
+		// clobbered.
+		//
+		// r2 (round-1's blocker — event-wait-restage-clobber): the
+		// predicate also carries a wait_on GUARD. An EVENT-WAIT row is
+		// pending_input=false by design (declareEvent clears the flag,
+		// wait.go) — the first disjunct `NOT pending_input` matched it,
+		// so a sweep that saw a live ask on the assignee's session would
+		// flip the row to a user-wait and REPLACE the declared reason,
+		// silently destroying the declared event-wait (the coupling now
+		// being live made this reachable production behavior). NULL and
+		// 'user' rows are unaffected (NULL IS DISTINCT FROM 'event').
+		// The audit event stays id-keyed/idempotent — a refresh re-runs
+		// the no-op conflict, the ROW write is the observable.
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=$2, updated_at=now()
-			WHERE id=$1 AND stage='in_progress'
+			WHERE id=$1 AND stage='in_progress' AND wait_on IS DISTINCT FROM 'event'
 			  AND (NOT pending_input
 			       OR (pending_origin='worker' AND wait_reason IS DISTINCT FROM $2 AND wait_reason LIKE $3))`,
 			r.id, reason, pendingWaitReasonPrefix+"%")
