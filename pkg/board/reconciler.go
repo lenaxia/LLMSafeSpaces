@@ -58,6 +58,14 @@ const (
 	fpRC3Pre       = "rc3.pre"
 	fpRC4Pre       = "rc4.pre"
 	fpWatermarkPre = "watermark.pre"
+	// fpNudgeReclaimCommit fires immediately BEFORE the #2129
+	// delivery-failure fallback's commit — a fault here rolls the
+	// overlay back exactly as a failed COMMIT would (the deferred
+	// Rollback discards the same durable state), letting the
+	// kill-test pin the post-commit-emission discipline on that
+	// branch: nothing may be emitted or counted for a write the
+	// transaction did not land.
+	fpNudgeReclaimCommit = "nudge.reclaim_commit"
 )
 
 // Reconciler is the periodic convergence sweep (default 30s cadence; the
@@ -2077,9 +2085,24 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 			"task", pn.v.shortID, "err", err.Error())
 		return
 	}
+	// The kill-test seam (fpNudgeReclaimCommit): a fault here returns
+	// BEFORE the commit, and the deferred Rollback discards the overlay
+	// + transition + event exactly as a failed COMMIT would — the
+	// pinned shape of a commit failure on this branch.
+	if err := s.failAt(ctx, fpNudgeReclaimCommit); err != nil {
+		return
+	}
 	if err := s.commitPublishing(ctx, tx, evt); err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure commit failed (row lapses to next sweep)",
 			"task", pn.v.shortID, "err", err.Error())
+		// The reclaim did NOT land: the overlay, the transition, and the
+		// event all rolled back with this transaction — emit nothing and
+		// count nothing (the file's post-commit-emission discipline: the
+		// sink never projects a decision the transaction rolled back).
+		// The stamped slot survives (its own short transaction committed
+		// before the delivery), so the row is measure-armed and lapses
+		// to the next sweep's re-decide — the log line's honest outcome.
+		return
 	}
 	emit(LeaseEvent{
 		Kind: LeaseEventReclaimed, TaskID: pn.v.id, TaskShortID: pn.v.shortID, ProjectID: pn.v.project,

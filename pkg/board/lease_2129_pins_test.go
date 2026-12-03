@@ -25,6 +25,7 @@ package board_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -85,6 +86,7 @@ func (s *BoardSuite) TestPin_2129_AbortedSweepDeliversNoSentinel() {
 		res board.HeartbeatResult
 		err error
 	}
+	hbCtx := context.Background()
 	hb := make(chan hbOutcome, 4)
 	var mu sync.Mutex
 	delivered := 0
@@ -94,7 +96,7 @@ func (s *BoardSuite) TestPin_2129_AbortedSweepDeliversNoSentinel() {
 		mu.Unlock()
 		if p.TaskID == quiet.ID {
 			go func() {
-				res, err := s.svc.Heartbeat(context.Background(), s.agent("sess", c.ClaimToken), quiet.ID, "", time.Now().UTC())
+				res, err := s.svc.Heartbeat(hbCtx, s.agent("sess", c.ClaimToken), quiet.ID, "", time.Now().UTC())
 				hb <- hbOutcome{res: res, err: err}
 			}()
 		}
@@ -179,10 +181,11 @@ func (s *BoardSuite) TestPin_2129_HeartbeatInDeliveryLagIsResponseArm() {
 		res board.HeartbeatResult
 		err error
 	}
+	hbCtx := context.Background()
 	hb := make(chan hbOutcome, 1)
 	nudger := func(_ context.Context, _ string, _ board.NudgePayload) error {
 		go func() {
-			res, err := s.svc.Heartbeat(context.Background(), s.agent("sess", c.ClaimToken), task.ID, "", time.Now().UTC())
+			res, err := s.svc.Heartbeat(hbCtx, s.agent("sess", c.ClaimToken), task.ID, "", time.Now().UTC())
 			hb <- hbOutcome{res: res, err: err}
 		}()
 		return nil
@@ -211,4 +214,52 @@ func (s *BoardSuite) TestPin_2129_HeartbeatInDeliveryLagIsResponseArm() {
 	s.Empty(cleared, "the response consumed the episode")
 	s.leaseFuture(task.ID)
 	s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage)
+}
+
+// TestPin_2129_ReclaimCommitFailureEmitsNothing pins the
+// delivery-failure fallback's post-commit-emission discipline (review
+// round 0's finding): when the fallback's commit fails, the reclaim
+// (overlay + transition + event) rolled back with its transaction —
+// the S4 sink must see NOTHING for it and the row keeps the stamped
+// slot (its own short transaction committed before the delivery),
+// lapsing to the next sweep's re-decide. The kill-test seam
+// (nudge.reclaim_commit) fires immediately before the commit and
+// returns through the same branch a failed COMMIT takes.
+func (s *BoardSuite) TestPin_2129_ReclaimCommitFailureEmitsNothing() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "2129-reclaim-commit-fail", nil, false)
+
+	s.claimOrFail(ws)
+	assignee := s.reloadTask(task.ID).AssigneeSession
+	s.Require().NotEmpty(assignee)
+
+	lives := &fakeLiveness{}
+	lives.set(assignee, liveQuiet())
+	// The delivery fails (bounce/transport), driving the fallback; the
+	// failpoint aborts the fallback's commit.
+	recon, rec := s.pinReconWithSink(lives, func(context.Context, string, board.NudgePayload) error {
+		return errors.New("pin: delivery undecidable")
+	})
+	rec.pool = s.pool
+	s.fps.armAt("nudge.reclaim_commit", errors.New("pin: reclaim commit fails"))
+	defer s.fps.disarm("nudge.reclaim_commit")
+
+	s.expireLease(task.ID)
+	s.rc1Sweep(recon)
+
+	events, _ := rec.snapshot()
+	s.Empty(events,
+		"a rolled-back reclaim projects NOTHING — the sink never sees a decision the transaction did not land")
+
+	// The row kept the delivery-time stamp (committed before the
+	// delivery): measure-armed, claim intact — the honest \"row lapses
+	// to the next sweep\" outcome the fallback's failure log names.
+	nid, _ := s.nudgeState(task.ID)
+	s.Require().NotEmpty(nid, "the stamp survives the fallback's rollback")
+	s.leaseFuture(task.ID)
+	row := s.rawTask(task.ID)
+	s.Equal(board.StageInProgress, row.Stage)
+	s.NotNil(row.ClaimToken)
 }
