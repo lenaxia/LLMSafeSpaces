@@ -49,6 +49,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionalerts"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sso"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/usagestream"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/workspace"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
@@ -1624,6 +1625,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// the lease (floor 5m at the loader; engine floors <=0 at
 				// the 10m default).
 				NudgeMeasureWindow: time.Duration(max(cfg.Board.NudgeMeasureWindowSeconds, 300)) * time.Second,
+				// #2128: the fresh-due-mark renewal veto's window — the
+				// observation plane's trailing-frame lag bound. <=0 keeps
+				// the engine guard DISABLED (pre-#2128 behavior verbatim,
+				// the rollback lever); the loader's default arms 1000ms.
+				DueMarkObservationLag: time.Duration(cfg.Board.DueMarkObservationLagMs) * time.Millisecond,
 				// #2100: the store-native evidence transport — the
 				// engine-side half of the kill-switch (the agentd half
 				// reads the same env).
@@ -1946,11 +1952,46 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// dependency posture, epic R5).
 			boardTurnEnds := newBoardTurnEndConsumer(boardSvc.ConsumeTurnEnd, log, boardLivenessHub)
 			go boardTurnEnds.Run(ctx)
-			// #2100 §1.3 — the channel's heartbeat in board_health: the
-			// fold stamp vs claims-active comparison makes a dead fold
-			// leg read DEGRADED on the surface a human actually reads.
-			boardSvc.SetTurnEndFoldSource(boardTurnEnds.lastFoldAt)
-			proxyHandler.SetFrameObserver(chainFrameObservers(boardLivenessHub.ObserveFrame, boardTurnEnds.ObserveFrame))
+			// #2118 AC3: every ACCEPTED fold invalidates the usagestream
+			// gate's derived-busy latch under both identity keys — the
+			// latch cannot outlive a turn whose end just folded (the
+			// next busy-flip consult re-arms it; a no-gate workspace is
+			// a no-op).
+			boardTurnEnds.SetBusyLatchClear(func(workspaceID, sessionID string) {
+				proxyHandler.UsageStream().ClearDerivedBusy(workspaceID, sessionID)
+			})
+			// #2100 §1.3, claim-scoped by #2118 AC4 — the channel's
+			// heartbeat in board_health: each live claim's fold stamp vs
+			// the staleness bound makes a dead (or masked) fold leg read
+			// DEGRADED on the surface a human actually reads; one
+			// session's fold no longer clears another claim's signal.
+			boardSvc.SetTurnEndFoldSource(boardTurnEnds.lastFoldFor)
+			boardFrameObserver := chainFrameObservers(boardLivenessHub.ObserveFrame, boardTurnEnds.ObserveFrame)
+			proxyHandler.SetFrameObserver(boardFrameObserver)
+			// #2118 — the claim-scoped UNGATED turn-end lane: the
+			// busy-gated usagestream consumer above is opened by
+			// user-activity triggers only, so a board-only workspace (a
+			// spawned worker driving its session pod-locally) holds NO
+			// subscription when its turn settles — the fold+cursor die
+			// with the dropped gate and the turn-end is lost
+			// unrecoverably (the #2100 family's remaining delivery
+			// hole). The lane holds one subscription per workspace in
+			// the claim registry's live set (the due-mark's own match
+			// predicate, Suspending/Suspended workspaces skipped via the
+			// phase cache), feeding the SAME observer composite — the
+			// billing/bridge/consult legs stay on the busy-gated
+			// consumer alone. R5 verbatim: resolve/stream failures retry
+			// loud-once; the sweep backstop owns every gap.
+			laneResolve, laneClient := proxyHandler.UsageStreamLaneSeeds()
+			boardTurnEndLane := usagestream.NewLane(usagestream.LaneConfig{
+				Resolve:    laneResolve,
+				NewClient:  laneClient,
+				Workspaces: boardClaimWorkspaces(boardPool, proxyHandler.GetAllKnownPhases),
+				OnFrame:    boardFrameObserver,
+				Logger:     log,
+				Interval:   usagestream.DefaultLaneInterval,
+			})
+			go boardTurnEndLane.Run(ctx)
 			// REST projection (design 0067 §4.3a, #1699 Lane 2): a thin
 			// adapter over the same canonical service — the manager
 			// surface at /api/v1/me/projects|epics|tasks (user-level,

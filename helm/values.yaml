@@ -1997,6 +1997,18 @@ board:
   # follow-up phase; do not couple them). Loader floor 300. Default
   # 600 = 10m, >=3x the worst observed legitimate response latency.
   nudgeMeasureWindowSeconds: 600
+  # #2128 fresh-due-mark guard: the observation plane's trailing-frame
+  # lag bound in MILLISECONDS. A lease-due, sentinel-less row whose
+  # due-mark stamp (lease_expires_at=now() at the mark) is younger than
+  # this may not renew on movement/busy observation evidence — inside
+  # the window that evidence can be the parking turn's own trailing
+  # frames (probe B on v0.44.20: park 05:23:13.2 → due-mark 05:23:13.5
+  # → sweep renewed 05:23:13.887, +45m, no nudge), so the row takes the
+  # quiet arms and the park's nudge lands within one measure window
+  # instead of a full lease later. Default 1000 (the measured ~1s
+  # observation lag). <=0 disables the guard (pre-#2128 behavior, the
+  # rollback lever). Sub-second on purpose — the seam is sub-second.
+  dueMarkObservationLagMs: 1000
   # #2100 store-native evidence transport — the ENGINE half's switch:
   # false makes the API derive no advance store-side (the emitter's
   # declared flag is trusted verbatim). The AGENTD half (ungated

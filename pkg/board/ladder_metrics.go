@@ -35,6 +35,17 @@ const (
 	// it" as the alternative arm; this counter plus the payload reason
 	// NudgeReasonHeartbeatLapse are that arm, always-on.
 	LadderHeartbeatLapseMetricName = "board_ladder_heartbeat_lapse_total"
+	// LadderFreshDueMarkGuardMetricName — would-be renewal evidence
+	// denied by the #2128 fresh-due-mark veto: a lease-due,
+	// sentinel-less row whose due-mark stamp is younger than
+	// DueMarkObservationLag had its movement/busy evidence zeroed (the
+	// observation plane's trailing-frame lag) and fell through to the
+	// quiet arms — the probe-B counterfactual (the v0.44.20 shape: the
+	// masking ladderRenew silently deferred the nudge by a full lease
+	// window). NOT a renewal label on LeaseRenewalsMetricName for the
+	// same reason as the lapse counter above: it is a suppressed
+	// renewal, and the counterfactual scrape is the incident's signal.
+	LadderFreshDueMarkGuardMetricName = "board_ladder_fresh_due_mark_guard_total"
 	// HeartbeatNoAdvanceCyclesMetricName — motionless heartbeat
 	// responses counted against the no-advance budget (#2044): every
 	// response whose declared watermark did not cross the claim mint,
@@ -81,6 +92,11 @@ var (
 		Help: "Board ladder heartbeat-lapse arms fired (#2043): lease-due rows whose worker-anchored progress clock (last_progress_at) is stale past HeartbeatLapseThreshold (nil = lapsed by default) had their observation renewal evidence (movement/busy/post-nudge reaction) overridden into the quiet arms (nudge → heartbeat-or-wedge). The suppressed-renewal count is the two-clock split's always-on signature — the 2026-11-15 incident was invisible because renewal masqueraded as progress.",
 	})
 
+	ladderFreshDueMarkGuard = promauto.NewCounter(prometheus.CounterOpts{
+		Name: LadderFreshDueMarkGuardMetricName,
+		Help: "Board ladder fresh-due-mark vetoes fired (#2128): lease-due, sentinel-less rows whose due-mark stamp is younger than DueMarkObservationLag had movement/busy renewal evidence zeroed (the observation plane trails reality by ~1s — a parking turn's trailing frames still read as liveness inside the window) and fell through to the quiet arms. The counterfactual scrape for the v0.44.20 probe-B shape: pre-fix, the masking ladderRenew silently erased the fresh due-mark and deferred the park's nudge by a full lease window (45m) with no nudge and no event until the deferred lapse.",
+	})
+
 	heartbeatNoAdvanceCycles = promauto.NewCounter(prometheus.CounterOpts{
 		Name: HeartbeatNoAdvanceCyclesMetricName,
 		Help: "Motionless heartbeat responses counted against the no-advance budget (#2044): EVERY nudge-response (declared OR arrival-only) counts one no-advance cycle — the heartbeat handler COUNTS, it never CREDITS, and stores the declared stamp nowhere (the v0.44.19 defect let a now()-stamping responder credit motion and reset the budget at every write, so the cap never tripped for a declarer). Below NoAdvanceHeartbeatCap the response renews and clears the sentinel slot; at the cap it DECLINES (arrival recorded, cycle counted, lease frozen, sentinel kept armed). Motion resets are observer-side only: a movement/busy reconciler renewal, or a claim/persona/stage mint. The heartbeat-orbit signature: climbing count + zero stage advance = a worker satisfying the nudge contract's letter with none of its substance.",
@@ -111,6 +127,10 @@ func LeaseRenewals() *prometheus.CounterVec           { return leaseRenewalsBySo
 func LadderNudgesCounter() prometheus.Counter         { return ladderNudges }
 func LadderWedgesCounter() prometheus.Counter         { return ladderWedges }
 func LadderHeartbeatLapseCounter() prometheus.Counter { return ladderHeartbeatLapse }
+
+// LadderFreshDueMarkGuardCounter exposes the #2128 fresh-due-mark
+// veto's counter for tests and dashboards — the accessor pattern above.
+func LadderFreshDueMarkGuardCounter() prometheus.Counter { return ladderFreshDueMarkGuard }
 
 // HeartbeatNoAdvanceCyclesCounter exposes the no-advance budget's
 // cycle counter for tests and dashboards.

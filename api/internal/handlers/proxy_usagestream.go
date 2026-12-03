@@ -94,6 +94,22 @@ func (h *ProxyHandler) buildUsageStream() *usagestream.Consumer {
 	})
 }
 
+// UsageStreamLaneSeeds returns the production (Resolve, NewClient) pair
+// the #2118 claim-scoped board turn-end lane shares with the busy-gated
+// consumer: ONE pod-resolution seam (agentdEndpoint — resume-safe
+// re-resolution, A7) and ONE client factory (the reference abiclient
+// over the §D1 transport), two lifetimes. App-side wiring only; the
+// lane itself lives in the usagestream package (lane.go).
+func (h *ProxyHandler) UsageStreamLaneSeeds() (usagestream.Resolve, usagestream.NewClient) {
+	resolve := usagestream.Resolve(func(ctx context.Context, workspaceID string) (string, string, error) {
+		return h.agentdEndpoint(ctx, workspaceID)
+	})
+	newClient := usagestream.NewClient(func(baseURL, password string) usagestream.Client {
+		return newUsageStreamClient(baseURL, password)
+	})
+	return resolve, newClient
+}
+
 // SetFrameObserver installs the per-frame activity observer (app.go's
 // board wiring; the liveness index). Safe to call before or after the
 // usagestream singleton exists — the observer is read at frame time.
