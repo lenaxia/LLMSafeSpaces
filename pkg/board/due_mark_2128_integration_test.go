@@ -199,7 +199,7 @@ func (s *BoardSuite) TestPin_2128C_DueMarkOlderThanLagRenewsOnMovement() {
 	require.InDelta(s.T(), before, freshGuardCount(), 0.0001, "the veto did not fire — the mark is outside the window")
 }
 
-func (s *BoardSuite) TestPin_2128D_QuiteFreshMarkStillNudges() {
+func (s *BoardSuite) TestPin_2128D_QuietFreshMarkStillNudges() {
 	_, c := s.seedClaimedTask("2128-quiet-control")
 	assignee := s.parkDueMark(c)
 
