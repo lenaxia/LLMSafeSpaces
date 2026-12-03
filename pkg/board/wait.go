@@ -130,6 +130,26 @@ func isStoryShortID(s string) bool {
 	return true
 }
 
+// composePendingWaitReason is the #2127 auto-stage's wait_reason
+// composer: the coupling knows WHAT the worker is blocked on (the
+// source's per-kind counts), and the waiting surface should say it —
+// "worker session holds an unanswered permission ask" reads; the
+// counts ride the audit event. Both classes name themselves; a
+// stateless truth composes the generic line (never empty — the dress
+// is the visibility).
+func composePendingWaitReason(st PendingInputState) string {
+	switch {
+	case st.PendingPermissions > 0 && st.PendingQuestions > 0:
+		return "worker session holds unanswered permission and question asks (waiting on a human)"
+	case st.PendingPermissions > 0:
+		return "worker session holds an unanswered permission ask (waiting on a human)"
+	case st.PendingQuestions > 0:
+		return "worker session holds an unanswered question ask (waiting on a human)"
+	default:
+		return "worker session holds an unanswered ask (waiting on a human)"
+	}
+}
+
 // composeWaitingOn renders the wire's composed prose (low-level design
 // §2.3): the event-wait's reason bare ("PR 2083 merge"), the user-wait
 // prefixed ("user: runtime bump scope" — the human is the blocker,

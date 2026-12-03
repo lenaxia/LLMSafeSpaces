@@ -436,8 +436,11 @@ type pendingFlag struct {
 	v map[string]bool
 }
 
-func (p *pendingFlag) PendingInput(_ context.Context, assignee string) (board.PendingInputState, error) {
-	return board.PendingInputState{HasPendingInput: p.v[assignee]}, nil
+func (p *pendingFlag) PendingInput(_ context.Context, _ string, assignee string) (board.PendingInputState, error) {
+	if p.v[assignee] {
+		return board.PendingInputState{HasPendingInput: true, PendingPermissions: 1}, nil
+	}
+	return board.PendingInputState{}, nil
 }
 
 func (p *pendingFlag) set(assignee string) {

@@ -188,6 +188,26 @@ type Config struct {
 	// matches no claim and is inert. Default false = the v1 path
 	// verbatim.
 	BoardTurnEndUngated bool
+	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
+	// reports whether a session was spawned as a board worker (the
+	// spawner-minted registry — user chats never are). Nil ⇒ the deny
+	// bound is UNWIRED (degraded pod: today's behavior verbatim, no
+	// invented worker identity). Consulted OUTSIDE the authority lock
+	// (the #2100 registry hydrates from the shared file on mtime
+	// movement — the probe's never-block discipline).
+	BoardWorkers func(sessionID string) bool
+	// PermissionAskBound (#2127) bounds how long an unanswered
+	// PERMISSION ask on a board-worker session may suspend the turn:
+	// past the bound the reconcile pass resolves it DENIED (reply
+	// "reject" through the answer forward) so the turn proceeds — the
+	// worker sees the denial and declares its user-wait, reports, and
+	// ends the turn instead of parking mid-turn forever. Zero or
+	// negative ⇒ PermissionAskBoundDefault (10m). The bound is
+	// permission-scoped by design: questions are the explicit
+	// ask-the-user surface with their own lifecycle, and USER chat
+	// sessions are exempt through BoardWorkers (the inbox
+	// re-presentation owns that class — a human may take hours).
+	PermissionAskBound time.Duration
 }
 
 // BoardTurnEndFacts is the board seam's verdict for one observed turn
@@ -290,6 +310,11 @@ type Authority struct {
 	// answerBudgetExceeded counts budget-expired answer forwards
 	// (#1396; a.mu-guarded, Metrics-exposed).
 	answerBudgetExceeded int64
+	// permissionAskDeniedCum counts #2127 deny-bound resolutions
+	// (permission asks on board-worker sessions resolved DENIED past
+	// the bound, resolve-by-absence races included — every count is a
+	// suspended turn that proceeded; a.mu-guarded, Metrics-exposed).
+	permissionAskDeniedCum int64
 	// #2061/#2064 story 1: the board turn-end publication's counters
 	// and per-session epoch ordinals (a.mu-guarded; Metrics-exposed).
 	// boardTurnEpochs is the EMITTER's 1-based per-session count of
@@ -994,6 +1019,12 @@ type Metrics struct {
 	// DeadlineExceeded path — every count is a would-be 125s hang made
 	// visible and fast.
 	AnswerBudgetExceeded int64
+	// PermissionAskDenied (#2127) is the cumulative count of permission
+	// asks on board-worker sessions resolved DENIED past the
+	// PermissionAskBound (resolve-by-absence races included) — every
+	// count is a turn that was suspended on an unanswered ask and
+	// proceeded instead of parking forever.
+	PermissionAskDenied int64
 	// #2061/#2064 story 1: the board turn-end publication's counters.
 	// BoardTurnEndsPublished counts turn-end events that actually
 	// crossed applyLocked (a cursor-persist drop does not count); the
