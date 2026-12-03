@@ -29,9 +29,8 @@ import (
 // held by a known assignee: user → workspace → project → epic → task →
 // minted claim (deterministic uuids, the wrapup-settle internal-test
 // precedent).
-func seed2128Task(t *testing.T, pool *pgxpool.Pool) (taskID, assignee string) {
+func seed2128Task(ctx context.Context, t *testing.T, pool *pgxpool.Pool) (taskID, assignee string) {
 	t.Helper()
-	ctx := context.Background()
 	const owner = "due-2128-user"
 	const wsID = "66666666-6666-4666-8666-666666666661"
 	const projID = "66666666-6666-4666-8666-666666666662"
@@ -74,9 +73,8 @@ func seed2128Task(t *testing.T, pool *pgxpool.Pool) (taskID, assignee string) {
 // applyRenewFor builds the primitive's inputs: a victim carrying the
 // row's live facts (the sweep's own scan shape) and a service armed
 // with the requested lag.
-func applyRenewFor(t *testing.T, pool *pgxpool.Pool, taskID string, lag time.Duration) (landed bool) {
+func applyRenewFor(ctx context.Context, t *testing.T, pool *pgxpool.Pool, taskID string, lag time.Duration) (landed bool) {
 	t.Helper()
-	ctx := context.Background()
 	svc := NewService(pool, EngineConfig{
 		AttemptsCap:             3,
 		LeaseDuration:           10 * time.Minute,
@@ -117,8 +115,8 @@ func TestPin_2128E_ApplyRenewTxBeltRefusesFreshDueMark(t *testing.T) {
 	const lag = 2 * time.Second
 
 	t.Run("fresh due-mark is refused", func(t *testing.T) {
-		taskID, _ := seed2128Task(t, pool)
-		landed := applyRenewFor(t, pool, taskID, lag)
+		taskID, _ := seed2128Task(ctx, t, pool)
+		landed := applyRenewFor(ctx, t, pool, taskID, lag)
 		assert.False(t, landed, "the belt refuses: a due-mark younger than the observation lag cannot be renewed")
 		var due bool
 		require.NoError(t, pool.QueryRow(ctx,
@@ -127,11 +125,11 @@ func TestPin_2128E_ApplyRenewTxBeltRefusesFreshDueMark(t *testing.T) {
 	})
 
 	t.Run("aged due-mark renews", func(t *testing.T) {
-		taskID, _ := seed2128Task(t, pool)
+		taskID, _ := seed2128Task(ctx, t, pool)
 		_, err := pool.Exec(ctx,
 			`UPDATE tasks SET lease_expires_at = now() - interval '3 seconds' WHERE id=$1`, taskID)
 		require.NoError(t, err)
-		landed := applyRenewFor(t, pool, taskID, lag)
+		landed := applyRenewFor(ctx, t, pool, taskID, lag)
 		assert.True(t, landed, "past the lag the belt passes — the ordinary movement renewal")
 		var armed bool
 		require.NoError(t, pool.QueryRow(ctx,
@@ -140,20 +138,20 @@ func TestPin_2128E_ApplyRenewTxBeltRefusesFreshDueMark(t *testing.T) {
 	})
 
 	t.Run("live sentinel is exempt", func(t *testing.T) {
-		taskID, _ := seed2128Task(t, pool)
+		taskID, _ := seed2128Task(ctx, t, pool)
 		// The nudge arm's shape: sentinel armed at the measure window's
 		// start (nudged_at=now, lease=now()) — a reaction renewal of a
 		// sentinel-carrying row is the arms' designed class, fresh or not.
 		_, err := pool.Exec(ctx, `
 			UPDATE tasks SET nudge_id='sentinel-live', nudged_at=now(), lease_expires_at=now() WHERE id=$1`, taskID)
 		require.NoError(t, err)
-		landed := applyRenewFor(t, pool, taskID, lag)
+		landed := applyRenewFor(ctx, t, pool, taskID, lag)
 		assert.True(t, landed, "a sentinel-carrying row renews through the belt (the NOT(...) arm's nudge_id exemption)")
 	})
 
 	t.Run("lag zero is byte-identical to pre-fix", func(t *testing.T) {
-		taskID, _ := seed2128Task(t, pool)
-		landed := applyRenewFor(t, pool, taskID, 0)
+		taskID, _ := seed2128Task(ctx, t, pool)
+		landed := applyRenewFor(ctx, t, pool, taskID, 0)
 		assert.True(t, landed, "guard disabled: the renewal lands exactly as pre-#2128")
 		var armed bool
 		require.NoError(t, pool.QueryRow(ctx,
