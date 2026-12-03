@@ -180,3 +180,20 @@ the production frame shape — the tool-call frame carries `Part.Type=TOOL`).
   lost to a git-layer rollback on the branch — the remediation was
   re-applied on ad52fe23e verbatim; round 2 re-verified on the
   re-applied head.)
+
+- **Round 2** (reviewed at ad52fe23e, CHANGES_REQUESTED): one blocking
+  finding — test-integrity: the pins had NO CI lane (ci.yml's -short
+  job runs no Postgres, so the harness skips them; the only PG lane —
+  secrets-integration.yml — filtered its api/internal/app step to the
+  #1959c phrase-bounce pins only). The reviewer independently
+  hand-verified all four pins pass against a disposable PG 16 (bounded
+  execution evidence), and re-adjudicated the interpretation note
+  ("the PR's TOOL-only reading is correct"). REMEDIATED: a dedicated
+  lane step runs the WHOLE lease-liveness family with -race
+  (`TestPin_2130|TestPinLeaseLiveness|TestIntegrationLeaseLiveness`,
+  no build tag — the pins are PG-gated only), and the lane's
+  changes-gate now matches `^api/internal/app/` (previously absent —
+  app-touching PRs skipped the lane entirely). The two round-1
+  advisories were already remediated on the r1 head (re-applied after
+  a git-layer rollback ate the first remediation commit; the reviewer
+  reviewed the pre-remediation head, hence "still-open" statuses).
