@@ -1,0 +1,54 @@
+# Lease ladder v3 design — sensor consolidation (tsk-leisure-vocalist-folds)
+
+## Scope
+
+Design lane only (no product code): the v3 lease-ladder design (G1–G4, the 16-row stress matrix,
+the sensor failure-mode table, the agentd presence publisher, the evolve-vs-rebuild ruling), the
+red-team report, and the filings (issue cross-links, implementation-story plan).
+
+## What was done
+
+- Surveyed the live ladder end-to-end against `eb784d6f1` (post-#2130/#2129 main):
+  `pkg/board/reconciler.go` (the RC1 decision loop, applyRenewTx, deliverLadderNudges),
+  `pkg/board/liveness.go` (the seam contract), `api/internal/app/board_liveness.go` (the three
+  evidence legs, the hub, #2130 reaction class), `board_busy_source.go`, `pkg/board/stage.go`
+  (the heartbeat handler), the agentd folds (`sessionstate/authority.go`, `pi_board_turnend.go`,
+  `board_transport_v2.go`), the flags (`PresenceV2`, `boardTransportV2`), and the specs
+  (`seamless-lease-design.md`, `lease-evidence-core-{high,low}-level-design.md`).
+- Root-evidence review: the v0.44.20 post-deploy probe report (the response channel's PASS chain
+  vs the sensor-side live failures) plus issues #1847, #1906, #1974, #2043, #2044, #2047, #2121,
+  #2124, #2127, #2128, #2129, #2130, #2131, #2132, #2133.
+- Wrote `design/0073_2026-12-03_lease-ladder-v3.md`: G1's four authority classes (R1–R4) with
+  bounds; G2's advisory demotion table; G3's `session_presence` publisher (states, freshness,
+  ceilings, the ask deny bound, the channel heartbeat, store-native ordinals); G4's arm rulings
+  (the charter eight + the surrounding machinery — busy-renew/cap DELETE, #2044 KEEP, #2043
+  re-key/re-scope, #2128 DEMOTE-to-belt, reaction re-source, R3 re-nudge DELETE, no-evidence and
+  dead-evidence KEEP, baselines/cursors DELETE); the 16-row stress matrix with the
+  detection-latency budget; the sensor failure-mode table; the publisher stress-test; the
+  evolve-vs-rebuild ruling (EVOLVE, with the rebuild trigger stated); the flag-gated rollout.
+- Red-team pass (fresh-context adversarial reviewer) → `design/0074_...red-team.md`; findings
+  folded back into 0073 before the review loop closed.
+- Filings: issue comments cross-linking the design on #1847, #1906, #2132; the
+  implementation-story plan filed as a new board epic after adversarial review passed.
+
+## Rejected alternatives (with reasons)
+
+- **Rebuild the decision graph clean-sheet**: ruled out by the criteria table (§10 of the
+  design) — the publisher is common to both paths, the pin suite is the regression asset, and
+  every red-team answer was a bound or a rule, not a restructure. Trigger for reversal recorded.
+- **Heartbeat-only renewal (no R4)**: false-wedges the mid-long-tool worker — the 2026-10-29
+  live-fire, restated as the design's critical constraint and answered by the freshness-bounded
+  deferral.
+- **Presence on the workspace event bus**: rejected by the #2118 lesson — evidence must not ride
+  a conditionally-open gate; the store is the channel (lease-evidence-core §2's ruling).
+- **Keep the busy cap as the mid-turn bound**: the #2132 field run proved the derived map latches
+  stale-true; the freshness bound + ceiling replaces the counter composition with one knob.
+- **Shorten LeaseDuration for detection latency**: superseded by the measure-window decouple +
+  the R1 response-quantum rule (the motionless-responder orbit compresses to ~35m without
+  touching the lease's other duties — lease-evidence-core §3/§6 arithmetic extended).
+
+## Evidence
+
+- Field run: `reports/evidence/tsk-spherical-factory-generates/post-deploy-ladder-probes-v0.44.20.md`
+- Design: `design/0073_2026-12-03_lease-ladder-v3.md`; red team: `design/0074_2026-12-03_lease-ladder-v3-red-team.md`
+- This lane's board row: tsk-leisure-vocalist-folds (claim 0e4e9661…)
