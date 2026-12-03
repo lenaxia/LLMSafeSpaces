@@ -55,6 +55,15 @@ import (
 // redundant due-mark, idempotent by the write's own already-due
 // predicate.
 
+// The #2118 additions: (a) every ACCEPTED fold invalidates the
+// usagestream gate's derived-busy latch for the session under BOTH
+// identity keys (the folded turn-end is the authoritative "turn over" —
+// the latch must not outlive the turn; the next busy-flip consult
+// re-arms it, one-shot never a ban); (b) the fold stamps are tracked
+// per (workspace, ref) so the health line can answer per CLAIM (#2100
+// §7 T2 / #2118 AC4): one session's fold no longer clears another
+// claim's stall signal.
+
 // boardDueMarksDropped counts events the consumer dropped at the queue
 // (overflow — the fold must never block). The expvar posture of
 // boardLivenessDegraded: process-visible on /debug/vars.
@@ -83,6 +92,12 @@ const (
 	// unbounded). FIFO eviction; see the file header for the safety
 	// argument.
 	boardTurnEndEpochEntries = 8192
+	// boardTurnEndFoldEntries bounds the per-(workspace, ref) fold
+	// stamp map (the claim-scoped health source, #2118 AC4) — the same
+	// posture as the watermark: FIFO eviction, an evicted key answers
+	// "never folded" until its next fold re-baselines (one gratuitous
+	// stale-claim render, visibility only, never a verdict).
+	boardTurnEndFoldEntries = 8192
 )
 
 // boardTurnEndSink receives the dispatch (production:
@@ -99,14 +114,22 @@ type boardTurnEndConsumer struct {
 	logger *logger.Logger
 	hub    *boardLivenessHub
 	ch     chan board.TurnEndDueMark
-	// lastFoldNano is the last accepted fold's stamp (unix nanos; 0 =
-	// never) — the health assembly's event_channel input.
-	lastFoldNano atomic.Int64
+	// clearBusy is the #2118 AC3 seam: every ACCEPTED fold invalidates
+	// the usagestream gate's derived-busy latch for the session (nil in
+	// unit tests — inert). Late-bound (SetBusyLatchClear) so the
+	// construction order stays free (the gate singleton builds lazily).
+	clearBusy func(workspaceID, sessionID string)
 
-	mu      sync.Mutex
-	epochs  map[string]uint64 // canonical session key → last dispatched epoch
-	evict   []string          // FIFO basis for the cap
-	dropped atomic.Bool       // overflow latched for one warn (loud-once posture); atomic — written by the fold goroutine, reset by the drain (review r1: the plain bool was a data race)
+	mu     sync.Mutex
+	epochs map[string]uint64 // canonical session key → last dispatched epoch
+	evict  []string          // FIFO basis for the cap
+	// folds stamps the last accepted fold per (workspace, ref) under
+	// BOTH identity keys the frame carried (#2118 AC4): the
+	// claim-scoped health source's answer, never a process-global
+	// stamp — one session's fold cannot clear another claim's signal.
+	folds     map[string]time.Time
+	foldEvict []string
+	dropped   atomic.Bool // overflow latched for one warn (loud-once posture); atomic — written by the fold goroutine, reset by the drain (review r1: the plain bool was a data race)
 }
 
 func newBoardTurnEndConsumer(sink boardTurnEndSink, logger *logger.Logger, hub *boardLivenessHub) *boardTurnEndConsumer {
@@ -121,18 +144,41 @@ func newBoardTurnEndConsumer(sink boardTurnEndSink, logger *logger.Logger, hub *
 		hub:    hub,
 		ch:     make(chan board.TurnEndDueMark, boardTurnEndQueueDepth),
 		epochs: map[string]uint64{},
+		folds:  map[string]time.Time{},
 	}
 }
 
-// lastFoldAt renders the last accepted fold's time (zero = never
-// folded) — wired into the board service's health source at app
-// assembly (SetTurnEndFoldSource).
-func (c *boardTurnEndConsumer) lastFoldAt() time.Time {
-	ns := c.lastFoldNano.Load()
-	if ns == 0 {
-		return time.Time{}
+// SetBusyLatchClear wires the #2118 AC3 seam (app.go, once — the
+// usagestream singleton's ClearDerivedBusy; nil-unwired stays inert).
+func (c *boardTurnEndConsumer) SetBusyLatchClear(fn func(workspaceID, sessionID string)) {
+	c.mu.Lock()
+	c.clearBusy = fn
+	c.mu.Unlock()
+}
+
+// lastFoldFor answers the last accepted fold's time for ONE claim's
+// identity keys (#2118 AC4): the freshest stamp under any (workspace,
+// ref) pair the claim's assignee carries — the claim-scoped health
+// source wired at app assembly (SetTurnEndFoldSource). ok=false means
+// the claim's channel never folded (the honest "stale" input —
+// visibility, never a verdict).
+func (c *boardTurnEndConsumer) lastFoldFor(workspaceID string, refs []string) (time.Time, bool) {
+	if workspaceID == "" || len(refs) == 0 {
+		return time.Time{}, false
 	}
-	return time.Unix(0, ns).UTC()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var best time.Time
+	found := false
+	for _, r := range refs {
+		if r == "" {
+			continue
+		}
+		if t, ok := c.folds[workspaceID+"|"+r]; ok && (!found || t.After(best)) {
+			best, found = t, true
+		}
+	}
+	return best, found
 }
 
 // ObserveFrame is the usagestream OnFrame observer (the composite's
@@ -174,7 +220,33 @@ func (c *boardTurnEndConsumer) ObserveFrame(workspaceID string, evt *abiv1.Event
 		delete(c.epochs, c.evict[0])
 		c.evict = c.evict[1:]
 	}
+	clearBusy := c.clearBusy
+	// The claim-scoped fold stamps (#2118 AC4): BOTH identity keys the
+	// frame carried — a claim holding either form must find its stamp.
+	nowUTC := time.Now().UTC()
+	for _, ref := range refs {
+		foldKey := workspaceID + "|" + ref
+		if _, ok := c.folds[foldKey]; !ok {
+			c.foldEvict = append(c.foldEvict, foldKey)
+		}
+		c.folds[foldKey] = nowUTC
+	}
+	for len(c.foldEvict) > boardTurnEndFoldEntries {
+		delete(c.folds, c.foldEvict[0])
+		c.foldEvict = c.foldEvict[1:]
+	}
 	c.mu.Unlock()
+
+	// #2118 AC3: the accepted fold is the authoritative "turn over" —
+	// drop the usagestream gate's derived-busy latch for the session
+	// under BOTH identity keys (the next busy-flip consult re-arms it;
+	// a no-gate workspace is a no-op). Outside the map lock (the seam
+	// takes the gate's own).
+	if clearBusy != nil {
+		for _, ref := range refs {
+			clearBusy(workspaceID, ref)
+		}
+	}
 
 	// The channel's heartbeat ticks at ACCEPTANCE (post-watermark):
 	// dropped-at-the-queue events still count as folded (the channel
@@ -194,7 +266,6 @@ func (c *boardTurnEndConsumer) ObserveFrame(workspaceID string, evt *abiv1.Event
 		TurnStartedAt: turnStart,
 		ObservedAt:    time.Now().UTC(),
 	}
-	c.lastFoldNano.Store(e.ObservedAt.UnixNano())
 	select {
 	case c.ch <- e:
 	default:

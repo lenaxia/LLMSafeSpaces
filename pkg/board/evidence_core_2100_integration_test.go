@@ -361,7 +361,10 @@ func (s *BoardSuite) TestPin_2100_HealthEventChannelLine() {
 	require.Nil(s.T(), h.EventChannel, "unwired source ⇒ no event_channel line")
 
 	svc2 := board.NewService(s.pool, s.cfg, board.WithLivenessSource(&fakeLiveness{}))
-	stale := func() time.Time { return time.Now().UTC().Add(-20 * time.Minute) }
+	// #2118 AC4: the source is CLAIM-SCOPED (per workspace+refs). A
+	// never-folding claim and a stale-folding claim are both rendered
+	// below; this stub answers stale for every key.
+	stale := func(string, []string) (time.Time, bool) { return time.Now().UTC().Add(-20 * time.Minute), true }
 	svc2.SetTurnEndFoldSource(stale)
 
 	// The task claims exist but under the SUITE's user; scope via the
@@ -379,7 +382,7 @@ func (s *BoardSuite) TestPin_2100_HealthEventChannelLine() {
 	require.GreaterOrEqual(s.T(), h2.EventChannel.LastFoldAgeSeconds, float64(1190),
 		"the stale age renders in seconds")
 
-	fresh := func() time.Time { return time.Now().UTC() }
+	fresh := func(string, []string) (time.Time, bool) { return time.Now().UTC(), true }
 	svc2.SetTurnEndFoldSource(fresh)
 	h3, err := svc2.BoardHealthInWorkspace(context.Background(), wsID)
 	require.NoError(s.T(), err)

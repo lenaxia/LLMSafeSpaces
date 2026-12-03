@@ -396,15 +396,25 @@ type Health struct {
 	EventChannel *HealthEventChannel `json:"event_channel,omitempty"`
 }
 
-// HealthEventChannel is the event_channel health line: one row, three
-// facts. Degraded is true exactly when claims are active AND the last
-// turn-end fold is older than boardEventChannelStaleAfter — the
-// comparison #2100 lacked (claims existed, events folded 0, nothing
-// compared them, so the dead due-mark path stayed invisible for days).
+// HealthEventChannel is the event_channel health line. Degraded is
+// true exactly when SOME live claim's channel is stale — no fold in
+// boardEventChannelStaleAfter, or never folded (#2118 AC4: the
+// claim-scoped comparison; pre-fix any session's fold anywhere cleared
+// every claim's stall signal). LastFoldAgeSeconds renders the age of
+// the FRESHEST claim fold (never-folded ⇒ the zero-time age —
+// deliberately enormous, the honest "never").
 type HealthEventChannel struct {
 	LastFoldAgeSeconds float64 `json:"last_fold_age_seconds"`
 	ClaimsActive       int     `json:"claims_active"`
 	Degraded           bool    `json:"degraded"`
+	// StaleClaims counts live claims whose channel has not folded a
+	// turn-end within boardEventChannelStaleAfter, or ever (#2118
+	// AC4). Degraded is exactly StaleClaims > 0.
+	StaleClaims int `json:"stale_claims"`
+	// ClaimsUnattributed counts live claims carrying no assignee key
+	// to query the channel by (a transient mint-window shape —
+	// reported, never itself a degraded verdict).
+	ClaimsUnattributed int `json:"claims_unattributed"`
 }
 
 // HealthAckWait is one epic awaiting the human's wrap-up ack.
