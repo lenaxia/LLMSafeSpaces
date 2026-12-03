@@ -167,6 +167,10 @@ spec:
             # <=0 to 10m).
             - name: LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW
               value: {{ dig "nudgeMeasureWindowSeconds" 600 .Values.board | quote }}
+            # #2128: the fresh-due-mark guard's trailing-frame lag bound
+            # (ms; <=0 disables the guard — pre-#2128 behavior).
+            - name: LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS
+              value: {{ dig "dueMarkObservationLagMs" 1000 .Values.board | quote }}
             # #2100: the store-native evidence transport's engine-side
             # kill-switch (the agentd half reads the same env).
             - name: LLMSAFESPACES_BOARD_PRESENCEV2

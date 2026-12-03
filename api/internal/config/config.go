@@ -346,6 +346,21 @@ type Config struct {
 		// engine honors any positive value so integration pins can run
 		// sub-floor windows — the 200ms LeaseDuration precedent).
 		NudgeMeasureWindowSeconds int `mapstructure:"nudgeMeasureWindowSeconds"`
+		// #2128 fresh-due-mark guard: the observation plane's
+		// trailing-frame lag bound in MILLISECONDS (DueMarkObservationLag
+		// on the board engine config). A lease-due, sentinel-less row
+		// whose due-mark stamp is younger than this may NOT renew on
+		// movement/busy observation evidence — inside the window that
+		// evidence can be the parking turn's own trailing frames (probe
+		// B on v0.44.20: park 05:23:13.2 → due-mark 05:23:13.5 → sweep
+		// renewed 05:23:13.887, +45m, no nudge), so the row takes the
+		// quiet arms and the park's nudge lands within one measure
+		// window. Default 1000 (the measured ~1s observation lag); the
+		// engine treats <=0 as DISABLED (pre-#2128 behavior verbatim —
+		// the rollback lever). Sub-second on purpose: the window bounds
+		// a sub-second masking seam, so the knob is ms-grained unlike
+		// the seconds-class lease knobs.
+		DueMarkObservationLagMs int `mapstructure:"dueMarkObservationLagMs"`
 		// PresenceV2 arms the store-native evidence transport (#2100,
 		// design Phase 2): ungated turn-end emission + store-side
 		// advance derivation — the file-artifact class stops being
@@ -528,6 +543,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.noAdvanceHeartbeatCap", 3)
 	// #2100: the nudge measurement window — default 10m.
 	v.SetDefault("board.nudgeMeasureWindowSeconds", 600)
+	v.SetDefault("board.dueMarkObservationLagMs", 1000)
 	v.SetDefault("board.presenceV2", true)
 	v.SetDefault("board.throttleBackoffSeconds", 300)
 	// #1813: failed-attempt auto-return-to-ready BASE backoff (doubling
@@ -983,6 +999,9 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW"); ok {
 		config.Board.NudgeMeasureWindowSeconds = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS"); ok {
+		config.Board.DueMarkObservationLagMs = n
 	}
 	if v, ok := envBool("LLMSAFESPACES_BOARD_PRESENCEV2"); ok {
 		config.Board.PresenceV2 = v

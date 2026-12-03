@@ -595,6 +595,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS", "43")
 	t.Setenv("LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP", "7")
 	t.Setenv("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW", "450")
+	t.Setenv("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS", "250")
 	t.Setenv("LLMSAFESPACES_BOARD_PRESENCEV2", "false")
 	t.Setenv("LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS", "77")
 	t.Setenv("LLMSAFESPACES_BOARD_FAILUREBACKOFFSECONDS", "120")
@@ -616,6 +617,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
 		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
 		PresenceV2                bool `mapstructure:"presenceV2"`
 		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
 		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
@@ -643,7 +645,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	if cfg.Board.Enabled != false || cfg.Board.AttemptsCap != 5 || cfg.Board.LeaseSeconds != 42 ||
 		cfg.Board.HeartbeatLapseSeconds != 43 ||
 		cfg.Board.NoAdvanceHeartbeatCap != 7 ||
-		cfg.Board.NudgeMeasureWindowSeconds != 450 || cfg.Board.PresenceV2 != false ||
+		cfg.Board.NudgeMeasureWindowSeconds != 450 || cfg.Board.DueMarkObservationLagMs != 250 || cfg.Board.PresenceV2 != false ||
 		cfg.Board.ThrottleBackoffSeconds != 77 || cfg.Board.FailureBackoffSeconds != 120 || cfg.Board.DRRQuantum != 2 || cfg.Board.SweepSeconds != 15 ||
 		cfg.Board.UserClaimCap != 12 || cfg.Board.GlobalClaimCap != 96 ||
 		cfg.Board.MaxEdgesPerNode != 20 || cfg.Board.MaxNodesPerEpic != 80 ||
@@ -693,6 +695,7 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
 		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
 		PresenceV2                bool `mapstructure:"presenceV2"`
 		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
 		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
