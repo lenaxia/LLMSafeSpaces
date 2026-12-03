@@ -26,10 +26,23 @@ red-team report, and the filings (issue cross-links, implementation-story plan).
   dead-evidence KEEP, baselines/cursors DELETE); the 16-row stress matrix with the
   detection-latency budget; the sensor failure-mode table; the publisher stress-test; the
   evolve-vs-rebuild ruling (EVOLVE, with the rebuild trigger stated); the flag-gated rollout.
-- Red-team pass (fresh-context adversarial reviewer) → `design/0074_...red-team.md`; findings
-  folded back into 0073 before the review loop closed.
+- Red-team pass (fresh-context adversarial reviewer session `velvet-brochure-mows`, findings at
+  `reports/evidence/tsk-leisure-vocalist-folds/red-team-findings-v1.md`): first-draft verdict
+  **FAIL** — 9 findings (F1 stale-freeze escalation undefined, F2 G1 falsified by lifecycle
+  writes + the unbounded ask loop — both BLOCKER; F3 pi-harness anchoring false, F4
+  wedge-on-tool-answer, F5 freshness vs frozen-cell, F6 two values for one knob, F7 gameable
+  advance clock, F8 migration-seam false-wedge, F9 uncounted reaction orbit). All nine folded
+  back into 0073 as one-rule amendments; the closure pass returned **CONFIRMATION VERDICT:
+  PASS** (all findings closed, no new blockers) with four new-attack notes, also folded
+  (row-2 terminal reconciled to stuck_turn, the due-mark harness-class filter, the
+  escalation-backlog board_health pin, the soak false-positive metric). The report of record
+  is `design/0074_2026-12-03_lease-ladder-v3-red-team.md`.
 - Filings: issue comments cross-linking the design on #1847, #1906, #2132; the
-  implementation-story plan filed as a new board epic after adversarial review passed.
+  implementation-story plan filed after the adversarial review passed — epic
+  **epc-vibrant-garden-invokes** (project "Agent DX: reference patterns"): tsk-obscure-finch-wounds
+  (publisher) → tsk-ethereal-frontier-hauls (engine consult) → tsk-distant-balcony-tints
+  (demotions) → tsk-pristine-mosaic-puzzles (soak/flip), tsk-cozy-javelin-waits (pi journal,
+  gated) — each carrying its design section and its born-red pin suite.
 
 ## Rejected alternatives (with reasons)
 
