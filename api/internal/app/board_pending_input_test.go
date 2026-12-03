@@ -134,4 +134,4 @@ func TestBoardPendingInputSource_NoMatchingAskIsEmpty(t *testing.T) {
 // TestBoardPendingInputSource_SatisfiesTheSeam: compile-level — the
 // production source is a board.PendingInputSource (the reconciler
 // consumes the interface, the app wires the closure).
-var _ board.PendingInputSource = (boardPendingInputSource)(nil)
+var _ board.PendingInputSource = boardPendingInputSource{}
