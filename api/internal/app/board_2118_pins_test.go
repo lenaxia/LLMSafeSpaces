@@ -329,17 +329,12 @@ func TestPin_2118_Hole_NoLaneMeansNoDueMark(t *testing.T) {
 
 	// A bounded window — generous against the rig's 1s sweep cadence —
 	// in which the due-mark demonstrably never lands.
-	bound := time.After(700 * time.Millisecond)
-	for {
+	bound := time.Now().Add(700 * time.Millisecond)
+	for time.Now().Before(bound) {
 		if r.leaseDue(t) {
 			t.Fatal("the due-mark landed without the lane — the rig no longer models the hole")
 		}
-		select {
-		case <-bound:
-		case <-time.After(20 * time.Millisecond):
-			continue
-		}
-		break
+		time.Sleep(20 * time.Millisecond)
 	}
 	assert.False(t, r.leaseDue(t), "the lease stays armed: the closed-gate turn-end accelerated nothing (main's shape)")
 	assert.Equal(t, before, boardTurnEndsFolded.Value(), "nothing folded — the channel never saw the event")
@@ -492,4 +487,88 @@ func TestPin_2118_HealthEventChannelIsClaimScoped(t *testing.T) {
 	require.NotNil(t, h2.EventChannel)
 	assert.False(t, h2.EventChannel.Degraded, "both claims' channels fresh ⇒ healthy")
 	assert.Zero(t, h2.EventChannel.StaleClaims)
+}
+
+// TestPin_2118_ClaimSetSkipsSuspendedWorkspaces — the claim-set
+// closure's Suspending/Suspended skip (review r1): a torn-down-or-
+// tearing pod must not hold a lane (resolve-fail-retry against a pod
+// that will not come back until resume); the skip is the watcher's
+// phase cache through the newBoardSuspendSource posture — nil/unseen
+// is NEVER suspended (the honest default).
+func TestPin_2118_ClaimSetSkipsSuspendedWorkspaces(t *testing.T) {
+	pool := livenessPool(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, `
+		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, tasks, epics, projects
+		CASCADE
+	`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO users (id, username, email, password_hash, active, role)
+		VALUES ('pin-2118s-user', 'pin-2118s-user', 'p2118s@example.com', 'hash', true, 'user')
+		ON CONFLICT (id) DO NOTHING
+	`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO board_config_defaults (user_id, key, value)
+		VALUES ('pin-2118s-user', 'stagePersonas', '{}'::jsonb)
+		ON CONFLICT (user_id, key) DO NOTHING
+	`)
+	require.NoError(t, err)
+
+	hub := newBoardLivenessHub(pool)
+	cfg := board.EngineConfig{
+		AttemptsCap: 3, LeaseDuration: time.Hour, SweepInterval: time.Second,
+		ThrottleBackoff: time.Hour, FailureBackoff: 500 * time.Millisecond, DRRQuantum: 1,
+	}
+	svc := board.NewService(pool, cfg, board.WithLivenessSource(hub))
+	owner := board.Actor{Kind: board.ActorUser, UserID: "pin-2118s-user", Surface: board.SurfaceREST}
+
+	var workspaces []string
+	for _, name := range []string{"suspended", "active"} {
+		ws := uuid.New().String()
+		_, err := pool.Exec(ctx, `
+			INSERT INTO workspaces (id, user_id, name, namespace, created_at, updated_at)
+			VALUES ($1::uuid, 'pin-2118s-user', $2, 'default', now(), now())`, ws, "ws-"+ws[:8])
+		require.NoError(t, err)
+		p, err := svc.CreateProject(ctx, owner, board.ProjectInput{
+			Name: "proj-" + name, TargetWorkspaceID: ws, WorkerSlots: 2, Tags: []string{},
+		}, "")
+		require.NoError(t, err)
+		e, err := svc.CreateEpic(ctx, owner, p.ID, "", board.EpicInput{Title: "ep", Outcome: "ship"}, "")
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `UPDATE epics SET status='active' WHERE id=$1`, e.ID)
+		require.NoError(t, err)
+		task, err := svc.CreateTask(ctx, owner, e.ID, "", board.TaskInput{
+			Title: name, Description: "charter", Tags: []string{},
+			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}},
+		}, "")
+		require.NoError(t, err)
+		c, err := svc.ClaimNext(ctx, "worker-2118s-"+name, ws)
+		require.NoError(t, err)
+		require.Equal(t, task.ID, c.TaskID)
+		_, err = pool.Exec(ctx, `UPDATE tasks SET assignee_session=$2 WHERE id=$1`, task.ID, "ses_2118s_"+name)
+		require.NoError(t, err)
+		workspaces = append(workspaces, ws)
+	}
+	suspendedWS, activeWS := workspaces[0], workspaces[1]
+
+	// The phase cache says the FIRST workspace is Suspending: the
+	// closure must skip it and keep the active one.
+	claimSet := boardClaimWorkspaces(pool, func() map[string]string {
+		return map[string]string{suspendedWS: "Suspending", activeWS: "Active"}
+	})
+	got, err := claimSet(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{activeWS}, got,
+		"a Suspending workspace is skipped (no resolve-retry lane against a tearing-down pod); the active claim workspace is held")
+
+	// A stale/empty cache (watcher down, fresh replica) is the honest
+	// default: NOTHING is suspended, both claim workspaces held (the
+	// resolve retry loop owns a mid-flight suspension).
+	nilSet := boardClaimWorkspaces(pool, nil)
+	got, err = nilSet(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{suspendedWS, activeWS}, got,
+		"nil phase cache ⇒ nothing skipped — unseen is never suspended")
 }

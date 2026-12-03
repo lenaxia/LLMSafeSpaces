@@ -130,12 +130,6 @@ func newLaneHarness(t *testing.T, interval time.Duration) *laneTestHarness {
 	return h
 }
 
-func (h *laneTestHarness) observedCount() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.observed)
-}
-
 // TestLane_HoldsSubscriptionForClaimSet — the lifecycle: a workspace
 // entering the claim set gets a lane (one client, held), a workspace
 // leaving it is torn down, and a claim-set QUERY failure holds the
@@ -296,4 +290,94 @@ func TestClearDerivedBusyInvalidatesTheLatch(t *testing.T) {
 	// A no-gate workspace is inert (nothing latched, no panic).
 	c.ClearDerivedBusy("ws-nogate", "ses_other")
 	c.Close("ws1")
+}
+
+// TestLane_ClientReusedAcrossStreamRetries — the fix's central
+// invariant (review r1): the lane must keep the SAME client across
+// stream retries while the endpoint is stable — the client holds the
+// persisted fold, so a retry that rebuilt it would reconnect
+// snapshot-first and widen the #2118 loss window to EVERY reconnect.
+// One stream failure, then a live retry: NewClient fires exactly once
+// and both Stream calls ride the same instance.
+func TestLane_ClientReusedAcrossStreamRetries(t *testing.T) {
+	inner := &laneFakeClient{connected: make(chan struct{}, 8)}
+	// failOnce: the FIRST Stream call dies on its own (the
+	// stream-error reconnect path); every later call delegates to the
+	// inner fake (a live connection).
+	failOnce := &failOnceClient{inner: inner}
+
+	var mu sync.Mutex
+	newClients := 0
+	lane := NewLane(LaneConfig{
+		Resolve: func(_ context.Context, _ string) (string, string, error) {
+			return "http://pod:4097", "pw", nil
+		},
+		NewClient: func(_, _ string) Client {
+			mu.Lock()
+			defer mu.Unlock()
+			newClients++
+			return failOnce
+		},
+		Workspaces: func(_ context.Context) ([]string, error) {
+			return []string{"ws-retry"}, nil
+		},
+		OnFrame:  func(string, *abiv1.Event) {},
+		Interval: 15 * time.Millisecond,
+		Retry:    5 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go lane.Run(ctx)
+
+	// The reconnect path driven: one failed stream, then a live one.
+	require.Eventually(t, func() bool { return failOnce.streams() >= 2 && failOnce.failures() == 1 }, 5*time.Second, 5*time.Millisecond,
+		"one failed stream then a live retry (the retry loop traversed)")
+	mu.Lock()
+	clients := newClients
+	mu.Unlock()
+	require.Equal(t, 1, clients,
+		"the client is built ONCE for the claim's lifetime — the retry reuses it (the fold+cursor survive, never snapshot-first)")
+	require.True(t, lane.Has("ws-retry"), "the lane survives the stream failure (the claim still holds)")
+}
+
+// failOnceClient lets the FIRST Stream call fail on its own (the
+// stream-error reconnect path) and delegates the rest to the inner
+// fake (a live connection).
+type failOnceClient struct {
+	inner *laneFakeClient
+	mu    sync.Mutex
+	done  bool
+	n     int
+	fails int
+}
+
+func (f *failOnceClient) streams() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n
+}
+
+func (f *failOnceClient) failures() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fails
+}
+
+func (f *failOnceClient) Stream(ctx context.Context, onUpdate func(*abiclient.SessionState), opts ...abiclient.StreamOption) error {
+	f.mu.Lock()
+	f.n++
+	first := !f.done
+	f.done = true
+	f.mu.Unlock()
+	if first {
+		f.mu.Lock()
+		f.fails++
+		f.mu.Unlock()
+		return errors.New("connection reset mid-turn")
+	}
+	return f.inner.Stream(ctx, onUpdate, opts...)
+}
+
+func (f *failOnceClient) GetSnapshot(ctx context.Context, sessionID string) (*abiv1.SessionSnapshot, error) {
+	return f.inner.GetSnapshot(ctx, sessionID)
 }
