@@ -120,7 +120,7 @@ func TestPin_2130A_TurnStartAloneIsNotReaction(t *testing.T) {
 	// Baseline the cursor (first observation).
 	_ = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: raw}}})
 
-	hub.markNudge("nudge-2130-a", raw)
+	hub.markNudge("nudge-2130-a")
 
 	// The silent turn: every frame it emits, then the count bumps the
 	// platform's own delivery and the assistant message landing write.
@@ -135,7 +135,7 @@ func TestPin_2130A_TurnStartAloneIsNotReaction(t *testing.T) {
 		"BORN-RED (#2130): turn-start/parts frames after the sentinel are not reaction — the auto-started turn is the harness answering itself, not the worker")
 
 	// The contrast: a real tool call after the sentinel IS the reaction.
-	hub.markNudge("nudge-2130-a2", raw)
+	hub.markNudge("nudge-2130-a2")
 	toolCallFrames(hub, ws, raw)
 	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: raw, NudgeID: "nudge-2130-a2"},
@@ -186,7 +186,7 @@ func TestPin_2130B_EpisodeMovementIsReactionClass(t *testing.T) {
 		"no episode: worker-class frames are movement exactly as before (#2042/#2100 regression guard)")
 
 	// And inside an episode a REAL tool call still moves the row.
-	hub.markNudge("nudge-2130-b", raw)
+	hub.markNudge("nudge-2130-b")
 	toolCallFrames(hub, ws, raw)
 	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: raw, NudgeID: "nudge-2130-b"},

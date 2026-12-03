@@ -252,7 +252,7 @@ func TestIntegrationLeaseLiveness_OrdinalAnswerBothLegs(t *testing.T) {
 	_ = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_quiet"}}})
 
 	// The sentinel goes out; its send-mark anchors the ordinal question.
-	hub.markNudge("nudge-A", "ses_quiet")
+	hub.markNudge("nudge-A")
 
 	// Leg 1 — #2130 FLIP: a turn-start frame after the mark is NOT an
 	// answer. A delivered nudge auto-starts the claimant's turn, and the
@@ -271,7 +271,7 @@ func TestIntegrationLeaseLiveness_OrdinalAnswerBothLegs(t *testing.T) {
 		"turn-start alone is not reaction (#2130): the auto-started turn's own events are not the worker answering")
 
 	// The contrast leg: a TOOL part after the mark IS the answer.
-	hub.markNudge("nudge-A2", "ses_quiet")
+	hub.markNudge("nudge-A2")
 	hub.ObserveFrame("ws-lease-liveness-ordinal", &abiv1.Event{
 		Type:              abiv1.EventType_EVENT_TYPE_PART_START,
 		InternalSessionId: "ses_quiet",
@@ -287,7 +287,7 @@ func TestIntegrationLeaseLiveness_OrdinalAnswerBothLegs(t *testing.T) {
 	// A FRESH episode with no post-sentinel anything: the wedge shape.
 	seedLivenessSession(t, pool, "ws-lease-liveness-ordinal", "ses_wedge", "wedge-teapot-verifies", 5, false)
 	_ = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_wedge"}}})
-	hub.markNudge("nudge-B", "ses_wedge")
+	hub.markNudge("nudge-B")
 	res = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: "ses_wedge", NudgeID: "nudge-B"},
 	}})
@@ -825,7 +825,7 @@ func TestIntegrationLeaseLiveness_OrdinalLegIsWorkerActivityOnly(t *testing.T) {
 	hub := newBoardLivenessHub(pool)
 	seedLivenessSession(t, pool, "ws-lease-ordinal2", "ses_ord", "ord-teapot-verifies", 2, false)
 	_ = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_ord"}}})
-	hub.markNudge("nudge-allowlist-1", "ses_ord")
+	hub.markNudge("nudge-allowlist-1")
 
 	// A settle lands after the sentinel.
 	hub.ObserveFrame("ws-lease-ordinal2", &abiv1.Event{

@@ -352,7 +352,7 @@ func (h *boardLivenessHub) pruneLocked() {
 // could never distinguish an answer from the echo; message_count
 // remains the MOVEMENT delta's durable leg for rows with no live
 // sentinel, where a delta is honest renewal evidence.
-func (h *boardLivenessHub) markNudge(nudgeID, ref string) {
+func (h *boardLivenessHub) markNudge(nudgeID string) {
 	h.mu.Lock()
 	h.counter++
 	h.nudges[nudgeID] = boardNudgeMark{frameStamp: h.counter, markedAt: time.Now()}
@@ -755,7 +755,7 @@ func newBoardNudger(scope boardScopeResolver, sender boardV1Sender, hub *boardLi
 		if err != nil {
 			return fmt.Errorf("board: lease nudge scope: %w", err)
 		}
-		hub.markNudge(p.NudgeID, sessionID)
+		hub.markNudge(p.NudgeID)
 		// The bus leg: publish nudged onto the workspace stream — the
 		// consumer group composes and delivers the sentinel (at-least-
 		// once; a redelivered sentinel is a benign duplicate, the

@@ -155,3 +155,28 @@ the production frame shape — the tool-call frame carries `Part.Type=TOOL`).
   engine's case order already consumes the tightened facts correctly; the
   classification is harness knowledge (what a tool call looks like), which
   is the hub's job by design.
+
+## Review rounds (AI reviewer, PR #2131)
+
+- **Round 1** (head ad52fe23e): APPROVED with two advisory findings —
+  (1) docs-truth: the probe-B evidence file lived only in the
+  workspace (/workspace/reports/evidence/…), not in the repo, so the
+  1h50m20s justification chain was unciteable — REMEDIATED: the
+  evidence extract is committed at
+  `reports/evidence/tsk-spherical-factory-generates/post-deploy-ladder-probes-v0.44.20.md`
+  (the citation paths in the PR body/worklog/CHANGELOG now resolve);
+  (2) style: `markNudge` kept the vestigial `ref` param after the
+  message_count snapshot's retirement — REMEDIATED: param dropped,
+  all callers updated (newBoardNudger + both test files).
+  The reviewer also EXPLICITLY ADJUDICATED the interpretation note:
+  "the PR's reading is correct" — the issue's acceptance pin is
+  unsatisfiable under the message-parts-as-reaction reading (probe B
+  emitted reasoning + a closing text part, so counting message parts
+  renews it and the 1h50m orbit survives); at the seam the
+  enumeration collapses without loss (every observable message reply
+  IS a tool call).
+- **Round 2** (the first remediation head): APPROVED, zero findings —
+  "merge-ready for the orchestrator". (That head was subsequently
+  lost to a git-layer rollback on the branch — the remediation was
+  re-applied on ad52fe23e verbatim; round 2 re-verified on the
+  re-applied head.)
