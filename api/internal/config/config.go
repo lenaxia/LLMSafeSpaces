@@ -346,6 +346,13 @@ type Config struct {
 		// engine honors any positive value so integration pins can run
 		// sub-floor windows — the 200ms LeaseDuration precedent).
 		NudgeMeasureWindowSeconds int `mapstructure:"nudgeMeasureWindowSeconds"`
+		// #2124 dead-claim grace (seconds): how long a provably-dead
+		// claimant (no session record) can hold a claim past its
+		// mint-anchored expiry against the dead-claim depose escape
+		// and the spawn-death scan — the honest lag cover
+		// (session-index propagation, async spawn latency). <=0 falls
+		// back to the engine default (5m).
+		DeadClaimGraceSeconds int `mapstructure:"deadClaimGraceSeconds"`
 		// PresenceV2 arms the store-native evidence transport (#2100,
 		// design Phase 2): ungated turn-end emission + store-side
 		// advance derivation — the file-artifact class stops being
@@ -528,6 +535,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.noAdvanceHeartbeatCap", 3)
 	// #2100: the nudge measurement window — default 10m.
 	v.SetDefault("board.nudgeMeasureWindowSeconds", 600)
+	v.SetDefault("board.deadClaimGraceSeconds", 300)
 	v.SetDefault("board.presenceV2", true)
 	v.SetDefault("board.throttleBackoffSeconds", 300)
 	// #1813: failed-attempt auto-return-to-ready BASE backoff (doubling
@@ -983,6 +991,9 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW"); ok {
 		config.Board.NudgeMeasureWindowSeconds = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS"); ok {
+		config.Board.DeadClaimGraceSeconds = n
 	}
 	if v, ok := envBool("LLMSAFESPACES_BOARD_PRESENCEV2"); ok {
 		config.Board.PresenceV2 = v

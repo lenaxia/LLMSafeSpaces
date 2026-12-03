@@ -710,21 +710,39 @@ func (s *Service) healthEventChannel(ctx context.Context, h *Health, claimsSQL s
 // of board_events — the facts stay, the timestamp degrades honestly).
 // A nil bound widens the perimeter (the agent surface passes only its
 // workspace, the healthAckWaits pattern).
+//
+// #2124 (loud escalation): an ESCALATED row (stage='failed',
+// pending_origin='escalated') rides this list too — wait_on
+// 'escalated', a reason naming the rearm exit, since = the escalate
+// event's timestamp. The 000050 stage swap (pending_input=false, the
+// failure terminus) must not hide the escalation backlog from every
+// per-row surface: the incident's row sat escalated-and-unfed 9 days
+// visible only as a count. The column semantics are untouched (the
+// flag stays false — the stage machine owns candidacy; this is the
+// read surface, one loud row per escalated story).
 func (s *Service) healthWaiting(ctx context.Context, userID, workspaceID *string, h *Health) error {
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.short_id, t.title, t.project_id,
-		       COALESCE(t.wait_on, CASE WHEN t.pending_input THEN 'user' END),
-		       COALESCE(t.wait_reason, ''),
+		       COALESCE(t.wait_on, CASE
+		           WHEN t.pending_input THEN 'user'
+		           WHEN t.stage='failed' AND t.pending_origin='escalated' THEN 'escalated'
+		       END),
+		       COALESCE(t.wait_reason, CASE
+		           WHEN t.stage='failed' AND t.pending_origin='escalated'
+		           THEN 'attempts exhausted — the escalation terminus; rearm (board_rearm_story) re-queues with a fresh attempt ledger'
+		       END, ''),
 		       (SELECT be.created_at FROM board_events be
 		         WHERE be.project_id = t.project_id AND be.item_kind = 'task'
 		           AND be.item_id = t.id
 		           AND (be.action = 'wait_declared'
-		                OR (be.action = 'pending_input_flag' AND (be.payload->>'flag')::boolean))
+		                OR (be.action = 'pending_input_flag' AND (be.payload->>'flag')::boolean)
+		                OR (be.action = 'escalate'))
 		         ORDER BY be.created_at DESC LIMIT 1)
 		FROM tasks t JOIN projects p ON p.id = t.project_id
 		WHERE ($1::text IS NULL OR p.user_id = $1)
 		  AND ($2::uuid IS NULL OR p.target_workspace_id = $2)
-		  AND (t.wait_on IS NOT NULL OR t.pending_input)
+		  AND (t.wait_on IS NOT NULL OR t.pending_input
+		       OR (t.stage='failed' AND t.pending_origin='escalated'))
 		ORDER BY t.created_at, t.id`, userID, workspaceID)
 	if err != nil {
 		return err

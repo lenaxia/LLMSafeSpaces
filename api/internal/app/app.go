@@ -1840,6 +1840,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// the session index's message_count (positive-zero
 				// refuses heartbeat extension; errors fail open).
 				board.WithTurnEvidenceSource(&boardTurnEvidence{pool: boardPool}),
+				// #2124: the provably-dead consult (the dead-claim
+				// escape's gate + the spawn-death scan's record-gone
+				// evidence) — the session index's authoritative
+				// row-absent/deleted check, grace-bounded engine-side.
+				// Shared by the service AND the reconciler (spawnOpts
+				// feeds both).
+				board.WithDeathSource(&boardDeathSource{pool: boardPool}),
 				// Owner ruling 2026-10-29 (role-only): stage personas
 				// are ROLE REFERENCES (the referenced role is the
 				// single source of truth for model/tools/system-prompt)

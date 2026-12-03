@@ -117,7 +117,10 @@ var boardReadTool = mcp.NewTool("board_read",
 var boardHealthTool = mcp.NewTool("board_health",
 	mcp.WithDescription("The board health snapshot (design 0067 §4.8): active leases with expiry, recent "+
 		"reclaims, story and project-slot cooldowns, pending_input counts by origin, per-project worker "+
-		"slots in use. The same projection board_read?health=true renders."),
+		"slots in use, and the waiting section — every typed-wait row plus every ESCALATED row "+
+		"(stage='failed', pending_origin='escalated', wait_on renders 'escalated' with the rearm exit; "+
+		"#2124: the escalation backlog is per-row loud, never a silent count). "+
+		"The same projection board_read?health=true renders."),
 	mcp.WithReadOnlyHintAnnotation(true),
 )
 
@@ -396,6 +399,9 @@ var boardDeposeStoryTool = mcp.NewTool("board_depose_story",
 		"directive to the stale session, and the NEXT claim's charter embeds the pointer automatically (inherit, don't restart). "+
 		"A backlog row takes the pointer alone (the reclaim already ran). GUARDS: a live healthy claim refuses (409 claim_live — "+
 		"unexpired lease, or life evidence on the expired one: movement/mid-turn busy/post-sentinel reaction/post-nudge heartbeat); "+
+		"EXCEPT #2124's bounded dead-claim escape: a PROVABLY-dead claimant (no session record) past expiry+grace (the claim mint "+
+		"+ lease + a 5m grace — the bound the nudge wake-loop's re-extension cannot move) is deposable without force, whatever the "+
+		"re-extended lease reads; the escape is recorded in the depose event (dead_claim_escape). "+
 		"done/failed/in_review rows refuse; every deposition is audit-logged (action 'depose')"),
 	mcp.WithString("story_id", mcp.Required(), mcp.Description("Story short id, phrase form (tsk-crimson-finch-blooms; legacy tsk-XXXXXXXX still resolves, deprecated)")),
 	mcp.WithString("branch", mcp.Description("The pushed branch name the deposed attempt left behind")),

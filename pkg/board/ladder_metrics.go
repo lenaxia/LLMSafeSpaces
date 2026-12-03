@@ -58,6 +58,11 @@ const (
 	// advance leg due-marks nothing; the counter exists so the
 	// no-advance share of emitted turn-ends is derivable).
 	TurnAdvancesMetricName = "board_turn_advances_total"
+	// SpawnFiresFailedMetricName — #2124's failed-fire counter: claim
+	// episodes whose claim-then-spawn leg died before the worker's
+	// first turn (spawner error / session record gone / never turned),
+	// minted by the immediate and sweep legs of spawn_fire.go.
+	SpawnFiresFailedMetricName = "board_spawn_fires_failed_total"
 )
 
 var (
@@ -95,6 +100,11 @@ var (
 		Name: TurnAdvancesMetricName,
 		Help: "Board turn-end events whose turn carried a board advance (advance=yes; the advance set is record_progress | stage move | verdict). Telemetry ONLY — the advance leg due-marks nothing and touches no lease (#2065); emitted so the no-advance share of turn-ends is derivable against the emitter's published count.",
 	})
+
+	spawnFiresFailed = promauto.NewCounter(prometheus.CounterOpts{
+		Name: SpawnFiresFailedMetricName,
+		Help: "Board failed fires (#2124): claim episodes whose claim-then-spawn leg died before the worker's first turn — the spawner erroring (provider 429 at boot), the assignee's session record provably gone, or a never-turned assignee past the dead-claim grace. The event class the #2124 incident made necessary: five dead claimants on one story left no record at all; a climbing count with a flat stage-advance rate is the provider-eating-boots signature.",
+	})
 )
 
 // Trigger label values for DueMarksMetricName.
@@ -123,3 +133,7 @@ func DueMarks() *prometheus.CounterVec { return dueMarksByTrigger }
 // TurnAdvancesCounter exposes the turn-end advance telemetry counter
 // for tests and dashboards.
 func TurnAdvancesCounter() prometheus.Counter { return turnAdvances }
+
+// SpawnFiresFailedCounter exposes the #2124 failed-fire counter for
+// tests and dashboards — the accessor pattern above.
+func SpawnFiresFailedCounter() prometheus.Counter { return spawnFiresFailed }
