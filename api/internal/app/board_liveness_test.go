@@ -13,8 +13,9 @@ package app
 //
 // Integration legs (PG-gated, the phrase-bounce pattern): the
 // session_index honesty mapping (dead-evidence vs no-evidence), the DB
-// movement delta, the ordinal answer's two legs (frames after the
-// send-mark; message_count above the at-send snapshot), and the
+// movement delta, the ordinal answer's reaction leg (post-#2130: a
+// TOOL part after the send-mark — turn-start frames and message_count
+// deltas are message-only non-response, never an answer), and the
 // DECISIVE production-wiring pin — a real board.Reconciler + the
 // production hub where a TOOL-PART START frame keeps a claimed,
 // lease-expired row in_progress (the live incident's exact shape: a
@@ -23,6 +24,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -249,10 +251,15 @@ func TestIntegrationLeaseLiveness_OrdinalAnswerBothLegs(t *testing.T) {
 	// Baseline the cursor (first observation is the baseline).
 	_ = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_quiet"}}})
 
-	// The sentinel goes out; its send-mark snapshots the DB state.
-	hub.markNudge(ctx, "nudge-A", "ses_quiet")
+	// The sentinel goes out; its send-mark anchors the ordinal question.
+	hub.markNudge("nudge-A")
 
-	// Leg 1 — frames after the mark: the worker answered anything.
+	// Leg 1 — #2130 FLIP: a turn-start frame after the mark is NOT an
+	// answer. A delivered nudge auto-starts the claimant's turn, and the
+	// message shell that admission emits is the harness answering
+	// itself — pre-fix this read as post-sentinel activity and renewed
+	// the silent worker for +45m per cycle (probe B: 1h50m20s
+	// park→wedge instead of one measure window).
 	hub.ObserveFrame("ws-lease-liveness-ordinal", &abiv1.Event{
 		Type:              abiv1.EventType_EVENT_TYPE_MESSAGE_START,
 		InternalSessionId: "ses_quiet",
@@ -260,24 +267,45 @@ func TestIntegrationLeaseLiveness_OrdinalAnswerBothLegs(t *testing.T) {
 	res := hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: "ses_quiet", NudgeID: "nudge-A"},
 	}})
-	assert.True(t, res["ses_quiet"].EventsAfterNudge, "a frame received after the send-mark is post-sentinel activity")
+	assert.False(t, res["ses_quiet"].EventsAfterNudge,
+		"turn-start alone is not reaction (#2130): the auto-started turn's own events are not the worker answering")
+
+	// The contrast leg: a TOOL part after the mark IS the answer.
+	hub.markNudge("nudge-A2")
+	hub.ObserveFrame("ws-lease-liveness-ordinal", &abiv1.Event{
+		Type:              abiv1.EventType_EVENT_TYPE_PART_START,
+		InternalSessionId: "ses_quiet",
+		Part: &abiv1.Part{Type: abiv1.PartType_PART_TYPE_TOOL,
+			Payload: &abiv1.Part_Tool{Tool: &abiv1.ToolPart{CallId: "c1", Name: "board_heartbeat"}}},
+	})
+	res = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{
+		{SessionID: "ses_quiet", NudgeID: "nudge-A2"},
+	}})
+	assert.True(t, res["ses_quiet"].EventsAfterNudge,
+		"a TOOL part after the send-mark is post-sentinel reaction — the genuinely reacting worker renews")
 
 	// A FRESH episode with no post-sentinel anything: the wedge shape.
 	seedLivenessSession(t, pool, "ws-lease-liveness-ordinal", "ses_wedge", "wedge-teapot-verifies", 5, false)
 	_ = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_wedge"}}})
-	hub.markNudge(ctx, "nudge-B", "ses_wedge")
+	hub.markNudge("nudge-B")
 	res = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: "ses_wedge", NudgeID: "nudge-B"},
 	}})
 	assert.False(t, res["ses_wedge"].EventsAfterNudge, "silence after a positioned sentinel (the wedge verdict's input)")
 
-	// Leg 2 — the DB backstop: a message landed after the send snapshot
-	// (no frames were ever seen for this session — the stream-less pod).
+	// Leg 2 — #2130 FLIP: the DB count delta is RETIRED from the
+	// ordinal question. The platform's own delivery lands the sentinel
+	// as a user message (and the silent turn's assistant message lands
+	// after it), so "message_count above the at-send snapshot" was
+	// always the echo, never the answer — message-only non-response
+	// reaches the quiet arms on the first sentinel. (The count remains
+	// the MOVEMENT delta's durable leg for rows with no live sentinel.)
 	seedLivenessSession(t, pool, "ws-lease-liveness-ordinal", "ses_wedge", "wedge-teapot-verifies", 6, false)
 	res = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: "ses_wedge", NudgeID: "nudge-B"},
 	}})
-	assert.True(t, res["ses_wedge"].EventsAfterNudge, "message_count above the at-send snapshot is post-sentinel activity")
+	assert.False(t, res["ses_wedge"].EventsAfterNudge,
+		"message_count above the at-send snapshot is message-only evidence — not a reaction (#2130)")
 }
 
 // TestIntegrationLeaseLiveness_BusyGateLeg pins the hub's busy leg
@@ -629,10 +657,16 @@ func TestIntegrationLeaseLiveness_ProductionWiring_ToolStartFrameRenews(t *testi
 		_, err = pool.Exec(ctx,
 			`UPDATE tasks SET lease_expires_at = now() - interval '1 millisecond' WHERE id=$1`, task.ID)
 		require.NoError(t, err)
+		// #2130 fixture correction: the production tool-call frame
+		// carries the typed TOOL part (session.next.tool.called →
+		// PART_START with Part.Type=TOOL) — the reaction-class stamp
+		// the ladder now reads while a sentinel is live.
 		hub.ObserveFrame(ws, &abiv1.Event{
 			Type:              abiv1.EventType_EVENT_TYPE_PART_START,
 			InternalSessionId: assignee,
 			SessionId:         "midcmd-teapot-verifies",
+			Part: &abiv1.Part{Type: abiv1.PartType_PART_TYPE_TOOL,
+				Payload: &abiv1.Part_Tool{Tool: &abiv1.ToolPart{CallId: "call-" + strconv.Itoa(round), Name: "bash"}}},
 		})
 		_, err = recon.Sweep(ctx)
 		require.NoError(t, err)
@@ -778,9 +812,11 @@ func TestIntegrationLeaseLiveness_ManagementFramesDoNotRenew(t *testing.T) {
 }
 
 // TestIntegrationLeaseLiveness_OrdinalLegIsWorkerActivityOnly pins the
-// ordinal wedge question: post-sentinel REACTION is worker activity only.
-// A settle landing after the sentinel must not read as "the worker
-// answered" (the second poisoning leg).
+// ordinal wedge question: post-sentinel REACTION is worker activity
+// only. A settle landing after the sentinel must not read as "the
+// worker answered" (the second poisoning leg); since #2130 the
+// reaction class is narrower still — a TOOL part (the worker acting),
+// never the auto-started turn's message-only frames.
 func TestIntegrationLeaseLiveness_OrdinalLegIsWorkerActivityOnly(t *testing.T) {
 	pool := livenessPool(t)
 	_, err := pool.Exec(context.Background(), `DELETE FROM session_index WHERE workspace_id = 'ws-lease-ordinal2'`)
@@ -789,7 +825,7 @@ func TestIntegrationLeaseLiveness_OrdinalLegIsWorkerActivityOnly(t *testing.T) {
 	hub := newBoardLivenessHub(pool)
 	seedLivenessSession(t, pool, "ws-lease-ordinal2", "ses_ord", "ord-teapot-verifies", 2, false)
 	_ = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_ord"}}})
-	hub.markNudge(context.Background(), "nudge-allowlist-1", "ses_ord")
+	hub.markNudge("nudge-allowlist-1")
 
 	// A settle lands after the sentinel.
 	hub.ObserveFrame("ws-lease-ordinal2", &abiv1.Event{
@@ -802,15 +838,17 @@ func TestIntegrationLeaseLiveness_OrdinalLegIsWorkerActivityOnly(t *testing.T) {
 	}})
 	assert.False(t, res["ses_ord"].EventsAfterNudge, "a post-sentinel settle is not a reaction")
 
-	// A worker part lands after the sentinel.
+	// A worker TOOL part lands after the sentinel.
 	hub.ObserveFrame("ws-lease-ordinal2", &abiv1.Event{
 		Type:              abiv1.EventType_EVENT_TYPE_PART_START,
 		InternalSessionId: "ses_ord",
+		Part: &abiv1.Part{Type: abiv1.PartType_PART_TYPE_TOOL,
+			Payload: &abiv1.Part_Tool{Tool: &abiv1.ToolPart{CallId: "c1", Name: "board_move_stage"}}},
 	})
 	res = hub.ObserveAssignees(context.Background(), board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: "ses_ord", NudgeID: "nudge-allowlist-1"},
 	}})
-	assert.True(t, res["ses_ord"].EventsAfterNudge, "post-sentinel worker activity is the reaction")
+	assert.True(t, res["ses_ord"].EventsAfterNudge, "post-sentinel TOOL activity is the reaction")
 }
 
 // TestPinLeaseLiveness_FirstObservationBaselinesEveryLeg — #2100 R2's

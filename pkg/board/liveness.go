@@ -21,18 +21,33 @@ import "context"
 //     since the previous observation of this row. A same-source delta —
 //     never a wall-clock recency comparison, which is skew-fragile (a
 //     cached observation or a 90s clock offset would renew dead workers).
+//     #2130 (owner ruling 2026-12-03): while the row carries a live
+//     sentinel (the ordinal question below is armed), the movement fact
+//     is the REACTION class only — a delivered nudge auto-starts the
+//     claimant's turn, and that turn's own message-only events are the
+//     harness's echo, not the worker; message-only non-response reaches
+//     the quiet arms on the first sentinel. Sources that cannot
+//     classify reaction evidence report the general delta and accept
+//     the (bounded) renewal orbit the pre-fix engine had.
 //   - Exists: false = dead-evidence — the session provably no longer
 //     exists (reaped, deleted). Absence of evidence NEVER decodes as
 //     death: an unobservable session is no-evidence, and no-evidence
 //     degrades to the honest wall-clock path, never a fast reclaim.
-//   - EventsAfterNudge: the ordinal wedge query — are there any session
-//     events AFTER the transcript position of the message carrying the
+//   - EventsAfterNudge: the ordinal wedge query — did the worker
+//     ANSWER after the transcript position of the message carrying the
 //     row's latest nudge marker? Answered in the harness's totally
 //     ordered event log; valid only when the row carries a nudge_id.
 //     Position, not time: the sentinel exists precisely so no timestamp
-//     is ever compared across processes. Even a thinking model emits a
-//     turn-start; silence after a positioned sentinel is a machine
-//     wedge verdict, not a heuristic.
+//     is ever compared across processes. #2130: the answer requires
+//     evidence beyond turn-start — a real tool call. A delivered nudge
+//     auto-starts the claimant's turn (the platform's own delivery
+//     emits turn-start events, the model streams reasoning and text
+//     parts, the delivered message bumps any message counter), so
+//     turn-start/message-only events are the harness answering itself,
+//     never the worker: silence after a positioned sentinel — silence
+//     of the ANSWERING kind, tool calls — is a machine wedge verdict,
+//     not a heuristic. The 90m #2043 lapse arm remains the backstop
+//     for sources that cannot classify beyond turn-start.
 //
 // The wedge predicate is THREE-legged (item 6 amendment): nudged ∧ no
 // post-sentinel events ∧ no post-nudge HEARTBEAT ⇒ wedge. The
@@ -85,6 +100,9 @@ type AssigneeObservation struct {
 	// allowlist this is WORKER-ACTIVITY delta only (message/part
 	// activity) — management frames (settles, reseeds, lease-state
 	// transitions, input materializations, errors) never assert it.
+	// #2130: while the row carries a live sentinel this is REACTION-class
+	// delta only (tool calls) in the production source — the
+	// auto-started turn's message-only frames are the harness's echo.
 	MovedSinceLastSweep bool
 	// MovedOpaque: the source observed a NON-worker-activity delta for
 	// this session (the opaque class). It carries ZERO renewal
