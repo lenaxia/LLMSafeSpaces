@@ -61,7 +61,16 @@ type sessionRecord struct {
 	// entries whose fold predates the gather (r5 findings 2-3).
 	pendingSince map[string]uint64
 	resolvedSeq  map[string]uint64
-	lastBusySeq  uint64
+	// pendingFirstSeen (#2127) stamps each ask's FIRST-fold wall clock —
+	// the deny bound's age anchor (a PERMISSION ask older than
+	// Config.PermissionAskBound on a board-worker session resolves
+	// DENIED so the suspended turn proceeds). Stamped idempotently
+	// (only when absent: a lease-diff re-appearance of the same id
+	// keeps the original stamp), cleared with the ask, and seeded
+	// (seedLocked) for asks that survive a restart — the seed stamp is
+	// the conservative floor, never a boot-time denial.
+	pendingFirstSeen map[string]time.Time
+	lastBusySeq      uint64
 	// toolDeadlines carries each tool part's DECLARED deadline (#1576
 	// layer 2): partID → startedAt + input timeout ms. Only parts with
 	// a declared timeout appear here; entries clear at terminal folds.
@@ -225,6 +234,15 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 				rec.pendingSince = map[string]uint64{}
 			}
 			rec.pendingSince[in.GetId()] = a.seq
+			// #2127: first-seen stamps only when absent — the idempotent
+			// stamp (a lease-diff re-appearance keeps the original age; the
+			// bound window is measured from the ask's first fold).
+			if rec.pendingFirstSeen == nil {
+				rec.pendingFirstSeen = map[string]time.Time{}
+			}
+			if _, seen := rec.pendingFirstSeen[in.GetId()]; !seen {
+				rec.pendingFirstSeen[in.GetId()] = time.Now()
+			}
 		}
 	case abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED:
 		if in := evt.GetInput(); in != nil {
@@ -233,6 +251,11 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 				rec.resolvedSeq = map[string]uint64{}
 			}
 			rec.resolvedSeq[in.GetId()] = a.seq
+			// #2127: the ask is gone — its age anchor goes with it (a
+			// same-id re-appearance starts a fresh bound window).
+			if rec.pendingFirstSeen != nil {
+				delete(rec.pendingFirstSeen, in.GetId())
+			}
 		}
 	case abiv1.EventType_EVENT_TYPE_ERROR:
 		// A failed step clears busy (the 2026-08-15 orphaned-busy class):
@@ -312,9 +335,18 @@ func (a *Authority) registerToolDeadlineLocked(rec *sessionRecord, p *abiv1.Part
 // seedLocked rebuilds one session's record from store truth.
 func seedLocked(seed SessionSeed) *sessionRecord {
 	rec := newSessionRecord(seed.Status)
+	now := time.Now()
 	for _, in := range seed.PendingInputs {
 		if in != nil && in.GetId() != "" {
 			rec.pending[in.GetId()] = in
+			// #2127: a seeded ask (an agentd restart under a live ask) gets
+			// its first-seen stamped AT THE SEED — the conservative floor:
+			// the ask already waited the restart gap we cannot measure, so
+			// the bound runs from here, never a boot-time denial.
+			if rec.pendingFirstSeen == nil {
+				rec.pendingFirstSeen = map[string]time.Time{}
+			}
+			rec.pendingFirstSeen[in.GetId()] = now
 		}
 	}
 	return rec
