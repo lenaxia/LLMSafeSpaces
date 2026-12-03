@@ -11,6 +11,7 @@ import (
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -534,8 +535,8 @@ func (a *Authority) enforcePermissionAskBound(ctx context.Context, now time.Time
 			Action: &abiv1.ActionRequest_AnswerQuestion{
 				AnswerQuestion: &abiv1.AnswerInputAction{
 					InputId: c.inputID,
-					Reply:   "reject",
-					Message: permissionAskDenyMessage(bound),
+					Reply:   proto.String("reject"),
+					Message: proto.String(permissionAskDenyMessage(bound)),
 				},
 			},
 		}

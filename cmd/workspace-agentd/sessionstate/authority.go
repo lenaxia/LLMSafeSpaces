@@ -1082,7 +1082,7 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileBusyCleared = a.reconBusyCleared
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
-	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
+	m.PermissionAskDenied = a.permissionAskDeniedCum	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
 	m.BoardTurnEndProbeFailures = a.boardTurnEndProbeFailures
 	m.ReplayRingFrames = len(a.ring.frames)
 	m.ReplayRingBytes = a.ring.bytes
