@@ -37,6 +37,13 @@ red-team report, and the filings (issue cross-links, implementation-story plan).
   (row-2 terminal reconciled to stuck_turn, the due-mark harness-class filter, the
   escalation-backlog board_health pin, the soak false-positive metric). The report of record
   is `design/0074_2026-12-03_lease-ladder-v3-red-team.md`.
+- Design review (AI reviewer, fresh context, session `quixotic-toolbar-reviews`):
+  **DESIGN REVIEW VERDICT: APPROVED** — all four gated criteria MET (review of record at
+  `reports/evidence/tsk-leisure-vocalist-folds/design-review-r1.md`), with three MINORs folded
+  at `82dafefae`: the three missing §5 sensor rows, the §3.2 `harness` column, and the re-posted
+  #1847/#1906 cross-links (the original comments had not persisted — a batch-call race; both
+  re-posted and API-verified). The review also caught a genuinely lost edit: the §3.5
+  harness-class filter (a parallel-edit race in `04fb061`) — re-applied and grep-verified.
 - Filings: issue comments cross-linking the design on #1847, #1906, #2132; the
   implementation-story plan filed after the adversarial review passed — epic
   **epc-vibrant-garden-invokes** (project "Agent DX: reference patterns"): tsk-obscure-finch-wounds
