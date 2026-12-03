@@ -58,6 +58,14 @@ const (
 	fpRC3Pre       = "rc3.pre"
 	fpRC4Pre       = "rc4.pre"
 	fpWatermarkPre = "watermark.pre"
+	// fpNudgeReclaimCommit fires immediately BEFORE the #2129
+	// delivery-failure fallback's commit — a fault here rolls the
+	// overlay back exactly as a failed COMMIT would (the deferred
+	// Rollback discards the same durable state), letting the
+	// kill-test pin the post-commit-emission discipline on that
+	// branch: nothing may be emitted or counted for a write the
+	// transaction did not land.
+	fpNudgeReclaimCommit = "nudge.reclaim_commit"
 )
 
 // Reconciler is the periodic convergence sweep (default 30s cadence; the
@@ -333,6 +341,27 @@ type victim struct {
 	paused bool
 }
 
+// outboundNudge is one ladder-nudge decision awaiting its post-commit
+// delivery pass: the victim (row snapshot at scan time) plus the freshly
+// minted sentinel id. The pair travels together because the delivery
+// pass runs AFTER the sweep transaction commits (#2129) and needs both
+// the row's facts (assignee, project, lapse attribution) and the id the
+// stamp will write.
+type outboundNudge struct {
+	v  victim
+	id string
+}
+
+// nudgeReasonFor attributes a sentinel to the ladder arm that armed
+// it (#2043 R3): a lapsed row's nudge says WHY (heartbeat_lapse) —
+// the ordinary quiet path stays unattributed ("").
+func nudgeReasonFor(v victim) string {
+	if v.progressLapsed {
+		return NudgeReasonHeartbeatLapse
+	}
+	return ""
+}
+
 // rc1Reclaims reclaims every lapsed in_progress row: guarded UPDATE
 // (stage predicate re-checked at write time; SKIP LOCKED lets concurrent
 // sweeps divide the work), attempts untouched (the increment belongs to
@@ -464,7 +493,6 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// (which RESETS the count).
 	decisions := make(map[string]ladderDecision, len(victims))
 	wedgeEvidence := make(map[string]string, len(victims))
-	nudgeIDs := make(map[string]string, len(victims))
 	// renewSource / reclaimReason carry the S4 observation plane's WHY
 	// (design 0072): which rung answered alive, why a claim was
 	// re-queued — the facts the lease-event sink projects post-commit.
@@ -482,10 +510,6 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// worker activity — activity between heartbeat cycles is the
 	// healthy shape the budget must never bound).
 	hbNoMotionRenew := make(map[string]bool, len(victims))
-	type outboundNudge struct {
-		v  victim
-		id string
-	}
 	var outbound []outboundNudge
 	send := func(v victim) string {
 		id := uuidNew()
@@ -493,15 +517,6 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		decisions[v.id] = ladderNudge
 		ladderNudges.Inc()
 		return id
-	}
-	// nudgeReasonFor attributes a sentinel to the ladder arm that armed
-	// it (#2043 R3): a lapsed row's nudge says WHY (heartbeat_lapse) —
-	// the ordinary quiet path stays unattributed ("").
-	nudgeReasonFor := func(v victim) string {
-		if v.progressLapsed {
-			return NudgeReasonHeartbeatLapse
-		}
-		return ""
 	}
 	for _, v := range victims {
 		decisions[v.id] = ladderReclaim
@@ -689,50 +704,19 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 	}
 
-	// Deliver the batch CONCURRENTLY (bounded): each delivery carries
-	// the bounce seam's fast-fail window (~10s) and the victims' FOR
-	// UPDATE locks are held until this transaction commits — sequential
-	// delivery would hold the locks N windows during exactly the
-	// mass-quiet incident class this ladder answers. The batch runs
-	// while the locks are held but collapses the stall to one window;
-	// the post-commit-delivery alternative was considered and rejected
-	// (it writes nudge state for a sentinel whose delivery outcome is
-	// unknown — the phantom-nudge contract violation; worklog §6).
-	if len(outbound) > 0 {
-		results := make([]error, len(outbound))
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, boardNudgeDeliveryConcurrency)
-		for i, pn := range outbound {
-			wg.Add(1)
-			go func(i int, assignee string, p NudgePayload) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				results[i] = s.nudger(ctx, assignee, p)
-			}(i, pn.v.assignee, NudgePayload{
-				NudgeID: pn.id, TaskID: pn.v.id, TaskShortID: pn.v.shortID,
-				// The lapse arm's attribution rides the payload (#2043
-				// R3): a sentinel armed on a stale progress clock says
-				// so, so the harness-side sentinel and any bus
-				// projection distinguish "you were quiet" from "you
-				// have not evidenced progress in N minutes".
-				Reason: nudgeReasonFor(pn.v),
-			})
-		}
-		wg.Wait()
-		for i, pn := range outbound {
-			if results[i] == nil {
-				nudgeIDs[pn.v.id] = pn.id
-			} else {
-				// Delivery could not be attempted (bounce/transport):
-				// undecidable this sweep — the honest wall-clock path,
-				// never a phantom nudge state claiming a sentinel that
-				// never landed.
-				decisions[pn.v.id] = ladderReclaim
-				reclaimReason[pn.v.id] = ReclaimReasonDeliveryFailed
-			}
-		}
-	}
+	// #2129 — the delivery moved OUT of this transaction (see
+	// deliverLadderNudges, called after the commit below). The old
+	// in-transaction delivery held every victim's FOR UPDATE lock for
+	// the whole bounded-delivery batch (~10s) and — worse — delivered
+	// each sentinel while the row's nudge slot was still UNCOMMITTED:
+	// the heartbeat handler's response-arm predicate evaluates against
+	// committed state, so a response within that window found no live
+	// slot and landed in the ADVISORY arm (issue #2129, probe A: three
+	// "no active lease nudge" responses to a nudge that was live in the
+	// worker's session the whole time; a rolled-back sweep stranded the
+	// delivered sentinel with no slot at all). The post-commit pass
+	// stamps the slot FIRST, in its own short transaction, and only
+	// then delivers — the response arm by causality.
 
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 	// leaseOut collects the S4 observation-plane decisions (design
@@ -809,53 +793,19 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			applied++
 			continue
 		case ladderNudge:
-			// The sentinel is OUT (delivered above); record it and
-			// extend one window so the NEXT expiry is a clean
-			// measurement point for the ordinal question.
-			//
-			// The send→stamp race is safe BY POSTGRES CLOCK SEMANTICS,
-			// not by luck (review round 2, finding 5): now() is
-			// TRANSACTION_timestamp — this UPDATE stamps nudged_at at
-			// THIS sweep transaction's START, which strictly precedes
-			// the delivery calls made inside it. A heartbeat whose
-			// call was CAUSED by the nudge therefore starts its own
-			// transaction after the delivery, so its last_heartbeat_at
-			// (its statement's txn clock) is strictly AFTER nudged_at
-			// even when the row write races: the blocked UPDATE waits
-			// on this transaction's FOR UPDATE lock, commits after it,
-			// and the next sweep's hbAfterNudge comparison reads
-			// response-wins. A heartbeat that PREDATES the sweep's
-			// start predates the delivery too (it cannot be a
-			// response) and stamps earlier. Both directions ordinal,
-			// one clock domain, no wall-clock comparison. Pinned:
-			// TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost.
-			if _, err := tx.Exec(ctx, `
-			UPDATE tasks SET nudge_id=$2, nudged_at=now(),
-				lease_expires_at=now()+make_interval(secs=>$3::float8), updated_at=now()
-			WHERE id=$1 AND stage='in_progress'`,
-				v.id, nudgeIDs[v.id], s.cfg.nudgeMeasureWindowOrDefault().Seconds()); err != nil {
-				return 0, err
-			}
-			// Sentinel-keyed (episode-unique AND re-sweep-idempotent):
-			// an id keyed on failure_count collides across episodes —
-			// renewals never bump the count and the human re-arm RESETS
-			// it — and ON CONFLICT DO NOTHING would silently drop the
-			// audit row (the persona escalate path's hazard, fixed
-			// there with nanos; the nudge/wedge paths key on the
-			// sentinel instead — deterministic AND unique).
-			evt, err := recordEventTx(ctx, tx, v.project, "reconciler:nudge:"+v.id+":"+nudgeIDs[v.id], "nudge",
-				"task", v.id, sys, map[string]any{"task_id": v.id, "nudge_id": nudgeIDs[v.id]})
-			if err != nil {
-				return 0, err
-			}
-			pending = append(pending, evt)
-			// The nudge rung itself has no engine-side lease event —
-			// the app-side nudger is the nudged publisher (design 0072
-			// §9.3; lease_events.go's header): a bus nudged event means
-			// the consumer owns delivery, a v1 send means the bus could
-			// not be trusted. Double-reporting here would make the
-			// stream's nudged count a lie.
-			applied++
+			// #2129: NO write in this transaction. The nudge arm's
+			// stamp+delivery moved to the POST-COMMIT pass
+			// (deliverLadderNudges below): the slot must be committed
+			// BEFORE the sentinel is delivered (a response can only be
+			// caused by a delivery, so it must always arrive after the
+			// slot is visible — the response arm by causality), and a
+			// sweep whose transaction fails must not deliver anything.
+			// The row leaves this transaction exactly as the scan found
+			// it — expired, quiet, slot empty — and the pass stamps
+			// nudge_id/nudged_at plus the measure-window extension in
+			// its own short transaction, delivers, then records the
+			// audit row. The sweep stays honest if it dies between the
+			// two: no slot, no sentinel, the next sweep re-decides.
 			continue
 		case ladderWedge:
 			// WEDGE VERDICT: the sentinel is positioned in the session's
@@ -944,11 +894,18 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	if err := s.commitPublishing(ctx, tx, pending...); err != nil {
 		return 0, err
 	}
+	// #2129: the nudge pass runs strictly POST-COMMIT — a failed sweep
+	// (the commit above, or any apply write) delivers no sentinel at
+	// all, and the locks are already released so the pass's short
+	// stamp transactions never queue behind this transaction's
+	// delivery batch.
+	nudgeApplied, nudgeEvents := s.deliverLadderNudges(ctx, outbound, sys)
+	applied += nudgeApplied
 	// POST-COMMIT projection (design 0072 S4): the decisions above are
 	// durable; report them to the observation plane. The sink bounds
 	// its own work (the app adapter's publish carries a timeout) — a
 	// slow bus must never stall the next phase of the sweep.
-	for _, ev := range append(freezeOut, leaseOut...) {
+	for _, ev := range append(append(freezeOut, leaseOut...), nudgeEvents...) {
 		s.emitLease(ctx, ev)
 	}
 	return applied, nil
@@ -1914,4 +1871,241 @@ func (s *Service) applyRenewTx(ctx context.Context, tx pgx.Tx, sys Actor, v vict
 		return Event{}, false, err
 	}
 	return evt, true, nil
+}
+
+// deliverLadderNudges is #2129's fix: the nudge arm's stamp+delivery
+// pass, run strictly AFTER the RC1 transaction commits. Per outbound
+// sentinel, in order:
+//
+//  1. STAMP-FIRST short transaction: nudge_id/nudged_at + the
+//     measure-window lease extension, committed BEFORE the sentinel is
+//     delivered. The heartbeat handler's response-arm predicate
+//     (nudge_id IS NOT NULL) evaluates against committed state, so the
+//     slot must be visible for the ENTIRE life of the delivered
+//     sentinel: a response can only be CAUSED by a delivery, which
+//     happens after the stamp commits — the response arm by causality,
+//     never the advisory arm, whatever the timing (the probe's
+//     sub-second responses included). GREATEST guards the extension: a
+//     row a concurrent writer already renewed keeps the longer lease
+//     (the old in-transaction stamp could not race, this one can).
+//  2. DELIVER the sentinel (the same nudger seam — bus first, v1
+//     fast-fail; the payload's lapse attribution is unchanged).
+//     3a. Delivered: the sentinel-keyed audit row, in its own short
+//     transaction (same id scheme as before — deterministic, unique
+//     per episode, re-sweep-idempotent).
+//     3b. Delivery failed: the honest fallback, byte-identical to the
+//     wall-clock reclaim arm's write (overlay + accounting +
+//     transition + reclaim event, reason nudge_delivery_failed) in its
+//     own short transaction, guarded on OUR sentinel id so it only
+//     ever clears the slot this pass stamped — never a phantom nudge.
+//
+// Ordering guarantees, in one place:
+//
+//   - A sweep whose transaction FAILED delivers nothing (this pass
+//     runs only after a successful commit) — the aborted-sweep orphan,
+//     where a rolled-back sweep left a live sentinel with no slot, is
+//     unreachable. Pinned: TestPin_2129_AbortedSweepDeliversNoSentinel.
+//   - A canceled sweep context stops the pass before the NEXT nudge
+//     and fails any in-flight leg — no half-state: an unstarted or
+//     half-stamped victim simply lapses to the next sweep.
+//   - A stamp that finds the row moved (stage guard, 0 rows) skips
+//     the delivery — converged by the superseding writer.
+func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNudge, sys Actor) (int, []LeaseEvent) {
+	if len(outbound) == 0 || s.nudger == nil {
+		return 0, nil
+	}
+	applied := 0
+	var mu sync.Mutex
+	var events []LeaseEvent
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, boardNudgeDeliveryConcurrency)
+	for _, pn := range outbound {
+		if ctx.Err() != nil {
+			// Canceled sweep: stop arming new sentinels — the remaining
+			// victims lapse to the next sweep (still expired, still
+			// quiet, no slot written).
+			break
+		}
+		wg.Add(1)
+		go func(pn outboundNudge) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			if !s.stampLadderNudgeTx(ctx, pn) {
+				// The row moved (or the stamp failed loudly): no
+				// delivery — converged by the superseding writer, or
+				// lapsed to the next sweep.
+				return
+			}
+			mu.Lock()
+			applied++
+			mu.Unlock()
+			if err := s.nudger(ctx, pn.v.assignee, NudgePayload{
+				NudgeID: pn.id, TaskID: pn.v.id, TaskShortID: pn.v.shortID,
+				// The lapse arm's attribution rides the payload (#2043
+				// R3): a sentinel armed on a stale progress clock says
+				// so, so the harness-side sentinel and any bus
+				// projection distinguish "you were quiet" from "you
+				// have not evidenced progress in N minutes".
+				Reason: nudgeReasonFor(pn.v),
+			}); err != nil {
+				// Delivery could not be attempted (bounce/transport):
+				// undecidable this sweep — the honest wall-clock path,
+				// never a phantom nudge state claiming a sentinel that
+				// never landed. The overlay clears OUR stamp only.
+				s.reclaimFailedNudgeTx(ctx, pn, sys, func(ev LeaseEvent) {
+					mu.Lock()
+					defer mu.Unlock()
+					events = append(events, ev)
+					applied++
+				})
+				return
+			}
+			s.recordNudgeDeliveredTx(ctx, pn, sys)
+		}(pn)
+	}
+	wg.Wait()
+	return applied, events
+}
+
+// stampLadderNudgeTx commits the delivery-time nudge slot: nudge_id,
+// nudged_at, and the measure-window extension — the #2129 contract's
+// first half. Returns false when the row moved (converged by the
+// superseding writer) or the write failed (fail-open: the victim
+// lapses to the next sweep — never a delivery without a slot).
+func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool {
+	tx, err := s.store.pool.Begin(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "board: nudge stamp tx failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		return false
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET nudge_id=$2, nudged_at=now(),
+			lease_expires_at=GREATEST(lease_expires_at, now()+make_interval(secs=>$3::float8)),
+			updated_at=now()
+		WHERE id=$1 AND stage='in_progress'`,
+		pn.v.id, pn.id, s.cfg.nudgeMeasureWindowOrDefault().Seconds())
+	if err != nil {
+		slog.WarnContext(ctx, "board: nudge stamp failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		return false
+	}
+	if tag.RowsAffected() == 0 {
+		// The row left in_progress between the sweep commit and this
+		// stamp (a stage move, a concurrent reclaim): delivering now
+		// would arm a sentinel for a row that no longer holds the
+		// claim — skip, converged by them.
+		return false
+	}
+	if err := tx.Commit(ctx); err != nil {
+		slog.WarnContext(ctx, "board: nudge stamp commit failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		return false
+	}
+	return true
+}
+
+// recordNudgeDeliveredTx writes the sentinel-keyed nudge audit row
+// AFTER the delivery succeeded (the old in-transaction event claimed
+// nothing the delivery had not already confirmed; post-#2129 the
+// ordering is explicit): deterministic, unique per episode,
+// re-sweep-idempotent via ON CONFLICT DO NOTHING. Fail-open — a lost
+// audit row never blocks the ladder.
+func (s *Service) recordNudgeDeliveredTx(ctx context.Context, pn outboundNudge, sys Actor) {
+	tx, err := s.store.pool.Begin(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "board: nudge event tx failed (audit gap only)",
+			"task", pn.v.shortID, "err", err.Error())
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	evt, err := recordEventTx(ctx, tx, pn.v.project, "reconciler:nudge:"+pn.v.id+":"+pn.id, "nudge",
+		"task", pn.v.id, sys, map[string]any{"task_id": pn.v.id, "nudge_id": pn.id})
+	if err != nil {
+		slog.WarnContext(ctx, "board: nudge event write failed (audit gap only)",
+			"task", pn.v.shortID, "err", err.Error())
+		return
+	}
+	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+		slog.WarnContext(ctx, "board: nudge event commit failed (audit gap only)",
+			"task", pn.v.shortID, "err", err.Error())
+	}
+}
+
+// reclaimFailedNudgeTx is the delivery-failure fallback, run in its
+// own short transaction: the wall-clock reclaim arm's write
+// byte-for-byte (overlay + #1813 accounting + cooldown + transition +
+// deterministic reclaim event, reason nudge_delivery_failed), guarded
+// on OUR sentinel id so it only reclaims the row this pass stamped.
+// A guard miss (0 rows) means a concurrent writer already converged
+// the row — most commonly the worker's own response clearing the slot
+// between the failed send and this write: nothing to do.
+func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sys Actor, emit func(LeaseEvent)) {
+	tx, err := s.store.pool.Begin(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "board: nudge delivery-failure reclaim tx failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET stage='backlog', stage_entered_at=now(),
+			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+			claim_incremented_attempts=false, claim_persona=NULL,
+			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
+			wait_on=NULL, wait_reason=NULL,
+			last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
+			cooldown_until=now()+make_interval(secs=>$2::float8)
+		WHERE id=$1 AND stage='in_progress' AND nudge_id=$3`,
+		pn.v.id, s.cfg.failureBackoff(int(pn.v.failures)+1).Seconds(), pn.id)
+	if err != nil {
+		slog.WarnContext(ctx, "board: nudge delivery-failure reclaim failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		return // converged by the superseding writer (a response, a stage move, a reclaim)
+	}
+	if err := writeTransition(ctx, txQ{tx}, pn.v.id, StageInProgress, StageBacklog, "", sys); err != nil {
+		slog.WarnContext(ctx, "board: nudge delivery-failure transition failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		return
+	}
+	evt, err := recordEventTx(ctx, tx, pn.v.project, "reconciler:reclaim:"+pn.v.id+":"+pn.v.episode, "reclaim",
+		"task", pn.v.id, sys,
+		map[string]any{"task_id": pn.v.id, "failure_count": pn.v.failures + 1,
+			"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+	if err != nil {
+		slog.WarnContext(ctx, "board: nudge delivery-failure event failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		return
+	}
+	// The kill-test seam (fpNudgeReclaimCommit): a fault here returns
+	// BEFORE the commit, and the deferred Rollback discards the overlay
+	// + transition + event exactly as a failed COMMIT would — the
+	// pinned shape of a commit failure on this branch.
+	if err := s.failAt(ctx, fpNudgeReclaimCommit); err != nil {
+		return
+	}
+	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+		slog.WarnContext(ctx, "board: nudge delivery-failure commit failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", err.Error())
+		// The reclaim did NOT land: the overlay, the transition, and the
+		// event all rolled back with this transaction — emit nothing and
+		// count nothing (the file's post-commit-emission discipline: the
+		// sink never projects a decision the transaction rolled back).
+		// The stamped slot survives (its own short transaction committed
+		// before the delivery), so the row is measure-armed and lapses
+		// to the next sweep's re-decide — the log line's honest outcome.
+		return
+	}
+	emit(LeaseEvent{
+		Kind: LeaseEventReclaimed, TaskID: pn.v.id, TaskShortID: pn.v.shortID, ProjectID: pn.v.project,
+		Assignee: pn.v.assignee, Reason: ReclaimReasonDeliveryFailed, FailureCount: pn.v.failures + 1,
+	})
 }

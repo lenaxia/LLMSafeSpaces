@@ -1028,12 +1028,16 @@ func (s *BoardSuite) TestPin_LeaseLadder_FlaggedRowsSuspendTheLadder() {
 // TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost pins review round
 // 2's finding 5: a heartbeat fired in the send→stamp window (after the
 // sentinel is delivered, before nudged_at commits) is NOT lost — it
-// lands as the nudge RESPONSE. The mechanism is Postgres clock
-// semantics (now() is the TRANSACTION clock; nudged_at stamps at the
-// sweep-tx start which precedes every delivery made inside it), and
-// the row-lock ordering serializes the racing UPDATE after the sweep's
-// commit — where the response arm's nudge_id predicate matches. The
-// worker answered; the wedge clock dies in the same window.
+// lands as the nudge RESPONSE. The mechanism was Postgres clock
+// semantics plus row-lock ordering (now() is the TRANSACTION clock;
+// the racing UPDATE blocked on the sweep's FOR UPDATE and re-checked
+// after its commit, where the response arm's nudge_id predicate
+// matched). #2129 tightened the same guarantee into causality: the
+// slot is committed BEFORE the sentinel is delivered
+// (deliverLadderNudges's stamp-first pass), so a response fired from
+// inside the delivery callback — mid-lag, the fastest possible shape —
+// matches the committed slot directly, lock or no lock. The worker
+// answered; the wedge clock dies in the same window.
 func (s *BoardSuite) TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost() {
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 4)
@@ -1049,10 +1053,13 @@ func (s *BoardSuite) TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost() {
 	done := make(chan hbOutcome, 1)
 	var sent int
 	var mu sync.Mutex
-	// The nudger fires the worker's response MID-DELIVERY: the sentinel
-	// is out, the row's nudge_id is still NULL (the apply loop has not
-	// run), and the heartbeat's UPDATE will block on the sweep's FOR
-	// UPDATE until the sweep commits — exactly the reviewer's window.
+	// The nudger fires the worker's response MID-DELIVERY — the sentinel
+	// is in the worker's session and the response goes out within the
+	// delivery lag (#2129: the stamp transaction has already committed
+	// by then; on the pre-#2129 code this same shape leaned on the
+	// sweep's FOR UPDATE lock to serialize the racing UPDATE after the
+	// sweep's commit — the single-DB cover production's async shapes
+	// broke).
 	hbCtx := context.Background()
 	nudger := func(_ context.Context, _ string, _ board.NudgePayload) error {
 		mu.Lock()
@@ -1079,7 +1086,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost() {
 		s.T().Fatalf("the racing heartbeat never completed — the send-window response was dropped")
 	}
 	s.Require().NoError(out.err)
-	s.True(out.res.Extended, "a heartbeat racing the nudge's row write lands as the RESPONSE (nudge_id committed first by the lock ordering)")
+	s.True(out.res.Extended, "a heartbeat racing the nudge's row write lands as the RESPONSE (#2129: the slot is committed before the sentinel is delivered)")
 
 	// And the episode is over: cleared slot, live claim, no wedge on the
 	// next quiet sweep (a FRESH sentinel at most — never the stale one).
