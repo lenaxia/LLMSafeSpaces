@@ -363,7 +363,7 @@ type PRDriftSource interface {
 // the staged row's wait_reason (#2127: the operator reading
 // board_health's waiting section knows WHAT the worker is blocked on).
 type PendingInputState struct {
-	HasPendingInput   bool
+	HasPendingInput    bool
 	PendingPermissions int
 	PendingQuestions   int
 }

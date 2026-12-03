@@ -41,7 +41,7 @@ import (
 // the test drives the same loop.
 type denyRecordingActor struct {
 	mu      sync.Mutex
-	answers []abiv1.AnswerInputAction
+	answers []*abiv1.AnswerInputAction
 	resolve func(sessionID, inputID string)
 	failIDs map[string]error // inputID -> typed error to return instead
 }
@@ -56,7 +56,7 @@ func (d *denyRecordingActor) Act(_ context.Context, sessionID string, req *abiv1
 		d.mu.Unlock()
 		return nil, err
 	}
-	d.answers = append(d.answers, *ans)
+	d.answers = append(d.answers, ans)
 	resolve := d.resolve
 	d.mu.Unlock()
 	if resolve != nil {
@@ -68,10 +68,10 @@ func (d *denyRecordingActor) Act(_ context.Context, sessionID string, req *abiv1
 	}, nil
 }
 
-func (d *denyRecordingActor) answersOf() []abiv1.AnswerInputAction {
+func (d *denyRecordingActor) answersOf() []*abiv1.AnswerInputAction {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := make([]abiv1.AnswerInputAction, len(d.answers))
+	out := make([]*abiv1.AnswerInputAction, len(d.answers))
 	copy(out, d.answers)
 	return out
 }
@@ -95,9 +95,9 @@ func (d *denyRecordingActor) setFailure(inputID string, err error) {
 // project it; the resolve callback drops it from the registry exactly
 // as the real harness does when a reply lands.
 type askRegistryStore struct {
-	mu     sync.Mutex
-	live   map[string][]*abiv1.InputRequest
-	seeds  map[string]sessionstate.SessionSeed
+	mu    sync.Mutex
+	live  map[string][]*abiv1.InputRequest
+	seeds map[string]sessionstate.SessionSeed
 }
 
 func (s *askRegistryStore) register(sessionID string, in *abiv1.InputRequest) {
