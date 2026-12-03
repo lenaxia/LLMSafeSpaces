@@ -78,8 +78,28 @@ for a closure check: each BLOCKER/MAJOR verified as closed-or-adequately-scoped 
 text, and a fresh check that the amendments did not open a new attack surface. The reviewer's
 confirmation verdict is recorded below.
 
-> **CONFIRMATION (velvet-brochure-mows, on the amended 0073):**
-> PENDING — appended verbatim when the closure pass lands.
+### CONFIRMATION (velvet-brochure-mows, on the amended 0073)
+
+Closure pass on the amended `design/0073_2026-12-03_lease-ladder-v3.md` @ `905a558bf` (§§1, 3.3–3.5, 4, 5, 6, 7, 8, 11 re-read against my attacks) and 0074 §3's disposition table, 2026-12-03. Each verdict checks the amended text against the ATTACK I constructed, not the label.
+
+- **F1 — CLOSED.** `MidTurnStaleEscalation` is named with default (2h), escalation target (`pending_input` origin `stale_presence`), a place in §7's composed loop, the Tier B bound row, and the born-red freeze→escalation-within-bound pin (§3.3, §8.4) — the circular "bounded escalation" is gone; the infinite hold is not permitted.
+- **F2 — CLOSED.** G1 is restated as the closed two-tier enumeration (the pendingCoupling resume is Tier B, bounded by `AskEpisodeCap`), and the repeated-ask orbit is counted per claim epoch with a named escalation (`ask_loop`) in §7's loop and a born-red multi-turn pin — the unbounded ask→stage→deny→resume hold terminates in 3 cycles. (The residual never-resolving-ask shape lands in the existing, now-visible owner-wait semantics — §12's declared boundary — not an unbounded ladder hold.)
+- **F3 — CLOSED.** §3.4 scopes R3/R4 authority to opencode harnesses, demotes pi rows to a non-authority diagnostic class (`harness='pi'`), names the publishing process per topology, and adds the boot rule (unknown-until-re-derived, pinned) — the post-restart false-idle→false-wedge path and the false "durable event log" anchoring claim are both dead, with lane 5 holding the pi promotion path.
+- **F4 — CLOSED.** §7's WEDGE arm now requires "no post-anchor TOOL answer", and the suppressed-reaction row routes a tool-answered sentinel to the `stuck_turn` escalation, never the wedge verdict (§1 R3, §4 #2043 row) — my heads-down implementer is escalated to an owner question, not killed.
+- **F5 — CLOSED.** The amendment chose the stronger resolution: `published_at` write-time is kept AS the loop's attestation, and the frozen-but-attested cell is bounded by the other two named clocks — `FrameSilenceBound` (10m, with the harness-authority cross-check; frame silence alone never settles, protecting the 2026-10-29 silent build) and the 4h ceiling (§3.3, §8.4/§8.5) — both directions of the hung-fold attack are bounded.
+- **F6 — CLOSED.** `ChannelDownEscalation` is 2h in §8.1, §6 row 16, and §1 Tier B, with the budget arithmetic stated (2h ≈ 2.7 lease windows — the argued exception's named cost); one value everywhere.
+- **F7 — CLOSED.** The advance clock keys on stage transitions, verdict writes, and claim mints only; criteria toggles (#1946 grants), reads, heartbeats, and same-stage idempotent writes are excluded, and `board_record_progress` is removed from the enumeration — no cheap repeatable worker write can keep the clock fresh.
+- **F8 — CLOSED.** §11 lane 3 pins the flip order (publisher → engine consult → demotions) and the per-workspace coverage gate, with the busy arm as a temporary, loudly-marked belt during soak — the v3-on/publisher-off skew cannot reach the 2026-10-29 mid-tool false-wedge.
+- **F9 — CLOSED.** The #2044 strike budget counts motionless R3 renewals alongside R1 responses (§1 R3, §4, §7), and §6 row 2 restates both shapes' bounds — the `bash true` orbit trips the cap in 3, not 90m.
+
+**New-attack notes (adversarial glance at the amendments; none blocking):**
+
+1. **§6 row 2 vs the F4 rule — two terminals for one shape (text reconciliation needed before the pins are authored).** Row 2's amended tool-answering shape ends "then wedge", while the F4 rule (§7, §1 R3) forbids a wedge on any tool-answered sentinel — the two born-red pins as written are mutually exclusive. Both terminals are bounded and safe (a wedge clears the claim; `stuck_turn` asks the owner), so this is not a safety hole: restate row 2's tool-answering shape as terminating in the `stuck_turn` escalation, the governing principle.
+2. **§3.5's due-mark leg lacks the harness-class filter.** §3.4 demotes pi rows to "diagnostics only", but §3.5's store-native due-mark predicate (`presence.state='idle' …`) carries no class qualifier — a plausible implementation makes diagnostic rows load-bearing in the false-dead direction (a fresh, possibly-wrong pi idle row truncating a live lease), contradicting the scoping. One-line pin: the §3.4 class filter applies to every presence consult, the due-mark leg included.
+3. **The F4 rule softens the orbit terminal.** A one-tool-call-per-episode worker now ends at a claim-preserving owner question rather than a claim-clearing wedge (pending_input rows keep tokens and leave the victims scan). Consistent with the design's own activity-without-progress ruling, and the strike budget still terminates the orbit in ~40m — but the `stuck_turn`/`ask_loop` escalation backlog must surface in `board_health`'s `pending_input_by_origin` (the #2124 lesson: escalations must not be silent); worth a lane-2 pin.
+4. **R2 narrowing + strike widening parks healthy deep work in owner questions.** A genuine implementer in a long no-stage-transition stretch (non-board tools, many short turns) accumulates motionless R3 strikes at each caught-idle nudge and escalates within ~40–90m with its claim held. That is the designed presence-without-progress posture (advance-or-declare), not a safety failure — the lane-4 soak should watch the `stuck_turn` escalation rate as a false-positive metric.
+
+CONFIRMATION VERDICT: PASS — all findings closed, no new blockers
 
 ## 5. What the red team proved about the design
 
