@@ -175,12 +175,6 @@ the production frame shape — the tool-call frame carries `Part.Type=TOOL`).
   renews it and the 1h50m orbit survives); at the seam the
   enumeration collapses without loss (every observable message reply
   IS a tool call).
-- **Round 2** (the first remediation head): APPROVED, zero findings —
-  "merge-ready for the orchestrator". (That head was subsequently
-  lost to a git-layer rollback on the branch — the remediation was
-  re-applied on ad52fe23e verbatim; round 2 re-verified on the
-  re-applied head.)
-
 - **Round 2** (reviewed at ad52fe23e, CHANGES_REQUESTED): one blocking
   finding — test-integrity: the pins had NO CI lane (ci.yml's -short
   job runs no Postgres, so the harness skips them; the only PG lane —
@@ -197,3 +191,16 @@ the production frame shape — the tool-call frame carries `Part.Type=TOOL`).
   advisories were already remediated on the r1 head (re-applied after
   a git-layer rollback ate the first remediation commit; the reviewer
   reviewed the pre-remediation head, hence "still-open" statuses).
+- **Round 3** (reviewed at 36217de31, CHANGES_REQUESTED): test-integrity
+  still open (the r1 head predated the lane wiring) + a docs-truth
+  finding on this worklog's review record (the superseded entry
+  claiming a round-2 approval of the rolled-back first-remediation
+  head — no such review exists in the PR record).
+- **Round 4** (reviewed at 89c5be865, APPROVED — verdict: approve):
+  the lane wiring verified structurally AND by execution (the exact
+  lane command run against a disposable PG 16, green, race-clean;
+  the changes-gate demonstrably fired on this PR); both round-1
+  advisories re-verified FIXED; the worklog-record advisory (the
+  superseded entry) remediated in the follow-up docs-only commit
+  (this head) — the false entry deleted, the accurate
+  CHANGES_REQUESTED record retained.
