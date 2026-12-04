@@ -120,6 +120,12 @@ func (s *Service) recordSpawnFailedEvents(ctx context.Context, fires []spawnFire
 	defer func() { _ = tx.Rollback(ctx) }()
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 	pending := make([]Event, 0, len(fires))
+	// minted counts rows that LANDED this pass — the deduped replay of
+	// an already-recorded episode is inert (ON CONFLICT DO NOTHING
+	// returns no row), and the counter/FailedSpawns must stay
+	// per-EPISODE (review r1: a stuck grace-loop claimant must not
+	// inflate the provider-eating-boots scrape every sweep).
+	minted := 0
 	for _, f := range fires {
 		evt, err := recordEventTx(ctx, tx, f.projectID, spawnFailedEventID("reconciler:", f.taskID, f.token),
 			ActionSpawnFailed, "task", f.taskID, sys, map[string]any{
@@ -134,6 +140,7 @@ func (s *Service) recordSpawnFailedEvents(ctx context.Context, fires []spawnFire
 		}
 		if evt.ID != "" {
 			pending = append(pending, evt)
+			minted++
 		}
 	}
 	if err := s.commitPublishing(ctx, tx, pending...); err != nil {
@@ -141,7 +148,7 @@ func (s *Service) recordSpawnFailedEvents(ctx context.Context, fires []spawnFire
 			"error", err.Error())
 		return 0
 	}
-	return len(fires)
+	return minted
 }
 
 // spawnFireScan is the sweep's spawn-death detection pass (#2124, the
@@ -216,10 +223,11 @@ func (s *Service) spawnFireScan(ctx context.Context) (int, error) {
 		f.reason = reason
 		fires = append(fires, f)
 	}
-	for range fires {
+	minted := s.recordSpawnFailedEvents(ctx, fires)
+	for i := 0; i < minted; i++ {
 		spawnFiresFailed.Inc()
 	}
-	return s.recordSpawnFailedEvents(ctx, fires), nil
+	return minted, nil
 }
 
 // recordSpawnFailureImmediate is the IMMEDIATE leg (engine.go

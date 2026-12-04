@@ -132,3 +132,35 @@ reads.go, board.go, rows.go, service.go, ladder_metrics.go}`,
 (description mirrors), `sdks/openapi.yaml` (BoardHealthWait.wait_on
 enum + descriptions), `helm/{values.yaml,templates/api-deployment.yaml}`,
 `docs/api/mcp.md`, `CHANGELOG.md`, this worklog, `COORDINATE.md`.
+
+## §6 AI review round 1 (github-actions, 2026-12-03 — CHANGES_REQUESTED; folded)
+
+- **correctness** — the sweep leg counted scan passes, not minted
+  episodes: `recordSpawnFailedEvents` now returns the MINTED count
+  (the `evt.ID != ""` gate — the ON CONFLICT DO NOTHING replay is
+  inert) and `spawnFireScan` increments `spawnFiresFailed` per mint
+  only. `TestSpawnFire_SweepMintsFailedFireWhenSessionRecordGone`
+  pins `FailedSpawns==1` on the minting sweep and `FailedSpawns==0`
+  + a flat `board.SpawnFiresFailedCounter()` on the re-sweep: one
+  stuck grace-loop claimant can no longer inflate the
+  provider-eating-boots scrape every sweep.
+- **test-integrity** — the config parity fixtures were dead struct
+  fields: `TestBoardEnvOverrides_R6` sets/asserts
+  `LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS=450`, and
+  `TestBoardEnvOverrides_R6_InvalidIgnored` carries the `-1` arm
+  against a 300 base.
+- **docs-truth** — the claimed helm surfaces now exist:
+  `helm/values.yaml` `board.deadClaimGraceSeconds: 300` and the
+  `LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS` mirror in
+  `helm/templates/api-deployment.yaml` (the `nudgeMeasureWindowSeconds`
+  pattern), plus this lane's `COORDINATE.md` row.
+- **lint** — the r0 test shape tripped contextcheck (seed/claim
+  helpers called from nested ctx-carrying closures):
+  `TestDepose_DeadClaimEscapeBoundIsReal` now runs the sequential
+  ctx-less `s.Run` house shape — golangci-lint v2.13.1 clean
+  (0 issues).
+
+Gates (this fold, dedicated PG on :5437): `go build ./...`;
+`go vet` (+ `-tags integration`); gofmt clean; config unit tests
+green; the full pkg/board integration suite green (148s — all seven
+#2124 pins PASS).

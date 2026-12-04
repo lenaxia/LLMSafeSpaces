@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
@@ -221,8 +222,10 @@ func (s *BoardSuite) TestSpawnFire_SweepMintsFailedFireWhenSessionRecordGone() {
 		board.WithPendingInputSource(s.pending),
 		board.WithFailpoint(s.fps.fp),
 	)
-	_, err := recon.Sweep(ctx)
+	res, err := recon.Sweep(ctx)
 	s.Require().NoError(err)
+	require.Equal(s.T(), 1, res.FailedSpawns,
+		"the sweep reports the failed fire it MINTED (episodes, not scan passes)")
 
 	evts := s.spawnFailedEvents(t.ID)
 	require.Len(s.T(), evts, 1, "one failed-fire event within one sweep of the death")
@@ -234,13 +237,20 @@ func (s *BoardSuite) TestSpawnFire_SweepMintsFailedFireWhenSessionRecordGone() {
 	require.GreaterOrEqual(s.T(), death.askedFor(assignee), 1, "the scan consulted the death seam")
 
 	// Re-sweep (the row sits, the wake-loop re-extends): still exactly
-	// one event for the episode — the id is deterministic.
+	// one event for the episode — the id is deterministic — and the
+	// count surfaces stay FLAT (review r1: a stuck grace-loop claimant
+	// must not re-inflate the provider-eating-boots scrape every sweep).
+	counterBefore := testutil.ToFloat64(board.SpawnFiresFailedCounter())
 	_, execErr = s.pool.Exec(ctx,
 		`UPDATE tasks SET lease_expires_at = now() + interval '10 minutes' WHERE id=$1`, t.ID)
 	s.Require().NoError(execErr)
-	_, err = recon.Sweep(ctx)
+	res2, err := recon.Sweep(ctx)
 	s.Require().NoError(err)
 	require.Len(s.T(), s.spawnFailedEvents(t.ID), 1, "the deterministic id mints once per claim episode")
+	require.Equal(s.T(), 0, res2.FailedSpawns,
+		"the deduped replay reports nothing minted — FailedSpawns counts episodes")
+	require.Equal(s.T(), counterBefore, testutil.ToFloat64(board.SpawnFiresFailedCounter()),
+		"the re-sweep leaves the failed-fire counter flat (per-episode, not per-scan)")
 }
 
 // KILL-PIN 2124-c (the sweep leg, never-turned): the session record is
@@ -436,67 +446,107 @@ func (s *BoardSuite) TestDepose_DeadClaimEscapeDeposesPastExpiryAndGrace() {
 // when the record is PRESENT (a live session is never escape-deposed
 // on its unexpired lease), and when the seam is INERT (nil — today's
 // semantics hold). Every arm refuses GuardClaimLive with nothing
-// written.
+// written. (Sequential arms in the method body — the house
+// TestDepose_LiveClaimRefuses shape: helper calls from nested
+// closures trip contextcheck, and the baseline will not adopt new
+// findings.)
 func (s *BoardSuite) TestDepose_DeadClaimEscapeBoundIsReal() {
-	ctx := context.Background()
+	// refuseArm runs one arm's refusal end to end: fresh-or-aged mint,
+	// scripted death consult, and the GuardClaimLive expectation.
+	refuseArm := func(ws string, taskID string, ageMint bool, death *fakeDeath, gone bool, consultErr error) {
+		msg := &fakeMessenger{}
+		var lives board.AssigneeLivenessSource = &fakeLiveness{}
+		var deathSrc board.AssigneeDeathSource
+		if death != nil {
+			deathSrc = death
+		}
+		s.svc = s.new2124Service(msg, lives, deathSrc, nil)
+		assignee := *s.rawTask(taskID).Assignee
 
-	arm := func(name string, ageMint bool, death *fakeDeath, gone bool, consultErr error) {
-		s.Run(name, func() {
-			ws := s.seedWorkspace()
-			p := s.seedProject(ws, 2)
-			e := s.seedEpic(p, board.EpicActive)
-			t := s.seedTask(e, "bound-"+name, nil, false)
-
-			msg := &fakeMessenger{}
-			lives := &fakeLiveness{}
-			var deathSrc board.AssigneeDeathSource
-			if death != nil {
-				deathSrc = death
-			}
-			s.svc = s.new2124Service(msg, lives, deathSrc, nil)
-			c := s.claimOrFail(ws)
-			require.Equal(s.T(), t.ID, c.TaskID)
-			assignee := *s.rawTask(t.ID).Assignee
-
-			// The lease is re-extended into the future in EVERY arm (the
-			// escape's whole subject); only the mint age differs.
-			_, execErr := s.pool.Exec(ctx, `
-				UPDATE tasks SET lease_expires_at = now() + interval '10 minutes' WHERE id=$1`, t.ID)
+		// The lease is re-extended into the future in EVERY arm (the
+		// escape's whole subject); only the mint age differs.
+		_, execErr := s.pool.Exec(context.Background(), `
+			UPDATE tasks SET lease_expires_at = now() + interval '10 minutes' WHERE id=$1`, taskID)
+		s.Require().NoError(execErr)
+		if ageMint {
+			_, execErr = s.pool.Exec(context.Background(),
+				`UPDATE tasks SET stage_entered_at = now() - interval '1 hour' WHERE id=$1`, taskID)
 			s.Require().NoError(execErr)
-			if ageMint {
-				_, execErr = s.pool.Exec(ctx,
-					`UPDATE tasks SET stage_entered_at = now() - interval '1 hour' WHERE id=$1`, t.ID)
-				s.Require().NoError(execErr)
+		}
+		if death != nil {
+			death.setGone(assignee, gone)
+			if consultErr != nil {
+				death.failWith(consultErr)
 			}
-			if death != nil {
-				death.setGone(assignee, gone)
-				if consultErr != nil {
-					death.failWith(consultErr)
-				}
-			}
+		}
 
-			_, err := s.svc.DeposeTask(ctx, s.agentManager(ws, "orchestrator-depose"), "", t.ShortID, deposePtr(), "")
-			var guard *board.GuardError
-			require.ErrorAs(s.T(), err, &guard)
-			require.Equal(s.T(), board.GuardClaimLive, guard.Code)
-			require.Equal(s.T(), board.StageInProgress, s.rawTask(t.ID).Stage, "nothing was written")
-			require.Nil(s.T(), s.salvageOnRow(t.ID))
-			require.Empty(s.T(), msg.calls)
-		})
+		t, err := s.svc.DeposeTask(context.Background(), s.agentManager(ws, "orchestrator-depose"), "", s.reloadTask(taskID).ShortID, deposePtr(), "")
+		var guard *board.GuardError
+		require.ErrorAs(s.T(), err, &guard)
+		require.Equal(s.T(), board.GuardClaimLive, guard.Code)
+		require.Equal(s.T(), board.StageInProgress, s.rawTask(taskID).Stage, "nothing was written")
+		require.Nil(s.T(), s.salvageOnRow(taskID))
+		require.Empty(s.T(), msg.calls)
+		require.Nil(s.T(), t)
 	}
 
 	// Fresh claim (mint now), record gone: the bound has not elapsed —
-	// the mint's own lease window must run first.
-	arm("fresh-claim-refuses", false, &fakeDeath{}, true, nil)
+	// the mint's own lease window must run first. (No ctx is threaded
+	// through the sub-closures — the 2043-B house shape: a captured ctx
+	// would make the Background-using seed helpers a contextcheck
+	// finding.)
+	s.Run("fresh-claim-refuses", func() {
+		ws := s.seedWorkspace()
+		p := s.seedProject(ws, 2)
+		e := s.seedEpic(p, board.EpicActive)
+		t := s.seedTask(e, "bound-fresh", nil, false)
+		death := &fakeDeath{}
+		s.svc = s.new2124Service(&fakeMessenger{}, nil, death, nil)
+		c := s.claimOrFail(ws)
+		require.Equal(s.T(), t.ID, c.TaskID)
+		refuseArm(ws, t.ID, false, death, true, nil)
+	})
+
 	// Past the bound, record gone, but the consult ERRORS: unknown is
 	// never death — no escape on an unanswerable question.
-	arm("consult-error-refuses", true, &fakeDeath{}, false, errors.New("index unreadable"))
+	s.Run("consult-error-refuses", func() {
+		ws := s.seedWorkspace()
+		p := s.seedProject(ws, 2)
+		e := s.seedEpic(p, board.EpicActive)
+		t := s.seedTask(e, "bound-consult-err", nil, false)
+		death := &fakeDeath{}
+		s.svc = s.new2124Service(&fakeMessenger{}, nil, death, nil)
+		c := s.claimOrFail(ws)
+		require.Equal(s.T(), t.ID, c.TaskID)
+		refuseArm(ws, t.ID, true, death, false, errors.New("index unreadable"))
+	})
+
 	// Past the bound, consult clean, record PRESENT: a live session's
 	// unexpired lease refuses as ever.
-	arm("record-present-refuses", true, &fakeDeath{}, false, nil)
+	s.Run("record-present-refuses", func() {
+		ws := s.seedWorkspace()
+		p := s.seedProject(ws, 2)
+		e := s.seedEpic(p, board.EpicActive)
+		t := s.seedTask(e, "bound-record-present", nil, false)
+		death := &fakeDeath{}
+		s.svc = s.new2124Service(&fakeMessenger{}, nil, death, nil)
+		c := s.claimOrFail(ws)
+		require.Equal(s.T(), t.ID, c.TaskID)
+		refuseArm(ws, t.ID, true, death, false, nil)
+	})
+
 	// Past the bound, record gone, but NO seam installed: inert —
 	// today's semantics (the unexpired lease refuses).
-	arm("inert-seam-refuses", true, nil, false, nil)
+	s.Run("inert-seam-refuses", func() {
+		ws := s.seedWorkspace()
+		p := s.seedProject(ws, 2)
+		e := s.seedEpic(p, board.EpicActive)
+		t := s.seedTask(e, "bound-inert", nil, false)
+		s.svc = s.new2124Service(&fakeMessenger{}, nil, nil, nil)
+		c := s.claimOrFail(ws)
+		require.Equal(s.T(), t.ID, c.TaskID)
+		refuseArm(ws, t.ID, true, nil, false, nil)
+	})
 }
 
 // KILL-PIN 2124-g (loud escalation): an escalated row appears per-row

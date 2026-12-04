@@ -167,6 +167,12 @@ spec:
             # <=0 to 10m).
             - name: LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW
               value: {{ dig "nudgeMeasureWindowSeconds" 600 .Values.board | quote }}
+            # #2124: the dead-claim grace bound (mint-anchored) —
+            # past expiry+grace a provably-dead claimant is
+            # escape-deposable; also the spawn-death scan's minimum
+            # row age.
+            - name: LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS
+              value: {{ dig "deadClaimGraceSeconds" 300 .Values.board | quote }}
             # #2100: the store-native evidence transport's engine-side
             # kill-switch (the agentd half reads the same env).
             - name: LLMSAFESPACES_BOARD_PRESENCEV2
