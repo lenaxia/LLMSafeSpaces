@@ -6,6 +6,10 @@
 
 ---
 
+> **ADDENDUM 2026-12-04 (#2141 — post-audit, supersedes specific claims below).** The r3 audit below recorded the aged-arg window as "0 validated / >0 untested" (exec summary, §6 env table, L2 rollback cell, F3). Issue #2141 root-caused the #2133 emission-corruption family to exactly that posture: window 0 leaves ZERO real `tool_calls` examples in the model's context, and glm-5.3 pattern-continues the restructure's bullet format as fabricated text (fabricated transcripts, `finish=stop`, loop exit, session stall; 82 fabricated turns fleet-wide on 2026-12-03). The exact-context replay validated the `>0` window instead: window 2 = 0/9 fabricated (clean even with poisoned prior-turn text), window 0 = 2/3 fabricated (the production signature). F3's "untested knob" is therefore **inverted**: the default is now 2 (`agedArgDefaultWins`, chart-owned via `BYO_AGED_ARG_RECENT_TOOL_CALLS` in the helm llm-relay-router template — the audit's §6 "out-of-band env" drift was real and is part of the incident), and 0 is the poison shape, never a default. The -1 kill switch finding stands unchanged. The rest of this document is the unmodified 2026-11-18 r3 record.
+
+---
+
 ## 1. Executive summary
 
 - The stack is **7 distinguishable defense layers**; five shipped in a four-day incident window (2026-11-13 → 11-16) atop two October foundations (the #1849/file-crud discipline and the 2026-10-29 busy-renew cap). Each layer has live incident evidence; **none was shipped speculatively**. Total dedicated CI cost is trivially small (**~3.6 s of `go test` + a 0.06 s in-CI probe per run**, measured); the two 1949 replay scripts and the liveprobe cost **zero CI** (operator-run, env-gated).

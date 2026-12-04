@@ -291,13 +291,17 @@ func jsonString(t *testing.T, s string) string {
 }
 
 // TestAgedArgRunConfigEnvKnob — the env knob threads through the run
-// config (threshold-teachable per #1949; default 0 = restructure all,
-// negative = kill switch).
+// config (threshold-teachable per #1949; default 2 = the #2141
+// validated recent window, negative = kill switch). Born-red on a
+// default regression: the explicit 2 fails if anyone flips the
+// constant back to the #2141 poison shape.
 func TestAgedArgRunConfigEnvKnob(t *testing.T) {
 	t.Setenv("BYO_AGED_ARG_RECENT_TOOL_CALLS", "7")
 	cfg := loadByoRunConfig()
 	assert.Equal(t, 7, cfg.agedArgRecentToolCalls)
-	// Default (unset env): the documented default window.
+	// Default (unset env): the documented default window, EXPLICITLY 2.
+	assert.Equal(t, 2, agedArgDefaultWins,
+		"#2141: the default window is 2 — zero starves the model of real tool_calls examples")
 	t.Setenv("BYO_AGED_ARG_RECENT_TOOL_CALLS", "")
 	got := getEnvInt("BYO_AGED_ARG_RECENT_TOOL_CALLS", agedArgDefaultWins)
 	assert.Equal(t, agedArgDefaultWins, got)

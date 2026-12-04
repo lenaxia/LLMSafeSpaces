@@ -59,16 +59,34 @@ import (
 // per restructured message (a full bust at enablement) and is
 // byte-stable thereafter.
 //
+// #2141 POST-MORTEM (2026-12-04 — the window-0 default was the
+// emission-starvation defect): v3 shipped with a recent window of 0,
+// so after a few turns the model's context held ZERO real tool_calls
+// examples and glm-5.3 pattern-continued the ONLY tool-usage format it
+// could see — the bullet form — as fabricated text ("transcripts" with
+// invented results, finish=stop, loop exit, session stall; fleet
+// census: born with v3 0.44.13/14, 82 fabricated turns on 2026-12-03
+// alone). The default is now 2: the last 2 tool calls stay in verbatim
+// tool-call form so fresh emission examples always remain in context.
+// Exact-context replay on the failing production session: window 0
+// 2/3 fabricated turns (the production signature reproduced exactly);
+// window 2 0/9 fabricated, 9/9 healthy, CLEAN EVEN WITH the poisoned
+// prior-turn fabricated text still in context (the restructure only
+// rewrites tool_calls spans — corrupted TEXT passes through verbatim
+// and does not re-poison). The failure is dose-dependent starvation,
+// not the bullet content itself.
+//
 // Scope: ALL tool calls are restructured — platform tools too. That is
 // the validated configuration (the harness arms merged every family),
 // and their parameters/outputs remain fully visible in the bullets.
 //
 // Config: BYO_AGED_ARG_RECENT_TOOL_CALLS < 0 disables (kill switch);
-// 0 (default) restructures every tool call; > 0 keeps the last N tool
-// calls (any tool, flattened across messages) in verbatim tool-call
-// form (untested tuning knob — the validated setting is 0).
+// 2 (default) keeps the last 2 tool calls (any tool, flattened across
+// messages) in verbatim tool-call form; 0 restructures every tool call
+// — the #2141 poison shape, retained only as an explicit operator
+// choice, never a default.
 const (
-	agedArgDefaultWins = 0
+	agedArgDefaultWins = 2
 
 	agedArgBulletPrefix = "- Called `"
 	agedArgResultPrefix = "  - Result: "
@@ -84,7 +102,11 @@ type agedArgStats struct {
 
 // agedArgCompactor restructures prior tool usage into plain text in
 // chat-completion request bodies. RecentToolCalls < 0 disables the
-// transform entirely (kill switch); 0 restructures every tool call.
+// transform entirely (kill switch); 0 restructures every tool call
+// (#2141 poison shape); > 0 (default 2) keeps the last N tool calls
+// in verbatim tool-call form so the model always has fresh emission
+// examples (#2141: glm-5.3 with zero real tool_calls in context
+// pattern-continues the bullet format as fabricated text).
 type agedArgCompactor struct {
 	// RecentToolCalls is the number of most-recent tool calls (any tool,
 	// flattened across messages) left in verbatim tool-call form.
@@ -135,7 +157,9 @@ func (c *agedArgCompactor) Compact(body []byte) ([]byte, agedArgStats) {
 
 	// Pass 1 (backward): flatten tool-call positions to decide the
 	// protected verbatim window. Window <= 0 protects nothing (0 =
-	// restructure every tool call — the validated setting).
+	// restructure every tool call — the #2141 poison shape, never the
+	// default); the default 2 protects the last 2 calls so fresh
+	// emission examples always ride the wire.
 	var flat []callPos
 	if c.RecentToolCalls > 0 {
 		for mi := len(msgs) - 1; mi >= 0; mi-- {
@@ -256,8 +280,8 @@ type callPos struct{ msg, idx int }
 // pair (r1 review findings 1-5,7).
 func tryRestructureSpan(msg json.RawMessage, span []json.RawMessage, calls []json.RawMessage, protected map[callPos]bool, msgIdx int) (json.RawMessage, int, bool) {
 	// Window: a span holding ANY protected call stays verbatim (per-
-	// message granularity — r1-reviewed; the validated production
-	// setting is window 0 = protect nothing).
+	// message granularity — r1-reviewed; the production default is
+	// window 2 = the last 2 calls protected — #2141).
 	for ci := range calls {
 		if protected[callPos{msgIdx, ci}] {
 			return nil, 0, false

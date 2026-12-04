@@ -44,13 +44,17 @@ type byoRunConfig struct {
 	maxRespBytes   int64
 	informerResync time.Duration
 
-	// agedArgRecentToolCalls (#1949): aged-arg v3 restructure window —
-	// the last N tool calls (any tool) stay in verbatim tool-call form;
-	// older tool usage is restructured into markdown bullets (params +
-	// results visible — LOSSLESS) before forwarding. Default 0 =
-	// restructure every tool call (the validated setting; any real-
-	// valued survivor re-seeds the tiling). Negative disables the
-	// transform entirely (kill switch). Threshold-teachable.
+	// agedArgRecentToolCalls (#1949/#2141): aged-arg v3 restructure
+	// window — the last N tool calls (any tool) stay in verbatim
+	// tool-call form; older tool usage is restructured into markdown
+	// bullets (params + results visible — LOSSLESS) before forwarding.
+	// Default 2 (#2141): with zero real tool_calls in context glm-5.3
+	// pattern-continues the bullet format as fabricated text (window 0
+	// was the emission-starvation defect; replay: 0/9 fabricated at
+	// window 2 vs 2/3 at window 0, clean even with poisoned history).
+	// Negative disables the transform entirely (kill switch).
+	// Chart-owned (helm llm-relay-router template) — out-of-band kubectl
+	// env drift is the #2141 incident class. Threshold-teachable.
 	agedArgRecentToolCalls int
 }
 
