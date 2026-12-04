@@ -72,3 +72,17 @@ red-team report, and the filings (issue cross-links, implementation-story plan).
 - Field run: `reports/evidence/tsk-spherical-factory-generates/post-deploy-ladder-probes-v0.44.20.md`
 - Design: `design/0073_2026-12-03_lease-ladder-v3.md`; red team: `design/0074_2026-12-03_lease-ladder-v3-red-team.md`
 - This lane's board row: tsk-leisure-vocalist-folds (claim 0e4e9661…)
+
+## Addendum — re-claim round (2026-12-04, salvage session)
+
+The claim lapsed after the r1 fold; the story was re-claimed via the orchestrator's salvage
+handoff and resumed at `180f19ddb`. The round-2 bot review of #2138 (2026-12-03T22:46Z, at
+`180f19ddb`) confirmed every prior finding fixed and left exactly one open
+(`design-review-r1-absent`): the review-of-record file cited above
+(`reports/evidence/tsk-leisure-vocalist-folds/design-review-r1.md`) existed only untracked in the
+workspace — it was never committed, so the APPROVED citation was unbacked at that head. This
+round ships it verbatim (docs-only; the unrelated stray
+`frontend/tests/e2e/_land-probe3.spec.ts` working-tree leftover is deliberately not included —
+the r1 review itself flagged it as a do-not-ride-along). `make fmt-check` re-verified exit 0 at
+this head. Remaining: review round 3 on the new head, orchestrator merge, then the story moves
+to in_review with #2138 as evidence.
