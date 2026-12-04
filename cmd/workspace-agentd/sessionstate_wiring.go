@@ -109,6 +109,68 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 	return out, nil
 }
 
+// SessionEventCounts is the sessionstate PresenceRederiver (design 0073
+// §3.4, lane 1): the DURABLE harness event table's own counts for one
+// session — TOOL-part events (the #2130 reaction class: every persisted
+// tool call rides a typed part in its message) and assistant messages
+// (the turn-boundary proxy: one completed assistant message per turn).
+// The boot re-derivation anchors reaction_seq/turn_seq on these counts
+// so ordinals stay valid across agentd restarts — never a process
+// counter.
+//
+// Bounded by the CountMessages discipline (500/page × 40 pages); a
+// page-budget exhaustion is an UNPROVEN count (error) — the caller
+// keeps the row in the boot rule's unknown window, never a floor. Item
+// decode is lenient (unknown part shapes count as non-tool — the
+// count's failure direction is false-low, which suppresses reaction to
+// the heartbeat floor: the safe direction, §5).
+func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
+	cursor := ""
+	for page := 0; page < messageEvidencePageBudget; page++ {
+		path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(messageEvidencePageSize)
+		if cursor != "" {
+			path += "&before=" + url.QueryEscape(cursor)
+		}
+		resp, err := r.client.doRequest(ctx, path)
+		if err != nil {
+			return 0, 0, fmt.Errorf("presence recount GET %s: %w", path, err)
+		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			return 0, 0, fmt.Errorf("presence recount GET %s: status %d", path, resp.StatusCode)
+		}
+		var msgs []struct {
+			Info struct {
+				Role string `json:"role"`
+			} `json:"info"`
+			Parts []struct {
+				Type string `json:"type"`
+			} `json:"parts"`
+		}
+		decodeErr := decodeStrict(io.LimitReader(resp.Body, 8<<20), &msgs)
+		next := resp.Header.Get("X-Next-Cursor")
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return 0, 0, fmt.Errorf("presence recount GET %s: decode: %w", path, decodeErr)
+		}
+		for _, m := range msgs {
+			if m.Info.Role == "assistant" {
+				assistantMessages++
+			}
+			for _, p := range m.Parts {
+				if p.Type == "tool" {
+					toolParts++
+				}
+			}
+		}
+		if next == "" {
+			return toolParts, assistantMessages, nil
+		}
+		cursor = next
+	}
+	return 0, 0, fmt.Errorf("presence recount page budget exhausted for session %s — count unproven", sessionID)
+}
+
 // fetchList GETs a JSON-array endpoint and maps each entry through parse.
 // Unreachable/unimplemented endpoints (404, conn refused) are an
 // authoritative-empty for PENDING INPUTS specifically — opencode versions
@@ -326,6 +388,13 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND seconds (default 600).
 		BoardWorkers:       boardWorkerSessions.isWorker,
 		PermissionAskBound: permissionAskDenyBound(),
+		// Design 0073 lane 1 (§3): the ground-truth presence publisher —
+		// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER, default OFF. The sink
+		// injection is the flag's ONLY construction effect: a nil sink
+		// (flag off / deps unresolvable) leaves the authority, the fold,
+		// and every existing surface byte-identical — the loop never
+		// starts and no publication exists anywhere (pinned).
+		PresenceSink: newBoardPresenceSinkForAuthority(),
 	}
 	a, err := sessionstate.New(cfg)
 	if err != nil {

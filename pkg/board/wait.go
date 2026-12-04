@@ -27,6 +27,7 @@ package board
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -156,6 +157,20 @@ func composePendingWaitReason(st PendingInputState) string {
 	default:
 		return pendingWaitReasonPrefix + " an unanswered ask (waiting on a human)"
 	}
+}
+
+// composeAskLoopWaitReason is the 0073 §3.3 F2 escalation's dress: the
+// repeated-ask orbit's terminus parks as an OWNER question, and the
+// waiting surface (board_health's pending section reads wait_reason
+// verbatim) must name the orbit class — "ask loop" — with the count
+// and the cap, so the owner sees exactly what tripped. It deliberately
+// does NOT carry the stage composer's prefix: an ask_loop row is an
+// owner question, not a live-ask dress, and the prefix is the
+// clobber-predicate's key — the stage arm's refresh leg can never
+// rewrite this reason back into a worker wait.
+func composeAskLoopWaitReason(episodes, cap int) string {
+	return fmt.Sprintf("ask loop: the worker session resolved %d ask-resolution cycles in this claim (cap %d) — the owner decides whether it keeps asking",
+		episodes, cap)
 }
 
 // composeWaitingOn renders the wire's composed prose (low-level design

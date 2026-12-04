@@ -926,6 +926,21 @@ func (c *Client) BoardTaskGet(ctx context.Context, saToken, workspaceID, taskRef
 		fmt.Sprintf("/internal/v1/automation/board/tasks/%s?workspaceID=%s", taskRef, workspaceID), saToken, nil)
 }
 
+// BoardPresencePublish is the design-0073 lane-1 publication: agentd's
+// presence loop POSTs one batch of session_presence rows plus the
+// per-workspace channel heartbeat to /internal/v1/automation/board/presence
+// (the pod-identity seam; the platform upserts and stamps published_at —
+// the POST itself is the loop's attestation). Machine-to-machine: the
+// caller composes the body; the seam stamps workspaceID like every
+// board route and passes rows through verbatim.
+func (c *Client) BoardPresencePublish(ctx context.Context, saToken, workspaceID string, body json.RawMessage) (*AutomationResponse, error) {
+	stamped, err := withWorkspaceID(body, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return c.automationCall(ctx, http.MethodPost, "/internal/v1/automation/board/presence", saToken, stamped)
+}
+
 // boardWorkerPost is the shared transport for the worker seam's three
 // POST routes: caller body verbatim + the resolver-spelling workspace
 // stamp (the in-body convention the seam's resolve() reads first).

@@ -1,0 +1,147 @@
+# 0073 lane 1 — the agentd ground-truth presence publisher
+
+**Story:** tsk-obscure-finch-wounds (epic "Board reliability round 3 — lease ladder v3
+implementation", epc-vibrant-garden-invokes). **Design:** `design/0073_2026-12-03_lease-ladder-v3.md`
+§§3–4, 8 (PR #2138). **Flag:** `LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER`, **default OFF**.
+
+## Scope ruling (the lane boundary)
+
+Lane 1 is the PUBLISHER + its store-native transport + the row-driven arms the story's pins
+demand. The engine consult (`board.ladderV3`, lane 2 — tsk-ethereal-frontier-hauls) owns the
+decision-loop rungs; the demotions (lane 3) and the soak (lane 4) follow. Where the story's
+born-red pins named engine-side escalations (channel-down 2h, ceiling 4h, ask_loop), the
+minimal TIME-driven arm landed in lane 1 as the presence watchdog + the coupling's
+AskEpisodeCap arm — both row-driven (no presence rows = today's behavior verbatim, by data,
+not code path), both composable under lane 2's consult without duplication (idempotent,
+keyed writes; the ladder's arms see the flags the watchdog filed).
+
+## What was built
+
+**The store (migration 000062, api + helm mirrors).** `session_presence` (session PK,
+text workspace — the session_index posture; state vocabulary CHECK; harness authority-class
+CHECK; `turn_started_at`/`last_frame_at`; `reaction_seq`/`turn_seq`/`ask_episodes`;
+server-stamped `published_at`) + `presence_channels` (workspace PK, the ~30s beat).
+`tasks.pending_origin` vocabulary + `ask_loop | stuck_turn | stale_presence`.
+
+**The fold (sessionstate/presence.go + presence_loop.go).** The presence state machine over
+the fold's own truth (suspended_ask > mid_turn > idle; unknown first under the boot rule);
+the transition accounting runs once per applied event under `a.mu` (turn edges → `turn_seq`;
+ask-open edges → episodes on CLOSE); the HARNESS-boundary accounting (reaction_seq TOOL-part
+events + the frame clock) runs only at `applyHarnessEventLocked` — the #2133 pin's
+writer-class construction. The publisher loop: per-tick flush of transitions (O(transitions)),
+forced-settle consult, bounded boot re-derivation (`PresenceRederiver` — the optional
+StoreReader extension; `SessionEventCounts` is the opencode wiring's bounded message-history
+recount), the ~60s non-idle re-publish, the ~30s beat. Sink I/O never under `a.mu`; the
+presence clock is a test seam (`SetPresenceClockForTest`, atomic — the fold calls it under
+the lock). Failures: best-effort, counted (`Metrics` presence block + `PresenceBootUnknown`
+gauge), retried next tick; a failed POST re-queues the one-shot dead reaps.
+
+**The wiring (board_presence_publisher.go).** The flag (sync.Once, default OFF); the
+platform sink over the pod-identity automation seam (`BoardPresencePublish` — the loopback
+client's new seam method); `startBoardPresencePublisher` (nil-sink guard = flag-off starts
+nothing); the pi leg (`runPiPresencePublisher` — diagnostic rows from the harness-status
+store, `harness='pi'`, zero ordinals by design).
+
+**The API arms.** The route (`board_presence_endpoint.go` + the parity table update); the
+store/read model (`pkg/board/presence.go` — upsert with the wire-vocabulary gate, the
+freshness decay (`EffectiveState`), channel staleness + the escalation deadline,
+`RowForAssignee` phrase-resolved consult); the watchdog (`board_presence_watchdog.go` —
+channel-down freeze (renew-in-place, audited `source=channel_down`, expiring-claims-only so
+no per-tick audit storm) + 2h escalation origin `stale_presence`; the 4h ceiling origin
+`stuck_turn` joined through session_index, harness-class filtered; row-driven feature-off);
+the coupling's `AskEpisodeCap` arm (`maybeEscalateAskLoop` on BOTH write arms — the design's
+resume-write placement + the stage-arm race close for one publication tick of lag).
+
+## The pins (born-red discipline)
+
+The pins were written against the new APIs first (compile-red), then implemented; the
+mutation rounds below verify they bite. 10 agentd-fold pins
+(`presence_pins_test.go`, run locally green — no PG needed):
+
+| Pin | Verifies |
+|---|---|
+| BootRule_NeverFalseIdleAfterRestart | post-restart rows publish `unknown` until the durable recount completes (the false-idle→false-wedge path); the gauge drains |
+| BootRule_UnprovenCountStaysUnknown | an unproven recount (page budget) never floors |
+| 2133_FabricatedResultsMoveNothing | assistant TEXT claiming tool results moves NOTHING; a TOOL-part event moves 1; message-shell replays move nothing |
+| ForcedSettle_AuthorityConsultBoundsTheStuckCell (a–d) | settle via consult; authority-busy stands; tool-in-flight never consults; fresh frames never consult |
+| FrozenButAttestedCell_BoundedByForcedSettleNotFreshness | the hung-fold cell keeps re-publishing (fresh) and is bounded by the SETTLE, not freshness |
+| RepublishIsTheAttestation | non-idle rows re-land at the cadence; idle lands ONCE; the beat lands; no mid-window traffic |
+| AskEpisodes_CountResolutionCycles | 3 cycles → 3 episodes (the F2 input) |
+| DeadReap_PublishesDeadOnce | the absent-session consult reaps: dead published once, record dropped |
+| FlagOff_NoPassNoPublicationNoPanic | nil sink: no pass, no panic, the fold unchanged |
+| PublicationFailure_BookkeepingHolds | a failed POST retries; dirty rows and reaps survive |
+
+PG integration pins (run in CI; skip locally without TEST_DATABASE_URL):
+`presence_0073_integration_test.go` (BoardSuite, `-tags integration`) — freshness decay to
+unknown, channel staleness + 2h deadline, wire-vocabulary refusals, **the ask_loop orbit
+pin** (cycles 1–2 stage/resume ordinarily; cycle 3's resume write escalates origin `ask_loop`
+instead of re-arming; the stage-arm race close; no-row = verbatim); the watchdog pins
+(`board_presence_watchdog_test.go`, testharness-skipped without a DB — freeze-then-escalate
+never-kill-never-silent arc with audit idempotence; the ceiling stuck_turn; the pi-class
+filter; no-channel-row feature-off). The endpoint route has no standalone handler test: its
+validation contract is the store's wire-vocabulary gate (pinned above — the handler delegates
+and re-models nothing), its server-stamp is pinned by construction (rows carry no
+`published_at`; the store stamps; the pins read it back), and the route table is pinned by
+the suite parity guard.
+
+**Mutation-verified red** (the fold pins): neutering the `presenceRederive` gate reddens the
+boot-rule pin (the row would publish the seed's idle immediately); routing the ordinal
+counting through `applyContractLocked` (store-derived events) reddens the #2133 pin; skipping
+the consult gate reddens the settle pins b/c/d; committing bookkeeping on a failed POST
+reddens the failure pin. The suite parity pin caught the new route on first run (the route
+table updated — the guard works).
+
+## Verification
+
+- `make fmt-check` clean; `go vet ./...` clean; `go build ./...` clean.
+- `go test ./cmd/workspace-agentd/sessionstate/` — full suite green (26s) including the 10
+  new pins; `go test ./cmd/workspace-agentd/ -run TestPin_0073_FlagOff` green.
+- `go test ./api/internal/handlers/ ./api/internal/app/` green (the parity fix).
+- PG integration suites compile (`go vet -tags integration ./...` — the type-check that
+  INCLUDES test files; `go build` alone skips them); they skip locally (no PG) and run in CI.
+
+## r2 (the re-opened claim's audit — the gap the dead turn left)
+
+The r1 turn died mid-sweep, uncommitted. The audit of its uncommitted tree found one real
+gap and two documentation drifts, all closed:
+
+- **The AskEpisodeCap arm was MISSING.** r1's worklog/COORDINATE claimed
+  `maybeEscalateAskLoop` on both coupling arms; `reconciler.go` was untouched — the arm
+  never existed, and the ask_loop integration pins (criterion 2) were born-red against
+  nothing. Implemented now: `pendingCoupling` consults the presence feed's ask-episode
+  count on BOTH write arms (the resume write — the design's exact placement — escalates
+  origin `ask_loop` instead of re-arming; the stage arm closes the one-publication-tick
+  race); `escalateAskLoop` is the shared idempotent park write (claim token, stage, lease,
+  identity untouched — an owner question, never a kill, never a re-pool);
+  `SweepResult.AskLoopEscalations` counts it; the sweep log line carries it; the three v3
+  origins became `PendingOrigin*` constants; `composeAskLoopWaitReason` dresses the row
+  (names the orbit class, deliberately NOT the stage composer's prefix — the clobber-key
+  discipline).
+- **The integration suite did not compile.** r1's "compile-verified" was
+  `go build -tags integration`, which does NOT type-check test files: vet caught an unused
+  `testing` import first thing. Fixed; `go vet -tags integration ./...` is now the gate.
+- **The ask_loop pin's cycle 3 swept an unflagged row** (a fresh ask's re-stage step was
+  missing — nothing would have fired). The pin now walks the honest orbit: stage → resume
+  (ordinary), re-stage (budget's last leg), resolve-at-cap → escalate-on-resume, then the
+  stability sweep (a fresh ask on an ask_loop row restages nothing).
+- **PG pins remain CI-run only, now with a named reason:** the sandbox has no PG server
+  binaries (client tools only, no apt candidate, no docker), the cluster's PG is
+  network-policy-blocked from this pod, and the kubectl SA cannot read secrets (RBAC).
+  The PG-independent half of the arm's pin set landed instead:
+  `presence_askloop_unit_test.go` (the consult's degradation semantics — nil seam / no
+  row / error never fire; at-cap and past-cap do; the zero-cap belt; the dress's
+  class-naming and prefix discipline). The SQL half (escalation writes, eligibility
+  guards, stability) is pinned in the integration suite, CI-run.
+- The stray `frontend/tests/e2e/_land-probe3.spec.ts` in the tree is an unrelated board-E2E
+  probe from another session — NOT committed.
+
+## Honest residuals (named, not hidden)
+
+- The PG integration pins were NOT runnable locally (no docker/PG in this environment);
+  they are compile-verified + the store SQL is exercised by the handler/watchdog suites in
+  CI. The lane-2 story's pins will exercise the same tables end-to-end.
+- The pi presence loop publishes diagnostic rows only; lane 5 (the durable tool-event
+  journal) owns any promotion.
+- `MidTurnStaleEscalation`'s freeze-write is lane 2's ladder arm (the watchdog's channel-down
+  escalation covers the publisher-gone class; the stale-mid_Turn ROW class feeds lane 2's
+  consult through `EffectiveState=unknown`).

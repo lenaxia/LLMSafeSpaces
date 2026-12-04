@@ -510,6 +510,9 @@ func TestBoardParity_AgentColumn(t *testing.T) {
 		"POST /internal/v1/automation/board/epics/:id/pause",
 		"POST /internal/v1/automation/board/epics/:id/tasks",
 		"POST /internal/v1/automation/board/epics/:id/unarchive",
+		// Design 0073 lane 1: the presence publisher's upsert (agentd is
+		// the only writer class; the engine consults read-only — lane 2).
+		"POST /internal/v1/automation/board/presence",
 		"POST /internal/v1/automation/board/projects",
 		"POST /internal/v1/automation/board/projects/:id/archive",
 		"POST /internal/v1/automation/board/projects/:id/epics",

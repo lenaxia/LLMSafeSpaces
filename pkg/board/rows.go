@@ -448,17 +448,18 @@ type HeartbeatResult struct {
 
 // SweepResult summarizes one reconciler pass (health panel feed).
 type SweepResult struct {
-	Dispatched      int `json:"dispatched"`       // §4.4 sweep-backstop drive
-	Reclaims        int `json:"reclaims"`         // RC1
-	PersonaReclaims int `json:"persona_reclaims"` // stage-persona claim lapses/re-arms/escalations (in_review)
-	FailedSpawns    int `json:"failed_spawns"`    // #2124 failed fires minted (spawn-death scan)
-	DriftDone       int `json:"drift_done"`       // RC2 merged, criteria met
-	DriftReview     int `json:"drift_review"`     // RC2 merged, criteria unmet
-	DriftReentry    int `json:"drift_reentry"`    // RC2 closed-unmerged → in_progress
-	DepRepairs      int `json:"dep_repairs"`      // RC3 is_blocked recomputes
-	PendingStaged   int `json:"pending_staged"`   // pending-input auto-stage (worker origin)
-	Resumes         int `json:"resumes"`          // pending-input resolutions (lease re-armed)
-	EpicCompletions int `json:"epic_completions"` // RC4 net
+	Dispatched         int `json:"dispatched"`           // §4.4 sweep-backstop drive
+	Reclaims           int `json:"reclaims"`             // RC1
+	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
+	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)
+	DriftDone          int `json:"drift_done"`           // RC2 merged, criteria met
+	DriftReview        int `json:"drift_review"`         // RC2 merged, criteria unmet
+	DriftReentry       int `json:"drift_reentry"`        // RC2 closed-unmerged → in_progress
+	DepRepairs         int `json:"dep_repairs"`          // RC3 is_blocked recomputes
+	PendingStaged      int `json:"pending_staged"`       // pending-input auto-stage (worker origin)
+	Resumes            int `json:"resumes"`              // pending-input resolutions (lease re-armed)
+	AskLoopEscalations int `json:"ask_loop_escalations"` // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
+	EpicCompletions    int `json:"epic_completions"`     // RC4 net
 }
 
 // DeleteResult is the delete_task/delete_epic outcome (#1747 round 3:

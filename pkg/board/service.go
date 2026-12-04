@@ -215,6 +215,17 @@ type Service struct {
 	pressure   map[string]PressureSample
 	// publisher is the #1699 (#1772) §4.6 event projection.
 	publisher EventPublisher
+	// askEpisodes (design 0073 §3.3 F2, lane 1) consults the presence
+	// feed's ask-resolution cycle count for one assignee. Nil = inert
+	// (the ask_loop escalation never fires; today's coupling behavior
+	// verbatim). Wired by the app beside the presence store.
+	askEpisodes func(ctx context.Context, workspaceID, assigneeSession string) (episodes int, hasRow bool)
+}
+
+// SetAskEpisodeSource wires the presence-feed ask-episode consult (the
+// F2 ask_loop escalation's input). nil disables the arm.
+func (s *Service) SetAskEpisodeSource(fn func(ctx context.Context, workspaceID, assigneeSession string) (int, bool)) {
+	s.askEpisodes = fn
 }
 
 // SetEventPublisher installs or replaces the §4.6 event projection at
@@ -289,6 +300,12 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 	}
 	if cfg.PressureSampleTTL <= 0 {
 		cfg.PressureSampleTTL = 2 * time.Minute
+	}
+	if cfg.AskEpisodeCap <= 0 {
+		// Design 0073 §3.3 F2: the ask-resolution cycle budget (3 —
+		// a missing/zero config means the default, never a disabled
+		// budget; the AttemptsCap clamp class).
+		cfg.AskEpisodeCap = 3
 	}
 	s := &Service{store: NewStore(pool), cfg: cfg, pressure: map[string]PressureSample{}}
 	for _, o := range opts {
