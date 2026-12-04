@@ -138,7 +138,9 @@ describe("slash-command action wiring (#2145 — one pin per command)", () => {
       kind: "error",
       text: expect.stringContaining("AGENTD_STATE_AUTHORITY"),
     });
-    const notice = m.notify.mock.calls[0][0] as { text: string };
+    const first = m.notify.mock.calls[0];
+    if (!first) throw new Error("no notify call recorded");
+    const notice = first[0] as { text: string };
     expect(notice.text).not.toContain("[object Object]");
   });
 
