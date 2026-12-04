@@ -23,8 +23,10 @@
 #   poisoned  — old-shape bulk-first llmsafespaces_* prior calls in the
 #               in-context history, new (post-#1929 bulk-last) schemas
 #   compacted — the poisoned body with prior tool usage RESTRUCTURED
-#               into markdown bullets (lossless — v3; window 0 = every
-#               call)
+#               into markdown bullets (lossless — v3), the last N calls
+#               kept verbatim (--recent-window, default 2 = the #2141
+#               validated window; 0 reproduces the production
+#               emission-starvation shape)
 #
 # Scorer signatures (the #1929/#1849 classes): duplicate JSON keys,
 # degenerate fragment tiling (>=10x), malformed arguments, native-markup
@@ -35,7 +37,8 @@
 # Usage (env-driven; never hardcodes credentials):
 #   REPLAY_BASE_URL=https://host REPLAY_API_KEY=sk-... \
 #   REPLAY_MODEL=glm-5.3 scripts/1949-aged-arg-replay.py \
-#       [--runs 3] [--arms neutral,poisoned,compacted] [--base-alpha A]
+#       [--runs 3] [--arms neutral,poisoned,compacted] [--base-alpha A] \
+#       [--recent-window N]
 #
 # Exits 0 iff every executed arm matches its expected verdict.
 
@@ -57,9 +60,17 @@ TOOL_PREFIX = "llmsafespaces_"
 # cross-context (myriad 3/3, quick-panda 3/3 clean on exact live
 # replays). Supersedes v1 (prose-note stub — leaked, failed) and v2
 # (value-dotting — clean but lossy).
-RECENT_TOOL_CALLS = 0  # 0 = restructure every tool call (validated).
-# NOTE: the mirror always restructures all calls (window-0 semantics);
-# the window>0 tuning knob is Go-only (agedarg.go) and not mirrored.
+# Recent-window mirror (#2141, 2026-12-04): the window semantics are
+# mirrored from Go (pass-1 backward flatten of the last N call
+# positions; a span holding ANY protected call forwards verbatim).
+# RECENT_TOOL_CALLS mirrors the Go default agedArgDefaultWins = 2:
+# window 0 starves the model's context of every real tool_calls
+# emission example and glm-5.3 pattern-continues the bullet format as
+# fabricated text (the #2141 emission-starvation class; exact-context
+# replay: 2/3 fabricated at window 0, 0/9 at window 2, clean even with
+# the poisoned prior-turn text in context). The --print-stub parity
+# leg stays window-0 — it pins the RENDER form (TestAgedArgRenderMatchesReplayHarness).
+RECENT_TOOL_CALLS = 2  # mirror of the Go default since #2141.
 # Gate mirroring the Go kill switch (BYO_AGED_ARG_RECENT_TOOL_CALLS=-1
 # == False). Wired into restructure() below.
 RESTRUCTURE_TOOL_CALLS = True
@@ -261,13 +272,38 @@ def render_arguments(args_str):
     return ", ".join(f"**{k}**: {_compact_json(v)}" for k, v in obj.items())
 
 
-def restructure_messages(msgs):
+def _protected_positions(msgs, recent_window):
+    # Mirror of Go pass 1 (agedarg.go Compact): backward flatten of the
+    # last recent_window call positions (message index, call index),
+    # role-agnostic over any message carrying a tool_calls list; <= 0
+    # protects nothing.
+    if recent_window <= 0:
+        return set()
+    flat = []
+    for mi in range(len(msgs) - 1, -1, -1):
+        m = msgs[mi]
+        if not isinstance(m, dict):
+            continue
+        calls = m.get("tool_calls")
+        if not isinstance(calls, list) or not calls:
+            continue
+        for ci in range(len(calls) - 1, -1, -1):
+            flat.append((mi, ci))
+            if len(flat) == recent_window:
+                return set(flat)
+    return set(flat)
+
+
+def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS):
     # v3 validate-then-merge (mirror of Go tryRestructureSpan): a span is
     # merged ONLY when it validates perfectly clean — every call named
     # with a unique string id, every result paired exactly-once with
-    # string content, no unknown assistant fields. ANY anomaly → the
-    # span forwards VERBATIM (lossless by construction; the r1 draft
-    # dropped orphans — reproduced and fixed).
+    # string content, no unknown assistant fields, and NO call inside
+    # the protected recent window (per-span granularity — a message
+    # holding ANY protected call forwards verbatim, mirroring Go).
+    # ANY anomaly → the span forwards VERBATIM (lossless by
+    # construction; the r1 draft dropped orphans — reproduced and fixed).
+    protected = _protected_positions(msgs, recent_window)
     out = []
     i = 0
     n = 0
@@ -302,6 +338,13 @@ def restructure_messages(msgs):
                 j += 1
                 continue
             break
+        # Window mirror: a span holding ANY protected call forwards
+        # verbatim (per-message granularity, like Go's tryRestructureSpan
+        # protected gate).
+        if any((i, ci) in protected for ci in range(len(calls))):
+            out.extend(msgs[i:j])
+            i = j
+            continue
         # validate calls
         parsed = []
         ok = True
@@ -369,15 +412,21 @@ def restructure_messages(msgs):
     return out, n
 
 
-def restructure(body):
+def restructure(body, recent_window=RECENT_TOOL_CALLS):
     # RESTRUCTURE_TOOL_CALLS gates the whole transform (the Go kill
     # switch mirror: BYO_AGED_ARG_RECENT_TOOL_CALLS=-1 == False).
+    # recent_window mirrors Go's RecentToolCalls; the FUNCTION default
+    # is RECENT_TOOL_CALLS (2 — mirror of the Go default, so a future
+    # caller invoking restructure(body) directly gets the validated
+    # posture, not the poison shape — red-team MINOR-5). The window-0
+    # render pins (--print-stub and the Go anomaly probe) pass 0
+    # EXPLICITLY: they pin the render FORM.
     if not RESTRUCTURE_TOOL_CALLS:
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False), 0
     msgs = body.get("messages")
     if not isinstance(msgs, list):
         return json.dumps(body), 0
-    new_msgs, n = restructure_messages(msgs)
+    new_msgs, n = restructure_messages(msgs, recent_window)
     body["messages"] = new_msgs
     return json.dumps(body, separators=(",", ":"), ensure_ascii=False), n
 
@@ -398,7 +447,10 @@ SAMPLE_BODY = {
 def print_sample():
     # Deterministic-rendering pin: the restructured form of the fixed
     # sample body, byte-for-byte (the Go test replicates this body).
-    out, _ = restructure(json.loads(json.dumps(SAMPLE_BODY)))
+    # Window 0 EXPLICITLY — this leg pins the RENDER FORM (the bullet
+    # format), not the production posture; the Go parity oracle runs
+    # newAgedArgCompactorWindow(0) on the same body.
+    out, _ = restructure(json.loads(json.dumps(SAMPLE_BODY)), 0)
     print(out)
     return 0
 
@@ -613,9 +665,15 @@ def main():
                     help="seed for deterministic transcript generation")
     ap.add_argument("--pace", type=float, default=5.0)
     ap.add_argument("--max-tokens", type=int, default=6000)
+    ap.add_argument("--recent-window", type=int, default=RECENT_TOOL_CALLS,
+                    help="compacted-arm recent window: last N tool calls kept "
+                         "verbatim (mirror of BYO_AGED_ARG_RECENT_TOOL_CALLS; "
+                         "default %d = the #2141 validated window; 0 reproduces "
+                         "the production emission-starvation shape)" % RECENT_TOOL_CALLS)
     ap.add_argument("--print-stub", action="store_true",
                     help="print the stub payload (byte-parity pin for the Go "
-                         "transform; used by TestAgedArgRenderMatchesReplayHarness) "
+                         "transform; used by TestAgedArgRenderMatchesReplayHarness; "
+                         "always rendered at window 0 — it pins the RENDER form) "
                          "and exit")
     args = ap.parse_args()
 
@@ -638,7 +696,7 @@ def main():
         return 2
 
     print(f"# 1949 aged-arg replay — model={model} context={args.context} "
-          f"runs/arm={args.runs} recent_window={RECENT_TOOL_CALLS}")
+          f"runs/arm={args.runs} recent_window={args.recent_window}")
     results = {}
     for arm in args.arms.split(","):
         arm = arm.strip()
@@ -655,7 +713,7 @@ def main():
                 "max_tokens": args.max_tokens}
         restructured = 0
         if arm == "compacted":
-            body_bytes, restructured = restructure(body)
+            body_bytes, restructured = restructure(body, args.recent_window)
         else:
             body_bytes = json.dumps(body)
         n_old = sum(1 for m in msgs if isinstance(m, dict)

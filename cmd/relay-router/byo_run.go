@@ -44,13 +44,17 @@ type byoRunConfig struct {
 	maxRespBytes   int64
 	informerResync time.Duration
 
-	// agedArgRecentToolCalls (#1949): aged-arg v3 restructure window —
-	// the last N tool calls (any tool) stay in verbatim tool-call form;
-	// older tool usage is restructured into markdown bullets (params +
-	// results visible — LOSSLESS) before forwarding. Default 0 =
-	// restructure every tool call (the validated setting; any real-
-	// valued survivor re-seeds the tiling). Negative disables the
-	// transform entirely (kill switch). Threshold-teachable.
+	// agedArgRecentToolCalls (#1949/#2141): aged-arg v3 restructure
+	// window — the last N tool calls (any tool) stay in verbatim
+	// tool-call form; older tool usage is restructured into markdown
+	// bullets (params + results visible — LOSSLESS) before forwarding.
+	// Default 2 (#2141): with zero real tool_calls in context glm-5.3
+	// pattern-continues the bullet format as fabricated text (window 0
+	// was the emission-starvation defect; replay: 0/9 fabricated at
+	// window 2 vs 2/3 at window 0, clean even with poisoned history).
+	// Negative disables the transform entirely (kill switch).
+	// Chart-owned (helm llm-relay-router template) — out-of-band kubectl
+	// env drift is the #2141 incident class. Threshold-teachable.
 	agedArgRecentToolCalls int
 }
 
@@ -243,6 +247,11 @@ func buildBYOServer(cfg byoRunConfig, keys *byoKeyManager, cacheStore *byoEnvelo
 	if redactor == nil {
 		return nil, errors.New("byo-router: a nil redactor on the production path violates design 0058 §4.9 (fail-open is test-adoption only)")
 	}
+	metrics := newByoMetrics().withCacheLen(cacheStore.Len)
+	// #2141 drift detector: publish the boot-resolved window (the env
+	// override included — a drifted value must be VISIBLE, not silently
+	// served; the alert reads this gauge).
+	metrics.setAgedArgRecentWindow(cfg.agedArgRecentToolCalls)
 	return &byoServer{
 		cfg: byoServerConfig{
 			listenAddr:   cfg.listenAddr,
@@ -255,7 +264,7 @@ func buildBYOServer(cfg byoRunConfig, keys *byoKeyManager, cacheStore *byoEnvelo
 		quota:    newByoWorkspaceQuota(cfg.quotaWindow, cfg.quotaRequests, cfg.quotaBytes),
 		redactor: redactor,
 		client:   client,
-		metrics:  newByoMetrics().withCacheLen(cacheStore.Len),
+		metrics:  metrics,
 		agedArgs: newAgedArgCompactorWindow(cfg.agedArgRecentToolCalls),
 	}, nil
 }

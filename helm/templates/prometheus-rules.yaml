@@ -998,6 +998,32 @@ spec:
             description: >-
               Workspace {{ `{{ $labels.workspace }}` }} saw {{ `{{ $value }}` }} upstream-class
               failures in 10m — resolve path or provider availability issue.
+        # #2141 drift detector: the aged-arg recent window is the only
+        # standing guard against the emission-starvation poison posture.
+        # The restructure counters CANNOT detect drift (a drifted window
+        # 0 still restructures — the counters climb); only the
+        # boot-resolved window gauge distinguishes it. min() fires when
+        # ANY router replica reads 0.
+        - alert: LlmRelayAgedArgWindowPoisoned
+          expr: min(llm_relay_byo_aged_arg_recent_window) == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: llm-relay
+          annotations:
+            summary: "Aged-arg recent window is 0 — the #2141 emission-starvation poison posture"
+            description: >-
+              A relay router's aged-arg v3 recent-tool-call window reads 0: every tool
+              call in history is restructured to markdown bullets, the model's context
+              holds ZERO real tool_calls emission examples, and glm-5.3 pattern-continues
+              the bullet format as fabricated text (fabricated transcripts, finish=stop,
+              loop exit, session stall — the #2133/#2141 class). Chart truth is 2.
+              Steady-state helm applies do NOT repair fresh out-of-band drift (env lists
+              merge by name; an unchanged chart entry patches nothing — the mechanism
+              that let the original kubectl-set 0 survive 158 revisions): check for an
+              out-of-band kubectl set env BYO_AGED_ARG_RECENT_TOOL_CALLS on the
+              llm-relay-router deployment, remove it or change the chart value, then
+              verify the relay log line reads "recent window 2".
 {{- end }}
 
 {{- end }}

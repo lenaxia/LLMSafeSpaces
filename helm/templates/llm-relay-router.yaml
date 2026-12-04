@@ -58,6 +58,21 @@ spec:
               value: {{ .Values.relayOnlyKeyDelivery.router.maxRespBytes | default 52428800 | include "llmsafespaces.positiveIntEnv" }}
             - name: BYO_INFORMER_RESYNC
               value: {{ .Values.relayOnlyKeyDelivery.router.informerResync | default "5m" | quote }}
+            # #2141: the aged-arg v3 recent window is chart-owned — the
+            # production deployment carried an out-of-band kubectl-set 0
+            # (kill-switch era) that survived every helm apply since
+            # because the chart never owned the name (env lists merge BY
+            # NAME; unowned live entries persist). Chart ownership repairs
+            # THAT drift and routes changes through review; steady-state
+            # applies do NOT repair fresh out-of-band drift (an unchanged
+            # entry patches nothing) — the standing guard is the
+            # LlmRelayAgedArgWindowPoisoned alert on the router's exported
+            # boot-resolved window gauge. Default 2: window 0 starves the
+            # model's context of real tool_calls examples and glm-5.3
+            # pattern-continues the bullet format as fabricated text (the
+            # #2133/#2141 stall class).
+            - name: BYO_AGED_ARG_RECENT_TOOL_CALLS
+              value: {{ .Values.relayOnlyKeyDelivery.router.agedArgRecentToolCalls | include "llmsafespaces.agedArgWindowEnv" }}
           ports:
             - name: http
               containerPort: 8090

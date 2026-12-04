@@ -28,6 +28,15 @@ type byoMetrics struct {
 	agedArgStubbed    *prometheus.CounterVec
 	agedArgBytesSaved *prometheus.CounterVec
 
+	// agedArgRecentWindow (#2141 drift detector): the boot-resolved
+	// recent-tool-call window, published as a gauge so out-of-band env
+	// drift is ALERTABLE. The restructure counters cannot detect drift
+	// — a drifted window 0 still restructures (counters climb) — but
+	// the poison posture is exactly window 0, and only the configured
+	// value distinguishes it. Chart truth is 2; the alert
+	// (LlmRelayAgedArgWindowPoisoned) fires on 0.
+	agedArgRecentWindow prometheus.Gauge
+
 	registry *prometheus.Registry
 	handler  http.Handler
 
@@ -61,9 +70,13 @@ func newByoMetrics() *byoMetrics {
 			Name: "llm_relay_byo_aged_arg_bytes_saved_total",
 			Help: "Request-body bytes delta, clamped at zero — restructured bullets can exceed tiny aged args (#1949).",
 		}, []string{"workspace", "provider"}),
+		agedArgRecentWindow: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "llm_relay_byo_aged_arg_recent_window",
+			Help: "Configured aged-arg v3 recent-tool-call window (#1949/#2141): -1 kill switch; 0 the emission-starvation poison posture (alert! — with zero real tool_calls in context glm-5.3 pattern-continues the bullet format as fabricated text); >=1 the protected recent window (chart truth: 2). Drift detector: an out-of-band kubectl env override lands here as a value the chart did not set.",
+		}),
 	}
 	m.registry = prometheus.NewRegistry()
-	m.registry.MustRegister(m.requests, m.bytes, m.internal, m.agedArgRequests, m.agedArgStubbed, m.agedArgBytesSaved)
+	m.registry.MustRegister(m.requests, m.bytes, m.internal, m.agedArgRequests, m.agedArgStubbed, m.agedArgBytesSaved, m.agedArgRecentWindow)
 	m.handler = promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 	return m
 }
@@ -113,6 +126,17 @@ func (m *byoMetrics) recordAgedArgCompaction(workspace, provider string, callsSt
 	m.agedArgRequests.WithLabelValues(workspace, provider).Inc()
 	m.agedArgStubbed.WithLabelValues(workspace, provider).Add(float64(callsStubbed))
 	m.agedArgBytesSaved.WithLabelValues(workspace, provider).Add(float64(bytesSaved))
+}
+
+// setAgedArgRecentWindow publishes the boot-resolved window (#2141):
+// the DRIFT DETECTOR's signal. Steady-state helm applies do not repair
+// fresh out-of-band env drift (the strategic merge only patches entries
+// the new manifest changes — the mechanism that let the original
+// kubectl-set 0 survive 158 revisions), so the live window must be
+// observable: the alert on this gauge reading 0 is the only standing
+// guard against the poison posture.
+func (m *byoMetrics) setAgedArgRecentWindow(n int) {
+	m.agedArgRecentWindow.Set(float64(n))
 }
 
 func (m *byoMetrics) writePrometheus(w http.ResponseWriter, r *http.Request) {

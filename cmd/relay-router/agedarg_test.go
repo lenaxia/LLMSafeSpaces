@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -308,7 +309,11 @@ spec.loader.exec_module(mod)
 bodies = json.loads(sys.argv[2])
 out = {}
 for name, body_text in bodies.items():
-    _, n = mod.restructure(json.loads(body_text))
+    # window 0 EXPLICITLY — this probe pins the anomaly-parity contract
+    # against the Go window-0 oracle (newAgedArgCompactorWindow(0)); the
+    # mirror's FUNCTION default is 2 (#2141), so the render pins pass
+    # their window explicitly.
+    _, n = mod.restructure(json.loads(body_text), 0)
     out[name] = (n > 0)
 print(json.dumps(out))
 `
@@ -533,13 +538,450 @@ func TestAgedArgRenderArguments_DuplicateKeysCollapseLastWins(t *testing.T) {
 }
 
 // TestAgedArgCompactorDefaults — the default window matches the
-// documented constant (0 = restructure every tool call; <0 disables).
+// documented constant (2 = #2141: the last 2 tool calls stay in
+// verbatim tool-call form so the model's context always holds fresh
+// real-emission examples; <0 disables).
 func TestAgedArgCompactorDefaults(t *testing.T) {
 	c := newAgedArgCompactor()
-	assert.Equal(t, 0, c.RecentToolCalls,
-		"default restructures every tool call — the validated configuration")
+	assert.Equal(t, 2, c.RecentToolCalls,
+		"default 2 (#2141) — window 0 starves the model of every real tool_calls example and glm-5.3 pattern-continues the bullet format as fabricated text")
 	var nilC *agedArgCompactor
 	out, stats := nilC.Compact([]byte(`{"x":1}`))
 	assert.Equal(t, []byte(`{"x":1}`), out, "nil compactor is a passthrough")
 	assert.False(t, stats.Changed)
+}
+
+// --- #2141 born-red pins: the emission-starvation replay arms ---
+
+// agedArg2141PoisonedTurn is the session's OWN prior fabricated
+// transcript — the #2141 production shape (msg_23e0cc291001 /
+// msg_23e1ac86f): a text-only assistant turn whose content is itself
+// fabricated "- Called ..." bullets with duplicated/garbled result
+// bodies. The restructure only rewrites tool_calls spans, so this
+// poisoned TEXT passes through VERBATIM on every arm — the replay's B2
+// arm stayed clean WITH it in context (0/9 fabricated), and the arms
+// below must keep faithfully carrying it.
+const agedArg2141PoisonMarker = "(dup relay) 2141-poison-marker consolidation is a filed follow-up."
+
+var agedArg2141PoisonedTurn = strings.Join([]string{
+	"- Called `read`(**filePath**: \"/workspace/fmd-web/web/src/pages/SearchHomePage.tsx\", **limit**: 50, **offset**: 595)",
+	"  - Result: 595:           {pages.hasNextPage ? (",
+	"596:             <Button",
+	"597:             type=\"button\"",
+	"599:             type=\"button\"",
+	"...",
+	"595:           {pages.hasNextPage ? (",
+	"596:             <Button",
+	"597:             type=\"button\"",
+	"598:             variant=\"outline\"",
+	"- Called `bash`(**command**: \"grep -n P1 docs/UX-AUDIT.md | head -20\", **workdir**: \"/workspace/fmd-web\")",
+	"  - Result: 63: 1. **P0 — the v0.4.1 owner pain.** (garbled)",
+	"  63: 1. **P0 — the v0.0/0.4.1 owner pain.** (dup, drifted body)",
+	agedArg2141PoisonMarker,
+	"",
+}, "\n")
+
+// agedArg2141ProdShapeBody builds the #2141 replay-arm context: a
+// prod-shaped history — nCalls real tool calls (one per assistant
+// message, each with its paired result), the poisoned fabricated turn
+// mid-history, and a final user turn. One call per message keeps the
+// window counting exact.
+func agedArg2141ProdShapeBody(t *testing.T, nCalls int) []byte {
+	t.Helper()
+	var msgs []string
+	add := func(s string) { msgs = append(msgs, s) }
+	add(`{"role":"user","content":"orchestrate the board work"}`)
+	for i := 0; i < nCalls; i++ {
+		id := "call_" + itoa(i)
+		var tool, args string
+		switch i % 3 {
+		case 0:
+			tool = "read"
+			args = `{"filePath":"/workspace/fmd-web/docs/UX-AUDIT.md","limit":50,"offset":` + itoa(100+i) + `}`
+		case 1:
+			tool = "llmsafespaces_board_read"
+			args = `{"taskId":"tsk-` + itoa(i) + `"}`
+		default:
+			tool = "bash"
+			args = `{"command":"grep -n P1 docs/UX-AUDIT.md | head -20","workdir":"/workspace/fmd-web"}`
+		}
+		add(`{"role":"assistant","content":"working","tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"` + tool + `","arguments":` + jsonString(t, args) + `}}]}`)
+		add(`{"role":"tool","tool_call_id":"` + id + `","content":"result body ` + itoa(i) + ` ok"}`)
+		if i == nCalls/2 {
+			// The poisoned fabricated turn mid-history (the failing
+			// session's own stored corrupted text).
+			add(`{"role":"assistant","content":` + jsonString(t, agedArg2141PoisonedTurn) + `}`)
+		}
+	}
+	add(`{"role":"user","content":"continue the board work"}`)
+	return []byte(`{"model":"glm-5.3","messages":[` + strings.Join(msgs, ",") + `]}`)
+}
+
+type agedArg2141Shape struct {
+	callMsgs   int      // messages carrying verbatim tool_calls
+	toolMsgs   int      // role:"tool" result messages
+	bullets    int      // rendered "- Called `" bullets
+	ids        []string // surviving verbatim call ids, in order
+	poisonSeen bool     // the poisoned fabricated turn rides verbatim
+}
+
+func agedArg2141CountShape(t *testing.T, body []byte) agedArg2141Shape {
+	t.Helper()
+	var parsed struct {
+		Messages []struct {
+			Role      string `json:"role"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				ID string `json:"id"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(body, &parsed))
+	var s agedArg2141Shape
+	for _, m := range parsed.Messages {
+		if len(m.ToolCalls) > 0 {
+			s.callMsgs++
+			for _, c := range m.ToolCalls {
+				s.ids = append(s.ids, c.ID)
+			}
+		}
+		if m.Role == "tool" {
+			s.toolMsgs++
+		}
+		// Count RESTRUCTURED bullets only — the poisoned fabricated turn
+		// carries its own (fake) bullets in the same format, which is
+		// exactly the point of #2141; the fixture results
+		// ("result body i ok") disambiguate the restructure's own
+		// renderings from the session's stored poison.
+		s.bullets += strings.Count(m.Content, "  - Result: result body ")
+	}
+	s.poisonSeen = strings.Contains(string(body), agedArg2141PoisonMarker)
+	return s
+}
+
+// TestAgedArg2141_EmissionStarvationArms — the born-red replay-arm pin
+// for the #2141 emission-corruption class. The live replay (issue
+// #2141, exact-context, glm-5.3) proved the failure is the CONTEXT
+// SHAPE, dose-dependently: window 0 leaves the model's history with
+// ZERO real tool_calls messages — the only tool-usage format it ever
+// sees is the restructure's own bullets, and it pattern-continues them
+// as fabricated text (arm A0: 2/3 fabricated turns, the production
+// signature reproduced exactly; arm B2 window 2: 0/9 fabricated, 9/9
+// healthy, CLEAN even with the poisoned prior-turn text in context; C
+// control clean). CI cannot run the live model — this pin fixes the
+// causal precondition the replay validated: arm A0's output MUST be
+// starved (zero real tool_calls, everything bullets, poison present)
+// and arm B2's output MUST keep exactly the last 2 real calls
+// verbatim with the poison still faithfully in context. The same
+// shapes are asserted through the checked-in python mirror (the replay
+// instrument itself) — the arms the harness runs are the arms this
+// story validated.
+func TestAgedArg2141_EmissionStarvationArms(t *testing.T) {
+	const nCalls = 8
+	body := agedArg2141ProdShapeBody(t, nCalls)
+
+	// Arm A0 — window 0, the production shape until #2141: the
+	// emission-template starvation. Born-red: this documents the defect
+	// signature (reverting the default silently reintroduces it, and
+	// B2's assertions below fail).
+	out0, stats0 := newAgedArgCompactorWindow(0).Compact(body)
+	require.True(t, stats0.Changed)
+	require.Equal(t, nCalls, stats0.CallsStubbed, "window 0 restructures every call")
+	s0 := agedArg2141CountShape(t, out0)
+	assert.Zero(t, s0.callMsgs,
+		"A0 starved: ZERO real tool_calls remain in context — the #2141 failure precondition (glm-5.3 then pattern-continues the only format it sees: the bullets)")
+	assert.Zero(t, s0.toolMsgs, "A0: no role:tool results remain either")
+	assert.Equal(t, nCalls, s0.bullets, "A0: every call rendered as a bullet")
+	assert.True(t, s0.poisonSeen, "A0 faithfully contains the poison (the replay precondition)")
+
+	// Arm B2 — window 2, the DEFAULT since #2141: fresh emission
+	// examples always ride the wire; the poison rides verbatim and does
+	// not re-poison (the replay's B2 was clean WITH it).
+	c := newAgedArgCompactor()
+	require.Equal(t, 2, c.RecentToolCalls, "the production default IS the B2 arm")
+	out2, stats2 := c.Compact(body)
+	require.True(t, stats2.Changed)
+	require.Equal(t, nCalls-2, stats2.CallsStubbed, "window 2 restructures all but the last 2 calls")
+	s2 := agedArg2141CountShape(t, out2)
+	assert.Equal(t, 2, s2.callMsgs, "B2: exactly TWO messages keep verbatim tool_calls")
+	assert.Equal(t, 2, s2.toolMsgs, "B2: their two paired results stay role:tool messages")
+	assert.Equal(t, []string{"call_" + itoa(nCalls-2), "call_" + itoa(nCalls-1)}, s2.ids,
+		"B2 protects the LAST two calls (backward flatten)")
+	assert.Equal(t, nCalls-2, s2.bullets, "B2: the older calls ride as bullets")
+	assert.True(t, s2.poisonSeen, "B2: the poisoned prior-turn text is still present verbatim — and the live replay proved it does NOT re-poison at window 2")
+
+	// Mirror leg: the checked-in replay harness (python) must render
+	// the SAME arm shapes — the instrument's window semantics are
+	// pinned to the Go oracle (CI runs this leg wherever a python
+	// interpreter exists; the source pins below run everywhere).
+	script := filepath.Join("..", "..", "scripts", "1949-aged-arg-replay.py")
+	abs, err := filepath.Abs(script)
+	require.NoError(t, err)
+	src, err := os.ReadFile(script)
+	require.NoError(t, err)
+	assert.Contains(t, string(src), "RECENT_TOOL_CALLS = 2",
+		"the harness driver defaults to the #2141 validated window (mirror of agedArgDefaultWins)")
+
+	for _, interp := range []string{"python3", "python"} {
+		path, lerr := exec.LookPath(interp)
+		if lerr != nil {
+			continue
+		}
+		probeCode := `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('mirror', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+body = sys.argv[2]
+marker = sys.argv[3]
+res = {}
+for w in (0, 2):
+    out, n = mod.restructure(json.loads(body), w)
+    msgs = json.loads(out)["messages"]
+    real = [c["id"] for m in msgs if isinstance(m.get("tool_calls"), list)
+            for c in m["tool_calls"]]
+    tools = sum(1 for m in msgs if m.get("role") == "tool")
+    bullets = sum(m.get("content", "").count("  - Result: result body ")
+                  for m in msgs if isinstance(m.get("content"), str))
+    res[str(w)] = {"stubbed": n, "ids": real, "tools": tools,
+                   "bullets": bullets, "poison": marker in out}
+print(json.dumps(res))
+`
+		captured, xerr := exec.Command(path, "-c", probeCode, abs, string(body), agedArg2141PoisonMarker).CombinedOutput()
+		require.NoError(t, xerr, "mirror probe crashed under %s (output: %q) — a crash is a mirror defect", path, captured)
+		var arms map[string]struct {
+			Stubbed int      `json:"stubbed"`
+			IDs     []string `json:"ids"`
+			Tools   int      `json:"tools"`
+			Bullets int      `json:"bullets"`
+			Poison  bool     `json:"poison"`
+		}
+		require.NoError(t, json.Unmarshal(captured, &arms))
+
+		a0 := arms["0"]
+		assert.Equal(t, nCalls, a0.Stubbed, "mirror A0: every call restructured")
+		assert.Empty(t, a0.IDs, "mirror A0 starved: zero real tool_calls (the #2141 failure precondition)")
+		assert.Zero(t, a0.Tools)
+		assert.Equal(t, nCalls, a0.Bullets, "mirror A0: every call a bullet")
+		assert.True(t, a0.Poison, "mirror A0 carries the poison verbatim")
+
+		b2 := arms["2"]
+		assert.Equal(t, nCalls-2, b2.Stubbed, "mirror B2: all but the last 2 restructured")
+		assert.Equal(t, []string{"call_" + itoa(nCalls-2), "call_" + itoa(nCalls-1)}, b2.IDs,
+			"mirror B2 protects the LAST two calls — same backward flatten as Go")
+		assert.Equal(t, 2, b2.Tools)
+		assert.Equal(t, nCalls-2, b2.Bullets)
+		assert.True(t, b2.Poison, "mirror B2 keeps the poisoned text verbatim")
+		return
+	}
+	t.Skip("no python interpreter on PATH — Go-oracle legs and source pins above still enforced")
+}
+
+// TestAgedArg2141_AnomalyWindowParity — the red-team pass's 9-body
+// Go-vs-mirror differential (rugged-keystone-blooms, vector b), folded
+// as a CI table: anomalous and window-edge shapes must behave
+// IDENTICALLY through the Go transform and the checked-in python
+// mirror at BOTH window 0 and window 2 — the parity seam the replay
+// instrument depends on (the red team probed it live; this pins it on
+// every push). Shapes: multi-call spans at the window edge (the
+// protected dose is >= N calls, not exactly N), protected spans
+// carrying anomalies (forwarded verbatim — the model keeps its real
+// call even when its result is unpairable), non-assistant
+// tool_calls holders, unknown assistant fields, empty/null
+// tool_calls, non-string arguments, and missing results.
+func TestAgedArg2141_AnomalyWindowParity(t *testing.T) {
+	call := func(id, name, args string) string {
+		return `{"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + jsonString(t, args) + `}}`
+	}
+	result := func(id, content string) string {
+		return `{"role":"tool","tool_call_id":"` + id + `","content":` + jsonString(t, content) + `}`
+	}
+	span := func(prefix, calls string) string {
+		return `{"role":"assistant","content":"` + prefix + `","tool_calls":[` + calls + `]}`
+	}
+	bodies := map[string]string{}
+	add := func(name string, msgs ...string) {
+		bodies[name] = `{"model":"m","messages":[` + strings.Join(msgs, ",") + `]}`
+	}
+
+	// 1. multi-call span in the window: 3 calls in ONE message; window 2
+	// protects the last 2 POSITIONS but the span granularity forwards
+	// all 3 (dose >= N).
+	add("multi_call_span_in_window",
+		`{"role":"user","content":"go"}`,
+		span("three", call("a", "bash", `{"command":"ls"}`)+","+call("b", "read", `{"filePath":"/tmp/x"}`)+","+call("c", "bash", `{"command":"pwd"}`)),
+		result("a", "a-out")+","+result("b", "b-out")+","+result("c", "c-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 2. protected span + anomalous span + old clean span: the newest 2
+	// positions span an anomaly (missing result) — forwarded verbatim.
+	add("protected_anomalous_mixed",
+		`{"role":"user","content":"go"}`,
+		span("old", call("old1", "bash", `{"command":"ls"}`)),
+		result("old1", "old-out"),
+		`{"role":"assistant","content":"no result follows","tool_calls":[`+call("mid1", "bash", `{"command":"cd"}`)+`]}`,
+		span("new", call("new1", "read", `{"filePath":"/tmp/y"}`)),
+		result("new1", "new-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 3. non-assistant tool_calls holder (role fabrication class): the
+	// flatten counts its calls; the span never restructures.
+	add("non_assistant_holder",
+		`{"role":"user","content":"go"}`,
+		`{"role":"user","content":"","tool_calls":[`+call("u1", "bash", `{"command":"ls"}`)+`]}`,
+		result("u1", "u-out"),
+		span("clean", call("c1", "read", `{"filePath":"/tmp/z"}`)),
+		result("c1", "c-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 4. unknown assistant field (real glm wire field class).
+	add("unknown_assistant_field",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"thinking","reasoning_content":"hidden","tool_calls":[`+call("r1", "bash", `{"command":"ls"}`)+`]}`,
+		result("r1", "r-out"),
+		span("clean", call("r2", "read", `{"filePath":"/tmp/w"}`)),
+		result("r2", "r2-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 5. empty tool_calls array (forwarded as-is on both).
+	add("empty_tool_calls",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"empty","tool_calls":[]}`,
+		span("clean", call("e1", "bash", `{"command":"ls"}`)),
+		result("e1", "e-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 6. null tool_calls (forwarded as-is on both).
+	add("null_tool_calls",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"null","tool_calls":null}`,
+		span("clean", call("n1", "bash", `{"command":"ls"}`)),
+		result("n1", "n-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 7. non-string arguments (passthrough span).
+	add("non_string_arguments",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"bad","tool_calls":[{"id":"x1","type":"function","function":{"name":"bash","arguments":42}}]}`,
+		result("x1", "x-out"),
+		span("clean", call("x2", "read", `{"filePath":"/tmp/v"}`)),
+		result("x2", "x2-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 8. missing result mid-history (unpairable — verbatim).
+	add("missing_result",
+		`{"role":"user","content":"go"}`,
+		span("orphan", call("m1", "bash", `{"command":"ls"}`)),
+		span("clean", call("m2", "read", `{"filePath":"/tmp/u"}`)),
+		result("m2", "m-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 9. mixed: several of the above in one body.
+	add("mixed",
+		`{"role":"user","content":"go"}`,
+		span("old", call("k1", "bash", `{"command":"ls"}`)),
+		result("k1", "k-out"),
+		`{"role":"assistant","content":"bad","tool_calls":[{"id":"k2","type":"function","function":{"name":"bash","arguments":42}}]}`,
+		result("k2", "k2-out"),
+		`{"role":"assistant","content":"three","tool_calls":[`+call("k3", "bash", `{"command":"pwd"}`)+","+call("k4", "read", `{"filePath":"/tmp/t"}`)+`]}`,
+		result("k3", "k3-out")+","+result("k4", "k4-out"),
+		`{"role":"user","content":"end"}`)
+
+	type shape struct {
+		callMsgs int
+		toolMsgs int
+		bullets  int
+		ids      []string
+	}
+	goShape := func(body string, window int) shape {
+		out, _ := newAgedArgCompactorWindow(window).Compact([]byte(body))
+		var parsed struct {
+			Messages []struct {
+				Role     string `json:"role"`
+				Content  string `json:"content"`
+				ToolCall []struct {
+					ID string `json:"id"`
+				} `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		require.NoError(t, json.Unmarshal(out, &parsed))
+		var s shape
+		for _, m := range parsed.Messages {
+			if len(m.ToolCall) > 0 {
+				s.callMsgs++
+				for _, c := range m.ToolCall {
+					s.ids = append(s.ids, c.ID)
+				}
+			}
+			if m.Role == "tool" {
+				s.toolMsgs++
+			}
+			s.bullets += strings.Count(m.Content, "  - Result: ")
+		}
+		return s
+	}
+
+	script := filepath.Join("..", "..", "scripts", "1949-aged-arg-replay.py")
+	abs, err := filepath.Abs(script)
+	require.NoError(t, err)
+	for _, interp := range []string{"python3", "python"} {
+		path, lerr := exec.LookPath(interp)
+		if lerr != nil {
+			continue
+		}
+		bodiesJSON, err := json.Marshal(bodies)
+		require.NoError(t, err)
+		probeCode := `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('mirror', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+bodies = json.loads(sys.argv[2])
+res = {}
+for name, body_text in bodies.items():
+    res[name] = {}
+    for w in (0, 2):
+        out, _ = mod.restructure(json.loads(body_text), w)
+        msgs = json.loads(out)["messages"]
+        real = [c["id"] for m in msgs if isinstance(m.get("tool_calls"), list)
+                for c in m["tool_calls"]]
+        call_msgs = sum(1 for m in msgs if isinstance(m.get("tool_calls"), list)
+                        and m["tool_calls"])
+        tools = sum(1 for m in msgs if m.get("role") == "tool")
+        bullets = sum(m.get("content", "").count("  - Result: ")
+                      for m in msgs if isinstance(m.get("content"), str))
+        res[name][str(w)] = {"call_msgs": call_msgs,
+                             "ids": real, "tools": tools, "bullets": bullets}
+print(json.dumps(res))
+`
+		captured, xerr := exec.Command(path, "-c", probeCode, abs, string(bodiesJSON)).CombinedOutput()
+		require.NoError(t, xerr, "mirror probe crashed under %s (output: %q)", path, captured)
+		var mirror map[string]map[string]struct {
+			CallMsgs int      `json:"call_msgs"`
+			IDs      []string `json:"ids"`
+			Tools    int      `json:"tools"`
+			Bullets  int      `json:"bullets"`
+		}
+		require.NoError(t, json.Unmarshal(captured, &mirror))
+
+		for name, body := range bodies {
+			for _, w := range []int{0, 2} {
+				g := goShape(body, w)
+				if g.ids == nil {
+					g.ids = []string{}
+				}
+				m := mirror[name][strconv.Itoa(w)]
+				assert.Equal(t, m.CallMsgs, g.callMsgs,
+					"%s window %d: mirror/Go call-message count parity", name, w)
+				assert.Equal(t, m.IDs, g.ids,
+					"%s window %d: mirror/Go surviving call ids parity (order included)", name, w)
+				assert.Equal(t, m.Tools, g.toolMsgs,
+					"%s window %d: mirror/Go tool-message count parity", name, w)
+				assert.Equal(t, m.Bullets, g.bullets,
+					"%s window %d: mirror/Go bullet count parity", name, w)
+			}
+		}
+		return
+	}
+	t.Skip("no python interpreter on PATH — source pins above still enforced")
 }

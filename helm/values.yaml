@@ -1946,6 +1946,31 @@ relayOnlyKeyDelivery:
     maxRespBytes: 52428800
     # Informer resync for the Secret watch.
     informerResync: "5m"
+    # Aged-arg v3 restructure recent window (#1949/#2141): the last N
+    # tool calls (any tool) stay in verbatim tool-call form so the
+    # model's context always holds fresh real-tool_calls emission
+    # examples; older calls render as lossless markdown bullets.
+    # Default 2 — #2141 proved window 0 starves glm-5.3 of every real
+    # tool_calls example and the model pattern-continues the bullet
+    # format as FABRICATED text (fake transcripts, finish=stop, loop
+    # exit, session stall — 82 fabricated turns fleet-wide on
+    # 2026-12-03 alone). ENV-DRIFT INCIDENT (#2141): production carried
+    # an out-of-band kubectl-set BYO_AGED_ARG_RECENT_TOOL_CALLS=0
+    # (kill-switch era) that survived 158 helm revisions because the
+    # chart never owned the name — env lists merge BY NAME, so unowned
+    # live entries persist through every apply. Chart ownership repairs
+    # THAT drift (an apply that adds or changes the entry overwrites
+    # the live value) and routes every intended change through review —
+    # but steady-state applies do NOT repair fresh out-of-band drift:
+    # once the deployed and new manifests agree, the entry's patch is
+    # empty and a new kubectl-set 0 persists (the same mechanism). The
+    # standing guard is the drift DETECTOR: the router exports its
+    # boot-resolved window (llm_relay_byo_aged_arg_recent_window) and
+    # the LlmRelayAgedArgWindowPoisoned alert fires on 0. -1 = kill
+    # switch (BYO_AGED_ARG_RECENT_TOOL_CALLS=-1 disables the
+    # restructure); 0 = restructure-everything (the #2141 poison shape
+    # — explicit operator choice only, never a default).
+    agedArgRecentToolCalls: 2
     resources: {}
   # US-72.4 (design 0058 §4.5): the API-side batch builder rides the
   # same flag (an env on the api deployment). api.enabled=false is the
