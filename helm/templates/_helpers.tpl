@@ -184,11 +184,13 @@ exact decimal string for env consumption (strconv.Atoi on the router
 side). Legal values: -1 (kill switch), 0 (legacy restructure-everything
 posture — explicit operator choice only, never a default), >=1 (the
 protected recent window; default 2, #2141). A nil/unset value renders
-the default 2; garbage or < -1 fails the render LOUDLY: sprig's
-float64 silently maps unparseable strings to 0 — exactly the #2141
-poison shape — so numeric shape is regex-gated BEFORE coercion. Note
-the template must NOT pipe this through `default` (helm treats 0 as
-falsy and would silently rewrite an explicit 0 into 2 — the same
+the default 2; garbage, < -1, or NON-INTEGRAL input fails the render
+LOUDLY: sprig's float64 silently maps unparseable strings to 0, and
+int64 truncation would silently land fractional inputs ("0.4", "1e-30",
+"-0.5") on "0" — the exact #2141 poison posture — so numeric shape is
+regex-gated BEFORE coercion and integrality is gated AFTER. Note the
+template must NOT pipe this through `default` (helm treats 0 as falsy
+and would silently rewrite an explicit 0 into 2 — the same
 silent-drift class).
 */}}
 {{- define "llmsafespaces.agedArgWindowEnv" -}}
@@ -202,7 +204,11 @@ silent-drift class).
 {{- if not (regexMatch "^[+-]?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$" (toString $raw)) -}}
 {{- fail (printf "agedArgRecentToolCalls value %v must be a number >= -1 (kill switch -1, legacy 0, recent window >= 1; default 2)" $raw) -}}
 {{- end -}}
-{{- $n := ($raw | float64 | int64) -}}
+{{- $f := ($raw | float64) -}}
+{{- $n := ($f | int64) -}}
+{{- if ne $f ($n | float64) -}}
+{{- fail (printf "agedArgRecentToolCalls value %v must be an integer >= -1 (coerces to %v) — truncation would silently land a different window (r0 review: \"0.4\"/\"1e-30\" truncate to the #2141 poison zero)" $raw $f) -}}
+{{- end -}}
 {{- if lt $n -1 -}}
 {{- fail (printf "agedArgRecentToolCalls value %v must coerce to an integer >= -1 (got %d)" $raw $n) -}}
 {{- end -}}

@@ -44,7 +44,8 @@ func TestAgedArgRecentToolCalls_EnvChartOwnedDefault(t *testing.T) {
 // switch), 0 (the legacy restructure-everything posture: an explicit
 // operator choice, allowed but never default), and a positive window.
 // Exact decimals matter: strconv.Atoi on the router side silently
-// falls back on unparseable values.
+// falls back on unparseable values. Only INTEGRAL numerics pass — see
+// GarbageFailsRender for the fractional/truncating class.
 func TestAgedArgRecentToolCalls_OverridesRenderExactly(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -55,7 +56,6 @@ func TestAgedArgRecentToolCalls_OverridesRenderExactly(t *testing.T) {
 		{"kill switch -1", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: -1\n", "-1"},
 		{"legacy zero explicit", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: 0\n", "0"},
 		{"exponential string coerces", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: \"2e0\"\n", "2"},
-		{"decimal string coerces", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: \"3.5\"\n", "3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			docs := helmTemplate(t, tc.values)
@@ -69,10 +69,14 @@ func TestAgedArgRecentToolCalls_OverridesRenderExactly(t *testing.T) {
 	}
 }
 
-// TestAgedArgRecentToolCalls_GarbageFailsRender (#2141): garbage and
-// below-floor values must FAIL the render loudly — a silently-mangled
-// or silently-dropped window would drift the emission-starvation
-// posture with no signal (the exact drift class the incident taught).
+// TestAgedArgRecentToolCalls_GarbageFailsRender (#2141, r0 review):
+// garbage, below-floor, and TRUNCATING fractional inputs must FAIL the
+// render loudly — the fractional class ("0.4", "1e-30", "-0.5", "3.5")
+// parses as numeric shape and int64-truncates to 0/3, which would
+// silently land the #2141 poison posture (env "0") or a window the
+// operator never wrote (r0 finding: validated by live helm renders on
+// the first head). A silent value drifts the emission-starvation
+// posture with no signal — the exact class the incident taught.
 func TestAgedArgRecentToolCalls_GarbageFailsRender(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -80,6 +84,10 @@ func TestAgedArgRecentToolCalls_GarbageFailsRender(t *testing.T) {
 	}{
 		{"garbage string", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: \"abc\"\n"},
 		{"below kill switch", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: -2\n"},
+		{"fractional truncates to poison zero", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: \"0.4\"\n"},
+		{"tiny exponent truncates to zero", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: \"1e-30\"\n"},
+		{"negative fractional truncates", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: -0.5\n"},
+		{"non-integral decimal truncates", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRecentToolCalls: \"3.5\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Error(t, helmTemplateErr(t, tc.values),
