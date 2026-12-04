@@ -54,7 +54,7 @@ func (s *BoardSuite) TestPin_0073_FreshnessDecayToUnknown() {
 			TurnStartedAt: ptrTime(now.Add(-time.Minute)), ReactionSeq: 4, TurnSeq: 2, Harness: "opencode"},
 		{SessionID: "ses_stale_mid", State: board.PresenceStateMidTurn, StateSince: now.Add(-8 * time.Minute),
 			TurnStartedAt: ptrTime(now.Add(-8 * time.Minute)), ReactionSeq: 1, TurnSeq: 1, Harness: "opencode"},
-		{SessionID: "ses_stale_idle", State: board.PresenceStateIdle, StateSince: now.Add(-8 * time.Minute)},
+		{SessionID: "ses_stale_idle", State: board.PresenceStateIdle, StateSince: now.Add(-8 * time.Minute), Harness: "opencode"},
 	}, board.PresenceChannelIn{AgentdInstance: "agentd-test"})
 	s.Require().NoError(err)
 

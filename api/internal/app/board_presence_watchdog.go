@@ -124,13 +124,6 @@ func (w *boardPresenceWatchdog) warn(msg string, args ...any) {
 	w.cfg.logger.Warn(msg, args...)
 }
 
-func (w *boardPresenceWatchdog) info(msg string, args ...any) {
-	if w == nil || w.cfg.logger == nil {
-		return
-	}
-	w.cfg.logger.Info(msg, args...)
-}
-
 // setLogger installs the app logger (the production wiring — the
 // constructor stays signature-stable for the test fixtures, which
 // inject their own).
