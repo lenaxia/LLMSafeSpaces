@@ -247,6 +247,11 @@ func buildBYOServer(cfg byoRunConfig, keys *byoKeyManager, cacheStore *byoEnvelo
 	if redactor == nil {
 		return nil, errors.New("byo-router: a nil redactor on the production path violates design 0058 §4.9 (fail-open is test-adoption only)")
 	}
+	metrics := newByoMetrics().withCacheLen(cacheStore.Len)
+	// #2141 drift detector: publish the boot-resolved window (the env
+	// override included — a drifted value must be VISIBLE, not silently
+	// served; the alert reads this gauge).
+	metrics.setAgedArgRecentWindow(cfg.agedArgRecentToolCalls)
 	return &byoServer{
 		cfg: byoServerConfig{
 			listenAddr:   cfg.listenAddr,
@@ -259,7 +264,7 @@ func buildBYOServer(cfg byoRunConfig, keys *byoKeyManager, cacheStore *byoEnvelo
 		quota:    newByoWorkspaceQuota(cfg.quotaWindow, cfg.quotaRequests, cfg.quotaBytes),
 		redactor: redactor,
 		client:   client,
-		metrics:  newByoMetrics().withCacheLen(cacheStore.Len),
+		metrics:  metrics,
 		agedArgs: newAgedArgCompactorWindow(cfg.agedArgRecentToolCalls),
 	}, nil
 }

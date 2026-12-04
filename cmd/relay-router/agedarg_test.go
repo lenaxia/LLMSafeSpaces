@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -308,7 +309,11 @@ spec.loader.exec_module(mod)
 bodies = json.loads(sys.argv[2])
 out = {}
 for name, body_text in bodies.items():
-    _, n = mod.restructure(json.loads(body_text))
+    # window 0 EXPLICITLY — this probe pins the anomaly-parity contract
+    # against the Go window-0 oracle (newAgedArgCompactorWindow(0)); the
+    # mirror's FUNCTION default is 2 (#2141), so the render pins pass
+    # their window explicitly.
+    _, n = mod.restructure(json.loads(body_text), 0)
     out[name] = (n > 0)
 print(json.dumps(out))
 `
@@ -770,4 +775,213 @@ print(json.dumps(res))
 		return
 	}
 	t.Skip("no python interpreter on PATH — Go-oracle legs and source pins above still enforced")
+}
+
+// TestAgedArg2141_AnomalyWindowParity — the red-team pass's 9-body
+// Go-vs-mirror differential (rugged-keystone-blooms, vector b), folded
+// as a CI table: anomalous and window-edge shapes must behave
+// IDENTICALLY through the Go transform and the checked-in python
+// mirror at BOTH window 0 and window 2 — the parity seam the replay
+// instrument depends on (the red team probed it live; this pins it on
+// every push). Shapes: multi-call spans at the window edge (the
+// protected dose is >= N calls, not exactly N), protected spans
+// carrying anomalies (forwarded verbatim — the model keeps its real
+// call even when its result is unpairable), non-assistant
+// tool_calls holders, unknown assistant fields, empty/null
+// tool_calls, non-string arguments, and missing results.
+func TestAgedArg2141_AnomalyWindowParity(t *testing.T) {
+	call := func(id, name, args string) string {
+		return `{"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + jsonString(t, args) + `}}`
+	}
+	result := func(id, content string) string {
+		return `{"role":"tool","tool_call_id":"` + id + `","content":` + jsonString(t, content) + `}`
+	}
+	span := func(prefix, calls string) string {
+		return `{"role":"assistant","content":"` + prefix + `","tool_calls":[` + calls + `]}`
+	}
+	bodies := map[string]string{}
+	add := func(name string, msgs ...string) {
+		bodies[name] = `{"model":"m","messages":[` + strings.Join(msgs, ",") + `]}`
+	}
+
+	// 1. multi-call span in the window: 3 calls in ONE message; window 2
+	// protects the last 2 POSITIONS but the span granularity forwards
+	// all 3 (dose >= N).
+	add("multi_call_span_in_window",
+		`{"role":"user","content":"go"}`,
+		span("three", call("a", "bash", `{"command":"ls"}`)+","+call("b", "read", `{"filePath":"/tmp/x"}`)+","+call("c", "bash", `{"command":"pwd"}`)),
+		result("a", "a-out")+","+result("b", "b-out")+","+result("c", "c-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 2. protected span + anomalous span + old clean span: the newest 2
+	// positions span an anomaly (missing result) — forwarded verbatim.
+	add("protected_anomalous_mixed",
+		`{"role":"user","content":"go"}`,
+		span("old", call("old1", "bash", `{"command":"ls"}`)),
+		result("old1", "old-out"),
+		`{"role":"assistant","content":"no result follows","tool_calls":[`+call("mid1", "bash", `{"command":"cd"}`)+`]}`,
+		span("new", call("new1", "read", `{"filePath":"/tmp/y"}`)),
+		result("new1", "new-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 3. non-assistant tool_calls holder (role fabrication class): the
+	// flatten counts its calls; the span never restructures.
+	add("non_assistant_holder",
+		`{"role":"user","content":"go"}`,
+		`{"role":"user","content":"","tool_calls":[`+call("u1", "bash", `{"command":"ls"}`)+`]}`,
+		result("u1", "u-out"),
+		span("clean", call("c1", "read", `{"filePath":"/tmp/z"}`)),
+		result("c1", "c-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 4. unknown assistant field (real glm wire field class).
+	add("unknown_assistant_field",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"thinking","reasoning_content":"hidden","tool_calls":[`+call("r1", "bash", `{"command":"ls"}`)+`]}`,
+		result("r1", "r-out"),
+		span("clean", call("r2", "read", `{"filePath":"/tmp/w"}`)),
+		result("r2", "r2-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 5. empty tool_calls array (forwarded as-is on both).
+	add("empty_tool_calls",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"empty","tool_calls":[]}`,
+		span("clean", call("e1", "bash", `{"command":"ls"}`)),
+		result("e1", "e-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 6. null tool_calls (forwarded as-is on both).
+	add("null_tool_calls",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"null","tool_calls":null}`,
+		span("clean", call("n1", "bash", `{"command":"ls"}`)),
+		result("n1", "n-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 7. non-string arguments (passthrough span).
+	add("non_string_arguments",
+		`{"role":"user","content":"go"}`,
+		`{"role":"assistant","content":"bad","tool_calls":[{"id":"x1","type":"function","function":{"name":"bash","arguments":42}}]}`,
+		result("x1", "x-out"),
+		span("clean", call("x2", "read", `{"filePath":"/tmp/v"}`)),
+		result("x2", "x2-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 8. missing result mid-history (unpairable — verbatim).
+	add("missing_result",
+		`{"role":"user","content":"go"}`,
+		span("orphan", call("m1", "bash", `{"command":"ls"}`)),
+		span("clean", call("m2", "read", `{"filePath":"/tmp/u"}`)),
+		result("m2", "m-out"),
+		`{"role":"user","content":"end"}`)
+
+	// 9. mixed: several of the above in one body.
+	add("mixed",
+		`{"role":"user","content":"go"}`,
+		span("old", call("k1", "bash", `{"command":"ls"}`)),
+		result("k1", "k-out"),
+		`{"role":"assistant","content":"bad","tool_calls":[{"id":"k2","type":"function","function":{"name":"bash","arguments":42}}]}`,
+		result("k2", "k2-out"),
+		`{"role":"assistant","content":"three","tool_calls":[`+call("k3", "bash", `{"command":"pwd"}`)+","+call("k4", "read", `{"filePath":"/tmp/t"}`)+`]}`,
+		result("k3", "k3-out")+","+result("k4", "k4-out"),
+		`{"role":"user","content":"end"}`)
+
+	type shape struct {
+		callMsgs int
+		toolMsgs int
+		bullets  int
+		ids      []string
+	}
+	goShape := func(body string, window int) shape {
+		out, _ := newAgedArgCompactorWindow(window).Compact([]byte(body))
+		var parsed struct {
+			Messages []struct {
+				Role     string `json:"role"`
+				Content  string `json:"content"`
+				ToolCall []struct {
+					ID string `json:"id"`
+				} `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		require.NoError(t, json.Unmarshal(out, &parsed))
+		var s shape
+		for _, m := range parsed.Messages {
+			if len(m.ToolCall) > 0 {
+				s.callMsgs++
+				for _, c := range m.ToolCall {
+					s.ids = append(s.ids, c.ID)
+				}
+			}
+			if m.Role == "tool" {
+				s.toolMsgs++
+			}
+			s.bullets += strings.Count(m.Content, "  - Result: ")
+		}
+		return s
+	}
+
+	script := filepath.Join("..", "..", "scripts", "1949-aged-arg-replay.py")
+	abs, err := filepath.Abs(script)
+	require.NoError(t, err)
+	for _, interp := range []string{"python3", "python"} {
+		path, lerr := exec.LookPath(interp)
+		if lerr != nil {
+			continue
+		}
+		bodiesJSON, err := json.Marshal(bodies)
+		require.NoError(t, err)
+		probeCode := `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('mirror', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+bodies = json.loads(sys.argv[2])
+res = {}
+for name, body_text in bodies.items():
+        res[name] = {}
+    for w in (0, 2):
+        out, _ = mod.restructure(json.loads(body_text), w)
+        msgs = json.loads(out)["messages"]
+        real = [c["id"] for m in msgs if isinstance(m.get("tool_calls"), list)
+                for c in m["tool_calls"]]
+        call_msgs = sum(1 for m in msgs if isinstance(m.get("tool_calls"), list)
+                        and m["tool_calls"])
+        tools = sum(1 for m in msgs if m.get("role") == "tool")
+        bullets = sum(m.get("content", "").count("  - Result: ")
+                      for m in msgs if isinstance(m.get("content"), str))
+        res[name][str(w)] = {"call_msgs": call_msgs,
+                             "ids": real, "tools": tools, "bullets": bullets}
+print(json.dumps(res))
+`
+		captured, xerr := exec.Command(path, "-c", probeCode, abs, string(bodiesJSON)).CombinedOutput()
+		require.NoError(t, xerr, "mirror probe crashed under %s (output: %q)", path, captured)
+		var mirror map[string]map[string]struct {
+			CallMsgs int      `json:"call_msgs"`
+			IDs      []string `json:"ids"`
+			Tools    int      `json:"tools"`
+			Bullets  int      `json:"bullets"`
+		}
+		require.NoError(t, json.Unmarshal(captured, &mirror))
+
+		for name, body := range bodies {
+			for _, w := range []int{0, 2} {
+				g := goShape(body, w)
+				if g.ids == nil {
+					g.ids = []string{}
+				}
+				m := mirror[name][strconv.Itoa(w)]
+				assert.Equal(t, m.CallMsgs, g.callMsgs,
+					"%s window %d: mirror/Go call-message count parity", name, w)
+				assert.Equal(t, m.IDs, g.ids,
+					"%s window %d: mirror/Go surviving call ids parity (order included)", name, w)
+				assert.Equal(t, m.Tools, g.toolMsgs,
+					"%s window %d: mirror/Go tool-message count parity", name, w)
+				assert.Equal(t, m.Bullets, g.bullets,
+					"%s window %d: mirror/Go bullet count parity", name, w)
+			}
+		}
+		return
+	}
+	t.Skip("no python interpreter on PATH — source pins above still enforced")
 }

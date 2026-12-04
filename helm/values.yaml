@@ -1958,11 +1958,18 @@ relayOnlyKeyDelivery:
     # an out-of-band kubectl-set BYO_AGED_ARG_RECENT_TOOL_CALLS=0
     # (kill-switch era) that survived 158 helm revisions because the
     # chart never owned the name — env lists merge BY NAME, so unowned
-    # live entries persist through every apply. Owning the env HERE is
-    # the drift-kill: the next apply overwrites the drifted value with
-    # chart truth. -1 = kill switch (BYO_AGED_ARG_RECENT_TOOL_CALLS=-1
-    # disables the restructure); 0 = restructure-everything (the #2141
-    # poison shape — explicit operator choice only, never a default).
+    # live entries persist through every apply. Chart ownership repairs
+    # THAT drift (an apply that adds or changes the entry overwrites
+    # the live value) and routes every intended change through review —
+    # but steady-state applies do NOT repair fresh out-of-band drift:
+    # once the deployed and new manifests agree, the entry's patch is
+    # empty and a new kubectl-set 0 persists (the same mechanism). The
+    # standing guard is the drift DETECTOR: the router exports its
+    # boot-resolved window (llm_relay_byo_aged_arg_recent_window) and
+    # the LlmRelayAgedArgWindowPoisoned alert fires on 0. -1 = kill
+    # switch (BYO_AGED_ARG_RECENT_TOOL_CALLS=-1 disables the
+    # restructure); 0 = restructure-everything (the #2141 poison shape
+    # — explicit operator choice only, never a default).
     agedArgRecentToolCalls: 2
     resources: {}
   # US-72.4 (design 0058 §4.5): the API-side batch builder rides the

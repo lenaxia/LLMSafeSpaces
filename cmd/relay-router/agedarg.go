@@ -59,6 +59,16 @@ import (
 // per restructured message (a full bust at enablement) and is
 // byte-stable thereafter.
 //
+// WINDOW-EDGE EXCEPTION (#2141, red-team fold): at window > 0 a
+// message rides VERBATIM while its calls sit inside the recent window
+// and flips to bullets exactly ONCE when the edge passes it — each
+// message's bytes are stable before and after its single (still
+// deterministic) transition. Cache cost: the provider prefix-cache
+// bust point walks forward through the tail each turn by the newly
+// de-windowed message — the re-rendered region is the recent tail
+// (window-sized + the turn's prose), never the restructured bulk:
+// tail-bounded, not one-bust-total.
+//
 // #2141 POST-MORTEM (2026-12-04 — the window-0 default was the
 // emission-starvation defect): v3 shipped with a recent window of 0,
 // so after a few turns the model's context held ZERO real tool_calls
