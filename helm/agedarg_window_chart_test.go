@@ -95,3 +95,43 @@ func TestAgedArgRecentToolCalls_GarbageFailsRender(t *testing.T) {
 		})
 	}
 }
+
+// TestAgedArgRecentToolCalls_DriftAlertRenders (#2141 red-team fold,
+// MAJOR-1): the drift DETECTOR — a LlmRelayAgedArgWindowPoisoned alert
+// on the router's exported boot-resolved window gauge
+// (llm_relay_byo_aged_arg_recent_window). Chart ownership repairs the
+// INCIDENT's drift but steady-state applies do not repair fresh
+// out-of-band drift (env lists merge by name; an unchanged chart entry
+// patches nothing — the mechanism that let the original kubectl-set 0
+// survive 158 revisions) — the standing guard is this alert. Born-red
+// twice: on the alert's absence and on the gauge's absence.
+func TestAgedArgRecentToolCalls_DriftAlertRenders(t *testing.T) {
+	docs := helmTemplate(t, "relayOnlyKeyDelivery:\n  enabled: true\nmonitoring:\n  enabled: true\n  prometheusRules:\n    enabled: true\n")
+	found := false
+	for _, d := range findDocs(t, docs, "PrometheusRule") {
+		spec := d["spec"].(map[string]any)
+		groups, ok := spec["groups"].([]any)
+		require.True(t, ok, "PrometheusRule carries groups")
+		for _, g := range groups {
+			group := g.(map[string]any)
+			if group["name"] != "llmsafespaces.llm-relay" {
+				continue
+			}
+			for _, r := range group["rules"].([]any) {
+				rule := r.(map[string]any)
+				if rule["alert"] == "LlmRelayAgedArgWindowPoisoned" {
+					found = true
+					assert.Contains(t, rule["expr"], "llm_relay_byo_aged_arg_recent_window",
+						"the alert reads the exported window gauge")
+					assert.Contains(t, rule["expr"], "== 0",
+						"the alert fires on the poison posture (window 0)")
+					labels := rule["labels"].(map[string]any)
+					assert.Equal(t, "critical", labels["severity"],
+						"the poison posture is critical — the #2133/#2141 stall class")
+				}
+			}
+		}
+	}
+	assert.True(t, found,
+		"LlmRelayAgedArgWindowPoisoned must render with monitoring + relay-only — the drift detector is the standing guard chart ownership cannot provide alone")
+}

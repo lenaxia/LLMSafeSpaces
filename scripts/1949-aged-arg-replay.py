@@ -294,7 +294,7 @@ def _protected_positions(msgs, recent_window):
     return set(flat)
 
 
-def restructure_messages(msgs, recent_window=0):
+def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS):
     # v3 validate-then-merge (mirror of Go tryRestructureSpan): a span is
     # merged ONLY when it validates perfectly clean — every call named
     # with a unique string id, every result paired exactly-once with
@@ -412,12 +412,15 @@ def restructure_messages(msgs, recent_window=0):
     return out, n
 
 
-def restructure(body, recent_window=0):
+def restructure(body, recent_window=RECENT_TOOL_CALLS):
     # RESTRUCTURE_TOOL_CALLS gates the whole transform (the Go kill
     # switch mirror: BYO_AGED_ARG_RECENT_TOOL_CALLS=-1 == False).
-    # recent_window mirrors Go's RecentToolCalls (default 0 here keeps
-    # --print-stub and the anomaly probe byte-identical to the pre-#2141
-    # harness; the CLI arms pass the window explicitly).
+    # recent_window mirrors Go's RecentToolCalls; the FUNCTION default
+    # is RECENT_TOOL_CALLS (2 — mirror of the Go default, so a future
+    # caller invoking restructure(body) directly gets the validated
+    # posture, not the poison shape — red-team MINOR-5). The window-0
+    # render pins (--print-stub and the Go anomaly probe) pass 0
+    # EXPLICITLY: they pin the render FORM.
     if not RESTRUCTURE_TOOL_CALLS:
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False), 0
     msgs = body.get("messages")
@@ -444,7 +447,10 @@ SAMPLE_BODY = {
 def print_sample():
     # Deterministic-rendering pin: the restructured form of the fixed
     # sample body, byte-for-byte (the Go test replicates this body).
-    out, _ = restructure(json.loads(json.dumps(SAMPLE_BODY)))
+    # Window 0 EXPLICITLY — this leg pins the RENDER FORM (the bullet
+    # format), not the production posture; the Go parity oracle runs
+    # newAgedArgCompactorWindow(0) on the same body.
+    out, _ = restructure(json.loads(json.dumps(SAMPLE_BODY)), 0)
     print(out)
     return 0
 

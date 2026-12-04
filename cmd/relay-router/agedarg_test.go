@@ -939,7 +939,7 @@ spec.loader.exec_module(mod)
 bodies = json.loads(sys.argv[2])
 res = {}
 for name, body_text in bodies.items():
-        res[name] = {}
+    res[name] = {}
     for w in (0, 2):
         out, _ = mod.restructure(json.loads(body_text), w)
         msgs = json.loads(out)["messages"]

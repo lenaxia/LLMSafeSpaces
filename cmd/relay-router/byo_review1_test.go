@@ -21,6 +21,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/redact"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -262,12 +263,17 @@ func TestBuildBYOServerPinsNonNilRedactor(t *testing.T) {
 	require.NotNil(t, keys.redaction, "key manager wired to the redaction hook")
 }
 
-// TestBuildBYOServerPinsAgedArgCompactor (#1949): the production
+// TestBuildBYOServerPinsAgedArgCompactor (#1949/#2141): the production
 // construction path wires a non-nil aged-arg compactor with the
-// configured window. Without this pin, dropping the one assignment in
+// configured window, and the #2141 drift detector (the boot-resolved
+// window gauge llm_relay_byo_aged_arg_recent_window — the
+// LlmRelayAgedArgWindowPoisoned alert reads it) publishes the SAME
+// value on the SAME construction. Without these pins, dropping the
+// compactor assignment OR the setAgedArgRecentWindow wiring in
 // buildBYOServer passes the entire suite while silently disabling the
-// cure (a nil compactor is a passthrough that emits zero telemetry —
-// the absence would be invisible in production).
+// cure or its standing guard (a nil compactor is a passthrough that
+// emits zero telemetry; an unpinned gauge renders the critical alert
+// unbacked — the absence would be invisible in production).
 func TestBuildBYOServerPinsAgedArgCompactor(t *testing.T) {
 	store := newFakeByoStore()
 	keys := newTestKeyManager(store, 0)
@@ -282,12 +288,18 @@ func TestBuildBYOServerPinsAgedArgCompactor(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, svc.agedArgs, "the aged-arg compactor must be wired on the production path")
 	assert.Equal(t, 7, svc.agedArgs.RecentToolCalls, "the env knob threads to the compactor window")
+	require.NotNil(t, svc.metrics, "the metrics surface must be wired on the production path")
+	assert.Equal(t, 7.0, testutil.ToFloat64(svc.metrics.agedArgRecentWindow),
+		"#2141 drift detector: the boot-resolved window gauge mirrors the env override — a drifted value must be VISIBLE, not silently served")
 
-	// The default window is the documented constant (0 = restructure all).
+	// The default window is the documented constant (2 = the #2141
+	// validated window) — compactor AND gauge both publish it.
 	svcDefault, err := buildBYOServer(loadByoRunConfig(), keys, newByoEnvelopeCache(), redactor, staticMintService{}, defaultRouterClient())
 	require.NoError(t, err)
 	require.NotNil(t, svcDefault.agedArgs)
 	assert.Equal(t, agedArgDefaultWins, svcDefault.agedArgs.RecentToolCalls)
+	assert.Equal(t, float64(agedArgDefaultWins), testutil.ToFloat64(svcDefault.metrics.agedArgRecentWindow),
+		"#2141: the default boot resolves to the validated window on the gauge too — the alert's healthy baseline")
 }
 
 // TestDrainCompletesInFlightStreams (#1078, e2e-leg substitute for the

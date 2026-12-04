@@ -2619,6 +2619,12 @@ func TestMonitoring_PrometheusRule_ContainsAllAlerts(t *testing.T) {
 		// refused).
 		"LLMSafeSpacesCRDSkew",
 		"LLMSafeSpacesHarnessBindNotPersisted",
+		// #2141: the aged-arg poison-posture alert — the drift
+		// detector's standing guard (expr/shape pinned by
+		// TestAgedArgRecentToolCalls_DriftAlertRenders in
+		// agedarg_window_chart_test.go; this list pins its EXISTENCE
+		// so deleting the alert block fails the chart suite).
+		"LlmRelayAgedArgWindowPoisoned",
 	}
 	for _, expectedName := range expected {
 		require.True(t, alertNames[expectedName],
