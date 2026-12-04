@@ -5,7 +5,9 @@ package app
 
 import (
 	"testing"
+	"time"
 
+	"github.com/lenaxia/llmsafespaces/api/internal/config"
 	"github.com/lenaxia/llmsafespaces/api/internal/handlers"
 )
 
@@ -23,4 +25,28 @@ func TestBoardAutomationWiring_1698(t *testing.T) {
 	}
 	// The route gate keys on HasBoard: constructing without installing is
 	// the inert (routes-absent) state, not a panic — dark-run safe.
+}
+
+// TestBoardEngineConfig_DeadClaimGraceWired (#2124 review r2): the
+// deploy surface must reach the ENGINE, not stop at the Config
+// struct. The env→struct leg is pinned in config's
+// TestBoardEnvOverrides_R6 (LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS
+// =450); this pin holds the one production mapping site —
+// boardEngineConfigOf, app.go's board wiring — so the knob an
+// operator tunes actually arms the dead-claim escape and the
+// spawn-death scan (the r2 finding: a documented knob riding the
+// engine default is a no-op surface).
+func TestBoardEngineConfig_DeadClaimGraceWired(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Board.DeadClaimGraceSeconds = 450
+	if got := boardEngineConfigOf(cfg).DeadClaimGrace; got != 450*time.Second {
+		t.Fatalf("the deploy knob must reach the engine: DeadClaimGrace=%v", got)
+	}
+	// Zero passes through untouched — the engine's own <=0 clamp
+	// (deadClaimGraceOrDefault → 5m) owns the unset posture, pinned
+	// in pkg/board.
+	cfg.Board.DeadClaimGraceSeconds = 0
+	if got := boardEngineConfigOf(cfg).DeadClaimGrace; got != 0 {
+		t.Fatalf("zero must pass through to the engine's default clamp: %v", got)
+	}
 }

@@ -164,3 +164,26 @@ Gates (this fold, dedicated PG on :5437): `go build ./...`;
 `go vet` (+ `-tags integration`); gofmt clean; config unit tests
 green; the full pkg/board integration suite green (148s — all seven
 #2124 pins PASS).
+
+## §7 AI review round 2 (github-actions, 2026-12-04 — one new finding, folded)
+
+r1's three folds verified fixed by the reviewer. New finding: the
+knob's config→engine wiring was missing — the sole production
+`board.EngineConfig` literal (app.go) never read
+`cfg.Board.DeadClaimGraceSeconds`, so the documented
+`board.deadClaimGraceSeconds` surface (loader/env/helm) was inert
+and every deploy rode the engine's built-in 5m default. Fold:
+
+- the literal is extracted into `boardEngineConfigOf(cfg)` (app.go)
+  and now maps `DeadClaimGrace:
+  time.Duration(cfg.Board.DeadClaimGraceSeconds) * time.Second`
+  (the engine's `deadClaimGraceOrDefault` keeps the <=0 clamp);
+- the wiring pin `TestBoardEngineConfig_DeadClaimGraceWired`
+  (board_wiring_test.go) holds the struct→engine leg (450s arms the
+  escape; 0 passes through to the engine default) — the env→struct
+  leg stays pinned in config's `TestBoardEnvOverrides_R6`.
+
+Note: the r1 push hit a #1844 delivery fault (GitHub dropped the
+synchronize event — no CI runs, no review fire); recovered via the
+review workflow's dispatch path + an admitted `/review` comment, per
+the watchdog's levers.
