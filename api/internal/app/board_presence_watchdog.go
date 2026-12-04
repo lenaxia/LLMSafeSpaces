@@ -112,6 +112,37 @@ func newBoardPresenceWatchdog(pool *pgxpool.Pool, lease time.Duration) *boardPre
 	}}
 }
 
+// warn/info are the nil-logger belt: the shipped-posture crash (kind
+// posture gate, PR #2146 run 1) was a scan error hitting a watchdog
+// constructed WITHOUT a logger — the error branch's own Warn call
+// segfaulted the API into a crash loop. A watchdog with no logger
+// stays silent-but-alive; the scan retries next tick either way.
+func (w *boardPresenceWatchdog) warn(msg string, args ...any) {
+	if w == nil || w.cfg.logger == nil {
+		return
+	}
+	w.cfg.logger.Warn(msg, args...)
+}
+
+func (w *boardPresenceWatchdog) info(msg string, args ...any) {
+	if w == nil || w.cfg.logger == nil {
+		return
+	}
+	w.cfg.logger.Info(msg, args...)
+}
+
+// setLogger installs the app logger (the production wiring — the
+// constructor stays signature-stable for the test fixtures, which
+// inject their own).
+func (w *boardPresenceWatchdog) setLogger(l interface {
+	Warn(msg string, args ...any)
+	Info(msg string, args ...any)
+}) {
+	if w != nil {
+		w.cfg.logger = l
+	}
+}
+
 // Run drives the loop for the app's lifetime. Any replica may run it
 // (the writes are guarded/idempotent — the reconciler's own arbitration
 // posture: SKIP LOCKED is unnecessary because every write is a keyed
@@ -152,7 +183,7 @@ func (w *boardPresenceWatchdog) channelDownArm(ctx context.Context) {
 	rows, err := w.cfg.pool.Query(ctx, `
 		SELECT workspace_id::text, last_beat_at, agentd_instance FROM presence_channels`)
 	if err != nil {
-		w.cfg.logger.Warn("board presence watchdog: channel read failed (arm skipped this tick)",
+		w.warn("board presence watchdog: channel read failed (arm skipped this tick)",
 			"error", err.Error())
 		return
 	}
@@ -161,14 +192,14 @@ func (w *boardPresenceWatchdog) channelDownArm(ctx context.Context) {
 		var ch presenceChannelRow
 		if err := rows.Scan(&ch.workspaceID, &ch.lastBeat, &ch.instance); err != nil {
 			rows.Close()
-			w.cfg.logger.Warn("board presence watchdog: channel row scan failed", "error", err.Error())
+			w.warn("board presence watchdog: channel row scan failed", "error", err.Error())
 			return
 		}
 		chans = append(chans, ch)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		w.cfg.logger.Warn("board presence watchdog: channel read truncated", "error", err.Error())
+		w.warn("board presence watchdog: channel read truncated", "error", err.Error())
 		return
 	}
 	now := time.Now()
@@ -211,7 +242,7 @@ func (w *boardPresenceWatchdog) freezeWorkspaceClaims(ctx context.Context, ch pr
 		AND t.lease_expires_at < now() + make_interval(secs=>$2::float8)`,
 		ch.workspaceID, w.freezeWindow().Seconds())
 	if err != nil {
-		w.cfg.logger.Warn("board presence watchdog: freeze scan failed", "workspace", ch.workspaceID, "error", err.Error())
+		w.warn("board presence watchdog: freeze scan failed", "workspace", ch.workspaceID, "error", err.Error())
 		return
 	}
 	type claim struct{ id, project string }
@@ -263,7 +294,7 @@ func (w *boardPresenceWatchdog) freezeWorkspaceClaims(ctx context.Context, ch pr
 	}
 	if freezes > 0 {
 		boardPresenceChannelFreezes.Add(int64(freezes))
-		w.cfg.logger.Warn("board presence watchdog: channel down — claims frozen (renew-in-place, bounded)",
+		w.warn("board presence watchdog: channel down — claims frozen (renew-in-place, bounded)",
 			"workspace", ch.workspaceID, "frozen", freezes, "channel_age", age.String())
 	}
 }
@@ -275,7 +306,7 @@ func (w *boardPresenceWatchdog) freezeWorkspaceClaims(ctx context.Context, ch pr
 func (w *boardPresenceWatchdog) escalateWorkspaceClaims(ctx context.Context, ch presenceChannelRow, beatKey int64, age time.Duration) {
 	rows, err := w.cfg.pool.Query(ctx, inFlightClaimsSQL, ch.workspaceID)
 	if err != nil {
-		w.cfg.logger.Warn("board presence watchdog: escalation scan failed", "workspace", ch.workspaceID, "error", err.Error())
+		w.warn("board presence watchdog: escalation scan failed", "workspace", ch.workspaceID, "error", err.Error())
 		return
 	}
 	type claim struct{ id, project string }
@@ -323,7 +354,7 @@ func (w *boardPresenceWatchdog) escalateWorkspaceClaims(ctx context.Context, ch 
 	}
 	if escalated > 0 {
 		boardPresenceChannelEscalates.Add(int64(escalated))
-		w.cfg.logger.Warn("board presence watchdog: channel-down escalation bound reached — owner questions filed",
+		w.warn("board presence watchdog: channel-down escalation bound reached — owner questions filed",
 			"workspace", ch.workspaceID, "escalated", escalated, "channel_age", age.String())
 	}
 }
@@ -339,7 +370,7 @@ func (w *boardPresenceWatchdog) ceilingArm(ctx context.Context) {
 		FROM tasks t
 		JOIN projects p ON p.id = t.project_id
 		JOIN session_index si ON lower(si.short_id)=lower(t.assignee_session)
-			AND si.workspace_id = p.target_workspace_id AND si.deleted_at IS NULL
+			AND si.workspace_id = p.target_workspace_id::text AND si.deleted_at IS NULL
 		JOIN session_presence sp ON sp.session_id = si.session_id
 			AND sp.workspace_id = p.target_workspace_id
 		WHERE t.stage='in_progress' AND t.claim_token IS NOT NULL AND NOT t.paused AND NOT t.pending_input
@@ -349,7 +380,7 @@ func (w *boardPresenceWatchdog) ceilingArm(ctx context.Context) {
 		  AND sp.turn_started_at < now() - make_interval(secs=>$2::float8)`,
 		w.cfg.freshness.Seconds(), w.cfg.ceiling.Seconds())
 	if err != nil {
-		w.cfg.logger.Warn("board presence watchdog: ceiling scan failed", "error", err.Error())
+		w.warn("board presence watchdog: ceiling scan failed", "error", err.Error())
 		return
 	}
 	type stuck struct {
@@ -397,7 +428,7 @@ func (w *boardPresenceWatchdog) ceilingArm(ctx context.Context) {
 			continue
 		}
 		boardPresenceCeilingEscalates.Add(1)
-		w.cfg.logger.Warn("board presence watchdog: turn ceiling reached — owner question filed",
+		w.warn("board presence watchdog: turn ceiling reached — owner question filed",
 			"task", c.id, "turn_age", age.String())
 	}
 }

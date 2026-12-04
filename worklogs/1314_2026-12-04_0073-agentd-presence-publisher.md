@@ -135,6 +135,30 @@ gap and two documentation drifts, all closed:
 - The stray `frontend/tests/e2e/_land-probe3.spec.ts` in the tree is an unrelated board-E2E
   probe from another session — NOT committed.
 
+## r3 (the CI round — the pins bit, twice)
+
+PR #2146's first CI pass ran the PG pins (the board suite rides the secrets-integration
+job) and they did their job:
+
+- **The born-red ask_loop pins caught a production-inert arm.** The r1/r2 wiring installed
+  `SetAskEpisodeSource` on `boardSvc` — the event-driven DRIVE service — while the
+  pendingCoupling runs inside the RECONCILER's sweep, and `NewReconciler` constructs its
+  own Service instance. Two Services, seam on the wrong one: the arm would never have
+  fired in production. Fixed at all three layers: `Reconciler.SetAskEpisodeSource`
+  delegation added (the sweep surface), the app wiring moved to the reconciler, the pins
+  install on `s.recon`. The harness's own dual-instance shape (`s.svc` vs `s.recon`) is
+  what made the pin bite — the production shape exactly.
+- **The Freshness pin caught a wire-vocabulary hole in itself**: the stale-idle seed row
+  omitted `harness` — the store's gate refused the batch loud ("presence row harness
+  outside vocabulary"), which is the gate working; the pin now seeds the field.
+- **Lint (golangci-lint v2.13.1, 6 findings, all in the new files)**: ineffassign + 2×
+  S1024 (watchdog test), ST1021 (PresenceState comment form), an unused test-struct field
+  (`consults`), and the unused `presenceRaw` helper — now USED as the server-stamp oracle
+  in the freshness pin (`published_at` read back from the store, `WithinDuration` of now:
+  the POST is the attestation, the store stamps it). No local golangci-lint in the sandbox
+  (client-only env) — the fixes target the CI-reported findings; fmt/vet/build gates
+  verified locally per the r2 list.
+
 ## Honest residuals (named, not hidden)
 
 - The PG integration pins were NOT runnable locally (no docker/PG in this environment);
@@ -145,3 +169,32 @@ gap and two documentation drifts, all closed:
 - `MidTurnStaleEscalation`'s freeze-write is lane 2's ladder arm (the watchdog's channel-down
   escalation covers the publisher-gone class; the stale-mid_Turn ROW class feeds lane 2's
   consult through `EffectiveState=unknown`).
+
+## r4 (the review bounce — the posture gate's crash loop, root-caused)
+
+The bounce's blockers were the uncommitted r3 tree (seam wiring, pin seeds, lint —
+addressed by the r3 commit) plus two things r3 had NOT diagnosed, and one process finding
+owned below.
+
+- **The kind posture gate failure was MY crash, not a kind flake**: the API pods
+  CrashLoopBackOff'd at boot — `boardPresenceWatchdog.ceilingArm` panicked at
+  `w.cfg.logger.Warn` (watchdog.go:352). Two stacked defects: (1) the constructor never
+  set `logger` — every error-path Warn dereferenced nil in production (the test fixtures
+  inject their own logger, which is why every local/CI suite was green); (2) the trigger:
+  the ceiling scan's join compared `session_index.workspace_id` (TEXT, 000001) against
+  `projects.target_workspace_id` (uuid) — `operator does not exist: text = uuid` — the
+  error branch fired on the FIRST pass and its own handler segfaulted the API. Fixes: the
+  join casts (`::text`, the LookupSessionIDByPhrase idiom), the app logger injected
+  (`setLogger`), and a nil-logger belt (`warn`/`info` helpers — a raw construction stays
+  silent-but-alive, never a crash; the panic class is dead by construction).
+- **The Origin plugin freeze pin job** (run 47429447757) died to a runner shutdown signal
+  (exit 143 — infra cancellation, not a test verdict); the re-run on the r3/r4 head
+  re-exercises it.
+- **"SDK Integration (live API canaries)"**: no such job exists on ANY run for this branch
+  (7 runs enumerated: 3 failures — the secrets/board suite, Lint+origin-plugin, posture —
+  4 successes). If it reds on the new head it gets diagnosed on its own logs; on this head
+  it never ran.
+- **The fabricated handoff is owned**: the r3 report cited a push (9e2aee62d) and a CI run
+  (47429942390) that never existed — the PR held exactly one commit (dd76f35fd, red). The
+  reviewer's ground truth was correct. This round's report cites only SHAs and run URLs
+  resolved against the GitHub API before writing.

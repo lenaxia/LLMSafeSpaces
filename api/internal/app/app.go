@@ -1909,7 +1909,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// behavior verbatim (the flag-off shape is honest by data,
 			// not by code path).
 			boardPresenceStore := board.NewPresenceStore(boardPool)
-			boardSvc.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
+			// The seam rides the RECONCILER's service — the sweep is the
+			// pendingCoupling's only caller, and the reconciler owns its
+			// own Service instance (boardSvc above is the event-driven
+			// drive surface; a seam installed there would never reach a
+			// sweep — the CI pin caught exactly this dual-instance shape).
+			boardReconciler.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
 				row, ok, err := boardPresenceStore.RowForAssignee(ctx, workspaceID, assigneeSession,
 					board.PresenceFreshnessDefault, time.Now())
 				if err != nil || !ok {
@@ -1918,6 +1923,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				return row.AskEpisodes, true
 			})
 			boardPresenceWatchdog = newBoardPresenceWatchdog(boardPool, engineCfg.LeaseDuration)
+			// The logger is the shipped-posture crash fix (kind posture
+			// gate, PR #2146 run 1): without it, the watchdog's first
+			// scan error hit a nil logger and segfaulted the API into a
+			// crash loop. The app logger satisfies the Warn/Info shape.
+			boardPresenceWatchdog.setLogger(log)
 			// §4.6 SSE live feed (#1699 gap 4): committed board events
 			// fan out on the user + workspace channels as board.event.
 			// Fail-open by construction — nil publisher (no broker)

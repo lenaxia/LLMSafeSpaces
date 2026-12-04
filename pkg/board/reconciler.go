@@ -84,6 +84,16 @@ func NewReconciler(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Reconc
 // service (reconciler writes publish through it).
 func (r *Reconciler) SetEventPublisher(pub EventPublisher) { r.svc.SetEventPublisher(pub) }
 
+// SetAskEpisodeSource delegates the 0073 §3.3 F2 seam to the sweep
+// surface (design 0073 lane 1): the pendingCoupling's ask-episode
+// consult runs INSIDE the sweep, and the reconciler owns its own
+// Service instance — installing the seam on a separately-constructed
+// Service (the drive service, a test fixture) reaches nothing the
+// sweep reads. The production wiring and the pins install it HERE.
+func (r *Reconciler) SetAskEpisodeSource(fn func(ctx context.Context, workspaceID, assigneeSession string) (int, bool)) {
+	r.svc.SetAskEpisodeSource(fn)
+}
+
 // SweepResultDetail carries per-phase counters (SweepResult is the public
 // summary; phases append here).
 

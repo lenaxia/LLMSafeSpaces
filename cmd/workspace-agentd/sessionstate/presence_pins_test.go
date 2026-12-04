@@ -99,7 +99,6 @@ type presenceTestStore struct {
 	live     map[string][]*abiv1.InputRequest
 	counts   map[string][2]int64 // session -> {toolParts, assistantMessages}
 	countErr map[string]error
-	consults int
 }
 
 func (s *presenceTestStore) setSeed(sid string, seed sessionstate.SessionSeed) {

@@ -58,6 +58,15 @@ func (s *BoardSuite) TestPin_0073_FreshnessDecayToUnknown() {
 	}, board.PresenceChannelIn{AgentdInstance: "agentd-test"})
 	s.Require().NoError(err)
 
+	// The server-stamp oracle (criterion 4's write-time semantics): the
+	// rows carry NO published_at — PresenceRowIn has no such field to
+	// set — so the value read back is the STORE's write-time stamp (the
+	// POST is the loop's attestation; the raw column is the oracle).
+	rawState, rawPub, rawEps := s.presenceRaw("ses_fresh_mid")
+	s.Equal(board.PresenceStateMidTurn, rawState)
+	s.Equal(4, rawEps)
+	s.WithinDuration(now, rawPub, time.Minute, "published_at is the store's write-time stamp (the publication is the loop's attestation)")
+
 	snap, err := store.Snapshot(ctx, ws, board.PresenceFreshnessDefault, board.PresenceChannelStaleAfterDef, board.ChannelDownEscalationDefault, now)
 	s.Require().NoError(err)
 	eff := map[string]string{}
@@ -163,7 +172,7 @@ func (s *BoardSuite) TestPin_0073_AskLoopEscalatesAtCap_NeverUnbounded() {
 	}
 
 	// The seam the production wiring installs (the presence consult).
-	s.svc.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
+	s.recon.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
 		row, ok, err := store.RowForAssignee(ctx, workspaceID, assigneeSession, board.PresenceFreshnessDefault, time.Now())
 		if err != nil || !ok {
 			return 0, false
@@ -231,7 +240,7 @@ func (s *BoardSuite) TestPin_0073_StageArmClosesThePublicationLagRace() {
 
 	store := board.NewPresenceStore(s.pool)
 	ctx := context.Background()
-	s.svc.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
+	s.recon.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
 		row, ok, err := store.RowForAssignee(ctx, workspaceID, assigneeSession, board.PresenceFreshnessDefault, time.Now())
 		if err != nil || !ok {
 			return 0, false
@@ -264,7 +273,7 @@ func (s *BoardSuite) TestPin_0073_NoPresenceRow_TodaysBehaviorVerbatim() {
 	assignee := s.reloadTask(task.ID).AssigneeSession
 
 	store := board.NewPresenceStore(s.pool)
-	s.svc.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
+	s.recon.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
 		row, ok, err := store.RowForAssignee(ctx, workspaceID, assigneeSession, board.PresenceFreshnessDefault, time.Now())
 		if err != nil || !ok {
 			return 0, false

@@ -40,7 +40,8 @@ import (
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 )
 
-// Presence state vocabulary (§3.2; the wire terms the store validates).
+// PresenceState is the presence state vocabulary (§3.2; the wire terms
+// the store validates).
 type PresenceState string
 
 const (

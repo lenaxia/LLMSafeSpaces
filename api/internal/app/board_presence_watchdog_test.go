@@ -128,14 +128,14 @@ func TestPin_0073_ChannelDown_FreezesThenEscalates_NeverKillNeverSilent(t *testi
 	presenceChannelBeatAge(t, pool, 2*time.Minute)
 	w.pass(ctx)
 
-	stage, pending, origin, claim := taskStageAndPark(t, pool, presenceWatchTask)
+	stage, pending, _, claim := taskStageAndPark(t, pool, presenceWatchTask)
 	require.Equal(t, "in_progress", stage, "the freeze is a renew-in-place — never a stage change")
 	require.False(t, pending, "the freeze does not park the row (no owner question yet)")
 	require.NotNil(t, claim, "the freeze never drops the claim")
 	// The freeze RENEWED the nearly-expiring lease (the suspension-freeze shape).
 	var leaseExp time.Time
 	require.NoError(t, pool.QueryRow(ctx, `SELECT lease_expires_at FROM tasks WHERE id=$1`, presenceWatchTask).Scan(&leaseExp))
-	require.Greater(t, leaseExp.Sub(time.Now()), 10*time.Minute, "the frozen claim was renewed in place (the full lease quantum)")
+	require.Greater(t, time.Until(leaseExp), 10*time.Minute, "the frozen claim was renewed in place (the full lease quantum)")
 	// …and it is AUDITED (never silent): the channel_down freeze event.
 	var freezes int
 	require.NoError(t, pool.QueryRow(ctx,
@@ -150,6 +150,7 @@ func TestPin_0073_ChannelDown_FreezesThenEscalates_NeverKillNeverSilent(t *testi
 	presenceChannelBeatAge(t, pool, 2*time.Hour+time.Minute)
 	w.pass(ctx)
 
+	var origin *string
 	stage, pending, origin, claim = taskStageAndPark(t, pool, presenceWatchTask)
 	require.Equal(t, "in_progress", stage, "the escalation is a flag write — the row keeps its real stage (never a kill)")
 	require.True(t, pending, "the ChannelDownEscalation bound parks the row (the owner question)")
@@ -223,7 +224,7 @@ func TestPin_0073_NoChannelRow_FeatureOffNeverDown(t *testing.T) {
 
 	var leaseExp time.Time
 	require.NoError(t, pool.QueryRow(ctx, `SELECT lease_expires_at FROM tasks WHERE id=$1`, presenceWatchTask).Scan(&leaseExp))
-	require.Less(t, leaseExp.Sub(time.Now()), time.Minute, "no channel row: nothing renews (feature-off, not channel-down)")
+	require.Less(t, time.Until(leaseExp), time.Minute, "no channel row: nothing renews (feature-off, not channel-down)")
 	_, pending, origin, _ := taskStageAndPark(t, pool, presenceWatchTask)
 	require.False(t, pending)
 	require.Nil(t, origin)
