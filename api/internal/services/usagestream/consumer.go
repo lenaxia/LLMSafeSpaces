@@ -21,6 +21,11 @@
 // drops the connection — on idle pods the API holds no pod streams
 // (scale-to-zero; D1-B). The display path (/contract-events) is a
 // separate, browser-refcounted consumer; this one is activity-gated.
+//
+// #2118: beside the busy-gated consumer lives the claim-scoped Lane
+// (lane.go) — an UNGATED subscription whose lifetime is the board claim
+// registry's own live set, so turn-end frames reach the fold even in
+// board-only workspaces where this consumer's gate is dark.
 package usagestream
 
 import (
@@ -406,6 +411,28 @@ func (c *Consumer) DerivedBusy(workspaceID, sessionID string) (busy, ok bool) {
 	defer g.mu.Unlock()
 	busy, ok = g.derived[sessionID]
 	return busy, ok
+}
+
+// ClearDerivedBusy forgets the consult-maintained derived busy truth
+// for one session (#2118 AC3): a FOLDED turn-end is the authoritative
+// "this turn is over" — the derived latch must not outlive the turn
+// whose end it predates. Idempotent and no-gate-inert (nothing
+// latched); the gate's own snapshot re-seed still owns the reconnect
+// truth. The next busy-flip consult re-arms the entry, so the clear is
+// one-shot, never a ban.
+func (c *Consumer) ClearDerivedBusy(workspaceID, sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	c.mu.Lock()
+	g, isOpen := c.gates[workspaceID]
+	c.mu.Unlock()
+	if !isOpen {
+		return
+	}
+	g.mu.Lock()
+	delete(g.derived, sessionID)
+	g.mu.Unlock()
 }
 
 // CloseAll drops every gate (shutdown). Terminal: later Opens are

@@ -354,6 +354,22 @@ type victim struct {
 	// #2100-R3: the ladder must honor it (a paused row is exempt
 	// from the ladder's arms — see the decision loop).
 	paused bool
+	// dueMarkFresh is the #2128 fresh-due-mark predicate, computed
+	// SERVER-SIDE in the scan's now() clock domain: the row is
+	// lease-due, holds NO live sentinel, and its lease-due stamp is
+	// younger than DueMarkObservationLag. The due-mark writes
+	// lease_expires_at=now() — the stamp IS the mark's clock — and
+	// ConsumeTurnEnd only marks sentinel-less rows (nudge_id IS NULL),
+	// so within the lag this flags exactly the class whose observation
+	// evidence may still be the parking turn's trailing frames (the
+	// ~1s observation-lag masking window). The natural-expiry twin
+	// (a sentinel-less row whose lease lapsed sub-second before the
+	// sweep) rides the same predicate: deferring THAT renewal one
+	// sweep is harmless — the row is already due — and the same
+	// trailing-frames masking applies if the park coincided with the
+	// lapse. false when the guard is disabled (lag=0: the predicate's
+	// threshold is now(), which no victim's past stamp clears).
+	dueMarkFresh bool
 }
 
 // outboundNudge is one ladder-nudge decision awaiting its post-commit
@@ -404,14 +420,28 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			t.no_advance_renews,
 			(t.last_progress_at IS NULL OR t.last_progress_at <= t.stage_entered_at),
 			COALESCE(p.target_workspace_id::text, ''),
-			(t.paused OR COALESCE(p.paused, false) OR e.status = 'paused')
+			(t.paused OR COALESCE(p.paused, false) OR e.status = 'paused'),
+			-- #2128: the fresh-due-mark predicate, server-side in this
+			-- transaction's now() clock domain (the same discipline as
+			-- progressLapsed above — no cross-clock comparison). A NULL
+			-- stamp is never fresh (the NULL-lease belt predates
+			-- due-marks entirely); a live sentinel is never fresh
+			-- (ConsumeTurnEnd only marks sentinel-less rows, so a
+			-- fresh mark implies no sentinel — the scan-time predicate
+			-- is the write-time WHERE belt's twin); lag=0 degenerates
+			-- the threshold to now(), which no victim's past stamp
+			-- clears: the disabled posture is inert in the scan too.
+			(t.lease_expires_at IS NOT NULL
+				AND t.nudge_id IS NULL
+				AND t.lease_expires_at > now() - make_interval(secs=>$2::float8))
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
 		JOIN epics e ON e.id = t.epic_id
 		WHERE t.stage='in_progress' AND NOT t.pending_input
 		  AND (t.lease_expires_at IS NULL OR t.lease_expires_at < now())
 		FOR UPDATE OF t SKIP LOCKED`,
-		s.cfg.HeartbeatLapseThreshold.Seconds())
+		s.cfg.HeartbeatLapseThreshold.Seconds(),
+		s.cfg.dueMarkObservationLagOrDefault().Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -420,7 +450,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		var v victim
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.assignee, &v.nudgeID, &v.shortID,
 			&v.nudgedAt, &v.lastHeartbeat, &v.busyRenews, &v.lastProgress, &v.progressLapsed,
-			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused); err != nil {
+			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -624,6 +654,33 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		if noAdvAtCap {
 			o.MovedSinceLastSweep = false
 			o.EventsAfterNudge = false
+			o.Busy = false
+		}
+		// The #2128 fresh-due-mark veto: a row whose due-mark is
+		// younger than the observation lag may NOT renew on the
+		// observation legs (movement/busy) — the evidence inside that
+		// window can be the parking turn's own trailing frames, which
+		// the observation plane (~1s behind reality) still reads as
+		// liveness. Same routing as the two arms above — the evidence
+		// is zeroed HERE, before the renewal rung consults it, and the
+		// row falls through to its ordinary quiet arms: a sentinel-less
+		// due-marked row (the class ConsumeTurnEnd's nudge_id-IS-NULL
+		// guard guarantees) lands on send(v) — the NUDGE the masking
+		// renewal used to eat, delivered in THIS sweep, so a park whose
+		// trailing frames land inside the window is still nudged well
+		// inside one measure window (the born-red pin). The positional
+		// legs are untouched: EventsAfterNudge is the ordinal answer
+		// against a positioned sentinel (never lag-prone, and
+		// structurally false for this class — no sentinel exists);
+		// hbAfterNudge and dead-evidence reclaim are row-clock facts,
+		// not observation. A nudge to a worker that immediately started
+		// a new turn is the designed benign cost (queued, answered via
+		// the response channel; a wrongful nudge is never a wrongful
+		// wedge); the boundary is pinned — past the lag, observation
+		// evidence renews exactly as before.
+		if v.dueMarkFresh && (o.MovedSinceLastSweep || o.Busy) {
+			ladderFreshDueMarkGuard.Inc()
+			o.MovedSinceLastSweep = false
 			o.Busy = false
 		}
 		// The busy-gate's engine-side bound: past boardBusyRenewCap
@@ -1335,6 +1392,11 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 
 // pendingCoupling: worker-origin pending-input auto-stage (token-keeping)
 // and resolution resume (lease re-armed, NO mint — the r11 preserve-case).
+// #2127: the coupling is production-wired (the app-layer PendingInputSource
+// reads the harness's live ask registry); the source consult is
+// workspace-scoped (the project's target — the pod holding the session),
+// and the staged wait_reason names the ask class so board_health's
+// waiting section says WHAT the worker is blocked on.
 func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err error) {
 	if s.pending == nil {
 		return 0, 0, nil
@@ -1345,18 +1407,19 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	// unanswered question/permission. Token + identity + provenance flag
 	// are all untouched (the other token-keeping write).
 	rows, err := s.q().Query(ctx, `
-		SELECT id, project_id, assignee_session FROM tasks
-		WHERE stage='in_progress' AND assignee_session IS NOT NULL`)
+		SELECT t.id, t.project_id, p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		WHERE t.stage='in_progress' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
 		return 0, 0, err
 	}
 	type rowT struct {
-		id, project, assignee string
+		id, project, workspace, assignee string
 	}
 	var live []rowT
 	for rows.Next() {
 		var r rowT
-		if err := rows.Scan(&r.id, &r.project, &r.assignee); err != nil {
+		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
@@ -1364,24 +1427,54 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	}
 	rows.Close()
 	for _, r := range live {
-		st, err := s.pending.PendingInput(ctx, r.assignee)
+		st, err := s.pending.PendingInput(ctx, r.workspace, r.assignee)
 		if err != nil || !st.HasPendingInput {
 			continue
 		}
+		reason := composePendingWaitReason(st)
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
 			return staged, resumed, err
 		}
+		// r1 (round-0 finding 4): the reason REFRESHES on a class
+		// transition — a permission ask answered while a question ask
+		// rises must not leave board_health naming the wrong class until
+		// full resolution. The refresh leg is worker-origin-only (another
+		// origin's park — escalated, drift_review — owns its own dress)
+		// AND coupling-marked-only: wait_reason LIKE the composer's own
+		// prefix (pendingWaitReasonPrefix) — a DECLARED reason
+		// (board_wait's worker-authored prose) never matches and is never
+		// clobbered.
+		//
+		// r2 (round-1's blocker — event-wait-restage-clobber): the
+		// predicate also carries a wait_on GUARD. An EVENT-WAIT row is
+		// pending_input=false by design (declareEvent clears the flag,
+		// wait.go) — the first disjunct `NOT pending_input` matched it,
+		// so a sweep that saw a live ask on the assignee's session would
+		// flip the row to a user-wait and REPLACE the declared reason,
+		// silently destroying the declared event-wait (the coupling now
+		// being live made this reachable production behavior). NULL and
+		// 'user' rows are unaffected (NULL IS DISTINCT FROM 'event').
+		// The audit event stays id-keyed/idempotent — a refresh re-runs
+		// the no-op conflict, the ROW write is the observable.
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, r.id)
+			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=$2, updated_at=now()
+			WHERE id=$1 AND stage='in_progress' AND wait_on IS DISTINCT FROM 'event'
+			  AND (NOT pending_input
+			       OR (pending_origin='worker' AND wait_reason IS DISTINCT FROM $2 AND wait_reason LIKE $3))`,
+			r.id, reason, pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return staged, resumed, err
 		}
 		if tag.RowsAffected() > 0 {
 			evt, err := recordEventTx(ctx, tx, r.project, "reconciler:pending:"+r.id, "pending_stage",
-				"task", r.id, sys, map[string]any{"task_id": r.id})
+				"task", r.id, sys, map[string]any{
+					"task_id":             r.id,
+					"wait_reason":         reason,
+					"pending_permissions": st.PendingPermissions,
+					"pending_questions":   st.PendingQuestions,
+				})
 			if err != nil {
 				_ = tx.Rollback(ctx)
 				return staged, resumed, err
@@ -1402,15 +1495,16 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	// stage never moved); the held token is unchanged, so the
 	// provenance flag is untouched.
 	rows, err = s.q().Query(ctx, `
-		SELECT id, project_id, assignee_session FROM tasks
-		WHERE pending_input AND pending_origin='worker' AND assignee_session IS NOT NULL`)
+		SELECT t.id, t.project_id, p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		WHERE t.pending_input AND t.pending_origin='worker' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
 		return staged, resumed, err
 	}
 	var pend []rowT
 	for rows.Next() {
 		var r rowT
-		if err := rows.Scan(&r.id, &r.project, &r.assignee); err != nil {
+		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
 			return staged, resumed, err
 		}
@@ -1418,7 +1512,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 	}
 	rows.Close()
 	for _, r := range pend {
-		st, err := s.pending.PendingInput(ctx, r.assignee)
+		st, err := s.pending.PendingInput(ctx, r.workspace, r.assignee)
 		if err != nil || st.HasPendingInput {
 			continue
 		}
@@ -1855,14 +1949,34 @@ func (s *Service) applyRenewTx(ctx context.Context, tx pgx.Tx, sys Actor, v vict
 		renewedUntil              time.Time
 		busyAfter, noAdvanceAfter int32
 	)
+	// #2128 belt: the renewal write re-checks the fresh-due-mark
+	// predicate AT WRITE TIME under the row lock (the house discipline —
+	// no lookup-then-write authority; the decision arm above zeroes the
+	// evidence, this belt refuses the write). The NOT(...) arm holds the
+	// write-time predicate's inputs: a row with a LIVE sentinel is never
+	// fresh (the reaction/heartbeat arms renew sentinel-carrying rows by
+	// design), a NULL-lease row is never fresh (COALESCE to -infinity —
+	// the NULL-lease belt predates due-marks and must keep renewing),
+	// and at lag=0 the threshold is now(), which no victim's past stamp
+	// clears — the disabled posture is byte-identical to pre-#2128.
+	// Refusal renders landed=false: nothing written, no event, no
+	// counter — converged by the superseding writer (the sweep's next
+	// pass re-decides; the decision arm routes fresh rows to the nudge
+	// arm long before this can fire from THIS sweep, so a refusal here
+	// means a future arm bypassed the decision-side guard and the belt
+	// caught it).
 	err := tx.QueryRow(ctx, `
 		UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8),
 			last_renewed_at=now(), nudge_id=NULL, nudged_at=NULL, updated_at=now(),
 			busy_renews=CASE WHEN $3::bool THEN busy_renews+1 ELSE 0 END,
 			no_advance_renews=CASE WHEN $4::bool THEN no_advance_renews+1 ELSE 0 END
 		WHERE id=$1 AND stage='in_progress'
+		  AND NOT (nudge_id IS NULL
+			AND COALESCE(lease_expires_at, '-infinity'::timestamptz)
+				> now() - make_interval(secs=>$5::float8))
 		RETURNING lease_expires_at, busy_renews, no_advance_renews`,
-		v.id, s.cfg.LeaseDuration.Seconds(), busyOnly, hbNoMotion).
+		v.id, s.cfg.LeaseDuration.Seconds(), busyOnly, hbNoMotion,
+		s.cfg.dueMarkObservationLagOrDefault().Seconds()).
 		Scan(&renewedUntil, &busyAfter, &noAdvanceAfter)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

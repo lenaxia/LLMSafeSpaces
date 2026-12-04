@@ -108,6 +108,23 @@ type EngineConfig struct {
 	// (≈ 2¼ h of presence-only orbiting on the 45 m lease before the
 	// verdict — the same epoch-scale bound as boardBusyRenewCap).
 	NoAdvanceHeartbeatCap int
+	// DueMarkObservationLag bounds the fresh-due-mark renewal veto
+	// (#2128, probe B on v0.44.20: park 05:23:13.2 → due-mark
+	// 05:23:13.5 → sweep renewed 05:23:13.887, +45m, no nudge): the
+	// observation plane trails reality by roughly a second — a parking
+	// turn's trailing frames still read as movement/busy liveness
+	// inside that window — so a renewal whose ONLY evidence is
+	// observation may erase a due-mark younger than the lag and defer
+	// the nudge by a full lease. The veto (renew arm + the renewal
+	// write's WHERE belt) applies ONLY to sentinel-less rows whose
+	// lease-due stamp is younger than this: within the window the row
+	// falls through to the quiet arms (nudge — the worker answers or
+	// the ladder proceeds), and after it observation evidence is
+	// trusted again (the boundary is pinned). Zero = the guard is
+	// DISABLED — the pre-#2128 renewal posture verbatim (the integration
+	// harness's inert-by-default shape; production arms it at the
+	// default below through the app wiring).
+	DueMarkObservationLag time.Duration
 	// ThrottleBackoff is the cooldown applied by report_throttle to both
 	// the task (cooldown_until) and the project (slot_cooldown_until).
 	// Default 5m.
@@ -186,6 +203,7 @@ func DefaultEngineConfig() EngineConfig {
 		PressureSampleTTL:       2 * time.Minute,
 		PresenceTransportV2:     true,
 		DeadClaimGrace:          5 * time.Minute,
+		DueMarkObservationLag:   time.Second,
 	}
 }
 
@@ -253,6 +271,21 @@ func (c EngineConfig) deadClaimGraceOrDefault() time.Duration {
 		return 5 * time.Minute
 	}
 	return c.DeadClaimGrace
+}
+
+// dueMarkObservationLagOrDefault renders the #2128 fresh-due-mark
+// guard's window. ZERO (and negative — a misconfiguration) is DISABLED:
+// the guard is a new veto on an existing write path, so its inert
+// posture must be today's behavior byte-identical — the integration
+// harness and every hand-built EngineConfig ride zero, production arms
+// the 1s default through the app wiring (a clamp-to-default here would
+// silently change the suite's posture, unlike the other knobs whose
+// zero-means-default class CLAMPS at NewService).
+func (c EngineConfig) dueMarkObservationLagOrDefault() time.Duration {
+	if c.DueMarkObservationLag <= 0 {
+		return 0
+	}
+	return c.DueMarkObservationLag
 }
 
 // failureBackoff is the #1813 auto-return-to-ready delay for the nth

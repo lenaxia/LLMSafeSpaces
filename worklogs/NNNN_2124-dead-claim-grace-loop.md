@@ -187,3 +187,16 @@ Note: the r1 push hit a #1844 delivery fault (GitHub dropped the
 synchronize event — no CI runs, no review fire); recovered via the
 review workflow's dispatch path + an admitted `/review` comment, per
 the watchdog's levers.
+
+## §8 Main fold (2026-12-04, the in_review bounce's blocker)
+
+main moved under the lane (#2138 design docs + the repolint numbering
+commits, carrying #2128's fresh-due-mark guard into the board
+engine/config/helm surfaces). Merge resolved keep-both on every
+conflict (all adjacent-insertion unions with #2128's knobs):
+EngineConfig gains both DeadClaimGrace and DueMarkObservationLag,
+config/helm carry both knobs and env mirrors, and the app wiring maps
+both in boardEngineConfigOf. Gates on the folded head: go build;
+go vet (+ integration tags); make fmt-check; golangci-lint 0
+issues; config + wiring pins green; the full board integration suite
+on the dedicated PG (port 5437).

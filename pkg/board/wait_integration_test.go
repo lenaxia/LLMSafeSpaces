@@ -602,6 +602,11 @@ func (s *BoardSuite) TestPendingCoupling_IgnoresEventWaits() {
 
 	// A full sweep (not just rc1): the pendingCoupling pass keys on
 	// the FLAG — an event-wait must never be staged or resumed by it.
+	// #2127 r2 (round-1's blocker): ARMED — the assignee's session
+	// holds a live ask, the exact production shape where an unguarded
+	// stage predicate would flip the row out from under the declared
+	// event-wait (pending_input=false matches `NOT pending_input`).
+	s.pending.setState(c.Assignee, board.PendingInputState{HasPendingInput: true, PendingPermissions: 1})
 	res := s.sweep()
 	s.Equal(0, res.PendingStaged, "an event-wait is not a pending_input to stage")
 	s.Equal(0, res.Resumes, "an event-wait is not a pending_input to resume")

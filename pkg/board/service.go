@@ -159,10 +159,11 @@ type Service struct {
 	// semantics (the nudge ladder + heartbeat response floor still run
 	// when a nudger is wired), every existing guarantee intact.
 	lives AssigneeLivenessSource
-	// turnEndFold answers the last BOARD_TURN_END fold time for the
-	// health assembly's event_channel line (#2100 design §1.3). Nil =
-	// the line is absent. Wired by the app beside the consumer.
-	turnEndFold func() time.Time
+	// turnEndFold answers the last BOARD_TURN_END fold time for ONE
+	// claim's identity keys — the health assembly's claim-scoped
+	// event_channel line (#2100 design §1.3, #2118 AC4). Nil = the line
+	// is absent. Wired by the app beside the consumer.
+	turnEndFold TurnEndFoldQuery
 	// salvage is the salvage-prefer terminal's probe seam (the claim
 	// wait lifecycle, §5): the two worker-claim exhaustion sites
 	// (claimOnce + TaskStart escalate arms) consult it before writing
@@ -299,16 +300,23 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 // Config returns the effective engine config.
 func (s *Service) Config() EngineConfig { return s.cfg }
 
+// TurnEndFoldQuery answers "when did this claim's event channel last
+// fold a turn-end?" (#2118 AC4, sharpening #2100 design §1.3): the
+// last accepted fold's time under any of the claim's identity keys.
+// ok=false means the claim's channel never folded — the honest stale
+// input (visibility, never a verdict).
+type TurnEndFoldQuery func(workspaceID string, refs []string) (time.Time, bool)
+
 // SetTurnEndFoldSource wires the turn-end event channel's heartbeat
-// (#2100 design §1.3): fn answers the last time THIS process folded a
-// BOARD_TURN_END event (zero = never). The board_health assembly
-// compares that age against claims-active — the surface that makes a
-// dead fold leg read DEGRADED instead of invisible (the #2100
-// observability gap: claims existed, events folded 0, nothing compared
-// them). Nil/unset keeps the event_channel line absent (back-compat).
-// The source is read per health call; the app wires the consumer's
-// atomic stamp.
-func (s *Service) SetTurnEndFoldSource(fn func() time.Time) { s.turnEndFold = fn }
+// (#2100 design §1.3). CLAIM-SCOPED since #2118 AC4 (#2100 §7 T2: the
+// prior process-global stamp let any session's fold clear every
+// claim's stall signal — the masking shape the health line exists to
+// expose). The board_health assembly compares each live claim's fold
+// answer against boardEventChannelStaleAfter — the surface that makes
+// a dead fold leg read DEGRADED instead of invisible. Nil/unset keeps
+// the event_channel line absent (back-compat). Read per health call;
+// the app wires the turn-end consumer's per-ref stamps.
+func (s *Service) SetTurnEndFoldSource(fn TurnEndFoldQuery) { s.turnEndFold = fn }
 
 // --- Inputs ------------------------------------------------------------------
 
