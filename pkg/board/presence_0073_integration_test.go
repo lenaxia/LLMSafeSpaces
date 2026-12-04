@@ -72,9 +72,10 @@ func (s *BoardSuite) TestPin_0073_FreshnessDecayToUnknown() {
 	// is simulated exactly as publisher death manifests — the clock
 	// stops moving while the row stands. (The fresh row keeps its
 	// write-time stamp — the re-publish attestation.)
-	s.Require().NoError(s.pool.Exec(ctx,
+	_, ageErr := s.pool.Exec(ctx,
 		`UPDATE session_presence SET published_at=$1 WHERE session_id IN ($2, $3)`,
-		now.Add(-8*time.Minute), "ses_stale_mid", "ses_stale_idle"))
+		now.Add(-8*time.Minute), "ses_stale_mid", "ses_stale_idle")
+	s.Require().NoError(ageErr)
 
 	snap, err := store.Snapshot(ctx, ws, board.PresenceFreshnessDefault, board.PresenceChannelStaleAfterDef, board.ChannelDownEscalationDefault, now)
 	s.Require().NoError(err)
