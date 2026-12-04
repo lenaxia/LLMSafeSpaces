@@ -1997,6 +1997,15 @@ board:
   # follow-up phase; do not couple them). Loader floor 300. Default
   # 600 = 10m, >=3x the worst observed legitimate response latency.
   nudgeMeasureWindowSeconds: 600
+  # #2124: the dead-claim grace bound in seconds — past a claim's
+  # mint-anchored window (stage_entered_at + leaseSeconds + this), a
+  # provably-dead claimant (session record gone) becomes
+  # escape-deposable however far the nudge wake-loop re-extended the
+  # lease, and the spawn-death scan may mint its failed-fire event
+  # (the bound doubles as the scan's minimum row age — index lag and
+  # spawn latency never fire). Loader default 300; the engine clamps
+  # <=0 to 5m.
+  deadClaimGraceSeconds: 300
   # #2128 fresh-due-mark guard: the observation plane's trailing-frame
   # lag bound in MILLISECONDS. A lease-due, sentinel-less row whose
   # due-mark stamp (lease_expires_at=now() at the mark) is younger than

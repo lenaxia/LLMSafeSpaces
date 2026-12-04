@@ -48,6 +48,7 @@ const boardNudgeDeliveryConcurrency = 8
 
 // Failpoint names (the kill-test fault seams).
 const (
+	fpSpawnScanPre = "spawnscan.pre"
 	fpRC1Pre       = "rc1.pre"
 	fpRC1Post      = "rc1.post"
 	fpPersonaPre   = "persona.pre"
@@ -106,6 +107,20 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	if err != nil {
 		return res, err
 	}
+
+	// --- #2124: the spawn-death scan (failed-fire record) ----------------
+	// FIRST, before RC1 converges rows away: a claimed row past the
+	// dead-claim grace whose assignee is provably gone (or never
+	// turned) mints its spawn_failed event within THIS sweep of the
+	// death becoming observable. Inert without the evidence seams.
+	if err := s.failAt(ctx, fpSpawnScanPre); err != nil {
+		return res, err
+	}
+	failedSpawns, err := s.spawnFireScan(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.FailedSpawns = failedSpawns
 
 	// --- RC1: lease reclaims -------------------------------------------
 	if err := s.failAt(ctx, fpRC1Pre); err != nil {

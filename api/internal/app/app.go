@@ -1615,39 +1615,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if boardErr != nil {
 			log.Error("board engine disabled: pgxpool construction failed", boardErr)
 		} else {
-			engineCfg := board.EngineConfig{
-				AttemptsCap:   cfg.Board.AttemptsCap,
-				LeaseDuration: time.Duration(cfg.Board.LeaseSeconds) * time.Second,
-				// #2043 two-clock split: the progress clock's staleness
-				// bound; <=0 falls back to the engine's 90m default.
-				HeartbeatLapseThreshold: time.Duration(cfg.Board.HeartbeatLapseSeconds) * time.Second,
-				// #2100: the challenge's measure window — decoupled from
-				// the lease (floor 5m at the loader; engine floors <=0 at
-				// the 10m default).
-				NudgeMeasureWindow: time.Duration(max(cfg.Board.NudgeMeasureWindowSeconds, 300)) * time.Second,
-				// #2128: the fresh-due-mark renewal veto's window — the
-				// observation plane's trailing-frame lag bound. <=0 keeps
-				// the engine guard DISABLED (pre-#2128 behavior verbatim,
-				// the rollback lever); the loader's default arms 1000ms.
-				DueMarkObservationLag: time.Duration(cfg.Board.DueMarkObservationLagMs) * time.Millisecond,
-				// #2100: the store-native evidence transport — the
-				// engine-side half of the kill-switch (the agentd half
-				// reads the same env).
-				PresenceTransportV2: cfg.Board.PresenceV2,
-				// #2044 heartbeat-orbit budget: K presence-only
-				// heartbeat responses before the wedge verdict; <=0
-				// falls back to the engine's default (3).
-				NoAdvanceHeartbeatCap: cfg.Board.NoAdvanceHeartbeatCap,
-				ThrottleBackoff:       time.Duration(cfg.Board.ThrottleBackoffSeconds) * time.Second,
-				FailureBackoff:        time.Duration(cfg.Board.FailureBackoffSeconds) * time.Second,
-				DRRQuantum:            cfg.Board.DRRQuantum,
-				SweepInterval:         time.Duration(cfg.Board.SweepSeconds) * time.Second,
-				// #1747 backpressure caps + DAG blast-radius bounds.
-				UserClaimCap:    cfg.Board.UserClaimCap,
-				GlobalClaimCap:  cfg.Board.GlobalClaimCap,
-				MaxEdgesPerNode: cfg.Board.MaxEdgesPerNode,
-				MaxNodesPerEpic: cfg.Board.MaxNodesPerEpic,
-			}
+			engineCfg := boardEngineConfigOf(cfg)
 			// The §4.4 dispatch drive: with a spawn seam installed, the
 			// reconciler's sweep feeds claimable work to fresh workers
 			// (event-driven with a sweep backstop — the drive runs on the
@@ -1860,6 +1828,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// the session index's message_count (positive-zero
 				// refuses heartbeat extension; errors fail open).
 				board.WithTurnEvidenceSource(&boardTurnEvidence{pool: boardPool}),
+				// #2124: the provably-dead consult (the dead-claim
+				// escape's gate + the spawn-death scan's record-gone
+				// evidence) — the session index's authoritative
+				// row-absent/deleted check, grace-bounded engine-side.
+				// Shared by the service AND the reconciler (spawnOpts
+				// feeds both).
+				board.WithDeathSource(&boardDeathSource{pool: boardPool}),
 				// Owner ruling 2026-10-29 (role-only): stage personas
 				// are ROLE REFERENCES (the referenced role is the
 				// single source of truth for model/tools/system-prompt)
@@ -2754,5 +2729,54 @@ func fanOutTimezonePush(ctx context.Context, pusher handlers.TimezonePusher, lis
 				log.Warn("timezone push: pod push failed", "userID", userID, "workspaceID", ws.ID, "error", err.Error())
 			}
 		}
+	}
+}
+
+// boardEngineConfigOf maps the deploy surface (config loader + env
+// overrides + helm) onto the board engine's knobs — the ONE
+// production construction site of board.EngineConfig (extracted from
+// the board wiring for the #2124 wiring pin: a knob documented at the
+// loader/helm layer but unmapped here is a silent no-op — every
+// deploy would ride the engine's built-in defaults). The env→struct
+// leg is pinned in config's TestBoardEnvOverrides_R6; the struct→
+// engine leg is pinned in TestBoardEngineConfig_DeadClaimGraceWired.
+func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
+	return board.EngineConfig{
+		AttemptsCap:   cfg.Board.AttemptsCap,
+		LeaseDuration: time.Duration(cfg.Board.LeaseSeconds) * time.Second,
+		// #2043 two-clock split: the progress clock's staleness
+		// bound; <=0 falls back to the engine's 90m default.
+		HeartbeatLapseThreshold: time.Duration(cfg.Board.HeartbeatLapseSeconds) * time.Second,
+		// #2100: the challenge's measure window — decoupled from the
+		// lease (floor 5m at the loader; engine floors <=0 at the
+		// 10m default).
+		NudgeMeasureWindow: time.Duration(max(cfg.Board.NudgeMeasureWindowSeconds, 300)) * time.Second,
+		// #2124: the dead-claim grace bound — past a claim's
+		// mint-anchored expiry+lease a provably-dead claimant becomes
+		// escape-deposable and the spawn-death scan may mint its
+		// failed fire; <=0 falls back to the engine's 5m default.
+		DeadClaimGrace: time.Duration(cfg.Board.DeadClaimGraceSeconds) * time.Second,
+		// #2128: the fresh-due-mark renewal veto's window — the
+		// observation plane's trailing-frame lag bound. <=0 keeps
+		// the engine guard DISABLED (pre-#2128 behavior verbatim,
+		// the rollback lever); the loader's default arms 1000ms.
+		DueMarkObservationLag: time.Duration(cfg.Board.DueMarkObservationLagMs) * time.Millisecond,
+		// #2100: the store-native evidence transport — the
+		// engine-side half of the kill-switch (the agentd half reads
+		// the same env).
+		PresenceTransportV2: cfg.Board.PresenceV2,
+		// #2044 heartbeat-orbit budget: K presence-only heartbeat
+		// responses before the wedge verdict; <=0 falls back to the
+		// engine's default (3).
+		NoAdvanceHeartbeatCap: cfg.Board.NoAdvanceHeartbeatCap,
+		ThrottleBackoff:       time.Duration(cfg.Board.ThrottleBackoffSeconds) * time.Second,
+		FailureBackoff:        time.Duration(cfg.Board.FailureBackoffSeconds) * time.Second,
+		DRRQuantum:            cfg.Board.DRRQuantum,
+		SweepInterval:         time.Duration(cfg.Board.SweepSeconds) * time.Second,
+		// #1747 backpressure caps + DAG blast-radius bounds.
+		UserClaimCap:    cfg.Board.UserClaimCap,
+		GlobalClaimCap:  cfg.Board.GlobalClaimCap,
+		MaxEdgesPerNode: cfg.Board.MaxEdgesPerNode,
+		MaxNodesPerEpic: cfg.Board.MaxNodesPerEpic,
 	}
 }

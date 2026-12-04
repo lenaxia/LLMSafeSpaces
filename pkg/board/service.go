@@ -144,6 +144,11 @@ type Service struct {
 	// session's actual message/output count. Nil = the guard is inert
 	// (today's timestamp-rule semantics).
 	turnEvidence TurnEvidenceSource
+	// death is the #2124 provably-dead consult (spawn_fire.go): an
+	// authoritative "no session record" answer, gating the dead-claim
+	// depose escape and sharpening the spawn-death scan. Nil = inert
+	// (today's semantics).
+	death AssigneeDeathSource
 	// messenger delivers halt/resume directives to in-flight workers
 	// (#1747 pause-must-pause). Nil = no delivery (the flags stay
 	// authoritative; tests pin the nil-seam behavior).

@@ -651,6 +651,10 @@ func (s *Service) spawnSync(ctx context.Context, claim *Claim) {
 	if err != nil {
 		slog.WarnContext(ctx, "board: worker spawn failed — lease lapse heals",
 			"task_id", claim.TaskID, "err", err.Error())
+		// #2124: the boot death leaves a failed-fire EVENT (idempotent
+		// per claim episode) — a record, never a state change; the
+		// claim still sits and the ladder still owns convergence.
+		s.recordSpawnFailureImmediate(ctx, claim, err)
 		return
 	}
 	if sessionID == "" {

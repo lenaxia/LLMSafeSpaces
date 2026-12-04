@@ -13818,15 +13818,15 @@ components:
           type: string
         wait_on:
           type: string
-          enum: [user, event]
-          description: "The COALESCE read ('user' for flagged rows with NULL columns — no backfill)"
+          enum: [user, event, escalated]
+          description: "The COALESCE read ('user' for flagged rows with NULL columns — no backfill). #2124: 'escalated' renders one row per ESCALATED story (stage failed, pending_origin escalated — the loud-escalation surface; the row's own typed wait stays NULL)"
         wait_reason:
           type: string
-          description: The wait prose shown on every surface
+          description: "The wait prose shown on every surface; for 'escalated' rows the synthetic reason naming the rearm exit"
         since:
           type: string
           format: date-time
-          description: "The declaration event's timestamp (wait_declared, or pending_input_flag for alias-entered user-waits); zero when history has aged out"
+          description: "The declaration event's timestamp (wait_declared, pending_input_flag for alias-entered user-waits, or escalate for escalated rows); zero when history has aged out"
     BoardHealthLease:
       type: object
       required: [task_id, short_id, title, project_id, lease_expires_at]

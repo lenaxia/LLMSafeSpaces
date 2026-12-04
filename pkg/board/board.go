@@ -162,6 +162,21 @@ type EngineConfig struct {
 	// reviewer cannot loop forever. The cap bounds the MINT loop only; a
 	// PASS verdict is the terminus and is never cap-gated. Default 3.
 	WrapUpConsecutiveCap int
+	// DeadClaimGrace bounds how long a PROVABLY-dead claimant (no
+	// session record — the #2124 class) can hold a claim past its
+	// mint-anchored expiry (stage_entered_at + LeaseDuration + this
+	// grace) against the deposed/failed-fire machinery. The grace
+	// covers the honest lag windows: session-index propagation for the
+	// death consult and the async spawn's pod-activation latency — a
+	// claim younger than the bound is never treated as dead no matter
+	// what a stale index says. The bound anchors at the claim MINT
+	// (stage_entered_at), which the nudge wake-loop's lease
+	// re-extension cannot move: an old claim whose assignee provably
+	// died is actionable immediately, never indefinitely. Default 5m;
+	// <=0 clamps to the default at use (the nudgeMeasureWindow
+	// precedent — a misconfigured zero must not mint phantom fires or
+	// escape-depose fresh claims).
+	DeadClaimGrace time.Duration
 	// PressureSampleTTL bounds how long a pod's resource-pressure report
 	// stays authoritative without a refresh (#1747 round 3). Default 2m.
 	PressureSampleTTL time.Duration
@@ -187,6 +202,7 @@ func DefaultEngineConfig() EngineConfig {
 		WrapUpConsecutiveCap:    3,
 		PressureSampleTTL:       2 * time.Minute,
 		PresenceTransportV2:     true,
+		DeadClaimGrace:          5 * time.Minute,
 		DueMarkObservationLag:   time.Second,
 	}
 }
@@ -244,6 +260,17 @@ func (c EngineConfig) nudgeMeasureWindowOrDefault() time.Duration {
 		return 10 * time.Minute
 	}
 	return c.NudgeMeasureWindow
+}
+
+// deadClaimGraceOrDefault renders the validated #2124 dead-claim grace
+// (the same hand-built-config posture as nudgeMeasureWindowOrDefault:
+// the bound must never collapse to zero and mint phantom fires on
+// index lag).
+func (c EngineConfig) deadClaimGraceOrDefault() time.Duration {
+	if c.DeadClaimGrace <= 0 {
+		return 5 * time.Minute
+	}
+	return c.DeadClaimGrace
 }
 
 // dueMarkObservationLagOrDefault renders the #2128 fresh-due-mark

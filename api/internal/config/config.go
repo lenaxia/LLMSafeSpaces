@@ -346,6 +346,13 @@ type Config struct {
 		// engine honors any positive value so integration pins can run
 		// sub-floor windows — the 200ms LeaseDuration precedent).
 		NudgeMeasureWindowSeconds int `mapstructure:"nudgeMeasureWindowSeconds"`
+		// #2124 dead-claim grace (seconds): how long a provably-dead
+		// claimant (no session record) can hold a claim past its
+		// mint-anchored expiry against the dead-claim depose escape
+		// and the spawn-death scan — the honest lag cover
+		// (session-index propagation, async spawn latency). <=0 falls
+		// back to the engine default (5m).
+		DeadClaimGraceSeconds int `mapstructure:"deadClaimGraceSeconds"`
 		// #2128 fresh-due-mark guard: the observation plane's
 		// trailing-frame lag bound in MILLISECONDS (DueMarkObservationLag
 		// on the board engine config). A lease-due, sentinel-less row
@@ -543,6 +550,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.noAdvanceHeartbeatCap", 3)
 	// #2100: the nudge measurement window — default 10m.
 	v.SetDefault("board.nudgeMeasureWindowSeconds", 600)
+	v.SetDefault("board.deadClaimGraceSeconds", 300)
 	v.SetDefault("board.dueMarkObservationLagMs", 1000)
 	v.SetDefault("board.presenceV2", true)
 	v.SetDefault("board.throttleBackoffSeconds", 300)
@@ -999,6 +1007,9 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW"); ok {
 		config.Board.NudgeMeasureWindowSeconds = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS"); ok {
+		config.Board.DeadClaimGraceSeconds = n
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS"); ok {
 		config.Board.DueMarkObservationLagMs = n
