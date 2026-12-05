@@ -431,6 +431,11 @@ func TestApply_SurvivesUnwritableAgentDirParent(t *testing.T) {
 	stale := filepath.Join(parent, modelResolutionWarningFile)
 	require.NoError(t, os.WriteFile(stale, []byte("{}"), 0o644))
 	require.NoError(t, os.Chmod(parent, 0o555))
+	// Skip on roots — chmod bits are ignored when running as root (the
+	// beside-dir removal then succeeds and the pin passes trivially).
+	if os.Geteuid() == 0 {
+		t.Skip("running as root — chmod bits ineffective, cannot test marker remove failure")
+	}
 	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
 
 	w := NewConfigWriter(dir)
