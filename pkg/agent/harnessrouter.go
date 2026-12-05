@@ -105,6 +105,7 @@ func NewHarnessRouter(cfg HarnessRouterConfig) (*HarnessRouter, error) {
 			return NewAdapterForType(agentType, deps)
 		}
 	}
+	cfg.Factory = factory
 	def, err := factory(cfg.Default, cfg.Deps)
 	if err != nil {
 		return nil, err
