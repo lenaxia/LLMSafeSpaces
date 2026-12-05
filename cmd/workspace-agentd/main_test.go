@@ -421,7 +421,7 @@ func newStatuszTestFixture(t *testing.T, opencodeSrv *httptest.Server) (*OpenCod
 }
 
 // === buildStatuszHandler integration: exercises the real production handler ===
-// Unlike the hand-rolled tests above, these call buildStatuszHandler(, nil) directly
+// Unlike the hand-rolled tests above, these call buildStatuszHandler() directly
 // so that any change to the production closure is automatically covered.
 
 func TestBuildStatuszHandler_ContextUsed_PerSession(t *testing.T) {

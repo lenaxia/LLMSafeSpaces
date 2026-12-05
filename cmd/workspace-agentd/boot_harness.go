@@ -207,14 +207,16 @@ func newPiMaterializeChain(cfg materializeConfig, getenv func(string) string, st
 func (c *piMaterializeChain) Harness() string { return harnessPi }
 
 func (c *piMaterializeChain) ApplyProviders(m *secrets.Materializer, stderr io.Writer) error {
-	// FormatProviders (opencode.FormatOpenCodeConfig output) is the
-	// neutral interchange shape — the pi writer parses it verbatim
-	// (parseProvidersFormatted), so the existing formatter stays the
-	// single provider-rendering authority. The rename debt
-	// (FormatOpenCodeConfig's name leaks the harness though its output
-	// is the de facto neutral format) is noted in the issue; renaming
-	// here would churn every caller for zero behavior change.
-	formatted, fmtErr := m.FormatProviders(opencode.FormatOpenCodeConfig)
+	// FormatInterchangeConfig (the FULL provider set, including the
+	// auth-store-delivered zen credentials FormatOpenCodeConfig skips)
+	// is the neutral interchange shape — the pi writer parses it
+	// verbatim (parseProvidersFormatted). The zen credential renders as
+	// a bare first-party block, which the pi writer lands in auth.json
+	// keyed by slug: exactly the {"opencode": key} shape the relay
+	// bypass keys on, so a paying user's boot behavior is identical on
+	// either harness (review r1: the blanket no-bypass premise was
+	// false — a pi pod CAN hold a personal opencode-zen key).
+	formatted, fmtErr := m.FormatProviders(providerInterchangeFormatter(os.Getenv))
 	if fmtErr != nil {
 		_, _ = fmt.Fprintf(stderr, "materialize: format providers: %v\n", fmtErr)
 		return fmtErr
@@ -285,11 +287,20 @@ func (c *piMaterializeChain) ApplyPreBootRelay(stderr io.Writer, lg *zap.Logger)
 	if len(models) == 0 {
 		return true // skipped_empty_catalog
 	}
-	// No personal-key bypass on this arm: shouldSkipRelay reads
-	// opencode's auth.json for a personal opencode-zen key — a
-	// credential pi cannot hold (pi's auth.json is the writer-rendered
-	// first-party key store). The relay entry coexists with user
-	// providers either way.
+	// Personal-key bypass, pi edition (review r1): shouldSkipRelay's
+	// predicate over the pi agent dir's auth.json — the writer renders
+	// the staged kind=opencode (zen) credential there (first-party
+	// first-party block → {"opencode": {"type":"api_key","key":…}}),
+	// so a paying user skips the relay on EITHER harness. Absent file
+	// (zero-credential user, or providers not yet applied on the early
+	// path) = fresh pod = proceed, same as the opencode arm.
+	if skip, reason := shouldSkipRelay(c.piAuthJSONPath()); skip {
+		if lg != nil {
+			lg.Info("pre-boot relay: skipping", zap.String("reason", reason), zap.String("path", c.piAuthJSONPath()))
+		}
+		_, _ = fmt.Fprintf(stderr, "materialize: pre-boot relay outcome=skipped_personal_key\n")
+		return true
+	}
 	if _, err := c.w.Apply(agent.AgentConfigInput{
 		Relay: &agent.RelayState{URL: relayURL, Models: relayModelsToAgent(models)},
 	}); err != nil {
@@ -308,6 +319,12 @@ func (c *piMaterializeChain) ApplyPreBootRelay(stderr io.Writer, lg *zap.Logger)
 	}
 	_, _ = fmt.Fprintf(stderr, "materialize: pre-boot relay outcome=applied\n")
 	return true
+}
+
+// piAuthJSONPath is the auth.json the pi writer renders inside the
+// agent dir — the bypass predicate's read location on a pi pod.
+func (c *piMaterializeChain) piAuthJSONPath() string {
+	return filepath.Join(sidecarPiAgentDir(), "auth.json")
 }
 
 func (c *piMaterializeChain) ApplyWorkspaceModel(secretsPath string) {
@@ -405,9 +422,15 @@ func newRelayInjectorKit(getenv func(string) string) relayInjectorKit {
 			// opencode auth.json to update (the issue's design note
 			// against updateAuthJSONForRelay on pi).
 			UpdateAuth: func(string) error { return nil },
-			// pi: no personal opencode-zen credential can exist (see
-			// ApplyPreBootRelay's bypass note) — the bypass never fires.
-			SkipRelayReport: func(string) (bool, string) { return false, "" },
+			// pi: the personal-key bypass reads the pi agent dir's
+			// auth.json (the writer renders the staged kind=opencode
+			// zen credential there — review r1: the no-bypass premise
+			// was false; a paying user skips the relay on either
+			// harness). The injector's own path argument (opencode's
+			// auth store) is ignored.
+			SkipRelayReport: func(string) (bool, string) {
+				return shouldSkipRelay(filepath.Join(sidecarPiAgentDir(), "auth.json"))
+			},
 		}
 	}
 	return relayInjectorKit{
@@ -415,6 +438,21 @@ func newRelayInjectorKit(getenv func(string) string) relayInjectorKit {
 		UpdateAuth:      updateAuthJSONForRelay,
 		SkipRelayReport: shouldSkipRelay,
 	}
+}
+
+// providerInterchangeFormatter resolves the Providers-source formatter
+// at the harness-selection point (review r1): opencode's own formatter
+// skips the auth-store-delivered zen credentials (their opencode
+// delivery path is the separate auth-store merge); a harness whose
+// writer delivers first-party keys through the provider map (pi) needs
+// the FULL set in the interchange — FormatInterchangeConfig — or the
+// zen credential (and the relay bypass that keys on it) would vanish
+// from the writer's source on every re-apply.
+func providerInterchangeFormatter(getenv func(string) string) secrets.LLMProviderFormatter {
+	if harnessIsPi(getenv) {
+		return opencode.FormatInterchangeConfig
+	}
+	return opencode.FormatOpenCodeConfig
 }
 
 // fetchFreeModelsFromCatalogFile is the pi arm of the injector's

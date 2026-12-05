@@ -45,7 +45,6 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
 	sec "github.com/lenaxia/llmsafespaces/pkg/secrets"
@@ -1158,7 +1157,11 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 	// new providers with any existing model and relay config, then writes
 	// atomically (temp + rename). This eliminates the four-writer race
 	// that previously required a manual relay re-merge after FlushProviders.
-	formatted, fmtErr := m.FormatProviders(opencode.FormatOpenCodeConfig)
+	// #2167: the formatter choice is harness-keyed at the ONE selection
+	// point (providerInterchangeFormatter — boot_harness.go): both
+	// formatters emit the same interchange shape; the pi arm additionally
+	// carries the auth-store-delivered credentials through the writer.
+	formatted, fmtErr := m.FormatProviders(providerInterchangeFormatter(os.Getenv))
 	if fmtErr != nil {
 		applyMu.Unlock()
 		log.Error("secrets apply: format providers failed", zap.Error(fmtErr))

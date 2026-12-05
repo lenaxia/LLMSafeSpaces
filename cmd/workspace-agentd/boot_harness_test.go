@@ -504,3 +504,63 @@ func TestStatuszOpencode_ConfigLandedBlock(t *testing.T) {
 	assert.True(t, resp.ConfigLanded.Landed)
 	assert.Equal(t, path, resp.ConfigLanded.Location)
 }
+
+// TestMaterializePi_PersonalOpencodeKeySkipsRelay pins review r1's
+// merge-gating finding: a staged personal opencode-zen key
+// (kind=opencode, slug=opencode) must produce the SAME boot behavior
+// on a pi pod as on an opencode pod — the relay is bypassed (no
+// opencode-relay entry in models.json, no needless shared-fleet
+// traffic), and the credential itself lands in the pi agent dir's
+// auth.json in the exact {"opencode": key} shape the bypass predicate
+// (shouldSkipRelay) keys on.
+func TestMaterializePi_PersonalOpencodeKeySkipsRelay(t *testing.T) {
+	dir := t.TempDir()
+	agentDir := t.TempDir()
+	from := piMaterializeFixture(t, agentDir)
+	// Replace the batch: a personal zen key only (the paying user).
+	require.NoError(t, os.WriteFile(from, []byte(`{"entries":[
+		{"secretID":"c1","version":1,"type":"llm-provider","name":"opencode",
+		 "value":"{\"kind\":\"opencode\",\"slug\":\"opencode\",\"apiKey\":\"sk-personal-zen\"}"}
+	]}`), 0o600))
+	freeModels := filepath.Join(dir, "free-models.json")
+	require.NoError(t, os.WriteFile(freeModels, []byte(`{"models":[
+		{"id":"glm-5-free","name":"GLM 5 Free","context_limit":200000,"output_limit":64000}
+	]}`), 0o600))
+	t.Setenv("LLMSAFESPACES_FREE_MODELS_PATH", freeModels)
+	t.Setenv("INFERENCE_RELAY_BASEURL", "https://relay.example.test/v1/secret-path")
+
+	var stderrBuf bytes.Buffer
+	code := runMaterializeCommand([]string{"--from", from}, nil, &stderrBuf)
+	require.Equal(t, 0, code, "materialize must succeed; stderr=%s", stderrBuf.String())
+	require.Contains(t, stderrBuf.String(), "outcome=skipped_personal_key",
+		"the bypass outcome is observable: %s", stderrBuf.String())
+
+	// The credential itself lands where pi reads it — the interchange
+	// formatter carried the zen credential, the pi writer rendered it.
+	var authDoc map[string]struct {
+		Type string `json:"type"`
+		Key  string `json:"key"`
+	}
+	raw, err := os.ReadFile(filepath.Join(agentDir, "auth.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &authDoc))
+	require.Contains(t, authDoc, "opencode", "the zen credential lands in the pi auth.json: %s", raw)
+	assert.Equal(t, "sk-personal-zen", authDoc["opencode"].Key)
+
+	// The bypass: no relay entry anywhere in models.json.
+	raw, err = os.ReadFile(filepath.Join(agentDir, "models.json"))
+	if err == nil {
+		assert.NotContains(t, string(raw), "opencode-relay",
+			"a paying user's pi pod must not interpose the relay fleet")
+	} else {
+		assert.True(t, os.IsNotExist(err), "models.json absent is the no-provider bypass state")
+	}
+
+	// And the runtime kit's bypass fires on the same signal (the pi
+	// auth.json — never the opencode auth-store path).
+	t.Setenv("AGENTD_HARNESS", "pi")
+	kit := newRelayInjectorKit(os.Getenv)
+	skip, reason := kit.SkipRelayReport(filepath.Join(dir, "unused-opencode-auth.json"))
+	assert.True(t, skip, "the pi kit bypass reads the rendered pi auth.json")
+	assert.Contains(t, reason, "personal opencode API key")
+}
