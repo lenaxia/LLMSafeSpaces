@@ -1039,10 +1039,10 @@ func (w *ConfigWriter) writePromptFile() error {
 }
 
 // writeModelResolutionMarker maintains the unresolvable-model marker
-// beside the agent dir: written when the model source is set but
-// unresolvable against this render's provider set; removed when the
-// selection resolves or no selection exists (stale-marker hygiene,
-// applyWorkspaceConfig parity).
+// inside the agent dir (warnPath's default): written when the model
+// source is set but unresolvable against this render's provider set;
+// removed when the selection resolves or no selection exists
+// (stale-marker hygiene, applyWorkspaceConfig parity).
 func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) error {
 	path := w.warnPath()
 	if path == "" {
