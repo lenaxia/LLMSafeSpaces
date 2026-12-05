@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.25] - 2026-12-05
+
+### Fixed — agentd: #2162 — the pi bridge stripped the response envelope — every pi command decoded as success:false (the session-create "unknown error")
+
+The third and final failure behind the pi workspace's session-create 500s (after #2150's HarnessRouter panic and #2161's ConfigWriter marker), and the one that failed **every pi command on every pod since the harness shipped**: `piChild.Call` consumes the child's response envelope (enforces success, returns the data member) and the bridge's RPC handlers wrote that bare data to the HTTP wire — but the API-side transport (`pkg/agent/pi/transport.go` `piCallResult`) decodes the FULL envelope. A bare data object unmarshals cleanly into `{Success:false, Error:""}` → the "unknown error" placeholder. The bridge answered 200 while the adapter failed every command.
+
+- **Root cause evidence**: the wire contract is unambiguous on the API side — the recorded driftgate fixtures (`testdata/get_state_response.json`) and the podtransport test's fake bridge (`podtransport_test.go:96`) all carry the full envelope `{"type":"response","id","command","success","data"}`; the agentd side simply had no test pinning the bridge's response shape, so the divergence shipped silently. Live (2026-12-05, workspace `08d4585f`): bridge `get_state` → 200 with body `{"model":...}`; the API logged `pi command get_state failed: unknown error` 436ms later.
+- **Fix**: `piChild.call(ctx, cmd, raw)` shared core — `Call` stays envelope-consuming (agentd-internal consumers: state polls, policy tests); new **`CallRaw`** returns the child's response record VERBATIM (the complete envelope line, verdict and error text intact). `piSessionHandle` gains `CallRaw`; both bridge RPC handlers (session + control) pass the envelope through — the bridge is now the dumb pipe the S4 transport contract describes. API side unchanged.
+- **Born-red pins**: `TestPiBridgeRPCReturnsFullResponseEnvelope` (the real bridge handler over the real per-session policy + scripted fake child: create → get_state answers the COMPLETE envelope; the failure leg asserts a `success:false` envelope with the child's error text crossing verbatim) and `TestPiBridgeControlRPCReturnsFullResponseEnvelope` (the control path's identical contract). Red pre-fix (bare data), green post-fix.
+- **Known separate findings** (worklog 1319): harness-lookup staleness on a first session create seconds after workspace creation (resolves opencode → 34s of 404s before converging); the boot-time config chain still writes the opencode file on pi pods (round 4 — providers/model/relay land in `agent-config.json`, `/pi-agent` stays empty, pi boots `model: unknown`; the AgentConfigWriter seam design for the fix is agreed).
+
 ## [0.44.24] - 2026-12-05
 
 ### Fixed — agentd: #2161 — pi ConfigWriter marker killed every Apply on the read-only container root (pi session-create 500s, round 2)
