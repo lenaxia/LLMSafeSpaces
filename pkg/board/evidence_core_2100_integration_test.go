@@ -379,8 +379,20 @@ func (s *BoardSuite) TestPin_2100_HealthEventChannelLine() {
 	require.NotNil(s.T(), h2.EventChannel, "the line renders when the source is wired")
 	require.Equal(s.T(), 1, h2.EventChannel.ClaimsActive, "claims-active counts the live claim")
 	require.True(s.T(), h2.EventChannel.Degraded, "stale fold age + active claims ⇒ DEGRADED (the #2100 gap, closed)")
-	require.GreaterOrEqual(s.T(), h2.EventChannel.LastFoldAgeSeconds, float64(1190),
+	require.NotNil(s.T(), h2.EventChannel.LastFoldAgeSeconds, "a recorded fold renders an age")
+	require.GreaterOrEqual(s.T(), *h2.EventChannel.LastFoldAgeSeconds, float64(1190),
 		"the stale age renders in seconds")
+
+	// #2151 D3: a claim the source never folded answers the honest
+	// null + never_folded — never time.Since(zero)'s saturated 9.22e9.
+	never := func(string, []string) (time.Time, bool) { return time.Time{}, false }
+	svc2.SetTurnEndFoldSource(never)
+	h4, err := svc2.BoardHealthInWorkspace(context.Background(), wsID)
+	require.NoError(s.T(), err)
+	require.NotNil(s.T(), h4.EventChannel)
+	require.Nil(s.T(), h4.EventChannel.LastFoldAgeSeconds, "zero folds ⇒ the null age (the D3 honest render)")
+	require.True(s.T(), h4.EventChannel.NeverFolded, "zero folds ⇒ never_folded: true")
+	require.True(s.T(), h4.EventChannel.Degraded, "a never-folded claim still reads DEGRADED (#2118 AC4)")
 
 	fresh := func(string, []string) (time.Time, bool) { return time.Now().UTC(), true }
 	svc2.SetTurnEndFoldSource(fresh)
