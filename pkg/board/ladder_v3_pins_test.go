@@ -361,7 +361,7 @@ func (s *BoardSuite) TestPin_V3_Row12_MidLongToolDefersThenCeilingEscalates() {
 	s.v3Sweep(recon)
 	s.Equal(0, nudger.count(), "a mid-turn worker is never nudged — the queued sentinel presents at turn end")
 	s.Greater(s.rawLeaseRemaining(taskID), time.Second, "the deferral renewed the lease in place")
-	s.hasEventWith(taskID, "defer", `"source":"mid_turn"`)
+	s.hasEventWith(taskID, "defer", `"source": "mid_turn"`)
 	s.Equal(0, s.noAdvanceCount(taskID), "a deferral is not a strike — its bounds are freshness and ceiling, not counters")
 
 	// The ceiling arm: the same fresh row with a turn older than 4h is
@@ -400,7 +400,7 @@ func (s *BoardSuite) TestPin_V3_StaleMidTurnFreezesThenEscalatesNeverWedges() {
 	s.Equal(0, nudger.count(), "a stale-mid_turn row is never nudged — the freeze owns it from the first lapse")
 	s.Equal(board.StageInProgress, s.reloadTask(taskID).Stage, "a stale-mid_turn row NEVER wedges — the freeze owns it")
 	s.Greater(s.rawLeaseRemaining(taskID), time.Second, "the freeze renewed in place")
-	s.hasEventWith(taskID, "defer", `"source":"stale_mid_turn"`)
+	s.hasEventWith(taskID, "defer", `"source": "stale_mid_turn"`)
 
 	// Past the 2h escalation bound: the owner question.
 	_, err := s.pool.Exec(context.Background(),
@@ -431,7 +431,7 @@ func (s *BoardSuite) TestPin_V3_Row8_SuspendedAskDefers() {
 	s.v3Sweep(recon)
 	s.Equal(0, nudger.count(), "a worker blocked on an ask is never nudged")
 	s.Greater(s.rawLeaseRemaining(taskID), time.Second, "the deferral holds the claim")
-	s.hasEventWith(taskID, "defer", `"source":"suspended_ask"`)
+	s.hasEventWith(taskID, "defer", `"source": "suspended_ask"`)
 	s.False(s.reloadTask(taskID).PendingInput, "the coupling stages the ask on its own pass; the deferral only holds the lease")
 }
 
@@ -617,7 +617,7 @@ func (s *BoardSuite) TestPin_V3_Row7_StoreNativeOrdinalAnswersAcrossReplicas() {
 	s.v3Sweep(reconB)
 	s.Equal(board.StageFailed, s.reloadTask(taskID).Stage, "replica B answered A's ordinal: silence wedges")
 	s.Equal(board.StageInProgress, s.reloadTask(taskID2).Stage, "replica B answered B's ordinal: the tool answer renewed")
-	s.hasEventWith(taskID2, "renew", `"source":"post_nudge_reaction"`)
+	s.hasEventWith(taskID2, "renew", `"source": "post_nudge_reaction"`)
 }
 
 // --- Rows 8/12/13/14 graph edges ----------------------------------------------
