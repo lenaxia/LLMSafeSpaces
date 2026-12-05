@@ -51,7 +51,7 @@ func (s *BoardSuite) TestPin_0073_FreshnessDecayToUnknown() {
 
 	err := store.UpsertPresence(ctx, ws, []board.PresenceRowIn{
 		{SessionID: "ses_fresh_mid", State: board.PresenceStateMidTurn, StateSince: now.Add(-time.Minute),
-			TurnStartedAt: ptrTime(now.Add(-time.Minute)), ReactionSeq: 4, TurnSeq: 2, Harness: "opencode"},
+			TurnStartedAt: ptrTime(now.Add(-time.Minute)), ReactionSeq: 4, TurnSeq: 2, AskEpisodes: 2, Harness: "opencode"},
 		{SessionID: "ses_stale_mid", State: board.PresenceStateMidTurn, StateSince: now.Add(-8 * time.Minute),
 			TurnStartedAt: ptrTime(now.Add(-8 * time.Minute)), ReactionSeq: 1, TurnSeq: 1, Harness: "opencode"},
 		{SessionID: "ses_stale_idle", State: board.PresenceStateIdle, StateSince: now.Add(-8 * time.Minute), Harness: "opencode"},
@@ -64,7 +64,7 @@ func (s *BoardSuite) TestPin_0073_FreshnessDecayToUnknown() {
 	// POST is the loop's attestation; the raw column is the oracle).
 	rawState, rawPub, rawEps := s.presenceRaw("ses_fresh_mid")
 	s.Equal(board.PresenceStateMidTurn, rawState)
-	s.Equal(4, rawEps)
+	s.Equal(2, rawEps, "ask_episodes round-trips (the column the F2 consult reads)")
 	s.WithinDuration(now, rawPub, time.Minute, "published_at is the store's write-time stamp (the publication is the loop's attestation)")
 
 	// Age the stale rows' published_at in place: the store stamps the
