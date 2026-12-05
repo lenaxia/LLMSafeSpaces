@@ -83,7 +83,10 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 		default:
 			status = abiv1.SessionStatus_SESSION_STATUS_IDLE
 		}
-		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || registrySaysBusy(registry[s.ID])}
+		// The live-turn verdict reads the lane-6 table
+		// (session_status_vocab.go) — the ONE raw-status vocabulary the
+		// statusz floor and MCP busy judge by (D9).
+		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || sessionStatusSaysBusy(registry[s.ID])}
 	}
 	d := &opencode.Dialect{}
 	questions, qerr := fetchList(ctx, r.client, "/question", d.ParseQuestionListItem)

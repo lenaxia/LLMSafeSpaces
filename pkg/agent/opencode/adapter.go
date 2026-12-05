@@ -666,10 +666,15 @@ func repairOrphanedRunningTools(ctx context.Context, c *Client, sessionID string
 }
 
 // liveTurnStatus reports whether a /session/status value means a turn is
-// running RIGHT NOW (the part may legitimately be "running"). Mirrors the
-// tracker's busy mapping: busy/retry/compacting are live activity;
-// idle/error/absent mean no turn runs. Unknown values are conservatively
-// live (wire drift must not manufacture false aborts).
+// running RIGHT NOW (the part may legitimately be "running"). This is
+// the repair's OWN deliberately-divergent answer, not the agentd status
+// plane's lane-6 vocabulary (session_status_vocab.go, error =
+// pre-idle live turn): here error is treated as turn-ended so an
+// orphaned running part can close — the 2026-09-11 eternal-spinner
+// repair would reintroduce itself if error held the part open.
+// busy/retry/compacting are live; idle/error/absent mean no turn runs.
+// Unknown values are conservatively live (wire drift must not
+// manufacture false aborts).
 func liveTurnStatus(s string) bool {
 	switch s {
 	case "", "idle", "error":
