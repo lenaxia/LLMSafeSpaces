@@ -264,3 +264,37 @@ The story's acceptance criteria are met by the pinned evidence above; the one
 remaining red is named, evidenced, and out of this lane's blast radius (the #2137
 row's "known systemic" convention). Stage moved to in_review at 2026-12-05T01:12Z
 with PR #2146 as evidence.
+
+## r7 (bounce 2 — the pins earned their execution lane)
+
+The secluded-elephant-supports review was exactly right: the watchdog pins had ZERO
+automated execution anywhere. The fix landed as e642fba85 — a secrets-lane step
+(`go test -timeout 300s -race -run 'TestPin_0073' ./api/internal/app/`) modeled on the
+#2130 test-integrity step — and then the pins did their job, four times over:
+
+1. **The seed's workspace id was not uuid-shaped** (SQLSTATE 22P02 — workspaces.id is a
+   uuid column; the fixed string id died at the FK chain's head).
+2. **The seed's short ids violated the CHECK** (the phrase form needs THREE [a-z]+ words;
+   the hyphen-digit mix matched neither branch) → the 8-alnum form, prj/epc/tsk-0073wd0N.
+3. **Cross-test residue** (plain go tests share the workspace rows, no suite truncate):
+   the no-channel leg inherited a 2h-stale beat from the channel-down pin and its lease
+   was frozen to the full quantum — the "feature-off" leg wasn't feature-off at all. The
+   task seed is now a state-resetting upsert (lease, token, flags) and every pin resets
+   its channel + presence rows. The pi-filter leg was also fake — the pi presence row was
+   never JOINED to the pi task (its assignee resolved to the opencode session); it now
+   binds the pi task's own phrase through session_index, so `sp.harness='opencode'` is
+   actually consulted.
+4. **pgx's extended protocol refuses multi-command prepared statements when parameters
+   ride along** (SQLSTATE 42601) — the reset's two deletes are two Execs now.
+
+**Final verdict on df2cfd958 (run 47477982327, dispatched after GitHub dropped the
+synchronize event twice — the #1844 class, recovered via the workflow_dispatch lever the
+secrets workflow documents): Secrets Integration SUCCESS, zero FAIL lines, the
+TestPin_0073 step `ok 1.210s` — the channel-down freeze/escalation arc (renew-in-place,
+claim survival, the audited freeze, origin stale_presence at the 2h bound, idempotence),
+the 4h ceiling's stuck_turn owner question with the REAL pi-class filter, and the
+no-channel-row feature-off leg all executed and passed.** The earlier runs' verdicts on
+the interim heads carried the rest (posture ✓, lifecycle + canaries ✓, review ✓, lint ✓,
+both test suites ✓, migration ✓, security ✓); the one standing red is the origin-plugin
+freeze pin job — corroborated systemic on main (identical POST /session hangs), out of
+this lane's blast radius.
