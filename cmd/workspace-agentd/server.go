@@ -185,8 +185,8 @@ func (s sysMetricsSource) orDefaults() sysMetricsSource {
 }
 
 // buildStatuszHandler returns the /v1/statusz HTTP handler, parameterised on
-// all runtime dependencies. Extracted from main() so tests can exercise the
-// real handler wiring without reimplementing it.
+// all runtime dependencies. Extracted from main() so tests can exercise
+// the real handler wiring without reimplementing it.
 func buildStatuszHandler(
 	client *OpenCodeClient,
 	cache *providerCache,
@@ -200,6 +200,7 @@ func buildStatuszHandler(
 	inFlightFn func() int64,
 	relaySnapshot func() *agentd.RelayHealth,
 	supervisorSnapshot func() *agentd.SupervisorStatus,
+	configLanded func() *agentd.ConfigLandedReport,
 ) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -316,7 +317,7 @@ func buildStatuszHandler(
 		if supervisorSnapshot != nil {
 			supervisor = supervisorSnapshot()
 		}
-		_ = json.NewEncoder(w).Encode(agentd.StatuszResponse{
+		resp := agentd.StatuszResponse{
 			Healthy:             healthy,
 			InFlightDeliveries:  inFlight,
 			Ready:               ready,
@@ -349,7 +350,15 @@ func buildStatuszHandler(
 			Degraded:            degraded,
 			Relay:               relay,
 			Supervisor:          supervisor,
-		})
+		}
+		// Am. 3b: the landed-where-read invariant — wired by
+		// wireHTTPServers from the runtime writer (harness-keyed at the
+		// boot_harness selection point); nil keeps the field absent
+		// (pre-#2167 call shapes, tests).
+		if configLanded != nil {
+			resp.ConfigLanded = configLanded()
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 	})
 }
 
@@ -626,7 +635,10 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 	userMux.HandleFunc("/v1/spawn-files", spawnFilesHandler(deps.password, deps.controlPlanePassword, stagingDirPath()))
 
 	// The resync-secrets pull path's deps bundle — §D1 gate, apply
-	// pipeline, restart machinery.
+	// pipeline, restart machinery. The credential stager is
+	// harness-keyed at the ONE selection point (Am. 3a): opencode PUTs
+	// to the live auth store; pi no-ops (the writer landed the
+	// credentials).
 	applyDeps := applySecretsDeps{
 		Proc:                 reloadProc,
 		OpencodePassword:     deps.password,
@@ -638,6 +650,7 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 		Interrupter:          deps.interrupter,
 		PendingApply:         deps.pendingApply,
 		AgentConfigWriter:    deps.agentConfigWriter,
+		StageCredentials:     newCredentialStager(os.Getenv, deps.password, log),
 	}
 	// US-70.3 (design 0057 law 1): the notify-pull target. Bind/rotate
 	// handlers and the secrets_resync MCP tool call this instead of
@@ -754,11 +767,18 @@ func wireHTTPServers(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDep
 	// S5: a non-opencode harness renders statusz from the harness
 	// driver's cached snapshot (sidecar_pi.go); opencode keeps the
 	// inline deep-introspection path untouched.
+	// #2167 Am. 3b: both branches carry the config:landed-where-read
+	// invariant — derived from the runtime AgentConfigWriter at the
+	// harness-selection observability seam (configLandedReport,
+	// boot_harness.go), never a concrete construction.
+	configLanded := func() *agentd.ConfigLandedReport {
+		return configLandedReport(deps.agentConfigWriter, deps.agentTypeName())
+	}
 	var statuszHandler http.HandlerFunc
 	if deps.harnessStatus != nil {
-		statuszHandler = buildPiStatuszHandler(deps)
+		statuszHandler = buildPiStatuszHandler(deps, configLanded)
 	} else {
-		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps))
+		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded)
 	}
 	adminMux.Handle("/v1/statusz", requireBearerToken(adminToken, statuszHandler))
 

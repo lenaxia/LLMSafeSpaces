@@ -84,6 +84,8 @@
 package pi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -138,6 +140,32 @@ const openaiCompletionsAPI = "openai-completions"
 // elsewhere pass WithModelResolutionWarningPath.
 const modelResolutionWarningFile = "model-resolution-warning.json"
 
+// renderManifestFile records the last COMPLETED render's per-file
+// receipts (sha256 of the rendered bytes, "absent" for removed files,
+// "unmanaged" for pi-owned files the render leaves alone) — the
+// substrate of the landed-where-read invariant (#2164 scope 3,
+// Am. 3b). It is platform bookkeeping, not pi config: pi reads only
+// its known files and ignores this one (the same inert-extra property
+// as the model-resolution marker). Written LAST in every render, so
+// the manifest on disk always describes a render whose every file
+// write completed; a restart between per-file atomic writes leaves
+// the PREVIOUS manifest describing files that are now a mix of two
+// renders — the hash mismatch is the detectable tear, and the next
+// Apply's full re-render heals it observably.
+const renderManifestFile = ".llmsafespaces-render.json"
+
+// Render manifest receipt sentinels (distinct from any hex digest).
+const (
+	receiptAbsent    = "absent"
+	receiptUnmanaged = "unmanaged"
+)
+
+// piConfigFileNames are the files this writer renders that pi (the
+// harness) reads — the manifest's receipt set. The model-resolution
+// warning marker is platform-internal (pi never reads it) and is
+// deliberately NOT certified.
+var piConfigFileNames = [5]string{"models.json", "auth.json", "mcp.json", "settings.json", "APPEND_SYSTEM.md"}
+
 // ConfigWriterOption configures a ConfigWriter at construction.
 type ConfigWriterOption func(*ConfigWriter)
 
@@ -164,6 +192,17 @@ func WithRelayAPIKey(key string) ConfigWriterOption {
 // mounted, including volume roots with read-only parents).
 func WithModelResolutionWarningPath(p string) ConfigWriterOption {
 	return func(w *ConfigWriter) { w.warnPathOverride = p }
+}
+
+// WithPlatformMCPEntry pins the platform's built-in MCP server entry
+// (the llmsafespaces loopback the sidecar serves) into every mcp.json
+// render — the pi twin of the opencode writer's pre-marshal hook
+// (injectPlatformAgentConfig): staged servers and the captured raw
+// section may come and go, but the platform entry is re-stamped on
+// every render, so no Apply can silently drop it. A zero entry (empty
+// Name) pins nothing.
+func WithPlatformMCPEntry(entry agent.MCPServerEntry) ConfigWriterOption {
+	return func(w *ConfigWriter) { w.platformMCP = entry }
 }
 
 // providerSourceModel is one model of a provider source, at the writer's
@@ -219,6 +258,11 @@ type ConfigWriter struct {
 	// relayAPIKey is the credential rendered into the relay entry
 	// (WithRelayAPIKey; default "public").
 	relayAPIKey string
+
+	// platformMCP is the platform's built-in MCP entry, re-stamped
+	// into every mcp.json render (WithPlatformMCPEntry). Zero value =
+	// none pinned.
+	platformMCP agent.MCPServerEntry
 
 	// captured state (construction-time disk reads, preserved across
 	// renders unless a source supersedes them)
@@ -724,7 +768,12 @@ const (
 // renderLocked re-renders every config file from the current sources.
 // All bytes are built in memory first; writes happen afterwards so a
 // build error touches nothing on disk. Each file is written atomically
-// (temp + rename); see Apply for the failure window this leaves.
+// (temp + rename); see Apply for the failure window this leaves. The
+// render manifest (Am. 3b) is written LAST — after every file write
+// completes — so the manifest on disk always describes a render whose
+// bytes fully landed; a restart mid-render leaves the previous
+// manifest against a mixed file set, which the landed check reports
+// as torn.
 func (w *ConfigWriter) renderLocked() error {
 	providerSet := w.renderedProvidersLocked()
 
@@ -745,24 +794,117 @@ func (w *ConfigWriter) renderLocked() error {
 		return fmt.Errorf("mkdir %s: %w", w.dir, err)
 	}
 
-	// auth.json: 0o660 — the #1296 uid-split mode (the consuming uid must
-	// be able to write credential updates, shared gid carries both).
-	if err := w.applyFile(w.modelsPath(), modelJSONBytes, modelAct, 0o640); err != nil {
-		return err
+	// The write plan pairs each file's action with its manifest
+	// receipt, so the manifest and the writes cannot disagree.
+	plan := []struct {
+		name   string
+		path   string
+		data   []byte
+		action fileAction
+		perm   os.FileMode
+	}{
+		{"models.json", w.modelsPath(), modelJSONBytes, modelAct, 0o640},
+		{"auth.json", w.authPath(), authJSONBytes, authAct, 0o660},
+		{"mcp.json", w.mcpPath(), mcpJSONBytes, mcpAct, 0o640},
+		{"settings.json", w.settingsPath(), settingsJSONBytes, settingsAct, 0o640},
 	}
-	if err := w.applyFile(w.authPath(), authJSONBytes, authAct, 0o660); err != nil {
-		return err
-	}
-	if err := w.applyFile(w.mcpPath(), mcpJSONBytes, mcpAct, 0o640); err != nil {
-		return err
-	}
-	if err := w.applyFile(w.settingsPath(), settingsJSONBytes, settingsAct, 0o640); err != nil {
-		return err
+	receipts := make(map[string]string, len(piConfigFileNames))
+	for _, f := range plan {
+		if err := w.applyFile(f.path, f.data, f.action, f.perm); err != nil {
+			return err
+		}
+		receipts[f.name] = receiptFor(f.data, f.action)
 	}
 	if err := w.writePromptFile(); err != nil {
 		return err
 	}
-	return w.writeModelResolutionMarker(providerSet)
+	if w.adminPrompt == "" {
+		receipts["APPEND_SYSTEM.md"] = receiptAbsent
+	} else {
+		receipts["APPEND_SYSTEM.md"] = hashReceipt([]byte(w.adminPrompt))
+	}
+	if err := w.writeModelResolutionMarker(providerSet); err != nil {
+		return err
+	}
+	return w.writeRenderManifest(receipts)
+}
+
+// receiptFor derives one file's manifest receipt from its render plan.
+func receiptFor(data []byte, action fileAction) string {
+	switch action {
+	case fileLeave:
+		return receiptUnmanaged
+	case fileRemove:
+		return receiptAbsent
+	default:
+		return hashReceipt(data)
+	}
+}
+
+// hashReceipt is the sha256 digest of rendered bytes, hex-encoded.
+func hashReceipt(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// renderManifestDoc is the on-disk manifest shape (renderManifestFile).
+type renderManifestDoc struct {
+	Files map[string]string `json:"files"`
+}
+
+// writeRenderManifest records the completed render's receipts. The
+// write is atomic (temp + rename); a failure fails the render — the
+// writer cannot certify a manifest it did not persist.
+func (w *ConfigWriter) writeRenderManifest(receipts map[string]string) error {
+	if w.dir == "" {
+		return nil
+	}
+	b, err := json.MarshalIndent(renderManifestDoc{Files: receipts}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal render manifest: %w", err)
+	}
+	return atomicWrite(w.manifestPath(), b, 0o640)
+}
+
+// ConfigLandedWhereRead implements agent.ConfigLandedReporter (Am. 3b):
+// every file of the last completed render must be on disk
+// byte-identical. Read-only; takes the writer lock so a concurrent
+// Apply cannot interleave file writes into one check (statusz renders
+// this per poll).
+func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	state := agent.ConfigLandedState{Location: w.dir}
+	data, err := os.ReadFile(w.manifestPath())
+	if err != nil {
+		state.Reason = "render manifest absent — no completed render to certify"
+		return state
+	}
+	var manifest renderManifestDoc
+	if json.Unmarshal(data, &manifest) != nil || manifest.Files == nil {
+		state.Reason = "render manifest unreadable"
+		return state
+	}
+	for name, receipt := range manifest.Files {
+		if receipt == receiptUnmanaged {
+			continue // pi-owned file: the render never wrote it; not ours to certify
+		}
+		path := filepath.Join(w.dir, name)
+		if receipt == receiptAbsent {
+			if _, statErr := os.Stat(path); statErr == nil {
+				state.Torn = append(state.Torn, name)
+			}
+			continue
+		}
+		onDisk, readErr := os.ReadFile(path)
+		if readErr != nil || hashReceipt(onDisk) != receipt {
+			state.Torn = append(state.Torn, name)
+		}
+	}
+	sort.Strings(state.Torn)
+	state.Landed = len(state.Torn) == 0
+	return state
 }
 
 // renderedProvidersLocked is the ordered provider list models.json (and
@@ -877,28 +1019,45 @@ func (w *ConfigWriter) buildAuthJSON(providerSet []providerEntry) ([]byte, fileA
 
 // buildMCPJSON renders mcp.json: staged servers are authoritative; with
 // no staged source the section captured at construction is re-emitted.
-// fileLeave when the on-disk file was unparseable (pi/user-owned —
-// never clobbered); fileRemove when nothing is left to declare.
+// The platform's built-in entry (WithPlatformMCPEntry) is stamped over
+// BOTH branches — the pre-marshal-hook parity: no staged clear or raw
+// re-emit can drop it. fileLeave when the on-disk file was unparseable
+// (pi/user-owned — never clobbered); fileRemove when nothing is left
+// to declare (and no platform entry is pinned).
 func (w *ConfigWriter) buildMCPJSON() ([]byte, fileAction, error) {
 	if !w.mcpOK {
 		return nil, fileLeave, nil
 	}
-	servers := make(map[string]mcpEntryJSON)
+	hasPlatform := w.platformMCP.Name != ""
 	if len(w.mcpServers) > 0 {
+		servers := make(map[string]mcpEntryJSON, len(w.mcpServers)+1)
 		for _, srv := range w.mcpServers {
 			servers[srv.Name] = renderMCPServerEntry(srv)
 		}
-	} else if len(w.mcpRaw) > 0 {
-		b, err := json.MarshalIndent(mcpDocRaw{MCPServers: w.mcpRaw}, "", "  ")
+		if hasPlatform {
+			servers[w.platformMCP.Name] = renderMCPServerEntry(w.platformMCP)
+		}
+		b, err := json.MarshalIndent(mcpDoc{MCPServers: servers}, "", "  ")
 		if err != nil {
 			return nil, fileLeave, fmt.Errorf("marshal mcp.json: %w", err)
 		}
 		return b, fileWrite, nil
 	}
-	if len(servers) == 0 {
+	if len(w.mcpRaw) == 0 && !hasPlatform {
 		return nil, fileRemove, nil
 	}
-	b, err := json.MarshalIndent(mcpDoc{MCPServers: servers}, "", "  ")
+	servers := make(map[string]json.RawMessage, len(w.mcpRaw)+1)
+	for k, v := range w.mcpRaw {
+		servers[k] = v
+	}
+	if hasPlatform {
+		entry, err := json.Marshal(renderMCPServerEntry(w.platformMCP))
+		if err != nil {
+			return nil, fileLeave, fmt.Errorf("marshal platform mcp entry: %w", err)
+		}
+		servers[w.platformMCP.Name] = entry
+	}
+	b, err := json.MarshalIndent(mcpDocRaw{MCPServers: servers}, "", "  ")
 	if err != nil {
 		return nil, fileLeave, fmt.Errorf("marshal mcp.json: %w", err)
 	}
@@ -1070,6 +1229,7 @@ func (w *ConfigWriter) authPath() string         { return filepath.Join(w.dir, "
 func (w *ConfigWriter) mcpPath() string          { return filepath.Join(w.dir, "mcp.json") }
 func (w *ConfigWriter) settingsPath() string     { return filepath.Join(w.dir, "settings.json") }
 func (w *ConfigWriter) appendSystemPath() string { return filepath.Join(w.dir, "APPEND_SYSTEM.md") }
+func (w *ConfigWriter) manifestPath() string     { return filepath.Join(w.dir, renderManifestFile) }
 func (w *ConfigWriter) warnPath() string {
 	if w.warnPathOverride != "" {
 		return w.warnPathOverride

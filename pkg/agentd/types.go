@@ -509,4 +509,35 @@ type StatuszResponse struct {
 	// state; nil when not wired). Mirrors healthz's field so restart
 	// attribution is visible on the deep scrape too.
 	Supervisor *SupervisorStatus `json:"supervisor,omitempty"`
+	// ConfigLanded (#2164 scope 3, review Am. 3b — acceptance-mandatory):
+	// the config:landed-where-read invariant per harness — whether the
+	// boot config chain's last write landed in the files THIS harness
+	// reads. A pi render is per-file atomic with no cross-file
+	// transaction (configwriter), so a restart between file writes can
+	// tear it: Torn names the files whose bytes do not match the last
+	// render manifest, and the NEXT RESYNC's full re-render flips
+	// Landed back to true — the self-heal is observable here, never a
+	// silent half-integration. Nil on pods whose writer reports no
+	// landed state (older agents).
+	ConfigLanded *ConfigLandedReport `json:"config_landed,omitempty"`
+}
+
+// ConfigLandedReport is the statusz rendering of the
+// config:landed-where-read invariant (see StatuszResponse.ConfigLanded).
+type ConfigLandedReport struct {
+	// Landed: every file of the last completed render is on disk
+	// byte-identical at the harness's read location.
+	Landed bool `json:"landed"`
+	// Harness: the harness the report certifies ("opencode"/"pi").
+	Harness string `json:"harness"`
+	// Location: the harness's config read coordinate (opencode:
+	// agent-config.json path; pi: the agent dir).
+	Location string `json:"location"`
+	// Torn: files whose on-disk bytes do not match the last render
+	// manifest (pi's multi-file writer; empty for the single-file
+	// opencode writer, which has no torn-revision class).
+	Torn []string `json:"torn,omitempty"`
+	// Reason: why the landed state is unknown or false when not torn
+	// (manifest absent/unreadable, config file absent).
+	Reason string `json:"reason,omitempty"`
 }
