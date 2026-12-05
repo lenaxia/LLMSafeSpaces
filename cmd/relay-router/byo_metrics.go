@@ -120,6 +120,13 @@ func (m *byoMetrics) recordInternal(path string, status int) {
 	m.internal.WithLabelValues(path, strconv.Itoa(status)).Inc()
 }
 
+// recordFabricatedResponse counts one response-side detection of the
+// fabricated tool-transcript signature (aged-arg v4 detector, #2141) —
+// detection only, never enforcement.
+func (m *byoMetrics) recordFabricatedResponse(workspace, provider string) {
+	m.fabricatedResponses.WithLabelValues(workspace, provider).Inc()
+}
+
 // recordAgedArgCompaction counts one compaction fire (#1949): the
 // request, the restructured-call count, and the body bytes removed. The
 // bytes delta is CLAMPED at zero: a small aged payload (e.g. a 17-byte
@@ -127,10 +134,6 @@ func (m *byoMetrics) recordInternal(path string, status int) {
 // body can grow — Prometheus Counter.Add panics on negatives (the r3
 // review's reproduced crash), and observability must never be able to
 // kill the request it observes.
-func (m *byoMetrics) recordFabricatedResponse(workspace, provider string) {
-	m.fabricatedResponses.WithLabelValues(workspace, provider).Inc()
-}
-
 func (m *byoMetrics) recordAgedArgCompaction(workspace, provider string, callsStubbed, bytesSaved int) {
 	if bytesSaved < 0 {
 		bytesSaved = 0
