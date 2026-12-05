@@ -21,7 +21,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
 
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
 )
 
@@ -195,7 +195,7 @@ func TestLeaseBusConsumerLifecycleArmsLogNotMessage(t *testing.T) {
 		}
 		return nil
 	})))
-	lc := &leaseBusConsumer{seam: func() *opencode.Client { panic("log-only arms must never deliver") }, logger: core}
+	lc := &leaseBusConsumer{seam: func() agent.SeamClient { panic("log-only arms must never deliver") }, logger: core}
 
 	require.NoError(t, lc.handle(context.Background(), eventbus.Message{Event: eventbus.Event{
 		Topic:   eventbus.LeaseRenewedTopic("tsk-1"),

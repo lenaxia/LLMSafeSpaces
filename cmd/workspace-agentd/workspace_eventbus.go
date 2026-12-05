@@ -48,7 +48,7 @@ import (
 	"time"
 
 	"github.com/go-redis/redis/v8"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
 	"go.uber.org/zap"
 )
@@ -180,7 +180,7 @@ func runEventbusConsumers(ctx context.Context, wg *sync.WaitGroup, bus *eventbus
 		logger = zap.NewNop()
 	}
 	consumer := eventbusConsumerName(os.Getenv)
-	seam := func() *opencode.Client { return seamClientWithPassword(password) }
+	seam := func() agent.SeamClient { return seamClientWithPassword(password) }
 	// S3: the consume counter seam — every dispatch outcome (group,
 	// outcome, redelivery) ticks the workspace's deliveries_total.
 	ws := workspaceIDFromEnv()
@@ -292,7 +292,7 @@ func composeLeaseNudge(taskShortID, nudgeID string) string {
 // product — the 2026-10-30 incident's reclaims were invisible until
 // transcript forensics).
 type leaseBusConsumer struct {
-	seam   func() *opencode.Client
+	seam   func() agent.SeamClient
 	logger *zap.Logger
 }
 

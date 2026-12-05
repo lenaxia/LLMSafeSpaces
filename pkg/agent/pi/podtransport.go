@@ -169,7 +169,19 @@ func (t *PodTransport) Session(ctx context.Context, userID, workspaceID, session
 	if err != nil {
 		return nil, err
 	}
-	return &bridgeSessionClient{t: t, tgt: tgt, sessionID: sessionID}, nil
+	return t.sessionClient(tgt, sessionID), nil
+}
+
+// sessionClient builds the bridge RPC client for one session over a
+// resolved target (shared with the loopback transport — the seam
+// client's in-pod construction).
+func (t *PodTransport) sessionClient(tgt target, sessionID string) *bridgeSessionClient {
+	return &bridgeSessionClient{
+		doer:      t.client,
+		streamer:  t.streamClient,
+		tgt:       tgt,
+		sessionID: sessionID,
+	}
 }
 
 func (t *PodTransport) CreateSession(ctx context.Context, userID, workspaceID, sessionID string) (SessionClient, error) {
@@ -183,7 +195,7 @@ func (t *PodTransport) CreateSession(ctx context.Context, userID, workspaceID, s
 	if err := tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID, map[string]any{}, nil); err != nil {
 		return nil, err
 	}
-	return &bridgeSessionClient{t: t, tgt: tgt, sessionID: sessionID}, nil
+	return t.sessionClient(tgt, sessionID), nil
 }
 
 func (t *PodTransport) Control(ctx context.Context, userID, workspaceID string) (SessionClient, error) {
@@ -191,7 +203,9 @@ func (t *PodTransport) Control(ctx context.Context, userID, workspaceID string) 
 	if err != nil {
 		return nil, err
 	}
-	return &bridgeSessionClient{t: t, tgt: tgt, control: true}, nil
+	sc := t.sessionClient(tgt, "")
+	sc.control = true
+	return sc, nil
 }
 
 func (t *PodTransport) ListSessionFiles(ctx context.Context, userID, workspaceID string) ([]SessionFileMeta, error) {
@@ -253,8 +267,14 @@ func (t *PodTransport) RemoveSessionFile(ctx context.Context, userID, workspaceI
 
 // --- SessionClient ---------------------------------------------------------
 
+// bridgeSessionClient is the bridge RPC client over one resolved
+// target. doer carries the bounded-timeout calls; streamer carries
+// the SSE subscriptions (no client-wide Timeout — see PodTransport).
+// Shared by PodTransport (API-server side) and the loopback
+// transport (in-pod seam client side): one wire implementation.
 type bridgeSessionClient struct {
-	t         *PodTransport
+	doer      *http.Client
+	streamer  *http.Client
 	tgt       target
 	sessionID string
 	control   bool
@@ -275,7 +295,7 @@ func (c *bridgeSessionClient) Call(ctx context.Context, command map[string]any) 
 	}
 	req.SetBasicAuth(agentd.AuthUsername, c.tgt.password)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.t.client.Do(req)
+	resp, err := c.doer.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -322,14 +342,11 @@ func (c *bridgeSessionClient) Events(ctx context.Context) (<-chan EventRecord, e
 	}
 	req.SetBasicAuth(agentd.AuthUsername, c.tgt.password)
 	req.Header.Set("Accept", "text/event-stream")
-	// streamClient (no client-wide Timeout — see the struct comment):
-	// the subscription lives as long as the caller's context.
-	//
 	//nolint:bodyclose // resp.Body ownership passes to the pump
 	// goroutine below, which closes it on every exit path (the >=400
 	// early return closes it inline above); bodyclose cannot trace the
 	// goroutine hand-off.
-	resp, err := c.t.streamClient.Do(req)
+	resp, err := c.streamer.Do(req)
 	if err != nil {
 		return nil, err
 	}
