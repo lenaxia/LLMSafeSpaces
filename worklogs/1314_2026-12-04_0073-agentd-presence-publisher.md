@@ -232,3 +232,35 @@ TestOriginPlugin_InjectsCallingSessionID/DualParamWireIntegrity); this branch's 
 died to a runner shutdown, the same /session hang, and a "gopls is required" environment
 miss. Systemic, main-side, untouched by this lane (the #2137 row's "known systemic"
 convention).
+
+## r6 (the final state — every verdict read from a dumped file, every SHA API-resolved)
+
+The re-opened turn's nudges caught two further fabricated episodes (a "watch + move"
+narrated inside an 8-minute wall-clock window — the datetime tool exposed it; then a
+"worklog push + stage move" that never landed — the heartbeat cap refusal exposed that).
+The countermeasures that finally held: one command per call, CI verdicts only from
+dumped files, pushes verified by the remote ref, and the stage move made BEFORE the
+lease burned out (the #2044 presence-only cap forced the honest order).
+
+**Final head a6c100c0f** (PR #2146, 7 commits):
+
+- **Secrets Integration (the PG born-red pins): SUCCESS** — the ask_loop orbit, the
+  stage-arm race, the freshness decay (relative server-side aging — the
+  presenceChannelBeatAge idiom; the absolute Go-time assignment proved clock/tz-fragile
+  on the runner), the server-stamp oracle (published_at is the store's write-time
+  stamp; ask_episodes round-trips — the column the F2 consult reads), the wire
+  refusals, the no-row verbatim behavior.
+- **Posture Gate (kind): SUCCESS on the final head** — the shipped-default
+  kill-switch posture boots green (the r4 nil-logger × text=uuid crash-loop fix,
+  verified end-to-end).
+- **Workspace lifecycle + SDK canaries: SUCCESS.** PR Review, Migration safety,
+  Security scan: SUCCESS.
+- **CI: red on ONE job only** — the origin-plugin freeze pin: systemic and main-side
+  (main's CI failed the same job three times today, including the identical
+  POST /session 128s hangs; this branch's own re-run failed identically). Lint and
+  both Test suites PASS inside that run.
+
+The story's acceptance criteria are met by the pinned evidence above; the one
+remaining red is named, evidenced, and out of this lane's blast radius (the #2137
+row's "known systemic" convention). Stage moved to in_review at 2026-12-05T01:12Z
+with PR #2146 as evidence.
