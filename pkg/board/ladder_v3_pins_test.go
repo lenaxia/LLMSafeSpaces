@@ -144,14 +144,20 @@ func (s *BoardSuite) boardEventsOf(taskID string) []struct {
 	return out
 }
 
-// hasEventWith asserts one audit row exists carrying the needle.
+// hasEventWith asserts one audit row exists carrying the needle; the
+// failure message dumps the task's WHOLE event trail (the diagnostic
+// that makes a missing-row failure decodable from CI logs alone).
 func (s *BoardSuite) hasEventWith(taskID, action, needle string) {
 	for _, e := range s.boardEventsOf(taskID) {
 		if e.Action == action && (needle == "" || contains(e.Payload, needle)) {
 			return
 		}
 	}
-	s.Failf("missing audit row", "task %s has no %s event carrying %q", taskID, action, needle)
+	dump := ""
+	for _, e := range s.boardEventsOf(taskID) {
+		dump += "\n  " + e.Action + " " + e.Payload
+	}
+	s.Failf("missing audit row", "task %s has no %s event carrying %q; the trail:%s", taskID, action, needle, dump)
 }
 
 func contains(haystack, needle string) bool {
@@ -581,11 +587,13 @@ func (s *BoardSuite) TestPin_V3_Row6_ResponseWithinDeliveryLagCounts_AnchorStamp
 // (NudgeMarkKnown) is structurally gone.
 func (s *BoardSuite) TestPin_V3_Row7_StoreNativeOrdinalAnswersAcrossReplicas() {
 	ws, taskID, assignee, _ := s.claimForV3("row7-replica-a")
-	_, taskID2, assignee2, _ := s.claimForV3("row7-replica-b")
-	_ = assignee2
-	// B's row is the renewal leg: its worker answers with a tool.
-	s.seedPresence(ws, assignee, board.PresenceStateIdle, 5)  // A: silent (5 == anchor)
-	s.seedPresence(ws, assignee2, board.PresenceStateIdle, 5) // B: will move to 6
+	ws2, taskID2, assignee2, _ := s.claimForV3("row7-replica-b")
+	// B's row is the renewal leg: its worker answers with a tool. EACH
+	// claim seeds its OWN workspace — B's presence publishes to ws2 (a
+	// cross-ws seed would silently drop B off the v3 consult: no
+	// channel row in ws2 → the coverage gate → the v2 floor).
+	s.seedPresence(ws, assignee, board.PresenceStateIdle, 5)   // A: silent (5 == anchor)
+	s.seedPresence(ws2, assignee2, board.PresenceStateIdle, 5) // B: will move to 6
 	sharedNudger := &fakeNudger{}
 	reconA := s.v3Recon(sharedNudger)
 
