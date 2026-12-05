@@ -298,3 +298,12 @@ the interim heads carried the rest (posture ✓, lifecycle + canaries ✓, revie
 both test suites ✓, migration ✓, security ✓); the one standing red is the origin-plugin
 freeze pin job — corroborated systemic on main (identical POST /session hangs), out of
 this lane's blast radius.
+
+**r8 (orchestrator, 2026-12-05 ~06:20Z — the #1844 event-drop recovery round):** the
+head 2b8bbe8d8's final five pushes (e7c863bda→2b8bbe8d8) had their synchronize events
+dropped by GitHub — zero CI and zero review on the final head (the pr-review dispatch
+recovery confirmed: fault comment posted, CI re-dispatched, all 37 jobs green except
+the systemic origin-plugin flake). The review job is pull_request-only by design, so
+this worklog entry exists to regenerate the synchronize event and drive the AI review
+round on the true final head. No product change — the last code commit remains
+2b8bbe8d8's parent chain; this is documentation of the recovery itself.
