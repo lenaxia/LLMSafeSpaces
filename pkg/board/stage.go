@@ -835,6 +835,30 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// last_progress_at stays anchored to the claim mint, so the
 	// ladder's no-epoch-motion detector still reads the epoch as
 	// motionless at the cap and the demotion lands the wedge.
+	// The R1 response-quantum rule (0073 §1 R1, v3-only — lane 2): a
+	// response that lands with no epoch advance renews for
+	// NudgeMeasureWindow, not LeaseDuration — presence is not progress,
+	// and the quantum follows the evidence class. The orbit's cost
+	// becomes cap × window (matrix row 1's compression: claim→wedge
+	// ≈30-40m, was 3h06m). The epoch-advance arm: the store-derived
+	// transition/verdict belt (advanceClockSQL's read form — a
+	// board_transitions row by the CALLER on this task newer than the
+	// mint). Structurally unreachable today (any such transition moves
+	// the row out of the response arm's claim stage — the mint is an
+	// epoch's only in-place advance writer, the #2043 re-key's own
+	// posture), but honestly derived, never hardcoded: a future
+	// in-epoch advance write class earns the full window through the
+	// belt, not through this branch's edit. v3-off and every
+	// stale-channel workspace (the F8 coverage gate) keep the full
+	// lease window — today's behavior verbatim.
+	responseLeaseSeconds := s.cfg.LeaseDuration.Seconds()
+	// Resolved ONLY for a slot-armed row (the response arm's own
+	// predicate — an advisory heartbeat never renews, so it never pays
+	// the gate consults).
+	if s.cfg.LadderV3 && t.NudgeID != "" && s.taskLadderV3Active(ctx, t) &&
+		!s.heartbeatResponseAdvanced(ctx, t, actor) {
+		responseLeaseSeconds = s.cfg.nudgeMeasureWindowOrDefault().Seconds()
+	}
 	var lease, progress time.Time
 	var postNoAdvance int
 	var renewedSlot bool
@@ -850,7 +874,7 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 		WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$3
 		  AND NOT pending_input AND nudge_id IS NOT NULL
 		RETURNING lease_expires_at, no_advance_renews, (nudge_id IS NULL)`,
-		t.ID, s.cfg.LeaseDuration.Seconds(), actor.ClaimToken,
+		t.ID, responseLeaseSeconds, actor.ClaimToken,
 		s.cfg.NoAdvanceHeartbeatCap).Scan(&lease, &postNoAdvance, &renewedSlot)
 	switch {
 	case err == nil:

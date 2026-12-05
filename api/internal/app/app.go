@@ -2808,6 +2808,13 @@ func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 		// engine-side half of the kill-switch (the agentd half reads
 		// the same env).
 		PresenceTransportV2: cfg.Board.PresenceV2,
+		// Design 0073 lane 2 (§11): the engine-side presence consult —
+		// v3 rungs on/off. Default OFF (v3-off = today's graph
+		// verbatim); per-workspace the consult is additionally
+		// conditioned on that workspace's presence channel being
+		// observed fresh (the F8 coverage gate — the engine resolves
+		// it per victim, no wiring here).
+		LadderV3: cfg.Board.LadderV3,
 		// #2044 heartbeat-orbit budget: K presence-only heartbeat
 		// responses before the wedge verdict; <=0 falls back to the
 		// engine's default (3).

@@ -374,7 +374,20 @@ type Config struct {
 		// authoritative. Default TRUE (the class-kill IS the fix);
 		// false is the kill-switch restoring the v1 path verbatim on
 		// BOTH halves (the agentd side reads the same env).
-		PresenceV2             bool `mapstructure:"presenceV2"`
+		PresenceV2 bool `mapstructure:"presenceV2"`
+		// LadderV3 arms the board engine's presence consult (design
+		// 0073 lane 2, §11): the v3 decision rungs, the store-native
+		// ordinal anchor, the R1 response-quantum rule, the #2044
+		// strike widening, and the §3.5 due-mark leg. Default FALSE —
+		// v3-off runs today's graph verbatim (the kill-switch posture;
+		// flip ONLY after lane 1's publisher soaks, per the pinned
+		// order: publisher first, engine consult second, demotions
+		// last). Per-workspace the consult is additionally conditioned
+		// on that workspace's presence channel being observed fresh
+		// (the F8 coverage gate) — a stale channel degrades that
+		// workspace's rows to the v2 graph, never to the 2026-10-29
+		// mid-tool false-wedge.
+		LadderV3               bool `mapstructure:"ladderV3"`
 		ThrottleBackoffSeconds int  `mapstructure:"throttleBackoffSeconds"`
 		FailureBackoffSeconds  int  `mapstructure:"failureBackoffSeconds"`
 		DRRQuantum             int  `mapstructure:"drrQuantum"`
@@ -553,6 +566,11 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.deadClaimGraceSeconds", 300)
 	v.SetDefault("board.dueMarkObservationLagMs", 1000)
 	v.SetDefault("board.presenceV2", true)
+	// 0073 §11: default OFF — v3-off is today's graph verbatim (the
+	// pinned flip order: publisher on first, engine consult second,
+	// demotions last; the per-workspace channel-freshness coverage gate
+	// rides the engine side).
+	v.SetDefault("board.ladderV3", false)
 	v.SetDefault("board.throttleBackoffSeconds", 300)
 	// #1813: failed-attempt auto-return-to-ready BASE backoff (doubling
 	// per consecutive failure, capped at 1h engine-side).
@@ -1016,6 +1034,9 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if v, ok := envBool("LLMSAFESPACES_BOARD_PRESENCEV2"); ok {
 		config.Board.PresenceV2 = v
+	}
+	if v, ok := envBool("LLMSAFESPACES_BOARD_LADDERV3"); ok {
+		config.Board.LadderV3 = v
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS"); ok {
 		config.Board.ThrottleBackoffSeconds = n

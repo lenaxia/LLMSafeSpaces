@@ -134,6 +134,37 @@ type EngineConfig struct {
 	// harness's inert-by-default shape; production arms it at the
 	// default below through the app wiring).
 	DueMarkObservationLag time.Duration
+	// LadderV3 arms the engine-side presence consult (design 0073 lane
+	// 2, §11): the v3 decision rungs on, the nudge stamp writes the
+	// store-native ordinal anchor, the R1 response-quantum rule and the
+	// #2044 strike widening apply, and the store-native due-mark leg
+	// runs. Default OFF — v3-off is today's graph verbatim (the
+	// PresenceV2 transport flag stays independent for the v2 emission
+	// path). Per-workspace the consult is additionally conditioned on
+	// that workspace's presence channel being observed FRESH (the F8
+	// coverage gate — ladder_v3.go): a stale or absent channel row
+	// falls back to the v2 graph whatever the flag says, so the
+	// v3-on/publisher-off skew can never re-create the 2026-10-29
+	// mid-tool false-wedge.
+	LadderV3 bool
+	// PresenceFreshness (0073 §3.3): the re-publication attestation
+	// bound — mid_turn/suspended_ask rows older than this decay to
+	// unknown at read time. <=0 clamps to the default (~5m).
+	PresenceFreshness time.Duration
+	// PresenceChannelStaleAfter (0073 §8.1): the channel-down signal's
+	// age bound. <=0 clamps to the default (~90s).
+	PresenceChannelStaleAfter time.Duration
+	// MidTurnCeiling (0073 §3.3): a FRESH authority mid_turn row whose
+	// turn is older escalates origin stuck_turn — activity-without-
+	// progress is an owner question, never a wedge, never a re-pool.
+	// <=0 clamps to the default (4h).
+	MidTurnCeiling time.Duration
+	// MidTurnStaleEscalation (0073 §3.3): a mid_turn row the loop
+	// stopped attesting (stale published_at) escalates origin
+	// stale_presence at this age past the last publication — the
+	// anti-false-dead rule's bound; before it the row merely freezes.
+	// <=0 clamps to the default (2h).
+	MidTurnStaleEscalation time.Duration
 	// ThrottleBackoff is the cooldown applied by report_throttle to both
 	// the task (cooldown_until) and the project (slot_cooldown_until).
 	// Default 5m.
@@ -295,6 +326,40 @@ func (c EngineConfig) dueMarkObservationLagOrDefault() time.Duration {
 		return 0
 	}
 	return c.DueMarkObservationLag
+}
+
+// presenceFreshnessOrDefault / presenceChannelStaleAfterOrDefault /
+// midTurnCeilingOrDefault / midTurnStaleEscalationOrDefault render the
+// 0073 v3 clocks with the hand-built-config clamp (the
+// nudgeMeasureWindowOrDefault posture: a zero value means the default,
+// never a collapsed bound — presence.go's constants are the code
+// defaults).
+func (c EngineConfig) presenceFreshnessOrDefault() time.Duration {
+	if c.PresenceFreshness <= 0 {
+		return PresenceFreshnessDefault
+	}
+	return c.PresenceFreshness
+}
+
+func (c EngineConfig) presenceChannelStaleAfterOrDefault() time.Duration {
+	if c.PresenceChannelStaleAfter <= 0 {
+		return PresenceChannelStaleAfterDef
+	}
+	return c.PresenceChannelStaleAfter
+}
+
+func (c EngineConfig) midTurnCeilingOrDefault() time.Duration {
+	if c.MidTurnCeiling <= 0 {
+		return MidTurnCeilingDefault
+	}
+	return c.MidTurnCeiling
+}
+
+func (c EngineConfig) midTurnStaleEscalationOrDefault() time.Duration {
+	if c.MidTurnStaleEscalation <= 0 {
+		return MidTurnStaleEscalationDefault
+	}
+	return c.MidTurnStaleEscalation
 }
 
 // failureBackoff is the #1813 auto-return-to-ready delay for the nth

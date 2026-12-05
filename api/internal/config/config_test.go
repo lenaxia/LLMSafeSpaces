@@ -621,6 +621,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
 		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
 		PresenceV2                bool `mapstructure:"presenceV2"`
+		LadderV3                  bool `mapstructure:"ladderV3"`
 		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
 		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
 		DRRQuantum                int  `mapstructure:"drrQuantum"`
@@ -702,6 +703,7 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
 		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
 		PresenceV2                bool `mapstructure:"presenceV2"`
+		LadderV3                  bool `mapstructure:"ladderV3"`
 		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
 		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
 		DRRQuantum                int  `mapstructure:"drrQuantum"`

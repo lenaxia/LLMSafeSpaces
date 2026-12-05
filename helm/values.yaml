@@ -2053,6 +2053,18 @@ board:
   # loud, not a recommended steady state). Default true — the
   # class-kill IS the fix.
   presenceV2: true
+  # Design 0073 (lease ladder v3, §11 lane 2): the board engine's
+  # presence consult — the v3 decision rungs (store-native ordinal
+  # wedge, R4 deferrals, the R1 response-quantum rule, the #2044 strike
+  # widening, the store-native due-mark leg). Default FALSE — v3-off
+  # runs today's graph verbatim. Per-workspace the consult is
+  # additionally conditioned on that workspace's presence channel being
+  # observed fresh (the F8 coverage gate), so flipping this with the
+  # agentd publisher (LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER) still off
+  # degrades to the v2 arms rather than the 2026-10-29 mid-tool
+  # false-wedge. The pinned flip order: publisher first, engine consult
+  # second, demotions last.
+  ladderV3: false
   # 429 cooldown in seconds, applied to BOTH the task and the project's
   # worker slots (new claims into a throttled project pause).
   throttleBackoffSeconds: 300

@@ -220,6 +220,12 @@ type Service struct {
 	// (the ask_loop escalation never fires; today's coupling behavior
 	// verbatim). Wired by the app beside the presence store.
 	askEpisodes func(ctx context.Context, workspaceID, assigneeSession string) (episodes int, hasRow bool)
+	// presence (design 0073 lane 2) is the v3 consult's store handle —
+	// the same pool the Service owns, read-only for the engine (agentd
+	// is the only writer class; lane 1's publication endpoint). Nil
+	// pool (the zero Service) leaves the v3 arms unwired: ladderV3Active
+	// answers false and every consult degrades to the no-row posture.
+	presence *PresenceStore
 }
 
 // SetAskEpisodeSource wires the presence-feed ask-episode consult (the
@@ -307,7 +313,7 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 		// budget; the AttemptsCap clamp class).
 		cfg.AskEpisodeCap = 3
 	}
-	s := &Service{store: NewStore(pool), cfg: cfg, pressure: map[string]PressureSample{}}
+	s := &Service{store: NewStore(pool), cfg: cfg, pressure: map[string]PressureSample{}, presence: NewPresenceStore(pool)}
 	for _, o := range opts {
 		o(s)
 	}
