@@ -279,18 +279,15 @@ func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, i
 	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
 }
 
-// handleSessionRPC issues one command against the session's child.
-// The body is the caller-built command object; the response is the
-// child's full response record (the S4 call() decodes the envelope
-// client-side — the bridge never inspects it).
 // handleSessionRPC issues one id-correlated command against the
 // session's child and writes the child's response record VERBATIM —
 // the complete response envelope ({"type":"response","id","command",
 // "success","data"}). The S4 dumb-pipe contract: the API-side
 // transport (pkg/agent/pi transport.go piCallResult) decodes the
-// envelope; the bridge must not consume it (2026-12-05 incident: the
-// bridge wrote only the envelope's data member, every command decoded
-// as success:false, and every pi session create failed with
+// envelope — verdict and error text cross intact, and the bridge
+// never inspects the body (2026-12-05 incident: the bridge wrote only
+// the envelope's data member, every command decoded as
+// success:false, and every pi session create failed with
 // "unknown error").
 func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id string) {
 	var cmd map[string]any

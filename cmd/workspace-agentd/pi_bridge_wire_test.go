@@ -68,4 +68,65 @@ func TestPiBridgeRPCReturnsFullResponseEnvelope(t *testing.T) {
 	require.NotNil(t, env.Success, "the envelope's success verdict must cross the wire")
 	require.True(t, *env.Success, "the child answered success; the bridge must carry the verdict")
 	require.NotEmpty(t, env.Data, "the envelope's data member must cross the wire")
+
+	// The failure verdict must cross VERBATIM too: the child's error
+	// text rides the envelope's error field, and the API transport
+	// surfaces it — not the "unknown error" placeholder a bare body
+	// decodes to. The fake's default branch answers unknown commands
+	// with success=false, "unknown command <type>".
+	failReq := httptest.NewRequest(http.MethodPost, "/v1/pi/sessions/"+sid+"/rpc", strings.NewReader(`{"type":"no_such_command"}`))
+	failReq.SetBasicAuth(agentd.AuthUsername, "test-bridge-pw")
+	failRec := httptest.NewRecorder()
+	handler.ServeHTTP(failRec, failReq)
+	require.Equal(t, http.StatusOK, failRec.Code, "a failed command is a 200 envelope, not a bridge error")
+	var failEnv struct {
+		Type    string `json:"type"`
+		Command string `json:"command"`
+		Success *bool  `json:"success"`
+		Error   string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(failRec.Body.Bytes(), &failEnv))
+	require.Equal(t, "response", failEnv.Type)
+	require.Equal(t, "no_such_command", failEnv.Command)
+	require.NotNil(t, failEnv.Success)
+	require.False(t, *failEnv.Success)
+	require.Equal(t, "unknown command no_such_command", failEnv.Error, "the child's error text must cross the wire verbatim")
+}
+
+// TestPiBridgeControlRPCReturnsFullResponseEnvelope pins the control
+// path's wire contract — the same dumb-pipe shape as the session RPC
+// (the ephemeral --no-session child's response envelope, verbatim).
+func TestPiBridgeControlRPCReturnsFullResponseEnvelope(t *testing.T) {
+	withTestLogger(t)
+	fixture := t.TempDir()
+	cfg := piFakeBaseConfig(t, fixture)
+	agg := newPiStateAggregator()
+	sup := &piSupervisor{
+		log:       zap.NewNop(),
+		policy:    newProcessPerSessionPolicy(cfg, zap.NewNop(), agg),
+		agg:       agg,
+		cfg:       cfg,
+		pollEvery: time.Hour,
+	}
+	b := newPiBridge(sup, "test-bridge-pw")
+	handler := b.handler()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/pi/control/rpc", strings.NewReader(`{"type":"get_state"}`))
+	req.SetBasicAuth(agentd.AuthUsername, "test-bridge-pw")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var env struct {
+		Type    string          `json:"type"`
+		Command string          `json:"command"`
+		Success *bool           `json:"success"`
+		Data    json.RawMessage `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env), "body must be one JSON object")
+	require.Equal(t, "response", env.Type, "the control child's response record carries type=response")
+	require.Equal(t, "get_state", env.Command)
+	require.NotNil(t, env.Success, "the envelope's success verdict must cross the wire")
+	require.True(t, *env.Success)
+	require.NotEmpty(t, env.Data)
 }
