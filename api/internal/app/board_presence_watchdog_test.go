@@ -59,10 +59,10 @@ func seedPresenceWatchdogBoard(t *testing.T, pool *pgxpool.Pool) {
 		VALUES ('`+presenceWatchWorkspace+`', 'u-0073', 'ws-0073', 'ns-0073')
 		ON CONFLICT (id) DO NOTHING;
 		INSERT INTO projects (id, short_id, user_id, name, target_workspace_id)
-		VALUES ('`+presenceWatchProject+`', 'prj-presence-watchdog', 'u-0073', 'p-0073', '`+presenceWatchWorkspace+`')
+		VALUES ('`+presenceWatchProject+`', 'prj-0073wd01', 'u-0073', 'p-0073', '`+presenceWatchWorkspace+`')
 		ON CONFLICT (id) DO NOTHING;
 		INSERT INTO epics (id, short_id, project_id, title, project_name, status)
-		VALUES ('`+presenceWatchEpic+`', 'epc-presence-watchdog', '`+presenceWatchProject+`', 'E', 'p-0073', 'active')
+		VALUES ('`+presenceWatchEpic+`', 'epc-0073wd02', '`+presenceWatchProject+`', 'E', 'p-0073', 'active')
 		ON CONFLICT (id) DO NOTHING`)
 	require.NoError(t, err, "seed board FK chain")
 }
@@ -74,7 +74,7 @@ func seedPresenceClaimedTask(t *testing.T, pool *pgxpool.Pool, id, assignee stri
 	_, err := pool.Exec(context.Background(), `
 		INSERT INTO tasks (id, short_id, project_id, epic_id, title, project_name, epic_name,
 		                   stage, assignee_session, claim_token, lease_expires_at, pending_input)
-		VALUES ($1, 'tsk-presence-watchdog', $2, $3, 'presence watchdog pin', 'p-0073', 'E',
+		VALUES ($1, 'tsk-0073wd03', $2, $3, 'presence watchdog pin', 'p-0073', 'E',
 		        'in_progress', $4, gen_random_uuid(), $5, false)
 		ON CONFLICT (id) DO NOTHING`, id, presenceWatchProject, presenceWatchEpic, assignee, leaseExp)
 	require.NoError(t, err)
