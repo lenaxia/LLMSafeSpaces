@@ -791,15 +791,66 @@ func reportResult(w io.Writer, r *secrets.MaterializeResult) {
 // (the same as a secrets I/O failure) so kubelet sees CrashLoop on a real
 // bug. The MCP entry stamped by the pre-boot writer must carry the Basic
 // credential (#847) — /v1/mcp rejects unauthenticated JSON-RPC. The
-// credential-setup init script installs /sandbox-cfg/password BEFORE
-// invoking materialize (pod_builder.go, pinned by TestInitContainerScript),
-// so the read succeeds in production. A failed read stamps a DISABLED
-// entry (never an enabled one that would 401) and logs; the unconditional
-// boot-time re-stamp in ensureBootAgentConfig (before startManagedProcess)
-// re-applies the credentialed entry, so the failure self-heals within the
-// boot.
+// password resolves through resolveMaterializePassword (#2169): the file
+// channel (the credential-setup init installs /sandbox-cfg/password
+// BEFORE invoking materialize, pod_builder.go, pinned by
+// TestInitContainerScript — the uid-1000/single-container doctrine) or,
+// when that file is unreadable (the sidecar's uid-2000 space cannot read
+// the 0600 uid-1000 file), the controller-wired sidecar env credential —
+// the same Secret through the sidecar's documented channel
+// (sidecar_mode.go's file header: "Credentials arrive via ENV"). A read
+// that fails on BOTH channels stamps a DISABLED entry (never an enabled
+// one that would 401) and logs; the unconditional boot-time re-stamp in
+// ensureBootAgentConfig (before startManagedProcess) re-applies the
+// credentialed entry, so the failure self-heals within the boot.
+// passwordFileTestPath is the in-process override for the materialize
+// password file path (the freeModelsTestPath pattern): production reads
+// the const agentd.PasswordPath; tests point it at a temp path so the
+// read's success/failure arms are deterministic regardless of the
+// machine running the suite.
+var passwordFileTestPath string
+
+// effectivePasswordFilePath honors the test override, else the const.
+func effectivePasswordFilePath() string {
+	if passwordFileTestPath != "" {
+		return passwordFileTestPath
+	}
+	return agentd.PasswordPath
+}
+
+// resolveMaterializePassword resolves the workspace password for the
+// materialize context's platform blocks (#2169). The FILE channel
+// (/sandbox-cfg/password, 0600 uid-1000, installed by the platform-init)
+// is the single-container doctrine and stays primary; the SIDECAR's
+// uid-2000 space cannot read that file cross-uid, and its documented
+// credential channel is ENV (AGENTD_SIDECAR_PASSWORD, wired by the
+// controller from the same Secret — sidecar_mode.go's file header).
+// File-first, env-fallback: the single-container topology is unchanged
+// (the env is unset there), and sidecar pods resolve the credential
+// instead of stamping the platform MCP entry disabled. The resolution
+// is harness-blind — the topology carries the choice, never the
+// harness (the #2169 read-parity pin). Neither channel → the original
+// file error (the caller stamps the disabled entry and warns).
+func resolveMaterializePassword() (string, error) {
+	return resolveAgentPasswordFrom(effectivePasswordFilePath(), os.Getenv)
+}
+
+// resolveAgentPasswordFrom is resolveMaterializePassword's testable
+// core: read the file at path; on failure fall back to the sidecar env
+// credential; failing both, surface the original file error.
+func resolveAgentPasswordFrom(path string, getenv func(string) string) (string, error) {
+	pw, err := readAgentPasswordFromPath(path)
+	if err == nil {
+		return pw, nil
+	}
+	if env := getenv(sidecarEnvPassword); env != "" {
+		return env, nil
+	}
+	return "", err
+}
+
 func applyPreBootRelay(stderr io.Writer, cfg materializeConfig, log *zap.Logger) bool {
-	preBootPW, pwErr := readAgentPasswordFromPath(agentd.PasswordPath)
+	preBootPW, pwErr := resolveMaterializePassword()
 	if pwErr != nil {
 		_, _ = fmt.Fprintf(stderr, "materialize: password read failed, MCP entry stamped disabled: %v\n", pwErr)
 	}
