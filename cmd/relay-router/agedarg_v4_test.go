@@ -168,9 +168,11 @@ func TestAgedArgV4_HeadCapsTruncate(t *testing.T) {
 }
 
 // TestAgedArgV4_ScrubNeutralizesFabricatedTranscripts: pure-text
-// fabricated turns and call-bearing fabricated prefixes are replaced
-// with the marker; prose that merely QUOTES the format survives; user
-// messages are untouched; the scrub is idempotent.
+// fabricated turns are DROPPED from the wire list and call-bearing
+// fabricated prefixes keep their structure with EMPTY content — NO
+// textual marker rides the wire (the marker variant was replay-
+// rejected: any assistant-voice text is an attractor). Prose that
+// merely QUOTES the format survives; the scrub is idempotent.
 func TestAgedArgV4_ScrubNeutralizesFabricatedTranscripts(t *testing.T) {
 	c := newAgedArgCompactorFull(0, "user", 480, 640, true)
 	body := v4TestBody(t, 0)

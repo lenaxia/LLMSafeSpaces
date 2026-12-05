@@ -113,8 +113,9 @@ exemplars — window 2 is necessary, not sufficient.
   v4-default leg (window semantics unchanged; bullets→tool logs;
   poison scrubbed).
 - `helm/agedarg_v4_chart_test.go`: chart-owned defaults, exact-string
-  overrides (0 is a legal cap — no `default` pipe), five garbage
-  classes fail loudly.
+  overrides (0 is a legal cap — no `default` pipe), six garbage
+  classes fail loudly (garbage voice, garbage cap string, fractional
+  0.4, tiny exponent 1e-30, below-floor -2, non-bool scrub).
 - `scripts/1949-aged-arg-replay.py`: the checked-in mirror gains
   `--voice`-class v4 knobs (voice/result_head/args_head/scrub on
   `restructure_messages`/`restructure`), defaulting to the v3 shape so
