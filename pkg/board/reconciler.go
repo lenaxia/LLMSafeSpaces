@@ -1205,7 +1205,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "failure_count": v.failures + 1,
-				"reason": reclaimWhy,
+				"reason":              reclaimWhy,
 				"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			return 0, err
