@@ -1,0 +1,785 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+// harness_zombie_sweep_test.go — #2151 lane 7 pins.
+//
+// P-D2 (the #2151 born-red class, phase-1 audit finding D2): a
+// running-state part whose owning session the live registry proves
+// idle MUST settle to a terminal state in the harness store, and a
+// part whose session the registry shows live must NEVER be touched.
+//
+// The fake harness models the wire contracts the sweep rides
+// (live-verified on 1.18.35): GET /session (list), GET /session/status
+// (the live-turn registry — only sessions with active turns appear),
+// GET /session/:sid/message?limit=&before= (pages newest-window-first,
+// oldest-first within the page, X-Next-Cursor = the window's oldest
+// message id, `before` = strictly-older-than), GET /session/:sid/
+// message/:mid (the single-message re-read), and PATCH /session/:sid/
+// message/:mid/part/:pid (the store write path — updates the row and
+// records the body).
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
+)
+
+// fakeZombieHarness is the sweep's harness double: an in-memory store
+// of sessions/messages/parts speaking the five routes the sweep uses,
+// with failure injectors for the STRICT-semantics pins.
+type fakeZombieHarness struct {
+	mu       sync.Mutex
+	sessions []string
+	// messages is per-session, CHRONOLOGICAL (index 0 = oldest).
+	messages map[string][]fakeMessage
+	// registry is the live-turn registry (opencode reports only
+	// sessions with ACTIVE turns — an idle session is absent).
+	registry map[string]string
+	// registryStatus / listStatus / patchStatus inject endpoint
+	// failures (0 = ok).
+	registryStatus int
+	listStatus     int
+	patchStatus    int
+	// flipOnRead simulates the harness settling a part between the
+	// sweep's page walk and its single-message re-read (partID → the
+	// terminal state the re-read must report instead).
+	flipOnRead map[string]map[string]any
+
+	patches []recordedPatch
+	srv     *httptest.Server
+}
+
+type fakeMessage struct {
+	ID    string
+	Parts []map[string]any
+}
+
+type recordedPatch struct {
+	sessionID string
+	messageID string
+	partID    string
+	body      map[string]any
+}
+
+func newFakeZombieHarness(t *testing.T) *fakeZombieHarness {
+	t.Helper()
+	f := &fakeZombieHarness{
+		messages: map[string][]fakeMessage{},
+		registry: map[string]string{},
+	}
+	orig := agentAddrAtomic.Load().(string)
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	agentAddrAtomic.Store(f.srv.URL)
+	t.Cleanup(func() {
+		agentAddrAtomic.Store(orig)
+		f.srv.Close()
+	})
+	return f
+}
+
+// serve is the route table (method-aware; the sweep's five verbs).
+func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rest := strings.TrimPrefix(r.URL.Path, "/")
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/session":
+		if f.listStatus != 0 {
+			w.WriteHeader(f.listStatus)
+			return
+		}
+		out := make([]map[string]any, len(f.sessions))
+		for i, id := range f.sessions {
+			out[i] = map[string]any{"id": id}
+		}
+		writeZombieJSON(w, out)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/session/status":
+		if f.registryStatus != 0 {
+			w.WriteHeader(f.registryStatus)
+			return
+		}
+		out := map[string]any{}
+		for id, typ := range f.registry {
+			out[id] = map[string]any{"type": typ}
+		}
+		writeZombieJSON(w, out)
+
+	case r.Method == http.MethodGet && isMessageListPath(rest):
+		sid := pathSegment(rest, 1)
+		msgs := f.messages[sid]
+		limit := 50
+		if l := r.URL.Query().Get("limit"); l != "" {
+			if n, err := strconv.Atoi(l); err == nil {
+				limit = n
+			}
+		}
+		before := r.URL.Query().Get("before")
+		start := len(msgs)
+		if before != "" {
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if msgs[i].ID == before {
+					start = i
+					break
+				}
+			}
+		}
+		lo := start - limit
+		if lo < 0 {
+			lo = 0
+		}
+		page := msgs[lo:start]
+		if len(page) > 0 {
+			w.Header().Set("X-Next-Cursor", page[0].ID)
+		}
+		writeZombieJSON(w, renderMessages(page))
+
+	case r.Method == http.MethodGet && isSingleMessagePath(rest):
+		sid, mid := rest2(rest)
+		for _, m := range f.messages[sid] {
+			if m.ID != mid {
+				continue
+			}
+			for pi, p := range m.Parts {
+				if term, flip := f.flipOnRead[p["id"].(string)]; flip {
+					m.Parts[pi]["state"] = term
+				}
+			}
+			writeZombieJSON(w, renderMessage(m))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+
+	case r.Method == http.MethodPatch && isPartPath(rest):
+		if f.patchStatus != 0 {
+			w.WriteHeader(f.patchStatus)
+			return
+		}
+		sid, mid, pid := rest3(rest)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if pid != body["id"] || mid != body["messageID"] || sid != body["sessionID"] {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for mi, m := range f.messages[sid] {
+			if m.ID != mid {
+				continue
+			}
+			for pi, p := range m.Parts {
+				if p["id"] != pid {
+					continue
+				}
+				state, _ := body["state"].(map[string]any)
+				f.messages[sid][mi].Parts[pi]["state"] = state
+				f.patches = append(f.patches, recordedPatch{
+					sessionID: sid, messageID: mid, partID: pid, body: body,
+				})
+				writeZombieJSON(w, renderMessage(m))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func writeZombieJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func renderMessages(ms []fakeMessage) []map[string]any {
+	out := make([]map[string]any, len(ms))
+	for i, m := range ms {
+		out[i] = renderMessage(m)
+	}
+	return out
+}
+
+func renderMessage(m fakeMessage) map[string]any {
+	parts := make([]map[string]any, len(m.Parts))
+	for i, p := range m.Parts {
+		parts[i] = p
+	}
+	return map[string]any{"info": map[string]any{"id": m.ID}, "parts": parts}
+}
+
+// --- route shape helpers -------------------------------------------------
+
+// isMessageListPath: /session/{sid}/message.
+func isMessageListPath(rest string) bool {
+	segs := strings.Split(rest, "/")
+	return len(segs) == 3 && segs[0] == "session" && segs[2] == "message"
+}
+
+// isSingleMessagePath: /session/{sid}/message/{mid}.
+func isSingleMessagePath(rest string) bool {
+	segs := strings.Split(rest, "/")
+	return len(segs) == 4 && segs[0] == "session" && segs[2] == "message"
+}
+
+// isPartPath: /session/{sid}/message/{mid}/part/{pid}.
+func isPartPath(rest string) bool {
+	segs := strings.Split(rest, "/")
+	return len(segs) == 6 && segs[0] == "session" && segs[2] == "message" && segs[4] == "part"
+}
+
+func pathSegment(rest string, i int) string {
+	segs := strings.Split(rest, "/")
+	if i < len(segs) {
+		return segs[i]
+	}
+	return ""
+}
+
+func rest2(rest string) (string, string) {
+	segs := strings.Split(rest, "/")
+	return segs[1], segs[3]
+}
+
+func rest3(rest string) (string, string, string) {
+	segs := strings.Split(rest, "/")
+	return segs[1], segs[3], segs[5]
+}
+
+// --- store helpers -------------------------------------------------------
+
+// addRunningToolPart injects a running-state tool part into sessionID
+// as a new message (started at `started`), followed by extraMsgsAfter
+// filler messages (a session that continued after the crashed turn).
+func (f *fakeZombieHarness) addRunningToolPart(sessionID, partID string, started time.Time, extraMsgsAfter int) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	mid := "msg_" + strings.TrimPrefix(partID, "prt_")
+	msg := fakeMessage{ID: mid, Parts: []map[string]any{{
+		"type": "tool", "id": partID, "sessionID": sessionID, "messageID": mid,
+		"tool": "bash", "callID": "call_" + partID,
+		"state": map[string]any{
+			"status": "running",
+			"input":  map[string]any{"command": "echo stuck"},
+			"time":   map[string]any{"start": started.UnixMilli()},
+		},
+	}}}
+	f.messages[sessionID] = append(f.messages[sessionID], msg)
+	for i := 0; i < extraMsgsAfter; i++ {
+		fillerID := fmt.Sprintf("msg_filler_%s_%d", sessionID, i)
+		f.messages[sessionID] = append(f.messages[sessionID], fakeMessage{
+			ID: fillerID,
+			Parts: []map[string]any{{
+				"type": "text", "id": fmt.Sprintf("prt_filler_%d", i),
+				"sessionID": sessionID, "messageID": fillerID, "text": "later turn message",
+			}},
+		})
+	}
+	return mid
+}
+
+// partState returns the live state map for one part (fresh-read truth).
+func (f *fakeZombieHarness) partState(sessionID, partID string) (map[string]any, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.messages[sessionID] {
+		for _, p := range m.Parts {
+			if p["id"] == partID {
+				st, _ := p["state"].(map[string]any)
+				return st, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// patchBodies returns the recorded PATCH bodies for one part.
+func (f *fakeZombieHarness) patchCount(sessionID, partID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.patches {
+		if p.sessionID == sessionID && p.partID == partID {
+			n++
+		}
+	}
+	return n
+}
+
+// zombieMetricDelta reads one parts-counter child before/after a sweep
+// for order-robust assertions (the promauto registry is package-global).
+func zombiePartDelta(t *testing.T, disposition string, fn func()) float64 {
+	t.Helper()
+	before := testutil.ToFloat64(zombieSweepMetrics.parts.WithLabelValues(disposition))
+	fn()
+	return testutil.ToFloat64(zombieSweepMetrics.parts.WithLabelValues(disposition)) - before
+}
+
+// --- the sweeper under test ----------------------------------------------
+
+func newTestSweeper() *harnessZombieSweeper {
+	return &harnessZombieSweeper{
+		client: &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
+		now:    time.Now,
+	}
+}
+
+// TestZombieSweepSettlesIdleZombie_NeverTouchesLiveTurn is the P-D2
+// pin: the idle-registry session's stuck-running part settles to a
+// terminal state IN THE STORE (verified by a fresh read), and the
+// busy-registry session's running part is never written.
+func TestZombieSweepSettlesIdleZombie_NeverTouchesLiveTurn(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle", "ses_busy"}
+	f.registry = map[string]string{"ses_busy": "busy"}
+
+	oldStart := time.Now().Add(-3 * time.Hour)
+	zombieID := "prt_idle_zombie"
+	f.addRunningToolPart("ses_idle", zombieID, oldStart, 0)
+	liveID := "prt_busy_live"
+	f.addRunningToolPart("ses_busy", liveID, oldStart, 0)
+
+	var reached bool
+	settledDelta := zombiePartDelta(t, "settled", func() {
+		reached = newTestSweeper().sweepOnce(context.Background(), "test")
+	})
+	require.True(t, reached, "harness was reachable — the sweep must complete")
+	assert.Equal(t, 1.0, settledDelta, "one settle is counted")
+
+	// The idle session's zombie settled, in the store, via ONE write.
+	assert.Equal(t, 1, f.patchCount("ses_idle", zombieID),
+		"the idle session's stuck-running part is written exactly once")
+	st, ok := f.partState("ses_idle", zombieID)
+	require.True(t, ok, "part still present after the sweep")
+	assert.Equal(t, "error", st["status"], "the part settles to a terminal state")
+	assert.Equal(t, session.ToolAbortReasonHarnessRestart, st["error"],
+		"the terminal reason is the shared harness-restart vocabulary")
+	timeMap, isMap := st["time"].(map[string]any)
+	require.True(t, isMap, "the terminal state carries a time map")
+	assert.InDelta(t, oldStart.UnixMilli(), timeMap["start"], 0.5,
+		"the original start is preserved (JSON number)")
+	assert.Greater(t, timeMap["end"], float64(0), "the end stamp is a real timestamp")
+	assert.Greater(t, timeMap["end"], timeMap["start"], "the end stamp is after the start")
+	input, _ := st["input"].(map[string]any)
+	assert.Equal(t, "echo stuck", input["command"], "the input payload is preserved verbatim")
+
+	// The busy session's part is untouched — never a write, still running.
+	assert.Equal(t, 0, f.patchCount("ses_busy", liveID),
+		"a session the registry shows live is never written")
+	stBusy, ok := f.partState("ses_busy", liveID)
+	require.True(t, ok)
+	assert.Equal(t, "running", stBusy["status"], "the live turn's part stays running")
+
+}
+
+// TestZombieSweepRegistryUnreadAborts pins the STRICT failure semantic:
+// an unreadable registry aborts the whole sweep — a transport failure
+// never reads as "idle" (#1310's lesson, the write-path edition).
+func TestZombieSweepRegistryUnreadAborts(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle"}
+	f.addRunningToolPart("ses_idle", "prt_z", time.Now().Add(-3*time.Hour), 0)
+	f.registryStatus = http.StatusInternalServerError
+
+	reached := newTestSweeper().sweepOnce(context.Background(), "test")
+	assert.False(t, reached, "an unreadable registry makes the sweep unreachable")
+	assert.Equal(t, 0, f.patchCount("ses_idle", "prt_z"),
+		"no write may happen when the registry cannot be read")
+	st, _ := f.partState("ses_idle", "prt_z")
+	assert.Equal(t, "running", st["status"], "the part is left as-is")
+}
+
+// TestZombieSweepListUnreadAborts pins the other abort leg.
+func TestZombieSweepListUnreadAborts(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle"}
+	f.addRunningToolPart("ses_idle", "prt_z", time.Now().Add(-3*time.Hour), 0)
+	f.listStatus = http.StatusInternalServerError
+
+	reached := newTestSweeper().sweepOnce(context.Background(), "test")
+	assert.False(t, reached)
+	assert.Equal(t, 0, f.patchCount("ses_idle", "prt_z"))
+}
+
+// TestZombieSweepYoungPartUntouched pins the age belt: a running part
+// younger than zombieSweepMinAge is never written, however idle the
+// session — the live-tool false-abort guard under the registry check.
+func TestZombieSweepYoungPartUntouched(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle"}
+	f.addRunningToolPart("ses_idle", "prt_young", time.Now().Add(-5*time.Minute), 0)
+
+	var reached bool
+	youngDelta := zombiePartDelta(t, "young", func() {
+		reached = newTestSweeper().sweepOnce(context.Background(), "test")
+	})
+	require.True(t, reached)
+	assert.Equal(t, 0, f.patchCount("ses_idle", "prt_young"),
+		"a young running part is never written")
+	st, _ := f.partState("ses_idle", "prt_young")
+	assert.Equal(t, "running", st["status"])
+	assert.Equal(t, 1.0, youngDelta)
+}
+
+// TestZombieSweepRereadConflictUntouched pins the stale-snapshot guard:
+// a candidate that reached terminal state between the walk and the
+// write is left alone (the write body is built from the fresh read —
+// never a downgrade of someone else's terminal state).
+func TestZombieSweepRereadConflictUntouched(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle"}
+	partID := "prt_flipped"
+	f.addRunningToolPart("ses_idle", partID, time.Now().Add(-3*time.Hour), 0)
+	// The part flips to completed AFTER the page walk (the sweep's page
+	// saw running) but BEFORE the re-read — the re-read must refuse the
+	// write, and the harness's own terminal state must survive.
+	f.flipOnRead = map[string]map[string]any{partID: {
+		"status": "completed", "output": "done late",
+		"time": map[string]any{
+			"start": time.Now().Add(-3 * time.Hour).UnixMilli(),
+			"end":   time.Now().UnixMilli(),
+		},
+	}}
+
+	var reached bool
+	conflictDelta := zombiePartDelta(t, "reread_conflict", func() {
+		reached = newTestSweeper().sweepOnce(context.Background(), "test")
+	})
+	require.True(t, reached)
+	assert.Equal(t, 0, f.patchCount("ses_idle", partID),
+		"a part that is already terminal at re-read is never written")
+	st, _ := f.partState("ses_idle", partID)
+	assert.Equal(t, "completed", st["status"], "the harness's own terminal state survives")
+	assert.Equal(t, 1.0, conflictDelta)
+}
+
+// TestZombieSweepPatchFailureCounted pins the write-failure posture: a
+// refused PATCH is counted and logged, the sweep still completes, and
+// the part is retried by the next wake.
+func TestZombieSweepPatchFailureCounted(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle"}
+	f.addRunningToolPart("ses_idle", "prt_refused", time.Now().Add(-3*time.Hour), 0)
+	f.patchStatus = http.StatusInternalServerError
+
+	var reached bool
+	patchFailDelta := zombiePartDelta(t, "patch_failed", func() {
+		reached = newTestSweeper().sweepOnce(context.Background(), "test")
+	})
+	assert.True(t, reached, "a refused write is per-part, not sweep-fatal")
+	assert.Equal(t, 1.0, patchFailDelta, "one refused write is counted")
+	assert.Equal(t, 0, f.patchCount("ses_idle", "prt_refused"))
+	st, _ := f.partState("ses_idle", "prt_refused")
+	assert.Equal(t, "running", st["status"], "the part stays running for the next sweep")
+}
+
+// TestZombieSweepBuriedZombieSettles pins the discovery shape: zombies
+// are NOT always in the newest message — a session that continued
+// after the crashed turn buries the zombie mid-transcript, and the
+// page walk (cursor pagination) must reach it across pages.
+func TestZombieSweepBuriedZombieSettles(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_buried"}
+	// The zombie is 3 messages deep (its message + 3 later filler
+	// messages) — the first page (limit 50) covers it, so bury it
+	// across a PAGE boundary instead: 60 filler messages AFTER the
+	// zombie push it into the second page of the walk.
+	f.addRunningToolPart("ses_buried", "prt_buried", time.Now().Add(-3*time.Hour), 60)
+
+	reached := newTestSweeper().sweepOnce(context.Background(), "test")
+	require.True(t, reached)
+	assert.Equal(t, 1, f.patchCount("ses_buried", "prt_buried"),
+		"the multi-page walk finds the buried zombie")
+	st, _ := f.partState("ses_buried", "prt_buried")
+	assert.Equal(t, "error", st["status"])
+}
+
+// TestZombieSweepVocabulary pins the write-path registry vocabulary:
+// only "idle" or ABSENCE proves turnless; busy/retry/error/compacting
+// are live activity; unknown values are conservatively live (wire
+// drift must not manufacture writes).
+func TestZombieSweepVocabulary(t *testing.T) {
+	assert.True(t, reachedTurnlessVerdict(false, ""), "absent from the registry = no active turn")
+	assert.True(t, reachedTurnlessVerdict(false, "busy"), "absence is turnless regardless of the would-be value")
+	assert.True(t, reachedTurnlessVerdict(true, "idle"), "an explicit idle entry = no active turn")
+	for _, live := range []string{"busy", "retry", "error", "compacting", "banana"} {
+		assert.False(t, reachedTurnlessVerdict(true, live),
+			"registry value %q is conservatively live — the sweep never writes", live)
+	}
+}
+
+// TestZombieSweepVocabularyEndToEnd runs the vocabulary through the
+// full sweep: sessions carrying one aged zombie each, varied registry
+// verdicts — only the turnless ones are written.
+func TestZombieSweepVocabularyEndToEnd(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	states := map[string]string{
+		"ses_absent": "", "ses_idle": "idle", "ses_busy": "busy",
+		"ses_retry": "retry", "ses_error": "error", "ses_compacting": "compacting", "ses_drift": "banana",
+	}
+	ids := make([]string, 0, len(states))
+	for sid := range states {
+		ids = append(ids, sid)
+		f.addRunningToolPart(sid, "prt_"+sid, time.Now().Add(-3*time.Hour), 0)
+	}
+	f.sessions = ids
+	for sid, st := range states {
+		if st != "" {
+			f.registry[sid] = st
+		}
+	}
+
+	reached := newTestSweeper().sweepOnce(context.Background(), "test")
+	require.True(t, reached)
+	for sid, st := range states {
+		want := st == "" || st == "idle"
+		n := f.patchCount(sid, "prt_"+sid)
+		if want {
+			assert.Equal(t, 1, n, "session %s (registry %q) is turnless — settled", sid, st)
+		} else {
+			assert.Equal(t, 0, n, "session %s (registry %q) is live — never written", sid, st)
+		}
+	}
+}
+
+// TestZombieSweepPatchBodyShape pins the wire body: the required Part
+// envelope fields ride verbatim, the state union's error member drops
+// the running state's title (not a member of the error schema), and
+// metadata rides along when present.
+func TestZombieSweepPatchBodyShape(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle"}
+	partID := "prt_shape"
+	mid := f.addRunningToolPart("ses_idle", partID, time.Now().Add(-3*time.Hour), 0)
+	// Add a title + metadata to the running state — the error-state
+	// member of the union has no title field.
+	f.mu.Lock()
+	f.messages["ses_idle"][0].Parts[0]["state"].(map[string]any)["title"] = "echo stuck"
+	f.messages["ses_idle"][0].Parts[0]["state"].(map[string]any)["metadata"] = map[string]any{"output": "partial\n"}
+	f.mu.Unlock()
+
+	reached := newTestSweeper().sweepOnce(context.Background(), "test")
+	require.True(t, reached)
+	require.Equal(t, 1, f.patchCount("ses_idle", partID))
+	f.mu.Lock()
+	p := f.patches[0]
+	f.mu.Unlock()
+	assert.Equal(t, partID, p.body["id"])
+	assert.Equal(t, mid, p.body["messageID"])
+	assert.Equal(t, "ses_idle", p.body["sessionID"])
+	assert.Equal(t, "tool", p.body["type"])
+	assert.Equal(t, "bash", p.body["tool"])
+	assert.Equal(t, "call_"+partID, p.body["callID"])
+	st, _ := p.body["state"].(map[string]any)
+	assert.Equal(t, "error", st["status"])
+	assert.Equal(t, session.ToolAbortReasonHarnessRestart, st["error"])
+	assert.NotContains(t, st, "title", "the error state carries no title (union member discipline)")
+	md, _ := st["metadata"].(map[string]any)
+	assert.Equal(t, "partial\n", md["output"], "metadata (partial output) is preserved")
+}
+
+// TestZombieSweepWriteBudgetBounds pins the per-sweep write budget:
+// with the budget spent the sweep finishes early — bounded by design.
+func TestZombieSweepWriteBudgetBounds(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_many"}
+	// Aged zombies across many messages.
+	for i := 0; i < 3; i++ {
+		f.addRunningToolPart("ses_many", fmtPartID(i), time.Now().Add(-3*time.Hour), 0)
+	}
+	s := newTestSweeper()
+	orig := zombieSweepWriteBudget
+	zombieSweepWriteBudget = 1
+	t.Cleanup(func() { zombieSweepWriteBudget = orig })
+	reached := s.sweepOnce(context.Background(), "test")
+	require.True(t, reached)
+	total := 0
+	for i := 0; i < 3; i++ {
+		total += f.patchCount("ses_many", fmtPartID(i))
+	}
+	assert.Equal(t, 1, total, "the write budget bounds one sweep to one write")
+}
+
+func fmtPartID(i int) string { return fmt.Sprintf("prt_many_%d", i) }
+
+// TestZombieSweepLivePod runs the LANDED sweep once against the LIVE
+// harness on this pod — the live-backlog repair evidence (the PR body's
+// before/after counts). Never runs in CI: it needs a live workspace
+// pod with the real harness and the real password file. Run with:
+//
+//	LLMSAFESPACES_ZOMBIE_SWEEP_LIVE=1 \
+//	  go test ./cmd/workspace-agentd/ -run TestZombieSweepLivePod -count=1 -v
+//
+// The count helper walks the same pages the sweep walks (all sessions,
+// no registry filter) counting running tool parts older than the sweep
+// age belt — the audit query's semantics over the harness API.
+func TestZombieSweepLivePod(t *testing.T) {
+	if os.Getenv("LLMSAFESPACES_ZOMBIE_SWEEP_LIVE") != "1" {
+		t.Skip("live-pod evidence run only: set LLMSAFESPACES_ZOMBIE_SWEEP_LIVE=1 (needs a live workspace pod)")
+	}
+	pw, err := readAgentPasswordFromPath(agentd.PasswordPath)
+	require.NoError(t, err, "read the workspace password")
+	// A generous request budget for the live walk (the production loop
+	// rides the shared 5s client; the evidence run must not skip heavy
+	// sessions on a slow page).
+	s := &harnessZombieSweeper{
+		client: &OpenCodeClient{password: pw, client: &http.Client{Timeout: 60 * time.Second}},
+		now:    time.Now,
+	}
+	ctx := context.Background()
+	before := countAgedRunningParts(t, ctx, s)
+	t.Logf("live zombie backlog BEFORE: %d aged running tool parts", before)
+
+	require.True(t, s.sweepOnce(ctx, "live-evidence"), "the live sweep reached the harness")
+
+	after := countAgedRunningParts(t, ctx, s)
+	t.Logf("live zombie backlog AFTER: %d aged running tool parts (registry-busy sessions' parts are skipped by contract)", after)
+	if before > 0 {
+		assert.Less(t, after, before,
+			"the landed sweep repaired the live backlog (the remainder is the registry-busy sessions' parts — never touched by contract)")
+	}
+}
+
+// countAgedRunningParts counts running tool parts older than the sweep
+// age belt across ALL sessions (no registry filter — the audit's
+// semantics, not the sweep's).
+func countAgedRunningParts(t *testing.T, ctx context.Context, s *harnessZombieSweeper) int {
+	t.Helper()
+	sessions, err := s.listAllSessions(ctx)
+	require.NoError(t, err)
+	now := time.Now()
+	total := 0
+	for _, sess := range sessions {
+		cursor := ""
+		for page := 0; page < zombieSweepPageBudget; page++ {
+			path := "/session/" + sess.ID + "/message?limit=" + strconv.Itoa(zombieSweepPageSize)
+			if cursor != "" {
+				path += "&before=" + cursor
+			}
+			resp, err := s.client.doRequest(ctx, path)
+			require.NoError(t, err)
+			if resp.StatusCode >= 400 {
+				_ = resp.Body.Close()
+				t.Fatalf("GET %s: status %d", path, resp.StatusCode)
+			}
+			var msgs []zombieSweepMessage
+			decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &msgs)
+			next := resp.Header.Get("X-Next-Cursor")
+			_ = resp.Body.Close()
+			require.NoError(t, decodeErr)
+			for mi := range msgs {
+				for pi := range msgs[mi].Parts {
+					p := &msgs[mi].Parts[pi]
+					if p.Type == "tool" && p.State != nil && p.State.Status == "running" &&
+						now.Sub(unixMilli(p.State.Time.Start)) >= zombieSweepMinAge {
+						total++
+					}
+				}
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
+		}
+	}
+	return total
+}
+
+// TestZombieSweepLoopWakes pins the wake machine: the boot pass runs
+// unprompted, the generation trigger wakes a second sweep, the debounce
+// holds a crashloop to one sweep per window (the held wake still fires),
+// and the interval tick wakes the loop after the manual clock advances.
+func TestZombieSweepLoopWakes(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_loop"}
+	f.addRunningToolPart("ses_loop", "prt_boot", time.Now().Add(-3*time.Hour), 0)
+
+	mc := newManualClock(t)
+	mc.install(t)
+	origDebounce := zombieSweepTriggerDebounce
+	zombieSweepTriggerDebounce = 50 * time.Millisecond
+	t.Cleanup(func() { zombieSweepTriggerDebounce = origDebounce })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
+
+	// Boot: the first sweep settles the first zombie.
+	require.Eventually(t, func() bool { return f.patchCount("ses_loop", "prt_boot") == 1 },
+		5*time.Second, 10*time.Millisecond, "the boot pass runs unprompted")
+
+	// Generation: a fresh zombie + a trigger → settled and counted.
+	f.addRunningToolPart("ses_loop", "prt_gen", time.Now().Add(-3*time.Hour), 0)
+	beforeGen := testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok"))
+	triggerHarnessZombieSweep()
+	require.Eventually(t, func() bool { return f.patchCount("ses_loop", "prt_gen") == 1 },
+		5*time.Second, 10*time.Millisecond, "the generation trigger wakes a sweep")
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok")) == beforeGen+1
+	}, 5*time.Second, 10*time.Millisecond, "the trigger sweep is counted as a generation wake")
+
+	// Debounce: a trigger inside the window never runs a second sweep
+	// immediately (the manual clock's frozen now holds the window).
+	afterGen := testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok"))
+	triggerHarnessZombieSweep()
+	assert.Equal(t, afterGen, testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok")),
+		"the debounce holds a crashloop to one sweep per window")
+	// ...and the held wake still fires after the window elapses.
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok")) > afterGen
+	}, 5*time.Second, 10*time.Millisecond, "the debounced wake still fires")
+
+	// Interval: the manual clock's tick wakes the loop.
+	f.addRunningToolPart("ses_loop", "prt_tick", time.Now().Add(-3*time.Hour), 0)
+	mc.advance(zombieSweepInterval)
+	require.Eventually(t, func() bool { return f.patchCount("ses_loop", "prt_tick") == 1 },
+		5*time.Second, 10*time.Millisecond, "the interval tick wakes a sweep")
+}
+
+// TestZombieSweepRetriesUntilReachable pins the boot-retry ladder: a
+// sweep whose registry read fails retries with backoff — a trigger
+// fired while the harness was still booting is not lost, and no write
+// happens while the registry is unreadable.
+func TestZombieSweepRetriesUntilReachable(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_retryboot"}
+	f.addRunningToolPart("ses_retryboot", "prt_bootfail", time.Now().Add(-3*time.Hour), 0)
+	f.registryStatus = http.StatusInternalServerError
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
+
+	baseline := testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("boot", "registry_unread"))
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("boot", "registry_unread")) > baseline
+	}, 5*time.Second, 10*time.Millisecond, "the boot sweep aborts on the unreadable registry")
+	assert.Equal(t, 0, f.patchCount("ses_retryboot", "prt_bootfail"),
+		"no writes while the registry is unreadable")
+
+	f.mu.Lock()
+	f.registryStatus = 0
+	f.mu.Unlock()
+	require.Eventually(t, func() bool { return f.patchCount("ses_retryboot", "prt_bootfail") == 1 },
+		15*time.Second, 25*time.Millisecond, "the retry ladder repairs once the harness answers")
+}

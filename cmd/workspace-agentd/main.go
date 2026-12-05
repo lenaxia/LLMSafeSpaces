@@ -271,6 +271,12 @@ func main() {
 	// runs the watchdog loop) plus the single-container crash observer.
 	restartLog := newAgentRestartLog()
 	proc := startManagedProcess(bgCtx, supervise, sseTracker, stateAuthority, servingHealthCache, restartLog)
+	// #2151 lane 7: the harness-store zombie repair — settles stuck-
+	// running tool parts the live registry proves turnless, writing
+	// terminal state back through the harness's own part-update API.
+	// Store-side (no projection dependency): boot pass, every harness
+	// generation boundary, and the interval wake.
+	startHarnessZombieSweeper(bgCtx, client)
 	if stateAuthority != nil {
 		startStateAuthorityReseed(bgCtx, stateAuthority, sessionstate.ReseedReasonBoot)
 		// US-69.12 + #1311: the convergence watchdog — store-evidence
@@ -557,6 +563,9 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 		if healthCache != nil {
 			healthCache.noteAgentGeneration()
 		}
+		// #2151 lane 7: a harness restart is when store zombies are
+		// born — request a zombie sweep for the new generation.
+		triggerHarnessZombieSweep()
 	}
 	proc.start()
 	return proc

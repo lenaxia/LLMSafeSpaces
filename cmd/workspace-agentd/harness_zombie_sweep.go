@@ -1,0 +1,601 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+// harness_zombie_sweep.go — #2151 lane 7 (design 0073 extension; phase-1
+// state audit finding D2): the harness-store zombie repair.
+//
+// The gap: durable part rows in the opencode harness store are written
+// when a tool starts and only settled by the tool's own end; when the
+// harness process dies mid-tool (OOM, crash, operator restart — the
+// #1342 incident class), nothing ever writes terminal state. The #1342
+// orphan sweep folds synthetic aborts into the agentd PROJECTION only
+// (sessionstate.Reseed → captureOrphanedPartsLocked) and never writes
+// back to the store, so every store reader keeps rendering the part as
+// running forever — the phantom-spinner class (transcript render, the
+// message-evidence walks, /session/:id/message pages).
+//
+// The repair: a bounded sweep that WRITES terminal state back through
+// the harness's own part-update API (PATCH /session/:sid/message/:mid/
+// part/:pid) for tool parts stuck "running" where the LIVE registry
+// proves no turn. The write lands in the harness's durable store AND
+// publishes the part-updated event, so live subscribers (agentd's SSE
+// consumer, the projection fold) see the settle too. The #1342
+// read-time repair (pkg/agent/opencode adapter.go,
+// repairOrphanedRunningTools) stays as the serving-path backstop; this
+// sweep is the durable cure (boot + generation boundaries + interval).
+//
+// Safety belts (STRICT failure semantics, the #1310 lesson — a failed
+// or ambiguous read never reads as "idle"):
+//
+//   - the live /session/status registry is read FIRST; any fetch error
+//     aborts the whole sweep (a transport failure must never
+//     manufacture a no-turn verdict).
+//   - only sessions the registry proves turnless are walked: an
+//     explicit "idle" entry, or absence from the registry (opencode
+//     reports only sessions with active turns). busy/retry/error/
+//     compacting — and any UNKNOWN vocab value (wire drift) — are
+//     conservatively live: never touched. This is deliberately
+//     stricter than the tracker's registrySaysBusy floor ("error"
+//     counts as live here) because the sweep WRITES; a skipped
+//     session costs one interval, a false abort costs a live turn.
+//   - only "running" tool parts older than zombieSweepMinAge (1h) are
+//     candidates — a turn that started after the registry read cannot
+//     own an hour-old running part, so the check-then-write race has
+//     no live-turn victim.
+//   - every candidate is re-read (its owning message) immediately
+//     before the write; the write body is built from the FRESH read,
+//     and a part that already reached terminal state is left alone.
+//
+// Bounds: per-session page budget (zombieSweepPageBudget), per-sweep
+// write budget (zombieSweepWriteBudget), a whole-sweep deadline, and
+// one sweep per wake — boot, every harness generation boundary (that
+// is when zombies are born), and the zombieSweepInterval ticker —
+// together holding #2151's "zombies repaired at boot + ≤24h" contract
+// with a 4x margin.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"go.uber.org/zap"
+
+	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
+)
+
+const (
+	// zombieSweepMinAge is the age belt under the registry cross-check:
+	// running tool parts younger than this are never touched, however
+	// idle the session looks. Long tools legitimately run tens of
+	// minutes (the #1342 incident's 30m+ bash legs); one hour is past
+	// that class while still holding the ≤24h repair contract.
+	zombieSweepMinAge = time.Hour
+
+	// zombieSweepInterval is the steady-state cadence (the ≤24h repair
+	// contract's margin: a zombie born mid-interval is repaired within
+	// one interval plus the boot/generation triggers).
+	zombieSweepInterval = 6 * time.Hour
+
+	// zombieSweepPageSize / zombieSweepPageBudget bound one session's
+	// walk: pages of 50 messages (the presence recount's discipline),
+	// at most 100 pages — 5000 messages per session per sweep. Budget
+	// exhaustion is loud and leaves the deep tail to the read-time
+	// repair (bounded by design, never a wedge).
+	zombieSweepPageSize   = 50
+	zombieSweepPageBudget = 100
+
+	// zombieSweepSweepBudget bounds one whole sweep (the walk is many
+	// bounded localhost calls; a wedged harness must not pin the loop).
+	zombieSweepSweepBudget = 10 * time.Minute
+
+	// zombieSweepBodyCap caps one decoded page (the presence recount's
+	// 8 MiB posture — a page of 50 messages with tool output fits; a
+	// runaway upstream stays bounded).
+	zombieSweepBodyCap = 8 << 20
+
+	// zombieSweepSessionListStart / zombieSweepSessionListCap bound the
+	// session enumeration: the list starts at 500 rows and doubles
+	// until a partial page proves completeness, never past the cap (a
+	// store past 10k sessions in one workspace is already an anomaly —
+	// the cap is loud, and the surplus sessions ride the next interval).
+	zombieSweepSessionListStart = 500
+	zombieSweepSessionListCap   = 10000
+)
+
+// Test seams (vars, not consts — the clock.go discipline: production
+// values pinned by TestZombieSweepProductionBounds, tests shrink them
+// and restore on cleanup):
+
+// zombieSweepWriteBudget bounds the writes one sweep performs; with it
+// spent the sweep finishes early and the next wake continues.
+var zombieSweepWriteBudget = 250
+
+// zombieSweepTriggerDebounce floors the gap between generation-
+// triggered sweeps — a crashlooping harness (restart, crash, restart)
+// must not turn the trigger into a sweep storm.
+var zombieSweepTriggerDebounce = time.Minute
+
+// zombieSweepMetrics is the wiring-layer export (the sessionstate
+// prometheus convention: package-owned promauto, no registry plumbing).
+var zombieSweepMetrics = struct {
+	runs  *prometheus.CounterVec
+	parts *prometheus.CounterVec
+}{
+	runs: promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "llmsafespaces_harness_zombie_sweeps_total",
+		Help: "Harness-store zombie sweeps by wake reason (boot|generation|interval) and reachability outcome (ok|registry_unread|list_failed).",
+	}, []string{"reason", "outcome"}),
+	parts: promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "llmsafespaces_harness_zombie_parts_total",
+		Help: "Harness-store running tool parts by sweep disposition: settled (terminal state written back), reread_conflict (already terminal at re-read), patch_failed (write refused), young (under the age belt).",
+	}, []string{"disposition"}),
+}
+
+// zombieSweepTrigger is the generation-boundary wake channel (buffered
+// one: a trigger while a sweep runs coalesces into the next wake).
+var zombieSweepTrigger = make(chan struct{}, 1)
+
+// triggerHarnessZombieSweep requests a sweep soon (harness generation
+// boundary — every opencode (re)start is when zombies are born).
+// Non-blocking: the loop is either sleeping (signal lands), sweeping
+// (the pending signal re-arms one more sweep), or gone.
+func triggerHarnessZombieSweep() {
+	select {
+	case zombieSweepTrigger <- struct{}{}:
+	default:
+	}
+}
+
+// harnessZombieSweeper is the store-side zombie repair.
+type harnessZombieSweeper struct {
+	client *OpenCodeClient
+	// now is the clock seam (agentdNow in production; the #1532 class —
+	// no real-clock reads inside testable logic).
+	now func() time.Time
+}
+
+// zombieSweepStats is one sweep's outcome (logged + counted).
+type zombieSweepStats struct {
+	sessionsWalked  int
+	candidates      int
+	settled         int
+	rereadConflicts int
+	patchFailed     int
+	young           int
+}
+
+// reachedTurnlessVerdict is the WRITE-path live-registry vocabulary:
+// true only when the registry PROVES no turn runs for the session —
+// an explicit "idle" entry, or absence (opencode's /session/status
+// reports only sessions with active turns). busy/retry/error/
+// compacting are live activity; any other value is wire drift and
+// conservatively live. Stricter than the tracker's registrySaysBusy
+// floor on "error" and unknown values on purpose: this path writes.
+func reachedTurnlessVerdict(known bool, status string) bool {
+	if !known {
+		return true // absent from the registry — no active turn
+	}
+	return status == "idle"
+}
+
+// startHarnessZombieSweeper runs the zombie repair loop: one boot pass
+// (retried until opencode answers, the reseed ladder's cadence), then
+// wakes on the interval ticker and the generation trigger. Both
+// topologies wire it (single-container main.go, sidecar_mode.go) — it
+// depends only on the OpenCodeClient, not on the projection.
+func startHarnessZombieSweeper(ctx context.Context, client *OpenCodeClient) {
+	if client == nil {
+		return
+	}
+	s := &harnessZombieSweeper{client: client, now: agentdNow}
+	go s.loop(ctx)
+}
+
+// loop is the wake machine: sweep (retrying while opencode is
+// unreachable), then wait for the next wake — interval tick,
+// generation trigger (debounced), or shutdown.
+func (s *harnessZombieSweeper) loop(ctx context.Context) {
+	reason := "boot"
+	lastSweep := s.now()
+	for ctx.Err() == nil {
+		s.sweepUntilReachable(ctx, reason)
+		lastSweep = s.now()
+		reason = "interval"
+		tick, stop := agentdNewTicker(zombieSweepInterval)
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				stop()
+				return
+			case <-tick:
+				break wait
+			case <-zombieSweepTrigger:
+				// Debounce: a crashlooping harness fires a trigger per
+				// restart; one sweep per debounce window is enough. The
+				// wake is HELD for the remainder (not dropped) — a
+				// restart landing just after a sweep still gets its
+				// repair, only later.
+				if d := zombieSweepTriggerDebounce - s.now().Sub(lastSweep); d > 0 {
+					timer := time.NewTimer(d)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						stop()
+						return
+					case <-timer.C:
+					}
+				}
+				reason = "generation"
+				break wait
+			}
+		}
+		stop()
+	}
+}
+
+// sweepUntilReachable runs sweeps with the reseed-ladder backoff until
+// one reaches the harness (session list + registry answered); a sweep
+// aborted by an unreadable registry retries shortly instead of waiting
+// a full interval — a generation trigger that fired while the harness
+// was still booting must not be lost.
+func (s *harnessZombieSweeper) sweepUntilReachable(ctx context.Context, reason string) {
+	backoff := 500 * time.Millisecond
+	const maxBackoff = 15 * time.Second
+	for ctx.Err() == nil {
+		if s.sweepOnce(ctx, reason) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff*2 > maxBackoff {
+			backoff = maxBackoff
+		} else {
+			backoff *= 2
+		}
+	}
+}
+
+// sweepOnce runs one bounded sweep. Returns false when the harness was
+// unreachable (registry unread or session list failed) — the caller's
+// retry posture. Every other failure is per-session/per-part, logged
+// and counted; the sweep completes.
+func (s *harnessZombieSweeper) sweepOnce(ctx context.Context, reason string) bool {
+	sweepCtx, cancel := context.WithTimeout(ctx, zombieSweepSweepBudget)
+	defer cancel()
+
+	now := s.now()
+
+	// STRICT order: the registry is read BEFORE anything else — a
+	// transport failure is an ABORT, never an idle verdict.
+	registry, err := s.client.GetSessionStatuses(sweepCtx)
+	if err != nil {
+		zombieSweepMetrics.runs.WithLabelValues(reason, "registry_unread").Inc()
+		log.Warn("zombie sweep: live registry unread — sweep aborted (never repair on an ambiguous registry)",
+			zap.Error(err))
+		return false
+	}
+	sessions, err := s.listAllSessions(sweepCtx)
+	if err != nil {
+		zombieSweepMetrics.runs.WithLabelValues(reason, "list_failed").Inc()
+		log.Warn("zombie sweep: session list unread — sweep aborted", zap.Error(err))
+		return false
+	}
+
+	stats := zombieSweepStats{}
+	for i := range sessions {
+		if sweepCtx.Err() != nil {
+			break
+		}
+		sid := sessions[i].ID
+		status, known := registry[sid]
+		if !reachedTurnlessVerdict(known, status) {
+			continue // live-turn vocabulary — never touch this session's parts
+		}
+		s.sweepSession(sweepCtx, sid, now, &stats)
+	}
+	zombieSweepMetrics.runs.WithLabelValues(reason, "ok").Inc()
+	log.Info("zombie sweep complete",
+		zap.String("reason", reason),
+		zap.Int("sessions_walked", stats.sessionsWalked),
+		zap.Int("candidates", stats.candidates),
+		zap.Int("settled", stats.settled),
+		zap.Int("reread_conflicts", stats.rereadConflicts),
+		zap.Int("patch_failed", stats.patchFailed),
+		zap.Int("young", stats.young),
+	)
+	return true
+}
+
+// listAllSessions enumerates EVERY session in the harness's store. The
+// GET /session default page is 100 rows and the cap is SILENT (no
+// cursor, no total) — the live #2151 audit found the zombie backlog
+// concentrated in OLD sessions, which the most-recently-updated sort
+// pushes past the default page. The enumeration grows the limit until
+// a partial page proves completeness (a full page means the list was
+// truncated, so a bigger limit is fetched — each retry subsumes the
+// previous). Bounded by zombieSweepSessionListCap.
+func (s *harnessZombieSweeper) listAllSessions(ctx context.Context) ([]agentd.SessionInfo, error) {
+	limit := zombieSweepSessionListStart
+	for {
+		resp, err := s.client.doRequest(ctx, "/session?limit="+strconv.Itoa(limit))
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("GET /session: status %d", resp.StatusCode)
+		}
+		var sessions []struct {
+			ID string `json:"id"`
+		}
+		decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &sessions)
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return nil, fmt.Errorf("GET /session: decode: %w", decodeErr)
+		}
+		if len(sessions) < limit || limit >= zombieSweepSessionListCap {
+			if len(sessions) == limit {
+				log.Warn("zombie sweep: session list hit the enumeration cap — surplus sessions ride the next interval",
+					zap.Int("count", len(sessions)), zap.Int("cap", zombieSweepSessionListCap))
+			}
+			out := make([]agentd.SessionInfo, len(sessions))
+			for i := range sessions {
+				out[i] = agentd.SessionInfo{ID: sessions[i].ID}
+			}
+			return out, nil
+		}
+		limit *= 2
+	}
+}
+
+// sweepSession walks one turnless session's transcript pages and
+// settles every aged running tool part it finds.
+func (s *harnessZombieSweeper) sweepSession(ctx context.Context, sessionID string, now time.Time, stats *zombieSweepStats) {
+	stats.sessionsWalked++
+	cursor := ""
+	for page := 0; page < zombieSweepPageBudget; page++ {
+		if ctx.Err() != nil {
+			return
+		}
+		path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(zombieSweepPageSize)
+		if cursor != "" {
+			path += "&before=" + url.QueryEscape(cursor)
+		}
+		resp, err := s.client.doRequest(ctx, path)
+		if err != nil {
+			log.Debug("zombie sweep: session page fetch failed — session skipped (next sweep retries)",
+				zap.String("sessionID", sessionID), zap.Error(err))
+			return
+		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			log.Debug("zombie sweep: session page fetch refused — session skipped",
+				zap.String("sessionID", sessionID), zap.Int("status", resp.StatusCode))
+			return
+		}
+		var msgs []zombieSweepMessage
+		decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &msgs)
+		next := resp.Header.Get("X-Next-Cursor")
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			log.Warn("zombie sweep: session page decode failed — session skipped (next sweep retries)",
+				zap.String("sessionID", sessionID), zap.Error(decodeErr))
+			return
+		}
+		if len(msgs) == 0 {
+			return
+		}
+		for mi := range msgs {
+			for pi := range msgs[mi].Parts {
+				p := &msgs[mi].Parts[pi]
+				if p.Type != "tool" || p.State == nil || p.State.Status != "running" {
+					continue
+				}
+				if p.ID == "" || p.MessageID == "" {
+					continue // wire drift — unaddressable, leave to the read-time repair
+				}
+				if now.Sub(unixMilli(p.State.Time.Start)) < zombieSweepMinAge {
+					stats.young++
+					zombieSweepMetrics.parts.WithLabelValues("young").Inc()
+					continue
+				}
+				stats.candidates++
+				if stats.settled+stats.patchFailed+stats.rereadConflicts >= zombieSweepWriteBudget {
+					log.Warn("zombie sweep: write budget spent — sweep finishing early",
+						zap.String("sessionID", sessionID))
+					return
+				}
+				s.settlePart(ctx, sessionID, p, now, stats)
+			}
+		}
+		if next == "" {
+			return
+		}
+		cursor = next
+	}
+	log.Warn("zombie sweep: page budget exhausted — deep tail left to the read-time repair (bounded by design)",
+		zap.String("sessionID", sessionID))
+}
+
+// settlePart re-reads the candidate's owning message and writes the
+// terminal state through the harness's own part-update API. The re-read
+// closes the stale-snapshot race: the write body is built from the
+// FRESH part, and a part that already reached terminal state (or went
+// young) is left untouched.
+func (s *harnessZombieSweeper) settlePart(ctx context.Context, sessionID string, cand *zombieSweepPart, now time.Time, stats *zombieSweepStats) {
+	fresh, ok, err := s.readPart(ctx, sessionID, cand.MessageID, cand.ID)
+	if err != nil {
+		log.Debug("zombie sweep: candidate re-read failed — part untouched (indeterminate)",
+			zap.String("sessionID", sessionID), zap.String("partID", cand.ID), zap.Error(err))
+		return
+	}
+	if !ok {
+		// The part vanished (message trimmed/reverted) — nothing to
+		// settle, not a failure.
+		return
+	}
+	if fresh.State == nil || fresh.State.Status != "running" {
+		stats.rereadConflicts++
+		zombieSweepMetrics.parts.WithLabelValues("reread_conflict").Inc()
+		return
+	}
+	if now.Sub(unixMilli(fresh.State.Time.Start)) < zombieSweepMinAge {
+		stats.young++
+		zombieSweepMetrics.parts.WithLabelValues("young").Inc()
+		return
+	}
+	body, err := terminalPartBody(sessionID, fresh, now)
+	if err != nil {
+		log.Warn("zombie sweep: terminal body build failed — part untouched",
+			zap.String("sessionID", sessionID), zap.String("partID", cand.ID), zap.Error(err))
+		return
+	}
+	if err := s.client.PatchSessionPart(ctx, sessionID, fresh.MessageID, fresh.ID, body); err != nil {
+		stats.patchFailed++
+		zombieSweepMetrics.parts.WithLabelValues("patch_failed").Inc()
+		log.Warn("zombie sweep: terminal write refused — part stays running (next sweep retries)",
+			zap.String("sessionID", sessionID), zap.String("partID", fresh.ID), zap.Error(err))
+		return
+	}
+	stats.settled++
+	zombieSweepMetrics.parts.WithLabelValues("settled").Inc()
+	log.Info("zombie sweep: settled stuck-running tool part",
+		zap.String("sessionID", sessionID),
+		zap.String("messageID", fresh.MessageID),
+		zap.String("partID", fresh.ID),
+		zap.String("tool", fresh.Tool),
+	)
+}
+
+// readPart fetches one message by ID and returns the part by ID.
+func (s *harnessZombieSweeper) readPart(ctx context.Context, sessionID, messageID, partID string) (*zombieSweepPart, bool, error) {
+	resp, err := s.client.doRequest(ctx, "/session/"+sessionID+"/message/"+messageID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, false, fmt.Errorf("GET /session/%s/message/%s returned %d: %s",
+			sessionID, messageID, resp.StatusCode, string(b))
+	}
+	var msg zombieSweepMessage
+	if err := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &msg); err != nil {
+		return nil, false, fmt.Errorf("GET /session/%s/message/%s: decode: %w", sessionID, messageID, err)
+	}
+	for i := range msg.Parts {
+		if msg.Parts[i].ID == partID {
+			return &msg.Parts[i], true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// terminalPartBody builds the PATCH body: the fresh part with the tool
+// state closed as error/`ToolAbortReasonHarnessRestart` (the same
+// reason the #1342 projection sweep and the adapter's read-time repair
+// use — one vocabulary across the three repair surfaces). Input and
+// metadata are preserved verbatim (partial output is honest history);
+// the running state's title is dropped (not a member of the error
+// state's wire schema). The path's sessionID is authoritative for the
+// body envelope (never a drifted wire field).
+func terminalPartBody(sessionID string, fresh *zombieSweepPart, now time.Time) ([]byte, error) {
+	state := terminalToolState{
+		Status:   "error",
+		Input:    fresh.State.Input,
+		Metadata: fresh.State.Metadata,
+		Error:    session.ToolAbortReasonHarnessRestart,
+	}
+	state.Time.Start = fresh.State.Time.Start
+	state.Time.End = now.UnixMilli()
+	if len(state.Input) == 0 {
+		state.Input = json.RawMessage("{}")
+	}
+	part := zombiePartPatch{
+		ID:        fresh.ID,
+		SessionID: sessionID,
+		MessageID: fresh.MessageID,
+		Type:      fresh.Type,
+		CallID:    fresh.CallID,
+		Tool:      fresh.Tool,
+		State:     state,
+	}
+	return json.Marshal(part)
+}
+
+// unixMilli converts an epoch-milliseconds stamp (the opencode wire
+// time vocabulary) to a time.Time; 0 decodes to the zero time (the
+// young check then skips the part — the safe direction).
+func unixMilli(ms int64) time.Time {
+	if ms <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
+// zombieSweepMessage is the minimal decode of one transcript item
+// (the presence recount's discipline: decode only the fields the walk
+// needs, never the full payload). The single-message endpoint shares
+// the envelope shape.
+type zombieSweepMessage struct {
+	Parts []zombieSweepPart `json:"parts"`
+}
+
+// zombieSweepPart is the minimal decode of one part.
+type zombieSweepPart struct {
+	Type      string                `json:"type"`
+	ID        string                `json:"id"`
+	SessionID string                `json:"sessionID"`
+	MessageID string                `json:"messageID"`
+	CallID    string                `json:"callID"`
+	Tool      string                `json:"tool"`
+	State     *zombieSweepToolState `json:"state"`
+}
+
+// zombieSweepToolState is the minimal decode of a tool part's state.
+type zombieSweepToolState struct {
+	Status   string          `json:"status"`
+	Input    json.RawMessage `json:"input"`
+	Metadata json.RawMessage `json:"metadata"`
+	Time     struct {
+		Start int64 `json:"start"`
+		End   int64 `json:"end"`
+	} `json:"time"`
+}
+
+// zombiePartPatch is the PATCH /part write body (the harness's Part
+// wire schema — required envelope fields carried from the fresh read).
+type zombiePartPatch struct {
+	ID        string            `json:"id"`
+	SessionID string            `json:"sessionID"`
+	MessageID string            `json:"messageID"`
+	Type      string            `json:"type"`
+	CallID    string            `json:"callID,omitempty"`
+	Tool      string            `json:"tool,omitempty"`
+	State     terminalToolState `json:"state"`
+}
+
+// terminalToolState is the error-state member of the tool state union.
+type terminalToolState struct {
+	Status   string          `json:"status"`
+	Input    json.RawMessage `json:"input"`
+	Metadata json.RawMessage `json:"metadata,omitempty"`
+	Error    string          `json:"error"`
+	Time     struct {
+		Start int64 `json:"start"`
+		End   int64 `json:"end"`
+	} `json:"time"`
+}

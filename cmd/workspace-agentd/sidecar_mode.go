@@ -262,6 +262,10 @@ func runSidecarCommand(_ []string) int {
 	supervisorStatus := &supervisorStatusStore{}
 	applySidecarStatusMirrors(&deps, supervisorStatus)
 
+	// #2151 lane 7: the harness-store zombie repair (both topologies —
+	// the sidecar talks to the harness through the same agent-addr
+	// seam): boot pass, generation boundaries, interval wake.
+	startHarnessZombieSweeper(bgCtx, client)
 	if sidecarAuthority != nil {
 		startStateAuthorityReseed(bgCtx, sidecarAuthority, sessionstate.ReseedReasonBoot)
 		// #1311: sidecar mode previously ran NO watchdog — no stall
@@ -298,6 +302,9 @@ func runSidecarCommand(_ []string) int {
 			if sidecarAuthority != nil {
 				go startStateAuthorityReseed(bgCtx, sidecarAuthority, sessionstate.ReseedReasonGenerationChange)
 			}
+			// #2151 lane 7: a harness restart is when store zombies
+			// are born — request a sweep for the new generation.
+			triggerHarnessZombieSweep()
 			// #1632 r1: an agent generation boundary re-arms the
 			// unhealthy-episode clock — a restarted child (operator
 			// restart, crash recovery, kubelet container restart) must
