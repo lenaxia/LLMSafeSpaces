@@ -401,12 +401,24 @@ type Health struct {
 // boardEventChannelStaleAfter, or never folded (#2118 AC4: the
 // claim-scoped comparison; pre-fix any session's fold anywhere cleared
 // every claim's stall signal). LastFoldAgeSeconds renders the age of
-// the FRESHEST claim fold (never-folded ⇒ the zero-time age —
-// deliberately enormous, the honest "never").
+// the FRESHEST claim fold; a perimeter with ZERO recorded folds —
+// never folded, or folded so long ago the 8192-entry FIFO evicted the
+// key — renders null + NeverFolded=true instead (#2151 D3: the
+// honest "no evidence"; time.Since(zero-Time) saturates to maxDuration
+// and painted the line 9.22e9 — a fabricated 292-year age is never the
+// answer).
 type HealthEventChannel struct {
-	LastFoldAgeSeconds float64 `json:"last_fold_age_seconds"`
-	ClaimsActive       int     `json:"claims_active"`
-	Degraded           bool    `json:"degraded"`
+	// LastFoldAgeSeconds is nil (JSON null) exactly when NeverFolded is
+	// true — the two fields are one render contract, never set apart.
+	LastFoldAgeSeconds *float64 `json:"last_fold_age_seconds"`
+	// NeverFolded reports the zero-fold perimeter: no claim in it has
+	// any recorded fold (the distinct state separating "no evidence"
+	// from "old evidence" — the steady-state quiet board, the
+	// restart-lossy first pass, and the FIFO-evicted key all answer
+	// here, and the verdict layer may split on it later).
+	NeverFolded  bool `json:"never_folded"`
+	ClaimsActive int  `json:"claims_active"`
+	Degraded     bool `json:"degraded"`
 	// StaleClaims counts live claims whose channel has not folded a
 	// turn-end within boardEventChannelStaleAfter, or ever (#2118
 	// AC4). Degraded is exactly StaleClaims > 0.

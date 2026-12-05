@@ -999,7 +999,7 @@ func resolveCallerSession(ctx context.Context, password, injectedSession string)
 		if busy, err := client.GetSessionStatuses(ctx); err == nil {
 			var busyIDs []string
 			for id, st := range busy {
-				if st == "busy" || st == "retry" {
+				if sessionStatusSaysBusy(st) {
 					busyIDs = append(busyIDs, id)
 				}
 			}
@@ -1494,8 +1494,12 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			IDDeprecated: mIDDegraded,
 			Title:        s.Title,
 			Agent:        s.Agent,
-			Busy:         busy[s.ID] == "busy" || busy[s.ID] == "retry",
-			Archived:     archivedSet[s.ID],
+			// The lane-6 table (session_status_vocab.go): the ONE
+			// raw-status busy vocabulary — statusz's floor and the
+			// presence row answer the same (D9: error/compacting are
+			// pre-idle turn activity, never a fabricated turn-end).
+			Busy:     sessionStatusSaysBusy(busy[s.ID]),
+			Archived: archivedSet[s.ID],
 		}
 		if s.Time.Created > 0 {
 			created := time.UnixMilli(s.Time.Created)
@@ -1626,11 +1630,13 @@ func resolveSingleBusySession(ctx context.Context, client *opencode.Client) (str
 	if err != nil {
 		return "", fmt.Errorf("failed to read session statuses: %w", err)
 	}
-	// retry-as-busy, matching mcpSendMessage/session_metadata: a session
-	// in backoff is definitionally running.
+	// The busy resolution reads the lane-6 table
+	// (session_status_vocab.go): a session in backoff, teardown, or
+	// compaction is definitionally still running — the same answer
+	// session_metadata and the statusz floor give.
 	var busyIDs []string
 	for id, st := range busy {
-		if st == "busy" || st == "retry" {
+		if sessionStatusSaysBusy(st) {
 			busyIDs = append(busyIDs, id)
 		}
 	}
@@ -1958,13 +1964,13 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 
 	// Advisory label only (TOCTOU: the status may flip between read and
 	// POST) — delivery correctness never depends on it; the POST itself
-	// queues server-side either way. "retry" targets (backing off after
-	// stream errors) behave like busy: the POST waits for the retrying
-	// turn to settle — same reporting bucket, matching how the rest of
-	// the codebase treats retry-as-busy.
+	// queues server-side either way. Live-turn targets (the lane-6
+	// table: backoff, teardown, and compaction are all a running turn)
+	// behave like busy: the POST waits for the in-flight turn to
+	// settle — same reporting bucket, the same answer every agentd
+	// surface gives.
 	status := "delivering"
-	switch busy[sessionID] {
-	case "busy", "retry":
+	if sessionStatusSaysBusy(busy[sessionID]) {
 		status = "delivering_after_current_turn"
 	}
 

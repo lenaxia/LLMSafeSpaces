@@ -237,8 +237,10 @@ func runPiPresencePublisher(ctx context.Context, poller *harnessStatusPoller) {
 }
 
 // piPresenceTickOnce publishes one pi snapshot: every session the
-// statusz parity state knows (busy → mid_turn, else idle; the busy age
-// anchors the state clock). Rows ride the SAME publication cadence as
+// statusz parity state knows, mapped by the lane-6 table
+// (session_status_vocab.go) — live-turn statuses (busy, retry, error,
+// compacting) publish mid_turn, everything else idle; the busy age
+// anchors the state clock. Rows ride the SAME publication cadence as
 // the beat (one POST — pi rows are diagnostic; no per-message traffic,
 // the #1906 ruling).
 func piPresenceTickOnce(ctx context.Context, poller *harnessStatusPoller, sink *platformPresenceSink) {
@@ -257,7 +259,10 @@ func piPresenceTickOnce(ctx context.Context, poller *harnessStatusPoller, sink *
 			StateSince: now,
 			Harness:    "pi",
 		}
-		if s.Status == "busy" {
+		// The lane-6 table is the ONE raw-status vocabulary: the pi row
+		// answers mid_turn exactly when the statusz floor and MCP busy
+		// answer busy (D9 — one answer per status value per surface).
+		if sessionStatusSaysBusy(s.Status) {
 			row.State = sessionstate.PresenceStateMidTurn
 			started := now.Add(-time.Duration(snap.BusyAges[s.ID]) * time.Second)
 			row.TurnStartedAt = &started
