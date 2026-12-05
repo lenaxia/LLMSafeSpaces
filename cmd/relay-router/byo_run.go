@@ -44,18 +44,28 @@ type byoRunConfig struct {
 	maxRespBytes   int64
 	informerResync time.Duration
 
-	// agedArgRecentToolCalls (#1949/#2141): aged-arg v3 restructure
+	// agedArgRecentToolCalls (#1949/#2141): aged-arg restructure
 	// window — the last N tool calls (any tool) stay in verbatim
-	// tool-call form; older tool usage is restructured into markdown
-	// bullets (params + results visible — LOSSLESS) before forwarding.
-	// Default 2 (#2141): with zero real tool_calls in context glm-5.3
-	// pattern-continues the bullet format as fabricated text (window 0
-	// was the emission-starvation defect; replay: 0/9 fabricated at
-	// window 2 vs 2/3 at window 0, clean even with poisoned history).
-	// Negative disables the transform entirely (kill switch).
-	// Chart-owned (helm llm-relay-router template) — out-of-band kubectl
-	// env drift is the #2141 incident class. Threshold-teachable.
+	// tool-call form; older tool usage is restructured before
+	// forwarding. Default 2 (#2141): with zero real tool_calls in
+	// context glm-5.3 pattern-continues the bullet format as
+	// fabricated text (window 0 was the emission-starvation defect;
+	// replay: 0/9 fabricated at window 2 vs 2/3 at window 0, clean
+	// even with poisoned history). Negative disables the transform
+	// entirely (kill switch). Chart-owned (helm llm-relay-router
+	// template) — out-of-band kubectl env drift is the #2141 incident
+	// class. Threshold-teachable.
 	agedArgRecentToolCalls int
+	// v4 (#2141 follow-up — window 2 is necessary, not sufficient):
+	// render voice (user|legacy|sentinel; default user — user-role
+	// tool logs the model does not pattern-continue as its own
+	// output), result/args head caps (chars; <0 uncapped), and the
+	// fabricated-transcript scrub. All chart-owned, all pure
+	// functions of the message bytes (cache-deterministic).
+	agedArgRenderVoice     string
+	agedArgResultHeadChars int
+	agedArgArgsHeadChars   int
+	agedArgScrubFabricated bool
 }
 
 func loadByoRunConfig() byoRunConfig {
@@ -71,6 +81,10 @@ func loadByoRunConfig() byoRunConfig {
 		maxRespBytes:           int64(getEnvInt("BYO_MAX_RESP_BYTES", byoDefaultMaxRespBytes)),
 		informerResync:         getEnvDuration("BYO_INFORMER_RESYNC", 5*time.Minute),
 		agedArgRecentToolCalls: getEnvInt("BYO_AGED_ARG_RECENT_TOOL_CALLS", agedArgDefaultWins),
+		agedArgRenderVoice:     getEnv("BYO_AGED_ARG_RENDER_VOICE", agedArgDefaultVoice),
+		agedArgResultHeadChars: getEnvInt("BYO_AGED_ARG_RESULT_HEAD_CHARS", agedArgDefaultResultCap),
+		agedArgArgsHeadChars:   getEnvInt("BYO_AGED_ARG_ARGS_HEAD_CHARS", agedArgDefaultArgsCap),
+		agedArgScrubFabricated: getEnvBool("BYO_AGED_ARG_SCRUB_FABRICATED", agedArgDefaultScrub),
 	}
 }
 
@@ -265,7 +279,8 @@ func buildBYOServer(cfg byoRunConfig, keys *byoKeyManager, cacheStore *byoEnvelo
 		redactor: redactor,
 		client:   client,
 		metrics:  metrics,
-		agedArgs: newAgedArgCompactorWindow(cfg.agedArgRecentToolCalls),
+		agedArgs: newAgedArgCompactorFull(cfg.agedArgRecentToolCalls, cfg.agedArgRenderVoice,
+			cfg.agedArgResultHeadChars, cfg.agedArgArgsHeadChars, cfg.agedArgScrubFabricated),
 	}, nil
 }
 

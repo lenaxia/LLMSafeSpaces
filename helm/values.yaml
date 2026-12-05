@@ -1971,6 +1971,16 @@ relayOnlyKeyDelivery:
     # restructure); 0 = restructure-everything (the #2141 poison shape
     # — explicit operator choice only, never a default).
     agedArgRecentToolCalls: 2
+    # #2141 v4: render voice (user|legacy|sentinel), rendered head caps
+    # in chars (-1 uncapped), fabrication scrub. See agedarg.go's v4
+    # header for the fleet evidence (window 2 live: 20 sessions / 58
+    # fabricated parts in 19h across 5 workspaces — bullet mass +
+    # context scale + self-authored exemplars, not just exemplar
+    # starvation).
+    agedArgRenderVoice: user
+    agedArgResultHeadChars: 480
+    agedArgArgsHeadChars: 640
+    agedArgScrubFabricated: true
     resources: {}
   # US-72.4 (design 0058 §4.5): the API-side batch builder rides the
   # same flag (an env on the api deployment). api.enabled=false is the
