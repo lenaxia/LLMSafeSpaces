@@ -83,6 +83,41 @@ type sessionRecord struct {
 	// again is the definitive alive signal; a new turn re-marks busy
 	// through status events).
 	foldedDead bool
+	// --- Design 0073 lane 1: the presence fold's per-session state ----
+	// (presence.go owns the semantics; these are the projections.)
+	//
+	// PresenceState/PresenceStateSince track the DERIVED published state
+	// (mid_turn | suspended_ask | idle | dead | unknown) and when it
+	// began — the transition detector (accountPresenceLocked) updates
+	// both on every applied event.
+	PresenceState      PresenceState
+	PresenceStateSince time.Time
+	// presenceBusyLast/presenceAskOpenLast are the transition detector's
+	// memory: the busy and ask-open booleans as the last accounting pass
+	// saw them (turn boundaries and ask-resolution cycles derive from
+	// their edges).
+	presenceBusyLast    bool
+	presenceAskOpenLast bool
+	// presenceRederive is the boot rule's flag (§3.4): the row publishes
+	// unknown until the ordinals re-derive from the durable harness
+	// event table (the publisher pass clears it).
+	presenceRederive bool
+	// reactionSeq is the per-session monotonic count of TOOL-part events
+	// (#2130's reaction class) — incremented ONLY at the harness-event
+	// boundary (applyHarnessEventLocked), anchored on the durable
+	// harness event log (re-derived at reseed via PresenceRederiver).
+	reactionSeq int64
+	// turnSeq is the per-session monotonic turn count (busy-to-idle
+	// edges observed by the fold).
+	turnSeq int64
+	// lastFrameAt is the fold's own activity clock (advisory — the
+	// #2047 context + the FrameSilenceBound input): the last
+	// worker-activity event (message/part) fold time.
+	lastFrameAt time.Time
+	// askEpisodes counts COMPLETED ask-resolution cycles (§3.3 F2 — the
+	// ask-episode budget's input; askSince anchors the current episode).
+	askEpisodes int
+	askSince    time.Time
 }
 
 func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
@@ -265,6 +300,12 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 			rec.status = abiv1.SessionStatus_SESSION_STATUS_ERROR
 		}
 	}
+	// Design 0073 lane 1: the presence fold's transition accounting —
+	// ONE call under the same a.mu hold, after the event is fully
+	// folded (state transitions, turn boundaries, ask-resolution
+	// cycles). Cheap field arithmetic only; no seam calls under the
+	// lock.
+	a.accountPresenceLocked(sid, rec)
 }
 
 // DeclaredTimeoutReason is the synthetic terminal-state error folded

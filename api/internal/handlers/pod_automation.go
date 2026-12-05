@@ -56,6 +56,10 @@ type PodAutomationHandler struct {
 	// *board.Service, widened to the manager projection the REST adapter
 	// uses — the seam's manager routes speak it with pod identity).
 	boardMgr boardManager
+	// presence is the design-0073 lane-1 presence store (the ground-truth
+	// publisher's landing surface — BoardPresencePublish upserts through
+	// it; installed via SetPresenceStore beside the board service).
+	presence *board.PresenceStore
 }
 
 // NewPodAutomationHandlerFromClientset is the production constructor

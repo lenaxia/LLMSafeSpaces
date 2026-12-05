@@ -278,6 +278,11 @@ func main() {
 		// ledger funnel, promotion stall; wake failures escalate via
 		// alerts). Cadence: half the 30s lease-convergence bound.
 		go runSessionStateWatchdog(bgCtx, os.Getenv("WORKSPACE_ID"), stateAuthority, sessionstate.ReconcileCadence)
+		// Design 0073 lane 1: the presence publisher loop (flag-gated —
+		// default OFF; the sink was injected at construction only when
+		// the flag resolved on, so a flag-off boot starts nothing and
+		// publishes nothing, byte-identical to pre-0073).
+		startBoardPresencePublisher(bgCtx, stateAuthority)
 	}
 
 	// Session idle-subscriptions v1 (design/0071): the fully-wired

@@ -1,0 +1,412 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package sessionstate
+
+// presence_loop.go — design 0073 §3.3 (lane 1): the publisher loop's
+// cadence and passes. ONE goroutine (RunPresencePublisher — started by
+// the wiring when the flag resolves ON and the sink is wired); each
+// tick runs, in order:
+//
+//  1. the forced-settle consult (§3.3 F5): mid_turn cells that are
+//     frame-silent past FrameSilenceBound AND hold no in-flight tool
+//     are cross-checked against the harness authority (the store's
+//     live-registry truth) — idle/dead = settle/reap; busy = the cell
+//     stands. Frame silence ALONE never settles (a quiet build is
+//     mid-turn truth — the 2026-10-29 class).
+//  2. the boot re-derivation (§3.4): sessions still in the unknown
+//     window re-derive their ordinals from the DURABLE harness event
+//     table (PresenceRederiver — a bounded batch per tick; the rest
+//     keep publishing unknown, the honest state).
+//  3. the publication: state TRANSITIONS since the last landing (dirty
+//     rows — O(transitions), never per-message) + every non-idle row
+//     whose last landing is older than PresenceRepublish (the
+//     re-publish IS the loop's attestation) + the one-shot dead reaps.
+//  4. the channel heartbeat every PresenceChannelEvery (the
+//     publisher's own liveness proof — §3.2).
+//
+// Store I/O (the consult, the recount, the sink POST) happens OUTSIDE
+// a.mu; every mutation folds back under it. A nil PresenceSink (the
+// flag-off shape) runs nothing — the loop never starts and no
+// publication exists anywhere (the kill-switch is real, pinned).
+
+import (
+	"context"
+	"time"
+
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"go.uber.org/zap"
+)
+
+// PresencePassForTest drives ONE tick's passes directly (the pin
+// suites' pass driver — the cadence itself is a config knob).
+func (a *Authority) PresencePassForTest(ctx context.Context) {
+	a.presencePass(ctx)
+}
+
+// RunPresencePublisher runs the loop for the pod's lifetime. Returns
+// immediately when the lane is unwired (nil sink) — the flag-off
+// posture is byte-identical to pre-0073.
+func (a *Authority) RunPresencePublisher(ctx context.Context) {
+	if a.cfg.PresenceSink == nil {
+		return
+	}
+	tick := time.NewTicker(a.cfg.PresenceTick)
+	defer tick.Stop()
+	for {
+		a.presencePass(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// presencePass runs ONE tick's passes (forced-settle → re-derivation →
+// publication → beat). Each pass is independently bounded and
+// fail-open: a store/sink failure costs one tick (the freshness clock
+// degrades honestly in the gap — §3.6), never a wedge and never a
+// silent loop death (every failure is counted + warned).
+func (a *Authority) presencePass(ctx context.Context) {
+	if ctx.Err() != nil || a.cfg.PresenceSink == nil {
+		return // unwired lane: no pass, no publication, no panic
+	}
+	a.forcedSettlePass(ctx)
+	a.rederivePass(ctx)
+	a.publishPass(ctx)
+}
+
+// forcedSettleCandidates snapshots the §3.3 F5 predicate: mid_turn
+// cells, frame-silent past the bound, no tool in flight, re-derived
+// (a boot-unknown cell is not a settle candidate — it is a
+// measurement, not a verdict). Returns the candidates with the
+// projection seq at snapshot (the consult's staleness gate: a busy
+// re-mark folded after the snapshot is a live turn the consult never
+// saw — it survives the pass).
+func (a *Authority) forcedSettleCandidates(bound time.Duration) (cands []string, seqAtSnapshot uint64) {
+	now := a.presenceClock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seqAtSnapshot = a.seq
+	for sid, rec := range a.sessions {
+		if rec == nil || rec.PresenceState != PresenceStateMidTurn {
+			continue
+		}
+		if rec.lastFrameAt.IsZero() || now.Sub(rec.lastFrameAt) <= bound {
+			continue
+		}
+		if toolInFlight(rec) {
+			continue // a silent tool call is mid-turn truth, never settle-able
+		}
+		cands = append(cands, sid)
+	}
+	return cands, seqAtSnapshot
+}
+
+// forcedSettlePass is the §3.3 F5 arm: consult the harness authority
+// (the store's session truth — the statusz cross-check) for the
+// frame-silent candidates. The authority says idle (and its live
+// registry holds no turn) = SETTLE (the ordered publication, the
+// clearBusyFromEvidence discipline); absent = REAP (dead, one-shot);
+// busy/live = the cell STANDS. A consult failure is NO verdict (the
+// cells stay mid_turn, re-published fresh — the honest direction).
+func (a *Authority) forcedSettlePass(ctx context.Context) {
+	if a.cfg.Store == nil {
+		return
+	}
+	cands, seqAtSnapshot := a.forcedSettleCandidates(a.cfg.FrameSilenceBound)
+	if len(cands) == 0 {
+		return
+	}
+	consultCtx, cancel := context.WithTimeout(ctx, a.reconcileTimeout())
+	defer cancel()
+	seeds, err := a.cfg.Store.SessionStates(consultCtx)
+	a.mu.Lock()
+	a.presenceConsults++
+	a.mu.Unlock()
+	if err != nil {
+		// No verdict on a failed consult — retried next tick. Loud
+		// (counted), never silent, never a settle without the
+		// authority's answer (frame silence ALONE never settles).
+		a.logger.Warn("sessionstate presence: forced-settle authority consult failed — cells stand",
+			zap.Int("candidates", len(cands)), zap.Error(err))
+		return
+	}
+	for _, sid := range cands {
+		seed, inStore := seeds[sid]
+		if !inStore {
+			// The authority says the session is GONE: reap (§8.3 — the
+			// dead publication is one-shot, the record drops).
+			a.mu.Lock()
+			a.reapPresenceSessionLocked(sid, a.presenceClock())
+			a.mu.Unlock()
+			continue
+		}
+		// The live registry must hold no live turn (the #1722 settle
+		// gate: the LIST status is idle-biased — records survive the
+		// turn).
+		turnEnded := seed.Status == abiv1.SessionStatus_SESSION_STATUS_IDLE ||
+			seed.Status == abiv1.SessionStatus_SESSION_STATUS_ERROR
+		if seed.LiveBusy {
+			turnEnded = false
+		}
+		if !turnEnded {
+			continue // the cell stands — a silent turn is mid-turn truth
+		}
+		a.mu.Lock()
+		settled := a.forcedSettleSessionLocked(sid, seed.Status, seqAtSnapshot)
+		if settled {
+			a.presenceForcedSettles++
+		}
+		a.mu.Unlock()
+		if settled {
+			a.logger.Info("sessionstate presence: forced-settle folded the authority-attested idle",
+				zap.String("session", sid))
+		}
+	}
+}
+
+// forcedSettleSessionLocked folds the settle through applyLocked (the
+// ordered publication: seq-assigned, folded, fanned out — subscribers
+// converge exactly as on the harness's own idle event). Gated on the
+// candidates snapshot's seq: a busy-mark folded AFTER the consult
+// began is a live turn the consult never saw. Returns true when the
+// settle actually published (a cursor-persist drop retries next tick).
+// a.mu must be held.
+func (a *Authority) forcedSettleSessionLocked(sid string, status abiv1.SessionStatus, seqAtSnapshot uint64) bool {
+	rec, ok := a.sessions[sid]
+	if !ok || !rec.busy {
+		return false
+	}
+	if rec.lastBusySeq > seqAtSnapshot {
+		return false // a turn the consult never saw — it survives
+	}
+	seqBefore := a.seq
+	a.applyLocked(&abiv1.Event{
+		SessionId: sid,
+		Type:      abiv1.EventType_EVENT_TYPE_SESSION_STATUS,
+		Status:    status,
+	})
+	return a.seq > seqBefore
+}
+
+// reapPresenceSessionLocked removes the record and queues the ONE-SHOT
+// dead publication (§8.3). a.mu must be held.
+func (a *Authority) reapPresenceSessionLocked(sid string, at time.Time) {
+	delete(a.sessions, sid)
+	if a.presencePublishedAt != nil {
+		delete(a.presencePublishedAt, sid)
+	}
+	if a.presencePublishedState != nil {
+		delete(a.presencePublishedState, sid)
+	}
+	a.presenceDeadQueue = append(a.presenceDeadQueue, presenceDeadRow{sessionID: sid, at: at})
+}
+
+// rederivePass completes the boot rule (§3.4): sessions still publishing
+// unknown re-derive their ordinals from the DURABLE harness event table
+// (PresenceRederiver). Bounded to presenceRederiveBatch consults per
+// tick; a consult that fails or cannot prove its count leaves the
+// session unknown (retried next tick — never a floor, never a false
+// idle). The recount INCLUDES events folded since the reseed (the
+// store holds them); the counter is SET to the durable count (a
+// post-boot double-count costs one measure window, renewal-never-
+// wedge — §5's stated failure direction for a false-high ordinal).
+func (a *Authority) rederivePass(ctx context.Context) {
+	red, ok := a.cfg.Store.(PresenceRederiver)
+	if !ok || red == nil {
+		// No durable-log reader wired: the boot window stays honest
+		// (unknown) — never a fabricated re-derivation.
+		return
+	}
+	ids := a.rederiveCandidates()
+	for _, sid := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, a.reconcileTimeout())
+		toolParts, assistantMsgs, err := red.SessionEventCounts(cctx, sid)
+		cancel()
+		a.mu.Lock()
+		a.presenceConsults++
+		if err != nil {
+			a.mu.Unlock()
+			// Unproven count: the row stays unknown (the honest state),
+			// retried next tick. Loud, never a floor.
+			a.logger.Warn("sessionstate presence: boot re-derivation count unproven — row stays unknown",
+				zap.String("session", sid), zap.Error(err))
+			continue
+		}
+		rec := a.sessions[sid]
+		if rec == nil {
+			a.mu.Unlock()
+			continue
+		}
+		if toolParts > rec.reactionSeq {
+			rec.reactionSeq = toolParts
+		}
+		if assistantMsgs > rec.turnSeq {
+			rec.turnSeq = assistantMsgs
+		}
+		rec.presenceRederive = false
+		// The state derives from the fold NOW (the reseed's seed status
+		// is store truth, the projection holds it): the transition
+		// accounting settles state_since on the next fold — anchor it
+		// here so the first publication carries an honest clock.
+		rec.PresenceState = derivePresenceState(rec)
+		rec.PresenceStateSince = a.presenceClock()
+		a.presenceRederived++
+		a.mu.Unlock()
+	}
+}
+
+// rederiveCandidates snapshots the boot window's sessions (bounded).
+func (a *Authority) rederiveCandidates() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, 0, presenceRederiveBatch)
+	for sid, rec := range a.sessions {
+		if rec != nil && rec.presenceRederive {
+			out = append(out, sid)
+			if len(out) >= presenceRederiveBatch {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// publishPass lands the tick's rows: the one-shot dead reaps, the dirty
+// transitions, the due re-publishes; then the channel beat when due.
+// The snapshot happens under a.mu, the POST happens outside it (the
+// sink is HTTP — never under the fold's lock), and the bookkeeping
+// commits only on success (a failed POST leaves the rows dirty for the
+// next tick).
+func (a *Authority) publishPass(ctx context.Context) {
+	now := a.presenceClock()
+	a.mu.Lock()
+	rows, reaps, beatDue, sessionsPublished := a.publicationBatchLocked(now)
+	a.mu.Unlock()
+	if len(rows) > 0 {
+		if err := a.cfg.PresenceSink.PublishPresence(ctx, rows); err != nil {
+			a.mu.Lock()
+			a.presencePublishFails++
+			// The drained reaps re-queue ahead of anything new (the
+			// one-shot dead publications must survive a failed POST).
+			a.presenceDeadQueue = append(reaps, a.presenceDeadQueue...)
+			a.mu.Unlock()
+			a.logger.Warn("sessionstate presence: publication failed — retried next tick",
+				zap.Int("rows", len(rows)), zap.Error(err))
+			// The bookkeeping did NOT commit: dirty/due rows stay
+			// pending, the reaps stay queued. A sustained failure rate
+			// is the channel-down signal's agentd-side twin (the
+			// metrics surface).
+			return
+		}
+		a.mu.Lock()
+		a.presenceRowsPublished += int64(len(rows))
+		a.presenceDeadPublished += int64(len(reaps))
+		for _, r := range rows {
+			if r.State == PresenceStateDead {
+				continue
+			}
+			a.presenceMarkPublishedLocked(r.SessionID, r.State, now)
+		}
+		a.mu.Unlock()
+	}
+	if beatDue {
+		if err := a.cfg.PresenceSink.PublishChannel(ctx, sessionsPublished); err != nil {
+			a.mu.Lock()
+			a.presencePublishFails++
+			a.mu.Unlock()
+			a.logger.Warn("sessionstate presence: channel heartbeat failed — retried next tick", zap.Error(err))
+			return
+		}
+		a.mu.Lock()
+		a.presenceChannelBeats++
+		a.presenceLastBeat = now
+		a.mu.Unlock()
+	}
+}
+
+// publicationBatchLocked composes this tick's publication: the queued
+// dead reaps (one-shot), the dirty state transitions, the non-idle
+// rows due for their re-publish attestation, and whether the channel
+// beat is due. The reaps are DRAINED into the returned slice — the
+// caller re-queues them on a failed POST, forgets them on success.
+// a.mu must be held.
+func (a *Authority) publicationBatchLocked(now time.Time) (rows []PresenceRow, reaps []presenceDeadRow, beatDue bool, sessionsPublished int) {
+	if a.presencePublishedAt == nil {
+		a.presencePublishedAt = map[string]time.Time{}
+	}
+	if a.presencePublishedState == nil {
+		a.presencePublishedState = map[string]PresenceState{}
+	}
+	// The one-shot dead reaps first (§8.3): published once, dropped.
+	reaps = a.presenceDeadQueue
+	a.presenceDeadQueue = nil
+	for _, dead := range reaps {
+		rows = append(rows, PresenceRow{
+			SessionID:  dead.sessionID,
+			State:      PresenceStateDead,
+			StateSince: dead.at,
+			Harness:    a.cfg.PresenceHarness,
+		})
+	}
+	for sid, rec := range a.sessions {
+		if rec == nil {
+			continue
+		}
+		row := PresenceRow{
+			SessionID:   sid,
+			State:       rec.PresenceState,
+			StateSince:  rec.PresenceStateSince,
+			ReactionSeq: rec.reactionSeq,
+			TurnSeq:     rec.turnSeq,
+			AskEpisodes: rec.askEpisodes,
+			Harness:     a.cfg.PresenceHarness,
+		}
+		switch rec.PresenceState {
+		case PresenceStateMidTurn, PresenceStateSuspendedAsk:
+			if !rec.busySince.IsZero() {
+				t := rec.busySince
+				row.TurnStartedAt = &t
+			}
+		}
+		if !rec.lastFrameAt.IsZero() {
+			t := rec.lastFrameAt
+			row.LastFrameAt = &t
+		}
+		lastAt, published := a.presencePublishedAt[sid]
+		lastState := a.presencePublishedState[sid]
+		dirty := !published || lastState != rec.PresenceState
+		// The re-publish: every NON-IDLE row (mid_turn, suspended_ask,
+		// and the boot rule's unknown — all states whose truth needs the
+		// loop's ongoing attestation). Idle rows publish ONCE at the
+		// settle transition, then stop (a settle is terminal until a
+		// new turn; §8.4's staleness-stable idle).
+		due := lastAt.IsZero() || now.Sub(lastAt) >= a.cfg.PresenceRepublish
+		if dirty || (rec.PresenceState != PresenceStateIdle && due) {
+			rows = append(rows, row)
+		}
+	}
+	sessionsPublished = len(a.sessions)
+	if a.presenceLastBeat.IsZero() || now.Sub(a.presenceLastBeat) >= a.cfg.PresenceChannelEvery {
+		beatDue = true
+	}
+	return rows, reaps, beatDue, sessionsPublished
+}
+
+// presenceMarkPublishedLocked commits the bookkeeping on success only.
+// a.mu must be held.
+func (a *Authority) presenceMarkPublishedLocked(sid string, state PresenceState, at time.Time) {
+	if a.presencePublishedAt == nil {
+		a.presencePublishedAt = map[string]time.Time{}
+	}
+	if a.presencePublishedState == nil {
+		a.presencePublishedState = map[string]PresenceState{}
+	}
+	a.presencePublishedAt[sid] = at
+	a.presencePublishedState[sid] = state
+}

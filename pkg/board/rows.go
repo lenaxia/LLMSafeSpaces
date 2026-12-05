@@ -401,12 +401,24 @@ type Health struct {
 // boardEventChannelStaleAfter, or never folded (#2118 AC4: the
 // claim-scoped comparison; pre-fix any session's fold anywhere cleared
 // every claim's stall signal). LastFoldAgeSeconds renders the age of
-// the FRESHEST claim fold (never-folded ⇒ the zero-time age —
-// deliberately enormous, the honest "never").
+// the FRESHEST claim fold; a perimeter with ZERO recorded folds —
+// never folded, or folded so long ago the 8192-entry FIFO evicted the
+// key — renders null + NeverFolded=true instead (#2151 D3: the
+// honest "no evidence"; time.Since(zero-Time) saturates to maxDuration
+// and painted the line 9.22e9 — a fabricated 292-year age is never the
+// answer).
 type HealthEventChannel struct {
-	LastFoldAgeSeconds float64 `json:"last_fold_age_seconds"`
-	ClaimsActive       int     `json:"claims_active"`
-	Degraded           bool    `json:"degraded"`
+	// LastFoldAgeSeconds is nil (JSON null) exactly when NeverFolded is
+	// true — the two fields are one render contract, never set apart.
+	LastFoldAgeSeconds *float64 `json:"last_fold_age_seconds"`
+	// NeverFolded reports the zero-fold perimeter: no claim in it has
+	// any recorded fold (the distinct state separating "no evidence"
+	// from "old evidence" — the steady-state quiet board, the
+	// restart-lossy first pass, and the FIFO-evicted key all answer
+	// here, and the verdict layer may split on it later).
+	NeverFolded  bool `json:"never_folded"`
+	ClaimsActive int  `json:"claims_active"`
+	Degraded     bool `json:"degraded"`
 	// StaleClaims counts live claims whose channel has not folded a
 	// turn-end within boardEventChannelStaleAfter, or ever (#2118
 	// AC4). Degraded is exactly StaleClaims > 0.
@@ -448,17 +460,18 @@ type HeartbeatResult struct {
 
 // SweepResult summarizes one reconciler pass (health panel feed).
 type SweepResult struct {
-	Dispatched      int `json:"dispatched"`       // §4.4 sweep-backstop drive
-	Reclaims        int `json:"reclaims"`         // RC1
-	PersonaReclaims int `json:"persona_reclaims"` // stage-persona claim lapses/re-arms/escalations (in_review)
-	FailedSpawns    int `json:"failed_spawns"`    // #2124 failed fires minted (spawn-death scan)
-	DriftDone       int `json:"drift_done"`       // RC2 merged, criteria met
-	DriftReview     int `json:"drift_review"`     // RC2 merged, criteria unmet
-	DriftReentry    int `json:"drift_reentry"`    // RC2 closed-unmerged → in_progress
-	DepRepairs      int `json:"dep_repairs"`      // RC3 is_blocked recomputes
-	PendingStaged   int `json:"pending_staged"`   // pending-input auto-stage (worker origin)
-	Resumes         int `json:"resumes"`          // pending-input resolutions (lease re-armed)
-	EpicCompletions int `json:"epic_completions"` // RC4 net
+	Dispatched         int `json:"dispatched"`           // §4.4 sweep-backstop drive
+	Reclaims           int `json:"reclaims"`             // RC1
+	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
+	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)
+	DriftDone          int `json:"drift_done"`           // RC2 merged, criteria met
+	DriftReview        int `json:"drift_review"`         // RC2 merged, criteria unmet
+	DriftReentry       int `json:"drift_reentry"`        // RC2 closed-unmerged → in_progress
+	DepRepairs         int `json:"dep_repairs"`          // RC3 is_blocked recomputes
+	PendingStaged      int `json:"pending_staged"`       // pending-input auto-stage (worker origin)
+	Resumes            int `json:"resumes"`              // pending-input resolutions (lease re-armed)
+	AskLoopEscalations int `json:"ask_loop_escalations"` // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
+	EpicCompletions    int `json:"epic_completions"`     // RC4 net
 }
 
 // DeleteResult is the delete_task/delete_epic outcome (#1747 round 3:

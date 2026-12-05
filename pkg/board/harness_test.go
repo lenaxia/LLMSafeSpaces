@@ -289,7 +289,7 @@ func (s *BoardSuite) SetupTest() {
 	ctx := context.Background()
 	_, err := s.pool.Exec(ctx, `
 		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, tasks, epics, projects,
-			board_config_defaults, board_project_config_overrides
+			board_config_defaults, board_project_config_overrides, session_presence, presence_channels
 		CASCADE
 	`)
 	s.Require().NoError(err)
