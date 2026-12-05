@@ -96,7 +96,7 @@ test.describe("composer slash commands + #-prompt recall (#1496)", () => {
     await expect(page.getByTestId("slash-palette").locator('[data-command="compact"]')).toBeVisible();
     await box.press("Enter");
     await expect(compactCalls[0]).toEqual({ compact: {} });
-    await expect(page.getByTestId("command-notice")).toContainText("Compaction scheduled");
+    await expect(page.getByTestId("command-notice")).toContainText("Compaction requested");
     await expect(box).toHaveValue("");
   });
 

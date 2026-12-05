@@ -13,8 +13,13 @@ import type { SessionAction } from "../../api/workspaces";
  *              protojson union member {"compact":{}} (sdks/openapi.yaml:
  *              "Discriminated union — exactly one member per request";
  *              a `type` field is silently discarded and the oneof stays
- *              unset → guaranteed "action.unknown" 501). Off-regime the
- *              API answers 501 with the capability detail.
+ *              unset → guaranteed "action.unknown" 501). The action
+ *              executes agentd-side through compactSession — the SAME
+ *              V1 summarize mechanism the MCP compact tool rides
+ *              (#2145: one compaction path, not two). Busy sessions
+ *              schedule the compaction for the turn boundary; idle
+ *              sessions compact synchronously. Off-regime the API
+ *              answers 501 with the capability detail.
  *   /model   — opens the composer options drawer (model picker lives there)
  *   /rename  — PUT /sessions/:id/title (args = the new title; reuses the
  *              sidebar's rename adapter + cache invalidation)
@@ -72,7 +77,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       try {
         const action: SessionAction = { compact: {} };
         await workspacesApi.sessionAction(ctx.workspaceId!, ctx.sessionId!, action);
-        ctx.notify({ kind: "info", text: "Compaction scheduled — it runs when the current turn ends." });
+        ctx.notify({ kind: "info", text: "Compaction requested — runs when the current turn ends (or now if idle)." });
       } catch (err) {
         ctx.notify({ kind: "error", text: `Compact failed: ${errorText(err)}` });
       }
