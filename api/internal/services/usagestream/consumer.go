@@ -526,6 +526,7 @@ func (c *Consumer) run(ctx context.Context, workspaceID string, g *gate) {
 				// derived truth, and a silent-stream latch publishes
 				// nothing — onState's consult never fires again, so the
 				// belt runs HERE: stale-true entries renew nothing.
+				//nolint:contextcheck // the watchdog tick carries no request ctx (activity-driven lifecycle, like the gate's own run loop); the belt's consults derive from the GATE's ctx — canceled at teardown, budget-capped otherwise.
 				c.beltDerived(workspaceID, g)
 				g.mu.Lock()
 				idle := !g.busyNow && !g.idleSince.IsZero() && time.Since(g.idleSince) >= c.cfg.IdleDrop
@@ -573,6 +574,7 @@ func (c *Consumer) run(ctx context.Context, workspaceID string, g *gate) {
 		g.seededFold = false
 		g.connections++
 		g.mu.Unlock()
+		//nolint:contextcheck // the fold callback cannot carry the stream ctx (abiclient's seam is ctx-less by design, the same posture as the applied-events callback below); the belt's consult inside onState derives from the GATE's lifecycle ctx — canceled at teardown, budget-capped otherwise.
 		err = cl.Stream(ctx, func(st *abiclient.SessionState) {
 			c.onState(workspaceID, g, st)
 		}, abiclient.WithResumed(func() {
@@ -788,7 +790,6 @@ func (c *Consumer) beltDerived(workspaceID string, g *gate) {
 		return
 	}
 	for _, sid := range stale {
-		//nolint:contextcheck // the belt runs on the idle-watchdog goroutine and the fold goroutine — both ctx-less by design (the tick carries no request ctx; the fold callback rides abiclient's ctx-less seam, the same posture as onEvent's consult below); consultBusy derives from the GATE's lifecycle ctx — canceled at teardown, budget-capped otherwise.
 		if _, ok := c.consultBusy(workspaceID, g, sid); !ok {
 			// The re-consult failed: the entry renews nothing — clear it
 			// (one-shot like ClearDerivedBusy; the next consult re-arms).
