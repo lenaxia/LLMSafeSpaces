@@ -205,7 +205,10 @@ func (c *Client) StageCredentials(ctx context.Context, providers []secrets.LLMPr
 
 // GetSessionStatuses calls GET /session/status on opencode and returns
 // the current status of all known sessions. The map key is the session ID;
-// the value is the status type string: "idle", "busy", or "retry".
+// the value is the status type string: "idle", "busy", "retry", "error",
+// or "compacting" — the raw vocabulary agentd classifies through ONE
+// table (cmd/workspace-agentd/session_status_vocab.go, issue #2151 lane
+// 6: everything but idle is live turn activity).
 func (c *Client) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
 	url := c.baseURL + "/session/status"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
