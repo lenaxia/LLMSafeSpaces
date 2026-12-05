@@ -279,10 +279,16 @@ func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, i
 	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
 }
 
-// handleSessionRPC issues one command against the session's child.
-// The body is the caller-built command object; the response is the
-// child's full response record (the S4 call() decodes the envelope
-// client-side — the bridge never inspects it).
+// handleSessionRPC issues one id-correlated command against the
+// session's child and writes the child's response record VERBATIM —
+// the complete response envelope ({"type":"response","id","command",
+// "success","data"}). The S4 dumb-pipe contract: the API-side
+// transport (pkg/agent/pi transport.go piCallResult) decodes the
+// envelope — verdict and error text cross intact, and the bridge
+// never inspects the body (2026-12-05 incident: the bridge wrote only
+// the envelope's data member, every command decoded as
+// success:false, and every pi session create failed with
+// "unknown error").
 func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id string) {
 	var cmd map[string]any
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&cmd); err != nil {
@@ -294,7 +300,7 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	resp, err := handle.Call(r.Context(), cmd)
+	resp, err := handle.CallRaw(r.Context(), cmd)
 	if err != nil {
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -339,7 +345,7 @@ func (b *piBridge) handleControlRPC(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		_ = child.Shutdown(ctx, 2*time.Second, time.Second)
 	}()
-	resp, err := child.Call(r.Context(), cmd)
+	resp, err := child.CallRaw(r.Context(), cmd)
 	if err != nil {
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

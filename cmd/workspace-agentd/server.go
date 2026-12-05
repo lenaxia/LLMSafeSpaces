@@ -957,5 +957,9 @@ func legacyScrubHealthSnapshot(deps serverDeps) func() *agentd.LegacyScrubHealth
 // fallback silently dropped the sidecar mirror, the exact nightly
 // regression this PR fixes).
 func healthzRoute(deps serverDeps) http.HandlerFunc {
-	return healthzHandler(deps.startedAt, modelWarnPathFromEnv(), deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps))
+	warnPath := modelWarnPathFromEnv()
+	if harnessIsPi(os.Getenv) {
+		warnPath = piModelWarnPathFromEnv()
+	}
+	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps))
 }

@@ -208,7 +208,7 @@ describe("Composer slash commands (#1496 part 1)", () => {
     await waitFor(() =>
       expect(sessionAction).toHaveBeenCalledWith("ws-1", "ses-1", { compact: {} }),
     );
-    expect(screen.getByTestId("command-notice").textContent).toContain("Compaction scheduled");
+    expect(screen.getByTestId("command-notice").textContent).toContain("Compaction requested");
   });
 
   it("compact surfaces the REAL 501 body shape — nested error object, not [object Object]", async () => {
