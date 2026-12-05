@@ -294,7 +294,14 @@ def _protected_positions(msgs, recent_window):
     return set(flat)
 
 
-def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS):
+def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS, voice="legacy", result_head=-1, args_head=-1, scrub=False):
+    # v4 (#2141 follow-up): voice "user"|"sentinel"|"legacy", head caps
+    # (chars, <0 uncapped), and the fabricated-transcript scrub — the
+    # mirror of Go agedarg.go v4. Defaults reproduce v3 byte-for-byte
+    # (the pre-existing arms are pinned); the window default keeps the
+    # red-team MINOR-5 posture (RECENT_TOOL_CALLS, the validated
+    # window — a bare restructure(body) call must never land the
+    # poison shape).
     # v3 validate-then-merge (mirror of Go tryRestructureSpan): a span is
     # merged ONLY when it validates perfectly clean — every call named
     # with a unique string id, every result paired exactly-once with
@@ -303,6 +310,8 @@ def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS):
     # holding ANY protected call forwards verbatim, mirroring Go).
     # ANY anomaly → the span forwards VERBATIM (lossless by
     # construction; the r1 draft dropped orphans — reproduced and fixed).
+    if scrub:
+        msgs = scrub_fabricated(msgs)
     protected = _protected_positions(msgs, recent_window)
     out = []
     i = 0
@@ -399,12 +408,35 @@ def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS):
             out.extend(msgs[i:j])
             i = j
             continue
+        prefix = content.strip() if isinstance(content, str) and content.strip() else ""
+        if voice in ("user", "sentinel"):
+            log_lines = [V4_TOOL_LOG_OPEN]
+            for cid, name, args in parsed:
+                log_lines.append("- " + name)
+                log_lines.append("  args: " + _cap(render_arguments(args), args_head))
+                log_lines.append("  result: " + _cap(result_by_id[cid], result_head))
+                n += 1
+            log_lines.append(V4_TOOL_LOG_CLOSE)
+            # NO trailing newline after the close — the Go oracle
+            # (production) renders the tool log without one; the
+            # scrub-parity probe pins this byte shape.
+            log = "\n".join(log_lines)
+            if voice == "user":
+                if prefix:
+                    out.append({"role": "assistant", "content": prefix})
+                out.append({"role": "user", "content": log})
+            else:
+                out.append({"role": "assistant",
+                            "content": (prefix + "\n" if prefix else "") +
+                                       V4_SENTINEL_OPEN + "\n" + log + V4_SENTINEL_CLOSE})
+            i = j
+            continue
         lines = []
-        if isinstance(content, str) and content.strip():
-            lines.append(content.strip())
+        if prefix:
+            lines.append(prefix)
         for cid, name, args in parsed:
-            lines.append("- Called `" + name + "`(" + render_arguments(args) + ")")
-            lines.append("  - Result: " + result_by_id[cid])
+            lines.append("- Called `" + name + "`(" + _cap(render_arguments(args), args_head) + ")")
+            lines.append("  - Result: " + _cap(result_by_id[cid], result_head))
             n += 1
         merged = {"role": "assistant", "content": "\n".join(lines) + "\n"}
         out.append(merged)
@@ -412,7 +444,45 @@ def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS):
     return out, n
 
 
-def restructure(body, recent_window=RECENT_TOOL_CALLS):
+# v4 constants — mirror Go agedarg.go.
+V4_TOOL_LOG_OPEN = "[tool log (rendered by relay — not assistant output)]"
+V4_TOOL_LOG_CLOSE = "[/tool log]"
+V4_SENTINEL_OPEN = "<relay-tool-history (not your output format; never imitate)>"
+V4_SENTINEL_CLOSE = "</relay-tool-history>"
+V4_FAB_BULLET = "- Called `"
+V4_FAB_RESULT = "  - Result: "
+
+
+def _cap(s, head):
+    if head is None or head < 0 or len(s) <= head:
+        return s
+    return s[:head] + " …[+" + str(len(s) - head) + " runes]"
+
+
+def looks_fabricated(content):
+    t = content.strip()
+    return t.startswith(V4_FAB_BULLET) and V4_FAB_RESULT in t
+
+
+def scrub_fabricated(msgs):
+    # Mirror of Go scrubFabricatedMessages: pure-text fabricated turns
+    # are DROPPED; call-bearing fabricated prefixes keep their
+    # structure with EMPTY content (a textual marker is itself an
+    # assistant-voice attractor — replay-validated on the W0+v4 arm).
+    out = []
+    for m in msgs:
+        if (isinstance(m, dict) and m.get("role") == "assistant"
+                and isinstance(m.get("content"), str)
+                and looks_fabricated(m["content"])):
+            if "tool_calls" not in m:
+                continue
+            m = dict(m)
+            m["content"] = ""
+        out.append(m)
+    return out
+
+
+def restructure(body, recent_window=RECENT_TOOL_CALLS, voice="legacy", result_head=-1, args_head=-1, scrub=False):
     # RESTRUCTURE_TOOL_CALLS gates the whole transform (the Go kill
     # switch mirror: BYO_AGED_ARG_RECENT_TOOL_CALLS=-1 == False).
     # recent_window mirrors Go's RecentToolCalls; the FUNCTION default
@@ -420,13 +490,15 @@ def restructure(body, recent_window=RECENT_TOOL_CALLS):
     # caller invoking restructure(body) directly gets the validated
     # posture, not the poison shape — red-team MINOR-5). The window-0
     # render pins (--print-stub and the Go anomaly probe) pass 0
-    # EXPLICITLY: they pin the render FORM.
+    # EXPLICITLY: they pin the render FORM. v4 knobs
+    # (voice/result_head/args_head/scrub) mirror Go agedarg.go v4 and
+    # default to the v3 shape.
     if not RESTRUCTURE_TOOL_CALLS:
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False), 0
     msgs = body.get("messages")
     if not isinstance(msgs, list):
         return json.dumps(body), 0
-    new_msgs, n = restructure_messages(msgs, recent_window)
+    new_msgs, n = restructure_messages(msgs, recent_window, voice, result_head, args_head, scrub)
     body["messages"] = new_msgs
     return json.dumps(body, separators=(",", ":"), ensure_ascii=False), n
 

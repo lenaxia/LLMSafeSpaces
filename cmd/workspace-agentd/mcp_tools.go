@@ -1565,15 +1565,12 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 
 // --- compact --------------------------------------------------------------
 
-// mcpCompact compacts a session's history (the working mechanism on
-// pinned opencode is the V1 summarize route; the V2 compact endpoint is
-// absent — 503 — on 1.18.15).
-//
-// Busy targets (including the calling agent's OWN session, which is
-// busy while this tool runs): the summarize request queues server-side
-// and completes exactly when the current turn ends (live-proven
-// run-at-boundary semantics), so the tool fires it detached and returns
-// immediately. Idle targets compact synchronously.
+// mcpCompact compacts a session's history through the ONE mechanism
+// (compactSession in compact.go — the V1 summarize route; the V2
+// /api/session/{id}/compact endpoint is absent — 503 — on 1.18.15).
+// This wrapper only resolves the target ref, delegates, and renders the
+// result envelope; the execution semantics (busy → detached
+// run-at-boundary, idle → synchronous) are compactSession's.
 func mcpCompact(ctx context.Context, password, sessionID, model string) (string, error) {
 	client := seamClientWithPassword(password)
 	origRef := sessionID
@@ -1595,61 +1592,8 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 		sessionID = resolved
 	}
 
-	// Summarizing model: explicit override, else the session's current
-	// model (the natural choice — same routing the session already uses).
-	providerID, modelID := "", ""
-	if model != "" {
-		var err error
-		if providerID, modelID, err = opencode.SplitModelRef(model); err != nil {
-			return "", err
-		}
-	} else {
-		sessions, err := client.SessionList(ctx)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve the session's model: %w", err)
-		}
-		for _, s := range sessions {
-			if s.ID == sessionID && s.Model != nil {
-				providerID, modelID = s.Model.ProviderID, s.Model.ID
-			}
-		}
-		if providerID == "" {
-			return "", fmt.Errorf("session %s has no current model — pass model explicitly", emitID(sessionID))
-		}
-	}
-
-	busy, err := client.GetSessionStatuses(ctx)
+	status, err := compactSession(ctx, client, sessionID, model)
 	if err != nil {
-		return "", fmt.Errorf("failed to read session status: %w", err)
-	}
-
-	if sessionStatusSaysBusy(busy[sessionID]) {
-		// Detached: completes at the turn boundary; the tool must not
-		// wait (the waiting turn may be the caller's own).
-		logger := log
-		go func() {
-			if err := client.SessionSummarize(context.WithoutCancel(ctx), sessionID, providerID, modelID); err != nil {
-				logger.Warn("compact: background summarize failed",
-					zap.String("sessionID", sessionID), zap.Error(err))
-			}
-		}()
-		id, idDegraded := emitIDFields(sessionID)
-		res := map[string]string{
-			"status":     "scheduled",
-			"session_id": id,
-			"detail":     "session is busy (likely your current turn); compaction runs when the current turn ends",
-		}
-		if idDegraded {
-			res["session_id_deprecated"] = "true"
-		}
-		if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-			res["deprecation"] = note
-		}
-		out, _ := json.Marshal(res)
-		return string(out), nil
-	}
-
-	if err := client.SessionSummarize(ctx, sessionID, providerID, modelID); err != nil {
 		if isSessionNotFoundErr(err) {
 			// #1663 near-miss clause on the synchronous idle path (the
 			// busy path is detached/log-only — no error surface). The
@@ -1659,18 +1603,22 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 		}
 		return "", fmt.Errorf("compaction failed: %w", err)
 	}
-	id2, id2Degraded := emitIDFields(sessionID)
-	res2 := map[string]string{
-		"status":     "compacted",
-		"session_id": id2,
+
+	id, idDegraded := emitIDFields(sessionID)
+	res := map[string]string{
+		"status":     status,
+		"session_id": id,
 	}
-	if id2Degraded {
-		res2["session_id_deprecated"] = "true"
+	if status == "scheduled" {
+		res["detail"] = "session is busy (likely your current turn); compaction runs when the current turn ends"
+	}
+	if idDegraded {
+		res["session_id_deprecated"] = "true"
 	}
 	if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-		res2["deprecation"] = note
+		res["deprecation"] = note
 	}
-	out, _ := json.Marshal(res2)
+	out, _ := json.Marshal(res)
 	return string(out), nil
 }
 

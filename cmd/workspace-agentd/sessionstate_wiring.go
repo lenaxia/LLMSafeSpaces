@@ -717,17 +717,19 @@ func newSessionInterrupter(password string) sessionInterrupter {
 func isQuestionID(id string) bool   { return strings.HasPrefix(id, "que_") }
 func isPermissionID(id string) bool { return strings.HasPrefix(id, "per_") }
 
-// opencodeActor implements sessionstate.Actor: the five frozen-union verbs
+// opencodeActor implements sessionstate.Actor: the frozen-union verbs
 // against the pod's opencode (localhost :4096, §D1 Basic credential — the
 // admitter's transport discipline). Route selection is measured fact, not
-// assumption: the three regression-pinned routes (V1 abort, V2 model, V1
-// question/permission reply) are declared unconditionally; the two
-// unpinned V2 routes (switchAgent, compact) are boot-probed — the
-// 1.18.10 V2-interrupt removal is the precedent for never trusting route
-// presence across pinned versions.
+// assumption: the regression-pinned routes (V1 abort, V2 model, V1
+// question/permission reply, the #1372 sessions verbs, and — #2145 — V1
+// summarize for compact) are declared unconditionally; the one unpinned
+// V2 route (switchAgent) is boot-probed — the 1.18.10 V2-interrupt
+// removal is the precedent for never trusting route presence across
+// pinned versions.
 
-// opencodeActionSurface probes the two unpinned routes and returns the
-// actor plus the capability declaration the boot report carries.
+// opencodeActionSurface probes the unpinned switchAgent route and
+// returns the actor plus the capability declaration the boot report
+// carries.
 func opencodeActionSurface(client *OpenCodeClient, password string) (sessionstate.Actor, []abiv1.ActionType) {
 	actions := []abiv1.ActionType{
 		abiv1.ActionType_ACTION_TYPE_INTERRUPT,
@@ -743,27 +745,37 @@ func opencodeActionSurface(client *OpenCodeClient, password string) (sessionstat
 		abiv1.ActionType_ACTION_TYPE_SEND,
 		abiv1.ActionType_ACTION_TYPE_DELETE_SESSION,
 		abiv1.ActionType_ACTION_TYPE_RENAME_SESSION,
+		// #2145: compact rides the V1 summarize route (compactSession in
+		// compact.go — the MCP compact tool's production route), NOT the
+		// V2 /api/session/:id/compact endpoint (absent — 503 — on pinned
+		// 1.18.15, which is why the old probe left the verb undeclared
+		// and the frontend /compact action returned unimplemented).
+		// Declared unconditionally: same V1-route confidence class as
+		// the sessions verbs above.
+		abiv1.ActionType_ACTION_TYPE_COMPACT,
 	}
-	switchAgent, agentKey, compact := probeActionRoutes(client)
+	switchAgent, agentKey := probeActionRoutes(client)
 	if switchAgent {
 		actions = append(actions, abiv1.ActionType_ACTION_TYPE_SWITCH_AGENT)
-	}
-	if compact {
-		actions = append(actions, abiv1.ActionType_ACTION_TYPE_COMPACT)
 	}
 	return opencodeActor{password: password, agentKey: agentKey}, actions
 }
 
 // probeActionRoutes measures whether the pinned opencode serves the
-// switchAgent and compact V2 routes. Discrimination (the established
+// switchAgent V2 route. Discrimination (the established
 // probeCapabilities discipline): route present → typed 400 (missing-key
 // validation error, JSON); route absent → catch-all 204 / non-JSON 404.
 // The switchAgent probe also learns the body's required key name (the
 // same missing-key pointer that revealed the model id/modelID split).
-func probeActionRoutes(client *OpenCodeClient) (switchAgent bool, agentKey string, compact bool) {
+//
+// #2145: compact no longer rides the probe — the compact verb executes
+// through compactSession (the V1 summarize route), so its declaration is
+// unconditional (opencodeActionSurface), the same confidence class as
+// the other V1-route verbs. Only switchAgent (a V2 route) stays probed.
+func probeActionRoutes(client *OpenCodeClient) (switchAgent bool, agentKey string) {
 	agentKey = "agentID" // pinned floor default; a positive probe overrides
 	if client == nil {
-		return false, agentKey, false
+		return false, agentKey
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -774,10 +786,7 @@ func probeActionRoutes(client *OpenCodeClient) (switchAgent bool, agentKey strin
 			agentKey = string(m[1])
 		}
 	}
-	if code, _ := postHarnessRaw(ctx, client.password, "/api/session/"+probeSID+"/compact", map[string]any{}); code == 400 {
-		compact = true
-	}
-	return switchAgent, agentKey, compact
+	return switchAgent, agentKey
 }
 
 var missingAgentKeyRe = regexp.MustCompile(`Missing key \[\\"?([a-zA-Z]+)\\"?\]`)
@@ -933,8 +942,22 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_AnswerQuestion{AnswerQuestion: &abiv1.AnswerInputResult{InputId: ans.GetInputId()}}}, nil
 
 	case *abiv1.ActionRequest_Compact:
-		if _, err := o.post(ctx, "/api/session/"+sessionID+"/compact", map[string]any{}, nil); err != nil {
-			return nil, err
+		// #2145: ONE mechanism — compactSession (compact.go), the V1
+		// summarize route the MCP compact tool rides. The old arm posted
+		// the V2 /api/session/{id}/compact route, which the pinned
+		// opencode does not serve (absent — 503 — on 1.18.15): the boot
+		// probe therefore never declared action.compact and the typed
+		// action surfaced unimplemented while the MCP tool kept working
+		// on this very route. Empty model = the session's current model
+		// (compactSession's natural default). The action's HTTP surface
+		// is the ABI's frozen empty CompactResult; the observable
+		// compaction is the summarize write + the compaction events the
+		// harness emits on the stream.
+		if _, err := compactSession(ctx, seamClientWithPassword(o.password), sessionID, ""); err != nil {
+			if isSessionNotFoundErr(err) {
+				return nil, connect.NewError(connect.CodeNotFound, err)
+			}
+			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Compact{Compact: &abiv1.CompactResult{}}}, nil
 

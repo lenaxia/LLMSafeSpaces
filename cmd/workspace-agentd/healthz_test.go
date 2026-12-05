@@ -404,3 +404,43 @@ func TestHealthz_RendersLegacyScrubSlice(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &body2))
 	assert.NotContains(t, body2, "legacyScrub", "nil snapshot omits the field")
 }
+
+// TestHealthzRoute_PiMarkerCoordinate pins the 2026-12-05 incident's
+// reader half: on a pi workspace the healthz route must read the
+// model-resolution-warning marker from the pi agent dir (the pi
+// ConfigWriter's dir-relative default) — not the opencode
+// agent-config coordinate. Writer and reader must derive identically
+// wherever the controller mounts the agent dir.
+func TestHealthzRoute_PiMarkerCoordinate(t *testing.T) {
+	piDir := t.TempDir()
+	ocDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(ocDir, "agent-config.json"), []byte("{}"), 0o640))
+	require.NoError(t, os.WriteFile(filepath.Join(piDir, "model-resolution-warning.json"), []byte(`{"defaultModel":"pi-ghost-model"}`), 0o600))
+
+	t.Run("pi reads the pi agent dir marker", func(t *testing.T) {
+		t.Setenv("AGENTD_HARNESS", "pi")
+		t.Setenv("LLMSAFESPACES_PI_AGENT_DIR", piDir)
+		t.Setenv("LLMSAFESPACES_AGENT_CONFIG_PATH", filepath.Join(ocDir, "agent-config.json"))
+
+		rec := httptest.NewRecorder()
+		healthzRoute(serverDeps{startedAt: time.Now()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/healthz", nil))
+
+		var resp agentd.HealthzResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Warnings, 1, "the pi marker must surface: %s", rec.Body.String())
+		assert.Contains(t, resp.Warnings[0], "pi-ghost-model")
+	})
+
+	t.Run("opencode keeps the agent-config coordinate", func(t *testing.T) {
+		t.Setenv("AGENTD_HARNESS", "")
+		t.Setenv("LLMSAFESPACES_PI_AGENT_DIR", piDir)
+		t.Setenv("LLMSAFESPACES_AGENT_CONFIG_PATH", filepath.Join(ocDir, "agent-config.json"))
+
+		rec := httptest.NewRecorder()
+		healthzRoute(serverDeps{startedAt: time.Now()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/healthz", nil))
+
+		var resp agentd.HealthzResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Empty(t, resp.Warnings, "the pi-side marker must not leak into the opencode coordinate")
+	})
+}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -86,20 +87,19 @@ func withStubHarness(t *testing.T, statusByPrefix map[string]int) *stubHarness {
 
 // TestProbeActionRoutes_PresentAndAbsent: a typed 400 declares the route
 // (and teaches the switchAgent key); a catch-all 204 means absent — the
-// 1.18.10 V2-interrupt precedent.
+// 1.18.10 V2-interrupt precedent. #2145: compact left the probe — the
+// verb rides the V1 summarize route and is declared unconditionally.
 func TestProbeActionRoutes_PresentAndAbsent(t *testing.T) {
-	// Both routes present: 400 with the missing-key pointer.
+	// Route present: 400 with the missing-key pointer.
 	withStubHarness(t, map[string]int{"/api/session/": http.StatusBadRequest})
-	switchAgent, agentKey, compact := probeActionRoutes(probeClient())
+	switchAgent, agentKey := probeActionRoutes(probeClient())
 	assert.True(t, switchAgent)
 	assert.Equal(t, "agentID", agentKey, "the default key holds when the pointer is absent from the body")
-	assert.True(t, compact)
 
-	// Both routes absent: catch-all 204 (the removed-route shape).
+	// Route absent: catch-all 204 (the removed-route shape).
 	withStubHarness(t, map[string]int{"/api/session/": http.StatusNoContent})
-	switchAgent, _, compact = probeActionRoutes(probeClient())
+	switchAgent, _ = probeActionRoutes(probeClient())
 	assert.False(t, switchAgent)
-	assert.False(t, compact)
 }
 
 func sp(s string) *string { return &s }
@@ -139,12 +139,12 @@ func TestOpencodeActor_WireShapes(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	// compact → V2 compact
-	_, err = actor.Act(ctx, "s1", &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Compact{}})
-	require.NoError(t, err)
+	// (compact's wire lives in its own #2145 tests below — it rides the
+	// V1 summarize route through the seam client, not the raw post
+	// transport the other verbs pin here.)
 
 	reqs := stub.recorded()
-	require.Len(t, reqs, 5)
+	require.Len(t, reqs, 4)
 	assert.Equal(t, "/session/s1/abort", reqs[0].Path)
 	assert.Equal(t, "/api/session/s1/model", reqs[1].Path)
 	assert.JSONEq(t, `{"model":{"id":"m1","providerID":"p1"}}`, reqs[1].Body) // providerID: the >=1.18.15 golden (#1293 r1)
@@ -152,7 +152,6 @@ func TestOpencodeActor_WireShapes(t *testing.T) {
 	assert.JSONEq(t, `{"agentID":"plan"}`, reqs[2].Body)
 	assert.Equal(t, "/question/q1/reply", reqs[3].Path)
 	assert.JSONEq(t, `{"answers":[["Go","notes"]]}`, reqs[3].Body, "options and custom text ride one answer array (the frontend's input contract)")
-	assert.Equal(t, "/api/session/s1/compact", reqs[4].Path)
 }
 
 // TestOpencodeActor_AnswerPermissionFallback: a 404 on the question
@@ -204,17 +203,21 @@ func TestOpencodeActor_HarnessStatusIsTyped(t *testing.T) {
 }
 
 // TestOpencodeActionSurface_Declaration: the surface declares the pinned
-// trio + the probed pair; absent routes stay undeclared.
+// verbs + the probed switchAgent; absent routes stay undeclared.
 func TestOpencodeActionSurface_Declaration(t *testing.T) {
 	withStubHarness(t, map[string]int{"/api/session/": http.StatusBadRequest})
 	_, actions := opencodeActionSurface(probeClient(), "pw")
-	// #1372: the unconditional declaration grew from the pinned trio to
-	// trio + the four sessions verbs; the probed pair rides on top.
+	// #1372 + #2145: the unconditional declaration grew from the pinned
+	// trio to trio + the four sessions verbs + compact (V1 summarize);
+	// the probed switchAgent rides on top.
 	require.Len(t, actions, 9)
+	assert.Contains(t, actions, abiv1.ActionType_ACTION_TYPE_COMPACT,
+		"#2145: compact is declared unconditionally — it rides the V1 summarize route, not the absent V2 endpoint")
 
 	withStubHarness(t, map[string]int{"/api/session/": http.StatusNoContent})
 	_, actions = opencodeActionSurface(probeClient(), "pw")
-	require.Len(t, actions, 7, "the unconditional trio + sessions verbs survive absent V2 routes")
+	require.Len(t, actions, 8, "the unconditional verbs survive absent V2 routes (compact included — #2145)")
+	assert.Contains(t, actions, abiv1.ActionType_ACTION_TYPE_COMPACT)
 }
 
 // TestOpencodeActor_ReplyRoutesDirectlyToPermission (#1310 slice A /
@@ -502,6 +505,80 @@ func TestOpencodeActionSurface_SessionVerbsDeclared(t *testing.T) {
 	for at, seen := range want {
 		assert.True(t, seen, "action %s must be declared", at)
 	}
+}
+
+// --- #2145: the compact action rides the ONE mechanism (V1 summarize) ---
+//
+// The fakeAgent serves ONLY the V1 routes (no /api/session/:id/compact —
+// the pinned 1.18.15 shape), so these pins fail on the old arm: it posted
+// the absent V2 endpoint and, undeclared by the boot probe, surfaced
+// unimplemented (501) to the frontend while the MCP tool kept working on
+// this very V1 route.
+
+// TestOpencodeActor_Compact_V1SummarizeRoute: the compact action executes
+// through compactSession — the same V1 summarize route the MCP compact
+// tool rides. The compaction is observable on the harness wire: the
+// summarize write lands with the session's current model.
+func TestOpencodeActor_Compact_V1SummarizeRoute(t *testing.T) {
+	f := newFakeAgent()
+	s1 := f.newSession("one")
+	withAgentServer(t, f.handler(t))
+	actor := opencodeActor{password: mcpTestPassword, agentKey: "agentID"}
+
+	res, err := actor.Act(context.Background(), s1, &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Compact{}})
+	require.NoError(t, err)
+	require.NotNil(t, res.GetCompact())
+
+	summary := f.lastSummary(s1)
+	require.NotNil(t, summary, "the compaction must land on the harness wire (POST /session/:id/summarize)")
+	assert.Equal(t, "p", summary["providerID"], "the session's current model is the summarizing model")
+	assert.Equal(t, "text", summary["modelID"])
+}
+
+// TestOpencodeActor_Compact_BusyScheduled: a busy session compacts at
+// the turn boundary — Act returns immediately (the summarize fires
+// detached), the MCP tool's run-at-boundary semantics verbatim.
+func TestOpencodeActor_Compact_BusyScheduled(t *testing.T) {
+	f := newFakeAgent()
+	s1 := f.newSession("mine")
+	f.busySet[s1] = true
+	withAgentServer(t, f.handler(t))
+	actor := opencodeActor{password: mcpTestPassword, agentKey: "agentID"}
+
+	start := time.Now()
+	res, err := actor.Act(context.Background(), s1, &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Compact{}})
+	require.NoError(t, err)
+	require.NotNil(t, res.GetCompact())
+	assert.Less(t, time.Since(start), time.Second, "a busy target must not block the Act call (run-at-boundary)")
+
+	// Wait for the detached summarize before ending (the goroutine
+	// outlives the test otherwise — the withAgentServer cleanup race
+	// TestMCPCompact_BusyScheduled documents).
+	require.Eventually(t, func() bool { return f.lastSummary(s1) != nil },
+		5*time.Second, 50*time.Millisecond, "the detached summarize must fire")
+}
+
+// TestOpencodeActor_Compact_NotFoundTyped: a 404 from the summarize
+// route surfaces as connect NotFound — the same typed pass-through the
+// other verbs pin, never a swallowed success.
+func TestOpencodeActor_Compact_NotFoundTyped(t *testing.T) {
+	f := newFakeAgent()
+	s1 := f.newSession("one")
+	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/summarize") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"session not found"}`))
+			return
+		}
+		f.handler(t)(w, r)
+	})
+	actor := opencodeActor{password: mcpTestPassword, agentKey: "agentID"}
+
+	_, err := actor.Act(context.Background(), s1, &abiv1.ActionRequest{Action: &abiv1.ActionRequest_Compact{}})
+	require.Error(t, err)
+	cerr := new(connect.Error)
+	require.ErrorAs(t, err, &cerr)
+	assert.Equal(t, connect.CodeNotFound, cerr.Code())
 }
 
 // --- r1 f3: the disk-pressure notice rides the agentd send seams -------

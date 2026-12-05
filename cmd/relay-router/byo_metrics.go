@@ -27,6 +27,10 @@ type byoMetrics struct {
 	agedArgRequests   *prometheus.CounterVec
 	agedArgStubbed    *prometheus.CounterVec
 	agedArgBytesSaved *prometheus.CounterVec
+	// fabricatedResponses (#2141 v4): the response-side detector — the
+	// relay-scanned fabricated-transcript census (fleet verification of
+	// the fix without pod DB access).
+	fabricatedResponses *prometheus.CounterVec
 
 	// agedArgRecentWindow (#2141 drift detector): the boot-resolved
 	// recent-tool-call window, published as a gauge so out-of-band env
@@ -74,9 +78,13 @@ func newByoMetrics() *byoMetrics {
 			Name: "llm_relay_byo_aged_arg_recent_window",
 			Help: "Configured aged-arg v3 recent-tool-call window (#1949/#2141): -1 kill switch; 0 the emission-starvation poison posture (alert! — with zero real tool_calls in context glm-5.3 pattern-continues the bullet format as fabricated text); >=1 the protected recent window (chart truth: 2). Drift detector: an out-of-band kubectl env override lands here as a value the chart did not set.",
 		}),
+		fabricatedResponses: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "llm_relay_byo_fabricated_transcript_responses_total",
+			Help: "Responses whose first bytes matched the fabricated tool-transcript signature (aged-arg v4 detector, #2141) — detection only; the fleet-visible census of the emission class.",
+		}, []string{"workspace", "provider"}),
 	}
 	m.registry = prometheus.NewRegistry()
-	m.registry.MustRegister(m.requests, m.bytes, m.internal, m.agedArgRequests, m.agedArgStubbed, m.agedArgBytesSaved, m.agedArgRecentWindow)
+	m.registry.MustRegister(m.requests, m.bytes, m.internal, m.agedArgRequests, m.agedArgStubbed, m.agedArgBytesSaved, m.agedArgRecentWindow, m.fabricatedResponses)
 	m.handler = promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 	return m
 }
@@ -110,6 +118,13 @@ func (m *byoMetrics) recordBytes(workspace string, n int64) {
 
 func (m *byoMetrics) recordInternal(path string, status int) {
 	m.internal.WithLabelValues(path, strconv.Itoa(status)).Inc()
+}
+
+// recordFabricatedResponse counts one response-side detection of the
+// fabricated tool-transcript signature (aged-arg v4 detector, #2141) —
+// detection only, never enforcement.
+func (m *byoMetrics) recordFabricatedResponse(workspace, provider string) {
+	m.fabricatedResponses.WithLabelValues(workspace, provider).Inc()
 }
 
 // recordAgedArgCompaction counts one compaction fire (#1949): the
