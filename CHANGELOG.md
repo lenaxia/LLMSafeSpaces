@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.24] - 2026-12-05
+
+### Fixed — agentd: #2161 — pi ConfigWriter marker killed every Apply on the read-only container root (pi session-create 500s, round 2)
+
+With #2150's panic fix live (v0.44.23), the pi workspace's session create still returned 500 — now as `internal_error: session_create_failed (pi command get_state failed: unknown error)`: the API reached the pi adapter and the pod's pi child, but pi answered `get_state` with `success:false` (empty error) because it ran with ZERO provider config. Root cause: the pi ConfigWriter's unresolvable-model marker defaulted BESIDE the agent dir — the controller mounts the pi agent dir at a volume root (`/pi-agent`) whose parent is `/`, the read-only container root, and `os.Remove` on a RO mount returns EROFS even for nonexistent paths — so `renderLocked`'s final marker step failed and EVERY Apply errored (boot normalize, every secrets resync — the API's `agentpush ... apply_failed` warnings, relay injection). The four config files render before the marker, but callers treat the error as failed materialization: `models.json`/`settings.json` never landed, and pi fails commands with a bare `success:false`.
+
+- **Fix** (`pkg/agent/pi/configwriter.go`): the marker defaults INSIDE the agent dir (`<dir>/model-resolution-warning.json`) — as writable as the config files themselves, safe wherever the dir is mounted (volume roots with read-only parents included); `WithModelResolutionWarningPath` remains for explicit relocation. This matches the opencode writer's own convention (marker colocated with its config — `secrets.go: modelResolutionWarningPath`). The single production writer construction site (`sidecar_mode.go` → `ensureBootPiConfig`) feeds boot normalize AND every runtime apply through the `AgentConfigWriter` seam, so the default fix covers all paths.
+- **Reader alignment** (`cmd/workspace-agentd`): `piModelWarnPathFromEnv()` derives the healthz marker coordinate from `LLMSAFESPACES_PI_AGENT_DIR`; `healthzRoute` uses it on the pi leg (`harnessIsPi`) — the us4b discipline (writer and reader must derive the same coordinate), previously the pi pod's healthz read the opencode agent-config coordinate and the pi marker was unread by construction. Non-pi pods are byte-identical.
+- **Born-red pins**: `TestApply_SurvivesUnwritableAgentDirParent` (the incident: writable agent dir under an unwritable parent carrying a stale marker — Apply must succeed; with the repo-standard root skip guard, r2 review), `TestConfigWriter_MarkerDefaultsInsideAgentDir` (marker at `<dir>/model-resolution-warning.json`, nothing beside), and `TestHealthzRoute_PiMarkerCoordinate` (route-level reader split, pi vs opencode). Tests switched from the inside-dir override to the default so they pin the production coordinate.
+- **Deploy note** (0.44.24): pods roll with the new agentd delivery digest; the API's resync retries plus the crash-window heal land the provider config; existing pi workspaces recover. Worklog 1318.
+- Known separate findings filed for follow-up (worklog 1318): the pi sidecar's `/sandbox-cfg/password` permission-denied (platform MCP entry stamped disabled — pi pods only), and the pi statusz leg surfacing no model-resolution warnings.
+
 ## [0.44.23] - 2026-12-05
 
 ### Fixed — agent: #2150 — HarnessRouter nil-Factory panic — the first non-default harness (pi) 500s on session create
