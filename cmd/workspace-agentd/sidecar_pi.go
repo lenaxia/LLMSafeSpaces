@@ -169,6 +169,16 @@ func piSidecarLoops(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps
 		defer bgWg.Done()
 		runPiReadinessLoop(bgCtx, poller, deps.healthCache, log)
 	}()
+	// Design 0073 lane 1 (§3.4): the pi leg's presence publisher —
+	// diagnostic-class rows (harness='pi', never authority) derived from
+	// the harness-status store this loop's poller maintains. Flag-gated
+	// identically to the opencode leg; a nil-sink/no-flag boot runs
+	// nothing (the kill-switch is one flag for both legs).
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		runPiPresencePublisher(bgCtx, poller)
+	}()
 }
 
 // agentdAgentTypeForEnv resolves the harness name for statusz/readyz

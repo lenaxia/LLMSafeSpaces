@@ -32,7 +32,7 @@ package opencode
 //       "not available yet"). On a BUSY session it queues server-side
 //       and completes at the turn boundary (live-proven: 200 after the
 //       generation finished).
-//   - GET  /session/status              → {sesID: {type:"busy"|"idle"|"retry"}} (retry = backing off after stream errors; treat as busy)
+//   - GET  /session/status              → {sesID: {type:"busy"|"idle"|"retry"|"error"|"compacting"}} (retry/error/compacting = live turn activity per the lane-6 vocabulary, cmd/workspace-agentd/session_status_vocab.go; treat as busy)
 //   - GET  /session/{id}/message?limit= → page + X-Next-Cursor header
 //   - GET  /api/session/{id}/context    → {data: [{id,time,text,type}]}
 //   - GET  /config/providers            → per-model limit.context +
@@ -924,6 +924,21 @@ func (c *Client) BoardTaskGet(ctx context.Context, saToken, workspaceID, taskRef
 	}
 	return c.automationCall(ctx, http.MethodGet,
 		fmt.Sprintf("/internal/v1/automation/board/tasks/%s?workspaceID=%s", taskRef, workspaceID), saToken, nil)
+}
+
+// BoardPresencePublish is the design-0073 lane-1 publication: agentd's
+// presence loop POSTs one batch of session_presence rows plus the
+// per-workspace channel heartbeat to /internal/v1/automation/board/presence
+// (the pod-identity seam; the platform upserts and stamps published_at —
+// the POST itself is the loop's attestation). Machine-to-machine: the
+// caller composes the body; the seam stamps workspaceID like every
+// board route and passes rows through verbatim.
+func (c *Client) BoardPresencePublish(ctx context.Context, saToken, workspaceID string, body json.RawMessage) (*AutomationResponse, error) {
+	stamped, err := withWorkspaceID(body, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return c.automationCall(ctx, http.MethodPost, "/internal/v1/automation/board/presence", saToken, stamped)
 }
 
 // boardWorkerPost is the shared transport for the worker seam's three

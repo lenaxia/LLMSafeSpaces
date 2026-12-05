@@ -61,6 +61,14 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	}
 	a.liftFoldDeadLocked(evt)
 	a.applyLocked(evt)
+	// Design 0073 lane 1: the presence fold's HARNESS-attested accounting
+	// (reaction_seq TOOL-part events + the frame clock) — strictly at
+	// this boundary (the #2133 pin: fabricated tool results are
+	// assistant text — they emit no TOOL part events and move nothing;
+	// store-derived and synthetic events never feed the ordinals).
+	if sid != "" {
+		a.accountPresenceEventLocked(evt, sid)
+	}
 	if sid == "" || !wasBusy {
 		return
 	}

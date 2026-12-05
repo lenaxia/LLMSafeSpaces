@@ -67,6 +67,15 @@ type EngineConfig struct {
 	// pins can run sub-floor windows exactly like the 200ms
 	// LeaseDuration precedent.
 	NudgeMeasureWindow time.Duration
+	// AskEpisodeCap (design 0073 §3.3 F2, lane 1): the repeated-ask
+	// orbit's bound — ask-resolution cycles counted per session (one
+	// board worker per claim, R9 — per-session IS per-claim-epoch) on
+	// the presence feed's ask_episodes; at the cap the pendingCoupling
+	// escalates pending_input origin ask_loop (the owner question)
+	// instead of re-arming. Zero/missing = the default (3). The arm is
+	// row-driven: no presence row (the publisher flag off / never
+	// published) consults 0 and keeps today's behavior verbatim.
+	AskEpisodeCap int
 	// PresenceTransportV2 arms the store-native evidence transport
 	// (#2100, lease-evidence-core design Phase 2 — the class-kill):
 	// turn-end emission is ungated agentd-side (every harness busy→idle
@@ -125,6 +134,37 @@ type EngineConfig struct {
 	// harness's inert-by-default shape; production arms it at the
 	// default below through the app wiring).
 	DueMarkObservationLag time.Duration
+	// LadderV3 arms the engine-side presence consult (design 0073 lane
+	// 2, §11): the v3 decision rungs on, the nudge stamp writes the
+	// store-native ordinal anchor, the R1 response-quantum rule and the
+	// #2044 strike widening apply, and the store-native due-mark leg
+	// runs. Default OFF — v3-off is today's graph verbatim (the
+	// PresenceV2 transport flag stays independent for the v2 emission
+	// path). Per-workspace the consult is additionally conditioned on
+	// that workspace's presence channel being observed FRESH (the F8
+	// coverage gate — ladder_v3.go): a stale or absent channel row
+	// falls back to the v2 graph whatever the flag says, so the
+	// v3-on/publisher-off skew can never re-create the 2026-10-29
+	// mid-tool false-wedge.
+	LadderV3 bool
+	// PresenceFreshness (0073 §3.3): the re-publication attestation
+	// bound — mid_turn/suspended_ask rows older than this decay to
+	// unknown at read time. <=0 clamps to the default (~5m).
+	PresenceFreshness time.Duration
+	// PresenceChannelStaleAfter (0073 §8.1): the channel-down signal's
+	// age bound. <=0 clamps to the default (~90s).
+	PresenceChannelStaleAfter time.Duration
+	// MidTurnCeiling (0073 §3.3): a FRESH authority mid_turn row whose
+	// turn is older escalates origin stuck_turn — activity-without-
+	// progress is an owner question, never a wedge, never a re-pool.
+	// <=0 clamps to the default (4h).
+	MidTurnCeiling time.Duration
+	// MidTurnStaleEscalation (0073 §3.3): a mid_turn row the loop
+	// stopped attesting (stale published_at) escalates origin
+	// stale_presence at this age past the last publication — the
+	// anti-false-dead rule's bound; before it the row merely freezes.
+	// <=0 clamps to the default (2h).
+	MidTurnStaleEscalation time.Duration
 	// ThrottleBackoff is the cooldown applied by report_throttle to both
 	// the task (cooldown_until) and the project (slot_cooldown_until).
 	// Default 5m.
@@ -288,6 +328,40 @@ func (c EngineConfig) dueMarkObservationLagOrDefault() time.Duration {
 	return c.DueMarkObservationLag
 }
 
+// presenceFreshnessOrDefault / presenceChannelStaleAfterOrDefault /
+// midTurnCeilingOrDefault / midTurnStaleEscalationOrDefault render the
+// 0073 v3 clocks with the hand-built-config clamp (the
+// nudgeMeasureWindowOrDefault posture: a zero value means the default,
+// never a collapsed bound — presence.go's constants are the code
+// defaults).
+func (c EngineConfig) presenceFreshnessOrDefault() time.Duration {
+	if c.PresenceFreshness <= 0 {
+		return PresenceFreshnessDefault
+	}
+	return c.PresenceFreshness
+}
+
+func (c EngineConfig) presenceChannelStaleAfterOrDefault() time.Duration {
+	if c.PresenceChannelStaleAfter <= 0 {
+		return PresenceChannelStaleAfterDef
+	}
+	return c.PresenceChannelStaleAfter
+}
+
+func (c EngineConfig) midTurnCeilingOrDefault() time.Duration {
+	if c.MidTurnCeiling <= 0 {
+		return MidTurnCeilingDefault
+	}
+	return c.MidTurnCeiling
+}
+
+func (c EngineConfig) midTurnStaleEscalationOrDefault() time.Duration {
+	if c.MidTurnStaleEscalation <= 0 {
+		return MidTurnStaleEscalationDefault
+	}
+	return c.MidTurnStaleEscalation
+}
+
 // failureBackoff is the #1813 auto-return-to-ready delay for the nth
 // consecutive failure: base << (n-1), capped at one hour (a crash-looping
 // row must never park forever — return-to-ready is automatic).
@@ -366,12 +440,17 @@ func StageInVocabulary(stage string) bool {
 	return false
 }
 
-// PendingInput origins (§4.1: four origins with distinct exits).
+// PendingInput origins (§4.1: four origins with distinct exits, plus
+// design 0073's three v3 escalation classes — migration 000062 extends
+// the tasks vocabulary; every one writes the paired flag shape).
 const (
 	PendingOriginWorker              = "worker"
 	PendingOriginEscalated           = "escalated"
 	PendingOriginDependencyAbandoned = "dependency_abandoned" // historical only: cancel is eliminated (#1747), nothing new lands this origin
 	PendingOriginDriftReview         = "drift_review"
+	PendingOriginAskLoop             = "ask_loop"       // 0073 §3.3 F2: AskEpisodeCap reached — the repeated-ask orbit's terminus (an owner question)
+	PendingOriginStuckTurn           = "stuck_turn"     // 0073 §3.3: MidTurnCeiling — activity-without-progress is an owner question
+	PendingOriginStalePresence       = "stale_presence" // 0073 §3.3/§8.1: MidTurnStaleEscalation / channel-down auto-escalation
 )
 
 // Project / epic lifecycle statuses.
