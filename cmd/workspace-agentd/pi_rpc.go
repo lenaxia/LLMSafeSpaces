@@ -369,8 +369,25 @@ func (c *piChild) takePendingIfAny(id string) chan piResponse {
 // Call writes one command object and blocks for its id-correlated
 // response. The command map may carry its own "id" (reserved for
 // extension_ui_response); otherwise a unique id is assigned. Deadline:
-// the caller's context, defaulting to piCallTimeout.
+// the caller's context, defaulting to piCallTimeout. A success=false
+// envelope returns the response's error message as the Go error; a
+// success=true envelope returns the envelope's data member.
 func (c *piChild) Call(ctx context.Context, command map[string]any) (json.RawMessage, error) {
+	return c.call(ctx, command, false)
+}
+
+// CallRaw is Call's dumb-pipe variant for the bridge (the S4 transport
+// contract): it returns the child's response record VERBATIM — the
+// complete {"type":"response","id","command","success","data"} line —
+// so the bridge's HTTP body preserves the envelope the API-side
+// transport decodes (piCallResult). A success=false envelope is data,
+// not an error, here: the verdict crosses the wire for the caller to
+// decode.
+func (c *piChild) CallRaw(ctx context.Context, command map[string]any) (json.RawMessage, error) {
+	return c.call(ctx, command, true)
+}
+
+func (c *piChild) call(ctx context.Context, command map[string]any, raw bool) (json.RawMessage, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, piCallTimeout)
@@ -411,6 +428,9 @@ func (c *piChild) Call(ctx context.Context, command map[string]any) (json.RawMes
 	case resp := <-ch:
 		if resp.decodeErr != nil {
 			return nil, fmt.Errorf("pi response decode: %w", resp.decodeErr)
+		}
+		if raw {
+			return resp.record.Raw, nil
 		}
 		if resp.record.Success == nil || !*resp.record.Success {
 			msg := resp.record.Error
