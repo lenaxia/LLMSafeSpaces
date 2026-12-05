@@ -307,3 +307,37 @@ the systemic origin-plugin flake). The review job is pull_request-only by design
 this worklog entry exists to regenerate the synchronize event and drive the AI review
 round on the true final head. No product change — the last code commit remains
 2b8bbe8d8's parent chain; this is documentation of the recovery itself.
+
+## r9 (the /review round on 1e53ee631 — three findings, all folded)
+
+The review lever's round (the branch's synchronize events dropped 7 consecutive — the
+run-watchdog filed the #1844 fault comments; the orchestrator re-dispatched CI, green
+except the systemic origin-plugin flake) returned CHANGES_REQUESTED with three findings,
+all real, all folded on this head:
+
+1. **presence-store-never-installed**: `SetPresenceStore` had ZERO callers — app.go
+   constructed the store but never installed it on the pod-automation handler, so every
+   POST /presence 503'd "presence store unwired" forever (the publisher cadence would
+   land nothing once the flag flips). Fixed: `podAutomationHandler.SetPresenceStore(boardPresenceStore)`
+   beside SetBoardService; pinned by the endpoint test's wiring arm (HasPresence false →
+   install → true — the app call site's seam).
+2. **presence-endpoint-error-map**: only ErrPresenceBatchTooLarge mapped to a distinct
+   400; every other store/DB failure fell through to 400 invalid_input — a DB outage
+   misreported as agent wire drift, contradicting the handler's own comment. Fixed: the
+   store wraps every validatePresenceRow refusal in the new ErrPresenceWireDrift sentinel
+   (text preserved, class marked); the endpoint maps wire-drift + batch-cap to 400 and
+   everything else to 500 store_failure. Pinned: the error-map test's three arms
+   (unwired 503, wire drift 400, DB failure 500).
+3. **r6 worklog amendment**: the discredited "clock/tz-fragile" diagnosis replaced with
+   the actual failure (the ask_episodes oracle asserted 4 — the seed's reaction_seq).
+
+Also new: `board_presence_endpoint_test.go` — the handler's FIRST tests (bind → resolve
+→ upsert: the structural workspace binding, the server-stamped published_at, the landed
+beat; the error map's three arms), integration-tagged, riding the secrets lane via the
+worker-semantics step's extended filter (the #2130 lesson: a pin no filter matches never
+runs — this round's own review said the handler had none at all).
+
+Environment note: this round was built in an ISOLATED WORKTREE
+(/tmp/opencode/lane1-r8-wt) — the shared checkout had moved to the lane-2 branch
+(feat/0073-lane2-engine-consult) with its own in-flight reconciler.go edit; the shared
+tree was restored to exactly that session's state before this worktree was created.

@@ -1944,6 +1944,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			}
 			if podAutomationHandler != nil {
 				podAutomationHandler.SetBoardService(boardSvc)
+				// Design 0073 lane 1 (review round: presence-store-never-
+				// installed): the publication route's store — without this
+				// the /presence registration 503s "store unwired" forever
+				// and the publisher cadence lands nothing once the flag
+				// flips. Installed beside SetBoardService: construction,
+				// route registration, and the store move together.
+				podAutomationHandler.SetPresenceStore(boardPresenceStore)
 			}
 			// #2061/#2065 story 2: the turn-end(no-advance) consumer —
 			// the usagestream fold's second observer beside the liveness

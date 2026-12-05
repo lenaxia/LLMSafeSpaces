@@ -18,6 +18,7 @@ package handlers
 // endpoint re-models nothing.
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -65,13 +66,16 @@ func (h *PodAutomationHandler) BoardPresencePublish(c *gin.Context) {
 	// workspace (resolve's sniff only SELECTS the field; this write
 	// never reads it back).
 	if err := h.presence.UpsertPresence(c.Request.Context(), workspaceID, req.Rows, req.Channel); err != nil {
-		// The wire-vocabulary refusals are 400s naming the row; the
-		// store/DB failures are 500s the loop retries next tick.
-		if err == board.ErrPresenceBatchTooLarge {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		// The wire-vocabulary refusals (and the batch cap) are 400s
+		// naming the row — the caller's payload is out of contract.
+		// Everything else is a store/DB failure: a 500 the loop
+		// retries next tick, NEVER a 400 misreporting a platform
+		// outage as agent wire drift (review round: the error map).
+		if errors.Is(err, board.ErrPresenceWireDrift) || errors.Is(err, board.ErrPresenceBatchTooLarge) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_input", "error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_input", "error": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"code": "store_failure", "error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"published": len(req.Rows), "workspaceId": workspaceID})

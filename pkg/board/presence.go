@@ -30,6 +30,7 @@ package board
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -97,6 +98,13 @@ const (
 // agentd publisher batches per tick; a batch past the cap is a wire
 // drift, never a silent truncation).
 var ErrPresenceBatchTooLarge = errors.New("board: presence publication batch exceeds cap")
+
+// ErrPresenceWireDrift marks a wire-vocabulary refusal — the CALLER's
+// payload is out of contract (the 400 class; UpsertPresence wraps every
+// validatePresenceRow refusal in it). Everything else the store returns
+// is a platform failure (the 500 class the publisher loop retries next
+// tick): the endpoint must never misreport a DB outage as agent drift.
+var ErrPresenceWireDrift = errors.New("board: presence wire drift")
 
 // PresenceRowIn is ONE session's published facts — the wire shape the
 // agentd publisher posts. published_at is NOT carried: the store stamps
@@ -229,7 +237,9 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 	now := time.Now().UTC()
 	for _, r := range rows {
 		if err := validatePresenceRow(r); err != nil {
-			return err
+			// The refusal keeps its text and gains the wire-drift
+			// class — the endpoint's 400/500 map keys on it.
+			return fmt.Errorf("%w: %s", ErrPresenceWireDrift, err)
 		}
 	}
 	tx, err := s.pool.Begin(ctx)
