@@ -215,6 +215,89 @@ silent-drift class).
 {{- $n | quote -}}
 {{- end }}
 
+{{/*
+llmsafespaces.agedArgVoiceEnv validates the aged-arg v4 render voice.
+Legal values: user (default — user-role tool logs the model does not
+pattern-continue as its own output), legacy (v3 bullets — reproduces
+the #2141 fabricated-transcript class; explicit operator choice only,
+never a default), sentinel (assistant role wrapped in never-imitate
+markers). Nil/unset renders the default; anything else fails the
+render LOUDLY (an unknown voice must never silently fall back to the
+poison shape — the runtime constructor falls back to "user", the chart
+catches it earlier). Note: no `default` pipe — every value is compared
+explicitly.
+*/}}
+{{- define "llmsafespaces.agedArgVoiceEnv" -}}
+{{- $raw := . -}}
+{{- if eq (kindOf $raw) "invalid" -}}
+{{- $raw = "user" -}}
+{{- end -}}
+{{- if eq (toString $raw) "" -}}
+{{- $raw = "user" -}}
+{{- end -}}
+{{- $v := toString $raw -}}
+{{- if not (has $v (list "user" "legacy" "sentinel")) -}}
+{{- fail (printf "agedArgRenderVoice value %v must be one of user|legacy|sentinel (default user; legacy reproduces the #2141 fabricated-transcript class)" $v) -}}
+{{- end -}}
+{{- $v | quote -}}
+{{- end }}
+
+{{/*
+llmsafespaces.agedArgHeadCapEnv coerces an aged-arg v4 head cap
+(rendered args/result chars) to an exact decimal string. Legal values:
+-1 (uncapped — legacy rendering), >= 0 (head cap in chars; defaults
+480 results / 640 args, #2141 v4). Same numeric-shape regex gate +
+integrality gate as agedArgWindowEnv (sprig float64 maps garbage to 0;
+int64 truncation would silently land "0.4" on a different cap) — and
+the same no-`default` rule (0 is a legal cap meaning "render the head
+marker only").
+*/}}
+{{- define "llmsafespaces.agedArgHeadCapEnv" -}}
+{{- $raw := . -}}
+{{- if eq (kindOf $raw) "invalid" -}}
+{{- fail "agedArg head-cap value is required (nil is not a legal cap; use -1 for uncapped or >=0 for the char cap)" -}}
+{{- end -}}
+{{- if eq (toString $raw) "" -}}
+{{- fail "agedArg head-cap value is required (empty is not a legal cap; use -1 for uncapped or >=0 for the char cap)" -}}
+{{- end -}}
+{{- if not (regexMatch "^[+-]?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$" (toString $raw)) -}}
+{{- fail (printf "agedArg head-cap value %v must be a number (-1 uncapped, >=0 chars)" $raw) -}}
+{{- end -}}
+{{- $f := ($raw | float64) -}}
+{{- $n := ($f | int64) -}}
+{{- if ne $f ($n | float64) -}}
+{{- fail (printf "agedArg head-cap value %v must be an integer (coerces to %v) — truncation would silently land a different cap (agedArgWindowEnv precedent)" $raw $f) -}}
+{{- end -}}
+{{- if lt $n -1 -}}
+{{- fail (printf "agedArg head-cap value %v must be >= -1 (got %d; -1 = uncapped)" $raw $n) -}}
+{{- end -}}
+{{- $n | quote -}}
+{{- end }}
+
+{{/*
+llmsafespaces.agedArgScrubEnv renders the v4 fabrication-scrub bool as
+a runtime bool string. Legal: true (default — the scrub breaks the
+self-amplification loop) / false. Values of other shapes fail LOUDLY
+(helm's `toString` would otherwise stringify e.g. `banana` and the
+runtime getEnvBool would silently fall back to the default true —
+drift must be visible, not absorbed).
+*/}}
+{{- define "llmsafespaces.agedArgScrubEnv" -}}
+{{- $raw := . -}}
+{{- if eq (kindOf $raw) "invalid" -}}
+{{- $raw = true -}}
+{{- end -}}
+{{- if eq (kindOf $raw) "bool" -}}
+{{- $raw | toString | quote -}}
+{{- else if eq (toString $raw) "true" -}}
+{{- "true" | quote -}}
+{{- else if eq (toString $raw) "false" -}}
+{{- "false" | quote -}}
+{{- else -}}
+{{- fail (printf "agedArgScrubFabricated value %v must be a bool (true default / false to disable the #2141 v4 scrub)" $raw) -}}
+{{- end -}}
+{{- end }}
+
 {{- define "llmsafespaces.relayRouter.image" -}}
 {{- if .Values.controller.inferenceRelay.router.image.digest -}}
 {{- printf "%s@%s" .Values.controller.inferenceRelay.router.image.repository .Values.controller.inferenceRelay.router.image.digest -}}
