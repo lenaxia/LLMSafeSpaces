@@ -201,7 +201,6 @@ func (s *BoardSuite) claimForV3(title string) (ws string, taskID, assignee, toke
 // full 2s lease).
 func (s *BoardSuite) TestPin_V3_Row1_MotionlessResponderCompressesThenWedges() {
 	ws, taskID, assignee, token := s.claimForV3("row1-motionless")
-	_ = ws
 	s.seedPresence(ws, assignee, board.PresenceStateIdle, 0)
 	nudger := &fakeNudger{}
 	recon := s.v3Recon(nudger)
@@ -516,10 +515,10 @@ func (s *BoardSuite) TestPin_V3_Row5_PresenceDueMarkParkToNudgeWithinOneSweep() 
 
 	// The state_since guard: an idle row whose settle PREDATES the
 	// claim's advance clock due-marks nothing (a second task claims
-	// AFTER the settle; its lease stays live through a sweep).
-	_, taskID2, assignee2, _ := s.claimForV3("row5-guard")
-	_ = ws
-	s.seedPresence(ws, assignee2, board.PresenceStateIdle, 0)
+	// AFTER the settle — in ITS OWN workspace, the presence seeded
+	// where its project targets).
+	ws2, taskID2, assignee2, _ := s.claimForV3("row5-guard")
+	s.seedPresence(ws2, assignee2, board.PresenceStateIdle, 0)
 	_, err = s.pool.Exec(context.Background(),
 		`UPDATE session_presence SET state_since = now() - interval '30 seconds' WHERE session_id=$1`, assignee2)
 	s.Require().NoError(err)
@@ -739,12 +738,13 @@ func (s *BoardSuite) TestPin_V3_FlagOff_TodaysGraphVerbatim() {
 	ws, taskID, assignee, _ := s.claimForV3("flag-off-parity")
 	// Presence rows that would defer under v3.
 	s.seedPresence(ws, assignee, board.PresenceStateMidTurn, 0)
-	// A second row whose presence would due-mark under v3.
-	_, taskID2, assignee2, _ := s.claimForV3("flag-off-parity-2")
+	// A second row whose presence would due-mark under v3 (its OWN
+	// workspace — each claim seeds one).
+	ws2, taskID2, assignee2, _ := s.claimForV3("flag-off-parity-2")
 	_, err := s.pool.Exec(context.Background(),
 		`UPDATE tasks SET stage_entered_at = now() - interval '5 seconds' WHERE id=$1`, taskID2)
 	s.Require().NoError(err)
-	s.seedPresence(ws, assignee2, board.PresenceStateIdle, 0)
+	s.seedPresence(ws2, assignee2, board.PresenceStateIdle, 0)
 
 	nudger := &fakeNudger{}
 	recon := board.NewReconciler(s.pool, s.cfg, board.WithNudgeSender(nudger.Send))
@@ -781,7 +781,6 @@ func (s *BoardSuite) TestPin_V3_EscalationsSurfaceInBoardHealth() {
 
 	// A stale_presence escalation (the MidTurnStaleEscalation bound).
 	ws2, taskID2, assignee2, _ := s.claimForV3("health-stale-presence")
-	_ = ws2
 	s.seedPresenceRow(ws2, assignee2, board.PresenceStateMidTurn, 0, 3*time.Hour, 3*time.Hour)
 	s.expireLease(taskID2)
 	s.v3Sweep(recon)
