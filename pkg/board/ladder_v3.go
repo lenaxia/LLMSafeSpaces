@@ -98,6 +98,52 @@ func (s *Service) ladderV3Active(ctx context.Context, workspaceID string) bool {
 	return !ch.Stale
 }
 
+// ladderV3Partition splits one sweep's victims by the coverage gate:
+// per workspace, the flag AND a fresh presence channel decide which
+// graph a victim takes — v3 (the presence consult REPLACES the
+// three-exhaust-legs composition, §3.4) or v2 (today's graph
+// verbatim, so the v3-on/publisher-off skew degrades to the v2 arms
+// instead of the 2026-10-29 mid-tool false-wedge). The v3 workspaces
+// get ONE batched presence consult each (every victim's assignee in a
+// single read, raw + phrase forms — presenceConsult's keying); the v2
+// side is the victim list the composition still observes. Extracted
+// from rc1Reclaims verbatim (the sweep's single partition point).
+func (s *Service) ladderV3Partition(ctx context.Context, victims []victim) (map[string]bool, map[string]map[string]PresenceRow, []victim) {
+	v3Active := make(map[string]bool)
+	if s.cfg.LadderV3 {
+		for _, v := range victims {
+			if _, seen := v3Active[v.ws]; !seen {
+				v3Active[v.ws] = s.ladderV3Active(ctx, v.ws)
+			}
+		}
+	}
+	// One consult per v3 workspace: every victim's assignee in one
+	// batched read (raw + phrase forms — presenceConsult's keying).
+	v3Rows := make(map[string]map[string]PresenceRow)
+	for _, v := range victims {
+		if !v3Active[v.ws] || v.assignee == "" {
+			continue
+		}
+		if _, seeded := v3Rows[v.ws]; !seeded {
+			v3Rows[v.ws] = make(map[string]PresenceRow)
+			var assignees []string
+			for _, w := range victims {
+				if v3Active[w.ws] && w.ws == v.ws && w.assignee != "" && !containsString(assignees, w.assignee) {
+					assignees = append(assignees, w.assignee)
+				}
+			}
+			v3Rows[v.ws] = s.presenceConsult(ctx, v.ws, assignees)
+		}
+	}
+	v2Victims := make([]victim, 0, len(victims))
+	for _, v := range victims {
+		if !v3Active[v.ws] {
+			v2Victims = append(v2Victims, v)
+		}
+	}
+	return v3Active, v3Rows, v2Victims
+}
+
 // presenceConsult reads the v3 decision facts for one workspace's
 // victims: the assignees' presence rows keyed by EVERY form the
 // assignee column may carry (the raw harness id — the spawn stamp's
@@ -450,4 +496,122 @@ func effectiveStateLabel(r *PresenceRow) string {
 		return "absent"
 	}
 	return r.EffectiveState
+}
+
+// decideVictimV3 is the sweep's v3 decision arm for ONE victim: §7's
+// composed loop over the pure decideV3 verdict, mapping its kinds onto
+// the shared decision vocabulary (renew/nudge/wedge/reclaim) plus the
+// two v3-only kinds (defer/escalate). Extracted verbatim from
+// rc1Reclaims's `if v3Active` branch — the caller holds the coverage
+// gate and the presence-row lookup; every store effect stays in the
+// write half.
+func (s *Service) decideVictimV3(p *ladderPass, v victim, row *PresenceRow) {
+	noAdvAtCap, noAdvEvidence := noAdvanceAtCap(s.cfg.NoAdvanceHeartbeatCap, v.noAdvance, v.noEpochMotion)
+	if noAdvAtCap {
+		p.wedgeEvidence[v.id] = noAdvEvidence
+	}
+	d := decideV3(v3Facts{
+		v: v, row: row, now: time.Now().UTC(),
+		ceiling:    s.cfg.midTurnCeilingOrDefault(),
+		staleBound: s.cfg.midTurnStaleEscalationOrDefault(),
+		lapseBound: s.cfg.HeartbeatLapseThreshold,
+	}, noAdvAtCap)
+	switch d.kind {
+	case v3DecideReclaim:
+		p.reclaimReason[v.id] = d.source // dead_evidence, or "" (the wall-clock default below)
+	case v3DecideRenew:
+		p.decisions[v.id] = ladderRenew
+		p.renewSource[v.id] = d.source
+		// The #2044 strike widening (F9) + the response quantum
+		// (R1): under v3 EVERY motionless renewal counts — the
+		// reaction rung's renewals strike like the heartbeat
+		// arm's (a strike is a strike, whatever channel
+		// answered), and a motionless renewal's lease extension
+		// takes the MEASURE window, not the lease (the
+		// response-quantum rule's orbit compression, matrix
+		// rows 1-2).
+		p.hbNoMotionRenew[v.id] = v.noEpochMotion
+	case v3DecideDefer:
+		p.decisions[v.id] = ladderDefer
+		p.renewSource[v.id] = d.source
+	case v3DecideEscalate:
+		p.decisions[v.id] = ladderEscalate
+		p.escalateOrigin[v.id] = d.origin
+		p.escalateReason[v.id] = d.reason
+	case v3DecideNudge:
+		if s.nudger == nil {
+			p.reclaimReason[v.id] = ReclaimReasonLapse
+			return
+		}
+		p.send(v)
+	case v3DecideWedge:
+		p.decisions[v.id] = ladderWedge
+		setWedgeEvidence(p.wedgeEvidence, v.id, d.evidence)
+	}
+}
+
+// applyLadderDeferTx writes one victim's R4 deferral (the freeze
+// shape): renew in place, the episode-keyed deterministic audit row
+// naming the source + the presence facts, the counters. Extracted
+// verbatim from rc1Reclaims's ladderDefer case. landed=false when the
+// stage guard lost the race (converged by the superseding writer —
+// nothing written, nothing counted).
+func (s *Service) applyLadderDeferTx(ctx context.Context, tx pgx.Tx, sys Actor, v victim, source string, row PresenceRow) (evt Event, landed bool, err error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8),
+			last_renewed_at=now(), updated_at=now()
+		WHERE id=$1 AND stage='in_progress'`, v.id, s.cfg.LeaseDuration.Seconds())
+	if err != nil {
+		return Event{}, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return Event{}, false, nil // raced a concurrent writer: converged by them
+	}
+	payload := map[string]any{"task_id": v.id, "source": source,
+		"lapsed_lease_expires_at": v.episode}
+	payload["presence_state"] = row.State
+	payload["presence_state_since"] = row.StateSince.UTC().Format(time.RFC3339)
+	payload["presence_published_at"] = row.PublishedAt.UTC().Format(time.RFC3339)
+	if row.TurnStartedAt != nil {
+		payload["turn_started_at"] = row.TurnStartedAt.UTC().Format(time.RFC3339)
+	}
+	evt, err = recordEventTx(ctx, tx, v.project, "reconciler:defer:"+v.id+":"+v.episode, "defer",
+		"task", v.id, sys, payload)
+	if err != nil {
+		return Event{}, false, err
+	}
+	leaseRenewalsBySource.WithLabelValues(source).Inc()
+	ladderV3Defers.WithLabelValues(source).Inc()
+	return evt, true, nil
+}
+
+// applyLadderEscalateTx parks one victim under the v3 owner question
+// (pending_input + the origin + the wait_reason dress — the claim
+// token, stage, lease, assignee, and provenance flag are all
+// untouched: an owner question HOLDS the claim) with the deterministic
+// audit row and the counter. Extracted verbatim from rc1Reclaims's
+// ladderEscalate case. landed=false when the row is already escalated
+// (stable) or the guard raced: nothing to write.
+func (s *Service) applyLadderEscalateTx(ctx context.Context, tx pgx.Tx, sys Actor, v victim, origin, reason string) (evt Event, landed bool, err error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET pending_input=true, pending_origin=$2, wait_on='user', wait_reason=$3,
+			updated_at=now()
+		WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, v.id, origin, reason)
+	if err != nil {
+		return Event{}, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return Event{}, false, nil // already escalated (stable) or raced: nothing to write
+	}
+	escID, escAction := "reconciler:stuckturn:"+v.id+":"+v.episode, "stuck_turn_escalation"
+	if origin == PendingOriginStalePresence {
+		escID, escAction = "reconciler:stalepresence:"+v.id+":"+v.episode, "stale_presence_escalation"
+	}
+	evt, err = recordEventTx(ctx, tx, v.project, escID, escAction, "task", v.id, sys,
+		map[string]any{"task_id": v.id, "origin": origin, "wait_reason": reason})
+	if err != nil {
+		return Event{}, false, err
+	}
+	ladderV3Escalations.WithLabelValues(origin).Inc()
+	return evt, true, nil
 }
