@@ -70,12 +70,20 @@ func (s *BoardSuite) TestPin_0073_FreshnessDecayToUnknown() {
 	// Age the stale rows' published_at in place: the store stamps the
 	// write clock at upsert time, so a row the loop STOPPED re-publishing
 	// is simulated exactly as publisher death manifests — the clock
-	// stops moving while the row stands. (The fresh row keeps its
-	// write-time stamp — the re-publish attestation.)
+	// stops moving while the row stands. Relative, server-side aging
+	// (the presenceChannelBeatAge idiom, proven in the watchdog pins):
+	// subtract from the STORE's stamp, so the pin never depends on the
+	// runner clock and the DB clock agreeing.
 	_, ageErr := s.pool.Exec(ctx,
-		`UPDATE session_presence SET published_at=$1 WHERE session_id IN ($2, $3)`,
-		now.Add(-8*time.Minute), "ses_stale_mid", "ses_stale_idle")
+		`UPDATE session_presence SET published_at = published_at - make_interval(secs=>$1::float8) WHERE session_id IN ($2, $3)`,
+		(10 * time.Minute).Seconds(), "ses_stale_mid", "ses_stale_idle")
 	s.Require().NoError(ageErr)
+	// The aging's own oracle: the stale row's write clock now reads
+	// ~10m old — the input the decay assertion reasons about. If this
+	// fails, the AGING write is what broke (not the read model).
+	_, agedPub, _ := s.presenceRaw("ses_stale_mid")
+	s.WithinDuration(now.Add(-10*time.Minute), agedPub, 90*time.Second,
+		"the aging write landed (the stale row's clock now reads ~10m old — the store stamp and the runner clock agree)")
 
 	snap, err := store.Snapshot(ctx, ws, board.PresenceFreshnessDefault, board.PresenceChannelStaleAfterDef, board.ChannelDownEscalationDefault, now)
 	s.Require().NoError(err)
