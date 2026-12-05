@@ -788,6 +788,7 @@ func (c *Consumer) beltDerived(workspaceID string, g *gate) {
 		return
 	}
 	for _, sid := range stale {
+		//nolint:contextcheck // the belt runs on the idle-watchdog goroutine and the fold goroutine — both ctx-less by design (the tick carries no request ctx; the fold callback rides abiclient's ctx-less seam, the same posture as onEvent's consult below); consultBusy derives from the GATE's lifecycle ctx — canceled at teardown, budget-capped otherwise.
 		if _, ok := c.consultBusy(workspaceID, g, sid); !ok {
 			// The re-consult failed: the entry renews nothing — clear it
 			// (one-shot like ClearDerivedBusy; the next consult re-arms).
