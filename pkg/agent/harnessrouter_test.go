@@ -129,6 +129,43 @@ func TestHarnessRouter_LazyConstructionFailureFallsBackToDefault(t *testing.T) {
 	assert.Equal(t, []string{"opencode:ws-pi"}, oc.calls())
 }
 
+// TestHarnessRouter_NilFactoryLazyBuildsNonDefaultHarness: the
+// production wiring passes no Factory — the router must then build
+// EVERY harness through the registry seam, not just the eagerly
+// constructed default. A cfg.Factory left nil after construction
+// panics on the first non-default-harness call (the pi workspace
+// session-create 500s).
+func TestHarnessRouter_NilFactoryLazyBuildsNonDefaultHarness(t *testing.T) {
+	alt := &recordingAdapter{name: "alt-harness"}
+	RegisterAdapter(testFactoryAgentType, func(deps AdapterFactoryDeps) (Adapter, error) {
+		require.NotNil(t, deps.Logger, "the registry default factory must pass a non-nil logger")
+		return alt, nil
+	})
+	RegisterAdapter(AgentTypeOpenCode, func(AdapterFactoryDeps) (Adapter, error) {
+		return &fakeAdapter{}, nil
+	})
+	t.Cleanup(func() {
+		UnregisterAdapter(testFactoryAgentType)
+		UnregisterAdapter(AgentTypeOpenCode)
+	})
+
+	r, err := NewHarnessRouter(HarnessRouterConfig{
+		Default: AgentTypeOpenCode,
+		Lookup: func(_ context.Context, workspaceID string) (AgentType, error) {
+			if workspaceID == "ws-alt" {
+				return testFactoryAgentType, nil
+			}
+			return AgentTypeOpenCode, nil
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = r.CreateSession(context.Background(), "u1", "ws-alt", "t")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alt-harness:ws-alt"}, alt.calls(),
+		"a nil Factory must fall back to the registry — lazily constructing the non-default harness, never panicking")
+}
+
 // TestHarnessRouter_DefaultConstructionFailureIsFatal: the default
 // harness's adapter construction failure fails NewHarnessRouter — the
 // default harness must exist for the platform to boot (exactly as the
