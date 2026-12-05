@@ -1417,6 +1417,11 @@ func registerInternalAutomationRoutes(router *gin.Engine, cfg RouterConfig) {
 		b.DELETE("/tasks/:id/dependencies/:dependsOnId", h.BoardRemoveDependency)
 
 		b.POST("/resource-pressure", h.BoardResourcePressure)
+		// Design 0073 lane 1: the presence publisher's upsert (agentd is
+		// the ONLY writer class; the engine consults read-only — lane 2).
+		// Registered beside the board service: the store is installed by
+		// the same wiring.
+		b.POST("/presence", h.BoardPresencePublish)
 	}
 }
 

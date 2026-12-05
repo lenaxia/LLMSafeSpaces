@@ -67,6 +67,15 @@ type EngineConfig struct {
 	// pins can run sub-floor windows exactly like the 200ms
 	// LeaseDuration precedent.
 	NudgeMeasureWindow time.Duration
+	// AskEpisodeCap (design 0073 §3.3 F2, lane 1): the repeated-ask
+	// orbit's bound — ask-resolution cycles counted per session (one
+	// board worker per claim, R9 — per-session IS per-claim-epoch) on
+	// the presence feed's ask_episodes; at the cap the pendingCoupling
+	// escalates pending_input origin ask_loop (the owner question)
+	// instead of re-arming. Zero/missing = the default (3). The arm is
+	// row-driven: no presence row (the publisher flag off / never
+	// published) consults 0 and keeps today's behavior verbatim.
+	AskEpisodeCap int
 	// PresenceTransportV2 arms the store-native evidence transport
 	// (#2100, lease-evidence-core design Phase 2 — the class-kill):
 	// turn-end emission is ungated agentd-side (every harness busy→idle
@@ -366,12 +375,17 @@ func StageInVocabulary(stage string) bool {
 	return false
 }
 
-// PendingInput origins (§4.1: four origins with distinct exits).
+// PendingInput origins (§4.1: four origins with distinct exits, plus
+// design 0073's three v3 escalation classes — migration 000062 extends
+// the tasks vocabulary; every one writes the paired flag shape).
 const (
 	PendingOriginWorker              = "worker"
 	PendingOriginEscalated           = "escalated"
 	PendingOriginDependencyAbandoned = "dependency_abandoned" // historical only: cancel is eliminated (#1747), nothing new lands this origin
 	PendingOriginDriftReview         = "drift_review"
+	PendingOriginAskLoop             = "ask_loop"       // 0073 §3.3 F2: AskEpisodeCap reached — the repeated-ask orbit's terminus (an owner question)
+	PendingOriginStuckTurn           = "stuck_turn"     // 0073 §3.3: MidTurnCeiling — activity-without-progress is an owner question
+	PendingOriginStalePresence       = "stale_presence" // 0073 §3.3/§8.1: MidTurnStaleEscalation / channel-down auto-escalation
 )
 
 // Project / epic lifecycle statuses.

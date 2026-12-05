@@ -77,40 +77,41 @@ import (
 var _ handlers.ModelClient = (*agentoc.WorkspaceClient)(nil)
 
 type App struct {
-	config             *config.Config
-	logger             *logger.Logger
-	router             *gin.Engine
-	server             *http.Server
-	k8sClient          *kubernetes.Client
-	services           *services.Services
-	proxyHandler       *handlers.ProxyHandler
-	agentReloadHandler *handlers.AgentReloadHandler
-	bulkReloadHandler  *handlers.BulkReloadHandler
-	sessionIndexSvc    *sessionindex.Service
-	sessionAlertsSvc   *sessionalerts.Service
-	instanceSettings   *settings.InstanceService
-	userSettings       *settings.UserService
-	asyncAudit         *secrets.AsyncAuditLogger // nil if pgxpool path not used
-	secretsPool        *pgxpool.Pool             // pgx pool for secrets store; closed on shutdown
-	dekCacheClient     *redis.Client             // redis client for DEK cache; closed on shutdown
-	healthChecker      *health.Checker           // periodic dependency probe; nil only in degraded test setups
-	pendingOrgCleaner  *handlers.PendingOrgCleaner
-	jwtSessionJanitor  *secrets.JWTSessionJanitor // Epic 56: prunes expired jwt_sessions rows
-	secretsReconcile   *secretsreconcile.Service  // US-70.3: level-triggered secrets-delivery reconcile loop
-	agentPusher        *agentpush.Service         // US-70.3 M2: shared notifier; Stop() cancels pending deferred 429 retries on shutdown
-	keyRewrapSvc       *keyrewrap.Service         // US-70.4: login-independent user_keys re-wrap reconciler
-	wfReconciler       *apiwf.Reconciler          // Epic 64: workflow run executor
-	wfScheduler        *apiwf.Scheduler           // Epic 64: cron trigger scheduler
-	boardReconciler    *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
-	boardPool          *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
-	canarySvc          *canary.Service            // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
-	invitationsHandler *handlers.InvitationsHandler
-	emailService       *emailsvc.Service
-	emailHandler       *handlers.EmailHandler
-	emailVerifyHandler *handlers.EmailVerifyHandler
-	shutdownCh         chan struct{}
-	ctx                context.Context
-	cancel             context.CancelFunc
+	config                *config.Config
+	logger                *logger.Logger
+	router                *gin.Engine
+	server                *http.Server
+	k8sClient             *kubernetes.Client
+	services              *services.Services
+	proxyHandler          *handlers.ProxyHandler
+	agentReloadHandler    *handlers.AgentReloadHandler
+	bulkReloadHandler     *handlers.BulkReloadHandler
+	sessionIndexSvc       *sessionindex.Service
+	sessionAlertsSvc      *sessionalerts.Service
+	instanceSettings      *settings.InstanceService
+	userSettings          *settings.UserService
+	asyncAudit            *secrets.AsyncAuditLogger // nil if pgxpool path not used
+	secretsPool           *pgxpool.Pool             // pgx pool for secrets store; closed on shutdown
+	dekCacheClient        *redis.Client             // redis client for DEK cache; closed on shutdown
+	healthChecker         *health.Checker           // periodic dependency probe; nil only in degraded test setups
+	pendingOrgCleaner     *handlers.PendingOrgCleaner
+	jwtSessionJanitor     *secrets.JWTSessionJanitor // Epic 56: prunes expired jwt_sessions rows
+	secretsReconcile      *secretsreconcile.Service  // US-70.3: level-triggered secrets-delivery reconcile loop
+	agentPusher           *agentpush.Service         // US-70.3 M2: shared notifier; Stop() cancels pending deferred 429 retries on shutdown
+	keyRewrapSvc          *keyrewrap.Service         // US-70.4: login-independent user_keys re-wrap reconciler
+	wfReconciler          *apiwf.Reconciler          // Epic 64: workflow run executor
+	wfScheduler           *apiwf.Scheduler           // Epic 64: cron trigger scheduler
+	boardReconciler       *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
+	boardPresenceWatchdog *boardPresenceWatchdog     // design 0073 lane 1: the presence publisher's health arm (channel-down + ceiling)
+	boardPool             *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
+	canarySvc             *canary.Service            // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
+	invitationsHandler    *handlers.InvitationsHandler
+	emailService          *emailsvc.Service
+	emailHandler          *handlers.EmailHandler
+	emailVerifyHandler    *handlers.EmailVerifyHandler
+	shutdownCh            chan struct{}
+	ctx                   context.Context
+	cancel                context.CancelFunc
 }
 
 // addTurnstileToCSP extends a Content-Security-Policy directive string
@@ -477,12 +478,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var ssoHandler *handlers.SSOHandler
 	var loginDiscoveryHandler *handlers.LoginDiscoveryHandler
 	var passkeyHandler *handlers.PasskeyHandler
-	var asyncAudit *secrets.AsyncAuditLogger    // populated when secrets are enabled; drained on Shutdown
-	var secretsPool *pgxpool.Pool               // closed on Shutdown
-	var boardPool *pgxpool.Pool                 // closed on Shutdown (board engine)
-	var boardReconciler *board.Reconciler       // started in Run
-	var boardRESTHandler *handlers.BoardHandler // #1699: REST projection (nil = engine off → routes unregistered)
-	var dekCacheClient *redis.Client            // closed on Shutdown
+	var asyncAudit *secrets.AsyncAuditLogger         // populated when secrets are enabled; drained on Shutdown
+	var secretsPool *pgxpool.Pool                    // closed on Shutdown
+	var boardPool *pgxpool.Pool                      // closed on Shutdown (board engine)
+	var boardReconciler *board.Reconciler            // started in Run
+	var boardPresenceWatchdog *boardPresenceWatchdog // design 0073 lane 1 — started in Run
+	var boardRESTHandler *handlers.BoardHandler      // #1699: REST projection (nil = engine off → routes unregistered)
+	var dekCacheClient *redis.Client                 // closed on Shutdown
 	{
 		// US-50.2: construct per-purpose RootKeyProviders before the earliest
 		// consumer (the Redis DEK cache below). Each purpose yields an
@@ -1896,6 +1898,36 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				}
 			}()
 			boardReconciler = board.NewReconciler(boardPool, engineCfg, spawnOpts...)
+			// Design 0073 lane 1 (§3): the presence store — the
+			// ground-truth publisher's tables (agentd is the only writer
+			// class, via the /presence publication route installed beside
+			// the board service). Row-driven consumers follow: the
+			// ask-episode consult (the F2 ask_loop escalation's input)
+			// and the presence watchdog (channel-down freeze/escalation
+			// + the turn ceiling). A workspace that never published has
+			// no rows: every consumer reads nothing and keeps today's
+			// behavior verbatim (the flag-off shape is honest by data,
+			// not by code path).
+			boardPresenceStore := board.NewPresenceStore(boardPool)
+			// The seam rides the RECONCILER's service — the sweep is the
+			// pendingCoupling's only caller, and the reconciler owns its
+			// own Service instance (boardSvc above is the event-driven
+			// drive surface; a seam installed there would never reach a
+			// sweep — the CI pin caught exactly this dual-instance shape).
+			boardReconciler.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
+				row, ok, err := boardPresenceStore.RowForAssignee(ctx, workspaceID, assigneeSession,
+					board.PresenceFreshnessDefault, time.Now())
+				if err != nil || !ok {
+					return 0, false // no row / consult failure: the arm is inert this sweep
+				}
+				return row.AskEpisodes, true
+			})
+			boardPresenceWatchdog = newBoardPresenceWatchdog(boardPool, engineCfg.LeaseDuration)
+			// The logger is the shipped-posture crash fix (kind posture
+			// gate, PR #2146 run 1): without it, the watchdog's first
+			// scan error hit a nil logger and segfaulted the API into a
+			// crash loop. The app logger satisfies the Warn/Info shape.
+			boardPresenceWatchdog.setLogger(log)
 			// §4.6 SSE live feed (#1699 gap 4): committed board events
 			// fan out on the user + workspace channels as board.event.
 			// Fail-open by construction — nil publisher (no broker)
@@ -2098,39 +2130,40 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	}
 
 	return &App{
-		config:             cfg,
-		logger:             log,
-		router:             router,
-		server:             httpServer,
-		k8sClient:          k8sClient,
-		services:           svc,
-		proxyHandler:       proxyHandler,
-		agentReloadHandler: agentReloadHandler,
-		bulkReloadHandler:  bulkReloadHandler,
-		sessionIndexSvc:    sessionIndexSvc,
-		sessionAlertsSvc:   sessionAlertsSvc,
-		instanceSettings:   instanceSettings,
-		userSettings:       userSettings,
-		asyncAudit:         asyncAudit,
-		secretsPool:        secretsPool,
-		pendingOrgCleaner:  pendingOrgCleaner,
-		jwtSessionJanitor:  jwtSessionJanitor,
-		secretsReconcile:   secretsReconcileSvc,
-		agentPusher:        agentPusherSvc,
-		keyRewrapSvc:       keyRewrapSvc,
-		wfReconciler:       wfReconciler,
-		wfScheduler:        wfScheduler,
-		boardReconciler:    boardReconciler,
-		boardPool:          boardPool,
-		canarySvc:          canarySvc,
-		invitationsHandler: invitationsHandler,
-		emailService:       emailService,
-		emailHandler:       emailHandler,
-		emailVerifyHandler: emailVerifyHandler,
-		dekCacheClient:     dekCacheClient,
-		shutdownCh:         make(chan struct{}),
-		ctx:                ctx,
-		cancel:             cancel,
+		config:                cfg,
+		logger:                log,
+		router:                router,
+		server:                httpServer,
+		k8sClient:             k8sClient,
+		services:              svc,
+		proxyHandler:          proxyHandler,
+		agentReloadHandler:    agentReloadHandler,
+		bulkReloadHandler:     bulkReloadHandler,
+		sessionIndexSvc:       sessionIndexSvc,
+		sessionAlertsSvc:      sessionAlertsSvc,
+		instanceSettings:      instanceSettings,
+		userSettings:          userSettings,
+		asyncAudit:            asyncAudit,
+		secretsPool:           secretsPool,
+		pendingOrgCleaner:     pendingOrgCleaner,
+		jwtSessionJanitor:     jwtSessionJanitor,
+		secretsReconcile:      secretsReconcileSvc,
+		agentPusher:           agentPusherSvc,
+		keyRewrapSvc:          keyRewrapSvc,
+		wfReconciler:          wfReconciler,
+		wfScheduler:           wfScheduler,
+		boardReconciler:       boardReconciler,
+		boardPresenceWatchdog: boardPresenceWatchdog,
+		boardPool:             boardPool,
+		canarySvc:             canarySvc,
+		invitationsHandler:    invitationsHandler,
+		emailService:          emailService,
+		emailHandler:          emailHandler,
+		emailVerifyHandler:    emailVerifyHandler,
+		dekCacheClient:        dekCacheClient,
+		shutdownCh:            make(chan struct{}),
+		ctx:                   ctx,
+		cancel:                cancel,
 	}, nil
 }
 
@@ -2227,6 +2260,16 @@ func (a *App) Run() error {
 			}
 		}()
 		a.logger.Info("board reconciler started")
+	}
+
+	// Design 0073 lane 1: the presence watchdog — channel-down freeze +
+	// escalation (never silent, never a kill) and the turn ceiling's
+	// stuck_turn owner question. Any replica may run it (idempotent,
+	// keyed writes); row-driven, so a never-published workspace is
+	// feature-off, never a false channel-down.
+	if a.boardPresenceWatchdog != nil {
+		go a.boardPresenceWatchdog.Run(a.ctx)
+		a.logger.Info("board presence watchdog started")
 	}
 
 	// Start instance settings (loads cache from DB).

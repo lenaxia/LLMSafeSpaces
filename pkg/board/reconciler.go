@@ -84,6 +84,16 @@ func NewReconciler(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Reconc
 // service (reconciler writes publish through it).
 func (r *Reconciler) SetEventPublisher(pub EventPublisher) { r.svc.SetEventPublisher(pub) }
 
+// SetAskEpisodeSource delegates the 0073 §3.3 F2 seam to the sweep
+// surface (design 0073 lane 1): the pendingCoupling's ask-episode
+// consult runs INSIDE the sweep, and the reconciler owns its own
+// Service instance — installing the seam on a separately-constructed
+// Service (the drive service, a test fixture) reaches nothing the
+// sweep reads. The production wiring and the pins install it HERE.
+func (r *Reconciler) SetAskEpisodeSource(fn func(ctx context.Context, workspaceID, assigneeSession string) (int, bool)) {
+	r.svc.SetAskEpisodeSource(fn)
+}
+
 // SweepResultDetail carries per-phase counters (SweepResult is the public
 // summary; phases append here).
 
@@ -157,12 +167,13 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	if err := s.failAt(ctx, fpPendingPre); err != nil {
 		return res, err
 	}
-	staged, resumed, err := s.pendingCoupling(ctx)
+	staged, resumed, askLoop, err := s.pendingCoupling(ctx)
 	if err != nil {
 		return res, err
 	}
 	res.PendingStaged = staged
 	res.Resumes = resumed
+	res.AskLoopEscalations = askLoop
 
 	// --- dispatch drive (§4.4, r1-C2): the sweep backstop ---------------
 	// "Event-driven with a sweep backstop": RC1's reclaims (and any work
@@ -1397,9 +1408,22 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 // workspace-scoped (the project's target — the pod holding the session),
 // and the staged wait_reason names the ask class so board_health's
 // waiting section says WHAT the worker is blocked on.
-func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err error) {
+//
+// Design 0073 §3.3 F2 (lane 1): the AskEpisodeCap arm rides BOTH writes.
+// The ask-resolution cycle count comes from the presence feed (the
+// agentd fold counts per session; one board worker per claim, R9 —
+// per-session IS per-claim-epoch; nil seam / no row = the arm is inert
+// and today's coupling behavior stands verbatim). At the cap the
+// coupling escalates pending_input origin ask_loop (the owner question)
+// INSTEAD of re-arming — the repeated-ask orbit (#2127's live shape:
+// ask → stage → deny → resume(+lease) → ask…) terminates at the owner
+// in at most cap cycles, never an unbounded loop. The stage arm carries
+// the race close: when the resume write misses the escalation by one
+// publication tick (the count landed after the sweep's consult), the
+// NEXT ask's open escalates there — within the cap either way.
+func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop int, err error) {
 	if s.pending == nil {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 
@@ -1411,7 +1435,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		JOIN projects p ON p.id = t.project_id
 		WHERE t.stage='in_progress' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	type rowT struct {
 		id, project, workspace, assignee string
@@ -1421,7 +1445,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		var r rowT
 		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		live = append(live, r)
 	}
@@ -1431,10 +1455,33 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		if err != nil || !st.HasPendingInput {
 			continue
 		}
+		// The F2 stage arm (the publication-lag race close): the budget
+		// is exhausted and visible — this ask's open escalates instead
+		// of staging another worker-wait cycle.
+		if exhausted, episodes := s.askEpisodeBudgetExhausted(ctx, r.workspace, r.assignee); exhausted {
+			// Eligibility mirrors the stage write's own (never an
+			// event-wait, never an already-ask_loop row, never a
+			// DECLARED reason — the prefix predicate the refresh leg
+			// shares), so the escalation cannot clobber anything the
+			// ordinary stage would not.
+			did, err := s.escalateAskLoop(ctx, r.id, r.project, sys, episodes, `
+				id=$2 AND stage='in_progress' AND wait_on IS DISTINCT FROM 'event'
+				  AND pending_origin IS DISTINCT FROM 'ask_loop'
+				  AND (NOT pending_input
+				       OR (pending_origin='worker' AND wait_reason LIKE $3))`,
+				r.id, pendingWaitReasonPrefix+"%")
+			if err != nil {
+				return staged, resumed, askLoop, err
+			}
+			if did {
+				askLoop++
+			}
+			continue
+		}
 		reason := composePendingWaitReason(st)
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		// r1 (round-0 finding 4): the reason REFRESHES on a class
 		// transition — a permission ask answered while a question ask
@@ -1465,7 +1512,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 			r.id, reason, pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		if tag.RowsAffected() > 0 {
 			evt, err := recordEventTx(ctx, tx, r.project, "reconciler:pending:"+r.id, "pending_stage",
@@ -1477,15 +1524,15 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 				})
 			if err != nil {
 				_ = tx.Rollback(ctx)
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 			staged++
 			if err := s.commitPublishing(ctx, tx, evt); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		} else {
 			if err := tx.Commit(ctx); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		}
 	}
@@ -1499,14 +1546,14 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		JOIN projects p ON p.id = t.project_id
 		WHERE t.pending_input AND t.pending_origin='worker' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
-		return staged, resumed, err
+		return staged, resumed, askLoop, err
 	}
 	var pend []rowT
 	for rows.Next() {
 		var r rowT
 		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		pend = append(pend, r)
 	}
@@ -1516,9 +1563,29 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		if err != nil || st.HasPendingInput {
 			continue
 		}
+		// The F2 resume arm — the design's exact placement: the ask
+		// RESOLVED, and the budget this claim burned on ask-resolution
+		// cycles is exhausted. Re-arming here would buy the next ask
+		// its full orbit leg (the unbounded #2127 shape); the coupling
+		// parks the row as the owner question instead — origin
+		// ask_loop, the flag stays set, the claim token, stage, lease
+		// and identity are all untouched (an owner question, never a
+		// kill, never a re-pool; flagged rows are never sweep victims).
+		if exhausted, episodes := s.askEpisodeBudgetExhausted(ctx, r.workspace, r.assignee); exhausted {
+			did, err := s.escalateAskLoop(ctx, r.id, r.project, sys, episodes, `
+				id=$2 AND pending_input AND pending_origin='worker'`,
+				r.id)
+			if err != nil {
+				return staged, resumed, askLoop, err
+			}
+			if did {
+				askLoop++
+			}
+			continue
+		}
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET pending_input=false, pending_origin=NULL,
@@ -1528,26 +1595,105 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 			r.id, s.cfg.LeaseDuration.Seconds())
 		if err != nil {
 			_ = tx.Rollback(ctx)
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		if tag.RowsAffected() > 0 {
 			evt, err := recordEventTx(ctx, tx, r.project, "reconciler:resume:"+r.id, "resume",
 				"task", r.id, sys, map[string]any{"task_id": r.id})
 			if err != nil {
 				_ = tx.Rollback(ctx)
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 			resumed++
 			if err := s.commitPublishing(ctx, tx, evt); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		} else {
 			if err := tx.Commit(ctx); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		}
 	}
-	return staged, resumed, nil
+	return staged, resumed, askLoop, nil
+}
+
+// askEpisodeBudgetExhausted is the F2 arm's consult: the presence feed's
+// ask-resolution cycle count for one assignee against AskEpisodeCap.
+// The safe default is NOT-exhausted on every degradation — nil seam
+// (the publisher flag off), no row (never published), consult error
+// (transient): today's coupling behavior stands verbatim; the orbit
+// bound only fires on a row the publisher actually attested. The
+// consult is workspace-scoped like the PendingInputSource beside it
+// (the project's target — the pod that holds the session and publishes
+// its presence).
+func (s *Service) askEpisodeBudgetExhausted(ctx context.Context, workspaceID, assignee string) (exhausted bool, episodes int) {
+	if s.askEpisodes == nil {
+		return false, 0
+	}
+	cap := s.askLoopCap()
+	episodes, ok := s.askEpisodes(ctx, workspaceID, assignee)
+	if !ok || episodes < cap {
+		return false, episodes
+	}
+	return true, episodes
+}
+
+// askLoopCap is the AskEpisodeCap with the raw-construction belt (a
+// zero value reads as the default, never "every row exhausted" — the
+// NewService clamp's mirror at the consult).
+func (s *Service) askLoopCap() int {
+	if s.cfg.AskEpisodeCap <= 0 {
+		return AskEpisodeCapDefault
+	}
+	return s.cfg.AskEpisodeCap
+}
+
+// escalateAskLoop is the F2 arm's shared write (both coupling arms):
+// park the row as the owner question — pending_input, origin ask_loop,
+// the orbit's own dress (composeAskLoopWaitReason names the class, the
+// count, and the cap). The claim token, stage, lease, assignee, and
+// provenance flag are all untouched: an owner question holds the claim
+// (flagged rows are never sweep victims), never kills it, never
+// re-pools it. `eligible` is the caller's server-side guard (the same
+// eligibility the ordinary write would demand — plus never-downgrade:
+// pending_origin IS DISTINCT FROM 'ask_loop' where the stage arm can
+// reach an already-escalated row). The audit event is id-keyed and
+// idempotent — a re-run hits the ON CONFLICT no-op, and the row write
+// is the observable. Returns whether the row actually moved.
+func (s *Service) escalateAskLoop(ctx context.Context, taskID, projectID string, sys Actor, episodes int, eligible string, args ...any) (bool, error) {
+	reason := composeAskLoopWaitReason(episodes, s.askLoopCap())
+	tx, err := s.store.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET pending_input=true, pending_origin='ask_loop', wait_on='user', wait_reason=$1, updated_at=now()
+		WHERE `+eligible, append([]any{reason}, args...)...)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		// Already escalated (the row is stable) or eligibility moved —
+		// nothing to write, nothing to audit.
+		return false, tx.Commit(ctx)
+	}
+	evt, err := recordEventTx(ctx, tx, projectID, "reconciler:askloop:"+taskID, "ask_loop_escalation",
+		"task", taskID, sys, map[string]any{
+			"task_id":         taskID,
+			"origin":          PendingOriginAskLoop,
+			"wait_reason":     reason,
+			"ask_episodes":    episodes,
+			"ask_episode_cap": s.askLoopCap(),
+		})
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
+	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // rc2Drift converges external truth for anchored in_review rows. The scan
@@ -1889,13 +2035,15 @@ func (r *Reconciler) Start(ctx context.Context) error {
 				continue
 			}
 			if res.Reclaims+res.PersonaReclaims+res.DriftDone+res.DriftReview+res.DriftReentry+res.DepRepairs+
-				res.PendingStaged+res.Resumes+res.EpicCompletions > 0 {
+				res.PendingStaged+res.Resumes+res.AskLoopEscalations+res.EpicCompletions > 0 {
 				slog.InfoContext(ctx, "board: reconciler sweep",
 					"reclaims", res.Reclaims, "persona_reclaims", res.PersonaReclaims,
 					"drift_done", res.DriftDone, "drift_review", res.DriftReview,
 					"drift_reentry", res.DriftReentry, "dep_repairs", res.DepRepairs,
 					"pending_staged", res.PendingStaged,
-					"resumes", res.Resumes, "epic_completions", res.EpicCompletions)
+					"resumes", res.Resumes,
+					"ask_loop_escalations", res.AskLoopEscalations,
+					"epic_completions", res.EpicCompletions)
 			}
 		}
 	}
