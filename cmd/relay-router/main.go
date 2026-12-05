@@ -278,3 +278,19 @@ func getEnvFloat(key string, fallback float64) float64 {
 	}
 	return fallback
 }
+
+// getEnvBool parses "1"/"true"/"t"/"yes" (case-insensitive) as true,
+// "0"/"false"/"f"/"no" as false; anything else (or unset) falls back.
+func getEnvBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch v {
+	case "":
+		return fallback
+	case "1", "true", "t", "yes":
+		return true
+	case "0", "false", "f", "no":
+		return false
+	default:
+		return fallback
+	}
+}

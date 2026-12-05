@@ -694,12 +694,12 @@ func TestAgedArg2141_EmissionStarvationArms(t *testing.T) {
 	assert.Equal(t, nCalls, s0.bullets, "A0: every call rendered as a bullet")
 	assert.True(t, s0.poisonSeen, "A0 faithfully contains the poison (the replay precondition)")
 
-	// Arm B2 — window 2, the DEFAULT since #2141: fresh emission
-	// examples always ride the wire; the poison rides verbatim and does
-	// not re-poison (the replay's B2 was clean WITH it).
-	c := newAgedArgCompactor()
-	require.Equal(t, 2, c.RecentToolCalls, "the production default IS the B2 arm")
-	out2, stats2 := c.Compact(body)
+	// Arm B2 — window 2, the shape the #2141 replay validated (v3
+	// rendering: bullets, uncapped, unscrubbed): fresh emission examples
+	// always ride the wire; the poison rides verbatim and does not
+	// re-poison (the replay's B2 was clean WITH it).
+	require.Equal(t, 2, newAgedArgCompactor().RecentToolCalls, "the production default IS the B2 window")
+	out2, stats2 := newAgedArgCompactorWindow(2).Compact(body)
 	require.True(t, stats2.Changed)
 	require.Equal(t, nCalls-2, stats2.CallsStubbed, "window 2 restructures all but the last 2 calls")
 	s2 := agedArg2141CountShape(t, out2)
@@ -709,6 +709,23 @@ func TestAgedArg2141_EmissionStarvationArms(t *testing.T) {
 		"B2 protects the LAST two calls (backward flatten)")
 	assert.Equal(t, nCalls-2, s2.bullets, "B2: the older calls ride as bullets")
 	assert.True(t, s2.poisonSeen, "B2: the poisoned prior-turn text is still present verbatim — and the live replay proved it does NOT re-poison at window 2")
+
+	// Arm B2-v4 — the PRODUCTION DEFAULT since the v4 follow-up: same
+	// window semantics (last 2 calls verbatim), user-voice tool logs
+	// instead of bullets, and the poison SCRUBBED (the #2141 residual
+	// was bullet mass + self-authored exemplars at scale — the scrub
+	// breaks the self-amplification loop).
+	out2v4, stats2v4 := newAgedArgCompactor().Compact(body)
+	require.True(t, stats2v4.Changed)
+	require.Equal(t, nCalls-2, stats2v4.CallsStubbed, "v4 default: window 2 still restructures all but the last 2 calls")
+	s2v4 := agedArg2141CountShape(t, out2v4)
+	assert.Equal(t, 2, s2v4.callMsgs, "v4: exactly TWO messages keep verbatim tool_calls")
+	assert.Equal(t, 2, s2v4.toolMsgs, "v4: their two paired results stay role:tool messages")
+	assert.Equal(t, []string{"call_" + itoa(nCalls-2), "call_" + itoa(nCalls-1)}, s2v4.ids,
+		"v4 protects the LAST two calls (backward flatten)")
+	assert.Zero(t, s2v4.bullets, "v4: user voice renders tool logs, not bullets")
+	assert.False(t, s2v4.poisonSeen, "v4: the poisoned prior-turn text is SCRUBBED — the self-amplification loop is broken at the relay")
+	assert.Contains(t, string(out2v4), v4ScrubMarker)
 
 	// Mirror leg: the checked-in replay harness (python) must render
 	// the SAME arm shapes — the instrument's window semantics are
