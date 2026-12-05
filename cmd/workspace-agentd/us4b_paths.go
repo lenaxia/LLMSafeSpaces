@@ -53,6 +53,15 @@ func modelWarnPathFromEnv() string {
 	return filepath.Join(filepath.Dir(agentConfigPathFromEnv()), filepath.Base(agentd.ModelResolutionWarningPath))
 }
 
+// piModelWarnPathFromEnv is the pi twin of modelWarnPathFromEnv: the pi
+// ConfigWriter's default places the marker INSIDE the pi agent dir, so
+// the healthz reader derives the same coordinate from
+// LLMSAFESPACES_PI_AGENT_DIR — writer and reader must agree wherever the
+// controller mounts the agent dir (the /pi-agent volume-root topology).
+func piModelWarnPathFromEnv() string {
+	return filepath.Join(sidecarPiAgentDir(), filepath.Base(agentd.ModelResolutionWarningPath))
+}
+
 // bootAgentConfigPathsWithEnv is the (config, prompt, dirs, roles)
 // quad the boot stamp consumes in BOTH agentd modes (main and --sidecar).
 func bootAgentConfigPathsWithEnv() (string, string, string, string) {

@@ -20,15 +20,13 @@ import (
 // Compile-time assertion: *ConfigWriter satisfies the seam.
 var _ agent.AgentConfigWriter = (*ConfigWriter)(nil)
 
-// newTestWriter constructs a writer over a fresh agent dir with the
-// model-resolution-warning path pinned INSIDE it (the production default
-// places the marker in the agent dir's PARENT — t.TempDir() parents are
-// shared between subtests, which would cross-pollute marker assertions).
+// newTestWriter constructs a writer over a fresh agent dir. The marker
+// defaults INSIDE the dir, so per-test dirs keep marker assertions
+// isolated with no override needed.
 func newTestWriter(t *testing.T) (*ConfigWriter, string) {
 	t.Helper()
 	dir := t.TempDir()
-	return NewConfigWriter(dir,
-		WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile))), dir
+	return NewConfigWriter(dir), dir
 }
 
 func readJSON(t *testing.T, path string) map[string]json.RawMessage {
@@ -417,6 +415,45 @@ func TestNewConfigWriter_AdminPromptPath(t *testing.T) {
 }
 
 // --- model resolution warning parity ------------------------------------
+
+// TestApply_SurvivesUnwritableAgentDirParent pins the 2026-12-05 pi
+// incident: with the agent dir mounted at a volume root (the controller
+// topology /pi-agent), the marker's beside-the-dir default targeted the
+// read-only container root — EVERY Apply (boot normalize and every
+// secrets resync) failed at the final marker step, the pod never gained
+// models.json/settings.json, and pi answered every command with
+// success=false. The default must keep the marker inside the agent dir
+// (as writable as the config files themselves), never its parent.
+func TestApply_SurvivesUnwritableAgentDirParent(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "pi-agent")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	stale := filepath.Join(parent, modelResolutionWarningFile)
+	require.NoError(t, os.WriteFile(stale, []byte("{}"), 0o644))
+	require.NoError(t, os.Chmod(parent, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+
+	w := NewConfigWriter(dir)
+	_, err := w.Apply(agent.AgentConfigInput{})
+	require.NoError(t, err, "Apply must not depend on the agent dir's parent being writable")
+}
+
+// TestConfigWriter_MarkerDefaultsInsideAgentDir pins the default marker
+// coordinate: <agent-dir>/model-resolution-warning.json — beside-path
+// overrides exist for callers that colocate it elsewhere.
+func TestConfigWriter_MarkerDefaultsInsideAgentDir(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "pi-agent")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+
+	w := NewConfigWriter(dir)
+	model := agent.ModelSelection("ghost-provider/ghost-model")
+	_, err := w.Apply(agent.AgentConfigInput{Model: &model})
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(dir, modelResolutionWarningFile),
+		"the unresolvable-model marker defaults INSIDE the agent dir")
+	assert.NoFileExists(t, filepath.Join(parent, modelResolutionWarningFile), "nothing may be written beside the agent dir by default")
+}
 
 func TestApply_ModelResolutionWarningParity(t *testing.T) {
 	w, dir := newTestWriter(t)
