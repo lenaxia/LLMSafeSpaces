@@ -724,8 +724,7 @@ func TestAgedArg2141_EmissionStarvationArms(t *testing.T) {
 	assert.Equal(t, []string{"call_" + itoa(nCalls-2), "call_" + itoa(nCalls-1)}, s2v4.ids,
 		"v4 protects the LAST two calls (backward flatten)")
 	assert.Zero(t, s2v4.bullets, "v4: user voice renders tool logs, not bullets")
-	assert.False(t, s2v4.poisonSeen, "v4: the poisoned prior-turn text is SCRUBBED — the self-amplification loop is broken at the relay")
-	assert.Contains(t, string(out2v4), v4ScrubMarker)
+	assert.False(t, s2v4.poisonSeen, "v4: the poisoned prior-turn text is DROPPED — the self-amplification loop is broken at the relay")
 
 	// Mirror leg: the checked-in replay harness (python) must render
 	// the SAME arm shapes — the instrument's window semantics are

@@ -25,16 +25,29 @@ exemplars — window 2 is necessary, not sufficient.
   log line (264 stubbed + 2 protected; Go driver on the reconstructed
   body reproduces the count byte-exactly).
 - **Replay arms (litellm, glm-5.3-flash, prod-scale ~407K-token
-  contexts, matched 1.8MB bodies)**:
+  contexts, matched 1.8MB bodies, harness pace 55s)**:
   - W0 poison shape at scale (266 bullets, zero real calls):
-    **2/2 fabricated** — one pure-fake transcript, one interleaved
-    fake+real-call. The instrument reproduces the class when the
-    starvation precondition holds.
-  - W2 at scale: 20/20 clean — #2141's B2 result holds at 5× scale.
-  - v4 (user voice + caps + scrub) at scale: 16/16 clean, body 60%
-    smaller, exemplars scrubbed, real calls still emitted.
-  - W0+v4 at scale (the decisive arm — v4 rendering with window 0):
-    [filled from the run log at PR time]
+    **8/10 fabricated** — pure-fake transcripts, truncated pure-fakes,
+    and interleaved fake+real-call recaps (every prod flavor). The
+    instrument reproduces the class when the starvation precondition
+    holds.
+  - W2 at scale: **20/20 clean** — #2141's B2 result holds at 5×
+    scale (292KB/0/9 → 1.8MB/0/20).
+  - v4 (user voice + caps + scrub) at W2 scale: **30/30 clean across
+    two scrub designs** (20/20 marker-era, 10/10 final drop/empty),
+    body 60% smaller, real calls still emitted.
+  - **Marker rejection (design iteration, replay-validated)**: the
+    first scrub replaced fabricated text with a textual marker — the
+    W0+v4 arm then emitted THE MARKER VERBATIM (49-char turns) when
+    no fresh real exemplars rode the wire: any assistant-voice text
+    is an attractor. Final scrub drops pure-text fabricated turns
+    entirely and empties call-bearing fabricated prefixes.
+  - W0+v4 (final scrub, the decisive arm): **0/10 fabricated** —
+    6/10 real tool calls, 4/10 brief task-prose turns ("One left —
+    checking:"); the starvation-shaped stall survives at window 0
+    (operator-explicit posture) but the FABRICATION class is dead
+    even there. v4's rendering alone removes the class; window 2
+    keeps the loop calling.
 - **The residual gap, honestly**: the W2-shaped residual failure could
   NOT be reproduced in the replay (0/20 at matched scale — the
   missing factors are the real opencode system prompt / full toolset /
@@ -61,11 +74,14 @@ exemplars — window 2 is necessary, not sufficient.
   the repro body; v3 saved ~150B/call).
 - **Scrub**: assistant texts matching the fabricated signature
   (trimmed content starts with `- Called \`` AND contains `  - Result:
-  `) are replaced with `[relay-scrub: fabricated tool transcript
-  removed]` BEFORE the restructure — pure-text turns AND call-bearing
-  prefixes (the interleaved class). Conservative: prose quoting the
-  format does not match. Idempotent, content-keyed, byte-stable
-  (original key order preserved; only content bytes change).
+  `) are neutralized BEFORE the restructure — pure-text fabricated
+  turns DROPPED from the wire list; call-bearing fabricated prefixes
+  (the interleaved class) keep their structure with EMPTY content
+  (the calls pair their role:tool results). Conservative: prose
+  quoting the format does not match. Idempotent, content-keyed,
+  byte-stable (original key order preserved). Marker-text scrubbing
+  was replay-REJECTED — the W0+v4 arm emitted the marker verbatim
+  when no fresh real exemplars rode the wire.
 - **Detector**: `fabricationDetector` scans the first 16KB of the
   outbound (post-redaction) response stream for the signature —
   detection only, never modification. Log line + metric
@@ -120,3 +136,33 @@ window's sliding boundary keeps its existing near-tail bust profile.
   `0.4`/`1e-30`/`-2` caps, `banana` scrub all fail with precise
   messages.
 - Replay arms at prod scale (see the evidence chain above).
+
+## Review round 0 (r0) — the rebase drift, caught
+
+The reviewer's first round (CHANGES_REQUESTED) caught a real defect:
+the rebase onto post-merge main replayed the marker-era v4 commit but
+dropped the final-scrub commit, so the SHIPPED Go scrub was the
+marker-replace variant the PR's own evidence rejected — while the
+mirror, PR body, and worklog described drop/empty, and the marker-era
+tests passed against the marker-era code (self-consistent, wrong).
+The same review flagged: the garbage-class count claim (six vs the
+committed five) and the unfilled decisive-arm placeholder in this
+worklog.
+
+Folded:
+- Go `scrubFabricatedMessages` restored to the validated drop/empty
+  semantics; `v4ScrubMarker` removed; tests pinned to drop/empty.
+- **`TestAgedArgV4_MirrorScrubParity`** — the probe that would have
+  caught the drift: Go vs the python mirror on fabricated-turn bodies
+  under the FULL v4 default config (user voice, caps, scrub on),
+  pinning message-sequence parity. It immediately caught one more
+  real divergence (the mirror's trailing newline after
+  `[/tool log]`) — fixed, mirror aligned to the Go oracle.
+- The `1e-30` exponent-garbage case added to
+  `TestAgedArgV4_GarbageFailsRender` (six committed classes now).
+- The decisive-arm row filled above.
+
+The r0 lesson, recorded for the next rebase: a conflict-free
+cherry-pick of a SQUASHED-era intermediate can silently resurrect
+superseded semantics — parity probes must cover the FULL config, not
+just the v3 window shape.

@@ -118,14 +118,18 @@ import (
 //     disables a cap (uncapped = legacy behavior).
 //  3. SCRUB: assistant texts matching the fabricated-transcript
 //     signature (trimmed content starts with "- Called `" AND
-//     contains "  - Result: ") are replaced with a neutral marker
-//     BEFORE the restructure — breaking the self-amplification loop
-//     at the relay. Pure-text fabricated turns AND call-bearing
+//     contains "  - Result: ") are neutralized BEFORE the restructure
+//     — breaking the self-amplification loop at the relay. Pure-text
+//     fabricated turns are DROPPED from the wire list (an absent
+//     exemplar cannot be pattern-continued); call-bearing fabricated
 //     prefixes (the interleaved finish=tool-calls class, #2133's
-//     escalation) are both scrubbed; every other field (incl.
-//     tool_calls) and the original key order are preserved verbatim.
-//     Conservative signature: prose that merely QUOTES the format
-//     does not match (it does not START with the bullet).
+//     escalation) keep their structure — the calls pair the following
+//     role:tool results — but the fabricated content becomes EMPTY.
+//     Replay-validated design (the W0+v4 arm): a textual marker is
+//     itself an assistant-voice attractor the model continues when no
+//     fresh real exemplars ride the wire. Conservative signature:
+//     prose that merely QUOTES the format does not match (it does not
+//     START with the bullet).
 //
 // The #1949 tiling cure is preserved unchanged: ZERO tool_call JSON in
 // restructured history (only the protected window keeps real calls).
@@ -167,9 +171,8 @@ const (
 	v4SentinelClose = "</relay-tool-history>"
 
 	// v4 fabrication scrub.
-	v4ScrubMarker = "[relay-scrub: fabricated tool transcript removed]"
-	v4FabBullet   = "- Called `"
-	v4FabResult   = "  - Result: "
+	v4FabBullet = "- Called `"
+	v4FabResult = "  - Result: "
 )
 
 // agedArgStats reports what one restructure pass did (log/metric inputs).
@@ -697,48 +700,61 @@ func looksFabricated(content string) bool {
 	return strings.HasPrefix(t, v4FabBullet) && strings.Contains(t, v4FabResult)
 }
 
-// scrubFabricatedMessages neutralizes fabricated assistant texts:
-// pure-text turns AND call-bearing message prefixes (the interleaved
-// finish=tool-calls class). Every other field — tool_calls included —
-// and the original key order ride verbatim; only the content value is
-// replaced with v4ScrubMarker. Idempotent (the marker does not match
-// the signature) and byte-stable across requests.
+// scrubFabricatedMessages neutralizes fabricated assistant texts.
+// Replay-validated design (2026-12-04, the W0+v4 arm): the marker TEXT
+// is itself an assistant-voice attractor — with no fresh real exemplars
+// the model pattern-continues the marker verbatim. So:
+//   - pure-text fabricated turns (no tool_calls) are DROPPED from the
+//     wire list entirely — they carry no structural role (no pairing,
+//     no calls), and an absent exemplar cannot be continued;
+//   - call-bearing fabricated prefixes keep the message (its tool_calls
+//     pair the following role:tool results) but the fabricated content
+//     becomes EMPTY — an empty assistant prefix is inert.
+//
+// Every other field and the original key order ride verbatim; the
+// scrub is idempotent (empty content does not match the signature)
+// and byte-stable across requests.
 func scrubFabricatedMessages(msgs []json.RawMessage) ([]json.RawMessage, bool) {
 	changed := false
-	out := make([]json.RawMessage, len(msgs))
-	for i, raw := range msgs {
+	out := make([]json.RawMessage, 0, len(msgs))
+	for _, raw := range msgs {
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &m); err != nil {
-			out[i] = raw
+			out = append(out, raw)
 			continue
 		}
 		roleRaw, ok := m["role"]
 		if !ok {
-			out[i] = raw
+			out = append(out, raw)
 			continue
 		}
 		var role string
 		if err := json.Unmarshal(roleRaw, &role); err != nil || role != "assistant" {
-			out[i] = raw
+			out = append(out, raw)
 			continue
 		}
 		contentRaw, ok := m["content"]
 		if !ok {
-			out[i] = raw
+			out = append(out, raw)
 			continue
 		}
 		var cs string
 		if err := json.Unmarshal(contentRaw, &cs); err != nil {
-			out[i] = raw
+			out = append(out, raw)
 			continue
 		}
 		if !looksFabricated(cs) {
-			out[i] = raw
+			out = append(out, raw)
 			continue
 		}
-		cb, _ := json.Marshal(v4ScrubMarker)
-		out[i] = replaceMsgContent(m, raw, cb)
 		changed = true
+		if _, hasCalls := m["tool_calls"]; !hasCalls {
+			// Pure-text fabricated turn: drop the message entirely.
+			continue
+		}
+		// Call-bearing fabricated prefix: empty the content, keep the
+		// structure (the calls pair the following role:tool results).
+		out = append(out, replaceMsgContent(m, raw, []byte(`""`)))
 	}
 	return out, changed
 }

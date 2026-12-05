@@ -77,6 +77,7 @@ func TestAgedArgV4_GarbageFailsRender(t *testing.T) {
 		{"voice garbage", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgRenderVoice: banana\n"},
 		{"head cap garbage string", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgResultHeadChars: banana\n"},
 		{"head cap fractional", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgResultHeadChars: 0.4\n"},
+		{"head cap tiny exponent truncates to zero", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgResultHeadChars: \"1e-30\"\n"},
 		{"head cap below -1", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgArgsHeadChars: -2\n"},
 		{"scrub non-bool", "relayOnlyKeyDelivery:\n  enabled: true\n  router:\n    agedArgScrubFabricated: banana\n"},
 	} {

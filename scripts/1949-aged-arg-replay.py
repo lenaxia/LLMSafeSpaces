@@ -417,7 +417,10 @@ def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS, voice="legacy", 
                 log_lines.append("  result: " + _cap(result_by_id[cid], result_head))
                 n += 1
             log_lines.append(V4_TOOL_LOG_CLOSE)
-            log = "\n".join(log_lines) + "\n"
+            # NO trailing newline after the close — the Go oracle
+            # (production) renders the tool log without one; the
+            # scrub-parity probe pins this byte shape.
+            log = "\n".join(log_lines)
             if voice == "user":
                 if prefix:
                     out.append({"role": "assistant", "content": prefix})
@@ -425,7 +428,7 @@ def restructure_messages(msgs, recent_window=RECENT_TOOL_CALLS, voice="legacy", 
             else:
                 out.append({"role": "assistant",
                             "content": (prefix + "\n" if prefix else "") +
-                                       V4_SENTINEL_OPEN + "\n" + log + V4_SENTINEL_CLOSE + "\n"})
+                                       V4_SENTINEL_OPEN + "\n" + log + V4_SENTINEL_CLOSE})
             i = j
             continue
         lines = []

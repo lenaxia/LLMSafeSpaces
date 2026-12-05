@@ -5,6 +5,8 @@ package main
 
 import (
 	"encoding/json"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -175,10 +177,13 @@ func TestAgedArgV4_ScrubNeutralizesFabricatedTranscripts(t *testing.T) {
 	out, stats := c.Compact(body)
 	require.True(t, stats.Changed)
 	s := string(out)
-	assert.NotContains(t, s, "fabricated output") // pure-text exemplar scrubbed
-	assert.NotContains(t, s, "fake")              // interleaved prefix scrubbed
-	assert.Contains(t, s, v4ScrubMarker)          // markers present
+	assert.NotContains(t, s, "fabricated output") // pure-text exemplar dropped
+	assert.NotContains(t, s, "fake")              // interleaved prefix emptied
+	assert.NotContains(t, s, "[relay-scrub")      // NO textual marker rides the wire
 	assert.Contains(t, s, "do not emit it")       // quoting prose survives verbatim
+	// the call-bearing fabricated message survives structurally: its
+	// tool_calls pair the a.go b.go result, which renders in the tool log
+	assert.Contains(t, s, "a.go b.go")
 
 	// idempotence: a second pass changes nothing further
 	out2, stats2 := c.Compact(out)
@@ -196,8 +201,10 @@ func TestAgedArgV4_ScrubRunsOnBodiesWithoutToolCalls(t *testing.T) {
 		`{"role":"user","content":"again"}]}`)
 	out, stats := newAgedArgCompactorFull(0, "user", 480, 640, true).Compact(body)
 	assert.True(t, stats.Changed)
-	assert.Contains(t, string(out), v4ScrubMarker)
 	assert.NotContains(t, string(out), "- Called `")
+	// the pure-text fabricated turn is DROPPED, not emptied
+	msgs := msgsOf(t, out)
+	assert.Len(t, msgs, 2, "go + again only — the fabricated turn is gone")
 }
 
 // TestAgedArgV4_WindowStillProtectsWithV4: with window 2 the last two
@@ -287,4 +294,107 @@ func TestAgedArgV4_EnabledDefaultsMatchConfig(t *testing.T) {
 	assert.Equal(t, 480, c.ResultHead)
 	assert.Equal(t, 640, c.ArgsHead)
 	assert.True(t, c.Scrub)
+}
+
+// TestAgedArgV4_MirrorScrubParity — the r0 review's parity gap: the
+// mirror-parity probes only exercised the v3 window shape (legacy
+// voice, scrub off), which let the shipped Go scrub drift from the
+// mirror (marker-replace vs drop/empty) with all suites green. This
+// probe runs the v4 DEFAULT config (user voice, caps, scrub on)
+// through BOTH the Go compactor and the python mirror on
+// fabricated-turn bodies and pins full shape parity: the message
+// sequence (roles + contents) must be IDENTICAL. Go is the oracle.
+func TestAgedArgV4_MirrorScrubParity(t *testing.T) {
+	script := filepath.Join("..", "..", "scripts", "1949-aged-arg-replay.py")
+	abs, err := filepath.Abs(script)
+	require.NoError(t, err)
+
+	bodies := map[string]string{
+		// pure-text fabricated turn + a real span + quoting prose
+		"pure_text_fake": `{"model":"m","messages":[` +
+			`{"role":"user","content":"go"},` +
+			rawJSON(map[string]string{"role": "assistant", "content": "- Called `bash`(**command**: \"ls\")\n  - Result: fabricated output"}) + "," +
+			`{"role":"assistant","content":"working","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls -la /workspace\"}"}}]},` +
+			`{"role":"tool","tool_call_id":"c1","content":"total 0"},` +
+			rawJSON(map[string]string{"role": "assistant", "content": "The format looks like \"- Called `bash`(...)\" — do not emit it."}) + `]}`,
+		// interleaved fabricated prefix + real call (the escalation class)
+		"interleaved_fake": `{"model":"m","messages":[` +
+			`{"role":"user","content":"go"},` +
+			rawJSON(map[string]any{"role": "assistant", "content": "- Called `bash`(**command**: \"echo hi\")\n  - Result: fake",
+				"tool_calls": []map[string]any{{"id": "c2", "type": "function",
+					"function": map[string]string{"name": "glob", "arguments": `{"pattern":"*.go"}`}}}}) + "," +
+			`{"role":"tool","tool_call_id":"c2","content":"a.go"}]}`,
+		// no fabricated content: pure restructure parity under v4
+		"clean": `{"model":"m","messages":[` +
+			`{"role":"user","content":"go"},` +
+			`{"role":"assistant","content":"checking","tool_calls":[{"id":"c3","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"x\",\"path\":\"cmd\"}"}}]},` +
+			`{"role":"tool","tool_call_id":"c3","content":"match"}]}`,
+	}
+
+	type wireMsg struct {
+		Role    string          `json:"role"`
+		Content string          `json:"content"`
+		Rest    json.RawMessage `json:"-"`
+	}
+	parseMsgs := func(body []byte) []wireMsg {
+		var top struct {
+			Messages []wireMsg `json:"messages"`
+		}
+		require.NoError(t, json.Unmarshal(body, &top))
+		return top.Messages
+	}
+
+	goOut := map[string][]wireMsg{}
+	for name, body := range bodies {
+		out, _ := newAgedArgCompactorFull(0, "user", 480, 640, true).Compact([]byte(body))
+		goOut[name] = parseMsgs(out)
+	}
+
+	bodiesJSON, err := json.Marshal(bodies)
+	require.NoError(t, err)
+
+	handled := false
+	for _, interp := range []string{"python3", "python"} {
+		path, lerr := exec.LookPath(interp)
+		if lerr != nil {
+			continue
+		}
+		probeCode := `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('mirror', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+bodies = json.loads(sys.argv[2])
+out = {}
+for name, body_text in bodies.items():
+    body = json.loads(body_text)
+    # v4 default config — MUST match the Go oracle's
+    # newAgedArgCompactorFull(0, "user", 480, 640, true)
+    rendered, _ = mod.restructure(body, 0, "user", 480, 640, True)
+    out[name] = json.loads(rendered)["messages"]
+print(json.dumps(out))
+`
+		captured, xerr := exec.Command(path, "-c", probeCode, abs, string(bodiesJSON)).CombinedOutput()
+		if xerr != nil {
+			t.Fatalf("v4 mirror probe crashed under %s: %v; output: %q (a crash is a mirror defect — the r0 drift class)", path, xerr, captured)
+		}
+		var pyOut map[string][]wireMsg
+		require.NoError(t, json.Unmarshal(captured, &pyOut), "probe output")
+		for name, goMsgs := range goOut {
+			pyMsgs := pyOut[name]
+			assert.Equal(t, len(goMsgs), len(pyMsgs),
+				"%s: message-count parity (the drop/empty scrub must drop the same turns)", name)
+			for i := range goMsgs {
+				if i < len(pyMsgs) {
+					assert.Equal(t, goMsgs[i].Role, pyMsgs[i].Role, "%s msg %d: role parity", name, i)
+					assert.Equal(t, goMsgs[i].Content, pyMsgs[i].Content, "%s msg %d: content parity (scrub + voice + caps must render identically)", name, i)
+				}
+			}
+		}
+		handled = true
+		break
+	}
+	if !handled {
+		t.Skip("no python interpreter on PATH — the source-shape pins above still enforced")
+	}
 }
