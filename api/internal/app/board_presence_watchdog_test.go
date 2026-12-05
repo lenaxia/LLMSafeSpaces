@@ -33,13 +33,15 @@ const (
 	// workspaces.id is a uuid column — the seed id must be uuid-shaped
 	// (the pins' first real execution caught the string form: SQLSTATE
 	// 22P02 at the FK chain's head).
-	presenceWatchWorkspace = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
-	presenceWatchProject   = "11111111-2222-3333-4444-555555555501"
-	presenceWatchEpic      = "11111111-2222-3333-4444-555555555502"
-	presenceWatchTask      = "11111111-2222-3333-4444-555555555503"
-	presenceWatchTaskPi    = "11111111-2222-3333-4444-555555555504"
-	presenceWatchAssignee  = "framed-teapot-verifies" // the phrase form (the engine's storage shape)
-	presenceWatchRaw       = "ses_0073_worker"
+	presenceWatchWorkspace  = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+	presenceWatchProject    = "11111111-2222-3333-4444-555555555501"
+	presenceWatchEpic       = "11111111-2222-3333-4444-555555555502"
+	presenceWatchTask       = "11111111-2222-3333-4444-555555555503"
+	presenceWatchTaskPi     = "11111111-2222-3333-4444-555555555504"
+	presenceWatchAssignee   = "framed-teapot-verifies" // the phrase form (the engine's storage shape)
+	presenceWatchRaw        = "ses_0073_worker"
+	presenceWatchAssigneePi = "quiet-lagoon-wanders" // the pi leg's own phrase (the filter must bind the row to the task to mean anything)
+	presenceWatchRawPi      = "ses_0073_pi"
 )
 
 func newTestWatchdog(pool *pgxpool.Pool, lease time.Duration) *boardPresenceWatchdog {
@@ -67,16 +69,38 @@ func seedPresenceWatchdogBoard(t *testing.T, pool *pgxpool.Pool) {
 	require.NoError(t, err, "seed board FK chain")
 }
 
-// seedPresenceClaimedTask plants one in-flight claim (the watchdog's
-// perimeter row).
-func seedPresenceClaimedTask(t *testing.T, pool *pgxpool.Pool, id, assignee string, leaseExp time.Time) {
+// seedPresenceClaimedTask plants (or RESETS — the upsert re-arms lease,
+// token, and flag state) one in-flight claim: the pins are plain go
+// tests sharing the workspace rows with no suite TRUNCATE, so each
+// pin's seed must leave the row exactly as THIS pin declares it, no
+// matter what an earlier pin escalated it to. short_id is a parameter:
+// two tasks under one project need distinct short ids
+// (tasks_uq_project_short).
+func seedPresenceClaimedTask(t *testing.T, pool *pgxpool.Pool, id, shortID, assignee string, leaseExp time.Time) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
 		INSERT INTO tasks (id, short_id, project_id, epic_id, title, project_name, epic_name,
 		                   stage, assignee_session, claim_token, lease_expires_at, pending_input)
-		VALUES ($1, 'tsk-0073wd03', $2, $3, 'presence watchdog pin', 'p-0073', 'E',
-		        'in_progress', $4, gen_random_uuid(), $5, false)
-		ON CONFLICT (id) DO NOTHING`, id, presenceWatchProject, presenceWatchEpic, assignee, leaseExp)
+		VALUES ($1, $2, $3, $4, 'presence watchdog pin', 'p-0073', 'E',
+		        'in_progress', $5, gen_random_uuid(), $6, false)
+		ON CONFLICT (id) DO UPDATE SET
+		  stage='in_progress', assignee_session=EXCLUDED.assignee_session,
+		  claim_token=gen_random_uuid(), lease_expires_at=EXCLUDED.lease_expires_at,
+		  pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL`,
+		id, shortID, presenceWatchProject, presenceWatchEpic, assignee, leaseExp)
+	require.NoError(t, err)
+}
+
+// resetPresenceWatchdogState clears the cross-test residue the pins
+// share: an earlier pin's channel beat (a stale row would read as
+// channel-down here) and its presence rows. The task rows are handled
+// by each pin's own seed upsert.
+func resetPresenceWatchdogState(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `
+		DELETE FROM presence_channels WHERE workspace_id=$1;
+		DELETE FROM session_presence WHERE workspace_id=$1`,
+		presenceWatchWorkspace)
 	require.NoError(t, err)
 }
 
@@ -122,7 +146,8 @@ func TestPin_0073_ChannelDown_FreezesThenEscalates_NeverKillNeverSilent(t *testi
 	pool := livenessPool(t)
 	ctx := context.Background()
 	seedPresenceWatchdogBoard(t, pool)
-	seedPresenceClaimedTask(t, pool, presenceWatchTask, presenceWatchAssignee, time.Now().Add(20*time.Second))
+	resetPresenceWatchdogState(t, pool)
+	seedPresenceClaimedTask(t, pool, presenceWatchTask, "tsk-0073wd03", presenceWatchAssignee, time.Now().Add(20*time.Second))
 
 	w := newTestWatchdog(pool, 15*time.Minute)
 
@@ -184,10 +209,12 @@ func TestPin_0073_Ceiling_StuckTurnOwnerQuestion(t *testing.T) {
 	pool := livenessPool(t)
 	ctx := context.Background()
 	seedPresenceWatchdogBoard(t, pool)
+	resetPresenceWatchdogState(t, pool)
 	// The phrase↔raw resolution the ceiling join rides.
 	seedLivenessSession(t, pool, presenceWatchWorkspace, presenceWatchRaw, presenceWatchAssignee, 3, false)
-	seedPresenceClaimedTask(t, pool, presenceWatchTask, presenceWatchAssignee, time.Now().Add(30*time.Minute))
-	seedPresenceClaimedTask(t, pool, presenceWatchTaskPi, presenceWatchAssignee, time.Now().Add(30*time.Minute))
+	seedLivenessSession(t, pool, presenceWatchWorkspace, presenceWatchRawPi, presenceWatchAssigneePi, 3, false)
+	seedPresenceClaimedTask(t, pool, presenceWatchTask, "tsk-0073wd03", presenceWatchAssignee, time.Now().Add(30*time.Minute))
+	seedPresenceClaimedTask(t, pool, presenceWatchTaskPi, "tsk-0073wd04", presenceWatchAssigneePi, time.Now().Add(30*time.Minute))
 
 	// The opencode worker: mid_turn, FRESH publication (the loop still
 	// attests — bounded by the ceiling, not freshness), turn window 5h.
@@ -206,7 +233,7 @@ func TestPin_0073_Ceiling_StuckTurnOwnerQuestion(t *testing.T) {
 	// The pi row is diagnostic-class: publishing it for the SAME shape
 	// (now as the only mid_turn row) drives NOTHING on the second task.
 	presenceRow(t, pool, presenceWatchRaw, board.PresenceStateIdle, time.Minute, 10*time.Second, "opencode")
-	presenceRow(t, pool, "ses_0073_pi", board.PresenceStateMidTurn, 5*time.Hour, 10*time.Second, "pi")
+	presenceRow(t, pool, presenceWatchRawPi, board.PresenceStateMidTurn, 5*time.Hour, 10*time.Second, "pi")
 	w.pass(ctx)
 	_, pending, origin, _ = taskStageAndPark(t, pool, presenceWatchTaskPi)
 	require.False(t, pending, "a pi diagnostic row never drives the ceiling (harness-class filtered)")
@@ -220,7 +247,8 @@ func TestPin_0073_NoChannelRow_FeatureOffNeverDown(t *testing.T) {
 	pool := livenessPool(t)
 	ctx := context.Background()
 	seedPresenceWatchdogBoard(t, pool)
-	seedPresenceClaimedTask(t, pool, presenceWatchTask, presenceWatchAssignee, time.Now().Add(20*time.Second))
+	resetPresenceWatchdogState(t, pool)
+	seedPresenceClaimedTask(t, pool, presenceWatchTask, "tsk-0073wd03", presenceWatchAssignee, time.Now().Add(20*time.Second))
 
 	w := newTestWatchdog(pool, 15*time.Minute)
 	w.pass(ctx)
