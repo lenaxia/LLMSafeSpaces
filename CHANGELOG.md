@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.23] - 2026-12-05
+
+### Fixed — agent: #2150 — HarnessRouter nil-Factory panic — the first non-default harness (pi) 500s on session create
+
+The first workspace ever provisioned with `spec.harness: pi` returned HTTP 500 on every `POST /api/v1/workspaces/:id/sessions/new` (live incident 2026-12-05: Gin recovery catching `panic: runtime error: invalid memory address or nil pointer dereference` at `pkg/agent/harnessrouter.go:165`). Root cause: `NewHarnessRouter` normalized a nil `cfg.Factory` into a LOCAL variable used only for the eager default-harness build, but never wrote it back — the router stored `cfg` with `Factory` still nil. Every opencode (default) workspace is served from the pre-seeded adapter map (early return in `adapterForType`), so the field was never read; the first non-default harness lazily constructs via `h.cfg.Factory(t, h.cfg.Deps)` — a nil function call → panic → 500. Every existing `harnessrouter_test.go` test injected `Factory:` explicitly, so the nil-Factory lazy path had zero coverage — that is how it shipped.
+
+- **Fix**: one line — write the normalized factory back (`cfg.Factory = factory`) before the router stores its config, so the lazy path calls the registry wrapper (`NewAdapterForType`) exactly as the constructor's eager default leg does. `cfg` is a by-value copy (no caller aliasing); the production wiring (`api/internal/app/app.go`) passes no `Factory` (the documented default: the registry) and registers both harness factories (`agentoc.RegisterAdapter()`, `agentpi.RegisterAdapter()`), so the pi adapter constructs fine once the field is normalized. Lazy-construction failure still logs loudly and falls back to the default adapter (wrong-harness error surface), never a panic.
+- **Born-red pin**: `TestHarnessRouter_NilFactoryLazyBuildsNonDefaultHarness` — TDD: verified failing first with the exact production panic stack (`adapterForType` at harnessrouter.go:165), then passing after the fix. Router built with nil `Factory`, a registered non-default harness, and a lookup routing one workspace to it; asserts the call is served by the registry-built adapter, never a panic.
+- **Deploy note**: the running `llmsafespaces-api` must be rebuilt/redeployed for existing pi workspaces to recover; the workspace pods themselves need no action. Worklog 1317.
 
 ### Fixed — agentd/frontend: #2145 — /compact's typed action returns unimplemented while the MCP compact tool works (one compaction mechanism, not two; full slash-command audit)
 
