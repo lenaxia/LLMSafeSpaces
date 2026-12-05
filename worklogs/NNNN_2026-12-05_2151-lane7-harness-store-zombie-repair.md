@@ -191,3 +191,56 @@ Re-verified on the fixed tree: golangci-lint v2.13.1 (CI's pin) 0 issues
 on the package; `TestZombieSweep` -race -count=3 green; the full CI job
 shape `go test ./cmd/workspace-agentd/ -short -race -count=1
 -coverprofile=…` green (390.7s, coverage 81.7%).
+
+## r2 — the AI review round (2026-12-05, head b3013bca1)
+
+CHANGES_REQUESTED, 5 findings (3 gating + 2 advisory) — all 5 remediated:
+
+- **worklog-1317-collision** (gating): the picked 1317 collided with
+  main's bot-assigned 1317 (harness-router-nil-factory-panic, merged
+  17:08; main max 1319). `git mv` to the NNNN_ sentinel (the pre-commit
+  gate's own convention; the bot numbers it at merge) + the COORDINATE.md
+  row now references the sentinel form.
+- **zerostart-belt-failopen** (gating): `unixMilli(0)` decodes to the
+  zero time whose Sub reads ~2.56M hours OLD — the belt failed OPEN on
+  a zero/missing start stamp while the comment claimed fail-closed.
+  Both belt sites (the page walk + the fresh re-read) now gate on
+  `start > 0` BEFORE converting: never a candidate, counted
+  `start_missing` (new metric disposition + stats field + summary
+  log), left to the read-time repair. Pin: TestZombieSweepZeroStartPartUntouched.
+  unixMilli's comment now tells the truth (it survives for the
+  audit-side counter — a read, not a write).
+- **list-growth-untested** (gating): the fake's /session ignored
+  `limit`, so the enumeration's growth, cap legs, and len==limit
+  loud-warn were dead in every test. The fake now honors `limit` and
+  records the request sequence. Pins: TestZombieSweepEnumerationGrowsPastPartialPages
+  (600 sessions; the oldest row's zombie reached; limits [500, 1000] —
+  a "full page = complete" regression fails it) and
+  TestZombieSweepEnumerationCapLoudAndBounded (10001 sessions; the
+  in-cap zombie settled, the past-cap one untouched, limits
+  [500,1000,2000,4000,8000,10000]). ONE code fix alongside: the growth
+  doubling now CLAMPS at the cap (`limit *= 2` overshot 10k to a
+  16000-row request — the doc says "never past the cap"; the clamp
+  makes it true and makes the cap leg reachable at the documented
+  10k). The cap test's registry is deliberately EMPTY: the registry
+  reports active turns only, and the 64KB registry read caps at ~2k
+  busy entries — 9999-busy is not a real pod (probe: the idle-walk
+  shape completes in ~1s).
+- **phantom-production-bounds-pin** (advisory): the seam comment's
+  TestZombieSweepProductionBounds now EXISTS — 10 bounds pinned at
+  production values (belt 1h, cadence 6h, page 50, pages 100, budget
+  10m, body 8 MiB, list 500/10k, writes 250, debounce 1m).
+- **sweep-loop-real-clock** (advisory): the retry backoff and the
+  debounce timer read real time inside loop logic. New
+  `agentdNewTimer` seam (clock.go, stdNewTimer production default with
+  fired-value drain; manualClock gains timers + fireTimers +
+  timerCount; the production-defaults pin covers it). The loop's two
+  waits now ride the seam; LoopWakes fires the debounce windows
+  deterministically (sync on timerCount, then fire — no 50ms of real
+  time anywhere in the wake machine).
+
+Gates on this head: golangci-lint v2.13.1 (CI's pin) 0 issues;
+TestZombieSweep -race -count=3 green; TestClockSeam -race green; full
+package -short -race -cover green (391.2s). The origin-plugin
+freeze-pin CI red is the documented systemic runner shutdown (lane 1
+r8's corroboration) — untouched.

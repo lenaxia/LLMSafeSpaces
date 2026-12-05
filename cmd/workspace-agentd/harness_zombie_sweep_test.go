@@ -58,6 +58,9 @@ type fakeZombieHarness struct {
 	registryStatus int
 	listStatus     int
 	patchStatus    int
+	// listRequests records the limit of each GET /session (the
+	// enumeration growth/cap pins read the actual sequence).
+	listRequests []int
 	// flipOnRead simulates the harness settling a part between the
 	// sweep's page walk and its single-message re-read (partID → the
 	// terminal state the re-read must report instead).
@@ -106,9 +109,23 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(f.listStatus)
 			return
 		}
-		out := make([]map[string]any, len(f.sessions))
-		for i, id := range f.sessions {
-			out[i] = map[string]any{"id": id}
+		// Honor the limit param: the real endpoint's silent page cap is
+		// exactly what the enumeration's growth logic exists for, so
+		// the fake must be able to return a FULL page (len == limit)
+		// for the growth to be exercised at all.
+		limit := len(f.sessions)
+		if l := r.URL.Query().Get("limit"); l != "" {
+			if n, err := strconv.Atoi(l); err == nil && n >= 0 {
+				limit = n
+			}
+		}
+		f.listRequests = append(f.listRequests, limit)
+		if limit > len(f.sessions) {
+			limit = len(f.sessions)
+		}
+		out := make([]map[string]any, limit)
+		for i := 0; i < limit; i++ {
+			out[i] = map[string]any{"id": f.sessions[i]}
 		}
 		writeZombieJSON(w, out)
 
@@ -324,6 +341,14 @@ func (f *fakeZombieHarness) patchCount(sessionID, partID string) int {
 	return n
 }
 
+// requestedListLimits returns the limit sequence the sweep's
+// enumeration actually requested (the growth/cap pins).
+func (f *fakeZombieHarness) requestedListLimits() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.listRequests...)
+}
+
 // zombieMetricDelta reads one parts-counter child before/after a sweep
 // for order-robust assertions (the promauto registry is package-global).
 func zombiePartDelta(t *testing.T, disposition string, fn func()) float64 {
@@ -510,6 +535,117 @@ func TestZombieSweepBuriedZombieSettles(t *testing.T) {
 		"the multi-page walk finds the buried zombie")
 	st, _ := f.partState("ses_buried", "prt_buried")
 	assert.Equal(t, "error", st["status"])
+}
+
+// TestZombieSweepZeroStartPartUntouched pins the belt's fail-closed
+// posture on unprovable age: a running tool part whose start stamp is
+// missing (0) must NEVER become a write candidate — the zero time
+// would read as ~2.56M hours old and fail the belt OPEN on a path
+// that writes terminal state (review r2: the belt is the documented
+// defense for the check-then-write race; it must not fail open).
+func TestZombieSweepZeroStartPartUntouched(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_nostart"}
+	f.addRunningToolPart("ses_nostart", "prt_nostart", time.Now().Add(-3*time.Hour), 0)
+	// Wire drift: the harness never stamped the start (state.time.start 0).
+	f.mu.Lock()
+	for _, m := range f.messages["ses_nostart"] {
+		for _, p := range m.Parts {
+			if p["id"] == "prt_nostart" {
+				st := p["state"].(map[string]any)
+				st["time"].(map[string]any)["start"] = int64(0)
+			}
+		}
+	}
+	f.mu.Unlock()
+
+	reached := false
+	missing := zombiePartDelta(t, "start_missing", func() {
+		reached = newTestSweeper().sweepOnce(context.Background(), "test")
+	})
+	require.True(t, reached)
+	assert.Equal(t, 0, f.patchCount("ses_nostart", "prt_nostart"),
+		"a zero-start running part is never written — age unprovable")
+	st, ok := f.partState("ses_nostart", "prt_nostart")
+	require.True(t, ok)
+	assert.Equal(t, "running", st["status"], "the part stays running for the read-time repair")
+	assert.Equal(t, 1.0, missing, "the zero-start skip is counted start_missing")
+}
+
+// TestZombieSweepEnumerationGrowsPastPartialPages pins the enumeration
+// growth — the behavior the live run's catch added: GET /session's
+// silent page cap hid the backlog in OLD sessions, so a full page
+// (len == limit) means TRUNCATED and the limit must grow. A regression
+// back to "full page = complete" leaves the oldest session's zombie
+// unrepaired — this test fails on exactly that.
+func TestZombieSweepEnumerationGrowsPastPartialPages(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	// 600 sessions, all registry-busy except the OLDEST (the last row
+	// — past the enumeration's 500-row start), which is registry-absent
+	// (turnless) and holds the zombie.
+	ids := make([]string, 0, 600)
+	for i := 0; i < 599; i++ {
+		id := fmt.Sprintf("ses_grow_%03d", i)
+		ids = append(ids, id)
+		f.registry[id] = "busy"
+	}
+	ids = append(ids, "ses_grow_old")
+	f.sessions = ids
+	f.addRunningToolPart("ses_grow_old", "prt_grow", time.Now().Add(-3*time.Hour), 0)
+
+	reached := newTestSweeper().sweepOnce(context.Background(), "test")
+	require.True(t, reached)
+	assert.Equal(t, 1, f.patchCount("ses_grow_old", "prt_grow"),
+		"the oldest session's zombie is reached by the grown enumeration")
+	assert.Equal(t, []int{500, 1000}, f.requestedListLimits(),
+		"a full 500-row page grows the limit once; the partial 1000-row page completes")
+}
+
+// TestZombieSweepEnumerationCapLoudAndBounded pins the cap leg: past
+// the 10k cap the growth CLAMPS (the request never exceeds the cap),
+// the walk takes the complete capped list to its last row, and the
+// surplus sessions ride the next interval.
+func TestZombieSweepEnumerationCapLoudAndBounded(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	// The realistic cap shape: >10k sessions in the store, NONE in the
+	// live-turn registry (the registry reports active turns only — the
+	// 64KB registry read caps at ~2k busy entries, so 9999-busy is not
+	// a real pod). The sweep walks every idle session's first page.
+	total := zombieSweepSessionListCap + 1
+	ids := make([]string, 0, total)
+	for i := 0; i < total; i++ {
+		ids = append(ids, fmt.Sprintf("ses_cap_%05d", i))
+	}
+	f.sessions = ids
+	// The zombie at the cap's LAST row (index cap-1) is walked; one
+	// PAST the cap (index cap) is not.
+	f.addRunningToolPart("ses_cap_09999", "prt_incap", time.Now().Add(-3*time.Hour), 0)
+	f.addRunningToolPart("ses_cap_10000", "prt_pastcap", time.Now().Add(-3*time.Hour), 0)
+
+	reached := newTestSweeper().sweepOnce(context.Background(), "test")
+	require.True(t, reached)
+	assert.Equal(t, 1, f.patchCount("ses_cap_09999", "prt_incap"),
+		"the complete capped list is walked to its last row")
+	assert.Equal(t, 0, f.patchCount("ses_cap_10000", "prt_pastcap"),
+		"a session past the enumeration cap rides the next interval")
+	assert.Equal(t, []int{500, 1000, 2000, 4000, 8000, 10000}, f.requestedListLimits(),
+		"the doubling clamps AT the cap — never a request past it")
+}
+
+// TestZombieSweepProductionBounds pins the sweep's bounds at their
+// production values (the seam-comment's claim, now real evidence):
+// tests may shrink the vars, the documented contract rides these.
+func TestZombieSweepProductionBounds(t *testing.T) {
+	assert.Equal(t, time.Hour, zombieSweepMinAge, "age belt: 1h, past the #1342 30m+ bash legs")
+	assert.Equal(t, 6*time.Hour, zombieSweepInterval, "steady cadence: 6h (the <=24h contract's 4x margin)")
+	assert.Equal(t, 50, zombieSweepPageSize, "message page: 50 (the presence recount discipline)")
+	assert.Equal(t, 100, zombieSweepPageBudget, "page budget: 100 pages/session/sweep")
+	assert.Equal(t, 10*time.Minute, zombieSweepSweepBudget, "whole-sweep deadline: 10m")
+	assert.Equal(t, 8<<20, zombieSweepBodyCap, "decoded page cap: 8 MiB")
+	assert.Equal(t, 500, zombieSweepSessionListStart, "enumeration start: 500 rows")
+	assert.Equal(t, 10000, zombieSweepSessionListCap, "enumeration cap: 10k rows")
+	assert.Equal(t, 250, zombieSweepWriteBudget, "writes per sweep: 250")
+	assert.Equal(t, time.Minute, zombieSweepTriggerDebounce, "trigger debounce: 1m (crashloop bound)")
 }
 
 // TestZombieSweepVocabulary pins the write-path registry vocabulary:
@@ -748,9 +884,14 @@ func TestZombieSweepLoopWakes(t *testing.T) {
 		5*time.Second, 10*time.Millisecond, "the boot pass runs unprompted")
 
 	// Generation: a fresh zombie + a trigger → settled and counted.
+	// The debounce arm is a manual one-shot: the window elapses when
+	// the TEST fires it (deterministic, not 50ms of real time).
 	f.addRunningToolPart("ses_loop", "prt_gen", time.Now().Add(-3*time.Hour), 0)
 	beforeGen := testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok"))
 	triggerHarnessZombieSweep()
+	require.Eventually(t, func() bool { return mc.timerCount() >= 1 },
+		5*time.Second, 10*time.Millisecond, "the trigger arms the debounce one-shot")
+	mc.fireTimers()
 	require.Eventually(t, func() bool { return f.patchCount("ses_loop", "prt_gen") == 1 },
 		5*time.Second, 10*time.Millisecond, "the generation trigger wakes a sweep")
 	require.Eventually(t, func() bool {
@@ -758,12 +899,17 @@ func TestZombieSweepLoopWakes(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "the trigger sweep is counted as a generation wake")
 
 	// Debounce: a trigger inside the window never runs a second sweep
-	// immediately (the manual clock's frozen now holds the window).
+	// immediately (the manual clock's frozen now holds the window —
+	// the sweep runs only when the timer is fired, which is the
+	// test's choice below).
 	afterGen := testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok"))
 	triggerHarnessZombieSweep()
 	assert.Equal(t, afterGen, testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok")),
 		"the debounce holds a crashloop to one sweep per window")
-	// ...and the held wake still fires after the window elapses.
+	// ...and the held wake still fires once the window elapses.
+	require.Eventually(t, func() bool { return mc.timerCount() >= 2 },
+		5*time.Second, 10*time.Millisecond, "the held trigger re-arms the debounce one-shot")
+	mc.fireTimers()
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok")) > afterGen
 	}, 5*time.Second, 10*time.Millisecond, "the debounced wake still fires")

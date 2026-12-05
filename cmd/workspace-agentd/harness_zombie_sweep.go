@@ -136,7 +136,7 @@ var zombieSweepMetrics = struct {
 	}, []string{"reason", "outcome"}),
 	parts: promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "llmsafespaces_harness_zombie_parts_total",
-		Help: "Harness-store running tool parts by sweep disposition: settled (terminal state written back), reread_conflict (already terminal at re-read), patch_failed (write refused), young (under the age belt).",
+		Help: "Harness-store running tool parts by sweep disposition: settled (terminal state written back), reread_conflict (already terminal at re-read), patch_failed (write refused), young (under the age belt), start_missing (zero/missing start stamp — age unprovable, never a candidate).",
 	}, []string{"disposition"}),
 }
 
@@ -176,6 +176,7 @@ type zombieSweepStats struct {
 	rereadConflicts int
 	patchFailed     int
 	young           int
+	startMissing    int
 }
 
 // reachedTurnlessVerdict is the WRITE-path live-registry vocabulary:
@@ -234,13 +235,13 @@ func (s *harnessZombieSweeper) loop(ctx context.Context) {
 				// restart landing just after a sweep still gets its
 				// repair, only later.
 				if d := zombieSweepTriggerDebounce - s.now().Sub(lastSweep); d > 0 {
-					timer := time.NewTimer(d)
+					wait, stopWait := agentdNewTimer(d)
 					select {
 					case <-ctx.Done():
-						timer.Stop()
+						stopWait()
 						stop()
 						return
-					case <-timer.C:
+					case <-wait:
 					}
 				}
 				reason = "generation"
@@ -263,10 +264,12 @@ func (s *harnessZombieSweeper) sweepUntilReachable(ctx context.Context, reason s
 		if s.sweepOnce(ctx, reason) {
 			return
 		}
+		wait, stopWait := agentdNewTimer(backoff)
 		select {
 		case <-ctx.Done():
+			stopWait()
 			return
-		case <-time.After(backoff):
+		case <-wait:
 		}
 		if backoff*2 > maxBackoff {
 			backoff = maxBackoff
@@ -323,6 +326,7 @@ func (s *harnessZombieSweeper) sweepOnce(ctx context.Context, reason string) boo
 		zap.Int("reread_conflicts", stats.rereadConflicts),
 		zap.Int("patch_failed", stats.patchFailed),
 		zap.Int("young", stats.young),
+		zap.Int("start_missing", stats.startMissing),
 	)
 	return true
 }
@@ -366,6 +370,12 @@ func (s *harnessZombieSweeper) listAllSessions(ctx context.Context) ([]agentd.Se
 			return out, nil
 		}
 		limit *= 2
+		if limit >= zombieSweepSessionListCap {
+			// Clamp the growth AT the cap: the doubling sequence
+			// (500, 1000, …) would otherwise overshoot to 16000 on a
+			// 10k-cap — the request itself must never exceed the cap.
+			limit = zombieSweepSessionListCap
+		}
 	}
 }
 
@@ -415,7 +425,16 @@ func (s *harnessZombieSweeper) sweepSession(ctx context.Context, sessionID strin
 				if p.ID == "" || p.MessageID == "" {
 					continue // wire drift — unaddressable, leave to the read-time repair
 				}
-				if now.Sub(unixMilli(p.State.Time.Start)) < zombieSweepMinAge {
+				if p.State.Time.Start <= 0 {
+					// Belt fail-closed: a zero/missing start stamp cannot
+					// PROVE age (the zero time would read as ~2.56M hours
+					// old — the belt would fail OPEN on this write path).
+					// Never a candidate; left to the read-time repair.
+					stats.startMissing++
+					zombieSweepMetrics.parts.WithLabelValues("start_missing").Inc()
+					continue
+				}
+				if now.Sub(time.UnixMilli(p.State.Time.Start)) < zombieSweepMinAge {
 					stats.young++
 					zombieSweepMetrics.parts.WithLabelValues("young").Inc()
 					continue
@@ -460,7 +479,15 @@ func (s *harnessZombieSweeper) settlePart(ctx context.Context, sessionID string,
 		zombieSweepMetrics.parts.WithLabelValues("reread_conflict").Inc()
 		return
 	}
-	if now.Sub(unixMilli(fresh.State.Time.Start)) < zombieSweepMinAge {
+	if fresh.State.Time.Start <= 0 {
+		// Belt fail-closed at the fresh re-read too: a start stamp that
+		// vanished between the walk and this read (wire drift) cannot
+		// prove age — never a candidate.
+		stats.startMissing++
+		zombieSweepMetrics.parts.WithLabelValues("start_missing").Inc()
+		return
+	}
+	if now.Sub(time.UnixMilli(fresh.State.Time.Start)) < zombieSweepMinAge {
 		stats.young++
 		zombieSweepMetrics.parts.WithLabelValues("young").Inc()
 		return
@@ -545,8 +572,11 @@ func terminalPartBody(sessionID string, fresh *zombieSweepPart, now time.Time) (
 }
 
 // unixMilli converts an epoch-milliseconds stamp (the opencode wire
-// time vocabulary) to a time.Time; 0 decodes to the zero time (the
-// young check then skips the part — the safe direction).
+// time vocabulary) to a time.Time. Zero/missing stamps decode to the
+// ZERO time — whose Sub reads as ~2.56M hours old, i.e. AGED, the
+// opposite of young. The sweep's belt sites therefore gate on
+// start > 0 before converting (start_missing, never a candidate);
+// the audit-side counters keep this raw reading (a read, not a write).
 func unixMilli(ms int64) time.Time {
 	if ms <= 0 {
 		return time.Time{}
