@@ -222,9 +222,7 @@ func renderMessages(ms []fakeMessage) []map[string]any {
 
 func renderMessage(m fakeMessage) map[string]any {
 	parts := make([]map[string]any, len(m.Parts))
-	for i, p := range m.Parts {
-		parts[i] = p
-	}
+	copy(parts, m.Parts)
 	return map[string]any{"info": map[string]any{"id": m.ID}, "parts": parts}
 }
 
@@ -705,6 +703,20 @@ func countAgedRunningParts(t *testing.T, ctx context.Context, s *harnessZombieSw
 	return total
 }
 
+// joinZombieSweeper waits (bounded — a wedged loop is a test error,
+// never a hang) for the sweeper's loop goroutine to exit after cancel.
+// Called from cleanups registered AFTER the clock install, so LIFO
+// runs it before the seam restore: join-before-restore, the
+// runRefreshLoop precedent.
+func joinZombieSweeper(t *testing.T, s *harnessZombieSweeper) {
+	t.Helper()
+	select {
+	case <-s.done:
+	case <-time.After(5 * time.Second):
+		t.Errorf("the zombie sweeper loop did not exit within 5s of cancel")
+	}
+}
+
 // TestZombieSweepLoopWakes pins the wake machine: the boot pass runs
 // unprompted, the generation trigger wakes a second sweep, the debounce
 // holds a crashloop to one sweep per window (the held wake still fires),
@@ -721,8 +733,15 @@ func TestZombieSweepLoopWakes(t *testing.T) {
 	t.Cleanup(func() { zombieSweepTriggerDebounce = origDebounce })
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
+	sw := startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
+	// Join before restore (LIFO: this cleanup runs before mc.install's
+	// seam restore) — the loop goroutine must be gone before the clock
+	// vars are written back, or its agentdNewTicker read races the
+	// restore write under -race (the runRefreshLoop precedent).
+	t.Cleanup(func() {
+		cancel()
+		joinZombieSweeper(t, sw)
+	})
 
 	// Boot: the first sweep settles the first zombie.
 	require.Eventually(t, func() bool { return f.patchCount("ses_loop", "prt_boot") == 1 },
@@ -749,7 +768,13 @@ func TestZombieSweepLoopWakes(t *testing.T) {
 		return testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("generation", "ok")) > afterGen
 	}, 5*time.Second, 10*time.Millisecond, "the debounced wake still fires")
 
-	// Interval: the manual clock's tick wakes the loop.
+	// Interval: the manual clock's tick wakes the loop. Synchronize on
+	// the ticker count first — a tick delivered before the consumer
+	// built its ticker is silently lost (clock_test.go's discipline),
+	// and the loop parks on a FRESH ticker after every completed sweep
+	// (one per leg so far: boot, generation, debounced).
+	require.Eventually(t, func() bool { return mc.tickerCount() >= 3 },
+		5*time.Second, 10*time.Millisecond, "the loop parks on its post-sweep ticker")
 	f.addRunningToolPart("ses_loop", "prt_tick", time.Now().Add(-3*time.Hour), 0)
 	mc.advance(zombieSweepInterval)
 	require.Eventually(t, func() bool { return f.patchCount("ses_loop", "prt_tick") == 1 },
@@ -767,8 +792,11 @@ func TestZombieSweepRetriesUntilReachable(t *testing.T) {
 	f.registryStatus = http.StatusInternalServerError
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
+	sw := startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
+	t.Cleanup(func() {
+		cancel()
+		joinZombieSweeper(t, sw)
+	})
 
 	baseline := testutil.ToFloat64(zombieSweepMetrics.runs.WithLabelValues("boot", "registry_unread"))
 	require.Eventually(t, func() bool {

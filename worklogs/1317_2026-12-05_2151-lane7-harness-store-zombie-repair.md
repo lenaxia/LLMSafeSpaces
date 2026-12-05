@@ -163,3 +163,31 @@ sessions, no registry filter). Runs on the final head:
   has no live-turn victim (the age belt + registry proof bound it); the
   stronger guarantee would need conditional updates the harness API does
   not offer.
+
+## r1 — the CI round (2026-12-05)
+
+The #1844 event-drop had hidden the head from CI; the dispatch-recovery
+re-dispatch (11:45Z) surfaced three real reds plus one systemic:
+
+- **Data race in TestZombieSweepLoopWakes** (both Test jobs, -race): the
+  loop goroutine read `agentdNewTicker` (loop line ~213, building its
+  post-sweep ticker) while `manualClock.install`'s cleanup wrote the seam
+  vars back — the test never joined the goroutine. Fixed join-before-restore
+  (the runRefreshLoop precedent, named in clock_test.go itself):
+  `startHarnessZombieSweeper` now returns the sweeper with a `done`
+  channel (closed on loop exit); both loop tests register a cancel+join
+  cleanup AFTER the clock install so LIFO runs it before the restore.
+  Also hardened the interval leg with the documented tickerCount sync
+  (a tick fired before the consumer built its ticker is silently lost).
+- **ineffassign** (sweep.go:208): the `lastSweep` initializer was dead —
+  line 211 always overwrites before the only read. Declaration moved to
+  the first real assignment (per-iteration scope; semantics identical —
+  the debounce window anchors to the completed sweep).
+- **staticcheck S1001** (test.go:225): element loop → `copy`.
+- **Origin plugin freeze pin**: runner shutdown (exit 143), corroborated
+  systemic on main by lane 1's r8 — out of this lane's blast radius.
+
+Re-verified on the fixed tree: golangci-lint v2.13.1 (CI's pin) 0 issues
+on the package; `TestZombieSweep` -race -count=3 green; the full CI job
+shape `go test ./cmd/workspace-agentd/ -short -race -count=1
+-coverprofile=…` green (390.7s, coverage 81.7%).

@@ -161,6 +161,11 @@ type harnessZombieSweeper struct {
 	// now is the clock seam (agentdNow in production; the #1532 class —
 	// no real-clock reads inside testable logic).
 	now func() time.Time
+	// done closes when the loop goroutine exits. Tests join it before
+	// the manual clock's seam restore runs (join-before-restore, the
+	// runRefreshLoop precedent): a live loop reading agentdNewTicker
+	// races the restore write under -race.
+	done chan struct{}
 }
 
 // zombieSweepStats is one sweep's outcome (logged + counted).
@@ -192,12 +197,16 @@ func reachedTurnlessVerdict(known bool, status string) bool {
 // wakes on the interval ticker and the generation trigger. Both
 // topologies wire it (single-container main.go, sidecar_mode.go) — it
 // depends only on the OpenCodeClient, not on the projection.
-func startHarnessZombieSweeper(ctx context.Context, client *OpenCodeClient) {
+func startHarnessZombieSweeper(ctx context.Context, client *OpenCodeClient) *harnessZombieSweeper {
 	if client == nil {
-		return
+		return nil
 	}
-	s := &harnessZombieSweeper{client: client, now: agentdNow}
-	go s.loop(ctx)
+	s := &harnessZombieSweeper{client: client, now: agentdNow, done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		s.loop(ctx)
+	}()
+	return s
 }
 
 // loop is the wake machine: sweep (retrying while opencode is
@@ -205,10 +214,9 @@ func startHarnessZombieSweeper(ctx context.Context, client *OpenCodeClient) {
 // generation trigger (debounced), or shutdown.
 func (s *harnessZombieSweeper) loop(ctx context.Context) {
 	reason := "boot"
-	lastSweep := s.now()
 	for ctx.Err() == nil {
 		s.sweepUntilReachable(ctx, reason)
-		lastSweep = s.now()
+		lastSweep := s.now() // the debounce window anchors to the completed sweep
 		reason = "interval"
 		tick, stop := agentdNewTicker(zombieSweepInterval)
 	wait:
