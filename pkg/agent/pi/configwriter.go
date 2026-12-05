@@ -76,8 +76,8 @@
 // writer verifies the Model source against the provider set it renders
 // (custom endpoints + first-party keys + relay; allowlisted providers
 // must CLAIM the model): an unresolvable id is omitted from settings.json
-// and recorded in a model-resolution-warning.json marker placed beside
-// the agent directory (same base name as the agentd constant), instead of
+// and recorded in a model-resolution-warning.json marker INSIDE the agent
+// directory (same base name as the agentd constant), instead of
 // poisoning pi's startup model. The marker self-clears when a later
 // render resolves the selection (e.g. the relay injector succeeded).
 
@@ -129,9 +129,13 @@ const openaiCompletionsAPI = "openai-completions"
 // agentd.ModelResolutionWarningPath ("/sandbox-runtime/
 // model-resolution-warning.json"). Duplicated as a literal so this
 // package does not import pkg/agentd (import direction: pkg/agent must
-// stay below the agentd packages that consume it). The marker is written
-// BESIDE the agent directory — with the standard agent dir
-// /sandbox-runtime/pi that is exactly agentd.ModelResolutionWarningPath.
+// stay below the agentd packages that consume it). The marker defaults
+// INSIDE the agent directory — as writable as the config files
+// themselves; a beside-the-dir default fails fatally whenever the
+// agent dir is mounted at a volume root (the /pi-agent topology: the
+// container root is read-only, so every Apply died at the marker step
+// — the 2026-12-05 pi incident). Callers that colocate the marker
+// elsewhere pass WithModelResolutionWarningPath.
 const modelResolutionWarningFile = "model-resolution-warning.json"
 
 // ConfigWriterOption configures a ConfigWriter at construction.
@@ -155,9 +159,9 @@ func WithRelayAPIKey(key string) ConfigWriterOption {
 }
 
 // WithModelResolutionWarningPath overrides where the unresolvable-model
-// marker is written. Default: <parent-of-agent-dir>/model-resolution-
-// warning.json (the "beside the config" convention; with agent dir
-// /sandbox-runtime/pi this is agentd.ModelResolutionWarningPath exactly).
+// marker is written. Default: <agent-dir>/model-resolution-warning.json
+// (inside the directory the writer owns — safe wherever that dir is
+// mounted, including volume roots with read-only parents).
 func WithModelResolutionWarningPath(p string) ConfigWriterOption {
 	return func(w *ConfigWriter) { w.warnPathOverride = p }
 }
@@ -1035,10 +1039,10 @@ func (w *ConfigWriter) writePromptFile() error {
 }
 
 // writeModelResolutionMarker maintains the unresolvable-model marker
-// beside the agent dir: written when the model source is set but
-// unresolvable against this render's provider set; removed when the
-// selection resolves or no selection exists (stale-marker hygiene,
-// applyWorkspaceConfig parity).
+// inside the agent dir (warnPath's default): written when the model
+// source is set but unresolvable against this render's provider set;
+// removed when the selection resolves or no selection exists
+// (stale-marker hygiene, applyWorkspaceConfig parity).
 func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) error {
 	path := w.warnPath()
 	if path == "" {
@@ -1073,7 +1077,7 @@ func (w *ConfigWriter) warnPath() string {
 	if w.dir == "" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(w.dir), modelResolutionWarningFile)
+	return filepath.Join(w.dir, modelResolutionWarningFile)
 }
 
 // applyFile enacts one fileAction: fileWrite atomically replaces the
