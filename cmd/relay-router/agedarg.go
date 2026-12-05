@@ -204,8 +204,9 @@ type agedArgCompactor struct {
 	ResultHead int
 	// ArgsHead caps the rendered args line chars (<0 = uncapped).
 	ArgsHead int
-	// Scrub replaces fabricated assistant transcripts with a neutral
-	// marker before restructuring (default true).
+	// Scrub neutralizes fabricated assistant transcripts before
+	// restructuring — pure-text turns dropped, call-bearing prefixes
+	// emptied; no textual marker rides the wire (default true).
 	Scrub bool
 }
 
