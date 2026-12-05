@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,6 +85,64 @@ func TestPin_D9_OneBusyAnswerPerStatusValue(t *testing.T) {
 				"P-D9 MCP session_metadata busy: %q must answer live-turn=%v", tc.status, tc.liveTurn)
 			assert.Equal(t, tc.liveTurn, presenceBusy,
 				"P-D9 presence row state: %q must map to mid_turn=%v (else idle)", tc.status, tc.liveTurn)
+		})
+	}
+}
+
+// TestPin_D9_MCPBusySitesFollowTheTable (review round 1, the
+// test-integrity finding): the four NON-metadata MCP busy
+// classifications follow the table too — resolveCallerSession (the
+// degraded-pod delete self-guard), resolveSingleBusySession (the
+// omitted-id default), mcpCompact's busy path, and send_message's
+// delivery label. Every LIVE row of the table drives each site
+// through the real tool paths against the fake harness; a revert to
+// busy/retry-only at any one of them fails its row here — the exact
+// D9 two-surface divergence (session_metadata says an erroring
+// session is live while mcpCompact compacts it inline against a
+// tearing-down turn) can no longer return silently.
+func TestPin_D9_MCPBusySitesFollowTheTable(t *testing.T) {
+	for _, st := range []string{"busy", "retry", "error", "compacting"} {
+		t.Run(st, func(t *testing.T) {
+			f := newFakeAgent()
+			s1 := f.newSession("d9-" + st)
+			caller := f.newSession("caller")
+			withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/session/status" {
+					fmt.Fprintf(w, `{"%s":{"type":%q}}`, s1, st)
+					return
+				}
+				f.handler(t)(w, r)
+			})
+
+			// The degraded-pod self-guard: exactly one live-turn session
+			// resolves as the caller.
+			assert.Equal(t, s1, resolveCallerSession(context.Background(), mcpTestPassword, ""),
+				"resolveCallerSession must count a %q session as the single busy one", st)
+
+			// The omitted-id default: the live-turn session resolves.
+			resolved, err := resolveSingleBusySession(context.Background(), seamClientWithPassword(mcpTestPassword))
+			require.NoError(t, err)
+			assert.Equal(t, s1, resolved,
+				"resolveSingleBusySession must resolve the %q session", st)
+
+			// compact's busy path: the live-turn target detaches.
+			out, err := mcpCompact(context.Background(), mcpTestPassword, s1, "")
+			require.NoError(t, err)
+			assert.Contains(t, out, "scheduled",
+				"mcpCompact must take the detached (run-at-boundary) path for a %q session", st)
+			// Join the detached summarize before the stub closes.
+			require.Eventually(t, func() bool { return f.lastSummary(s1) != nil },
+				7*time.Second, 25*time.Millisecond, "detached summarize must complete before test end")
+
+			// send_message's label: delivery waits for the live turn.
+			out, err = mcpSendMessage(context.Background(), mcpTestPassword, s1, "d9 pin", caller)
+			require.NoError(t, err)
+			assert.Contains(t, out, "delivering_after_current_turn",
+				"mcpSendMessage must label a %q target delivering_after_current_turn", st)
+			// Join the detached delivery before the stub closes.
+			require.Eventually(t, func() bool { return len(f.sentFor(s1)) == 1 },
+				7*time.Second, 25*time.Millisecond, "detached delivery must fire")
+			f.awaitMsgDone(t, s1, 1)
 		})
 	}
 }

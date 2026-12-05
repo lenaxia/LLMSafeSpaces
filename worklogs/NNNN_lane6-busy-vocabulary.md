@@ -90,6 +90,14 @@ its doc knowledge (the mirroring claim) became the table's own doc.
 - `TestPin_D9_VocabularyTableContent` — the implementation table must
   hold exactly the pinned mapping: no silent row additions, removals,
   or answer flips. The answers ARE the decision.
+- `TestPin_D9_MCPBusySitesFollowTheTable` (review round 1) — the four
+  NON-metadata MCP busy sites follow the table too:
+  `resolveCallerSession`, `resolveSingleBusySession`, `mcpCompact`'s
+  busy path, and `send_message`'s delivery label, each driven through
+  its real tool path per LIVE row. Revert-window proven: with
+  `mcpCompact` temporarily reverted to the busy/retry-only form the
+  pin fails its error/compacting rows (the exact D9 shape), green
+  again on the table.
 
 Born red on the base (assertion failures, not build failures): the
 `error` and `compacting` rows fail floor∥metadata agreement, the
@@ -101,13 +109,14 @@ on the lane-1 base commit before the implementation landed.
 - `pkg/agent/opencode/adapter.go` `liveTurnStatus` (the orphaned-tool
   repair): keeps its OWN deliberately-divergent answer — `error` is
   turn-ended THERE so an orphaned running part can close (the
-  2026-11 incident's eternal-spinner repair would reintroduce itself
-  if error held the part open), and unknown values are conservatively
-  live (a wire-drifted value must not manufacture false aborts). Its
-  comment claimed to "mirror the tracker's busy mapping" — a claim
-  that was already false before this lane (the tracker included
-  error). Comment corrected to state the deliberate divergence; zero
-  behavior change.
+  2026-09-11 eternal-spinner incident, worklog
+  `0943_2026-09-15_graceful-restart-interrupt.md` — its repair would
+  reintroduce itself if error held the part open), and unknown values
+  are conservatively live (a wire-drifted value must not manufacture
+  false aborts). Its comment claimed to "mirror the tracker's busy
+  mapping" — a claim that was already false before this lane (the
+  tracker included error). Comment corrected to state the deliberate
+  divergence; zero behavior change.
 - `api/internal/handlers/agent_drain.go` (`typ != "idle"`): agrees
   with the table on every known value by construction (not-idle ⇔
   live-turn for all five rows); its stricter unknown-value posture
