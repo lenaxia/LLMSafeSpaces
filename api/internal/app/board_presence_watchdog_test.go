@@ -97,10 +97,13 @@ func seedPresenceClaimedTask(t *testing.T, pool *pgxpool.Pool, id, shortID, assi
 // by each pin's own seed upsert.
 func resetPresenceWatchdogState(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	_, err := pool.Exec(context.Background(), `
-		DELETE FROM presence_channels WHERE workspace_id=$1;
-		DELETE FROM session_presence WHERE workspace_id=$1`,
-		presenceWatchWorkspace)
+	ctx := context.Background()
+	// One statement per Exec: parameters force pgx's extended protocol,
+	// which refuses multiple commands in one prepared statement (42601 —
+	// the pins' fourth catch).
+	_, err := pool.Exec(ctx, `DELETE FROM presence_channels WHERE workspace_id=$1`, presenceWatchWorkspace)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `DELETE FROM session_presence WHERE workspace_id=$1`, presenceWatchWorkspace)
 	require.NoError(t, err)
 }
 
