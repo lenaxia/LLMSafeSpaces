@@ -68,6 +68,19 @@ func composeStuckTurnWaitReason(turnAge, ceiling time.Duration) string {
 		" advance-lapse bound) — presence-without-progress is an owner question; decide (keep waiting, nudge, or release the claim)"
 }
 
+// composeStuckTurnNoProgressWaitReason dresses the F4 escalation when
+// the row carries NO progress clock (last_progress_at NULL — the
+// victims scan's documented nil-default posture, reconciler.go's
+// `t.last_progress_at IS NULL` leg): derefTime(nil) is the zero time
+// and now.Sub(zero) renders a ~17,000-year age (2562047h47m…). The
+// nil leg names the absent clock instead — the bound still carries
+// the class, the dress never lies about a duration nobody measured.
+func composeStuckTurnNoProgressWaitReason(ceiling time.Duration) string {
+	return "stuck turn: the worker answered the sentinel with tool activity but no board advance is recorded " +
+		"(no progress clock — last_progress_at NULL, the pre-epoch shape; the " + ceiling.String() +
+		" advance-lapse bound) — presence-without-progress is an owner question; decide (keep waiting, nudge, or release the claim)"
+}
+
 func composeCeilingWaitReason(turnAge, ceiling time.Duration) string {
 	return "stuck turn: the worker session has been mid_turn for " + turnAge.Round(time.Second).String() +
 		" (past the " + ceiling.String() + " ceiling) with no stage transition — activity-without-progress is an owner question; decide (keep waiting, nudge, or release the claim)"
@@ -443,10 +456,20 @@ func decideV3(f v3Facts, atCap bool) v3Decision {
 			// #2043 re-keyed + re-scoped: the suppressed RENEWAL routes
 			// to the owner question; #2044 at cap: the strike budget's
 			// terminus for a tool-answering non-advancer (row 2).
+			// The nil-progress leg (the scan's documented nil-default):
+			// no clock to age — the absent-clock dress, never a
+			// zero-time-deref garbage duration.
+			if v.lastProgress == nil {
+				return v3Decision{
+					kind:   v3DecideEscalate,
+					origin: PendingOriginStuckTurn,
+					reason: composeStuckTurnNoProgressWaitReason(f.lapseBound),
+				}
+			}
 			return v3Decision{
 				kind:   v3DecideEscalate,
 				origin: PendingOriginStuckTurn,
-				reason: composeStuckTurnWaitReason(f.now.Sub(derefTime(v.lastProgress)), f.lapseBound),
+				reason: composeStuckTurnWaitReason(f.now.Sub(*v.lastProgress), f.lapseBound),
 			}
 		}
 		// Advance fresh, below cap: the renewal — motionless strikes
