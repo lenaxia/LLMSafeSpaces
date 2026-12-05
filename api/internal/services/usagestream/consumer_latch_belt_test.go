@@ -1,0 +1,213 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package usagestream
+
+// consumer_latch_belt_test.go — issue #2151 (design 0073 lane 0,
+// flag-independent truth fixes), the D1-BELT pins: #2132's immortal
+// latch. The derived-busy map g.derived records the last GetSnapshot
+// consult per session; a stale-true entry kept the gate open forever —
+// an open gate never reconnects, so the onState seed rebuild (the only
+// mortality path) never ran. The belt: when the idle-drop decision
+// consults g.derived (the fold's all-idle publication AND the
+// watchdog's drop tick — the silent-stream latch publishes nothing, so
+// only the tick can reach it), entries older than DerivedBusyTTL renew
+// NOTHING: the re-consult fires, a fresh busy=true renews (#1602's
+// silent tool run posture, bounded), anything else clears.
+//
+// Pins (born-red against the pre-belt tree — the latch never dropped):
+//
+//	D1-belt  stale-true + authority now idle ⇒ the re-consult fires and
+//	         the gate's idle-drop sees the fresh answer (gate drops).
+//	D1-clear stale-true + consult failing ⇒ the entry clears (the gate
+//	         drops; DerivedBusy answers unknown — the ladder's clocks
+//	         decide, not a stale latch).
+//	D1-renew stale-true + authority still busy ⇒ the consult renews and
+//	         the gate HOLDS (the belt never drops a live tool run).
+//	D1-fresh fresh-true (< TTL) ⇒ no consult fires (the belt does not
+//	         thrash a mid-window entry).
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+)
+
+// newBeltConsumer arms one consumer with the belt knob wound tight and
+// a LONG settle window: DerivedBusyTTL 25ms, IdleDrop 600ms (watchdog
+// tick 150ms). The belt flips/clears a stale entry at the first tick
+// past the TTL (~150ms), and the drop follows one settle window later
+// (~750ms) — a ~600ms observation window in which the pin can SEE the
+// fresh answer recorded (the flip) or the entry gone (the clear) while
+// the gate still holds, before the drop itself lands.
+func newBeltConsumer(t *testing.T) (*Consumer, *fakeClient, *recordedBridge) {
+	t.Helper()
+	connected := make(chan struct{}, 4)
+	fc := &fakeClient{connected: connected}
+	br := &recordedBridge{}
+	c := New(Config{
+		Resolve: func(context.Context, string) (string, string, error) {
+			return "http://pod", "pw", nil
+		},
+		NewClient: func(baseURL, password string) Client { return fc },
+		Bridge:    br,
+		Logger:    nopLogger{},
+		IdleDrop:  600 * time.Millisecond,
+		Retry:     5 * time.Millisecond,
+		// The belt's trust window, wound for the pin.
+		DerivedBusyTTL: 25 * time.Millisecond,
+	})
+	requireOpen(t, c, fc)
+	return c, fc, br
+}
+
+// armLatch drives the #2132 shape through REAL paths: the authority
+// says busy (mid-tool), the harness publishes its intermediate idle —
+// the consult records derived[s1]=true and the all-idle fold ORs it,
+// latching busyNow with the stream quiet.
+func armLatch(t *testing.T, c *Consumer, fc *fakeClient) {
+	t.Helper()
+	fc.setSnapshot("s1", true) // bash mid-execution: the authority's busy truth
+	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	fc.apply(2, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	require.Equal(t, 1, c.Gates(), "the #1602 posture: the derived-busy tool run holds the gate")
+}
+
+// waitDerivedBusy polls the wedge verdict's read until it answers (busy, ok)
+// (bounded — the settle window guarantees the observable window).
+func waitDerivedBusy(t *testing.T, c *Consumer, wantBusy, wantOK bool, within time.Duration, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if busy, ok := c.DerivedBusy("ws1", "s1"); busy == wantBusy && ok == wantOK {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s: DerivedBusy never answered (busy=%v, ok=%v) within %v", msg, wantBusy, wantOK, within)
+}
+
+// waitGates waits until the consumer's open-gate count reaches want
+// (bounded — no unbounded polling loops).
+func waitGates(t *testing.T, c *Consumer, want int, within time.Duration, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if c.Gates() == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s: open gates = %d, want %d (deadline %v)", msg, c.Gates(), want, within)
+}
+
+// TestPin_2151_D1Belt_DefaultTTL — the production default is wired (the
+// belt is on for every gate New builds, no opt-in): unset ⇒
+// DefaultDerivedBusyTTL.
+func TestPin_2151_D1Belt_DefaultTTL(t *testing.T) {
+	require.Equal(t, DefaultDerivedBusyTTL, New(Config{}).cfg.DerivedBusyTTL,
+		"the belt arms by default — #2132's latch is mortal out of the box")
+	require.Equal(t, 250*time.Millisecond, New(Config{DerivedBusyTTL: 250 * time.Millisecond}).cfg.DerivedBusyTTL,
+		"an explicit knob is respected")
+}
+
+// TestPin_2151_D1Belt_StaleTrueRenewsNothing — the AC pin: a stale-true
+// derived entry older than the TTL renews nothing. The authority has
+// since moved past the turn (busy=false) but NO frame folds (the missed
+// turn-end) — pre-belt this exact shape held the gate open forever
+// (born-red: the probe never saw the drop). Post-belt the re-consult
+// fires and the idle-drop sees the fresh answer.
+func TestPin_2151_D1Belt_StaleTrueRenewsNothing(t *testing.T) {
+	c, fc, _ := newBeltConsumer(t)
+	armLatch(t, c, fc)
+
+	// The turn ended on the pod — the authority answers idle — but no
+	// frame folds: the stale-true entry is the only thing holding.
+	fc.setSnapshot("s1", false)
+	consultsAtArm := fc.consultCount()
+
+	// The belt: TTL elapses, the watchdog tick re-consults, the fresh
+	// false answer flips the entry (the flip is observable while the
+	// gate still holds — the settle window is 600ms), the settle window
+	// runs, the gate drops.
+	waitDerivedBusy(t, c, false, true, 2*time.Second,
+		"P-D1-belt: the re-consult's fresh answer is RECORDED — the entry flips to busy=false (the wedge verdict reads the fresh truth, not the immortal stale-true)")
+	waitGates(t, c, 0, 2*time.Second, "P-D1-belt: the stale-true entry renewed nothing — the gate must drop")
+	require.Greater(t, fc.consultCount(), consultsAtArm,
+		"the re-consult FIRED: the belt asked the authority again before letting the entry hold")
+}
+
+// TestPin_2151_D1Belt_FailedConsultClearsEntry — the clear arm: a
+// stale-true entry whose re-consult FAILS renews nothing either — the
+// entry is cleared (mortality), so the idle-drop proceeds and
+// DerivedBusy degrades to unknown (the ladder's own clocks decide, not
+// a latch that predates the failure).
+func TestPin_2151_D1Belt_FailedConsultClearsEntry(t *testing.T) {
+	c, fc, _ := newBeltConsumer(t)
+	armLatch(t, c, fc)
+
+	// The authority becomes unanswerable while the entry is stale.
+	fc.failSnapshot(errNoSuchSession("s1"))
+	consultsAtArm := fc.consultCount()
+
+	// The clear is observable while the gate still holds: the entry is
+	// GONE (unknown — the wedge verdict stops reading the latch), the
+	// settle window then drops the gate.
+	waitDerivedBusy(t, c, false, false, 2*time.Second,
+		"P-D1-belt clear: the failed re-consult CLEARS the entry — unknown to the wedge verdict while the gate still holds")
+	waitGates(t, c, 0, 2*time.Second, "P-D1-belt clear: a failed re-consult clears the entry — the gate must drop")
+	require.Greater(t, fc.consultCount(), consultsAtArm, "the re-consult fired (and failed)")
+}
+
+// TestPin_2151_D1Belt_LiveToolRunRenews — the #1602 posture survives
+// the belt: a stale entry whose re-consult still answers busy=true
+// RENEWS (the stamp refreshes) and the gate HOLDS — the belt bounds the
+// trust window, it never drops a live silent tool run.
+func TestPin_2151_D1Belt_LiveToolRunRenews(t *testing.T) {
+	c, fc, _ := newBeltConsumer(t)
+	armLatch(t, c, fc)
+
+	// The authority still says busy (the tool runs on). Let two TTL
+	// windows + watchdog ticks elapse: each belt consult renews.
+	consultsAtArm := fc.consultCount()
+	time.Sleep(400 * time.Millisecond) // 2+ ticks (150ms) past the 25ms TTL
+
+	require.Equal(t, 1, c.Gates(),
+		"P-D1-belt renew: the authority's busy=true answer renews the entry — a live tool run keeps the gate (the #1602 posture, bounded not broken)")
+	require.Greater(t, fc.consultCount(), consultsAtArm,
+		"the renewal consults fired (one per TTL window at most — the belt re-asks, the authority re-answers)")
+	busy, ok := c.DerivedBusy("ws1", "s1")
+	require.True(t, ok && busy, "the wedge verdict still reads the busy truth for the live tool run")
+}
+
+// TestPin_2151_D1Belt_FreshEntryDoesNotThrash — the belt consults only
+// entries older than the TTL: a fresh entry (< TTL) triggers NO
+// consult at the watchdog's ticks (the trust window is real, not a
+// per-tick probe).
+func TestPin_2151_D1Belt_FreshEntryDoesNotThrash(t *testing.T) {
+	connected := make(chan struct{}, 4)
+	fc := &fakeClient{connected: connected}
+	c := New(Config{
+		Resolve: func(context.Context, string) (string, string, error) {
+			return "http://pod", "pw", nil
+		},
+		NewClient:      func(baseURL, password string) Client { return fc },
+		Bridge:         &recordedBridge{},
+		Logger:         nopLogger{},
+		IdleDrop:       50 * time.Millisecond,
+		Retry:          5 * time.Millisecond,
+		DerivedBusyTTL: 500 * time.Millisecond, // wide window for the fresh leg
+	})
+	requireOpen(t, c, fc)
+	armLatch(t, c, fc)
+
+	consultsAtArm := fc.consultCount()
+	time.Sleep(200 * time.Millisecond) // 1+ watchdog ticks, all inside the fresh window
+	require.Equal(t, consultsAtArm, fc.consultCount(),
+		"the belt consulted a FRESH entry — the TTL trust window must hold (no thrash)")
+	require.Equal(t, 1, c.Gates(), "the fresh derived-busy entry holds the gate (the #1602 posture)")
+}

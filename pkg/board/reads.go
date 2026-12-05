@@ -723,8 +723,21 @@ func (s *Service) healthEventChannel(ctx context.Context, h *Health, claimsSQL s
 	if err := rows.Err(); err != nil {
 		return
 	}
+	// #2151 D3 — the honest render: a zero freshest means NO claim in
+	// the perimeter has a recorded fold (never folded, or the fold
+	// stamp aged out of the consumer's FIFO). time.Since(zero-Time)
+	// saturates to maxDuration — the 9.22e9 the state audit caught —
+	// so the age renders null with never_folded: true instead: "no
+	// evidence", never a fabricated age.
+	var age *float64
+	never := freshest.IsZero()
+	if !never {
+		a := time.Since(freshest).Seconds()
+		age = &a
+	}
 	h.EventChannel = &HealthEventChannel{
-		LastFoldAgeSeconds: time.Since(freshest).Seconds(),
+		LastFoldAgeSeconds: age,
+		NeverFolded:        never,
 		ClaimsActive:       claims,
 		Degraded:           stale > 0,
 		StaleClaims:        stale,

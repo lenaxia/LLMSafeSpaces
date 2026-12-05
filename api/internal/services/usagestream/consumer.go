@@ -195,6 +195,13 @@ const (
 	DefaultIdleDrop = 30 * time.Second // all-idle settle window before the gate drops
 	DefaultRetry    = 2 * time.Second  // reconnect backoff after a stream error
 
+	// DefaultDerivedBusyTTL is the trust window of one derived-busy
+	// consult (#2151 D1-belt, #2132's immortal latch): 2m. A legitimately
+	// busy silent tool run renews on every belt consult (the authority
+	// answers busy; at most one consult per window), while a missed
+	// turn-end frees the gate within TTL + IdleDrop — the latch is mortal.
+	DefaultDerivedBusyTTL = 2 * time.Minute
+
 	// consultBudget bounds one authority busy-truth consult (#1602).
 	// The serve is a projection read plus a coalesced lease gather —
 	// milliseconds in health; the bound only caps the fold goroutine's
@@ -216,6 +223,15 @@ type Config struct {
 	IdleDrop time.Duration
 	// Retry is the reconnect backoff after a stream error (default 2s).
 	Retry time.Duration
+
+	// DerivedBusyTTL bounds the trust window of one consult-maintained
+	// busy answer (#2151 D1-belt over #2132's immortal latch): a
+	// derived-true entry whose last consult is older than the TTL
+	// renews nothing — the idle-drop decision re-consults the
+	// authority, and a fresh busy=true renews the entry while anything
+	// else (busy=false, consult failure) clears it. Default
+	// DefaultDerivedBusyTTL.
+	DerivedBusyTTL time.Duration
 
 	// OnGateChange is the optional gate-lifecycle hook (the metrics
 	// seam — a prometheus gauge in the handler layer; the package
@@ -240,6 +256,15 @@ type Config struct {
 // identity in evt.SessionId / evt.InternalSessionId — #1817: the wire
 // id is the phrase on emission, the harness id rides Internal).
 type FrameObserver func(workspaceID string, evt *abiv1.Event)
+
+// derivedBusy is one consult-maintained busy truth (#1602) with its
+// consult stamp (#2151 D1-belt): busy answers older than DerivedBusyTTL
+// renew nothing — the belt re-consults before the entry may hold the
+// gate's idle-drop decision.
+type derivedBusy struct {
+	busy bool
+	at   time.Time
+}
 
 // Consumer owns one busy-gated pod subscription per workspace.
 type Consumer struct {
@@ -276,9 +301,18 @@ type gate struct {
 	baseURL, password string
 	// derived is the consult-maintained busy truth per session (#1602):
 	// the last authority answer the bridge published (or failed to
-	// consult past). OR'd into busyNow so a silent-but-derived-busy
-	// tool run holds the gate and the final idle is never missed.
-	derived map[string]bool
+	// consult past), stamped with its consult time. OR'd into busyNow so
+	// a silent-but-derived-busy tool run holds the gate and the final
+	// idle is never missed. #2151 D1-belt: the stamp bounds the answer's
+	// trust window — a stale-true entry renews nothing without a fresh
+	// authority answer (beltDerived).
+	derived map[string]derivedBusy
+	// foldBusy is the fold's own last busy truth (any session BUSY or
+	// COMPACTING in the last publication), kept separate from busyNow so
+	// the belt can re-derive busyNow without a new publication (#2151
+	// D1-belt: the watchdog path, where a latched gate publishes
+	// nothing and onState never fires again).
+	foldBusy bool
 	// bridged is the last busy truth EMITTED to the bridge per session
 	// (#1666): the reconcile baseline. Event legs record here; the
 	// reconnect/resync seed diffs the freshly-folded truth against it
@@ -326,6 +360,9 @@ func New(cfg Config) *Consumer {
 	if cfg.Retry <= 0 {
 		cfg.Retry = DefaultRetry
 	}
+	if cfg.DerivedBusyTTL <= 0 {
+		cfg.DerivedBusyTTL = DefaultDerivedBusyTTL
+	}
 	return &Consumer{cfg: cfg, gates: map[string]*gate{}}
 }
 
@@ -338,7 +375,7 @@ func (c *Consumer) Open(workspaceID string) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &gate{cancel: cancel, done: make(chan struct{}), ctx: ctx, idleSince: time.Now(), derived: map[string]bool{}, bridged: map[string]bool{}}
+	g := &gate{cancel: cancel, done: make(chan struct{}), ctx: ctx, idleSince: time.Now(), derived: map[string]derivedBusy{}, bridged: map[string]bool{}}
 	c.gates[workspaceID] = g
 	hook := c.cfg.OnGateChange
 	c.mu.Unlock()
@@ -394,9 +431,11 @@ func (c *Consumer) HasGate(workspaceID string) bool {
 // silent its frame stream, and the wedge verdict must not kill it.
 // ok=false (no gate open for the workspace, no recorded answer for the
 // session) means UNKNOWN — callers treat unknown as not-busy, never as
-// evidence of anything. The answer's staleness is bounded by the gate's
-// own lifecycle: a reconnect re-seeds derived from the authority
-// snapshot (onState), and a dropped gate takes its map with it.
+// evidence of anything. The answer's staleness is bounded by the
+// #2151 D1-belt: an entry older than DerivedBusyTTL renews or clears at
+// the next idle-drop consult (an open gate no longer needs to reconnect
+// for the bound to hold — #2132's immortal latch), and a dropped gate
+// takes its map with it.
 func (c *Consumer) DerivedBusy(workspaceID, sessionID string) (busy, ok bool) {
 	if sessionID == "" {
 		return false, false
@@ -409,8 +448,8 @@ func (c *Consumer) DerivedBusy(workspaceID, sessionID string) (busy, ok bool) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	busy, ok = g.derived[sessionID]
-	return busy, ok
+	e, ok := g.derived[sessionID]
+	return e.busy, ok
 }
 
 // ClearDerivedBusy forgets the consult-maintained derived busy truth
@@ -483,6 +522,11 @@ func (c *Consumer) run(ctx context.Context, workspaceID string, g *gate) {
 			case <-ctx.Done():
 				return
 			case <-idleCheck.C:
+				// #2151 D1-belt: the idle-drop decision consults the
+				// derived truth, and a silent-stream latch publishes
+				// nothing — onState's consult never fires again, so the
+				// belt runs HERE: stale-true entries renew nothing.
+				c.beltDerived(workspaceID, g)
 				g.mu.Lock()
 				idle := !g.busyNow && !g.idleSince.IsZero() && time.Since(g.idleSince) >= c.cfg.IdleDrop
 				g.mu.Unlock()
@@ -598,6 +642,11 @@ func (c *Consumer) run(ctx context.Context, workspaceID string, g *gate) {
 // harness's intermediate idle while a bash tool executes), and a gate
 // dropped there never sees the turn's final idle (the stuck-busy
 // aggravator).
+// #2151 D1-belt: the OR consults g.derived, so the belt runs FIRST when
+// the fold reports idle — a derived-true entry older than
+// DerivedBusyTTL renews nothing until the authority re-answers (the
+// #2132 immortal latch: an open gate never reconnects, so the seed
+// rebuild below was the only mortality path and never fires).
 func (c *Consumer) onState(workspaceID string, g *gate, st *abiclient.SessionState) {
 	busy := false
 	for _, s := range st.Sessions {
@@ -606,6 +655,9 @@ func (c *Consumer) onState(workspaceID string, g *gate, st *abiclient.SessionSta
 			busy = true
 			break
 		}
+	}
+	if !busy {
+		c.beltDerived(workspaceID, g)
 	}
 	var corrections []bridgeCorrection
 	resyncSeed := false
@@ -636,7 +688,8 @@ func (c *Consumer) onState(workspaceID string, g *gate, st *abiclient.SessionSta
 		// corrections (both outside the lock).
 		resyncSeed = g.connections > 1 || g.reseedArmed
 		g.reseedArmed = false
-		rebuilt := map[string]bool{}
+		rebuilt := map[string]derivedBusy{}
+		seededAt := time.Now()
 		for sid, s := range st.Sessions {
 			// #1817 piece 3: key the fold's derived baseline by the INTERNAL
 			// (harness) id, consistent with consultBusy (which records under
@@ -653,7 +706,7 @@ func (c *Consumer) onState(workspaceID string, g *gate, st *abiclient.SessionSta
 				key = sid
 			}
 			if sessionSeedBusy(s) {
-				rebuilt[key] = true
+				rebuilt[key] = derivedBusy{busy: true, at: seededAt}
 			}
 		}
 		g.derived = rebuilt
@@ -665,9 +718,12 @@ func (c *Consumer) onState(workspaceID string, g *gate, st *abiclient.SessionSta
 		// corrections; the emissions run after the unlock, in order.
 		corrections = c.reconcileBridgeLocked(g, st.Sessions)
 	}
+	// foldBusy is the fold's OWN answer (pre-OR) — the base the belt's
+	// re-derive recomputes busyNow from without a new publication.
+	g.foldBusy = busy
 	if !busy {
-		for _, v := range g.derived {
-			if v {
+		for _, e := range g.derived {
+			if e.busy {
 				busy = true
 				break
 			}
@@ -702,6 +758,59 @@ func (c *Consumer) onState(workspaceID string, g *gate, st *abiclient.SessionSta
 			b.StreamResynced(workspaceID)
 		}
 	}
+}
+
+// beltDerived is the #2151 D1-belt over #2132's immortal latch (the
+// interim fix until the v3 demotion lands): a derived-true entry whose
+// last consult is older than DerivedBusyTTL RENEWS NOTHING. Each stale
+// entry is re-consulted at the authority — a fresh busy=true renews it
+// (the #1602 silent tool run posture, now with a bounded trust window),
+// a fresh busy=false flips it, and a failed consult clears it: every
+// arm ends mortal. Runs wherever the idle-drop decision consults
+// g.derived: the fold's all-idle publication (onState) and the
+// watchdog's drop tick (the silent-stream shape — a latched gate
+// publishes nothing, so onState never fires again). Locking: the scan
+// and the re-apply take g.mu separately; the consults ride the gate's
+// own client via consultBusy, never under g.mu.
+func (c *Consumer) beltDerived(workspaceID string, g *gate) {
+	g.mu.Lock()
+	var stale []string
+	now := time.Now()
+	for sid, e := range g.derived {
+		if e.busy && now.Sub(e.at) >= c.cfg.DerivedBusyTTL {
+			stale = append(stale, sid)
+		}
+	}
+	g.mu.Unlock()
+	if len(stale) == 0 {
+		return
+	}
+	for _, sid := range stale {
+		if _, ok := c.consultBusy(workspaceID, g, sid); !ok {
+			// The re-consult failed: the entry renews nothing — clear it
+			// (one-shot like ClearDerivedBusy; the next consult re-arms).
+			g.mu.Lock()
+			delete(g.derived, sid)
+			g.mu.Unlock()
+		}
+	}
+	// Re-derive the busy truth the idle-drop decision reads: the fold's
+	// own answer OR the renewed/cleared derived truth.
+	g.mu.Lock()
+	busy := g.foldBusy
+	for _, e := range g.derived {
+		if e.busy {
+			busy = true
+			break
+		}
+	}
+	g.busyNow = busy
+	if busy {
+		g.idleSince = time.Time{}
+	} else if g.idleSince.IsZero() {
+		g.idleSince = time.Now()
+	}
+	g.mu.Unlock()
 }
 
 // bridgeCorrection is one reconcile emission: the session whose bridged
@@ -848,7 +957,7 @@ func (c *Consumer) onEvent(workspaceID string, g *gate, evt *abiv1.Event, seq ui
 		// candidate and breaking the "flip only" contract.
 		consultKey := consultSessionID(evt)
 		g.mu.Lock()
-		prev := g.derived[consultKey]
+		prev := g.derived[consultKey].busy
 		g.mu.Unlock()
 		if derived, ok := c.consultBusy(workspaceID, g, consultKey); ok && derived != prev {
 			c.emitSessionStatus(workspaceID, evt, derived)
@@ -929,7 +1038,7 @@ func (c *Consumer) consultBusy(workspaceID string, g *gate, sessionID string) (b
 	}
 	busy = snap.GetBusy().GetBusy()
 	g.mu.Lock()
-	g.derived[sessionID] = busy
+	g.derived[sessionID] = derivedBusy{busy: busy, at: time.Now()}
 	g.mu.Unlock()
 	return busy, true
 }

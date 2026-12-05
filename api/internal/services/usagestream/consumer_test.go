@@ -48,6 +48,9 @@ type fakeClient struct {
 	// (#1666: the busy truth that exists only in the NEXT connection's
 	// snapshot — the frame died with the old one, no replay).
 	seedSessions map[string]*abiv1.SessionSnapshot
+	// consults counts GetSnapshot serves — the #2151 D1-belt's renewal
+	// observable (which consults fired, and which did not).
+	consults int
 }
 
 // setSeedSessions scripts every subsequent connection's snapshot fold.
@@ -257,8 +260,8 @@ func TestDerivedBusyReadsGateTruth(t *testing.T) {
 	c.mu.Unlock()
 	require.NotNil(t, g)
 	g.mu.Lock()
-	g.derived["ses_mid_turn"] = true
-	g.derived["ses_idle"] = false
+	g.derived["ses_mid_turn"] = derivedBusy{busy: true, at: time.Now()}
+	g.derived["ses_idle"] = derivedBusy{busy: false, at: time.Now()}
 	g.mu.Unlock()
 
 	if busy, ok := c.DerivedBusy("ws1", "ses_mid_turn"); !ok || !busy {
@@ -514,6 +517,7 @@ func (f *fakeClient) failSnapshot(err error) {
 func (f *fakeClient) GetSnapshot(ctx context.Context, sessionID string) (*abiv1.SessionSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.consults++
 	if f.snapshotErr != nil {
 		return nil, f.snapshotErr
 	}
@@ -521,6 +525,14 @@ func (f *fakeClient) GetSnapshot(ctx context.Context, sessionID string) (*abiv1.
 		return s, nil
 	}
 	return nil, errNoSuchSession(sessionID)
+}
+
+// consultCount reports how many authority consults the fake served
+// (the #2151 D1-belt's renewal observable).
+func (f *fakeClient) consultCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.consults
 }
 
 // TestRunningToolBridgesBusyTruth: THE acceptance row at the bridge
