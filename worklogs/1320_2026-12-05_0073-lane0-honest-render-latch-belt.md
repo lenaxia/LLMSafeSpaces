@@ -82,7 +82,7 @@ entry does not thrash; the default TTL is armed by New with no opt-in).
   integration suite's full pass was exit-code checked after output truncation hid the
   per-test lines (the targeted `-run` re-run pinned the event-channel leg green).
 - `go build ./...` clean; `go vet ./...` clean; `make fmt-check` clean (one gofmt
-  realignment on the new struct fields); `make repolint` clean (worklog 1319, next free on
+  realignment on the new struct fields); `make repolint` clean (worklog 1320, next free on
   main); test sweep green: api/internal/app (47s, DB-backed pins included — Postgres 16
   provisioned locally on :5433 for the born-red/green cycle), pkg/board (+integration
   tag), usagestream, handlers.
