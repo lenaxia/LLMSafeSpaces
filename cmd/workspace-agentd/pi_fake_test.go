@@ -241,12 +241,6 @@ func piFakeEntriesData(sid string) any {
 	return map[string]any{"entries": []any{}, "leafId": nil}
 }
 
-// piFakeNanotime is a unique-enough entry id suffix (two renames in
-// one second must not collide).
-func piFakeNanotime() string {
-	return strconv.FormatInt(time.Now().UnixNano(), 10)
-}
-
 // piFakeHugeRecord builds one agent_end record whose message array
 // blows past bufio.Scanner's 64 KiB cap — the framing contract pinned
 // the hard way (real agent_end records carry the full message array).

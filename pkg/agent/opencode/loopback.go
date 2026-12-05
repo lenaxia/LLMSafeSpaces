@@ -57,13 +57,22 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// SessionSummary, ImageAttachment, SendResult, and ModelInfo are the
-// canonical seam types (pkg/agent/seamclient.go) re-exported as
-// aliases: the seam interface's types cannot live in either arm's
-// package, and existing consumers of this package see zero churn.
+// SessionSummary is the canonical seam type (pkg/agent/seamclient.go)
+// re-exported as an alias: the seam interface's types cannot live in
+// either arm's package, and existing consumers of this package see
+// zero churn.
 type SessionSummary = agent.SessionSummary
+
+// ImageAttachment is the canonical seam type, aliased (see
+// SessionSummary).
 type ImageAttachment = agent.ImageAttachment
+
+// SendResult is the canonical seam type, aliased (see
+// SessionSummary).
 type SendResult = agent.SendResult
+
+// ModelInfo is the canonical seam type, aliased (see
+// SessionSummary).
 type ModelInfo = agent.ModelInfo
 
 // The opencode arm satisfies the harness seam interface — asserted
