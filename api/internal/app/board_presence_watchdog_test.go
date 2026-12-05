@@ -30,7 +30,10 @@ import (
 //   - Feature-off: no channel row = nothing (never-on, not down).
 
 const (
-	presenceWatchWorkspace = "ws-0073-wd"
+	// workspaces.id is a uuid column — the seed id must be uuid-shaped
+	// (the pins' first real execution caught the string form: SQLSTATE
+	// 22P02 at the FK chain's head).
+	presenceWatchWorkspace = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
 	presenceWatchProject   = "11111111-2222-3333-4444-555555555501"
 	presenceWatchEpic      = "11111111-2222-3333-4444-555555555502"
 	presenceWatchTask      = "11111111-2222-3333-4444-555555555503"
