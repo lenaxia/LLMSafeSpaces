@@ -26,6 +26,11 @@ package usagestream
 //	         the gate HOLDS (the belt never drops a live tool run).
 //	D1-fresh fresh-true (< TTL) ⇒ no consult fires (the belt does not
 //	         thrash a mid-window entry).
+//	D1-guard review r0's interleaving: the belt's failed consult parks
+//	         mid-flight, the entry is renewed under it, the consult then
+//	         fails ⇒ the compare-and-delete SPARES the renewed entry
+//	         (unguarded, the delete wipes fresher truth and drops a
+//	         mid-turn gate — the pin's born-red).
 
 import (
 	"context"
@@ -182,6 +187,81 @@ func TestPin_2151_D1Belt_LiveToolRunRenews(t *testing.T) {
 		"the renewal consults fired (one per TTL window at most — the belt re-asks, the authority re-answers)")
 	busy, ok := c.DerivedBusy("ws1", "s1")
 	require.True(t, ok && busy, "the wedge verdict still reads the busy truth for the live tool run")
+}
+
+// TestPin_2151_D1Belt_FailedConsultSparesRenewedEntry — review r0's
+// interleaving pin, deterministic: the belt's re-consult is in flight
+// (blocked inside GetSnapshot) when a concurrent consultBusy RENEWS the
+// entry with a fresh stamp; the consult then FAILS. The compare-and-
+// delete must spare the renewed entry (it is no longer the scanned
+// stale one) — the fresh busy truth keeps busyNow true, the gate HOLDS
+// (a mid-turn drop is the stuck-busy aggravator), and the wedge verdict
+// keeps its busy evidence.
+func TestPin_2151_D1Belt_FailedConsultSparesRenewedEntry(t *testing.T) {
+	c, fc, _ := newBeltConsumer(t)
+	armLatch(t, c, fc)
+
+	consultStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fc.setConsultHook(func(string) {
+		select {
+		case consultStarted <- struct{}{}:
+		default:
+		}
+		<-release // park the belt's consult mid-flight
+	})
+
+	// The entry goes stale; the watchdog's belt consult begins and
+	// parks inside the hook.
+	select {
+	case <-consultStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the belt's stale consult never fired")
+	}
+
+	// The interleaving: while the belt's consult is parked, a
+	// concurrent flip-leg consultBusy renews the entry (the record
+	// consultBusy itself writes — busy, stamped NOW).
+	g := c.gates["ws1"]
+	require.NotNil(t, g)
+	g.mu.Lock()
+	g.derived["s1"] = derivedBusy{busy: true, at: time.Now()}
+	g.mu.Unlock()
+
+	// The parked consult now FAILS (the pod glitched). The failure
+	// barrier: consultBusy's failure path records g.consultFails BEFORE
+	// the belt's post-consult decision (unguarded delete vs the
+	// compare-and-delete guard) — the next critical section.
+	fc.failSnapshot(errNoSuchSession("s1"))
+	consultsAtPark := fc.consultCount()
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for func() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.consultFails == 0 }() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.Greater(t, fc.consultCount(), consultsAtPark, "the parked consult served (and failed)")
+
+	// The authority recovers (busy=true — the tool run is real): the
+	// next tick's belt consult, if the entry is still stale by then,
+	// renews it honestly. The recovery races nothing: the in-flight
+	// failure already landed (consultFails), and only FUTURE consults
+	// read the cleared error. The survival assertion samples across
+	// BOTH the belt's post-consult work and the next tick: the entry
+	// must STILL be the fresh busy truth — unguarded, the
+	// unconditional delete lands inside the first sample window (this
+	// pin's born-red).
+	fc.failSnapshot(nil)
+	fc.setSnapshot("s1", true)
+	for _, sample := range []time.Duration{100 * time.Millisecond, 250 * time.Millisecond} {
+		time.Sleep(sample)
+		busy, ok := c.DerivedBusy("ws1", "s1")
+		require.True(t, ok,
+			"the renewed entry survives the failing belt consult — a renewed (fresh-stamped) entry is not the stale one the belt scanned")
+		require.True(t, busy,
+			"the wedge verdict keeps its busy evidence: the fresh renewal, not the failed consult's clearing")
+	}
+	require.Equal(t, 1, c.Gates(),
+		"the fresh busy truth holds the gate — a failed belt consult must never drop a mid-turn gate (the stuck-busy aggravator)")
 }
 
 // TestPin_2151_D1Belt_FreshEntryDoesNotThrash — the belt consults only

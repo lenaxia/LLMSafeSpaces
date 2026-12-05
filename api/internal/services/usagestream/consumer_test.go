@@ -51,6 +51,18 @@ type fakeClient struct {
 	// consults counts GetSnapshot serves — the #2151 D1-belt's renewal
 	// observable (which consults fired, and which did not).
 	consults int
+	// consultHook, when set, fires at GetSnapshot entry BEFORE the
+	// answer, outside f.mu — the #2151 D1-belt interleaving pin blocks
+	// the belt's in-flight consult and mutates the gate's derived truth
+	// from the test while it is parked there.
+	consultHook func(sessionID string)
+}
+
+// setConsultHook arms the GetSnapshot entry hook (nil clears).
+func (f *fakeClient) setConsultHook(fn func(string)) {
+	f.mu.Lock()
+	f.consultHook = fn
+	f.mu.Unlock()
 }
 
 // setSeedSessions scripts every subsequent connection's snapshot fold.
@@ -515,6 +527,14 @@ func (f *fakeClient) failSnapshot(err error) {
 }
 
 func (f *fakeClient) GetSnapshot(ctx context.Context, sessionID string) (*abiv1.SessionSnapshot, error) {
+	// Entry hook first, OUTSIDE f.mu: its whole purpose is to hold the
+	// consult open while the test touches shared state.
+	f.mu.Lock()
+	hook := f.consultHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(sessionID)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.consults++

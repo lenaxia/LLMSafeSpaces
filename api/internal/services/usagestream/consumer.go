@@ -765,13 +765,15 @@ func (c *Consumer) onState(workspaceID string, g *gate, st *abiclient.SessionSta
 // last consult is older than DerivedBusyTTL RENEWS NOTHING. Each stale
 // entry is re-consulted at the authority — a fresh busy=true renews it
 // (the #1602 silent tool run posture, now with a bounded trust window),
-// a fresh busy=false flips it, and a failed consult clears it: every
-// arm ends mortal. Runs wherever the idle-drop decision consults
-// g.derived: the fold's all-idle publication (onState) and the
-// watchdog's drop tick (the silent-stream shape — a latched gate
-// publishes nothing, so onState never fires again). Locking: the scan
-// and the re-apply take g.mu separately; the consults ride the gate's
-// own client via consultBusy, never under g.mu.
+// a fresh busy=false flips it, and a failed consult clears it — but
+// only by compare-and-delete: an entry renewed or replaced while the
+// consult was in flight is fresher truth and survives (review r0). Runs
+// wherever the idle-drop decision consults g.derived: the fold's
+// all-idle publication (onState) and the watchdog's drop tick (the
+// silent-stream shape — a latched gate publishes nothing, so onState
+// never fires again). Locking: the scan and the re-apply take g.mu
+// separately; the consults ride the gate's own client via consultBusy,
+// never under g.mu.
 func (c *Consumer) beltDerived(workspaceID string, g *gate) {
 	g.mu.Lock()
 	var stale []string
@@ -789,8 +791,19 @@ func (c *Consumer) beltDerived(workspaceID string, g *gate) {
 		if _, ok := c.consultBusy(workspaceID, g, sid); !ok {
 			// The re-consult failed: the entry renews nothing — clear it
 			// (one-shot like ClearDerivedBusy; the next consult re-arms).
+			// COMPARE-AND-DELETE (review r0, the interleaving pin): the
+			// map is mutable while the consult is in flight — a
+			// concurrent consultBusy (onEvent's flip legs) can renew the
+			// entry, or a reconnect's seed rebuild can replace the map
+			// with fresh truth. Delete ONLY when the entry is still the
+			// scanned stale-true one: wiping fresher truth would flip
+			// busyNow false and drop a mid-turn gate (the file's own
+			// stuck-busy aggravator) while degrading the wedge verdict's
+			// DerivedBusy to unknown.
 			g.mu.Lock()
-			delete(g.derived, sid)
+			if e, ok := g.derived[sid]; ok && e.busy && time.Since(e.at) >= c.cfg.DerivedBusyTTL {
+				delete(g.derived, sid)
+			}
 			g.mu.Unlock()
 		}
 	}

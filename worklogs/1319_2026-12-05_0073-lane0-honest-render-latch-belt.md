@@ -88,3 +88,28 @@ entry does not thrash; the default TTL is armed by New with no opt-in).
   tag), usagestream, handlers.
 - Lane base: `origin/main` — no open 2151-lane PR touches these files (lane 1's rows.go
   hunk is `SweepResult`, a different region).
+
+## Review round 0 (CHANGES_REQUESTED → fixed on the r1 head)
+
+One validated finding, `belt-derived-delete-toctou` (robustness): the belt's
+failed-consult delete was unconditional over a map that mutates while the consult is in
+flight — a concurrent `consultBusy` renewal (onEvent's flip legs) or a reconnect's seed
+rebuild could land fresher truth between the belt's scan and its delete, and the failing
+consult then wiped it: `busyNow` flips false, the settle window drops a MID-TURN gate
+(the file's own stuck-busy aggravator), and the wedge verdict's `DerivedBusy` degrades to
+unknown. Exactly the failure clustering the reviewer named (consult failures cluster on
+slow pods — when stream-goroutine consults also stall).
+
+**The fix:** compare-and-delete under `g.mu` — the delete fires only when the entry is
+STILL the scanned stale-true one (`busy && age >= DerivedBusyTTL` at delete time). A
+renewed entry (fresh stamp) survives; a flipped entry survives (false entries hold
+nothing); a seed-rebuilt map's fresh entries survive. **The pin**
+(`TestPin_2151_D1Belt_FailedConsultSparesRenewedEntry`, deterministic via the fake's new
+consult entry hook): the belt's re-consult parks inside GetSnapshot; the test renews the
+entry mid-flight; the consult then fails; the entry must survive and the gate must hold.
+Born-red discipline held twice here: the pin's first cut asserted the PRE-delete state
+(the poll raced ahead of the belt's post-consult work — it passed against the unguarded
+tree), caught by the unguard-check re-run, rebuilt with a consultFails barrier + sampled
+survival + a recovery step (the authority returns busy=true, so later ticks renew
+honestly). Verified: unguarded tree → RED (`the renewed entry survives …` fails at the
+first sample); guarded tree → GREEN; full usagestream suite `-race` green.
