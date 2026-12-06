@@ -36,7 +36,7 @@ import (
 // sweep in the authority; a ledger-less authority has no sweep).
 type nopAdmitter struct{}
 
-func (nopAdmitter) Admit(_ context.Context, _, _, _, _ string) (string, error) {
+func (nopAdmitter) Admit(_ context.Context, _, _, _, _ string, _ time.Time) (string, error) {
 	return "", nil
 }
 
