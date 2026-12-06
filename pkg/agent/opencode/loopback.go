@@ -80,6 +80,17 @@ type ModelInfo = agent.ModelInfo
 // contained implementation, never at a call site.
 var _ agent.SeamClient = (*Client)(nil)
 
+// Compile-time observability assertion (#2192 Am. 10): the arm names
+// itself for the statusz seam-routing block's mcp:seam-routed leg.
+var _ agent.SeamArmReporter = (*Client)(nil)
+
+// SeamArm reports this client's harness arm — the opencode arm (the
+// #2192 mcp:seam-routed leg type-asserts it off the client the ONE
+// selection point constructed; read-only, no I/O).
+func (c *Client) SeamArm() string {
+	return string(agent.AgentTypeOpenCode)
+}
+
 // ContractSessionList is the seam's lineage-facts read: the raw V1
 // body parsed through the contract translator (the ONLY surface
 // carrying ParentID, translate.go) — the parse lives inside the arm,

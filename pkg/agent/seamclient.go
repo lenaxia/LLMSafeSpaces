@@ -202,6 +202,22 @@ type SeamClient interface {
 	AgentNames(ctx context.Context) (map[string]struct{}, error)
 }
 
+// SeamArmReporter is the OPTIONAL observability surface a SeamClient
+// arm exposes to name its own harness arm (#2192, epic #2164 Am. 10
+// — the statusz seam-routing block's mcp:seam-routed leg). The leg
+// constructs the client through the ONE seam selection point
+// (cmd/workspace-agentd seam_client.go — the same construction every
+// MCP-surface call site holds) and type-asserts this interface to
+// learn which arm the seam ACTUALLY selected, comparing it against
+// the harness the pod reports: a seam that stopped routing per
+// harness (the pre-#2175 opencode-only shape) selects the wrong arm
+// and the leg flips — the born-red routing-regression observability,
+// never a second routing table. Implementations must be safe for
+// concurrent use and never perform I/O.
+type SeamArmReporter interface {
+	SeamArm() string
+}
+
 // SessionSummary is the typed session-list entry. Only the fields the
 // MCP tools consume are modeled; arms leave unknown fields zero
 // rather than guessing. Slug is the harness-native alias layer

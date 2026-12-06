@@ -472,6 +472,33 @@ jobs:
           RECONCILE_INTERVAL_S: 5
         run: bash local/us-70-secret-delivery-e2e.sh
 
+      - name: Run the born-red pi-chat e2e (#2192, epic #2164 Am. 10)
+        # THE epic-level row the per-PR charters let fall between them:
+        # a pi-harness workspace chats end-to-end (create -> deliver ->
+        # stream -> turn-end -> history) on THIS rail — the rail already
+        # builds and deploys the pi delivery artifacts above (the
+        # controller.piDelivery sets); the test leg never existed. The
+        # statusz seam-routing block (same PR) is the precondition: the
+        # script GATES on all five legs before any chat row and fails
+        # loudly naming the seam that mis-routes. Real-LLM rows (R3/R4):
+        # without creds the script SKIPs loudly after R0-R2 have already
+        # gated the block (the #1342 absent-creds precedent).
+        env:
+          CLUSTER_NAME: ${{ env.CLUSTER_NAME }}
+          CTX: kind-${{ env.CLUSTER_NAME }}
+          NS: ${{ env.NS }}
+          PORTFWD_PORT: 18094
+          STATUSZ_PORT: 18095
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          # BARE model id (glm-4.7) — this script composes the provider
+          # itself (the credential slug + the selection + the message
+          # modelID); a qualified default (the graceful-restart suite's
+          # litellm/glm-4.7 form) is normalized by the script, but the
+          # fallback stays bare so the rows need no normalization.
+          LLM_MODEL: ${{ vars.E2E_LLM_MODEL || 'glm-4.7' }}
+        run: bash local/pi-chat-e2e.sh
+
       - name: Run graceful-restart e2e rows (#1342 incident replay + kill-9 backstop)
         # The 2026-09-11 incident at cluster scale: a credential change
         # landing mid-streaming-turn must defer (never force-kill), surface

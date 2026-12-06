@@ -907,6 +907,41 @@ func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
 	return state
 }
 
+// Compile-time optional-observability assertions (#2192 Am. 10): the
+// writer exposes the models leg's surface; drift breaks HERE.
+var _ agent.ModelSourceReporter = (*ConfigWriter)(nil)
+
+// ModelSourceRouted is the models seam's pod-side observability
+// surface (#2192, epic #2164 Am. 10 — the statusz seam-routing block's
+// models:routed leg): whether the platform's model source ROUTED into
+// the harness's model read — the default provider/model the render
+// resolves against the rendered provider set, landing in settings.json
+// (children read it at spawn). The failure it names is the #2164
+// incident class: an opencode-shaped boot write leaves the pi agent
+// dir without a resolvable model, `get_state` reports model:unknown,
+// and every turn spawns model-blind. Read-only, mutex-guarded like
+// every writer surface; never an I/O probe.
+func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.model == "" {
+		return agent.ModelSourceState{
+			Reason: "no model source (the boot chain's model leg never landed — settings.json carries no default)",
+		}
+	}
+	provider, modelID, ok := w.resolveModelLocked(w.renderedProvidersLocked())
+	if !ok {
+		return agent.ModelSourceState{
+			Reason: fmt.Sprintf("model source %q does not resolve against the rendered provider set", w.model),
+		}
+	}
+	return agent.ModelSourceState{
+		Routed:   true,
+		Provider: provider,
+		Model:    modelID,
+	}
+}
+
 // renderedProvidersLocked is the ordered provider list models.json (and
 // model resolution) render from: source providers plus the relay entry
 // (when applied with a URL). First-party source entries (no BaseURL)

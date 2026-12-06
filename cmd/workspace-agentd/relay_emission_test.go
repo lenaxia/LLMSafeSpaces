@@ -165,7 +165,7 @@ func TestRelayEmission_StatuszMirrorsRelaySlice(t *testing.T) {
 		time.Now(), "", defaultSysMetrics(), nil, nil,
 		func() *agentd.RelayHealth {
 			return &agentd.RelayHealth{Present: true, Reachable: true, AppliedRevision: "rST0001"}
-		}, nil, nil)
+		}, nil, nil, nil)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/statusz", nil))

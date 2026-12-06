@@ -71,7 +71,7 @@ func TestStatuszHandler_SupervisorSlice(t *testing.T) {
 	client := &OpenCodeClient{password: "test", client: &http.Client{Timeout: time.Second}}
 	tracker := newSessionStatusTracker()
 
-	handler := buildStatuszHandler(client, &providerCache{}, tracker, nil, newMemoryPressureMonitor(), time.Now(), "", sysMetricsSource{}, nil, nil, nil, supervisorSnapshotFunc(log, cache), nil)
+	handler := buildStatuszHandler(client, &providerCache{}, tracker, nil, newMemoryPressureMonitor(), time.Now(), "", sysMetricsSource{}, nil, nil, nil, supervisorSnapshotFunc(log, cache), nil, nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/statusz", nil))
 
@@ -87,7 +87,7 @@ func TestStatuszHandler_SupervisorSlice(t *testing.T) {
 
 func TestStatuszHandler_SupervisorSliceOmittedWhenUnwired(t *testing.T) {
 	client := &OpenCodeClient{password: "test", client: &http.Client{Timeout: time.Second}}
-	handler := buildStatuszHandler(client, &providerCache{}, newSessionStatusTracker(), nil, newMemoryPressureMonitor(), time.Now(), "", sysMetricsSource{}, nil, nil, nil, nil, nil)
+	handler := buildStatuszHandler(client, &providerCache{}, newSessionStatusTracker(), nil, newMemoryPressureMonitor(), time.Now(), "", sysMetricsSource{}, nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/statusz", nil))
 

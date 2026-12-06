@@ -113,6 +113,42 @@ type ConfigLandedReporter interface {
 	ConfigLandedWhereRead() ConfigLandedState
 }
 
+// ModelSourceState reports the models seam's pod-side half (#2192,
+// epic #2164 scope 2 / Am. 10): whether the platform's model source
+// routed into the harness's model read — the chain the boot config
+// stamp delivers (pi: the settings.json defaultProvider/defaultModel
+// the writer resolves against its rendered provider set; opencode:
+// the agent-config.json model). This is the state behind the
+// `get_state model:unknown` incident class: opencode-shaped boot
+// writes on a pi pod leave the model source absent or unresolvable,
+// and the seam-routing block's models leg reads exactly that.
+type ModelSourceState struct {
+	// Routed is true when a model source is present AND resolves
+	// against the harness's rendered provider set (pi) / is present in
+	// the rendered config (opencode).
+	Routed bool
+	// Provider is the resolved provider ID (the "providerID" half of
+	// the qualified form; "" when not routed).
+	Provider string
+	// Model is the resolved model ID ("" when not routed).
+	Model string
+	// Reason explains a not-routed state (no model source landed, or
+	// the source does not resolve against the rendered providers).
+	// Empty when Routed is true.
+	Reason string
+}
+
+// ModelSourceReporter is the OPTIONAL observability surface an
+// AgentConfigWriter implementation exposes for the models seam's
+// pod-side half (#2192 / epic #2164 Am. 10). Same discipline as
+// ConfigLandedReporter: platform code (statusz's seam-routing block)
+// type-asserts it off the AgentConfigWriter the process already
+// holds — never constructing a concrete type for the check.
+// Implementations must be read-only and safe for concurrent use.
+type ModelSourceReporter interface {
+	ModelSourceRouted() ModelSourceState
+}
+
 // AgentConfigInput is the partial-update payload for Apply. Each
 // pointer field is one source; nil means "leave the writer's existing
 // state for this source unchanged". A non-nil pointer to a zero-value

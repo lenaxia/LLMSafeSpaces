@@ -507,6 +507,40 @@ func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
 	return state
 }
 
+// Compile-time optional-observability assertions (#2192 Am. 10): the
+// writer exposes the models leg's surface; drift breaks HERE.
+var _ agent.ModelSourceReporter = (*ConfigWriter)(nil)
+
+// ModelSourceRouted is the models seam's pod-side observability
+// surface (#2192, epic #2164 Am. 10 — the statusz seam-routing block's
+// models:routed leg): whether the platform's model source ROUTED into
+// the harness's model read — the fully-qualified "providerID/modelID"
+// the render emits as agent-config.json's model key (opencode reads
+// its default model there). The failure it names is the boot chain's
+// model leg never landing (SetModel never called, loadExisting found
+// nothing) — the same model:unknown incident class the pi leg
+// certifies from its own render. Read-only, mutex-guarded (SetModel
+// writes the source under the same lock); never an I/O probe.
+func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.model == "" {
+		return agent.ModelSourceState{
+			Reason: "no model source (the boot chain's model leg never landed — agent-config.json carries no model key)",
+		}
+	}
+	if idx := strings.Index(w.model, "/"); idx > 0 && idx < len(w.model)-1 {
+		return agent.ModelSourceState{
+			Routed:   true,
+			Provider: w.model[:idx],
+			Model:    w.model[idx+1:],
+		}
+	}
+	// Flat form (no "/"): still a routed source — provider attribution
+	// is opencode's own resolution at read time.
+	return agent.ModelSourceState{Routed: true, Model: w.model}
+}
+
 // Rebuild merges all sources (providers, model, relay, MCP, admin prompt,
 // allowed dirs) and writes the complete agent-config.json atomically via
 // temp-file + os.Rename.
