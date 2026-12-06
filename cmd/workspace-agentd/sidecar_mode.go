@@ -209,10 +209,14 @@ func runSidecarCommand(_ []string) int {
 	deps.interrupter = newSessionInterrupter(password)
 
 	// S5 harness branch: pi sidecars derive statusz/readyz from the
-	// supervise-pi harness-status poller (sidecar_pi.go) and run no
-	// opencode-shaped authority/tracker wiring — the Epic-69 authority
-	// is the opencode store's projection and has no pi source (nil on
-	// the pi leg; every downstream consumer is nil-safe by design).
+	// supervise-pi harness-status poller (sidecar_pi.go) — and #2164
+	// scope 1 runs the session-state authority's PI leg (the
+	// dialect-free Epic-69 machinery with pi seam implementations,
+	// sidecar_pi.go's wirePiSidecarAuthority): HarnessABIService MOUNTS
+	// on the user mux — the outbox terminus's Deliver, the usage
+	// stream's Events, and the typed Act surface all answer where they
+	// 404'd before. The opencode store-projection wiring stays
+	// opencode-only (the else branch, byte-identical).
 	var sidecarAuthority *sessionstate.Authority
 	if piWorkspace {
 		poller := piStatusPollerForSidecar()
@@ -223,6 +227,8 @@ func runSidecarCommand(_ []string) int {
 		// harness-keyed newRuntimeBootConfigWriter above (the former
 		// construct-opencode-then-swap-on-pi shape wrote a spurious
 		// agent-config.json on every pi boot — #2167).
+		// #2165 (scope 1): the authority + delivery ledger wiring.
+		sidecarAuthority, _ = wirePiSidecarAuthority(bgCtx, &bgWg, &deps, password, deps.controlPlanePassword, poller)
 	} else {
 		// Epic 69 US-69.2: the sidecar runs the session-state authority too —
 		// same machinery, boot reseed only (the sidecar is not opencode's

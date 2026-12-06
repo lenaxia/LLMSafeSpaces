@@ -58,6 +58,12 @@ const (
 // harness column (the wiring sets it per topology).
 const PresenceHarnessOpencode = "opencode"
 
+// PresenceHarnessPi is the diagnostic class (§3.4): pi rows publish
+// from the authority's fold but never carry authority weight — every
+// consult filters on the class (#2165 names the pi leg's source: the
+// authority's ordered stream, one projection, diagnostic class).
+const PresenceHarnessPi = "pi"
+
 // Publisher cadence defaults (§3.3; the wiring's env knobs override).
 const (
 	// PresenceTickDefault: transition flushes + the bounded passes.

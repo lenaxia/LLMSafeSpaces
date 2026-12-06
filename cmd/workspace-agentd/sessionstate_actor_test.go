@@ -671,7 +671,7 @@ func TestOpencodeAdmitter_Admit_InjectsDiskNotice(t *testing.T) {
 	withStubbedPodDiskUsage(t, 96, 100, nil)
 
 	a := opencodeAdmitter{password: "pw"}
-	_, err := a.Admit(context.Background(), "ses_1", "msg_ob_1", "hello", "")
+	_, err := a.Admit(context.Background(), "ses_1", "msg_ob_1", "hello", "", time.Time{})
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(gotText, "System notice:"),
 		"the disk notice rides the delivered text: %q", gotText)

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/expr-lang/expr"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	wf "github.com/lenaxia/llmsafespaces/pkg/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/workflows/scriptwrap"
@@ -527,15 +528,17 @@ func execAgentNode(ctx context.Context, password string, w http.ResponseWriter, 
 	// stage-persona dispatch referencing a role the pod never
 	// materialized would run the build agent with NONE of the role's
 	// system prompt while appearing successful. Validate the agent
-	// name against opencode's live registry (GET /agent) BEFORE the
-	// session create and reject unknown names with error_code
-	// agent_not_found in the 200 envelope — the caller (the board
-	// spawner) reads ErrorCode and degrades the dispatch persona-less
-	// instead of spawning a silently role-less worker. Empty agent
-	// (the default dispatch) skips the gate — there is nothing to
-	// resolve. A failed LIST probe fails the node loudly too
-	// (agent_list_failed): an unvalidatable dispatch is not a
-	// validatable-in-practice one.
+	// name against the harness's live registry (the seam's AgentNames
+	// — the opencode arm reads GET /agent; pi answers the typed
+	// no-registry verdict, under which every non-empty name is
+	// agent_not_found by construction) BEFORE the session create and
+	// reject unknown names with error_code agent_not_found in the 200
+	// envelope — the caller (the board spawner) reads ErrorCode and
+	// degrades the dispatch persona-less instead of spawning a
+	// silently role-less worker. Empty agent (the default dispatch)
+	// skips the gate — there is nothing to resolve. A failed LIST
+	// probe fails the node loudly too (agent_list_failed): an
+	// unvalidatable dispatch is not a validatable-in-practice one.
 	if data.Agent != "" {
 		names, failCode, failDetail := opencodeAgentNames(ctx, password)
 		if failCode != "" {
@@ -645,31 +648,27 @@ func execAgentNode(ctx context.Context, password string, w http.ResponseWriter, 
 		})
 	}
 
-	// #1327: the agent POST carries the execution-derived dedupe key.
+	// #1327: the agent turn carries the execution-derived dedupe key.
 	// The pinned harness (opencode 1.18.15, G1 probe on PR #1323)
 	// validates the msg_-prefix, uses a repeated messageID verbatim as
 	// the user message's store ID, and UPSERTS on collision — so a key
 	// stable across the retry/re-drive of the SAME logical node
 	// execution bounds the session transcript to one message per
 	// execution. Empty identity (older API servers) keeps today's
-	// keyless wire body byte-for-byte.
+	// keyless wire body byte-for-byte. The wire body construction
+	// lives in the seam's opencode arm (#2176); the executor holds the
+	// identity, the arm holds the wire. On pi the turn rides the
+	// adapter's create → send → settle → history flow.
 	dedupeKey := workflowAgentMessageKey(req.WorkflowID, req.NodeID, req.RunID)
-	body := fmt.Sprintf(`{"agentID":%q,"parts":[{"type":"text","text":%q}]}`, data.Agent, prompt)
-	if dedupeKey != "" {
-		body = fmt.Sprintf(`{"messageID":%q,"agentID":%q,"parts":[{"type":"text","text":%q}]}`, dedupeKey, data.Agent, prompt)
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST",
-		fmt.Sprintf("%s/session/%s/message", getAgentAddr(), sessionID),
-		strings.NewReader(body))
+	turn, err := seamClientWithPassword(password).SessionSendAgent(ctx, sessionID, prompt, data.Agent, dedupeKey)
 	if err != nil {
-		failAgentNode(http.StatusOK, "script_failed", err.Error())
-		return
-	}
-	httpReq.SetBasicAuth(agentd.AuthUsername, password)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := (&http.Client{}).Do(httpReq)
-	if err != nil {
+		if errors.Is(err, agent.ErrSessionNotFound) {
+			// The session is GONE — reporting an id would assert a
+			// session that does not exist, so this leg stays
+			// session-less.
+			writeWorkflowError(w, http.StatusOK, "session_not_found", fmt.Sprintf("session %s not found", sessionID))
+			return
+		}
 		if ctx.Err() != nil {
 			// #1470 transport-blindness fix (orchestrator ruling, Option
 			// A): the AGENT-node timeout rides the 200+errorCode envelope
@@ -683,45 +682,58 @@ func execAgentNode(ctx context.Context, password string, w http.ResponseWriter, 
 			failAgentNode(http.StatusOK, "script_timeout", "agent call timed out")
 			return
 		}
+		var se *agent.HTTPStatusError
+		if errors.As(err, &se) {
+			// "opencode returned %d" is the FROZEN engine-contract
+			// lexicon (retryableAgentdFailure greps exactly these
+			// phrases for the 500/502/503 provider-blip retry class;
+			// mixed-fleet agentd/engine combinations freeze the
+			// vocabulary) — the harness word in the phrase is the
+			// contract token, not a live claim about the running
+			// binary. The seam's typed status verdict carries the
+			// number.
+			failAgentNode(http.StatusOK, "script_failed", fmt.Sprintf("opencode returned %d", se.Status))
+			return
+		}
+		if errors.Is(err, agent.ErrTurnUnparseable) {
+			// The leg-10 drift class: a 200 whose body the seam arm
+			// could not strictly decode — the drift must fail the
+			// node, never emit phantom output.
+			failAgentNode(http.StatusOK, "script_output_invalid", fmt.Sprintf("cannot parse opencode response: %v", err))
+			return
+		}
 		failAgentNode(http.StatusOK, "script_failed", err.Error())
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotFound {
-		// The session is GONE — reporting an id would assert a session
-		// that does not exist, so this leg stays session-less.
-		writeWorkflowError(w, http.StatusOK, "session_not_found", fmt.Sprintf("session %s not found", sessionID))
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		failAgentNode(http.StatusOK, "script_failed", fmt.Sprintf("opencode returned %d", resp.StatusCode))
-		return
-	}
-
-	msgResp, err := parseAgentNodeResponse(resp.Body)
-	if err != nil {
-		failAgentNode(http.StatusOK, "script_output_invalid", fmt.Sprintf("cannot parse opencode response: %v", err))
-		return
-	}
-
-	var texts []string
-	for _, p := range msgResp.Parts {
-		if p.Type == "text" {
-			texts = append(texts, p.Text)
-		}
-	}
 
 	result := map[string]any{
-		"response": strings.Join(texts, "\n"),
-		"tokens":   msgResp.Info.Tokens,
-		"prompt":   prompt,
-		"parts":    msgResp.Parts,
+		"response": turn.Text,
+		// tokens/parts are pass-through parity material (nil → JSON
+		// null): the opencode arm fills both verbatim off the V1
+		// response; arms without those wire shapes leave them nil and
+		// the fields render absent-truthful.
+		"tokens": turn.Tokens,
+		"prompt": prompt,
+		"parts":  turn.Parts,
 	}
 
 	if data.EnforceStructuredOutput && len(data.OutputSchema) > 0 {
+		// opencode parity: the validation input is the NO-separator
+		// join of the turn's text parts (byte-identical to the
+		// pre-seam input). Arms without part shapes (Parts nil) fall
+		// back to the turn's whole text — their single final message.
+		joined := turn.Text
+		if turn.Parts != nil {
+			var texts []string
+			for _, p := range turn.Parts {
+				if p.Type == "text" {
+					texts = append(texts, p.Text)
+				}
+			}
+			joined = strings.Join(texts, "")
+		}
 		var parsed any
-		if err := json.Unmarshal([]byte(strings.Join(texts, "")), &parsed); err != nil {
+		if err := json.Unmarshal([]byte(joined), &parsed); err != nil {
 			failAgentNode(http.StatusOK, "schema_mismatch", fmt.Sprintf("agent output is not valid JSON: %v", err))
 			return
 		}
@@ -898,42 +910,26 @@ func resolveSecretRef(s string, secrets map[string]string) string {
 // dispatchAgentMessageDetached delivers the board-worker charter
 // message WITHOUT holding the spawn response (the 2026-10-29
 // live-fire fix's delivery leg): the goroutine owns the full blocking
-// POST — opencode answers at TURN COMPLETION, and a worker's first
+// turn — the harness answers at TURN COMPLETION, and a worker's first
 // turn can run for hours — under a context bound generous enough to
-// outlive any real first turn (2h; past it the POST aborts and the
+// outlive any real first turn (2h; past it the send aborts and the
 // lease-lapse contract heals, exactly as a delivery failure would).
 // The dedupe key derivation mirrors the blocking path (#1327): a
 // re-drive of the same logical spawn upserts the same transcript
-// message. Failures LOG and nothing else — the spawn already
-// succeeded, the worker self-directs, and a worker that never started
-// is the lease-lapse heal's case, not this goroutine's.
-func dispatchAgentMessageDetached(password, sessionID, agent, prompt, workflowID, nodeID, runID string) {
+// message. The send rides the seam (#2176): the caller's context is
+// the ONLY bound — the arms carry no hard send cap, so the charter's
+// long first turns are not preempted. Failures LOG and nothing else —
+// the spawn already succeeded, the worker self-directs, and a worker
+// that never started is the lease-lapse heal's case, not this
+// goroutine's.
+func dispatchAgentMessageDetached(password, sessionID, agentName, prompt, workflowID, nodeID, runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
 	dedupeKey := workflowAgentMessageKey(workflowID, nodeID, runID)
-	body := fmt.Sprintf(`{"agentID":%q,"parts":[{"type":"text","text":%q}]}`, agent, prompt)
-	if dedupeKey != "" {
-		body = fmt.Sprintf(`{"messageID":%q,"agentID":%q,"parts":[{"type":"text","text":%q}]}`, dedupeKey, agent, prompt)
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST",
-		fmt.Sprintf("%s/session/%s/message", getAgentAddr(), sessionID),
-		strings.NewReader(body))
-	if err != nil {
-		slog.Warn("board: worker charter dispatch: request build failed", "session", sessionID, "err", err.Error())
-		return
-	}
-	httpReq.SetBasicAuth(agentd.AuthUsername, password)
-	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{}).Do(httpReq)
+	_, err := seamClientWithPassword(password).SessionSendAgent(ctx, sessionID, prompt, agentName, dedupeKey)
 	if err != nil {
 		slog.Warn("board: worker charter dispatch failed (lease-lapse heals)", "session", sessionID, "err", err.Error())
 		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		slog.Warn("board: worker charter dispatch non-200 (lease-lapse heals)",
-			"session", sessionID, "status", resp.StatusCode)
 	}
 }
 
@@ -949,12 +945,15 @@ var agentRegistryCache struct {
 	names    map[string]struct{}
 }
 
-// opencodeAgentNames resolves opencode's live agent registry
-// (GET /agent — the A8 validation source). Returns the name set and
-// an empty code on success; on failure returns nil names plus a
-// non-empty (code, detail) pair the caller writes as the node's error
-// envelope (never a silent pass-through: an unvalidatable agent
-// reference must not reach the silent-fallback leg).
+// opencodeAgentNames resolves the harness's live agent registry — the
+// A8 pre-validation source, routed through the seam (the ONE
+// harness-selection point): the opencode arm answers GET /agent, the
+// pi arm answers the typed ErrSeamUnsupported verdict (no
+// named-agent registry). Returns the name set and an empty code on
+// success; on failure returns nil names plus a non-empty (code,
+// detail) pair the caller writes as the node's error envelope (never
+// a silent pass-through: an unvalidatable agent reference must not
+// reach the silent-fallback leg).
 func opencodeAgentNames(ctx context.Context, password string) (map[string]struct{}, string, string) {
 	agentRegistryCache.Lock()
 	cached := agentRegistryCache.names
@@ -964,27 +963,22 @@ func opencodeAgentNames(ctx context.Context, password string) (map[string]struct
 		return cached, "", ""
 	}
 
-	req, _ := http.NewRequestWithContext(ctx, "GET", getAgentAddr()+"/agent", nil)
-	req.SetBasicAuth(agentd.AuthUsername, password)
-	resp, err := (&http.Client{}).Do(req)
+	names, err := seamClientWithPassword(password).AgentNames(ctx)
 	if err != nil {
-		return nil, "agent_list_failed", fmt.Sprintf("opencode agent list: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, "agent_list_failed", fmt.Sprintf("opencode agent list returned %d", resp.StatusCode)
-	}
-	var listing []struct {
-		Name string `json:"name"`
-	}
-	if err := decodeStrict(resp.Body, &listing); err != nil {
-		return nil, "agent_list_failed", fmt.Sprintf("cannot parse opencode agent list: %v", err)
-	}
-	names := make(map[string]struct{}, len(listing))
-	for _, a := range listing {
-		if a.Name != "" {
-			names[a.Name] = struct{}{}
+		if errors.Is(err, agent.ErrSeamUnsupported) {
+			// The harness has no named-agent registry AT ALL (pi):
+			// every non-empty agent name is agent_not_found BY
+			// CONSTRUCTION. An empty set with NO probe failure lets
+			// the gate's not-found branch render that verdict — the
+			// board spawner degrades the dispatch persona-less on
+			// exactly that code. Deliberately distinct from
+			// agent_list_failed: a registry that could not be read
+			// (probe failure) vs a registry the harness never had (a
+			// permanent verdict about the harness). Not cached: the
+			// unsupported arm answers without touching the wire.
+			return map[string]struct{}{}, "", ""
 		}
+		return nil, "agent_list_failed", err.Error()
 	}
 	if len(names) == 0 {
 		// A 200 with an empty/blank registry is not a usable answer —
@@ -999,108 +993,59 @@ func opencodeAgentNames(ctx context.Context, password string) (map[string]struct
 	return names, "", ""
 }
 
-// createOpencodeSession creates a session via the opencode HTTP API.
-// Every failure mode returns a non-empty (code, detail) pair — NEVER
-// a bare collapse to "": transport errors, non-200s, unparseable
-// bodies, and a 200 with no usable ID all surface errorCode
-// session_create_failed carrying the distinguishing detail (#1457),
-// so the engine can classify a transient opencode 5xx apart from
-// deterministic failures (an empty pair would read as ErrorCode==""
-// there — a phantom delivered fire). Only the message leg's 404
-// reports session_not_found — a session that existed at create and
-// vanished before/during the turn.
+// createOpencodeSession creates a session through the harness seam
+// (the ONE selection point — the opencode arm POSTs /session, the pi
+// arm mints the platform id and spawns the pinned child; #2176). The
+// opencode-flavored detail phrases are the FROZEN engine-contract
+// lexicon (the retry classifier greps "opencode returned NNN" for the
+// provider-blip retry class, and mixed-fleet agentd/engine
+// combinations freeze the vocabulary) — the harness word in each
+// phrase is the contract token, not a live claim about the running
+// binary. Every failure mode returns a non-empty (code, detail) pair —
+// NEVER a bare collapse to "": transport errors, status verdicts,
+// unparseable bodies, and a 200 with no usable ID all surface
+// errorCode session_create_failed carrying the distinguishing detail
+// (#1457), so the engine can classify a transient harness 5xx apart
+// from deterministic failures (an empty pair would read as
+// ErrorCode=="" there — a phantom delivered fire). Only the message
+// leg's gone verdict reports session_not_found — a session that
+// existed at create and vanished before/during the turn.
 func createOpencodeSession(ctx context.Context, password string) (sessionID, failCode, failDetail string) {
-	req, _ := http.NewRequestWithContext(ctx, "POST",
-		getAgentAddr()+"/session", strings.NewReader("{}"))
-	req.SetBasicAuth(agentd.AuthUsername, password)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{}).Do(req)
+	id, err := seamClientWithPassword(password).SessionCreate(ctx, "")
 	if err != nil {
+		var se *agent.HTTPStatusError
+		if errors.As(err, &se) {
+			return "", "session_create_failed", fmt.Sprintf("opencode returned %d", se.Status)
+		}
 		return "", "session_create_failed", fmt.Sprintf("opencode session create: %v", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", "session_create_failed", fmt.Sprintf("opencode returned %d", resp.StatusCode)
-	}
-	id, err := parseCreatedSessionID(resp.Body)
-	if err != nil {
-		return "", "session_create_failed", fmt.Sprintf("cannot parse created session: %v", err)
-	}
-	// A 200 with no usable ID ({}, {"id":""}) is a create failure,
-	// not success: an empty (code, detail) pair would read as
-	// ErrorCode=="" at the engine — a phantom delivered fire.
+	// Defensive: the arms error on a 200-with-no-id themselves; an arm
+	// returning ("", nil) is a phantom-success bug that must not read
+	// as ErrorCode=="" at the engine (the #1457 collapse).
 	if id == "" {
 		return "", "session_create_failed", "cannot parse created session: empty id"
 	}
 	return id, "", ""
 }
 
-// agentNodeMessage is the opencode V1 message wire shape the workflow
-// agent node consumes (info + text parts — the same surface the seam's
-// SessionSend parses).
-type agentNodeMessage struct {
-	Info struct {
-		ID     string `json:"id"`
-		Agent  string `json:"agent"`
-		Tokens struct {
-			Input  int `json:"input"`
-			Output int `json:"output"`
-			Total  int `json:"total"`
-		} `json:"tokens"`
-	} `json:"info"`
-	Parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"parts"`
-}
-
-// parseAgentNodeResponse strictly decodes the message 200 (leg-10: a
-// drifted body must fail the node, never emit phantom output).
-func parseAgentNodeResponse(r io.Reader) (agentNodeMessage, error) {
-	var m agentNodeMessage
-	err := decodeStrict(r, &m)
-	return m, err
-}
-
-// parseCreatedSessionID strictly decodes the POST /session 200 (leg-10:
-// drift yields no session ID, never a phantom one to delete later).
-func parseCreatedSessionID(r io.Reader) (string, error) {
-	var s struct {
-		ID string `json:"id"`
-	}
-	if err := decodeStrict(r, &s); err != nil {
-		return "", err
-	}
-	return s.ID, nil
-}
-
-// deleteOpencodeSession deletes a finished routine's opencode session and
-// reports whether the session is GONE: a 2xx confirmed the delete, a 404
-// means it never existed at delete time (already gone — reporting a
-// survivor would mint a phantom, #1470's existence contract). Any other
-// outcome (transport error, opencode 5xx) means the session must be
-// treated as still alive. Callers that must report the REALITY of a
-// surviving session use the return; fire-and-forget callers may ignore it.
+// deleteOpencodeSession deletes a finished routine's session through
+// the harness seam (the ONE selection point) and reports whether the
+// session is GONE: nil from the arm is the confirmed-delete verdict —
+// and BOTH arms are idempotent on the already-absent case (the
+// opencode arm returns nil on the 404 reap, the pi bridge's
+// delete-of-absent is 200), so "gone" means deleted OR never existed
+// (reporting a survivor would mint a phantom, #1470's existence
+// contract). Any other outcome (transport error, harness 5xx, an
+// unparseable session id) means the session must be treated as still
+// alive. Callers that must report the REALITY of a surviving session
+// use the return; fire-and-forget callers may ignore it.
 // #1882: a confirmed delete also invalidates the pod-side short-id
 // replica — a dead session's phrase must stop resolving (the
 // delete-invalidates-the-replica seam; see forget).
 func deleteOpencodeSession(ctx context.Context, password, sessionID string) bool {
-	req, err := http.NewRequestWithContext(ctx, "DELETE", //nolint:gosec // G704: local-only, sessionID from opencode
-		fmt.Sprintf("%s/session/%s", getAgentAddr(), sessionID), nil)
-	if err != nil {
-		// Malformed sessionID (control chars) makes the URL unparseable;
-		// req would be nil and SetBasicAuth would panic.
+	if err := seamClientWithPassword(password).SessionDelete(ctx, sessionID); err != nil {
 		return false
 	}
-	req.SetBasicAuth(agentd.AuthUsername, password)
-	resp, err := (&http.Client{}).Do(req) //nolint:gosec // G704: local-only
-	if err != nil {
-		return false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	gone := (resp.StatusCode >= 200 && resp.StatusCode < 300) || resp.StatusCode == http.StatusNotFound
-	if gone {
-		currentSessionShortIDs().forget(sessionID)
-	}
-	return gone
+	currentSessionShortIDs().forget(sessionID)
+	return true
 }

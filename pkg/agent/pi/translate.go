@@ -178,8 +178,13 @@ func (m *piAgentMessage) createdAt(entry *piEntry) time.Time {
 }
 
 // toolResultOutput renders a toolResult's content as the ToolPart
-// Output payload: the raw content-block array verbatim when it is one,
-// else a JSON string of the concatenated text.
+// Output payload: the content-block array with pi image blocks
+// stripped to metadata + omission marker (#1307 — image BYTES never
+// cross the seam; the pi block shape, mimeType+data keys, is
+// invisible to the opencode read-surface stripper's mime/url/uri
+// matcher, so the pi arm owns the strip at translate time, the same
+// place the opencode arm strips its shapes), else a JSON string of
+// the concatenated text.
 func (m *piAgentMessage) toolResultOutput() json.RawMessage {
 	if m == nil {
 		return nil
@@ -187,7 +192,7 @@ func (m *piAgentMessage) toolResultOutput() json.RawMessage {
 	if len(m.Content) > 0 {
 		var arr []json.RawMessage
 		if err := json.Unmarshal(m.Content, &arr); err == nil && arr != nil {
-			return m.Content
+			return stripPiImageBlocks(m.Content)
 		}
 	}
 	out, _ := json.Marshal(m.textContent())
@@ -195,6 +200,76 @@ func (m *piAgentMessage) toolResultOutput() json.RawMessage {
 		return nil
 	}
 	return out
+}
+
+// stripPiImageBlocks rewrites every pi image block in a raw
+// toolResult content payload: the block keeps its metadata (type,
+// mimeType), loses its data bytes, and gains an explicit
+// imageOmitted marker so the record stays honest. Non-image content
+// round-trips byte-identical (the strip returns the input untouched
+// when nothing matched). Recursive over arrays and objects — the
+// opencode arm's stripEmbeddedImageData discipline.
+func stripPiImageBlocks(raw json.RawMessage) json.RawMessage {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return raw
+	}
+	if !stripPiImageData(&v) {
+		return raw
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// stripPiImageData is stripPiImageBlocks' recursive worker; reports
+// whether anything was rewritten.
+func stripPiImageData(v *any) bool {
+	switch t := (*v).(type) {
+	case map[string]any:
+		changed := false
+		if looksLikePiImageBlock(t) {
+			delete(t, "data")
+			t["imageOmitted"] = true
+			changed = true
+		}
+		for k, child := range t {
+			c := child
+			if stripPiImageData(&c) {
+				t[k] = c
+				changed = true
+			}
+		}
+		return changed
+	case []any:
+		changed := false
+		for i := range t {
+			if stripPiImageData(&t[i]) {
+				changed = true
+			}
+		}
+		return changed
+	}
+	return false
+}
+
+// looksLikePiImageBlock reports whether a decoded JSON object is a
+// pi image-bearing block: it carries data bytes AND is image-typed —
+// either the pi block discriminator (type "image") or an image/*
+// mimeType key. The opencode stripper's dict shapes (mime/url/uri
+// keys) do not occur in pi blocks, and vice versa — each arm owns its
+// own shape.
+func looksLikePiImageBlock(m map[string]any) bool {
+	if _, hasData := m["data"]; !hasData {
+		return false
+	}
+	if t, _ := m["type"].(string); t == "image" {
+		return true
+	}
+	mt, _ := m["mimeType"].(string)
+	return strings.HasPrefix(mt, "image/")
 }
 
 // translateAssistantMessage builds the platform assistant Message from

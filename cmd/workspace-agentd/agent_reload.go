@@ -12,28 +12,47 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	opencode "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
-// agentReloadHandler triggers an opencode instance dispose. This is the
+// agentReloadHandler reloads the agent's credential view. This is the
 // only path in the system that calls dispose after Epic 27a ships.
-// In-flight LLM streams are aborted; sessions persist in SQLite.
+// Harness-keyed arms (#2174, parent #2164 scope 6 — the
+// AgentConfigWriter ruling applied to the reload seam):
+//
+//   - opencode (harness "" — the mixed-fleet encoding): the original
+//     semantics, byte-identical — POST /instance/dispose against
+//     opencode serve on the harness port; in-flight LLM streams are
+//     aborted, sessions persist in SQLite.
+//
+//   - pi: honest no-op success. pi children read config at spawn (the
+//     recorded piSupervisorProc.Restart ruling, pi_supervisor.go: the
+//     ConfigWriter Apply IS the credential delivery — auth.json
+//     !command keys re-resolve at first need, models.json dynamic keys
+//     at request time), so there is no instance cache to dispose and a
+//     blanket child restart would cut in-flight turns for nothing. The
+//     response says so: {"harness":"pi","disposed":false}. A
+//     session-aware restart decision remains reachable through the
+//     control socket if a future pi config source ever returns
+//     restartRequired=true (the seam contract, pkg/agent/agentconfig.go).
 //
 // Authentication: Basic auth against the workspace password at entry
-// (#848) — the dispose is a disruption primitive. Defense-in-depth on
-// top of the NetworkPolicy (which allows only the API server pod to
-// reach port 4097); see auth.go.
+// (#848) — the dispose is a disruption primitive, on BOTH arms (pi's
+// no-op stays behind the gate so the disruption surface is not
+// widened). Defense-in-depth on top of the NetworkPolicy (which
+// allows only the API server pod to reach port 4097); see auth.go.
 //
-// Idempotent: opencode's InstanceStore short-circuits on already-disposed
-// entries; concurrent calls are safe.
+// Idempotent: opencode's InstanceStore short-circuits on
+// already-disposed entries; the pi arm is a no-op by construction.
 // Design 0051 US-3 (§D1): control-plane route. workspacePassword is BOTH
 // an accepted credential and the CLIENT credential for the opencode
 // dispose call (opencode's own auth — the sidecar retains it as a client
 // secret by design). extraAuth carries additional ACCEPTED credentials
 // (the agentdPassword in sidecar mode; D6.1 mixed-generation window).
 // #848's gate stays; the credential SET widened.
-func agentReloadHandler(log *zap.Logger, workspacePassword string, extraAuth ...string) http.HandlerFunc {
+func agentReloadHandler(log *zap.Logger, harness string, workspacePassword string, extraAuth ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !checkBasicAuthAny(r, append([]string{workspacePassword}, extraAuth...)...) {
 			rejectUnauthorized(w)
@@ -42,6 +61,18 @@ func agentReloadHandler(log *zap.Logger, workspacePassword string, extraAuth ...
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+
+		if agent.AgentType(harness) == agent.AgentTypePi {
+			// Pi reload semantics: the credential delivery is the
+			// ConfigWriter apply that already ran on the resync; children
+			// read config at spawn. No instance dispose exists on pi —
+			// probing the opencode shape would 404 at the bridge and
+			// report a failure the apply already succeeded past.
+			log.Info("agent reload: pi harness — children read config at spawn; nothing to dispose")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"harness": "pi", "disposed": false})
 			return
 		}
 

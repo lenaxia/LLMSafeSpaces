@@ -223,7 +223,7 @@ func (f *fakeAdmitter) setErr(err error) {
 	f.mu.Unlock()
 }
 
-func (f *fakeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (f *fakeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	f.mu.Lock()
 	f.inFlight++
 	if f.inFlight > f.maxInFl {
@@ -743,7 +743,7 @@ type modelCapturingAdmitter struct {
 	calls []struct{ sessionID, text, model string }
 }
 
-func (m *modelCapturingAdmitter) Admit(_ context.Context, sessionID, messageID, text, model string) (string, error) {
+func (m *modelCapturingAdmitter) Admit(_ context.Context, sessionID, messageID, text, model string, _ time.Time) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, struct{ sessionID, text, model string }{sessionID, text, model})

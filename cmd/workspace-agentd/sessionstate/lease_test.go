@@ -397,7 +397,7 @@ func TestSnapshotServe_ConcurrentStormBounded(t *testing.T) {
 
 type leaseAdmitter struct{}
 
-func (leaseAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (leaseAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	return "msg-lease", nil
 }
 

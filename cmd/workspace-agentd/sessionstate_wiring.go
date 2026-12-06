@@ -616,7 +616,12 @@ func (o opencodeAdmitter) post(ctx context.Context, path string, payload any, ou
 	return nil
 }
 
-func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+// Admit is the V1 prompt POST. since (the row's ledger stamp) is
+// unused here: the pinned opencode's keyed upsert (messageID) IS the
+// idempotence — the pi seam is the windowed-text-scan dialect this
+// parameter exists for (ledger.go's Admitter contract).
+func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
+	_ = since
 	if text == "" {
 		return "", fmt.Errorf("admit: empty text")
 	}

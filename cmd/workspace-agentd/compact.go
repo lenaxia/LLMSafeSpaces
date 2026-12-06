@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 )
 
@@ -40,7 +41,7 @@ import (
 // live-proven run-at-boundary semantics — so it is fired DETACHED and
 // the caller returns immediately; a waiting caller may be the busy
 // turn's own client).
-func compactSession(ctx context.Context, client *opencode.Client, sessionID, model string) (string, error) {
+func compactSession(ctx context.Context, client agent.SeamClient, sessionID, model string) (string, error) {
 	providerID, modelID := "", ""
 	if model != "" {
 		var err error

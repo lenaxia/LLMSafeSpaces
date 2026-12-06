@@ -5,6 +5,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -17,6 +18,38 @@ import (
 // not agent-specific: any HTTP-speaking adapter wraps its status
 // errors with this sentinel.
 var ErrHTTPStatus = errors.New("agent http status")
+
+// HTTPStatusError is the typed form of a seam arm's HTTP verdict
+// (status >= 400): the arm's route diagnostic, the numeric status, and
+// a bounded body excerpt. It wraps ErrHTTPStatus (the sentinel
+// contract above — "any HTTP-speaking adapter wraps its status errors
+// with this sentinel") and exposes the numeric status so pod-side
+// callers can render the frozen engine-contract detail phrases ("opencode
+// returned 500" — the lexicon the workflow engine's retry classifier
+// greps) without re-parsing error text (#2176). The text form is the
+// arm's diagnostic, unchanged from the pre-typed plain error.
+type HTTPStatusError struct {
+	Op     string
+	Status int
+	Body   string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("%s: status %d: %s", e.Op, e.Status, e.Body)
+}
+
+// Unwrap keeps the definitive-rejection verdict observable: a caller
+// that only needs "the harness answered and rejected" tests
+// errors.Is(err, ErrHTTPStatus) without switch on this concrete type.
+func (e *HTTPStatusError) Unwrap() error { return ErrHTTPStatus }
+
+// ErrTurnUnparseable marks a completed-turn response the seam arm
+// could not strictly decode (the leg-10 wire-drift class, #1308): the
+// harness answered success with a body the arm's own contract cannot
+// parse. Callers surface this as a deterministic OUTPUT failure
+// (never a phantom success, never a transient retry class) — the
+// workflow executor's script_output_invalid verdict (#2176).
+var ErrTurnUnparseable = errors.New("agent turn response unparseable (wire drift)")
 
 // ErrSessionNotFound marks the definitive not-found verdict: the agent
 // PROCESSED the request and answered that the session does not exist

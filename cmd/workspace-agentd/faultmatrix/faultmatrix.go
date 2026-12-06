@@ -287,7 +287,7 @@ type InstantAdmitter struct {
 	Out *EvidenceStore
 }
 
-func (ad *InstantAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (ad *InstantAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	if ad.Out != nil {
 		ad.Out.MarkPresent(sessionID, messageID)
 	}
@@ -315,7 +315,7 @@ type KeyedAdmitter struct {
 	writes int
 }
 
-func (ad *KeyedAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (ad *KeyedAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	doWrite := func() string {
 		ad.mu.Lock()
 		ad.writes++
