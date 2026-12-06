@@ -250,3 +250,9 @@ PG-gated, not integration-tagged):
 Local re-verification on the fixed head: fmt-check, build, vet (+integration),
 `pkg/board` + app suites green. The pkg/board integration suite (r2's run) was already
 green — the five r2 re-pins held.
+
+r4 (same round, the flake the r3 fix exposed): the 2130A quiet comparison needs its
+observation gap — the frame-seeded baseline is read nanoseconds from its stamp, so the
+refresh's quiet (the SQL-time gap to the LAST stamp) compares LARGER, not smaller. The
+deleted baseline used to buy that gap with the observation→frames SQL time; the re-pin
+restores it with a bounded 25ms sleep between the baseline read and the silent turn.
