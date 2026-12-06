@@ -177,3 +177,53 @@ this branch's duplicate — one fix, the landed authority's shape.
 Verification after r1: `make fmt-check` clean; `go build ./...` + `go vet` clean;
 `TestPiSidecarWiringIsBornRed -race -count=8` green; the repo-wide ExecuteSmoke suite
 (10 scripts incl. pi-chat) green; the full `./local/` + writer suites green.
+
+## Review round r2 (CHANGES_REQUESTED -> fixed)
+
+Round 0's fixes were verified as landed, but the rewritten R3 cluster carried two fresh
+defects in the same never-executable class (both findings `zesty-cipher-rambles`, both
+verified here against HEAD before fixing):
+
+- **pi-chat-picker-poll-shape-mismatch (correctness, blocker)** — the picker poll parsed
+  the models response as grouped provider catalogs (`all`/`data`, `g["models"]`), but
+  `GET /api/v1/workspaces/:id/models` renders the FLAT annotated list
+  (`{"models":[{id,providerID,...}],"currentModel",...}` — models_handler.go:217-221,
+  the `annotatedModel` type at models.go:118). `groups` was `[]` on every iteration: the
+  row died "the models picker never listed" at 120s on a PERFECTLY HEALTHY nightly.
+  Fixed: the poll parses `d.get("models", [])` flat, matching `m["id"]` with SetModel's
+  own documented convention (the full catalog ID first, then the first-slash-stripped
+  flat form — slashed catalog IDs match whole).
+- **pi-chat-put-model-races-delivery (robustness, major)** — `PUT /workspaces/:id/model`
+  fired immediately after the bind, but the bind's delivery is explicitly asynchronous
+  (`MarkCredentialChanged` is best-effort, user_provider_credentials.go:369) while
+  `SetModel` validates against the LIVE catalog and 400s "model not found in workspace
+  catalog" (models_handler.go:270-272) — and the script died on any non-2xx, false-reding
+  deterministically before the 120s convergence wait the row itself declared necessary.
+  Fixed: the selection moved INSIDE the convergence loop — one bounded 40x3s loop that
+  polls the picker, PUTs on a match, treats exactly the delivery-lag 400 as retryable,
+  and dies loudly on every other verdict.
+
+The ExecuteSmoke now executes the REAL response shapes (the round's fix-cost, both
+findings): the shared curl shim gained state-armed arms — `GET
+/workspaces/smoke/models` answers the real flat annotated shape, EMPTY for the first
+`SMOKE_PI_CHAT_MODELS_DELAY` polls (the async delivery), then lists the model; `PUT
+.../model` answers SetModel's 400 for the first `SMOKE_PI_CHAT_PUT_400S` attempts, then
+its 200 body; `/session-events` answers real `data:` event lines. The test asserts the
+poll iterated past the delay, the PUT retried (>=2 calls, the 400 then the 200) and
+FIRED ONLY AFTER the converging poll (index ordering), R3's ok markers land, and the
+death point moves to R4's marker-dependent history row — the deepest shimmable row
+(MARKER is random per run, so the echo can never match under shims). Two structural
+needles joined BlockGatePresent (the flat `d.get("models", [])` parse; the tolerated
+`== "400"`).
+
+Mutations, each RED -> restored green: the grouped parse resurrected dies "the models
+picker never listed" against the shim's healthy catalog (the exact finding-1 corpse);
+the 400-tolerance branch removed dies "model selection -> HTTP 400" on the shim's
+first PUT (the exact finding-2 corpse — the pre-convergence PUT race).
+
+Verification after r2: `go test ./local/` green (37s, incl. the repo-wide ExecuteSmoke
+table — the shim arms are inert for every other script, state-gated); the targeted
+`TestPiChatE2E*` suite green; `make fmt-check` clean; `go build ./...` + `go vet
+./local/...` clean; `bash -n` clean. The "Origin plugin freeze pin" CI failure is
+pre-existing across sibling PRs (#2198, #2200 fail the same job at their heads) — not
+this diff's regression.

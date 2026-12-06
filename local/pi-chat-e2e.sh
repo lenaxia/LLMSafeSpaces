@@ -27,10 +27,12 @@
 #       phase Active, and the pod's agentd wired AGENTD_HARNESS=pi
 #   R2  the seam-routing block gate (statusz, five legs, loud)
 #   R3  the models seam end-to-end: the REAL user credential flow
-#       (POST /provider-credentials, bind, PUT /model — the actual API
-#       surfaces) then the picker listing the model (the scope-2 seam
-#       whose #2164 failure was the frontend's "failed to load
-#       models")
+#       (POST /provider-credentials, bind — the actual API surfaces)
+#       then ONE convergence loop: the picker listing the model AND
+#       the PUT /model selection persisting it (the bind's delivery
+#       is async; the 400 delivery-lag verdict is retried, never a
+#       death) — the scope-2 seam whose #2164 failure was the
+#       frontend's "failed to load models"
 #   R4  the chat: session create -> SSE stream attached -> message
 #       deliver (the synchronous V1 turn) -> stream events observed
 #       -> turn end -> history carries the assistant's echo
@@ -281,20 +283,24 @@ BIND_CODE=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X POST \
 [[ "${BIND_CODE}" =~ ^2 ]] || die "credential bind -> HTTP ${BIND_CODE} (expected 2xx)"
 ok "credential bound to ${WS_ID}"
 
-MODEL_CODE=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X PUT \
-    -H "Authorization: Bearer ${AUTH_TOKEN}" -H "Content-Type: application/json" \
-    -d "{\"model\":\"litellm/${LLM_MODEL}\"}" \
-    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/workspaces/${WS_ID}/model" || echo 000)
-[[ "${MODEL_CODE}" =~ ^2 ]] || die "model selection -> HTTP ${MODEL_CODE} (expected 2xx)"
-ok "workspace default model set (litellm/${LLM_MODEL})"
-
-# The delivery convergence: the picker lists the bound model once the
-# resync has landed it (the nightly's 5s reconcile interval bounds the
-# wait; the picker reads through the scope-2 seam — the pi control
-# child's get_available_models over the landed models.json). This row
-# is BOTH the scope-2 assert and the credential-delivery assert: the
-# #2164 failure it names is the frontend's "failed to load models".
-listed=""
+# The selection + delivery convergence, ONE bounded loop (review r2:
+# the old shape PUT the selection BEFORE the poll, racing the bind's
+# ASYNC delivery — MarkCredentialChanged is best-effort, the
+# controller re-syncs on its reconcile interval — while SetModel
+# validates against the LIVE catalog and 400s "model not found in
+# workspace catalog" until the resync lands it; the selection is
+# therefore RETRIED inside the loop, tolerating exactly that 400 and
+# dying loudly on every other non-2xx). The picker reads through the
+# scope-2 seam — the pi control child's get_available_models over the
+# landed models.json — so the loop is BOTH the scope-2 assert and the
+# credential-delivery assert: the #2164 failure it names is the
+# frontend's "failed to load models". GET /workspaces/:id/models
+# answers the FLAT annotated list ({"models":[{id,providerID,...}],
+# currentModel, ...} — models_handler.go renders annotatedModel; no
+# all/data grouping); matching follows SetModel's own convention —
+# the full catalog ID first, then the first-slash-stripped flat form
+# (slashed catalog IDs match whole).
+selected=""
 for i in $(seq 1 40); do
     MODELS=$(api GET "/workspaces/${WS_ID}/models")
     if MODEL="${LLM_MODEL}" MODELS_JSON="${MODELS}" python3 - <<'PYEOF'
@@ -304,21 +310,41 @@ try:
     d = json.loads(os.environ["MODELS_JSON"])
 except Exception:
     sys.exit(1)
-groups = d.get("all", d.get("data", []))
-if not isinstance(groups, list):
+entries = d.get("models", [])
+if not isinstance(entries, list):
     sys.exit(1)
-for g in groups:
-    for m in (g.get("models", []) if isinstance(g, dict) else []):
-        if isinstance(m, dict) and m.get("id") == model:
-            sys.exit(0)
+for m in entries:
+    if not isinstance(m, dict):
+        continue
+    mid = m.get("id")
+    if mid == model:
+        sys.exit(0)
+    if isinstance(mid, str) and "/" in mid and mid.split("/", 1)[1] == model:
+        sys.exit(0)
 sys.exit(1)
 PYEOF
-    then listed=yes; break; fi
+    then
+        MODEL_CODE=$(curl -sm 30 -o /tmp/pi-chat-model.json -w '%{http_code}' -X PUT \
+            -H "Authorization: Bearer ${AUTH_TOKEN}" -H "Content-Type: application/json" \
+            -d "{\"model\":\"litellm/${LLM_MODEL}\"}" \
+            "http://127.0.0.1:${PORTFWD_PORT}/api/v1/workspaces/${WS_ID}/model" || echo 000)
+        if [[ "${MODEL_CODE}" =~ ^2 ]]; then
+            selected=yes
+            break
+        fi
+        # 400 = the live catalog has not landed the model YET (delivery
+        # lag, the loop's own subject); anything else is a real defect.
+        if [[ "${MODEL_CODE}" == "400" ]]; then
+            sleep 3
+            continue
+        fi
+        die "model selection -> HTTP ${MODEL_CODE} (expected 2xx or the retryable delivery-lag 400): $(head -c 400 /tmp/pi-chat-model.json 2>/dev/null)"
+    fi
     sleep 3
 done
-[[ -n "${listed}" ]] \
-    || die "the models picker never listed ${LLM_MODEL} in 120s — the scope-2 seam is not routing or the credential delivery did not converge (the #2164 'failed to load models' class): $(head -c 300 <<<"${MODELS}")"
-ok "models catalog lists ${LLM_MODEL} (the credential delivered through the seam)"
+[[ -n "${selected}" ]] \
+    || die "the models picker never listed ${LLM_MODEL} (or the selection never persisted) in 120s — the scope-2 seam is not routing or the credential delivery did not converge (the #2164 'failed to load models' class): $(head -c 300 <<<"${MODELS}")"
+ok "models catalog lists ${LLM_MODEL} + workspace default set (litellm/${LLM_MODEL}) — the credential delivered through the seam"
 
 log "R4 — the chat: create -> deliver -> stream -> turn-end -> history"
 

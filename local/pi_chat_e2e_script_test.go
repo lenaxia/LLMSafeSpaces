@@ -57,6 +57,8 @@ func TestPiChatE2EScript_BlockGatePresent(t *testing.T) {
 		{"AGENTD_HARNESS=pi", "the wiring check: the controller's env wiring is asserted directly"},
 		{"POST /provider-credentials", "the credential row must use the REAL user flow (review r1: the workspace-scoped PUT never existed)"},
 		{"/bind/${WS_ID}", "the credential row must bind the credential to the workspace"},
+		{`d.get("models", [])`, "the picker poll must parse the REAL flat annotated shape (r2: the grouped all/data parse never matched — GET /models answers {\"models\":[...]})"},
+		{`== "400"`, "the model-selection PUT must tolerate the live-catalog 400 inside the convergence loop (r2: the pre-poll PUT raced the async delivery)"},
 		{"/session-events", "the stream leg: SSE events observed live during the turn"},
 		{"/message", "the deliver leg: the synchronous V1 turn"},
 		{"reply with exactly:", "the history leg keys on the assistant's bare-marker echo (us-63 discipline)"},
@@ -165,26 +167,51 @@ func TestPiChatE2EWorkflow_BareModelDefault(t *testing.T) {
 // finding (README rule:14, the never-executable class that hid
 // #1474/#1452/#1455 and finding pi-chat-e2e-credentials-route-404):
 // the REAL script under the shared shims to a pinned-depth row
-// verdict. Under the shims the picker poll never converges (the
-// generic curl surface answers no catalog), so the script's death
-// point is the R3 picker row — PAST the credential row, whose call
-// shape is what the review demanded locked: the trace must show the
-// real user flow (POST /provider-credentials + /bind/ + PUT /model)
-// and never the dead workspace-scoped credential route.
+// verdict. Review r2 armed the shims with the REAL response shapes
+// (the flat annotated models catalog, the 400-then-200 selection PUT,
+// SSE event lines), so the traversal now runs R3 to CONVERGENCE —
+// the picker poll matches the flat shape, the selection PUT RETRIES
+// past the live-catalog 400 instead of dying — and the death point
+// moves to R4's marker-dependent history row (the deepest shimmable
+// row: MARKER is random per run, the echo can never match). The
+// trace locks the real user flow's call shape (POST
+// /provider-credentials + /bind/ + PUT /model) and the retry
+// ORDERING (the PUT only ever fires after a converging poll).
 func TestPiChatE2EScript_ExecuteSmoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("execution smoke spawns ~hundreds of shim processes")
 	}
 	traceFile := filepath.Join(t.TempDir(), "curl-trace")
+	stateDir := t.TempDir()
 	combined, exitVal := runScriptUnderShims(t, "pi-chat-e2e.sh", "Active", map[string]string{
 		"LLM_BASE_URL":     "http://smoke-llm.example.test/v1",
 		"LLM_API_KEY":      "sk-smoke",
 		"LLM_MODEL":        "smoke-model",
 		"SMOKE_CURL_TRACE": traceFile,
+		// The r2 pins: the catalog answers EMPTY for the first 2 polls
+		// (the async bind delivery), then lists the model; the first
+		// selection PUT answers SetModel's live-catalog 400, the second
+		// its 200.
+		"SMOKE_PI_CHAT_STATE":        stateDir,
+		"SMOKE_PI_CHAT_MODEL":        "smoke-model",
+		"SMOKE_PI_CHAT_MODELS_DELAY": "2",
+		"SMOKE_PI_CHAT_PUT_400S":     "1",
 	})
 	assertSmokeTraversal(t, "pi-chat-e2e.sh", combined, exitVal, "✗", "")
-	if !strings.Contains(combined, "the models picker never listed smoke-model") {
-		t.Fatalf("died before the pinned R3 picker depth (the credential row must be traversed first):\n%s", smokeTail(combined))
+
+	// R3 must CONVERGE now (r2 finding 1: the poll parsed a grouped
+	// all/data shape GET /models never returns — it could never match,
+	// the row died at 120s on healthy wiring).
+	assert.NotContains(t, combined, "the models picker never listed",
+		"the R3 picker poll must converge against the real-shaped shim catalog (r2 finding 1: the grouped parse never matched)")
+	if !strings.Contains(combined, "models catalog lists smoke-model") {
+		t.Fatalf("died before the R3 convergence ok (the picker row must go green):\n%s", smokeTail(combined))
+	}
+	// The new pinned death depth: R4's history echo — every earlier row
+	// (credential, bind, convergence, selection, session, stream, the
+	// synchronous turn) must be traversed first.
+	if !strings.Contains(combined, "history does not carry the assistant's echo") {
+		t.Fatalf("died before the pinned R4 history depth (R3 + the stream/turn rows must be traversed first):\n%s", smokeTail(combined))
 	}
 
 	trace, err := os.ReadFile(traceFile)
@@ -195,8 +222,31 @@ func TestPiChatE2EScript_ExecuteSmoke(t *testing.T) {
 		"the credential row must use the REAL user-credential route (review r1: the workspace-scoped PUT never existed)")
 	assert.Contains(t, calls, "/bind/",
 		"the credential row must bind the credential to the workspace")
-	assert.Contains(t, calls, "/api/v1/workspaces/smoke/model",
-		"the model selection row must use the REAL route")
 	assert.NotContains(t, calls, "/workspaces/smoke/credentials",
 		"the workspace-scoped credential route (review r1 finding 1 — it never existed) must never be called")
+
+	// r2 finding 2's pin: the selection RETRIES inside the convergence
+	// loop — two PUTs (the 400, then the 200), never a pre-poll PUT.
+	modelsPolls := strings.Count(calls, "/api/v1/workspaces/smoke/models\n")
+	assert.GreaterOrEqual(t, modelsPolls, 3,
+		"the picker poll must iterate past the delayed catalog (2 empty answers + the converging one): %s", calls)
+	putCount := strings.Count(calls, "/api/v1/workspaces/smoke/model\n")
+	assert.GreaterOrEqual(t, putCount, 2,
+		"the model-selection PUT must RETRY after the live-catalog 400 (r2 finding 2 — delivery lag is retried, never a death): %s", calls)
+	// Ordering: the FIRST PUT fires only after the THIRD models poll
+	// (the converging one) — the pre-convergence PUT was r2 finding 2's
+	// race. (The model-selection PUT is the script's only -X PUT.)
+	nthIndex := func(substr string, n int) int {
+		idx := -1
+		for k := 0; k < n; k++ {
+			j := strings.Index(calls[idx+1:], substr)
+			if j < 0 {
+				return -1
+			}
+			idx += j + 1
+		}
+		return idx
+	}
+	assert.Greater(t, strings.Index(calls, "PUT http://127.0.0.1:"), nthIndex("/api/v1/workspaces/smoke/models\n", 3),
+		"the model-selection PUT must fire AFTER the picker converged (r2 finding 2: the pre-poll PUT raced the async delivery):\n%s", calls)
 }
