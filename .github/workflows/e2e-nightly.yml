@@ -491,7 +491,12 @@ jobs:
           STATUSZ_PORT: 18095
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_MODEL: ${{ vars.E2E_LLM_MODEL || 'litellm/glm-4.7' }}
+          # BARE model id (glm-4.7) — this script composes the provider
+          # itself (the credential slug + the selection + the message
+          # modelID); a qualified default (the graceful-restart suite's
+          # litellm/glm-4.7 form) is normalized by the script, but the
+          # fallback stays bare so the rows need no normalization.
+          LLM_MODEL: ${{ vars.E2E_LLM_MODEL || 'glm-4.7' }}
         run: bash local/pi-chat-e2e.sh
 
       - name: Run graceful-restart e2e rows (#1342 incident replay + kill-9 backstop)

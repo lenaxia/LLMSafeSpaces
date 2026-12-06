@@ -26,8 +26,10 @@
 #       (POST /workspaces with harness=pi — the create-time bind),
 #       phase Active, and the pod's agentd wired AGENTD_HARNESS=pi
 #   R2  the seam-routing block gate (statusz, five legs, loud)
-#   R3  the models picker (GET /workspaces/:id/models — the scope-2
-#       seam; its #2164 failure was the frontend's "failed to load
+#   R3  the models seam end-to-end: the REAL user credential flow
+#       (POST /provider-credentials, bind, PUT /model — the actual API
+#       surfaces) then the picker listing the model (the scope-2 seam
+#       whose #2164 failure was the frontend's "failed to load
 #       models")
 #   R4  the chat: session create -> SSE stream attached -> message
 #       deliver (the synchronous V1 turn) -> stream events observed
@@ -54,7 +56,13 @@ SSE_PORT="${SSE_PORT:-18096}"
 RUNTIME_REF="${RUNTIME_REF:-${RUNTIME_IMAGE_REF:-ghcr.io/lenaxia/llmsafespaces/runtime-base:ci}}"
 LLM_BASE_URL="${LLM_BASE_URL:-}"
 LLM_API_KEY="${LLM_API_KEY:-}"
+# LLM_MODEL arrives BARE (glm-4.7) or qualified (litellm/glm-4.7 — the
+# graceful-restart suite's contract); these rows consume the BARE id
+# (the provider is fixed at litellm — the credential slug, the model
+# selection, and the message modelID all compose it). Normalize once,
+# at the top, so either owner setting works.
 LLM_MODEL="${LLM_MODEL:-}"
+LLM_MODEL="${LLM_MODEL#litellm/}"
 WS_NAME="${WS_NAME:-pi-chat-e2e}"
 MARKER="PICHAT${RANDOM}"
 
@@ -64,11 +72,20 @@ sse_pid=""
 cleanup_pi_chat() {
     [[ -n "${statusz_pf_pid:-}" ]] && { kill "${statusz_pf_pid}" 2>/dev/null || true; }
     [[ -n "${sse_pid:-}" ]] && { kill "${sse_pid}" 2>/dev/null || true; }
+    # return 0: under set -e a trailing false `[[ -n "" ]] &&` aborts
+    # the EXIT trap mid-chain — the script's exit 0 becomes 1 AND the
+    # chained lib cleanup (the API port-forward) never runs.
+    return 0
 }
 # Chain onto us70-common's EXIT trap (a bare trap would drop its
 # port-forward cleanup — the 1601-disk-recovery precedent).
 _prev_cleanup=$(trap -p EXIT | sed "s/trap -- '\(.*\)' EXIT/\1/")
 trap "cleanup_pi_chat; ${_prev_cleanup}" EXIT
+
+# The shared harness: API port-forward, the postgres pod + password,
+# the seeded e2e user (JWT for authoring, API key for resolution
+# ops) — AUTH_TOKEN/OWNER_ID/PGPOD/PG_PWD all come from here.
+harness_start
 
 api() { # method path [data] -> body (JWT-gated API call, dies on non-2xx)
     local method="$1" path="$2" data="${3:-}" code body attempt
@@ -232,38 +249,78 @@ if [[ -z "${LLM_BASE_URL}" || -z "${LLM_API_KEY}" || -z "${LLM_MODEL}" ]]; then
     exit 0
 fi
 
-log "R3 — the models picker (GET /workspaces/:id/models — the scope-2 seam)"
-MODELS=$(api GET "/workspaces/${WS_ID}/models")
-MODELS_NONEMPTY=$(echo "${MODELS}" | jq -r '(.all // .data // []) | length' 2>/dev/null || echo 0)
-[[ "${MODELS_NONEMPTY}" -gt 0 ]] \
-    || die "models picker returned an empty catalog — the models seam is not routing (the #2164 'failed to load models' class): $(head -c 300 <<<"${MODELS}")"
-ok "models catalog served (${MODELS_NONEMPTY} models listed)"
+log "R3 — the models seam: user credential -> bind -> model selection -> the picker lists it"
 
-log "R4 — the chat: create -> deliver -> stream -> turn-end -> history"
-
-# Credentials first (the litellm provider + the workspace default): the
-# pi writer's Apply IS the delivery (children read config at spawn —
-# no pod recycle, the #2175 reload ruling).
-PROVIDER_CFG=$(python3 -c "
+# The REAL user flow (review r1: the workspace-scoped credential PUT
+# this row first drafted NEVER existed — the user provider-credential,
+# the bind, and the model selection are the actual API surfaces): an
+# openai_compatible credential keyed to the litellm slug, bound to
+# THIS workspace, then the workspace default model set. The bind's
+# resync lands the provider through the pi writer (children read
+# config at spawn — the #2175 spawn-bounded ruling, no pod recycle);
+# PUT /model persists the default (applied=false on pi is the honest
+# ErrModelPushSpawnBounded verdict, never a failure).
+CRED_BODY=$(python3 -c "
 import json
 print(json.dumps({
-    '\$schema': 'https://opencode.ai/config.json',
-    'provider': {
-        'litellm': {
-            'npm': '@ai-sdk/openai-compatible',
-            'name': 'LiteLLM',
-            'options': {'baseURL': '${LLM_BASE_URL}', 'apiKey': '${LLM_API_KEY}'},
-            'models': {'${LLM_MODEL}': {'name': '${LLM_MODEL}'}}
-        }
-    },
-    'model': 'litellm/${LLM_MODEL}'
+    'name': 'pi-chat-e2e-litellm',
+    'kind': 'openai_compatible',
+    'slug': 'litellm',
+    'apiKey': '${LLM_API_KEY}',
+    'baseURL': '${LLM_BASE_URL}',
+    'modelAllowlist': ['${LLM_MODEL}']
 }))")
-SETCREDS_CODE=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X PUT \
+cred=$(api POST /provider-credentials "${CRED_BODY}")
+CRED_ID=$(echo "${cred}" | jq -r '.id // empty')
+[[ -n "${CRED_ID}" ]] || die "credential create returned no id: $(head -c 300 <<<"${cred}")"
+ok "user provider-credential created (id ${CRED_ID}, kind openai_compatible, slug litellm)"
+
+BIND_CODE=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer ${AUTH_TOKEN}" \
+    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/provider-credentials/${CRED_ID}/bind/${WS_ID}" || echo 000)
+[[ "${BIND_CODE}" =~ ^2 ]] || die "credential bind -> HTTP ${BIND_CODE} (expected 2xx)"
+ok "credential bound to ${WS_ID}"
+
+MODEL_CODE=$(curl -sm 30 -o /dev/null -w '%{http_code}' -X PUT \
     -H "Authorization: Bearer ${AUTH_TOKEN}" -H "Content-Type: application/json" \
-    -d "{\"provider\":\"litellm\",\"config\":$(python3 -c "import json,sys;print(json.dumps(json.loads(sys.argv[1])))" "${PROVIDER_CFG}")}" \
-    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/workspaces/${WS_ID}/credentials" || echo 000)
-[[ "${SETCREDS_CODE}" == "204" ]] || die "PUT credentials -> HTTP ${SETCREDS_CODE} (expected 204)"
-ok "workspace credentials landed (pi writer apply)"
+    -d "{\"model\":\"litellm/${LLM_MODEL}\"}" \
+    "http://127.0.0.1:${PORTFWD_PORT}/api/v1/workspaces/${WS_ID}/model" || echo 000)
+[[ "${MODEL_CODE}" =~ ^2 ]] || die "model selection -> HTTP ${MODEL_CODE} (expected 2xx)"
+ok "workspace default model set (litellm/${LLM_MODEL})"
+
+# The delivery convergence: the picker lists the bound model once the
+# resync has landed it (the nightly's 5s reconcile interval bounds the
+# wait; the picker reads through the scope-2 seam — the pi control
+# child's get_available_models over the landed models.json). This row
+# is BOTH the scope-2 assert and the credential-delivery assert: the
+# #2164 failure it names is the frontend's "failed to load models".
+listed=""
+for i in $(seq 1 40); do
+    MODELS=$(api GET "/workspaces/${WS_ID}/models")
+    if MODEL="${LLM_MODEL}" MODELS_JSON="${MODELS}" python3 - <<'PYEOF'
+import json, os, sys
+model = os.environ["MODEL"]
+try:
+    d = json.loads(os.environ["MODELS_JSON"])
+except Exception:
+    sys.exit(1)
+groups = d.get("all", d.get("data", []))
+if not isinstance(groups, list):
+    sys.exit(1)
+for g in groups:
+    for m in (g.get("models", []) if isinstance(g, dict) else []):
+        if isinstance(m, dict) and m.get("id") == model:
+            sys.exit(0)
+sys.exit(1)
+PYEOF
+    then listed=yes; break; fi
+    sleep 3
+done
+[[ -n "${listed}" ]] \
+    || die "the models picker never listed ${LLM_MODEL} in 120s — the scope-2 seam is not routing or the credential delivery did not converge (the #2164 'failed to load models' class): $(head -c 300 <<<"${MODELS}")"
+ok "models catalog lists ${LLM_MODEL} (the credential delivered through the seam)"
+
+log "R4 — the chat: create -> deliver -> stream -> turn-end -> history"
 
 # create: the session
 SID=$(api POST "/workspaces/${WS_ID}/sessions/new" '{}' | jq -r '.sessionId // .id // empty')

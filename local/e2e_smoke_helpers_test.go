@@ -34,6 +34,10 @@ for a in "$@"; do
   case "${a}" in http://*) path="${a}" ;; esac
   prev="${a}"
 done
+# Call-shape observability (the pi-chat credential-row lock): every
+# invocation appends "METHOD path" to SMOKE_CURL_TRACE when armed
+# (off unless a test arms it — the SMOKE_KC_TRACE pattern).
+printf '%s %s\n' "${method}" "${path}" >> "${SMOKE_CURL_TRACE:-/dev/null}"
 body='{"id":"smoke","trigger":{"id":"smoke"},"name":"x","enabled":false,"nextFireAt":"2026-10-01T03:00:00Z","consecutiveFailures":1,"fires":[],"runs":[]}'
 code=200
 case "${path}" in
@@ -43,6 +47,10 @@ case "${path}" in
   */rotate-secret) body='{"webhookSecret":"whsec_smoke","webhookUrl":"/api/v1/hooks/smoke"}' ;;
   */auth/login) body='{"token":"smoke-token"}' ;;
   */auth/me) body='{"user":{"id":"smoke-owner"}}' ;;
+  # The pi-chat gate's statusz surface: a green five-leg block (the
+  # #2192 pi-chat e2e reads it as its precondition). No other script
+  # reaches a pod's statusz.
+  */v1/statusz) body='{"agent_type":"pi","seam_routing":{"harness":"pi","routed":true,"authority":{"routed":true},"models":{"routed":true},"config":{"routed":true},"mcp":{"routed":true},"reload":{"routed":true}}}' ;;
   *)
     [[ "${method}" == "POST" ]] && code=201
     ;;
@@ -95,6 +103,10 @@ for a in "$@"; do
     # The us-68 sidecar gate's combined both-lists probe (#1456): answer
     # with the nightly's actual mode — an agentd native sidecar present.
     jsonpath='{.spec.containers[*].name} {.spec.initContainers[*].name}'*) printf 'workspace agentd\n'; exit 0 ;;
+    # The pi-chat e2e's born-red env check (#2192 R1): the agentd
+    # container's AGENTD_HARNESS value — the controller wires it =pi
+    # only on pi workspaces.
+    jsonpath='{range .spec.containers'*'AGENTD_HARNESS'*) printf 'agentd=pi\n'; exit 0 ;;
     jsonpath='{.data.'*) printf 'c21va2UtcHdk\n'; exit 0 ;;
   esac
 done

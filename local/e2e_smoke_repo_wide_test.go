@@ -49,6 +49,13 @@ func TestHarnessExecuteSmoke_RepoWide(t *testing.T) {
 		{"dev-preview tunnel", "dev-preview-tunnel-e2e.sh", "Active", "#1333-A: bare port", "ALL LEGS GREEN", nil},
 		{"us-63 v2 behavior", "us-63-v2-behavior-e2e.sh", "Active", "starting long turn", "all V2 behavioral assertions PASSED", nil},
 		{"us-1500 upload stress", "us-1500-upload-stress-e2e.sh", "Active", "SKIP-DOWN: staging gauges absent", "all rows passed", nil},
+		// The born-red pi-chat e2e (#2192): no LLM creds under the
+		// shims → the loud-skip green gate AFTER the block gate has
+		// executed (R0 create/phase/env-wiring, R1, R2 the five-leg
+		// statusz gate). The LLM-knobbed deep traversal + the
+		// credential-row call-shape lock live in
+		// pi_chat_e2e_script_test.go's own ExecuteSmoke.
+		{"pi-chat e2e", "pi-chat-e2e.sh", "Active", "seam-routing block green (5/5 legs)", "SKIP: LLM_BASE_URL", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

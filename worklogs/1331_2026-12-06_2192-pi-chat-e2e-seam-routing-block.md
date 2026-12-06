@@ -126,3 +126,54 @@ red/green/absent blocks: red exits 1 naming the seam, green passes, absent is re
   API-side half (the picker factory) is covered by R3 driving the real route — not by a
   statusz leg, because the factory is API-process state an agentd statusz cannot certify
   honestly.
+
+## Review round r1 (CHANGES_REQUESTED -> fixed)
+
+The AI review (round 0, head 9e7e13a77) approved half 1 (the block) and filed three
+glue-level findings on half 2 — all fixed:
+
+- **pi-chat-e2e-credentials-route-404 (correctness)**: R4's credential step drafted
+  `PUT /api/v1/workspaces/:id/credentials` — a route that does not exist anywhere in the
+  API (the reviewer verified the router exhaustively; test.sh's same-shaped leg is dead
+  code the moment secrets are set). Rewritten to the REAL user flow: `POST
+  /api/v1/provider-credentials` ({name, kind: openai_compatible, slug: litellm, apiKey,
+  baseURL, modelAllowlist}) → `POST /:id/bind/:WS_ID` → `PUT /workspaces/:id/model`
+  (applied=false on pi is the honest spawn-bounded verdict, never a gate) → a bounded
+  picker poll until the model lists (the resync-delivery convergence — R3 is now the
+  models seam END-TO-END: credential -> bind -> selection -> picker). The call shape is
+  LOCKED by the ExecuteSmoke's SMOKE_CURL_TRACE assertions (below).
+- **nightly-llm-model-qualified-default (robustness)**: the step's LLM_MODEL fallback
+  was the graceful-restart suite's qualified form (litellm/glm-4.7) while this script
+  consumes the BARE id. Fixed both ways: the fallback is now bare (glm-4.7) AND the
+  script normalizes a qualified `litellm/` prefix at the top (either owner setting
+  works); `TestPiChatE2EWorkflow_BareModelDefault` pins the fallback carries no `/`.
+- **pi-chat-missing-executesmoke (test-integrity, rule:14)**: `TestPiChatE2EScript_
+  ExecuteSmoke` runs the script under the shared shims to a pinned-depth row verdict
+  (dies at the R3 picker poll, PAST the credential row), with the trace asserting the
+  credential row used the real routes and NEVER the dead workspace-scoped PUT. The
+  shared shims gained three general arms: the curl shim answers `/v1/statusz` with a
+  green five-leg block + a `SMOKE_CURL_TRACE` observability line; the kubectl shim
+  answers the AGENTD_HARNESS env probe. The script also joined the repo-wide
+  ExecuteSmoke table (no-LLM shape: the block gate executes, then the loud SKIP-green
+  verdict).
+
+The ExecuteSmoke earned its mandate immediately — it caught three real corpses the
+needle pins could not see: the script never called `harness_start` (PGPOD/AUTH_TOKEN
+unbound — it would have died at R0 on a real cluster), `cleanup_pi_chat`'s trailing
+false `[[ -n "" ]] &&` aborted the EXIT trap under `set -e` (the exit 0 became 1 and
+the chained lib port-forward cleanup never ran), and the LLM_MODEL normalization ran
+before its `:-` default (unbound under `set -u`).
+
+**CI round 0 also tripped a latent data race** in `TestPiSidecarWiringIsBornRed`
+(`sessionstate_pi_wiring_test.go`): the test's sink handler wrote the shared `gotPath`
+unguarded while the wiring's background arms probe the bridge concurrently with the
+interrupter's abort dance — reproduced at the MERGE BASE with `-race -count=5`
+(pre-existing, first-flake timing; not this diff's regression). The owner's #2199 landed
+the same mutex guard on main (the piBridgeCapture pattern, root-caused to the pump's
+session-dir scan GET overlapping the dance's /rpc) while this branch was in review; the
+rebase onto `53a68b8ac` resolves the collision by taking MAIN's fix verbatim and dropping
+this branch's duplicate — one fix, the landed authority's shape.
+
+Verification after r1: `make fmt-check` clean; `go build ./...` + `go vet` clean;
+`TestPiSidecarWiringIsBornRed -race -count=8` green; the repo-wide ExecuteSmoke suite
+(10 scripts incl. pi-chat) green; the full `./local/` + writer suites green.
