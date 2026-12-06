@@ -101,7 +101,7 @@ func TestAgentConfigInput_PartialUpdates(t *testing.T) {
 	// its existing state.
 	t.Run("providers only", func(t *testing.T) {
 		in := AgentConfigInput{Providers: &AgentProvidersChange{
-			Formatted: []byte(`{"provider":{"openai":{"options":{"apiKey":"sk-test"}}}}`),
+			Providers: []ProviderEntry{{ID: "openai", APIKey: "sk-test"}},
 		}}
 		if in.Providers == nil {
 			t.Fatal("Providers must be set")

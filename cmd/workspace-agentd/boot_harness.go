@@ -173,13 +173,15 @@ func (c *opencodeMaterializeChain) ApplyWorkspaceModel(secretsPath string) {
 type piMaterializeChain struct {
 	cfg materializeConfig
 	w   *pi.ConfigWriter
-	// embeddedModel carries the formatter's provider-Default model
-	// ("first provider with a Default wins" — FormatOpenCodeConfig)
+	// embeddedModel carries the provider-Default model ("first
+	// provider with a Default wins" — the staged credentials'
+	// declared default, resolved over the interchange view's entries)
 	// from ApplyProviders to ApplyWorkspaceModel: on opencode the
 	// embedded model rides FlushProviders' verbatim bytes into
-	// agent-config.json; on pi the writer's providers parse ignores
-	// it, so the arm re-applies it as the Model source when no
-	// workspace default exists (outcome parity).
+	// agent-config.json; on pi the writer's Providers conversion
+	// ignores it (the Model source is its own Apply field), so the
+	// arm re-applies it as the Model source when no workspace default
+	// exists (outcome parity).
 	embeddedModel string
 }
 
@@ -207,40 +209,33 @@ func newPiMaterializeChain(cfg materializeConfig, getenv func(string) string, st
 func (c *piMaterializeChain) Harness() string { return harnessPi }
 
 func (c *piMaterializeChain) ApplyProviders(m *secrets.Materializer, stderr io.Writer) error {
-	// FormatInterchangeConfig (the FULL provider set, including the
-	// auth-store-delivered zen credentials FormatOpenCodeConfig skips)
-	// is the neutral interchange shape — the pi writer parses it
-	// verbatim (parseProvidersFormatted). The zen credential renders as
-	// a bare first-party block, which the pi writer lands in auth.json
-	// keyed by slug: exactly the {"opencode": key} shape the relay
-	// bypass keys on, so a paying user's boot behavior is identical on
-	// either harness (review r1: the blanket no-bypass premise was
-	// false — a pi pod CAN hold a personal opencode-zen key).
-	formatted, fmtErr := m.FormatProviders(providerInterchangeFormatter(os.Getenv))
-	if fmtErr != nil {
-		_, _ = fmt.Fprintf(stderr, "materialize: format providers: %v\n", fmtErr)
-		return fmtErr
-	}
-	if formatted == nil {
+	// The FULL provider set — including the auth-store-delivered zen
+	// credentials the opencode view skips — as agent-neutral entries
+	// (#2193: the seam carries typed entries; each arm's writer renders
+	// its own format — no arm parses a sibling arm's output). The zen
+	// credential is a bare first-party entry, which the pi writer lands
+	// in auth.json keyed by id: exactly the {"opencode": key} shape the
+	// relay bypass keys on, so a paying user's boot behavior is
+	// identical on either harness (review r1: the blanket no-bypass
+	// premise was false — a pi pod CAN hold a personal opencode-zen
+	// key).
+	entries := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	if entries == nil {
 		return nil // no staged providers: no-op (FlushProviders parity)
 	}
 
-	// Capture the embedded provider-Default model for the model step
-	// (see the field comment: outcome parity with the opencode arm,
-	// where the embedded model rides the flushed bytes).
-	var embedded struct {
-		Model string `json:"model"`
-	}
-	if json.Unmarshal(formatted, &embedded) == nil {
-		c.embeddedModel = embedded.Model
-	}
+	// Capture the provider-Default model for the model step (see the
+	// field comment: outcome parity with the opencode arm, where the
+	// embedded model rides the flushed bytes) — the formatter's
+	// first-wins rule, over the entries the view kept.
+	c.embeddedModel = firstDefaultModel(entries)
 
 	// Credentials land HERE (Am. 3a): the pi writer's Providers
 	// rendering writes custom-endpoint keys into models.json apiKey
 	// and first-party keys into auth.json — both inside the agent dir
 	// pi reads. No opencode auth-store merge runs on this arm.
 	if _, err := c.w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: formatted},
+		Providers: &agent.AgentProvidersChange{Providers: entries},
 	}); err != nil {
 		_, _ = fmt.Fprintf(stderr, "materialize: pi provider apply: %v\n", err)
 		return err
@@ -440,19 +435,84 @@ func newRelayInjectorKit(getenv func(string) string) relayInjectorKit {
 	}
 }
 
-// providerInterchangeFormatter resolves the Providers-source formatter
-// at the harness-selection point (review r1): opencode's own formatter
-// skips the auth-store-delivered zen credentials (their opencode
-// delivery path is the separate auth-store merge); a harness whose
-// writer delivers first-party keys through the provider map (pi) needs
-// the FULL set in the interchange — FormatInterchangeConfig — or the
-// zen credential (and the relay bypass that keys on it) would vanish
-// from the writer's source on every re-apply.
-func providerInterchangeFormatter(getenv func(string) string) secrets.LLMProviderFormatter {
-	if harnessIsPi(getenv) {
-		return opencode.FormatInterchangeConfig
+// providerInterchangeEntries converts the staged provider data into
+// the agent-neutral ProviderEntry values the AgentConfigWriter seam
+// carries (#2193 — the ONE harness-selection point for the Providers
+// source's interchange view, taking over from the harness-keyed
+// formatter): the opencode view excludes the auth-store-delivered zen
+// credentials (opencode.AuthStoreDelivered — their opencode delivery
+// path is the auth-store merge, not the provider map); the pi view
+// carries the FULL set — the pi writer delivers first-party keys
+// through auth.json, so the zen credential (and the relay bypass that
+// keys on it) must ride the entries or it would vanish from the
+// writer's source on every re-apply.
+//
+// nil = nothing staged (the callers' no-op, FlushProviders parity).
+// A non-nil empty slice = providers staged but every one filtered out
+// by the arm's view (an all-zen set on opencode) — the clear payload,
+// matching the formatter's "provider": {} render the writer dropped.
+func providerInterchangeEntries(staged []sec.LLMProviderData, getenv func(string) string) []agent.ProviderEntry {
+	if len(staged) == 0 {
+		return nil
 	}
-	return opencode.FormatOpenCodeConfig
+	if harnessIsPi(getenv) {
+		return providerEntriesFromStaged(staged)
+	}
+	kept := make([]sec.LLMProviderData, 0, len(staged))
+	for _, p := range staged {
+		if opencode.AuthStoreDelivered(p) {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return providerEntriesFromStaged(kept)
+}
+
+// providerEntriesFromStaged performs the staged-data → seam-entry
+// field mapping (the neutral vocabulary: Slug is the provider ID each
+// harness keys its config by; Label is the model display name; the
+// limit pair and the attachment tri-state ride per model; Default is
+// the fully-qualified declared default model). Pure conversion — the
+// arm's view (zen-skip) is decided by the caller.
+func providerEntriesFromStaged(staged []sec.LLMProviderData) []agent.ProviderEntry {
+	entries := make([]agent.ProviderEntry, 0, len(staged))
+	for _, p := range staged {
+		e := agent.ProviderEntry{
+			ID:      p.Slug,
+			APIKey:  p.APIKey,
+			BaseURL: p.BaseURL,
+			Default: p.Default,
+		}
+		if len(p.Models) > 0 {
+			e.Models = make([]agent.ProviderModelEntry, 0, len(p.Models))
+			for _, m := range p.Models {
+				e.Models = append(e.Models, agent.ProviderModelEntry{
+					ID:           m.ID,
+					Name:         m.Label,
+					ContextLimit: m.ContextLimit,
+					OutputLimit:  m.OutputLimit,
+					Attachment:   m.Attachment,
+				})
+			}
+		}
+		entries = append(entries, e)
+	}
+	return entries
+}
+
+// firstDefaultModel resolves the provider-Default model over the
+// entries a view kept — the formatter's first-wins rule ("First
+// provider with a Default wins", formatConfig). The pi materialize
+// chain re-applies it as the Model source when no workspace default
+// exists (the outcome twin of the opencode arm, where the model rides
+// FlushProviders' verbatim bytes).
+func firstDefaultModel(entries []agent.ProviderEntry) string {
+	for _, e := range entries {
+		if e.Default != "" {
+			return e.Default
+		}
+	}
+	return ""
 }
 
 // fetchFreeModelsFromCatalogFile is the pi arm of the injector's

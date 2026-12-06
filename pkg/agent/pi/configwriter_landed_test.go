@@ -26,7 +26,7 @@ import (
 func landedFixtureInput() agent.AgentConfigInput {
 	model := agent.ModelSelection("acme/acme-large")
 	return agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 		Model:     &model,
 		AdminPrompt: &agent.AdminPromptChange{
 			Text: "You are running inside an LLMSafeSpaces workspace.",
@@ -75,7 +75,7 @@ func TestConfigLandedWhereRead_AbsentFileIsTorn(t *testing.T) {
 	// Providers only: no admin prompt → APPEND_SYSTEM.md removed, its
 	// receipt is "absent".
 	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{
-		Formatted: opencodeShapedProviders(),
+		Providers: agentShapedProviders(),
 	}})
 	require.NoError(t, err)
 	assert.True(t, w.ConfigLandedWhereRead().Landed)
@@ -132,7 +132,7 @@ func TestConfigLandedWhereRead_UnmanagedFilesAreNotCertified(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{not json"), 0o640))
 	w := NewConfigWriter(dir)
 	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{
-		Formatted: opencodeShapedProviders(),
+		Providers: agentShapedProviders(),
 	}})
 	require.NoError(t, err)
 

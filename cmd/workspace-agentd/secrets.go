@@ -1203,22 +1203,19 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 	reloadHTTPClient := &http.Client{Timeout: 15 * time.Second}
 	m.EnrichProviders(enrichProviderModels(ctx, cfg.enricherCacheDir, reloadHTTPClient))
 
-	// Format staged llm-provider secrets and update the ConfigWriter.
-	// The writer is the sole writer of agent-config.json — it merges the
-	// new providers with any existing model and relay config, then writes
-	// atomically (temp + rename). This eliminates the four-writer race
-	// that previously required a manual relay re-merge after FlushProviders.
-	// #2167: the formatter choice is harness-keyed at the ONE selection
-	// point (providerInterchangeFormatter — boot_harness.go): both
-	// formatters emit the same interchange shape; the pi arm additionally
-	// carries the auth-store-delivered credentials through the writer.
-	formatted, fmtErr := m.FormatProviders(providerInterchangeFormatter(os.Getenv))
-	if fmtErr != nil {
-		applyMu.Unlock()
-		log.Error("secrets apply: format providers failed", zap.Error(fmtErr))
-		return applySecretsOutcome{}, &applyHTTPError{http.StatusInternalServerError, "format providers: " + fmtErr.Error()}
-	}
-	if formatted != nil && deps.AgentConfigWriter != nil {
+	// Convert the staged llm-provider secrets into agent-neutral
+	// entries and update the ConfigWriter. The writer is the sole
+	// writer of the agent config — it merges the new providers with
+	// any existing model and relay config, then writes atomically.
+	// This eliminates the four-writer race that previously required a
+	// manual relay re-merge after FlushProviders. #2193: the
+	// interchange view is harness-keyed at the ONE selection point
+	// (providerInterchangeEntries — boot_harness.go) and the seam
+	// carries typed entries — each arm's writer renders its own
+	// format; the pi arm additionally carries the auth-store-delivered
+	// credentials through the writer.
+	entries := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	if entries != nil && deps.AgentConfigWriter != nil {
 		// Build a single partial-update input carrying the
 		// sources this caller owns (providers + MCP servers).
 		// The AgentConfigWriter merges these onto the model and
@@ -1227,7 +1224,7 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 		// respectively). Each non-nil field updates one source;
 		// the writer's state for the others is preserved.
 		input := agent.AgentConfigInput{
-			Providers: &agent.AgentProvidersChange{Formatted: formatted},
+			Providers: &agent.AgentProvidersChange{Providers: entries},
 		}
 
 		// Stage MCP servers (US-53.8): convert materializer's

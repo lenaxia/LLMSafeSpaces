@@ -160,13 +160,13 @@ type ModelSourceReporter interface {
 //     callers already understand.
 //   - The zero value of the input struct is a valid no-op Apply.
 type AgentConfigInput struct {
-	// Providers updates the LLM provider map. Formatted is the
-	// agent-rendered provider JSON — the agent's formatter is the
-	// only thing that knows the shape (e.g. opencode's
-	// {"provider": {...}} struct). The writer passes the bytes
-	// through verbatim.
+	// Providers updates the LLM provider set. The entries are
+	// agent-neutral (ProviderEntry) — the writer for each harness
+	// renders its own config format from them (#2193: no arm's
+	// formatter output crosses the seam; the MCPServerEntry
+	// precedent).
 	//
-	// A non-nil pointer with nil/empty Formatted bytes clears the
+	// A non-nil pointer with an empty Providers slice clears the
 	// provider source.
 	Providers *AgentProvidersChange
 
@@ -217,10 +217,57 @@ type AllowedDirsChange struct {
 // AgentProvidersChange is the provider-source update payload. See
 // AgentConfigInput.Providers for semantics.
 type AgentProvidersChange struct {
-	// Formatted is the agent-rendered provider JSON. For opencode,
-	// this is the output of FormatOpenCodeConfig — a struct
-	// {"provider": {...}} containing the agent's exact provider map.
-	Formatted []byte
+	// Providers is the full agent-neutral provider set (the
+	// MCPServerChange.Servers precedent): each arm's writer renders
+	// its own format from these entries. Empty slice = clear.
+	Providers []ProviderEntry
+}
+
+// ProviderEntry is one LLM provider credential to render into the
+// agent's config. Agent-neutral: the ID is the provider identity each
+// harness keys its config by (opencode's provider-map key, pi's
+// models.json providers key); which fields land in which file — and
+// every format detail around them — is the arm's own render decision.
+// A third harness implements the seam over these fields alone (#2193
+// — the third-harness test: no sibling arm's wire format is parsed).
+type ProviderEntry struct {
+	// ID is the provider identity (the staged credential's slug).
+	ID string
+	// APIKey is the credential. BaseURL is the custom endpoint; empty
+	// = first-party (the harness's catalog already defines it).
+	APIKey  string
+	BaseURL string
+	// Models is the credential's model allowlist. Empty = no
+	// per-model rendering.
+	Models []ProviderModelEntry
+	// Default is the fully-qualified default model
+	// ("<providerID>/<modelID>") this credential declares, if any.
+	// First-wins resolution (and whether it applies at all) is a
+	// per-arm decision — opencode's boot formatter embeds it in the
+	// config; the pi materialize chain re-applies it as the Model
+	// source fallback.
+	Default string
+}
+
+// ProviderModelEntry is one allowlisted model of a ProviderEntry.
+// Agent-neutral; per-arm rendering decides the wire shape (opencode's
+// models object, pi's models array).
+type ProviderModelEntry struct {
+	ID   string
+	Name string
+	// ContextLimit / OutputLimit are the declared context/output
+	// token caps — independent declarations: either may carry a value
+	// while the other is zero. Arms that require pair completeness
+	// (opencode's schema: required ["context","output"]) omit the
+	// whole limit block when either is zero; arms with per-field
+	// slots (pi's contextWindow/maxTokens) render exactly the
+	// declared fields.
+	ContextLimit int
+	OutputLimit  int
+	// Attachment is the credential owner's declaration that the model
+	// accepts image input. Tri-state: nil = undeclared (the harness's
+	// own catalog decides), true/false = declared truth.
+	Attachment *bool
 }
 
 // ModelSelection is the fully-qualified "providerID/modelID" string
