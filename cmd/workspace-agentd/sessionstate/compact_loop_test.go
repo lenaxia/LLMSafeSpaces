@@ -249,4 +249,17 @@ func TestDeliveryLedger_CompactAtomicity(t *testing.T) {
 	l3 := openLedgerForTest(t, path)
 	_, walGone := l3.status("old", 1)
 	assert.False(t, walGone, "and the WAL drops it")
+
+	// Post-swap append leg (#2194 review r1): the handle compact()
+	// swapped in must BE the durable WAL — an append after the swap
+	// replays in a freshly-opened ledger (I9 ack durability; a stale
+	// handle on the unlinked old inode would drop the acked entry
+	// from the file).
+	_, created, aerr := l.ledger("s1", "post-swap", 1, []string{"after"}, "")
+	require.NoError(t, aerr)
+	require.True(t, created)
+	l4 := openLedgerForTest(t, path)
+	got, replayed := l4.status("post-swap", 1)
+	require.True(t, replayed, "the post-swap append landed in the durable WAL")
+	assert.Equal(t, "after", got.Text)
 }

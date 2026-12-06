@@ -592,7 +592,9 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	tmp := l.path + ".compact"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // G302: platform/ payload contract
+	// O_APPEND: the handle outlives the swap — after the rename it
+	// becomes l.file (see below), and every later mutation must append.
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract
 	if err != nil {
 		return err
 	}
@@ -635,22 +637,24 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	if err := l.renameFn(tmp, l.path); err != nil {
+		_ = f.Close()
 		return err
 	}
 	// Durable swap done: NOW the memory set may shrink.
 	for _, e := range doomed {
 		delete(l.rows, e.key)
 	}
-	nf, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract (uid-isolated)
-	if err != nil {
-		return err
-	}
+	// The tmp handle IS the new WAL (#2194 review r1: a post-swap
+	// reopen could fail — EMFILE/EROFS — AFTER the swap already
+	// happened; returning an error there would count a "failed rewrite
+	// (WAL untouched)" that was nothing of the sort, and l.file would
+	// keep pointing at the unlinked old inode, silently detaching every
+	// later acked append from the durable WAL (I9). The handle's offset
+	// sits at end-of-data and l.mu serializes every write — swap it in
+	// directly, no reopen).
 	_ = l.file.Close()
-	l.file = nf
+	l.file = f
 	return nil
 }
 
