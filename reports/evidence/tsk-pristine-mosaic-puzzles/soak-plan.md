@@ -9,12 +9,27 @@ cycle completes.
 | Stage | State | Evidence |
 |---|---|---|
 | Pre-flip baseline | CAPTURED 2026-12-06T03:37:30Z (v0.44.25, both flags dark) | `pre-flip-baseline.md` |
-| Flip merged (demotions #2181, then flip #2187) | PENDING — orchestrator merges | this file + PR links |
-| Release cut (v0.44.26+) | PENDING | tag + Release run |
-| Ops-repo bump + Flux reconcile | PENDING | ops PR + HelmRelease revision |
-| Per-workspace activation (pod refresh → channel fresh → v3) | PENDING | board_health presence_channel line |
-| One release cycle of counters/board_health | PENDING | the review below |
+| Flip merged (demotions #2181, then flip #2187) | DONE — #2181 then #2187 merged; release-blocker test fix 8463705c5 pushed to main (re-cut basis) | PR links + main tip 8463705c5 |
+| Release cut (v0.44.26+) | DONE — v0.44.26 re-cut at 8463705c5; authoritative Release run 47681406721 SUCCESS 2026-12-06T18:19 (30m; gh release + all images + chart 0.12.27+8463705c5e888 + SBOMs; the npm-SDK leg failed non-blocking on an expired NPM_TOKEN, #1918 class) | run 47681406721 + gh release v0.44.26 |
+| Ops-repo bump + Flux reconcile | DONE — ops PR #2947 (semver 114e007b + digest pins d13a0df9, pins verified against the run's merge-job canonical prints) merged as 986ff5a9b at 2026-12-06T18:39:40Z; Flux upgraded HelmRelease v682→v684 (v684 lastDeployed **2026-12-06T18:42:36Z** = the soak window start); api pods 5d5ff5b44b-{85xtv 10.69.1.144, tm7gh 10.69.2.212} on api:0.44.26 with `LLMSAFESPACES_BOARD_LADDERV3=true` + `LLMSAFESPACES_BOARD_PRESENCEV2=true` verified via pod env | ops 986ff5a9b + HelmRelease history v684 |
+| Per-workspace activation (pod refresh → channel fresh → v3) | STARTED — board_health `presence_channel: {channels: [], fresh: 0, stale: 0, never_published: 1}` at window start; workspace pods roll to the new agentd digest 9c66b472… on the controller's cadence; `never_published` → 0 and the coverage gate engages v3 per-workspace as channels go fresh | board_health presence_channel line |
+| One release cycle of counters/board_health | WINDOW OPEN — window-start snapshot CAPTURED 2026-12-06T18:47:35Z (`snapshots/window-start.txt`, both fresh-post-restart pods at zero counters — the clean unclamped baseline the r2 review prescribed) | the review below |
 | v1 retirement decision (owner gate) | PENDING | `v1-retirement-decision.md` |
+
+## Running record
+
+- **2026-12-06T18:47:35Z (window start state):** board_health: active lease this story
+  (marble-javelin-stencils, renewed via the 18:45 lease-nudge heartbeat response —
+  note: the .25→.26 transition ran mid-soak); `pending_input_by_origin{escalated:1}` is
+  the pre-existing tsk-cozy-javelin-waits lane-5 attempts-exhausted row (NOT a wedge);
+  `event_channel.never_folded: true` (the lane-0 honest render, last_fold_age null);
+  `presence_channel.never_published: 1`. Pre-flip observation for the record: during the
+  .25-era watch the claimant session's continuous MCP-streaming activity did NOT extend
+  the lease between sweeps (lease_expires_at static 18:22:25 through 44m of work; renewed
+  only at the sweep boundary and via the nudge-response heartbeat) — the exact
+  sensor-blindspot class (movement/emission gap for a top-level MCP session) the v3
+  publisher's ground-truth mid_turn state is designed to close; the .26 roll is the fix
+  under test.
 
 ## The three metrics (the review's verdict fields)
 
