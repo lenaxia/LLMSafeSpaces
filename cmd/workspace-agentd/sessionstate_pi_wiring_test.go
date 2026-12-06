@@ -1164,3 +1164,138 @@ func TestPiEventPumpDoesNotSpawnIdleChildren(t *testing.T) {
 	}, 15*time.Second, 100*time.Millisecond,
 		"the prompt's records must reach the authority's fold through the pump's no-attach subscription")
 }
+
+// --- review r3: the immutable creation stamp ------------------------------
+
+// piFlapProxy fronts the bridge with a toggle: down=true answers 503
+// to every NEW request (established SSE streams keep flowing — the
+// mid-turn settle-wait survives the flap, exactly a bridge outage's
+// shape).
+type piFlapProxy struct {
+	mu   sync.Mutex
+	down bool
+	next http.Handler
+}
+
+func (p *piFlapProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	down := p.down
+	p.mu.Unlock()
+	if down {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"flap"}`))
+		return
+	}
+	p.next.ServeHTTP(w, r)
+}
+
+func (p *piFlapProxy) setDown(v bool) {
+	p.mu.Lock()
+	p.down = v
+	p.mu.Unlock()
+}
+
+// TestPiReDriveAfterFailedAttemptDoesNotDuplicate pins the review r3
+// finding: the idempotence floor must be the entry's IMMUTABLE first
+// ledger stamp, not a transition-bumped UpdatedAt. The re-arm path:
+// the prompt lands the user entry (T_e), a bridge flap spanning the
+// exhausted retry ladder fails the row (T_f ≈ T_e+6.2s of backoffs),
+// the outbox re-arms at attempt+1 — the re-drive must resolve the
+// LANDED entry (floor T_0, created at the first Deliver) and NOT
+// prompt a second turn. The r3 defect (floor = the fail stamp − 5s)
+// slid the floor PAST the entry: a duplicate pi turn for one delivery
+// — the #1296/#1315 class the ledger exists to kill.
+func TestPiReDriveAfterFailedAttemptDoesNotDuplicate(t *testing.T) {
+	withTestLogger(t)
+	fixture := t.TempDir()
+	cfg := piFakeBaseConfig(t, fixture)
+	cfg.SessionDir = filepath.Join(fixture, "persist")
+	agg := newPiStateAggregator()
+	sup := &piSupervisor{
+		log:       zap.NewNop(),
+		policy:    newProcessPerSessionPolicy(cfg, zap.NewNop(), agg),
+		agg:       agg,
+		cfg:       cfg,
+		pollEvery: time.Hour,
+	}
+	b := newPiBridge(sup, "pi-auth-pin-pw")
+	bridge := httptest.NewServer(b.handler())
+	t.Cleanup(bridge.Close)
+	proxy := &piFlapProxy{next: b.handler()}
+	front := httptest.NewServer(proxy)
+	t.Cleanup(front.Close)
+
+	t.Setenv("AGENTD_HARNESS", "pi")
+	old := agentAddrAtomic.Load().(string)
+	agentAddrAtomic.Store(front.URL)
+	t.Cleanup(func() { agentAddrAtomic.Store(old) })
+	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", filepath.Join(fixture, "platform"))
+
+	// A SHORT admitter budget (set before construction — the Config
+	// snapshots it): the mid-turn settle wait dies fast, the ladder
+	// burns on the flapped bridge.
+	piAdmitterTimeoutBudget = 600 * time.Millisecond
+	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
+
+	sid := "pinflap1"
+	piAuthSessionFile(t, fixture, sid)
+	piAuthEntriesFor(t, fixture, sid, "an earlier turn's text", "the flap reply")
+
+	poller := newHarnessStatusPoller("127.0.0.1:1", time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	t.Cleanup(cancel)
+	deps := serverDeps{}
+	authority, _ := wirePiSidecarAuthority(ctx, &wg, &deps, "pi-auth-pin-pw", "pin-control-pw", poller)
+	require.NotNil(t, authority)
+	t.Cleanup(func() { _ = authority.Close() })
+	base := piAuthServe(t, authority, nil)
+
+	// t≈0: the delivery. The prompt lands (the fake persists "Hi").
+	code, state := piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-flap", 1)
+	require.Equal(t, 200, code)
+	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
+	require.Eventually(t, func() bool {
+		for _, l := range piFakeLines(filepath.Join(fixture, "cmds", sid+".cmds")) {
+			if strings.HasPrefix(l, "prompt") {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, 50*time.Millisecond, "attempt 1's prompt must land (the entry is persisted)")
+	// (No script for this fixture: the settle never arrives — the
+	// admission blocks in the settle wait, the budget expires.)
+
+	// The flap: the bridge dies for the whole retry ladder.
+	proxy.setDown(true)
+
+	// The ladder exhausts (~6.2s of backoffs past the 600ms budget):
+	// the row fails terminally for attempt 1.
+	require.Eventually(t, func() bool {
+		_, st := piAuthLedgerStatus(t, base, "pi-auth-pin-pw", "entry-flap", 1)
+		return st == "LEDGER_STATE_FAILED"
+	}, 30*time.Second, 200*time.Millisecond, "the flapped ladder must fail the attempt-1 row")
+
+	// The bridge returns; the outbox re-arms at attempt+1 (the
+	// terminus's automatic re-arm shape — the same entry, a fresh row).
+	proxy.setDown(false)
+	code, state = piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-flap", 2)
+	require.Equal(t, 200, code)
+	require.Eventually(t, func() bool {
+		_, st := piAuthLedgerStatus(t, base, "pi-auth-pin-pw", "entry-flap", 2)
+		return st == "LEDGER_STATE_ADMITTED" || st == "LEDGER_STATE_PROMOTED" || st == "LEDGER_STATE_TURN_ENDED"
+	}, 30*time.Second, 200*time.Millisecond, "the re-armed attempt must admit")
+
+	// The r3 defect's observable: the floor slid to the FAIL stamp
+	// (T_f−5s > T_e) — the re-drive re-prompted a second turn. The
+	// immutable floor keeps the landed entry in-window: ONE prompt.
+	prompts := 0
+	for _, l := range piFakeLines(filepath.Join(fixture, "cmds", sid+".cmds")) {
+		if strings.HasPrefix(l, "prompt") {
+			prompts++
+		}
+	}
+	require.Equal(t, 1, prompts,
+		"the FAILED→re-arm re-drive must resolve the landed entry idempotently — no second pi turn for one delivery")
+}

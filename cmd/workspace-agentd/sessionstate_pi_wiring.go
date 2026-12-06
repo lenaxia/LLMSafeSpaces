@@ -426,10 +426,14 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 
 // piNewestUserEntryForText finds the newest user transcript entry
 // carrying the exact text at-or-after the idempotence window's floor
-// (the adapter's VerifyDelivery discipline, read-side: since is the
-// row's ledger stamp, widened by the clock-skew bound the verify scan
-// uses). Unverifiable reads return "" — the caller fails open to the
-// prompt, whose text-scan idempotence this feeds.
+// (the adapter's VerifyDelivery discipline, read-side). since is the
+// ENTRY's first ledger stamp — IMMUTABLE across the row's transitions
+// (review r3: a FAILED re-arm's floor must stay at the entry's first
+// Deliver, not slide to the fail stamp) — widened by
+// piAdmitOracleSkew's 5s kernel-clock bound (not the verify scan's
+// 2-minute API-plane constant). Unverifiable reads return "" — the
+// caller fails open to the prompt, whose text-scan idempotence this
+// feeds.
 func piNewestUserEntryForText(ctx context.Context, a *pi.Adapter, sessionID, text string, since time.Time) string {
 	msgs, err := a.GetHistory(ctx, "", "", sessionID)
 	if err != nil {

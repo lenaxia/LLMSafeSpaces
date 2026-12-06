@@ -96,7 +96,16 @@ type ledgerRecord struct {
 	Model     string      `json:"model,omitempty"`
 	MessageID string      `json:"message_id,omitempty"`
 	Failure   string      `json:"failure,omitempty"`
-	UpdatedAt time.Time   `json:"updated_at"`
+	// CreatedAt is the row's IMMUTABLE creation stamp (#2165 review r3):
+	// set once at ledger(), never bumped by transition/advanceSweep —
+	// every state change bumps UpdatedAt (the transition clock), but
+	// the Admitter's idempotence floor (entrySince) needs the moment
+	// the ENTRY first entered the WAL, which survives the retry
+	// ladder's FAILED transitions and the outbox's attempt+1 re-arm.
+	// omitempty keeps pre-#2165 WAL rows decodable (zero ⇒ entrySince
+	// falls back to UpdatedAt).
+	CreatedAt time.Time `json:"created_at,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	wakeFired bool
 }
 
@@ -232,6 +241,7 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 	if existing, ok := l.rows[key]; ok {
 		return snapshotRecord(existing), false, nil
 	}
+	now := time.Now().UTC()
 	rec := &ledgerRecord{
 		SessionID: sessionID,
 		EntryID:   entryID,
@@ -242,7 +252,9 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 		// re-drives admission from the row alone, and a row without the
 		// model re-runs the session default (the #1292b crash/suspend
 		// replay window).
-		Model: model,
+		Model:     model,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	if err := l.writeLocked(rec); err != nil {
 		return nil, false, err
@@ -683,10 +695,13 @@ func harnessMessageID(entryID string) string {
 	return "msg_" + entryID
 }
 
-// entrySince returns the entry's FIRST ledger stamp (the earliest
-// row across attempts — the first write is always LEDGERED). Zero
+// entrySince returns the entry's FIRST ledger stamp — the earliest
+// row's IMMUTABLE CreatedAt across attempts (set once at ledger(),
+// never bumped by transitions: a FAILED re-arm's floor must stay at
+// the entry's first Deliver, not slide to the fail stamp). Pre-#2165
+// WAL rows carry no CreatedAt (zero) — UpdatedAt is the fallback. Zero
 // when no row exists (the caller falls back to the attempt row's
-// stamp). a.mu NOT held by callers; takes l.mu.
+// stamp). l.mu-guarded.
 func (l *deliveryLedger) entrySince(entryID string) time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -695,8 +710,12 @@ func (l *deliveryLedger) entrySince(entryID string) time.Time {
 		if rec.EntryID != entryID {
 			continue
 		}
-		if first.IsZero() || rec.UpdatedAt.Before(first) {
-			first = rec.UpdatedAt
+		stamp := rec.CreatedAt
+		if stamp.IsZero() {
+			stamp = rec.UpdatedAt
+		}
+		if first.IsZero() || stamp.Before(first) {
+			first = stamp
 		}
 	}
 	return first
