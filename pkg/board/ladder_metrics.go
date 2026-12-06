@@ -144,7 +144,16 @@ var (
 		Name: LadderV3DefersMetricName,
 		Help: "Board ladder v3 R4 deferrals by source (0073): mid_turn / suspended_ask (fresh, authority-class — the agentd fold attests the session mid-activity; lease-holding, not liveness proof) and stale_mid_turn (the unknown-with-last-mid_turn freeze — a measurement gap, never a verdict). Each deferral renews in place, keeps the nudge slot, and mints an audit row naming its source — no silent renewal exists in the v3 graph (#2132's counterfactual: the silent 90+min busy-hold).",
 	}, []string{"source"})
+
+	presenceInconsistent = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "board_presence_inconsistent_total",
+		Help: "Advisory-vs-published presence disagreements observed by the sweep (0073 §2/§8.4, lane 3): an advisory sensor (the derived busy map) claiming mid-turn while the authority-class presence row publishes idle/dead — the loudest signal the publisher OR the map broke. kind=busy_vs_idle is the #2132 shape (a stale-latched map; the published truth wins and the map renews nothing); kind=busy_vs_dead adds the dead-evidence direction. Diagnostics ONLY: the alert never writes, never renews, never defers — the belt's row veto already decided the row.",
+	}, []string{"kind"})
 )
+
+// PresenceInconsistent exposes the advisory-vs-published disagreement
+// counter (by kind) for tests and dashboards.
+func PresenceInconsistent() *prometheus.CounterVec { return presenceInconsistent }
 
 // Trigger label values for DueMarksMetricName.
 const (

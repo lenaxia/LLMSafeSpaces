@@ -18,19 +18,31 @@ package app
 // FIRST sentinel; a genuinely reacting worker (real tool call —
 // board_heartbeat, board writes, any MCP tool) still renews.
 //
-//	2130-A   the reaction predicate: post-sentinel turn-start/parts
-//	         frames and the DB count leg do not answer the ordinal
-//	         question; a TOOL part does.
-//	2130-B   the movement scoping: while the ordinal question is live
-//	         (the row carries a nudge), message-only movement does not
-//	         renew either — the ladder's renewal case is fed the
-//	         reaction class only, so the auto-started turn cannot renew
-//	         through the movement arm it poisoned first.
-//	2130     the incident, end to end through the PRODUCTION wiring
+// POST-0073 LANE 3 RE-PINS (the demotion's named behavior changes —
+// the design's pin-survival ruling: "re-pin with a named reason"):
+// the hub's ordinal answer (markNudge/NudgeMarkKnown/EventsAfter-
+// Nudge) and movement delta (MovedSinceLastSweep — cursors +
+// baselines) are DELETED from the production source, so the source-
+// level 2130-A/2130-B pins re-pin to the DELETION POSTURE — the
+// production source answers NEITHER the ordinal question NOR any
+// movement delta, whatever frames flow; the #2130 semantics live on
+// engine-side (the v3 store ordinal counts TOOL-parts only, §3.4) and
+// in the seam contract (fake sources; pkg/board's fake-source pins).
+// The end-to-end incident pin is UNCHANGED (the silent worker wedges
+// within one measure window — stronger now: NOTHING renews it); the
+// contrast arm re-keys to the RESPONSE channel (board_heartbeat) —
+// the movement-renewal that used to carry it is the deleted class.
+//
+//	2130-A   the deletion posture: frames of every class (message,
+//	         tool) and count bumps answer NOTHING — the observation's
+//	         renewal-shaped fields stay false; the wall-clock QuietFor
+//	         duty survives (#2047).
+//	2130-B   the incident, end to end through the PRODUCTION wiring
 //	         (real engine + production hub + production nudger): the
 //	         probe-B silent worker wedges within ONE measure window of
-//	         its FIRST nudge; the tool-calling worker renews (no
-//	         regression).
+//	         its FIRST nudge; the ANSWERING worker (board_heartbeat —
+//	         the nudge contract's first move) renews on the response
+//	         channel (no regression).
 
 import (
 	"context"
@@ -101,13 +113,19 @@ func toolCallFrames(hub *boardLivenessHub, ws, ref string) {
 	})
 }
 
-// TestPin_2130A_TurnStartAloneIsNotReaction — the reaction predicate:
-// turn-start/parts events after the sentinel — the exact frames a
-// delivered nudge's auto-started turn emits — are NOT an answer; the DB
-// message_count leg (bumped by the delivered message and the silent
-// turn's own assistant message) is message-only evidence and answers
-// nothing either. A real TOOL call after the sentinel is the reaction.
-func TestPin_2130A_TurnStartAloneIsNotReaction(t *testing.T) {
+// TestPin_2130A_ProductionSourceAnswersNoRenewalFacts — the
+// post-lane-3 deletion posture, re-pinned with the named reason
+// (0073 §4: the ordinal answer and the movement delta are deleted,
+// not suppressed). Whatever frames flow — the auto-started turn's
+// message-only shape, a real TOOL call — and whatever the DB count
+// bumps, the production observation answers NEITHER the ordinal
+// question (NudgeMarkKnown/EventsAfterNudge: no marks exist to know)
+// NOR the movement delta (MovedSinceLastSweep: no cursors exist to
+// differ). The #2130 semantics live on engine-side (the v3 store
+// ordinal — presence.reaction_seq counts TOOL-parts only) and in the
+// seam contract (pkg/board's fake-source pins). The #2047 quiet duty
+// is the surviving leg: the frames still stamp the wall clock.
+func TestPin_2130A_ProductionSourceAnswersNoRenewalFacts(t *testing.T) {
 	pool := livenessPool(t)
 	ctx := context.Background()
 	ws := "ws-2130a-" + uuid.New().String()[:8]
@@ -117,10 +135,10 @@ func TestPin_2130A_TurnStartAloneIsNotReaction(t *testing.T) {
 	hub := newBoardLivenessHub(pool)
 	const raw = "ses_silent_worker"
 	seedLivenessSession(t, pool, ws, raw, "silent-teapot-verifies", 5, false)
-	// Baseline the cursor (first observation).
 	_ = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: raw}}})
 
-	hub.markNudge("nudge-2130-a")
+	quietBefore, okBefore := hub.QuietFor(raw)
+	require.True(t, okBefore, "the worker index holds the session's stamp")
 
 	// The silent turn: every frame it emits, then the count bumps the
 	// platform's own delivery and the assistant message landing write.
@@ -130,69 +148,33 @@ func TestPin_2130A_TurnStartAloneIsNotReaction(t *testing.T) {
 	res := hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: raw, NudgeID: "nudge-2130-a"},
 	}})
-	require.True(t, res[raw].NudgeMarkKnown, "the mark is held — the ordinal answer is a measurement")
+	assert.False(t, res[raw].NudgeMarkKnown,
+		"BORN-RED (#2130 re-pinned, lane 3): the production source holds no ordinal marks — the nudge stamp's anchor is the STORE column (tasks.nudge_reaction_seq)")
 	assert.False(t, res[raw].EventsAfterNudge,
-		"BORN-RED (#2130): turn-start/parts frames after the sentinel are not reaction — the auto-started turn is the harness answering itself, not the worker")
+		"the production source never answers the ordinal question — the v3 consult's reaction rung answers it store-side")
+	assert.False(t, res[raw].MovedSinceLastSweep,
+		"the production source never answers the movement delta — the #2132 renewal class is structurally gone (design §4's deletion row)")
+	require.True(t, res[raw].Observed, "the ABSOLUTE facts survive: membership is still answered")
+	require.True(t, res[raw].Exists, "the dead-evidence leg is unchanged")
 
-	// The contrast: a real tool call after the sentinel IS the reaction.
-	hub.markNudge("nudge-2130-a2")
+	// The contrast: a real tool call ALSO answers nothing here — its
+	// reaction credit lives in the store ordinal (the agentd fold's
+	// reaction_seq), never in this process.
 	toolCallFrames(hub, ws, raw)
+	seedLivenessSession(t, pool, ws, raw, "silent-teapot-verifies", 9, false)
 	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: raw, NudgeID: "nudge-2130-a2"},
 	}})
-	require.True(t, res[raw].NudgeMarkKnown)
-	assert.True(t, res[raw].EventsAfterNudge,
-		"a real tool call after the sentinel is the reaction (no regression — the genuinely reacting worker renews)")
-}
-
-// TestPin_2130B_EpisodeMovementIsReactionClass — while the ordinal
-// question is live (the row carries a nudge), the movement fact is fed
-// the reaction class only: the auto-started turn's message-only frames
-// (and the count delta) cannot renew through the movement arm either.
-// This holds even when THIS process never sent the sentinel (the
-// cross-replica shape): the mark is unknown, the movement is
-// message-only, and the engine's answer is a fresh re-nudge — never a
-// renewal, never a wedge on the unmeasured silence.
-func TestPin_2130B_EpisodeMovementIsReactionClass(t *testing.T) {
-	pool := livenessPool(t)
-	ctx := context.Background()
-	ws := "ws-2130b-" + uuid.New().String()[:8]
-	_, err := pool.Exec(ctx, `DELETE FROM session_index WHERE workspace_id = $1`, ws)
-	require.NoError(t, err)
-
-	hub := newBoardLivenessHub(pool)
-	const raw = "ses_quiet_lane"
-	seedLivenessSession(t, pool, ws, raw, "quiet-lane-teapot-verifies", 3, false)
-	_ = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: raw}}})
-
-	// The episode is live but THIS hub never marked the sentinel
-	// (another replica sent it).
-	silentTurnFrames(hub, ws, raw)
-	seedLivenessSession(t, pool, ws, raw, "quiet-lane-teapot-verifies", 5, false)
-	res := hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{
-		{SessionID: raw, NudgeID: "nudge-from-the-other-replica"},
-	}})
 	assert.False(t, res[raw].MovedSinceLastSweep,
-		"BORN-RED (#2130): message-only movement does not renew an episode row — the auto-started turn's frames are the harness's own echo")
-	assert.False(t, res[raw].NudgeMarkKnown, "this process never sent that sentinel — the silence is unmeasured")
+		"tool frames answer no movement delta either — the reacting worker's renewal is the response channel (board_heartbeat) and, under v3, the store ordinal")
+	assert.False(t, res[raw].EventsAfterNudge, "no ordinal marks exist — the question is the store's alone")
 
-	// Outside an episode the semantics are unchanged: the same
-	// message-only frames ARE movement (the #2042 allowlist intact — a
-	// streaming worker with no tools still renews when no sentinel is
-	// positioned).
-	silentTurnFrames(hub, ws, raw)
-	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: raw}}})
-	assert.True(t, res[raw].MovedSinceLastSweep,
-		"no episode: worker-class frames are movement exactly as before (#2042/#2100 regression guard)")
-
-	// And inside an episode a REAL tool call still moves the row.
-	hub.markNudge("nudge-2130-b")
-	toolCallFrames(hub, ws, raw)
-	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{
-		{SessionID: raw, NudgeID: "nudge-2130-b"},
-	}})
-	assert.True(t, res[raw].MovedSinceLastSweep,
-		"tool-call movement during an episode renews (the working worker is never blinded)")
+	// The #2047 quiet duty survives: the frames refreshed the
+	// wall-clock index (advisory — diagnostics, never renewal).
+	quietAfter, okAfter := hub.QuietFor(raw)
+	require.True(t, okAfter)
+	assert.Less(t, quietAfter, quietBefore,
+		"the frames still stamp the QuietFor clock — the advisory duty survived the deletion (design §2)")
 }
 
 // TestPin_2130_SilentWorkerWedgesWithinOneMeasureWindow — the incident,
@@ -264,7 +246,7 @@ func TestPin_2130_SilentWorkerWedgesWithinOneMeasureWindow(t *testing.T) {
 	seedLivenessSession(t, pool, ws, assignee, "", 2, false)
 
 	var nudges atomicInt
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, hub, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
 		board.WithNudgeSender(func(ctx context.Context, sessionID string, p board.NudgePayload) error {
@@ -306,11 +288,15 @@ func TestPin_2130_SilentWorkerWedgesWithinOneMeasureWindow(t *testing.T) {
 	assert.Nil(t, assigneeAfter, "the wedge cleared the dead claim")
 }
 
-// TestPin_2130_ToolCallWorkerRenewsNoRegression — the contrast arm of
-// the acceptance pin: a worker that answers the sentinel with a REAL
-// tool call (the nudge contract's own first move — board_heartbeat, or
-// any productive tool) renews at the re-entry sweep exactly as before.
-func TestPin_2130_ToolCallWorkerRenewsNoRegression(t *testing.T) {
+// TestPin_2130_AnsweringWorkerRenewsOnResponseChannel — the contrast
+// arm of the acceptance pin, re-keyed by lane 3 with the named reason
+// (the movement-renewal that used to carry it is the DELETED class):
+// a worker that answers the sentinel on the nudge contract's own
+// first move — board_heartbeat, the RESPONSE channel — renews at the
+// re-entry sweep exactly as before. The frames the answering turn
+// emits renew NOTHING by themselves (the deletion posture pinned
+// end-to-end); the renewal is the response, not the movement.
+func TestPin_2130_AnsweringWorkerRenewsOnResponseChannel(t *testing.T) {
 	pool := livenessPool(t)
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `
@@ -371,7 +357,7 @@ func TestPin_2130_ToolCallWorkerRenewsNoRegression(t *testing.T) {
 	seedLivenessSession(t, pool, ws, assignee, "", 2, false)
 
 	var nudges atomicInt
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, hub, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
 		board.WithNudgeSender(func(ctx context.Context, sessionID string, p board.NudgePayload) error {
@@ -386,11 +372,16 @@ func TestPin_2130_ToolCallWorkerRenewsNoRegression(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, nudges.get(), "the sentinel goes out on the lapse")
 
-	// The worker answers with a real tool call (the auto-started turn's
-	// turn-start frames ride along too — they are neither needed nor
-	// harmful).
+	// The worker answers on the RESPONSE channel — board_heartbeat,
+	// the nudge contract's first move (the turn's own frames ride
+	// along: post-lane-3 they renew NOTHING by themselves — the
+	// movement delta class is deleted; the renewal below must be the
+	// response arm's, and the frames' absence would not change it).
 	silentTurnFrames(hub, ws, assignee)
 	toolCallFrames(hub, ws, assignee)
+	worker := board.Actor{Kind: board.ActorUser, UserID: "pin-2130-user2", Surface: board.SurfaceAgent, ClaimToken: c.ClaimToken}
+	_, err = svc.Heartbeat(ctx, worker, "", task.ShortID, time.Now())
+	require.NoError(t, err)
 
 	_, err = pool.Exec(ctx, `UPDATE tasks SET lease_expires_at = now() - interval '1 second' WHERE id=$1`, task.ID)
 	require.NoError(t, err)
@@ -402,7 +393,7 @@ func TestPin_2130_ToolCallWorkerRenewsNoRegression(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT stage::text, nudge_id::text, lease_expires_at FROM tasks WHERE id=$1`, task.ID).Scan(&stage, &nudgeID, &leaseUntil))
 	require.NotNil(t, stage)
-	assert.Equal(t, board.StageInProgress, *stage, "the genuinely reacting worker renews (no regression)")
+	assert.Equal(t, board.StageInProgress, *stage, "the answering worker renews on the response channel (no regression)")
 	assert.Nil(t, nudgeID, "the renewal cleared the sentinel")
 	require.NotNil(t, leaseUntil)
 	assert.True(t, leaseUntil.After(time.Now()), "the renewal extended the lease")

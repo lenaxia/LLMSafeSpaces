@@ -45,6 +45,7 @@ package board
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -227,6 +228,99 @@ func (s *Service) taskLadderV3Active(ctx context.Context, t *Task) bool {
 		return false
 	}
 	return s.ladderV3Active(ctx, ws)
+}
+
+// stalePresenceChannels resolves which of one sweep's victim
+// workspaces carry a STALE presence channel row (0073 §8.1, lane 3's
+// re-route). POSITIVE evidence only, the suspension snapshot's own
+// posture: an unreadable consult, a missing row (the feature-off
+// shape — the publisher flag default off), or a fresh beat all answer
+// nil (NOT stale) and the ladder keeps the workspace's victims — the
+// honest lapse path never freezes on an unmeasured channel. A stale
+// row answers the channel state (the freeze's audit key rides
+// LastBeatAt).
+func (s *Service) stalePresenceChannels(ctx context.Context, victims []victim) map[string]*PresenceChannelState {
+	out := make(map[string]*PresenceChannelState)
+	if s.presence == nil || s.presence.pool == nil {
+		return out
+	}
+	for _, v := range victims {
+		if v.ws == "" {
+			continue
+		}
+		if _, seen := out[v.ws]; seen {
+			continue
+		}
+		ch, err := s.presence.ChannelState(ctx, v.ws, s.cfg.presenceChannelStaleAfterOrDefault(), 0, time.Now())
+		if err != nil || !ch.Stale {
+			out[v.ws] = nil
+			continue
+		}
+		stale := ch
+		out[v.ws] = &stale
+	}
+	return out
+}
+
+// busyBeltRowVeto answers whether the assignee's AUTHORITY-class
+// presence row vetoes the busy belt (the demotion's coverage gate —
+// the #2151 design review's amendment 2): a published idle or dead
+// row IS the busy truth (§2: the busy map is advisory; the row at the
+// settle is the fact — #2132's stale-latched map renews nothing), so
+// the belt may not hold the row. The vetoing row is returned for the
+// caller's alert duty (§2/§8.4: the disagreement is the loudest
+// signal a plane broke — diagnostics only). Absent rows,
+// non-authority (pi) rows, and mid_turn/unknown rows answer false: no
+// published truth contradicts the map, and the belt (the soak's
+// temporary 2026-10-29 protection) keeps it. Unreadable consults
+// answer false (the belt's own direction is holding, never killing).
+func (s *Service) busyBeltRowVeto(ctx context.Context, v victim) (bool, *PresenceRow) {
+	if s.presence == nil || s.presence.pool == nil || v.ws == "" || v.assignee == "" {
+		return false, nil
+	}
+	row, ok, err := s.presence.RowForAssignee(ctx, v.ws, v.assignee, s.cfg.presenceFreshnessOrDefault(), time.Now())
+	if err != nil || !ok || !row.Authority {
+		return false, nil
+	}
+	if row.State == PresenceStateIdle || row.State == PresenceStateDead {
+		return true, &row
+	}
+	return false, nil
+}
+
+// busyBeltSaysBusy consults the ADVISORY busy map through the badge
+// seam (AssigneeBusySource — the same legs the read edge decorates
+// with, sampled without any sweep state): the belt's only input
+// outside the v2 composition. Nil seam (unwired), an empty answer,
+// or a degraded resolve all answer false — the belt never fires on
+// an unmeasured map, and the row-3 pin (the liveness composition is
+// never asked for v3 victims) stands: this is a DIFFERENT seam.
+func (s *Service) busyBeltSaysBusy(ctx context.Context, v victim) bool {
+	if s.busySrc == nil || v.assignee == "" {
+		return false
+	}
+	return s.busySrc.BusyAssignees(ctx, []string{v.assignee})[v.assignee]
+}
+
+// alertPresenceInconsistent is the advisory plane's publisher-health
+// triangulation duty (0073 §2/§8.4, lane 3): when an advisory sensor
+// (the derived busy map) claims mid-turn while the authority-class
+// presence row publishes idle or dead, the disagreement is LOUD — a
+// stale-latched map (the #2132 engine) or a publisher that stopped
+// telling the truth; either way it is the clearest signal the two
+// planes diverged. Diagnostics only: the counter + the warn line
+// write nothing, renew nothing, defer nothing — the belt's row veto
+// already decided the row (the published truth wins, #2132's pin).
+func (s *Service) alertPresenceInconsistent(ctx context.Context, v victim, row *PresenceRow) {
+	kind := "busy_vs_idle"
+	if row.State == PresenceStateDead {
+		kind = "busy_vs_dead"
+	}
+	presenceInconsistent.WithLabelValues(kind).Inc()
+	slog.WarnContext(ctx, "board: presence_inconsistent — the advisory busy map disagrees with the published presence row (diagnostics only; the published truth wins)",
+		"task", v.shortID, "assignee", v.assignee,
+		"presence_state", row.State, "presence_state_since", row.StateSince.UTC().Format(time.RFC3339),
+		"presence_published_at", row.PublishedAt.UTC().Format(time.RFC3339))
 }
 
 // heartbeatResponseAdvanced is the R1 quantum's epoch-advance belt: did
@@ -527,11 +621,25 @@ func effectiveStateLabel(r *PresenceRow) string {
 // two v3-only kinds (defer/escalate). Extracted verbatim from
 // rc1Reclaims's `if v3Active` branch — the caller holds the coverage
 // gate and the presence-row lookup; every store effect stays in the
-// write half.
-func (s *Service) decideVictimV3(p *ladderPass, v victim, row *PresenceRow) {
+// write half. Lane 3 adds the busy BELT interception: the advisory
+// busy map (consulted through the AssigneeBusySource BADGE seam —
+// never the liveness composition, whose row-3 pin stands) may hold a
+// row the consult could not see (absent or non-authority — the
+// publisher's blind spots, the F8 skew's residual window) as a
+// loud, capped busy_belt deferral.
+func (s *Service) decideVictimV3(ctx context.Context, p *ladderPass, v victim, row *PresenceRow) {
 	noAdvAtCap, noAdvEvidence := noAdvanceAtCap(s.cfg.NoAdvanceHeartbeatCap, v.noAdvance, v.noEpochMotion)
 	if noAdvAtCap {
 		p.wedgeEvidence[v.id] = noAdvEvidence
+	}
+	// The advisory plane's triangulation duty (§2/§8.4): an
+	// authority-class idle/dead row with the busy map still claiming
+	// mid-turn is the #2132 disagreement — alert it (diagnostics
+	// only; the row already decided: the map renews nothing).
+	if row != nil && row.Authority &&
+		(row.EffectiveState == PresenceStateIdle || row.EffectiveState == PresenceStateDead) &&
+		s.busyBeltSaysBusy(ctx, v) {
+		s.alertPresenceInconsistent(ctx, v, row)
 	}
 	d := decideV3(v3Facts{
 		v: v, row: row, now: time.Now().UTC(),
@@ -539,6 +647,27 @@ func (s *Service) decideVictimV3(p *ladderPass, v victim, row *PresenceRow) {
 		staleBound: s.cfg.midTurnStaleEscalationOrDefault(),
 		lapseBound: s.cfg.HeartbeatLapseThreshold,
 	}, noAdvAtCap)
+	// The busy belt (0073 lane 3, §4 busy row's F8 rollout note):
+	// before a NO-ROW or NON-AUTHORITY floor falls to the quiet
+	// arms, the advisory busy map gets ONE bounded veto — a session
+	// the map says mid-turn is held (busy_belt deferral, capped by
+	// busy_renews, loudly audited) instead of nudged/wedged. The
+	// row's own deferral arms above are untouched (mid_turn /
+	// suspended_ask / stale_mid_turn stay the authority); the belt
+	// only covers the consult's blind spots, so the 2026-10-29
+	// mid-tool false-wedge cannot return through them during the
+	// soak. Suppressions mirror the v2 belt's: #2043 lapse, #2044
+	// cap, #2128 fresh-due-mark, and the row coverage gate is
+	// structural (only absent/non-authority rows reach here).
+	if (d.kind == v3DecideNudge || d.kind == v3DecideWedge) &&
+		(row == nil || !row.Authority) &&
+		v.busyRenews < boardBusyRenewCap && !v.progressLapsed && !noAdvAtCap && !v.dueMarkFresh &&
+		s.busyBeltSaysBusy(ctx, v) {
+		p.decisions[v.id] = ladderDefer
+		p.renewSource[v.id] = RenewSourceBusyBelt
+		p.busyOnlyRenew[v.id] = true // the defer write counts busy_renews (the cap's input)
+		return
+	}
 	switch d.kind {
 	case v3DecideReclaim:
 		p.reclaimReason[v.id] = d.source // dead_evidence, or "" (the wall-clock default below)
@@ -576,14 +705,20 @@ func (s *Service) decideVictimV3(p *ladderPass, v victim, row *PresenceRow) {
 // applyLadderDeferTx writes one victim's R4 deferral (the freeze
 // shape): renew in place, the episode-keyed deterministic audit row
 // naming the source + the presence facts, the counters. Extracted
-// verbatim from rc1Reclaims's ladderDefer case. landed=false when the
-// stage guard lost the race (converged by the superseding writer —
-// nothing written, nothing counted).
-func (s *Service) applyLadderDeferTx(ctx context.Context, tx pgx.Tx, sys Actor, v victim, source string, row PresenceRow) (evt Event, landed bool, err error) {
+// verbatim from rc1Reclaims's ladderDefer case; lane 3 widens it to
+// the busy BELT (row=nil, busyOnly=true: the advisory busy map is the
+// holding input, the deferral counts busy_renews so the cap bounds
+// the belt — the renewal write's own CASE discipline) while the
+// presence-backed deferrals (row != nil) leave the counters alone (a
+// deferral's bounds are freshness/ceiling, not the strike budget).
+// landed=false when the stage guard lost the race (converged by the
+// superseding writer — nothing written, nothing counted).
+func (s *Service) applyLadderDeferTx(ctx context.Context, tx pgx.Tx, sys Actor, v victim, source string, row *PresenceRow, busyOnly bool) (evt Event, landed bool, err error) {
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8),
-			last_renewed_at=now(), updated_at=now()
-		WHERE id=$1 AND stage='in_progress'`, v.id, s.cfg.LeaseDuration.Seconds())
+			last_renewed_at=now(), updated_at=now(),
+			busy_renews=CASE WHEN $3::bool THEN busy_renews+1 ELSE busy_renews END
+		WHERE id=$1 AND stage='in_progress'`, v.id, s.cfg.LeaseDuration.Seconds(), busyOnly)
 	if err != nil {
 		return Event{}, false, err
 	}
@@ -592,11 +727,19 @@ func (s *Service) applyLadderDeferTx(ctx context.Context, tx pgx.Tx, sys Actor, 
 	}
 	payload := map[string]any{"task_id": v.id, "source": source,
 		"lapsed_lease_expires_at": v.episode}
-	payload["presence_state"] = row.State
-	payload["presence_state_since"] = row.StateSince.UTC().Format(time.RFC3339)
-	payload["presence_published_at"] = row.PublishedAt.UTC().Format(time.RFC3339)
-	if row.TurnStartedAt != nil {
-		payload["turn_started_at"] = row.TurnStartedAt.UTC().Format(time.RFC3339)
+	if row != nil {
+		payload["presence_state"] = row.State
+		payload["presence_state_since"] = row.StateSince.UTC().Format(time.RFC3339)
+		payload["presence_published_at"] = row.PublishedAt.UTC().Format(time.RFC3339)
+		if row.TurnStartedAt != nil {
+			payload["turn_started_at"] = row.TurnStartedAt.UTC().Format(time.RFC3339)
+		}
+	} else {
+		// The belt: the advisory busy map is the holding input — the
+		// audit row carries the fact and the counter it moved (the
+		// #2100-R4 "an orbit reads as its counters climbing" shape).
+		payload["busy_map"] = true
+		payload["busy_renews"] = int(v.busyRenews) + 1
 	}
 	evt, err = recordEventTx(ctx, tx, v.project, "reconciler:defer:"+v.id+":"+v.episode, "defer",
 		"task", v.id, sys, payload)

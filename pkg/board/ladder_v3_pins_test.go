@@ -673,7 +673,19 @@ func (s *BoardSuite) TestPin_V3_Row13_PersonaRowsUntouchedByWorkerArms() {
 // TODAY'S graph (the v2 arms — here NilLiveness's no-evidence rung →
 // nudge), never the v3 deferral, so the v3-on/publisher-off skew
 // cannot re-create the 2026-10-29 mid-tool false-wedge.
-func (s *BoardSuite) TestPin_V3_CoverageGate_StaleChannelRunsTodaysGraph() {
+// TestPin_V3_CoverageGate_StaleChannelFreezesNeverWedges — the F8
+// coverage gate, RE-PINNED by 0073 lane 3 with the named reason (the
+// #2151 design review's amendment 1, accepted): "stale-channel runs
+// today's graph verbatim" was a TRANSITIONAL posture — lane 3's
+// deletions are process-global (the v2 arms' production inputs die
+// with the hub's cursors/marks), so the stale-channel branch is
+// RE-ROUTED to the channel-down FREEZE: agentd-down + lease expiry ⇒
+// FREEZE (renew-in-place, source=channel_down, the watchdog's own
+// lastBeat-keyed audit id — the two writers compose idempotently),
+// never a nudge it cannot deliver, never a wedge on a worker the
+// platform cannot observe. The 2h ChannelDownEscalation (origin
+// stale_presence) stays the watchdog's arm.
+func (s *BoardSuite) TestPin_V3_CoverageGate_StaleChannelFreezesNeverWedges() {
 	ws, taskID, assignee, _ := s.claimForV3("coverage-gate")
 	s.seedPresence(ws, assignee, board.PresenceStateMidTurn, 0)
 	s.staleChannel(ws)
@@ -682,11 +694,14 @@ func (s *BoardSuite) TestPin_V3_CoverageGate_StaleChannelRunsTodaysGraph() {
 
 	s.expireLease(taskID)
 	s.v3Sweep(recon)
+	s.Equal(0, nudger.count(), "a stale-channel workspace is never nudged (the platform cannot deliver it)")
+	s.Equal(board.StageInProgress, s.reloadTask(taskID).Stage, "never wedged — the freeze owns the row")
+	s.Greater(s.rawLeaseRemaining(taskID), time.Duration(0), "the freeze renewed the row in place (lease held)")
+	s.hasEventWith(taskID, "presence_freeze", `"source": "channel_down"`)
 	for _, e := range s.boardEventsOf(taskID) {
-		s.NotEqual("defer", e.Action, "a stale-channel workspace never takes the v3 deferral (the F8 gate)")
+		s.NotEqual("wedge", e.Action, "a stale-channel workspace never reaches the wedge verdict (the F8 gate)")
 	}
-	s.Equal(1, nudger.count(), "the v2 no-evidence rung nudged — today's graph verbatim")
-	s.rawNudgeAnchorIsNil(taskID, "a v2-graph stamp writes no ordinal anchor")
+	s.rawNudgeAnchorIsNil(taskID, "no v3 stamp ran — the freeze is pre-consult")
 }
 
 // --- The R1 quantum's coverage gate --------------------------------------------

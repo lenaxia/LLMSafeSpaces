@@ -101,9 +101,11 @@ func lane0Rig(t *testing.T) (svc *board.Service, consumer *boardTurnEndConsumer,
 	// app.go's SetTurnEndFoldSource(boardTurnEnds.lastFoldFor)). No Run:
 	// the dispatch queue's overflow-drop posture is irrelevant to the
 	// render — the fold STAMPS land in ObserveFrame before the enqueue.
+	// (0073 lane 3: the consumer lost the hub param — the due-mark's
+	// observation-side effect died with the hub's baselines.)
 	consumer = newBoardTurnEndConsumer(func(context.Context, board.TurnEndDueMark) (bool, error) {
 		return false, nil
-	}, nil, hub)
+	}, nil)
 	svc.SetTurnEndFoldSource(consumer.lastFoldFor)
 	return svc, consumer, ws, assignee
 }

@@ -629,13 +629,78 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 	}
 
+	// --- the channel-down freeze (0073 §8.1, lane 3) ---------------------
+	// The lane-3 re-route (the #2151 design review's amendment 1): a
+	// workspace whose presence channel row EXISTS and is STALE has a
+	// publisher the platform PROVABLY lost — its victims are FROZEN
+	// (renew-in-place, source=channel_down, the same write shape and
+	// lastBeat-keyed audit id lane 1's watchdog mints, so the two
+	// writers compose idempotently) and never reach the ladder's quiet
+	// arms. This lane's deletions are process-GLOBAL (the v2 arms'
+	// production inputs die with the hub's cursors/marks), so
+	// "stale-channel runs today's graph verbatim" no longer holds —
+	// the freeze is what holds instead: agentd-down + lease expiry ⇒
+	// FREEZE, never a wedge on a worker the platform cannot observe.
+	// The 2h ChannelDownEscalation (origin stale_presence) stays the
+	// watchdog's arm. A workspace with NO channel row is the
+	// feature-off shape (never published), not down: its rows take
+	// the ladder honestly. Positive evidence only — an unreadable
+	// channel consult freezes nothing.
+	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
+	if staleCh := s.stalePresenceChannels(ctx, victims); len(staleCh) > 0 {
+		for i := len(victims) - 1; i >= 0; i-- {
+			ch := staleCh[victims[i].ws]
+			if ch == nil {
+				continue
+			}
+			v := victims[i]
+			tag, err := tx.Exec(ctx, `
+				UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8), updated_at=now()
+				WHERE id=$1 AND stage='in_progress' AND claim_token IS NOT NULL AND NOT paused`,
+				v.id, s.cfg.LeaseDuration.Seconds())
+			if err != nil {
+				return 0, err
+			}
+			if tag.RowsAffected() == 0 {
+				continue // raced a concurrent writer: converged by them
+			}
+			// One audit row per task per channel-down episode (the
+			// watchdog's own lastBeat-keyed id — whichever writer lands
+			// first, the second's ON CONFLICT is a no-op).
+			age := time.Since(ch.LastBeatAt).Round(time.Second)
+			evt, err := recordEventTx(ctx, tx, v.project,
+				fmt.Sprintf("reconciler:channelfreeze:%s:%d", v.id, ch.LastBeatAt.Unix()),
+				"presence_freeze", "task", v.id, sys, map[string]any{
+					"task_id":      v.id,
+					"source":       RenewSourceChannelDown,
+					"channel_age":  age.String(),
+					"last_beat_at": ch.LastBeatAt.UTC().Format(time.RFC3339),
+				})
+			if err != nil {
+				return 0, err
+			}
+			if evt.ID != "" {
+				pending = append(pending, evt)
+			}
+			leaseRenewalsBySource.WithLabelValues(RenewSourceChannelDown).Inc()
+			freezeOut = append(freezeOut, LeaseEvent{
+				Kind: LeaseEventRenewed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
+				Assignee: v.assignee, Source: RenewSourceChannelDown, FailureCount: v.failures,
+			})
+			applied++
+			victims = append(victims[:i], victims[i+1:]...)
+		}
+	}
+
 	// --- the v3 coverage partition (design 0073 lane 2, §11 F8) --------
 	// Per workspace: the flag AND a fresh presence channel decide which
 	// graph a victim takes. v3 victims NEVER consult the exhaust legs
 	// (the three-legs composition is REPLACED by the presence consult —
-	// §3.4); v2 victims and every stale-channel workspace run today's
-	// graph verbatim, so the v3-on/publisher-off skew degrades to the
-	// v2 arms instead of the 2026-10-29 mid-tool false-wedge.
+	// §3.4); v2 victims and every not-yet-frozen workspace run the
+	// v2 graph. The v3-on/publisher-off skew cannot reach the ladder's
+	// quiet arms at all: a stale channel froze the row above, and a
+	// fresh channel with no rows falls to the v2 arms + the busy belt
+	// (never the 2026-10-29 mid-tool false-wedge).
 	v3Active, v3Rows, v2Victims := s.ladderV3Partition(ctx, victims)
 
 	// --- the seamless-lease ladder (000050) ------------------------------
@@ -694,11 +759,11 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			if r, ok := v3Rows[v.ws][v.assignee]; ok {
 				row = &r
 			}
-			s.decideVictimV3(p, v, row)
+			s.decideVictimV3(ctx, p, v, row)
 			continue
 		}
 		o, ok := observations[v.assignee]
-		s.decideVictimV2(p, v, o, ok && o.Observed)
+		s.decideVictimV2(ctx, p, v, o, ok && o.Observed)
 	}
 
 	// #2129 — the delivery moved OUT of this transaction (see
@@ -715,7 +780,6 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// stamps the slot FIRST, in its own short transaction, and only
 	// then delivers — the response arm by causality.
 
-	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 	// leaseOut collects the S4 observation-plane decisions (design
 	// 0072): emitted strictly POST-COMMIT so the sink never projects a
 	// decision the transaction rolled back.
@@ -825,13 +889,23 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			// this is the per-session freeze, never the
 			// workspace-suspension shape that clears slots); the
 			// counters are untouched (a deferral's bounds are
-			// freshness/ceiling, not the #2044 strike budget). One
-			// audit row per deferral cycle (the episode-keyed
-			// deterministic id — the renewal arm's #2100-R4 discipline,
-			// ~2 rows/day while the state holds). NO silent renewal
-			// exists in the v3 graph: every deferral names its source.
-			// (The write is applyLadderDeferTx in ladder_v3.go.)
-			evt, landed, derr := s.applyLadderDeferTx(ctx, tx, sys, v, p.renewSource[v.id], v3Rows[v.ws][v.assignee])
+			// freshness/ceiling, not the #2044 strike budget) — EXCEPT
+			// the busy belt (lane 3): its bound is the busy cap, so
+			// the belt write counts busy_renews like the old
+			// busy_gate renewal did (a source latched busy-true-forever
+			// exhausts it in 3). One audit row per deferral cycle (the
+			// episode-keyed deterministic id — the renewal arm's
+			// #2100-R4 discipline, ~2 rows/day while the state holds).
+			// NO silent renewal exists in either graph: every
+			// deferral names its source. (The write is
+			// applyLadderDeferTx in ladder_v3.go.)
+			var deferRow *PresenceRow
+			if wsRows, ok := v3Rows[v.ws]; ok {
+				if r, ok := wsRows[v.assignee]; ok {
+					deferRow = &r
+				}
+			}
+			evt, landed, derr := s.applyLadderDeferTx(ctx, tx, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id])
 			if derr != nil {
 				return 0, derr
 			}
@@ -983,17 +1057,23 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	return applied, nil
 }
 
-// decideVictimV2 is the v2 decision arm for ONE victim — today's graph
-// verbatim: the #2044 no-advance budget's demotion, the R1 response
-// arm, the #2043 heartbeat-lapse suppression, the #2128 fresh-due-mark
-// veto, the busy cap, and the observation rungs. Extracted verbatim
-// from rc1Reclaims's decision loop (behavior-identical: the observation
-// struct is taken by value and the suppression arms mutate the local
-// copy exactly as the inline iteration's copy was; v3 victims never
-// reach this arm — the coverage partition routes them to
-// decideVictimV3, so the three-exhaust-legs composition is consulted
-// for v2 victims only).
-func (s *Service) decideVictimV2(p *ladderPass, v victim, o AssigneeObservation, observed bool) {
+// decideVictimV2 is the v2 decision arm for ONE victim — the post-0073
+// lane-3 v2 graph: the #2044 no-advance budget's demotion, the R1
+// response arm, the #2043 heartbeat-lapse suppression, the #2128
+// fresh-due-mark veto, the busy BELT (the demoted busy arm under its
+// coverage gate), and the quiet arms re-keyed to the heartbeat floor.
+// Extracted from rc1Reclaims's decision loop (lane 2); lane 3's
+// changes, owned and pinned: the busy arm re-shapes into the
+// busy_belt deferral (the renewal that cleared the nudge slot is
+// gone), the R3 re-nudge loop DIES with the in-process marks (an
+// unmeasured silence falls to the wedge the heartbeat floor owns),
+// and the movement/reaction rungs keep their seam arms while the
+// PRODUCTION source (advisory-only since this lane) answers neither —
+// the fake-source pins stay the regression suite for the seam
+// contract, exactly the evolve ruling's pin-survival row. v3 victims
+// never reach this arm (the coverage partition routes them to
+// decideVictimV3).
+func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
 	// The heartbeat-orbit budget at cap (#2044, the third #2040
 	// orbit channel): K consecutive motionless heartbeat responses
 	// (the handler's response arm only COUNTS them — re-declaring a
@@ -1095,13 +1175,33 @@ func (s *Service) decideVictimV2(p *ladderPass, v victim, o AssigneeObservation,
 		o.MovedSinceLastSweep = false
 		o.Busy = false
 	}
-	// The busy-gate's engine-side bound: past boardBusyRenewCap
-	// consecutive busy-only renewals, Busy evidence is EXHAUSTED
-	// for this claim epoch — honored as false so the quiet arms
-	// (nudge, verdict) proceed. A heartbeat or movement arrival
-	// resets the row's counter (the renew write's CASE); only a
-	// source stuck busy-true-forever reaches the cap.
-	busyHonored := o.Busy && v.busyRenews < boardBusyRenewCap
+	// The busy BELT (0073 lane 3, §4 busy row + the F8 rollout note):
+	// the busy arm demoted from the silent busy_gate renewal to the
+	// R4-shaped deferral — a freeze-class write (source=busy_belt,
+	// audited, the nudge slot SURVIVES so a queued sentinel is
+	// answerable at the turn boundary through the response arm)
+	// instead of a renewal that cleared the slot. The bound is
+	// unchanged (boardBusyRenewCap: the belt write counts
+	// busy_renews; a source latched busy-true-forever exhausts it in
+	// 3 and the quiet arms proceed). The demotion's COVERAGE GATE
+	// (#2151 review amendment 2): an authority-class presence row
+	// publishing idle or dead VETOES the belt — the published truth
+	// is the busy fact (#2132's stale-latched map renews nothing;
+	// matrix row 3). Absent and non-authority rows keep the belt: no
+	// published truth contradicts the map, and the belt is the
+	// soak's temporary 2026-10-29 protection — REMOVED at the
+	// post-soak owner review (lane 4's gate), never silently.
+	// busyHonored: the belt's three bounds — the map says busy, the
+	// cap is unexhausted, and no authority-class presence row
+	// publishes idle/dead (the veto). The veto is also the alert's
+	// trigger: o.Busy + a published idle/dead row is the #2132
+	// disagreement (§2/§8.4's triangulation duty — diagnostics only;
+	// the row already decided).
+	rowVeto, vetoRow := s.busyBeltRowVeto(ctx, v)
+	if o.Busy && rowVeto {
+		s.alertPresenceInconsistent(ctx, v, vetoRow)
+	}
+	busyHonored := o.Busy && v.busyRenews < boardBusyRenewCap && !rowVeto
 	switch {
 	case hbAfterNudge:
 		p.decisions[v.id] = ladderRenew // the worker answered the nudge on the response channel
@@ -1129,21 +1229,27 @@ func (s *Service) decideVictimV2(p *ladderPass, v victim, o AssigneeObservation,
 		p.decisions[v.id] = ladderWedge
 		setWedgeEvidence(p.wedgeEvidence, v.id, "no response to the sentinel (no post-nudge heartbeat; no observation available)")
 		return
-	case o.MovedSinceLastSweep, o.EventsAfterNudge, busyHonored:
-		// Alive by delta, by reaction to the sentinel — or MID-TURN
-		// (Busy, the 2026-10-29 busy-gate): a session running a tool
-		// call is alive however silent it looks from the frame
-		// stream (the live-fire: `sleep N && poll` workers, quiet
-		// for the whole command, killed as wedges three times). The
-		// tool timebox bounds the turn; when it ends, the queued
-		// nudge delivers and the ladder proceeds against a session
-		// that can actually answer. Busy never WEDGES; it renews —
-		// until the consecutive-only cap exhausts it (above).
+	case busyHonored:
+		// MID-TURN under the belt (the demoted 2026-10-29 busy-gate):
+		// a session running a tool call is alive however silent it
+		// looks — the R4 deferral shape holds it (renew-in-place,
+		// source=busy_belt, audited, slot survives), the cap bounds
+		// it, and the published idle/dead row vetoes it (above).
+		p.decisions[v.id] = ladderDefer
+		p.renewSource[v.id] = RenewSourceBusyBelt
+		p.busyOnlyRenew[v.id] = true // the defer write counts busy_renews (the cap's input)
+		return
+	case o.MovedSinceLastSweep, o.EventsAfterNudge:
+		// Alive by delta, by reaction to the sentinel — the seam's
+		// renewal rungs. ADVISORY-ONLY in production since 0073
+		// lane 3: the hub no longer answers either fact (its
+		// cursors and marks are deleted; §2's demotion table), so
+		// these arms fire only for sources that still answer them —
+		// the interface's own contract, pinned by the fake-source
+		// suite. The #2132 movement-renewal and the #2040 busy-renew
+		// classes are structurally gone from the production graph.
 		p.decisions[v.id] = ladderRenew
-		p.busyOnlyRenew[v.id] = busyHonored && !o.MovedSinceLastSweep && !o.EventsAfterNudge
 		switch {
-		case p.busyOnlyRenew[v.id]:
-			p.renewSource[v.id] = RenewSourceBusy
 		case o.MovedSinceLastSweep:
 			p.renewSource[v.id] = RenewSourceMovement
 		default:
@@ -1171,20 +1277,23 @@ func (s *Service) decideVictimV2(p *ladderPass, v victim, o AssigneeObservation,
 		p.reclaimReason[v.id] = ReclaimReasonLapse
 	case v.nudgeID == "":
 		p.send(v)
-	case !o.NudgeMarkKnown:
-		// The sentinel is positioned but THIS source never saw it
-		// (another replica sent it; a restart evicted the mark) —
-		// the ordinal question is unanswerable, and an unmeasured
-		// silence is NEVER a wedge verdict. Re-nudge: the fresh
-		// sentinel re-anchors the ordinal question at a mark THIS
-		// source holds (latest-only makes the duplicate benign).
-		p.send(v)
-	case !o.EventsAfterNudge:
-		p.decisions[v.id] = ladderWedge // sentinel positioned, zero events after it
-		setWedgeEvidence(p.wedgeEvidence, v.id, "no session events after the sentinel")
 	default:
-		p.decisions[v.id] = ladderRenew // reaction arrived between the arms
-		p.renewSource[v.id] = RenewSourceReaction
+		// The v2 wedge, re-keyed by 0073 lane 3: the sentinel is
+		// positioned and NOTHING answered it — no post-nudge
+		// heartbeat (hbAfterNudge above), no renewal evidence. The
+		// in-process ordinal marks that used to split this arm into
+		// the re-nudge loop and the measured wedge are DELETED (§3.4:
+		// store-native ordinals are the v3 graph's answer; the R3
+		// re-nudge loop is deleted, not suppressed) — the v2 silence
+		// verdict is the HEARTBEAT FLOOR (item 6: deliver-a-message +
+		// call-a-tool is the minimal harness capability; the nudge
+		// contract's first move is board_heartbeat), the same shape
+		// the no-evidence rung above always took. A fake-source
+		// observation with EventsAfterNudge=true renews at the seam
+		// arm above; here every measured or unmeasured silence
+		// converges to the one verdict.
+		p.decisions[v.id] = ladderWedge
+		setWedgeEvidence(p.wedgeEvidence, v.id, "no post-nudge heartbeat response (the v2 silence verdict; the store-native ordinal is the v3 consult's)")
 	}
 }
 

@@ -64,7 +64,7 @@ func turnEndFrame(ws, internal, phrase string, epoch uint64, advanced bool) (str
 
 func TestBoardTurnEndConsumer_FiltersForwardsAndExtracts(t *testing.T) {
 	sink := newRecordingSink()
-	c := newBoardTurnEndConsumer(sink.deliver, nil, nil)
+	c := newBoardTurnEndConsumer(sink.deliver, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -98,7 +98,7 @@ func TestBoardTurnEndConsumer_FiltersForwardsAndExtracts(t *testing.T) {
 
 func TestBoardTurnEndConsumer_EpochWatermarkDropsStaleAndDuplicate(t *testing.T) {
 	sink := newRecordingSink()
-	c := newBoardTurnEndConsumer(sink.deliver, nil, nil)
+	c := newBoardTurnEndConsumer(sink.deliver, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -127,7 +127,7 @@ func TestBoardTurnEndConsumer_EpochWatermarkDropsStaleAndDuplicate(t *testing.T)
 
 func TestBoardTurnEndConsumer_QueueOverflowDropsNeverBlocks(t *testing.T) {
 	sink := newRecordingSink() // NO Run(): the queue fills untouched
-	c := newBoardTurnEndConsumer(sink.deliver, nil, nil)
+	c := newBoardTurnEndConsumer(sink.deliver, nil)
 
 	before := boardDueMarksDropped.Value()
 	// Fill the queue (boardTurnEndQueueDepth distinct epochs — the
@@ -159,7 +159,7 @@ func TestBoardTurnEndConsumer_OverflowWhileDraining(t *testing.T) {
 		dispatched <- e
 		return true, nil
 	}
-	c := newBoardTurnEndConsumer(sink, nil, nil)
+	c := newBoardTurnEndConsumer(sink, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -218,7 +218,7 @@ func TestBoardTurnEndConsumer_RunContainsSinkPanic(t *testing.T) {
 	sink := func(context.Context, board.TurnEndDueMark) (bool, error) {
 		panic("sink exploded")
 	}
-	c := newBoardTurnEndConsumer(sink, nil, nil)
+	c := newBoardTurnEndConsumer(sink, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -240,16 +240,20 @@ func TestBoardTurnEndConsumer_RunContainsSinkPanic(t *testing.T) {
 }
 
 // TestBoardTurnEndConsumption_NeverStampsWorkerIndex — the R3 pin for
-// the CONSUMPTION path (#2042 zero-liveness contract, extended): the
-// composite frame observer (hub stamp first, consumer second — the
-// production wiring) routes a turn-end through both legs; the hub's
-// WORKER index stays unstamped under both identity keys (the event is
-// opaque-class, story #2064's allowlist pin) while the due-mark
-// dispatch fires — the event's ONLY consumer signal.
+// the CONSUMPTION path (#2042 zero-liveness contract, extended):
+// the composite frame observer (hub stamp first, consumer second —
+// the production wiring) routes a turn-end through both legs; the
+// hub's WORKER wall-clock index stays unstamped under both identity
+// keys (the event is opaque-class, story #2064's allowlist pin) while
+// the due-mark dispatch fires — the event's ONLY consumer signal.
+// Post-0073 lane 3 the opaque ordinal class is deleted with the
+// movement delta (§4): an opaque frame stamps NOTHING (its telemetry
+// duty is the consumer's fold counter, not the hub's index) — the pin
+// re-pins to the deletion posture.
 func TestBoardTurnEndConsumption_NeverStampsWorkerIndex(t *testing.T) {
 	hub := newBoardLivenessHub(nil)
 	sink := newRecordingSink()
-	c := newBoardTurnEndConsumer(sink.deliver, nil, nil)
+	c := newBoardTurnEndConsumer(sink.deliver, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -264,12 +268,10 @@ func TestBoardTurnEndConsumption_NeverStampsWorkerIndex(t *testing.T) {
 		t.Fatal("the dispatch never fired")
 	}
 	hub.mu.Lock()
-	_, workerRaw := hub.framesWorker["ses_stale"]
-	_, workerPhrase := hub.framesWorker["phrase-stale"]
-	opaqueRaw := hub.framesOpaque["ses_stale"]
+	_, workerRaw := hub.framesWorkerAt["ses_stale"]
+	_, workerPhrase := hub.framesWorkerAt["phrase-stale"]
 	hub.mu.Unlock()
-	assert.False(t, workerRaw, "the turn-end event never stamps the worker index (raw key)")
-	assert.False(t, workerPhrase, "the turn-end event never stamps the worker index (phrase key)")
-	assert.Positive(t, opaqueRaw, "the hub still sees it as telemetry (opaque class — zero renewal authority)")
+	assert.False(t, workerRaw, "the turn-end event never stamps the worker clock (raw key)")
+	assert.False(t, workerPhrase, "the turn-end event never stamps the worker clock (phrase key)")
 	require.Len(t, sink.dispatched(), 1)
 }
