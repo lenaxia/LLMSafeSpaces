@@ -572,7 +572,7 @@ Within the agentd process, there is **one** write path to `agent-config.json`, b
 The **materialize subcommand** (separate process, runs before agentd) writes directly via `FlushProviders` + `applyMCPServersToConfig` (user-staged MCP servers, Epic 53) + `applyWorkspaceConfig` (model key). Once agentd starts, `ensureBootAgentConfig` (`cmd/workspace-agentd/boot_config.go`) constructs the writer — `NewConfigWriter` with the admin-prompt path, allowed-dirs path, and the pre-marshal hook that injects the platform MCP entry — and immediately applies an empty input, stamping the missing platform blocks while preserving the captured sources.
 
 The writer captures the existing on-disk config at construction (`loadExisting()`: provider, model, agent, mode, the TOP-LEVEL `permission` section (the LIVE permission key on pinned opencode — `mode.permissions` is inert), and the `mcp` section — the #857 fix that keeps user-staged MCP servers alive across rebuilds) and merges staged changes from `AgentConfigInput`:
-- **Providers** — `Apply` with a `Providers` change, staged after `Materializer.FormatProviders()` on credential reload
+- **Providers** — `Apply` with a `Providers` change (agent-neutral `ProviderEntry` values from `providerInterchangeEntries`, the one harness-keyed selection point), staged on credential reload
 - **Model** — captured from the existing file at construction (written by `applyWorkspaceConfig` in the materialize process); no production caller stages a `ModelSelection` through `Apply` today
 - **Relay** — `Apply` with a `RelayState`, staged by the pre-boot relay or `startRelayInjector` after successful free-model discovery
 - **MCP servers** — `Apply` with an `MCPServerChange` (staged input supersedes the captured on-disk section, including on clear)
@@ -600,7 +600,7 @@ The writer captures the existing on-disk config at construction (`loadExisting()
 ### How the relay config subsystem works (as-built)
 
 The relay config subsystem uses a single `ConfigWriter` (`pkg/agent/opencode/configwriter.go`, behind the `agent.AgentConfigWriter` interface) that owns all writes to `agent-config.json` within the agentd process. The writer captures the existing on-disk config (`loadExisting()`) and merges staged `AgentConfigInput` changes:
-1. **Providers** — from `Materializer.FormatProviders()` (llm-provider credentials)
+1. **Providers** — from `providerInterchangeEntries` (the staged llm-provider credentials as agent-neutral `ProviderEntry` values; the interchange view is harness-keyed — the opencode view skips the auth-store-delivered zen credentials, the pi view carries the full set)
 2. **Model** — from `applyWorkspaceConfig()` (workspace-config.json default model)
 3. **Relay** — from the pre-boot relay or `startRelayInjector()` (opencode-relay provider + disabled_providers)
 4. **MCP servers** — from `StagedMCPServers()` (Epic 53) on reload; user-staged servers captured from disk otherwise
@@ -616,7 +616,7 @@ The relay config subsystem uses a single `ConfigWriter` (`pkg/agent/opencode/con
 
 #### Agent-config.json write sequence (secrets apply — the resync pull)
 
-1. `applyMu.Lock()` → `Materialize(batch)` (resets tmpfs credential files, then re-applies) → `EnrichProviders` refreshes custom-endpoint model lists → `Materializer.FormatProviders()` formats credentials → `deps.AgentConfigWriter.Apply(input)` (providers + staged MCP servers; runs only when providers were staged) merges with the captured model + relay sources → revisioned applies anchor the applied rev → `applyMu.Unlock()`
+1. `applyMu.Lock()` → `Materialize(batch)` (resets tmpfs credential files, then re-applies) → `EnrichProviders` refreshes custom-endpoint model lists → `providerInterchangeEntries` converts the staged credentials to agent-neutral entries (harness-keyed view) → `deps.AgentConfigWriter.Apply(input)` (providers + staged MCP servers; runs only when providers were staged) merges with the captured model + relay sources → revisioned applies anchor the applied rev → `applyMu.Unlock()`
 2. Batches with llm-provider secrets: `StageCredentials` updates opencode's `auth.json` without disposing the instance. A reboot happens only when the batch contains `env-secret`/`api-key` secrets (`shouldRestart`) — `makeSessionAwareRestartDecision` restarts opencode immediately if no session is busy, else defers until idle (bounded)
 
 User-DEK credentials (env-secrets like `GH_TOKEN`, SSH keys, user LLM providers) survive a main-container restart (OOM, panic, kubelet restart) because the resync pull persists every applied envelope to the batch file on `/sandbox-cfg` (emptyDir — survives container restart, wiped on pod death): the next boot's materialize re-applies that file. The reload-cache replay that used to provide this (#443) was demolished in US-70.5.

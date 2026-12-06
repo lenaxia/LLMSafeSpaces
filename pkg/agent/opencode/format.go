@@ -43,29 +43,28 @@ import (
 // — opencode treats an empty config differently and a "no-op write of
 // an empty config" is a bug).
 func FormatOpenCodeConfig(providers []secrets.LLMProviderData) ([]byte, error) {
-	return formatConfig(providers, false)
+	return formatConfig(providers)
 }
 
-// FormatInterchangeConfig renders the FULL provider set — including the
-// auth-store-delivered credentials FormatOpenCodeConfig skips — as the
-// harness-neutral interchange payload (#2167): a writer whose harness
-// delivers first-party keys through the provider map (the pi writer:
-// BaseURL=="" entries land in auth.json) must receive the kind==
-// "opencode" (zen) credentials too, or the relay bypass that keys on
-// the rendered auth.json ("opencode": personal key) can never fire and
-// a paying user's pod boot diverges by harness. The output shape is
-// byte-identical to FormatOpenCodeConfig's; only the SKIP of the
-// model-less kind:"opencode" entries differs (they render as bare
-// {"options":{"apiKey":…}} first-party blocks).
+// AuthStoreDelivered reports whether p is an auth-store-delivered (zen)
+// credential — the #1300 skip rule: kind:"opencode" credentials carry
+// no model list and no baseURL, and their opencode delivery path is the
+// auth-store merge (per #1296), not the provider map. Rendering them
+// would contribute {"options":{"apiKey":…}} blocks of zero value.
 //
-// Byte-parity note: FormatOpenCodeConfig itself is unchanged — the
-// opencode boot chain keeps its exact pre-#2167 bytes; only consumers
-// that need every staged credential in the payload call this variant.
-func FormatInterchangeConfig(providers []secrets.LLMProviderData) ([]byte, error) {
-	return formatConfig(providers, true)
+// The rule is opencode-ARM knowledge (the pi writer, whose first-party
+// key delivery runs through the provider entries, deliberately does
+// NOT apply it) and is resolved at the platform's one harness
+// selection point — never inside another arm's writer (#2193).
+//
+// NOT first-party keys without an allowlist (anthropic/openai/… with
+// Models empty): those blocks are the config-side key delivery that
+// opencode's catalog merges with built-in models.
+func AuthStoreDelivered(p secrets.LLMProviderData) bool {
+	return p.Kind == "opencode" && len(p.Models) == 0
 }
 
-func formatConfig(providers []secrets.LLMProviderData, includeAuthStoreCredentials bool) ([]byte, error) {
+func formatConfig(providers []secrets.LLMProviderData) ([]byte, error) {
 	if len(providers) == 0 {
 		return nil, fmt.Errorf("FormatOpenCodeConfig: no providers to render")
 	}
@@ -76,19 +75,9 @@ func formatConfig(providers []secrets.LLMProviderData, includeAuthStoreCredentia
 	}
 
 	for _, p := range providers {
-		// #1300 fix-design 2(a): kind:"opencode" (zen) credentials carry
-		// no model list and no baseURL — they would render
-		// {"options":{"apiKey":…}} blocks that contribute nothing (their
-		// delivery path is the auth-store merge, per #1296). opencode
-		// admits such blocks, but they widen the config the V2 ingest
-		// must tolerate for zero value. Skip exactly that shape —
-		// NOT first-party keys without an allowlist (anthropic/openai/
-		// … with Models empty): those blocks are the config-side key
-		// delivery that opencode's catalog merges with built-in models.
-		// FormatInterchangeConfig re-includes them for harnesses whose
-		// writer delivers first-party keys through the provider map (see
-		// its doc comment).
-		if p.Kind == "opencode" && len(p.Models) == 0 && !includeAuthStoreCredentials {
+		// #1300 fix-design 2(a): skip the auth-store-delivered zen
+		// credentials — see AuthStoreDelivered.
+		if AuthStoreDelivered(p) {
 			continue
 		}
 

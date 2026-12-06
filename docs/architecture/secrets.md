@@ -264,8 +264,8 @@ The restart sequence is the pull itself: `reset()` wipes tmpfs credential files,
 
 `POST /api/v1/workspaces/:id/reload-secrets` notifies the pod's resync endpoint; the pod re-pulls its batch through the conditional bootstrap path (fresh SA token, apply-guard, terminal rev anchoring) and applies it in-process:
 
-1. `applyMu.Lock()` → `Materializer.reset()` → `Materialize(batch)` → `FormatProviders()`.
-2. `writer.SetProviders(formatted)` + `writer.Rebuild()` merges with existing model + relay sources → atomic write of `agent-config.json`.
+1. `applyMu.Lock()` → `Materializer.reset()` → `Materialize(batch)` → `providerInterchangeEntries` (staged credentials as agent-neutral `ProviderEntry` values; the interchange view is harness-keyed).
+2. `deps.AgentConfigWriter.Apply(input)` (providers + staged MCP servers) merges with existing model + relay sources → atomic write of the agent config.
 3. The fetched envelope is persisted verbatim to the batch file (the restart surface).
 4. `proc.restart()` reboots opencode with the updated config (opencode doesn't hot-reload `agent-config.json`).
 

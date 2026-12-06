@@ -57,26 +57,26 @@ func readMCPServers(t *testing.T, dir string) map[string]json.RawMessage {
 	return servers
 }
 
-// opencodeShapedProviders is FormatOpenCodeConfig-style bytes — the
-// shape every existing Apply caller produces today (secrets pipeline,
-// relay injector paths). The embedded "model" key must be ignored (the
-// Model source owns model selection).
-func opencodeShapedProviders() []byte {
-	return []byte(`{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "acme": {
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {"apiKey": "sk-acme", "baseURL": "https://api.acme.test/v1"},
-      "models": {
-        "acme-large": {"name": "Acme Large", "limit": {"context": 200000, "output": 32000}},
-        "acme-vision": {"name": "Acme Vision", "attachment": true}
-      }
-    },
-    "anthropic": {"options": {"apiKey": "sk-ant-test"}}
-  },
-  "model": "anthropic/claude-sonnet-5"
-}`)
+// agentShapedProviders is the seam's neutral provider entries — the
+// staged-set twin of the FormatOpenCodeConfig-style bytes this suite
+// used before #2193 (acme: custom endpoint with a model list incl. an
+// image-input model; anthropic: first-party credential). The anthropic
+// Default mirrors the old payload's embedded "model" key: the pi
+// conversion must IGNORE it (the Model source owns selection).
+func agentShapedProviders() []agent.ProviderEntry {
+	imageInput := true
+	return []agent.ProviderEntry{
+		{
+			ID:      "acme",
+			APIKey:  "sk-acme",
+			BaseURL: "https://api.acme.test/v1",
+			Models: []agent.ProviderModelEntry{
+				{ID: "acme-large", Name: "Acme Large", ContextLimit: 200000, OutputLimit: 32000},
+				{ID: "acme-vision", Name: "Acme Vision", Attachment: &imageInput},
+			},
+		},
+		{ID: "anthropic", APIKey: "sk-ant-test", Default: "anthropic/claude-sonnet-5"},
+	}
 }
 
 func testRelay() *agent.RelayState {
@@ -132,7 +132,7 @@ func TestApply_HotVsRestartMatrix(t *testing.T) {
 		// Providers land in auth.json (type api_key) — process-lifetime
 		// credential caching (providers.md) → restart-bounded.
 		w, _ := newTestWriter(t)
-		restart, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()}})
+		restart, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()}})
 		require.NoError(t, err)
 		assert.True(t, restart)
 
@@ -162,7 +162,7 @@ func TestApply_HotVsRestartMatrix(t *testing.T) {
 			WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile)))
 		restart, err := w.Apply(agent.AgentConfigInput{
 			Relay:     testRelay(),
-			Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+			Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 		})
 		require.NoError(t, err)
 		assert.True(t, restart, "the OR includes the auth.json-keyed provider source")
@@ -201,7 +201,7 @@ func TestApply_HotVsRestartMatrix(t *testing.T) {
 func TestApply_Providers_OpencodeShape(t *testing.T) {
 	w, dir := newTestWriter(t)
 	restart, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 	})
 	require.NoError(t, err)
 	assert.True(t, restart)
@@ -260,22 +260,6 @@ func TestApply_Providers_OpencodeShape(t *testing.T) {
 	})
 }
 
-func TestApply_Providers_PiNativeShape(t *testing.T) {
-	w, dir := newTestWriter(t)
-	formatted := []byte(`{"providers":{"llama":{"baseUrl":"http://localhost:11434/v1","api":"openai-completions","apiKey":"ollama","models":[{"id":"qwen2.5-coder:7b"}]}}}`)
-	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Formatted: formatted}})
-	require.NoError(t, err)
-	providers := readModelsProviders(t, dir)
-	require.Contains(t, providers, "llama")
-}
-
-func TestApply_ProvidersInvalidShape_IsError(t *testing.T) {
-	w, _ := newTestWriter(t)
-	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Formatted: []byte(`{"nope":{}}`)}})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "neither")
-}
-
 // --- relay rendering -----------------------------------------------------
 
 func TestApply_Relay_RendersProviderEntry(t *testing.T) {
@@ -305,14 +289,16 @@ func TestApply_Relay_RendersProviderEntry(t *testing.T) {
 	assert.Equal(t, 200000, relay.Models[1].ContextWindow)
 }
 
-func TestApply_RelayIDInFormattedPayload_DoesNotCollide(t *testing.T) {
-	// A formatter that merged the relay into its provider map (the
-	// opencode writer's shape) must not produce a second relay entry.
+func TestApply_RelayIDInProviderEntries_DoesNotCollide(t *testing.T) {
+	// An entry carrying the relay provider id (e.g. one a caller
+	// mistakenly built from a merged provider map) must not produce a
+	// second relay entry — the Relay source owns that id exclusively.
 	w, dir := newTestWriter(t)
-	formatted := []byte(`{"provider":{"opencode-relay":{"options":{"apiKey":"stale","baseURL":"https://stale.test"}}}}`)
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: formatted},
-		Relay:     testRelay(),
+		Providers: &agent.AgentProvidersChange{
+			Providers: []agent.ProviderEntry{{ID: "opencode-relay", APIKey: "stale", BaseURL: "https://stale.test"}},
+		},
+		Relay: testRelay(),
 	})
 	require.NoError(t, err)
 	providers := readModelsProviders(t, dir)
@@ -517,7 +503,7 @@ func TestApply_ModelResolutionWarningParity(t *testing.T) {
 	t.Run("allowlisted provider must claim the model", func(t *testing.T) {
 		model := agent.ModelSelection("acme/not-in-list")
 		_, err := w.Apply(agent.AgentConfigInput{
-			Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+			Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 			Model:     &model,
 		})
 		require.NoError(t, err)
@@ -532,7 +518,7 @@ func TestApply_ModelResolutionWarningParity(t *testing.T) {
 	t.Run("first-party provider existence stands", func(t *testing.T) {
 		model := agent.ModelSelection("anthropic/claude-sonnet-5")
 		_, err := w.Apply(agent.AgentConfigInput{
-			Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+			Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 			Model:     &model,
 		})
 		require.NoError(t, err)
@@ -557,7 +543,7 @@ func TestApply_PartialUpdates_PreserveOtherSources(t *testing.T) {
 
 	// secrets pipeline shape: providers + MCP first
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 		MCPServers: &agent.MCPServerChange{Servers: []agent.MCPServerEntry{
 			{Name: "docs", Transport: "http", URL: "https://docs.example.test/mcp"},
 		}},
@@ -591,7 +577,7 @@ func TestApply_PartialUpdates_PreserveOtherSources(t *testing.T) {
 func TestApply_ProvidersClear_DropsProviderArtifacts(t *testing.T) {
 	w, dir := newTestWriter(t)
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 	})
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(dir, "models.json"))
@@ -620,7 +606,7 @@ func TestNewConfigWriter_HasRelayShortCircuitFromDisk(t *testing.T) {
 	// writer (pre-boot relay over materialize-written providers).
 	w3, dir3 := newTestWriter(t)
 	_, err = w3.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 	})
 	require.NoError(t, err)
 	w4 := NewConfigWriter(dir3, WithModelResolutionWarningPath(filepath.Join(dir3, modelResolutionWarningFile)))
@@ -647,7 +633,7 @@ func TestNewConfigWriter_PreservesForeignState(t *testing.T) {
 	w := NewConfigWriter(dir, WithModelResolutionWarningPath(marker))
 	model := agent.ModelSelection("acme/acme-large")
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 		Model:     &model,
 	})
 	require.NoError(t, err)
@@ -682,7 +668,7 @@ func TestNewConfigWriter_CorruptOwnedFilesLeftAlone(t *testing.T) {
 
 	w := NewConfigWriter(dir, WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile)))
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 	})
 	require.NoError(t, err)
 
@@ -704,18 +690,14 @@ func TestRoundTrip_FirstPartyProviderWithModels_KeepsCredential(t *testing.T) {
 	// C1: a first-party provider WITH a declared model list renders a
 	// models-only models.json entry (its credential rides auth.json) —
 	// a writer restart must not lose that credential.
-	formatted := []byte(`{
-	  "$schema": "https://opencode.ai/config.json",
-	  "provider": {
-	    "anthropic": {
-	      "options": {"apiKey": "sk-ant-first-party"},
-	      "models": {"claude-sonnet-5": {"name": "Claude Sonnet 5"}}
-	    }
-	  }
-	}`)
+	entries := []agent.ProviderEntry{{
+		ID:     "anthropic",
+		APIKey: "sk-ant-first-party",
+		Models: []agent.ProviderModelEntry{{ID: "claude-sonnet-5", Name: "Claude Sonnet 5"}},
+	}}
 	dir := t.TempDir()
 	w := NewConfigWriter(dir, WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile)))
-	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Formatted: formatted}})
+	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Providers: entries}})
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(dir, "auth.json"))
 
@@ -745,7 +727,7 @@ func TestRoundTrip_FirstPartyNoModels_CredentialDeletableAfterRestart(t *testing
 	// an undeletable foreign extra).
 	dir := t.TempDir()
 	w := NewConfigWriter(dir, WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile)))
-	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()}})
+	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()}})
 	require.NoError(t, err) // includes first-party anthropic, no model list
 	require.FileExists(t, filepath.Join(dir, "auth.json"))
 
@@ -766,11 +748,16 @@ func TestRoundTrip_FirstPartyNoModels_CredentialDeletableAfterRestart(t *testing
 
 func TestRoundTrip_PiNativeAPIField_Preserved(t *testing.T) {
 	// C2: a pi-native provider declaring a non-openai protocol keeps it
-	// on render AND across a restart.
-	formatted := []byte(`{"providers":{"acme-anthropic":{"baseUrl":"https://api.acme.test","api":"anthropic-messages","apiKey":"sk-x","models":[{"id":"acme-claude"}]}}}`)
+	// on render AND across a restart. #2193 re-pointed the pin at its
+	// real authority: the DISK capture (loadExistingModels over
+	// models.json) — the seam's neutral entries carry no pi-native
+	// protocol discriminator, so user-authored pi config round-trips
+	// through the writer's own load path, never through the seam.
 	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "models.json"),
+		[]byte(`{"$schema":"https://pi.dev/schemas/models.schema.json","providers":{"acme-anthropic":{"baseUrl":"https://api.acme.test","api":"anthropic-messages","apiKey":"sk-x","models":[{"id":"acme-claude"}]}}}`), 0o640))
 	w := NewConfigWriter(dir, WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile)))
-	_, err := w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Formatted: formatted}})
+	_, err := w.Apply(agent.AgentConfigInput{}) // boot normalize: re-render from the captured source
 	require.NoError(t, err)
 
 	providers := readModelsProviders(t, dir)
@@ -913,7 +900,7 @@ func TestApply_ConcurrentAppliesSerialize(t *testing.T) {
 			if i%2 == 0 {
 				_, err = w.Apply(agent.AgentConfigInput{Relay: testRelay()})
 			} else {
-				_, err = w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()}})
+				_, err = w.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()}})
 			}
 			if err != nil {
 				errs <- fmt.Errorf("apply %d: %w", i, err)
