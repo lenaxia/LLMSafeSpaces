@@ -663,8 +663,14 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 		// double emission onto one).
 		BoardTurnEndProbe:   boardTurnEmitterInst().facts,
 		BoardTurnEndUngated: boardTransportV2Enabled(),
-		BoardWorkers:        boardWorkerSessions.isWorker,
-		PermissionAskBound:  permissionAskDenyBound(),
+		// #2127: the deny bound's worker scope (same posture as the
+		// opencode leg). The bound itself resolves once at the authority
+		// construction entry (#2191 — sessionstate.New, the single site
+		// both harness legs consume); the pi harness is permission-less
+		// (no answer_question surface), so the arm stays inert on this
+		// leg by construction — the scope gate stays wired so the
+		// posture holds should the pi harness ever grow asks.
+		BoardWorkers: boardWorkerSessions.isWorker,
 		// Design 0073 lane 1: the presence publisher with the PI
 		// diagnostic class (§3.4 — never authority rows; the fold is
 		// the authority's projection, the single source [Am. 2c]).
