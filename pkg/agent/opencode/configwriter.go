@@ -485,6 +485,28 @@ func (w *ConfigWriter) HasRelay() bool {
 	return w.relay != nil
 }
 
+// ConfigLandedWhereRead implements agent.ConfigLandedReporter (#2164
+// scope 3, Am. 3b): the opencode config surface is ONE file, written
+// by a single atomic rename — there is no torn-revision class to
+// detect, so the invariant reduces to "the file exists at the path
+// opencode reads and parses as the JSON object the writer emits".
+// Read-only.
+func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
+	state := agent.ConfigLandedState{Location: w.path}
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		state.Reason = "agent-config.json absent at the opencode read location"
+		return state
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil {
+		state.Reason = "agent-config.json unparseable at the opencode read location"
+		return state
+	}
+	state.Landed = true
+	return state
+}
+
 // Rebuild merges all sources (providers, model, relay, MCP, admin prompt,
 // allowed dirs) and writes the complete agent-config.json atomically via
 // temp-file + os.Rename.

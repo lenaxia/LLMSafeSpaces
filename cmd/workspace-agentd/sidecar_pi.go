@@ -55,10 +55,21 @@ func sidecarPiAgentDir() string {
 // writer over the shared agent dir, with the same unconditional empty
 // Apply boot stamp (the incident-2026-08-15 lesson carried verbatim:
 // every conditional write path can skip, the boot stamp cannot).
-func ensureBootPiConfig(agentDir, adminPromptPath string) *pi.ConfigWriter {
-	w := pi.NewConfigWriter(agentDir,
-		pi.WithAdminPromptPath(adminPromptPath),
-	)
+//
+// The platform's built-in MCP entry (the llmsafespaces loopback this
+// process serves, Basic-credentialed with the workspace password)
+// rides every mcp.json render via WithPlatformMCPEntry — the pre-
+// marshal-hook parity with injectPlatformAgentConfig. A missing
+// password stamps NO entry (never an enabled-but-unauthenticated one
+// that would 401 every call, #847); #2169 owns the sidecar
+// password-read topology that gates it.
+func ensureBootPiConfig(agentDir, adminPromptPath, password string) *pi.ConfigWriter {
+	var opts []pi.ConfigWriterOption
+	if entry, ok := platformAgentMCPServerEntry(password); ok {
+		opts = append(opts, pi.WithPlatformMCPEntry(entry))
+	}
+	opts = append(opts, pi.WithAdminPromptPath(adminPromptPath))
+	w := pi.NewConfigWriter(agentDir, opts...)
 	if _, err := w.Apply(agent.AgentConfigInput{}); err != nil {
 		if log != nil {
 			log.Warn("boot pi-config normalize failed; config may lack platform blocks until the next write",
@@ -127,8 +138,9 @@ func piPollOnce(ctx context.Context, poller *harnessStatusPoller, cache *healthz
 // buildPiStatuszHandler renders statusz from the harness-status store.
 // One consistent snapshot per render (the opencode path's ONE-truth
 // rule): sessions, busy ages, and progress all come from the same
-// poll's result.
-func buildPiStatuszHandler(deps serverDeps) func(w http.ResponseWriter, r *http.Request) {
+// poll's result. configLanded (Am. 3b) supplies the
+// config:landed-where-read invariant off the runtime pi writer.
+func buildPiStatuszHandler(deps serverDeps, configLanded func() *agentd.ConfigLandedReport) func(w http.ResponseWriter, r *http.Request) {
 	sys := deps.sys.orDefaults()
 	return func(w http.ResponseWriter, r *http.Request) {
 		snap, ok := deps.harnessStatus.snapshot()
@@ -139,6 +151,9 @@ func buildPiStatuszHandler(deps serverDeps) func(w http.ResponseWriter, r *http.
 			}
 			return ""
 		}()
+		if configLanded != nil {
+			resp.ConfigLanded = configLanded()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	}

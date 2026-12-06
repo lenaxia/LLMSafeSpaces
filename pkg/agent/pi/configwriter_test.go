@@ -175,7 +175,17 @@ func TestApply_HotVsRestartMatrix(t *testing.T) {
 		assert.False(t, restart, "no pi-native permission surface — nothing changed")
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
-		assert.Empty(t, entries, "a dropped source renders nothing")
+		// #2167 Am. 3b: the render manifest is platform bookkeeping (pi
+		// never reads it), as is the model-resolution marker — a dropped
+		// source renders no pi-READABLE file.
+		var piFiles []string
+		for _, e := range entries {
+			if e.Name() == renderManifestFile || e.Name() == modelResolutionWarningFile {
+				continue
+			}
+			piFiles = append(piFiles, e.Name())
+		}
+		assert.Empty(t, piFiles, "a dropped source renders nothing pi-readable")
 	})
 
 	t.Run("empty input is a restart-free no-op", func(t *testing.T) {

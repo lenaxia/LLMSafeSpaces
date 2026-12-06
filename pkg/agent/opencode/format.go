@@ -43,6 +43,29 @@ import (
 // — opencode treats an empty config differently and a "no-op write of
 // an empty config" is a bug).
 func FormatOpenCodeConfig(providers []secrets.LLMProviderData) ([]byte, error) {
+	return formatConfig(providers, false)
+}
+
+// FormatInterchangeConfig renders the FULL provider set — including the
+// auth-store-delivered credentials FormatOpenCodeConfig skips — as the
+// harness-neutral interchange payload (#2167): a writer whose harness
+// delivers first-party keys through the provider map (the pi writer:
+// BaseURL=="" entries land in auth.json) must receive the kind==
+// "opencode" (zen) credentials too, or the relay bypass that keys on
+// the rendered auth.json ("opencode": personal key) can never fire and
+// a paying user's pod boot diverges by harness. The output shape is
+// byte-identical to FormatOpenCodeConfig's; only the SKIP of the
+// model-less kind:"opencode" entries differs (they render as bare
+// {"options":{"apiKey":…}} first-party blocks).
+//
+// Byte-parity note: FormatOpenCodeConfig itself is unchanged — the
+// opencode boot chain keeps its exact pre-#2167 bytes; only consumers
+// that need every staged credential in the payload call this variant.
+func FormatInterchangeConfig(providers []secrets.LLMProviderData) ([]byte, error) {
+	return formatConfig(providers, true)
+}
+
+func formatConfig(providers []secrets.LLMProviderData, includeAuthStoreCredentials bool) ([]byte, error) {
 	if len(providers) == 0 {
 		return nil, fmt.Errorf("FormatOpenCodeConfig: no providers to render")
 	}
@@ -62,7 +85,10 @@ func FormatOpenCodeConfig(providers []secrets.LLMProviderData) ([]byte, error) {
 		// NOT first-party keys without an allowlist (anthropic/openai/
 		// … with Models empty): those blocks are the config-side key
 		// delivery that opencode's catalog merges with built-in models.
-		if p.Kind == "opencode" && len(p.Models) == 0 {
+		// FormatInterchangeConfig re-includes them for harnesses whose
+		// writer delivers first-party keys through the provider map (see
+		// its doc comment).
+		if p.Kind == "opencode" && len(p.Models) == 0 && !includeAuthStoreCredentials {
 			continue
 		}
 
