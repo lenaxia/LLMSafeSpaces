@@ -36,8 +36,9 @@ package pi
 //
 // Every ListModels pays one control-child spawn (podtransport.go's
 // ephemeral --no-session child, the recorded S5 cost posture). The
-// handler's ~5s model cache bounds QPS; the pooled control child is
-// the follow-up the bridge measures (S7) — noted on the issue.
+// handler's 60s model cache (modelCacheTTL — one minute, pinned as
+// such, NOT the historical 5s) bounds QPS; the pooled control child
+// is the follow-up the bridge measures (S7) — noted on the issue.
 //
 // PatchConfig carries the honest pi verdict: there is no live
 // model-push surface. The workspace default lives in settings.json

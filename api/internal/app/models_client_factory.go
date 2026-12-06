@@ -41,8 +41,10 @@ package app
 // answer is never an improvement); the UNBOUND "" answer dispatches
 // the default harness (the CRD default applied at the dispatch seam;
 // the bind-at-first-session is the one ""→value transition and this
-// router holds no cache that could mask it). The handler's ~5s model
-// cache bounds lookup QPS exactly as it bounds the catalog reads.
+// router holds no cache that could mask it). The handler's 60s model
+// cache (modelCacheTTL, api/internal/handlers/models.go — pinned by
+// models_cache_ttl_test.go as one minute, NOT the historical 5s)
+// bounds lookup QPS exactly as it bounds the catalog reads.
 //
 // Out of this seam's scope (the parent review's [Am. 1] scoping):
 // the pod-side MCP seam client (cmd/workspace-agentd/mcp_tools.go,
