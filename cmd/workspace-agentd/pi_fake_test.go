@@ -203,6 +203,41 @@ func piFakePersist(sid string) {
 		`{"kind":"message","role":"user","summary":"prompt"}`)
 }
 
+// piFakePersistUserEntry appends one NOW-stamped user message entry
+// to the session's get_entries surface (the real-pi "the run starts
+// by persisting the user entry" shape — the admitter's text-scan
+// oracle and the store reader's presence read this growth). The new
+// entry becomes the leaf; the parent is the prior leaf (or null).
+func piFakePersistUserEntry(sid, text string) {
+	dir := os.Getenv("PI_FAKE_ENTRIES_DIR")
+	if dir == "" || text == "" {
+		return
+	}
+	path := filepath.Join(dir, sid+".entries.json")
+	var doc struct {
+		Entries []json.RawMessage `json:"entries"`
+		LeafID  *string           `json:"leafId"`
+	}
+	if raw := piFakeReadFile(path); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &doc)
+	}
+	parent := "null"
+	if doc.LeafID != nil && *doc.LeafID != "" {
+		parent = strconv.Quote(*doc.LeafID)
+	}
+	id := fmt.Sprintf("fp%d", len(doc.Entries)+1)
+	entry := fmt.Sprintf(
+		`{"type":"message","id":%q,"parent":%s,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%q}]}}`,
+		id, parent, time.Now().UTC().Format(time.RFC3339Nano), text)
+	doc.Entries = append(doc.Entries, json.RawMessage(entry))
+	doc.LeafID = &id
+	out, err := json.Marshal(&doc)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, append(out, '\n'), 0o644)
+}
+
 // piFakeAnswerOnPrompt writes the per-session get_entries answer when
 // PI_FAKE_ANSWER_ON_PROMPT is set: the turn's persisted truth — one
 // user entry (the prompt) plus one assistant entry (the env's text),
@@ -321,6 +356,7 @@ func piFakeRun() int {
 			ID          string `json:"id"`
 			SessionPath string `json:"sessionPath"`
 			Name        string `json:"name"`
+			Message     string `json:"message"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(line)), &cmd) != nil || cmd.Type == "" {
 			// Malformed stdin JSON: the no-id parse-error response family.
@@ -341,6 +377,13 @@ func piFakeRun() int {
 		case "prompt":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"disposition": "started"}, true, "")
 			piFakePersist(sid)
+			// Real-pi shape (#2165 review r2): the run START persists
+			// the user message entry — the get_entries surface the
+			// admitter's text-scan oracle reads grows at the prompt,
+			// not at a fixture plant.
+			piFakePersistUserEntry(sid, cmd.Message)
+			// The #2176 env-gated answer shape (overwrites the entries
+			// file with its u1/a1 pair when armed — those pins' truth).
 			piFakeAnswerOnPrompt(sid)
 			if os.Getenv("PI_FAKE_SUICIDE_ON_PROMPT") == "1" {
 				piFakeEmit(`{"type":"agent_start"}`)

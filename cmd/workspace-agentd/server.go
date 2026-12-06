@@ -153,6 +153,16 @@ type serverDeps struct {
 	// piPoller is the harness-status poller instance wired alongside
 	// harnessStatus (the loop and the handler share one store).
 	piPoller *harnessStatusPoller
+	// stateAuthorityGate (#2165 [Am. 12]) optionally wraps the mounted
+	// ABI surface (nil = passthrough, the opencode leg's shape): the
+	// pi leg mounts a typed-503 gate that answers unavailable while
+	// the authority's store reader is failing — mounted-but-degraded
+	// is loud, never the silent-absence 404 class.
+	stateAuthorityGate func(http.Handler) http.Handler
+	// stateAuthorityWarning (#2165 [Am. 12]) renders the statusz
+	// degradation line ("" = healthy/unprobed; the pi statusz handler
+	// appends it to Warnings).
+	stateAuthorityWarning func() string
 }
 
 // sysMetricsSource is the statusz system-metrics seam: typed functions
@@ -618,6 +628,9 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 	// ops (Deliver ack, GetSnapshot) without touching the harness.
 	if deps.stateAuthority != nil {
 		if mount, handler := deps.stateAuthority.Handler(); mount != "" {
+			if deps.stateAuthorityGate != nil {
+				handler = deps.stateAuthorityGate(handler)
+			}
 			userMux.Handle(mount, instrumentABISurface(handler))
 		}
 	}

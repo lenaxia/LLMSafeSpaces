@@ -96,7 +96,16 @@ type ledgerRecord struct {
 	Model     string      `json:"model,omitempty"`
 	MessageID string      `json:"message_id,omitempty"`
 	Failure   string      `json:"failure,omitempty"`
-	UpdatedAt time.Time   `json:"updated_at"`
+	// CreatedAt is the row's IMMUTABLE creation stamp (#2165 review r3):
+	// set once at ledger(), never bumped by transition/advanceSweep —
+	// every state change bumps UpdatedAt (the transition clock), but
+	// the Admitter's idempotence floor (entrySince) needs the moment
+	// the ENTRY first entered the WAL, which survives the retry
+	// ladder's FAILED transitions and the outbox's attempt+1 re-arm.
+	// omitempty keeps pre-#2165 WAL rows decodable (zero ⇒ entrySince
+	// falls back to UpdatedAt).
+	CreatedAt time.Time `json:"created_at,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	wakeFired bool
 }
 
@@ -232,6 +241,7 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 	if existing, ok := l.rows[key]; ok {
 		return snapshotRecord(existing), false, nil
 	}
+	now := time.Now().UTC()
 	rec := &ledgerRecord{
 		SessionID: sessionID,
 		EntryID:   entryID,
@@ -242,7 +252,9 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 		// re-drives admission from the row alone, and a row without the
 		// model re-runs the session default (the #1292b crash/suspend
 		// replay window).
-		Model: model,
+		Model:     model,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	if err := l.writeLocked(rec); err != nil {
 		return nil, false, err
@@ -659,8 +671,19 @@ func logger() *zap.Logger { return ledgerLogger }
 // UPSERTS on collision — the same-ID re-POST returns the existing
 // exchange instead of appending (G1-verified on opencode 1.18.15).
 // Returns the harness's response message ID for promotion correlation.
+//
+// since is the ENTRY's first ledger stamp — the moment THIS entry's
+// (attempt 1) row entered the WAL (the driver passes it; the current
+// attempt row's stamp when the first is unavailable): dialects whose
+// harness carries no client-keyed upsert (pi) use it to window their
+// text-scan idempotence oracle (the VerifyDelivery discipline). The
+// entry-scoped floor separates the two write classes exactly: this
+// entry's OWN writes land after its first Deliver (a crash-window
+// re-drive finds them — idempotent), while an OLDER delivery's
+// same-text writes land before it (a legitimately repeated message —
+// its own turn). Keyed dialects (opencode) may ignore it.
 type Admitter interface {
-	Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error)
+	Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error)
 }
 
 // harnessMessageID derives the entry-level dedupe key: attempt-independent
@@ -670,6 +693,32 @@ type Admitter interface {
 // user message per entry for the entry's lifetime).
 func harnessMessageID(entryID string) string {
 	return "msg_" + entryID
+}
+
+// entrySince returns the entry's FIRST ledger stamp — the earliest
+// row's IMMUTABLE CreatedAt across attempts (set once at ledger(),
+// never bumped by transitions: a FAILED re-arm's floor must stay at
+// the entry's first Deliver, not slide to the fail stamp). Pre-#2165
+// WAL rows carry no CreatedAt (zero) — UpdatedAt is the fallback. Zero
+// when no row exists (the caller falls back to the attempt row's
+// stamp). l.mu-guarded.
+func (l *deliveryLedger) entrySince(entryID string) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var first time.Time
+	for _, rec := range l.rows {
+		if rec.EntryID != entryID {
+			continue
+		}
+		stamp := rec.CreatedAt
+		if stamp.IsZero() {
+			stamp = rec.UpdatedAt
+		}
+		if first.IsZero() || stamp.Before(first) {
+			first = stamp
+		}
+	}
+	return first
 }
 
 // storeEvidenceTimeout bounds the pre-POST evidence check: a hung store
@@ -803,6 +852,18 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 			return true
 		}
 	}
+	// The idempotence window's anchor: the ENTRY's first ledger stamp
+	// (review r2: the attempt row's own stamp widens backward with
+	// every re-arm — a fast same-text repeat absorbed onto the prior
+	// entry and was silently dropped). The entry-scoped floor puts
+	// this entry's own writes inside the window and every older
+	// delivery's writes outside it.
+	since := d.ledger.entrySince(entryID)
+	if since.IsZero() {
+		if rec, ok := d.ledger.status(entryID, attempt); ok {
+			since = rec.UpdatedAt
+		}
+	}
 	// #1313 follow-up: V1 is SYNCHRONOUS — the response IS the assistant
 	// message, which takes 30-120s for an LLM turn. The 10s timeout was
 	// designed for V2 steer's fast admission (admit-and-return). With V1,
@@ -817,7 +878,7 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		timeout = 3 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout) //nolint:contextcheck // queue-scoped by design
-	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model)
+	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model, since)
 	cancel()
 	if err == nil {
 		if err := d.ledger.markAdmitted(entryID, attempt, msgID); err != nil && logger() != nil {

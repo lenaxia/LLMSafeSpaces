@@ -268,7 +268,7 @@ func TestOrphanPartsMetric_FunnelAdvances(t *testing.T) {
 // instantAdmitter admits synchronously (the watchdog e2e's ledger).
 type instantAdmitter struct{}
 
-func (instantAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (instantAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	return "msg-1", nil
 }
 

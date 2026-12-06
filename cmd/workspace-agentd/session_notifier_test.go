@@ -817,7 +817,7 @@ func (nopEventParser) Parse([]byte) (*abiv1.Event, bool, error) { return nil, fa
 // reconcile_publish_1722_test.go wiring).
 type nopAdmitter struct{}
 
-func (nopAdmitter) Admit(context.Context, string, string, string, string) (string, error) {
+func (nopAdmitter) Admit(context.Context, string, string, string, string, time.Time) (string, error) {
 	return "", errors.New("not under test")
 }
 
