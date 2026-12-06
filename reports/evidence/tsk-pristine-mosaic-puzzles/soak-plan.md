@@ -12,9 +12,15 @@ cycle completes.
 | Flip merged (demotions #2181, then flip #2187) | DONE — #2181 then #2187 merged; release-blocker test fix 8463705c5 pushed to main (re-cut basis) | PR links + main tip 8463705c5 |
 | Release cut (v0.44.26+) | DONE — v0.44.26 re-cut at 8463705c5; authoritative Release run 47681406721 SUCCESS 2026-12-06T18:19 (30m; gh release + all images + chart 0.12.27+8463705c5e888 + SBOMs; the npm-SDK leg failed non-blocking on an expired NPM_TOKEN, #1918 class) | run 47681406721 + gh release v0.44.26 |
 | Ops-repo bump + Flux reconcile | DONE — ops PR #2947 (semver 114e007b + digest pins d13a0df9, pins verified against the run's merge-job canonical prints) merged as 986ff5a9b at 2026-12-06T18:39:40Z; Flux upgraded HelmRelease v682→v684 (v684 lastDeployed **2026-12-06T18:42:36Z** = the soak window start); api pods 5d5ff5b44b-{85xtv 10.69.1.144, tm7gh 10.69.2.212} on api:0.44.26 with `LLMSAFESPACES_BOARD_LADDERV3=true` + `LLMSAFESPACES_BOARD_PRESENCEV2=true` verified via pod env | ops 986ff5a9b + HelmRelease history v684 |
-| Per-workspace activation (pod refresh → channel fresh → v3) | STARTED — board_health `presence_channel: {channels: [], fresh: 0, stale: 0, never_published: 1}` at window start; workspace pods roll to the new agentd digest 9c66b472… on the controller's cadence; `never_published` → 0 and the coverage gate engages v3 per-workspace as channels go fresh | board_health presence_channel line |
-| One release cycle of counters/board_health | WINDOW OPEN — window-start snapshot CAPTURED 2026-12-06T18:47:35Z (`snapshots/window-start.txt`, both fresh-post-restart pods at zero counters — the clean unclamped baseline the r2 review prescribed) | the review below |
-| v1 retirement decision (owner gate) | PENDING | `v1-retirement-decision.md` |
+| Per-workspace activation (pod refresh → channel fresh → v3) | DID NOT OCCUR in-window — OnRefresh (owner ruling 2026-10-19): no natural pod recreation in 3h50m; `presence_channel{never_published:1}` all window; the consult correctly dark (F8) | soak-review.md M1/M3 causality |
+| One release cycle of counters/board_health | DONE — window 18:42:36Z → 22:32:51Z (HelmRelease v684 → v685, ops #2950 0b9aa125a); review rendered from the same-pod snapshot pair (no resets, no clamps) | `soak-review.md` + `snapshots/window-{start,end}.txt` |
+| v1 retirement decision (owner gate) | RECORDED — NO-GO recommendation (HOLD, re-decide after a clean re-soak); the owner's ratification slot open in the file; nothing deleted before a GO | `v1-retirement-decision.md` |
+
+**Soak verdict: FAILED (the hard gate)** — one false wedge: this story's own
+claim wedged through the declared user-wait at 20:10:58Z (finding F1: the
+wedge arm does not respect pending_input/user-waits — the nudge-suppression
+half of the freeze held, the verdict clock did not). M1 42.9% / M3 0% both
+vacuous on zero activation. Full record: `soak-review.md`.
 
 ## Running record
 

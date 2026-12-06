@@ -1,0 +1,20 @@
+# snapshot window-end @ 2026-12-06T22:32:44Z (pre-restart scrape of the .26 pods — the .27 Flux roll was in flight at ops #2950 merge 22:32:01Z; captured before the pod replacement to preserve the full window's deltas)
+## api pod 10.69.1.144
+board_due_marks_total{trigger="sweep_lapse"} 2
+board_heartbeat_noadvance_cycles_total 1
+board_ladder_fresh_due_mark_guard_total 0
+board_ladder_heartbeat_lapse_total 0
+board_ladder_nudges_total 2
+board_ladder_wedges_total 0
+board_spawn_fires_failed_total 0
+board_turn_advances_total 0
+## api pod 10.69.2.212
+board_due_marks_total{trigger="event"} 3
+board_due_marks_total{trigger="sweep_lapse"} 2
+board_heartbeat_noadvance_cycles_total 1
+board_ladder_fresh_due_mark_guard_total 0
+board_ladder_heartbeat_lapse_total 0
+board_ladder_nudges_total 1
+board_ladder_wedges_total 1
+board_spawn_fires_failed_total 0
+board_turn_advances_total 0
