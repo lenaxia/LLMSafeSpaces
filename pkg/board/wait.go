@@ -205,12 +205,28 @@ func waitEventID(taskID, claimToken string, nanos int64, seq int64) string {
 // 512-byte cap, the corruption heuristics, and the whole-value
 // placeholder-token scan (#1820 discipline — a placeholder reason is
 // the emission-corruption substitute, never a wait statement).
+//
+// #2203 (review round 1): the composer's prefix (pendingWaitReason
+// Prefix) is the coupling's RESERVED namespace. The coupling's resume
+// guard keys on it to tell its own parks from declared waits — a
+// declared reason carrying the prefix would be indistinguishable from
+// a park the coupling staged, and the resume arm would clear it on the
+// next quiet-registry sweep (exactly the defect this fix kills,
+// resurrected through one forgeable prose prefix — the phrasing is
+// worker-visible on board_health/reads, so the collision needs no
+// adversary, only imitation). The verb is the only writer that could
+// forge the key: refuse it here and the discriminator stays
+// single-key and unforgeable.
 func validateWaitReason(reason string) error {
 	if err := validateTextField("wait_reason", reason, MaxWaitReasonBytes); err != nil {
 		return err
 	}
 	if IsPlaceholderClass(reason) {
 		return seedFieldPlaceholderError("wait_reason")
+	}
+	if strings.HasPrefix(reason, pendingWaitReasonPrefix) {
+		return &GuardError{Code: GuardInput, Detail: "wait_reason may not begin with " + strconv.Quote(pendingWaitReasonPrefix) +
+			" — that prefix is the pending-coupling's reserved marker (the auto-staged ask-wait's dress, which the coupling itself resumes when the asks resolve); a declared reason is your own prose: name what the owner is being asked to decide"}
 	}
 	return nil
 }

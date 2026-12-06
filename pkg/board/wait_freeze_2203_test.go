@@ -265,3 +265,98 @@ func (s *BoardSuite) TestPin_2203D_AliasFlagNotCouplingResumable() {
 	s.Equal(0, res.Resumes, "the alias's reason-less flag is not a coupling park — no auto-resume")
 	s.parkedPin(task.ID, board.StageInProgress, board.PendingOriginWorker)
 }
+
+// PIN 2203-E (review round 1 — the discriminator is reserved at the
+// verb): a DECLARED reason may not carry the coupling's prefix. The
+// resume guard's LIKE keys on that prefix to tell the coupling's own
+// parks from declared waits; a worker-authored reason beginning with
+// the platform phrasing (worker-visible on board_health/reads — the
+// collision needs imitation, not an adversary) would be resumed away
+// on the first quiet-registry sweep, resurrecting the #2203 defect
+// through one forgeable key. The verb refuses it: the discriminator
+// stays single-key and unforgeable.
+func (s *BoardSuite) TestPin_2203E_DeclaredReasonCannotCarryTheCouplingPrefix() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "2203-prefix-reserved", nil, false)
+
+	c := s.claimOrFail(ws)
+	forged := "worker session holds an unanswered ask — honest prose, wrong prefix"
+	_, err := s.svc.DeclareWait(context.Background(), s.agent(c.Assignee, c.ClaimToken),
+		"", c.ShortID, board.WaitOnUser, forged, "", "")
+	s.Require().Error(err)
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardInput, guard.Code)
+	s.False(s.rawTask(task.ID).PendingInput, "the refused declaration wrote nothing")
+	won, wr := s.waitState(task.ID)
+	s.Empty(won)
+	s.Empty(wr)
+
+	// The same reservation on the event-wait class (the validation is
+	// shared; the reason rides the row there too).
+	_, err = s.svc.DeclareWait(context.Background(), s.agent(c.Assignee, c.ClaimToken),
+		"", c.ShortID, board.WaitOnEvent, forged, "pr_merged(2083)", "")
+	s.Require().Error(err)
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardInput, guard.Code)
+
+	// The worker's OWN prose still passes (the reservation is the
+	// prefix, not the verb).
+	_, err = s.svc.DeclareWait(context.Background(), s.agent(c.Assignee, c.ClaimToken),
+		"", c.ShortID, board.WaitOnUser, "owner decision: the runtime-bump scope", "", "")
+	s.Require().NoError(err)
+	s.parkedPin(task.ID, board.StageInProgress, board.PendingOriginWorker)
+}
+
+// PIN 2203-F (review round 1 — the F2 escalation arm's narrowed
+// predicate, driven): an ask-budget-exhausted DECLARED wait is never
+// ask-loop-escalated — the escalation, like the resume, is the
+// coupling's to write only over its own parks; a declared wait is an
+// owner question already. The contrast leg (the coupling's own park,
+// same exhausted budget) still escalates — the F2 arm itself is
+// unchanged.
+func (s *BoardSuite) TestPin_2203F_ExhaustedBudgetDeclaredWaitNotAskLoopEscalated() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "2203-budget-declared-sits", nil, false)
+	ctrl := s.seedTask(e, "2203-budget-coupling-escalates", nil, false)
+
+	c := s.claimOrFail(ws)
+	c2 := s.claimOrFail(ws)
+	s.Require().Equal(task.ID, c.TaskID)
+	s.Require().Equal(ctrl.ID, c2.TaskID)
+
+	// The declared wait.
+	_, err := s.svc.DeclareWait(context.Background(), s.agent(c.Assignee, c.ClaimToken),
+		"", c.ShortID, board.WaitOnUser, "owner decision: cut scope", "", "")
+	s.Require().NoError(err)
+
+	// The control: the coupling's OWN park (asks live → auto-stage with
+	// the composed, prefixed reason).
+	s.pending.set(c2.Assignee, true)
+	s.sweep()
+	s.parkedPin(ctrl.ID, board.StageInProgress, board.PendingOriginWorker)
+
+	// The budget exhausts for BOTH assignees' workspace (one source,
+	// both consults), and the asks resolve (quiet registry).
+	recon := s.pinRecon(&fakeLiveness{}, func(context.Context, string, board.NudgePayload) error { return nil })
+	recon.SetAskEpisodeSource(func(context.Context, string, string) (int, bool) { return 99, true })
+	s.pending.set(c2.Assignee, false)
+	s.sweepFull(recon)
+
+	// The declared wait: SITS — never the coupling's to escalate.
+	s.Equal(0, s.countEventsFor("ask_loop_escalation", task.ID), "a declared wait is never ask-loop-escalated")
+	row := s.parkedPin(task.ID, board.StageInProgress, board.PendingOriginWorker)
+	won, wr := s.waitState(task.ID)
+	s.Equal(board.WaitOnUser, won)
+	s.Equal("owner decision: cut scope", wr)
+	s.Require().NotNil(row.ClaimToken)
+	s.Equal(c.ClaimToken, *row.ClaimToken, "the owner question holds the claim")
+
+	// The control: the F2 arm still escalates the coupling's own park.
+	s.Equal(1, s.countEventsFor("ask_loop_escalation", ctrl.ID), "the coupling's own park still escalates at the exhausted budget")
+	s.parkedPin(ctrl.ID, board.StageInProgress, board.PendingOriginAskLoop)
+}

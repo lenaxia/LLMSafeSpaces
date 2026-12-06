@@ -169,12 +169,55 @@ order — nothing here runs before the fix deploys:
    (owner go/no-go recorded in the evidence dir); the current record stands
    at NO-GO/HOLD. Nothing deletes before a GO.
 
+## Review round r1 — the discriminator is reserved at the verb (CLOSED)
+
+The AI review (CHANGES_REQUESTED at head `c473f4f86`) found one finding,
+the robustness gap that survives adversarial review: the resume guard's
+discriminator — `wait_reason LIKE 'worker session holds%'` — was
+FORGEABLE worker prose. `validateWaitReason` ran only the length cap +
+placeholder scan, so a declared `board_wait{waitOn=user}` reason
+beginning with the composer's phrasing passed verbatim, and the first
+quiet-registry sweep would have treated that DECLARED wait as a
+coupling park: flag cleared, dress destroyed, lease re-armed — the
+#2203 defect class resurrected through one imitable prefix. The
+composer's dress is worker-visible (stored on the row, served by
+board_health/reads), so the collision required no adversary — only an
+LLM echoing observed platform phrasing. (The review also noted a
+sibling fix attempt on the issue thread had designed exactly this
+reservation — "DeclareWait refuses a declared reason carrying the
+platform prefix" — that attempt's push failed and no branch/PR exists;
+the idea is right regardless of its origin.)
+
+**The fix** (`pkg/board/wait.go`): `validateWaitReason` refuses a
+reason carrying `pendingWaitReasonPrefix` — the reserved-namespace
+discipline. The verb is the only writer that could forge the key; with
+it refused, the prefix stays the SINGLE key telling the coupling's own
+parks from declared waits, unforgeable at rest.
+
+**Pins**: 2203-E (`TestPin_2203_DeclaredReasonCannotCarryTheCouplingPrefix`)
+— a declared reason beginning with the platform prefix refuses at the
+verb edge (GuardInput, no row change, no dress) for BOTH wait classes
+(the event-wait's reason rides the row too); the worker's own reworded
+prose passes. 2203-F
+(`TestPin_2203_ExhaustedBudgetDeclaredWaitNotAskLoopEscalated`) — the
+review's second ask: a declared wait on an EXHAUSTED ask-episode budget
+(the resume-side F2 arm's reach, previously un-pinned) is never
+ask-loop-escalated out of its wait — the row sits with its claim and
+dress; the control leg (the coupling's OWN park, composed prefix) still
+escalates — the F2 arm intact over its own parks.
+
+Full battery re-verified on the round-1 tree: build/vet/fmt-check
+clean; the FULL pkg/board integration suite green (79.8s).
+
 ## Files
 
 - `pkg/board/reconciler.go` — the four write guards (resume half + F2
   escalate predicate, wedge verdict belt, nudge stamp, failed-nudge
   reclaim).
-- `pkg/board/wait_freeze_2203_test.go` (NEW) — the four born-red pins.
+- `pkg/board/wait.go` — review round 1: the composer's prefix is a
+  reserved namespace; `validateWaitReason` refuses a declared reason
+  carrying it.
+- `pkg/board/wait_freeze_2203_test.go` (NEW) — the six born-red pins.
 - `CHANGELOG.md` — the [Unreleased] entry.
 - `COORDINATE.md` — this lane's row.
 - This worklog.

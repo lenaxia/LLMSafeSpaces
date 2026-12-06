@@ -72,6 +72,33 @@ when the asks resolve (2203-C, the #2127 contract).
 Full battery: `go build ./...`, `go vet ./...`, `make fmt-check` clean;
 the FULL pkg/board integration suite green (99.587s).
 
+## Review round r1 (CLOSED) — the discriminator is reserved at the verb
+
+The AI review (CHANGES_REQUESTED at head `c473f4f86`, round 0) found the
+one gap that survives adversarial review: the resume guard's prefix
+discriminator was FORGEABLE — `validateWaitReason` accepted a declared
+reason beginning with the composer's phrasing (`worker session holds…`,
+worker-visible on board_health/reads), and the first quiet-registry
+sweep would have treated that declared wait as a coupling park and
+destroyed it — the #2203 defect class resurrected through one imitable
+prose prefix (no adversary required, only an LLM echoing observed
+platform phrasing).
+
+Fix: `DeclareWait`/`validateWaitReason` refuses a reason carrying the
+platform prefix — the reserved-namespace discipline; the discriminator
+stays single-key and unforgeable at the only writer that could forge
+it. Pins added: 2203-E (the refusal, both wait classes, the reworded
+reason passing) and 2203-F (the F2 ask-loop escalation arm's narrowed
+predicate — a declared wait on an exhausted ask-episode budget is
+never escalated out of its wait; the coupling's own park still is).
+Full suite re-verified green on the r1 tree (79.818s).
+
+(A sibling fix attempt on the issue thread — branch
+`opencode/issue2203-20261206223807` — never landed: its push failed
+("could not read Username", the run's own error comment); this PR's
+round-1 hardening adopts its recorded design choice, the prefix
+reservation at the verb.)
+
 ## Phase 2 readiness (the re-soak — recorded here, executed post-deploy)
 
 - **Activation method: FORCE ROLL** — the owner's directive, recorded at
