@@ -46,6 +46,8 @@ var sessionStateMetrics = struct {
 	permissionAsksDenied   prometheus.Counter
 	boardTurnEndsPublished prometheus.Counter
 	boardTurnEndProbeFails prometheus.Counter
+	ledgerCompactRows      prometheus.Counter
+	ledgerCompactFails     prometheus.Counter
 }{
 	seqStall: promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "llmsafespaces_seq_stall_seconds",
@@ -133,6 +135,14 @@ var sessionStateMetrics = struct {
 	boardTurnEndProbeFails: promauto.NewCounter(prometheus.CounterOpts{
 		Name: "llmsafespaces_board_turn_end_probe_failures_total",
 		Help: "Contained board turn-end probe failures (#2061/#2064): seam panics contained at the emission site — a non-zero rate means the emission path is degraded, never that a harness turn was disturbed (R4).",
+	}),
+	ledgerCompactRows: promauto.NewCounter(prometheus.CounterOpts{
+		Name: "llmsafespaces_ledger_compact_rows_total",
+		Help: "Terminal delivery-ledger rows dropped by the #2194 compaction sweep (turn-ended/failed past retention — the WAL's boot-replay bound doing its work).",
+	}),
+	ledgerCompactFails: promauto.NewCounter(prometheus.CounterOpts{
+		Name: "llmsafespaces_ledger_compact_failures_total",
+		Help: "Failed delivery-ledger compaction rewrites (#2194): the WAL is untouched and the sweep retries next pass — a sustained non-zero rate is PVC degradation.",
 	}),
 }
 
@@ -440,13 +450,16 @@ func recordSessionStateMetrics(workspaceID string, a *sessionstate.Authority) {
 }
 
 // runSessionStateWatchdog drives the ledger convergence pass + stall
-// detector + gauge refresh: one pass per interval (production:
-// sessionstate.ReconcileCadence — half the 30s lease-convergence bound, so
-// one missed tick still converges inside L4/L5; tests shrink it). Wake
-// failures increment the counter per errored attempt (the escalation
-// signal). The reconcile pass is store-evidence-driven (#1311): stranded
-// rows sweep, BUSY re-derives from harness truth, evidence failures are
-// visible and never authoritative.
+// detector + WAL compaction + gauge refresh: one pass per interval
+// (production: sessionstate.ReconcileCadence — half the 30s
+// lease-convergence bound, so one missed tick still converges inside
+// L4/L5; tests shrink it). Wake failures increment the counter per
+// errored attempt (the escalation signal). The reconcile pass is
+// store-evidence-driven (#1311): stranded rows sweep, BUSY re-derives
+// from harness truth, evidence failures are visible and never
+// authoritative. The compaction leg is #2194's sweep — its OWN cadence
+// (daily evaluation + the row-floor arm), evaluated on this tick; the
+// rewrite runs only when a terminal row is past retention.
 func runSessionStateWatchdog(ctx context.Context, workspaceID string, a *sessionstate.Authority, every time.Duration) {
 	if a == nil {
 		return
@@ -487,6 +500,22 @@ func runSessionStateWatchdog(ctx context.Context, workspaceID string, a *session
 			if stats.Stalled > 0 {
 				log.Warn("agentd: sessionstate stall — admitted row crossed the promotion deadline (wake fired)",
 					zap.Int("stalled", stats.Stalled), zap.Int("wakeFailures", stats.WakeFailures))
+			}
+			// #2194: the delivery-WAL compaction sweep, riding this loop
+			// (no new process): due daily or at the row floor, it drops
+			// terminal rows past retention — the WAL holds in-flight +
+			// in-retention rows, so boot replay stays bounded for the
+			// pod's lifetime.
+			cs := a.DeliveryCompactSweep(time.Now())
+			if cs.Err != nil {
+				sessionStateMetrics.ledgerCompactFails.Add(1)
+				log.Warn("agentd: sessionstate ledger compaction — rewrite failed (WAL untouched, retrying next pass)",
+					zap.Error(cs.Err))
+			}
+			if cs.Swept {
+				sessionStateMetrics.ledgerCompactRows.Add(float64(cs.Dropped))
+				log.Info("agentd: sessionstate ledger compaction — dropped terminal rows past retention",
+					zap.Int("dropped", cs.Dropped))
 			}
 			recordSessionStateMetrics(workspaceID, a)
 			// End-of-pass stamp: the Help contract says last COMPLETED

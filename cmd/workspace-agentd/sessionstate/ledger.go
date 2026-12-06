@@ -640,6 +640,31 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 	return nil
 }
 
+// rowCount is the WAL's current row count — the compaction row-floor's
+// denominator (O(1): the in-memory map is the replayed truth).
+func (l *deliveryLedger) rowCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.rows)
+}
+
+// compactable reports how many terminal rows a compact(retentionCutoff)
+// called NOW would drop — the sweep's due probe, so the rewrite (and its
+// I/O) only runs when there is work. Same predicate as compact()'s drop
+// arm; states never move backwards out of terminal, so the count cannot
+// overstate what the immediately-following compact() drops.
+func (l *deliveryLedger) compactable(retentionCutoff time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var n int
+	for _, rec := range l.rows {
+		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
+			n++
+		}
+	}
+	return n
+}
+
 func (l *deliveryLedger) close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
