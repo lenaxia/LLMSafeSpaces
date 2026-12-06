@@ -13,6 +13,7 @@ package board
 // case names its matrix row.
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -180,6 +181,45 @@ func TestV3Decide_Row2_F4_ToolAnswerRenewsOrEscalates_NeverWedges(t *testing.T) 
 	d = decideV3(mkV3Facts(v, row), true)
 	if d.kind != v3DecideEscalate || d.origin != PendingOriginStuckTurn {
 		t.Fatalf("F4 at cap: a tool-answered sentinel at the strike cap escalates stuck_turn, got %+v", d)
+	}
+}
+
+// TestV3Decide_F4_NilProgressReasonIsSane — the F4 escalation's dress
+// when the victim carries NO progress clock (last_progress_at NULL —
+// the victims scan's documented nil-default posture). Pre-fix the
+// zero-time deref rendered now.Sub(zero) ≈ 2562047h47m16s (a
+// ~17,000-year "advance" age) into the owner's wait_reason; the nil
+// leg must name the ABSENT clock and never a garbage duration.
+func TestV3Decide_F4_NilProgressReasonIsSane(t *testing.T) {
+	v := mkV3Victim()
+	v.nudgeID = "n1"
+	anchor := int64(7)
+	v.nudgeReactionSeq = &anchor
+	v.lastProgress = nil
+	v.progressLapsed = true                                           // the scan's own predicate lapses a NULL clock
+	row := mkV3Row(PresenceStateIdle, time.Minute, time.Minute, 0, 9) // reaction_seq moved: a real tool call
+
+	d := decideV3(mkV3Facts(v, row), false)
+	if d.kind != v3DecideEscalate || d.origin != PendingOriginStuckTurn {
+		t.Fatalf("F4 nil-progress: a tool-answered lapsed sentinel still escalates stuck_turn, got %+v", d)
+	}
+	if !strings.Contains(d.reason, "no progress clock") {
+		t.Fatalf("the nil-progress dress names the absent clock, got %q", d.reason)
+	}
+	if strings.Contains(d.reason, "2562047") || strings.Contains(d.reason, "47m16") {
+		t.Fatalf("the nil-progress dress must not render the zero-time garbage duration, got %q", d.reason)
+	}
+	if !strings.Contains(d.reason, "1h30m0s") {
+		t.Fatalf("the dress still names the lapse bound, got %q", d.reason)
+	}
+
+	// The clocked shape stays byte-identical (the duration renders).
+	clocked := v
+	stale := v3TestNow().Add(-2 * time.Hour)
+	clocked.lastProgress = &stale
+	d = decideV3(mkV3Facts(clocked, row), false)
+	if !strings.Contains(d.reason, "2h0m0s") {
+		t.Fatalf("the clocked dress still renders the measured age, got %q", d.reason)
 	}
 }
 
