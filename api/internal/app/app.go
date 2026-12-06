@@ -1354,14 +1354,15 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if fsAuditHandler != nil {
 			fsAuditHandler.SetPasswordGetter(pwGetter)
 		}
-		// US-65.6: wire the status checker factory so agent_reload.go
-		// doesn't import pkg/agent/opencode.
-		agentReloadHandler.SetStatusCheckerFactory(func(podIP, password string) handlers.SessionStatusChecker {
-			return agentoc.NewClient("http://"+podIP, password, log.ZapLogger())
-		})
-		bulkReloadHandler.SetStatusCheckerFactory(func(podIP, password string) handlers.SessionStatusChecker {
-			return agentoc.NewClient("http://"+podIP, password, log.ZapLogger())
-		})
+		// US-65.6 / #2174: wire the HARNESS-KEYED status checker factory —
+		// the ONE selection point (status_checker_factory.go) so
+		// agent_reload.go imports no concrete agent package:
+		// opencode/"" → the /session/status client, pi → the bridge's
+		// /v1/pi/status client. Both drain legs receive the workspace's
+		// bound harness at call time.
+		statusCheckerFactory := newHarnessStatusCheckerFactory(log)
+		agentReloadHandler.SetStatusCheckerFactory(statusCheckerFactory)
+		bulkReloadHandler.SetStatusCheckerFactory(statusCheckerFactory)
 		// US-29.5: construct ModelsHandler with AgentClient now that
 		// the password getter is available.
 		if modelsHandler != nil {

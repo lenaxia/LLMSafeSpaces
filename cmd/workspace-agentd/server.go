@@ -653,7 +653,12 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 		batchPath:   bootstrapSecretsOutFromEnv(),
 	}))
 
-	userMux.HandleFunc("/v1/agent/reload", agentReloadHandler(log, deps.password, deps.controlPlanePassword))
+	// #2174: the harness name routes the reload arm — deps.harnessName
+	// is "pi" only on a pi sidecar (sidecar_mode.go:222; pi is
+	// sidecar-only, controller harness_delivery.go), "" everywhere
+	// else, so the opencode arm stays byte-identical on every
+	// non-pi wiring.
+	userMux.HandleFunc("/v1/agent/reload", agentReloadHandler(log, deps.harnessName, deps.password, deps.controlPlanePassword))
 
 	// Live browser timezone: the API pushes the user's IANA zone here on
 	// browser (re)connect; get_datetime renders user-local time from it.
