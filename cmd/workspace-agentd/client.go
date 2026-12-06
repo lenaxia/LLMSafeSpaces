@@ -78,6 +78,35 @@ func (c *OpenCodeClient) ResumeTurn(ctx context.Context, sessionID, text string)
 	return nil
 }
 
+// PatchSessionPart writes a part's terminal state through the harness's
+// own part-update API (PATCH /session/:sid/message/:mid/part/:pid —
+// operationId part.update). This is #2151 lane 7's store-side settle:
+// the write persists the part row AND publishes the part-updated event,
+// so every store reader and live subscriber sees the terminal state.
+// The body is the harness's Part wire shape; the caller (the zombie
+// sweep) builds it from a fresh read.
+func (c *OpenCodeClient) PatchSessionPart(ctx context.Context, sessionID, messageID, partID string, body []byte) error {
+	url := getAgentAddr() + "/session/" + sessionID + "/message/" + messageID + "/part/" + partID
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("PATCH /session/%s/message/%s/part/%s returned %d: %s",
+			sessionID, messageID, partID, resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
 // decodeStrict decodes exactly ONE JSON value and requires the stream
 // to end there. A plain Decode silently accepts trailing bytes — the
 // leg-10 wire-drift class (#1308: drifted or proxy-corrupted bytes
