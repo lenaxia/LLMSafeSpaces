@@ -71,6 +71,17 @@ type SeamBridgeClient struct {
 // Compile-time arm assertion: signature drift breaks HERE.
 var _ agent.SeamClient = (*SeamBridgeClient)(nil)
 
+// Compile-time observability assertion (#2192 Am. 10): the arm names
+// itself for the statusz seam-routing block's mcp:seam-routed leg.
+var _ agent.SeamArmReporter = (*SeamBridgeClient)(nil)
+
+// SeamArm reports this client's harness arm — the pi arm (the #2192
+// mcp:seam-routed leg type-asserts it off the client the ONE
+// selection point constructed; read-only, no I/O).
+func (c *SeamBridgeClient) SeamArm() string {
+	return string(agent.AgentTypePi)
+}
+
 // SeamClientOption tunes the loopback seam client at construction.
 type SeamClientOption func(*SeamBridgeClient)
 

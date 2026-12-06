@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -52,7 +53,57 @@ import (
 // secret by design). extraAuth carries additional ACCEPTED credentials
 // (the agentdPassword in sidecar mode; D6.1 mixed-generation window).
 // #848's gate stays; the credential SET widened.
+// The reload seam's two arms, named for the statusz seam-routing block
+// (#2192, epic #2164 Am. 10). reloadArmFor is the ONE arm-selection
+// point: the handler's dispatch and the statusz reload:harness-aware
+// leg both route through it — the leg compares the arm the LIVE route
+// actually wired (recordReloadSeamArm, below) against the arm this
+// pod's reported harness selects, so a hardcoded or missing key at
+// either site flips the leg, never a silent wrong-shape probe.
+const (
+	reloadArmPi       = "pi:spawn-bounded-no-dispose"
+	reloadArmOpencode = "opencode:instance-dispose"
+)
+
+// reloadArmFor names the reload arm a harness key selects. "" (the
+// mixed-fleet opencode encoding) and every non-pi value select the
+// opencode arm — the pre-#2174 behavior for every non-pi wiring.
+func reloadArmFor(harness string) string {
+	if agent.AgentType(harness) == agent.AgentTypePi {
+		return reloadArmPi
+	}
+	return reloadArmOpencode
+}
+
+// reloadSeamMu + reloadSeamArm carry the arm the /v1/agent/reload route
+// ACTUALLY wired (recorded at handler construction, read per statusz
+// render) — the seamPiBusyStatuses precedent: package-scoped wiring
+// fact, mutex-guarded, "" until the route is wired.
+var (
+	reloadSeamMu  sync.RWMutex
+	reloadSeamArm string
+)
+
+// recordReloadSeamArm records the reload seam's wired arm.
+func recordReloadSeamArm(arm string) {
+	reloadSeamMu.Lock()
+	defer reloadSeamMu.Unlock()
+	reloadSeamArm = arm
+}
+
+// reloadSeamArmNow reads the wired arm; "" = the route never wired (a
+// reload-seam regression the statusz leg reports, never hides).
+func reloadSeamArmNow() string {
+	reloadSeamMu.RLock()
+	defer reloadSeamMu.RUnlock()
+	return reloadSeamArm
+}
+
 func agentReloadHandler(log *zap.Logger, harness string, workspacePassword string, extraAuth ...string) http.HandlerFunc {
+	// The arm is resolved ONCE at construction and recorded for the
+	// statusz seam-routing block — the leg sees what the route serves.
+	arm := reloadArmFor(harness)
+	recordReloadSeamArm(arm)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !checkBasicAuthAny(r, append([]string{workspacePassword}, extraAuth...)...) {
 			rejectUnauthorized(w)
@@ -64,7 +115,7 @@ func agentReloadHandler(log *zap.Logger, harness string, workspacePassword strin
 			return
 		}
 
-		if agent.AgentType(harness) == agent.AgentTypePi {
+		if arm == reloadArmPi {
 			// Pi reload semantics: the credential delivery is the
 			// ConfigWriter apply that already ran on the resync; children
 			// read config at spawn. No instance dispose exists on pi —

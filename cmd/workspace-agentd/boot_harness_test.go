@@ -416,7 +416,7 @@ func TestPiStatusz_ConfigLandedBlock(t *testing.T) {
 	}
 	h := buildPiStatuszHandler(deps, func() *agentd.ConfigLandedReport {
 		return configLandedReport(w, "pi")
-	})
+	}, nil)
 
 	rec := httptest.NewRecorder()
 	h(rec, httptest.NewRequest(http.MethodGet, "/v1/statusz", nil))
@@ -488,7 +488,7 @@ func TestStatuszOpencode_ConfigLandedBlock(t *testing.T) {
 
 	handler := buildStatuszHandler(client, cache, tracker, nil, newMemoryPressureMonitor(),
 		time.Now(), "", defaultSysMetrics(), nil, nil, nil, nil,
-		func() *agentd.ConfigLandedReport { return configLandedReport(w, "opencode") })
+		func() *agentd.ConfigLandedReport { return configLandedReport(w, "opencode") }, nil)
 
 	rec := httptest.NewRecorder()
 	handler(rec, httptest.NewRequest(http.MethodGet, "/v1/statusz", nil))

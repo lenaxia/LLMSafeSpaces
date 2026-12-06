@@ -211,6 +211,7 @@ func buildStatuszHandler(
 	relaySnapshot func() *agentd.RelayHealth,
 	supervisorSnapshot func() *agentd.SupervisorStatus,
 	configLanded func() *agentd.ConfigLandedReport,
+	seamRouting func() *agentd.SeamRoutingReport,
 ) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -367,6 +368,12 @@ func buildStatuszHandler(
 		// (pre-#2167 call shapes, tests).
 		if configLanded != nil {
 			resp.ConfigLanded = configLanded()
+		}
+		// #2192 (epic #2164 Am. 10): the seam-routing block — one leg
+		// per epic seam (nil keeps the field absent for pre-#2192 call
+		// shapes, tests).
+		if seamRouting != nil {
+			resp.SeamRouting = seamRouting()
 		}
 		_ = json.NewEncoder(w).Encode(resp)
 	})
@@ -792,11 +799,18 @@ func wireHTTPServers(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDep
 	configLanded := func() *agentd.ConfigLandedReport {
 		return configLandedReport(deps.agentConfigWriter, deps.agentTypeName())
 	}
+	// #2192 (epic #2164 Am. 10): both branches carry the seam-routing
+	// block — one leg per epic seam, each derived at its seam's own
+	// selection point (seam_routing.go), the born-red pi-chat e2e's
+	// gate.
+	seamRouting := func() *agentd.SeamRoutingReport {
+		return buildSeamRoutingReport(deps, configLanded())
+	}
 	var statuszHandler http.HandlerFunc
 	if deps.harnessStatus != nil {
-		statuszHandler = buildPiStatuszHandler(deps, configLanded)
+		statuszHandler = buildPiStatuszHandler(deps, configLanded, seamRouting)
 	} else {
-		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded)
+		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting)
 	}
 	adminMux.Handle("/v1/statusz", requireBearerToken(adminToken, statuszHandler))
 
