@@ -144,9 +144,9 @@ func TestPin_2130A_ProductionSourceAnswersNoRenewalFacts(t *testing.T) {
 	// observation-gap the old baseline bought with SQL time, so the
 	// refresh comparison below has its margin.
 	silentTurnFrames(hub, ws, raw)
+	time.Sleep(25 * time.Millisecond)
 	quietBefore, okBefore := hub.QuietFor(raw)
 	require.True(t, okBefore, "the worker index holds the frame-stamped clock")
-	time.Sleep(25 * time.Millisecond)
 
 	// The silent turn: every frame it emits, then the count bumps the
 	// platform's own delivery and the assistant message landing write.
