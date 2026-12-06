@@ -235,6 +235,52 @@ func piAuthEntriesForAt(t *testing.T, fixture, sid, userText, assistantText stri
 	piFakeWriteFile(filepath.Join(fixture, "entries"), sid+".entries.json", body)
 }
 
+// piAuthAgeUserEntries rewinds the fake's prompt-written user entries
+// (id prefix "fp") by age — the honest "prior turn age" control: a
+// sequential repeat arrives after the prior turn completed, so its
+// entry's timestamp sits past the oracle's window. The planted
+// (eu_/ea_) entries keep their stamps.
+func piAuthAgeUserEntries(t *testing.T, fixture, sid string, age time.Duration) {
+	t.Helper()
+	path := filepath.Join(fixture, "entries", sid+".entries.json")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var doc struct {
+		Entries []json.RawMessage `json:"entries"`
+		LeafID  *string           `json:"leafId"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	stamp := time.Now().UTC().Add(-age).Format(time.RFC3339Nano)
+	for i, e := range doc.Entries {
+		var probe struct {
+			ID        string          `json:"id"`
+			Timestamp string          `json:"timestamp"`
+			Message   json.RawMessage `json:"message"`
+		}
+		if json.Unmarshal(e, &probe) != nil || !strings.HasPrefix(probe.ID, "fp") {
+			continue
+		}
+		var role struct {
+			Role string `json:"role"`
+		}
+		_ = json.Unmarshal(probe.Message, &role)
+		if role.Role != "user" {
+			continue
+		}
+		var entry map[string]any
+		if json.Unmarshal(e, &entry) != nil {
+			continue
+		}
+		entry["timestamp"] = stamp
+		out, err := json.Marshal(entry)
+		require.NoError(t, err)
+		doc.Entries[i] = out
+	}
+	out, err := json.Marshal(&doc)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, append(out, '\n'), 0o644))
+}
+
 // piAuthSessionFile plants one persisted session row (the dir scan's
 // truth — the listing, the store reader's list, the pump's discovery).
 func piAuthSessionFile(t *testing.T, fixture, sid string) {
@@ -979,10 +1025,17 @@ func TestPiDeliverDuplicateTextNewEntryPromptsSecondTurn(t *testing.T) {
 		return st != "LEDGER_STATE_LEDGERED"
 	}, 30*time.Second, 200*time.Millisecond, "entry A admits")
 
+	// The production cadence: A's turn ran to completion (the fake
+	// persisted its "Hi" user entry at the prompt) and settled; the
+	// repeat arrives after it — age A's entry past the oracle's
+	// window (the reachable sequential shape; the outbox's per-session
+	// delivery lock serializes A before B ever posts).
+	piAuthAgeUserEntries(t, fixture, sid, 30*time.Second)
+
 	// Entry B: the SAME text, a distinct (newer) outbox entry. Its
-	// idempotence window starts at ITS ledger stamp — A's user entry
-	// (however the transcript grows) is an OLDER delivery's write and
-	// must NOT absorb B: B prompts.
+	// idempotence window starts at ITS entry's first ledger stamp —
+	// A's user entry is an OLDER delivery's write and must NOT absorb
+	// B: B prompts.
 	code, state = piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-dup-b", 1)
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)

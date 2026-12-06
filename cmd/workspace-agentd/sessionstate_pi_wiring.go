@@ -394,17 +394,19 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	}
 	_ = messageID // the ledger's keyed-dedupe id: pi has no keyed upsert (text-scan is the oracle)
 	text = withDiskNotice(text)
-	// Idempotence pre-check: a prior attempt of THIS row that already
-	// landed the user message (ctx expiry mid-turn, agentd death
-	// between prompt and markAdmitted) resolves here — the retry
-	// ladder cannot manufacture a second turn for the same entry. The
-	// oracle is WINDOWED by the row's ledger stamp (the VerifyDelivery
-	// discipline): a user entry persisted BEFORE this row was ledgered
-	// is an OLDER delivery's transcript (identical text included — a
-	// user's repeated "Hi" is a second message, not a re-drive) and
-	// does NOT dedupe this admission. A windowless scan would
-	// silently acknowledge-and-drain the second message without pi
-	// ever prompting (the review's pi-text-scan-oracle finding).
+	// Idempotence pre-check, windowed by the ENTRY's first ledger
+	// stamp (Admitter.since): THIS entry's own prior attempt that
+	// already landed the user message (ctx expiry mid-turn, agentd
+	// death between prompt and markAdmitted) resolves here — the retry
+	// ladder cannot manufacture a second turn for the same entry. An
+	// OLDER delivery's same-text write falls before the floor and
+	// misses: a legitimately repeated message prompts its own turn.
+	// The residual exposure is the seconds-scale skew (a repeat
+	// delivered within piAdmitOracleSkew of the prior same-text
+	// turn's completion) — bounded, pod-local-clock-shaped, and the
+	// honest cost of the crash-window guarantee (the outbox's
+	// per-session delivery lock serializes everything coarser out of
+	// existence; a windowless scan would silently drop every repeat).
 	if id := piNewestUserEntryForText(ctx, a.seam.adapter, sessionID, text, since); id != "" {
 		return id, nil
 	}
@@ -445,11 +447,13 @@ func piNewestUserEntryForText(ctx context.Context, a *pi.Adapter, sessionID, tex
 	return ""
 }
 
-// piAdmitOracleSkew is the text-scan oracle's clock-skew widening —
-// the VerifyDelivery scan's own bound (sessionfile.go verifyClockSkew):
-// entry timestamps are wall clocks; the floor must not miss this row's
-// own prior write because the pod and the file disagreed by seconds.
-const piAdmitOracleSkew = 2 * time.Minute
+// piAdmitOracleSkew is the text-scan window's clock-skew bound:
+// agentd's ledger clock (the sidecar) and pi's entry timestamps (the
+// main container) share one kernel clock, so seconds cover it — NOT
+// VerifyDelivery's 2-minute API↔pod bound (a different clock plane;
+// riding it here re-opened the r2 silent-loss window for every fast
+// same-text repeat).
+const piAdmitOracleSkew = 5 * time.Second
 
 // piModelRefFromString splits the ledger's "provider/id" model ref
 // (empty provider → bare id — pi's set_model needs both fields, so a

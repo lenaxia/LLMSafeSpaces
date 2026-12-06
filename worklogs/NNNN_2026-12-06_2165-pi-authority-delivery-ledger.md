@@ -182,3 +182,33 @@ The reviewer also confirmed the core fix sound ("the authority mounting over the
 bridge with the inherited ledger machinery and the four amendments wired — remains
 sound") and classified the Trivy red as a pre-existing frontend lockfile CVE (path
 untouched by this Go-only diff).
+
+## Review round 2 (CHANGES_REQUESTED, narrowed) — remediated
+
+Two merge-gating findings; both remediated at the r2 head:
+
+1. **pi-text-scan-oracle (still-open, narrowed)** — the r1 window anchored on the
+   ATTEMPT row's Deliver-arrival stamp widened backward 2m: a same-text repeat
+   delivered within that window absorbed onto the prior entry (silent loss at the
+   common chat cadence). Fix: the floor is now ENTRY-scoped — `deliveryLedger.
+   entrySince(entryID)`, the entry's FIRST ledger stamp (every attempt's own write
+   lands after it; an older delivery's write lands before it), with a seconds-scale
+   skew (`piAdmitOracleSkew` 5s — agentd's sidecar ledger clock and pi's main-
+   container entry timestamps share one kernel clock; the 2m API-plane skew was the
+   wrong plane's constant). The driver passes the entry-scoped stamp through the
+   Admitter seam (the attempt row's stamp as fallback when no row is found).
+2. **pi-dup-text-pin-vacuous (test-integrity)** — the duplicate-text pin was born-
+   GREEN: the fake's prompt handler never wrote the delivered text into the
+   get_entries surface, so the pre-check missed regardless of windowing. Fix: the
+   fake persists the prompt's text as a NOW-stamped user entry (real-pi's "the run
+   starts by persisting the user entry" shape — `piFakePersistUserEntry`), and the
+   pin ages the prior entry past the window (`piAuthAgeUserEntries`, the reachable
+   sequential cadence — the outbox's per-session delivery lock serializes A before
+   B posts). MUTATION-VERIFIED at this head: reverting `piNewestUserEntryForText`
+   to the windowless scan redds BOTH `TestPiDeliverDuplicateTextNewEntryPromptsSecondTurn`
+   (1 prompt, not 2) and `TestPiAdmitterWindowIdempotenceReDrive` — the Deliver-path
+   window is pinned.
+
+The reviewer's FIXED verdicts carried forward: the no-attach pump
+(?attach=0 + the pump's own SSE client — `TestPiEventPumpDoesNotSpawnIdleChildren`)
+and both comment-truth fixes.

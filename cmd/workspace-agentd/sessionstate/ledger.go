@@ -660,14 +660,16 @@ func logger() *zap.Logger { return ledgerLogger }
 // exchange instead of appending (G1-verified on opencode 1.18.15).
 // Returns the harness's response message ID for promotion correlation.
 //
-// since is the delivery row's ledger stamp (the moment THIS (entryID,
-// attempt) row entered the WAL — the driver passes it): dialects whose
+// since is the ENTRY's first ledger stamp — the moment THIS entry's
+// (attempt 1) row entered the WAL (the driver passes it; the current
+// attempt row's stamp when the first is unavailable): dialects whose
 // harness carries no client-keyed upsert (pi) use it to window their
-// text-scan idempotence oracle (the VerifyDelivery discipline — a hit
-// OUTSIDE the window is an older delivery's entry, not this row's
-// re-drive; a windowless scan silently drops legitimately repeated
-// message text, the review's pi-text-scan-oracle finding). Keyed
-// dialects (opencode) may ignore it.
+// text-scan idempotence oracle (the VerifyDelivery discipline). The
+// entry-scoped floor separates the two write classes exactly: this
+// entry's OWN writes land after its first Deliver (a crash-window
+// re-drive finds them — idempotent), while an OLDER delivery's
+// same-text writes land before it (a legitimately repeated message —
+// its own turn). Keyed dialects (opencode) may ignore it.
 type Admitter interface {
 	Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error)
 }
@@ -679,6 +681,25 @@ type Admitter interface {
 // user message per entry for the entry's lifetime).
 func harnessMessageID(entryID string) string {
 	return "msg_" + entryID
+}
+
+// entrySince returns the entry's FIRST ledger stamp (the earliest
+// row across attempts — the first write is always LEDGERED). Zero
+// when no row exists (the caller falls back to the attempt row's
+// stamp). a.mu NOT held by callers; takes l.mu.
+func (l *deliveryLedger) entrySince(entryID string) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var first time.Time
+	for _, rec := range l.rows {
+		if rec.EntryID != entryID {
+			continue
+		}
+		if first.IsZero() || rec.UpdatedAt.Before(first) {
+			first = rec.UpdatedAt
+		}
+	}
+	return first
 }
 
 // storeEvidenceTimeout bounds the pre-POST evidence check: a hung store
@@ -812,13 +833,17 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 			return true
 		}
 	}
-	// The idempotence window's anchor: the row's OWN ledger stamp —
-	// this attempt's re-drive sees the prior attempt's user entry
-	// (ledgered-before-prompted, in-window); a DIFFERENT entry with the
-	// same text sees it outside (its own row is newer) and prompts.
-	since := time.Time{}
-	if rec, ok := d.ledger.status(entryID, attempt); ok {
-		since = rec.UpdatedAt
+	// The idempotence window's anchor: the ENTRY's first ledger stamp
+	// (review r2: the attempt row's own stamp widens backward with
+	// every re-arm — a fast same-text repeat absorbed onto the prior
+	// entry and was silently dropped). The entry-scoped floor puts
+	// this entry's own writes inside the window and every older
+	// delivery's writes outside it.
+	since := d.ledger.entrySince(entryID)
+	if since.IsZero() {
+		if rec, ok := d.ledger.status(entryID, attempt); ok {
+			since = rec.UpdatedAt
+		}
 	}
 	// #1313 follow-up: V1 is SYNCHRONOUS — the response IS the assistant
 	// message, which takes 30-120s for an LLM turn. The 10s timeout was
