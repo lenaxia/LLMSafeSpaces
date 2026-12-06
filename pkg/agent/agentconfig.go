@@ -220,9 +220,12 @@ type ProviderModelEntry struct {
 	ID   string
 	Name string
 	// ContextLimit / OutputLimit are the declared context/output
-	// token caps. Arms that require pair completeness (opencode's
-	// schema: required ["context","output"]) omit the whole limit
-	// block when either is zero.
+	// token caps — independent declarations: either may carry a value
+	// while the other is zero. Arms that require pair completeness
+	// (opencode's schema: required ["context","output"]) omit the
+	// whole limit block when either is zero; arms with per-field
+	// slots (pi's contextWindow/maxTokens) render exactly the
+	// declared fields.
 	ContextLimit int
 	OutputLimit  int
 	// Attachment is the credential owner's declaration that the model

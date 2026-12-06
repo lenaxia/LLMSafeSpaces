@@ -1297,6 +1297,17 @@ func atomicWrite(path string, data []byte, perm os.FileMode) error {
 // declared api discriminator is pi-owned state (models.json on disk,
 // loadExistingModels); platform entries carry none, so the
 // BaseURL⇒openai-completions default applies in buildModelsJSON.
+//
+// Limit pairs render PER-FIELD (pi-native semantics, pinned by
+// TestApply_ProviderEntries_HalfLimitPair): ContextLimit and
+// OutputLimit are independent declarations at the seam, and models.json
+// carries each under its own omitempty (modelJSON) — a half-declared
+// pair renders exactly the declared key. This matches the Relay
+// source's per-field conversion (renderedProvidersLocked) and is a
+// DELIBERATE departure from the demolished pipeline, whose
+// formatter→parse round-trip dropped half pairs: both-or-omit is
+// opencode's own format constraint (its "limit" block requires context
+// and output together) and must not leak into this arm.
 func providersFromAgentEntries(in []agent.ProviderEntry) []providerEntry {
 	if len(in) == 0 {
 		return nil

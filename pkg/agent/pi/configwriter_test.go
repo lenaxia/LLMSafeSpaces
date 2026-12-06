@@ -260,6 +260,60 @@ func TestApply_Providers_OpencodeShape(t *testing.T) {
 	})
 }
 
+// TestApply_ProviderEntries_HalfLimitPair pins the pi arm's per-field
+// limit semantics for half-declared pairs: the seam carries ContextLimit
+// and OutputLimit as independent declarations (they descend from the
+// independent ModelContextLimits/ModelOutputLimits maps,
+// pkg/secrets/injection.go), and models.json renders each under its own
+// omitempty — a context-only pair renders "contextWindow" and NO
+// "maxTokens" key, an output-only pair the mirror. The demolished
+// opencode-formatter→parse pipeline dropped half pairs entirely (the
+// formatter's both-or-omit "limit" rule); that drop was a foreign-format
+// artifact, not pi semantics — pi's own typed-source precedent (the
+// Relay source, the same providerSourceModel → modelJSON path) has
+// always passed limits through per-field. Pointer decode: nil pins the
+// key ABSENT, not present-as-zero.
+func TestApply_ProviderEntries_HalfLimitPair(t *testing.T) {
+	w, dir := newTestWriter(t)
+	_, err := w.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{
+			Providers: []agent.ProviderEntry{{
+				ID:      "acme",
+				APIKey:  "sk-acme",
+				BaseURL: "https://api.acme.test/v1",
+				Models: []agent.ProviderModelEntry{
+					{ID: "context-only", Name: "Context Only", ContextLimit: 100},
+					{ID: "output-only", Name: "Output Only", OutputLimit: 50},
+				},
+			}},
+		},
+	})
+	require.NoError(t, err)
+
+	providers := readModelsProviders(t, dir)
+	require.Contains(t, providers, "acme")
+	var acme struct {
+		Models []struct {
+			ID            string `json:"id"`
+			ContextWindow *int   `json:"contextWindow"`
+			MaxTokens     *int   `json:"maxTokens"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(providers["acme"], &acme))
+	require.Len(t, acme.Models, 2)
+
+	contextOnly, outputOnly := acme.Models[0], acme.Models[1]
+	require.Equal(t, "context-only", contextOnly.ID)
+	require.NotNil(t, contextOnly.ContextWindow, "declared context limit renders contextWindow")
+	assert.Equal(t, 100, *contextOnly.ContextWindow)
+	assert.Nil(t, contextOnly.MaxTokens, "undeclared output limit renders no maxTokens key")
+
+	require.Equal(t, "output-only", outputOnly.ID)
+	require.NotNil(t, outputOnly.MaxTokens, "declared output limit renders maxTokens")
+	assert.Equal(t, 50, *outputOnly.MaxTokens)
+	assert.Nil(t, outputOnly.ContextWindow, "undeclared context limit renders no contextWindow key")
+}
+
 // --- relay rendering -----------------------------------------------------
 
 func TestApply_Relay_RendersProviderEntry(t *testing.T) {
