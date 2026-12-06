@@ -21,12 +21,27 @@ package agent
 //     the DEFAULT harness's adapter so the seam stays total. When a
 //     caller with workspace context materializes, the method shapes
 //     grow the argument — never a guess here.
-//   - A harness-lookup failure falls back to the default harness with
-//     a logged warn: an apiserver hiccup must not take down the
-//     (previously only) opencode fleet's hot path. The harness is
-//     immutable after create, so the cache never serves a stale
-//     SWITCHED value — only a same-name delete+recreate could change
-//     it, and the TTL bounds that window.
+//   - Lookup failures fail CLOSED with the typed HarnessUnresolvedError
+//     (#2168): the pre-#2168 fail-open-to-default dispatched the
+//     opencode adapter on every lookup error, and a pi workspace's
+//     first touch burned the opencode retry chain against the pi
+//     bridge (34s of wrong-harness 404s, workspace 08d4585f). The old
+//     fail-open rationale — an apiserver hiccup "must not take down
+//     the opencode fleet's hot path" — was illusory: the per-call
+//     pod-IP resolution reads the same apiserver, so the hot path was
+//     already failing when the harness lookup errored. Fail-closed is
+//     fast, typed, retryable, and attributed to the actual fault.
+//   - An UNBOUND row (harness "", bind pending — the Lookup contract
+//     in GetWorkspaceHarness) dispatches the default harness but is
+//     NEVER cached: the bind-at-first-session is the one ""→value
+//     transition, and a TTL cache entry would serve the stale
+//     pre-bind harness across it (the #2168 staleness race: the
+//     pre-bind first touch cached the default for 60s; the session
+//     create bound the workspace to pi and then dispatched through
+//     that stale entry). Bound harnesses are immutable after the bind
+//     (owner ruling 2026-11-16), so bound lookups cache for the TTL;
+//     only a same-name delete+recreate can change them, and the TTL
+//     bounds that window.
 //
 // systemnotices.Wrap wraps this router exactly as it wrapped the
 // opencode adapter (it embeds the interface — harness-neutral by
@@ -34,6 +49,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -42,9 +58,15 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// HarnessLookup resolves a workspaceID to its CRD-declared harness.
-// The API wiring backs this with the workspace fetch (the same client
-// the pod-IP resolver uses); tests back it with a map.
+// HarnessLookup resolves a workspaceID to its harness selection
+// (#2168 contract): a BOUND row returns the bound harness; a
+// BORN-UNBOUND row (bind pending, the AnnotationHarnessUnbound marker)
+// returns "" — the dispatch seam reads that as "dispatch the default,
+// never cache" (the bind is the one ""→value transition); a legacy
+// marker-less empty-harness row returns the default (bound by
+// convention, cacheable). The API wiring backs this with the workspace
+// fetch (the same client the pod-IP resolver uses); tests back it with
+// a map.
 type HarnessLookup func(ctx context.Context, workspaceID string) (AgentType, error)
 
 // HarnessRouterConfig is the router's construction input.
@@ -105,6 +127,7 @@ func NewHarnessRouter(cfg HarnessRouterConfig) (*HarnessRouter, error) {
 			return NewAdapterForType(agentType, deps)
 		}
 	}
+	cfg.Factory = factory
 	def, err := factory(cfg.Default, cfg.Deps)
 	if err != nil {
 		return nil, err
@@ -117,45 +140,60 @@ func NewHarnessRouter(cfg HarnessRouterConfig) (*HarnessRouter, error) {
 	}, nil
 }
 
-// adapterFor resolves the workspace's adapter (cached, fail-open to
-// the default harness on lookup errors — see the file header).
+// adapterFor resolves the workspace's adapter: cached, live on cache
+// miss, typed-fail-closed on lookup and construction failures (#2168).
 func (h *HarnessRouter) adapterFor(ctx context.Context, workspaceID string) Adapter {
-	t, ok := h.harnessFor(ctx, workspaceID)
-	if !ok {
+	t, err := h.harnessFor(ctx, workspaceID)
+	if err != nil {
+		h.cfg.Logger.Warn("harness router: workspace harness lookup failed; failing closed",
+			zap.String("workspace", workspaceID), zap.Error(err))
+		return &failedAdapter{err: &HarnessUnresolvedError{WorkspaceID: workspaceID, Cause: err}}
+	}
+	if t == "" {
+		// Unbound (bind pending) or no lookup wiring: dispatch the
+		// DEFAULT harness — the CRD default applied at the dispatch
+		// seam. The unbound answer is never cached (see harnessFor).
 		t = h.cfg.Default
 	}
-	return h.adapterForType(t)
+	return h.adapterForType(t, workspaceID)
 }
 
-// harnessFor serves the cached lookup; ok=false on any miss/error.
-func (h *HarnessRouter) harnessFor(ctx context.Context, workspaceID string) (AgentType, bool) {
+// harnessFor serves the cached lookup; a lookup error propagates (the
+// caller fails closed, never fail-open-to-default); "" denotes an
+// unbound row (dispatch the default; never cached — the bind
+// transitions "" to a value exactly once and a TTL entry would serve
+// the stale pre-bind harness across it, #2168).
+func (h *HarnessRouter) harnessFor(ctx context.Context, workspaceID string) (AgentType, error) {
 	if h.cfg.Lookup == nil || workspaceID == "" {
-		return h.cfg.Default, false
+		return h.cfg.Default, nil
 	}
 	h.mu.RLock()
 	if e, hit := h.cache[workspaceID]; hit && time.Now().Before(e.expiry) {
 		h.mu.RUnlock()
-		return e.harness, true
+		return e.harness, nil
 	}
 	h.mu.RUnlock()
 
 	t, err := h.cfg.Lookup(ctx, workspaceID)
 	if err != nil {
-		h.cfg.Logger.Warn("harness router: workspace harness lookup failed; routing to default",
-			zap.String("workspace", workspaceID), zap.Error(err))
-		return h.cfg.Default, false
+		return "", err
+	}
+	if t == "" {
+		return "", nil
 	}
 	h.mu.Lock()
 	h.cache[workspaceID] = harnessCacheEntry{t, time.Now().Add(harnessCacheTTL)}
 	h.mu.Unlock()
-	return t, true
+	return t, nil
 }
 
-// adapterForType returns the harness's adapter, constructing lazily.
-// A lazy construction failure logs and falls back to the default —
-// the call then fails in the DEFAULT adapter (wrong-harness error
-// surface) rather than a router panic; both are loud.
-func (h *HarnessRouter) adapterForType(t AgentType) Adapter {
+// adapterForType returns the harness's adapter, constructing lazily. A
+// lazy construction failure fails CLOSED (#2168): the call surfaces the
+// typed HarnessUnresolvedError instead of dispatching the default
+// adapter against the wrong harness — an opencode retry chain burning
+// against a pi pod is the same 34s wrong-harness failure with worse
+// attribution than the typed error.
+func (h *HarnessRouter) adapterForType(t AgentType, workspaceID string) Adapter {
 	h.mu.RLock()
 	a, ok := h.adapters[t]
 	h.mu.RUnlock()
@@ -164,14 +202,138 @@ func (h *HarnessRouter) adapterForType(t AgentType) Adapter {
 	}
 	a, err := h.cfg.Factory(t, h.cfg.Deps)
 	if err != nil {
-		h.cfg.Logger.Error("harness router: adapter construction failed; using default harness adapter",
+		h.cfg.Logger.Error("harness router: adapter construction failed; failing closed",
 			zap.String("harness", string(t)), zap.Error(err))
-		return h.defaultA
+		return &failedAdapter{err: &HarnessUnresolvedError{
+			WorkspaceID: workspaceID,
+			Cause:       fmt.Errorf("adapter construction for harness %q: %w", t, err),
+		}}
 	}
 	h.mu.Lock()
 	h.adapters[t] = a
 	h.mu.Unlock()
 	return a
+}
+
+// failedAdapter is the fail-closed dispatch verdict: a harness lookup
+// or adapter construction failure, surfaced at whichever workspace-
+// addressed method the caller invoked (the typed HarnessUnresolvedError,
+// byte-identical across the surface so the attribution never depends on
+// which call raced). Constructed per call — failures are never cached,
+// so the next call re-attempts the lookup (#2168).
+//
+// The stateless translators and Capabilities never go through the
+// per-workspace dispatch (the router routes them to the default
+// adapter directly), so their failedAdapter implementations are
+// unreachable; they return zero values for interface totality.
+type failedAdapter struct {
+	err error
+}
+
+var _ Adapter = (*failedAdapter)(nil)
+
+func (f *failedAdapter) CreateSession(context.Context, string, string, string) (*session.Session, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) GetSession(context.Context, string, string, string) (*session.Session, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) ListSessions(context.Context, string, string) ([]session.Session, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) CountMessages(context.Context, string, string, string) (int, error) {
+	return 0, f.err
+}
+
+func (f *failedAdapter) RenameSession(context.Context, string, string, string, string) error {
+	return f.err
+}
+
+func (f *failedAdapter) DeleteSession(context.Context, string, string, string) error {
+	return f.err
+}
+
+func (f *failedAdapter) Send(context.Context, string, string, string, string, session.SendOpts) (*session.Message, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) SendAsync(context.Context, string, string, string, string, session.SendOpts) (string, error) {
+	return "", f.err
+}
+
+func (f *failedAdapter) Abort(context.Context, string, string, string) error {
+	return f.err
+}
+
+func (f *failedAdapter) SetSessionModel(context.Context, string, string, string, *session.ModelRef) error {
+	return f.err
+}
+
+func (f *failedAdapter) VerifyDelivery(context.Context, string, string, string, string, time.Time) (bool, bool, error) {
+	return false, false, f.err
+}
+
+func (f *failedAdapter) GetHistory(context.Context, string, string, string) ([]session.Message, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) GetHistoryPage(context.Context, string, string, string, int) ([]session.Message, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) Stream(context.Context, string, string, string) (<-chan session.Event, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) ListPending(context.Context, string, string, string) ([]session.InputRequest, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) RejectInput(context.Context, string, string, string) error {
+	return f.err
+}
+
+func (f *failedAdapter) AnswerQuestion(context.Context, string, string, string, [][]string) error {
+	return f.err
+}
+
+func (f *failedAdapter) ReplyPermission(context.Context, string, string, string, string, string) error {
+	return f.err
+}
+
+func (f *failedAdapter) ListAvailableModels(context.Context, string, string) ([]session.ModelInfo, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) SetModel(context.Context, string, string, string, session.ModelRef) error {
+	return f.err
+}
+
+func (f *failedAdapter) ContextUsageFromEvent(string, string) (string, *session.ContextUsage, bool) {
+	return "", nil, false
+}
+
+func (f *failedAdapter) ClientEventsFromEvent(string, string) []session.Event {
+	return nil
+}
+
+func (f *failedAdapter) RetryFromEvent(string, string) (string, *ClientRetryStatus, bool) {
+	return "", nil, false
+}
+
+func (f *failedAdapter) Capabilities() []session.Capability {
+	return nil
+}
+
+func (f *failedAdapter) FormatProviderConfig([]LLMProviderData) ([]byte, error) {
+	return nil, f.err
+}
+
+func (f *failedAdapter) ValidateCredentials([]byte) (*CredentialCheckResult, error) {
+	return nil, f.err
 }
 
 // --- Sessions ------------------------------------------------------------

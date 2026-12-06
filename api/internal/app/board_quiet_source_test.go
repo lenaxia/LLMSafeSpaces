@@ -100,22 +100,19 @@ func TestAssigneeQuiet_EmptyInputs(t *testing.T) {
 	assert.Empty(t, hub.AssigneeQuiet(context.Background(), []string{"", ""}))
 }
 
-func TestQuietFor_PruneLockstep(t *testing.T) {
+func TestQuietFor_PruneCap(t *testing.T) {
 	hub := newBoardLivenessHub(nil)
-	// Over the cap: the oldest ordinal entries are evicted — the
-	// wall-clock companion must leave with them (a quiet answer must
-	// never outlive its movement evidence).
+	// Over the cap: the oldest worker-clock entries are evicted
+	// oldest-first (the #2047 clock's only bounded-growth posture —
+	// post-0073 lane 3 the ordinal stamps it used to shadow are
+	// deleted, so the clock map is the hub's whole index).
 	hub.mu.Lock()
 	for i := 0; i < boardLivenessMaxEntries+64; i++ {
 		key := "ses_" + time.Duration(i).String()
-		hub.counter++
-		hub.framesWorker[key] = hub.counter
-		hub.framesWorkerAt[key] = time.Now()
+		hub.framesWorkerAt[key] = time.Now().Add(-time.Duration(boardLivenessMaxEntries+64-i) * time.Second)
 	}
 	hub.pruneLocked()
-	require.Less(t, len(hub.framesWorker), boardLivenessMaxEntries+64, "over-cap worker index pruned")
-	assert.Equal(t, len(hub.framesWorker), len(hub.framesWorkerAt),
-		"the wall-clock companion stays in lockstep with the ordinal index")
+	require.Less(t, len(hub.framesWorkerAt), boardLivenessMaxEntries+64, "over-cap worker index pruned")
 	hub.mu.Unlock()
 }
 
@@ -176,24 +173,22 @@ func TestIntegrationQuietSource_ComposedTruthAndPurity(t *testing.T) {
 	assert.Nil(t, dead.QuietSeconds, "provably gone: unknown")
 	assert.Nil(t, dead.BusySeconds)
 
-	// PURITY (the engine contract): the quiet query consumed no
-	// observation state — it minted no cursor under either ref form,
-	// so the sweep that follows still measures from its OWN baseline
-	// (#2100-R2 re-pin: "not blinded" is cursor-absence plus the
-	// sweep's own delta — first observation baselines every leg now,
-	// so a pre-claim frame is never a free first-sight renewal).
-	require.NotContains(t, hub.cursors, "ses_framed", "the quiet query minted no cursor (raw-ref form)")
-	require.NotContains(t, hub.cursors, "framed-teapot-quiet", "…nor under the phrase form the read edge hands it")
+	// PURITY (the engine contract) — post-0073 lane 3, pinned as the
+	// DELETION posture: the quiet query consumed no observation state
+	// because there IS no observation state to consume (the cursors
+	// are deleted). The sweep that follows answers no movement fact
+	// whatever frames arrive (the delta class is gone; the QuietFor
+	// clock is the frames' only residue, advisory).
 	res := hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_framed"}}})
 	o := res["ses_framed"]
 	require.True(t, o.Observed)
-	assert.False(t, o.MovedSinceLastSweep, "first observation baselines the frame leg (#2100-R2)")
+	assert.False(t, o.MovedSinceLastSweep, "no movement fact exists to answer (the delta class is deleted — 0073 lane 3)")
 
 	hub.ObserveFrame(ws, &abiv1.Event{
 		Type:              abiv1.EventType_EVENT_TYPE_PART_DELTA,
 		InternalSessionId: "ses_framed",
 	})
 	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_framed"}}})
-	assert.True(t, res["ses_framed"].MovedSinceLastSweep,
-		"the quiet query consumed no state: the sweep's OWN delta still renews (the ladder is not blinded)")
+	assert.False(t, res["ses_framed"].MovedSinceLastSweep,
+		"the quiet query consumed no state, and neither can the sweep: frames feed the QuietFor clock, never a renewal fact")
 }

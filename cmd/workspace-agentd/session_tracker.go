@@ -591,10 +591,12 @@ func (t *sessionStatusTracker) handleSessionStatus(props json.RawMessage) {
 		return
 	}
 	t.noteActivity(p.SessionID)
-	switch p.Status.Type {
-	case "idle":
+	// The tracker's marks read the lane-6 table (session_status_vocab.go)
+	// — structurally the same mapping the registry floor judges by, so
+	// the SSE leg and the registry leg can never diverge again (D9).
+	if p.Status.Type == "idle" {
 		t.set(p.SessionID, "idle")
-	case "busy", "retry", "error", "compacting":
+	} else if sessionStatusSaysBusy(p.Status.Type) {
 		t.set(p.SessionID, "busy")
 	}
 }
@@ -843,7 +845,7 @@ func applyRegistryFloorLocked(sessions []agentd.SessionInfo, registry map[string
 	for i := range sessions {
 		sid := sessions[i].ID
 		live, known := registry[sid]
-		if !known || !registrySaysBusy(live) {
+		if !known || !sessionStatusSaysBusy(live) {
 			continue
 		}
 		// r2: strictly-newer observed idle beats the cached registry —
@@ -902,19 +904,6 @@ func settleTrackerBusyLocked(tracker *sessionStatusTracker, sessions []agentd.Se
 			// registry floor on later renders.
 			tracker.set(sid, "idle")
 		}
-	}
-}
-
-// registrySaysBusy maps a live /session/status value to floor-busy,
-// mirroring the tracker's own session.status mapping
-// (handleSessionStatus): busy, retry, error, and compacting are live
-// turn activity; idle (and anything unknown) is not.
-func registrySaysBusy(typ string) bool {
-	switch typ {
-	case "busy", "retry", "error", "compacting":
-		return true
-	default:
-		return false
 	}
 }
 

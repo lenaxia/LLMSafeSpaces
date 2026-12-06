@@ -76,14 +76,16 @@
 // writer verifies the Model source against the provider set it renders
 // (custom endpoints + first-party keys + relay; allowlisted providers
 // must CLAIM the model): an unresolvable id is omitted from settings.json
-// and recorded in a model-resolution-warning.json marker placed beside
-// the agent directory (same base name as the agentd constant), instead of
+// and recorded in a model-resolution-warning.json marker INSIDE the agent
+// directory (same base name as the agentd constant), instead of
 // poisoning pi's startup model. The marker self-clears when a later
 // render resolves the selection (e.g. the relay injector succeeded).
 
 package pi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -129,10 +131,40 @@ const openaiCompletionsAPI = "openai-completions"
 // agentd.ModelResolutionWarningPath ("/sandbox-runtime/
 // model-resolution-warning.json"). Duplicated as a literal so this
 // package does not import pkg/agentd (import direction: pkg/agent must
-// stay below the agentd packages that consume it). The marker is written
-// BESIDE the agent directory — with the standard agent dir
-// /sandbox-runtime/pi that is exactly agentd.ModelResolutionWarningPath.
+// stay below the agentd packages that consume it). The marker defaults
+// INSIDE the agent directory — as writable as the config files
+// themselves; a beside-the-dir default fails fatally whenever the
+// agent dir is mounted at a volume root (the /pi-agent topology: the
+// container root is read-only, so every Apply died at the marker step
+// — the 2026-12-05 pi incident). Callers that colocate the marker
+// elsewhere pass WithModelResolutionWarningPath.
 const modelResolutionWarningFile = "model-resolution-warning.json"
+
+// renderManifestFile records the last COMPLETED render's per-file
+// receipts (sha256 of the rendered bytes, "absent" for removed files,
+// "unmanaged" for pi-owned files the render leaves alone) — the
+// substrate of the landed-where-read invariant (#2164 scope 3,
+// Am. 3b). It is platform bookkeeping, not pi config: pi reads only
+// its known files and ignores this one (the same inert-extra property
+// as the model-resolution marker). Written LAST in every render, so
+// the manifest on disk always describes a render whose every file
+// write completed; a restart between per-file atomic writes leaves
+// the PREVIOUS manifest describing files that are now a mix of two
+// renders — the hash mismatch is the detectable tear, and the next
+// Apply's full re-render heals it observably.
+const renderManifestFile = ".llmsafespaces-render.json"
+
+// Render manifest receipt sentinels (distinct from any hex digest).
+const (
+	receiptAbsent    = "absent"
+	receiptUnmanaged = "unmanaged"
+)
+
+// piConfigFileNames are the files this writer renders that pi (the
+// harness) reads — the manifest's receipt set. The model-resolution
+// warning marker is platform-internal (pi never reads it) and is
+// deliberately NOT certified.
+var piConfigFileNames = [5]string{"models.json", "auth.json", "mcp.json", "settings.json", "APPEND_SYSTEM.md"}
 
 // ConfigWriterOption configures a ConfigWriter at construction.
 type ConfigWriterOption func(*ConfigWriter)
@@ -155,11 +187,22 @@ func WithRelayAPIKey(key string) ConfigWriterOption {
 }
 
 // WithModelResolutionWarningPath overrides where the unresolvable-model
-// marker is written. Default: <parent-of-agent-dir>/model-resolution-
-// warning.json (the "beside the config" convention; with agent dir
-// /sandbox-runtime/pi this is agentd.ModelResolutionWarningPath exactly).
+// marker is written. Default: <agent-dir>/model-resolution-warning.json
+// (inside the directory the writer owns — safe wherever that dir is
+// mounted, including volume roots with read-only parents).
 func WithModelResolutionWarningPath(p string) ConfigWriterOption {
 	return func(w *ConfigWriter) { w.warnPathOverride = p }
+}
+
+// WithPlatformMCPEntry pins the platform's built-in MCP server entry
+// (the llmsafespaces loopback the sidecar serves) into every mcp.json
+// render — the pi twin of the opencode writer's pre-marshal hook
+// (injectPlatformAgentConfig): staged servers and the captured raw
+// section may come and go, but the platform entry is re-stamped on
+// every render, so no Apply can silently drop it. A zero entry (empty
+// Name) pins nothing.
+func WithPlatformMCPEntry(entry agent.MCPServerEntry) ConfigWriterOption {
+	return func(w *ConfigWriter) { w.platformMCP = entry }
 }
 
 // providerSourceModel is one model of a provider source, at the writer's
@@ -215,6 +258,11 @@ type ConfigWriter struct {
 	// relayAPIKey is the credential rendered into the relay entry
 	// (WithRelayAPIKey; default "public").
 	relayAPIKey string
+
+	// platformMCP is the platform's built-in MCP entry, re-stamped
+	// into every mcp.json render (WithPlatformMCPEntry). Zero value =
+	// none pinned.
+	platformMCP agent.MCPServerEntry
 
 	// captured state (construction-time disk reads, preserved across
 	// renders unless a source supersedes them)
@@ -283,16 +331,7 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 	restart := false
 
 	if in.Providers != nil {
-		if len(in.Providers.Formatted) > 0 {
-			entries, err := parseProvidersFormatted(in.Providers.Formatted)
-			if err != nil {
-				return false, fmt.Errorf("pi config writer Apply: providers: %w", err)
-			}
-			w.providers = entries
-		} else {
-			// Clear: non-nil pointer with empty bytes drops the source.
-			w.providers = nil
-		}
+		w.providers = providersFromAgentEntries(in.Providers.Providers)
 		restart = true
 	}
 
@@ -720,7 +759,12 @@ const (
 // renderLocked re-renders every config file from the current sources.
 // All bytes are built in memory first; writes happen afterwards so a
 // build error touches nothing on disk. Each file is written atomically
-// (temp + rename); see Apply for the failure window this leaves.
+// (temp + rename); see Apply for the failure window this leaves. The
+// render manifest (Am. 3b) is written LAST — after every file write
+// completes — so the manifest on disk always describes a render whose
+// bytes fully landed; a restart mid-render leaves the previous
+// manifest against a mixed file set, which the landed check reports
+// as torn.
 func (w *ConfigWriter) renderLocked() error {
 	providerSet := w.renderedProvidersLocked()
 
@@ -741,24 +785,152 @@ func (w *ConfigWriter) renderLocked() error {
 		return fmt.Errorf("mkdir %s: %w", w.dir, err)
 	}
 
-	// auth.json: 0o660 — the #1296 uid-split mode (the consuming uid must
-	// be able to write credential updates, shared gid carries both).
-	if err := w.applyFile(w.modelsPath(), modelJSONBytes, modelAct, 0o640); err != nil {
-		return err
+	// The write plan pairs each file's action with its manifest
+	// receipt, so the manifest and the writes cannot disagree.
+	plan := []struct {
+		name   string
+		path   string
+		data   []byte
+		action fileAction
+		perm   os.FileMode
+	}{
+		{"models.json", w.modelsPath(), modelJSONBytes, modelAct, 0o640},
+		{"auth.json", w.authPath(), authJSONBytes, authAct, 0o660},
+		{"mcp.json", w.mcpPath(), mcpJSONBytes, mcpAct, 0o640},
+		{"settings.json", w.settingsPath(), settingsJSONBytes, settingsAct, 0o640},
 	}
-	if err := w.applyFile(w.authPath(), authJSONBytes, authAct, 0o660); err != nil {
-		return err
-	}
-	if err := w.applyFile(w.mcpPath(), mcpJSONBytes, mcpAct, 0o640); err != nil {
-		return err
-	}
-	if err := w.applyFile(w.settingsPath(), settingsJSONBytes, settingsAct, 0o640); err != nil {
-		return err
+	receipts := make(map[string]string, len(piConfigFileNames))
+	for _, f := range plan {
+		if err := w.applyFile(f.path, f.data, f.action, f.perm); err != nil {
+			return err
+		}
+		receipts[f.name] = receiptFor(f.data, f.action)
 	}
 	if err := w.writePromptFile(); err != nil {
 		return err
 	}
-	return w.writeModelResolutionMarker(providerSet)
+	if w.adminPrompt == "" {
+		receipts["APPEND_SYSTEM.md"] = receiptAbsent
+	} else {
+		receipts["APPEND_SYSTEM.md"] = hashReceipt([]byte(w.adminPrompt))
+	}
+	if err := w.writeModelResolutionMarker(providerSet); err != nil {
+		return err
+	}
+	return w.writeRenderManifest(receipts)
+}
+
+// receiptFor derives one file's manifest receipt from its render plan.
+func receiptFor(data []byte, action fileAction) string {
+	switch action {
+	case fileLeave:
+		return receiptUnmanaged
+	case fileRemove:
+		return receiptAbsent
+	default:
+		return hashReceipt(data)
+	}
+}
+
+// hashReceipt is the sha256 digest of rendered bytes, hex-encoded.
+func hashReceipt(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// renderManifestDoc is the on-disk manifest shape (renderManifestFile).
+type renderManifestDoc struct {
+	Files map[string]string `json:"files"`
+}
+
+// writeRenderManifest records the completed render's receipts. The
+// write is atomic (temp + rename); a failure fails the render — the
+// writer cannot certify a manifest it did not persist.
+func (w *ConfigWriter) writeRenderManifest(receipts map[string]string) error {
+	if w.dir == "" {
+		return nil
+	}
+	b, err := json.MarshalIndent(renderManifestDoc{Files: receipts}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal render manifest: %w", err)
+	}
+	return atomicWrite(w.manifestPath(), b, 0o640)
+}
+
+// ConfigLandedWhereRead implements agent.ConfigLandedReporter (Am. 3b):
+// every file of the last completed render must be on disk
+// byte-identical. Read-only; takes the writer lock so a concurrent
+// Apply cannot interleave file writes into one check (statusz renders
+// this per poll).
+func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	state := agent.ConfigLandedState{Location: w.dir}
+	data, err := os.ReadFile(w.manifestPath())
+	if err != nil {
+		state.Reason = "render manifest absent — no completed render to certify"
+		return state
+	}
+	var manifest renderManifestDoc
+	if json.Unmarshal(data, &manifest) != nil || manifest.Files == nil {
+		state.Reason = "render manifest unreadable"
+		return state
+	}
+	for name, receipt := range manifest.Files {
+		if receipt == receiptUnmanaged {
+			continue // pi-owned file: the render never wrote it; not ours to certify
+		}
+		path := filepath.Join(w.dir, name)
+		if receipt == receiptAbsent {
+			if _, statErr := os.Stat(path); statErr == nil {
+				state.Torn = append(state.Torn, name)
+			}
+			continue
+		}
+		onDisk, readErr := os.ReadFile(path)
+		if readErr != nil || hashReceipt(onDisk) != receipt {
+			state.Torn = append(state.Torn, name)
+		}
+	}
+	sort.Strings(state.Torn)
+	state.Landed = len(state.Torn) == 0
+	return state
+}
+
+// Compile-time optional-observability assertions (#2192 Am. 10): the
+// writer exposes the models leg's surface; drift breaks HERE.
+var _ agent.ModelSourceReporter = (*ConfigWriter)(nil)
+
+// ModelSourceRouted is the models seam's pod-side observability
+// surface (#2192, epic #2164 Am. 10 — the statusz seam-routing block's
+// models:routed leg): whether the platform's model source ROUTED into
+// the harness's model read — the default provider/model the render
+// resolves against the rendered provider set, landing in settings.json
+// (children read it at spawn). The failure it names is the #2164
+// incident class: an opencode-shaped boot write leaves the pi agent
+// dir without a resolvable model, `get_state` reports model:unknown,
+// and every turn spawns model-blind. Read-only, mutex-guarded like
+// every writer surface; never an I/O probe.
+func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.model == "" {
+		return agent.ModelSourceState{
+			Reason: "no model source (the boot chain's model leg never landed — settings.json carries no default)",
+		}
+	}
+	provider, modelID, ok := w.resolveModelLocked(w.renderedProvidersLocked())
+	if !ok {
+		return agent.ModelSourceState{
+			Reason: fmt.Sprintf("model source %q does not resolve against the rendered provider set", w.model),
+		}
+	}
+	return agent.ModelSourceState{
+		Routed:   true,
+		Provider: provider,
+		Model:    modelID,
+	}
 }
 
 // renderedProvidersLocked is the ordered provider list models.json (and
@@ -873,28 +1045,45 @@ func (w *ConfigWriter) buildAuthJSON(providerSet []providerEntry) ([]byte, fileA
 
 // buildMCPJSON renders mcp.json: staged servers are authoritative; with
 // no staged source the section captured at construction is re-emitted.
-// fileLeave when the on-disk file was unparseable (pi/user-owned —
-// never clobbered); fileRemove when nothing is left to declare.
+// The platform's built-in entry (WithPlatformMCPEntry) is stamped over
+// BOTH branches — the pre-marshal-hook parity: no staged clear or raw
+// re-emit can drop it. fileLeave when the on-disk file was unparseable
+// (pi/user-owned — never clobbered); fileRemove when nothing is left
+// to declare (and no platform entry is pinned).
 func (w *ConfigWriter) buildMCPJSON() ([]byte, fileAction, error) {
 	if !w.mcpOK {
 		return nil, fileLeave, nil
 	}
-	servers := make(map[string]mcpEntryJSON)
+	hasPlatform := w.platformMCP.Name != ""
 	if len(w.mcpServers) > 0 {
+		servers := make(map[string]mcpEntryJSON, len(w.mcpServers)+1)
 		for _, srv := range w.mcpServers {
 			servers[srv.Name] = renderMCPServerEntry(srv)
 		}
-	} else if len(w.mcpRaw) > 0 {
-		b, err := json.MarshalIndent(mcpDocRaw{MCPServers: w.mcpRaw}, "", "  ")
+		if hasPlatform {
+			servers[w.platformMCP.Name] = renderMCPServerEntry(w.platformMCP)
+		}
+		b, err := json.MarshalIndent(mcpDoc{MCPServers: servers}, "", "  ")
 		if err != nil {
 			return nil, fileLeave, fmt.Errorf("marshal mcp.json: %w", err)
 		}
 		return b, fileWrite, nil
 	}
-	if len(servers) == 0 {
+	if len(w.mcpRaw) == 0 && !hasPlatform {
 		return nil, fileRemove, nil
 	}
-	b, err := json.MarshalIndent(mcpDoc{MCPServers: servers}, "", "  ")
+	servers := make(map[string]json.RawMessage, len(w.mcpRaw)+1)
+	for k, v := range w.mcpRaw {
+		servers[k] = v
+	}
+	if hasPlatform {
+		entry, err := json.Marshal(renderMCPServerEntry(w.platformMCP))
+		if err != nil {
+			return nil, fileLeave, fmt.Errorf("marshal platform mcp entry: %w", err)
+		}
+		servers[w.platformMCP.Name] = entry
+	}
+	b, err := json.MarshalIndent(mcpDocRaw{MCPServers: servers}, "", "  ")
 	if err != nil {
 		return nil, fileLeave, fmt.Errorf("marshal mcp.json: %w", err)
 	}
@@ -1035,10 +1224,10 @@ func (w *ConfigWriter) writePromptFile() error {
 }
 
 // writeModelResolutionMarker maintains the unresolvable-model marker
-// beside the agent dir: written when the model source is set but
-// unresolvable against this render's provider set; removed when the
-// selection resolves or no selection exists (stale-marker hygiene,
-// applyWorkspaceConfig parity).
+// inside the agent dir (warnPath's default): written when the model
+// source is set but unresolvable against this render's provider set;
+// removed when the selection resolves or no selection exists
+// (stale-marker hygiene, applyWorkspaceConfig parity).
 func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) error {
 	path := w.warnPath()
 	if path == "" {
@@ -1066,6 +1255,7 @@ func (w *ConfigWriter) authPath() string         { return filepath.Join(w.dir, "
 func (w *ConfigWriter) mcpPath() string          { return filepath.Join(w.dir, "mcp.json") }
 func (w *ConfigWriter) settingsPath() string     { return filepath.Join(w.dir, "settings.json") }
 func (w *ConfigWriter) appendSystemPath() string { return filepath.Join(w.dir, "APPEND_SYSTEM.md") }
+func (w *ConfigWriter) manifestPath() string     { return filepath.Join(w.dir, renderManifestFile) }
 func (w *ConfigWriter) warnPath() string {
 	if w.warnPathOverride != "" {
 		return w.warnPathOverride
@@ -1073,7 +1263,7 @@ func (w *ConfigWriter) warnPath() string {
 	if w.dir == "" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(w.dir), modelResolutionWarningFile)
+	return filepath.Join(w.dir, modelResolutionWarningFile)
 }
 
 // applyFile enacts one fileAction: fileWrite atomically replaces the
@@ -1128,137 +1318,68 @@ func atomicWrite(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// --- providers parsing --------------------------------------------------
+// --- providers source conversion -----------------------------------------
 
-// parseProvidersFormatted parses the Providers source bytes the platform
-// produces. Two shapes are accepted:
+// providersFromAgentEntries converts the seam's agent-neutral
+// ProviderEntry values into the writer's provider entries. This is THE
+// seam boundary (#2193): the pi writer consumes typed entries and
+// renders its own files — it never parses another arm's formatter
+// output (the ~150-line opencode-shape parse, incl. the speculative
+// pi-native probe, is gone with the Formatted bytes it consumed).
 //
-//   - the opencode formatter's output (FormatOpenCodeConfig:
-//     {"$schema", "provider": {"<id>": {"npm", "options":
-//     {"apiKey","baseURL"}, "models": {...}}}, "model"}) — the shape
-//     every existing Apply caller (secrets pipeline, relay injector
-//     paths) produces today, which is why pi accepts it verbatim: the
-//     existing callers work unmodified. The embedded "model" key is
-//     IGNORED — the Model source is owned by its own Apply field
-//     (opencode SetProviders parity).
-//   - pi-native {"providers": {...models.json shape...}} — the shape a
-//     future pi AgentRuntime formatter will emit.
-func parseProvidersFormatted(formatted []byte) ([]providerEntry, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(formatted, &top); err != nil {
-		return nil, fmt.Errorf("parse provider payload: %w", err)
+// The entry Default is IGNORED — the Model source is owned by its own
+// Apply field (opencode SetProviders parity). API stays empty: a
+// declared api discriminator is pi-owned state (models.json on disk,
+// loadExistingModels); platform entries carry none, so the
+// BaseURL⇒openai-completions default applies in buildModelsJSON.
+//
+// Limit pairs render PER-FIELD (pi-native semantics, pinned by
+// TestApply_ProviderEntries_HalfLimitPair): ContextLimit and
+// OutputLimit are independent declarations at the seam, and models.json
+// carries each under its own omitempty (modelJSON) — a half-declared
+// pair renders exactly the declared key. This matches the Relay
+// source's per-field conversion (renderedProvidersLocked) and is a
+// DELIBERATE departure from the demolished pipeline, whose
+// formatter→parse round-trip dropped half pairs: both-or-omit is
+// opencode's own format constraint (its "limit" block requires context
+// and output together) and must not leak into this arm.
+func providersFromAgentEntries(in []agent.ProviderEntry) []providerEntry {
+	if len(in) == 0 {
+		return nil
 	}
-	if raw, ok := top["provider"]; ok {
-		return parseOpenCodeProviders(raw)
+	entries := make([]providerEntry, 0, len(in))
+	for _, e := range in {
+		// The relay id is owned exclusively by the Relay source — an
+		// entry carrying it would collide with the relay entry
+		// rendered from that source.
+		if isRelayID(e.ID) {
+			continue
+		}
+		entry := providerEntry{ID: e.ID, BaseURL: e.BaseURL, APIKey: e.APIKey}
+		if len(e.Models) > 0 {
+			entry.Models = make([]providerSourceModel, 0, len(e.Models))
+			for _, m := range e.Models {
+				pm := providerSourceModel{ID: m.ID, Name: m.Name, Context: m.ContextLimit, Output: m.OutputLimit}
+				if m.Attachment != nil && *m.Attachment {
+					pm.ImageInput = true
+				}
+				entry.Models = append(entry.Models, pm)
+			}
+		}
+		entries = append(entries, entry)
 	}
-	if raw, ok := top["providers"]; ok {
-		return parsePiProviders(raw)
+	// Deterministic provider and model order (golden renders must be
+	// stable; the callers' slice order is not canonical).
+	sortProviders(entries)
+	if len(entries) == 0 {
+		return nil
 	}
-	return nil, fmt.Errorf("provider payload has neither \"provider\" (opencode shape) nor \"providers\" (pi shape) key")
+	return entries
 }
 
 // isRelayID reports whether id is the relay provider id — owned
-// exclusively by the Relay source. A formatted payload carrying it (e.g.
-// one rendered by a writer that merged the relay into its provider map,
-// as the opencode writer does) would otherwise collide with the relay
-// entry rendered from the Relay source.
+// exclusively by the Relay source.
 func isRelayID(id string) bool { return id == relayProviderID }
-
-// parseOpenCodeProviders converts the opencode provider map into the
-// writer's provider entries. npm=="@ai-sdk/openai-compatible" ⇔ the
-// formatter set it for baseURL-carrying providers; the baseURL itself
-// is the discriminator here.
-func parseOpenCodeProviders(raw json.RawMessage) ([]providerEntry, error) {
-	var providers map[string]struct {
-		Options struct {
-			APIKey  string `json:"apiKey"`
-			BaseURL string `json:"baseURL"`
-		} `json:"options"`
-		Models map[string]struct {
-			Name  string `json:"name"`
-			Limit *struct {
-				Context int `json:"context"`
-				Output  int `json:"output"`
-			} `json:"limit"`
-			Attachment *bool `json:"attachment"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &providers); err != nil {
-		return nil, fmt.Errorf("parse opencode provider map: %w", err)
-	}
-	entries := make([]providerEntry, 0, len(providers))
-	for id, p := range providers {
-		if isRelayID(id) {
-			continue
-		}
-		entry := providerEntry{ID: id, BaseURL: p.Options.BaseURL, APIKey: p.Options.APIKey}
-		// Deterministic model order (map iteration is random; pi's
-		// models[] is an array and golden renders must be stable).
-		ids := make([]string, 0, len(p.Models))
-		for mID := range p.Models {
-			ids = append(ids, mID)
-		}
-		sort.Strings(ids)
-		if len(ids) > 0 {
-			entry.Models = make([]providerSourceModel, 0, len(ids))
-		}
-		for _, mID := range ids {
-			m := p.Models[mID]
-			pm := providerSourceModel{ID: mID, Name: m.Name}
-			if m.Limit != nil {
-				pm.Context = m.Limit.Context
-				pm.Output = m.Limit.Output
-			}
-			if m.Attachment != nil && *m.Attachment {
-				pm.ImageInput = true
-			}
-			entry.Models = append(entry.Models, pm)
-		}
-		entries = append(entries, entry)
-	}
-	sortProviders(entries)
-	return entries, nil
-}
-
-// parsePiProviders converts a pi-native providers map (the shape this
-// writer itself renders) into provider entries.
-func parsePiProviders(raw json.RawMessage) ([]providerEntry, error) {
-	var providers map[string]struct {
-		BaseURL string `json:"baseUrl"`
-		API     string `json:"api"`
-		APIKey  string `json:"apiKey"`
-		Models  []struct {
-			ID            string   `json:"id"`
-			Name          string   `json:"name"`
-			ContextWindow int      `json:"contextWindow"`
-			MaxTokens     int      `json:"maxTokens"`
-			Input         []string `json:"input"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &providers); err != nil {
-		return nil, fmt.Errorf("parse pi provider map: %w", err)
-	}
-	entries := make([]providerEntry, 0, len(providers))
-	for id, p := range providers {
-		if isRelayID(id) {
-			continue
-		}
-		entry := providerEntry{ID: id, BaseURL: p.BaseURL, API: p.API, APIKey: p.APIKey}
-		for _, m := range p.Models {
-			pm := providerSourceModel{ID: m.ID, Name: m.Name, Context: m.ContextWindow, Output: m.MaxTokens}
-			for _, in := range m.Input {
-				if in == "image" {
-					pm.ImageInput = true
-				}
-			}
-			entry.Models = append(entry.Models, pm)
-		}
-		sortModels(entry.Models)
-		entries = append(entries, entry)
-	}
-	sortProviders(entries)
-	return entries, nil
-}
 
 func sortProviders(entries []providerEntry) {
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })

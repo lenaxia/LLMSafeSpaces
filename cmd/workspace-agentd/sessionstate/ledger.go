@@ -96,7 +96,16 @@ type ledgerRecord struct {
 	Model     string      `json:"model,omitempty"`
 	MessageID string      `json:"message_id,omitempty"`
 	Failure   string      `json:"failure,omitempty"`
-	UpdatedAt time.Time   `json:"updated_at"`
+	// CreatedAt is the row's IMMUTABLE creation stamp (#2165 review r3):
+	// set once at ledger(), never bumped by transition/advanceSweep —
+	// every state change bumps UpdatedAt (the transition clock), but
+	// the Admitter's idempotence floor (entrySince) needs the moment
+	// the ENTRY first entered the WAL, which survives the retry
+	// ladder's FAILED transitions and the outbox's attempt+1 re-arm.
+	// omitempty keeps pre-#2165 WAL rows decodable (zero ⇒ entrySince
+	// falls back to UpdatedAt).
+	CreatedAt time.Time `json:"created_at,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	wakeFired bool
 }
 
@@ -116,6 +125,10 @@ type deliveryLedger struct {
 	deadline time.Duration
 	// admissionDeadline bounds LEDGERED rows (#1311 deadlines-on-every-state).
 	admissionDeadline time.Duration
+	// renameFn is compact()'s swap step (tmp → WAL), injectable so the
+	// #2194 atomicity pin can fault the rename after a durable rewrite
+	// (default os.Rename).
+	renameFn func(old, new string) error
 }
 
 func openDeliveryLedger(path string) (*deliveryLedger, error) {
@@ -131,6 +144,7 @@ func openDeliveryLedger(path string) (*deliveryLedger, error) {
 		// admission deadline (retry envelope ~6s + boot replay; the
 		// reconcile sweep fails rows past it, re-armable at attempt+1).
 		admissionDeadline: defaultAdmissionDeadline,
+		renameFn:          os.Rename,
 	}
 	created := false
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -232,6 +246,7 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 	if existing, ok := l.rows[key]; ok {
 		return snapshotRecord(existing), false, nil
 	}
+	now := time.Now().UTC()
 	rec := &ledgerRecord{
 		SessionID: sessionID,
 		EntryID:   entryID,
@@ -242,7 +257,9 @@ func (l *deliveryLedger) ledger(sessionID, entryID string, attempt uint32, parts
 		// re-drives admission from the row alone, and a row without the
 		// model re-runs the session default (the #1292b crash/suspend
 		// replay window).
-		Model: model,
+		Model:     model,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	if err := l.writeLocked(rec); err != nil {
 		return nil, false, err
@@ -575,7 +592,9 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	tmp := l.path + ".compact"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // G302: platform/ payload contract
+	// O_APPEND: the handle outlives the swap — after the rename it
+	// becomes l.file (see below), and every later mutation must append.
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract
 	if err != nil {
 		return err
 	}
@@ -583,23 +602,28 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 		_ = f.Close()
 		return err
 	}
-	// Deterministic order: WAL sequence.
+	// Deterministic order: WAL sequence. The doomed (droppable) rows are
+	// collected, NOT deleted yet — the memory set shrinks only after the
+	// swap is durable (#2194 review: a mid-rewrite failure — ENOSPC/EIO,
+	// the near-full-PVC shape — must leave memory and the WAL in
+	// agreement, or the next sweep's probe finds nothing droppable,
+	// stamps the daily clock, and the rows linger while in-memory dedupe
+	// misses let redeliveries re-admit terminal entries).
 	type kv struct {
 		key ledgerKey
 		rec *ledgerRecord
 	}
-	var kept []kv
+	var kept, doomed []kv
 	for key, rec := range l.rows {
+		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
+			doomed = append(doomed, kv{key, rec})
+			continue
+		}
 		kept = append(kept, kv{key, rec})
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].rec.Seq < kept[j].rec.Seq })
 	for _, e := range kept {
-		rec := e.rec
-		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
-			delete(l.rows, e.key)
-			continue
-		}
-		b, err := json.Marshal(rec)
+		b, err := json.Marshal(e.rec)
 		if err != nil {
 			_ = f.Close()
 			return err
@@ -613,19 +637,50 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
+	if err := l.renameFn(tmp, l.path); err != nil {
+		_ = f.Close()
 		return err
 	}
-	if err := os.Rename(tmp, l.path); err != nil {
-		return err
+	// Durable swap done: NOW the memory set may shrink.
+	for _, e := range doomed {
+		delete(l.rows, e.key)
 	}
-	nf, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract (uid-isolated)
-	if err != nil {
-		return err
-	}
+	// The tmp handle IS the new WAL (#2194 review r1: a post-swap
+	// reopen could fail — EMFILE/EROFS — AFTER the swap already
+	// happened; returning an error there would count a "failed rewrite
+	// (WAL untouched)" that was nothing of the sort, and l.file would
+	// keep pointing at the unlinked old inode, silently detaching every
+	// later acked append from the durable WAL (I9). The handle's offset
+	// sits at end-of-data and l.mu serializes every write — swap it in
+	// directly, no reopen).
 	_ = l.file.Close()
-	l.file = nf
+	l.file = f
 	return nil
+}
+
+// rowCount is the WAL's current row count — the compaction row-floor's
+// denominator (O(1): the in-memory map is the replayed truth).
+func (l *deliveryLedger) rowCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.rows)
+}
+
+// compactable reports how many terminal rows a compact(retentionCutoff)
+// called NOW would drop — the sweep's due probe, so the rewrite (and its
+// I/O) only runs when there is work. Same predicate as compact()'s drop
+// arm; states never move backwards out of terminal, so the count cannot
+// overstate what the immediately-following compact() drops.
+func (l *deliveryLedger) compactable(retentionCutoff time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var n int
+	for _, rec := range l.rows {
+		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
+			n++
+		}
+	}
+	return n
 }
 
 func (l *deliveryLedger) close() error {
@@ -659,8 +714,19 @@ func logger() *zap.Logger { return ledgerLogger }
 // UPSERTS on collision — the same-ID re-POST returns the existing
 // exchange instead of appending (G1-verified on opencode 1.18.15).
 // Returns the harness's response message ID for promotion correlation.
+//
+// since is the ENTRY's first ledger stamp — the moment THIS entry's
+// (attempt 1) row entered the WAL (the driver passes it; the current
+// attempt row's stamp when the first is unavailable): dialects whose
+// harness carries no client-keyed upsert (pi) use it to window their
+// text-scan idempotence oracle (the VerifyDelivery discipline). The
+// entry-scoped floor separates the two write classes exactly: this
+// entry's OWN writes land after its first Deliver (a crash-window
+// re-drive finds them — idempotent), while an OLDER delivery's
+// same-text writes land before it (a legitimately repeated message —
+// its own turn). Keyed dialects (opencode) may ignore it.
 type Admitter interface {
-	Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error)
+	Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error)
 }
 
 // harnessMessageID derives the entry-level dedupe key: attempt-independent
@@ -670,6 +736,32 @@ type Admitter interface {
 // user message per entry for the entry's lifetime).
 func harnessMessageID(entryID string) string {
 	return "msg_" + entryID
+}
+
+// entrySince returns the entry's FIRST ledger stamp — the earliest
+// row's IMMUTABLE CreatedAt across attempts (set once at ledger(),
+// never bumped by transitions: a FAILED re-arm's floor must stay at
+// the entry's first Deliver, not slide to the fail stamp). Pre-#2165
+// WAL rows carry no CreatedAt (zero) — UpdatedAt is the fallback. Zero
+// when no row exists (the caller falls back to the attempt row's
+// stamp). l.mu-guarded.
+func (l *deliveryLedger) entrySince(entryID string) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var first time.Time
+	for _, rec := range l.rows {
+		if rec.EntryID != entryID {
+			continue
+		}
+		stamp := rec.CreatedAt
+		if stamp.IsZero() {
+			stamp = rec.UpdatedAt
+		}
+		if first.IsZero() || stamp.Before(first) {
+			first = stamp
+		}
+	}
+	return first
 }
 
 // storeEvidenceTimeout bounds the pre-POST evidence check: a hung store
@@ -803,6 +895,18 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 			return true
 		}
 	}
+	// The idempotence window's anchor: the ENTRY's first ledger stamp
+	// (review r2: the attempt row's own stamp widens backward with
+	// every re-arm — a fast same-text repeat absorbed onto the prior
+	// entry and was silently dropped). The entry-scoped floor puts
+	// this entry's own writes inside the window and every older
+	// delivery's writes outside it.
+	since := d.ledger.entrySince(entryID)
+	if since.IsZero() {
+		if rec, ok := d.ledger.status(entryID, attempt); ok {
+			since = rec.UpdatedAt
+		}
+	}
 	// #1313 follow-up: V1 is SYNCHRONOUS — the response IS the assistant
 	// message, which takes 30-120s for an LLM turn. The 10s timeout was
 	// designed for V2 steer's fast admission (admit-and-return). With V1,
@@ -817,7 +921,7 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		timeout = 3 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout) //nolint:contextcheck // queue-scoped by design
-	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model)
+	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model, since)
 	cancel()
 	if err == nil {
 		if err := d.ledger.markAdmitted(entryID, attempt, msgID); err != nil && logger() != nil {

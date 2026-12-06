@@ -26,6 +26,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
@@ -52,11 +53,9 @@ const (
 // mcpWorkspaceRenameTimeout bounds the platform API call.
 const mcpWorkspaceRenameTimeout = 15 * time.Second
 
-// seamClientWithPassword is seamClient for tests and callers carrying
-// the credential explicitly.
-func seamClientWithPassword(password string) *opencode.Client {
-	return opencode.NewLoopbackClient(getAgentAddr(), password)
-}
+// seamClientWithPassword — the ONE harness-keyed seam-client
+// construction point — lives in seam_client.go (the AgentConfigWriter
+// ruling applied to the client seam; grep-pinned there).
 
 // --- rename_session -------------------------------------------------------
 
@@ -430,7 +429,7 @@ func bareModelRefError(ctx context.Context, password, model string) error {
 // absent from a REACHABLE, non-empty catalog, naming what IS available
 // so the failure is self-correcting. Nil return = proceed, including
 // on every catalog problem (fail-open; see mcpCallWithModel).
-func verifyModelInCatalog(ctx context.Context, client *opencode.Client, providerID, modelID string) error {
+func verifyModelInCatalog(ctx context.Context, client agent.SeamClient, providerID, modelID string) error {
 	models, err := client.AvailableModels(ctx)
 	if err != nil || len(models) == 0 {
 		return nil
@@ -999,7 +998,7 @@ func resolveCallerSession(ctx context.Context, password, injectedSession string)
 		if busy, err := client.GetSessionStatuses(ctx); err == nil {
 			var busyIDs []string
 			for id, st := range busy {
-				if st == "busy" || st == "retry" {
+				if sessionStatusSaysBusy(st) {
 					busyIDs = append(busyIDs, id)
 				}
 			}
@@ -1494,8 +1493,12 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			IDDeprecated: mIDDegraded,
 			Title:        s.Title,
 			Agent:        s.Agent,
-			Busy:         busy[s.ID] == "busy" || busy[s.ID] == "retry",
-			Archived:     archivedSet[s.ID],
+			// The lane-6 table (session_status_vocab.go): the ONE
+			// raw-status busy vocabulary — statusz's floor and the
+			// presence row answer the same (D9: error/compacting are
+			// pre-idle turn activity, never a fabricated turn-end).
+			Busy:     sessionStatusSaysBusy(busy[s.ID]),
+			Archived: archivedSet[s.ID],
 		}
 		if s.Time.Created > 0 {
 			created := time.UnixMilli(s.Time.Created)
@@ -1621,16 +1624,18 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 // resolveSingleBusySession implements the omitted-session_id default:
 // the caller's session is the busy one (its turn is executing this
 // tool). Unambiguous only when exactly one session is busy.
-func resolveSingleBusySession(ctx context.Context, client *opencode.Client) (string, error) {
+func resolveSingleBusySession(ctx context.Context, client agent.SeamClient) (string, error) {
 	busy, err := client.GetSessionStatuses(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to read session statuses: %w", err)
 	}
-	// retry-as-busy, matching mcpSendMessage/session_metadata: a session
-	// in backoff is definitionally running.
+	// The busy resolution reads the lane-6 table
+	// (session_status_vocab.go): a session in backoff, teardown, or
+	// compaction is definitionally still running — the same answer
+	// session_metadata and the statusz floor give.
 	var busyIDs []string
 	for id, st := range busy {
-		if st == "busy" || st == "retry" {
+		if sessionStatusSaysBusy(st) {
 			busyIDs = append(busyIDs, id)
 		}
 	}
@@ -1958,13 +1963,13 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 
 	// Advisory label only (TOCTOU: the status may flip between read and
 	// POST) — delivery correctness never depends on it; the POST itself
-	// queues server-side either way. "retry" targets (backing off after
-	// stream errors) behave like busy: the POST waits for the retrying
-	// turn to settle — same reporting bucket, matching how the rest of
-	// the codebase treats retry-as-busy.
+	// queues server-side either way. Live-turn targets (the lane-6
+	// table: backoff, teardown, and compaction are all a running turn)
+	// behave like busy: the POST waits for the in-flight turn to
+	// settle — same reporting bucket, the same answer every agentd
+	// surface gives.
 	status := "delivering"
-	switch busy[sessionID] {
-	case "busy", "retry":
+	if sessionStatusSaysBusy(busy[sessionID]) {
 		status = "delivering_after_current_turn"
 	}
 
@@ -2098,7 +2103,7 @@ func resolveSubscriptionCaller(ctx context.Context, password, injectedSession st
 // facts when they are the ListSessions-backed kind, so the notifier's
 // own registration/notify-time subtask guards (§4.6
 // belt-and-suspenders) see the same data.
-func subscriptionLineage(ctx context.Context, client *opencode.Client) (map[string]string, error) {
+func subscriptionLineage(ctx context.Context, client agent.SeamClient) (map[string]string, error) {
 	sessions, err := pullHarnessSessionList(ctx, client)
 	if err != nil {
 		return nil, err
@@ -2334,7 +2339,7 @@ func mcpListSubscriptions(ctx context.Context, password, targetRef, injectedSess
 // non-fatal posture — instead of failing the create. The child is
 // top-level by construction, so only the CALLER's side needs the
 // subagent check (§4.6).
-func subscribeCallerToCreatedSession(ctx context.Context, password string, client *opencode.Client, childID, injectedSession string) (bool, string) {
+func subscribeCallerToCreatedSession(ctx context.Context, password string, client agent.SeamClient, childID, injectedSession string) (bool, string) {
 	self := strings.TrimSpace(injectedSession)
 	if self == "" {
 		return false, "subscribe requested but no caller identity: the platform could not inject your session ID (degraded pod) — the session was created; subscribe explicitly with subscribe_session once the plugin is back"

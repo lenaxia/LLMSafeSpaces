@@ -162,9 +162,9 @@ func TestInstantAdmitter_KeyedUpsert_S2(t *testing.T) {
 	store := NewEvidenceStore()
 	ad := &InstantAdmitter{Out: store}
 
-	first, err := ad.Admit(context.Background(), "s1", "entry-key-1", "text", "model")
+	first, err := ad.Admit(context.Background(), "s1", "entry-key-1", "text", "model", time.Time{})
 	require.NoError(t, err)
-	second, err := ad.Admit(context.Background(), "s1", "entry-key-1", "text", "model")
+	second, err := ad.Admit(context.Background(), "s1", "entry-key-1", "text", "model", time.Time{})
 	require.NoError(t, err)
 
 	assert.Equal(t, "entry-key-1", first, "the harness store id IS the dedupe key")
@@ -338,7 +338,7 @@ type slowAdmitter struct {
 	out   *EvidenceStore
 }
 
-func (ad *slowAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (ad *slowAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -446,7 +446,7 @@ type twoPhaseAdmitter struct {
 	out   *EvidenceStore
 }
 
-func (ad *twoPhaseAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (ad *twoPhaseAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	ad.once.Do(func() {
 		select {
 		case <-ctx.Done():
@@ -548,7 +548,7 @@ type pureTimeoutAdmitter struct {
 	calls int
 }
 
-func (ad *pureTimeoutAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (ad *pureTimeoutAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	ad.mu.Lock()
 	ad.calls++
 	ad.mu.Unlock()

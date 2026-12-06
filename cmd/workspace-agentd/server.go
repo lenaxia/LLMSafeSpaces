@@ -153,6 +153,16 @@ type serverDeps struct {
 	// piPoller is the harness-status poller instance wired alongside
 	// harnessStatus (the loop and the handler share one store).
 	piPoller *harnessStatusPoller
+	// stateAuthorityGate (#2165 [Am. 12]) optionally wraps the mounted
+	// ABI surface (nil = passthrough, the opencode leg's shape): the
+	// pi leg mounts a typed-503 gate that answers unavailable while
+	// the authority's store reader is failing — mounted-but-degraded
+	// is loud, never the silent-absence 404 class.
+	stateAuthorityGate func(http.Handler) http.Handler
+	// stateAuthorityWarning (#2165 [Am. 12]) renders the statusz
+	// degradation line ("" = healthy/unprobed; the pi statusz handler
+	// appends it to Warnings).
+	stateAuthorityWarning func() string
 }
 
 // sysMetricsSource is the statusz system-metrics seam: typed functions
@@ -185,8 +195,8 @@ func (s sysMetricsSource) orDefaults() sysMetricsSource {
 }
 
 // buildStatuszHandler returns the /v1/statusz HTTP handler, parameterised on
-// all runtime dependencies. Extracted from main() so tests can exercise the
-// real handler wiring without reimplementing it.
+// all runtime dependencies. Extracted from main() so tests can exercise
+// the real handler wiring without reimplementing it.
 func buildStatuszHandler(
 	client *OpenCodeClient,
 	cache *providerCache,
@@ -200,6 +210,8 @@ func buildStatuszHandler(
 	inFlightFn func() int64,
 	relaySnapshot func() *agentd.RelayHealth,
 	supervisorSnapshot func() *agentd.SupervisorStatus,
+	configLanded func() *agentd.ConfigLandedReport,
+	seamRouting func() *agentd.SeamRoutingReport,
 ) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -316,7 +328,7 @@ func buildStatuszHandler(
 		if supervisorSnapshot != nil {
 			supervisor = supervisorSnapshot()
 		}
-		_ = json.NewEncoder(w).Encode(agentd.StatuszResponse{
+		resp := agentd.StatuszResponse{
 			Healthy:             healthy,
 			InFlightDeliveries:  inFlight,
 			Ready:               ready,
@@ -349,7 +361,21 @@ func buildStatuszHandler(
 			Degraded:            degraded,
 			Relay:               relay,
 			Supervisor:          supervisor,
-		})
+		}
+		// Am. 3b: the landed-where-read invariant — wired by
+		// wireHTTPServers from the runtime writer (harness-keyed at the
+		// boot_harness selection point); nil keeps the field absent
+		// (pre-#2167 call shapes, tests).
+		if configLanded != nil {
+			resp.ConfigLanded = configLanded()
+		}
+		// #2192 (epic #2164 Am. 10): the seam-routing block — one leg
+		// per epic seam (nil keeps the field absent for pre-#2192 call
+		// shapes, tests).
+		if seamRouting != nil {
+			resp.SeamRouting = seamRouting()
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 	})
 }
 
@@ -609,6 +635,9 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 	// ops (Deliver ack, GetSnapshot) without touching the harness.
 	if deps.stateAuthority != nil {
 		if mount, handler := deps.stateAuthority.Handler(); mount != "" {
+			if deps.stateAuthorityGate != nil {
+				handler = deps.stateAuthorityGate(handler)
+			}
 			userMux.Handle(mount, instrumentABISurface(handler))
 		}
 	}
@@ -626,7 +655,10 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 	userMux.HandleFunc("/v1/spawn-files", spawnFilesHandler(deps.password, deps.controlPlanePassword, stagingDirPath()))
 
 	// The resync-secrets pull path's deps bundle — §D1 gate, apply
-	// pipeline, restart machinery.
+	// pipeline, restart machinery. The credential stager is
+	// harness-keyed at the ONE selection point (Am. 3a): opencode PUTs
+	// to the live auth store; pi no-ops (the writer landed the
+	// credentials).
 	applyDeps := applySecretsDeps{
 		Proc:                 reloadProc,
 		OpencodePassword:     deps.password,
@@ -638,6 +670,7 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 		Interrupter:          deps.interrupter,
 		PendingApply:         deps.pendingApply,
 		AgentConfigWriter:    deps.agentConfigWriter,
+		StageCredentials:     newCredentialStager(os.Getenv, deps.password, log),
 	}
 	// US-70.3 (design 0057 law 1): the notify-pull target. Bind/rotate
 	// handlers and the secrets_resync MCP tool call this instead of
@@ -653,7 +686,12 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 		batchPath:   bootstrapSecretsOutFromEnv(),
 	}))
 
-	userMux.HandleFunc("/v1/agent/reload", agentReloadHandler(log, deps.password, deps.controlPlanePassword))
+	// #2174: the harness name routes the reload arm — deps.harnessName
+	// is "pi" only on a pi sidecar (sidecar_mode.go:222; pi is
+	// sidecar-only, controller harness_delivery.go), "" everywhere
+	// else, so the opencode arm stays byte-identical on every
+	// non-pi wiring.
+	userMux.HandleFunc("/v1/agent/reload", agentReloadHandler(log, deps.harnessName, deps.password, deps.controlPlanePassword))
 
 	// Live browser timezone: the API pushes the user's IANA zone here on
 	// browser (re)connect; get_datetime renders user-local time from it.
@@ -754,11 +792,25 @@ func wireHTTPServers(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDep
 	// S5: a non-opencode harness renders statusz from the harness
 	// driver's cached snapshot (sidecar_pi.go); opencode keeps the
 	// inline deep-introspection path untouched.
+	// #2167 Am. 3b: both branches carry the config:landed-where-read
+	// invariant — derived from the runtime AgentConfigWriter at the
+	// harness-selection observability seam (configLandedReport,
+	// boot_harness.go), never a concrete construction.
+	configLanded := func() *agentd.ConfigLandedReport {
+		return configLandedReport(deps.agentConfigWriter, deps.agentTypeName())
+	}
+	// #2192 (epic #2164 Am. 10): both branches carry the seam-routing
+	// block — one leg per epic seam, each derived at its seam's own
+	// selection point (seam_routing.go), the born-red pi-chat e2e's
+	// gate.
+	seamRouting := func() *agentd.SeamRoutingReport {
+		return buildSeamRoutingReport(deps, configLanded())
+	}
 	var statuszHandler http.HandlerFunc
 	if deps.harnessStatus != nil {
-		statuszHandler = buildPiStatuszHandler(deps)
+		statuszHandler = buildPiStatuszHandler(deps, configLanded, seamRouting)
 	} else {
-		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps))
+		statuszHandler = buildStatuszHandler(deps.client, deps.cache, deps.sseTracker, busyTruthFrom(deps.stateAuthority), deps.pressureMonitor, deps.startedAt, modelWarnPathFromEnv(), deps.sys, deps.spawnStatus, deps.ledgerInFlight, relayLivenessSnapshotFor(deps.relayLiveness), supervisorSnapshotFor(deps), configLanded, seamRouting)
 	}
 	adminMux.Handle("/v1/statusz", requireBearerToken(adminToken, statuszHandler))
 
@@ -957,5 +1009,9 @@ func legacyScrubHealthSnapshot(deps serverDeps) func() *agentd.LegacyScrubHealth
 // fallback silently dropped the sidecar mirror, the exact nightly
 // regression this PR fixes).
 func healthzRoute(deps serverDeps) http.HandlerFunc {
-	return healthzHandler(deps.startedAt, modelWarnPathFromEnv(), deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps))
+	warnPath := modelWarnPathFromEnv()
+	if harnessIsPi(os.Getenv) {
+		warnPath = piModelWarnPathFromEnv()
+	}
+	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps))
 }

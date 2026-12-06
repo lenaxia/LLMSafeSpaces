@@ -17,13 +17,25 @@ package main
 // per-session variation comes free (each child resolves its knobs from
 // its own --session-id):
 //
-//	PI_FAKE_STATE_DIR   get_state reads  <dir>/<sid>.state.json
-//	PI_FAKE_STATS_DIR   get_session_stats reads <dir>/<sid>.stats.json
-//	PI_FAKE_SCRIPT_DIR  prompt emits the lines in <dir>/<sid>.script
-//	PI_FAKE_PERSIST_DIR prompt appends one line to
-//	                     <dir>/<ts>_<sid>.jsonl (persisted-session truth)
-//	PI_FAKE_BOOTLOG_DIR one argv line per boot (generation counter)
-//	PI_FAKE_CMDLOG_DIR  one "<type> <args...>" line per received command
+// PI_FAKE_STATE_DIR   get_state reads  <dir>/<sid>.state.json
+// PI_FAKE_STATS_DIR   get_session_stats reads <dir>/<sid>.stats.json
+// PI_FAKE_SCRIPT_DIR  prompt emits the lines in <dir>/<sid>.script
+//                     (absent → <dir>/_default.script — the any-id
+//                     fallback the seam pins ride, #2175)
+// PI_FAKE_PERSIST_DIR prompt appends one line to
+//                     <dir>/<ts>_<sid>.jsonl (persisted-session truth);
+//                     set_session_name appends a session_info entry to
+//                     the session's existing file (real-pi behavior:
+//                     the name lands in the file and surfaces in
+//                     listings) or creates it
+// PI_FAKE_ENTRIES_DIR get_entries answers <dir>/<sid>.entries.json
+//                     (absent → the empty transcript)
+// PI_FAKE_ANSWER_ON_PROMPT=<text> prompt ALSO writes that entries
+//                     file (user + assistant entry, leaf at the
+//                     answer) — the turn-truth the #2176 workflow
+//                     agent-node pins read back after settle
+// PI_FAKE_BOOTLOG_DIR one argv line per boot (generation counter)
+// PI_FAKE_CMDLOG_DIR  one "<type> <args...>" line per received command
 //
 //	PI_FAKE_STOP_READ_AFTER=N  stop reading stdin after N commands (wedge)
 //	PI_FAKE_IGNORE_EOF=1       survive stdin EOF (SIGTERM ladder)
@@ -162,8 +174,14 @@ func piFakeStatsData(sid string) any {
 
 // piFakeRunScript emits the prompt's scripted event lines (one JSON
 // record per line; blank lines and # comments allowed for readability).
+// A missing <sid>.script falls back to _default.script (the any-id
+// script the seam pins ride: the session id is minted inside the seam).
 func piFakeRunScript(sid string) {
-	raw := piFakeReadFile(filepath.Join(os.Getenv("PI_FAKE_SCRIPT_DIR"), sid+".script"))
+	dir := os.Getenv("PI_FAKE_SCRIPT_DIR")
+	raw := piFakeReadFile(filepath.Join(dir, sid+".script"))
+	if raw == "" {
+		raw = piFakeReadFile(filepath.Join(dir, "_default.script"))
+	}
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -183,6 +201,105 @@ func piFakePersist(sid string) {
 	ts := time.Now().UTC().Format("20060102T150405")
 	piFakeAppend(dir, ts+"_"+sid+".jsonl",
 		`{"kind":"message","role":"user","summary":"prompt"}`)
+}
+
+// piFakePersistUserEntry appends one NOW-stamped user message entry
+// to the session's get_entries surface (the real-pi "the run starts
+// by persisting the user entry" shape — the admitter's text-scan
+// oracle and the store reader's presence read this growth). The new
+// entry becomes the leaf; the parent is the prior leaf (or null).
+func piFakePersistUserEntry(sid, text string) {
+	dir := os.Getenv("PI_FAKE_ENTRIES_DIR")
+	if dir == "" || text == "" {
+		return
+	}
+	path := filepath.Join(dir, sid+".entries.json")
+	var doc struct {
+		Entries []json.RawMessage `json:"entries"`
+		LeafID  *string           `json:"leafId"`
+	}
+	if raw := piFakeReadFile(path); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &doc)
+	}
+	parent := "null"
+	if doc.LeafID != nil && *doc.LeafID != "" {
+		parent = strconv.Quote(*doc.LeafID)
+	}
+	id := fmt.Sprintf("fp%d", len(doc.Entries)+1)
+	entry := fmt.Sprintf(
+		`{"type":"message","id":%q,"parent":%s,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%q}]}}`,
+		id, parent, time.Now().UTC().Format(time.RFC3339Nano), text)
+	doc.Entries = append(doc.Entries, json.RawMessage(entry))
+	doc.LeafID = &id
+	out, err := json.Marshal(&doc)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, append(out, '\n'), 0o644)
+}
+
+// piFakeAnswerOnPrompt writes the per-session get_entries answer when
+// PI_FAKE_ANSWER_ON_PROMPT is set: the turn's persisted truth — one
+// user entry (the prompt) plus one assistant entry (the env's text),
+// leaf at the answer. The #2176 workflow-agent-node pins ride it: the
+// executor's send waits for the turn to settle, then reads the answer
+// OFF THE TRANSCRIPT (get_entries) — the file must exist by then, and
+// the minted session id is unknown to the test up front, so the write
+// rides the prompt command itself.
+func piFakeAnswerOnPrompt(sid string) {
+	answer := os.Getenv("PI_FAKE_ANSWER_ON_PROMPT")
+	if answer == "" {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	userEntry := `{"type":"message","id":"u1","parentId":null,"timestamp":` + strconv.Quote(now) +
+		`,"message":{"role":"user","content":[{"type":"text","text":"prompt"}]}}`
+	assistantEntry := `{"type":"message","id":"a1","parentId":"u1","timestamp":` + strconv.Quote(now) +
+		`,"message":{"role":"assistant","content":[{"type":"text","text":` + strconv.Quote(answer) + `}]}}`
+	body := `{"entries":[` + userEntry + `,` + assistantEntry + `],"leafId":"a1"}`
+	piFakeWriteFile(os.Getenv("PI_FAKE_ENTRIES_DIR"), sid+".entries.json", body)
+}
+
+// piFakePersistSessionInfo appends a session_info entry to the
+// session's persisted file (creating it when absent): set_session_name
+// on real pi lands in the file and surfaces in listings — the fake
+// mirrors that so the rename round-trip is observable end to end.
+func piFakePersistSessionInfo(sid, name string) {
+	dir := os.Getenv("PI_FAKE_PERSIST_DIR")
+	if dir == "" {
+		return
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "*_"+sid+".jsonl")) //nolint:gosec // test fixture dir
+	target := ""
+	if len(matches) > 0 {
+		target = matches[len(matches)-1]
+	} else {
+		target = filepath.Join(dir, time.Now().UTC().Format("20060102T150405")+"_"+sid+".jsonl")
+	}
+	entry := map[string]any{"type": "session_info", "id": "si_" + strconv.FormatInt(time.Now().UnixNano(), 10)}
+	if name != "" {
+		entry["name"] = name
+	}
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //nolint:gosec // test fixture path
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = f.Write(append(b, '\n'))
+}
+
+// piFakeEntriesData renders get_entries' data payload: the per-session
+// entries file verbatim (entries + leafId), or the empty transcript
+// when absent.
+func piFakeEntriesData(sid string) any {
+	if raw := piFakeReadFile(filepath.Join(os.Getenv("PI_FAKE_ENTRIES_DIR"), sid+".entries.json")); raw != "" {
+		return json.RawMessage(raw)
+	}
+	return map[string]any{"entries": []any{}, "leafId": nil}
 }
 
 // piFakeHugeRecord builds one agent_end record whose message array
@@ -238,6 +355,8 @@ func piFakeRun() int {
 			Type        string `json:"type"`
 			ID          string `json:"id"`
 			SessionPath string `json:"sessionPath"`
+			Name        string `json:"name"`
+			Message     string `json:"message"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(line)), &cmd) != nil || cmd.Type == "" {
 			// Malformed stdin JSON: the no-id parse-error response family.
@@ -258,6 +377,14 @@ func piFakeRun() int {
 		case "prompt":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"disposition": "started"}, true, "")
 			piFakePersist(sid)
+			// Real-pi shape (#2165 review r2): the run START persists
+			// the user message entry — the get_entries surface the
+			// admitter's text-scan oracle reads grows at the prompt,
+			// not at a fixture plant.
+			piFakePersistUserEntry(sid, cmd.Message)
+			// The #2176 env-gated answer shape (overwrites the entries
+			// file with its u1/a1 pair when armed — those pins' truth).
+			piFakeAnswerOnPrompt(sid)
 			if os.Getenv("PI_FAKE_SUICIDE_ON_PROMPT") == "1" {
 				piFakeEmit(`{"type":"agent_start"}`)
 				return 9 // died mid-turn, no settle
@@ -267,7 +394,14 @@ func piFakeRun() int {
 			piFakeRespond(cmd.ID, cmd.Type, piFakeStateData(sid), true, "")
 		case "get_session_stats":
 			piFakeRespond(cmd.ID, cmd.Type, piFakeStatsData(sid), true, "")
-		case "switch_session", "set_session_name", "clear_queue", "abort", "set_model":
+		case "get_entries":
+			piFakeRespond(cmd.ID, cmd.Type, piFakeEntriesData(sid), true, "")
+		case "set_session_name":
+			// Real-pi behavior: the name lands in the session file and
+			// surfaces in listings (the rename round-trip's truth).
+			piFakePersistSessionInfo(sid, cmd.Name)
+			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
+		case "switch_session", "clear_queue", "abort", "set_model":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
 		default:
 			piFakeRespond(cmd.ID, cmd.Type, nil, false, "unknown command "+cmd.Type)
@@ -303,7 +437,7 @@ func piFakeBinary(t *testing.T) string {
 // the fake reads.
 func piFakeBaseConfig(t *testing.T, fixtureDir string, extraEnv ...string) piSpawnConfig {
 	t.Helper()
-	for _, sub := range []string{"state", "stats", "script", "persist", "boot", "cmds"} {
+	for _, sub := range []string{"state", "stats", "script", "persist", "entries", "boot", "cmds"} {
 		if err := os.MkdirAll(filepath.Join(fixtureDir, sub), 0o755); err != nil {
 			panic(err)
 		}
@@ -314,6 +448,7 @@ func piFakeBaseConfig(t *testing.T, fixtureDir string, extraEnv ...string) piSpa
 		"PI_FAKE_STATS_DIR=" + filepath.Join(fixtureDir, "stats"),
 		"PI_FAKE_SCRIPT_DIR=" + filepath.Join(fixtureDir, "script"),
 		"PI_FAKE_PERSIST_DIR=" + filepath.Join(fixtureDir, "persist"),
+		"PI_FAKE_ENTRIES_DIR=" + filepath.Join(fixtureDir, "entries"),
 		"PI_FAKE_BOOTLOG_DIR=" + filepath.Join(fixtureDir, "boot"),
 		"PI_FAKE_CMDLOG_DIR=" + filepath.Join(fixtureDir, "cmds"),
 	}, extraEnv...)

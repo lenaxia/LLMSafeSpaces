@@ -91,24 +91,19 @@ func TestIntegrationBusySource_ComposedTruthAndPurity(t *testing.T) {
 	// the stamp check — neither reaches the busy leg).
 	assert.Len(t, tape.asked, 2, "the deleted and unframed refs never reach the busy leg")
 
-	// PURITY (the engine contract): the badge query consumed no
-	// observation state — it minted no cursor under either ref form,
-	// so the sweep that follows still measures from its OWN baseline
-	// (had BusyAssignees advanced the cursor, the next sweep's delta
-	// would be silently eaten and the lease ladder blinded).
-	//
-	// #2100-R2 re-pin: first observation now baselines EVERY leg at
-	// its current stamp — a frame this process saw before the claim
-	// existed is not this episode's movement — so "not blinded" is
-	// pinned as cursor-absence plus the sweep's own delta, never as a
-	// free first-sight renewal.
-	require.NotContains(t, hub.cursors, "ses_busy", "the badge query minted no cursor (raw-ref form)")
-	require.NotContains(t, hub.cursors, "busy-teapot-verifies", "…nor under the phrase form the read edge hands it")
+	// PURITY (the engine contract) — post-0073 lane 3, pinned as the
+	// DELETION posture: the badge query consumed no observation state
+	// because there IS no observation state to consume (the cursors
+	// and baselines are deleted from the hub). The sweep that follows
+	// answers the absolute facts only — movement stays false whatever
+	// frames arrived (the delta class is gone; the QuietFor clock is
+	// the frames' only residue, advisory) — and the busy leg still
+	// composes (unchanged semantics: the belt/badge input).
 	res := hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_busy"}}})
 	o := res["ses_busy"]
 	require.True(t, o.Observed)
 	assert.False(t, o.MovedSinceLastSweep,
-		"first observation baselines the frame leg too (the pre-claim PART_START is not this episode's movement — #2100-R2)")
+		"the production source answers no movement fact — the delta class is deleted (0073 lane 3)")
 	assert.True(t, o.Busy, "the sweep's own busy answer still composes (unchanged semantics)")
 
 	hub.ObserveFrame(ws, &abiv1.Event{
@@ -116,6 +111,6 @@ func TestIntegrationBusySource_ComposedTruthAndPurity(t *testing.T) {
 		InternalSessionId: "ses_busy",
 	})
 	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_busy"}}})
-	assert.True(t, res["ses_busy"].MovedSinceLastSweep,
-		"the badge query consumed no state: the sweep's OWN delta still renews (the ladder is not blinded)")
+	assert.False(t, res["ses_busy"].MovedSinceLastSweep,
+		"the badge query consumed no state, and neither did the sweep: frames stamp the QuietFor clock, never a renewal fact")
 }

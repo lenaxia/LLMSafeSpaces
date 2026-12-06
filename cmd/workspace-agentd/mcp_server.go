@@ -1853,6 +1853,13 @@ const platformPluginPath = "/opencode/plugins/llmsafespaces-origin.js"
 // dependence — verified against the pinned harness, #1469).
 const platformPluginSpec = "file://" + platformPluginPath
 
+// platformMCPServerName is the built-in platform MCP server's entry
+// name in the agent config — the entry every harness writer stamps
+// (opencode: injectPlatformAgentConfig's pre-marshal hook; pi:
+// platformAgentMCPServerEntry → WithPlatformMCPEntry). One vocabulary
+// across both render sites.
+const platformMCPServerName = "llmsafespaces"
+
 // injectPlatformAgentConfig returns the pre-marshal hook that stamps
 // BOTH platform entries into agent-config.json:
 //
@@ -1890,16 +1897,16 @@ func injectPlatformAgentConfig(password string) func(map[string]json.RawMessage)
 		if existing, ok := cfg["mcp"]; ok {
 			var mcpMap map[string]json.RawMessage
 			if json.Unmarshal(existing, &mcpMap) == nil {
-				mcpMap["llmsafespaces"] = entryJSON
+				mcpMap[platformMCPServerName] = entryJSON
 				merged, _ := json.Marshal(mcpMap)
 				cfg["mcp"] = merged
 			} else {
-				mcpMap := map[string]json.RawMessage{"llmsafespaces": entryJSON}
+				mcpMap := map[string]json.RawMessage{platformMCPServerName: entryJSON}
 				merged, _ := json.Marshal(mcpMap)
 				cfg["mcp"] = merged
 			}
 		} else {
-			mcpMap := map[string]json.RawMessage{"llmsafespaces": entryJSON}
+			mcpMap := map[string]json.RawMessage{platformMCPServerName: entryJSON}
 			merged, _ := json.Marshal(mcpMap)
 			cfg["mcp"] = merged
 		}

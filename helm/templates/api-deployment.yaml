@@ -181,6 +181,16 @@ spec:
             # kill-switch (the agentd half reads the same env).
             - name: LLMSAFESPACES_BOARD_PRESENCEV2
               value: {{ dig "presenceV2" true .Values.board | quote }}
+            # Design 0073 (lease ladder v3, §11): the engine-side
+            # presence consult — v3 rungs on/off. Default true since
+            # lane 4's staged default-on flip (per-workspace the
+            # consult is additionally conditioned on the presence
+            # channel being observed fresh — the F8 coverage gate,
+            # engine-side; the pinned flip order held in the landings:
+            # publisher first, engine consult second, demotions last).
+            # false is the kill-switch restoring the v2 graph.
+            - name: LLMSAFESPACES_BOARD_LADDERV3
+              value: {{ dig "ladderV3" true .Values.board | quote }}
             - name: LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS
               value: {{ dig "throttleBackoffSeconds" 300 .Values.board | quote }}
             # #1813: failed-attempt auto-return-to-ready base backoff.

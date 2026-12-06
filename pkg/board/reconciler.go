@@ -51,14 +51,19 @@ const (
 	fpSpawnScanPre = "spawnscan.pre"
 	fpRC1Pre       = "rc1.pre"
 	fpRC1Post      = "rc1.post"
-	fpPersonaPre   = "persona.pre"
-	fpPersonaPost  = "persona.post"
-	fpDispatchPre  = "dispatch.pre"
-	fpPendingPre   = "pending.pre"
-	fpRC2Pre       = "rc2.pre"
-	fpRC3Pre       = "rc3.pre"
-	fpRC4Pre       = "rc4.pre"
-	fpWatermarkPre = "watermark.pre"
+	// fpPresenceDueMarkPre fires before the v3 due-mark scan's guarded
+	// UPDATE (0073 §3.5, lane 2) — the kill-test seam for the
+	// store-native leg's write (a fault here aborts the sweep before
+	// any due-mark lands; the next sweep re-scans).
+	fpPresenceDueMarkPre = "presence.due_mark.pre"
+	fpPersonaPre         = "persona.pre"
+	fpPersonaPost        = "persona.post"
+	fpDispatchPre        = "dispatch.pre"
+	fpPendingPre         = "pending.pre"
+	fpRC2Pre             = "rc2.pre"
+	fpRC3Pre             = "rc3.pre"
+	fpRC4Pre             = "rc4.pre"
+	fpWatermarkPre       = "watermark.pre"
 	// fpNudgeReclaimCommit fires immediately BEFORE the #2129
 	// delivery-failure fallback's commit — a fault here rolls the
 	// overlay back exactly as a failed COMMIT would (the deferred
@@ -83,6 +88,16 @@ func NewReconciler(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Reconc
 // SetEventPublisher installs the §4.6 event projection on the underlying
 // service (reconciler writes publish through it).
 func (r *Reconciler) SetEventPublisher(pub EventPublisher) { r.svc.SetEventPublisher(pub) }
+
+// SetAskEpisodeSource delegates the 0073 §3.3 F2 seam to the sweep
+// surface (design 0073 lane 1): the pendingCoupling's ask-episode
+// consult runs INSIDE the sweep, and the reconciler owns its own
+// Service instance — installing the seam on a separately-constructed
+// Service (the drive service, a test fixture) reaches nothing the
+// sweep reads. The production wiring and the pins install it HERE.
+func (r *Reconciler) SetAskEpisodeSource(fn func(ctx context.Context, workspaceID, assigneeSession string) (int, bool)) {
+	r.svc.SetAskEpisodeSource(fn)
+}
 
 // SweepResultDetail carries per-phase counters (SweepResult is the public
 // summary; phases append here).
@@ -122,6 +137,25 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	res.FailedSpawns = failedSpawns
 
+	// --- 0073 lane 2: the store-native due-mark leg (§3.5) --------------
+	// BEFORE RC1: authority-class presence rows that went idle after
+	// the claim's advance clock mark the row's lease DUE, so RC1's NEXT
+	// pass processes it through the quiet arms (nudge → ordinal →
+	// verdict) — the #2065 accelerator's sweep-side twin, closing #2118
+	// (board-only workspaces: no usagestream gate, no fold — detection
+	// at ≤1 sweep + freshness lag). Flag-gated globally, channel-fresh
+	// per workspace, harness-class filtered (pi rows never drive it),
+	// idempotent with the ABI-event fast path (both may fire — the
+	// due-mark's own guards arbitrate).
+	if s.cfg.LadderV3 {
+		if err := s.failAt(ctx, fpPresenceDueMarkPre); err != nil {
+			return res, err
+		}
+		if err := s.presenceDueMarkScan(ctx); err != nil {
+			return res, err
+		}
+	}
+
 	// --- RC1: lease reclaims -------------------------------------------
 	if err := s.failAt(ctx, fpRC1Pre); err != nil {
 		return res, err
@@ -157,12 +191,13 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	if err := s.failAt(ctx, fpPendingPre); err != nil {
 		return res, err
 	}
-	staged, resumed, err := s.pendingCoupling(ctx)
+	staged, resumed, askLoop, err := s.pendingCoupling(ctx)
 	if err != nil {
 		return res, err
 	}
 	res.PendingStaged = staged
 	res.Resumes = resumed
+	res.AskLoopEscalations = askLoop
 
 	// --- dispatch drive (§4.4, r1-C2): the sweep backstop ---------------
 	// "Event-driven with a sweep backstop": RC1's reclaims (and any work
@@ -370,6 +405,16 @@ type victim struct {
 	// lapse. false when the guard is disabled (lag=0: the predicate's
 	// threshold is now(), which no victim's past stamp clears).
 	dueMarkFresh bool
+	// nudgeReactionSeq is the row's store-native ordinal anchor
+	// (0073 §3.4, lane 2): the assignee's presence reaction_seq AT THE
+	// STAMP TIME of the live sentinel, written by stampLadderNudgeTx in
+	// the same short transaction as the slot. NULL = no anchor (a v2
+	// stamp, a v3 stamp that found no presence row — the no-evidence
+	// floor, or a pre-flip row): the v3 reaction rung never evaluates
+	// an unanchored silence. Read only while the slot is live; the
+	// stamp is the column's only writer and the claim mint's slot reset
+	// makes stale anchors unreachable.
+	nudgeReactionSeq *int64
 }
 
 // outboundNudge is one ladder-nudge decision awaiting its post-commit
@@ -391,6 +436,80 @@ func nudgeReasonFor(v victim) string {
 		return NudgeReasonHeartbeatLapse
 	}
 	return ""
+}
+
+// ladderDecision is one victim's ladder verdict (the decision half's
+// output vocabulary; lifted from rc1Reclaims when the per-victim arms
+// were extracted — the kinds and their order are unchanged).
+type ladderDecision uint8
+
+const (
+	ladderReclaim  ladderDecision = iota // wall-clock fallback (today's path)
+	ladderRenew                          // observed movement / post-sentinel reaction / heartbeat response
+	ladderNudge                          // quiet: send the sentinel, measure next expiry
+	ladderWedge                          // sentinel positioned, nothing after it: failed
+	ladderDefer                          // 0073 R4: presence-attested deferral (mid_turn / suspended_ask / stale_mid_turn)
+	ladderEscalate                       // 0073: the owner question (stuck_turn / stale_presence) — never a wedge, never a re-pool
+)
+
+// ladderPass is the sweep's per-victim accumulator — the decision
+// half's ENTIRE mutable state, threaded through the extracted
+// per-victim arms (decideVictimV3 / decideVictimV2) and consulted by
+// the write half. One pass per rc1Reclaims sweep.
+type ladderPass struct {
+	decisions map[string]ladderDecision
+	// wedgeEvidence carries the machine verdict's WHY (the prose the
+	// wedge event + S4 plane project).
+	wedgeEvidence map[string]string
+	// renewSource / reclaimReason carry the S4 observation plane's WHY
+	// (design 0072): which rung answered alive, why a claim was
+	// re-queued — the facts the lease-event sink projects post-commit.
+	renewSource   map[string]string
+	reclaimReason map[string]string
+	// busyOnlyRenew marks victims whose renewal evidence was Busy ALONE
+	// (no movement, no post-sentinel events, no heartbeat response) —
+	// the renew write increments their counter; every other renewal
+	// zeroes it (consecutive semantics).
+	busyOnlyRenew map[string]bool
+	// hbNoMotionRenew marks victims renewed by the ladder's heartbeat
+	// arm whose progress clock never crossed the claim mint (#2044):
+	// the renew write counts them against the no-advance budget; every
+	// OTHER renewal source zeroes it (movement/busy/reaction imply
+	// worker activity — activity between heartbeat cycles is the
+	// healthy shape the budget must never bound).
+	hbNoMotionRenew map[string]bool
+	// escalateOrigin / escalateReason carry the v3 owner-question
+	// dress (0073 §7): which pending_input origin the escalation parks
+	// the row under and the wait_reason prose board_health renders.
+	escalateOrigin map[string]string
+	escalateReason map[string]string
+	// outbound is the post-commit nudge queue (#2129).
+	outbound []outboundNudge
+}
+
+func newLadderPass(n int) *ladderPass {
+	return &ladderPass{
+		decisions:       make(map[string]ladderDecision, n),
+		wedgeEvidence:   make(map[string]string, n),
+		renewSource:     make(map[string]string, n),
+		reclaimReason:   make(map[string]string, n),
+		busyOnlyRenew:   make(map[string]bool, n),
+		hbNoMotionRenew: make(map[string]bool, n),
+		escalateOrigin:  make(map[string]string, n),
+		escalateReason:  make(map[string]string, n),
+	}
+}
+
+// send arms the sentinel for one victim (the decision half's nudge
+// verb): the outbound queue the post-commit pass delivers, the
+// decision the write loop dispatches on, the counter. Extracted
+// verbatim from rc1Reclaims's closure.
+func (p *ladderPass) send(v victim) string {
+	id := uuidNew()
+	p.outbound = append(p.outbound, outboundNudge{v: v, id: id})
+	p.decisions[v.id] = ladderNudge
+	ladderNudges.Inc()
+	return id
 }
 
 // rc1Reclaims reclaims every lapsed in_progress row: guarded UPDATE
@@ -433,7 +552,8 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			-- clears: the disabled posture is inert in the scan too.
 			(t.lease_expires_at IS NOT NULL
 				AND t.nudge_id IS NULL
-				AND t.lease_expires_at > now() - make_interval(secs=>$2::float8))
+				AND t.lease_expires_at > now() - make_interval(secs=>$2::float8)),
+			t.nudge_reaction_seq
 		FROM tasks t
 		LEFT JOIN projects p ON p.id = t.project_id
 		JOIN epics e ON e.id = t.epic_id
@@ -450,7 +570,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		var v victim
 		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.assignee, &v.nudgeID, &v.shortID,
 			&v.nudgedAt, &v.lastHeartbeat, &v.busyRenews, &v.lastProgress, &v.progressLapsed,
-			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh); err != nil {
+			&v.noAdvance, &v.noEpochMotion, &v.ws, &v.paused, &v.dueMarkFresh, &v.nudgeReactionSeq); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -478,13 +598,6 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// outlasts the next window (≈2 writes/day/row).
 	applied := 0
 	frozen := s.suspendSnapshot(ctx)
-	type ladderDecision uint8
-	const (
-		ladderReclaim ladderDecision = iota // wall-clock fallback (today's path)
-		ladderRenew                         // observed movement / post-sentinel reaction / heartbeat response
-		ladderNudge                         // quiet: send the sentinel, measure next expiry
-		ladderWedge                         // sentinel positioned, nothing after it: failed
-	)
 	// freezeOut carries the freeze's S4 renewal decisions — emitted
 	// strictly POST-COMMIT with the ladder's leaseOut (the sink never
 	// projects a decision the transaction rolled back).
@@ -516,6 +629,80 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 	}
 
+	// --- the channel-down freeze (0073 §8.1, lane 3) ---------------------
+	// The lane-3 re-route (the #2151 design review's amendment 1): a
+	// workspace whose presence channel row EXISTS and is STALE has a
+	// publisher the platform PROVABLY lost — its victims are FROZEN
+	// (renew-in-place, source=channel_down, the same write shape and
+	// lastBeat-keyed audit id lane 1's watchdog mints, so the two
+	// writers compose idempotently) and never reach the ladder's quiet
+	// arms. This lane's deletions are process-GLOBAL (the v2 arms'
+	// production inputs die with the hub's cursors/marks), so
+	// "stale-channel runs today's graph verbatim" no longer holds —
+	// the freeze is what holds instead: agentd-down + lease expiry ⇒
+	// FREEZE, never a wedge on a worker the platform cannot observe.
+	// The 2h ChannelDownEscalation (origin stale_presence) stays the
+	// watchdog's arm. A workspace with NO channel row is the
+	// feature-off shape (never published), not down: its rows take
+	// the ladder honestly. Positive evidence only — an unreadable
+	// channel consult freezes nothing.
+	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
+	if staleCh := s.stalePresenceChannels(ctx, victims); len(staleCh) > 0 {
+		for i := len(victims) - 1; i >= 0; i-- {
+			ch := staleCh[victims[i].ws]
+			if ch == nil {
+				continue
+			}
+			v := victims[i]
+			tag, err := tx.Exec(ctx, `
+				UPDATE tasks SET lease_expires_at=now()+make_interval(secs=>$2::float8), updated_at=now()
+				WHERE id=$1 AND stage='in_progress' AND claim_token IS NOT NULL AND NOT paused`,
+				v.id, s.cfg.LeaseDuration.Seconds())
+			if err != nil {
+				return 0, err
+			}
+			if tag.RowsAffected() == 0 {
+				continue // raced a concurrent writer: converged by them
+			}
+			// One audit row per task per channel-down episode (the
+			// watchdog's own lastBeat-keyed id — whichever writer lands
+			// first, the second's ON CONFLICT is a no-op).
+			age := time.Since(ch.LastBeatAt).Round(time.Second)
+			evt, err := recordEventTx(ctx, tx, v.project,
+				fmt.Sprintf("reconciler:channelfreeze:%s:%d", v.id, ch.LastBeatAt.Unix()),
+				"presence_freeze", "task", v.id, sys, map[string]any{
+					"task_id":      v.id,
+					"source":       RenewSourceChannelDown,
+					"channel_age":  age.String(),
+					"last_beat_at": ch.LastBeatAt.UTC().Format(time.RFC3339),
+				})
+			if err != nil {
+				return 0, err
+			}
+			if evt.ID != "" {
+				pending = append(pending, evt)
+			}
+			leaseRenewalsBySource.WithLabelValues(RenewSourceChannelDown).Inc()
+			freezeOut = append(freezeOut, LeaseEvent{
+				Kind: LeaseEventRenewed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
+				Assignee: v.assignee, Source: RenewSourceChannelDown, FailureCount: v.failures,
+			})
+			applied++
+			victims = append(victims[:i], victims[i+1:]...)
+		}
+	}
+
+	// --- the v3 coverage partition (design 0073 lane 2, §11 F8) --------
+	// Per workspace: the flag AND a fresh presence channel decide which
+	// graph a victim takes. v3 victims NEVER consult the exhaust legs
+	// (the three-legs composition is REPLACED by the presence consult —
+	// §3.4); v2 victims and every not-yet-frozen workspace run the
+	// v2 graph. The v3-on/publisher-off skew cannot reach the ladder's
+	// quiet arms at all: a stale channel froze the row above, and a
+	// fresh channel with no rows falls to the v2 arms + the busy belt
+	// (never the 2026-10-29 mid-tool false-wedge).
+	v3Active, v3Rows, v2Victims := s.ladderV3Partition(ctx, victims)
+
 	// --- the seamless-lease ladder (000050) ------------------------------
 	// Observe FIRST; the wall-clock reclaim below is the fallback for
 	// evidence-LESS rows only. Renewals/nudges/wedges write no overlay
@@ -525,7 +712,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	if lives == nil {
 		lives = NilLiveness{}
 	}
-	observations := lives.ObserveAssignees(ctx, SessionObservations{Refs: ladderRefs(victims)})
+	observations := lives.ObserveAssignees(ctx, SessionObservations{Refs: ladderRefs(v2Victims)})
 	// boardBusyRenewCap bounds the busy-gate's deferral (review round
 	// 1's blocking finding): a source latched busy-true forever (dead
 	// pod + stalled recreation keeps the gate's truth stale) must not
@@ -536,35 +723,14 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// mid-turn shapes never approach it: the harness timebox bounds a
 	// turn and the next tool call's PART_START is movement evidence
 	// (which RESETS the count).
-	decisions := make(map[string]ladderDecision, len(victims))
-	wedgeEvidence := make(map[string]string, len(victims))
-	// renewSource / reclaimReason carry the S4 observation plane's WHY
-	// (design 0072): which rung answered alive, why a claim was
-	// re-queued — the facts the lease-event sink projects post-commit.
-	renewSource := make(map[string]string, len(victims))
-	reclaimReason := make(map[string]string, len(victims))
-	// busyOnlyRenew marks victims whose renewal evidence was Busy ALONE
-	// (no movement, no post-sentinel events, no heartbeat response) —
-	// the renew write increments their counter; every other renewal
-	// zeroes it (consecutive semantics).
-	busyOnlyRenew := make(map[string]bool, len(victims))
-	// hbNoMotionRenew marks victims renewed by the ladder's heartbeat
-	// arm whose progress clock never crossed the claim mint (#2044):
-	// the renew write counts them against the no-advance budget; every
-	// OTHER renewal source zeroes it (movement/busy/reaction imply
-	// worker activity — activity between heartbeat cycles is the
-	// healthy shape the budget must never bound).
-	hbNoMotionRenew := make(map[string]bool, len(victims))
-	var outbound []outboundNudge
-	send := func(v victim) string {
-		id := uuidNew()
-		outbound = append(outbound, outboundNudge{v: v, id: id})
-		decisions[v.id] = ladderNudge
-		ladderNudges.Inc()
-		return id
-	}
+	//
+	// The per-victim accumulator (decision maps + the outbound nudge
+	// queue — ladderPass): threaded through the extracted arms
+	// (decideVictimV3 / decideVictimV2) and consulted by the write
+	// half below.
+	p := newLadderPass(len(victims))
 	for _, v := range victims {
-		decisions[v.id] = ladderReclaim
+		p.decisions[v.id] = ladderReclaim
 		if reason := ladderLapseReason(v); reason != "" {
 			// A row no arm may touch this sweep. PAUSED (#2100-R3): the
 			// scan has always carried paused rows — pause.go's
@@ -577,203 +743,27 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			// the worker, so asking it whether it is alive is moot:
 			// skip every arm and lapse at expiry. Or IDENTITY-LESS: no
 			// one to observe or nudge — the honest wall-clock path.
-			reclaimReason[v.id] = reason
+			p.reclaimReason[v.id] = reason
 			continue
 		}
-		// The heartbeat-orbit budget at cap (#2044, the third #2040
-		// orbit channel): K consecutive motionless heartbeat responses
-		// (the handler's response arm only COUNTS them — re-declaring a
-		// stamp credits nothing) exhaust presence-only renewal. The ONLY
-		// motion reset is OBSERVER-side: a movement/busy/reaction renewal
-		// in this very sweep zeroes the counter (the renew write's CASE
-		// below), so a mover is bounded by evidence, never by a stamp.
-		// At cap EVERY renewal arm is demoted for this lapse: the
-		// worker's board_heartbeat is itself a tool call, so it emits
-		// worker-activity PART frames (#2042's allowlist) that set
-		// MovedSinceLastSweep and EventsAfterNudge alike — presence,
-		// not reaction. hbAfterNudge skips (folded into its predicate
-		// below) and the row proceeds to the ordinary quiet arms; a
-		// live sentinel with no credited activity lands the wedge
-		// verdict through the existing path. The belt on the demotion: a
-		// row whose progress clock HAS crossed the mint never demotes —
-		// unreachable through the write discipline (the heartbeat no
-		// longer writes last_progress_at; only a claim/persona mint
-		// does) it guards drifted or hand-edited states; a mover is
-		// never wedged by the budget.
-		noAdvAtCap, noAdvEvidence := noAdvanceAtCap(s.cfg.NoAdvanceHeartbeatCap, v.noAdvance, v.noEpochMotion)
-		if noAdvAtCap {
-			wedgeEvidence[v.id] = noAdvEvidence
+		// The v3 graph (0073 §7, lane 2): the presence consult REPLACES
+		// the three-exhaust-legs composition for this victim (the
+		// coverage gate said v3-active above). decideV3 is pure — every
+		// store effect is the write half's below. The deferral and
+		// escalation outcomes are v3-only decision kinds; renew/nudge/
+		// wedge/reclaim land in the SHARED write half with the v3
+		// semantics (the strike widening, the F4 routing) applied by
+		// what the pass carries here.
+		if v3Active[v.ws] {
+			var row *PresenceRow
+			if r, ok := v3Rows[v.ws][v.assignee]; ok {
+				row = &r
+			}
+			s.decideVictimV3(ctx, p, v, row)
+			continue
 		}
-		// The heartbeat RESPONSE — OR'd in at EVERY rung (item 6
-		// amendment): a board_heartbeat arriving after the sentinel is
-		// the strong ALIVE signal, whatever the observation seam says.
-		// Both timestamps are server-clock row writes — the comparison
-		// is ordinal in one clock domain, never cross-process. At the
-		// no-advance cap the arm is SKIPPED (the budget's decline: the
-		// response already happened and was counted; the row falls
-		// through as if the heartbeat had not answered).
-		hbAfterNudge := !noAdvAtCap && v.nudgeID != "" && v.nudgedAt != nil && v.lastHeartbeat != nil &&
-			v.lastHeartbeat.After(*v.nudgedAt)
 		o, ok := observations[v.assignee]
-		observed := ok && o.Observed
-		// The heartbeat-lapse arm (#2043, the 2026-11-15 incident's
-		// remediation): the progress clock is the WORKER-anchored truth
-		// (the claim mint is its only writer in an epoch — the renewal
-		// write and, since the #2044 no-advance fix, the heartbeat
-		// response both stay off it), so a progress stamp stale past
-		// HeartbeatLapseThreshold (nil = lapsed by default) means NO
-		// worker progress has been evidenced for the whole threshold
-		// window — and observation evidence (movement frames, busy,
-		// post-nudge reactions) CANNOT renew the row: frames without
-		// progress were exactly the incident's renewal-forever orbit.
-		// The evidence is zeroed HERE, before the renewal rungs consult
-		// it, so the ladder falls through to its ordinary quiet arms
-		// (nudge → heartbeat-or-wedge) with dead-evidence reclaim and the
-		// no-evidence floor preserved. The response channel keeps its own
-		// (counted, capped) budget above this override via hbAfterNudge:
-		// presence renews below the cap, but it no longer refreshes
-		// last_progress_at, so a presence-only epoch eventually lapses
-		// this arm — the #2044 fix's honest direction.
-		if v.progressLapsed && (o.MovedSinceLastSweep || o.EventsAfterNudge || o.Busy) {
-			// The suppression is the arm's always-on signature
-			// (board_ladder_heartbeat_lapse_total): would-be renewal
-			// evidence denied by a stale progress clock — countable in
-			// one scrape, the #2040 incident's counterfactual.
-			ladderHeartbeatLapse.Inc()
-			o.MovedSinceLastSweep = false
-			o.EventsAfterNudge = false
-			o.Busy = false
-		}
-		// The budget's own demotion (#2044): at cap the same three
-		// observation facts read false for THIS lapse — they are the
-		// heartbeat's own PART frames (presence), or evidence the
-		// budget already discounted across K motionless responses. No
-		// counter here: the cycles were counted at the response write
-		// (board_heartbeat_noadvance_cycles_total); the wedge verdict
-		// below carries the facts in its evidence prose + payload.
-		if noAdvAtCap {
-			o.MovedSinceLastSweep = false
-			o.EventsAfterNudge = false
-			o.Busy = false
-		}
-		// The #2128 fresh-due-mark veto: a row whose due-mark is
-		// younger than the observation lag may NOT renew on the
-		// observation legs (movement/busy) — the evidence inside that
-		// window can be the parking turn's own trailing frames, which
-		// the observation plane (~1s behind reality) still reads as
-		// liveness. Same routing as the two arms above — the evidence
-		// is zeroed HERE, before the renewal rung consults it, and the
-		// row falls through to its ordinary quiet arms: a sentinel-less
-		// due-marked row (the class ConsumeTurnEnd's nudge_id-IS-NULL
-		// guard guarantees) lands on send(v) — the NUDGE the masking
-		// renewal used to eat, delivered in THIS sweep, so a park whose
-		// trailing frames land inside the window is still nudged well
-		// inside one measure window (the born-red pin). The positional
-		// legs are untouched: EventsAfterNudge is the ordinal answer
-		// against a positioned sentinel (never lag-prone, and
-		// structurally false for this class — no sentinel exists);
-		// hbAfterNudge and dead-evidence reclaim are row-clock facts,
-		// not observation. A nudge to a worker that immediately started
-		// a new turn is the designed benign cost (queued, answered via
-		// the response channel; a wrongful nudge is never a wrongful
-		// wedge); the boundary is pinned — past the lag, observation
-		// evidence renews exactly as before.
-		if v.dueMarkFresh && (o.MovedSinceLastSweep || o.Busy) {
-			ladderFreshDueMarkGuard.Inc()
-			o.MovedSinceLastSweep = false
-			o.Busy = false
-		}
-		// The busy-gate's engine-side bound: past boardBusyRenewCap
-		// consecutive busy-only renewals, Busy evidence is EXHAUSTED
-		// for this claim epoch — honored as false so the quiet arms
-		// (nudge, verdict) proceed. A heartbeat or movement arrival
-		// resets the row's counter (the renew write's CASE); only a
-		// source stuck busy-true-forever reaches the cap.
-		busyHonored := o.Busy && v.busyRenews < boardBusyRenewCap
-		switch {
-		case hbAfterNudge:
-			decisions[v.id] = ladderRenew // the worker answered the nudge on the response channel
-			renewSource[v.id] = RenewSourceHeartbeat
-			// The belt arm counts like the handler's response arm
-			// (#2044): a renewal with no epoch motion is a budget
-			// cycle; motion resets it.
-			hbNoMotionRenew[v.id] = v.noEpochMotion
-			continue
-		case !observed:
-			// RUNG 3 — no-evidence (Nil source, degraded adapter,
-			// unindexed session): NEVER death, but not blindness
-			// either when a nudge seam exists (item 6's
-			// harness-agnostic wedge floor: deliver-a-message +
-			// call-a-tool is the MINIMAL harness capability — the
-			// heartbeat is the ONLY wedge detector at this rung).
-			if s.nudger == nil {
-				reclaimReason[v.id] = ReclaimReasonLapse
-				continue // no way to ask: the honest wall-clock path (pin 6)
-			}
-			if v.nudgeID == "" {
-				send(v)
-				continue
-			}
-			decisions[v.id] = ladderWedge
-			setWedgeEvidence(wedgeEvidence, v.id, "no response to the sentinel (no post-nudge heartbeat; no observation available)")
-			continue
-		case o.MovedSinceLastSweep, o.EventsAfterNudge, busyHonored:
-			// Alive by delta, by reaction to the sentinel — or MID-TURN
-			// (Busy, the 2026-10-29 busy-gate): a session running a tool
-			// call is alive however silent it looks from the frame
-			// stream (the live-fire: `sleep N && poll` workers, quiet
-			// for the whole command, killed as wedges three times). The
-			// tool timebox bounds the turn; when it ends, the queued
-			// nudge delivers and the ladder proceeds against a session
-			// that can actually answer. Busy never WEDGES; it renews —
-			// until the consecutive-only cap exhausts it (above).
-			decisions[v.id] = ladderRenew
-			busyOnlyRenew[v.id] = busyHonored && !o.MovedSinceLastSweep && !o.EventsAfterNudge
-			switch {
-			case busyOnlyRenew[v.id]:
-				renewSource[v.id] = RenewSourceBusy
-			case o.MovedSinceLastSweep:
-				renewSource[v.id] = RenewSourceMovement
-			default:
-				renewSource[v.id] = RenewSourceReaction
-			}
-			continue
-		// Opaque movement (management-frame deltas — settles, reseeds,
-		// lease-state transitions, input materializations, unknown
-		// types) carries ZERO renewal authority (#2042 round-1 fix): a
-		// settle is never worker evidence, so it renews nothing and
-		// arms nothing — the row falls straight through to the quiet
-		// arms below. The reviewer's first-settle shape is the pin:
-		// quiet + first settle + sweep → nudge, not renewal. (The
-		// capped-authority intermediate was rejected: it preserved the
-		// incident for ~3 lease windows per epoch and its counter
-		// mutually re-armed with the busy cap — the exact orbit this
-		// lane closes.) MovedOpaque remains on the seam for telemetry.
-		case !o.Exists:
-			decisions[v.id] = ladderReclaim // dead-evidence: the fast wall-clock path below
-			reclaimReason[v.id] = ReclaimReasonDeadEvidence
-			continue
-		case s.nudger == nil:
-			// observed-quiet but no nudge seam: fall back (the nudge
-			// ladder is inert without a sender)
-			reclaimReason[v.id] = ReclaimReasonLapse
-		case v.nudgeID == "":
-			send(v)
-		case !o.NudgeMarkKnown:
-			// The sentinel is positioned but THIS source never saw it
-			// (another replica sent it; a restart evicted the mark) —
-			// the ordinal question is unanswerable, and an unmeasured
-			// silence is NEVER a wedge verdict. Re-nudge: the fresh
-			// sentinel re-anchors the ordinal question at a mark THIS
-			// source holds (latest-only makes the duplicate benign).
-			send(v)
-		case !o.EventsAfterNudge:
-			decisions[v.id] = ladderWedge // sentinel positioned, zero events after it
-			setWedgeEvidence(wedgeEvidence, v.id, "no session events after the sentinel")
-		default:
-			decisions[v.id] = ladderRenew // reaction arrived between the arms
-			renewSource[v.id] = RenewSourceReaction
-		}
+		s.decideVictimV2(ctx, p, v, o, ok && o.Observed)
 	}
 
 	// #2129 — the delivery moved OUT of this transaction (see
@@ -790,7 +780,6 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// stamps the slot FIRST, in its own short transaction, and only
 	// then delivers — the response arm by causality.
 
-	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 	// leaseOut collects the S4 observation-plane decisions (design
 	// 0072): emitted strictly POST-COMMIT so the sink never projects a
 	// decision the transaction rolled back.
@@ -802,7 +791,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 	}
 	for _, v := range victims {
-		switch decisions[v.id] {
+		switch p.decisions[v.id] {
 		case ladderRenew:
 			// Renewal: extend the lease, clear the nudge slot. NO
 			// transition, NO overlay. busy_renews carries the
@@ -841,8 +830,18 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			// renewal cycle (the write moves lease_expires_at, so the
 			// next lapse keys differently), and re-sweep-idempotent via
 			// ON CONFLICT DO NOTHING.
-			evt, landed, rerr := s.applyRenewTx(ctx, tx, sys, v, renewSource[v.id],
-				busyOnlyRenew[v.id], hbNoMotionRenew[v.id])
+			// The v3 renewal quantum (R1's response-quantum rule, the
+			// F9-widened motionless-R3 twin): a motionless renewal
+			// under v3 extends by the MEASURE window, not the lease —
+			// the orbit costs cap × window (matrix rows 1-2), never cap
+			// × (lease + window). v2 rows and every advanced renewal
+			// keep the full lease window.
+			renewFor := s.cfg.LeaseDuration
+			if v3Active[v.ws] && p.hbNoMotionRenew[v.id] {
+				renewFor = s.cfg.nudgeMeasureWindowOrDefault()
+			}
+			evt, landed, rerr := s.applyRenewTx(ctx, tx, sys, v, p.renewSource[v.id],
+				p.busyOnlyRenew[v.id], p.hbNoMotionRenew[v.id], renewFor)
 			if rerr != nil {
 				return 0, rerr
 			}
@@ -858,9 +857,9 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				// skipped.
 				pending = append(pending, evt)
 			}
-			leaseRenewalsBySource.WithLabelValues(renewSource[v.id]).Inc()
+			leaseRenewalsBySource.WithLabelValues(p.renewSource[v.id]).Inc()
 			ev := leaseEvt(v, LeaseEventRenewed)
-			ev.Source = renewSource[v.id]
+			ev.Source = p.renewSource[v.id]
 			leaseOut = append(leaseOut, ev)
 			applied++
 			continue
@@ -878,6 +877,71 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			// its own short transaction, delivers, then records the
 			// audit row. The sweep stays honest if it dies between the
 			// two: no slot, no sentinel, the next sweep re-decides.
+			continue
+		case ladderDefer:
+			// R4 DEFERRAL (0073 §1/§3.3, the freeze-write shape): the
+			// presence row attests the session mid-activity (mid_turn /
+			// suspended_ask) or unmeasured-but-protected (stale
+			// mid_turn) — lease-HOLDING, not liveness proof. Renew in
+			// place; the nudge slot SURVIVES (a delivered sentinel
+			// queues in the mid-turn session and is answered at the
+			// boundary — the worker's response finds the live slot;
+			// this is the per-session freeze, never the
+			// workspace-suspension shape that clears slots); the
+			// counters are untouched (a deferral's bounds are
+			// freshness/ceiling, not the #2044 strike budget) — EXCEPT
+			// the busy belt (lane 3): its bound is the busy cap, so
+			// the belt write counts busy_renews like the old
+			// busy_gate renewal did (a source latched busy-true-forever
+			// exhausts it in 3). One audit row per deferral cycle (the
+			// episode-keyed deterministic id — the renewal arm's
+			// #2100-R4 discipline, ~2 rows/day while the state holds).
+			// NO silent renewal exists in either graph: every
+			// deferral names its source. (The write is
+			// applyLadderDeferTx in ladder_v3.go.)
+			var deferRow *PresenceRow
+			if wsRows, ok := v3Rows[v.ws]; ok {
+				if r, ok := wsRows[v.assignee]; ok {
+					deferRow = &r
+				}
+			}
+			evt, landed, derr := s.applyLadderDeferTx(ctx, tx, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id])
+			if derr != nil {
+				return 0, derr
+			}
+			if !landed {
+				continue // raced a concurrent writer: converged by them
+			}
+			pending = append(pending, evt)
+			ev := leaseEvt(v, LeaseEventRenewed)
+			ev.Source = p.renewSource[v.id]
+			leaseOut = append(leaseOut, ev)
+			applied++
+			continue
+		case ladderEscalate:
+			// The v3 OWNER QUESTION (0073 §§3.3/7): stuck_turn (the F4
+			// rule — a tool-answered sentinel whose renewal the
+			// advance-lapse or the #2044 cap suppressed; the ceiling —
+			// a turn past MidTurnCeiling) or stale_presence
+			// (MidTurnStaleEscalation). Park the row: pending_input +
+			// the origin + the dress; the claim token, stage, lease,
+			// assignee, and provenance flag are all untouched — an
+			// owner question HOLDS the claim (flagged rows are never
+			// sweep victims), never kills it, never re-pools it. Never
+			// silent: the audit row, the counter, and
+			// board_health.pending_input_by_origin all carry it (the
+			// #2124 lesson — escalations are visible or they are
+			// redesigns). (The write is applyLadderEscalateTx in
+			// ladder_v3.go.)
+			evt, landed, xerr := s.applyLadderEscalateTx(ctx, tx, sys, v, p.escalateOrigin[v.id], p.escalateReason[v.id])
+			if xerr != nil {
+				return 0, xerr
+			}
+			if !landed {
+				continue // already escalated (stable) or raced: nothing to write
+			}
+			pending = append(pending, evt)
+			applied++
 			continue
 		case ladderWedge:
 			// WEDGE VERDICT: the sentinel is positioned in the session's
@@ -906,7 +970,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			evt, err := recordEventTx(ctx, tx, v.project, "reconciler:wedge:"+v.id+":"+v.nudgeID, "wedge",
 				"task", v.id, sys,
 				map[string]any{"task_id": v.id, "nudge_id": v.nudgeID, "verdict": "wedge",
-					"evidence": wedgeEvidence[v.id],
+					"evidence": p.wedgeEvidence[v.id],
 					// #2044 budget facts: the wedge that closed a
 					// heartbeat orbit carries its cycle count + configured
 					// cap (the salvage-pointer prose downstream renders
@@ -918,7 +982,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			pending = append(pending, evt)
 			ev := leaseEvt(v, LeaseEventWedged)
 			ev.NudgeID = v.nudgeID
-			ev.Evidence = wedgeEvidence[v.id]
+			ev.Evidence = p.wedgeEvidence[v.id]
 			ev.FailureCount = v.failures + 1
 			leaseOut = append(leaseOut, ev)
 			applied++
@@ -947,16 +1011,26 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		if err := writeTransition(ctx, txQ{tx}, v.id, StageInProgress, StageBacklog, "", sys); err != nil {
 			return 0, err
 		}
+		// #2100-R4's discipline extended to the reclaim's own
+		// WHY (0073 lane 2): the audit trail names the reason
+		// every other surface already carries (the S4 plane's
+		// Reason, board_health's counters) — a dead-evidence
+		// reclaim must never read as an unattributed lapse.
+		reclaimWhy := p.reclaimReason[v.id]
+		if reclaimWhy == "" {
+			reclaimWhy = ReclaimReasonLapse // the unattributed wall-clock default (the S4 plane's own)
+		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "failure_count": v.failures + 1,
+				"reason":              reclaimWhy,
 				"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			return 0, err
 		}
 		pending = append(pending, evt)
 		ev := leaseEvt(v, LeaseEventReclaimed)
-		if ev.Reason = reclaimReason[v.id]; ev.Reason == "" {
+		if ev.Reason = p.reclaimReason[v.id]; ev.Reason == "" {
 			ev.Reason = ReclaimReasonLapse // the unattributed wall-clock default (every named path sets its own)
 		}
 		ev.FailureCount = v.failures + 1
@@ -971,7 +1045,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// all, and the locks are already released so the pass's short
 	// stamp transactions never queue behind this transaction's
 	// delivery batch.
-	nudgeApplied, nudgeEvents := s.deliverLadderNudges(ctx, outbound, sys)
+	nudgeApplied, nudgeEvents := s.deliverLadderNudges(ctx, p.outbound, sys)
 	applied += nudgeApplied
 	// POST-COMMIT projection (design 0072 S4): the decisions above are
 	// durable; report them to the observation plane. The sink bounds
@@ -981,6 +1055,253 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		s.emitLease(ctx, ev)
 	}
 	return applied, nil
+}
+
+// decideVictimV2 is the v2 decision arm for ONE victim — the post-0073
+// lane-3 v2 graph: the #2044 no-advance budget's demotion, the R1
+// response arm, the #2043 heartbeat-lapse suppression, the #2128
+// fresh-due-mark veto, the busy BELT (the demoted busy arm under its
+// coverage gate), and the quiet arms re-keyed to the heartbeat floor.
+// Extracted from rc1Reclaims's decision loop (lane 2); lane 3's
+// changes, owned and pinned: the busy arm re-shapes into the
+// busy_belt deferral (the renewal that cleared the nudge slot is
+// gone), the R3 re-nudge loop DIES with the in-process marks (an
+// unmeasured silence falls to the wedge the heartbeat floor owns),
+// and the movement/reaction rungs keep their seam arms while the
+// PRODUCTION source (advisory-only since this lane) answers neither —
+// the fake-source pins stay the regression suite for the seam
+// contract, exactly the evolve ruling's pin-survival row. v3 victims
+// never reach this arm (the coverage partition routes them to
+// decideVictimV3).
+func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o AssigneeObservation, observed bool) {
+	// The heartbeat-orbit budget at cap (#2044, the third #2040
+	// orbit channel): K consecutive motionless heartbeat responses
+	// (the handler's response arm only COUNTS them — re-declaring a
+	// stamp credits nothing) exhaust presence-only renewal. The ONLY
+	// motion reset is OBSERVER-side: a movement/busy/reaction renewal
+	// in this very sweep zeroes the counter (the renew write's CASE
+	// below), so a mover is bounded by evidence, never by a stamp.
+	// At cap EVERY renewal arm is demoted for this lapse: the
+	// worker's board_heartbeat is itself a tool call, so it emits
+	// worker-activity PART frames (#2042's allowlist) that set
+	// MovedSinceLastSweep and EventsAfterNudge alike — presence,
+	// not reaction. hbAfterNudge skips (folded into its predicate
+	// below) and the row proceeds to the ordinary quiet arms; a
+	// live sentinel with no credited activity lands the wedge
+	// verdict through the existing path. The belt on the demotion: a
+	// row whose progress clock HAS crossed the mint never demotes —
+	// unreachable through the write discipline (the heartbeat no
+	// longer writes last_progress_at; only a claim/persona mint
+	// does) it guards drifted or hand-edited states; a mover is
+	// never wedged by the budget.
+	noAdvAtCap, noAdvEvidence := noAdvanceAtCap(s.cfg.NoAdvanceHeartbeatCap, v.noAdvance, v.noEpochMotion)
+	if noAdvAtCap {
+		p.wedgeEvidence[v.id] = noAdvEvidence
+	}
+	// The heartbeat RESPONSE — OR'd in at EVERY rung (item 6
+	// amendment): a board_heartbeat arriving after the sentinel is
+	// the strong ALIVE signal, whatever the observation seam says.
+	// Both timestamps are server-clock row writes — the comparison
+	// is ordinal in one clock domain, never cross-process. At the
+	// no-advance cap the arm is SKIPPED (the budget's decline: the
+	// response already happened and was counted; the row falls
+	// through as if the heartbeat had not answered).
+	hbAfterNudge := !noAdvAtCap && v.nudgeID != "" && v.nudgedAt != nil && v.lastHeartbeat != nil &&
+		v.lastHeartbeat.After(*v.nudgedAt)
+	// The heartbeat-lapse arm (#2043, the 2026-11-15 incident's
+	// remediation): the progress clock is the WORKER-anchored truth
+	// (the claim mint is its only writer in an epoch — the renewal
+	// write and, since the #2044 no-advance fix, the heartbeat
+	// response both stay off it), so a progress stamp stale past
+	// HeartbeatLapseThreshold (nil = lapsed by default) means NO
+	// worker progress has been evidenced for the whole threshold
+	// window — and observation evidence (movement frames, busy,
+	// post-nudge reactions) CANNOT renew the row: frames without
+	// progress were exactly the incident's renewal-forever orbit.
+	// The evidence is zeroed HERE, before the renewal rungs consult
+	// it, so the ladder falls through to its ordinary quiet arms
+	// (nudge → heartbeat-or-wedge) with dead-evidence reclaim and the
+	// no-evidence floor preserved. The response channel keeps its own
+	// (counted, capped) budget above this override via hbAfterNudge:
+	// presence renews below the cap, but it no longer refreshes
+	// last_progress_at, so a presence-only epoch eventually lapses
+	// this arm — the #2044 fix's honest direction.
+	if v.progressLapsed && (o.MovedSinceLastSweep || o.EventsAfterNudge || o.Busy) {
+		// The suppression is the arm's always-on signature
+		// (board_ladder_heartbeat_lapse_total): would-be renewal
+		// evidence denied by a stale progress clock — countable in
+		// one scrape, the #2040 incident's counterfactual.
+		ladderHeartbeatLapse.Inc()
+		o.MovedSinceLastSweep = false
+		o.EventsAfterNudge = false
+		o.Busy = false
+	}
+	// The budget's own demotion (#2044): at cap the same three
+	// observation facts read false for THIS lapse — they are the
+	// heartbeat's own PART frames (presence), or evidence the
+	// budget already discounted across K motionless responses. No
+	// counter here: the cycles were counted at the response write
+	// (board_heartbeat_noadvance_cycles_total); the wedge verdict
+	// below carries the facts in its evidence prose + payload.
+	if noAdvAtCap {
+		o.MovedSinceLastSweep = false
+		o.EventsAfterNudge = false
+		o.Busy = false
+	}
+	// The #2128 fresh-due-mark veto: a row whose due-mark is
+	// younger than the observation lag may NOT renew on the
+	// observation legs (movement/busy) — the evidence inside that
+	// window can be the parking turn's own trailing frames, which
+	// the observation plane (~1s behind reality) still reads as
+	// liveness. Same routing as the two arms above — the evidence
+	// is zeroed HERE, before the renewal rung consults it, and the
+	// row falls through to its ordinary quiet arms: a sentinel-less
+	// due-marked row (the class ConsumeTurnEnd's nudge_id-IS-NULL
+	// guard guarantees) lands on send(v) — the NUDGE the masking
+	// renewal used to eat, delivered in THIS sweep, so a park whose
+	// trailing frames land inside the window is still nudged well
+	// inside one measure window (the born-red pin). The positional
+	// legs are untouched: EventsAfterNudge is the ordinal answer
+	// against a positioned sentinel (never lag-prone, and
+	// structurally false for this class — no sentinel exists);
+	// hbAfterNudge and dead-evidence reclaim are row-clock facts,
+	// not observation. A nudge to a worker that immediately started
+	// a new turn is the designed benign cost (queued, answered via
+	// the response channel; a wrongful nudge is never a wrongful
+	// wedge); the boundary is pinned — past the lag, observation
+	// evidence renews exactly as before.
+	if v.dueMarkFresh && (o.MovedSinceLastSweep || o.Busy) {
+		ladderFreshDueMarkGuard.Inc()
+		o.MovedSinceLastSweep = false
+		o.Busy = false
+	}
+	// The busy BELT (0073 lane 3, §4 busy row + the F8 rollout note):
+	// the busy arm demoted from the silent busy_gate renewal to the
+	// R4-shaped deferral — a freeze-class write (source=busy_belt,
+	// audited, the nudge slot SURVIVES so a queued sentinel is
+	// answerable at the turn boundary through the response arm)
+	// instead of a renewal that cleared the slot. The bound is
+	// unchanged (boardBusyRenewCap: the belt write counts
+	// busy_renews; a source latched busy-true-forever exhausts it in
+	// 3 and the quiet arms proceed). The demotion's COVERAGE GATE
+	// (#2151 review amendment 2): an authority-class presence row
+	// publishing idle or dead VETOES the belt — the published truth
+	// is the busy fact (#2132's stale-latched map renews nothing;
+	// matrix row 3). Absent and non-authority rows keep the belt: no
+	// published truth contradicts the map, and the belt is the
+	// soak's temporary 2026-10-29 protection — REMOVED at the
+	// post-soak owner review (lane 4's gate), never silently.
+	// busyHonored: the belt's three bounds — the map says busy, the
+	// cap is unexhausted, and no authority-class presence row
+	// publishes idle/dead (the veto). The veto is also the alert's
+	// trigger: o.Busy + a published idle/dead row is the #2132
+	// disagreement (§2/§8.4's triangulation duty — diagnostics only;
+	// the row already decided). The consult is GATED on o.Busy
+	// (review round 1): a not-busy observation owes the presence
+	// store nothing — the veto question exists only when the map
+	// claims mid-turn.
+	var rowVeto bool
+	var vetoRow *PresenceRow
+	if o.Busy {
+		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, v)
+		if rowVeto {
+			s.alertPresenceInconsistent(ctx, v, vetoRow)
+		}
+	}
+	busyHonored := o.Busy && v.busyRenews < boardBusyRenewCap && !rowVeto
+	switch {
+	case hbAfterNudge:
+		p.decisions[v.id] = ladderRenew // the worker answered the nudge on the response channel
+		p.renewSource[v.id] = RenewSourceHeartbeat
+		// The belt arm counts like the handler's response arm
+		// (#2044): a renewal with no epoch motion is a budget
+		// cycle; motion resets it.
+		p.hbNoMotionRenew[v.id] = v.noEpochMotion
+		return
+	case !observed:
+		// RUNG 3 — no-evidence (Nil source, degraded adapter,
+		// unindexed session): NEVER death, but not blindness
+		// either when a nudge seam exists (item 6's
+		// harness-agnostic wedge floor: deliver-a-message +
+		// call-a-tool is the MINIMAL harness capability — the
+		// heartbeat is the ONLY wedge detector at this rung).
+		if s.nudger == nil {
+			p.reclaimReason[v.id] = ReclaimReasonLapse
+			return // no way to ask: the honest wall-clock path (pin 6)
+		}
+		if v.nudgeID == "" {
+			p.send(v)
+			return
+		}
+		p.decisions[v.id] = ladderWedge
+		setWedgeEvidence(p.wedgeEvidence, v.id, "no response to the sentinel (no post-nudge heartbeat; no observation available)")
+		return
+	case busyHonored:
+		// MID-TURN under the belt (the demoted 2026-10-29 busy-gate):
+		// a session running a tool call is alive however silent it
+		// looks — the R4 deferral shape holds it (renew-in-place,
+		// source=busy_belt, audited, slot survives), the cap bounds
+		// it, and the published idle/dead row vetoes it (above).
+		p.decisions[v.id] = ladderDefer
+		p.renewSource[v.id] = RenewSourceBusyBelt
+		p.busyOnlyRenew[v.id] = true // the defer write counts busy_renews (the cap's input)
+		return
+	case o.MovedSinceLastSweep, o.EventsAfterNudge:
+		// Alive by delta, by reaction to the sentinel — the seam's
+		// renewal rungs. ADVISORY-ONLY in production since 0073
+		// lane 3: the hub no longer answers either fact (its
+		// cursors and marks are deleted; §2's demotion table), so
+		// these arms fire only for sources that still answer them —
+		// the interface's own contract, pinned by the fake-source
+		// suite. The #2132 movement-renewal and the #2040 busy-renew
+		// classes are structurally gone from the production graph.
+		p.decisions[v.id] = ladderRenew
+		switch {
+		case o.MovedSinceLastSweep:
+			p.renewSource[v.id] = RenewSourceMovement
+		default:
+			p.renewSource[v.id] = RenewSourceReaction
+		}
+		return
+	// Opaque movement (management-frame deltas — settles, reseeds,
+	// lease-state transitions, input materializations, unknown
+	// types) carries ZERO renewal authority (#2042 round-1 fix): a
+	// settle is never worker evidence, so it renews nothing and
+	// arms nothing — the row falls straight through to the quiet
+	// arms below. The reviewer's first-settle shape is the pin:
+	// quiet + first settle + sweep → nudge, not renewal. (The
+	// capped-authority intermediate was rejected: it preserved the
+	// incident for ~3 lease windows per epoch and its counter
+	// mutually re-armed with the busy cap — the exact orbit this
+	// lane closes.) MovedOpaque remains on the seam for telemetry.
+	case !o.Exists:
+		p.decisions[v.id] = ladderReclaim // dead-evidence: the fast wall-clock path below
+		p.reclaimReason[v.id] = ReclaimReasonDeadEvidence
+		return
+	case s.nudger == nil:
+		// observed-quiet but no nudge seam: fall back (the nudge
+		// ladder is inert without a sender)
+		p.reclaimReason[v.id] = ReclaimReasonLapse
+	case v.nudgeID == "":
+		p.send(v)
+	default:
+		// The v2 wedge, re-keyed by 0073 lane 3: the sentinel is
+		// positioned and NOTHING answered it — no post-nudge
+		// heartbeat (hbAfterNudge above), no renewal evidence. The
+		// in-process ordinal marks that used to split this arm into
+		// the re-nudge loop and the measured wedge are DELETED (§3.4:
+		// store-native ordinals are the v3 graph's answer; the R3
+		// re-nudge loop is deleted, not suppressed) — the v2 silence
+		// verdict is the HEARTBEAT FLOOR (item 6: deliver-a-message +
+		// call-a-tool is the minimal harness capability; the nudge
+		// contract's first move is board_heartbeat), the same shape
+		// the no-evidence rung above always took. A fake-source
+		// observation with EventsAfterNudge=true renews at the seam
+		// arm above; here every measured or unmeasured silence
+		// converges to the one verdict.
+		p.decisions[v.id] = ladderWedge
+		setWedgeEvidence(p.wedgeEvidence, v.id, "no post-nudge heartbeat response (the v2 silence verdict; the store-native ordinal is the v3 consult's)")
+	}
 }
 
 // personaReclaimEvents + spawn nudges are the stage-persona claim
@@ -1397,9 +1718,22 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 // workspace-scoped (the project's target — the pod holding the session),
 // and the staged wait_reason names the ask class so board_health's
 // waiting section says WHAT the worker is blocked on.
-func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err error) {
+//
+// Design 0073 §3.3 F2 (lane 1): the AskEpisodeCap arm rides BOTH writes.
+// The ask-resolution cycle count comes from the presence feed (the
+// agentd fold counts per session; one board worker per claim, R9 —
+// per-session IS per-claim-epoch; nil seam / no row = the arm is inert
+// and today's coupling behavior stands verbatim). At the cap the
+// coupling escalates pending_input origin ask_loop (the owner question)
+// INSTEAD of re-arming — the repeated-ask orbit (#2127's live shape:
+// ask → stage → deny → resume(+lease) → ask…) terminates at the owner
+// in at most cap cycles, never an unbounded loop. The stage arm carries
+// the race close: when the resume write misses the escalation by one
+// publication tick (the count landed after the sweep's consult), the
+// NEXT ask's open escalates there — within the cap either way.
+func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop int, err error) {
 	if s.pending == nil {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 
@@ -1411,7 +1745,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		JOIN projects p ON p.id = t.project_id
 		WHERE t.stage='in_progress' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	type rowT struct {
 		id, project, workspace, assignee string
@@ -1421,7 +1755,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		var r rowT
 		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		live = append(live, r)
 	}
@@ -1431,10 +1765,33 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		if err != nil || !st.HasPendingInput {
 			continue
 		}
+		// The F2 stage arm (the publication-lag race close): the budget
+		// is exhausted and visible — this ask's open escalates instead
+		// of staging another worker-wait cycle.
+		if exhausted, episodes := s.askEpisodeBudgetExhausted(ctx, r.workspace, r.assignee); exhausted {
+			// Eligibility mirrors the stage write's own (never an
+			// event-wait, never an already-ask_loop row, never a
+			// DECLARED reason — the prefix predicate the refresh leg
+			// shares), so the escalation cannot clobber anything the
+			// ordinary stage would not.
+			did, err := s.escalateAskLoop(ctx, r.id, r.project, sys, episodes, `
+				id=$2 AND stage='in_progress' AND wait_on IS DISTINCT FROM 'event'
+				  AND pending_origin IS DISTINCT FROM 'ask_loop'
+				  AND (NOT pending_input
+				       OR (pending_origin='worker' AND wait_reason LIKE $3))`,
+				r.id, pendingWaitReasonPrefix+"%")
+			if err != nil {
+				return staged, resumed, askLoop, err
+			}
+			if did {
+				askLoop++
+			}
+			continue
+		}
 		reason := composePendingWaitReason(st)
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		// r1 (round-0 finding 4): the reason REFRESHES on a class
 		// transition — a permission ask answered while a question ask
@@ -1465,7 +1822,7 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 			r.id, reason, pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		if tag.RowsAffected() > 0 {
 			evt, err := recordEventTx(ctx, tx, r.project, "reconciler:pending:"+r.id, "pending_stage",
@@ -1477,15 +1834,15 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 				})
 			if err != nil {
 				_ = tx.Rollback(ctx)
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 			staged++
 			if err := s.commitPublishing(ctx, tx, evt); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		} else {
 			if err := tx.Commit(ctx); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		}
 	}
@@ -1499,14 +1856,14 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		JOIN projects p ON p.id = t.project_id
 		WHERE t.pending_input AND t.pending_origin='worker' AND t.assignee_session IS NOT NULL`)
 	if err != nil {
-		return staged, resumed, err
+		return staged, resumed, askLoop, err
 	}
 	var pend []rowT
 	for rows.Next() {
 		var r rowT
 		if err := rows.Scan(&r.id, &r.project, &r.workspace, &r.assignee); err != nil {
 			rows.Close()
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		pend = append(pend, r)
 	}
@@ -1516,9 +1873,29 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 		if err != nil || st.HasPendingInput {
 			continue
 		}
+		// The F2 resume arm — the design's exact placement: the ask
+		// RESOLVED, and the budget this claim burned on ask-resolution
+		// cycles is exhausted. Re-arming here would buy the next ask
+		// its full orbit leg (the unbounded #2127 shape); the coupling
+		// parks the row as the owner question instead — origin
+		// ask_loop, the flag stays set, the claim token, stage, lease
+		// and identity are all untouched (an owner question, never a
+		// kill, never a re-pool; flagged rows are never sweep victims).
+		if exhausted, episodes := s.askEpisodeBudgetExhausted(ctx, r.workspace, r.assignee); exhausted {
+			did, err := s.escalateAskLoop(ctx, r.id, r.project, sys, episodes, `
+				id=$2 AND pending_input AND pending_origin='worker'`,
+				r.id)
+			if err != nil {
+				return staged, resumed, askLoop, err
+			}
+			if did {
+				askLoop++
+			}
+			continue
+		}
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET pending_input=false, pending_origin=NULL,
@@ -1528,26 +1905,105 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed int, err
 			r.id, s.cfg.LeaseDuration.Seconds())
 		if err != nil {
 			_ = tx.Rollback(ctx)
-			return staged, resumed, err
+			return staged, resumed, askLoop, err
 		}
 		if tag.RowsAffected() > 0 {
 			evt, err := recordEventTx(ctx, tx, r.project, "reconciler:resume:"+r.id, "resume",
 				"task", r.id, sys, map[string]any{"task_id": r.id})
 			if err != nil {
 				_ = tx.Rollback(ctx)
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 			resumed++
 			if err := s.commitPublishing(ctx, tx, evt); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		} else {
 			if err := tx.Commit(ctx); err != nil {
-				return staged, resumed, err
+				return staged, resumed, askLoop, err
 			}
 		}
 	}
-	return staged, resumed, nil
+	return staged, resumed, askLoop, nil
+}
+
+// askEpisodeBudgetExhausted is the F2 arm's consult: the presence feed's
+// ask-resolution cycle count for one assignee against AskEpisodeCap.
+// The safe default is NOT-exhausted on every degradation — nil seam
+// (the publisher flag off), no row (never published), consult error
+// (transient): today's coupling behavior stands verbatim; the orbit
+// bound only fires on a row the publisher actually attested. The
+// consult is workspace-scoped like the PendingInputSource beside it
+// (the project's target — the pod that holds the session and publishes
+// its presence).
+func (s *Service) askEpisodeBudgetExhausted(ctx context.Context, workspaceID, assignee string) (exhausted bool, episodes int) {
+	if s.askEpisodes == nil {
+		return false, 0
+	}
+	cap := s.askLoopCap()
+	episodes, ok := s.askEpisodes(ctx, workspaceID, assignee)
+	if !ok || episodes < cap {
+		return false, episodes
+	}
+	return true, episodes
+}
+
+// askLoopCap is the AskEpisodeCap with the raw-construction belt (a
+// zero value reads as the default, never "every row exhausted" — the
+// NewService clamp's mirror at the consult).
+func (s *Service) askLoopCap() int {
+	if s.cfg.AskEpisodeCap <= 0 {
+		return AskEpisodeCapDefault
+	}
+	return s.cfg.AskEpisodeCap
+}
+
+// escalateAskLoop is the F2 arm's shared write (both coupling arms):
+// park the row as the owner question — pending_input, origin ask_loop,
+// the orbit's own dress (composeAskLoopWaitReason names the class, the
+// count, and the cap). The claim token, stage, lease, assignee, and
+// provenance flag are all untouched: an owner question holds the claim
+// (flagged rows are never sweep victims), never kills it, never
+// re-pools it. `eligible` is the caller's server-side guard (the same
+// eligibility the ordinary write would demand — plus never-downgrade:
+// pending_origin IS DISTINCT FROM 'ask_loop' where the stage arm can
+// reach an already-escalated row). The audit event is id-keyed and
+// idempotent — a re-run hits the ON CONFLICT no-op, and the row write
+// is the observable. Returns whether the row actually moved.
+func (s *Service) escalateAskLoop(ctx context.Context, taskID, projectID string, sys Actor, episodes int, eligible string, args ...any) (bool, error) {
+	reason := composeAskLoopWaitReason(episodes, s.askLoopCap())
+	tx, err := s.store.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE tasks SET pending_input=true, pending_origin='ask_loop', wait_on='user', wait_reason=$1, updated_at=now()
+		WHERE `+eligible, append([]any{reason}, args...)...)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		// Already escalated (the row is stable) or eligibility moved —
+		// nothing to write, nothing to audit.
+		return false, tx.Commit(ctx)
+	}
+	evt, err := recordEventTx(ctx, tx, projectID, "reconciler:askloop:"+taskID, "ask_loop_escalation",
+		"task", taskID, sys, map[string]any{
+			"task_id":         taskID,
+			"origin":          PendingOriginAskLoop,
+			"wait_reason":     reason,
+			"ask_episodes":    episodes,
+			"ask_episode_cap": s.askLoopCap(),
+		})
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
+	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // rc2Drift converges external truth for anchored in_review rows. The scan
@@ -1889,22 +2345,25 @@ func (r *Reconciler) Start(ctx context.Context) error {
 				continue
 			}
 			if res.Reclaims+res.PersonaReclaims+res.DriftDone+res.DriftReview+res.DriftReentry+res.DepRepairs+
-				res.PendingStaged+res.Resumes+res.EpicCompletions > 0 {
+				res.PendingStaged+res.Resumes+res.AskLoopEscalations+res.EpicCompletions > 0 {
 				slog.InfoContext(ctx, "board: reconciler sweep",
 					"reclaims", res.Reclaims, "persona_reclaims", res.PersonaReclaims,
 					"drift_done", res.DriftDone, "drift_review", res.DriftReview,
 					"drift_reentry", res.DriftReentry, "dep_repairs", res.DepRepairs,
 					"pending_staged", res.PendingStaged,
-					"resumes", res.Resumes, "epic_completions", res.EpicCompletions)
+					"resumes", res.Resumes,
+					"ask_loop_escalations", res.AskLoopEscalations,
+					"epic_completions", res.EpicCompletions)
 			}
 		}
 	}
 }
 
-// ladderRefs is the ladder's ask-half input: the assignees worth
-// consulting THIS sweep. A paused row is exempt from every arm
-// (#2100-R3), so it gets no observation consult either — the arms it
-// skips are exactly the arms that consume the read.
+// ladderRefs is the v2 ladder's ask-half input: the assignees worth
+// consulting THIS sweep (the v3 victims are excluded — their consult
+// is the presence store, 0073 §3.4). A paused row is exempt from every
+// arm (#2100-R3), so it gets no observation consult either — the arms
+// it skips are exactly the arms that consume the read.
 func ladderRefs(victims []victim) []AssigneeRef {
 	refs := make([]AssigneeRef, 0, len(victims))
 	for _, v := range victims {
@@ -1944,7 +2403,7 @@ func ladderLapseReason(v victim) string {
 //     decision never double-posts — while the durable trail keeps its
 //     single row.
 func (s *Service) applyRenewTx(ctx context.Context, tx pgx.Tx, sys Actor, v victim,
-	source string, busyOnly, hbNoMotion bool) (Event, bool, error) {
+	source string, busyOnly, hbNoMotion bool, renewFor time.Duration) (Event, bool, error) {
 	var (
 		renewedUntil              time.Time
 		busyAfter, noAdvanceAfter int32
@@ -1975,7 +2434,7 @@ func (s *Service) applyRenewTx(ctx context.Context, tx pgx.Tx, sys Actor, v vict
 			AND COALESCE(lease_expires_at, '-infinity'::timestamptz)
 				> now() - make_interval(secs=>$5::float8))
 		RETURNING lease_expires_at, busy_renews, no_advance_renews`,
-		v.id, s.cfg.LeaseDuration.Seconds(), busyOnly, hbNoMotion,
+		v.id, renewFor.Seconds(), busyOnly, hbNoMotion,
 		s.cfg.dueMarkObservationLagOrDefault().Seconds()).
 		Scan(&renewedUntil, &busyAfter, &noAdvanceAfter)
 	if err != nil {
@@ -2113,12 +2572,41 @@ func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool
 		return false
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// The v3 ordinal anchor (0073 §3.4, lane 2): read the assignee's
+	// presence reaction_seq AT STAMP TIME, in the stamp's OWN short
+	// transaction — BEFORE the slot write and long before the delivery
+	// (the markNudge doctrine: an anchor that precedes its sentinel can
+	// only err false-alive, and a tool call in the anchor-to-delivery
+	// gap is genuine activity anyway — bounded at one measure window).
+	// The #2129 stamp-first ordering is UNCHANGED: the anchor rides the
+	// same committed-before-delivery transaction as the slot. NULL
+	// (no authority row — a session that never published, a consult
+	// failure) is the honest unmeasured ordinal: the v3 reaction rung
+	// never evaluates an unanchored silence (the no-evidence floor).
+	var anchor *int64
+	if s.ladderV3Active(ctx, pn.v.ws) {
+		var a *int64
+		if qerr := tx.QueryRow(ctx, `
+			SELECT sp.reaction_seq FROM session_presence sp
+			WHERE sp.workspace_id=$1::uuid AND sp.harness=$2
+			  AND (sp.session_id=$3
+			       OR sp.session_id IN (SELECT si.session_id FROM session_index si
+			                            WHERE si.workspace_id=$1::text
+			                              AND lower(si.short_id)=lower($3)
+			                              AND si.deleted_at IS NULL))`,
+			pn.v.ws, PresenceHarnessOpencode, pn.v.assignee).Scan(&a); qerr != nil &&
+			!errors.Is(qerr, pgx.ErrNoRows) {
+			slog.WarnContext(ctx, "board: nudge ordinal anchor consult failed (unanchored sentinel — the no-evidence floor)",
+				"task", pn.v.shortID, "err", qerr.Error())
+		}
+		anchor = a
+	}
 	tag, err := tx.Exec(ctx, `
-		UPDATE tasks SET nudge_id=$2, nudged_at=now(),
+		UPDATE tasks SET nudge_id=$2, nudged_at=now(), nudge_reaction_seq=$4,
 			lease_expires_at=GREATEST(lease_expires_at, now()+make_interval(secs=>$3::float8)),
 			updated_at=now()
 		WHERE id=$1 AND stage='in_progress'`,
-		pn.v.id, pn.id, s.cfg.nudgeMeasureWindowOrDefault().Seconds())
+		pn.v.id, pn.id, s.cfg.nudgeMeasureWindowOrDefault().Seconds(), anchor)
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge stamp failed (row lapses to next sweep)",
 			"task", pn.v.shortID, "err", err.Error())

@@ -183,7 +183,8 @@ func TestPodSessionDelete_AdapterFailure_502(t *testing.T) {
 }
 
 // #1836 review r1 F1: the absence class must render 404 on the wire —
-// the shape agentd's isSessionNotFoundErr matches — in BOTH authority
+// the shape agentd's seam declares the typed not-found verdict on
+// (isSessionNotFoundErr, typed since #2190) — in BOTH authority
 // regimes. Pre-classification every HardDeleteSession error flattened
 // to 502, so a delete-bulk re-submit rendered the permanent absence
 // class as retryable internal_error forever. r2 F1 tightened the

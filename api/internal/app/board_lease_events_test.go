@@ -79,10 +79,9 @@ func TestBoardLeaseEventbus_MalformedAddrIsOff(t *testing.T) {
 
 func TestBoardLeaseNudger_BusFirstThenV1Fallback(t *testing.T) {
 	bus, mr := leaseTestBus(t)
-	hub := newBoardLivenessHub(nil)
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "user-1", "ws-1", nil }
-	nudger := newBoardNudger(scope, sender, hub, bus)
+	nudger := newBoardNudger(scope, sender, bus)
 
 	p := board.NudgePayload{NudgeID: "n-1", TaskID: "task-9", TaskShortID: "tsk-x"}
 	require.NoError(t, nudger(context.Background(), "ses_worker", p))
@@ -103,13 +102,12 @@ func TestBoardLeaseNudger_BusFirstThenV1Fallback(t *testing.T) {
 		"the payload is the shared builder's contract verbatim")
 	assert.Zero(t, sender.count(), "bus-delivered nudges take NO v1 direct send")
 
-	// The ordinal send-mark exists BEFORE any delivery — the bus leg
-	// keeps the mark-before-sentinel contract (a mark that precedes
-	// its sentinel can only err false-alive).
-	hub.mu.Lock()
-	_, marked := hub.nudges["n-1"]
-	hub.mu.Unlock()
-	assert.True(t, marked, "the bus leg still marks the sentinel's ordinal anchor")
+	// Post-0073 lane 3 there is NO send-mark to record (the ordinal
+	// anchor is the store-native nudge_reaction_seq column, read at
+	// STAMP time in stampLadderNudgeTx's own short transaction —
+	// every replica and every restart answers it from the store); the
+	// mark-before-sentinel contract survives at the stamp, before any
+	// delivery path (the #2129 doctrine, re-keyed).
 
 	// The bus dies mid-flight: the next nudge falls back to the v1
 	// direct send VERBATIM (behavior unchanged — the phantom-nudge
@@ -135,7 +133,7 @@ func TestBoardLeaseNudger_ScopeErrorIsStillTheSeamError(t *testing.T) {
 	bus, _ := leaseTestBus(t)
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "", "", context.DeadlineExceeded }
-	nudger := newBoardNudger(scope, sender, newBoardLivenessHub(nil), bus)
+	nudger := newBoardNudger(scope, sender, bus)
 	err := nudger(context.Background(), "ses_worker", board.NudgePayload{NudgeID: "n", TaskID: "t"})
 	require.Error(t, err, "the scope answer precedes any delivery path — bus or v1")
 	assert.Zero(t, sender.count())

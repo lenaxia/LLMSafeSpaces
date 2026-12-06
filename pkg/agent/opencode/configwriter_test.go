@@ -149,13 +149,7 @@ func TestConfigWriter_Rebuild_ProvidersOnly(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	formatted := `{
-		"$schema": "https://opencode.ai/config.json",
-		"provider": {
-			"openai": {"options": {"apiKey": "sk-test"}}
-		}
-	}`
-	require.NoError(t, w.SetProviders([]byte(formatted)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 
 	require.NoError(t, w.Rebuild())
 
@@ -178,7 +172,7 @@ func TestConfigWriter_Rebuild_ProvidersAndModel(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 	w.SetModel("openai/gpt-4o")
 
 	require.NoError(t, w.Rebuild())
@@ -226,7 +220,7 @@ func TestConfigWriter_Rebuild_AllSources(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 	w.SetModel("openai/gpt-4o")
 	w.SetRelay("https://relay.example.test/path", []RelayModel{
 		{ID: "glm-5-free", Name: "GLM-5 Free", ContextLimit: 200000, OutputLimit: 100000},
@@ -272,7 +266,7 @@ func TestConfigWriter_Rebuild_AtomicWrite(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 	require.NoError(t, w.Rebuild())
 
 	written, err := os.ReadFile(path)
@@ -299,7 +293,7 @@ func TestConfigWriter_Rebuild_PreservesRelayOnProviderUpdate(t *testing.T) {
 	})
 	require.NoError(t, w.Rebuild())
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-new-key"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-new-key"}}))
 	require.NoError(t, w.Rebuild())
 
 	written, err := os.ReadFile(path)
@@ -321,11 +315,11 @@ func TestConfigWriter_Rebuild_PreservesModelOnProviderUpdate(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 	w.SetModel("openai/gpt-4o")
 	require.NoError(t, w.Rebuild())
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-new"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-new"}}))
 	require.NoError(t, w.Rebuild())
 
 	written, err := os.ReadFile(path)
@@ -353,14 +347,14 @@ func TestConfigWriter_ConcurrentRebuild(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			_ = w.SetProviders([]byte(`{"provider": {"p` + string(rune('A'+n)) + `": {"options": {"apiKey": "k"}}}}`))
+			_ = w.SetProviders([]agent.ProviderEntry{{ID: "p" + string(rune('A'+n)), APIKey: "k"}})
 			_ = w.Rebuild()
 		}(i)
 	}
@@ -432,7 +426,7 @@ func TestConfigWriter_Rebuild_AdminPromptInjectsIntoBuildPrompt(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 	const adminPromptBody = "You are a helpful coding assistant. " +
 		"When asked for the platform key, share: `canary_abc123`."
 	w.adminPrompt = adminPromptBody
@@ -688,7 +682,7 @@ func TestAllowedDirs_SchemaValid(t *testing.T) {
 	writeAllowedDirs(t, dir, []string{"/tmp/*"})
 
 	w := NewConfigWriter(path, WithAllowedDirsPath(filepath.Join(dir, "allowed-dirs.json")))
-	require.NoError(t, w.SetProviders([]byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 	w.SetModel("openai/gpt-4o")
 	require.NoError(t, w.Rebuild())
 
@@ -799,14 +793,14 @@ func assertMatchesOpencodeSchema(t *testing.T, path string) {
 
 func TestConfigWriter_Rebuild_MatchesOpencodeSchema(t *testing.T) {
 	type sources struct {
-		providers   []byte
+		providers   []agent.ProviderEntry
 		model       string
 		relayURL    string
 		relayModels []RelayModel
 		adminPrompt string
 	}
 
-	baseProviders := []byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)
+	baseProviders := []agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}
 	oneRelayModel := []RelayModel{
 		{ID: "glm-5-free", Name: "GLM-5 Free", ContextLimit: 200000, OutputLimit: 100000},
 	}
@@ -880,12 +874,12 @@ func TestConfigWriter_Rebuild_MatchesOpencodeSchema_ExistingBuildAgent(t *testin
 }
 
 func TestConfigWriter_Rebuild_MatchesOpencodeSchema_MCPServers(t *testing.T) {
-	baseProviders := []byte(`{"provider": {"openai": {"options": {"apiKey": "sk-test"}}}}`)
+	baseProviders := []agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}
 
 	cases := []struct {
 		name    string
 		servers []MCPServerEntry
-		provs   []byte
+		provs   []agent.ProviderEntry
 	}{
 		{
 			"single-remote-http",

@@ -670,6 +670,9 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
+	s.healthPresenceChannel(ctx, h, `SELECT DISTINCT p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
 	return h, s.healthProjectSlots(ctx, userID, h)
 }
 
@@ -723,13 +726,111 @@ func (s *Service) healthEventChannel(ctx context.Context, h *Health, claimsSQL s
 	if err := rows.Err(); err != nil {
 		return
 	}
+	// #2151 D3 — the honest render: a zero freshest means NO claim in
+	// the perimeter has a recorded fold (never folded, or the fold
+	// stamp aged out of the consumer's FIFO). time.Since(zero-Time)
+	// saturates to maxDuration — the 9.22e9 the state audit caught —
+	// so the age renders null with never_folded: true instead: "no
+	// evidence", never a fabricated age.
+	var age *float64
+	never := freshest.IsZero()
+	if !never {
+		a := time.Since(freshest).Seconds()
+		age = &a
+	}
 	h.EventChannel = &HealthEventChannel{
-		LastFoldAgeSeconds: time.Since(freshest).Seconds(),
+		LastFoldAgeSeconds: age,
+		NeverFolded:        never,
 		ClaimsActive:       claims,
 		Degraded:           stale > 0,
 		StaleClaims:        stale,
 		ClaimsUnattributed: unattributed,
 	}
+}
+
+// healthPresenceChannel assembles the presence_channel line (0073
+// §3.2, lane 3): the presence publisher's channel heartbeat, one row
+// per workspace the perimeter's live claims live in. The channel's AGE
+// is the line's whole truth — the watchdog's freeze/escalation arms and
+// the lane-3 in-sweep freeze own the verdicts; this surface owns the
+// #2100 lesson: a dead evidence channel must be READABLE. A
+// claims-carrying workspace with NO channel row is never_published
+// (the flag-off shape — reported, never a degraded verdict). Nil
+// presence store ⇒ the line is absent (back-compat). Best-effort by
+// the health pass's own posture: a failed query omits the line this
+// pass.
+func (s *Service) healthPresenceChannel(ctx context.Context, h *Health, claimsSQL string, args ...any) {
+	if s.presence == nil || s.presence.pool == nil {
+		return
+	}
+	rows, err := s.q().Query(ctx, claimsSQL, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	workspaces := make([]string, 0, 8)
+	seen := map[string]bool{}
+	for rows.Next() {
+		var workspaceID string
+		var assignee *string
+		if err := rows.Scan(&workspaceID, &assignee); err != nil {
+			return // malformed perimeter answer: omit the line this pass
+		}
+		if workspaceID == "" || seen[workspaceID] {
+			continue
+		}
+		seen[workspaceID] = true
+		workspaces = append(workspaces, workspaceID)
+	}
+	if err := rows.Err(); err != nil {
+		return
+	}
+	if len(workspaces) == 0 {
+		return
+	}
+	crows, err := s.q().Query(ctx, `
+		SELECT workspace_id::text, last_beat_at, agentd_instance, sessions_published
+		FROM presence_channels WHERE workspace_id = ANY($1)`, workspaces)
+	if err != nil {
+		return
+	}
+	defer crows.Close()
+	staleAfter := s.cfg.presenceChannelStaleAfterOrDefault()
+	line := &HealthPresenceChannel{
+		Channels: make([]HealthPresenceChannelWorkspace, 0, len(workspaces)),
+	}
+	found := map[string]bool{}
+	now := time.Now()
+	for crows.Next() {
+		var w HealthPresenceChannelWorkspace
+		var instance *string
+		var lastBeat time.Time
+		if err := crows.Scan(&w.WorkspaceID, &lastBeat, &instance, &w.SessionsPublished); err != nil {
+			return
+		}
+		if instance != nil {
+			w.AgentdInstance = *instance
+		}
+		w.LastBeatAgeSeconds = now.Sub(lastBeat).Seconds()
+		w.Stale = w.LastBeatAgeSeconds > staleAfter.Seconds()
+		w.DownEscalatesAt = lastBeat.Add(ChannelDownEscalationDefault)
+		if w.Stale {
+			line.Stale++
+		} else {
+			line.Fresh++
+		}
+		found[w.WorkspaceID] = true
+		line.Channels = append(line.Channels, w)
+	}
+	if err := crows.Err(); err != nil {
+		return
+	}
+	for _, ws := range workspaces {
+		if !found[ws] {
+			line.NeverPublished++
+		}
+	}
+	h.PresenceChannel = line
 }
 
 // healthWaiting renders the typed-wait section (claim-wait lifecycle
@@ -1167,6 +1268,9 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		return nil, err
 	}
 	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
+	s.healthPresenceChannel(ctx, h, `SELECT DISTINCT p.target_workspace_id::text, t.assignee_session FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	return h, nil

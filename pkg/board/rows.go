@@ -394,6 +394,17 @@ type Health struct {
 	// DEGRADED instead of invisible. Nil (no source wired) ⇒ the line
 	// is absent, never zero-valued.
 	EventChannel *HealthEventChannel `json:"event_channel,omitempty"`
+	// PresenceChannel is the presence publisher's channel-heartbeat
+	// line (0073 §3.2, lane 3): per-workspace channel age for every
+	// workspace the health perimeter's live claims live in — the
+	// #2100 lesson applied to the NEW evidence channel ("a dead
+	// evidence channel must be visible on a surface a human reads").
+	// A stale row reads stale here with its age and its agentd
+	// instance; a claims-carrying workspace with NO row counts as
+	// never_published (the feature-off shape — reported, never itself
+	// a degraded verdict). Nil (no presence store wired) ⇒ the line
+	// is absent, never zero-valued.
+	PresenceChannel *HealthPresenceChannel `json:"presence_channel,omitempty"`
 }
 
 // HealthEventChannel is the event_channel health line. Degraded is
@@ -401,12 +412,24 @@ type Health struct {
 // boardEventChannelStaleAfter, or never folded (#2118 AC4: the
 // claim-scoped comparison; pre-fix any session's fold anywhere cleared
 // every claim's stall signal). LastFoldAgeSeconds renders the age of
-// the FRESHEST claim fold (never-folded ⇒ the zero-time age —
-// deliberately enormous, the honest "never").
+// the FRESHEST claim fold; a perimeter with ZERO recorded folds —
+// never folded, or folded so long ago the 8192-entry FIFO evicted the
+// key — renders null + NeverFolded=true instead (#2151 D3: the
+// honest "no evidence"; time.Since(zero-Time) saturates to maxDuration
+// and painted the line 9.22e9 — a fabricated 292-year age is never the
+// answer).
 type HealthEventChannel struct {
-	LastFoldAgeSeconds float64 `json:"last_fold_age_seconds"`
-	ClaimsActive       int     `json:"claims_active"`
-	Degraded           bool    `json:"degraded"`
+	// LastFoldAgeSeconds is nil (JSON null) exactly when NeverFolded is
+	// true — the two fields are one render contract, never set apart.
+	LastFoldAgeSeconds *float64 `json:"last_fold_age_seconds"`
+	// NeverFolded reports the zero-fold perimeter: no claim in it has
+	// any recorded fold (the distinct state separating "no evidence"
+	// from "old evidence" — the steady-state quiet board, the
+	// restart-lossy first pass, and the FIFO-evicted key all answer
+	// here, and the verdict layer may split on it later).
+	NeverFolded  bool `json:"never_folded"`
+	ClaimsActive int  `json:"claims_active"`
+	Degraded     bool `json:"degraded"`
 	// StaleClaims counts live claims whose channel has not folded a
 	// turn-end within boardEventChannelStaleAfter, or ever (#2118
 	// AC4). Degraded is exactly StaleClaims > 0.
@@ -415,6 +438,45 @@ type HealthEventChannel struct {
 	// to query the channel by (a transient mint-window shape —
 	// reported, never itself a degraded verdict).
 	ClaimsUnattributed int `json:"claims_unattributed"`
+}
+
+// HealthPresenceChannel is the presence_channel health line (0073
+// §3.2, lane 3): the presence publisher's channel heartbeat, per
+// workspace the perimeter's live claims live in. One row per
+// claims-carrying workspace — the channel's AGE is the line's whole
+// truth (the watchdog's freeze/escalation arms and the sweep's
+// channel-down freeze all key on the same figure; this surface only
+// makes it human-readable, the #2100 lesson).
+type HealthPresenceChannel struct {
+	// Channels carries one entry per claims-carrying workspace, its
+	// channel row's age and instance when a row exists (Stale=true
+	// past the channel-stale bound — the channel-down signal, the
+	// same threshold every engine arm consults).
+	Channels []HealthPresenceChannelWorkspace `json:"channels"`
+	// Fresh / Stale / NeverPublished count the Channels entries by
+	// their verdict. NeverPublished is the feature-off shape (the
+	// publisher flag default OFF — a claims-carrying workspace that
+	// never beat): reported, never itself a degraded verdict.
+	Fresh          int `json:"fresh"`
+	Stale          int `json:"stale"`
+	NeverPublished int `json:"never_published"`
+}
+
+// HealthPresenceChannelWorkspace is one workspace's channel line.
+type HealthPresenceChannelWorkspace struct {
+	WorkspaceID string `json:"workspace_id"`
+	// LastBeatAgeSeconds: now − last_beat_at. Zero when no channel
+	// row exists (NeverPublished — the honest "never", the
+	// event_channel line's own convention).
+	LastBeatAgeSeconds float64 `json:"last_beat_age_seconds"`
+	Stale              bool    `json:"stale"`
+	AgentdInstance     string  `json:"agentd_instance,omitempty"`
+	SessionsPublished  int     `json:"sessions_published"`
+	// DownEscalatesAt is when the ChannelDownEscalation bound fires
+	// (last beat + 2h, one value everywhere — red-team F6). Zero
+	// value when no row exists; advisory on this surface (the
+	// watchdog owns the write).
+	DownEscalatesAt time.Time `json:"down_escalates_at,omitempty"`
 }
 
 // HealthAckWait is one epic awaiting the human's wrap-up ack.
@@ -448,17 +510,18 @@ type HeartbeatResult struct {
 
 // SweepResult summarizes one reconciler pass (health panel feed).
 type SweepResult struct {
-	Dispatched      int `json:"dispatched"`       // §4.4 sweep-backstop drive
-	Reclaims        int `json:"reclaims"`         // RC1
-	PersonaReclaims int `json:"persona_reclaims"` // stage-persona claim lapses/re-arms/escalations (in_review)
-	FailedSpawns    int `json:"failed_spawns"`    // #2124 failed fires minted (spawn-death scan)
-	DriftDone       int `json:"drift_done"`       // RC2 merged, criteria met
-	DriftReview     int `json:"drift_review"`     // RC2 merged, criteria unmet
-	DriftReentry    int `json:"drift_reentry"`    // RC2 closed-unmerged → in_progress
-	DepRepairs      int `json:"dep_repairs"`      // RC3 is_blocked recomputes
-	PendingStaged   int `json:"pending_staged"`   // pending-input auto-stage (worker origin)
-	Resumes         int `json:"resumes"`          // pending-input resolutions (lease re-armed)
-	EpicCompletions int `json:"epic_completions"` // RC4 net
+	Dispatched         int `json:"dispatched"`           // §4.4 sweep-backstop drive
+	Reclaims           int `json:"reclaims"`             // RC1
+	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
+	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)
+	DriftDone          int `json:"drift_done"`           // RC2 merged, criteria met
+	DriftReview        int `json:"drift_review"`         // RC2 merged, criteria unmet
+	DriftReentry       int `json:"drift_reentry"`        // RC2 closed-unmerged → in_progress
+	DepRepairs         int `json:"dep_repairs"`          // RC3 is_blocked recomputes
+	PendingStaged      int `json:"pending_staged"`       // pending-input auto-stage (worker origin)
+	Resumes            int `json:"resumes"`              // pending-input resolutions (lease re-armed)
+	AskLoopEscalations int `json:"ask_loop_escalations"` // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
+	EpicCompletions    int `json:"epic_completions"`     // RC4 net
 }
 
 // DeleteResult is the delete_task/delete_epic outcome (#1747 round 3:

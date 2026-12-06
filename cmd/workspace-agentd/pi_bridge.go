@@ -27,6 +27,7 @@ package main
 //	POST   /v1/pi/sessions/{id}/rpc    Session Call    (attach + command)
 //	POST   /v1/pi/control/rpc          Control Call    (ephemeral --no-session child)
 //	GET    /v1/pi/sessions/{id}/events Events          (SSE of raw records)
+//	GET    /v1/pi/status               HarnessStatus   (live session→status map, #2174)
 //
 // SSE framing: one `data: <record>\n\n` per stdout record — the same
 // one-line-per-record contract the JSONL pump sees; the API-side
@@ -142,6 +143,7 @@ func (b *piBridge) handler() http.Handler {
 	mux.HandleFunc("/v1/pi/sessions", b.handleSessionList)
 	mux.HandleFunc("/v1/pi/sessions/", b.handleSessionRoutes)
 	mux.HandleFunc("/v1/pi/control/rpc", b.handleControlRPC)
+	mux.HandleFunc("/v1/pi/status", b.handleStatus)
 	return b.basicAuth(mux)
 }
 
@@ -279,10 +281,16 @@ func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, i
 	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
 }
 
-// handleSessionRPC issues one command against the session's child.
-// The body is the caller-built command object; the response is the
-// child's full response record (the S4 call() decodes the envelope
-// client-side — the bridge never inspects it).
+// handleSessionRPC issues one id-correlated command against the
+// session's child and writes the child's response record VERBATIM —
+// the complete response envelope ({"type":"response","id","command",
+// "success","data"}). The S4 dumb-pipe contract: the API-side
+// transport (pkg/agent/pi transport.go piCallResult) decodes the
+// envelope — verdict and error text cross intact, and the bridge
+// never inspects the body (2026-12-05 incident: the bridge wrote only
+// the envelope's data member, every command decoded as
+// success:false, and every pi session create failed with
+// "unknown error").
 func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id string) {
 	var cmd map[string]any
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&cmd); err != nil {
@@ -294,7 +302,7 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	resp, err := handle.Call(r.Context(), cmd)
+	resp, err := handle.CallRaw(r.Context(), cmd)
 	if err != nil {
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -339,7 +347,7 @@ func (b *piBridge) handleControlRPC(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		_ = child.Shutdown(ctx, 2*time.Second, time.Second)
 	}()
-	resp, err := child.Call(r.Context(), cmd)
+	resp, err := child.CallRaw(r.Context(), cmd)
 	if err != nil {
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -347,6 +355,33 @@ func (b *piBridge) handleControlRPC(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(resp)
+}
+
+// handleStatus serves the supervisor's LIVE harness-status snapshot
+// projected to the session→status map (#2174, parent #2164 scope 6):
+// the API-side status checker (pkg/agent/pi StatusClient) reads here
+// because the control socket (127.0.0.1:4099, the harness_status
+// method's own surface) is unreachable from the API server, and the
+// design-0055 busy authority on pi IS the supervisor's aggregator.
+// One live HarnessStatus() per read — no caching, no per-session
+// get_state fan-out (a busy child queues RPC behind in-flight work and
+// could never report the busy state a drain waits on). Behind the
+// bridge's existing constant-time workspace-password Basic gate.
+func (b *piBridge) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+	snap := b.sup.HarnessStatus()
+	sessions := make(map[string]string, len(snap.Sessions))
+	for _, s := range snap.Sessions {
+		sessions[s.ID] = s.Status
+	}
+	writeJSONBridge(w, http.StatusOK, map[string]any{
+		"harness":        "pi",
+		"sessions":       sessions,
+		"sessionsActive": snap.SessionsActive,
+	})
 }
 
 // handleSessionFile streams the persisted JSONL (the VerifyDelivery /
@@ -384,7 +419,13 @@ func (b *piBridge) handleSessionFile(w http.ResponseWriter, r *http.Request, id 
 // Subscribing before prompting is the documented order (rpc.md) —
 // the endpoint subscribes FIRST, then attaches the child so replay
 // from zero is impossible by construction for records emitted after
-// the subscribe.
+// the subscribe. `?attach=0` (#2165) skips the attach: the pod-side
+// event pump subscribes this way — a per-session child exists only
+// while a turn runs (the admission path's own attach), so a pump that
+// attached proactively would hold one ~79 MiB child per persisted
+// session row just to receive records that only exist mid-turn.
+// API-side consumers (the podtransport path) keep the attaching
+// default unchanged.
 func (b *piBridge) handleSessionEvents(w http.ResponseWriter, r *http.Request, id string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -396,9 +437,11 @@ func (b *piBridge) handleSessionEvents(w http.ResponseWriter, r *http.Request, i
 	// Attach so a session nobody prompted yet has a live child to
 	// prompt; an attach failure for a persisted session still streams
 	// (the next attach attempt rides the rpc endpoint).
-	if _, err := b.sup.policy.Attach(r.Context(), id); err != nil {
-		b.log.Debug("pi bridge: events attach failed; streaming anyway",
-			zap.String("session", id), zap.Error(err))
+	if r.URL.Query().Get("attach") != "0" {
+		if _, err := b.sup.policy.Attach(r.Context(), id); err != nil {
+			b.log.Debug("pi bridge: events attach failed; streaming anyway",
+				zap.String("session", id), zap.Error(err))
+		}
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

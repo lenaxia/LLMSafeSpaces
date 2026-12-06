@@ -135,3 +135,54 @@ func TestTranslate_UnknownRoleTolerated(t *testing.T) {
 		t.Fatal("unknown role must not translate")
 	}
 }
+
+// TestTranslate_ToolResultImageStripped pins the #1307 wire rule at the
+// arm boundary: a toolResult's pi image blocks (mimeType+data keys —
+// the shape the opencode read-surface stripper cannot see) lose their
+// bytes at translate time and gain the omission marker, metadata
+// survives, sibling content is untouched, and nesting is walked.
+func TestTranslate_ToolResultImageStripped(t *testing.T) {
+	e := &piEntry{ID: "r1", Type: "message", Timestamp: "2026-11-13T10:00:03.000Z", Message: &piAgentMessage{
+		Role: "toolResult", ToolCallID: "call_img1", ToolName: "vision_probe",
+		Content: []byte(`[{"type":"text","text":"vision probe complete"},` +
+			`{"type":"image","data":"cGluSW1hZ2VCeXRlcw==","mimeType":"image/png"},` +
+			`{"type":"image","data":"aGVsbG8="},` +
+			`{"type":"text","text":"wrap","nested":{"shot":{"type":"image","data":"bmVzdGVk","mimeType":"image/jpeg"}}}]`),
+	}}
+	out := e.Message.toolResultOutput()
+	var blocks []map[string]any
+	if err := json.Unmarshal(out, &blocks); err != nil {
+		t.Fatalf("decode: %v (%s)", err, out)
+	}
+	if len(blocks) != 4 {
+		t.Fatalf("block count %d != 4: %s", len(blocks), out)
+	}
+	// Sibling text survives byte-identical semantics.
+	if blocks[0]["text"] != "vision probe complete" {
+		t.Fatalf("text block rewritten: %s", out)
+	}
+	// mimeType-keyed image block: bytes gone, marker + metadata kept.
+	img := blocks[1]
+	if _, has := img["data"]; has {
+		t.Fatalf("image data must not cross: %s", out)
+	}
+	if img["mimeType"] != "image/png" || img["imageOmitted"] != true {
+		t.Fatalf("image block must keep metadata + carry the omission marker: %s", out)
+	}
+	// type-keyed image block (no mimeType): stripped too.
+	img2 := blocks[2]
+	if _, has := img2["data"]; has || img2["imageOmitted"] != true {
+		t.Fatalf("type-only image block must be stripped + marked: %s", out)
+	}
+	// Nested image block: the walk recurses.
+	wrap := blocks[3]["nested"].(map[string]any)["shot"].(map[string]any)
+	if _, has := wrap["data"]; has || wrap["imageOmitted"] != true {
+		t.Fatalf("nested image block must be stripped + marked: %s", out)
+	}
+	// Non-image content passes through unchanged.
+	plain := &piAgentMessage{Role: "toolResult", ToolCallID: "c2", ToolName: "bash",
+		Content: []byte(`[{"type":"text","text":"main.go"}]`)}
+	if got := string(plain.toolResultOutput()); got != `[{"type":"text","text":"main.go"}]` {
+		t.Fatalf("non-image content must pass through byte-identical, got %s", got)
+	}
+}

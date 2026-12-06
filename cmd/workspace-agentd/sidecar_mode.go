@@ -182,23 +182,21 @@ func runSidecarCommand(_ []string) int {
 
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 
-	// #857 stamp-before-read, sidecar edition: the platform blocks
-	// (built-in MCP entry — which embeds the workspace password Basic
-	// header — admin prompt, allowed dirs) are stamped onto
-	// agent-config.json BEFORE the muxes serve. The kubelet gates the
-	// main container on this sidecar's startup probe, so opencode's
-	// first config read can only happen after the stamp lands.
-	// US-4b: the sidecar's stores live on the consumer-split volumes —
-	// the controller wires the env overrides; helpers default to the
-	// /sandbox-runtime consts for env-less local runs.
-	bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath := bootAgentConfigPathsWithEnv()
-	agentConfigWriter := ensureBootAgentConfig(bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath, password)
-	// S5 harness branch: a pi workspace stamps S3's pi config surface
-	// (models.json/auth.json/mcp.json/SYSTEM.md) into the shared
-	// pi-agent-dir instead of opencode's agent-config.json — the SAME
-	// AgentConfigWriter seam, so every later write path (relay
-	// injector, credential reload) flows through the pi writer
-	// unchanged.
+	// #857 stamp-before-read, harness-keyed (boot_harness.go — the ONE
+	// selection point for the boot-time config chain, #2167): the
+	// platform blocks — the built-in llmsafespaces MCP server, the
+	// admin system prompt, the allowed dirs — are stamped onto the
+	// harness's config surface BEFORE the muxes serve. The kubelet
+	// gates the main container on this sidecar's startup probe, so the
+	// harness's first config read can only happen after the stamp
+	// lands. opencode stamps agent-config.json (US-4b env-overridable
+	// store coordinates); a pi workspace stamps S3's pi config surface
+	// (models.json/auth.json/mcp.json/settings.json/APPEND_SYSTEM.md)
+	// under the shared pi-agent dir — and constructs NO opencode
+	// writer at all, so agent-config.json is never written on a pi
+	// pod. Every later write path (relay injector, credential reload)
+	// flows through the same AgentConfigWriter seam unchanged.
+	agentConfigWriter := newRuntimeBootConfigWriter(os.Getenv, password)
 	piWorkspace := harnessIsPi(os.Getenv)
 
 	deps := buildSidecarDeps(sidecarConfig{
@@ -211,17 +209,26 @@ func runSidecarCommand(_ []string) int {
 	deps.interrupter = newSessionInterrupter(password)
 
 	// S5 harness branch: pi sidecars derive statusz/readyz from the
-	// supervise-pi harness-status poller (sidecar_pi.go) and run no
-	// opencode-shaped authority/tracker wiring — the Epic-69 authority
-	// is the opencode store's projection and has no pi source (nil on
-	// the pi leg; every downstream consumer is nil-safe by design).
+	// supervise-pi harness-status poller (sidecar_pi.go) — and #2164
+	// scope 1 runs the session-state authority's PI leg (the
+	// dialect-free Epic-69 machinery with pi seam implementations,
+	// sidecar_pi.go's wirePiSidecarAuthority): HarnessABIService MOUNTS
+	// on the user mux — the outbox terminus's Deliver, the usage
+	// stream's Events, and the typed Act surface all answer where they
+	// 404'd before. The opencode store-projection wiring stays
+	// opencode-only (the else branch, byte-identical).
 	var sidecarAuthority *sessionstate.Authority
 	if piWorkspace {
 		poller := piStatusPollerForSidecar()
 		deps.harnessStatus = poller.store
 		deps.harnessName = agentdAgentTypeForEnv(os.Getenv)
 		deps.piPoller = poller
-		deps.agentConfigWriter = ensureBootPiConfig(sidecarPiAgentDir(), bootPromptPath)
+		// deps.agentConfigWriter is already the pi writer — the
+		// harness-keyed newRuntimeBootConfigWriter above (the former
+		// construct-opencode-then-swap-on-pi shape wrote a spurious
+		// agent-config.json on every pi boot — #2167).
+		// #2165 (scope 1): the authority + delivery ledger wiring.
+		sidecarAuthority, _ = wirePiSidecarAuthority(bgCtx, &bgWg, &deps, password, deps.controlPlanePassword, poller)
 	} else {
 		// Epic 69 US-69.2: the sidecar runs the session-state authority too —
 		// same machinery, boot reseed only (the sidecar is not opencode's
@@ -262,10 +269,6 @@ func runSidecarCommand(_ []string) int {
 	supervisorStatus := &supervisorStatusStore{}
 	applySidecarStatusMirrors(&deps, supervisorStatus)
 
-	// #2151 lane 7: the harness-store zombie repair (both topologies —
-	// the sidecar talks to the harness through the same agent-addr
-	// seam): boot pass, generation boundaries, interval wake.
-	startHarnessZombieSweeper(bgCtx, client)
 	if sidecarAuthority != nil {
 		startStateAuthorityReseed(bgCtx, sidecarAuthority, sessionstate.ReseedReasonBoot)
 		// #1311: sidecar mode previously ran NO watchdog — no stall
@@ -273,6 +276,14 @@ func runSidecarCommand(_ []string) int {
 		// no L4/L5 cadence. Same loop, same cadence as single-container.
 		go runSessionStateWatchdog(bgCtx, os.Getenv("WORKSPACE_ID"), sidecarAuthority, sessionstate.ReconcileCadence)
 	}
+
+	// #2151 lane 7: the harness-store zombie repair (both topologies —
+	// the sidecar talks to the harness through the same agent-addr
+	// seam): boot pass, generation boundaries, interval wake. Order
+	// note: after the authority arms (the single-container twin's
+	// pinned order — publisher → watchdog → sweep; async starts,
+	// semantically inert, kept for the wiring convention).
+	startHarnessZombieSweeper(bgCtx, client)
 	// Design 0071/0072, sidecar edition (the #1332 both-modes
 	// convention): the sidecar's muxes serve the MCP subscription
 	// surface, so THIS process runs the notifier's delivery engine and

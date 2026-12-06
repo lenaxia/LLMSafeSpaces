@@ -104,15 +104,15 @@ const (
 // (*board.Service).ConsumeTurnEnd; tests fake it).
 type boardTurnEndSink func(ctx context.Context, e board.TurnEndDueMark) (bool, error)
 
-// boardTurnEndConsumer is the fold observer + drain pair. The hub
-// (optional; nil in unit tests) receives the #2100-B rebaseline after
-// every due-mark the sink lands — the masking fix: the observation
-// cursors re-base at the mark so the parking turn's own frames cannot
-// read as first-observation movement one sweep later.
+// boardTurnEndConsumer is the fold observer + drain pair. Post-0073
+// lane 3 there is NO hub coupling: the #2100-B rebaseline died with
+// the observation cursors (absolute presence replaces deltas — the
+// masking CLASS died with movement-renewal, and applyRenewTx's
+// fresh-due-mark WHERE-guard stays as the belt; §4's demote-to-belt
+// row), so a landed due-mark carries no observation-side effect.
 type boardTurnEndConsumer struct {
 	sink   boardTurnEndSink
 	logger *logger.Logger
-	hub    *boardLivenessHub
 	ch     chan board.TurnEndDueMark
 	// clearBusy is the #2118 AC3 seam: every ACCEPTED fold invalidates
 	// the usagestream gate's derived-busy latch for the session (nil in
@@ -132,16 +132,14 @@ type boardTurnEndConsumer struct {
 	dropped   atomic.Bool // overflow latched for one warn (loud-once posture); atomic — written by the fold goroutine, reset by the drain (review r1: the plain bool was a data race)
 }
 
-func newBoardTurnEndConsumer(sink boardTurnEndSink, logger *logger.Logger, hub *boardLivenessHub) *boardTurnEndConsumer {
+func newBoardTurnEndConsumer(sink boardTurnEndSink, logger *logger.Logger) *boardTurnEndConsumer {
 	// logger may be nil only in tests that never exercise the warn
 	// paths; production always passes the app logger. A nil logger is
 	// tolerated by never being dereferenced outside the failure paths
-	// (the drop counters carry the signal regardless). hub may be nil
-	// (unit tests) — the rebaseline is a no-op then.
+	// (the drop counters carry the signal regardless).
 	return &boardTurnEndConsumer{
 		sink:   sink,
 		logger: logger,
-		hub:    hub,
 		ch:     make(chan board.TurnEndDueMark, boardTurnEndQueueDepth),
 		epochs: map[string]uint64{},
 		folds:  map[string]time.Time{},
@@ -301,7 +299,7 @@ func (c *boardTurnEndConsumer) Run(ctx context.Context) {
 						}
 					}
 				}()
-				marked, sinkErr := c.sink(ctx, e)
+				_, sinkErr := c.sink(ctx, e)
 				if sinkErr != nil {
 					// A failed write is a missed acceleration only —
 					// the sweep converges the row. Log at debug-adjacent
@@ -310,15 +308,12 @@ func (c *boardTurnEndConsumer) Run(ctx context.Context) {
 						c.logger.Warn("board turn-end consumer: due-mark write failed (sweep backstop owns the row)", "workspace", e.WorkspaceID, "error", sinkErr)
 					}
 				}
-				// #2100-B: a LANDED due-mark rebaselines the hub's
-				// observation cursors NOW — the next sweep measures from
-				// the mark (pre-fix: the parking turn's trailing frames
-				// read as first-observation movement and ladderRenew
-				// erased the acceleration). Failure is loud and retried by
-				// nothing (the next due-mark re-runs it; one-window cost).
-				if marked {
-					c.hub.Rebaseline(ctx, e.SessionRefs)
-				}
+				// Post-0073 lane 3: a LANDED due-mark has NO
+				// observation-side effect — the #2100-B rebaseline is
+				// deleted with the cursors (§4's deletion rows; the
+				// movement-delta class that could mask a fresh mark is
+				// gone with it, and applyRenewTx's fresh-due-mark
+				// WHERE-guard stays as the belt).
 			}()
 		}
 	}

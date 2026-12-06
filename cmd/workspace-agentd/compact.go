@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 )
 
@@ -40,7 +41,7 @@ import (
 // live-proven run-at-boundary semantics — so it is fired DETACHED and
 // the caller returns immediately; a waiting caller may be the busy
 // turn's own client).
-func compactSession(ctx context.Context, client *opencode.Client, sessionID, model string) (string, error) {
+func compactSession(ctx context.Context, client agent.SeamClient, sessionID, model string) (string, error) {
 	providerID, modelID := "", ""
 	if model != "" {
 		var err error
@@ -67,7 +68,11 @@ func compactSession(ctx context.Context, client *opencode.Client, sessionID, mod
 		return "", fmt.Errorf("failed to read session status: %w", err)
 	}
 
-	if busy[sessionID] == "busy" || busy[sessionID] == "retry" {
+	// Lane 6 (0073 D9): the busy verdict rides the ONE raw-status
+	// vocabulary table — sessionStatusSaysBusy — not a surface-local
+	// literal pair (wire drift is never busy evidence; the table owns
+	// every busy site, mcp path included).
+	if sessionStatusSaysBusy(busy[sessionID]) {
 		// Detached: completes at the turn boundary; the caller must not
 		// wait (the waiting turn may be the caller's own).
 		logger := log

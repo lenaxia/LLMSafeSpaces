@@ -83,7 +83,10 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 		default:
 			status = abiv1.SessionStatus_SESSION_STATUS_IDLE
 		}
-		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || registrySaysBusy(registry[s.ID])}
+		// The live-turn verdict reads the lane-6 table
+		// (session_status_vocab.go) — the ONE raw-status vocabulary the
+		// statusz floor and MCP busy judge by (D9).
+		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || sessionStatusSaysBusy(registry[s.ID])}
 	}
 	d := &opencode.Dialect{}
 	questions, qerr := fetchList(ctx, r.client, "/question", d.ParseQuestionListItem)
@@ -107,6 +110,68 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 		}
 	}
 	return out, nil
+}
+
+// SessionEventCounts is the sessionstate PresenceRederiver (design 0073
+// §3.4, lane 1): the DURABLE harness event table's own counts for one
+// session — TOOL-part events (the #2130 reaction class: every persisted
+// tool call rides a typed part in its message) and assistant messages
+// (the turn-boundary proxy: one completed assistant message per turn).
+// The boot re-derivation anchors reaction_seq/turn_seq on these counts
+// so ordinals stay valid across agentd restarts — never a process
+// counter.
+//
+// Bounded by the CountMessages discipline (500/page × 40 pages); a
+// page-budget exhaustion is an UNPROVEN count (error) — the caller
+// keeps the row in the boot rule's unknown window, never a floor. Item
+// decode is lenient (unknown part shapes count as non-tool — the
+// count's failure direction is false-low, which suppresses reaction to
+// the heartbeat floor: the safe direction, §5).
+func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
+	cursor := ""
+	for page := 0; page < messageEvidencePageBudget; page++ {
+		path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(messageEvidencePageSize)
+		if cursor != "" {
+			path += "&before=" + url.QueryEscape(cursor)
+		}
+		resp, err := r.client.doRequest(ctx, path)
+		if err != nil {
+			return 0, 0, fmt.Errorf("presence recount GET %s: %w", path, err)
+		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			return 0, 0, fmt.Errorf("presence recount GET %s: status %d", path, resp.StatusCode)
+		}
+		var msgs []struct {
+			Info struct {
+				Role string `json:"role"`
+			} `json:"info"`
+			Parts []struct {
+				Type string `json:"type"`
+			} `json:"parts"`
+		}
+		decodeErr := decodeStrict(io.LimitReader(resp.Body, 8<<20), &msgs)
+		next := resp.Header.Get("X-Next-Cursor")
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return 0, 0, fmt.Errorf("presence recount GET %s: decode: %w", path, decodeErr)
+		}
+		for _, m := range msgs {
+			if m.Info.Role == "assistant" {
+				assistantMessages++
+			}
+			for _, p := range m.Parts {
+				if p.Type == "tool" {
+					toolParts++
+				}
+			}
+		}
+		if next == "" {
+			return toolParts, assistantMessages, nil
+		}
+		cursor = next
+	}
+	return 0, 0, fmt.Errorf("presence recount page budget exhausted for session %s — count unproven", sessionID)
 }
 
 // fetchList GETs a JSON-array endpoint and maps each entry through parse.
@@ -247,25 +312,6 @@ func permissionToABI(p *agent.PermissionRequest) *abiv1.InputRequest {
 	return in
 }
 
-// permissionAskDenyBound resolves the #2127 knob: how long an
-// unanswered PERMISSION ask on a board-worker session may suspend the
-// turn before the sessionstate reconcile pass resolves it DENIED. Env
-// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND (seconds; default 600 =
-// 10m). Unset, malformed, or non-positive ⇒ the default — a broken
-// knob must never widen into a zero bound.
-func permissionAskDenyBound() time.Duration {
-	const def = 600
-	v := strings.TrimSpace(os.Getenv("LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND"))
-	if v == "" {
-		return def * time.Second
-	}
-	secs, err := strconv.Atoi(v)
-	if err != nil || secs <= 0 {
-		return def * time.Second
-	}
-	return time.Duration(secs) * time.Second
-}
-
 // platformDirFromEnv resolves the platform/ PVC subPath mount (US-69.2).
 func platformDirFromEnv() string {
 	if v := os.Getenv("LLMSAFESPACES_PLATFORM_DIR"); v != "" {
@@ -320,12 +366,21 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		// is LLMSAFESPACES_BOARD_PRESENCEV2, the same env the engine
 		// half reads; default ON — the class-kill is the fix).
 		BoardTurnEndUngated: boardTransportV2Enabled(),
-		// #2127: the permission-ask deny bound — BOARD WORKERS ONLY (the
+		// #2127: the deny bound's worker scope — BOARD WORKERS ONLY (the
 		// spawner-minted registry; user chats keep their asks for the
-		// human for as long as the human takes), bounded by
-		// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND seconds (default 600).
-		BoardWorkers:       boardWorkerSessions.isWorker,
-		PermissionAskBound: permissionAskDenyBound(),
+		// human for as long as the human takes). The bound itself
+		// resolves once at the authority construction entry (#2191 —
+		// sessionstate.New, the single site both harness legs consume;
+		// env LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND, default 10m).
+		BoardWorkers: boardWorkerSessions.isWorker,
+		// Design 0073 lane 1 (§3): the ground-truth presence publisher —
+		// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER, default ON since §11
+		// lane 4 (env=false is the kill-switch). The sink injection is
+		// the flag's ONLY construction effect: a nil sink (flag off /
+		// deps unresolvable) leaves the authority, the fold, and every
+		// existing surface byte-identical — the loop never starts and no
+		// publication exists anywhere (pinned).
+		PresenceSink: newBoardPresenceSinkForAuthority(),
 	}
 	a, err := sessionstate.New(cfg)
 	if err != nil {
@@ -543,7 +598,12 @@ func (o opencodeAdmitter) post(ctx context.Context, path string, payload any, ou
 	return nil
 }
 
-func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+// Admit is the V1 prompt POST. since (the row's ledger stamp) is
+// unused here: the pinned opencode's keyed upsert (messageID) IS the
+// idempotence — the pi seam is the windowed-text-scan dialect this
+// parameter exists for (ledger.go's Admitter contract).
+func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
+	_ = since
 	if text == "" {
 		return "", fmt.Errorf("admit: empty text")
 	}

@@ -74,6 +74,19 @@ const (
 	// first turn (spawner error / session record gone / never turned),
 	// minted by the immediate and sweep legs of spawn_fire.go.
 	SpawnFiresFailedMetricName = "board_spawn_fires_failed_total"
+	// LadderV3EscalationsMetricName — 0073's v3 owner questions by
+	// origin (stuck_turn | stale_presence): every escalation the v3
+	// consult parks. "Escalations are never silent" (#2124's lesson,
+	// red-team confirmation note 3): the audit row,
+	// board_health.pending_input_by_origin, and this counter all carry
+	// the same landing.
+	LadderV3EscalationsMetricName = "board_ladder_v3_escalations_total"
+	// LadderV3DefersMetricName — 0073's R4 deferrals by source
+	// (mid_turn | suspended_ask | stale_mid_turn): the freeze-class
+	// renewals. #2132's counterfactual: a renewal/deferral without a
+	// named source and an audit row is a bug class, not a posture (the
+	// 90+min silent busy-hold read as zero rows anywhere).
+	LadderV3DefersMetricName = "board_ladder_v3_defers_total"
 )
 
 var (
@@ -121,12 +134,39 @@ var (
 		Name: SpawnFiresFailedMetricName,
 		Help: "Board failed fires (#2124): claim episodes whose claim-then-spawn leg died before the worker's first turn — the spawner erroring (provider 429 at boot), the assignee's session record provably gone, or a never-turned assignee past the dead-claim grace. The event class the #2124 incident made necessary: five dead claimants on one story left no record at all; a climbing count with a flat stage-advance rate is the provider-eating-boots signature.",
 	})
+
+	ladderV3Escalations = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: LadderV3EscalationsMetricName,
+		Help: "Board ladder v3 owner questions by origin (0073): stuck_turn (the F4 rule — a tool-answered sentinel whose renewal the advance-lapse or the #2044 cap suppressed; the MidTurnCeiling bound) and stale_presence (MidTurnStaleEscalation — the stale-mid_turn row's escalation bound). An escalation parks the row as pending_input KEEPING the claim — an owner question, never a wedge, never a re-pool; the counter, the audit row, and board_health.pending_input_by_origin carry every landing (never silent).",
+	}, []string{"origin"})
+
+	ladderV3Defers = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: LadderV3DefersMetricName,
+		Help: "Board ladder v3 R4 deferrals by source (0073): mid_turn / suspended_ask (fresh, authority-class — the agentd fold attests the session mid-activity; lease-holding, not liveness proof) and stale_mid_turn (the unknown-with-last-mid_turn freeze — a measurement gap, never a verdict). Each deferral renews in place, keeps the nudge slot, and mints an audit row naming its source — no silent renewal exists in the v3 graph (#2132's counterfactual: the silent 90+min busy-hold).",
+	}, []string{"source"})
+
+	presenceInconsistent = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "board_presence_inconsistent_total",
+		Help: "Advisory-vs-published presence disagreements observed by the sweep (0073 §2/§8.4, lane 3): an advisory sensor (the derived busy map) claiming mid-turn while the authority-class presence row publishes idle/dead — the loudest signal the publisher OR the map broke. kind=busy_vs_idle is the #2132 shape (a stale-latched map; the published truth wins and the map renews nothing); kind=busy_vs_dead adds the dead-evidence direction. Diagnostics ONLY: the alert never writes, never renews, never defers — the belt's row veto already decided the row.",
+	}, []string{"kind"})
 )
+
+// PresenceInconsistent exposes the advisory-vs-published disagreement
+// counter (by kind) for tests and dashboards.
+func PresenceInconsistent() *prometheus.CounterVec { return presenceInconsistent }
 
 // Trigger label values for DueMarksMetricName.
 const (
 	DueMarkTriggerEvent      = "event"
 	DueMarkTriggerSweepLapse = "sweep_lapse"
+	// DueMarkTriggerPresence — 0073 §3.5's store-native leg: due-marks
+	// written by the sweep's presence scan (authority-class idle rows
+	// whose settle is newer than the claim's advance clock), closing
+	// #2118 (board-only workspaces: no usagestream gate, no fold —
+	// sweep-side detection at ≤1 sweep + freshness lag). The lane-4
+	// soak reads rate(event)/rate(presence) as the two fast paths'
+	// share of ladder entries.
+	DueMarkTriggerPresence = "presence"
 )
 
 // LeaseRenewals exposes the renewal counter (by source) for tests and
@@ -157,3 +197,11 @@ func TurnAdvancesCounter() prometheus.Counter { return turnAdvances }
 // SpawnFiresFailedCounter exposes the #2124 failed-fire counter for
 // tests and dashboards — the accessor pattern above.
 func SpawnFiresFailedCounter() prometheus.Counter { return spawnFiresFailed }
+
+// LadderV3Escalations exposes the v3 owner-question counter (by
+// origin) for tests and dashboards — the accessor pattern above.
+func LadderV3Escalations() *prometheus.CounterVec { return ladderV3Escalations }
+
+// LadderV3Defers exposes the v3 R4 deferral counter (by source) for
+// tests and dashboards.
+func LadderV3Defers() *prometheus.CounterVec { return ladderV3Defers }

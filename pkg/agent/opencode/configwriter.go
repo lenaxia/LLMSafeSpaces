@@ -118,7 +118,7 @@ func WithPreMarshalHook(fn func(map[string]json.RawMessage)) ConfigWriterOption 
 type ConfigWriter struct {
 	mu              sync.Mutex
 	path            string
-	providerRaw     json.RawMessage               // raw "provider" map JSON from FormatOpenCodeConfig; nil = no providers
+	providerRaw     json.RawMessage               // compact "provider" map JSON rendered from agent.ProviderEntry (setProvidersLocked); nil = no providers
 	model           string                        // fully-qualified "providerID/modelID" form; "" = no model
 	relay           *relaySource                  // nil = relay not yet injected / skipped
 	mcpServers      []MCPServerEntry              // staged MCP servers from SetMCPServers; nil = none
@@ -431,23 +431,16 @@ func parseRelayFromExisting(relayRaw json.RawMessage) *relaySource {
 	return src
 }
 
-// SetProviders updates the provider source from a FormatOpenCodeConfig
-// result. The formatted bytes contain the complete opencode config shape
-// ({ $schema, provider: {...} }); this method extracts just the provider
-// map. The model from the formatter is NOT captured — the model source
-// is owned by SetModel (set at boot via loadExisting) and must survive
-// credential reloads.
-func (w *ConfigWriter) SetProviders(formattedConfig []byte) error {
-	var cfg struct {
-		Provider json.RawMessage `json:"provider"`
-	}
-	if err := json.Unmarshal(formattedConfig, &cfg); err != nil {
-		return fmt.Errorf("parse formatted providers: %w", err)
-	}
+// SetProviders updates the provider source from agent-neutral
+// ProviderEntry values — the seam's carrier since #2193 (the
+// Formatted-bytes passthrough is gone; this writer renders its own
+// format from the entries). The Model source is NOT captured from the
+// entries' Default fields — model selection is owned by SetModel (set
+// at boot via loadExisting) and must survive credential reloads.
+func (w *ConfigWriter) SetProviders(entries []agent.ProviderEntry) error {
 	w.mu.Lock()
-	w.providerRaw = cfg.Provider
-	w.mu.Unlock()
-	return nil
+	defer w.mu.Unlock()
+	return w.setProvidersLocked(entries)
 }
 
 // SetModel updates the model source. Called by applyWorkspaceConfig
@@ -483,6 +476,62 @@ func (w *ConfigWriter) HasRelay() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.relay != nil
+}
+
+// ConfigLandedWhereRead implements agent.ConfigLandedReporter (#2164
+// scope 3, Am. 3b): the opencode config surface is ONE file, written
+// by a single atomic rename — there is no torn-revision class to
+// detect, so the invariant reduces to "the file exists at the path
+// opencode reads and parses as the JSON object the writer emits".
+// Read-only.
+func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
+	state := agent.ConfigLandedState{Location: w.path}
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		state.Reason = "agent-config.json absent at the opencode read location"
+		return state
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil {
+		state.Reason = "agent-config.json unparseable at the opencode read location"
+		return state
+	}
+	state.Landed = true
+	return state
+}
+
+// Compile-time optional-observability assertions (#2192 Am. 10): the
+// writer exposes the models leg's surface; drift breaks HERE.
+var _ agent.ModelSourceReporter = (*ConfigWriter)(nil)
+
+// ModelSourceRouted is the models seam's pod-side observability
+// surface (#2192, epic #2164 Am. 10 — the statusz seam-routing block's
+// models:routed leg): whether the platform's model source ROUTED into
+// the harness's model read — the fully-qualified "providerID/modelID"
+// the render emits as agent-config.json's model key (opencode reads
+// its default model there). The failure it names is the boot chain's
+// model leg never landing (SetModel never called, loadExisting found
+// nothing) — the same model:unknown incident class the pi leg
+// certifies from its own render. Read-only, mutex-guarded (SetModel
+// writes the source under the same lock); never an I/O probe.
+func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.model == "" {
+		return agent.ModelSourceState{
+			Reason: "no model source (the boot chain's model leg never landed — agent-config.json carries no model key)",
+		}
+	}
+	if idx := strings.Index(w.model, "/"); idx > 0 && idx < len(w.model)-1 {
+		return agent.ModelSourceState{
+			Routed:   true,
+			Provider: w.model[:idx],
+			Model:    w.model[idx+1:],
+		}
+	}
+	// Flat form (no "/"): still a routed source — provider attribution
+	// is opencode's own resolution at read time.
+	return agent.ModelSourceState{Routed: true, Model: w.model}
 }
 
 // Rebuild merges all sources (providers, model, relay, MCP, admin prompt,
@@ -893,13 +942,13 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 	}
 
 	if in.Providers != nil {
-		if len(in.Providers.Formatted) > 0 {
-			if err := w.setProvidersLocked(in.Providers.Formatted); err != nil {
+		if len(in.Providers.Providers) > 0 {
+			if err := w.setProvidersLocked(in.Providers.Providers); err != nil {
 				rollback()
 				return false, fmt.Errorf("agent-config writer Apply: set providers: %w", err)
 			}
 		} else {
-			// Clear: a non-nil pointer with empty Formatted bytes
+			// Clear: a non-nil pointer with an empty Providers slice
 			// drops the provider source entirely.
 			w.providerRaw = nil
 		}
@@ -966,15 +1015,93 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 
 // setProvidersLocked is SetProviders without the lock acquire. Caller
 // must hold w.mu. Used by Apply to keep the merge+write atomic.
-func (w *ConfigWriter) setProvidersLocked(formattedConfig []byte) error {
-	var cfg struct {
-		Provider json.RawMessage `json:"provider"`
+//
+// The entries are rendered through the SAME internal structs
+// FormatOpenCodeConfig uses (opencodeProvider & co.), with its render
+// rules verbatim: npm is set iff BaseURL is non-empty (the
+// OpenAI-compatible SDK pairing), options fields are omitempty, a
+// model's limit block is emitted only when BOTH values are non-zero
+// (opencode's schema requires the pair), attachment is the tri-state
+// pointer, and duplicate IDs are last-wins (map assignment — the
+// formatter's cfg.Provider[p.Slug] rule). Render parity with the
+// formatter is pinned by TestApply_ProviderEntries_ByteParityWithFormatter.
+func (w *ConfigWriter) setProvidersLocked(entries []agent.ProviderEntry) error {
+	if len(entries) == 0 {
+		// Clear: empty slice drops the provider source (Apply's
+		// non-nil-pointer-to-zero-value contract).
+		w.providerRaw = nil
+		return nil
 	}
-	if err := json.Unmarshal(formattedConfig, &cfg); err != nil {
-		return fmt.Errorf("parse formatted providers: %w", err)
+	providers := make(map[string]json.RawMessage, len(entries))
+	for _, e := range entries {
+		raw, err := json.Marshal(openCodeProviderFromEntry(e))
+		if err != nil {
+			return fmt.Errorf("agent-config writer: render provider %s: %w", e.ID, err)
+		}
+		providers[e.ID] = raw
 	}
-	w.providerRaw = cfg.Provider
+	raw, err := json.Marshal(providers)
+	if err != nil {
+		return fmt.Errorf("agent-config writer: marshal provider map: %w", err)
+	}
+	w.providerRaw = raw
 	return nil
+}
+
+// openCodeProviderFromEntry renders one agent-neutral ProviderEntry
+// into the opencode provider-map value — formatConfig's per-provider
+// render, shared shape (the struct tags in format.go are the wire
+// format; field order there is the emit order).
+func openCodeProviderFromEntry(e agent.ProviderEntry) *opencodeProvider {
+	op := &opencodeProvider{
+		Options: opencodeOptions{
+			APIKey:  e.APIKey,
+			BaseURL: e.BaseURL, // empty string is omitted via omitempty
+		},
+	}
+
+	// Providers with a custom BaseURL are OpenAI-compatible third-party
+	// endpoints (e.g. LiteLLM proxies). Set npm so opencode uses the
+	// @ai-sdk/openai-compatible SDK, which calls /v1/chat/completions.
+	// Without this, built-in provider IDs like "openai" trigger opencode's
+	// first-party OpenAI SDK which calls /v1/responses — a path that most
+	// LiteLLM proxies don't expose.
+	if e.BaseURL != "" {
+		op.NPM = "@ai-sdk/openai-compatible"
+	}
+
+	if len(e.Models) > 0 {
+		op.Models = make(map[string]*opencodeModel, len(e.Models))
+		for _, m := range e.Models {
+			om := &opencodeModel{}
+			if m.Name != "" {
+				om.Name = m.Name
+			}
+			// Credential-declared attachment capability (probe-verified
+			// 2026-10-05): opencode's schema accepts a per-model
+			// `attachment` boolean and surfaces it in
+			// /config/providers capabilities.attachment. nil stays
+			// omitted — undeclared is a valid state (opencode's own
+			// catalog decides for models it knows).
+			if m.Attachment != nil {
+				om.Attachment = m.Attachment
+			}
+			// opencode's published JSON Schema requires BOTH context and
+			// output when `limit` is present (required: ["context", "output"],
+			// additionalProperties: false). Emitting a partial block makes
+			// opencode reject the entire config with SchemaError, so we omit
+			// the whole block when either value is missing. Re-validate against
+			// https://opencode.ai/config.json before relaxing this rule.
+			if m.ContextLimit > 0 && m.OutputLimit > 0 {
+				om.Limit = &opencodeModelLimit{
+					Context: m.ContextLimit,
+					Output:  m.OutputLimit,
+				}
+			}
+			op.Models[m.ID] = om
+		}
+	}
+	return op
 }
 
 // relayModelsFromAgent converts the agent-layer RelayModel slice to the

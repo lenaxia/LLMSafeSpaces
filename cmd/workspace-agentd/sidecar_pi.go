@@ -34,6 +34,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
@@ -55,10 +56,21 @@ func sidecarPiAgentDir() string {
 // writer over the shared agent dir, with the same unconditional empty
 // Apply boot stamp (the incident-2026-08-15 lesson carried verbatim:
 // every conditional write path can skip, the boot stamp cannot).
-func ensureBootPiConfig(agentDir, adminPromptPath string) *pi.ConfigWriter {
-	w := pi.NewConfigWriter(agentDir,
-		pi.WithAdminPromptPath(adminPromptPath),
-	)
+//
+// The platform's built-in MCP entry (the llmsafespaces loopback this
+// process serves, Basic-credentialed with the workspace password)
+// rides every mcp.json render via WithPlatformMCPEntry — the pre-
+// marshal-hook parity with injectPlatformAgentConfig. A missing
+// password stamps NO entry (never an enabled-but-unauthenticated one
+// that would 401 every call, #847); #2169 owns the sidecar
+// password-read topology that gates it.
+func ensureBootPiConfig(agentDir, adminPromptPath, password string) *pi.ConfigWriter {
+	var opts []pi.ConfigWriterOption
+	if entry, ok := platformAgentMCPServerEntry(password); ok {
+		opts = append(opts, pi.WithPlatformMCPEntry(entry))
+	}
+	opts = append(opts, pi.WithAdminPromptPath(adminPromptPath))
+	w := pi.NewConfigWriter(agentDir, opts...)
 	if _, err := w.Apply(agent.AgentConfigInput{}); err != nil {
 		if log != nil {
 			log.Warn("boot pi-config normalize failed; config may lack platform blocks until the next write",
@@ -127,8 +139,11 @@ func piPollOnce(ctx context.Context, poller *harnessStatusPoller, cache *healthz
 // buildPiStatuszHandler renders statusz from the harness-status store.
 // One consistent snapshot per render (the opencode path's ONE-truth
 // rule): sessions, busy ages, and progress all come from the same
-// poll's result.
-func buildPiStatuszHandler(deps serverDeps) func(w http.ResponseWriter, r *http.Request) {
+// poll's result. configLanded (Am. 3b) supplies the
+// config:landed-where-read invariant off the runtime pi writer;
+// seamRouting (#2192, epic #2164 Am. 10) supplies the seam-routing
+// block the born-red pi-chat e2e gates on.
+func buildPiStatuszHandler(deps serverDeps, configLanded func() *agentd.ConfigLandedReport, seamRouting func() *agentd.SeamRoutingReport) func(w http.ResponseWriter, r *http.Request) {
 	sys := deps.sys.orDefaults()
 	return func(w http.ResponseWriter, r *http.Request) {
 		snap, ok := deps.harnessStatus.snapshot()
@@ -139,6 +154,20 @@ func buildPiStatuszHandler(deps serverDeps) func(w http.ResponseWriter, r *http.
 			}
 			return ""
 		}()
+		if configLanded != nil {
+			resp.ConfigLanded = configLanded()
+		}
+		if seamRouting != nil {
+			resp.SeamRouting = seamRouting()
+		}
+		// #2165 [Am. 12]: the session-state authority's degradation
+		// line — mounted-but-degraded is named on statusz, never the
+		// silent-absence posture.
+		if deps.stateAuthorityWarning != nil {
+			if line := deps.stateAuthorityWarning(); line != "" {
+				resp.Warnings = append(resp.Warnings, line)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	}
@@ -159,6 +188,83 @@ func piStatusPollerForSidecar() *harnessStatusPoller {
 	return newHarnessStatusPoller(ControlSocketAddr(), 5*time.Second)
 }
 
+// wirePiSidecarAuthority is the #2164-scope-1 construction: the pi
+// session-state authority + delivery ledger, wired into the sidecar's
+// deps at the harness branch (the ONE harness-selection point this
+// boot already has — the AgentConfigWriter ruling applied to the
+// authority seam). Returns the authority and the seam it was built
+// over; a construction failure returns (nil, seam) — the callers'
+// nil-safe posture stays honest (the interrupter re-point above still
+// landed).
+//
+// The wiring's observable contract (each line pinned by
+// sessionstate_pi_wiring_test.go, mutation-verified):
+//
+//   - deps.stateAuthority: the mount — HarnessABIService serves on
+//     the user mux (server.go buildUserMux); pre-#2165 the pi branch
+//     left it nil and every ABI op 404'd (the chat blocker: the
+//     outbox terminus's Deliver, the usage stream's Events).
+//   - deps.ledgerInFlight: the M4 flip-gate drain signal.
+//   - deps.interrupter: [Am. 2a] re-pointed through the pi authority's
+//     actor — the relay-kill leg, the resync apply, and the
+//     admission-watch restarts no longer dispatch a wrong-harness
+//     opencode abort at the bridge (404 = the interrupt silently
+//     never landed).
+//   - deps.stateAuthorityGate / stateAuthorityWarning: [Am. 12] the
+//     mounted-but-degraded loud posture — a typed 503 at the ABI
+//     surface + a statusz line while the store reader fails.
+//   - the event pump: the authority's sole Ingest feeder — the
+//     [Am. 2c] single projection the presence fold and every other
+//     consumer read.
+func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *serverDeps, password, controlPlanePassword string, poller *harnessStatusPoller) (*sessionstate.Authority, *piAuthoritySeam) {
+	// #2175: the pi seam arm's busy truth — the same harness-status
+	// store statusz reads (the design-0055 busy authority, polled over
+	// the control socket). Injected at the ONE wiring point; the seam
+	// client and the authority's store reader both consume it.
+	piBusy := func() map[string]string {
+		snap, ok := poller.store.snapshot()
+		if !ok || len(snap.Sessions) == 0 {
+			return nil
+		}
+		m := make(map[string]string, len(snap.Sessions))
+		for _, s := range snap.Sessions {
+			if s.ID != "" {
+				m[s.ID] = s.Status
+			}
+		}
+		return m
+	}
+	setSeamPiBusyStatuses(piBusy)
+	// One seam over the bridge; the authority's own machinery carries
+	// the WAL ledger, (entryID, attempt) dedupe, boot replay, the
+	// durable seq cursor, and per-session single-flight — the opencode
+	// leg's discipline, inherited.
+	piSeam := newPiAuthoritySeam(password, piBusy)
+	// [Am. 2a] FIRST and unconditionally: the interrupter re-points
+	// through the pi authority's actor the moment the seam exists —
+	// even a failed authority construction (nil below) must not leave
+	// the wrong-harness opencode actor behind (its abort 404s at the
+	// bridge: the interrupt silently never lands).
+	deps.interrupter = newPiSessionInterrupter(piActor{seam: piSeam})
+	piAuthority, piHealth := newPiStateAuthority(piSeam, password, controlPlanePassword)
+	if piAuthority == nil {
+		return nil, piSeam
+	}
+	deps.stateAuthority = piAuthority
+	deps.ledgerInFlight = piAuthority.InFlightDeliveries
+	deps.stateAuthorityGate = func(h http.Handler) http.Handler {
+		return authorityDegradedGate(h, piHealth)
+	}
+	deps.stateAuthorityWarning = piHealth.statuszWarning
+	// The event pump: the authority's sole Ingest feeder (the opencode
+	// leg's SSE-tracker hook twin) — the [Am. 2c] single projection
+	// every downstream fold reads. No-attach subscriptions over the
+	// bridge (the pump's own SSE client): children exist only while
+	// turns run — the admission path's own attach feeds the hub.
+	runPiEventPump(bgCtx, bgWg, piAuthority, getAgentAddr(), password, log)
+	return piAuthority, piSeam
+}
+
 // piSidecarLoops replaces the opencode-shaped background loops (SSE
 // subscribe, fillGaps, IsHealthy refresh) with the harness-status
 // readiness loop. Pressure monitor, ops metrics, short-id warm, and
@@ -168,6 +274,34 @@ func piSidecarLoops(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps
 	go func() {
 		defer bgWg.Done()
 		runPiReadinessLoop(bgCtx, poller, deps.healthCache, log)
+	}()
+	// Design 0073 lane 1 (§3.4): the pi leg's presence publisher —
+	// diagnostic-class rows (harness='pi', never authority). Flag-gated
+	// identically to the opencode leg; a nil-sink/no-flag boot runs
+	// nothing (the kill-switch is one flag for both legs).
+	// #2165 [Am. 2c]: with the session-state authority mounted, the
+	// fold reads the AUTHORITY's ordered stream — the single projection
+	// of the same JSONL records. The harness-status-store derivation is
+	// the authority-ABSENT fallback only (degraded boot) — never a
+	// second live view beside the authority's.
+	piPresencePublisherStart(bgCtx, bgWg, deps, poller)
+}
+
+// piPresencePublisherStart selects the presence fold's source (#2165
+// [Am. 2c]): the AUTHORITY's publisher when mounted (its fold is the
+// ordered stream — the single projection), the harness-status-store
+// derivation only when the authority failed to construct (degraded
+// boot). Both arms are flag-gated inside (LLMSAFESPACES_BOARD_PRESENCE_
+// PUBLISHER, default OFF — the flag-off shape publishes nothing).
+func piPresencePublisherStart(ctx context.Context, wg *sync.WaitGroup, deps serverDeps, poller *harnessStatusPoller) {
+	if deps.stateAuthority != nil {
+		startBoardPresencePublisher(ctx, deps.stateAuthority)
+		return
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runPiPresencePublisher(ctx, poller)
 	}()
 }
 

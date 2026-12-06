@@ -50,8 +50,16 @@ var errPiBusySwitch = errors.New("pi single-process policy: active session is bu
 
 // piSessionHandle is one addressable platform session under a policy.
 type piSessionHandle interface {
-	// Call issues one RPC command against the session's process.
+	// Call issues one RPC command against the session's process,
+	// returning the envelope's data member (a success=false envelope
+	// returns the response's error message as the Go error).
 	Call(ctx context.Context, command map[string]any) (result []byte, err error)
+	// CallRaw issues one RPC command and returns the child's response
+	// record VERBATIM — the complete response envelope. The bridge's
+	// dumb-pipe contract (S4): the API-side transport decodes the
+	// envelope itself, so the verdict and error text must cross the
+	// wire intact.
+	CallRaw(ctx context.Context, command map[string]any) (result []byte, err error)
 	// Generation is the child epoch (bumped every respawn — the #1632
 	// generation contract: a new generation must not inherit the dead
 	// one's unhealthy episode).
@@ -265,6 +273,16 @@ func (s *supervisedPiChild) Call(ctx context.Context, command map[string]any) ([
 		return nil, errors.New("pi child not running")
 	}
 	return child.Call(ctx, command)
+}
+
+// CallRaw issues a command and returns the child's verbatim response
+// record (the bridge's dumb-pipe contract — see piSessionHandle).
+func (s *supervisedPiChild) CallRaw(ctx context.Context, command map[string]any) ([]byte, error) {
+	child := s.currentChild()
+	if child == nil {
+		return nil, errors.New("pi child not running")
+	}
+	return child.CallRaw(ctx, command)
 }
 
 // Generation reports the current generation epoch.

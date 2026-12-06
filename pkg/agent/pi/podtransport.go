@@ -82,20 +82,27 @@ func NewPodTransport(
 
 var _ Transport = (*PodTransport)(nil)
 
-// target resolves the workspace's bridge base URL + password. An
-// empty pod IP is the canonical no-running-pod verdict (the opencode
-// adapter's contract, mirrored).
+// target is one resolved bridge endpoint: base URL + basic-auth
+// password.
 type target struct {
 	baseURL  string
 	password string
 }
 
-func (t *PodTransport) resolve(ctx context.Context, workspaceID string) (target, error) {
+// resolve returns the workspace's bridge base URL + password. An
+// empty pod IP is the canonical no-running-pod verdict (the opencode
+// adapter's contract, mirrored). userID rides through to the pod
+// resolver so an ownership-checking resolver (the API wiring's
+// secretsPodIPResolver — the opencode WorkspaceClient's exact
+// posture) enforces the same contract on this path; the resolverHost
+// the router wiring uses ignores it (namespace-scoped), so production
+// routing is unchanged.
+func (t *PodTransport) resolve(ctx context.Context, userID, workspaceID string) (target, error) {
 	pw, err := t.pw(ctx, workspaceID)
 	if err != nil {
 		return target{}, fmt.Errorf("pi transport: workspace password: %w", err)
 	}
-	ip, err := t.ip.GetWorkspacePodIP(ctx, "", workspaceID)
+	ip, err := t.ip.GetWorkspacePodIP(ctx, userID, workspaceID)
 	if err != nil {
 		return target{}, fmt.Errorf("pi transport: workspace pod: %w", err)
 	}
@@ -165,37 +172,51 @@ func (t *PodTransport) Session(ctx context.Context, userID, workspaceID, session
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return &bridgeSessionClient{t: t, tgt: tgt, sessionID: sessionID}, nil
+	return t.sessionClient(tgt, sessionID), nil
+}
+
+// sessionClient builds the bridge RPC client for one session over a
+// resolved target (shared with the loopback transport — the seam
+// client's in-pod construction).
+func (t *PodTransport) sessionClient(tgt target, sessionID string) *bridgeSessionClient {
+	return &bridgeSessionClient{
+		doer:      t.client,
+		streamer:  t.streamClient,
+		tgt:       tgt,
+		sessionID: sessionID,
+	}
 }
 
 func (t *PodTransport) CreateSession(ctx context.Context, userID, workspaceID, sessionID string) (SessionClient, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	if err := tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID, map[string]any{}, nil); err != nil {
 		return nil, err
 	}
-	return &bridgeSessionClient{t: t, tgt: tgt, sessionID: sessionID}, nil
+	return t.sessionClient(tgt, sessionID), nil
 }
 
 func (t *PodTransport) Control(ctx context.Context, userID, workspaceID string) (SessionClient, error) {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return &bridgeSessionClient{t: t, tgt: tgt, control: true}, nil
+	sc := t.sessionClient(tgt, "")
+	sc.control = true
+	return sc, nil
 }
 
 func (t *PodTransport) ListSessionFiles(ctx context.Context, userID, workspaceID string) ([]SessionFileMeta, error) {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +245,7 @@ func (t *PodTransport) ListSessionFiles(ctx context.Context, userID, workspaceID
 }
 
 func (t *PodTransport) OpenSessionFile(ctx context.Context, userID, workspaceID, sessionID string) (io.ReadCloser, error) {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +265,7 @@ func (t *PodTransport) OpenSessionFile(ctx context.Context, userID, workspaceID,
 }
 
 func (t *PodTransport) RemoveSessionFile(ctx context.Context, userID, workspaceID, sessionID string) error {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return err
 	}
@@ -253,8 +274,14 @@ func (t *PodTransport) RemoveSessionFile(ctx context.Context, userID, workspaceI
 
 // --- SessionClient ---------------------------------------------------------
 
+// bridgeSessionClient is the bridge RPC client over one resolved
+// target. doer carries the bounded-timeout calls; streamer carries
+// the SSE subscriptions (no client-wide Timeout — see PodTransport).
+// Shared by PodTransport (API-server side) and the loopback
+// transport (in-pod seam client side): one wire implementation.
 type bridgeSessionClient struct {
-	t         *PodTransport
+	doer      *http.Client
+	streamer  *http.Client
 	tgt       target
 	sessionID string
 	control   bool
@@ -275,7 +302,7 @@ func (c *bridgeSessionClient) Call(ctx context.Context, command map[string]any) 
 	}
 	req.SetBasicAuth(agentd.AuthUsername, c.tgt.password)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.t.client.Do(req)
+	resp, err := c.doer.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -322,14 +349,11 @@ func (c *bridgeSessionClient) Events(ctx context.Context) (<-chan EventRecord, e
 	}
 	req.SetBasicAuth(agentd.AuthUsername, c.tgt.password)
 	req.Header.Set("Accept", "text/event-stream")
-	// streamClient (no client-wide Timeout — see the struct comment):
-	// the subscription lives as long as the caller's context.
-	//
 	//nolint:bodyclose // resp.Body ownership passes to the pump
 	// goroutine below, which closes it on every exit path (the >=400
 	// early return closes it inline above); bodyclose cannot trace the
 	// goroutine hand-off.
-	resp, err := c.t.streamClient.Do(req)
+	resp, err := c.streamer.Do(req)
 	if err != nil {
 		return nil, err
 	}

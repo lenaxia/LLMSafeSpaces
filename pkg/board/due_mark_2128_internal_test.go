@@ -93,7 +93,7 @@ func applyRenewFor(ctx context.Context, t *testing.T, pool *pgxpool.Pool, taskID
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
 	evt, landed, err := svc.applyRenewTx(ctx, tx, Actor{Kind: ActorSystem, Surface: SurfaceReconciler}, v,
-		RenewSourceMovement, false, false)
+		RenewSourceMovement, false, false, svc.Config().LeaseDuration)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 	_ = evt // the audit row rides the caller's publish; this pin holds the write

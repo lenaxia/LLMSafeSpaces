@@ -329,7 +329,9 @@ type relayInjectorConfig struct {
 	// Zero → defaultFreeModelFetchDeadline.
 	FetchDeadline time.Duration
 	// FetchFreeModels, when non-nil, overrides the free-model fetch
-	// (test seam). The real HTTP transport aborts the round trip with
+	// (test seam AND the harness-selection kit's mount point —
+	// newRelayInjectorKit fills it with the opencode HTTP probe or the
+	// pi catalog-file reader). The real HTTP transport aborts the round trip with
 	// the ctx error the moment ctx dies, so a completed fetch against
 	// an already-dead ctx — the exact shutdown-window shape the
 	// post-fetch guard exists for — cannot be produced deterministically
@@ -337,6 +339,17 @@ type relayInjectorConfig struct {
 	// response past a dead ctx only via a scheduling race). The seam
 	// lets a test cancel mid-fetch and still return a healthy catalog.
 	FetchFreeModels func(ctx context.Context, baseURL, password string) ([]opencode.RelayModel, error)
+	// UpdateAuth, when non-nil, overrides the post-write auth step
+	// (harness-keyed: opencode writes the opencode-relay entry to
+	// opencode's auth.json; pi is a no-op — the pi writer owns
+	// credentials, the relay apiKey riding models.json at the Apply
+	// above). Nil = the opencode legacy (updateAuthJSONForRelay).
+	UpdateAuth func(authJSONPath string) error
+	// SkipRelayReport, when non-nil, overrides the personal-key bypass
+	// check (harness-keyed: opencode reads its auth.json for a personal
+	// zen key; pi has no such credential path). Nil = the opencode
+	// legacy (shouldSkipRelay).
+	SkipRelayReport func(authJSONPath string) (bool, string)
 	// Busy, when non-nil, gates re-arm cycles on session busyness (the
 	// tracker via trackerHasBusyOrUnknown): no attempt — no fetch, no
 	// apply, no restart — while any session is busy (#910: no mid-turn
@@ -439,6 +452,28 @@ func (cfg relayInjectorConfig) rearmMinDelay() time.Duration {
 	return defaultRearmMinDelay
 }
 
+// updateAuthForRelay resolves the post-write auth step: the
+// harness-keyed UpdateAuth when the kit filled it (opencode:
+// updateAuthJSONForRelay; pi: no-op), else the legacy opencode
+// behavior (config constructed without a kit — tests and pre-kit
+// call shapes).
+func (cfg relayInjectorConfig) updateAuthForRelay(authJSONPath string) error {
+	if cfg.UpdateAuth != nil {
+		return cfg.UpdateAuth(authJSONPath)
+	}
+	return updateAuthJSONForRelay(authJSONPath)
+}
+
+// relayBypass resolves the personal-key bypass: the harness-keyed
+// SkipRelayReport when the kit filled it, else the legacy opencode
+// check.
+func (cfg relayInjectorConfig) relayBypass(authJSONPath string) (bool, string) {
+	if cfg.SkipRelayReport != nil {
+		return cfg.SkipRelayReport(authJSONPath)
+	}
+	return shouldSkipRelay(authJSONPath)
+}
+
 // attempt runs ONE full injection attempt: health gate → personal-key
 // bypass → bounded fetch loop → config apply → auth entry → restart
 // trigger. It is the shared body of the boot window (healthWait = the
@@ -470,8 +505,10 @@ func (cfg relayInjectorConfig) attempt(ctx context.Context, lg *zap.Logger, heal
 		return rearmAttemptResult{outcome: relayOutcomeUnhealthyTimeout, retryable: true}
 	}
 
-	// Check whether to skip relay.
-	if skip, reason := shouldSkipRelay(cfg.AuthJSONPath); skip {
+	// Check whether to skip relay (harness-keyed: the opencode arm
+	// reads opencode's auth.json for a personal zen key; the pi arm has
+	// no such credential path — see newRelayInjectorKit).
+	if skip, reason := cfg.relayBypass(cfg.AuthJSONPath); skip {
 		lg.Info("relay injector: skipping relay injection", zap.String("reason", reason))
 		return rearmAttemptResult{outcome: relayOutcomeSkippedPersonalKey}
 	}
@@ -584,14 +621,17 @@ func (cfg relayInjectorConfig) attempt(ctx context.Context, lg *zap.Logger, heal
 		zap.Int("models", len(models)),
 		zap.String("relayHost", relayURLHost(cfg.RelayURL)))
 
-	// Update auth.json with the opencode-relay entry. Non-retryable:
+	// Update auth with the relay credential (harness-keyed: the opencode
+	// arm writes the opencode-relay entry to opencode's auth.json; the
+	// pi arm no-ops — the writer's relay Apply rendered the apiKey into
+	// models.json where pi reads it). Non-retryable:
 	// Apply already set the writer's relay state, so a re-arm cycle
 	// would disarm via the HasRelay() short-circuit without ever
 	// retrying the auth write — retryable would buy one guaranteed
 	// wasted cycle and a misleading tick pair. Terminal for this
 	// generation, same as the one-shot injector; loud via the warn +
 	// degraded state.
-	if err := updateAuthJSONForRelay(cfg.AuthJSONPath); err != nil {
+	if err := cfg.updateAuthForRelay(cfg.AuthJSONPath); err != nil {
 		lg.Warn("relay injector: failed to update auth.json", zap.Error(err))
 		relayFreeModelsState.Store(2)
 		return rearmAttemptResult{outcome: relayOutcomeAuthWriteFailed}
