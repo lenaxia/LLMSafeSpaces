@@ -1196,10 +1196,17 @@ func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o
 	// publishes idle/dead (the veto). The veto is also the alert's
 	// trigger: o.Busy + a published idle/dead row is the #2132
 	// disagreement (§2/§8.4's triangulation duty — diagnostics only;
-	// the row already decided).
-	rowVeto, vetoRow := s.busyBeltRowVeto(ctx, v)
-	if o.Busy && rowVeto {
-		s.alertPresenceInconsistent(ctx, v, vetoRow)
+	// the row already decided). The consult is GATED on o.Busy
+	// (review round 1): a not-busy observation owes the presence
+	// store nothing — the veto question exists only when the map
+	// claims mid-turn.
+	var rowVeto bool
+	var vetoRow *PresenceRow
+	if o.Busy {
+		rowVeto, vetoRow = s.busyBeltRowVeto(ctx, v)
+		if rowVeto {
+			s.alertPresenceInconsistent(ctx, v, vetoRow)
+		}
 	}
 	busyHonored := o.Busy && v.busyRenews < boardBusyRenewCap && !rowVeto
 	switch {

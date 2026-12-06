@@ -895,7 +895,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		stuckBusy := board.AssigneeObservation{Observed: true, Exists: true, Busy: true}
 		lives.set(assignee, stuckBusy)
 
-		// Cap many busy-only deferrals: every one holds the claim — the fix.s
+		// Cap many busy-only deferrals: every one holds the claim — the fix's
 		// promise holds through the cap.
 		for round := 0; round < 3; round++ {
 			s.expireLease(task.ID)

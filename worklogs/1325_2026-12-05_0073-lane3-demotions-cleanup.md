@@ -256,3 +256,27 @@ observation gap — the frame-seeded baseline is read nanoseconds from its stamp
 refresh's quiet (the SQL-time gap to the LAST stamp) compares LARGER, not smaller. The
 deleted baseline used to buy that gap with the observation→frames SQL time; the re-pin
 restores it with a bounded 25ms sleep between the baseline read and the silent turn.
+
+r5 (the flake the r4 sleep still carried): the sleep landed AFTER the baseline read — the
+duration freezes at capture, so the margin never applied (CI: "700µs is not less than
+952ns", twice). The sleep moved before the read.
+
+## Review round 1 (the bounce's findings, 2026-12-06)
+
+- **major — the 2130A quiet comparison's timing margin** (criterion 2): a 25ms margin
+  racing the refresh-read's trailing SQL (seedLivenessSession + ObserveAssignees) under
+  `-race` on loaded runners is a FLAKE, and a flaky pin gates nothing. The deterministic
+  shape: the baseline is provably stale (sleep BEFORE the read, ≥25ms), and the refresh
+  read rides WITH the tool-call frames — NO SQL between the stamp and the measurement,
+  so quietAfter is in-process-µs against a structurally-≥25ms baseline. Four-plus orders
+  of margin by construction, not by luck.
+- **minor — the v2 belt consult gates on o.Busy** (reconciler.go): a not-busy observation
+  owed the presence store a per-victim consult it could never use; the veto question
+  exists only when the map claims mid-turn. The alert trigger (o.Busy && rowVeto) is
+  byte-identical inside the gate.
+- **minor — the worklog's missing r5 note** (this entry).
+- **minor — the "the fix.s promise" typo** in the Lease12 sub-test 3's comment (a sed
+  artifact from the r2 comment pass) — fixed to "the fix's promise".
+
+Re-verified on the fixed head: fmt-check, build, vet (+integration), `pkg/board` +
+app suites green; the review's own CI re-run is the PR's.

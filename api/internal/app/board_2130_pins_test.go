@@ -140,9 +140,12 @@ func TestPin_2130A_ProductionSourceAnswersNoRenewalFacts(t *testing.T) {
 	// Re-pinned baseline (lane 3, named reason): the worker wall-clock
 	// index is FRAME-stamped — the deleted first-observation baseline
 	// was the old stamp writer, and a bare ObserveAssignees stamps
-	// nothing. One frame batch seeds the clock; the sleep restores the
-	// observation-gap the old baseline bought with SQL time, so the
-	// refresh comparison below has its margin.
+	// nothing. One frame batch seeds the clock; the sleep makes the
+	// baseline PROVABLY stale (≥25ms) while the refresh read below
+	// carries NO SQL in its measured gap (the deterministic shape the
+	// review's round 1 demanded — a timing-margin race against
+	// containerside SQL latency is a flake, and a flaky pin gates
+	// nothing).
 	silentTurnFrames(hub, ws, raw)
 	time.Sleep(25 * time.Millisecond)
 	quietBefore, okBefore := hub.QuietFor(raw)
@@ -167,8 +170,15 @@ func TestPin_2130A_ProductionSourceAnswersNoRenewalFacts(t *testing.T) {
 
 	// The contrast: a real tool call ALSO answers nothing here — its
 	// reaction credit lives in the store ordinal (the agentd fold's
-	// reaction_seq), never in this process.
+	// reaction_seq), never in this process. The refresh read rides
+	// WITH the frame — no SQL between the stamp and the measurement,
+	// so quietAfter is in-process-µs against a baseline that is
+	// structurally ≥25ms (deterministic by construction).
 	toolCallFrames(hub, ws, raw)
+	quietAfter, okAfter := hub.QuietFor(raw)
+	require.True(t, okAfter)
+	assert.Less(t, quietAfter, quietBefore,
+		"the frames still stamp the QuietFor clock — the advisory duty survived the deletion (design §2)")
 	seedLivenessSession(t, pool, ws, raw, "silent-teapot-verifies", 9, false)
 	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{
 		{SessionID: raw, NudgeID: "nudge-2130-a2"},
@@ -176,13 +186,6 @@ func TestPin_2130A_ProductionSourceAnswersNoRenewalFacts(t *testing.T) {
 	assert.False(t, res[raw].MovedSinceLastSweep,
 		"tool frames answer no movement delta either — the reacting worker's renewal is the response channel (board_heartbeat) and, under v3, the store ordinal")
 	assert.False(t, res[raw].EventsAfterNudge, "no ordinal marks exist — the question is the store's alone")
-
-	// The #2047 quiet duty survives: the frames refreshed the
-	// wall-clock index (advisory — diagnostics, never renewal).
-	quietAfter, okAfter := hub.QuietFor(raw)
-	require.True(t, okAfter)
-	assert.Less(t, quietAfter, quietBefore,
-		"the frames still stamp the QuietFor clock — the advisory duty survived the deletion (design §2)")
 }
 
 // TestPin_2130_SilentWorkerWedgesWithinOneMeasureWindow — the incident,
