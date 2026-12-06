@@ -35,12 +35,14 @@ import (
 // fixture env, the supervisor with the process-per-session policy, the
 // REAL bridge behind Basic auth on a live listener, and the harness
 // env + agent addr the selection point reads. Returns the listener
-// and the fixture dir (for file-side assertions).
-func piSeamFixture(t *testing.T) (srv *httptest.Server, fixture string) {
+// and the fixture dir (for file-side assertions). extraEnv rides the
+// spawn env (the pi fake's per-fixture knobs, e.g.
+// PI_FAKE_ANSWER_ON_PROMPT for the workflow agent-node pins).
+func piSeamFixture(t *testing.T, extraEnv ...string) (srv *httptest.Server, fixture string) {
 	t.Helper()
 	withTestLogger(t)
 	fixture = t.TempDir()
-	cfg := piFakeBaseConfig(t, fixture)
+	cfg := piFakeBaseConfig(t, fixture, extraEnv...)
 	// The fake persists under <ts>_<sid>.jsonl in PERSIST_DIR; the
 	// bridge lists its cfg.SessionDir — one dir so the file surfaces
 	// (persisted-session truth) reach the listing.
