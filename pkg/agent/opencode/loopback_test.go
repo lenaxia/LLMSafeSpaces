@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -227,6 +229,125 @@ func TestSeam_SessionSend_ImagePartsAsDataURLs(t *testing.T) {
 	assert.Equal(t, "a.png", file["filename"])
 	wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 	assert.Equal(t, wantURL, file["url"])
+}
+
+// TestSeam_SessionSendAgent_KeyedBodyIsByteIdentical (#2176): the
+// executor's turn body must stay byte-identical to the pre-seam
+// executor construction — the workflow_dedupe pins assert these exact
+// shapes against the handler, and this pin holds the arm side of the
+// contract: messageID first, agentID, then the single text part.
+func TestSeam_SessionSendAgent_KeyedBodyIsByteIdentical(t *testing.T) {
+	var gotBody, gotPath string
+	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
+		require.True(t, strings.HasSuffix(r.URL.Path, "/message"), "unexpected path %s", r.URL.Path)
+		gotPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		_, _ = w.Write([]byte(`{"info":{"id":"msg_1","tokens":{"input":1,"output":2,"total":3}},"parts":[{"type":"text","text":"done"}]}`))
+	})
+	turn, err := c.SessionSendAgent(context.Background(), "ses_1", "summarize kv", "build", "msg_wf_wf-1_n1_run-1-5a812c0d")
+	require.NoError(t, err)
+
+	require.Equal(t, "/session/ses_1/message", gotPath)
+	require.JSONEq(t, `{"messageID":"msg_wf_wf-1_n1_run-1-5a812c0d","agentID":"build","parts":[{"type":"text","text":"summarize kv"}]}`, gotBody)
+
+	require.Equal(t, "msg_1", turn.MessageID)
+	require.Equal(t, "done", turn.Text)
+	require.NotNil(t, turn.Tokens, "tokens are parity material — always filled on this arm")
+	require.Equal(t, 1, turn.Tokens.Input)
+	require.Equal(t, 2, turn.Tokens.Output)
+	require.Equal(t, 3, turn.Tokens.Total)
+	require.Len(t, turn.Parts, 1)
+	require.Equal(t, agent.TurnPart{Type: "text", Text: "done"}, turn.Parts[0])
+}
+
+// TestSeam_SessionSendAgent_KeylessBodyOmitsMessageID: the mixed-fleet
+// compat shape — empty identity keys stay keyless (no messageID field).
+func TestSeam_SessionSendAgent_KeylessBodyOmitsMessageID(t *testing.T) {
+	var gotBody string
+	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		_, _ = w.Write([]byte(`{"info":{"id":"m1"},"parts":[{"type":"text","text":"ok"}]}`))
+	})
+	_, err := c.SessionSendAgent(context.Background(), "ses_1", "hi", "", "")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"agentID":"","parts":[{"type":"text","text":"hi"}]}`, gotBody)
+}
+
+// TestSeam_SessionSendAgent_SessionGoneIsTyped: the 404 verdict is the
+// typed ErrSessionNotFound (the executor's session_not_found leg rides
+// errors.Is, never status-text matching).
+func TestSeam_SessionSendAgent_SessionGoneIsTyped(t *testing.T) {
+	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"name":"NotFoundError"}`))
+	})
+	_, err := c.SessionSendAgent(context.Background(), "ses_gone", "hi", "", "")
+	require.Error(t, err)
+	require.ErrorIs(t, err, agent.ErrSessionNotFound)
+}
+
+// TestSeam_SessionSendAgent_StatusVerdictIsTyped: a non-404 status
+// verdict is the typed HTTPStatusError carrying the number (the
+// executor renders the frozen "opencode returned %d" lexicon from it).
+func TestSeam_SessionSendAgent_StatusVerdictIsTyped(t *testing.T) {
+	c := newSeamServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"upstream"}`))
+	})
+	_, err := c.SessionSendAgent(context.Background(), "ses_1", "hi", "", "")
+	require.Error(t, err)
+	require.ErrorIs(t, err, agent.ErrHTTPStatus)
+	var se *agent.HTTPStatusError
+	require.ErrorAs(t, err, &se)
+	require.Equal(t, http.StatusBadGateway, se.Status)
+}
+
+// TestSeam_SessionSendAgent_WireDriftIsTyped (leg-10, #1312 — the
+// relocated TestWorkflowParse_WireDriftCorruption pin): the parse now
+// lives in this arm, and a corrupted 200 must fail AT THE PARSE with
+// the typed ErrTurnUnparseable verdict — a lenient decode would emit
+// phantom output. The trailing_garbage bodies are type-satisfying (a
+// real answer followed by drift bytes). The created-session ID drift
+// class rides TestSeam_SessionCreate_IDDriftLoud.
+func TestSeam_SessionSendAgent_WireDriftIsTyped(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		body string
+	}{
+		{"invalid_json", `{"info":{"id":"msg_1","role":"assist`},
+		{"trailing_garbage", `{"info":{"id":"msg_1"},"parts":[{"type":"text","text":"the answer"}]}garbage`},
+		{"empty_body", ``},
+		{"html_error_page", `<html><body>502 Bad Gateway</body></html>`},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			c := newSeamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(mode.body))
+			})
+			_, err := c.SessionSendAgent(context.Background(), "ses_1", "hi", "", "")
+			require.Error(t, err, "a corrupted 200 must fail the turn AT THE PARSE, never emit phantom output")
+			require.ErrorIs(t, err, agent.ErrTurnUnparseable)
+		})
+	}
+}
+
+// TestSeam_AgentNames: the A8 registry probe — names parsed, empty
+// names dropped, non-200 a typed status verdict.
+func TestSeam_AgentNames(t *testing.T) {
+	c := newSeamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"name":"build"},{"name":"reviewer-coding"},{"name":""}]`))
+	})
+	names, err := c.AgentNames(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, map[string]struct{}{"build": {}, "reviewer-coding": {}}, names)
+
+	c2 := newSeamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	_, err = c2.AgentNames(context.Background())
+	require.Error(t, err)
+	require.ErrorIs(t, err, agent.ErrHTTPStatus)
 }
 
 func TestSeam_SessionSend_BareModelRejectedPreCall(t *testing.T) {
