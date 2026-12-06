@@ -4,6 +4,7 @@
 package sessionstate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,15 +50,17 @@ func backdateTerminal(t *testing.T, a *Authority, entryID string, age time.Durat
 }
 
 // walRowLines counts the ledger WAL's non-empty lines (header + records)
-// — literally what the next boot's replay reads.
+// — literally what the next boot's replay reads. "\n"-terminated line
+// counting, NOT token counting: a record's text may contain spaces.
 func walRowLines(t *testing.T, path string) int {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(path, "ledger.wal"))
 	require.NoError(t, err)
 	n := 0
-	for _, line := range strings.Fields(string(data)) {
-		_ = line
-		n++
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
 	}
 	return n
 }
@@ -172,4 +175,78 @@ func TestDeliveryCompactSweep_NoLedgerNoop(t *testing.T) {
 	assert.False(t, stats.Swept)
 	assert.Zero(t, stats.Dropped)
 	assert.NoError(t, stats.Err)
+}
+
+// TestDeliveryCompactSweep_FailureRetriesNextPass (#2194 review r0):
+// the failure contract — the error surfaces, the fails counter bumps,
+// the daily clock stays UNSTAMPED (the next pass retries in ~15s, not
+// tomorrow), and the WAL is untouched (the row survives in memory AND
+// on disk until the retry lands).
+func TestDeliveryCompactSweep_FailureRetriesNextPass(t *testing.T) {
+	a := compactAuthority(t)
+	now := time.Now()
+
+	seedRow(t, a, "s1", "e-aged", "m1", LedgerStatePromoted)
+	require.NoError(t, a.ledger.markTurnEnded("s1"))
+	backdateTerminal(t, a, "e-aged", 48*time.Hour)
+
+	// Fault the rewrite at the tmp open: <wal>.compact pre-exists as a
+	// directory, so OpenFile fails before any mutation.
+	require.NoError(t, os.Mkdir(filepath.Join(a.PlatformDir(), "ledger.wal.compact"), 0o750))
+
+	failed := a.DeliveryCompactSweep(now)
+	require.Error(t, failed.Err)
+	assert.False(t, failed.Swept)
+	assert.Zero(t, failed.Dropped)
+	assert.Equal(t, int64(1), a.Metrics().DeliveryCompactFails, "the fails counter carries the retry signal")
+	assert.Equal(t, 5, walRowLines(t, a.PlatformDir()), "the WAL is untouched (header + the row's four appends: ledgered, admitted, promoted, turn-ended)")
+
+	// The failed evaluation never stamped the clock: one second later —
+	// deep inside the daily cadence — the sweep is still due and the
+	// retry succeeds.
+	require.NoError(t, os.Remove(filepath.Join(a.PlatformDir(), "ledger.wal.compact")))
+	retry := a.DeliveryCompactSweep(now.Add(time.Second))
+	require.NoError(t, retry.Err)
+	assert.True(t, retry.Swept, "the retry fires inside the cadence window")
+	assert.Equal(t, 1, retry.Dropped)
+	assert.Equal(t, int64(1), a.Metrics().DeliveryCompactRows, "the retry's drop counts")
+}
+
+// TestDeliveryLedger_CompactAtomicity (#2194 review r0): a mid-rewrite
+// failure must not shrink the in-memory set — the rows stay claimed
+// (redelivery still dedupes) and the WAL keeps them, so the next sweep
+// re-drops them; only a durable swap deletes.
+func TestDeliveryLedger_CompactAtomicity(t *testing.T) {
+	path := ledgerPath(t)
+	l := openLedgerForTest(t, path)
+	_, _, _ = l.ledger("s1", "old", 1, []string{"x"}, "")
+	require.NoError(t, l.markAdmitted("old", 1, "m"))
+	require.NoError(t, l.markPromoted("old", 1, "m"))
+	require.NoError(t, l.markTurnEnded("s1"))
+
+	// Fault the rename step (after the rewrite is written+synced):
+	// the swap fails, the durable truth is unchanged.
+	l.renameFn = func(old, new string) error { return errors.New("injected rename failure") }
+	err := l.compact(time.Now().Add(time.Hour), time.Now())
+	require.Error(t, err)
+
+	_, ok := l.status("old", 1)
+	assert.True(t, ok, "memory keeps the row — the failed rewrite dropped nothing")
+	_, created, err := l.ledger("s1", "old", 1, []string{"redelivery"}, "")
+	require.NoError(t, err)
+	assert.False(t, created, "in-memory dedupe still claims the entry (no re-admission window)")
+
+	// The WAL (the durable truth) keeps the row too.
+	l2 := openLedgerForTest(t, path)
+	_, walOK := l2.status("old", 1)
+	assert.True(t, walOK, "the WAL keeps the row across the failed rewrite")
+
+	// Heal: the next successful compact deletes for real.
+	l.renameFn = os.Rename
+	require.NoError(t, l.compact(time.Now().Add(time.Hour), time.Now()))
+	_, gone := l.status("old", 1)
+	assert.False(t, gone, "the durable swap deletes")
+	l3 := openLedgerForTest(t, path)
+	_, walGone := l3.status("old", 1)
+	assert.False(t, walGone, "and the WAL drops it")
 }

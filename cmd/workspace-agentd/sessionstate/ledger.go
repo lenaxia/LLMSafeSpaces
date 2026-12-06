@@ -125,6 +125,10 @@ type deliveryLedger struct {
 	deadline time.Duration
 	// admissionDeadline bounds LEDGERED rows (#1311 deadlines-on-every-state).
 	admissionDeadline time.Duration
+	// renameFn is compact()'s swap step (tmp → WAL), injectable so the
+	// #2194 atomicity pin can fault the rename after a durable rewrite
+	// (default os.Rename).
+	renameFn func(old, new string) error
 }
 
 func openDeliveryLedger(path string) (*deliveryLedger, error) {
@@ -140,6 +144,7 @@ func openDeliveryLedger(path string) (*deliveryLedger, error) {
 		// admission deadline (retry envelope ~6s + boot replay; the
 		// reconcile sweep fails rows past it, re-armable at attempt+1).
 		admissionDeadline: defaultAdmissionDeadline,
+		renameFn:          os.Rename,
 	}
 	created := false
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -595,23 +600,28 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 		_ = f.Close()
 		return err
 	}
-	// Deterministic order: WAL sequence.
+	// Deterministic order: WAL sequence. The doomed (droppable) rows are
+	// collected, NOT deleted yet — the memory set shrinks only after the
+	// swap is durable (#2194 review: a mid-rewrite failure — ENOSPC/EIO,
+	// the near-full-PVC shape — must leave memory and the WAL in
+	// agreement, or the next sweep's probe finds nothing droppable,
+	// stamps the daily clock, and the rows linger while in-memory dedupe
+	// misses let redeliveries re-admit terminal entries).
 	type kv struct {
 		key ledgerKey
 		rec *ledgerRecord
 	}
-	var kept []kv
+	var kept, doomed []kv
 	for key, rec := range l.rows {
+		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
+			doomed = append(doomed, kv{key, rec})
+			continue
+		}
 		kept = append(kept, kv{key, rec})
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].rec.Seq < kept[j].rec.Seq })
 	for _, e := range kept {
-		rec := e.rec
-		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
-			delete(l.rows, e.key)
-			continue
-		}
-		b, err := json.Marshal(rec)
+		b, err := json.Marshal(e.rec)
 		if err != nil {
 			_ = f.Close()
 			return err
@@ -628,8 +638,12 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, l.path); err != nil {
+	if err := l.renameFn(tmp, l.path); err != nil {
 		return err
+	}
+	// Durable swap done: NOW the memory set may shrink.
+	for _, e := range doomed {
+		delete(l.rows, e.key)
 	}
 	nf, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract (uid-isolated)
 	if err != nil {
