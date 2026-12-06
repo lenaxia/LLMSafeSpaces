@@ -143,9 +143,18 @@ func TestPiSidecarWiringIsBornRed(t *testing.T) {
 	// (b) The interrupter is no longer the opencode actor: it
 	// dispatches the PI abort dance. The seam binds the bridge address
 	// at construction, so the capture sink is up BEFORE the wiring.
+	// The capture is mutex-guarded (the piBridgeCapture pattern below):
+	// the wiring's background arms probe the bridge concurrently with
+	// the dance (the pump's session-dir scan GET /v1/pi/sessions
+	// overlapped the dance's /rpc under -race — CI hit it 3 of 4 runs
+	// on the lanes-3+4 merge; two in-flight sink requests are legal
+	// bridge traffic, the bare capture write was the defect).
+	var gotPathMu sync.Mutex
 	var gotPath string
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPathMu.Lock()
 		gotPath = r.URL.Path
+		gotPathMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		// A valid response envelope for every RPC (clear_queue/abort).
 		_, _ = w.Write([]byte(`{"type":"response","command":"clear_queue","success":true,"data":{"ok":true}}`))
@@ -171,7 +180,10 @@ func TestPiSidecarWiringIsBornRed(t *testing.T) {
 
 	require.NoError(t, deps.interrupter(ctx, "pinmutate1"),
 		"the wired interrupter must complete against the pi surface")
-	require.NotEqual(t, "/session/pinmutate1/abort", gotPath,
+	gotPathMu.Lock()
+	captured := gotPath
+	gotPathMu.Unlock()
+	require.NotEqual(t, "/session/pinmutate1/abort", captured,
 		"[Am. 2a] the interrupter must NOT be the opencode actor (its abort POSTs the bridge and 404s)")
 }
 
