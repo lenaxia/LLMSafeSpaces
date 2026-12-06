@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.26] - 2026-12-06
+
 ### Changed — design 0073 lane 4 (§11, the flag flip): the staged default-on rollout — `LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER` and `board.ladderV3` flip default ON
 
 The pinned flip order held in the landings (publisher PR #2146 first, engine consult PR #2158 second, demotions lane 3 last — stacked beneath this change); lane 4 is the operator-facing flip itself plus the #2100-pattern soak (story tsk-pristine-mosaic-puzzles; worklog NNNN, the repolint sentinel). Evidence: `reports/evidence/tsk-pristine-mosaic-puzzles/` (the pre-flip baseline, the soak review with the design's three metrics, and the v1 retirement decision record behind its owner gate).
