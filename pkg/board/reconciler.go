@@ -948,6 +948,16 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			// event order and NOTHING follows it — even a thinking model
 			// emits a turn-start; this is a machine verdict, not a
 			// guess (000050). Failed + evidence; rearm is the exit.
+			//
+			// #2203 (the soak's F1, the wait-freeze contract): the
+			// verdict's write belt re-checks the row's wait state — a
+			// row in a DECLARED user-wait (pending_input) is immune to
+			// the wedge clock, whatever the scan saw. The victims scan
+			// excludes flagged rows, so the belt is the contract stated
+			// at the site that owns the verdict (the post-scan writes
+			// #2129 opened — the nudge stamp, this verdict's raced
+			// window — re-check the flag the same way); a guard miss
+			// converges by the wait's own exits, never by ours.
 			tag, err := tx.Exec(ctx, `
 				UPDATE tasks SET stage='failed', stage_entered_at=now(),
 					pending_origin='escalated', pending_input=false, wait_on=NULL, wait_reason=NULL,
@@ -956,7 +966,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 					claim_incremented_attempts=false, claim_persona=NULL,
 					last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now()
-				WHERE id=$1 AND stage='in_progress'`, v.id)
+				WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, v.id)
 			if err != nil {
 				return 0, err
 			}
@@ -1881,10 +1891,13 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 		// ask_loop, the flag stays set, the claim token, stage, lease
 		// and identity are all untouched (an owner question, never a
 		// kill, never a re-pool; flagged rows are never sweep victims).
+		// #2203: the prefix predicate — the escalation, like the
+		// resume below it, is the coupling's to write only over its
+		// OWN parks; a DECLARED wait is an owner question already.
 		if exhausted, episodes := s.askEpisodeBudgetExhausted(ctx, r.workspace, r.assignee); exhausted {
 			did, err := s.escalateAskLoop(ctx, r.id, r.project, sys, episodes, `
-				id=$2 AND pending_input AND pending_origin='worker'`,
-				r.id)
+				id=$2 AND pending_input AND pending_origin='worker' AND wait_reason LIKE $3`,
+				r.id, pendingWaitReasonPrefix+"%")
 			if err != nil {
 				return staged, resumed, askLoop, err
 			}
@@ -1897,12 +1910,25 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 		if err != nil {
 			return staged, resumed, askLoop, err
 		}
+		// #2203 (the soak's F1, the hard-gate failure): the resume
+		// half may clear ONLY the parks the coupling itself staged —
+		// a wait_reason carrying the composer's prefix, the same key
+		// the stage arm's refresh leg guards with. A DECLARED wait
+		// (board_wait's worker-authored prose) and the alias's
+		// reason-less flag are NEVER the coupling's to clear: the ask
+		// registry's quiet (a declared wait holds no ask) is not the
+		// human's answer — their exits are the advance-or-declare
+		// contract's (the manager surface). Pre-fix this write
+		// destroyed the declared wait on the first sweep after it
+		// landed and the row fell to the ladder's ordinary wedge path
+		// (the soak's single M2 false wedge, 45m = this arm's own
+		// lease re-arm).
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET pending_input=false, pending_origin=NULL,
 				wait_on=NULL, wait_reason=NULL,
 				lease_expires_at=now()+make_interval(secs=>$2::float8), updated_at=now()
-			WHERE id=$1 AND pending_input AND pending_origin='worker'`,
-			r.id, s.cfg.LeaseDuration.Seconds())
+			WHERE id=$1 AND pending_input AND pending_origin='worker' AND wait_reason LIKE $3`,
+			r.id, s.cfg.LeaseDuration.Seconds(), pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return staged, resumed, askLoop, err
@@ -2605,7 +2631,7 @@ func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool
 		UPDATE tasks SET nudge_id=$2, nudged_at=now(), nudge_reaction_seq=$4,
 			lease_expires_at=GREATEST(lease_expires_at, now()+make_interval(secs=>$3::float8)),
 			updated_at=now()
-		WHERE id=$1 AND stage='in_progress'`,
+		WHERE id=$1 AND stage='in_progress' AND NOT pending_input`,
 		pn.v.id, pn.id, s.cfg.nudgeMeasureWindowOrDefault().Seconds(), anchor)
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge stamp failed (row lapses to next sweep)",
@@ -2614,9 +2640,11 @@ func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool
 	}
 	if tag.RowsAffected() == 0 {
 		// The row left in_progress between the sweep commit and this
-		// stamp (a stage move, a concurrent reclaim): delivering now
-		// would arm a sentinel for a row that no longer holds the
-		// claim — skip, converged by them.
+		// stamp (a stage move, a concurrent reclaim), or declared a
+		// user-wait (#2203: the freeze's NUDGE arm — a wait landing in
+		// the scan-to-stamp gap is never overridden by a sentinel):
+		// delivering now would arm a sentinel for a row that is no
+		// longer the ladder's to ask — skip, converged by them.
 		return false
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -2678,7 +2706,7 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 			wait_on=NULL, wait_reason=NULL,
 			last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
 			cooldown_until=now()+make_interval(secs=>$2::float8)
-		WHERE id=$1 AND stage='in_progress' AND nudge_id=$3`,
+		WHERE id=$1 AND stage='in_progress' AND nudge_id=$3 AND NOT pending_input`,
 		pn.v.id, s.cfg.failureBackoff(int(pn.v.failures)+1).Seconds(), pn.id)
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure reclaim failed (row lapses to next sweep)",
@@ -2686,7 +2714,7 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		return // converged by the superseding writer (a response, a stage move, a reclaim)
+		return // converged by the superseding writer (a response, a stage move, a reclaim, a declared wait)
 	}
 	if err := writeTransition(ctx, txQ{tx}, pn.v.id, StageInProgress, StageBacklog, "", sys); err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure transition failed (row lapses to next sweep)",
