@@ -33,13 +33,30 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
+// seamShapedProviders is the seam block's neutral provider set — the
+// #2193-shape twin of the opencode-formatted JSON bytes this suite
+// used before the refactor (acme: custom endpoint with a model list;
+// the model-source legs resolve "acme/acme-large" against it).
+func seamShapedProviders() []agent.ProviderEntry {
+	return []agent.ProviderEntry{
+		{
+			ID:      "acme",
+			APIKey:  "sk-acme",
+			BaseURL: "https://acme.example/v1",
+			Models: []agent.ProviderModelEntry{
+				{ID: "acme-large", Name: "Acme Large", ContextLimit: 200000, OutputLimit: 64000},
+			},
+		},
+	}
+}
+
 // seamTestPiWriter builds the runtime pi writer over a temp agent dir
 // with the model source applied (the boot chain's landed shape).
 func seamTestPiWriter(t *testing.T, model string) *pi.ConfigWriter {
 	t.Helper()
 	w := pi.NewConfigWriter(t.TempDir())
 	in := agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedConfigJSON()},
+		Providers: &agent.AgentProvidersChange{Providers: seamShapedProviders()},
 	}
 	if model != "" {
 		m := agent.ModelSelection(model)
@@ -110,7 +127,7 @@ func TestSeamRouting_AllLegsRouted_OpencodeWiring(t *testing.T) {
 	w := opencode.NewConfigWriter(filepath.Join(t.TempDir(), "agent-config.json"))
 	m := agent.ModelSelection("acme/acme-large")
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedConfigJSON()},
+		Providers: &agent.AgentProvidersChange{Providers: seamShapedProviders()},
 		Model:     &m,
 	})
 	require.NoError(t, err)
@@ -245,7 +262,7 @@ func TestStatuszRendersSeamRoutingBlock_OpencodeBranch(t *testing.T) {
 	w := opencode.NewConfigWriter(filepath.Join(t.TempDir(), "agent-config.json"))
 	m := agent.ModelSelection("acme/acme-large")
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedConfigJSON()},
+		Providers: &agent.AgentProvidersChange{Providers: seamShapedProviders()},
 		Model:     &m,
 	})
 	require.NoError(t, err)

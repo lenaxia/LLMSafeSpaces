@@ -24,7 +24,7 @@ func TestModelSourceRouted_ResolvedAfterRender(t *testing.T) {
 	w, _ := newTestWriter(t)
 	m := agent.ModelSelection("acme/acme-large")
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 		Model:     &m,
 	})
 	require.NoError(t, err)
@@ -39,7 +39,7 @@ func TestModelSourceRouted_ResolvedAfterRender(t *testing.T) {
 func TestModelSourceRouted_NoModelSource(t *testing.T) {
 	w, _ := newTestWriter(t)
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 	})
 	require.NoError(t, err)
 
@@ -52,7 +52,7 @@ func TestModelSourceRouted_UnresolvableAgainstProviderSet(t *testing.T) {
 	w, _ := newTestWriter(t)
 	m := agent.ModelSelection("nope/nope-small")
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 		Model:     &m,
 	})
 	require.NoError(t, err)
