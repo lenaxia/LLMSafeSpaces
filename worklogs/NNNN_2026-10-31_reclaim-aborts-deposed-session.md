@@ -314,8 +314,7 @@ reddens it alongside S8-1 (the abort is the pin's subject).
 `claim_token IS NULL` (drift-done's discipline — §9 updated above).
 The no-identity BACKLOG landing stays stage-only BY #1946's pinned
 design: the landing's target class (zombie token, no assignee) KEEPS
-its token — the 1946 pin `TestCriteriaMet_1946_ClosedUnmergedDrift_
-Provenance` branch 2 is exactly the reachable shape the round-4
+its token — the 1946 pin `TestCriteriaMet_1946_ClosedUnmergedDriftClearsProvenance` branch 2 is exactly the reachable shape the round-4
 "unreachable today" analysis missed, and the literal NULL arm breaks
 it (verified: the predicate refusal reddens that pin). The record now
 states the asymmetry and its reason instead of asserting a predicate
@@ -330,3 +329,39 @@ Gates: full pkg/board PG integration suite green (17.1s, all 14 S8
 pins incl. S8-13 + every pre-existing lease/persona/kill/1946 pin);
 `go build ./...`; `make fmt-check`; go vet. Never self-merge —
 iterating with the AI reviewer until APPROVED.
+
+## §11 Review round 5 — the inventory gap: the nudge-delivery-failure fallback
+
+**The finding** (the round-5 reviewer's, a genuine gap every prior
+inventory pass missed — the site predates this PR, present at
+merge-base): `reclaimFailedNudgeTx` (reconciler.go, the
+`deliverLadderNudges` fallback when the sentinel POST itself fails) is
+a platform-initiated claim ending — the guarded UPDATE clears the
+claim, lands the row backlog with the #1813 overlay, and writes the
+`reclaim` event (reason `nudge_delivery_failed`) — and it wired NO
+deposal. A transient 5xx/timeout on the sentinel (agentd mid-restart)
+can belong to an alive-but-slow worker — the incident's exact shape —
+and "believed undeliverable" was recorded exactly as the wedge
+verdict's "believed silent" had been: no abort, no `reclaim_abort` row.
+
+**The fix**: `deposeTx` now rides the fallback's transaction after the
+reclaim event is recorded (the audit row's pointer resolves to the
+fallback's own `reconciler:reclaim:<task>:<episode>` deterministic id),
+the delivery fires POST-COMMIT after `commitPublishing` (the
+`fpNudgeReclaimCommit` failpoint sits between: a faulted commit rolls
+the deposal back with everything else — the rollback guard holds,
+aborting nobody), and the abort names the victim scan's captured
+identity (`pn.v.assignee`, guard (d)). `abortDeposed` gained the
+zero-entry guard (a no-identity fallback delivers nothing — the same
+honest degradation as every other arm).
+
+**Pin S8-14** (born-RED verified — the deposal-sink mutation reddens
+it, expected 1 abort / actual 0): an observed-quiet live session whose
+sentinel delivery fails → exactly ONE abort of the pre-lapse holder,
+POST-COMMIT (the row is already backlog at abort time), the audit
+triple resolves to the fallback's reclaim event, and a re-sweep of the
+backlog row is an idempotent no-op.
+
+Gates: full pkg/board PG integration suite green, `go build ./...`,
+`go vet`, `make fmt-check`. Never self-merge — iterating with the AI
+reviewer until APPROVED.

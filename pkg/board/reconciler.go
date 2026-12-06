@@ -1437,8 +1437,9 @@ func (s *Service) deposeTaskTx(ctx context.Context, tx pgx.Tx, t *Task, reclaimE
 // abortDeposed delivers ONE deposed-session abort — post-commit,
 // best-effort (the 409 claim_token arbitration remains the authority;
 // this is the belt that makes the stop enforced rather than assumed).
+// A zero entry (no session identity / no seam) delivers nothing.
 func (s *Service) abortDeposed(ctx context.Context, d deposedWorker) {
-	if s.aborter == nil {
+	if s.aborter == nil || (d.taskID == "" && d.session == "") {
 		return
 	}
 	if err := s.aborter(ctx, d.taskID, d.session); err != nil {
@@ -3009,14 +3010,36 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 			"task", pn.v.shortID, "err", err.Error())
 		return
 	}
+	// S8 (review round 5): this fallback is a platform-initiated claim
+	// ending — the guarded UPDATE above cleared the claim (the nudge
+	// slot's own epoch; a superseding writer missed). "Believed
+	// undeliverable" is not "stopped": a transient 5xx/timeout on the
+	// sentinel POST may belong to an alive-but-slow worker (the
+	// incident's exact shape), so the deposed holder is deposeTx'd here
+	// like every other reclaim arm — the audit row rides THIS
+	// transaction (pointer: the reclaim event's deterministic id just
+	// recorded), the delivery is post-commit below. pn.v.assignee is
+	// the victim scan's captured identity (guard (d): never a re-read).
+	var deposed deposedWorker
+	publish := []Event{evt}
+	if d, aevt, ok, derr := s.deposeTx(ctx, tx, pn.v.project, pn.v.id, pn.v.episode, pn.v.assignee,
+		"reconciler:reclaim:"+pn.v.id+":"+pn.v.episode); derr != nil {
+		slog.WarnContext(ctx, "board: nudge delivery-failure deposal failed (row lapses to next sweep)",
+			"task", pn.v.shortID, "err", derr.Error())
+		return
+	} else if ok {
+		deposed = d
+		publish = append(publish, aevt)
+	}
 	// The kill-test seam (fpNudgeReclaimCommit): a fault here returns
 	// BEFORE the commit, and the deferred Rollback discards the overlay
 	// + transition + event exactly as a failed COMMIT would — the
-	// pinned shape of a commit failure on this branch.
+	// pinned shape of a commit failure on this branch. The deposal
+	// rides the same rollback: a faulted commit aborts NOBODY.
 	if err := s.failAt(ctx, fpNudgeReclaimCommit); err != nil {
 		return
 	}
-	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+	if err := s.commitPublishing(ctx, tx, publish...); err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure commit failed (row lapses to next sweep)",
 			"task", pn.v.shortID, "err", err.Error())
 		// The reclaim did NOT land: the overlay, the transition, and the
@@ -3032,4 +3055,8 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 		Kind: LeaseEventReclaimed, TaskID: pn.v.id, TaskShortID: pn.v.shortID, ProjectID: pn.v.project,
 		Assignee: pn.v.assignee, Reason: ReclaimReasonDeliveryFailed, FailureCount: pn.v.failures + 1,
 	})
+	// S8: post-commit — the fallback's reclaim is durable; the deposed
+	// holder's generation is cut now (best-effort, the 409 remains the
+	// authority — the same belt every other reclaim arm wears).
+	s.abortDeposed(ctx, deposed)
 }

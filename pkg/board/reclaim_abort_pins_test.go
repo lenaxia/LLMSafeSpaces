@@ -1025,3 +1025,71 @@ func (s *BoardSuite) TestPin_S8_13_V3GraphReclaimAbortsDeposedSession() {
 	s.Equal(1, aborter.count(), "a duplicate v3 sweep never re-aborts the stopped session")
 	s.Equal(1, s.countEventsFor("reclaim_abort", task.ID), "no duplicate audit row")
 }
+
+// PIN S8-14 (review round 5's finding, the inventory gap every prior
+// round missed): the nudge-delivery-failure fallback is a
+// platform-initiated claim ending — the sentinel POST failed (transient
+// 5xx/timeout/agentd mid-restart; the worker may be alive-but-slow,
+// the incident's exact shape) and the fallback reclaims the claim —
+// so the deposed holder is aborted exactly once POST-COMMIT (the row
+// is already backlog at abort time), the audit triple resolves to the
+// fallback's own reclaim event, and a re-sweep of the backlog row is
+// an idempotent no-op. "Believed undeliverable" is not "stopped."
+func (s *BoardSuite) TestPin_S8_14_DeliveryFailureReclaimAbortsDeposedSession() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "undeliverable-deposed", nil, false)
+
+	spawner := &s8Spawner{}
+	aborter := &fakeAborter{}
+	svc := s.s8Svc(spawner, aborter)
+
+	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
+	s.Require().NoError(err)
+	s.Equal(task.ID, c.TaskID)
+	oldHolder := s.reloadTask(task.ID).AssigneeSession
+	s.Require().NotEmpty(oldHolder)
+
+	var mu sync.Mutex
+	var stagesAtAbort []string
+	aborter.onAbort = func(taskID, _ string) {
+		mu.Lock()
+		defer mu.Unlock()
+		stagesAtAbort = append(stagesAtAbort, s.rawTask(taskID).Stage)
+	}
+
+	// An observed-quiet live session whose sentinel delivery FAILS: the
+	// ladder sends the nudge, the delivery faults, and the fallback
+	// ends the claim — the deposed holder must hear the abort, not just
+	// discover the 409 on its next write.
+	lives := &fakeLiveness{}
+	lives.set(oldHolder, liveQuiet())
+	recon := s.s8Recon(lives, func(_ context.Context, _ string, _ board.NudgePayload) error {
+		return errors.New("pin: delivery undecidable")
+	}, aborter)
+
+	s.expireLease(task.ID)
+	s.rc1Sweep(recon)
+
+	s.reclaimOverlay(task.ID, 1)
+	s.Equal(1, aborter.count(), "the delivery-failure reclaim aborts the deposed holder")
+	s.Equal(task.ID+"/"+oldHolder, aborter.callsSlice()[0],
+		"the abort names the OLD session (the victim scan's captured identity)")
+	mu.Lock()
+	s.Require().Len(stagesAtAbort, 1)
+	s.Equal(board.StageBacklog, stagesAtAbort[0],
+		"the abort fires POST-COMMIT: the fallback's reclaim is already on the row")
+	mu.Unlock()
+
+	s.Equal(1, s.countEventsFor("reclaim_abort", task.ID))
+	_, session, reclaimEvent, _ := s.reclaimAbortEvent(task.ID)
+	s.Equal(oldHolder, session)
+	s.Equal("reclaim", s.eventActionFor(reclaimEvent),
+		"the audit pointer resolves to the fallback's own reclaim event")
+
+	// Idempotency: the row is backlog; the next sweep finds no victim.
+	s.rc1Sweep(recon)
+	s.Equal(1, aborter.count(), "a re-sweep of the reclaimed row never re-aborts")
+	s.Equal(1, s.countEventsFor("reclaim_abort", task.ID), "no duplicate audit row")
+}
