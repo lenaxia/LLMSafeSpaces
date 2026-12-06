@@ -22,6 +22,13 @@ package pi
 //     shapes ("a pi pod is honestly a pi pod", pi_bridge.go).
 //   - Images render onto the prompt command (cmdPrompt's images
 //     field) instead of a message file part.
+//   - The #1307 read-side image rule (image BYTES never cross the
+//     seam) is enforced at PI TRANSLATE TIME (translate.go's
+//     stripPiImageBlocks): pi's image blocks carry mimeType+data
+//     keys, a shape the read-surface stripper opencode-shaped bodies
+//     rely on (mime/url/uri) cannot see — so the arm owns its strip,
+//     with the imageOmitted marker, at the same translate step the
+//     opencode arm strips its own shapes.
 //   - SessionSummarize is the typed unsupported verdict: pi has no
 //     manual compaction command — the compact tool fails loud, never
 //     a 404-shaped probe of a harness that never had the verb.
@@ -223,7 +230,8 @@ func (c *SeamBridgeClient) SessionDelete(ctx context.Context, sessionID string) 
 // shape. Slug is opencode's alias layer — pi has none, and an empty
 // slug degrades title-only alias resolution (honest, never forged).
 // Time carries the persisted file's clock (mtime-or-created), pi's
-// only session clock — the same signal the adapter sorts on.
+// only session clock — the same signal the adapter sorts on —
+// rendered in the seam's epoch-millisecond contract.
 func (c *SeamBridgeClient) SessionList(ctx context.Context) ([]agent.SessionSummary, error) {
 	sessions, err := c.a.ListSessions(ctx, "", "")
 	if err != nil {
@@ -234,8 +242,13 @@ func (c *SeamBridgeClient) SessionList(ctx context.Context) ([]agent.SessionSumm
 		s := &sessions[i]
 		row := agent.SessionSummary{ID: s.ID, Title: s.Title}
 		if s.Time != nil && !s.Time.StartedAt.IsZero() {
-			row.Time.Created = s.Time.StartedAt.Unix()
-			row.Time.Updated = s.Time.StartedAt.Unix()
+			// The seam's Time contract is epoch MILLISECONDS (the
+			// opencode V1 fields every consumer reads with
+			// time.UnixMilli — mcp_tools.go's metadata render). The
+			// pi file clock converts ONCE, here, at the arm boundary;
+			// seconds would render every pi session as 1970.
+			row.Time.Created = s.Time.StartedAt.UnixMilli()
+			row.Time.Updated = s.Time.StartedAt.UnixMilli()
 		}
 		out = append(out, row)
 	}

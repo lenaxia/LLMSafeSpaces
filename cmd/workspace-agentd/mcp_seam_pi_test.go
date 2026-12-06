@@ -189,3 +189,115 @@ func TestMCPRenameSession_PiHarness_RoundTrip(t *testing.T) {
 	}, 10*time.Second, 50*time.Millisecond, "the renamed title must surface in session_list")
 	_ = srv
 }
+
+// pinKnownInstant is the deterministic file clock the timestamp pins
+// read back: chtimes plants it on the persisted file, the bridge's
+// listing carries it (mtime, RFC3339Nano), and the seam contract must
+// render it in epoch MILLISECONDS — the unit every consumer of
+// SessionSummary.Time reads (mcp_tools.go renders created with
+// time.UnixMilli). A seconds-scale emit misrenders as 1970 — the pins
+// redden on exactly that (review r1: pi-seam-time-unit-seconds).
+var pinKnownInstant = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+// piSeamPlantFileClock chtimes the persisted session file to the known
+// instant — the bridge lists mtime and the adapter's ListSessions
+// carries it as the session clock, so the pin is deterministic.
+func piSeamPlantFileClock(t *testing.T, fixture, sid string) time.Time {
+	t.Helper()
+	path := filepath.Join(fixture, "persist", "20251205T000000_"+sid+".jsonl")
+	require.NoError(t, os.Chtimes(path, pinKnownInstant, pinKnownInstant))
+	return pinKnownInstant
+}
+
+// TestMCPSessionList_PiHarness_TimeMilliseconds is the magnitude pin
+// on SessionList rows: the seam's Time contract is epoch milliseconds
+// (the opencode arm passes opencode's V1 fields through verbatim, and
+// every consumer decodes with time.UnixMilli) — the pi arm must
+// convert its file clock once, at the arm boundary.
+func TestMCPSessionList_PiHarness_TimeMilliseconds(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFile(t, fixture, "pintime1", "Pin Time Title", "hello from time pin", "time pin reply")
+	known := piSeamPlantFileClock(t, fixture, "pintime1")
+
+	body, err := mcpSessionList(context.Background(), "seam-pin-pw", false)
+	require.NoError(t, err, "session_list must round-trip through the pi seam")
+	var rows []struct {
+		Time struct {
+			Created int64 `json:"created"`
+			Updated int64 `json:"updated"`
+		} `json:"time"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &rows), "session_list body: %s", body)
+	require.Len(t, rows, 1, "the planted session must be the one row: %s", body)
+	// The unit pin: ms-scale, never seconds-scale (seconds misread as
+	// ms renders 1970 — the r1 finding).
+	require.Greater(t, rows[0].Time.Created, int64(1_000_000_000_000),
+		"time.created must be epoch milliseconds, not seconds")
+	// The exact instant: the planted file clock, converted once.
+	require.Equal(t, known.UnixMilli(), rows[0].Time.Created, "created must be the planted instant in ms")
+	require.Equal(t, known.UnixMilli(), rows[0].Time.Updated, "updated must be the planted instant in ms")
+	_ = srv
+}
+
+// TestMCPSessionMetadata_PiHarness_TimestampsMilli pins the consumer
+// of the seam's Time contract: session_metadata's created_at must
+// decode to the persisted instant (the time.UnixMilli render) and the
+// age must track it — a seconds-scale emit renders 1970 and an age of
+// ~56 years.
+func TestMCPSessionMetadata_PiHarness_TimestampsMilli(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFile(t, fixture, "pinmeta1", "Pin Meta Title", "hello from meta pin", "meta pin reply")
+	known := piSeamPlantFileClock(t, fixture, "pinmeta1")
+
+	// Scope by TITLE (the metadata tool's design-0066 alias path —
+	// pi's uuid-hex ids are not id-form for the inline scope
+	// resolver; the id-class gap is the recorded residual on the
+	// parent epic, not this pin's subject).
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "Pin Meta Title", "", false, false)
+	require.NoError(t, err, "session_metadata must round-trip through the pi seam")
+	var doc struct {
+		Sessions []struct {
+			CreatedAt string `json:"created_at"`
+			Age       string `json:"age"`
+		} `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	require.Len(t, doc.Sessions, 1, "the scoped session must render: %s", out)
+	created, err := time.Parse(time.RFC3339, doc.Sessions[0].CreatedAt)
+	require.NoError(t, err, "created_at must be RFC3339: %q", doc.Sessions[0].CreatedAt)
+	require.True(t, created.Equal(known),
+		"created_at must decode to the persisted instant %s, got %s (a seconds-scale emit renders 1970)",
+		known.Format(time.RFC3339), created.Format(time.RFC3339))
+	age, err := time.ParseDuration(doc.Sessions[0].Age)
+	require.NoError(t, err, "age must be a duration: %q", doc.Sessions[0].Age)
+	require.Less(t, age, 30*24*time.Hour,
+		"age must track the persisted instant (~days), never the ~56-year 1970 misread")
+	_ = srv
+}
+
+// pinImagePayload stands in for the multi-KB base64 blob a pi
+// toolResult image block carries: it must NEVER cross the seam
+// (review r1: pi-toolresult-image-unstripped).
+var pinImagePayload = strings.Repeat("cGluSW1hZ2VCeXRlcw==", 128)
+
+// TestMCPSessionRead_PiHarness_ImageStripped pins the #1307 wire rule
+// on the pi arm: a toolResult's image block (mimeType+data keys — the
+// pi shape the opencode read-surface stripper cannot see) loses its
+// bytes at translate time and gains the omission marker, while the
+// sibling text block survives.
+func TestMCPSessionRead_PiHarness_ImageStripped(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	body := `{"type":"session","id":"pinimg1","timestamp":"2026-12-05T00:00:00Z"}` + "\n" +
+		`{"type":"session_info","id":"si1","name":"Pin Image Title"}` + "\n" +
+		`{"type":"message","id":"m1","parent":null,"timestamp":"2026-12-05T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"run the vision probe"}]}}` + "\n" +
+		`{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-12-05T00:00:02Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_img1","name":"vision_probe","arguments":{"path":"shot.png"}}]}}` + "\n" +
+		`{"type":"message","id":"m3","parentId":"m2","timestamp":"2026-12-05T00:00:03Z","message":{"role":"toolResult","toolCallId":"call_img1","toolName":"vision_probe","content":[{"type":"text","text":"vision probe complete"},{"type":"image","data":"` + pinImagePayload + `","mimeType":"image/png"}]}}` + "\n"
+	piFakeWriteFile(filepath.Join(fixture, "persist"), "20251205T000000_pinimg1.jsonl", body)
+
+	served, err := mcpSessionRead(context.Background(), "seam-pin-pw", "pinimg1", 0)
+	require.NoError(t, err, "session_read must round-trip through the pi seam")
+	require.Contains(t, served, "vision probe complete", "the sibling text block must survive the strip")
+	require.NotContains(t, served, pinImagePayload, "image BYTES must never cross the seam (#1307)")
+	require.Contains(t, served, "imageOmitted", "the stripped block must carry the omission marker")
+	_ = srv
+}
