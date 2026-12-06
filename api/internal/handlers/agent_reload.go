@@ -61,6 +61,21 @@ type WorkspaceServicer interface {
 	GetWorkspace(ctx context.Context, userID, workspaceID string) (*types.Workspace, error)
 }
 
+// harnessOf resolves the workspace's bound harness for harness-keyed
+// consumer arms (#2174, parent #2164 scope 6): types.Workspace.Harness
+// is the owner-ruled binding, where nil/"" is the mixed-fleet opencode
+// encoding (the default harness, pre-S5 parity). The value crosses to
+// the status-checker factory verbatim; pi is sidecar-only (controller
+// harness_delivery.go), and the factory's arms are explicit — no shape
+// sniffing, no 404 fallback (a wrong-shaped probe is precisely the
+// failure class the seam exists to prevent).
+func harnessOf(ws *types.Workspace) string {
+	if ws == nil || ws.Harness == nil {
+		return ""
+	}
+	return *ws.Harness
+}
+
 // AgentReloadHandler handles POST /api/v1/workspaces/:id/agent/reload.
 type AgentReloadHandler struct {
 	workspaceSvc         WorkspaceServicer
@@ -71,7 +86,7 @@ type AgentReloadHandler struct {
 	getPassword          interfaces.WorkspacePasswordProvider
 	metricsService       MetricsRecorder
 	broker               BrokerPublisher
-	statusCheckerFactory func(podIP, password string) SessionStatusChecker
+	statusCheckerFactory func(harness, podAddr, password string) SessionStatusChecker
 	// agentdPort overrides the dispatch port. Zero → agentd.AgentdPort.
 	// Tests point this at an httptest server so the dispatch path (incl.
 	// the Basic-auth header, #848) is actually exercised.
@@ -110,10 +125,15 @@ func NewAgentReloadHandler(
 	}
 }
 
-// SetStatusCheckerFactory injects the factory that builds a SessionStatusChecker
-// from podIP + password. app.go wires this with opencode.NewClient; the handler
-// itself never imports the opencode package.
-func (h *AgentReloadHandler) SetStatusCheckerFactory(f func(podIP, password string) SessionStatusChecker) {
+// SetStatusCheckerFactory injects the factory that builds a
+// SessionStatusChecker for a workspace pod. The factory is
+// HARNESS-KEYED (#2174, parent #2164 scope 6): the harness argument is
+// the workspace's bound harness (harnessOf — "" is the mixed-fleet
+// opencode encoding), and the selection point lives at the wiring tier
+// (api/internal/app/status_checker_factory.go — opencode →
+// /session/status, pi → the bridge's /v1/pi/status). The handler
+// itself imports neither concrete agent package.
+func (h *AgentReloadHandler) SetStatusCheckerFactory(f func(harness, podAddr, password string) SessionStatusChecker) {
 	h.statusCheckerFactory = f
 }
 
@@ -192,6 +212,7 @@ func (h *AgentReloadHandler) Reload(c *gin.Context) {
 			return
 		}
 		statusChecker := h.statusCheckerFactory(
+			harnessOf(ws),
 			fmt.Sprintf("%s:%d", podIP, agentd.AgentPort),
 			pw,
 		)
@@ -341,7 +362,7 @@ type BulkReloadHandler struct {
 	getPassword          interfaces.WorkspacePasswordProvider
 	metricsService       MetricsRecorder
 	broker               BrokerPublisher
-	statusCheckerFactory func(podIP, password string) SessionStatusChecker
+	statusCheckerFactory func(harness, podAddr, password string) SessionStatusChecker
 	// agentdPort overrides the dispatch port. Zero → agentd.AgentdPort.
 	agentdPort int
 }
@@ -381,8 +402,9 @@ func (h *BulkReloadHandler) SetPasswordGetter(provider interfaces.WorkspacePassw
 	h.getPassword = provider
 }
 
-// SetStatusCheckerFactory injects the factory (same as AgentReloadHandler).
-func (h *BulkReloadHandler) SetStatusCheckerFactory(f func(podIP, password string) SessionStatusChecker) {
+// SetStatusCheckerFactory injects the factory (same harness-keyed
+// shape as AgentReloadHandler — #2174).
+func (h *BulkReloadHandler) SetStatusCheckerFactory(f func(harness, podAddr, password string) SessionStatusChecker) {
 	h.statusCheckerFactory = f
 }
 
@@ -500,7 +522,7 @@ func (h *BulkReloadHandler) reloadOne(ctx context.Context, userID, workspaceID s
 			h.logger.Warn("Drain mode requested but statusCheckerFactory not wired; skipping drain")
 			return map[string]any{"workspaceId": workspaceID, "skip_reason": "status_checker_factory_not_wired"}
 		}
-		statusChecker := h.statusCheckerFactory(fmt.Sprintf("%s:%d", podIP, agentd.AgentPort), pw)
+		statusChecker := h.statusCheckerFactory(harnessOf(ws), fmt.Sprintf("%s:%d", podIP, agentd.AgentPort), pw)
 		if err := WaitUntilIdle(ctx, workspaceID, statusChecker, drainTimeout); err != nil {
 			var drainErr *ErrDrainTimeout
 			if errors.As(err, &drainErr) {

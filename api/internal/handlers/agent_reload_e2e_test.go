@@ -389,7 +389,10 @@ func TestE2E_DrainMode_AlreadyIdle(t *testing.T) {
 
 	handler := NewAgentReloadHandler(wsSvc, agentDB, pods, &http.Client{Timeout: 100 * time.Millisecond}, nil)
 	handler.SetPasswordGetter(fakePWProvider{pw: "test-pw"})
-	handler.SetStatusCheckerFactory(func(podIP, password string) SessionStatusChecker {
+	handler.SetStatusCheckerFactory(func(harness, podAddr, password string) SessionStatusChecker {
+		// ws-1 carries no harness binding: the mixed-fleet opencode
+		// encoding ("" — the pre-S5 parity arm of the #2174 factory).
+		assert.Empty(t, harness, "unbound workspace must resolve the opencode arm")
 		return opencode.NewClient(opencodeSrv.URL, password, zaptest.NewLogger(t))
 	})
 
