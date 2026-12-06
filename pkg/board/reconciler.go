@@ -2420,7 +2420,17 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				// STILL hold that exact token. A raced re-claim/verdict in
 				// the window misses (affected=false): nobody deposed this
 				// sweep; the next sweep converges against the fresh claim.
-				claimPredicate := ""
+				// S8 review round 4 (Finding 1, the symmetric arm): a
+				// tokenless snapshot defends itself with claim_token IS
+				// NULL — drift-done's discipline, so the record's "gains
+				// the same predicate" holds for BOTH arms, and a future
+				// writer that ever lands a committed tokenless
+				// in_review row cannot be silently superseded by a
+				// stage-only mint (unreachable today: every
+				// claim-clearing write on an in_review row moves the
+				// stage in the same statement — validated by the
+				// round-3 skeptical pass).
+				claimPredicate := " AND claim_token IS NULL"
 				claimArgs := []any{t.ID, newToken, s.cfg.LeaseDuration.Seconds()}
 				if t.ClaimToken != "" {
 					claimPredicate = " AND claim_token=$4"
@@ -2449,7 +2459,15 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 			} else {
 				// #1946: the no-identity landing keeps claim_token
 				// (pre-existing) but drops the persona provenance —
-				// claim_persona rides ONLY a live persona claim.
+				// claim_persona rides ONLY a live persona claim. Stage-
+				// only predicate BY #1946's pinned design: this landing's
+				// target class is the zombie-token row (claim held,
+				// assignee gone) — it must land and KEEP the token
+				// (the 1946 pin's explicit retention semantics), and no
+				// live-claim race survives it anyway (every claim mint
+				// moves the stage, so the stage predicate is the live-
+				// claim guard here). S8 needs no arm: deposeTaskTx is
+				// assignee-gated — no session to abort on this branch.
 				tag, err := tx.Exec(ctx, `
 					UPDATE tasks SET stage='backlog', stage_entered_at=now(), claim_persona=NULL,
 						-- Paired-form flag resolution + episode reset (the

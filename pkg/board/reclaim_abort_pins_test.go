@@ -946,3 +946,82 @@ func (s *BoardSuite) TestPin_S8_12_ReentryCapturePoint() {
 	s.Equal("sess-raced", session)
 	s.Equal("drift_reentry", s.eventActionFor(reclaimEvent))
 }
+
+// PIN S8-13 (criterion 1 under the 0073 partition, the rebased suite's
+// re-derivation): the v3 graph's dead-evidence reclaim — the coverage
+// gate armed (LadderV3 + a fresh channel beat for the workspace), a
+// DEAD authority presence row for the holder — answers
+// v3DecideReclaim, which funnels into the SAME shared write arm the v2
+// graph takes. The S8 deposal rides that arm under the v3 graph too:
+// the OLD holder is aborted POST-COMMIT (the row is already backlog at
+// abort time), the audit triple resolves, and a duplicate sweep is an
+// idempotent no-op. The partition cannot route a claim-ending around
+// the abort — the one invariant this PR exists to hold.
+func (s *BoardSuite) TestPin_S8_13_V3GraphReclaimAbortsDeposedSession() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "v3-deposed-worker", nil, false)
+
+	spawner := &s8Spawner{}
+	aborter := &fakeAborter{}
+	cfg := s.cfg
+	cfg.LadderV3 = true
+	svc := board.NewService(s.pool, cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithWorkerAborter(aborter.Abort),
+	)
+	c, err := svc.ClaimNext(context.Background(), "worker-"+ws, ws)
+	s.Require().NoError(err)
+	s.Equal(task.ID, c.TaskID)
+	oldHolder := s.reloadTask(task.ID).AssigneeSession
+	s.Require().NotEmpty(oldHolder, "the spawn stamped the assignee")
+
+	// The v3 coverage gate's two inputs: the channel beat (fresh —
+	// seedPresence publishes one row for the workspace's channel) and
+	// the DEAD authority row for the holder → decideV3 answers
+	// v3DecideReclaim (dead_evidence) — the shared wall-clock arm.
+	s.seedPresence(ws, oldHolder, board.PresenceStateDead, 0)
+
+	var mu sync.Mutex
+	var stagesAtAbort []string
+	aborter.onAbort = func(taskID, _ string) {
+		mu.Lock()
+		defer mu.Unlock()
+		stagesAtAbort = append(stagesAtAbort, s.rawTask(taskID).Stage)
+	}
+
+	nudger := &fakeNudger{}
+	recon := board.NewReconciler(s.pool, cfg,
+		board.WithNudgeSender(nudger.Send),
+		board.WithWorkerAborter(aborter.Abort),
+		board.WithPRDriftSource(s.drift),
+		board.WithPendingInputSource(s.pending),
+		board.WithFailpoint(s.fps.fp),
+	)
+	s.expireLease(task.ID)
+	s.rc1Sweep(recon)
+
+	s.reclaimOverlay(task.ID, 1)
+	s.Equal(1, aborter.count(), "the v3 graph's dead-evidence reclaim aborts the deposed holder")
+	s.Equal(task.ID+"/"+oldHolder, aborter.callsSlice()[0], "the abort names the OLD session")
+	s.Equal(0, nudger.count(), "a dead session never consumes a sentinel (the v3 dead row corroborates)")
+	mu.Lock()
+	s.Require().Len(stagesAtAbort, 1)
+	s.Equal(board.StageBacklog, stagesAtAbort[0],
+		"POST-COMMIT under the v3 graph too: the reclaim is already on the row at abort time")
+	mu.Unlock()
+
+	// The audit trail: session + a reclaim pointer that resolves.
+	s.Equal(1, s.countEventsFor("reclaim_abort", task.ID))
+	_, session, reclaimEvent, createdAt := s.reclaimAbortEvent(task.ID)
+	s.Equal(oldHolder, session)
+	s.Equal("reclaim", s.eventActionFor(reclaimEvent),
+		"the v3 reclaim's deposal pointer resolves to the reclaim event")
+	s.WithinDuration(time.Now().UTC(), createdAt.UTC(), 2*time.Minute)
+
+	// Idempotency: a re-sweep of the reclaimed row changes nothing.
+	s.rc1Sweep(recon)
+	s.Equal(1, aborter.count(), "a duplicate v3 sweep never re-aborts the stopped session")
+	s.Equal(1, s.countEventsFor("reclaim_abort", task.ID), "no duplicate audit row")
+}

@@ -79,7 +79,14 @@ verdict settle (the writer's own successful write proves it alive), the
 bounce mint (the reviewer superseded its own claim), rearm of a failed
 row (claim already dead), `exitPendingReclaim` (ALREADY aborts via
 `nudge.abortAssignee`). Platform-initiated endings abort; self-initiated
-endings don't need to.
+endings don't need to. The MANAGER-initiated class is itemized, not
+umbrella'd: the S5 depose (`board_depose_story`, depose.go) ends a lapsed
+claim with NO abort BY DESIGN — it notifies through the DEPOSED
+turn-boundary directive (durable, delivered at the old holder's next
+turn boundary) rather than cutting the in-flight generation, exactly the
+HALT/RESUME family's semantics (rows.go: "a halt finishes the thought,
+then stops; it is NOT an abort"); delete remains its own aborting path
+(WorkerAborter, delete.go).
 
 ## §3 Transport (criterion 3)
 
@@ -183,8 +190,13 @@ The honest EXCLUSION list (unchanged, now precise): worker/HUMAN-initiated
 endings never abort — the throttle self-report, the forward moves and
 the reviewer's own verdict (the writer's own successful write proves it
 alive), the bounce mint, rearm of claim-less failed rows, and
-manager-initiated stage moves (delete remains its own aborting path).
-S8 is the platform-AUTOMATIC stop for platform-initiated claim endings.
+manager-initiated stage moves — ITEMIZED: the S5 depose path
+(`board_depose_story`) ends a lapsed claim with no abort BY EXPLICIT
+DESIGN (the DEPOSED directive is its notifying seam — turn-boundary,
+like HALT; never an abort, depose.go's own header), while delete remains
+its own aborting path (delete.go's post-commit WorkerAborter).
+S8 is the platform-AUTOMATIC stop for platform-initiated claim endings;
+S5 is the manager's directive lever — the designed pair, not an omission.
 
 **Non-blocking gaps, also addressed** (S8-6, S8-7):
 - the N>1 batch leg — one sweep deposing both holders aborts both
@@ -221,10 +233,21 @@ the row no longer held.
   the next sweep's FRESH snapshot converges (the real racing writer —
   a verdict bounce — leaves a move_stage event, so the event-fed RC2
   scan re-sees the row).
-- the closed-unmerged re-entry mint gains the same predicate (the same
-  class, one branch over), and its post-commit spawn now gates on
-  `affected` — a miss must not spawn a phantom worker for a token that
-  never landed (the guarded stamp would abort it as stillborn).
+- the closed-unmerged re-entry mint gains the same predicate on BOTH of
+  its arms (round 4 closed the gap: the exact snapshot token when the
+  snapshot held a live claim, `claim_token IS NULL` when it held none —
+  drift-done's discipline verbatim), and its post-commit spawn now gates
+  on `affected` — a miss must not spawn a phantom worker for a token
+  that never landed (the guarded stamp would abort it as stillborn).
+  The NO-IDENTITY backlog landing (the `else` arm) stays stage-only BY
+  #1946's pinned design, NOT an omission: its target class is the
+  zombie-token row (claim held, assignee gone) whose DESIGNED landing
+  KEEPS the token (the 1946 pin's explicit retention semantics — the
+  round-4 reviewer's "unreachable today" analysis missed this one
+  reachable, pinned shape); no live-claim race survives it (every claim
+  mint moves the stage, so the stage predicate is the live-claim guard
+  there), and S8 needs no arm on it — `deposeTaskTx` is assignee-gated,
+  so no session is abortable on that branch.
 - completeReviewTask needs no guard: its candidates are read INSIDE the
   caller's transaction under FOR UPDATE (reviewCandidates) — the
   snapshot IS the capture point there. The RC1/persona passes read
@@ -244,3 +267,66 @@ the row no longer held.
 
 Gates: full pkg/board PG suite green (53s); build; make fmt-check;
 golangci-lint 0.
+
+## §10 Review round 4 — the rebase onto the 0073 partition + both residual findings
+
+**The rebase** (main moved ~1.9k lines in pkg/board since the cut: the
+0073 v2/v3 victim partition, the #2128 due-mark belt, the #2129
+post-commit nudge pass, the wrap-up mint drain, the suspension and
+channel-down freezes):
+
+- **reconciler.go's S8 helpers landed positionally** — main grew
+  `decideVictimV2` exactly where the helpers sat; the resolution keeps
+  both (the helpers, the deposal wiring, and the partition's decision
+  graph are disjoint).
+- **review.go is a real union**: main threaded a `*nudge` through the
+  settle (a wrap-up minted by the drift-done drain rides its spawn
+  post-commit), this PR threaded a `*settleOut` (events + pokes +
+  deposed claimants). The merged signatures carry BOTH
+  (`completeReviewTasks(ctx, tx, subject, evidence, visited, n, out)`);
+  the stage.go doneCascade appends `settle.*` into the nudge (which
+  fires `abortDeposedWorkers(n.deposed)` before its spawn arms, stage.go
+  §S8), and the drift-done path fires the wrap nudge then its own
+  subject/settle aborts post-commit.
+- **The re-entry mint's UPDATE unions** main's column resets
+  (`busy_renews=0, no_advance_renews=0, wait_on=NULL, wait_reason=NULL`)
+  under the round-3 claim predicate.
+
+**The partition re-derivation** (the relevance audit's ask): the
+claim-ending arms are the SHARED write half — `case ladderWedge` and
+the fall-through wall-clock reclaim — and BOTH v2 and v3 decisions
+funnel into them (`decideVictimV3`'s `v3DecideReclaim`/
+`v3DecideWedge` set the same decision kinds the arms dispatch on);
+`applyLadderEscalateTx` parks the row WITH the claim held (no abort
+there by design — the escalation is not a claim ending); renew/defer/
+nudge end nothing. The S8 deposal rides the two arms wherever the
+graph partitions. **Pin S8-13** (new, this round) drives the v3 graph
+end-to-end: the coverage gate armed (`LadderV3=true` + a fresh channel
+beat) and a DEAD authority row for the holder → `v3DecideReclaim` →
+the shared arm → abort POST-COMMIT (row already backlog at abort
+time), the audit triple resolves, a duplicate sweep is an idempotent
+no-op. Mutation-verified BOTH ways: `LadderV3=false` reddens it (the
+v2 graph takes the nudge path, no reclaim lands — the pin genuinely
+exercises the v3 consult) and the reclaim arm's deposeTx-neuter
+reddens it alongside S8-1 (the abort is the pin's subject).
+
+**Finding 1 (the tokenless arms)**: the MINT's tokenless arm gains
+`claim_token IS NULL` (drift-done's discipline — §9 updated above).
+The no-identity BACKLOG landing stays stage-only BY #1946's pinned
+design: the landing's target class (zombie token, no assignee) KEEPS
+its token — the 1946 pin `TestCriteriaMet_1946_ClosedUnmergedDrift_
+Provenance` branch 2 is exactly the reachable shape the round-4
+"unreachable today" analysis missed, and the literal NULL arm breaks
+it (verified: the predicate refusal reddens that pin). The record now
+states the asymmetry and its reason instead of asserting a predicate
+the code must not have.
+
+**Finding 2 (the S5-depose itemization)**: §2 and §7 now itemize the
+S5 depose path in the exclusion list — the DEPOSED directive
+(turn-boundary, the HALT/RESUME family) is its notifying seam, never
+an abort; delete stays its own aborting path.
+
+Gates: full pkg/board PG integration suite green (17.1s, all 14 S8
+pins incl. S8-13 + every pre-existing lease/persona/kill/1946 pin);
+`go build ./...`; `make fmt-check`; go vet. Never self-merge —
+iterating with the AI reviewer until APPROVED.
