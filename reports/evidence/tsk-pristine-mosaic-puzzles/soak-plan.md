@@ -68,6 +68,26 @@ release's upgrade (the cadence is ~6–16h; the exact boundary timestamps record
 when the deploy lands). Snapshots: both API pods' /metrics + board_health at window
 start and window end; deltas computed across both replicas.
 
+**Wake 1 (19:29Z) — the activation leg's actual mechanism (owner-ruled, by design):**
+the controller (rolled ~19:01) reconciled the workspaces and staged the new
+pins — my Workspace CR now carries `agentdPendingDigest:
+sha256:9c66b472…` (the .26 pin) against effective `6c0fe40c…` (.25). The
+policy is `OnRefresh` (`controller/internal/workspace/agentd_update_policy.go`,
+owner ruling 2026-10-19: workspace pods must NOT roll on platform upgrades —
+the user owns when their sessions are interrupted; the digest applies at the
+next natural pod recreation: suspend/resume, compute refresh). So the
+per-workspace activation rides the fleet's natural recreation cadence
+(auto-suspend idle timeout 8h; user resumes), NOT a proactive roll. The soak
+review must therefore carry the activation timeline next to the counters:
+the presence leg and the v3 series light up per-workspace as pods recreate,
+and M1's share is interpreted against the activated fraction of the window.
+The escape hatch exists (`forceRoll` — operator-declared consent to cut
+in-flight turns) and is an OWNER decision, not the soak worker's; surfaced
+to the orchestrator. Counters at this wake: pod .1.144 sweep_lapse=1,
+noadvance_cycles=1, nudges=1 (my row's first nudge cycle — answered, no
+wedge); pod .2.212 due_marks{event}=1. No v3 series yet (coverage gate dark,
+correct). No new release — window still open.
+
 **Window OPEN — boundaries (recorded 2026-12-06):**
 - START (primary): HelmRelease v684 `lastDeployed` **2026-12-06T18:42:36Z** (chart
   0.12.27+8463705c5e888, appVersion 0.44.26, configDigest 9bbf597f).
