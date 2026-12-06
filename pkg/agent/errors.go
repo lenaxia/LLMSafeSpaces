@@ -62,3 +62,37 @@ func IsImageInTextOnlyHistoryMessage(msg string) bool {
 // would authoritatively undercount a possibly-correct row. Callers
 // that only display a count may ignore the error and show the floor.
 var ErrMessageCountTruncated = errors.New("message count walk truncated at the page ceiling")
+
+// HarnessUnresolvedError is the #2168 fail-closed verdict: the
+// per-workspace harness could not be resolved for dispatch — the CRD
+// lookup errored (apiserver blip, mid-boot first touch) or the
+// resolved harness's adapter could not be constructed. The router
+// previously failed OPEN to the default (opencode) harness on both
+// arms, which dispatched a wrong-harness adapter against pi pods: a
+// 34s retry-burn of 404s with wrong attribution (the "failed to load
+// models"-class hard errors). Failing closed with a typed error keeps
+// the failure fast, retryable, and attributed to the seam that
+// produced it; the cause chain (errors.As/Unwrap) carries the
+// underlying lookup or construction error.
+type HarnessUnresolvedError struct {
+	// WorkspaceID is the workspace whose harness could not resolve.
+	WorkspaceID string
+	// Cause is the lookup or adapter-construction failure.
+	Cause error
+}
+
+// Error renders the harness-unresolved verdict with the workspace and
+// cause. "harness unresolved" is the grep anchor for operators.
+func (e *HarnessUnresolvedError) Error() string {
+	if e == nil {
+		return "harness unresolved"
+	}
+	msg := "harness unresolved for workspace " + e.WorkspaceID
+	if e.Cause != nil {
+		return msg + ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap exposes the underlying lookup/construction failure.
+func (e *HarnessUnresolvedError) Unwrap() error { return e.Cause }

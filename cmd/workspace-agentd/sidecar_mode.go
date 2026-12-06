@@ -182,23 +182,21 @@ func runSidecarCommand(_ []string) int {
 
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 
-	// #857 stamp-before-read, sidecar edition: the platform blocks
-	// (built-in MCP entry — which embeds the workspace password Basic
-	// header — admin prompt, allowed dirs) are stamped onto
-	// agent-config.json BEFORE the muxes serve. The kubelet gates the
-	// main container on this sidecar's startup probe, so opencode's
-	// first config read can only happen after the stamp lands.
-	// US-4b: the sidecar's stores live on the consumer-split volumes —
-	// the controller wires the env overrides; helpers default to the
-	// /sandbox-runtime consts for env-less local runs.
-	bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath := bootAgentConfigPathsWithEnv()
-	agentConfigWriter := ensureBootAgentConfig(bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath, password)
-	// S5 harness branch: a pi workspace stamps S3's pi config surface
-	// (models.json/auth.json/mcp.json/SYSTEM.md) into the shared
-	// pi-agent-dir instead of opencode's agent-config.json — the SAME
-	// AgentConfigWriter seam, so every later write path (relay
-	// injector, credential reload) flows through the pi writer
-	// unchanged.
+	// #857 stamp-before-read, harness-keyed (boot_harness.go — the ONE
+	// selection point for the boot-time config chain, #2167): the
+	// platform blocks — the built-in llmsafespaces MCP server, the
+	// admin system prompt, the allowed dirs — are stamped onto the
+	// harness's config surface BEFORE the muxes serve. The kubelet
+	// gates the main container on this sidecar's startup probe, so the
+	// harness's first config read can only happen after the stamp
+	// lands. opencode stamps agent-config.json (US-4b env-overridable
+	// store coordinates); a pi workspace stamps S3's pi config surface
+	// (models.json/auth.json/mcp.json/settings.json/APPEND_SYSTEM.md)
+	// under the shared pi-agent dir — and constructs NO opencode
+	// writer at all, so agent-config.json is never written on a pi
+	// pod. Every later write path (relay injector, credential reload)
+	// flows through the same AgentConfigWriter seam unchanged.
+	agentConfigWriter := newRuntimeBootConfigWriter(os.Getenv, password)
 	piWorkspace := harnessIsPi(os.Getenv)
 
 	deps := buildSidecarDeps(sidecarConfig{
@@ -221,7 +219,10 @@ func runSidecarCommand(_ []string) int {
 		deps.harnessStatus = poller.store
 		deps.harnessName = agentdAgentTypeForEnv(os.Getenv)
 		deps.piPoller = poller
-		deps.agentConfigWriter = ensureBootPiConfig(sidecarPiAgentDir(), bootPromptPath)
+		// deps.agentConfigWriter is already the pi writer — the
+		// harness-keyed newRuntimeBootConfigWriter above (the former
+		// construct-opencode-then-swap-on-pi shape wrote a spurious
+		// agent-config.json on every pi boot — #2167).
 		// #2175: the pi seam arm's busy truth — the same harness-status
 		// store statusz reads (the design-0055 busy authority, polled
 		// over the control socket). Injected at the ONE wiring point;

@@ -6,6 +6,16 @@ package agent
 // harnessrouter_test.go — S5 harness-selection plumbing pins
 // (pi-scoping §6 item 4): the Adapter is constructed per-harness via
 // the registry and routed per-workspace from the CRD.
+//
+// #2168 (parent #2164, review Am. 6) re-pinned the resolver's failure
+// arms: fail-open-to-default was the defect class (a lookup error or a
+// pre-bind cache hit dispatched the opencode adapter against pi pods —
+// 34s of wrong-harness 404s, workspace 08d4585f), so the lookup-error
+// and lazy-construction arms now fail CLOSED with the typed
+// HarnessUnresolvedError, and an UNBOUND lookup result is never given a
+// TTL cache entry (the bind-at-first-session transition is the one
+// write that changes a workspace's harness; the cache must not freeze
+// the pre-bind value across it).
 
 import (
 	"context"
@@ -35,6 +45,13 @@ func (r *recordingAdapter) CreateSession(_ context.Context, _, workspaceID, _ st
 	r.workspaces = append(r.workspaces, r.name+":"+workspaceID)
 	r.mu.Unlock()
 	return &session.Session{}, nil
+}
+
+func (r *recordingAdapter) ListSessions(_ context.Context, _, workspaceID string) ([]session.Session, error) {
+	r.mu.Lock()
+	r.workspaces = append(r.workspaces, r.name+":"+workspaceID)
+	r.mu.Unlock()
+	return nil, nil
 }
 
 func (r *recordingAdapter) calls() []string {
@@ -81,14 +98,111 @@ func TestHarnessRouter_RoutesPerWorkspace(t *testing.T) {
 		"the pi-harness workspace must be served by the pi adapter — per-workspace dispatch, not a shared one")
 }
 
-// TestHarnessRouter_LookupFailureFallsBackToDefault: an apiserver
-// hiccup must not take down the (previously only) opencode fleet's hot
-// path — the call routes to the default harness.
-func TestHarnessRouter_LookupFailureFallsBackToDefault(t *testing.T) {
+// TestHarnessRouter_BindTransitionResolvesCurrentHarness is the #2168
+// incident in miniature: a born-unbound workspace's first adapter-routed
+// touch (the sidebar list / SSE watch / models read a fresh chat page
+// fires) resolves the pre-bind row; the FIRST SESSION CREATE then binds
+// the workspace (""→"pi", the one bind-once transition) and dispatches
+// through the router in the same request. The pin injects that
+// transition at the Lookup seam and asserts the create routes the
+// CURRENT (bound) harness — never a TTL-cached pre-bind default that
+// burns the opencode retry chain against the pi pod's bridge (34.15s
+// of POST /session 404s, workspace 08d4585f; the 60s cache expiry at
+// +61s was the "convergence").
+func TestHarnessRouter_BindTransitionResolvesCurrentHarness(t *testing.T) {
 	oc := &recordingAdapter{name: "opencode"}
+	pi := &recordingAdapter{name: "pi"}
+	bound := atomic.Bool{}
+	lookups := atomic.Int64{}
 
 	r, err := NewHarnessRouter(HarnessRouterConfig{
+		Default: AgentTypeOpenCode,
 		Lookup: func(_ context.Context, _ string) (AgentType, error) {
+			lookups.Add(1)
+			if bound.Load() {
+				return AgentTypePi, nil
+			}
+			// Born-unbound: the harness is not yet selected. The
+			// fixed GetWorkspaceHarness returns "" ONLY for these
+			// (legacy marker-less rows resolve opencode-bound).
+			return "", nil
+		},
+		Factory: func(agentType AgentType, _ AdapterFactoryDeps) (Adapter, error) {
+			if agentType == AgentTypePi {
+				return pi, nil
+			}
+			// "" (unbound) dispatches the default harness, like
+			// opencode — the CRD default at the dispatch seam.
+			return oc, nil
+		},
+	})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	// Pre-bind first touch on the freshly-created workspace.
+	_, err = r.ListSessions(ctx, "u1", "ws-new")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"opencode:ws-new"}, oc.calls(),
+		"the pre-bind touch dispatches the default harness (the CRD default; the pod is not built yet)")
+
+	// The bind lands (the first session create's ""→pi spec write).
+	bound.Store(true)
+
+	// The create dispatches through the router in the same request:
+	// the CURRENT harness must serve it.
+	_, err = r.CreateSession(ctx, "u1", "ws-new", "t")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pi:ws-new"}, pi.calls(),
+		"the post-bind session create must route the pi adapter — the bind transition must not be masked by a cached pre-bind lookup")
+	assert.Equal(t, int64(2), lookups.Load(),
+		"an unbound lookup result must not be cached across the bind transition — every pre-bind touch re-reads live")
+}
+
+// TestHarnessRouter_UnboundNotCached: an unbound row (harness "") never
+// populates the TTL cache — repeated pre-bind touches re-read the CRD
+// every time, so the first post-bind touch resolves the bound harness
+// however early it arrives.
+func TestHarnessRouter_UnboundNotCached(t *testing.T) {
+	oc := &recordingAdapter{name: "opencode"}
+	lookups := atomic.Int64{}
+
+	r, err := NewHarnessRouter(HarnessRouterConfig{
+		Default: AgentTypeOpenCode,
+		Lookup: func(_ context.Context, _ string) (AgentType, error) {
+			lookups.Add(1)
+			return "", nil
+		},
+		Factory: func(AgentType, AdapterFactoryDeps) (Adapter, error) { return oc, nil },
+	})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		_, err = r.CreateSession(ctx, "u1", "ws-unbound", "t")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int64(3), lookups.Load(),
+		"unbound lookups are live reads, not cacheable values — the bind transition changes this answer")
+}
+
+// TestHarnessRouter_LookupFailureFailsClosed: #2168 Am. 6 — the
+// fail-open-to-default arm dispatched the opencode adapter on every
+// lookup error (an apiserver hiccup mid-first-touch burned 34s of
+// wrong-harness 404s against a pi pod's bridge). The resolver now fails
+// CLOSED with the typed HarnessUnresolvedError: fast, retryable,
+// correctly attributed. (The old fail-open rationale — "an apiserver
+// hiccup must not take down the opencode hot path" — was illusory: the
+// per-call pod-IP resolution (GetWorkspacePodIP) reads the same
+// apiserver, so the hot path was already down when the harness lookup
+// errored.)
+func TestHarnessRouter_LookupFailureFailsClosed(t *testing.T) {
+	oc := &recordingAdapter{name: "opencode"}
+	lookups := atomic.Int64{}
+
+	r, err := NewHarnessRouter(HarnessRouterConfig{
+		Default: AgentTypeOpenCode,
+		Lookup: func(_ context.Context, _ string) (AgentType, error) {
+			lookups.Add(1)
 			return "", errors.New("apiserver unavailable")
 		},
 		Factory: func(AgentType, AdapterFactoryDeps) (Adapter, error) { return oc, nil },
@@ -96,14 +210,27 @@ func TestHarnessRouter_LookupFailureFallsBackToDefault(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = r.CreateSession(context.Background(), "u1", "ws-x", "t")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"opencode:ws-x"}, oc.calls())
+	require.Error(t, err)
+	var unresolved *HarnessUnresolvedError
+	require.ErrorAs(t, err, &unresolved, "the call must fail with the typed harness-unresolved error, not a wrong-harness dispatch")
+	assert.Equal(t, "ws-x", unresolved.WorkspaceID)
+	assert.ErrorContains(t, unresolved, "apiserver unavailable")
+	assert.Empty(t, oc.calls(), "the default harness must NOT absorb the call — the wrong-harness dispatch was the defect")
+
+	// The failure is not negatively cached: the next call re-attempts
+	// the lookup (a transient apiserver blip must not poison the
+	// workspace for the cache TTL).
+	_, err = r.CreateSession(context.Background(), "u1", "ws-x", "t")
+	require.ErrorAs(t, err, &unresolved)
+	assert.Equal(t, int64(2), lookups.Load(), "a failed lookup must be retried on the next call, never cached")
 }
 
-// TestHarnessRouter_LazyConstructionFailureFallsBackToDefault: a pi
-// adapter construction failure surfaces on pi calls (wrong-harness
-// error), never a panic, never on the opencode fleet.
-func TestHarnessRouter_LazyConstructionFailureFallsBackToDefault(t *testing.T) {
+// TestHarnessRouter_LazyConstructionFailureFailsClosed: a pi adapter
+// construction failure surfaces the typed error on the pi call — never
+// a panic (the pre-#2150 arm), never a wrong-harness default dispatch
+// (the #2150 post-fix arm: the opencode adapter retrying against the
+// pi bridge is the same 34s burn with worse attribution).
+func TestHarnessRouter_LazyConstructionFailureFailsClosed(t *testing.T) {
 	oc := &recordingAdapter{name: "opencode"}
 
 	r, err := NewHarnessRouter(HarnessRouterConfig{
@@ -122,11 +249,17 @@ func TestHarnessRouter_LazyConstructionFailureFallsBackToDefault(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// The pi call falls back to the default adapter (loud log) instead
-	// of panicking; the opencode fleet is untouched.
 	_, err = r.CreateSession(context.Background(), "u1", "ws-pi", "t")
+	require.Error(t, err)
+	var unresolved *HarnessUnresolvedError
+	require.ErrorAs(t, err, &unresolved, "a construction failure is a harness-unresolved outcome, not a default-harness dispatch")
+	assert.ErrorContains(t, unresolved, "pi transport unusable")
+	assert.Empty(t, oc.calls(), "the opencode fleet is untouched; the failure is attributed to the harness that could not construct")
+
+	// The opencode fleet on the same router is unaffected.
+	_, err = r.CreateSession(context.Background(), "u1", "ws-oc", "t")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"opencode:ws-pi"}, oc.calls())
+	assert.Equal(t, []string{"opencode:ws-oc"}, oc.calls())
 }
 
 // TestHarnessRouter_NilFactoryLazyBuildsNonDefaultHarness: the

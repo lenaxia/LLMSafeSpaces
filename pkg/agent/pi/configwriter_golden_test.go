@@ -99,7 +99,9 @@ func TestConfigWriter_GoldenRenders(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(dir, modelResolutionWarningFile), "acme/acme-large resolves against the rendered provider set")
 
 	// The golden input carries AllowedDirs — pinned as dropped (no
-	// permission artifact anywhere in the agent dir).
+	// permission artifact anywhere in the agent dir). The render
+	// manifest (Am. 3b) is the one allowed non-config artifact: pi
+	// never reads it.
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	rendered := map[string]bool{}
@@ -109,9 +111,10 @@ func TestConfigWriter_GoldenRenders(t *testing.T) {
 	expected := map[string]bool{
 		"models.json": true, "auth.json": true, "mcp.json": true,
 		"settings.json": true, "APPEND_SYSTEM.md": true,
+		renderManifestFile: true,
 	}
 	for name := range rendered {
-		assert.True(t, expected[name], "unexpected artifact %s — AllowedDirs must render nothing", name)
+		assert.True(t, expected[name], "unexpected artifact %s — AllowedDirs must render nothing pi-readable", name)
 	}
 }
 

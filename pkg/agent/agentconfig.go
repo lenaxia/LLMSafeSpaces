@@ -72,6 +72,47 @@ type AgentConfigWriter interface {
 	HasRelay() bool
 }
 
+// ConfigLandedState reports the "write landed where this harness
+// reads" invariant (#2164 scope 3, review Am. 3b): whether the
+// writer's last render is present on disk at the location the
+// harness actually reads its config from.
+//
+// The invariant exists because a multi-file writer (pi: models.json,
+// auth.json, mcp.json, settings.json, APPEND_SYSTEM.md — each file
+// individually atomic, no cross-file transaction) can be torn by a
+// restart between per-file writes: some files from render N, some
+// from render N-1. A torn config is detectable (Torn carries the
+// file names whose bytes do not match the last render's manifest)
+// and the next resync's Apply re-renders every file — the self-heal
+// is observable as Landed flipping back to true.
+type ConfigLandedState struct {
+	// Landed is true when every file of the last completed render is
+	// on disk byte-identical at the harness's read location.
+	Landed bool
+	// Location is the harness's config read coordinate (opencode:
+	// the agent-config.json path; pi: the agent dir) — what the
+	// report certifies.
+	Location string
+	// Torn lists the files whose on-disk bytes do not match the last
+	// render manifest. Empty when Landed is true.
+	Torn []string
+	// Reason explains a not-landed state that is not a tear (no
+	// manifest exists yet, the config file is absent, a manifest
+	// read failed). Empty when Landed is true.
+	Reason string
+}
+
+// ConfigLandedReporter is the OPTIONAL observability surface an
+// AgentConfigWriter implementation exposes when its harness's config
+// layout supports the landed-where-read check (#2164 scope 3,
+// Am. 3b). Platform code (statusz) type-asserts the interface off the
+// AgentConfigWriter it already holds — never constructing a concrete
+// type for the check. Implementations must be read-only and safe for
+// concurrent use.
+type ConfigLandedReporter interface {
+	ConfigLandedWhereRead() ConfigLandedState
+}
+
 // AgentConfigInput is the partial-update payload for Apply. Each
 // pointer field is one source; nil means "leave the writer's existing
 // state for this source unchanged". A non-nil pointer to a zero-value

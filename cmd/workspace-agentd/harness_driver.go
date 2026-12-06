@@ -183,6 +183,9 @@ func piStatuszResponse(snap harnessStatusSnapshot, ok bool, startedAt time.Time,
 		Context:             snap.Context,
 		UptimeSeconds:       int(time.Since(startedAt).Seconds()),
 	}
+	// Am. 3b: the config:landed-where-read invariant — the caller
+	// (buildPiStatuszHandler) fills it from the runtime pi writer;
+	// nil here only in direct unit calls of this constructor.
 	if mem != nil {
 		resp.Memory = mem()
 	}
