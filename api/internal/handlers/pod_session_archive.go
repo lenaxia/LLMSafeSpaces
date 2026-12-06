@@ -199,7 +199,9 @@ func (h *PodSessionArchiveHandler) Delete(c *gin.Context) {
 		// the session seam (absence ≡ miss ≡ foreign: all three surface
 		// as the agent-side not-found verdict, and the route classifies
 		// exactly like the Archive route classifies its apiErr). The
-		// 404 wire shape is what agentd's isSessionNotFoundErr matches;
+		// 404 wire shape is what agentd's isSessionNotFoundErr matches
+		// (typed since #2190: the seam wraps that 404 with
+		// agent.ErrSessionNotFound);
 		// pre-classification every delete error flattened to 502 and a
 		// re-submitted batch rendered the permanent absence class as
 		// retryable internal_error forever (review r1 F1). Every OTHER

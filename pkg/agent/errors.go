@@ -64,6 +64,33 @@ var ErrTurnUnparseable = errors.New("agent turn response unparseable (wire drift
 // byte-identical to the pre-#1340 "agent V2: session not found".
 var ErrSessionNotFound = errors.New("session not found")
 
+// SessionNotFoundError is the DECLARED not-found verdict at a seam
+// boundary (#2190): the loopback opencode arm's session-addressed
+// routes (GET/POST/PATCH on /session/{id}, the platform-indexed
+// archive/delete automation twins, Abort) wrap their 404s in this
+// carrier instead of leaving callers to infer the verdict from error
+// text — the round-2 audit's rot class (the same lesson as the
+// 429-signature fix: string-matched classification breaks when error
+// shapes change; inference also FALSELY classified coincidental 404s,
+// e.g. a session-LIST outage is not an id-typo verdict).
+//
+// Error() delegates to the wrapped error so the caller-visible text
+// is byte-identical to the pre-#2190 shapes (the pinned tool-error
+// lexicon renders verbatim; no new information is exposed). Unwrap
+// yields BOTH the definitive verdict (ErrSessionNotFound — callers
+// classify with errors.Is, which walks this chain through any
+// intermediate re-wrapping, so a reshaped error surface changes
+// nothing) and the underlying error (HTTPStatusError on the V1 wire,
+// so the status marker survives alongside, matching the sentinel's
+// own design contract; Abort's plain error on the frozen lexicon
+// shape). Callers construct this ONLY where a 404 IS a session-gone
+// verdict — never as a blanket 404 wrapper.
+type SessionNotFoundError struct{ Err error }
+
+func (e *SessionNotFoundError) Error() string { return e.Err.Error() }
+
+func (e *SessionNotFoundError) Unwrap() []error { return []error{ErrSessionNotFound, e.Err} }
+
 // ErrImageInTextOnlyHistory marks the #1307 wedge class: the session's
 // replayed history carries an image part and the active model is
 // text-only, so the provider rejects EVERY turn until the user switches

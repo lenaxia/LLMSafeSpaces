@@ -267,7 +267,7 @@ func TestAdapter_DeleteSession_404_WrapsSessionNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, agent.ErrSessionNotFound,
 		"a delete-route 404 carries the definitive not-found sentinel")
 	assert.ErrorIs(t, err, agent.ErrHTTPStatus, "the status sentinel survives alongside (#987)")
-	assert.Contains(t, err.Error(), "returned 404", "the wire text keeps the agentd matcher's shape (isSessionNotFoundErr's Abort arm)")
+	assert.Contains(t, err.Error(), "returned 404", "the wire text keeps the frozen shape (#2190: classification is typed, the text pin holds the caller-visible lexicon)")
 }
 
 // --- Messaging ---
