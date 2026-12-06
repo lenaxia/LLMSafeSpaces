@@ -28,7 +28,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
-	opencode "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/redact"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
@@ -805,7 +805,7 @@ func wireSessionNotifier(w sessionNotifierWiring) *sessionNotifier {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	seam := func() *opencode.Client { return seamClientWithPassword(w.Password) }
+	seam := func() agent.SeamClient { return seamClientWithPassword(w.Password) }
 	cfg := sessionNotifierConfig{
 		Store:     newSessionSubscriptionStore(w.StorePath),
 		Facts:     newHarnessSessionFacts(),

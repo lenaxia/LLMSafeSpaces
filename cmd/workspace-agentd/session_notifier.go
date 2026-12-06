@@ -57,7 +57,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"go.uber.org/zap"
@@ -1567,10 +1567,10 @@ func (f *harnessSessionFacts) IsGone(sessionID string) bool {
 // seam client (seamClientWithPassword's type — task 4 wires it): the
 // raw GET /session body parsed through the contract translator — the
 // ONLY surface that carries ParentID (translate.go).
-func pullHarnessSessionList(ctx context.Context, client *opencode.Client) ([]session.Session, error) {
-	raw, err := client.SessionListRaw(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return opencode.ParseSessionListWire(raw, os.Getenv("WORKSPACE_ID"))
+// pullHarnessSessionList is the FactsPull adapter over the seam
+// client: the lineage facts through the seam's contract read (the
+// parse lives inside the arm — opencode's translator, pi's file
+// scan — never at this caller, whose raw body is arm-honest).
+func pullHarnessSessionList(ctx context.Context, client agent.SeamClient) ([]session.Session, error) {
+	return client.ContractSessionList(ctx, os.Getenv("WORKSPACE_ID"))
 }

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -407,7 +408,7 @@ func waitForSeamPosts(t *testing.T, s *seamSrv, n int) int {
 
 // seamDeliverer wires the real vehicle at the fake seam.
 func seamDeliverer(s *seamSrv) *seamSettleDeliverer {
-	return newSeamSettleDeliverer(func() *opencode.Client {
+	return newSeamSettleDeliverer(func() agent.SeamClient {
 		return opencode.NewLoopbackClient(s.srv.URL, "pw")
 	}, nil, zap.NewNop())
 }
@@ -576,7 +577,7 @@ func TestNotifyRateLimiterBucket(t *testing.T) {
 func TestRateRefusalDropsIntent(t *testing.T) {
 	s := newSeamSrv(t)
 	limiter := newNotifyRateLimiterAt(1, 1, time.Hour) // one wake, then starved
-	d := newSeamSettleDeliverer(func() *opencode.Client {
+	d := newSeamSettleDeliverer(func() agent.SeamClient {
 		return opencode.NewLoopbackClient(s.srv.URL, "pw")
 	}, limiter, zap.NewNop())
 

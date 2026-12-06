@@ -34,7 +34,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
 	"go.uber.org/zap"
 )
@@ -173,14 +173,14 @@ func (l *notifyRateLimiter) allow(subscriber string) bool {
 // layer; the notifier's wiring owns its instance) so the outbox boot
 // retry and the live path share one vehicle.
 type seamSettleDeliverer struct {
-	client  func() *opencode.Client
+	client  func() agent.SeamClient
 	limiter *notifyRateLimiter
 	logger  *zap.Logger
 }
 
 // newSeamSettleDeliverer wires the vehicle; a nil limiter still bounds
 // (the default 60/h) — the backstop is not optional.
-func newSeamSettleDeliverer(client func() *opencode.Client, limiter *notifyRateLimiter, logger *zap.Logger) *seamSettleDeliverer {
+func newSeamSettleDeliverer(client func() agent.SeamClient, limiter *notifyRateLimiter, logger *zap.Logger) *seamSettleDeliverer {
 	if limiter == nil {
 		limiter = newNotifyRateLimiter()
 	}

@@ -17,13 +17,21 @@ package main
 // per-session variation comes free (each child resolves its knobs from
 // its own --session-id):
 //
-//	PI_FAKE_STATE_DIR   get_state reads  <dir>/<sid>.state.json
-//	PI_FAKE_STATS_DIR   get_session_stats reads <dir>/<sid>.stats.json
-//	PI_FAKE_SCRIPT_DIR  prompt emits the lines in <dir>/<sid>.script
-//	PI_FAKE_PERSIST_DIR prompt appends one line to
-//	                     <dir>/<ts>_<sid>.jsonl (persisted-session truth)
-//	PI_FAKE_BOOTLOG_DIR one argv line per boot (generation counter)
-//	PI_FAKE_CMDLOG_DIR  one "<type> <args...>" line per received command
+// PI_FAKE_STATE_DIR   get_state reads  <dir>/<sid>.state.json
+// PI_FAKE_STATS_DIR   get_session_stats reads <dir>/<sid>.stats.json
+// PI_FAKE_SCRIPT_DIR  prompt emits the lines in <dir>/<sid>.script
+//                     (absent → <dir>/_default.script — the any-id
+//                     fallback the seam pins ride, #2175)
+// PI_FAKE_PERSIST_DIR prompt appends one line to
+//                     <dir>/<ts>_<sid>.jsonl (persisted-session truth);
+//                     set_session_name appends a session_info entry to
+//                     the session's existing file (real-pi behavior:
+//                     the name lands in the file and surfaces in
+//                     listings) or creates it
+// PI_FAKE_ENTRIES_DIR get_entries answers <dir>/<sid>.entries.json
+//                     (absent → the empty transcript)
+// PI_FAKE_BOOTLOG_DIR one argv line per boot (generation counter)
+// PI_FAKE_CMDLOG_DIR  one "<type> <args...>" line per received command
 //
 //	PI_FAKE_STOP_READ_AFTER=N  stop reading stdin after N commands (wedge)
 //	PI_FAKE_IGNORE_EOF=1       survive stdin EOF (SIGTERM ladder)
@@ -162,8 +170,14 @@ func piFakeStatsData(sid string) any {
 
 // piFakeRunScript emits the prompt's scripted event lines (one JSON
 // record per line; blank lines and # comments allowed for readability).
+// A missing <sid>.script falls back to _default.script (the any-id
+// script the seam pins ride: the session id is minted inside the seam).
 func piFakeRunScript(sid string) {
-	raw := piFakeReadFile(filepath.Join(os.Getenv("PI_FAKE_SCRIPT_DIR"), sid+".script"))
+	dir := os.Getenv("PI_FAKE_SCRIPT_DIR")
+	raw := piFakeReadFile(filepath.Join(dir, sid+".script"))
+	if raw == "" {
+		raw = piFakeReadFile(filepath.Join(dir, "_default.script"))
+	}
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -183,6 +197,48 @@ func piFakePersist(sid string) {
 	ts := time.Now().UTC().Format("20060102T150405")
 	piFakeAppend(dir, ts+"_"+sid+".jsonl",
 		`{"kind":"message","role":"user","summary":"prompt"}`)
+}
+
+// piFakePersistSessionInfo appends a session_info entry to the
+// session's persisted file (creating it when absent): set_session_name
+// on real pi lands in the file and surfaces in listings — the fake
+// mirrors that so the rename round-trip is observable end to end.
+func piFakePersistSessionInfo(sid, name string) {
+	dir := os.Getenv("PI_FAKE_PERSIST_DIR")
+	if dir == "" {
+		return
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "*_"+sid+".jsonl")) //nolint:gosec // test fixture dir
+	target := ""
+	if len(matches) > 0 {
+		target = matches[len(matches)-1]
+	} else {
+		target = filepath.Join(dir, time.Now().UTC().Format("20060102T150405")+"_"+sid+".jsonl")
+	}
+	entry := map[string]any{"type": "session_info", "id": "si_" + strconv.FormatInt(time.Now().UnixNano(), 10)}
+	if name != "" {
+		entry["name"] = name
+	}
+	b, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //nolint:gosec // test fixture path
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = f.Write(append(b, '\n'))
+}
+
+// piFakeEntriesData renders get_entries' data payload: the per-session
+// entries file verbatim (entries + leafId), or the empty transcript
+// when absent.
+func piFakeEntriesData(sid string) any {
+	if raw := piFakeReadFile(filepath.Join(os.Getenv("PI_FAKE_ENTRIES_DIR"), sid+".entries.json")); raw != "" {
+		return json.RawMessage(raw)
+	}
+	return map[string]any{"entries": []any{}, "leafId": nil}
 }
 
 // piFakeHugeRecord builds one agent_end record whose message array
@@ -238,6 +294,7 @@ func piFakeRun() int {
 			Type        string `json:"type"`
 			ID          string `json:"id"`
 			SessionPath string `json:"sessionPath"`
+			Name        string `json:"name"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(line)), &cmd) != nil || cmd.Type == "" {
 			// Malformed stdin JSON: the no-id parse-error response family.
@@ -267,7 +324,14 @@ func piFakeRun() int {
 			piFakeRespond(cmd.ID, cmd.Type, piFakeStateData(sid), true, "")
 		case "get_session_stats":
 			piFakeRespond(cmd.ID, cmd.Type, piFakeStatsData(sid), true, "")
-		case "switch_session", "set_session_name", "clear_queue", "abort", "set_model":
+		case "get_entries":
+			piFakeRespond(cmd.ID, cmd.Type, piFakeEntriesData(sid), true, "")
+		case "set_session_name":
+			// Real-pi behavior: the name lands in the session file and
+			// surfaces in listings (the rename round-trip's truth).
+			piFakePersistSessionInfo(sid, cmd.Name)
+			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
+		case "switch_session", "clear_queue", "abort", "set_model":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
 		default:
 			piFakeRespond(cmd.ID, cmd.Type, nil, false, "unknown command "+cmd.Type)
@@ -303,7 +367,7 @@ func piFakeBinary(t *testing.T) string {
 // the fake reads.
 func piFakeBaseConfig(t *testing.T, fixtureDir string, extraEnv ...string) piSpawnConfig {
 	t.Helper()
-	for _, sub := range []string{"state", "stats", "script", "persist", "boot", "cmds"} {
+	for _, sub := range []string{"state", "stats", "script", "persist", "entries", "boot", "cmds"} {
 		if err := os.MkdirAll(filepath.Join(fixtureDir, sub), 0o755); err != nil {
 			panic(err)
 		}
@@ -314,6 +378,7 @@ func piFakeBaseConfig(t *testing.T, fixtureDir string, extraEnv ...string) piSpa
 		"PI_FAKE_STATS_DIR=" + filepath.Join(fixtureDir, "stats"),
 		"PI_FAKE_SCRIPT_DIR=" + filepath.Join(fixtureDir, "script"),
 		"PI_FAKE_PERSIST_DIR=" + filepath.Join(fixtureDir, "persist"),
+		"PI_FAKE_ENTRIES_DIR=" + filepath.Join(fixtureDir, "entries"),
 		"PI_FAKE_BOOTLOG_DIR=" + filepath.Join(fixtureDir, "boot"),
 		"PI_FAKE_CMDLOG_DIR=" + filepath.Join(fixtureDir, "cmds"),
 	}, extraEnv...)

@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 )
 
 // --- #1663: near-miss session-id suggestions --------------------------------
@@ -99,7 +99,7 @@ func pluralEdits(n int) string {
 // error). The output keeps the #1667 text style; suggestSessionID
 // (id-only, ids already in hand) remains for the metadata path whose
 // clause is pinned separately.
-func sessionSuggestClause(ctx context.Context, client *opencode.Client, requestedID string) string {
+func sessionSuggestClause(ctx context.Context, client agent.SeamClient, requestedID string) string {
 	sessions, err := client.SessionList(ctx)
 	if err != nil {
 		return ""

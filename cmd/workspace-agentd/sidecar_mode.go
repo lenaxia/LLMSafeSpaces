@@ -223,6 +223,23 @@ func runSidecarCommand(_ []string) int {
 		// harness-keyed newRuntimeBootConfigWriter above (the former
 		// construct-opencode-then-swap-on-pi shape wrote a spurious
 		// agent-config.json on every pi boot — #2167).
+		// #2175: the pi seam arm's busy truth — the same harness-status
+		// store statusz reads (the design-0055 busy authority, polled
+		// over the control socket). Injected at the ONE wiring point;
+		// the seam client reads it per call.
+		setSeamPiBusyStatuses(func() map[string]string {
+			snap, ok := poller.store.snapshot()
+			if !ok || len(snap.Sessions) == 0 {
+				return nil
+			}
+			m := make(map[string]string, len(snap.Sessions))
+			for _, s := range snap.Sessions {
+				if s.ID != "" {
+					m[s.ID] = s.Status
+				}
+			}
+			return m
+		})
 	} else {
 		// Epic 69 US-69.2: the sidecar runs the session-state authority too —
 		// same machinery, boot reseed only (the sidecar is not opencode's

@@ -52,96 +52,50 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// SessionSummary is the typed V1 session-list entry (validated live on
-// 1.18.15). Only the fields the MCP tools consume are modeled; unknown
-// fields pass through ignored.
-type SessionSummary struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Agent   string `json:"agent"`
-	Version string `json:"version"`
-	// Slug is the harness-native adjective-noun name (opencode 1.18.15
-	// emits one per session). Design 0066 treats it as ALIAS-layer
-	// material — never an id; it resolves requests, never persists.
-	Slug  string `json:"slug"`
-	Model *struct {
-		ID         string `json:"id"`
-		ProviderID string `json:"providerID"`
-	} `json:"model"`
-	Time struct {
-		Created int64 `json:"created"`
-		Updated int64 `json:"updated"`
-	} `json:"time"`
-	Tokens *struct {
-		Input     int64 `json:"input"`
-		Output    int64 `json:"output"`
-		Reasoning int64 `json:"reasoning"`
-		Cache     struct {
-			Read  int64 `json:"read"`
-			Write int64 `json:"write"`
-		} `json:"cache"`
-	} `json:"tokens"`
-	Summary *struct {
-		Additions int64 `json:"additions"`
-		Deletions int64 `json:"deletions"`
-		Files     int64 `json:"files"`
-	} `json:"summary"`
-}
+// SessionSummary is the canonical seam type (pkg/agent/seamclient.go)
+// re-exported as an alias: the seam interface's types cannot live in
+// either arm's package, and existing consumers of this package see
+// zero churn.
+type SessionSummary = agent.SessionSummary
 
-// ImageAttachment is one image bound for a message's file part. Data is
-// the raw bytes; the seam renders the data URL the wire requires.
-type ImageAttachment struct {
-	Filename string
-	MIME     string
-	Data     []byte
-}
+// ImageAttachment is the canonical seam type, aliased (see
+// SessionSummary).
+type ImageAttachment = agent.ImageAttachment
 
-// SendResult is the parsed synchronous V1 message response.
-//
-// PartTypes and NonTextExcerpt exist for the no-text failure path
-// (#1598 ask 4): a response whose parts carry no text must be
-// diagnosable from the tool error alone, so the seam preserves every
-// part's type in wire order plus a bounded excerpt of the first
-// non-text part that carried text (reasoning blocks do). They are
-// diagnostics, never success payload — callers may ignore them on the
-// text-bearing path.
-type SendResult struct {
-	MessageID string
-	ModelID   string
-	Text      string
-	// PartTypes lists every response part's type in wire order,
-	// including text parts.
-	PartTypes []string
-	// NonTextExcerpt is a <=nonTextExcerptMaxRunes excerpt of the first
-	// non-text part that carried text ("" when no such part exists).
-	NonTextExcerpt string
+// SendResult is the canonical seam type, aliased (see
+// SessionSummary).
+type SendResult = agent.SendResult
+
+// ModelInfo is the canonical seam type, aliased (see
+// SessionSummary).
+type ModelInfo = agent.ModelInfo
+
+// The opencode arm satisfies the harness seam interface — asserted
+// HERE, at the arm, so signature drift breaks the build at the
+// contained implementation, never at a call site.
+var _ agent.SeamClient = (*Client)(nil)
+
+// ContractSessionList is the seam's lineage-facts read: the raw V1
+// body parsed through the contract translator (the ONLY surface
+// carrying ParentID, translate.go) — the parse lives inside the arm,
+// not at the caller.
+func (c *Client) ContractSessionList(ctx context.Context, workspaceID string) ([]session.Session, error) {
+	raw, err := c.SessionListRaw(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSessionListWire(raw, workspaceID)
 }
 
 // nonTextExcerptMaxRunes bounds SendResult.NonTextExcerpt: enough to
 // recognize what the model emitted instead of text, never enough to
 // leak a full completion into an error string.
 const nonTextExcerptMaxRunes = 256
-
-// ModelInfo is the catalog view of one model (GET /config/providers).
-// ImageInput is only meaningful when ImageInputKnown is true — the
-// catalog entry carried no capabilities signal when it is false, and
-// callers must treat that as UNKNOWN, never as text-only (#1307
-// fail-safe direction: a false "text-only" strips user images from
-// vision-capable models).
-//
-// ImageInput OR-merges two signals: capabilities.input.image (opencode's
-// models.dev catalog merge) and capabilities.attachment (the
-// credential-declared capability — the only truthful signal for
-// custom-endpoint models, where input.image is a synthesized false).
-type ModelInfo struct {
-	ContextLimit    int64
-	ImageInput      bool
-	ImageInputKnown bool
-}
 
 // sessionIDPattern pins what may be interpolated into a seam URL path:
 // the agent's opaque IDs. Anything else (control chars, slashes, "..")
