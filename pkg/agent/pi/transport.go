@@ -342,18 +342,31 @@ type piContextUsage struct {
 }
 
 // piModelObject is the full Model object every model command returns
-// (rpc-commands.md #model-object). Only the fields the platform ModelInfo
-// needs are modeled.
+// (rpc-commands.md #model-object). Only the fields the platform needs
+// are modeled. Cost is optional on the wire (the fixture capture and
+// custom-endpoint models carry it; first-party catalog entries may
+// not) — nil means "no pricing evidence", never "free".
 type piModelObject struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name,omitempty"`
-	API           string   `json:"api,omitempty"`
-	Provider      string   `json:"provider,omitempty"`
-	BaseURL       string   `json:"baseUrl,omitempty"`
-	Reasoning     bool     `json:"reasoning"`
-	Input         []string `json:"input,omitempty"`
-	ContextWindow int64    `json:"contextWindow,omitempty"`
-	MaxTokens     int64    `json:"maxTokens,omitempty"`
+	ID            string       `json:"id"`
+	Name          string       `json:"name,omitempty"`
+	API           string       `json:"api,omitempty"`
+	Provider      string       `json:"provider,omitempty"`
+	BaseURL       string       `json:"baseUrl,omitempty"`
+	Reasoning     bool         `json:"reasoning"`
+	Input         []string     `json:"input,omitempty"`
+	ContextWindow int64        `json:"contextWindow,omitempty"`
+	MaxTokens     int64        `json:"maxTokens,omitempty"`
+	Cost          *piModelCost `json:"cost,omitempty"`
+}
+
+// piModelCost is the model object's pricing block (rpc-commands.md —
+// input/output per-token; the cache legs are pi-only extras the
+// interchange does not carry).
+type piModelCost struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cacheRead,omitempty"`
+	CacheWrite float64 `json:"cacheWrite,omitempty"`
 }
 
 // piModelsData is get_available_models' data.

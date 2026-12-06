@@ -82,20 +82,27 @@ func NewPodTransport(
 
 var _ Transport = (*PodTransport)(nil)
 
-// target resolves the workspace's bridge base URL + password. An
-// empty pod IP is the canonical no-running-pod verdict (the opencode
-// adapter's contract, mirrored).
+// target is one resolved bridge endpoint: base URL + basic-auth
+// password.
 type target struct {
 	baseURL  string
 	password string
 }
 
-func (t *PodTransport) resolve(ctx context.Context, workspaceID string) (target, error) {
+// resolve returns the workspace's bridge base URL + password. An
+// empty pod IP is the canonical no-running-pod verdict (the opencode
+// adapter's contract, mirrored). userID rides through to the pod
+// resolver so an ownership-checking resolver (the API wiring's
+// secretsPodIPResolver — the opencode WorkspaceClient's exact
+// posture) enforces the same contract on this path; the resolverHost
+// the router wiring uses ignores it (namespace-scoped), so production
+// routing is unchanged.
+func (t *PodTransport) resolve(ctx context.Context, userID, workspaceID string) (target, error) {
 	pw, err := t.pw(ctx, workspaceID)
 	if err != nil {
 		return target{}, fmt.Errorf("pi transport: workspace password: %w", err)
 	}
-	ip, err := t.ip.GetWorkspacePodIP(ctx, "", workspaceID)
+	ip, err := t.ip.GetWorkspacePodIP(ctx, userID, workspaceID)
 	if err != nil {
 		return target{}, fmt.Errorf("pi transport: workspace pod: %w", err)
 	}
@@ -165,7 +172,7 @@ func (t *PodTransport) Session(ctx context.Context, userID, workspaceID, session
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +195,7 @@ func (t *PodTransport) CreateSession(ctx context.Context, userID, workspaceID, s
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +206,7 @@ func (t *PodTransport) CreateSession(ctx context.Context, userID, workspaceID, s
 }
 
 func (t *PodTransport) Control(ctx context.Context, userID, workspaceID string) (SessionClient, error) {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +216,7 @@ func (t *PodTransport) Control(ctx context.Context, userID, workspaceID string) 
 }
 
 func (t *PodTransport) ListSessionFiles(ctx context.Context, userID, workspaceID string) ([]SessionFileMeta, error) {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +245,7 @@ func (t *PodTransport) ListSessionFiles(ctx context.Context, userID, workspaceID
 }
 
 func (t *PodTransport) OpenSessionFile(ctx context.Context, userID, workspaceID, sessionID string) (io.ReadCloser, error) {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +265,7 @@ func (t *PodTransport) OpenSessionFile(ctx context.Context, userID, workspaceID,
 }
 
 func (t *PodTransport) RemoveSessionFile(ctx context.Context, userID, workspaceID, sessionID string) error {
-	tgt, err := t.resolve(ctx, workspaceID)
+	tgt, err := t.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return err
 	}
