@@ -68,6 +68,37 @@ release's upgrade (the cadence is ~6–16h; the exact boundary timestamps record
 when the deploy lands). Snapshots: both API pods' /metrics + board_health at window
 start and window end; deltas computed across both replicas.
 
+**Window OPEN — boundaries (recorded 2026-12-06):**
+- START (primary): HelmRelease v684 `lastDeployed` **2026-12-06T18:42:36Z** (chart
+  0.12.27+8463705c5e888, appVersion 0.44.26, configDigest 9bbf597f).
+- Secondary: ops #2947 merge `986ff5a9b` at 18:39:40Z.
+- Window-start snapshot: `snapshots/window-start.txt` @ 18:47:35Z — both fresh
+  post-restart replicas (`5d5ff5b44b` 10.69.1.144 / 10.69.2.212) at zero counters: the
+  clean unclamped full-window baseline (pod-ips.txt refreshed). board_health @ open:
+  `presence_channel {never_published: 1}` (no workspace channel yet), `event_channel
+  {never_folded: true, stale_claims: 1}`, pending_input_by_origin {escalated: 1} (the
+  pre-existing lane-5 attempts-exhausted row — not a wedge).
+- END: the NEXT release's HelmRelease upgrade (or a full release-cycle elapse if no
+  release fires); snapshot + review then.
+
+**Activation state @ 18:58Z (turn-end record):** api tier flipped and verified
+(`LLMSAFESPACES_BOARD_LADDERV3=true` + `BOARD_PRESENCEV2=true` on pod 5d5ff5b44b-85xtv);
+workspace tier NOT yet rolled — all four workspace pods (incl. this session's,
+7eaa3f1b…-9efecd21) still run the v0.44.25 agentd/opencode digests (6c0fe40c…/
+f336a3d6…); no v3 counter series on the api pods yet (expected — no fresh channel
+exists, so the coverage gate holds the consult dark and no presence-driven events have
+fired). Next wake: check the workspace roll (controller's own cadence), then
+`presence_channel.channels[]` populating + `never_published → 0`.
+
+**Pre-registered for M2/M3 triage (the worker-behavior note):** the soak story's own
+claim (this session) is expected to ride the R1 ladder during the window — turn-ends
+between wakes mean lease lapses → nudges → heartbeat responses (no stage transition is
+possible until the review lands, so the no-advance strike budget climbs by design).
+Per the F4 rule + fresh mid_turn presence these must route to `stuck_turn` escalation
+(owner question), NEVER a wedge; any WEDGE verdict on this row during the window is a
+false-wedge candidate for the M2 hard gate and must be triaged against board_events +
+the defers counters. This note is written BEFORE any of those events fire.
+
 ## Post-soak gates (the AC order)
 
 1. Counters/board_health reviewed, three metrics recorded → this dir.
