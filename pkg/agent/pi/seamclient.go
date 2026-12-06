@@ -87,7 +87,7 @@ func WithSeamStatusProvider(fn func() map[string]string) SeamClientOption {
 // bridge's Basic gate checks). The construction is owned by the ONE
 // harness-selection point in cmd/workspace-agentd.
 func NewLoopbackSeamClient(baseURL, password string, opts ...SeamClientOption) *SeamBridgeClient {
-	t := newLoopbackTransport(baseURL, password)
+	t := NewLoopbackTransport(baseURL, password)
 	c := &SeamBridgeClient{
 		a:      NewAdapter(t, nil),
 		t:      t,
@@ -97,6 +97,17 @@ func NewLoopbackSeamClient(baseURL, password string, opts ...SeamClientOption) *
 		opt(c)
 	}
 	return c
+}
+
+// NewLoopbackTransport is the exported loopback Transport for in-pod
+// consumers that need MORE than the SeamClient method set — the
+// agentd-side session-state authority's event pump (per-session SSE
+// subscriptions) and its adapter-backed seams (admission, actions)
+// drive the same bridge surface the API-side PodTransport drives. One
+// construction surface, two in-tree consumers; the loopbackTransport
+// stays unexported so every caller lands here.
+func NewLoopbackTransport(baseURL, password string) Transport {
+	return newLoopbackTransport(baseURL, password)
 }
 
 // loopbackTransport is the in-pod Transport: one fixed bridge target

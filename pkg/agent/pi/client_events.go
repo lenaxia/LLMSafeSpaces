@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
@@ -332,6 +333,62 @@ func (tr *streamTranslator) compactionEnd(ev piEvent, sessionID string, now time
 }
 
 // --- Raw-record decode entry points (agent.Adapter surface) ----------
+
+// EventTranslator is the EXPORTED stateful record→contract-events
+// translator for pod-side consumers that hold a long-lived event feed
+// (#2165: the agentd session-state authority's pump). One translator
+// per process; correlation state is per-session (pi records carry no
+// ids, so the translator mints deterministic pseudo ids and correlates
+// tool_execution_* onto the part the toolcall block minted — the same
+// discipline Stream runs per subscription, lifted to process scope so
+// a pod-wide feed shares one id space per session).
+//
+// Concurrency: safe for concurrent use (per-session translator state
+// under one mutex; the record decode itself is stateless).
+type EventTranslator struct {
+	mu  sync.Mutex
+	trs map[string]*streamTranslator
+}
+
+// NewEventTranslator constructs the process-scope translator.
+func NewEventTranslator() *EventTranslator {
+	return &EventTranslator{trs: map[string]*streamTranslator{}}
+}
+
+// Events translates one raw record for one session. nil means the
+// record carries no client-facing signal (the tolerated non-events —
+// the Stream posture, verbatim).
+func (t *EventTranslator) Events(raw []byte, sessionID string) []session.Event {
+	if len(raw) == 0 {
+		return nil
+	}
+	ev, ok := parseEvent(raw)
+	if !ok {
+		return nil
+	}
+	t.mu.Lock()
+	tr := t.trs[sessionID]
+	if tr == nil {
+		tr = newStreamTranslator()
+		t.trs[sessionID] = tr
+	}
+	t.mu.Unlock()
+	return clientEvents(ev, sessionID, time.Now().UTC(), tr)
+}
+
+// InjectSessionID merges a sessionId into raw record bytes (the
+// transport-side annotation the pump path keys on — the same injection
+// the API-side transport performs; exported for the pod-side event
+// pump #2165). Idempotent: an already-annotated record passes through.
+func InjectSessionID(raw []byte, sessionID string) []byte {
+	return injectSessionID(raw, sessionID)
+}
+
+// RecordSessionID extracts the injected sessionId from one raw record
+// ("" when absent — the authority-side parser's attribution read).
+func RecordSessionID(raw []byte) string {
+	return recordSessionID(raw)
+}
 
 // injectSessionID merges a sessionId into raw record bytes (the
 // transport-side annotation the usagestream path keys on).
