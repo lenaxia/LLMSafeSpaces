@@ -8,35 +8,55 @@ package app
 // the production AssigneeLivenessSource + NudgeSender at the app
 // integration point, read-only over sessionstate.
 //
-// The engine (pkg/board) stays harness-agnostic: it asks four POOR
-// questions per assignee — moved? exists? anything after the sentinel?
-// busy? — and this file is the only place that knows how opencode
-// answers them. Three evidence legs, deliberately composed:
+// POST-0073 LANE 3 (design §2/§11 lane 3, "sensor demotions"): the
+// hub is the ADVISORY-ONLY residue of the three-exhaust-legs source.
+// The engine (pkg/board) stays harness-agnostic — it asks its poor
+// questions per assignee — but the production answers shrank to the
+// ABSOLUTE facts only:
 //
-//   - The 0069 frame stream (FINE-grained): the usagestream singleton
-//     holds one subscription per active pod, and EVERY applied frame —
-//     PART_START tool-part events included, which no other leg sees —
-//     stamps the in-process activity index. THIS is the leg that makes
-//     "a worker mid-command longer than the lease window" observable:
-//     a tool-call START is movement evidence the moment it happens, not
-//     when the command completes.
-//   - session_index (DURABLE): message_count/updated_at deltas survive
-//     stream drops and serve cross-replica; message boundaries only.
-//   - the usagestream gate's derived-busy truth (2026-10-29 busy-gate):
-//     the consult-maintained #1574 answer for "is the turn still
-//     running" — mid-tool-call silence is ALIVE, never a wedge.
+//   - Observed / Exists: the session_index membership read (row
+//     present? deleted_at set?) — absolute state, not a delta; this is
+//     the dead-evidence leg the v3 graph keeps verbatim (§4's
+//     dead-evidence reclaim row) and the honest no-evidence floor for
+//     unindexed sessions.
+//   - Busy: the usagestream gate's derived-busy truth — the busy BELT
+//     input during the soak (the demoted 2026-10-29 busy-gate: the
+//     R4-shaped, loudly-marked, cap-bounded deferral; the post-soak
+//     owner review in lane 4 removes it and the map goes badge+#2047
+//     only). Outside the belt this leg feeds the busy badge and the
+//     #2047 quiet context — advisory surfaces, never a renewal.
 //
-// Both legs are SAME-SOURCE deltas (this process's previous answer) or
-// SAME-ROW counters (the index's own message_count then vs now) — no
-// cross-process timestamp is ever compared. The ordinal wedge query is
-// answered in-frame-order: any frame received after the sentinel's
-// send-mark is at the sentinel's transcript position or later (the
-// stream is seq-ordered and live; a replayed old frame can only err
-// FALSE-ALIVE — the safe direction, never a wrong reclaim of a live
-// worker). The DB leg backs it when no stream was held: message_count
-// above its at-send snapshot means something landed after the nudge.
+// DELETED by this lane (§4's deletion rows — absolute presence
+// replaces deltas, and process-local state is deleted, not
+// suppressed):
 //
-// Honesty mapping (liveness.go's contract):
+//   - the same-source observation CURSORS and the first-observation
+//     baselines (#2100-R2): MovedSinceLastSweep is never answered by
+//     the production source again — the movement delta class (the
+//     #2132 renewal arm) is structurally gone;
+//   - the NUDGE SEND-MARKS (`hub.nudges`, markNudge) and with them the
+//     ordinal answer (EventsAfterNudge / NudgeMarkKnown): the ordinal
+//     question is the v3 store-native anchor (tasks.nudge_reaction_
+//     seq, migration 000063) — every replica and every restart answers
+//     it from the store, and the v2 silence verdict is re-keyed to the
+//     heartbeat floor (reconciler.go decideVictimV2);
+//   - the REBASELINE machinery (#2100-B): there is no baseline to
+//     re-base — the #2128 masking class died with movement-renewal,
+//     and the applyRenewTx fresh-due-mark WHERE-guard stays as the
+//     belt (§4's demote-to-belt row);
+//   - the reaction-class stamp index (framesTool) and the opaque-class
+//     index (framesOpaque): both had the deltas as their only readers.
+//
+// What SURVIVES is the advisory duty (§2): the WORKER-activity
+// wall-clock index (framesWorkerAt) — the #2047 QuietFor clock and the
+// busy-badge distrust guard — and the busyFn leg above. The
+// AssigneeLivenessSource seam itself is unchanged: fake sources may
+// still answer the delta/ordinal fields (the interface contract), and
+// the engine's seam arms stay for them — the PRODUCTION source simply
+// never does (the fake-source pins are the seam's regression suite;
+// the production posture is pinned here).
+//
+// Honesty mapping (liveness.go's contract, unchanged):
 //
 //   - row present, deleted_at NULL    → Observed, Exists
 //   - row present, deleted_at NOT NULL → Observed, dead-evidence (the
@@ -82,43 +102,40 @@ var boardLivenessDegraded expvar.Int
 
 func init() { expvar.Publish("board_liveness_degraded", &boardLivenessDegraded) }
 
-// nudgeMarkTTL bounds how long a sentinel's send-mark stays answerable:
-// lease windows are 45m; a mark older than 2h can anchor no live episode
-// and is evictable state (the hub's maps are process-local and otherwise
-// unbounded).
-const nudgeMarkTTL = 2 * time.Hour
-
-// boardLivenessMaxEntries caps the frame/cursor maps (small entries, but
-// never-growing over process lifetime); over the cap the entries not
-// touched by the current sweep are pruned oldest-first.
+// boardLivenessMaxEntries caps the wall-clock worker index (small
+// entries, but never-growing over process lifetime); over the cap the
+// entries not touched by the current sweep are pruned oldest-first.
 const boardLivenessMaxEntries = 8192
 
-// boardLivenessHub is the shared state of the two adapter halves: the
-// frame-activity index (fed by the usagestream observer), the nudge
-// send-marks (fed by the NudgeSender), and the per-ref observation
-// cursors (the same-source delta baselines). One hub per process; the
-// Service and the Reconciler MUST share it so a nudge sent by either is
-// ordinal-anchored for both.
+// boardLivenessHub is the shared state of the adapter's two surviving
+// surfaces: the worker-activity wall-clock index (fed by the
+// usagestream observer — the #2047 QuietFor clock and the busy-badge
+// distrust guard) and the derived-busy leg (the belt/badge input). One
+// hub per process; the Service and the Reconciler MUST share it so
+// every busy/badge read agrees with every other.
 type boardLivenessHub struct {
 	pool *pgxpool.Pool
 
-	mu      sync.Mutex
-	counter uint64 // monotonic frame stamp; also the send-mark clock
-	// frames stamps the last frame-arrival stamp per key (the RAW
-	// harness id AND the wire phrase both get stamped — #1817: frames
-	// carry the phrase on emission, the raw id internally).
-	frames map[string]uint64
-	// nudges holds the send-mark per nudge id: the frame stamp at send
-	// and the session_index message_count snapshot at send.
-	nudges map[string]boardNudgeMark
-	// cursors holds the previous observation per assignee ref.
-	cursors map[string]boardLiveCursor
+	mu sync.Mutex
+	// framesWorkerAt is the WORKER-class wall-clock index (#2047): the
+	// time of each key's last worker-activity frame (message/part
+	// activity — workerActivityStampsEvidence's allowlist), stamped
+	// under the RAW harness id AND the wire phrase alike (#1817: frames
+	// carry the phrase on emission, the raw id internally). Post-lane-3
+	// this is the hub's ONLY index: the ordinal stamps (the movement
+	// and reaction classes over the global counter) died with the
+	// cursors and nudge marks — their only readers were the delta
+	// comparisons and the ordinal answer, both deleted (§4). QuietFor
+	// answers "how long silent" from here; the busy leg's distrust
+	// guard (busy-with-no-worker-frame-ever is an answer about a
+	// session this replica never observed) reads its membership.
+	framesWorkerAt map[string]time.Time
 
 	// busyFn is the derived-busy leg (the 2026-10-29 busy-gate): the
 	// usagestream consumer's consult-maintained #1574 truth, read per
-	// sweep for the wedge verdict's candidates. nil (unwired) is INERT
-	// — Busy stays false and the ladder runs today's semantics. Read
-	// under mu (set once at wiring, before the first sweep).
+	// sweep for the belt and per poll for the badge. nil (unwired) is
+	// INERT — Busy stays false and the ladder runs today's semantics.
+	// Read under mu (set once at wiring, before the first sweep).
 	busyFn boardBusySource
 }
 
@@ -136,135 +153,82 @@ func (h *boardLivenessHub) SetBusySource(fn boardBusySource) {
 	h.mu.Unlock()
 }
 
-// boardNudgeMark anchors one sentinel's ordinal position.
-type boardNudgeMark struct {
-	frameStamp uint64
-	dbCount    int64     // message_count at send; -1 = the row was unreadable
-	markedAt   time.Time // eviction clock (nudgeMarkTTL)
-}
-
-// boardLiveCursor is the same-source delta baseline for one ref.
-type boardLiveCursor struct {
-	frameStamp uint64
-	dbCount    int64 // message_count at the previous observation; -1 absent
-}
-
 func newBoardLivenessHub(pool *pgxpool.Pool) *boardLivenessHub {
 	return &boardLivenessHub{
-		pool:    pool,
-		frames:  map[string]uint64{},
-		nudges:  map[string]boardNudgeMark{},
-		cursors: map[string]boardLiveCursor{},
+		pool:           pool,
+		framesWorkerAt: map[string]time.Time{},
 	}
 }
 
-// ObserveFrame is the usagestream OnFrame observer: one stamp per
-// applied frame, under both identity keys the frame carries. Cheap by
-// contract (a map write under one mutex); it must never block or panic
-// the fold goroutine.
+// workerActivityStampsEvidence is the #2040 movement allowlist — the
+// single definition of "worker activity" on this surface: message and
+// part activity are what a productive worker emits. Everything else
+// (session-status settles, reseed publications, lease-state
+// transitions, input materializations, errors, and any unknown future
+// type) stamps nothing post-lane-3 — the opaque ordinal class died
+// with the movement delta (its only readers), and QuietFor's clock is
+// worker-activity-only by its own definition (#2047: "how long has
+// this worker been silent", never "how long since a settle").
+func workerActivityStampsEvidence(evt *abiv1.Event) bool {
+	switch evt.GetType() {
+	case abiv1.EventType_EVENT_TYPE_MESSAGE_START,
+		abiv1.EventType_EVENT_TYPE_MESSAGE_END,
+		abiv1.EventType_EVENT_TYPE_PART_START,
+		abiv1.EventType_EVENT_TYPE_PART_DELTA,
+		abiv1.EventType_EVENT_TYPE_PART_END:
+		return true
+	default:
+		return false
+	}
+}
+
+// ObserveFrame is the usagestream OnFrame observer: one wall-clock
+// stamp per applied WORKER-activity frame, under both identity keys
+// the frame carries. Cheap by contract (a map write under one mutex);
+// it must never block or panic the fold goroutine.
 func (h *boardLivenessHub) ObserveFrame(_ string, evt *abiv1.Event) {
-	if evt == nil {
+	if evt == nil || !workerActivityStampsEvidence(evt) {
 		return
 	}
 	h.mu.Lock()
-	h.counter++
-	stamp := h.counter
+	now := time.Now()
 	for _, key := range [...]string{evt.GetInternalSessionId(), evt.GetSessionId()} {
 		if key != "" {
-			h.frames[key] = stamp
+			h.framesWorkerAt[key] = now
 		}
 	}
 	h.mu.Unlock()
 }
 
-// pruneLocked evicts expired nudge send-marks (nudgeMarkTTL) and, over
-// boardLivenessMaxEntries, prunes the oldest frame/cursor entries — the
-// hub's maps are process-local and otherwise unbounded (the review's
-// slow-leak finding). Caller holds h.mu.
+// pruneLocked evicts, over boardLivenessMaxEntries, the oldest
+// worker-index entries — the hub's map is process-local and otherwise
+// unbounded. Caller holds h.mu.
 func (h *boardLivenessHub) pruneLocked() {
-	if len(h.nudges) > 0 {
-		for id, m := range h.nudges {
-			if time.Since(m.markedAt) > nudgeMarkTTL {
-				delete(h.nudges, id)
-			}
-		}
-	}
-	if len(h.frames) <= boardLivenessMaxEntries && len(h.cursors) <= boardLivenessMaxEntries {
+	if len(h.framesWorkerAt) <= boardLivenessMaxEntries {
 		return
 	}
-	// Over the cap: drop the quarter of each map with the smallest
-	// stamps (the least-recently-answered refs). A dropped frame stamp
-	// can only cost one gratuitous renewal (the safe direction); a
-	// dropped cursor re-baselines on the next observation.
 	type kv struct {
 		k string
-		v uint64
+		v time.Time
 	}
-	pruneUint := func(m map[string]uint64) {
-		if len(m) <= boardLivenessMaxEntries {
-			return
-		}
-		entries := make([]kv, 0, len(m))
-		for k, v := range m {
-			entries = append(entries, kv{k, v})
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].v < entries[j].v })
-		for _, e := range entries[:len(entries)/4] {
-			delete(m, e.k)
-		}
+	entries := make([]kv, 0, len(h.framesWorkerAt))
+	for k, v := range h.framesWorkerAt {
+		entries = append(entries, kv{k, v})
 	}
-	pruneUint(h.frames)
-	if len(h.cursors) > boardLivenessMaxEntries {
-		entries := make([]kv, 0, len(h.cursors))
-		for k, c := range h.cursors {
-			entries = append(entries, kv{k, c.frameStamp})
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].v < entries[j].v })
-		for _, e := range entries[:len(entries)/4] {
-			delete(h.cursors, e.k)
-		}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].v.Before(entries[j].v) })
+	for _, e := range entries[:len(entries)/4] {
+		delete(h.framesWorkerAt, e.k)
 	}
-}
-
-// frameStampLocked-ish helpers keep the observe path under one lock
-// hold (see ObserveAssignees).
-
-// markNudge records a sentinel's send-mark: the current frame stamp and
-// the assignee's session_index message_count snapshot. Called BEFORE
-// delivery — a mark that precedes its sentinel can only err false-alive.
-func (h *boardLivenessHub) markNudge(ctx context.Context, nudgeID, ref string) {
-	h.mu.Lock()
-	h.counter++
-	mark := boardNudgeMark{frameStamp: h.counter, dbCount: -1, markedAt: time.Now()}
-	h.mu.Unlock()
-	if h.pool != nil {
-		var count int64
-		err := h.pool.QueryRow(ctx,
-			`SELECT message_count FROM session_index WHERE session_id=$1`, ref).Scan(&count)
-		if err == nil {
-			mark.dbCount = count
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			// The unreadable snapshot still anchors the frame leg; the
-			// DB leg of the ordinal answer sits this episode out.
-			slog.WarnContext(ctx, "board: lease nudge could not snapshot message_count (frame leg only)",
-				"session", ref, "err", err.Error())
-		}
-	}
-	h.mu.Lock()
-	h.nudges[nudgeID] = mark
-	h.mu.Unlock()
 }
 
 // sessionIndexRow is one resolved assignee's durable evidence.
 type sessionIndexRow struct {
-	ref          string // the engine's ref (as passed)
-	nudgeID      string // the engine's live nudge anchor ("" = skip)
-	rawID        string // session_index.session_id
-	phrase       string // session_index.short_id ("" when unset)
-	workspaceID  string // session_index.workspace_id (the busy leg's gate scope)
-	messageCount int64
-	deleted      bool
-	present      bool
+	ref         string // the engine's ref (as passed)
+	rawID       string // session_index.session_id
+	phrase      string // session_index.short_id ("" when unset)
+	workspaceID string // session_index.workspace_id (the busy leg's gate scope)
+	deleted     bool
+	present     bool
 }
 
 // resolveRefs batch-resolves the sweep's refs against session_index.
@@ -293,7 +257,7 @@ func (h *boardLivenessHub) resolveRefs(ctx context.Context, refs []board.Assigne
 		for rows.Next() {
 			var r sessionIndexRow
 			var deleted *time.Time
-			if err := rows.Scan(&r.rawID, &r.workspaceID, &r.phrase, &r.messageCount, &deleted); err != nil {
+			if err := rows.Scan(&r.rawID, &r.workspaceID, &r.phrase, &deleted); err != nil {
 				return err
 			}
 			r.present = true
@@ -304,7 +268,7 @@ func (h *boardLivenessHub) resolveRefs(ctx context.Context, refs []board.Assigne
 	}
 	if len(raw) > 0 {
 		rows, err := h.pool.Query(ctx,
-			`SELECT session_id, workspace_id, coalesce(short_id,''), message_count, deleted_at
+			`SELECT session_id, workspace_id, coalesce(short_id,''), deleted_at
 			 FROM session_index WHERE session_id = ANY($1)`, raw)
 		if err != nil {
 			return nil, err
@@ -315,7 +279,7 @@ func (h *boardLivenessHub) resolveRefs(ctx context.Context, refs []board.Assigne
 	}
 	if len(phrases) > 0 {
 		rows, err := h.pool.Query(ctx,
-			`SELECT session_id, workspace_id, coalesce(short_id,''), message_count, deleted_at
+			`SELECT session_id, workspace_id, coalesce(short_id,''), deleted_at
 			 FROM session_index WHERE lower(short_id) = ANY($1)`, phrases)
 		if err != nil {
 			return nil, err
@@ -331,22 +295,32 @@ func (h *boardLivenessHub) resolveRefs(ctx context.Context, refs []board.Assigne
 			row, ok = byPhrase[shortid.Normalize(ref.SessionID)]
 		}
 		if !ok {
-			out = append(out, sessionIndexRow{ref: ref.SessionID, nudgeID: ref.NudgeID})
+			out = append(out, sessionIndexRow{ref: ref.SessionID})
 			continue
 		}
 		row.ref = ref.SessionID
-		row.nudgeID = ref.NudgeID
 		out = append(out, row)
 	}
 	return out, nil
 }
 
 // ObserveAssignees implements board.AssigneeLivenessSource: one batched
-// session_index read + the in-process frame index, composed into the
-// three facts per ref. Failure of the DB leg answers EVERY ref
-// no-evidence (never death) and logs loud — the per-sweep degradation
-// is exactly the Nil contract, and the next sweep retries one cheap
-// query (no circuit-breaker state to strand).
+// session_index read composed into the ABSOLUTE facts per ref —
+// Observed/Exists (membership + dead-evidence) and Busy (the demoted
+// 2026-10-29 busy-gate, the soak belt's input; the badge's otherwise).
+// The DELTA facts (MovedSinceLastSweep, MovedOpaque) and the ORDINAL
+// facts (EventsAfterNudge, NudgeMarkKnown) are NEVER answered by this
+// production source — 0073 lane 3's demotion (§2/§4): no advisory
+// sensor may move lease_expires_at, arm a sentinel, or defer a wedge
+// alone, so the source stopped producing renewal-shaped answers
+// entirely (the movement-delta class — the #2132 renewal arm — and
+// the process-local ordinal marks are deleted, not suppressed; the
+// seam fields stay for sources that answer them honestly, and the
+// engine's seam arms are pinned by the fake-source suite). Failure of
+// the DB leg answers EVERY ref no-evidence (never death) and logs
+// loud — the per-sweep degradation is exactly the Nil contract, and
+// the next sweep retries one cheap query (no circuit-breaker state to
+// strand).
 func (h *boardLivenessHub) ObserveAssignees(sweepCtx context.Context, sess board.SessionObservations) board.SessionObservationResults {
 	ctx, cancel := context.WithTimeout(sweepCtx, boardObserveBudget)
 	defer cancel()
@@ -378,70 +352,33 @@ func (h *boardLivenessHub) ObserveAssignees(sweepCtx context.Context, sess board
 		ref := row.ref
 		if !row.present {
 			// Unindexed: no-evidence (the index lags; absence is not
-			// death). The cursor stays untouched — a later indexing
-			// starts a clean baseline.
+			// death).
 			out[ref] = board.AssigneeObservation{Observed: false}
 			continue
 		}
 		obs := board.AssigneeObservation{Observed: true, Exists: !row.deleted}
-
-		// The frame stamp: whichever identity key moved latest.
-		stamp := h.frames[row.rawID]
-		if p := h.frames[row.phrase]; p > stamp {
-			stamp = p
-		}
-		cur := h.cursors[ref]
-		if _, hadCursor := h.cursors[ref]; !hadCursor {
-			// First observation of this ref: the DB leg establishes its
-			// baseline NOW (a message_count days old is not this
-			// episode's movement — it asserts itself from the next
-			// sweep on), while the frame leg deliberately baselines at
-			// zero: any stamp this process ever saw for the session is
-			// post-spawn activity, and one possibly-gratuitous renewal
-			// for a long-quiet session is the safe direction (the busy
-			// worker — the live incident — renews on first sight
-			// instead of eating a nudge; a corpse loses one window to
-			// detection, never the reverse).
-			cur.dbCount = row.messageCount
-		}
-		if !row.deleted &&
-			(stamp > cur.frameStamp || row.messageCount > cur.dbCount) {
-			obs.MovedSinceLastSweep = true
-		}
-		// The ordinal wedge arm: only the engine knows the live nudge
-		// id; answer positionally when we hold its send-mark. NO mark
-		// (another replica sent the sentinel; a restart; an eviction)
-		// is NOT silence — NudgeMarkKnown stays false and the engine
-		// re-nudges instead of wedging on an unmeasured answer.
-		if row.nudgeID != "" {
-			if mark, ok := h.nudges[row.nudgeID]; ok {
-				obs.NudgeMarkKnown = true
-				after := stamp > mark.frameStamp
-				if !after && mark.dbCount >= 0 && row.messageCount > mark.dbCount {
-					after = true // the DB leg: something landed after the send
-				}
-				obs.EventsAfterNudge = after
-			}
-		}
-		// The busy-gate leg (2026-10-29 live-fire): the consumer's
-		// derived-busy truth says the turn is still RUNNING — the
-		// worker is inside a tool call (however silent) and the engine
-		// must not wedge it. Honored only when this process has SEEN a
-		// frame for the session (stamp>0): the event that flips a
-		// session busy (a PART_START consult) also stamps this index,
-		// so busy-with-no-frame-ever is an answer about a session this
+		// The busy leg (the demoted 2026-10-29 busy-gate — the BELT
+		// input during the soak, the badge's truth otherwise): the
+		// consumer's derived-busy truth says the turn is still RUNNING.
+		// Honored only when this process has SEEN a worker frame for
+		// the session (framesWorkerAt membership): the event that flips
+		// a session busy (a PART_START consult) is worker activity, so
+		// busy-with-no-frame-ever is an answer about a session this
 		// replica never observed — distrust it (the safe direction is
-		// today's semantics, never a wrong verdict). Residual
-		// staleness (a stream dropped mid-turn, gate map holding a
-		// stale-true) is bounded by the gate's own lifecycle: reconnect
-		// re-seeds derived from the authority snapshot, and a dropped
-		// gate takes the map with it.
-		if !row.deleted && h.busyFn != nil && stamp > 0 {
-			if busy, known := h.busyFn(row.workspaceID, row.rawID); known && busy {
-				obs.Busy = true
+		// today's semantics, never a wrong verdict). The belt's own
+		// bounds (the busy cap, the published-row veto, the loud
+		// busy_belt audit) are engine-side; this leg only answers.
+		if !row.deleted && h.busyFn != nil {
+			if _, seen := h.framesWorkerAt[row.rawID]; seen {
+				if busy, known := h.busyFn(row.workspaceID, row.rawID); known && busy {
+					obs.Busy = true
+				}
+			} else if _, seenPhrase := h.framesWorkerAt[row.phrase]; seenPhrase {
+				if busy, known := h.busyFn(row.workspaceID, row.rawID); known && busy {
+					obs.Busy = true
+				}
 			}
 		}
-		h.cursors[ref] = boardLiveCursor{frameStamp: stamp, dbCount: row.messageCount}
 		out[ref] = obs
 	}
 	return out
@@ -459,22 +396,36 @@ type leaseNudgeSentinel struct {
 	Expects string `json:"expects"`
 }
 
+// agentMessageSentinelLine renders the lsp:agent-message-v1 marker line
+// carrying payload — THE one sentinel composer (#2046: single-owned
+// message format; leaseNudgeText and the directive texts are its two
+// callers). Byte shape: prefix + one-line JSON + suffix + newline; the
+// JSON encoding keeps any payload single-line. These payloads are plain
+// structs — marshal cannot fail, and on impossible failure the line
+// degrades to an empty prefix (prose stays deliverable, parsers see
+// plain text — the format's documented fallback).
+func agentMessageSentinelLine(payload any) string {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return "<!-- lsp:agent-message-v1 " + string(b) + " -->\n"
+}
+
 // leaseNudgeText composes the sentinel message: the v1 marker line
 // carrying the ordinal anchor, then the surgical prose — the FULL
 // nudge contract (item 6 amendment, owner ruling 2026-10-28: respond
 // via board_heartbeat FIRST, then continue / advance / declare
 // failure; NEVER a restart).
 func leaseNudgeText(shortID string, p board.NudgePayload) string {
-	payload, _ := json.Marshal(leaseNudgeSentinel{
+	text := agentMessageSentinelLine(leaseNudgeSentinel{
 		Mode:    "lease-nudge",
 		TaskID:  shortID,
 		NudgeID: p.NudgeID,
 		Expects: "respond|advance|fail",
 	})
 	var b strings.Builder
-	b.WriteString("<!-- lsp:agent-message-v1 ")
-	b.Write(payload)
-	b.WriteString(" -->\n")
+	b.WriteString(text)
 	fmt.Fprintf(&b, "BOARD LEASE NUDGE: your claim on task %s has gone quiet. "+
 		"First RESPOND (call board_heartbeat once, with your claimToken) to confirm you are active — "+
 		"respond before running any long command so the wedge clock clears. "+
@@ -485,27 +436,31 @@ func leaseNudgeText(shortID string, p board.NudgePayload) string {
 }
 
 // newBoardNudger builds the production NudgeSender: resolve the task's
-// scope, mark the sentinel's ordinal anchor (BEFORE delivery — a mark
-// racing its sentinel can only err false-alive), then deliver — over
-// the WORKSPACE EVENT BUS first when armed (design 0072 S4 §9.3:
-// agentd's lease consumer group is the delivery leg; a failed or
-// unarmed bus falls back to the V1 route verbatim), and over the V1
-// route with the bounce seam's fast-fail window so a DEAD session's
-// 4xx returns synchronously (the engine falls to the wall-clock arm
-// this sweep instead of waiting out a nudge no one will ever see).
-func newBoardNudger(scope boardScopeResolver, sender boardV1Sender, hub *boardLivenessHub, bus *boardLeaseEventbus) board.NudgeSender {
+// scope, then deliver — over the WORKSPACE EVENT BUS first when armed
+// (design 0072 S4 §9.3: agentd's lease consumer group is the delivery
+// leg; a failed or unarmed bus falls back to the V1 route verbatim),
+// and over the V1 route with the bounce seam's fast-fail window so a
+// DEAD session's 4xx returns synchronously (the engine falls to the
+// wall-clock arm this sweep instead of waiting out a nudge no one will
+// ever see). Post-0073-lane-3 there is NO process-local send-mark: the
+// ordinal anchor is the STORE-NATIVE stamp (stampLadderNudgeTx reads
+// the assignee's presence reaction_seq in the stamp's own short
+// transaction — before the slot write, long before delivery; the
+// markNudge doctrine survives at the store, where every replica and
+// every restart can answer it).
+func newBoardNudger(scope boardScopeResolver, sender boardV1Sender, bus *boardLeaseEventbus) board.NudgeSender {
 	return func(ctx context.Context, sessionID string, p board.NudgePayload) error {
 		userID, workspaceID, err := scope(ctx, p.TaskID)
 		if err != nil {
 			return fmt.Errorf("board: lease nudge scope: %w", err)
 		}
-		hub.markNudge(ctx, p.NudgeID, sessionID)
 		// The bus leg: publish nudged onto the workspace stream — the
 		// consumer group composes and delivers the sentinel (at-least-
 		// once; a redelivered sentinel is a benign duplicate, the
-		// ordinal anchor latest-only). A publish failure falls back to
-		// the v1 direct send BELOW, never a phantom nudge: the engine's
-		// undecidable-delivery contract keys on this return.
+		// store-native ordinal anchor latest-only). A publish failure
+		// falls back to the v1 direct send BELOW, never a phantom
+		// nudge: the engine's undecidable-delivery contract keys on
+		// this return.
 		if bus != nil {
 			if pubErr := bus.publish(ctx, workspaceID, eventbus.LeaseNudgeTopic(p.TaskID),
 				eventbus.LeaseNudgePayload(p.TaskID, p.TaskShortID, p.NudgeID, sessionID)); pubErr == nil {

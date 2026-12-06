@@ -310,12 +310,29 @@ type WorkerSpawner func(ctx context.Context, claim *Claim) (sessionID string, er
 // interrupt seam in production; no-op by default.
 type WorkerAborter func(ctx context.Context, taskID, assigneeSession string) error
 
-// WorkerMessenger delivers a pause/resume DIRECTIVE to an in-flight
-// worker's session (#1747 pause-must-pause): it lands at the current
-// turn's boundary (finish the thought, then stop) — NOT an abort. Rides
-// the orchestrator↔worker message machinery in production; no-op by
-// default.
-type WorkerMessenger func(ctx context.Context, sessionID, directive, taskShortID string) error
+// Directive is one structured worker directive (#2046): the kind (the
+// DirectiveHalt/DirectiveResume/DirectiveDeposed vocabulary), the task
+// it addresses, and the audit id that keys its delivery event. The
+// audit id is minted per delivery by the cascade — the same id rides
+// the sentinel in the composed message and the "directive" board_event,
+// making every delivered directive attributable end to end.
+type Directive struct {
+	Kind        string
+	TaskShortID string
+	AuditID     string
+}
+
+// WorkerMessenger delivers a pause/resume/deposed DIRECTIVE to a
+// worker's session (#1747 pause-must-pause, #2046 discipline): it lands
+// at the current turn's boundary (finish the thought, then stop) — NOT
+// an abort. Rides the orchestrator↔worker message machinery in
+// production; no-op by default. The return value is the DELIVERY
+// OUTCOME the cascade audits: nil = dispatched (detached delivery
+// accepted; a busy target queues server-side at its turn boundary), an
+// error = a failure observed inside the seam's fast-fail window (scope
+// miss, unresolvable session, dead-target 4xx) — best-effort only, the
+// caller WARNs and audits, never fails the pause/resume.
+type WorkerMessenger func(ctx context.Context, sessionID string, d Directive) error
 
 // BounceRedispatcher delivers the #1959 bounce re-dispatch turn to the
 // ORIGINAL implementer's EXISTING session (the owner ruling's
@@ -341,15 +358,22 @@ type PRDriftSource interface {
 	GetPullRequest(ctx context.Context, prNumber int) (PRState, error)
 }
 
-// PendingInputState is the sessionstate pending-input projection's answer
-// for one worker session (unanswered question/permission).
+// PendingInputState is the pending-input truth's answer for one worker
+// session (unanswered question/permission). The per-kind counts compose
+// the staged row's wait_reason (#2127: the operator reading
+// board_health's waiting section knows WHAT the worker is blocked on).
 type PendingInputState struct {
-	HasPendingInput bool
+	HasPendingInput    bool
+	PendingPermissions int
+	PendingQuestions   int
 }
 
-// PendingInputSource reads the pending-input projection for worker sessions
-// (worker-origin auto-stage + resolution resume, §4.4). Nil disables the
-// coupling (dark-run until Lane 3 wires the internal seam).
+// PendingInputSource reads the pending-input truth for one worker
+// session, scoped to the row's workspace (the project's target — the
+// pod that holds the session; the production source resolves its
+// endpoint from this). Worker-origin auto-stage + resolution resume,
+// §4.4; #2127 wires it in production (the harness's live ask registry
+// through the adapter). Nil disables the coupling (dark-run).
 type PendingInputSource interface {
-	PendingInput(ctx context.Context, assigneeSession string) (PendingInputState, error)
+	PendingInput(ctx context.Context, workspaceID, assigneeSession string) (PendingInputState, error)
 }

@@ -19,6 +19,8 @@ package app
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
@@ -122,4 +124,103 @@ func seedBuiltinReviewerRole(ctx context.Context, store boardRoleStore) error {
 		IsDefault:   false,
 	}, configJSON)
 	return err
+}
+
+// seedBuiltinWrapUpReviewerRole seeds the built-in `wrapup-reviewer`
+// platform agent role (epic wrap-up review, low-level design §6) — the
+// JUDGMENT-half charter as its system prompt
+// (board.DefaultWrapUpReviewerRoleSystemPrompt: the holistic
+// aggregate-diff read; the ENGINE owns procedure, so the prompt
+// deliberately carries none of it). This is the role the wrapUpReviewer
+// config key defaults to (board.DefaultWrapUpReviewerPersona's slug
+// reference): with it seeded, the default resolves deterministically
+// and every wrap-up reviewer runs on it; an owner overriding the
+// reviewer points wrapUpReviewer at their own role instead (user or
+// project tier — never per-epic). Idempotent beside the reviewer seed:
+// an existing PLATFORM-scope role with the slug makes the seed a no-op
+// (the list is platform scope only — an org-scoped namesake does NOT
+// suppress the seed, the reviewer seed's same discipline).
+func seedBuiltinWrapUpReviewerRole(ctx context.Context, store boardRoleStore) error {
+	roles, err := store.ListAgentRoles(ctx, "platform", "")
+	if err != nil {
+		return err
+	}
+	for _, r := range roles {
+		if r != nil && r.Slug == board.DefaultWrapUpReviewerRoleSlug {
+			return nil // already present — the seed is idempotent
+		}
+	}
+	system := board.DefaultWrapUpReviewerRoleSystemPrompt
+	configJSON, err := types.MarshalRoleConfig(&types.RoleConfig{
+		Version: types.RoleConfigVersion,
+		System:  &system,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = store.CreateAgentRole(ctx, &types.AgentRole{
+		Scope:       "platform",
+		Name:        "Wrap-up reviewer",
+		Slug:        board.DefaultWrapUpReviewerRoleSlug,
+		Description: "Built-in wrap-up reviewer — the holistic aggregate-diff judgment charter for epic wrap-up reviews as its system prompt. Seeded by the platform; point the board wrapUpReviewer config key here or at your own role.",
+		IsDefault:   false,
+	}, configJSON)
+	return err
+}
+
+// seedBuiltinBoardRoles seeds the shipped stage-persona vocabulary
+// (2026-11-13 owner ask): the six board.BuiltinBoardRoles —
+// implementer/reviewer pairs for coding, data analysis, and writing —
+// so a board author can reference stagePersonas roles before authoring
+// any of their own. The names carry the stage-intent convention
+// ("implementer: coding" / "reviewer: coding" …); the naming is the
+// ONLY stage signal — deliberately NO stage enforcement exists (the
+// owner's explicit non-goal: any role may sit in any stage).
+//
+// Idempotent PER ROLE: one platform-scope list, then a create only for
+// slugs the list lacks (re-starts and re-seeds never duplicate, and an
+// owner-edited platform namesake is left untouched). Like the reviewer
+// seed, the list is platform scope only — org-scoped namesakes never
+// suppress a platform seed. Best-effort at the caller (app.go): a
+// transient DB outage warns and retries at the next boot.
+func seedBuiltinBoardRoles(ctx context.Context, store boardRoleStore) error {
+	roles, err := store.ListAgentRoles(ctx, "platform", "")
+	if err != nil {
+		return err
+	}
+	present := make(map[string]bool, len(roles))
+	for _, r := range roles {
+		if r != nil {
+			present[r.Slug] = true
+		}
+	}
+	seeded := make([]string, 0, len(board.BuiltinBoardRoles()))
+	for _, def := range board.BuiltinBoardRoles() {
+		if present[def.Slug] {
+			continue // already present — this role's seed is a no-op
+		}
+		system := def.SystemPrompt
+		configJSON, err := types.MarshalRoleConfig(&types.RoleConfig{
+			Version: types.RoleConfigVersion,
+			System:  &system,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := store.CreateAgentRole(ctx, &types.AgentRole{
+			Scope:       "platform",
+			Name:        def.Name,
+			Slug:        def.Slug,
+			Description: def.Description,
+			IsDefault:   false,
+		}, configJSON); err != nil {
+			return err
+		}
+		seeded = append(seeded, def.Slug)
+	}
+	if len(seeded) > 0 {
+		slog.InfoContext(ctx, "board: built-in stage-persona roles seeded",
+			"slugs", strings.Join(seeded, ", "))
+	}
+	return nil
 }

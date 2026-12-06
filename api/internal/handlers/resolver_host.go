@@ -11,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 )
 
@@ -96,6 +98,42 @@ func (r *ResolverHost) GetPassword(ctx context.Context, workspaceID string) (str
 
 	r.State().SetCachedPassword(ctx, workspaceID, pw)
 	return pw, nil
+}
+
+// GetWorkspaceHarness resolves the workspace's harness selection
+// (spec.harness, S5 harness-selection plumbing) for the agent
+// HarnessRouter's per-workspace dispatch — the #2168 lookup contract:
+//
+//   - a BOUND row returns the bound harness;
+//   - a BORN-UNBOUND row (the AnnotationHarnessUnbound marker, bind
+//     pending) returns "" — the router dispatches the default harness
+//     but never caches the answer, so the bind-at-first-session
+//     transition (""→value, the one write) is never masked by a stale
+//     TTL entry;
+//   - a legacy marker-less empty-harness row (a pre-S5 object) returns
+//     opencode — the CRD default applied at the read seam, bound by
+//     convention and cacheable.
+//
+// The marker discrimination mirrors the service tier's
+// effectiveBoundHarness (harness_binding.go — the bind-once vocabulary
+// of the 2026-11-16 owner ruling); the router owns what each answer
+// means for dispatch and caching.
+func (r *ResolverHost) GetWorkspaceHarness(ctx context.Context, workspaceID string) (agent.AgentType, error) {
+	v1Client, err := r.k8sClient.LlmsafespacesV1()
+	if err != nil {
+		return "", fmt.Errorf("get K8s client: %w", err)
+	}
+	ws, err := v1Client.Workspaces(r.namespace).Get(ctx, workspaceID, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("get workspace %s: %w", workspaceID, err)
+	}
+	if ws.Spec.Harness == "" {
+		if ws.Annotations[v1.AnnotationHarnessUnbound] == "true" {
+			return "", nil
+		}
+		return agent.AgentTypeOpenCode, nil
+	}
+	return agent.AgentType(ws.Spec.Harness), nil
 }
 
 // GetWorkspacePodIP resolves the workspace's pod IP from the K8s CRD

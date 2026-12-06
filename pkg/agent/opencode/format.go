@@ -43,6 +43,28 @@ import (
 // — opencode treats an empty config differently and a "no-op write of
 // an empty config" is a bug).
 func FormatOpenCodeConfig(providers []secrets.LLMProviderData) ([]byte, error) {
+	return formatConfig(providers)
+}
+
+// AuthStoreDelivered reports whether p is an auth-store-delivered (zen)
+// credential — the #1300 skip rule: kind:"opencode" credentials carry
+// no model list and no baseURL, and their opencode delivery path is the
+// auth-store merge (per #1296), not the provider map. Rendering them
+// would contribute {"options":{"apiKey":…}} blocks of zero value.
+//
+// The rule is opencode-ARM knowledge (the pi writer, whose first-party
+// key delivery runs through the provider entries, deliberately does
+// NOT apply it) and is resolved at the platform's one harness
+// selection point — never inside another arm's writer (#2193).
+//
+// NOT first-party keys without an allowlist (anthropic/openai/… with
+// Models empty): those blocks are the config-side key delivery that
+// opencode's catalog merges with built-in models.
+func AuthStoreDelivered(p secrets.LLMProviderData) bool {
+	return p.Kind == "opencode" && len(p.Models) == 0
+}
+
+func formatConfig(providers []secrets.LLMProviderData) ([]byte, error) {
 	if len(providers) == 0 {
 		return nil, fmt.Errorf("FormatOpenCodeConfig: no providers to render")
 	}
@@ -53,16 +75,9 @@ func FormatOpenCodeConfig(providers []secrets.LLMProviderData) ([]byte, error) {
 	}
 
 	for _, p := range providers {
-		// #1300 fix-design 2(a): kind:"opencode" (zen) credentials carry
-		// no model list and no baseURL — they would render
-		// {"options":{"apiKey":…}} blocks that contribute nothing (their
-		// delivery path is the auth-store merge, per #1296). opencode
-		// admits such blocks, but they widen the config the V2 ingest
-		// must tolerate for zero value. Skip exactly that shape —
-		// NOT first-party keys without an allowlist (anthropic/openai/
-		// … with Models empty): those blocks are the config-side key
-		// delivery that opencode's catalog merges with built-in models.
-		if p.Kind == "opencode" && len(p.Models) == 0 {
+		// #1300 fix-design 2(a): skip the auth-store-delivered zen
+		// credentials — see AuthStoreDelivered.
+		if AuthStoreDelivered(p) {
 			continue
 		}
 

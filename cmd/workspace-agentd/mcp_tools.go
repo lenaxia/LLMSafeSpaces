@@ -26,6 +26,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/session/agentmessage"
@@ -52,11 +53,9 @@ const (
 // mcpWorkspaceRenameTimeout bounds the platform API call.
 const mcpWorkspaceRenameTimeout = 15 * time.Second
 
-// seamClientWithPassword is seamClient for tests and callers carrying
-// the credential explicitly.
-func seamClientWithPassword(password string) *opencode.Client {
-	return opencode.NewLoopbackClient(getAgentAddr(), password)
-}
+// seamClientWithPassword — the ONE harness-keyed seam-client
+// construction point — lives in seam_client.go (the AgentConfigWriter
+// ruling applied to the client seam; grep-pinned there).
 
 // --- rename_session -------------------------------------------------------
 
@@ -430,7 +429,7 @@ func bareModelRefError(ctx context.Context, password, model string) error {
 // absent from a REACHABLE, non-empty catalog, naming what IS available
 // so the failure is self-correcting. Nil return = proceed, including
 // on every catalog problem (fail-open; see mcpCallWithModel).
-func verifyModelInCatalog(ctx context.Context, client *opencode.Client, providerID, modelID string) error {
+func verifyModelInCatalog(ctx context.Context, client agent.SeamClient, providerID, modelID string) error {
 	models, err := client.AvailableModels(ctx)
 	if err != nil || len(models) == 0 {
 		return nil
@@ -999,7 +998,7 @@ func resolveCallerSession(ctx context.Context, password, injectedSession string)
 		if busy, err := client.GetSessionStatuses(ctx); err == nil {
 			var busyIDs []string
 			for id, st := range busy {
-				if st == "busy" || st == "retry" {
+				if sessionStatusSaysBusy(st) {
 					busyIDs = append(busyIDs, id)
 				}
 			}
@@ -1494,8 +1493,12 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			IDDeprecated: mIDDegraded,
 			Title:        s.Title,
 			Agent:        s.Agent,
-			Busy:         busy[s.ID] == "busy" || busy[s.ID] == "retry",
-			Archived:     archivedSet[s.ID],
+			// The lane-6 table (session_status_vocab.go): the ONE
+			// raw-status busy vocabulary — statusz's floor and the
+			// presence row answer the same (D9: error/compacting are
+			// pre-idle turn activity, never a fabricated turn-end).
+			Busy:     sessionStatusSaysBusy(busy[s.ID]),
+			Archived: archivedSet[s.ID],
 		}
 		if s.Time.Created > 0 {
 			created := time.UnixMilli(s.Time.Created)
@@ -1561,15 +1564,12 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 
 // --- compact --------------------------------------------------------------
 
-// mcpCompact compacts a session's history (the working mechanism on
-// pinned opencode is the V1 summarize route; the V2 compact endpoint is
-// absent — 503 — on 1.18.15).
-//
-// Busy targets (including the calling agent's OWN session, which is
-// busy while this tool runs): the summarize request queues server-side
-// and completes exactly when the current turn ends (live-proven
-// run-at-boundary semantics), so the tool fires it detached and returns
-// immediately. Idle targets compact synchronously.
+// mcpCompact compacts a session's history through the ONE mechanism
+// (compactSession in compact.go — the V1 summarize route; the V2
+// /api/session/{id}/compact endpoint is absent — 503 — on 1.18.15).
+// This wrapper only resolves the target ref, delegates, and renders the
+// result envelope; the execution semantics (busy → detached
+// run-at-boundary, idle → synchronous) are compactSession's.
 func mcpCompact(ctx context.Context, password, sessionID, model string) (string, error) {
 	client := seamClientWithPassword(password)
 	origRef := sessionID
@@ -1591,61 +1591,8 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 		sessionID = resolved
 	}
 
-	// Summarizing model: explicit override, else the session's current
-	// model (the natural choice — same routing the session already uses).
-	providerID, modelID := "", ""
-	if model != "" {
-		var err error
-		if providerID, modelID, err = opencode.SplitModelRef(model); err != nil {
-			return "", err
-		}
-	} else {
-		sessions, err := client.SessionList(ctx)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve the session's model: %w", err)
-		}
-		for _, s := range sessions {
-			if s.ID == sessionID && s.Model != nil {
-				providerID, modelID = s.Model.ProviderID, s.Model.ID
-			}
-		}
-		if providerID == "" {
-			return "", fmt.Errorf("session %s has no current model — pass model explicitly", emitID(sessionID))
-		}
-	}
-
-	busy, err := client.GetSessionStatuses(ctx)
+	status, err := compactSession(ctx, client, sessionID, model)
 	if err != nil {
-		return "", fmt.Errorf("failed to read session status: %w", err)
-	}
-
-	if busy[sessionID] == "busy" || busy[sessionID] == "retry" {
-		// Detached: completes at the turn boundary; the tool must not
-		// wait (the waiting turn may be the caller's own).
-		logger := log
-		go func() {
-			if err := client.SessionSummarize(context.WithoutCancel(ctx), sessionID, providerID, modelID); err != nil {
-				logger.Warn("compact: background summarize failed",
-					zap.String("sessionID", sessionID), zap.Error(err))
-			}
-		}()
-		id, idDegraded := emitIDFields(sessionID)
-		res := map[string]string{
-			"status":     "scheduled",
-			"session_id": id,
-			"detail":     "session is busy (likely your current turn); compaction runs when the current turn ends",
-		}
-		if idDegraded {
-			res["session_id_deprecated"] = "true"
-		}
-		if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-			res["deprecation"] = note
-		}
-		out, _ := json.Marshal(res)
-		return string(out), nil
-	}
-
-	if err := client.SessionSummarize(ctx, sessionID, providerID, modelID); err != nil {
 		if isSessionNotFoundErr(err) {
 			// #1663 near-miss clause on the synchronous idle path (the
 			// busy path is detached/log-only — no error surface). The
@@ -1655,34 +1602,40 @@ func mcpCompact(ctx context.Context, password, sessionID, model string) (string,
 		}
 		return "", fmt.Errorf("compaction failed: %w", err)
 	}
-	id2, id2Degraded := emitIDFields(sessionID)
-	res2 := map[string]string{
-		"status":     "compacted",
-		"session_id": id2,
+
+	id, idDegraded := emitIDFields(sessionID)
+	res := map[string]string{
+		"status":     status,
+		"session_id": id,
 	}
-	if id2Degraded {
-		res2["session_id_deprecated"] = "true"
+	if status == "scheduled" {
+		res["detail"] = "session is busy (likely your current turn); compaction runs when the current turn ends"
+	}
+	if idDegraded {
+		res["session_id_deprecated"] = "true"
 	}
 	if note := strings.TrimSpace(deprecationNote(origRef)); note != "" {
-		res2["deprecation"] = note
+		res["deprecation"] = note
 	}
-	out, _ := json.Marshal(res2)
+	out, _ := json.Marshal(res)
 	return string(out), nil
 }
 
 // resolveSingleBusySession implements the omitted-session_id default:
 // the caller's session is the busy one (its turn is executing this
 // tool). Unambiguous only when exactly one session is busy.
-func resolveSingleBusySession(ctx context.Context, client *opencode.Client) (string, error) {
+func resolveSingleBusySession(ctx context.Context, client agent.SeamClient) (string, error) {
 	busy, err := client.GetSessionStatuses(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to read session statuses: %w", err)
 	}
-	// retry-as-busy, matching mcpSendMessage/session_metadata: a session
-	// in backoff is definitionally running.
+	// The busy resolution reads the lane-6 table
+	// (session_status_vocab.go): a session in backoff, teardown, or
+	// compaction is definitionally still running — the same answer
+	// session_metadata and the statusz floor give.
 	var busyIDs []string
 	for id, st := range busy {
-		if st == "busy" || st == "retry" {
+		if sessionStatusSaysBusy(st) {
 			busyIDs = append(busyIDs, id)
 		}
 	}
@@ -1713,9 +1666,20 @@ func resolveSingleBusySession(ctx context.Context, client *opencode.Client) (str
 // (scripts/1530-arg-mutation-probe.mjs) falsified the plugin/
 // serializer race: the escapes exist only in JSON SOURCE TEXT, so
 // the corruption predates serialization. Both extracted ids must be
-// well-formed session ids; anything else is NOT the shape and
-// returns ok=false (the caller keeps the original value and its
-// normal error path — the guard never mangles clean input).
+// well-formed session ids.
+//
+// CONTRACT UPDATE (2026-11-14, post-v3 review r1): ok=false no longer
+// means "the caller keeps the original value and its normal error
+// path" for every rejection row. Rows whose LEADING ref is still a
+// valid target (junk/empty/malformed embedded origins, trailing
+// }junk, multi-mark values) now fall through to
+// recoverInjectedDestination and DELIVER to the leading id with the
+// generic injection warning — the intent-preserving choice (the
+// #2030 live losses had clean leading ids and intact messages).
+// Rows whose leading ref is invalid still fail normally. Precedence:
+// a VALID-origin v1 shape keeps this extractor and its richer
+// embedded-origin warnings; the generalized path only fires when
+// this extractor rejects (pinned: TestMCPSendMessage_V1ValidOriginKeepsRichRecovery).
 const dupFragmentMark = `","lsp_injected_session":"`
 
 // sesIDPattern is a PREFIX-RESTRICTED SUBSET of the adapter seam's
@@ -1735,6 +1699,41 @@ const dupFragmentMark = `","lsp_injected_session":"`
 // data — the pattern exists to reject shapes that merely CONTAIN
 // the fragment mark by accident, not to second-guess the id format.
 var sesIDPattern = regexp.MustCompile(`^ses_[A-Za-z0-9_-]{1,124}$`)
+
+// recoverInjectedDestination generalizes the #1530 recovery for the
+// post-v3 emission class (2026-11-14 live shapes, merry-finch-loses):
+// the model injects ESCAPED-JSON STRUCTURAL FRAGMENTS into the
+// destination string value mid-emission — `TARGET\",\"message\":\"<prose>\"}`
+// (the escaped-quote seam, arbitrary prose tail, closing brace
+// optional). The parsed Go string therefore contains REAL quote
+// characters — a clean destination (ses_ id or 3-word phrase) can
+// never contain one. Recovery: split at the first quote, deliver to
+// the leading ref (re-validated by SessionExists), warn loudly. The
+// v1 shape (`,`+`lsp_injected_session`+id) remains covered — its
+// embedded origin is obsolete junk now (origin is always
+// platform-injected) and rides out with the tail.
+func recoverInjectedDestination(v string) (target string, ok bool) {
+	if !strings.ContainsAny(v, `"{}`) {
+		return "", false // a clean ref contains none of the injection alphabet
+	}
+	i := strings.IndexByte(v, '"')
+	if i <= 0 {
+		return "", false
+	}
+	target = v[:i]
+	if !recoverableRefForm(target) {
+		return "", false
+	}
+	// The tail must LOOK like escaped-JSON injection, not like a
+	// legit id that happens to contain a quote (impossible for the
+	// ref grammar — the guard rejects shapes that merely contain a
+	// quote by accident).
+	tail := v[i:]
+	if !strings.Contains(tail, "\":") && !strings.Contains(tail, "}") {
+		return "", false
+	}
+	return target, true
+}
 
 func splitDuplicatedArgFragment(v string) (target, embeddedOrigin string, ok bool) {
 	i := strings.Index(v, dupFragmentMark)
@@ -1803,20 +1802,37 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 	if sessionID == "" {
 		return "", fmt.Errorf("destination is required")
 	}
-	// #1530 emission-duplication recovery: a session_id carrying the
-	// duplicated-argument fragment (model emission slip — see
-	// splitDuplicatedArgFragment) still encodes the intended target
-	// in its leading id. Recover it and deliver; the result warns
-	// loudly instead of losing the message to a resolution error
-	// (the 13-instance misfire class — messages were lost though the
-	// intent was mechanically recoverable).
+	// #1530 emission-duplication recovery + post-v3 generalized
+	// injection recovery (see splitDuplicatedArgFragment and
+	// recoverInjectedDestination for the exact shape contracts and
+	// precedence).
 	recoveredTarget, embeddedOrigin, recovered := splitDuplicatedArgFragment(sessionID)
 	if recovered {
 		sessionID = recoveredTarget
 	}
+	// Post-v3 generalized injection recovery (2026-11-14 live shapes,
+	// merry-finch-loses): the emission now injects escaped-JSON
+	// fragments INTO the destination string value —
+	// `TARGET","message":"<prose>"}` (the fragment vocabulary moved
+	// from lsp_injected_session to whatever key follows in the
+	// model's emission; two live losses tonight, both with a clean
+	// leading id). recoverInjectedDestination splits at the first
+	// quote and re-validates the leading ref; delivery proceeds to
+	// the recovered target with a loud warning.
+	injectionRecovered := false
+	if !recovered {
+		if rt, ok := recoverInjectedDestination(sessionID); ok {
+			sessionID = rt
+			injectionRecovered = true
+		}
+	}
 	message = strings.TrimSpace(message)
 	if message == "" {
-		return "", fmt.Errorf("message is required")
+		// #2030b: the body may arrive inline (message) or via a
+		// consumed file (messageFile) — this is the ONE emptiness
+		// gate for both sources (a whitespace-only file is not a
+		// message either).
+		return "", fmt.Errorf("message is required — pass the body inline (message) or via messageFile (a workspace file holding it; whitespace-only is not a message)")
 	}
 	// #1814: placeholder-class auto-reject. The mid-write emission
 	// corruption mode replaces the drafted body with a literal
@@ -1911,6 +1927,10 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 		warnParts = append(warnParts,
 			"target is your own session — this message will come back to you as your next turn, not reach another agent. If you meant a different session, re-check the ID (session_list / session_metadata); if this is an intentional self-note, carry on.")
 	}
+	if injectionRecovered {
+		warnParts = append(warnParts,
+			"destination carried injected JSON fragments (emission slip — the escaped-quote/structural syntax after the target id was stripped): delivered to the leading id — re-check the destination you pass (session_list / session_metadata).")
+	}
 	if recovered {
 		// #1816 emission closure: the warning's ids are caller-facing
 		// text — phrases when the replica knows them (parity with the
@@ -1943,13 +1963,13 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 
 	// Advisory label only (TOCTOU: the status may flip between read and
 	// POST) — delivery correctness never depends on it; the POST itself
-	// queues server-side either way. "retry" targets (backing off after
-	// stream errors) behave like busy: the POST waits for the retrying
-	// turn to settle — same reporting bucket, matching how the rest of
-	// the codebase treats retry-as-busy.
+	// queues server-side either way. Live-turn targets (the lane-6
+	// table: backoff, teardown, and compaction are all a running turn)
+	// behave like busy: the POST waits for the in-flight turn to
+	// settle — same reporting bucket, the same answer every agentd
+	// surface gives.
 	status := "delivering"
-	switch busy[sessionID] {
-	case "busy", "retry":
+	if sessionStatusSaysBusy(busy[sessionID]) {
 		status = "delivering_after_current_turn"
 	}
 
@@ -1965,6 +1985,13 @@ func mcpSendMessage(ctx context.Context, password, sessionID, message, injectedS
 		if _, err := client.SessionSend(context.WithoutCancel(ctx), sessionID, composed, "", nil); err != nil {
 			logger.Warn("send_message: background delivery failed",
 				zap.String("sessionID", sessionID), zap.Error(err))
+			// #2045: an await-headers timeout on the admission POST is
+			// the wedge's wire signature — feed the canary (fast 4xx
+			// refusals and slow-body successes never classify, so the
+			// unclassified pass-through is the R5 exclusion).
+			if classified := classifyAdmission(sessionID, err); classified != nil {
+				pkgAdmissionWatch.record(classified)
+			}
 		}
 	}()
 
@@ -2076,7 +2103,7 @@ func resolveSubscriptionCaller(ctx context.Context, password, injectedSession st
 // facts when they are the ListSessions-backed kind, so the notifier's
 // own registration/notify-time subtask guards (§4.6
 // belt-and-suspenders) see the same data.
-func subscriptionLineage(ctx context.Context, client *opencode.Client) (map[string]string, error) {
+func subscriptionLineage(ctx context.Context, client agent.SeamClient) (map[string]string, error) {
 	sessions, err := pullHarnessSessionList(ctx, client)
 	if err != nil {
 		return nil, err
@@ -2312,7 +2339,7 @@ func mcpListSubscriptions(ctx context.Context, password, targetRef, injectedSess
 // non-fatal posture — instead of failing the create. The child is
 // top-level by construction, so only the CALLER's side needs the
 // subagent check (§4.6).
-func subscribeCallerToCreatedSession(ctx context.Context, password string, client *opencode.Client, childID, injectedSession string) (bool, string) {
+func subscribeCallerToCreatedSession(ctx context.Context, password string, client agent.SeamClient, childID, injectedSession string) (bool, string) {
 	self := strings.TrimSpace(injectedSession)
 	if self == "" {
 		return false, "subscribe requested but no caller identity: the platform could not inject your session ID (degraded pod) — the session was created; subscribe explicitly with subscribe_session once the plugin is back"
@@ -2465,6 +2492,15 @@ func mcpAutomation(ctx context.Context, password, name string, body map[string]a
 			return "", err
 		}
 		res, err = client.BoardReportThrottle(ctx, saToken, workspaceID, passThroughBody(body, "task"))
+	case "board_wait":
+		// Claim-wait lifecycle: the typed-wait entry verb. Worker
+		// projection only — the claim token is REQUIRED (a wait is a
+		// claim-holder's declaration, never a manager imposition), so
+		// unlike board_move_stage there is no token-less manager arm.
+		if err := requireBoardClaimToken(name, body); err != nil {
+			return "", err
+		}
+		res, err = client.BoardWait(ctx, saToken, workspaceID, passThroughBody(body, "task"))
 	case "board_record_verdict":
 		// #1947 — the verdict channel: the spawned reviewer persona's
 		// ONE authorized write. Worker projection only: the claim token
@@ -2475,6 +2511,16 @@ func mcpAutomation(ctx context.Context, password, name string, body map[string]a
 			return "", err
 		}
 		res, err = client.BoardRecordVerdict(ctx, saToken, workspaceID, passThroughBody(body, "task"))
+	case "board_record_wrapup_verdict":
+		// The epic wrap-up review's close (engine-owned schema, the
+		// board_record_verdict surface pattern): worker projection only
+		// — the wrap-up reviewer persona's live claim token is REQUIRED
+		// on every surface; PASS completes the epic iff still drained,
+		// GAPS holds it open via the ordinary drain predicate.
+		if err := requireBoardClaimToken(name, body); err != nil {
+			return "", err
+		}
+		res, err = client.BoardRecordWrapUpVerdict(ctx, saToken, workspaceID, passThroughBody(body, "task"))
 	case "board_move_stage":
 		// #1832 WS2 dual-route: a caller holding a claim token rides
 		// the worker projection (unchanged); a token-less caller rides
@@ -2519,6 +2565,7 @@ func mcpAutomation(ctx context.Context, password, name string, body map[string]a
 		"board_create_epic", "board_update_epic",
 		"board_epic_activate", "board_epic_pause", "board_epic_archive", "board_epic_unarchive",
 		"board_delete_epic",
+		"board_ack_epic_wrapup",
 		"board_create_story",
 		"board_add_dependency", "board_remove_dependency",
 		"board_delete_story", "board_pause_story", "board_resume_story",

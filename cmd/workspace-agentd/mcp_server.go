@@ -165,21 +165,21 @@ func boardManagerTools() []mcpTool {
 		{
 			Name:        "board_health",
 			Annotations: annot(true, false, false),
-			Description: "The WORKSPACE's board health snapshot (#1837 P2a): active leases with expiry and assignee, story and project-slot cooldowns, pending_input counts by origin, recent reclaims, and per-project worker slots in use — one call over every board this workspace's projects carry. Use it to answer 'what is in flight, what is stuck, what cools down' before scheduling decisions. Workspace-scoped; open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			Description: "The WORKSPACE's board health snapshot (#1837 P2a): active leases with expiry and assignee, story and project-slot cooldowns, pending_input counts by origin, recent reclaims, per-project worker slots in use, and the waiting section (typed waits plus every escalated row — wait_on 'escalated', the rearm exit named; #2124's loud escalation) — one call over every board this workspace's projects carry. Use it to answer 'what is in flight, what is stuck, what cools down' before scheduling decisions. Workspace-scoped; open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			Name:        "board_get_config",
 			Annotations: annot(true, false, false),
-			Description: "Read the Sprint Board's configuration — the effective merged view with SOURCE annotations (per key: code_default | user_default | project_override) and per-stage persona provenance (project_override | user_default | default_reviewer | none_explicit | none, the persona included). Personas are ROLE REFERENCES ONLY (owner ruling 2026-10-29): each stagePersonas entry renders as {stage: role-ref} — the bare id/slug of the referenced platform agent role (the spawned worker's model/tools/system-prompt come from it; the platform seeds a built-in reviewer role carrying the default reviewer's verdict-channel charter as its system prompt). No projectId → the user tier (board-wide defaults: reviewColumn, autoAssignReviewer, defaultWorkerSlots, stagePersonas); a projectId → that project's view (its raw override map plus the merged row). The same truth the board UI's config panels render. READ: open to any in-workspace session (the #1747 §5 manager-grant repeal); no claim token, no gate.",
+			Description: "Read the Sprint Board's configuration — the effective merged view with SOURCE annotations (per key: code_default | user_default | project_override) and per-stage persona provenance (project_override | user_default | default_reviewer | none_explicit | none, the persona included). Personas are ROLE REFERENCES ONLY (owner ruling 2026-10-29): each stagePersonas entry renders as {stage: role-ref} — the bare id/slug of the referenced platform agent role (the spawned worker's model/tools/system-prompt come from it; the platform seeds a built-in reviewer role carrying the default reviewer's verdict-channel charter as its system prompt, PLUS built-in stage-persona pairs selectable without authoring custom roles: implementer-coding/reviewer-coding, implementer-data-analysis/reviewer-data-analysis, implementer-writing/reviewer-writing — the \"implementer:\" names mean in_progress, the \"reviewer:\" names mean in_review, intent only, never enforced). The wrapUpReviewer key (epic wrap-up review) is the wrap-up reviewer's role reference on both tiers — a bare role id/slug validated at set time like stagePersonas, defaulting to the seeded wrapup-reviewer platform role (the holistic aggregate-diff judgment charter as its system prompt); NO per-epic reviewer override exists (the epic's own wrapUpReview flag is the only per-epic control). No projectId → the user tier (board-wide defaults: reviewColumn, autoAssignReviewer, defaultWorkerSlots, stagePersonas, wrapUpReviewer); a projectId → that project's view (its raw override map plus the merged row). The same truth the board UI's config panels render. READ: open to any in-workspace session (the #1747 §5 manager-grant repeal); no claim token, no gate.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"projectId": map[string]any{"type": "string", "description": "Optional project short id (prj-… or UUID) — omit for the user tier's board-wide defaults"},
 			}},
 		},
 		{
 			Name:        "board_set_config",
-			Description: "REPLACE-write one tier of the Sprint Board's configuration. tier=user sets the board-wide defaults ({reviewColumn?, autoAssignReviewer?, defaultWorkerSlots?, stagePersonas?}); tier=project sets ONE project's override map (projectId required; defaultWorkerSlots refuses — a user-level key). stagePersonas values are ROLE REFERENCES ONLY (owner ruling 2026-10-29): a bare role id/slug string (\"in_review\": \"reviewer\" — canonical) or {roleId} — the platform validates each reference against the available agent-role set (a mismatch refuses); name/instructions shapes reject (the board defines no behavior of its own — roles do). Absent keys revert to inheritance, exactly the REST contract: an explicit stagePersonas map OWNS every stage it does not list ({} = the no-personas opt-out, suppressing even the built-in auto-reviewer); a map without an in_review entry suppresses the default reviewer — add its persona back if that is not intended. PAYLOAD IS FILE-ONLY (design 0070 cutover): write the config JSON with the write tool under /exchange, DIRECTLY — the payload exchange dir (the only tree both you and the platform can write; relative paths resolve against it; NO subdirectories: nested files cannot auto-delete and are refused), check it with board_validate_file (op set_config), then submit configFile — the file is DELETED after a successful set. The response is board_get_config's source-annotated view of the written tier. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
-			InputSchema: json.RawMessage(`{"properties":{"tier":{"description":"Which tier this set writes","enum":["user","project"],"type":"string"},"projectId":{"description":"REQUIRED for tier=project (refused for tier=user) — the project short id whose override map is written","type":"string"},"configFile":{"description":"REQUIRED — workspace file holding the config override JSON {reviewColumn?, autoAssignReviewer?, defaultWorkerSlots?, stagePersonas?} (relative paths resolve against /exchange — the payload exchange dir; write payload files DIRECTLY there, NO subdirectories; tier/projectId ride the tool call, not the file)","type":"string"}},"required":["tier","configFile"],"type":"object"}`),
+			Description: "REPLACE-write one tier of the Sprint Board's configuration. tier=user sets the board-wide defaults ({reviewColumn?, autoAssignReviewer?, defaultWorkerSlots?, stagePersonas?, wrapUpReviewer?}); tier=project sets ONE project's override map (projectId required; defaultWorkerSlots refuses — a user-level key). stagePersonas values are ROLE REFERENCES ONLY (owner ruling 2026-10-29): a bare role id/slug string (\"in_review\": \"reviewer\" — canonical) or {roleId} — the platform validates each reference against the available agent-role set (a mismatch refuses); name/instructions shapes reject (the board defines no behavior of its own — roles do). wrapUpReviewer takes the same role-reference shapes (bare id/slug canonical, or {roleId}) and validates the same way — an unresolved ref refuses the whole write; absent inherits the seeded wrapup-reviewer default; NO per-epic tier exists. Absent keys revert to inheritance, exactly the REST contract: an explicit stagePersonas map OWNS every stage it does not list ({} = the no-personas opt-out, suppressing even the built-in auto-reviewer); a map without an in_review entry suppresses the default reviewer — add its persona back if that is not intended. PAYLOAD IS FILE-ONLY (design 0070 cutover): write the config JSON with the write tool under /exchange, DIRECTLY — the payload exchange dir (the only tree both you and the platform can write; relative paths resolve against it; NO subdirectories: nested files cannot auto-delete and are refused), check it with board_validate_file (op set_config), then submit configFile — the file is DELETED after a successful set. The response is board_get_config's source-annotated view of the written tier. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			InputSchema: json.RawMessage(`{"properties":{"tier":{"description":"Which tier this set writes","enum":["user","project"],"type":"string"},"projectId":{"description":"REQUIRED for tier=project (refused for tier=user) — the project short id whose override map is written","type":"string"},"configFile":{"description":"REQUIRED — workspace file holding the config override JSON {reviewColumn?, autoAssignReviewer?, defaultWorkerSlots?, stagePersonas?, wrapUpReviewer?} (relative paths resolve against /exchange — the payload exchange dir; write payload files DIRECTLY there, NO subdirectories; tier/projectId ride the tool call, not the file)","type":"string"}},"required":["tier","configFile"],"type":"object"}`),
 		},
 		{
 			// Task Board MANAGER tools (#1747, design 0067 §4.3c as
@@ -292,7 +292,7 @@ func boardManagerTools() []mcpTool {
 		},
 		{
 			Name:        "board_create_story",
-			Description: "Create one story (the REST wire term is 'task') in an epic's backlog. The description (markdown) seeds the worker charter; acceptance criteria define Done (ALL met + evidence). ATOMIC-CREATE CONTRACT (#1849): a non-empty description AND at least one acceptance criterion are REQUIRED — a create missing either, or whose title/description/criterion is ENTIRELY a placeholder-class token (placeholder, todo, tbd, asdf, qwerty…), is rejected outright; re-compose (prose that merely mentions such a token is fine). dependsOn (short ids of existing stories) adds prerequisite edges in the same write; ordering is dependency-only FIFO by creation — no priority field exists. PAYLOAD IS FILE-ONLY (design 0070 cutover): write the whole payload JSON {title, description, tags, acceptanceCriteria, dependsOn} with the write tool under /exchange, DIRECTLY — the payload exchange dir (the only tree both you and the platform can write; relative paths resolve against it; NO subdirectories: nested files cannot auto-delete and are refused), check it with board_validate_file (op create_task), then submit bodyFile — the file is DELETED after a successful create (re-write to retry; a retried create that finds no file should check board_list to confirm it landed). This is the FLAT single-story document; for an epic plus its stories, or SEVERAL stories at once, use board_import_plan's planFile instead. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			Description: "Create one story (the REST wire term is 'task') in an epic's backlog. The description (markdown) seeds the worker charter; acceptance criteria define Done (ALL met + evidence). ATOMIC-CREATE CONTRACT (#1849): a non-empty description AND at least one acceptance criterion are REQUIRED — a create missing either, or whose title/description/criterion is ENTIRELY a placeholder-class token (placeholder, todo, tbd, asdf, qwerty…), is rejected outright; re-compose (prose that merely mentions such a token is fine). dependsOn (short ids of existing stories) adds prerequisite edges in the same write; ordering is dependency-only FIFO by creation — no priority field exists. PAYLOAD IS FILE-ONLY (design 0070 cutover): write the whole payload JSON {title, description, tags, acceptanceCriteria, dependsOn} with the write tool under /exchange, DIRECTLY — the payload exchange dir (the only tree both you and the platform can write; relative paths resolve against it; NO subdirectories: nested files cannot auto-delete and are refused), check it with board_validate_file (op create_task), then submit bodyFile — the file is DELETED after a successful create (re-write to retry; a retried create that finds no file should check board_list to confirm it landed). This is the FLAT single-story document; for an epic plus its stories, or SEVERAL stories at once, use board_import_plan's planFile instead. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates). Worked story patterns (six use-case charters, lifecycles, plan shapes, the shared process discipline) live at /sandbox-runtime/docs/sprint-board-patterns/ — grep '^Description:' there for the catalog.",
 			InputSchema: json.RawMessage(`{"properties":{"epicId":{"description":"Epic short id (epc-… or UUID)","type":"string"},"bodyFile":{"description":"REQUIRED — workspace file holding the whole story payload JSON {title, description, tags, acceptanceCriteria, dependsOn, requestId?} (relative paths resolve against /exchange — the payload exchange dir; write payload files DIRECTLY there, NO subdirectories)","type":"string"}},"required":["epicId","bodyFile"],"type":"object"}`),
 		},
 		{
@@ -345,7 +345,7 @@ func boardManagerTools() []mcpTool {
 		},
 		{
 			Name:        "board_depose_story",
-			Description: "Depose a LAPSED claim on a story (the REST wire term is 'task'; S5, the DEPOSED directive — 2026-10-30 incident remediation): record the salvage pointer — branch, PR number, last known state — on the row so the NEXT claim's charter embeds it automatically (inherit, don't restart; no more hand-written salvage notes). An in_progress lapsed claim is requeued exactly as the reclaim would (failure overlay + backoff cooldown) and the stale session receives a DEPOSED directive (stop working; your token is revoked); a backlog row takes the pointer alone (the reclaim already ran). GUARDS: a live healthy claim refuses (409 claim_live — an unexpired lease, or life evidence on the expired one: movement, mid-turn busy under the ladder's cap, post-sentinel reaction, or a post-nudge heartbeat); done/failed/in_review rows refuse; every deposition is audit-logged (action 'depose', payload = the pointer). At least one of branch/pr/head/state/note is required. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27).",
+			Description: "Depose a LAPSED claim on a story (the REST wire term is 'task'; S5, the DEPOSED directive — 2026-10-30 incident remediation): record the salvage pointer — branch, PR number, last known state — on the row so the NEXT claim's charter embeds it automatically (inherit, don't restart; no more hand-written salvage notes). An in_progress lapsed claim is requeued exactly as the reclaim would (failure overlay + backoff cooldown) and the stale session receives a DEPOSED directive (stop working; your token is revoked); a backlog row takes the pointer alone (the reclaim already ran). GUARDS: a live healthy claim refuses (409 claim_live — an unexpired lease, or life evidence on the expired one: movement, mid-turn busy under the ladder's cap, post-sentinel reaction, or a post-nudge heartbeat); EXCEPT #2124's bounded dead-claim escape: a provably-dead claimant (no session record) past expiry+grace is deposable without force, whatever the re-extended lease reads (the escape is audit-logged); done/failed/in_review rows refuse; every deposition is audit-logged (action 'depose', payload = the pointer). At least one of branch/pr/head/state/note is required. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"storyId": map[string]any{"type": "string", "description": "Story short id (phrase form tsk-crimson-finch-blooms, legacy tsk-XXXXXXXX forms still resolve, or UUID)"},
 				"branch":  map[string]any{"type": "string", "description": "The pushed branch name the deposed attempt left behind"},
@@ -385,7 +385,7 @@ func boardManagerTools() []mcpTool {
 		},
 		{
 			Name:        "board_import_plan",
-			Description: "Materialize a plan atomically (#1747): ONE unified plan document (design 0070 §1a), any granularity — a NEW epic with all its stories ({epic: {title, outcome, tags}, tasks: [1..N]}), or N stories attached to an EXISTING epic ({epicId: \"epc-…\", tasks: [1..N]}); a single story is a one-element plan or board_create_story's flat bodyFile (the plan payload key is 'tasks' — the wire/API term for stories). EXACTLY ONE of epic|epicId (both/neither is refused); stories address each other by payload key in dependsOn; nodes-per-epic and edges-per-node caps apply; all-or-nothing in every mode. ALWAYS dry-run first (dryRun=true): the response renders the graph, warnings, and the initial ready set — show it to the user as the plan-approval moment; write only after approval. THE PLAN IS FILE-ONLY (design 0070 cutover): write the plan JSON with the write tool under /exchange, DIRECTLY — the payload exchange dir (the only tree both you and the platform can write; relative paths resolve against it; NO subdirectories: nested files cannot auto-delete and are refused), check it with board_validate_file (op import_plan — local shape checks; the dryRun covers GRAPH semantics: cycles, caps), then submit planFile — the file is DELETED after a successful non-dry run (a dry run keeps it for the real submission). Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			Description: "Materialize a plan atomically (#1747): ONE unified plan document (design 0070 §1a), any granularity — a NEW epic with all its stories ({epic: {title, outcome, tags}, tasks: [1..N]}), or N stories attached to an EXISTING epic ({epicId: \"epc-…\", tasks: [1..N]}); a single story is a one-element plan or board_create_story's flat bodyFile (the plan payload key is 'tasks' — the wire/API term for stories). EXACTLY ONE of epic|epicId (both/neither is refused); stories address each other by payload key in dependsOn; nodes-per-epic and edges-per-node caps apply; all-or-nothing in every mode. ALWAYS dry-run first (dryRun=true): the response renders the graph, warnings, and the initial ready set — show it to the user as the plan-approval moment; write only after approval. THE PLAN IS FILE-ONLY (design 0070 cutover): write the plan JSON with the write tool under /exchange, DIRECTLY — the payload exchange dir (the only tree both you and the platform can write; relative paths resolve against it; NO subdirectories: nested files cannot auto-delete and are refused), check it with board_validate_file (op import_plan — local shape checks; the dryRun covers GRAPH semantics: cycles, caps), then submit planFile — the file is DELETED after a successful non-dry run (a dry run keeps it for the real submission). Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates). Worked story patterns (an epic+plan with a dependency edge among them) live at /sandbox-runtime/docs/sprint-board-patterns/ — grep '^Description:' there for the catalog.",
 			InputSchema: json.RawMessage(`{"properties":{"projectId":{"description":"Project short id (prj-… or UUID)","type":"string"},"dryRun":{"description":"Validate + render only — nothing is written (the plan-approval moment; the plan file survives)","type":"boolean"},"planFile":{"description":"REQUIRED — workspace file holding the unified plan JSON {epic:{title,outcome,tags} | epicId, tasks:[{key,title,description,tags,acceptanceCriteria,dependsOn}], requestId?} (relative paths resolve against /exchange — the payload exchange dir; write payload files DIRECTLY there, NO subdirectories)","type":"string"}},"required":["projectId","planFile"],"type":"object"}`),
 		},
 		{
@@ -532,28 +532,40 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "send_message",
-			Description: "Send a text message to another session in this workspace (IDs from session_list / session_metadata), fire-and-forget: the message is delivered and the target session's reply — if any — stays in THAT session; nothing returns to you. Read the target later with session_read if you need its response. Every delivered message carries your origin as a return address (visible to the recipient as \"message from session …\") so they know who to reply to — reply via send_message to that origin. The origin is metadata, not authentication: claiming another session's ID grants nothing (all sessions share one credential) — it exists so the receiving thread knows where to direct its response. The platform stamps your session ID automatically — you never supply it. Use to steer or follow up on sessions you created (create_session), to hand work to an idle session, or to answer a question another session's agent asked you in its transcript. Busy targets queue the message server-side and deliver it the moment their current turn ends (status says delivering_after_current_turn). Sending to your OWN current session schedules the message as your next turn after this one completes — a self follow-up, not mid-turn injection — and the result carries a loud warning field when destination==your own session (self-addressed sends are a common misfire; intentional self-notes may carry on). If the destination value you emit accidentally pastes duplicated JSON syntax after a valid target id (a known emission slip when a similar prior call is visible in context), the server recovers the leading id and delivers there, with a loud warning: pass clean single ids, copied whole from session_list / session_metadata. The message must be the complete intended content. If you notice your drafted text was replaced by a placeholder token or truncated, do NOT send — re-compose. Placeholder/TODO-class payloads (a known emission-corruption symptom) are rejected outright by the platform. The message must be self-contained either way: the target does not inherit this conversation's context. Delivery is not retried: if the workspace restarts while a message waits or before it lands, it is lost — re-send. Not for: questions you need answered in THIS thread (use the task tool, which blocks and returns the result), or starting a new session (create_session).",
-			// Ordered schema (#1849 emission findings): destination FIRST,
-			// message LAST. The 5 live send_message corruptions all opened
-			// with the long prose key and died resuming structural emission
-			// after it (Unterminated string / Expected '}'); platform tools
-			// (write: filePath→content, edit, bash) always emit long strings
-			// last and never corrupt across thousands of calls. The former
-			// session_id param is renamed destination (#1849 casing pass:
-			// one camelCase catalog) — chosen so ALPHABETICAL order is
-			// also correct (destination < message): even if this schema
-			// ever regressed to a Go map, the bulk-last shape survives.
-			// The snake_case spelling still resolves (one-release legacy
-			// alias). from_session_id is GONE: origin is platform-injected
-			// only (the plugin's lsp_injected_session stamp) — the agent
-			// is never responsible for supplying its own return address.
+			Description: "Send a text message to another session in this workspace (IDs from session_list / session_metadata), fire-and-forget: the message is delivered and the target session's reply — if any — stays in THAT session; nothing returns to you. Read the target later with session_read if you need its response. Every delivered message carries your origin as a return address (visible to the recipient as \"message from session …\") so they know who to reply to — reply via send_message to that origin. The origin is metadata, not authentication: claiming another session's ID grants nothing (all sessions share one credential) — it exists so the receiving thread knows where to direct its response. The platform stamps your session ID automatically — you never supply it. BODY SHAPE (#2030 emission hardening — follow this): LONG or structurally complex bodies (multi-paragraph prose, heavy quoting/escapes, code blocks, anything past a few sentences) go via messageFile — write the body with the write tool DIRECTLY under /exchange (the payload exchange dir; no subdirectories), then pass its path; the file's contents become the delivered message and the file is deleted after a successful send (a whitespace-only file is rejected; 256 KiB cap). A short file-path argument is the emission-safe shape; a long inline string is the known-fragile one. SHORT bodies stay first-class inline via message. Pass EXACTLY ONE of message or messageFile — both present refuses loudly, and precedence is exactly that refusal (no silent winner). The result carries message_source=messageFile and, only when the consumed file could not be deleted, a cleanup_warning. Use to steer or follow up on sessions you created (create_session), to hand work to an idle session, or to answer a question another session's agent asked you in its transcript. Busy targets queue the message server-side and deliver it the moment their current turn ends (status says delivering_after_current_turn). Sending to your OWN current session schedules the message as your next turn after this one completes — a self follow-up, not mid-turn injection — and the result carries a loud warning field when destination==your own session (self-addressed sends are a common misfire; intentional self-notes may carry on). If the destination value you emit accidentally pastes duplicated JSON syntax after a valid target id (a known emission slip when a similar prior call is visible in context), the server recovers the leading id and delivers there, with a loud warning: pass clean single ids, copied whole from session_list / session_metadata. The message (inline or from messageFile) must be the complete intended content. If you notice your drafted text was replaced by a placeholder token or truncated, do NOT send — re-compose. Placeholder/TODO-class payloads (a known emission-corruption symptom) are rejected outright by the platform, whichever body shape carried them. The message must be self-contained either way: the target does not inherit this conversation's context. Delivery is not retried: if the workspace restarts while a message waits or before it lands, it is lost — re-send. Not for: questions you need answered in THIS thread (use the task tool, which blocks and returns the result), or starting a new session (create_session).",
+			// Ordered schema (#1849 emission findings): discrete/short
+			// keys first (destination, messageFile — a file PATH is a
+			// short arg, the #2030b mitigation itself), message (the
+			// long freeform string) LAST. The 5 live send_message
+			// corruptions all opened with the long prose key and died
+			// resuming structural emission after it (Unterminated
+			// string / Expected '}'); platform tools (write:
+			// filePath→content, edit, bash) always emit long strings
+			// last and never corrupt across thousands of calls. The
+			// former session_id param is renamed destination (#1849
+			// casing pass) — chosen so ALPHABETICAL order was also
+			// correct (destination < message); messageFile outgrows
+			// that coincidence (message < messageFile alphabetically),
+			// so the explicit RawMessage order below is now
+			// LOAD-BEARING (a regression to Go-map marshaling would
+			// put the bulk message mid-object — the schema-order pin
+			// catches exactly that). The snake_case session_id still
+			// resolves (one-release legacy alias). from_session_id is
+			// GONE: origin is platform-injected only (the plugin's
+			// lsp_injected_session stamp) — the agent is never
+			// responsible for supplying its own return address.
+			// required is destination only: the body is exactly-one-of
+			// message|messageFile, enforced at dispatch (the
+			// hand-rolled layer has no schema validator; a oneOf here
+			// would be decorative).
 			InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"destination": {"type": "string", "description": "The target session — its 3-word phrase (from session_list / session_metadata; case-insensitive), an unambiguous title/slug alias, or (deprecated, one release) the full/hashed id"},
-				"message": {"type": "string", "description": "The message text — self-contained: the target does not inherit this conversation's context"}
+				"messageFile": {"type": "string", "description": "RECOMMENDED for long or structurally complex bodies — a workspace file path whose contents become the delivered message (the emission-safe shape: a short path argument instead of a long escaped-JSON string). Write the body with the write tool DIRECTLY under /exchange (no subdirectories; relative paths resolve against /exchange; 256 KiB cap; valid UTF-8); the file is deleted after a successful send. Mutually exclusive with message"},
+				"message": {"type": "string", "description": "The message text, inline — self-contained: the target does not inherit this conversation's context. FIRST-CLASS for short bodies; for LONG or structurally complex prose use messageFile instead"}
 			},
-			"required": ["destination", "message"]
+			"required": ["destination"]
 		}`),
 			Annotations: annot(false, false, false),
 			OutputSchema: json.RawMessage(`{
@@ -566,7 +578,9 @@ func mcpToolCatalog() []mcpTool {
 					"warning": {"type": "string"},
 					"session_id_deprecated": {"type": "string"},
 					"origin_deprecated": {"type": "string"},
-					"deprecation": {"type": "string"}
+					"deprecation": {"type": "string"},
+					"message_source": {"type": "string"},
+					"cleanup_warning": {"type": "string"}
 				},
 				"required": ["status", "session_id", "origin", "origin_mode"]
 			}`),
@@ -675,7 +689,7 @@ func mcpToolCatalog() []mcpTool {
 		},
 		{
 			Name:        "workflow_create",
-			Description: "Create a workflow (DAG spec) owned by this workspace's user. specYaml is a STRINGIFIED spec - a JSON object string or YAML text (single document; the server converts YAML to the canonical JSON spec) - passed through to the platform verbatim - learn exact shapes from workflow_list entries. Node vocabulary is exactly four (validated): script, agent, http, condition. Script node data: {language: \"python\" or \"node\", handler: source string defining a handler(input) -> dict function} - NOT a shell command. Agent node prompts support {{.path}} placeholders filled from the node input: top-level keys render exactly, dotted paths ({{.body.topic}}) walk nested objects (webhook runs put the payload under body; hyphens allowed); scalars render bare, objects/arrays as JSON; unresolvable refs stay literal. Set targetWorkspaceId (this workspace) or runs are rejected with 'workspace_id is required'. inputSchema (JSON Schema) is enforced on manual runs and on fired runs that carry input mapping (`input`/`inputFrom`). Wire triggers via trigger_create {workflowId} or fire manually with workflow_run.",
+			Description: "Create a workflow (DAG spec) owned by this workspace's user. specYaml is a STRINGIFIED spec - a JSON object string or YAML text (single document; the server converts YAML to the canonical JSON spec) - passed through to the platform verbatim - learn exact shapes from workflow_list entries. Node vocabulary is exactly four (validated): script, agent, http, condition. Script node data: {language: \"python\" or \"node\", handler: source string defining a handler(input) -> dict function} - NOT a shell command. Agent node prompts support {{.path}} placeholders filled from the node input: top-level keys render exactly, dotted paths ({{.body.topic}}) walk nested objects (webhook runs put the payload under body; hyphens allowed); scalars render bare, objects/arrays as JSON; unresolvable refs stay literal. Set targetWorkspaceId (this workspace) or runs are rejected with 'workspace_id is required'. inputSchema (JSON Schema) is enforced on manual runs and on fired runs that carry input mapping (`input`/`inputFrom`). Wire triggers via trigger_create {workflowId} or fire manually with workflow_run. Worked DAG patterns (canonical DAGs across all four node types and every trigger wiring, the placeholder rules, inputSchema gotchas) live at /sandbox-runtime/docs/workflow-patterns/ - grep '^Description:' there for the catalog.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"workflow": map[string]any{"type": "object", "description": "The workflow body - same shape as workflow_list entries minus server fields"},
 			}, "required": []string{"workflow"}},
@@ -749,6 +763,19 @@ func mcpToolCatalog() []mcpTool {
 			}, "required": []string{"claimToken"}},
 		},
 		{
+			Name:        "board_wait",
+			Description: "Declare a TYPED WAIT on your claimed story (the REST wire term is 'task'; claim-wait lifecycle): say WHAT the story waits on — the row, board_health's waiting section, and the UI badge all show it. waitOn='user' enters today's pending_input wait byte-identically (the ladder freezes: no nudge, no reclaim while a human is awaited; the exits are the manager moves — you cannot self-exit) plus wait_reason dress. waitOn='event' parks the claim on a declarative condition the platform resolves later: pending_input stays false, the row stays in_progress, and the lease ladder does NOT freeze — you stay a full ladder citizen (answer nudges with board_heartbeat; a resolved event-wait reaches you as a resume message). condition is REQUIRED for event-waits and closed to v1 grammar: pr_merged(<PR number>) | ci_green(<PR number>) | story_done(<story short_id>) — anything else refuses at the verb edge. waitReason (≤512 chars, human prose, required for event-waits) is what every surface shows. ONE active event-wait per story (a second refuses wait_already_declared); any worker-anchored advance (stage move, verdict, criteria write) clears the wait. Requires the claim token from your charter envelope on every arm.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"claimToken": map[string]any{"type": "string", "description": "The claim token from your charter envelope (the in-flight guard — required on every arm; a wait is a claim-holder's declaration)"},
+				"waitOn":     map[string]any{"type": "string", "description": "'user' (await a human — today's pending_input wait, ladder frozen) or 'event' (await a declarative condition — ladder keeps running); required semantically — the engine refuses anything else", "enum": []string{"user", "event"}},
+				"waitReason": map[string]any{"type": "string", "description": "Short human prose naming what the story waits on (e.g. \"PR 2083 merge\", \"owner decision: runtime bump scope\") — shown on the wire, board_health, and the UI badge; required for event-waits"},
+				"condition":  map[string]any{"type": "string", "description": "Event-waits only: the declarative condition, closed grammar pr_merged(N) | ci_green(N) | story_done(tsk-…) — validated here, resolved by the platform's wait broker"},
+				"requestId":  map[string]any{"type": "string", "description": "Optional idempotency key (UUID): reuse it on retry of the SAME declaration — a replay returns the original outcome, never a duplicate"},
+				"shortId":    map[string]any{"type": "string", "description": "The story's short id (word-phrase form) — alternative to storyId"},
+				"storyId":    map[string]any{"type": "string", "description": "The story's UUID — alternative to shortId"},
+			}, "required": []string{"claimToken"}},
+		},
+		{
 			Name:        "board_move_stage",
 			Description: "Move a story's stage (the REST wire term is 'task') — the worker's forward writes when you hold a claim token, or the manager-grade move when you don't. WORKER (claimToken present, your claimed story): in_progress → in_review when your work is done (attach evidenceUrl — the artifact link for this transition: PR, build, doc); a review bounce (in_review → in_progress) re-arms a fresh claim and worker; → done requires ALL acceptance criteria met + evidenceUrl and is the reviewer's move, not yours. MANAGER (no claimToken — any in-workspace session, spawned workers included; the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates): the full legal manager set including the pending_input exits (→ in_progress re-claims, → backlog re-queues — the ONE attempts reset) and failed (the failure terminus 000050: attempts exhaustion and the lease wedge verdict land there; re-arm via board_rearm_story) — the pending_input freeze-out class (#1832) is gone; 000050: pending_input is a FLAG not a stage — the literal SETS the awaiting-input flag (row keeps its real stage) and the exits CLEAR it. A 409 with code claim_token means the claim is no longer yours — STOP and re-read the story with board_read. The story's stage machine arbitrates every move server-side; on refusal the response carries the authoritative row.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
@@ -775,6 +802,29 @@ func mcpToolCatalog() []mcpTool {
 				"shortId":     map[string]any{"type": "string", "description": "The story's short id (word-phrase form) — alternative to storyId"},
 				"storyId":     map[string]any{"type": "string", "description": "The story's UUID — alternative to shortId"},
 			}, "required": []string{"claimToken", "verdict", "reviewer"}},
+		},
+		{
+			Name:        "board_record_wrapup_verdict",
+			Description: "Close an EPIC's wrap-up review (the REST wire term is 'task'; the epic wrap-up review's engine-owned close verb — your ONE epic-level write as the wrap-up reviewer). PASS completes the epic iff still drained (atomically — no fresh review mints); GAPS holds the epic open: the non-done gap stories you filed FIRST via board_create_story (tag \"gap\", deduped via board_list) are what hold it — no bounce, no implementer re-dispatch. The schema is ENGINE-OWNED and closed: verdict pass|gaps (approve|fail is the story verb and refuses), reportUrl required on BOTH verdicts (the wrap-up report), gapRefs required non-empty iff gaps (same epic, gap-tagged, filed since the review's mint), notes size-capped. Requires the wrap-up row's live claim token from your charter envelope AND all its acceptance criteria met (board_update_story {setCriteriaMet} on your own claimed row — the Done guard applies regardless of reviewer role). A replay on an already-closed row is 200-with-original, never an error.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"claimToken": map[string]any{"type": "string", "description": "The claim token from your charter envelope (the in-flight guard — required)"},
+				"verdict":    map[string]any{"type": "string", "description": "pass or gaps (approve|fail is the STORY verb — it refuses here)"},
+				"reportUrl":  map[string]any{"type": "string", "description": "The wrap-up report URL (required on both verdicts — the close's evidence)"},
+				"reviewer":   map[string]any{"type": "string", "description": "Your reviewer identity (session name or phrase)"},
+				"gapRefs":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "gaps only: the gap stories' short ids (filed via board_create_story with tag \"gap\" BEFORE the verdict); required non-empty iff verdict=gaps"},
+				"requestId":  map[string]any{"type": "string", "description": "Optional idempotency key (UUID): reuse it on retry of the SAME logical verdict"},
+				"sessionId":  map[string]any{"type": "string", "description": "Optional: your own session id — self-identification for the assignee-stamp back-fill (RC-B), same as board_heartbeat's"},
+				"shortId":    map[string]any{"type": "string", "description": "The wrap-up row's short id (word-phrase form) — alternative to storyId"},
+				"storyId":    map[string]any{"type": "string", "description": "The wrap-up row's UUID — alternative to shortId"},
+			}, "required": []string{"claimToken", "verdict", "reportUrl", "reviewer"}},
+		},
+		{
+			Name:        "board_ack_epic_wrapup",
+			Description: "The epic wrap-up review's human ack (manager verb — the recursion cap's exit): reset the epic's consecutive-close ledger, clear the ack-wait flag and any parked in-flight pointer, and re-drain — an acked, still-drained epic mints its next wrap-up immediately (the human said keep going). Also un-wedges a PARKED pointer: a wrap-up row closed by a raw manager move_stage→done runs no settle, and the epic waits visibly until this ack clears it. Acking an epic with nothing to ack is the original echo (200, no event, the live review untouched). The epic's wrap-up state rides epic reads (wrapup count/cap/ack_pending/in-flight) and board_health's ack_waits section.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"epicId":    map[string]any{"type": "string", "description": "Epic short id (epc-…, phrase or legacy form) or UUID"},
+				"requestId": map[string]any{"type": "string", "description": "Optional idempotency key (UUID): reuse it on retry of the SAME logical ack"},
+			}, "required": []string{"epicId"}},
 		},
 		{
 			Name:        "abort_session",
@@ -851,7 +901,13 @@ func mcpToolCatalog() []mcpTool {
 		},
 	}...)
 	appendSessionBulkTools(&tools)
-	return tools
+
+	// #2030c: with AGENTD_STRICT_BOARD_ARGS=1, every board tool's
+	// InputSchema gains additionalProperties:false (the schema-side
+	// half of strict mode — the catalog teaches the closed vocabulary;
+	// strictBoardArgsCheck enforces it at dispatch). Flag unset (the
+	// default): the catalog is returned byte-identical.
+	return strictBoardToolSchemas(tools)
 }
 
 // appendSessionBulkTools splices the #1836 session bulk pair —
@@ -1047,6 +1103,26 @@ func mcpHandler(password string) http.HandlerFunc {
 			toolName, aliasNotice := boardStoryToolCanonical(params.Name)
 			toolArgs, legacyKeyNote := normalizeBoardStoryArgs(toolName, params.Arguments)
 			storyNote := boardStoryDeprecationNote(aliasNotice, legacyKeyNote)
+			// #2030c strict board args (AGENTD_STRICT_BOARD_ARGS=1,
+			// default OFF): unknown argument fields and emitted identity
+			// stamps on board tools reject LOUDLY, before dispatch —
+			// teaching errors whose recovery path (re-emit without the
+			// field) is the self-correction the live instance already
+			// observes. The check is a no-op with the flag unset.
+			if serr := strictBoardArgsCheck(params.Name, toolName, toolArgs); serr != nil {
+				res := map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": fmt.Sprintf("Error: %v", serr)},
+					},
+					"isError": true,
+				}
+				if note := firstNonEmpty(sessionArgsDeprecationNote(params.Arguments), storyNote); note != "" {
+					res["content"] = append(res["content"].([]map[string]any),
+						map[string]any{"type": "text", "text": note})
+				}
+				writeMCPResult(w, req.ID, res)
+				return
+			}
 			result, err := callMCPTool(r.Context(), password, toolName, toolArgs)
 			if err != nil {
 				res := map[string]any{
@@ -1167,6 +1243,14 @@ func argSlice(args map[string]any, key string) ([]any, bool) {
 }
 
 func callMCPTool(ctx context.Context, password, name string, args map[string]any) (string, error) {
+	// #2061/#2064 story 1: the board turn-end advance observation —
+	// stamped at the dispatch choke point for advance-class board tools
+	// (record_progress | stage move | verdict), keyed on the
+	// harness-attested lsp_injected_session ONLY. Observation at
+	// ARRIVAL, outcome untouched; best-effort by construction (the
+	// ledger never blocks or fails the call). Both harness legs share
+	// this surface — the stamp is harness-agnostic.
+	boardAdvanceLedgerInst().observeToolCall(name, args)
 	switch name {
 	case "session_list":
 		// #1735: archived sessions are opt-in on the listing — the
@@ -1227,31 +1311,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		injected, _ := args["lsp_injected_session"].(string)
 		return mcpCreateSession(ctx, password, prompt, title, subscribe, injected)
 	case "send_message":
-		// destination is canonical; session_id is its one-release
-		// legacy alias, gated STRICTLY on destination's ABSENCE (the
-		// rename is not a case fold, so argStr's wrong-type case
-		// cannot reach the alias here): an explicitly-present
-		// destination — empty string or mistyped — is authoritative
-		// and refuses loudly, never falling through (the
-		// silent-precedence class the round-1 review killed for file
-		// params).
-		sessionID := argStr(args, "destination")
-		if _, present := args["destination"]; !present {
-			sessionID, _ = args["session_id"].(string)
-		}
-		message, _ := args["message"].(string)
-		// Origin (#1465/#1469, #1849 tightening): lsp_injected_session is
-		// the platform plugin's harness-attested injection — the ONLY
-		// source. The former from_session_id self-declared fallback is
-		// GONE from the schema and the seam: the agent is never
-		// responsible for supplying its own return address (it was also
-		// an emission-corruption surface). Injection OVERWRITES any
-		// model-supplied copy (unconditional, last-write-wins at the
-		// plugin); a degraded pod (plugin absent) refuses delivery with
-		// a report-the-platform error rather than accepting an
-		// unattested origin.
-		injected, _ := args["lsp_injected_session"].(string)
-		return mcpSendMessage(ctx, password, sessionID, message, injected)
+		return dispatchSendMessage(ctx, password, args)
 	case "subscribe_session":
 		// Idle-subscriptions v1 (§5) + the design 0072 topics alias.
 		// Caller identity is the plugin's lsp_injected_session stamp
@@ -1315,7 +1375,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 	case "trigger_list", "trigger_create", "trigger_update", "trigger_delete", "trigger_fires",
 		"trigger_rotate_webhook_secret",
 		"workflow_list", "workflow_create", "workflow_update", "workflow_delete", "workflow_run", "workflow_runs",
-		"board_read", "board_heartbeat", "board_report_throttle", "board_move_stage",
+		"board_read", "board_heartbeat", "board_report_throttle", "board_move_stage", "board_wait",
 		"board_list", "board_health",
 		"board_get_config", "board_set_config",
 		"board_create_project", "board_update_project",
@@ -1329,7 +1389,9 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		"board_move_stage_bulk",
 		"board_delete_stories",
 		"board_import_plan",
-		"board_record_verdict": // #1947: the spawned reviewer persona's verdict channel
+		"board_record_verdict",        // #1947: the spawned reviewer persona's verdict channel
+		"board_record_wrapup_verdict", // the wrap-up reviewer persona's close (engine-owned schema, token-guarded)
+		"board_ack_epic_wrapup":       // the wrap-up recursion cap's human ack (manager verb)
 		// #1701: the board worker tools ride the same automation seam
 		// (pod SA token, verbatim passthrough, platform-validated).
 		// #1747: the manager set joins them — open to any in-workspace
@@ -1556,10 +1618,16 @@ func mcpSessionRead(ctx context.Context, password, sessionID string, limit int) 
 	}
 	// #1307: image data URLs never cross this surface either — strip
 	// them to metadata + omission markers (the seam owns the wire rule).
+	// #2030a: identity stamps never cross this surface either — the
+	// served view of tool-call args carries zero lsp_injected_session /
+	// sessionId / session_id keys (the replay-hygiene mirror of the
+	// accept-side strip; the stored transcript keeps them for
+	// attribution — the #1374/#1307 read-time-repair discipline).
 	// #1756 §1: full ids leave tool output — rewrite the body's
 	// session-id values to the replica-known phrases (best-effort,
 	// same never-break-the-payload rule as the list rewrite).
-	return emitShortOnlyRawBody(opencode.StripImageDataURLs(body)), nil
+	served := opencode.StripIdentityStamps(opencode.StripImageDataURLs(body))
+	return emitShortOnlyRawBody(served), nil
 }
 
 // emitShortOnlyRawBody rewrites session-id VALUES inside a raw seam
@@ -1785,6 +1853,13 @@ const platformPluginPath = "/opencode/plugins/llmsafespaces-origin.js"
 // dependence — verified against the pinned harness, #1469).
 const platformPluginSpec = "file://" + platformPluginPath
 
+// platformMCPServerName is the built-in platform MCP server's entry
+// name in the agent config — the entry every harness writer stamps
+// (opencode: injectPlatformAgentConfig's pre-marshal hook; pi:
+// platformAgentMCPServerEntry → WithPlatformMCPEntry). One vocabulary
+// across both render sites.
+const platformMCPServerName = "llmsafespaces"
+
 // injectPlatformAgentConfig returns the pre-marshal hook that stamps
 // BOTH platform entries into agent-config.json:
 //
@@ -1822,16 +1897,16 @@ func injectPlatformAgentConfig(password string) func(map[string]json.RawMessage)
 		if existing, ok := cfg["mcp"]; ok {
 			var mcpMap map[string]json.RawMessage
 			if json.Unmarshal(existing, &mcpMap) == nil {
-				mcpMap["llmsafespaces"] = entryJSON
+				mcpMap[platformMCPServerName] = entryJSON
 				merged, _ := json.Marshal(mcpMap)
 				cfg["mcp"] = merged
 			} else {
-				mcpMap := map[string]json.RawMessage{"llmsafespaces": entryJSON}
+				mcpMap := map[string]json.RawMessage{platformMCPServerName: entryJSON}
 				merged, _ := json.Marshal(mcpMap)
 				cfg["mcp"] = merged
 			}
 		} else {
-			mcpMap := map[string]json.RawMessage{"llmsafespaces": entryJSON}
+			mcpMap := map[string]json.RawMessage{platformMCPServerName: entryJSON}
 			merged, _ := json.Marshal(mcpMap)
 			cfg["mcp"] = merged
 		}

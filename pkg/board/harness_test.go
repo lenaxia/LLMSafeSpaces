@@ -51,6 +51,15 @@ func (f *fakeSpawner) count() int {
 	return len(f.calls)
 }
 
+// callsSlice copies the spawn log for assertions.
+func (f *fakeSpawner) callsSlice() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.calls))
+	copy(out, f.calls)
+	return out
+}
+
 func (f *fakeSpawner) failWith(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -121,22 +130,55 @@ func (f *fakeDriftSource) askCount() int {
 	return f.asks
 }
 
-// fakePendingSource is the sessionstate pending-input projection fixture.
+// fakePendingSource is the pending-input truth fixture.
 type fakePendingSource struct {
 	mu   sync.Mutex
-	pend map[string]bool
+	pend map[string]board.PendingInputState
+	ws   map[string]string // assignee → last workspace argument seen
 }
 
-func (f *fakePendingSource) PendingInput(_ context.Context, assignee string) (board.PendingInputState, error) {
+func (f *fakePendingSource) PendingInput(_ context.Context, workspaceID, assignee string) (board.PendingInputState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return board.PendingInputState{HasPendingInput: f.pend[assignee]}, nil
+	if f.ws == nil {
+		f.ws = map[string]string{}
+	}
+	f.ws[assignee] = workspaceID
+	return f.pend[assignee], nil
 }
 
+// set is the boolean compatibility setter (existing pins: pending or not).
 func (f *fakePendingSource) set(assignee string, pending bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pend[assignee] = pending
+	if f.pend == nil {
+		f.pend = map[string]board.PendingInputState{}
+	}
+	if pending {
+		f.pend[assignee] = board.PendingInputState{HasPendingInput: true, PendingPermissions: 1}
+	} else {
+		delete(f.pend, assignee)
+	}
+}
+
+// setState sets the full per-kind answer (#2127 pins: the reason dress).
+func (f *fakePendingSource) setState(assignee string, st board.PendingInputState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pend == nil {
+		f.pend = map[string]board.PendingInputState{}
+	}
+	if !st.HasPendingInput && st.PendingPermissions == 0 && st.PendingQuestions == 0 {
+		delete(f.pend, assignee)
+		return
+	}
+	f.pend[assignee] = st
+}
+
+func (f *fakePendingSource) workspaceOf(assignee string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ws[assignee]
 }
 
 // failpoints is the crash-between-action-and-effect fault seam.
@@ -227,12 +269,18 @@ func TestBoardSuite(t *testing.T) {
 func newBoardSuite(pool *pgxpool.Pool) *BoardSuite {
 	s := &BoardSuite{pool: pool}
 	s.cfg = board.EngineConfig{
-		AttemptsCap:     3,
-		LeaseDuration:   200 * time.Millisecond, // short for expiry tests; lease arithmetic is still cfg-driven
-		ThrottleBackoff: time.Hour,              // "long" so cooldowns gate until explicitly cleared
-		FailureBackoff:  500 * time.Millisecond, // #1813: small so the doubling windows are observable; tests that need redispatch NOW clear cooldowns explicitly
-		DRRQuantum:      1,
-		SweepInterval:   time.Second,
+		AttemptsCap:         3,
+		PresenceTransportV2: true,                   // the engine default — the suite exercises v2 semantics
+		LeaseDuration:       200 * time.Millisecond, // short for expiry tests; lease arithmetic is still cfg-driven
+		// #2100: the measure window joins the suite's short-lease
+		// universe (the engine's 10m default would leave nudged rows
+		// live for minutes in every subsequent-lapse pin — the
+		// send-window race pin rides exactly that expiry).
+		NudgeMeasureWindow: 200 * time.Millisecond,
+		ThrottleBackoff:    time.Hour,              // "long" so cooldowns gate until explicitly cleared
+		FailureBackoff:     500 * time.Millisecond, // #1813: small so the doubling windows are observable; tests that need redispatch NOW clear cooldowns explicitly
+		DRRQuantum:         1,
+		SweepInterval:      time.Second,
 	}
 	return s
 }
@@ -241,7 +289,7 @@ func (s *BoardSuite) SetupTest() {
 	ctx := context.Background()
 	_, err := s.pool.Exec(ctx, `
 		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, tasks, epics, projects,
-			board_config_defaults, board_project_config_overrides
+			board_config_defaults, board_project_config_overrides, session_presence, presence_channels
 		CASCADE
 	`)
 	s.Require().NoError(err)
@@ -269,7 +317,7 @@ func (s *BoardSuite) SetupTest() {
 	s.spawner = &fakeSpawner{}
 	s.aborter = &fakeAborter{}
 	s.drift = &fakeDriftSource{prs: map[int]board.PRState{}}
-	s.pending = &fakePendingSource{pend: map[string]bool{}}
+	s.pending = &fakePendingSource{pend: map[string]board.PendingInputState{}}
 	s.fps = newFailpoints()
 	s.svc = board.NewService(s.pool, s.cfg,
 		board.WithWorkerSpawner(s.spawner.Spawn),

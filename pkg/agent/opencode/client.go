@@ -18,6 +18,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
@@ -187,7 +188,16 @@ func (c *Client) Abort(ctx context.Context, sessionID string) error {
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("POST /session/%s/abort returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(body)))
+		err := fmt.Errorf("POST /session/%s/abort returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(body)))
+		if resp.StatusCode == http.StatusNotFound {
+			// #2190: aborting an absent session is the typed not-found
+			// verdict (agentd's abort tool classifies it to append the
+			// #1663 near-miss clause). The carrier delegates Error(), so
+			// the caller-visible text stays byte-identical to the
+			// pre-typed shape.
+			return &agent.SessionNotFoundError{Err: err}
+		}
+		return err
 	}
 	return nil
 }
@@ -205,7 +215,10 @@ func (c *Client) StageCredentials(ctx context.Context, providers []secrets.LLMPr
 
 // GetSessionStatuses calls GET /session/status on opencode and returns
 // the current status of all known sessions. The map key is the session ID;
-// the value is the status type string: "idle", "busy", or "retry".
+// the value is the status type string: "idle", "busy", "retry", "error",
+// or "compacting" — the raw vocabulary agentd classifies through ONE
+// table (cmd/workspace-agentd/session_status_vocab.go, issue #2151 lane
+// 6: everything but idle is live turn activity).
 func (c *Client) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
 	url := c.baseURL + "/session/status"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

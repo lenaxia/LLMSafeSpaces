@@ -171,6 +171,41 @@ type WorkspaceReconciler struct {
 	OpencodeBinarySHA256AMD64 string
 	OpencodeBinarySHA256ARM64 string
 
+	// Second-harness pi overlay delivery (design 0053 §5.4, scoping
+	// report §2.3): when PiImage is set, buildPod pins a digest-addressed
+	// image volume into every workspace pod (RO mount at /pi on the
+	// workspace container only) and the supervisor verifies the pi
+	// binary's sha256 against the per-arch pins before any harness spawn.
+	// There is no baked fallback — validatePiDeliveryConfig refuses an
+	// empty image at startup (pi never shipped in runtimes/base).
+	PiImage             string
+	PiBinarySHA256AMD64 string
+	PiBinarySHA256ARM64 string
+
+	// Legacy harness-backfill skew bookkeeping (owner report
+	// 2026-11-16 — refresh-compute dead on .15): harnessBackfillAttemptAt
+	// records the LAST STAMP ATTEMPT per workspace (namespace/name) whose
+	// spec.harness=opencode write did not PERSIST — the pre-.15-CRD skew
+	// shape (helm never upgrades crds/; a structural apiserver silently
+	// prunes the unknown field and returns success). One attempt per
+	// harnessBackfillRetryInterval per workspace: no hot write loop
+	// against a pruning apiserver, and the phase machine keeps running
+	// while the stamp waits out the window (see harness_binding.go).
+	// Guarded by harnessBackfillMu (maxConcurrentReconciles > 1).
+	harnessBackfillMu        sync.Mutex
+	harnessBackfillAttemptAt map[string]time.Time
+
+	// CRD-skew capability probe bookkeeping (issue #2092, observability
+	// arm): harnessCRDProbeAt records the last probe AT for the one
+	// (crd, field) series this controller verdicts on — the on-skew
+	// re-probe cadence (reprobeHarnessCRDAfterHealWindow) so the gauge
+	// heals within minutes of the operator applying the CRD even when
+	// no legacy workspace backfills over it. Piggybacked on reconciles
+	// (no standalone loop); guarded by harnessCRDProbeMu.
+	harnessCRDProbeMu       sync.Mutex
+	harnessCRDProbeAt       map[string]time.Time
+	harnessCRDStartupProbed bool
+
 	// AgentdSidecarEnabled (design 0051 US-2, chart-gated, default
 	// false): when true, buildPod appends the native agentd sidecar and
 	// switches the main container to supervise-opencode mode. Requires
@@ -241,6 +276,27 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if !workspace.DeletionTimestamp.IsZero() {
 		result, err = r.handleDeletion(ctx, workspace)
 	} else {
+		// #2092 CRD-skew observability: the once-per-process capability
+		// probe settles the llmsafespaces_crd_skew gauge before any
+		// pruned write is observed (see crd_skew.go — riding the first
+		// reconcile means the probe's namespace is one this controller
+		// holds create RBAC for by construction).
+		r.probeHarnessCRDCapabilityOnce(ctx, workspace.Namespace)
+		// Harness bind-once invariant (owner ruling 2026-11-16),
+		// before phase dispatch so every phase observes it: legacy
+		// marker-less empty-harness workspaces are backfilled to
+		// explicit opencode (handled = stop this pass; the requeue
+		// re-reads the bound object); born-unbound workspaces fall
+		// through — their no-pod gate lives in handleCreating.
+		if handled, hRes, hErr := r.reconcileHarnessBinding(ctx, workspace); handled {
+			if hErr != nil {
+				countReconcileError("Workspace", "phase_handler")
+				observeReconcileDuration("Workspace", "error", time.Since(start))
+			} else {
+				observeReconcileDuration("Workspace", "ok", time.Since(start))
+			}
+			return hRes, hErr
+		}
 		switch workspace.Status.Phase {
 		case "", v1.WorkspacePhasePending:
 			result, err = r.handlePending(ctx, workspace)

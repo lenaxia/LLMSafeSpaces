@@ -1,0 +1,25 @@
+# snapshot baseline @ 2026-12-06T03:37:30Z (from pre-flip-baseline.md — both replicas summed per line as recorded)
+## api pod 10.69.8.116
+board_due_marks_total{trigger="event"} 4
+board_due_marks_total{trigger="sweep_lapse"} 25
+board_heartbeat_noadvance_cycles_total 12
+board_ladder_fresh_due_mark_guard_total 0
+board_ladder_heartbeat_lapse_total 9
+board_ladder_nudges_total 17
+board_ladder_wedges_total 1
+board_lease_renewals_total{source="busy_gate"} 1
+board_lease_renewals_total{source="movement"} 3
+board_spawn_fires_failed_total 8
+board_turn_advances_total 0
+## api pod 10.69.4.120
+board_due_marks_total{trigger="event"} 7
+board_due_marks_total{trigger="sweep_lapse"} 27
+board_heartbeat_noadvance_cycles_total 19
+board_ladder_fresh_due_mark_guard_total 2
+board_ladder_heartbeat_lapse_total 8
+board_ladder_nudges_total 18
+board_ladder_wedges_total 1
+board_lease_renewals_total{source="busy_gate"} 3
+board_lease_renewals_total{source="movement"} 3
+board_spawn_fires_failed_total 13
+board_turn_advances_total 0

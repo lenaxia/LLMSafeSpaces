@@ -1,0 +1,931 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+// sessionstate_pi_wiring.go — #2165/#2164 scope 1: the PI leg of the
+// session-state authority (design 0055, Epic 69 US-69.2's harness
+// branch). The authority itself (cmd/workspace-agentd/sessionstate) is
+// dialect-free machinery with injected seams; the opencode
+// implementations live in sessionstate_wiring.go — THIS file is their
+// pi twins, constructed at the ONE harness-selection point the sidecar
+// boot already has (sidecar_mode.go's pi branch), the
+// AgentConfigWriter ruling (pkg/agent/agentconfig.go) applied to the
+// authority seam:
+//
+//	Parser   → pi.EventTranslator over the pump-fed raw records
+//	Store    → the bridge surface (file-scan list + transcript reads),
+//	           live-busy from the supervise-pi harness-status store
+//	Admitter → the pi adapter's Send (settle-gated, text-idempotent)
+//	Actor    → the pi adapter's typed verbs (abort dance, sessions)
+//
+// Everything durable — the WAL delivery ledger, (entryID, attempt)
+// dedupe, boot replay, the durable seq cursor, per-session
+// single-flight, the reconcile sweep — is the authority's OWN
+// machinery, shared verbatim with the opencode leg (the "ledger
+// discipline inherited, not re-implemented" ruling from #2164's
+// adversarial review, §4).
+//
+// The event source: opencode's sidecar feeds Ingest off the opencode
+// SSE tracker; a pi pod's children speak per-session JSONL through the
+// supervise-pi bridge, so runPiEventPump subscribes one SSE per
+// session-dir row and feeds the records (with the session id injected,
+// the documented transport annotation) into Ingest.
+//
+// [Am. 12, review §4] mounted-but-degraded is LOUD: a store reader
+// that fails (corrupt session file, bridge unreachable mid-boot)
+// flips piStoreHealth, which (a) renders a statusz warning line and
+// (b) gates the mounted ABI surface with a typed 503 — never the
+// silent-absence posture (sidecar_mode.go's former "nil-safe by
+// design" = the 404 class this epic exists to kill).
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/pkg/version"
+	"go.uber.org/zap"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// piAuthoritySeam bundles the pi wire discipline the authority's seams
+// share: one loopback transport (the bridge on the harness port), one
+// adapter over it, the live-busy injection (the harness-status store),
+// and the [Am. 12] store health tracker. Constructed ONCE per boot by
+// newPiAuthoritySeam; every seam implementation below holds it by
+// reference so the health and busy truths stay shared.
+type piAuthoritySeam struct {
+	transport pi.Transport
+	adapter   *pi.Adapter
+	busy      func() map[string]string
+	health    *piStoreHealth
+}
+
+// newPiAuthoritySeam builds the seam against the pod's bridge
+// (getAgentAddr() — :4096, the supervise-pi process) with the §D1
+// workspace password. busy may be nil (no live-busy evidence — the
+// reader's seeds stay idle-biased, the honest no-evidence shape).
+func newPiAuthoritySeam(password string, busy func() map[string]string) *piAuthoritySeam {
+	t := pi.NewLoopbackTransport(getAgentAddr(), password)
+	return &piAuthoritySeam{
+		transport: t,
+		adapter:   pi.NewAdapter(t, log),
+		busy:      busy,
+		health:    &piStoreHealth{},
+	}
+}
+
+// --- [Am. 12] the mounted-but-degraded tracker ----------------------------
+
+// piStoreHealth tracks the store reader's viability: degraded means
+// the LAST read failed and no read has succeeded since. The fresh-boot
+// state (no read yet) is NOT degraded — the boot reseed's retry loop
+// is the expected window; degradation begins when a read that should
+// answer errors instead.
+type piStoreHealth struct {
+	mu      sync.Mutex
+	lastErr error
+	failing bool
+}
+
+// record folds one store-read outcome in.
+func (h *piStoreHealth) record(err error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lastErr = err
+	h.failing = err != nil
+}
+
+// degraded reports the loud-degradation verdict and its reason.
+func (h *piStoreHealth) degraded() (bool, string) {
+	if h == nil {
+		return false, ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.failing && h.lastErr != nil {
+		return true, h.lastErr.Error()
+	}
+	return false, ""
+}
+
+// statuszWarning renders the [Am. 12] statusz line: empty when healthy
+// (or unprobed), the degradation reason otherwise.
+func (h *piStoreHealth) statuszWarning() string {
+	bad, reason := h.degraded()
+	if !bad {
+		return ""
+	}
+	return "session-state authority: mounted but degraded — store reader failing: " + reason
+}
+
+// authorityDegradedGate wraps the mounted ABI surface [Am. 12]: a
+// degraded authority answers every op with the typed 503
+// ({"code":"unavailable"}) instead of serving a projection whose store
+// evidence is failing. The outbox's terminus maps any non-2xx here to
+// a retryable outcome (its 5xx posture) — the message STAYS queued,
+// never silently accepted onto a dead store.
+func authorityDegradedGate(next http.Handler, health *piStoreHealth) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bad, reason := health.degraded(); bad {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code":    "unavailable",
+				"message": "pi session-state authority degraded (store reader failing): " + reason,
+			})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// --- the EventParser seam --------------------------------------------------
+
+// piEventParser implements sessionstate.EventParser: one raw pi record
+// (session-id-injected by the pump) → at most ONE ABI contract event.
+// The translation is the pi package's own client-event machinery
+// (stateful per session: message pseudo-ids and tool-part correlation
+// survive across records); the ABI mapping rides the wiring layer's
+// shared session→ABI converters. Multi-event records (the compaction
+// start/end pair) collapse to their LAST event — the MESSAGE_END the
+// projection upserts; compaction busy-marking belongs to
+// compaction_start's SESSION_STATUS record, never a stale start.
+//
+// Records with no session attribution carry nothing projectable (the
+// EventParser contract's ok=false — dropped, counted by the authority
+// the same way unknown pi event types are).
+type piEventParser struct {
+	tr *pi.EventTranslator
+}
+
+func newPiEventParser() *piEventParser {
+	return &piEventParser{tr: pi.NewEventTranslator()}
+}
+
+func (p *piEventParser) Parse(raw []byte) (*abiv1.Event, bool, error) {
+	sid := pi.RecordSessionID(raw)
+	if sid == "" {
+		return nil, false, nil
+	}
+	evs := p.tr.Events(raw, sid)
+	if len(evs) == 0 {
+		return nil, false, nil
+	}
+	evt := contractEventToABI(evs[len(evs)-1])
+	if evt == nil {
+		return nil, false, nil
+	}
+	return evt, true, nil
+}
+
+// contractEventToABI maps one platform contract event onto the ABI
+// event the sessionstate projection consumes. The converters are
+// sessionstate_wiring.go's (one session↔ABI mapping per process, both
+// harness legs). nil for contract event types pi never emits
+// (input.request / input.resolved — §1.5: no ask surface).
+func contractEventToABI(e session.Event) *abiv1.Event {
+	out := &abiv1.Event{
+		SessionId: e.SessionID,
+		Timestamp: timestamppb.New(e.Timestamp),
+	}
+	switch e.Type {
+	case session.EventSessionStatus:
+		out.Type = abiv1.EventType_EVENT_TYPE_SESSION_STATUS
+		out.Status = sessionStatusToABI(e.Status)
+	case session.EventSessionUpdated:
+		out.Type = abiv1.EventType_EVENT_TYPE_SESSION_UPDATED
+		out.Session = sessionToABI(e.Session)
+	case session.EventMessageStart:
+		out.Type = abiv1.EventType_EVENT_TYPE_MESSAGE_START
+		out.MessageId = e.MessageID
+		out.Message = messageToABI(e.Message)
+	case session.EventMessageEnd:
+		out.Type = abiv1.EventType_EVENT_TYPE_MESSAGE_END
+		out.MessageId = e.MessageID
+		out.Message = messageToABI(e.Message)
+	case session.EventPartStart:
+		out.Type = abiv1.EventType_EVENT_TYPE_PART_START
+		out.PartId = e.PartID
+		if e.Part != nil {
+			out.Part = partToABI(*e.Part)
+		}
+	case session.EventPartDelta:
+		out.Type = abiv1.EventType_EVENT_TYPE_PART_DELTA
+		out.PartId = e.PartID
+		out.Delta = e.Delta
+	case session.EventPartEnd:
+		out.Type = abiv1.EventType_EVENT_TYPE_PART_END
+		out.PartId = e.PartID
+		if e.Part != nil {
+			out.Part = partToABI(*e.Part)
+		}
+	case session.EventError:
+		out.Type = abiv1.EventType_EVENT_TYPE_ERROR
+		if e.Error != nil {
+			out.Error = &abiv1.Error{Code: e.Error.Code, Message: e.Error.Message}
+		}
+	default:
+		return nil
+	}
+	return out
+}
+
+// --- the StoreReader seam ----------------------------------------------------
+
+// piStoreReader implements sessionstate.StoreReader over the bridge
+// surface: the session list is the file scan (works while pi is down —
+// the dir IS the store, scoping §1.4), the transcript reads answer
+// MessagePresence / SessionEventCounts from the persisted entries, and
+// PendingInputs is an authoritative empty (§1.5: pi has no in-band
+// question/permission surface — nil error, never an unknown-set
+// signal). Every read records into the [Am. 12] health tracker.
+type piStoreReader struct {
+	seam *piAuthoritySeam
+}
+
+// SessionStates maps the file-scan list onto seeds. Live-busy comes
+// from the injected harness-status store (the supervise-pi
+// aggregator's truth over the control socket — the same source
+// statusz reads); the list's own status is idle-biased by pi's nature
+// (records survive turns), so busy sessions keep the store's verdict
+// as LiveBusy and seed BUSY status (the status field only — the seed
+// path never latches the busy flag, design 0055's I3/I4 rule).
+func (r piStoreReader) SessionStates(ctx context.Context) (map[string]sessionstate.SessionSeed, error) {
+	sessions, err := r.seam.adapter.ListSessions(ctx, "", "")
+	if err != nil {
+		r.seam.health.record(err)
+		return nil, err
+	}
+	var busy map[string]string
+	if r.seam.busy != nil {
+		busy = r.seam.busy()
+	}
+	out := make(map[string]sessionstate.SessionSeed, len(sessions)+len(busy))
+	for _, s := range sessions {
+		seed := sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE}
+		if sessionStatusSaysBusy(busy[s.ID]) {
+			seed.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
+			seed.LiveBusy = true
+		}
+		out[s.ID] = seed
+	}
+	// Busy sessions the file scan has not surfaced yet (a turn opened
+	// between the scan and the status read) still seed — the live
+	// registry is the fresher evidence for exactly the busy class.
+	for id, st := range busy {
+		if _, listed := out[id]; listed || !sessionStatusSaysBusy(st) {
+			continue
+		}
+		out[id] = sessionstate.SessionSeed{
+			Status:   abiv1.SessionStatus_SESSION_STATUS_BUSY,
+			LiveBusy: true,
+		}
+	}
+	r.seam.health.record(nil)
+	return out, nil
+}
+
+// MessagePresence answers which of the given message IDs the persisted
+// transcript holds — the #1311 promotion evidence. pi's durable ENTRY
+// ids are the message ids (translate.go's ruling), so the answer is a
+// real membership scan, definitive both ways (the file is the store).
+// A transport error is an error — never absence (the StoreReader
+// contract).
+func (r piStoreReader) MessagePresence(ctx context.Context, sessionID string, messageIDs []string) (map[string]bool, error) {
+	present := make(map[string]bool, len(messageIDs))
+	if len(messageIDs) == 0 {
+		return present, nil
+	}
+	for _, id := range messageIDs {
+		present[id] = false
+	}
+	msgs, err := r.seam.adapter.GetHistory(ctx, "", "", sessionID)
+	if err != nil {
+		r.seam.health.record(err)
+		return nil, err
+	}
+	want := make(map[string]struct{}, len(messageIDs))
+	for _, id := range messageIDs {
+		want[id] = struct{}{}
+	}
+	for _, m := range msgs {
+		if _, ok := want[m.ID]; ok {
+			present[m.ID] = true
+		}
+	}
+	r.seam.health.record(nil)
+	return present, nil
+}
+
+// SessionEventCounts is the sessionstate PresenceRederiver (design
+// 0073 §3.4): TOOL parts and assistant messages counted off the
+// persisted transcript — the ordinals' durable anchor, never a process
+// counter.
+func (r piStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
+	msgs, err := r.seam.adapter.GetHistory(ctx, "", "", sessionID)
+	if err != nil {
+		r.seam.health.record(err)
+		return 0, 0, err
+	}
+	for _, m := range msgs {
+		if m.Type == session.MessageAssistant {
+			assistantMessages++
+		}
+		for _, p := range m.Parts {
+			if p.Type == session.PartTool {
+				toolParts++
+			}
+		}
+	}
+	r.seam.health.record(nil)
+	return toolParts, assistantMessages, nil
+}
+
+// PendingInputs is the §1.5 authoritative empty: pi has no ask
+// registries at all, so the empty set is a clean read — the "endpoint
+// not implemented" contract case, nil error.
+func (r piStoreReader) PendingInputs(ctx context.Context) (map[string][]*abiv1.InputRequest, error) {
+	return map[string][]*abiv1.InputRequest{}, nil
+}
+
+// --- the Admitter seam --------------------------------------------------------
+
+// piAdmitter implements sessionstate.Admitter: the pi adapter's Send
+// (model set → prompt → settle wait → authoritative final message).
+// The messageID key the ledger derives ("msg_" + entryID) has no pi
+// analog (pi mints its own entry ids; there is no keyed upsert), so
+// idempotence across the crash/timeout window rides the TEXT-scan
+// oracle — pi's own VerifyDelivery discipline: before prompting, the
+// newest user entry carrying this exact text is looked up; present ⇒
+// the admission already landed and the entry id is returned WITHOUT a
+// second prompt (at-most-once per text in the re-drive window), absent
+// ⇒ the prompt runs. The returned id is a durable entry id the
+// reconcile sweep's MessagePresence promotes on — promotion on pi is
+// store-evidence-driven (the projection's stream events carry pseudo
+// ids by pi's own wire nature, so the ledger's message-id arm rests
+// and the #1311 evidence arm is the correlation path).
+type piAdmitter struct {
+	seam *piAuthoritySeam
+}
+
+func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
+	if text == "" {
+		return "", errors.New("pi admit: empty text")
+	}
+	_ = messageID // the ledger's keyed-dedupe id: pi has no keyed upsert (text-scan is the oracle)
+	text = withDiskNotice(text)
+	// Idempotence pre-check, windowed by the ENTRY's first ledger
+	// stamp (Admitter.since): THIS entry's own prior attempt that
+	// already landed the user message (ctx expiry mid-turn, agentd
+	// death between prompt and markAdmitted) resolves here — the retry
+	// ladder cannot manufacture a second turn for the same entry. An
+	// OLDER delivery's same-text write falls before the floor and
+	// misses: a legitimately repeated message prompts its own turn.
+	// The residual exposure is the seconds-scale skew (a repeat
+	// delivered within piAdmitOracleSkew of the prior same-text
+	// turn's completion) — bounded, pod-local-clock-shaped, and the
+	// honest cost of the crash-window guarantee (the outbox's
+	// per-session delivery lock serializes everything coarser out of
+	// existence; a windowless scan would silently drop every repeat).
+	if id := piNewestUserEntryForText(ctx, a.seam.adapter, sessionID, text, since); id != "" {
+		return id, nil
+	}
+	opts := session.SendOpts{}
+	if m := piModelRefFromString(model); m != nil {
+		opts.Model = m
+	}
+	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, text, opts)
+	if err != nil {
+		return "", err
+	}
+	if msg == nil || msg.ID == "" {
+		return "", nil // handled/queued dispositions: admitted without a correlation id
+	}
+	return msg.ID, nil
+}
+
+// piNewestUserEntryForText finds the newest user transcript entry
+// carrying the exact text at-or-after the idempotence window's floor
+// (the adapter's VerifyDelivery discipline, read-side). since is the
+// ENTRY's first ledger stamp — IMMUTABLE across the row's transitions
+// (review r3: a FAILED re-arm's floor must stay at the entry's first
+// Deliver, not slide to the fail stamp) — widened by
+// piAdmitOracleSkew's 5s kernel-clock bound (not the verify scan's
+// 2-minute API-plane constant). Unverifiable reads return "" — the
+// caller fails open to the prompt, whose text-scan idempotence this
+// feeds.
+func piNewestUserEntryForText(ctx context.Context, a *pi.Adapter, sessionID, text string, since time.Time) string {
+	msgs, err := a.GetHistory(ctx, "", "", sessionID)
+	if err != nil {
+		return ""
+	}
+	floor := since.Add(-piAdmitOracleSkew)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Type == session.MessageUser && msgs[i].Text == text {
+			if !msgs[i].CreatedAt.Before(floor) {
+				return msgs[i].ID
+			}
+			return "" // older than the window: a prior delivery's entry, not this row's re-drive
+		}
+	}
+	return ""
+}
+
+// piAdmitOracleSkew is the text-scan window's clock-skew bound:
+// agentd's ledger clock (the sidecar) and pi's entry timestamps (the
+// main container) share one kernel clock, so seconds cover it — NOT
+// VerifyDelivery's 2-minute API↔pod bound (a different clock plane;
+// riding it here re-opened the r2 silent-loss window for every fast
+// same-text repeat).
+const piAdmitOracleSkew = 5 * time.Second
+
+// piModelRefFromString splits the ledger's "provider/id" model ref
+// (empty provider → bare id — pi's set_model needs both fields, so a
+// provider-less ref fails the admission loudly, the fail-closed
+// posture the opencode admitter pins).
+func piModelRefFromString(model string) *session.ModelRef {
+	if model == "" {
+		return nil
+	}
+	if prov, id, ok := strings.Cut(model, "/"); ok && id != "" {
+		return &session.ModelRef{Provider: prov, ID: id}
+	}
+	return &session.ModelRef{ID: model}
+}
+
+// --- the Actor seam -------------------------------------------------------------
+
+// piActor implements sessionstate.Actor over the pi adapter's typed
+// verbs. Interrupt is the adapter's abort dance (clear_queue → abort →
+// requeue — the queued-input-survives contract); the sessions verbs
+// mint ids and drive the bridge exactly as the API-side adapter does.
+// The ask/permission verbs carry pi's typed not-supported (§1.5): no
+// silent no-ops.
+type piActor struct {
+	seam *piAuthoritySeam
+}
+
+// piActionSurface reports the actor's declared action set (the
+// capability report's SupportedActions): the verbs whose pi routes are
+// regression-pinned through the adapter. Deliberately absent:
+// ANSWER_QUESTION / SWITCH_AGENT (no pi surface, §1.5), COMPACT (pi
+// compacts automatically — no manual command).
+func piActionSurface() []abiv1.ActionType {
+	return []abiv1.ActionType{
+		abiv1.ActionType_ACTION_TYPE_INTERRUPT,
+		abiv1.ActionType_ACTION_TYPE_SWITCH_MODEL,
+		abiv1.ActionType_ACTION_TYPE_CREATE_SESSION,
+		abiv1.ActionType_ACTION_TYPE_SEND,
+		abiv1.ActionType_ACTION_TYPE_DELETE_SESSION,
+		abiv1.ActionType_ACTION_TYPE_RENAME_SESSION,
+	}
+}
+
+func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
+	switch act := req.GetAction().(type) {
+	case *abiv1.ActionRequest_Interrupt:
+		// I7 non-destructive: the abort dance mutates turn state only;
+		// ledger/entry state is never touched here.
+		if err := o.seam.adapter.Abort(ctx, "", "", sessionID); err != nil {
+			return nil, err
+		}
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+	case *abiv1.ActionRequest_SwitchModel:
+		if err := o.seam.adapter.SetSessionModel(ctx, "", "", sessionID, modelRefFromABI(act.SwitchModel.GetModel())); err != nil {
+			return nil, err
+		}
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_SwitchModel{SwitchModel: &abiv1.SwitchModelResult{Model: act.SwitchModel.GetModel()}}}, nil
+	case *abiv1.ActionRequest_CreateSession:
+		s, err := o.seam.adapter.CreateSession(ctx, "", "", act.CreateSession.GetTitle())
+		if err != nil {
+			return nil, err
+		}
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
+			CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
+		}}, nil
+	case *abiv1.ActionRequest_Send:
+		m, err := o.seam.adapter.Send(ctx, "", "", sessionID, withDiskNotice(act.Send.GetText()), session.SendOpts{
+			Model: modelRefFromABI(act.Send.GetModel()),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Send{
+			Send: &abiv1.SendResult{Message: messageToABI(m)},
+		}}, nil
+	case *abiv1.ActionRequest_DeleteSession:
+		if err := o.seam.adapter.DeleteSession(ctx, "", "", sessionID); err != nil {
+			return nil, err
+		}
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_DeleteSession{
+			DeleteSession: &abiv1.DeleteSessionResult{},
+		}}, nil
+	case *abiv1.ActionRequest_RenameSession:
+		if err := o.seam.adapter.RenameSession(ctx, "", "", sessionID, act.RenameSession.GetTitle()); err != nil {
+			return nil, err
+		}
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_RenameSession{
+			RenameSession: &abiv1.RenameSessionResult{},
+		}}, nil
+	default:
+		return nil, connect.NewError(connect.CodeUnimplemented, errPiActionUnsupported(req))
+	}
+}
+
+// errPiActionUnsupported renders the typed verdict for the frozen-union
+// verbs pi does not carry.
+func errPiActionUnsupported(req *abiv1.ActionRequest) error {
+	kind := "action"
+	switch req.GetAction().(type) {
+	case *abiv1.ActionRequest_AnswerQuestion:
+		kind = "answer_question"
+	case *abiv1.ActionRequest_SwitchAgent:
+		kind = "switch_agent"
+	case *abiv1.ActionRequest_Compact:
+		kind = "compact"
+	}
+	return piActionUnsupportedError{kind: kind}
+}
+
+type piActionUnsupportedError struct{ kind string }
+
+func (e piActionUnsupportedError) Error() string {
+	return "pi: no harness surface for " + e.kind + " (permission-less harness; sandbox is the boundary)"
+}
+
+// --- the interrupter ([Am. 2a]) ---------------------------------------------------
+
+// newPiSessionInterrupter builds the #1342 force-path interrupt through
+// the PI authority's actor — the same seam shape as
+// newSessionInterrupter, harness-correct: on a pi pod the opencode
+// actor's abort POSTs the bridge's /v1/pi/*-only mux and 404s, so the
+// relay-kill leg, the resync apply, and the admission-watch restarts
+// (the #2165 pi branch's consumers) must dispatch through the actor
+// whose abort is the pi dance. I7 by construction: the abort mutates
+// turn state only.
+func newPiSessionInterrupter(actor piActor) sessionInterrupter {
+	return func(ctx context.Context, sessionID string) error {
+		_, err := actor.Act(ctx, sessionID, &abiv1.ActionRequest{
+			SessionId: sessionID,
+			Action:    &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{}},
+		})
+		return err
+	}
+}
+
+// --- construction -------------------------------------------------------------------
+
+// piCapabilityReport is the static boot report (US-69.4): provenance
+// from the overlay anchor, text delivery parts (D3 — pi prompts are
+// text; images ride the adapter path's command field). Static per
+// boot: no harness calls on hot paths (M3.1).
+func piCapabilityReport(actions []abiv1.ActionType) *abiv1.CapabilityReport {
+	provenance := abiv1.Provenance_PROVENANCE_PLATFORM_PINNED
+	if os.Getenv("AGENTD_IMAGE_VOLUME") != "1" {
+		provenance = abiv1.Provenance_PROVENANCE_UNPINNED
+	}
+	return &abiv1.CapabilityReport{
+		Provenance:             provenance,
+		Harness:                "pi",
+		AgentdVersion:          version.Version,
+		SupportedActions:       actions,
+		SupportedDeliveryParts: []abiv1.DeliveryPartKind{abiv1.DeliveryPartKind_DELIVERY_PART_KIND_TEXT},
+		AbiVersion:             "1",
+	}
+}
+
+// piAdmitterTimeoutBudget is the pi admitter's turn bound (0 ⇒ the
+// sessionstate default, 3 minutes — the #1313 V1-is-synchronous
+// posture). A package var so the WAL-replay pin can drive the
+// admission-blocked window without wall-clock waits (the
+// AdmitterTimeout injectability discipline, #1315).
+var piAdmitterTimeoutBudget time.Duration
+
+// newPiStateAuthority builds the pi leg's authority: the dialect-free
+// machinery with the pi seam implementations, the same durable-cursor
+// and degraded-mode posture newStateAuthority runs, and the board
+// seams (#2061/#2064 turn-end probe, #2127 worker scoping, 0073
+// presence with the PI diagnostic class per §3.4). busy is the
+// harness-status live-busy source; nil degrades to no-evidence.
+//
+// The returned health feeds the [Am. 12] statusz line and the mounted
+// ABI surface's degraded gate (nil when construction failed).
+func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword string) (*sessionstate.Authority, *piStoreHealth) {
+	var authority *sessionstate.Authority
+	actor := piActor{seam: seam}
+	cfg := sessionstate.Config{
+		PlatformDir:     platformDirFromEnv(),
+		Parser:          newPiEventParser(),
+		Store:           piStoreReader{seam: seam},
+		Admitter:        piAdmitter{seam: seam},
+		Actor:           actor,
+		AdmitterTimeout: piAdmitterTimeoutBudget,
+		Capabilities:    piCapabilityReport(piActionSurface()),
+		Wake: func(ctx context.Context, sessionID string) error {
+			if authority == nil {
+				return nil
+			}
+			log.Info("sessionstate: pi stall wake — reseeding from the store", zap.String("session", sessionID))
+			return authority.Reseed(ctx, sessionstate.ReseedReasonStallWake)
+		},
+		// D6.1 pair: accept either credential across mixed-generation
+		// windows (same posture as the opencode leg).
+		Passwords: []string{controlPlanePassword, password},
+		Logger:    log,
+		// #1817/#1821 piece 1: contract frames leave keyed by the
+		// phrase — the same emission translator, both legs.
+		IDTranslator: emissionIDTranslator,
+		// #2061/#2064 story 1: the board turn-end probe seam — the
+		// authority's busy→idle fold is now the pi STREAM-side
+		// emission site (the opencode leg's applyHarnessEventLocked
+		// twin); the supervisor's journal stays the cross-process
+		// artifact (pi_board_turnend.go — two artifact surfaces, not a
+		// double emission onto one).
+		BoardTurnEndProbe:   boardTurnEmitterInst().facts,
+		BoardTurnEndUngated: boardTransportV2Enabled(),
+		// #2127: the deny bound's worker scope (same posture as the
+		// opencode leg). The bound itself resolves once at the authority
+		// construction entry (#2191 — sessionstate.New, the single site
+		// both harness legs consume); the pi harness is permission-less
+		// (no answer_question surface), so the arm stays inert on this
+		// leg by construction — the scope gate stays wired so the
+		// posture holds should the pi harness ever grow asks.
+		BoardWorkers: boardWorkerSessions.isWorker,
+		// Design 0073 lane 1: the presence publisher with the PI
+		// diagnostic class (§3.4 — never authority rows; the fold is
+		// the authority's projection, the single source [Am. 2c]).
+		// Flag-gated like the opencode leg (newBoardPresenceSinkFor-
+		// Authority's discipline: flag-off constructs a nil sink and
+		// the whole lane stays inert).
+		PresenceSink:    newPiBoardPresenceSink(),
+		PresenceHarness: sessionstate.PresenceHarnessPi,
+	}
+	a, err := sessionstate.New(cfg)
+	if err != nil {
+		// Degraded mode: durable cursor unavailable (staged rollout —
+		// the newStateAuthority posture verbatim: visible, loud, never
+		// fatal).
+		log.Warn("sessionstate: pi authority durable cursor unavailable — running with non-durable seq (staged rollout?)",
+			zap.String("dir", cfg.PlatformDir), zap.Error(err))
+		cfg.PlatformDir = os.TempDir() + "/llmsafespaces-sessionstate-cursor-pi"
+		a, err = sessionstate.New(cfg)
+		if err != nil {
+			log.Error("sessionstate: pi authority construction failed — ABI surface stays unmounted for this boot", zap.Error(err))
+			return nil, seam.health
+		}
+	}
+	authority = a
+	return a, seam.health
+}
+
+// newPiBoardPresenceSink resolves the pi leg's presence sink at
+// authority construction: the flag gates it (default OFF — the §11
+// rollout ruling), and unresolvable automation deps degrade to nil
+// (unwired — the flag-off shape, loudly once). Rows carry the PI
+// diagnostic class.
+func newPiBoardPresenceSink() sessionstate.PresenceSink {
+	if !boardPresencePublisherEnabled() {
+		return nil
+	}
+	return newPlatformPresenceSink(sessionstate.PresenceHarnessPi)
+}
+
+// --- the event pump -------------------------------------------------------------------
+
+// piEventPumpTick is the pump's subscription-discovery cadence: how
+// often the session dir is re-scanned for rows without a live SSE feed.
+// The records themselves stream push-wise; the tick only reconciles
+// subscriptions (new sessions, dead connections).
+const piEventPumpTick = 2 * time.Second
+
+// piEventPumpMaxSubs bounds concurrent per-session subscriptions — a
+// guard against a pathological session-dir size flooding the bridge
+// with connections; beyond the bound the tick logs and skips (the next
+// pass re-evaluates; nothing is lost permanently while sessions churn).
+const piEventPumpMaxSubs = 256
+
+// runPiEventPump feeds the authority's Ingest from the bridge's
+// per-session SSE records — the pi pod's answer to the opencode leg's
+// SSE-tracker hook. One subscription per session-dir row, the session
+// id injected into every record (the documented transport annotation
+// the parser reads back); dead streams resubscribe on the next tick.
+//
+// #2165 review finding pi-event-pump-attach-spawn: subscriptions are
+// NO-ATTACH (`?attach=0` — the bridge's pump surface): the pump never
+// spawns children. A session's records exist only while a turn runs,
+// and the turn's own admission path attaches the child — the pump's
+// open SSE receives them the moment the hub does, so proactive attach
+// would buy nothing while holding one ~79 MiB child per persisted row.
+//
+// The pump is the SOLE Ingest feeder on a pi pod, so the authority's
+// ordered stream has exactly one source — the [Am. 2c] single
+// projection the presence fold and every other consumer read.
+func runPiEventPump(ctx context.Context, wg *sync.WaitGroup, authority *sessionstate.Authority, bridgeURL, password string, logger *zap.Logger) {
+	if authority == nil || bridgeURL == "" {
+		return
+	}
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	state := &piEventPumpState{subs: map[string]struct{}{}}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tick := time.NewTicker(piEventPumpTick)
+		defer tick.Stop()
+		pumpScan(ctx, state, authority, bridgeURL, password, logger)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				pumpScan(ctx, state, authority, bridgeURL, password, logger)
+			}
+		}
+	}()
+}
+
+// piEventPumpState tracks live subscriptions (id → subscribed).
+type piEventPumpState struct {
+	mu   sync.Mutex
+	subs map[string]struct{}
+}
+
+func (s *piEventPumpState) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.subs)
+}
+
+func (s *piEventPumpState) add(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.subs[id]; ok {
+		return false
+	}
+	s.subs[id] = struct{}{}
+	return true
+}
+
+func (s *piEventPumpState) remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.subs, id)
+}
+
+// pumpScan runs one discovery pass: list the session dir over the
+// bridge (the list endpoint never attaches), subscribe every row
+// without a live feed.
+func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, bridgeURL, password string, logger *zap.Logger) {
+	ids, err := piBridgeSessionList(ctx, bridgeURL, password)
+	if err != nil {
+		// The store reader's own health tracking carries the loud
+		// signal ([Am. 12]); the pump just retries next tick.
+		logger.Debug("pi event pump: session list failed", zap.Error(err))
+		return
+	}
+	capped := false
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if state.count() >= piEventPumpMaxSubs {
+			capped = true
+			break
+		}
+		if !state.add(id) {
+			continue
+		}
+		go pumpSession(ctx, state, authority, bridgeURL, password, id, logger)
+	}
+	if capped {
+		logger.Warn("pi event pump: subscription cap reached — sessions beyond the cap stream on the next churn",
+			zap.Int("cap", piEventPumpMaxSubs))
+	}
+}
+
+// piBridgeSessionList lists the session ids over the bridge's list
+// endpoint (the dir scan the store reader also reads — no attach).
+func piBridgeSessionList(ctx context.Context, bridgeURL, password string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(bridgeURL, "/")+"/v1/pi/sessions", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth("opencode", password)
+	resp, err := piPumpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("pi pump list: status %d", resp.StatusCode)
+	}
+	var out struct {
+		Sessions []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"sessions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(out.Sessions))
+	for _, s := range out.Sessions {
+		id := s.ID
+		if id == "" {
+			id = piSessionIDFromName(s.Name)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// piPumpClient is the pump's HTTP client for ordinary calls; the SSE
+// subscription rides its own client (a subscription lives as long as
+// its context — the podtransport stance).
+var piPumpClient = &http.Client{
+	Timeout: 30 * time.Second,
+}
+
+// piPumpStreamClient carries no timeout: the SSE subscription outlives
+// request-scoped deadlines by design.
+var piPumpStreamClient = &http.Client{
+	Transport: &http.Transport{MaxIdleConnsPerHost: 16},
+}
+
+// pumpSession holds ONE session's SSE subscription (no attach): records
+// are session-id-injected and Ingested; a dead stream (bridge hiccup,
+// context end) drops the subscription for the next scan to re-arm.
+// The SSE framing is the bridge's documented contract (one
+// `data: <record>` event per stdout record; comments are keepalives).
+func pumpSession(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, bridgeURL, password, sessionID string, logger *zap.Logger) {
+	defer state.remove(sessionID)
+	url := strings.TrimRight(bridgeURL, "/") + "/v1/pi/sessions/" + sessionID + "/events?attach=0"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return
+	}
+	req.SetBasicAuth("opencode", password)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := piPumpStreamClient.Do(req)
+	if err != nil {
+		logger.Debug("pi event pump: subscribe failed", zap.String("session", sessionID), zap.Error(err))
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		logger.Debug("pi event pump: subscribe refused", zap.String("session", sessionID), zap.String("status", resp.Status))
+		return
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return
+		}
+		line := scanner.Bytes()
+		if len(line) == 0 || line[0] == ':' {
+			continue // SSE comment/keepalive
+		}
+		const dataPrefix = "data: "
+		if !bytes.HasPrefix(line, []byte(dataPrefix)) {
+			continue
+		}
+		raw := bytes.TrimPrefix(line, []byte(dataPrefix))
+		if len(raw) == 0 {
+			continue
+		}
+		authority.Ingest(pi.InjectSessionID(append([]byte(nil), raw...), sessionID))
+	}
+}
+
+// piSessionIDFromName derives the session id from a persisted file
+// name ("<ts>_<id>.jsonl" — the bridge's listing shape).
+func piSessionIDFromName(name string) string {
+	i := strings.Index(name, "_")
+	if i < 0 {
+		return ""
+	}
+	rest := name[i+1:]
+	return strings.TrimSuffix(rest, ".jsonl")
+}

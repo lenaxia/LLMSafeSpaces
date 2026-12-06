@@ -5,11 +5,16 @@ package sessionstate
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -68,6 +73,12 @@ type ReconcileStats struct {
 	// DeclaredTimeouts counts tool parts terminated by #1576 layer 2 —
 	// past their own declared deadline (store-independent, runs first).
 	DeclaredTimeouts int
+	// PermissionAskDenied (#2127) counts permission asks on
+	// board-worker sessions the pass resolved DENIED past the
+	// PermissionAskBound (resolve-by-absence races included) — every
+	// count is a turn that was suspended on an unanswered ask and
+	// proceeded instead of parking forever.
+	PermissionAskDenied int
 	// BusyCleared counts sessions whose BUSY view was re-derived idle
 	// (evidence idle + no unresolved rows remain).
 	BusyCleared int
@@ -89,11 +100,20 @@ type ReconcileStats struct {
 // is bounded by the pass deadline (M3.1: no synchronous harness call on a
 // hot path — this is a background/ cadence pass, never request-scoped).
 func (a *Authority) Reconcile(ctx context.Context) ReconcileStats {
+	// #2127 deny bound FIRST, outside reseedMu and store-independent:
+	// the arm forwards DENY replies through the answer budget (a
+	// harness POST — never held under the reseed serialization that
+	// Reseed's embedded sweep keeps tight) and needs no store
+	// evidence; an unwired seam (no Actor / no BoardWorkers) is a
+	// byte-identical no-op.
+	denied := a.enforcePermissionAskBound(ctx, time.Now())
 	a.reseedMu.Lock()
 	defer a.reseedMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, a.reconcileTimeout())
 	defer cancel()
-	return a.reconcileLocked(ctx)
+	stats := a.reconcileLocked(ctx)
+	stats.PermissionAskDenied = denied
+	return stats
 }
 
 // enforceDeclaredTimeoutsLocked is #1576 layer 2: tool parts still
@@ -409,6 +429,178 @@ func (a *Authority) clearBusyFromEvidence(sid string, evStatus abiv1.SessionStat
 		return 0 // cursor persist failed — the settle did not publish
 	}
 	return 1
+}
+
+// PermissionAskBoundDefault is the #2127 bound: how long an
+// unanswered PERMISSION ask on a board-worker session may suspend the
+// turn before the reconcile pass resolves it DENIED. 10m aligns with
+// the board's NudgeMeasureWindow posture (≥3× the worst observed
+// legitimate response latency) — the API-side pending-input coupling
+// stages the row within one board sweep (30s), so the orchestrator
+// holds nearly the whole window to answer before the bound frees the
+// worker.
+const PermissionAskBoundDefault = 10 * time.Minute
+
+// permissionAskDenyBoundEnv is the #2127 knob's env leg, resolved by New
+// (#2191's single site — every harness leg's authority construction flows
+// through it): env LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND (seconds).
+// Unset, malformed, or non-positive ⇒ PermissionAskBoundDefault — a broken
+// knob must never widen into a zero bound.
+func permissionAskDenyBoundEnv() time.Duration {
+	v := strings.TrimSpace(os.Getenv("LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND"))
+	if v == "" {
+		return PermissionAskBoundDefault
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		return PermissionAskBoundDefault
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// askDenyCandidate is one permission ask past the bound on a
+// board-worker session.
+type askDenyCandidate struct {
+	sessionID string
+	inputID   string
+	age       time.Duration
+}
+
+// pendingAskSnapshot is one projected PERMISSION ask with its
+// first-seen stamp (the collection shape — a.mu only, no seam calls
+// under the lock).
+type pendingAskSnapshot struct {
+	sessionID string
+	inputID   string
+	firstSeen time.Time
+}
+
+// permissionAskBound resolves the effective bound (zero/negative ⇒ the
+// default — an unset knob must never become a zero bound). New
+// normalizes the field since #2191 (the env knob resolved at the
+// construction site), so the guard is belt-only: it holds the
+// never-a-zero-bound rule even for an authority shape that skipped the
+// constructor.
+func (a *Authority) permissionAskBound() time.Duration {
+	if a.cfg.PermissionAskBound <= 0 {
+		return PermissionAskBoundDefault
+	}
+	return a.cfg.PermissionAskBound
+}
+
+// snapshotPermissionAsks snapshots every projected PERMISSION ask
+// with its first-seen stamp. a.mu only: no seam consults under the
+// lock (the BoardWorkers gate may hydrate the registry from the
+// shared file — the probe's never-block discipline).
+func (a *Authority) snapshotPermissionAsks(now time.Time) []pendingAskSnapshot {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []pendingAskSnapshot
+	for sid, rec := range a.sessions {
+		if rec == nil || len(rec.pending) == 0 {
+			continue
+		}
+		for id, in := range rec.pending {
+			if in.GetKind() != abiv1.InputKind_INPUT_KIND_PERMISSION {
+				continue
+			}
+			first, ok := rec.pendingFirstSeen[id]
+			if !ok {
+				// Defensive: every fold path stamps; a miss (a future
+				// producer) starts the window NOW rather than denying an
+				// ask of unknown age.
+				first = now
+				if rec.pendingFirstSeen == nil {
+					rec.pendingFirstSeen = map[string]time.Time{}
+				}
+				rec.pendingFirstSeen[id] = now
+			}
+			out = append(out, pendingAskSnapshot{sessionID: sid, inputID: id, firstSeen: first})
+		}
+	}
+	return out
+}
+
+// permissionAskDenyMessage composes the deny feedback the worker's
+// denied tool call carries — the anti-stall remedy in prose (#2127:
+// the ask never reached a human; declare the user-wait and end the
+// turn rather than retrying the tool).
+func permissionAskDenyMessage(bound time.Duration) string {
+	return fmt.Sprintf("permission auto-denied after the %s unanswered-ask bound (#2127): the ask never reached a human — declare a user-wait (board_wait waitOn=user), report, and end the turn rather than retrying the tool", bound)
+}
+
+// enforcePermissionAskBound is the #2127 arm: every PERMISSION ask on
+// a BOARD-WORKER session older than the bound resolves DENIED (reply
+// "reject" through the #1396 answer forward — its own budget, its own
+// resolve-by-absence on a 404), so the suspended turn proceeds: the
+// worker sees the denial and declares its user-wait, reports, and
+// ends the turn. USER chat sessions and QUESTION asks are untouched
+// by construction (BoardWorkers scope + kind filter). A failed
+// forward is warned and retried next pass — the arm is idempotent
+// per ask. Returns the number of asks resolved.
+func (a *Authority) enforcePermissionAskBound(ctx context.Context, now time.Time) int {
+	if a.cfg.Actor == nil || a.cfg.BoardWorkers == nil {
+		return 0
+	}
+	bound := a.permissionAskBound()
+	var cands []askDenyCandidate
+	for _, s := range a.snapshotPermissionAsks(now) {
+		if age := now.Sub(s.firstSeen); age > bound && a.cfg.BoardWorkers(s.sessionID) {
+			cands = append(cands, askDenyCandidate{sessionID: s.sessionID, inputID: s.inputID, age: age})
+		}
+	}
+	if len(cands) == 0 {
+		return 0
+	}
+	// #2127 r1 (the round-0 blocker): the arm carries its OWN pass-budget
+	// deadline — N aged asks x answerForwardBudget serial forwards must
+	// never exceed one reconcile cycle on the SINGLE watchdog goroutine
+	// (main.go:280), delaying lease convergence for every session on the
+	// pod: the exact #2127 incident class this arm exists to end. The
+	// budget is the pass's own reconcileTimeout; a candidate whose
+	// forward fails with the budget expired is left for the next pass
+	// (the arm is idempotent per ask).
+	actx, cancel := context.WithTimeout(ctx, a.reconcileTimeout())
+	defer cancel()
+	resolved := 0
+	for _, c := range cands {
+		req := &abiv1.ActionRequest{
+			SessionId: c.sessionID,
+			Action: &abiv1.ActionRequest_AnswerQuestion{
+				AnswerQuestion: &abiv1.AnswerInputAction{
+					InputId: c.inputID,
+					Reply:   proto.String("reject"),
+					Message: proto.String(permissionAskDenyMessage(bound)),
+				},
+			},
+		}
+		if _, err := a.actAnswer(actx, req); err != nil {
+			a.logger.Warn("sessionstate: permission-ask deny forward failed — retried next pass",
+				zap.String("session", c.sessionID), zap.String("input", c.inputID),
+				zap.Duration("age", c.age), zap.Error(err))
+			// The arm budget is spent: stop forwarding — the remaining
+			// candidates retry on the next pass (idempotent per ask), and
+			// the watchdog goroutine reaches the store-evidence sweep
+			// within ONE cycle as every other pass does.
+			if actx.Err() != nil {
+				break
+			}
+			continue
+		}
+		resolved++
+		a.mu.Lock()
+		a.permissionAskDeniedCum++
+		a.mu.Unlock()
+	}
+	if resolved > 0 {
+		// r1: the authority's own logger (zap.L() is a nop global in this
+		// binary — no ReplaceGlobals in cmd/workspace-agentd); the
+		// watchdog's own outcome line (sessionstate_metrics.go) stays the
+		// per-pass surface.
+		a.logger.Info("sessionstate: permission-ask deny bound freed stalled board workers",
+			zap.Int("resolved", resolved))
+	}
+	return resolved
 }
 
 // busySessions snapshots the session IDs whose view is BUSY (the wedge

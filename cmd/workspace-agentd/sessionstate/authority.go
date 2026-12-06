@@ -165,6 +165,110 @@ type Config struct {
 	// defaultReplayBytes (16 MiB). The newest frame is always retained
 	// even when it alone exceeds the budget.
 	ReplayRingBytes int
+	// BoardTurnEndProbe (#2061/#2064 story 1) is the board seam
+	// consulted at a harness-attested turn end: it answers whether the
+	// session is a board CLAIM-HOLDER (spawner-minted assignee — user
+	// chats never are) and whether an advance-class board write
+	// (record_progress | stage move | verdict) occurred inside the turn
+	// window that opened at turnStart. Nil ⇒ the feature is unwired
+	// (degraded pod / seam absent): no event, sweep semantics (epic R5).
+	// The probe runs under the authority lock at turn transitions: it
+	// must be cheap, in-process, and never block (the #1722
+	// publication discipline); a panic is contained and counted, never
+	// thrown into the harness turn (R4).
+	BoardTurnEndProbe func(sessionID string, turnStart time.Time) BoardTurnEndFacts
+	// BoardTurnEndUngated (#2100 transport v2, lease-evidence-core
+	// design §2.1): emit EVENT_TYPE_BOARD_TURN_END for EVERY
+	// harness-attested busy→idle transition — the claim-holder consult
+	// above is DELETED under this flag (the registry gate the #2100-A
+	// incident proved EROFS-dead), `advanced` is emitted false always
+	// (the verdict derives store-side at the consumer), and the payload
+	// carries the turn window's absolute start. The API consumer's
+	// assignee-match is the claim filter: a user chat's turn-end
+	// matches no claim and is inert. Default false = the v1 path
+	// verbatim.
+	BoardTurnEndUngated bool
+	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
+	// reports whether a session was spawned as a board worker (the
+	// spawner-minted registry — user chats never are). Nil ⇒ the deny
+	// bound is UNWIRED (degraded pod: today's behavior verbatim, no
+	// invented worker identity). Consulted OUTSIDE the authority lock
+	// (the #2100 registry hydrates from the shared file on mtime
+	// movement — the probe's never-block discipline).
+	BoardWorkers func(sessionID string) bool
+	// PermissionAskBound (#2127) bounds how long an unanswered
+	// PERMISSION ask on a board-worker session may suspend the turn:
+	// past the bound the reconcile pass resolves it DENIED (reply
+	// "reject" through the answer forward) so the turn proceeds — the
+	// worker sees the denial and declares its user-wait, reports, and
+	// ends the turn instead of parking mid-turn forever. #2191: New is
+	// the knob's SINGLE resolution site — an explicit positive value
+	// wins verbatim (the pins' injection seam); an unset or non-positive
+	// field resolves the env knob
+	// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND (seconds), whose
+	// unset/malformed/non-positive shapes fall to
+	// PermissionAskBoundDefault (10m). The bound is permission-scoped
+	// by design: questions are the explicit ask-the-user surface with
+	// their own lifecycle, and USER chat sessions are exempt through
+	// BoardWorkers (the inbox re-presentation owns that class — a human
+	// may take hours).
+	PermissionAskBound time.Duration
+	// --- Design 0073 lane 1: the presence publisher (§3) ------------------
+	//
+	// The ground-truth publisher behind
+	// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER (default off — the wiring
+	// layer resolves the flag and injects the sink; a nil PresenceSink
+	// leaves the whole lane inert: no loop, no publications, the
+	// flag-off shape byte-identical).
+	//
+	// PresenceSink is the store transport (the platform publication
+	// endpoint — the wiring layer's implementation). Nil = unwired.
+	PresenceSink PresenceSink
+	// PresenceHarness names the publishing fold's authority class
+	// (§3.4): "opencode" rows carry R3/R4 authority; "pi" rows are
+	// diagnostic-class (the pi leg's wiring sets it). Empty = "opencode".
+	PresenceHarness string
+	// PresenceTick is the publisher loop's base cadence:
+	// state-transition flushes (O(transitions)) + the forced-settle and
+	// re-derivation passes. Zero = 15s (the watchdog's rhythm; NEVER
+	// per-message — the #1906 coalescing ruling).
+	PresenceTick time.Duration
+	// PresenceRepublish is the non-idle re-publish period (§3.3): every
+	// mid_turn/suspended_ask/unknown row re-publishes at this cadence —
+	// the re-publish IS the loop's attestation (red-team F5). Zero = 60s.
+	PresenceRepublish time.Duration
+	// PresenceChannelEvery is the per-workspace channel heartbeat period
+	// (the publisher's own liveness proof, §3.2). Zero = 30s.
+	PresenceChannelEvery time.Duration
+	// FrameSilenceBound (§3.3 F5) bounds the forced-settle: a mid_turn
+	// row with no observed frames past this bound AND no tool in flight
+	// is cross-checked against the harness authority (the store's live
+	// registry) — the authority says idle/dead = settle/reap; busy = the
+	// cell stands (frame silence ALONE never settles — a quiet build is
+	// mid-turn truth). Zero = 10m.
+	FrameSilenceBound time.Duration
+	// AskEpisodeCap (§3.3 F2) is the ask-resolution cycle budget: cycles
+	// are counted per session (one board worker per claim, R9 —
+	// per-session IS per-claim-epoch) and published in the row's
+	// ask_episodes; the engine's pendingCoupling escalates origin
+	// ask_loop at the cap instead of re-arming. Zero = 3.
+	AskEpisodeCap int
+}
+
+// BoardTurnEndFacts is the board seam's verdict for one observed turn
+// end. The authority contributes the turn facts (epoch ordinal, turn
+// duration) and publishes EVENT_TYPE_BOARD_TURN_END; the event is
+// management-class under #2042 — it carries due-marking signal for the
+// board consumer and ZERO liveness/renewal authority.
+type BoardTurnEndFacts struct {
+	// ClaimHolder reports whether the session was spawned as a board
+	// worker (the spawner-minted assignee registry). false ⇒ no event.
+	ClaimHolder bool
+	// Advanced reports whether an advance-class board write occurred
+	// inside the turn window — the narrow set (record_progress | stage
+	// move | verdict), deliberately excluding presence reads and
+	// heartbeats (the keystone lesson).
+	Advanced bool
 }
 
 // StateSnapshot is an atomically-stamped view of the projection (I1: the
@@ -224,6 +328,17 @@ type Authority struct {
 	ledger  *deliveryLedger
 	deliver *deliveryDriver
 
+	// --- issue #2194: the delivery-WAL compaction sweep's state ---
+	// Atomics, not a.mu-guarded: the watchdog loop is the sole writer
+	// and Metrics()/ops reads must not take a.mu for them (the
+	// panicsContained discipline).
+	compactSweepAt      atomic.Int64 // unix-nano of the last COMPLETED evaluation (0 ⇒ first pass due)
+	compactRetentionVal atomic.Int64 // nanoseconds; 0 ⇒ DeliveryRetention
+	compactEveryVal     atomic.Int64 // nanoseconds; 0 ⇒ DeliveryCompactSweepEvery
+	compactFloorVal     atomic.Int64 // rows; 0 ⇒ DeliveryCompactRowFloor
+	compactRowsCum      atomic.Int64 // terminal rows dropped by compaction, cumulative
+	compactFailsCum     atomic.Int64 // compaction rewrite failures, cumulative
+
 	// sessionLocks is the per-session single-flight domain shared by
 	// delivery admission and Act (US-69.9 sole-writer serialization:
 	// TRANSCRIPT verbs serialize against in-flight delivery on the same
@@ -251,6 +366,47 @@ type Authority struct {
 	// answerBudgetExceeded counts budget-expired answer forwards
 	// (#1396; a.mu-guarded, Metrics-exposed).
 	answerBudgetExceeded int64
+	// permissionAskDeniedCum counts #2127 deny-bound resolutions
+	// (permission asks on board-worker sessions resolved DENIED past
+	// the bound, resolve-by-absence races included — every count is a
+	// suspended turn that proceeded; a.mu-guarded, Metrics-exposed).
+	permissionAskDeniedCum int64
+	// #2061/#2064 story 1: the board turn-end publication's counters
+	// and per-session epoch ordinals (a.mu-guarded; Metrics-exposed).
+	// boardTurnEpochs is the EMITTER's 1-based per-session count of
+	// observed harness-attested turn ends — process-lifetime, the
+	// redelivery-dedupe/consecutive-no-advance key for the board
+	// consumer (the DB's claim epoch is unobservable agentd-side).
+	boardTurnEpochs           map[string]uint64
+	boardTurnEndsPublished    int64
+	boardTurnEndProbeFailures int64
+	// --- Design 0073 lane 1: the presence publisher's state ----
+	// presenceNowFnVal is the presence clock seam (tests age
+	// frame-silence and re-publish windows without wall-clock waits).
+	// atomic.Value, NOT a mutex-guarded field: presenceClock() is called
+	// from inside a.mu holds (the fold's accounting) — a locking read
+	// would self-deadlock on the non-reentrant mutex.
+	presenceNowFnVal atomic.Value // func() time.Time
+	// presenceDeadQueue is the one-shot reap publications (§8.3):
+	// sessions the store evidence proved gone — published dead ONCE,
+	// then dropped.
+	presenceDeadQueue []presenceDeadRow
+	// presencePublishedAt/State are the publication bookkeeping: what
+	// the loop last landed per session (the re-publish and dirty-flush
+	// gates).
+	presencePublishedAt    map[string]time.Time
+	presencePublishedState map[string]PresenceState
+	// presenceLastBeat is the last SUCCESSFUL channel heartbeat (the
+	// beat cadence's clock).
+	presenceLastBeat time.Time
+	// Presence counters (Metrics-exposed; a.mu-guarded).
+	presenceRowsPublished int64
+	presenceChannelBeats  int64
+	presencePublishFails  int64
+	presenceForcedSettles int64
+	presenceDeadPublished int64
+	presenceRederived     int64
+	presenceConsults      int64
 }
 
 // New constructs the authority and loads the durable seq cursor from
@@ -278,6 +434,36 @@ func New(cfg Config) (*Authority, error) {
 	}
 	if cfg.ReplayRingBytes <= 0 {
 		cfg.ReplayRingBytes = defaultReplayBytes
+	}
+	// Design 0073 lane 1 defaults: the publisher knobs' code floors (the
+	// wiring layer owns the env overrides; zero/negative here means the
+	// default, never a zero bound — the PermissionAskBound discipline).
+	if cfg.PresenceHarness == "" {
+		cfg.PresenceHarness = PresenceHarnessOpencode
+	}
+	if cfg.PresenceTick <= 0 {
+		cfg.PresenceTick = PresenceTickDefault
+	}
+	if cfg.PresenceRepublish <= 0 {
+		cfg.PresenceRepublish = PresenceRepublishDefault
+	}
+	if cfg.PresenceChannelEvery <= 0 {
+		cfg.PresenceChannelEvery = PresenceChannelEveryDefault
+	}
+	if cfg.FrameSilenceBound <= 0 {
+		cfg.FrameSilenceBound = FrameSilenceBoundDefault
+	}
+	if cfg.AskEpisodeCap <= 0 {
+		cfg.AskEpisodeCap = AskEpisodeCapDefault
+	}
+	// #2191: the deny-bound knob resolves HERE — the one construction site
+	// every harness leg flows through (the wiring legs no longer resolve
+	// it; a future third harness cannot forget). An explicit positive
+	// value wins verbatim (the #2127 pins' injection seam); an unset or
+	// non-positive field resolves the env knob, whose degenerate shapes
+	// fall to PermissionAskBoundDefault — never a zero bound.
+	if cfg.PermissionAskBound <= 0 {
+		cfg.PermissionAskBound = permissionAskDenyBoundEnv()
 	}
 	dir := cfg.PlatformDir
 	if dir == "" {
@@ -377,8 +563,14 @@ func (a *Authority) Ingest(raw []byte) {
 	// pending ask on a fold-dead session must NOT re-arm the stale
 	// store's BUSY re-derivation). The harness speaking again is the
 	// definitive alive signal; everything else goes around the hold.
-	a.liftFoldDeadLocked(evt)
-	a.applyLocked(evt)
+	//
+	// #2061/#2064: this is ALSO the sole board turn-end emission site —
+	// applyHarnessEventLocked observes the busy→idle transition on the
+	// harness's own settle and (claim-holders only) publishes
+	// EVENT_TYPE_BOARD_TURN_END after the harness event is applied. The
+	// synthetic settle sites never route through it (the anti-#2040
+	// emission-site rule).
+	a.applyHarnessEventLocked(evt)
 	a.mu.Unlock()
 }
 
@@ -585,12 +777,25 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 			foldDeadBefore[id] = true
 		}
 	}
+	// Design 0073 §8.3 (lane 1): the reseed reap — sessions the
+	// pre-restart projection held that this CLEAN store read no longer
+	// lists are dead by evidence: queue their ONE-SHOT dead publication
+	// (never a false idle — the boot rule's twin for the absent class).
+	a.capturePresenceDeadLocked(seeds)
 	a.sessions = make(map[string]*sessionRecord, len(seeds))
 	for id, seed := range seeds {
 		rec := seedLocked(seed)
 		if foldDeadBefore[id] && seed.Status == abiv1.SessionStatus_SESSION_STATUS_BUSY {
 			rec.foldedDead = true
 		}
+		// The boot rule (§3.4): a reseeded session re-publishes UNKNOWN
+		// until its ordinals re-derive from the durable harness event
+		// table — the seed's status is store truth, never published as a
+		// verdict ahead of re-derivation (the post-restart
+		// false-idle-to-false-wedge path, pinned born-red).
+		rec.presenceRederive = true
+		rec.PresenceState = PresenceStateUnknown
+		rec.PresenceStateSince = time.Now()
 		a.sessions[id] = rec
 	}
 	frame := &abiv1.StreamFrame{Frame: &abiv1.StreamFrame_Reseeded{Reseeded: &abiv1.ReseedNotice{Seq: next, Reason: reason.proto()}}}
@@ -940,6 +1145,22 @@ type Metrics struct {
 	// DeadlineExceeded path — every count is a would-be 125s hang made
 	// visible and fast.
 	AnswerBudgetExceeded int64
+	// PermissionAskDenied (#2127) is the cumulative count of permission
+	// asks on board-worker sessions resolved DENIED past the
+	// PermissionAskBound (resolve-by-absence races included) — every
+	// count is a turn that was suspended on an unanswered ask and
+	// proceeded instead of parking forever.
+	PermissionAskDenied int64
+	// #2061/#2064 story 1: the board turn-end publication's counters.
+	// BoardTurnEndsPublished counts turn-end events that actually
+	// crossed applyLocked (a cursor-persist drop does not count); the
+	// delta-bridged ops series is
+	// llmsafespaces_board_turn_ends_published_total. BoardTurnEndProbe-
+	// Failures counts contained seam failures (panics) — a non-zero
+	// rate means the emission path is degraded, never that a turn was
+	// disturbed.
+	BoardTurnEndsPublished    int64
+	BoardTurnEndProbeFailures int64
 	// ReplayRing (design 0069): the retained-frame window's shape —
 	// frame count, serialized bytes, and the low/high water marks.
 	// ReplayFallbacks counts Events resume attempts that degraded to
@@ -955,6 +1176,30 @@ type Metrics struct {
 	ReplayLowWater   uint64
 	ReplayHighWater  uint64
 	ReplayFallbacks  int64
+	// Presence (design 0073 lane 1) — the publisher's observable surface.
+	// RowsPublished/ChannelBeats count successful landings; PublishFails
+	// counts failed sink calls (retried next tick — a sustained non-zero
+	// rate is the channel-down signal's agentd-side twin); ForcedSettles
+	// counts authority-consult settles; DeadPublished counts reaps;
+	// Rederived counts completed boot re-derivations; Consults counts
+	// store consults (forced-settle + re-derivation); BootUnknown is the
+	// CURRENT count of sessions still publishing unknown (the boot
+	// rule's live gauge — post-restart it must drain to zero).
+	PresenceRowsPublished int64
+	PresenceChannelBeats  int64
+	PresencePublishFails  int64
+	PresenceForcedSettles int64
+	PresenceDeadPublished int64
+	PresenceRederived     int64
+	PresenceConsults      int64
+	PresenceBootUnknown   int64
+	// DeliveryCompact (#2194) — the WAL compaction sweep's surface.
+	// Rows counts terminal rows dropped (cumulative; the boot-replay
+	// bound doing its work). Fails counts failed rewrites (the WAL is
+	// untouched and the sweep retries next pass; a sustained non-zero
+	// rate is the PVC-degradation signal).
+	DeliveryCompactRows  int64
+	DeliveryCompactFails int64
 }
 
 func (a *Authority) Metrics() Metrics {
@@ -987,11 +1232,24 @@ func (a *Authority) Metrics() Metrics {
 	m.ReconcileBusyCleared = a.reconBusyCleared
 	m.ReconcileEvidenceFails = a.reconEvidenceFails
 	m.AnswerBudgetExceeded = a.answerBudgetExceeded
+	m.PermissionAskDenied = a.permissionAskDeniedCum
+	m.BoardTurnEndsPublished = a.boardTurnEndsPublished
+	m.BoardTurnEndProbeFailures = a.boardTurnEndProbeFailures
 	m.ReplayRingFrames = len(a.ring.frames)
 	m.ReplayRingBytes = a.ring.bytes
 	m.ReplayLowWater = a.ring.lowWater(a.seq)
 	m.ReplayHighWater = a.seq
 	m.ReplayFallbacks = a.replayFallbacks
+	m.PresenceRowsPublished = a.presenceRowsPublished
+	m.PresenceChannelBeats = a.presenceChannelBeats
+	m.PresencePublishFails = a.presencePublishFails
+	m.PresenceForcedSettles = a.presenceForcedSettles
+	m.PresenceDeadPublished = a.presenceDeadPublished
+	m.PresenceRederived = a.presenceRederived
+	m.PresenceConsults = a.presenceConsults
+	m.PresenceBootUnknown = a.presenceBootUnknownLocked()
+	m.DeliveryCompactRows = a.compactRowsCum.Load()
+	m.DeliveryCompactFails = a.compactFailsCum.Load()
 	return m
 }
 
@@ -1067,9 +1325,9 @@ func (a *Authority) IngestForTest(evt *abiv1.Event) {
 		return
 	}
 	// Same harness provenance as Ingest (this shim IS the harness
-	// contract entry for tests) — the fold-dead hold lifts here too.
-	a.liftFoldDeadLocked(evt)
-	a.applyLocked(evt)
+	// contract entry for tests) — the fold-dead hold lifts here too,
+	// and the board turn-end emission site applies identically.
+	a.applyHarnessEventLocked(evt)
 	a.mu.Unlock()
 }
 

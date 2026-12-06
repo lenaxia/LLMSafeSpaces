@@ -28,7 +28,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
-	opencode "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/redact"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
@@ -103,6 +103,15 @@ func main() {
 	// plumbing only.
 	if len(os.Args) > 1 && os.Args[1] == "supervise-opencode" {
 		os.Exit(runSuperviseOpencodeCommand(os.Args[2:]))
+	}
+
+	// pi second harness S2 (scoping §1.2-§1.4): the RPC-mode supervisor
+	// driver — JSONL pipes + the §1.4 process-model policy, replacing
+	// the opencodeServeCmd spawn for pi workspaces. Self-contained
+	// plumbing (D1); harness SELECTION between this and the branch
+	// above is S5's controller plumbing, never this dispatch.
+	if len(os.Args) > 1 && os.Args[1] == "supervise-pi" {
+		os.Exit(runSupervisePiCommand(os.Args[2:]))
 	}
 
 	// Design 0051 US-2: native-sidecar mode. The pod splits into the
@@ -217,14 +226,18 @@ func main() {
 	ensureOpencodeBootLayers(log)
 
 	// Stamp the platform blocks (built-in MCP server, admin prompt,
-	// allowed dirs) onto agent-config.json BEFORE opencode starts, so
-	// its first read sees the completed config regardless of which
-	// conditional write paths later skip. See boot_config.go.
+	// allowed dirs) onto the harness's config surface BEFORE the agent
+	// starts, so its first read sees the completed config regardless of
+	// which conditional write paths later skip. See boot_config.go.
 	// US-4b: all three store coordinates honor the LLMSAFESPACES_*_PATH
 	// env overrides (sidecar-mode relocations); unset → the consts,
 	// byte-identical single-container behavior.
-	bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath := bootAgentConfigPathsWithEnv()
-	agentConfigWriter := ensureBootAgentConfig(bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath, password)
+	// #2167: the construction is harness-keyed at the ONE selection
+	// point (boot_harness.go) — opencode stamps agent-config.json; a
+	// pi workspace would stamp the pi agent dir (single-container pi is
+	// not a shippable topology today — the controller requires the
+	// sidecar for pi — but the seam routes it identically anyway).
+	agentConfigWriter := newRuntimeBootConfigWriter(os.Getenv, password)
 
 	// The tracker must exist before the supervisor starts: its
 	// generation-change hook (design 0050 D2) clears orphaned busy flags
@@ -269,6 +282,26 @@ func main() {
 		// ledger funnel, promotion stall; wake failures escalate via
 		// alerts). Cadence: half the 30s lease-convergence bound.
 		go runSessionStateWatchdog(bgCtx, os.Getenv("WORKSPACE_ID"), stateAuthority, sessionstate.ReconcileCadence)
+		// Design 0073 lane 1: the presence publisher loop (flag-gated —
+		// default ON since lane 4's flip; the sink was injected at
+		// construction only when the flag resolved on, so a flag-off
+		// boot starts nothing and publishes nothing, byte-identical to
+		// pre-0073).
+		startBoardPresencePublisher(bgCtx, stateAuthority)
+	}
+
+	// #2151 lane 7: the harness-store zombie repair — settles stuck-
+	// running tool parts the live registry proves turnless, writing
+	// terminal state back through the harness's own part-update API.
+	// Store-side (no projection dependency): boot pass, every harness
+	// generation boundary, and the interval wake. Order note: after the
+	// authority arms (publisher → watchdog → sweep, the merge
+	// adjudication's pinned order) — async starts, semantically inert,
+	// kept for the wiring convention. Harness-gated (review r3, the pi
+	// topology gap): opencode-store machinery only — the entry guard is
+	// the belt under this call-site gate.
+	if harnessZombieSweepArmed(os.Getenv) {
+		startHarnessZombieSweeper(bgCtx, client)
 	}
 
 	// Session idle-subscriptions v1 (design/0071): the fully-wired
@@ -391,6 +424,17 @@ func main() {
 		liveSessions := liveSessionsLister(deps)
 		go watchAgentConfigForChanges(bgCtx, effectiveAgentConfigPath(), log,
 			relayKillFunc(bgCtx, &bgWg, deps.proc, deps.sseTracker, liveSessions, deps.interrupter))
+	}
+
+	// #2045: the prompt-path admission canary's fire trigger — wedge
+	// suspects (≥3 admission timeouts on one session in 10 minutes)
+	// request a supervised restart through the SAME session-aware
+	// decision seam as the credential/relay/config classes. Installed
+	// after the deps exist; the canary itself (pkgAdmissionWatch) has
+	// been counting since boot — send-path failures before this point
+	// land in observability-only mode (metrics, no restart).
+	if deps.proc != nil {
+		installAdmissionWatchRestart(bgCtx, &bgWg, deps.proc, deps.sseTracker, liveSessionsLister(deps), deps.interrupter, restartLog)
 	}
 
 	adminSrv, userSrv, srvErr := wireHTTPServers(bgCtx, &bgWg, deps)
@@ -537,6 +581,12 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 		if healthCache != nil {
 			healthCache.noteAgentGeneration()
 		}
+		// #2151 lane 7: a harness restart is when store zombies are
+		// born — request a zombie sweep for the new generation
+		// (harness-gated, review r3: inert on a pi pod).
+		if harnessZombieSweepArmed(os.Getenv) {
+			triggerHarnessZombieSweep()
+		}
 	}
 	proc.start()
 	return proc
@@ -564,6 +614,13 @@ func maybeStartRelayInjector(rootCtx, bgCtx context.Context, bgWg *sync.WaitGrou
 		authJSONPath = filepath.Join(xdgData, "opencode", "auth.json")
 	}
 	liveSessions := liveSessionsLister(deps)
+	// #2167: the injector's model-list source, auth-update, and bypass
+	// are harness-keyed at the ONE selection point (newRelayInjectorKit
+	// — boot_harness.go): opencode probes its HTTP /provider; pi reads
+	// the cluster-wide catalog file (never the opencode HTTP probe —
+	// :4096 is the pi bridge on a pi pod and 404s opencode-shaped
+	// calls).
+	kit := newRelayInjectorKit(os.Getenv)
 	startRelayInjector(rootCtx, relayInjectorConfig{
 		RelayURL:          relayURL,
 		OpenCodeBaseURL:   getAgentAddr(),
@@ -571,6 +628,9 @@ func maybeStartRelayInjector(rootCtx, bgCtx context.Context, bgWg *sync.WaitGrou
 		AgentConfigPath:   agentConfigPathFromEnv(),
 		AuthJSONPath:      authJSONPath,
 		AgentConfigWriter: deps.agentConfigWriter,
+		FetchFreeModels:   kit.FetchFreeModels,
+		UpdateAuth:        kit.UpdateAuth,
+		SkipRelayReport:   kit.SkipRelayReport,
 		HealthCheck:       func() bool { snap := deps.healthCache.Snapshot(); return snap.Initialized && snap.Healthy },
 		KillOpenCode:      relayKillWithMarker(relayKillFunc(bgCtx, bgWg, deps.proc, deps.sseTracker, liveSessions, deps.interrupter)),
 		// #910 gates: no re-arm attempt while any session is busy (the
@@ -696,6 +756,12 @@ func runShutdown(adminSrv, userSrv *http.Server, bgCancel context.CancelFunc, bg
 		proc.stop()
 	}
 
+	// #2061/#2064 story 1: release the board turn-end advance ledger's
+	// shared-tail append handle before the #1808 flush below syncs the
+	// volume (nil-safe: constructing-if-never-used opens and closes
+	// harmlessly; post-close stamps degrade to memory by design).
+	boardAdvanceLedgerInst().close()
+
 	// #1808 H1 belt: flush dirty pages (user tooling's buffered writes
 	// included) as the last act of agentd's shutdown — while the volume
 	// is still mounted and this process still controls the window. This
@@ -717,9 +783,10 @@ const notifyFactsRefreshInterval = 60 * time.Second
 
 // sessionNotifierWiring carries the main-wiring inputs for the session
 // notifier. StorePath "" selects the production registry file
-// (/sandbox-runtime/session-subscriptions.json — the shortids replica's
-// storage class); tests point it at a temp file to exercise the
-// restart/reload semantics hermetically.
+// (/platform/session-subscriptions.json — the PVC-backed platform/ dir,
+// the seq cursor's storage class; owner ruling 2026-11-14); tests point
+// it at a temp file to exercise the restart/reload semantics
+// hermetically.
 type sessionNotifierWiring struct {
 	Authority *sessionstate.Authority
 	Password  string
@@ -759,7 +826,7 @@ func wireSessionNotifier(w sessionNotifierWiring) *sessionNotifier {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	seam := func() *opencode.Client { return seamClientWithPassword(w.Password) }
+	seam := func() agent.SeamClient { return seamClientWithPassword(w.Password) }
 	cfg := sessionNotifierConfig{
 		Store:     newSessionSubscriptionStore(w.StorePath),
 		Facts:     newHarnessSessionFacts(),
@@ -785,7 +852,11 @@ func wireSessionNotifier(w sessionNotifierWiring) *sessionNotifier {
 // — harness-gated outbox drain (ruling 4's retry-ONCE, sequenced after
 // the first successful session-list pull: the boot-reseed discipline,
 // never spending the one retry on a harness that is not up yet) and
-// the lineage-facts ticker.
+// the lineage-facts ticker. The drain is preceded by the boot-time
+// missed-settle reconciliation (ReconcileMissedSettles — the in-flight-
+// at-kill window): it enqueues fresh intents whose failed deliveries
+// then ride the immediately-following RetryOutbox retry-once, in the
+// same boot.
 func startSessionNotifierLoops(ctx context.Context, wg *sync.WaitGroup, n *sessionNotifier) {
 	if n == nil {
 		return
@@ -799,6 +870,7 @@ func startSessionNotifierLoops(ctx context.Context, wg *sync.WaitGroup, n *sessi
 	go func() {
 		defer wg.Done()
 		notifyWaitForHarness(ctx, n)
+		n.ReconcileMissedSettles(ctx)
 		n.RetryOutbox(ctx)
 		ticker := time.NewTicker(notifyFactsRefreshInterval)
 		defer ticker.Stop()

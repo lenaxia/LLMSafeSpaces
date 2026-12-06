@@ -114,6 +114,10 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	var deposedSession string
 	var requeued bool
 	var failureCountAfter int32
+	// deadClaimEscape records whether the in_progress arm took the
+	// #2124 provably-dead bound (GUARD 0) — surfaced in the audit
+	// payload for attribution.
+	var deadClaimEscape bool
 
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID,
 		action: "depose", itemKind: "task", itemID: t.ID, actor: actor}
@@ -134,24 +138,39 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			if cur.PendingInput {
 				return nil, &GuardError{Code: GuardStage, Detail: "a pending_input-flagged row suspends the claim lifecycle — its exits are the pending_input transitions, not depose"}
 			}
-			// GUARD 1 — the live lease: an unexpired lease is flat
-			// refusal. Go-clock read for the good error; the UPDATE's
-			// predicate re-arbitrates in the DB clock below (a renewal
-			// racing this check converges refused).
-			if cur.LeaseExpiresAt != nil && cur.LeaseExpiresAt.After(time.Now().UTC()) {
-				return nil, &GuardError{Code: GuardClaimLive, Detail: "a live claim refuses deposition — the lease has not lapsed (renewal/heartbeat may still land)"}
-			}
-			// GUARD 2 — life evidence on the expired lease: the
-			// seamless-lease ladder's own alive signals, consulted
-			// under the row lock (the rc1 pattern). A worker the next
-			// sweep would RENEW (movement, mid-turn busy, post-sentinel
-			// reaction, or a heartbeat after the latest nudge) must
-			// never be deposed under. No-evidence (Nil source, degraded
-			// adapter, no assignee) degrades honestly to the wall-clock
-			// lease — the expired lease IS the lapse evidence (S1).
-			if cur.AssigneeSession != "" {
-				if s.deposeShowsLife(ctx, tx, cur) {
-					return nil, &GuardError{Code: GuardClaimLive, Detail: "the expired claim shows life (movement, un-exhausted mid-turn busy, post-sentinel reaction, or a post-nudge heartbeat) — the ladder would renew it; deposition refused"}
+			// GUARD 0 — the #2124 dead-claim escape: a provably-dead
+			// claimant (no session record) past the mint-anchored
+			// expiry+grace bound beats BOTH live guards. The grace loop
+			// the incident proved: the nudge arm re-extends a corpse's
+			// lease and the observation seam keeps reporting the
+			// momentary wake as movement, so GUARD 1/2 refuse
+			// indefinitely — the escape anchors at the claim MINT
+			// (stage_entered_at, the one timestamp re-extension cannot
+			// move) and requires the AUTHORITATIVE no-session-record
+			// consult (spawn_fire.go deadClaimEscape; unknown is never
+			// death, a fresh claim keeps its full grace, an inert seam
+			// keeps today's semantics).
+			deadClaimEscape = s.deadClaimEscape(ctx, cur)
+			if !deadClaimEscape {
+				// GUARD 1 — the live lease: an unexpired lease is flat
+				// refusal. Go-clock read for the good error; the UPDATE's
+				// predicate re-arbitrates in the DB clock below (a renewal
+				// racing this check converges refused).
+				if cur.LeaseExpiresAt != nil && cur.LeaseExpiresAt.After(time.Now().UTC()) {
+					return nil, &GuardError{Code: GuardClaimLive, Detail: "a live claim refuses deposition — the lease has not lapsed (renewal/heartbeat may still land)"}
+				}
+				// GUARD 2 — life evidence on the expired lease: the
+				// seamless-lease ladder's own alive signals, consulted
+				// under the row lock (the rc1 pattern). A worker the next
+				// sweep would RENEW (movement, mid-turn busy, post-sentinel
+				// reaction, or a heartbeat after the latest nudge) must
+				// never be deposed under. No-evidence (Nil source, degraded
+				// adapter, no assignee) degrades honestly to the wall-clock
+				// lease — the expired lease IS the lapse evidence (S1).
+				if cur.AssigneeSession != "" {
+					if s.deposeShowsLife(ctx, tx, cur) {
+						return nil, &GuardError{Code: GuardClaimLive, Detail: "the expired claim shows life (movement, un-exhausted mid-turn busy, post-sentinel reaction, or a post-nudge heartbeat) — the ladder would renew it; deposition refused"}
+					}
 				}
 			}
 			// The requeue: rc1's reclaim statement VERBATIM (same
@@ -159,18 +178,22 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			// backoff cooldown, episode slots cleared) plus the salvage
 			// pointer — depose accelerates the reclaim the sweep would
 			// perform. attempts stay untouched (the increment belongs
-			// to the next claim).
+			// to the next claim). The dead-claim escape relaxes the
+			// lease predicate ($4): the bound already elapsed on the
+			// MINT-anchored clock, so the corpse's re-extended lease is
+			// exactly what this write breaks.
 			tag, err := tx.Exec(ctx, `
 				UPDATE tasks SET stage='backlog', stage_entered_at=now(),
 					claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 					claim_incremented_attempts=false, claim_persona=NULL,
 					nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
+					wait_on=NULL, wait_reason=NULL,
 					last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
 					cooldown_until=now()+make_interval(secs=>$2::float8),
 					salvage=$3
 				WHERE id=$1 AND stage='in_progress' AND NOT pending_input
-				  AND (lease_expires_at IS NULL OR lease_expires_at < now())`,
-				cur.ID, s.cfg.failureBackoff(cur.FailureCount+1).Seconds(), ptrJSON)
+				  AND ($4::bool OR (lease_expires_at IS NULL OR lease_expires_at < now()))`,
+				cur.ID, s.cfg.failureBackoff(cur.FailureCount+1).Seconds(), ptrJSON, deadClaimEscape)
 			if err != nil {
 				return nil, err
 			}
@@ -211,6 +234,10 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			"deposed_session": deposedSession,
 			"from_stage":      cur.Stage,
 			"requeued":        requeued,
+			// #2124: the escape arm is attributable in the audit trail —
+			// a depose that beat the live guards on the provably-dead
+			// bound says so, never silently.
+			"dead_claim_escape": deadClaimEscape,
 		}, nil
 	})
 	if err != nil {
@@ -232,7 +259,9 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 		// names the assignee, so the captured pre-write identity is the
 		// only address; a lost directive self-heals (the deposed
 		// worker's next token-carrying write 409s and it re-reads).
-		s.deliverDeposedDirective(ctx, deposedSession, t.ShortID)
+		// #2046: the audited seam — the delivery writes its "directive"
+		// event (task, session, outcome) like every cascade.
+		s.deliverDeposedDirective(ctx, p.ID, t.ID, t.ShortID, deposedSession)
 		// The requeued row is claimable now (subject to its cooldown):
 		// feed the dispatch drive.
 		s.pokeDrive(p.ID)
@@ -287,14 +316,16 @@ func (s *Service) deposeShowsLife(ctx context.Context, q Queryer, cur *Task) boo
 }
 
 // deliverDeposedDirective sends the DEPOSED directive to the deposed
-// session over the messenger seam (fire-and-forget, like
-// deliverToWorker — but address-direct: the row no longer carries the
-// assignee after the requeue).
-func (s *Service) deliverDeposedDirective(ctx context.Context, session, shortID string) {
+// session over the audited messenger seam (#2046 — the same
+// deliverDirective every cascade rides: structured, delivery-outcome
+// event, best-effort) — address-direct: the row no longer carries the
+// assignee after the requeue, so the captured pre-write identity is the
+// address.
+func (s *Service) deliverDeposedDirective(ctx context.Context, projectID, taskID, shortID, session string) {
 	if s.messenger == nil || session == "" {
 		return
 	}
-	_ = s.messenger(ctx, session, DirectiveDeposed, shortID)
+	s.deliverDirective(ctx, projectID, taskID, shortID, session, DirectiveDeposed)
 }
 
 // claimSalvage loads the row's salvage pointer for a claim's charter

@@ -36,12 +36,14 @@ const eligibleProjectsSQL = `
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id = t3.epic_id
 	              WHERE t3.project_id = p.id AND e3.status = 'active'
 	                AND e3.deficit < e3.quantum
+	                AND t3.kind = 'story'
 	                AND t3.stage = 'backlog' AND NOT t3.is_blocked AND NOT t3.paused
 																	                AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))
 	ORDER BY (SELECT min(e.vft) FROM epics e WHERE e.project_id = p.id AND e.status = 'active'
 	          AND e.deficit < e.quantum
 	          AND EXISTS (SELECT 1 FROM tasks t4 WHERE t4.epic_id = e.id
+	                      AND t4.kind = 'story'
 	                      AND t4.stage = 'backlog' AND NOT t4.is_blocked AND NOT t4.paused
 																							                      AND NOT t4.pending_input
 	                      AND (t4.cooldown_until IS NULL OR t4.cooldown_until < now()))), p.id
@@ -52,15 +54,17 @@ const eligibleProjectsSQL = `
 // CLAIM ORDER LIVES HERE — THE ONE PLACE (#1747 final ruling): claim
 // order is deterministic FIFO (creation order) over the ready set, the
 // ONLY ordering rule. No priority field, no position field, no ordering
-// tool exists; a future ordering lever changes this ORDER BY alone.
-// The DRR predicates (deficit < quantum; the project's min-vft
-// selection above) are engine-internal EPIC fairness, not an ordering
-// lever. Paused rows (task-level) never qualify; the epic must be
-// active and the project unpaused.
+// tool exists; a future ordering lever changes this ORDER BY alone. The
+// DRR predicates (deficit < quantum; the project's min-vft selection
+// above) are engine-internal EPIC fairness, not an ordering lever.
+// Paused rows (task-level) never qualify; the epic must be active and
+// the project unpaused. kind='story' only (§7): wrap-up rows are
+// engine-driven claims, NEVER served to worker spawns.
 const candidateSQL = `
 	SELECT t.id, t.attempts FROM tasks t
 	JOIN epics e ON e.id = t.epic_id AND e.status = 'active'
 	WHERE t.project_id = $1::uuid
+	  AND t.kind = 'story'
 	  AND t.stage = 'backlog' AND NOT t.is_blocked AND NOT t.paused
 	  AND NOT t.pending_input
 	  AND (t.cooldown_until IS NULL OR t.cooldown_until < now())
@@ -82,9 +86,10 @@ func (s *Service) ClaimNext(ctx context.Context, workerID, workspaceID string) (
 		switch status {
 		case "granted", "escalated":
 			return claim, nil
-		case "capped", "pressured":
-			// #1747 backpressure: the quiet gates — the row stays ready,
-			// the sweep retries; reads carry the informational note.
+		case "capped", "pressured", "suspended":
+			// #1747 backpressure + the suspension freeze: the quiet
+			// gates — the row stays ready, the sweep retries; reads
+			// carry the informational note.
 			return nil, ErrNoCandidate
 		case "project_empty":
 			// Project-level rollover: the claimer locked p but the
@@ -133,6 +138,12 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
+	// §7 carve-out: wrap-up rows are engine-driven claims (the reviewer
+	// persona's mint + the reconciler's re-claim pass own their whole
+	// lifecycle) — a manual worker dispatch on one is never legal.
+	if t.Kind == TaskKindWrapup {
+		return nil, &GuardError{Code: GuardInput, Detail: "task_start refuses wrap-up rows — engine-driven review claims, never worker dispatches (epic wrap-up review §7)"}
+	}
 	p, err := s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
 	if err != nil {
 		return nil, err
@@ -170,6 +181,13 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// no-grant has no manual counterpart); workspace pressure likewise.
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil && sample.Pressured() {
 		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace is under resource pressure (" + sample.Summary() + ") — claiming pauses until it clears"}
+	}
+	// Suspension freeze (suspend.go): the manual lever refuses loud too
+	// — the spawn would auto-RESUME a suspended workspace through the
+	// activator. The task stays backlog-ready; task_start succeeds
+	// after resume with no cleanup.
+	if s.workspaceSuspended(ctx, p.TargetWorkspaceID) {
+		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace is suspended — claims and dispatches resume when the workspace does (the freeze holds existing claims; no attempts burn)"}
 	}
 	if cs := s.concurrencyFor(ctx, p); cs.UserAtCap || cs.GlobalAtCap {
 		return nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (per-user or per-instance in_progress cap) — the task stays ready; retry when a claim completes"}
@@ -211,13 +229,36 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 
 	// The escalation check mirrors the claim (pre-increment attempts >= N).
 	if cur.Attempts >= s.cfg.AttemptsCap {
+		// Salvage-prefer terminal (§5.2): the manual dispatch's
+		// exhaustion arm rides the SAME shared policy as claimOnce —
+		// probe the seam under the row lock; differing salvage facts
+		// depose-with-salvage instead of failing. Inert source / no
+		// signals / identical facts ⇒ today's terminal below,
+		// byte-identical.
+		deposed, deposeEvt, deposedSession, err := s.salvageDeposeAtCap(ctx, tx, p.ID, cur, cur.Attempts)
+		if err != nil {
+			return nil, err
+		}
+		if deposed {
+			if err := s.commitPublishing(ctx, tx, deposeEvt); err != nil {
+				return nil, err
+			}
+			// The DEPOSED directive + drive poke: the claimOnce arm's
+			// post-commit posture, verbatim.
+			s.deliverDeposedDirective(ctx, p.ID, t.ID, t.ShortID, deposedSession)
+			s.pokeDrive(p.ID)
+			dt := s.mustTask(ctx, t.ID)
+			s.translateTaskReads(ctx, dt)
+			return &Claim{TaskID: t.ID, Escalated: true, Task: dt}, nil
+		}
 		// #1813 (r10): no overlay write here either — see claimOnce
 		// (the invariant is rc1's; exhaustion is its own signal).
 		// 000050: exhaustion lands FAILED (owner ruling: "exhausted
 		// retries should be failed status") — pending_origin='escalated'
 		// stays as provenance, but the STAGE is the failure terminus.
 		if _, err := tx.Exec(ctx, `
-			UPDATE tasks SET stage='failed', stage_entered_at=now(), pending_origin='escalated', pending_input=false
+			UPDATE tasks SET stage='failed', stage_entered_at=now(), pending_origin='escalated', pending_input=false,
+				wait_on=NULL, wait_reason=NULL
 			WHERE id=$1 AND stage='backlog'`, t.ID); err != nil {
 			return nil, err
 		}
@@ -252,8 +293,11 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 			claim_incremented_attempts=true,
 			-- the claim mint RESETS the lease-episode slots: a prior
 			-- episode's nudge/heartbeat evidence must never inherit into
-			-- the fresh claim (the review's stale-slot finding).
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0
+			-- the fresh claim (the review's stale-slot finding). The
+			-- typed wait clears with the mint too (migration 000060:
+			-- every mint clears wait_on/wait_reason — episode state).
+			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
+			wait_on=NULL, wait_reason=NULL
 		WHERE t.id=$1
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
@@ -348,6 +392,15 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	if sample := s.ActivePressure(targetWS); sample != nil && sample.Pressured() {
 		return nil, "pressured", projectID, nil
 	}
+	// Suspension freeze (suspend.go): a suspended workspace grants
+	// nothing — the fresh worker's spawn would auto-RESUME the
+	// workspace through the activator (the platform suspended it; the
+	// board must not lift that), and a minted claim nobody can serve
+	// burns an attempt on lapse. Quiet no-grant, the pressure gate's
+	// shape: the row stays ready, the sweep re-drives after resume.
+	if s.workspaceSuspended(ctx, targetWS) {
+		return nil, "suspended", projectID, nil
+	}
 	if counts.UserAtCap(s.cfg.UserClaimCap) || counts.GlobalAtCap(s.cfg.GlobalClaimCap) {
 		return nil, "capped", projectID, nil
 	}
@@ -359,6 +412,34 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	// lands pending_input/escalated instead (§4.4). No lease, no token,
 	// no spawn; attempts stay at N.
 	if attempts >= s.cfg.AttemptsCap {
+		// Salvage-prefer terminal (§5.2): before the failed terminal,
+		// consult the seam under the row lock — differing salvage facts
+		// depose-with-salvage (S5 pointer + rearm posture + backoff
+		// cooldown) instead of failing. Inert source / no signals /
+		// identical facts (the loop bound) ⇒ today's terminal below,
+		// byte-identical.
+		cur, err := s.store.taskForUpdate(ctx, tx, taskID)
+		if err != nil {
+			return nil, "", "", err
+		}
+		deposed, deposeEvt, deposedSession, err := s.salvageDeposeAtCap(ctx, tx, projectID, cur, attempts)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if deposed {
+			if err := s.commitPublishing(ctx, tx, deposeEvt); err != nil {
+				return nil, "", "", err
+			}
+			// The DEPOSED directive rides the existing depose sender
+			// seam (best-effort, post-commit; the exhaustion row is
+			// typically identity-less — the reclaims cleared it — so
+			// this fires only when a last implementer survives).
+			s.deliverDeposedDirective(ctx, projectID, taskID, cur.ShortID, deposedSession)
+			// The re-pooled row is claimable behind its cooldown: feed
+			// the dispatch drive.
+			s.pokeDrive(projectID)
+			return &Claim{TaskID: taskID, Escalated: true, Task: s.mustTask(ctx, taskID)}, "escalated", projectID, nil
+		}
 		// #1813 (r10): the escalation writes NO overlay. The invariant
 		// last_attempt_failed == (failure_count > 0) is owned by rc1's
 		// reclaims and the reset sites alone — a marker SET here is
@@ -371,7 +452,7 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		// costume.
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='failed', stage_entered_at=now(),
-				pending_origin='escalated', pending_input=false
+				pending_origin='escalated', pending_input=false, wait_on=NULL, wait_reason=NULL
 			WHERE id=$1 AND stage='backlog'`, taskID)
 		if err != nil {
 			return nil, "", "", err
@@ -412,8 +493,10 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 			claim_incremented_attempts=true,
 			-- the claim mint RESETS the lease-episode slots: a prior
 			-- episode's nudge/heartbeat evidence must never inherit into
-			-- the fresh claim (the review's stale-slot finding).
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0
+			-- the fresh claim (the review's stale-slot finding). The
+			-- typed wait clears with the mint too (migration 000060).
+			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
+			wait_on=NULL, wait_reason=NULL
 		WHERE t.id=$1
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
@@ -478,6 +561,7 @@ func (s *Service) atQuotaCandidatesExist(ctx context.Context, workspaceID string
 			JOIN tasks t ON t.epic_id = e.id
 			WHERE p.target_workspace_id = $1::uuid AND p.status='active'
 			  AND e.status='active' AND e.deficit >= e.quantum
+			  AND t.kind='story'
 			  AND t.stage='backlog' AND NOT t.is_blocked
 			  AND (t.cooldown_until IS NULL OR t.cooldown_until < now()))`, workspaceID).Scan(&exists)
 	return exists, err
@@ -546,10 +630,31 @@ func (s *Service) projectFor(ctx context.Context, projectID string) *Project {
 }
 
 func (s *Service) spawnSync(ctx context.Context, claim *Claim) {
+	// The freeze's spawn belt (suspend.go): NEVER deliver a spawn into a
+	// suspended workspace — the production spawner's activator patches
+	// spec.suspend=false (EnsureActive), so delivering would auto-RESUME
+	// the workspace the platform suspended. This is the single delivery
+	// choke point every spawn rides (claim spawns, persona re-arm,
+	// RC2's closed-unmerged re-entry, the bounce fallback): the claim
+	// gates upstream refuse most suspended-workspace mints already, and
+	// this belt catches the rest plus the suspend-lands-mid-mint race.
+	// The skipped claim is NOT lost: while suspended the freeze renews
+	// it; after resume it converges through the ordinary machinery (a
+	// served claim proceeds; a workerless one lapses once through the
+	// ladder and the drive re-feeds it).
+	if s.workspaceSuspended(ctx, claim.WorkspaceID) {
+		slog.WarnContext(ctx, "board: spawn skipped — target workspace is suspended (the freeze holds the claim; converges after resume)",
+			"task_id", claim.TaskID, "workspace_id", claim.WorkspaceID)
+		return
+	}
 	sessionID, err := s.spawner(ctx, claim)
 	if err != nil {
 		slog.WarnContext(ctx, "board: worker spawn failed — lease lapse heals",
 			"task_id", claim.TaskID, "err", err.Error())
+		// #2124: the boot death leaves a failed-fire EVENT (idempotent
+		// per claim episode) — a record, never a state change; the
+		// claim still sits and the ladder still owns convergence.
+		s.recordSpawnFailureImmediate(ctx, claim, err)
 		return
 	}
 	if sessionID == "" {
@@ -651,7 +756,16 @@ func (s *Service) spawnFor(ctx context.Context, taskID, token string) {
 		return
 	}
 	var persona *PersonaConfig
-	if t.Stage != StageInProgress {
+	if t.Kind == TaskKindWrapup {
+		// §7: a wrap-up row's claim is the WRAP-UP REVIEWER's — resolved
+		// before (and regardless of) the stage-persona branch. Unresolved
+		// → no spawn (nil return): the reconciler's in_review re-claim
+		// pass re-mints the claim once the role resolves again (D3).
+		persona = s.wrapUpReviewerForProject(ctx, p)
+		if persona == nil {
+			return
+		}
+	} else if t.Stage != StageInProgress {
 		// A non-worker stage spawns ONLY under a resolved persona.
 		persona = s.stagePersona(ctx, p, t.Stage)
 		if persona == nil {

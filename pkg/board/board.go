@@ -54,6 +54,117 @@ type EngineConfig struct {
 	// gone assignee's row can stay pinned; 15m burned live workers
 	// mid-verification on long tool calls the watermark never stamped).
 	LeaseDuration time.Duration
+	// NudgeMeasureWindow is the nudge rung's measurement window (#2100,
+	// lease-evidence-core design §3): the sentinel-armed row re-enters
+	// the victims scan at +window, so the challenge's cost — the
+	// park→nudge→verdict latency — is DECOUPLED from LeaseDuration
+	// (which keeps its events-dead backstop and mid-turn coverage
+	// duties; the 45→20m lease retune stays a separately-gated phase
+	// and is NOT coupled here). Default 10m (≥3× the worst observed
+	// legitimate response latency); <=0 clamps to the default at
+	// validation. The deploy surface (config loader) floors the knob
+	// at 5m; the engine honors any positive value so the integration
+	// pins can run sub-floor windows exactly like the 200ms
+	// LeaseDuration precedent.
+	NudgeMeasureWindow time.Duration
+	// AskEpisodeCap (design 0073 §3.3 F2, lane 1): the repeated-ask
+	// orbit's bound — ask-resolution cycles counted per session (one
+	// board worker per claim, R9 — per-session IS per-claim-epoch) on
+	// the presence feed's ask_episodes; at the cap the pendingCoupling
+	// escalates pending_input origin ask_loop (the owner question)
+	// instead of re-arming. Zero/missing = the default (3). The arm is
+	// row-driven: no presence row (the publisher flag off / never
+	// published) consults 0 and keeps today's behavior verbatim.
+	AskEpisodeCap int
+	// PresenceTransportV2 arms the store-native evidence transport
+	// (#2100, lease-evidence-core design Phase 2 — the class-kill):
+	// turn-end emission is ungated agentd-side (every harness busy→idle
+	// publishes; the consumer's assignee-match is the claim filter) and
+	// this engine derives the advance verdict from the platform's own
+	// store (board_transitions/board_events inside the turn window),
+	// never from the agentd-side file artifacts — with v2 armed the
+	// frozen-file class carries no authority (frozen-file hydration
+	// never wins over store truth). false = the v1 path verbatim (the
+	// emitter's declared flag is trusted; no store derivation) — the
+	// kill-switch both halves honor (env
+	// LLMSAFESPACES_BOARD_PRESENCEV2, default TRUE — the class-kill IS
+	// the fix).
+	PresenceTransportV2 bool
+	// HeartbeatLapseThreshold is how stale the worker-anchored progress
+	// clock (tasks.last_progress_at) may get on a lease-due row before
+	// the heartbeat-lapse arm fires (#2043, the 2026-11-15 incident's
+	// remediation): past the threshold, ALL observation renewal
+	// evidence (movement, busy, post-nudge reaction) is overridden and
+	// the row proceeds through the quiet arms (nudge →
+	// heartbeat-or-wedge). A heartbeat response or any worker progress
+	// write resets the arm by refreshing the clock. Nil last_progress_at
+	// is lapsed-by-default. Default 90m (2 lease windows: one window of
+	// nudge measurement + one of response grace before the arm hardens).
+	HeartbeatLapseThreshold time.Duration
+	// NoAdvanceHeartbeatCap is K — the heartbeat-orbit budget (#2044,
+	// the third #2040 orbit channel): the ceiling on CONSECUTIVE
+	// heartbeat responses whose declared watermark never crosses the
+	// claim mint (last_progress_at > stage_entered_at, one clock
+	// domain). The first K motionless responses renew (presence is
+	// alive, the budget counts); the K+1th DECLINES — arrival recorded,
+	// sentinel kept armed, lease not extended — and the next lapse
+	// demotes every renewal arm for that lapse (the heartbeat's own
+	// PART frames are presence, not reaction, after #2042's allowlist),
+	// landing the existing wedge verdict. Motion (a declared watermark
+	// past the mint), any non-heartbeat renewal, and every claim mint
+	// reset the count. Reviewer persona rows are structurally exempt
+	// (the ladder never arms sentinels on in_review). Default 3
+	// (≈ 2¼ h of presence-only orbiting on the 45 m lease before the
+	// verdict — the same epoch-scale bound as boardBusyRenewCap).
+	NoAdvanceHeartbeatCap int
+	// DueMarkObservationLag bounds the fresh-due-mark renewal veto
+	// (#2128, probe B on v0.44.20: park 05:23:13.2 → due-mark
+	// 05:23:13.5 → sweep renewed 05:23:13.887, +45m, no nudge): the
+	// observation plane trails reality by roughly a second — a parking
+	// turn's trailing frames still read as movement/busy liveness
+	// inside that window — so a renewal whose ONLY evidence is
+	// observation may erase a due-mark younger than the lag and defer
+	// the nudge by a full lease. The veto (renew arm + the renewal
+	// write's WHERE belt) applies ONLY to sentinel-less rows whose
+	// lease-due stamp is younger than this: within the window the row
+	// falls through to the quiet arms (nudge — the worker answers or
+	// the ladder proceeds), and after it observation evidence is
+	// trusted again (the boundary is pinned). Zero = the guard is
+	// DISABLED — the pre-#2128 renewal posture verbatim (the integration
+	// harness's inert-by-default shape; production arms it at the
+	// default below through the app wiring).
+	DueMarkObservationLag time.Duration
+	// LadderV3 arms the engine-side presence consult (design 0073 lane
+	// 2, §11): the v3 decision rungs on, the nudge stamp writes the
+	// store-native ordinal anchor, the R1 response-quantum rule and the
+	// #2044 strike widening apply, and the store-native due-mark leg
+	// runs. Default OFF — v3-off is today's graph verbatim (the
+	// PresenceV2 transport flag stays independent for the v2 emission
+	// path). Per-workspace the consult is additionally conditioned on
+	// that workspace's presence channel being observed FRESH (the F8
+	// coverage gate — ladder_v3.go): a stale or absent channel row
+	// falls back to the v2 graph whatever the flag says, so the
+	// v3-on/publisher-off skew can never re-create the 2026-10-29
+	// mid-tool false-wedge.
+	LadderV3 bool
+	// PresenceFreshness (0073 §3.3): the re-publication attestation
+	// bound — mid_turn/suspended_ask rows older than this decay to
+	// unknown at read time. <=0 clamps to the default (~5m).
+	PresenceFreshness time.Duration
+	// PresenceChannelStaleAfter (0073 §8.1): the channel-down signal's
+	// age bound. <=0 clamps to the default (~90s).
+	PresenceChannelStaleAfter time.Duration
+	// MidTurnCeiling (0073 §3.3): a FRESH authority mid_turn row whose
+	// turn is older escalates origin stuck_turn — activity-without-
+	// progress is an owner question, never a wedge, never a re-pool.
+	// <=0 clamps to the default (4h).
+	MidTurnCeiling time.Duration
+	// MidTurnStaleEscalation (0073 §3.3): a mid_turn row the loop
+	// stopped attesting (stale published_at) escalates origin
+	// stale_presence at this age past the last publication — the
+	// anti-false-dead rule's bound; before it the row merely freezes.
+	// <=0 clamps to the default (2h).
+	MidTurnStaleEscalation time.Duration
 	// ThrottleBackoff is the cooldown applied by report_throttle to both
 	// the task (cooldown_until) and the project (slot_cooldown_until).
 	// Default 5m.
@@ -84,6 +195,28 @@ type EngineConfig struct {
 	// MaxNodesPerEpic is the DAG blast-radius bound (#1747): tasks per
 	// epic (create + import_plan enforce it). Default 64.
 	MaxNodesPerEpic int
+	// WrapUpConsecutiveCap bounds consecutive wrap-up review closes per
+	// epic before a human ack is required (epic wrap-up review, §2 step
+	// 7): at a drain with wrapup_count >= cap and no pending ack the
+	// engine arms wrapup_ack_pending (loud event, no mint) — a pedantic
+	// reviewer cannot loop forever. The cap bounds the MINT loop only; a
+	// PASS verdict is the terminus and is never cap-gated. Default 3.
+	WrapUpConsecutiveCap int
+	// DeadClaimGrace bounds how long a PROVABLY-dead claimant (no
+	// session record — the #2124 class) can hold a claim past its
+	// mint-anchored expiry (stage_entered_at + LeaseDuration + this
+	// grace) against the deposed/failed-fire machinery. The grace
+	// covers the honest lag windows: session-index propagation for the
+	// death consult and the async spawn's pod-activation latency — a
+	// claim younger than the bound is never treated as dead no matter
+	// what a stale index says. The bound anchors at the claim MINT
+	// (stage_entered_at), which the nudge wake-loop's lease
+	// re-extension cannot move: an old claim whose assignee provably
+	// died is actionable immediately, never indefinitely. Default 5m;
+	// <=0 clamps to the default at use (the nudgeMeasureWindow
+	// precedent — a misconfigured zero must not mint phantom fires or
+	// escape-depose fresh claims).
+	DeadClaimGrace time.Duration
 	// PressureSampleTTL bounds how long a pod's resource-pressure report
 	// stays authoritative without a refresh (#1747 round 3). Default 2m.
 	PressureSampleTTL time.Duration
@@ -93,17 +226,24 @@ type EngineConfig struct {
 // backpressure/graph-limit defaults).
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
-		AttemptsCap:       3,
-		FailureBackoff:    time.Minute,
-		LeaseDuration:     45 * time.Minute,
-		ThrottleBackoff:   5 * time.Minute,
-		DRRQuantum:        1,
-		SweepInterval:     30 * time.Second,
-		UserClaimCap:      8,
-		GlobalClaimCap:    64,
-		MaxEdgesPerNode:   16,
-		MaxNodesPerEpic:   64,
-		PressureSampleTTL: 2 * time.Minute,
+		AttemptsCap:             3,
+		FailureBackoff:          time.Minute,
+		LeaseDuration:           45 * time.Minute,
+		NudgeMeasureWindow:      10 * time.Minute,
+		HeartbeatLapseThreshold: 90 * time.Minute,
+		NoAdvanceHeartbeatCap:   3,
+		ThrottleBackoff:         5 * time.Minute,
+		DRRQuantum:              1,
+		SweepInterval:           30 * time.Second,
+		UserClaimCap:            8,
+		GlobalClaimCap:          64,
+		MaxEdgesPerNode:         16,
+		MaxNodesPerEpic:         64,
+		WrapUpConsecutiveCap:    3,
+		PressureSampleTTL:       2 * time.Minute,
+		PresenceTransportV2:     true,
+		DeadClaimGrace:          5 * time.Minute,
+		DueMarkObservationLag:   time.Second,
 	}
 }
 
@@ -151,6 +291,76 @@ const (
 	SurfaceAgentManager = "agent_manager" // (c-manager) the pod seam's manager projection (#1832 WS2; open to any in-workspace session — the manager-grant gate is repealed, ruling 2026-10-27 / tsk-copper-refectory-generates)
 	SurfaceReconciler   = "reconciler"    // system actor, engine-internal
 )
+
+// nudgeMeasureWindowOrDefault renders the validated measurement window
+// (the reconciler may be constructed with a hand-built config; the
+// rung must never extend by zero).
+func (c EngineConfig) nudgeMeasureWindowOrDefault() time.Duration {
+	if c.NudgeMeasureWindow <= 0 {
+		return 10 * time.Minute
+	}
+	return c.NudgeMeasureWindow
+}
+
+// deadClaimGraceOrDefault renders the validated #2124 dead-claim grace
+// (the same hand-built-config posture as nudgeMeasureWindowOrDefault:
+// the bound must never collapse to zero and mint phantom fires on
+// index lag).
+func (c EngineConfig) deadClaimGraceOrDefault() time.Duration {
+	if c.DeadClaimGrace <= 0 {
+		return 5 * time.Minute
+	}
+	return c.DeadClaimGrace
+}
+
+// dueMarkObservationLagOrDefault renders the #2128 fresh-due-mark
+// guard's window. ZERO (and negative — a misconfiguration) is DISABLED:
+// the guard is a new veto on an existing write path, so its inert
+// posture must be today's behavior byte-identical — the integration
+// harness and every hand-built EngineConfig ride zero, production arms
+// the 1s default through the app wiring (a clamp-to-default here would
+// silently change the suite's posture, unlike the other knobs whose
+// zero-means-default class CLAMPS at NewService).
+func (c EngineConfig) dueMarkObservationLagOrDefault() time.Duration {
+	if c.DueMarkObservationLag <= 0 {
+		return 0
+	}
+	return c.DueMarkObservationLag
+}
+
+// presenceFreshnessOrDefault / presenceChannelStaleAfterOrDefault /
+// midTurnCeilingOrDefault / midTurnStaleEscalationOrDefault render the
+// 0073 v3 clocks with the hand-built-config clamp (the
+// nudgeMeasureWindowOrDefault posture: a zero value means the default,
+// never a collapsed bound — presence.go's constants are the code
+// defaults).
+func (c EngineConfig) presenceFreshnessOrDefault() time.Duration {
+	if c.PresenceFreshness <= 0 {
+		return PresenceFreshnessDefault
+	}
+	return c.PresenceFreshness
+}
+
+func (c EngineConfig) presenceChannelStaleAfterOrDefault() time.Duration {
+	if c.PresenceChannelStaleAfter <= 0 {
+		return PresenceChannelStaleAfterDef
+	}
+	return c.PresenceChannelStaleAfter
+}
+
+func (c EngineConfig) midTurnCeilingOrDefault() time.Duration {
+	if c.MidTurnCeiling <= 0 {
+		return MidTurnCeilingDefault
+	}
+	return c.MidTurnCeiling
+}
+
+func (c EngineConfig) midTurnStaleEscalationOrDefault() time.Duration {
+	if c.MidTurnStaleEscalation <= 0 {
+		return MidTurnStaleEscalationDefault
+	}
+	return c.MidTurnStaleEscalation
+}
 
 // failureBackoff is the #1813 auto-return-to-ready delay for the nth
 // consecutive failure: base << (n-1), capped at one hour (a crash-looping
@@ -230,12 +440,17 @@ func StageInVocabulary(stage string) bool {
 	return false
 }
 
-// PendingInput origins (§4.1: four origins with distinct exits).
+// PendingInput origins (§4.1: four origins with distinct exits, plus
+// design 0073's three v3 escalation classes — migration 000062 extends
+// the tasks vocabulary; every one writes the paired flag shape).
 const (
 	PendingOriginWorker              = "worker"
 	PendingOriginEscalated           = "escalated"
 	PendingOriginDependencyAbandoned = "dependency_abandoned" // historical only: cancel is eliminated (#1747), nothing new lands this origin
 	PendingOriginDriftReview         = "drift_review"
+	PendingOriginAskLoop             = "ask_loop"       // 0073 §3.3 F2: AskEpisodeCap reached — the repeated-ask orbit's terminus (an owner question)
+	PendingOriginStuckTurn           = "stuck_turn"     // 0073 §3.3: MidTurnCeiling — activity-without-progress is an owner question
+	PendingOriginStalePresence       = "stale_presence" // 0073 §3.3/§8.1: MidTurnStaleEscalation / channel-down auto-escalation
 )
 
 // Project / epic lifecycle statuses.
@@ -298,6 +513,9 @@ const (
 	// S5 (the DEPOSED directive): a LIVE healthy claim refuses
 	// deposition — the lease has not lapsed, or the assignee shows life.
 	GuardClaimLive = "claim_live"
+	// Claim-wait lifecycle (typed waits): the story already carries an
+	// active event-wait — ONE per story (migration 000060 / board_wait).
+	GuardWaitDeclared = "wait_already_declared"
 	// #1699 (#1772): malformed arguments (rendered 400).
 	GuardInput = "invalid_input"
 )

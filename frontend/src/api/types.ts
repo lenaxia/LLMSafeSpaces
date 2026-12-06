@@ -67,6 +67,22 @@ export interface WorkspaceListItem {
   agentNeedsRefresh?: boolean;
   credentialsPendingSince?: string;
   devPreviewEnabled?: boolean;
+  /** Bound coding-agent harness (bind-once, owner ruling 2026-11-16):
+   * "opencode" | "pi" when bound; ABSENT = UNBOUND (created without a
+   * choice — the first-session picker binds it). Workspaces never
+   * switch harnesses; this field is read-only badge context. */
+  harness?: string;
+  /** The instance's enabled harness set (the picker's offer list;
+   * opencode always present). Read-only context. */
+  harnessOptions?: string[];
+  /** #2092: true while this unbound workspace's binds are FAILING to
+   * persist (HarnessBindingPending condition reason BindNotPersisted —
+   * the cluster's Workspace CRD predates the harness field, so the
+   * apiserver prunes every bind write). Drives the degraded hint
+   * ("blocked on cluster CRD — operator action required") instead of
+   * the unbounded Creating state; clears once a bind lands after the
+   * operator applies the CRD. */
+  bindBlocked?: boolean;
 }
 
 export interface WorkspaceListResponse {
@@ -149,6 +165,12 @@ export interface DiskRecoveryReport {
 
 export interface WorkspaceStatus {
   phase: string;
+  /** Controller-set state text (WorkspaceStatusResult.Message): the
+   * parked-unbound park writes "waiting for harness selection" (no pod
+   * is built until the bind — bind-once story D2); pod-building and
+   * other transitions carry their own message or none. Rendered in the
+   * transitioning panel so parked-unbound never reads as pod-building. */
+  message?: string;
   podName?: string;
   endpoint?: string;
   credentialState?: CredentialState;
@@ -234,6 +256,11 @@ export interface MessagePart {
   hash?: string;
   toolState?: string;
   toolOutput?: string;
+  // Error message from the runtime's ToolState.error (the WHY of a failed
+  // tool call — present on both the SSE and history wires). Threading it
+  // here lets the transcript render the failure reason next to the ✗
+  // instead of a bare marker (owner report 2026-11-12).
+  toolError?: string;
   // ISO timestamp when the tool call started (design 0050 D5): drives the
   // elapsed badge on running tools. Absent on older API payloads.
   toolStartedAt?: string;

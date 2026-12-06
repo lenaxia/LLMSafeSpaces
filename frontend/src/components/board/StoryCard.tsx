@@ -119,12 +119,17 @@ export function StoryCard({ task, projectTasks, pending, refused, dimmed, highli
       aria-label={task.title}
     >
       {/* Ruling 5: title row — the title flexes and WRAPS within the
-       * card (min-w-0 flex-1 break-words); the actions cluster is
+       * card (min-w-0 flex-auto break-words); the actions cluster is
        * shrink-0 so kebab/start/details stay inside the card's bounds
-       * at any column width. */}
-      <div className="flex items-start justify-between gap-1">
+       * at any column width. 1x4 rail r1: the row itself wraps at
+       * portrait rail widths — a ~90px active column cannot buy a
+       * readable title AND the 3-button cluster on one line (measured:
+       * ~10px of title), so the cluster drops to its own line under
+       * the title; wide columns never trip it (flex-auto's content
+       * basis keeps the one-line layout when both fit). */}
+      <div className="flex flex-wrap items-start justify-between gap-1">
         <p
-          className="mt-0.5 min-w-0 flex-1 break-words text-xs font-medium"
+          className="mt-0.5 min-w-0 flex-auto break-words text-xs font-medium"
           title={task.title}
           data-testid={`card-title-${task.short_id}`}
         >
@@ -240,6 +245,27 @@ export function StoryCard({ task, projectTasks, pending, refused, dimmed, highli
           <Badge variant="warning" className="px-1.5 py-0 text-[10px]" data-testid={`pending-badge-${task.short_id}`}>
             {PENDING_ORIGIN_LABELS[task.pending_origin] ?? task.pending_origin}
           </Badge>
+        )}
+        {/* Typed wait (claim-wait lifecycle, migration 000060): the
+         * "what does this story need" badge — user=amber (a human
+         * holds the gate; ladder frozen), event=blue (a declarative
+         * condition the platform resolves; ladder keeps running).
+         * The composed prose is the badge text; the full reason rides
+         * the title. */}
+        {task.waitingOnTyped && (
+          <span
+            data-testid={`wait-badge-${task.short_id}`}
+            data-wait-on={task.waitOn === "event" ? "event" : "user"}
+            className={cn(
+              "rounded px-1.5 py-0 text-[10px] font-medium",
+              task.waitOn === "event"
+                ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300"
+                : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
+            )}
+            title={`Typed wait — waiting on: ${task.waitingOnTyped}${task.waitOn === "event" ? " (event: the platform resolves it; the lease ladder keeps running)" : " (user: a human holds the gate; the ladder is frozen)"}`}
+          >
+            waiting on: {task.waitingOnTyped}
+          </span>
         )}
         {task.last_attempt_failed && (
           <Badge variant="destructive" className="px-1.5 py-0 text-[10px]" data-testid={`failed-${task.short_id}`}

@@ -510,6 +510,37 @@ func TestConfig_PreviewOrigin_FrameAncestorsEnv(t *testing.T) {
 
 // --- Canary (epic-71 / 0c) -------------------------------------------------
 
+// --- Board (0073 §11 lane 4) -----------------------------------------------
+
+// TestConfig_Board_LadderV3_DefaultOnAndKillSwitch: design 0073 §11
+// lane 4's flag flip — the engine consult's default is ON (the staged
+// default-on rollout; the per-workspace F8 coverage gate rides the
+// engine side), and the env is the kill-switch restoring the v2 graph.
+func TestConfig_Board_LadderV3_DefaultOnAndKillSwitch(t *testing.T) {
+	path := writeMinimalConfig(t, "")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Board.LadderV3 {
+		t.Fatal("expected Board.LadderV3=true by default (design 0073 §11 lane 4 — the staged default-on rollout)")
+	}
+	if !cfg.Board.PresenceV2 {
+		t.Fatal("expected Board.PresenceV2=true by default (the #2100 class-kill posture, unchanged)")
+	}
+
+	t.Setenv("LLMSAFESPACES_BOARD_LADDERV3", "false")
+	cfgOff, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load with kill-switch: %v", err)
+	}
+	if cfgOff.Board.LadderV3 {
+		t.Fatal("expected LLMSAFESPACES_BOARD_LADDERV3=false to restore the v2 graph (the kill-switch)")
+	}
+}
+
+// --- Canary (epic-71 / 0c) -------------------------------------------------
+
 // TestConfig_Canary_DisabledIsDefault: the knob ships off — no env, no
 // config, no canary.
 func TestConfig_Canary_DisabledIsDefault(t *testing.T) {
@@ -592,6 +623,12 @@ func TestConfig_Canary_EnabledWithoutClassesFailsClosed(t *testing.T) {
 func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_ATTEMPTSCAP", "5")
 	t.Setenv("LLMSAFESPACES_BOARD_LEASESECONDS", "42")
+	t.Setenv("LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS", "43")
+	t.Setenv("LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP", "7")
+	t.Setenv("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW", "450")
+	t.Setenv("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS", "450")
+	t.Setenv("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS", "250")
+	t.Setenv("LLMSAFESPACES_BOARD_PRESENCEV2", "false")
 	t.Setenv("LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS", "77")
 	t.Setenv("LLMSAFESPACES_BOARD_FAILUREBACKOFFSECONDS", "120")
 	t.Setenv("LLMSAFESPACES_BOARD_DRRQUANTUM", "2")
@@ -606,20 +643,27 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_WORKERSESSIONGRACESECONDS", "1800")
 
 	cfg := &Config{Board: struct {
-		Enabled                bool `mapstructure:"enabled"`
-		AttemptsCap            int  `mapstructure:"attemptsCap"`
-		LeaseSeconds           int  `mapstructure:"leaseSeconds"`
-		ThrottleBackoffSeconds int  `mapstructure:"throttleBackoffSeconds"`
-		FailureBackoffSeconds  int  `mapstructure:"failureBackoffSeconds"`
-		DRRQuantum             int  `mapstructure:"drrQuantum"`
-		SweepSeconds           int  `mapstructure:"sweepSeconds"`
-		UserClaimCap           int  `mapstructure:"userClaimCap"`
-		GlobalClaimCap         int  `mapstructure:"globalClaimCap"`
-		MaxEdgesPerNode        int  `mapstructure:"maxEdgesPerNode"`
-		MaxNodesPerEpic        int  `mapstructure:"maxNodesPerEpic"`
-		WorkerSessionCap       int  `mapstructure:"workerSessionCap"`
-		WorkerSessionGraceSecs int  `mapstructure:"workerSessionGraceSeconds"`
-		LeaseEventbus          struct {
+		Enabled                   bool `mapstructure:"enabled"`
+		AttemptsCap               int  `mapstructure:"attemptsCap"`
+		LeaseSeconds              int  `mapstructure:"leaseSeconds"`
+		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
+		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
+		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
+		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
+		PresenceV2                bool `mapstructure:"presenceV2"`
+		LadderV3                  bool `mapstructure:"ladderV3"`
+		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
+		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
+		DRRQuantum                int  `mapstructure:"drrQuantum"`
+		SweepSeconds              int  `mapstructure:"sweepSeconds"`
+		UserClaimCap              int  `mapstructure:"userClaimCap"`
+		GlobalClaimCap            int  `mapstructure:"globalClaimCap"`
+		MaxEdgesPerNode           int  `mapstructure:"maxEdgesPerNode"`
+		MaxNodesPerEpic           int  `mapstructure:"maxNodesPerEpic"`
+		WorkerSessionCap          int  `mapstructure:"workerSessionCap"`
+		WorkerSessionGraceSecs    int  `mapstructure:"workerSessionGraceSeconds"`
+		LeaseEventbus             struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
 		} `mapstructure:"leaseEventbus"`
@@ -627,12 +671,16 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
 		} `mapstructure:"eventbus"`
-	}{Enabled: true, AttemptsCap: 3, LeaseSeconds: 900, ThrottleBackoffSeconds: 300, FailureBackoffSeconds: 60, DRRQuantum: 1, SweepSeconds: 30,
+	}{Enabled: true, AttemptsCap: 3, LeaseSeconds: 900, HeartbeatLapseSeconds: 5400, ThrottleBackoffSeconds: 300, FailureBackoffSeconds: 60, DRRQuantum: 1, SweepSeconds: 30,
 		UserClaimCap: 8, GlobalClaimCap: 64, MaxEdgesPerNode: 16, MaxNodesPerEpic: 64,
-		WorkerSessionCap: 50, WorkerSessionGraceSecs: 3600}}
+		WorkerSessionCap: 50, WorkerSessionGraceSecs: 3600, NoAdvanceHeartbeatCap: 3}}
 	applyBoardEnvOverrides(cfg)
 
 	if cfg.Board.Enabled != false || cfg.Board.AttemptsCap != 5 || cfg.Board.LeaseSeconds != 42 ||
+		cfg.Board.HeartbeatLapseSeconds != 43 ||
+		cfg.Board.NoAdvanceHeartbeatCap != 7 ||
+		cfg.Board.NudgeMeasureWindowSeconds != 450 || cfg.Board.DeadClaimGraceSeconds != 450 ||
+		cfg.Board.DueMarkObservationLagMs != 250 || cfg.Board.PresenceV2 != false ||
 		cfg.Board.ThrottleBackoffSeconds != 77 || cfg.Board.FailureBackoffSeconds != 120 || cfg.Board.DRRQuantum != 2 || cfg.Board.SweepSeconds != 15 ||
 		cfg.Board.UserClaimCap != 12 || cfg.Board.GlobalClaimCap != 96 ||
 		cfg.Board.MaxEdgesPerNode != 20 || cfg.Board.MaxNodesPerEpic != 80 ||
@@ -673,21 +721,31 @@ func TestBoardEnvOverrides_LeaseEventbus(t *testing.T) {
 func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_ATTEMPTSCAP", "-1")
 	t.Setenv("LLMSAFESPACES_BOARD_LEASESECONDS", "not-a-number")
+	t.Setenv("LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS", "also-not-a-number")
+	t.Setenv("LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP", "still-not-a-number")
+	t.Setenv("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS", "-1")
 	cfg := &Config{Board: struct {
-		Enabled                bool `mapstructure:"enabled"`
-		AttemptsCap            int  `mapstructure:"attemptsCap"`
-		LeaseSeconds           int  `mapstructure:"leaseSeconds"`
-		ThrottleBackoffSeconds int  `mapstructure:"throttleBackoffSeconds"`
-		FailureBackoffSeconds  int  `mapstructure:"failureBackoffSeconds"`
-		DRRQuantum             int  `mapstructure:"drrQuantum"`
-		SweepSeconds           int  `mapstructure:"sweepSeconds"`
-		UserClaimCap           int  `mapstructure:"userClaimCap"`
-		GlobalClaimCap         int  `mapstructure:"globalClaimCap"`
-		MaxEdgesPerNode        int  `mapstructure:"maxEdgesPerNode"`
-		MaxNodesPerEpic        int  `mapstructure:"maxNodesPerEpic"`
-		WorkerSessionCap       int  `mapstructure:"workerSessionCap"`
-		WorkerSessionGraceSecs int  `mapstructure:"workerSessionGraceSeconds"`
-		LeaseEventbus          struct {
+		Enabled                   bool `mapstructure:"enabled"`
+		AttemptsCap               int  `mapstructure:"attemptsCap"`
+		LeaseSeconds              int  `mapstructure:"leaseSeconds"`
+		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
+		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
+		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
+		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
+		PresenceV2                bool `mapstructure:"presenceV2"`
+		LadderV3                  bool `mapstructure:"ladderV3"`
+		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
+		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
+		DRRQuantum                int  `mapstructure:"drrQuantum"`
+		SweepSeconds              int  `mapstructure:"sweepSeconds"`
+		UserClaimCap              int  `mapstructure:"userClaimCap"`
+		GlobalClaimCap            int  `mapstructure:"globalClaimCap"`
+		MaxEdgesPerNode           int  `mapstructure:"maxEdgesPerNode"`
+		MaxNodesPerEpic           int  `mapstructure:"maxNodesPerEpic"`
+		WorkerSessionCap          int  `mapstructure:"workerSessionCap"`
+		WorkerSessionGraceSecs    int  `mapstructure:"workerSessionGraceSeconds"`
+		LeaseEventbus             struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
 		} `mapstructure:"leaseEventbus"`
@@ -695,11 +753,12 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
 		} `mapstructure:"eventbus"`
-	}{Enabled: true, AttemptsCap: 3, LeaseSeconds: 900, ThrottleBackoffSeconds: 300, FailureBackoffSeconds: 60, DRRQuantum: 1, SweepSeconds: 30,
+	}{Enabled: true, AttemptsCap: 3, LeaseSeconds: 900, HeartbeatLapseSeconds: 5400, ThrottleBackoffSeconds: 300, FailureBackoffSeconds: 60, DRRQuantum: 1, SweepSeconds: 30,
 		UserClaimCap: 8, GlobalClaimCap: 64, MaxEdgesPerNode: 16, MaxNodesPerEpic: 64,
-		WorkerSessionCap: 50, WorkerSessionGraceSecs: 3600}}
+		WorkerSessionCap: 50, WorkerSessionGraceSecs: 3600, NoAdvanceHeartbeatCap: 3, DeadClaimGraceSeconds: 300}}
 	applyBoardEnvOverrides(cfg)
-	if cfg.Board.AttemptsCap != 3 || cfg.Board.LeaseSeconds != 900 {
+	if cfg.Board.AttemptsCap != 3 || cfg.Board.LeaseSeconds != 900 || cfg.Board.HeartbeatLapseSeconds != 5400 || cfg.Board.NoAdvanceHeartbeatCap != 3 ||
+		cfg.Board.DeadClaimGraceSeconds != 300 {
 		t.Fatalf("invalid env must not clobber the base: %+v", cfg.Board)
 	}
 }
@@ -734,5 +793,47 @@ func TestBoardEnvOverrides_Eventbus(t *testing.T) {
 	}
 	if cfg.Board.Eventbus.Password != "s4-pass" {
 		t.Fatalf("a blank canonical password must not clobber the fallback: %+v", cfg.Board.Eventbus)
+	}
+}
+
+// TestBoardEnvOverrides_EventbusArmsLease: the REVERSE direction of the
+// per-field fallback — arming ONLY the canonical S6 knob must arm the
+// S4 lease publisher too. The arming posture is "one Redis, one
+// posture" regardless of WHICH knob the operator arms; the
+// lease-only direction left the canonical-knob operator's nudges
+// silently on v1 with lease events unpublished (PR #2007 r3 review).
+func TestBoardEnvOverrides_EventbusArmsLease(t *testing.T) {
+	t.Setenv("LLMSAFESPACES_BOARD_EVENTBUS_ADDR", "board-redis:6379")
+	t.Setenv("LLMSAFESPACES_BOARD_EVENTBUS_PASSWORD", "s6-pass")
+	cfg := &Config{}
+	applyBoardEnvOverrides(cfg)
+	if cfg.Board.LeaseEventbus.Addr != "board-redis:6379" || cfg.Board.LeaseEventbus.Password != "s6-pass" {
+		t.Fatalf("the canonical knob alone must arm the lease publisher: lease=%+v eventbus=%+v",
+			cfg.Board.LeaseEventbus, cfg.Board.Eventbus)
+	}
+
+	// An explicit S4 value still wins over the reverse fallback, and
+	// its remaining gap still fills from the canonical knob.
+	t.Setenv("LLMSAFESPACES_BOARD_LEASEEVENTBUS_ADDR", "lease-redis:6379")
+	cfg = &Config{}
+	applyBoardEnvOverrides(cfg)
+	if cfg.Board.LeaseEventbus.Addr != "lease-redis:6379" {
+		t.Fatalf("an explicit lease addr wins over the reverse fallback: %+v", cfg.Board.LeaseEventbus)
+	}
+	if cfg.Board.LeaseEventbus.Password != "s6-pass" {
+		t.Fatalf("the lease password gap fills from the canonical knob: %+v", cfg.Board.LeaseEventbus)
+	}
+
+	// Both knobs entirely unset stay OFF — the fallback never invents
+	// an address.
+	os.Unsetenv("LLMSAFESPACES_BOARD_EVENTBUS_ADDR")
+	os.Unsetenv("LLMSAFESPACES_BOARD_EVENTBUS_PASSWORD")
+	os.Unsetenv("LLMSAFESPACES_BOARD_LEASEEVENTBUS_ADDR")
+	os.Unsetenv("LLMSAFESPACES_BOARD_LEASEEVENTBUS_PASSWORD")
+	cfg = &Config{}
+	applyBoardEnvOverrides(cfg)
+	if cfg.Board.LeaseEventbus.Addr != "" || cfg.Board.Eventbus.Addr != "" {
+		t.Fatalf("the fallback must keep the OFF posture when nothing is armed: lease=%+v eventbus=%+v",
+			cfg.Board.LeaseEventbus, cfg.Board.Eventbus)
 	}
 }

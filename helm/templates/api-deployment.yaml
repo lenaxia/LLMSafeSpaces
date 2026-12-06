@@ -156,6 +156,41 @@ spec:
               value: {{ dig "attemptsCap" 3 .Values.board | quote }}
             - name: LLMSAFESPACES_BOARD_LEASESECONDS
               value: {{ dig "leaseSeconds" 2700 .Values.board | quote }}
+            # #2043 two-clock split: the worker-anchored progress clock's
+            # staleness bound — past it, observation evidence cannot renew.
+            - name: LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS
+              value: {{ dig "heartbeatLapseSeconds" 5400 .Values.board | quote }}
+            - name: LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP
+              value: {{ dig "noAdvanceHeartbeatCap" 3 .Values.board | quote }}
+            # #2100: the nudge measurement window — decoupled from the
+            # lease (floored at 300s by the loader; engine defaults
+            # <=0 to 10m).
+            - name: LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW
+              value: {{ dig "nudgeMeasureWindowSeconds" 600 .Values.board | quote }}
+            # #2124: the dead-claim grace bound (mint-anchored) —
+            # past expiry+grace a provably-dead claimant is
+            # escape-deposable; also the spawn-death scan's minimum
+            # row age.
+            - name: LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS
+              value: {{ dig "deadClaimGraceSeconds" 300 .Values.board | quote }}
+            # #2128: the fresh-due-mark guard's trailing-frame lag bound
+            # (ms; <=0 disables the guard — pre-#2128 behavior).
+            - name: LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS
+              value: {{ dig "dueMarkObservationLagMs" 1000 .Values.board | quote }}
+            # #2100: the store-native evidence transport's engine-side
+            # kill-switch (the agentd half reads the same env).
+            - name: LLMSAFESPACES_BOARD_PRESENCEV2
+              value: {{ dig "presenceV2" true .Values.board | quote }}
+            # Design 0073 (lease ladder v3, §11): the engine-side
+            # presence consult — v3 rungs on/off. Default true since
+            # lane 4's staged default-on flip (per-workspace the
+            # consult is additionally conditioned on the presence
+            # channel being observed fresh — the F8 coverage gate,
+            # engine-side; the pinned flip order held in the landings:
+            # publisher first, engine consult second, demotions last).
+            # false is the kill-switch restoring the v2 graph.
+            - name: LLMSAFESPACES_BOARD_LADDERV3
+              value: {{ dig "ladderV3" true .Values.board | quote }}
             - name: LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS
               value: {{ dig "throttleBackoffSeconds" 300 .Values.board | quote }}
             # #1813: failed-attempt auto-return-to-ready base backoff.

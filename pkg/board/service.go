@@ -106,6 +106,16 @@ func WithRoleDirectory(d RoleDirectory) Option {
 	return func(s *Service) { s.roles = d }
 }
 
+// WithSuspendSource installs the workspace-suspension freeze seam (the
+// 2026-11-13/14 incident fix): while a workspace is suspended its
+// claims are frozen (RC1 renews, nothing escalates) and the claim choke
+// point grants nothing into it. Nil (or absent) is the inert contract —
+// today's semantics: leases lapse and reclaim regardless of workspace
+// phase (pinned).
+func WithSuspendSource(src SuspendSource) Option {
+	return func(s *Service) { s.suspended = src }
+}
+
 // WithPRDriftSource installs the RC2 external-truth source.
 func WithPRDriftSource(src PRDriftSource) Option {
 	return func(s *Service) { s.drift = src }
@@ -134,6 +144,11 @@ type Service struct {
 	// session's actual message/output count. Nil = the guard is inert
 	// (today's timestamp-rule semantics).
 	turnEvidence TurnEvidenceSource
+	// death is the #2124 provably-dead consult (spawn_fire.go): an
+	// authoritative "no session record" answer, gating the dead-claim
+	// depose escape and sharpening the spawn-death scan. Nil = inert
+	// (today's semantics).
+	death AssigneeDeathSource
 	// messenger delivers halt/resume directives to in-flight workers
 	// (#1747 pause-must-pause). Nil = no delivery (the flags stay
 	// authoritative; tests pin the nil-seam behavior).
@@ -144,15 +159,36 @@ type Service struct {
 	// semantics (the nudge ladder + heartbeat response floor still run
 	// when a nudger is wired), every existing guarantee intact.
 	lives AssigneeLivenessSource
+	// turnEndFold answers the last BOARD_TURN_END fold time for ONE
+	// claim's identity keys — the health assembly's claim-scoped
+	// event_channel line (#2100 design §1.3, #2118 AC4). Nil = the line
+	// is absent. Wired by the app beside the consumer.
+	turnEndFold TurnEndFoldQuery
+	// salvage is the salvage-prefer terminal's probe seam (the claim
+	// wait lifecycle, §5): the two worker-claim exhaustion sites
+	// (claimOnce + TaskStart escalate arms) consult it before writing
+	// the failed terminal — differing salvage facts depose-with-salvage
+	// (pointer + rearm posture) instead. Nil = inert: no probe, today's
+	// terminal byte-identical (pinned).
+	salvage SalvageSource
 	// nudger delivers the lease-nudge sentinel to a quiet assignee's
 	// session. Nil = no nudge ladder (expiry with no observation falls
 	// to today's wall-clock reclaim).
 	nudger NudgeSender
+	// suspended answers which workspaces are currently suspended (the
+	// freeze seam, suspend.go): RC1 freezes those claims, the choke
+	// point grants nothing into them. Nil = inert (today's semantics).
+	suspended SuspendSource
 	// busySrc answers "is this assignee mid-turn right now?" for the
 	// read edge (RC-C S2 badge honesty + the busy TTL — busy.go). Nil
 	// = inert: nothing is ever reported busy; claimed rows render
 	// claimed-but-quiet, never the dishonest spin.
 	busySrc AssigneeBusySource
+	// quietSrc answers "how long since this assignee's last worker
+	// activity, and how long has a busy one been silent?" for the read
+	// edge (#2047 — quiet.go). Nil = inert: rows render unknown (nil
+	// fields), never a fabricated quiet figure.
+	quietSrc AssigneeQuietSource
 	// leaseEvents projects the ladder's post-commit decisions (design
 	// 0072 S4 — the observation plane). Nil = inert (nothing is
 	// projected; the ladder itself is unchanged).
@@ -179,6 +215,23 @@ type Service struct {
 	pressure   map[string]PressureSample
 	// publisher is the #1699 (#1772) §4.6 event projection.
 	publisher EventPublisher
+	// askEpisodes (design 0073 §3.3 F2, lane 1) consults the presence
+	// feed's ask-resolution cycle count for one assignee. Nil = inert
+	// (the ask_loop escalation never fires; today's coupling behavior
+	// verbatim). Wired by the app beside the presence store.
+	askEpisodes func(ctx context.Context, workspaceID, assigneeSession string) (episodes int, hasRow bool)
+	// presence (design 0073 lane 2) is the v3 consult's store handle —
+	// the same pool the Service owns, read-only for the engine (agentd
+	// is the only writer class; lane 1's publication endpoint). Nil
+	// pool (the zero Service) leaves the v3 arms unwired: ladderV3Active
+	// answers false and every consult degrades to the no-row posture.
+	presence *PresenceStore
+}
+
+// SetAskEpisodeSource wires the presence-feed ask-episode consult (the
+// F2 ask_loop escalation's input). nil disables the arm.
+func (s *Service) SetAskEpisodeSource(fn func(ctx context.Context, workspaceID, assigneeSession string) (int, bool)) {
+	s.askEpisodes = fn
 }
 
 // SetEventPublisher installs or replaces the §4.6 event projection at
@@ -214,6 +267,19 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 		// commands) while observation-based renewal carries liveness.
 		cfg.LeaseDuration = 45 * time.Minute
 	}
+	if cfg.HeartbeatLapseThreshold <= 0 {
+		// #2043: the progress clock's staleness bound — 2 lease windows
+		// (one nudge measurement window + one response grace window)
+		// before observation evidence loses renewal authority entirely.
+		cfg.HeartbeatLapseThreshold = 90 * time.Minute
+	}
+	if cfg.NoAdvanceHeartbeatCap <= 0 {
+		// #2044: the heartbeat-orbit budget — K presence-only responses
+		// before the wedge verdict owns the row (same clamp class as
+		// AttemptsCap: a missing/zero config means the default, never a
+		// disabled budget).
+		cfg.NoAdvanceHeartbeatCap = 3
+	}
 	if cfg.ThrottleBackoff <= 0 {
 		cfg.ThrottleBackoff = 5 * time.Minute
 	}
@@ -235,10 +301,19 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 	if cfg.MaxNodesPerEpic <= 0 {
 		cfg.MaxNodesPerEpic = 64
 	}
+	if cfg.WrapUpConsecutiveCap <= 0 {
+		cfg.WrapUpConsecutiveCap = 3
+	}
 	if cfg.PressureSampleTTL <= 0 {
 		cfg.PressureSampleTTL = 2 * time.Minute
 	}
-	s := &Service{store: NewStore(pool), cfg: cfg, pressure: map[string]PressureSample{}}
+	if cfg.AskEpisodeCap <= 0 {
+		// Design 0073 §3.3 F2: the ask-resolution cycle budget (3 —
+		// a missing/zero config means the default, never a disabled
+		// budget; the AttemptsCap clamp class).
+		cfg.AskEpisodeCap = 3
+	}
+	s := &Service{store: NewStore(pool), cfg: cfg, pressure: map[string]PressureSample{}, presence: NewPresenceStore(pool)}
 	for _, o := range opts {
 		o(s)
 	}
@@ -247,6 +322,24 @@ func NewService(pool *pgxpool.Pool, cfg EngineConfig, opts ...Option) *Service {
 
 // Config returns the effective engine config.
 func (s *Service) Config() EngineConfig { return s.cfg }
+
+// TurnEndFoldQuery answers "when did this claim's event channel last
+// fold a turn-end?" (#2118 AC4, sharpening #2100 design §1.3): the
+// last accepted fold's time under any of the claim's identity keys.
+// ok=false means the claim's channel never folded — the honest stale
+// input (visibility, never a verdict).
+type TurnEndFoldQuery func(workspaceID string, refs []string) (time.Time, bool)
+
+// SetTurnEndFoldSource wires the turn-end event channel's heartbeat
+// (#2100 design §1.3). CLAIM-SCOPED since #2118 AC4 (#2100 §7 T2: the
+// prior process-global stamp let any session's fold clear every
+// claim's stall signal — the masking shape the health line exists to
+// expose). The board_health assembly compares each live claim's fold
+// answer against boardEventChannelStaleAfter — the surface that makes
+// a dead fold leg read DEGRADED instead of invisible. Nil/unset keeps
+// the event_channel line absent (back-compat). Read per health call;
+// the app wires the turn-end consumer's per-ref stamps.
+func (s *Service) SetTurnEndFoldSource(fn TurnEndFoldQuery) { s.turnEndFold = fn }
 
 // --- Inputs ------------------------------------------------------------------
 
@@ -258,11 +351,15 @@ type ProjectInput struct {
 	Tags              []string
 }
 
-// EpicInput is the create/update payload for epics.
+// EpicInput is the create/update payload for epics. WrapUpReview is the
+// epic wrap-up review on/off flag (§1b): nil = unchanged on PATCH
+// (create defaults false); the engine mints a wrap-up review story when
+// a wrap_up_review epic drains and defers completion until it closes.
 type EpicInput struct {
-	Title   string
-	Outcome string
-	Tags    []string
+	Title        string
+	Outcome      string
+	Tags         []string
+	WrapUpReview *bool
 }
 
 // TaskInput is the create/update payload for tasks. DependsOn (create
@@ -636,9 +733,9 @@ func (s *Service) CreateEpic(ctx context.Context, actor Actor, projectID, shortI
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO epics (id, project_id, short_id, title, outcome, status, project_name, tags, quantum)
-			VALUES ($1, $2, $3, $4, $5, 'draft', $6, $7, $8)`,
-			epicID, p.ID, shortID, in.Title, in.Outcome, p.Name, tagsOrEmpty(in.Tags), s.cfg.DRRQuantum); err != nil {
+			INSERT INTO epics (id, project_id, short_id, title, outcome, status, project_name, tags, quantum, wrap_up_review)
+			VALUES ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, COALESCE($9, false))`,
+			epicID, p.ID, shortID, in.Title, in.Outcome, p.Name, tagsOrEmpty(in.Tags), s.cfg.DRRQuantum, in.WrapUpReview); err != nil {
 			return nil, err
 		}
 		return map[string]any{"id": epicID, "short_id": shortID}, nil
@@ -687,8 +784,8 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "update_epic", itemKind: "epic", itemID: e.ID, actor: actor}
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
 		if _, err := tx.Exec(ctx, `
-			UPDATE epics SET title=$2, outcome=$3, tags=$4 WHERE id=$1`,
-			e.ID, title, in.Outcome, tagsOrEmpty(in.Tags)); err != nil {
+			UPDATE epics SET title=$2, outcome=$3, tags=$4, wrap_up_review=COALESCE($5, wrap_up_review) WHERE id=$1`,
+			e.ID, title, in.Outcome, tagsOrEmpty(in.Tags), in.WrapUpReview); err != nil {
 			return nil, err
 		}
 		if title != e.Title {
@@ -840,16 +937,18 @@ func (s *Service) epicLifecycle(ctx context.Context, actor Actor, epicID, shortI
 		return nil, &GuardError{Code: GuardEpicState, Detail: fmt.Sprintf("epic %s→%s is not a lifecycle transition (from %s)", e.Status, to, e.Status)}
 	}
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: action, itemKind: "epic", itemID: e.ID, actor: actor}
+	var wrapNudge nudge
 	_, dup, err = ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
 		if _, err := tx.Exec(ctx, `UPDATE epics SET status=$2 WHERE id=$1`, e.ID, to); err != nil {
 			return nil, err
 		}
 		// The immediate re-check (RC4): draft/paused/archived-origin
-		// activations of a finished epic complete immediately; the
-		// completed→active re-open is exempt (stays active until follow-up
-		// work lands and finishes).
+		// activations of a finished epic complete immediately (or mint
+		// the wrap-up, when the epic has wrapUpReview enabled — the
+		// seam funnels both); the completed→active re-open is exempt
+		// (stays active until follow-up work lands and finishes).
 		if recheck && e.Status != EpicCompleted {
-			if _, err := epicCompletionCheck(ctx, tx, e.ID); err != nil {
+			if _, _, err := s.wrapUpAwareEpicCompletion(ctx, tx, e.ID, &wrapNudge); err != nil {
 				return nil, err
 			}
 		}
@@ -859,6 +958,8 @@ func (s *Service) epicLifecycle(ctx context.Context, actor Actor, epicID, shortI
 		return nil, err
 	}
 	_ = dup
+	// A wrap-up minted at activation rides its spawn post-commit (r1-C5).
+	wrapNudge.fire(ctx, s)
 	if to == EpicActive {
 		// Event-driven drive: activation starts feeding (§4.4).
 		s.pokeDrive(p.ID)
@@ -1144,8 +1245,22 @@ func (s *Service) addDependency(ctx context.Context, actor Actor, taskRef, depen
 // shared writer for add_dependency, create_task's inline dependsOn, and
 // delete_task's reconnect) — duplicate edges are an idempotent no-op
 // (ON CONFLICT DO NOTHING, #1747), the DB trigger is the cycle/shape
-// belt, mapDepErr sanitizes its violations.
+// belt, mapDepErr sanitizes its violations. §7 carve-out: wrap-up rows
+// are born edge-free and STAY edge-free — either endpoint being a
+// kind='wrapup' row refuses loud (the close path's unblockDependents
+// exemption and the epic's drain math both lean on wrap-up rows never
+// entering the dependency graph).
 func (s *Service) insertDependencyTx(ctx context.Context, tx pgx.Tx, p *Project, taskID string, dep *Task) error {
+	var srcKind, depKind string
+	if err := tx.QueryRow(ctx, `
+		SELECT (SELECT kind FROM tasks WHERE id=$1), (SELECT kind FROM tasks WHERE id=$2)`,
+		taskID, dep.ID).Scan(&srcKind, &depKind); err != nil {
+		return err
+	}
+	if srcKind == TaskKindWrapup || depKind == TaskKindWrapup {
+		return &DependencyError{Code: "wrapup_endpoint",
+			Detail: "wrap-up rows never enter the dependency graph (engine-driven review rows are edge-free, epic wrap-up review §7)"}
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO board_dependencies (task_id, depends_on_task_id, created_by)
 		VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, taskID, dep.ID, p.UserID); err != nil {

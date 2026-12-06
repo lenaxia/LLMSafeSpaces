@@ -45,7 +45,6 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
-	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
 	sec "github.com/lenaxia/llmsafespaces/pkg/secrets"
@@ -71,8 +70,10 @@ type restartableProcess interface {
 
 // restartIdleCheckInterval is how often the deferred-restart goroutine
 // polls the sessionStatusTracker for busy→idle transitions. 5s per
-// the US-44.2 design.
-const restartIdleCheckInterval = 5 * time.Second
+// the US-44.2 design. A var (not a const) so tests can shrink it —
+// the established healthz_cache.go seam pattern; the production value
+// is unchanged.
+var restartIdleCheckInterval = 5 * time.Second
 
 // restartStallBound is the #1342 progress-keyed force bound: a busy
 // session with no harness activity for longer than this is stalled
@@ -582,6 +583,12 @@ func runMaterializeCommand(args []string, stdout, stderr io.Writer) int {
 	}
 
 	cfg := loadMaterializeConfig()
+	// #2167: the write stage is harness-keyed at the ONE selection
+	// point (boot_harness.go — newMaterializeBootChain): opencode keeps
+	// the legacy direct-write sequence byte-for-byte; pi routes every
+	// source through the pi ConfigWriter so the config lands where pi
+	// reads it. This function stays harness-blind.
+	chain := newMaterializeBootChain(cfg, os.Getenv, stderr)
 	anchorPath := revAnchorPath(cfg.toPaths().SecretsEnvPath)
 
 	// Load the base batch from the bootstrap-written file — a v2 envelope
@@ -622,14 +629,15 @@ func runMaterializeCommand(args []string, stdout, stderr io.Writer) int {
 		// prior reload). The pre-boot relay step still applies — a
 		// zero-credential user is exactly the relay audience (free models,
 		// no own providers) and their default may be relay-qualified. Then
-		// workspace-config.json is applied so the default model is written
-		// to agent-config.json (resolved against the now-complete provider
-		// map — same order as the main path below; the #912 review e2e
-		// caught the early path resolving BEFORE the relay block).
-		if !applyPreBootRelay(stderr, cfg, log) {
+		// the workspace default model is applied so the default model is
+		// written where the harness reads it (resolved against the
+		// now-complete provider map — same order as the main path below;
+		// the #912 review e2e caught the early path resolving BEFORE the
+		// relay block).
+		if !chain.ApplyPreBootRelay(stderr, log) {
 			return 3
 		}
-		applyWorkspaceConfig(cfg.toPaths().AgentConfigPath, *from)
+		chain.ApplyWorkspaceModel(*from)
 		setRevAnchorAfterApply(anchorPath, effectiveRev, stderr)
 		return 0
 	}
@@ -655,59 +663,34 @@ func runMaterializeCommand(args []string, stdout, stderr io.Writer) int {
 
 	// Enrich staged providers that have a custom BaseURL but no model list.
 	// This fetches the live model list from the provider's /models endpoint
-	// (e.g. ai.thekao.cloud/v1/models) so opencode uses the correct model IDs
+	// (e.g. ai.thekao.cloud/v1/models) so the harness uses the correct model IDs
 	// instead of its internal hardcoded list. Results are cached to cacheDir
 	// for providerModelCacheTTL so pod restarts don't re-fetch unnecessarily.
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 	m.EnrichProviders(enrichProviderModels(context.Background(), cfg.enricherCacheDir, httpClient))
 
-	// Flush staged llm-provider secrets to AgentConfigPath so opencode
-	// reads them at startup. Without this, the config file is empty and
-	// opencode boots with no provider credentials.
-	if flushErr := m.FlushProviders(opencode.FormatOpenCodeConfig); flushErr != nil {
-		_, _ = fmt.Fprintf(stderr, "materialize: flush providers: %v\n", flushErr)
+	// Write the provider set (with credentials) + the MCP servers section
+	// where the harness reads them, then the pre-boot relay block, then the
+	// workspace default model. Order matters: providers → MCP → relay →
+	// model — the default model may be qualified against the relay provider
+	// ("opencode-relay/<model>" — SetModel persists that form when the user
+	// picks a free model while relay is injected); resolving the default
+	// against a provider map that does not yet include it would omit the
+	// model and warn on every HEALTHY relay boot (#912).
+	//
+	// The chain (boot_harness.go) keys each step's mechanics on the
+	// harness: opencode flushes agent-config.json + merges the opencode
+	// auth store (byte parity with the pre-#2167 sequence); pi applies
+	// the AgentConfigInput sources through the pi writer, whose
+	// rendering lands credentials in models.json/auth.json — Am. 3a: no
+	// opencode auth-store call runs on the pi arm.
+	if err := chain.ApplyProviders(m, stderr); err != nil {
 		return 3
 	}
 
-	// #1296: ALSO write the staged providers into opencode's auth store
-	// (auth.json). The config file alone does not register providers with
-	// opencode's session runner — availability comes from the auth store,
-	// and nothing else writes non-relay credentials there at boot: the
-	// reload path's StageCredentials PUTs to a LIVE opencode (never up at
-	// bootstrap), and the relay injector writes only the relay entry. On
-	// fresh pods every non-relay provider was "Model unavailable" forever.
-	// The write is a MERGE (preserves existing entries — e.g. the relay
-	// entry and opencode's own live writes) at the #1296 mode (0660,
-	// shared-gid read+write across the uid split).
-	if staged := m.StagedProviders(); len(staged) > 0 {
-		if authErr := writeStagedProvidersToAuthStoreW(stderr, preBootAuthJSONPath(cfg.home), staged); authErr != nil {
-			// Failure doctrine matches the pre-boot relay's auth write
-			// (applied_auth_failed: log, continue — NOT exit 3): a
-			// CrashLoop over the auth store wedges harder than a degraded
-			// boot. NOTE: on a sidecar container restart of a
-			// revision-tracked batch the W2 apply-guard early-returns
-			// BEFORE this call — the repair lands only on pod recreation
-			// or a batch-seq bump, not "the next pass".
-			_, _ = fmt.Fprintf(stderr, "materialize: auth store merge: %v\n", authErr)
-		}
-	}
+	chain.ApplyMCPServers(m, stderr)
 
-	// Write the MCP servers section into agent-config.json (US-53.8). The
-	// servers were staged by applyMCPServer during Materialize above.
-	applyMCPServersToConfig(cfg.toPaths().AgentConfigPath, m.StagedMCPServers())
-
-	// NOTE: applyWorkspaceConfig deliberately runs AFTER applyRelayConfigPreBoot
-	// (via applyPreBootRelay below). The default model may be qualified
-	// against the relay provider ("opencode-relay/<model>" — SetModel
-	// persists that form when the user picks a free model while relay is
-	// injected). The relay block is written by the pre-boot step; resolving
-	// the default against a provider map that does not yet include it would
-	// omit the model and warn on every HEALTHY relay boot. Order:
-	// providers (FlushProviders) → MCP → relay → model.
-	//
-	// The password read and relay-apply steps are shared with the
-	// zero-credential early path above — see applyPreBootRelay.
-	if !applyPreBootRelay(stderr, cfg, log) {
+	if !chain.ApplyPreBootRelay(stderr, log) {
 		return 3
 	}
 
@@ -715,8 +698,8 @@ func runMaterializeCommand(args []string, stdout, stderr io.Writer) int {
 	// written by the API server alongside secrets.json. Runs AFTER the
 	// pre-boot relay step so the provider map already includes the relay
 	// provider when the default is relay-qualified (see the ordering note
-	// above applyMCPServersToConfig).
-	applyWorkspaceConfig(cfg.toPaths().AgentConfigPath, *from)
+	// above).
+	chain.ApplyWorkspaceModel(*from)
 
 	if result != nil && result.HasFailures() {
 		// Some I/O failure already logged via reportResult; exit 3 so the
@@ -789,15 +772,66 @@ func reportResult(w io.Writer, r *secrets.MaterializeResult) {
 // (the same as a secrets I/O failure) so kubelet sees CrashLoop on a real
 // bug. The MCP entry stamped by the pre-boot writer must carry the Basic
 // credential (#847) — /v1/mcp rejects unauthenticated JSON-RPC. The
-// credential-setup init script installs /sandbox-cfg/password BEFORE
-// invoking materialize (pod_builder.go, pinned by TestInitContainerScript),
-// so the read succeeds in production. A failed read stamps a DISABLED
-// entry (never an enabled one that would 401) and logs; the unconditional
-// boot-time re-stamp in ensureBootAgentConfig (before startManagedProcess)
-// re-applies the credentialed entry, so the failure self-heals within the
-// boot.
+// password resolves through resolveMaterializePassword (#2169): the file
+// channel (the credential-setup init installs /sandbox-cfg/password
+// BEFORE invoking materialize, pod_builder.go, pinned by
+// TestInitContainerScript — the uid-1000/single-container doctrine) or,
+// when that file is unreadable (the sidecar's uid-2000 space cannot read
+// the 0600 uid-1000 file), the controller-wired sidecar env credential —
+// the same Secret through the sidecar's documented channel
+// (sidecar_mode.go's file header: "Credentials arrive via ENV"). A read
+// that fails on BOTH channels stamps a DISABLED entry (never an enabled
+// one that would 401) and logs; the unconditional boot-time re-stamp in
+// ensureBootAgentConfig (before startManagedProcess) re-applies the
+// credentialed entry, so the failure self-heals within the boot.
+// passwordFileTestPath is the in-process override for the materialize
+// password file path (the freeModelsTestPath pattern): production reads
+// the const agentd.PasswordPath; tests point it at a temp path so the
+// read's success/failure arms are deterministic regardless of the
+// machine running the suite.
+var passwordFileTestPath string
+
+// effectivePasswordFilePath honors the test override, else the const.
+func effectivePasswordFilePath() string {
+	if passwordFileTestPath != "" {
+		return passwordFileTestPath
+	}
+	return agentd.PasswordPath
+}
+
+// resolveMaterializePassword resolves the workspace password for the
+// materialize context's platform blocks (#2169). The FILE channel
+// (/sandbox-cfg/password, 0600 uid-1000, installed by the platform-init)
+// is the single-container doctrine and stays primary; the SIDECAR's
+// uid-2000 space cannot read that file cross-uid, and its documented
+// credential channel is ENV (AGENTD_SIDECAR_PASSWORD, wired by the
+// controller from the same Secret — sidecar_mode.go's file header).
+// File-first, env-fallback: the single-container topology is unchanged
+// (the env is unset there), and sidecar pods resolve the credential
+// instead of stamping the platform MCP entry disabled. The resolution
+// is harness-blind — the topology carries the choice, never the
+// harness (the #2169 read-parity pin). Neither channel → the original
+// file error (the caller stamps the disabled entry and warns).
+func resolveMaterializePassword() (string, error) {
+	return resolveAgentPasswordFrom(effectivePasswordFilePath(), os.Getenv)
+}
+
+// resolveAgentPasswordFrom is resolveMaterializePassword's testable
+// core: read the file at path; on failure fall back to the sidecar env
+// credential; failing both, surface the original file error.
+func resolveAgentPasswordFrom(path string, getenv func(string) string) (string, error) {
+	pw, err := readAgentPasswordFromPath(path)
+	if err == nil {
+		return pw, nil
+	}
+	if env := getenv(sidecarEnvPassword); env != "" {
+		return env, nil
+	}
+	return "", err
+}
+
 func applyPreBootRelay(stderr io.Writer, cfg materializeConfig, log *zap.Logger) bool {
-	preBootPW, pwErr := readAgentPasswordFromPath(agentd.PasswordPath)
+	preBootPW, pwErr := resolveMaterializePassword()
 	if pwErr != nil {
 		_, _ = fmt.Fprintf(stderr, "materialize: password read failed, MCP entry stamped disabled: %v\n", pwErr)
 	}
@@ -1072,6 +1106,16 @@ type applySecretsDeps struct {
 	// interface — never the concrete opencode type.
 	AgentConfigWriter agent.AgentConfigWriter
 
+	// StageCredentials is the harness-keyed live-agent credential
+	// staging seam (#2167 Am. 3a): how a provider credential batch is
+	// pushed to the RUNNING harness process. opencode PUTs to the live
+	// auth store; pi is a no-op — children read config at spawn, so the
+	// writer's Providers Apply above (models.json/auth.json rendering)
+	// IS the staging. Constructed at the harness-selection point
+	// (newCredentialStager); nil = the opencode arm (call-site legacy,
+	// preserved for tests that construct applySecretsDeps directly).
+	StageCredentials credentialStager
+
 	// RestartReasonMarkerPath overrides where the restart-reason marker is
 	// written. Empty falls back to the package const RestartReasonMarkerPath
 	// (production). Tests inject a path under t.TempDir() (or a sabotaged
@@ -1159,18 +1203,19 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 	reloadHTTPClient := &http.Client{Timeout: 15 * time.Second}
 	m.EnrichProviders(enrichProviderModels(ctx, cfg.enricherCacheDir, reloadHTTPClient))
 
-	// Format staged llm-provider secrets and update the ConfigWriter.
-	// The writer is the sole writer of agent-config.json — it merges the
-	// new providers with any existing model and relay config, then writes
-	// atomically (temp + rename). This eliminates the four-writer race
-	// that previously required a manual relay re-merge after FlushProviders.
-	formatted, fmtErr := m.FormatProviders(opencode.FormatOpenCodeConfig)
-	if fmtErr != nil {
-		applyMu.Unlock()
-		log.Error("secrets apply: format providers failed", zap.Error(fmtErr))
-		return applySecretsOutcome{}, &applyHTTPError{http.StatusInternalServerError, "format providers: " + fmtErr.Error()}
-	}
-	if formatted != nil && deps.AgentConfigWriter != nil {
+	// Convert the staged llm-provider secrets into agent-neutral
+	// entries and update the ConfigWriter. The writer is the sole
+	// writer of the agent config — it merges the new providers with
+	// any existing model and relay config, then writes atomically.
+	// This eliminates the four-writer race that previously required a
+	// manual relay re-merge after FlushProviders. #2193: the
+	// interchange view is harness-keyed at the ONE selection point
+	// (providerInterchangeEntries — boot_harness.go) and the seam
+	// carries typed entries — each arm's writer renders its own
+	// format; the pi arm additionally carries the auth-store-delivered
+	// credentials through the writer.
+	entries := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	if entries != nil && deps.AgentConfigWriter != nil {
 		// Build a single partial-update input carrying the
 		// sources this caller owns (providers + MCP servers).
 		// The AgentConfigWriter merges these onto the model and
@@ -1179,7 +1224,7 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 		// respectively). Each non-nil field updates one source;
 		// the writer's state for the others is preserved.
 		input := agent.AgentConfigInput{
-			Providers: &agent.AgentProvidersChange{Formatted: formatted},
+			Providers: &agent.AgentProvidersChange{Providers: entries},
 		}
 
 		// Stage MCP servers (US-53.8): convert materializer's
@@ -1273,14 +1318,22 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 		zap.Int("failed", fail),
 	)
 
-	// Stage llm-provider credentials. StageCredentials writes to opencode's
-	// auth.json but does NOT dispose the instance. The user triggers reload
-	// explicitly via POST /api/v1/workspaces/:id/agent/reload (Epic 27a).
+	// Stage llm-provider credentials with the harness's live-process
+	// stager (Am. 3a): the opencode arm PUTs to the live auth store and
+	// does NOT dispose the instance (the user triggers reload explicitly
+	// via POST /api/v1/workspaces/:id/agent/reload, Epic 27a); the pi
+	// arm no-ops — credentials already landed through the writer's
+	// Providers Apply, and pi children read config at spawn, so a
+	// skipped call is success, never a 404 warn (the recurring
+	// warn-noise on pi pods before this seam).
 	if hasLLMProviders(batch) {
 		staged := m.StagedProviders()
 		if len(staged) > 0 {
-			oc := opencode.NewClient(fmt.Sprintf("http://localhost:%d", agentd.AgentPort), deps.OpencodePassword, log)
-			if err := oc.StageCredentials(ctx, staged); err != nil {
+			stage := deps.StageCredentials
+			if stage == nil {
+				stage = newCredentialStager(func(string) string { return "" }, deps.OpencodePassword, log)
+			}
+			if err := stage(ctx, staged); err != nil {
 				log.Warn("secrets apply: opencode stage failed; credentials remain in "+
 					"auth.json on disk but in-memory provider state will not pick them up "+
 					"until the next explicit reload or pod restart",

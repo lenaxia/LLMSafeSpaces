@@ -91,16 +91,26 @@ func TestIntegrationBusySource_ComposedTruthAndPurity(t *testing.T) {
 	// the stamp check — neither reaches the busy leg).
 	assert.Len(t, tape.asked, 2, "the deleted and unframed refs never reach the busy leg")
 
-	// PURITY (the engine contract): the badge query consumed no
-	// observation state — the next ObserveAssignees for the framed,
-	// busy session is still a FIRST observation (the frame leg
-	// baselines at zero, so the already-delivered PART_START frame is
-	// movement evidence; had BusyAssignees advanced the cursor, the
-	// delta would be silently eaten and the lease ladder blinded).
+	// PURITY (the engine contract) — post-0073 lane 3, pinned as the
+	// DELETION posture: the badge query consumed no observation state
+	// because there IS no observation state to consume (the cursors
+	// and baselines are deleted from the hub). The sweep that follows
+	// answers the absolute facts only — movement stays false whatever
+	// frames arrived (the delta class is gone; the QuietFor clock is
+	// the frames' only residue, advisory) — and the busy leg still
+	// composes (unchanged semantics: the belt/badge input).
 	res := hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_busy"}}})
 	o := res["ses_busy"]
 	require.True(t, o.Observed)
-	assert.True(t, o.MovedSinceLastSweep,
-		"the badge query must not consume the sweep's movement delta (purity)")
+	assert.False(t, o.MovedSinceLastSweep,
+		"the production source answers no movement fact — the delta class is deleted (0073 lane 3)")
 	assert.True(t, o.Busy, "the sweep's own busy answer still composes (unchanged semantics)")
+
+	hub.ObserveFrame(ws, &abiv1.Event{
+		Type:              abiv1.EventType_EVENT_TYPE_PART_DELTA,
+		InternalSessionId: "ses_busy",
+	})
+	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: "ses_busy"}}})
+	assert.False(t, res["ses_busy"].MovedSinceLastSweep,
+		"the badge query consumed no state, and neither did the sweep: frames stamp the QuietFor clock, never a renewal fact")
 }

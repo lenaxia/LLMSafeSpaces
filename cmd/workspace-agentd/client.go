@@ -59,12 +59,49 @@ func (c *OpenCodeClient) ResumeTurn(ctx context.Context, sessionID, text string)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.client.Do(req)
 	if err != nil {
+		// #2045: an await-headers timeout (client whole-request timeout
+		// or ctx deadline) is the prompt-path wedge's wire signature —
+		// classified so the admission canary can count it per session.
+		// Fast 4xx refusals and slow-BODY timeouts never classify (Do
+		// returned; the drain below ignores body errors).
+		if classified := classifyAdmission(sessionID, err); classified != nil {
+			return classified
+		}
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("POST /session/%s/message returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// PatchSessionPart writes a part's terminal state through the harness's
+// own part-update API (PATCH /session/:sid/message/:mid/part/:pid —
+// operationId part.update). This is #2151 lane 7's store-side settle:
+// the write persists the part row AND publishes the part-updated event,
+// so every store reader and live subscriber sees the terminal state.
+// The body is the harness's Part wire shape; the caller (the zombie
+// sweep) builds it from a fresh read.
+func (c *OpenCodeClient) PatchSessionPart(ctx context.Context, sessionID, messageID, partID string, body []byte) error {
+	url := getAgentAddr() + "/session/" + sessionID + "/message/" + messageID + "/part/" + partID
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("PATCH /session/%s/message/%s/part/%s returned %d: %s",
+			sessionID, messageID, partID, resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil

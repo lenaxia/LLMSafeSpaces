@@ -466,18 +466,18 @@ func TestKeyedAdmitter_KeylessAppends_KeyedUpserts(t *testing.T) {
 	ad := &KeyedAdmitter{Out: store}
 	ctx := context.Background()
 
-	id1, err := ad.Admit(ctx, "ses-pin", "msg_key", "a", "")
+	id1, err := ad.Admit(ctx, "ses-pin", "msg_key", "a", "", time.Time{})
 	require.NoError(t, err)
-	id2, err := ad.Admit(ctx, "ses-pin", "msg_key", "a", "")
+	id2, err := ad.Admit(ctx, "ses-pin", "msg_key", "a", "", time.Time{})
 	require.NoError(t, err)
 	assert.Equal(t, "msg_key", id1, "keyed: the harness echoes the key")
 	assert.Equal(t, "msg_key", id2, "keyed: re-admission upserts the same id")
 	assert.Equal(t, 1, store.TranscriptCount("ses-pin"), "one message for repeated keyed writes")
 	assert.Equal(t, 2, ad.Writes(), "both POSTs landed (the upsert is the HARNESS's)")
 
-	k1, err := ad.Admit(ctx, "ses-pin", "", "a", "")
+	k1, err := ad.Admit(ctx, "ses-pin", "", "a", "", time.Time{})
 	require.NoError(t, err)
-	k2, err := ad.Admit(ctx, "ses-pin", "", "a", "")
+	k2, err := ad.Admit(ctx, "ses-pin", "", "a", "", time.Time{})
 	require.NoError(t, err)
 	assert.NotEqual(t, k1, k2, "keyless: every POST is a NEW transcript message (the pre-0a wire)")
 	assert.Equal(t, 3, store.TranscriptCount("ses-pin"), "the append branch — the duplication class S2 forbids")

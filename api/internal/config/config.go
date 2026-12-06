@@ -311,6 +311,8 @@ type Config struct {
 	//   LLMSAFESPACES_BOARD_ENABLED             ("true" | unset; default true — the engine dark-runs harmlessly with zero projects)
 	//   LLMSAFESPACES_BOARD_ATTEMPTSCAP         (default 3 — the (N+1)th claim attempt escalates to pending_input)
 	//   LLMSAFESPACES_BOARD_LEASESECONDS        (default 2700 — the death-detector window, 000050: movement renews, quiet gets the nudge ladder; wall-clock only bounds the provably-gone case)
+	//   LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS (default 5400 — #2043 two-clock split: the worker-anchored progress clock's staleness bound; past it, observation evidence cannot renew — the row takes the quiet arms; nil progress lapses immediately)
+	//   LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP (default 3 — #2044 heartbeat-orbit budget: K presence-only heartbeat responses before the wedge verdict owns the row)
 	//   LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS
 	//   LLMSAFESPACES_BOARD_FAILUREBACKOFFSECONDS  (default 60 — #1813 failed-attempt backoff base) (default 300 — 429 cooldown on the task AND the project's slots)
 	//   LLMSAFESPACES_BOARD_DRRQUANTUM          (default 1 — deficit-round-robin round allowance)
@@ -324,9 +326,70 @@ type Config struct {
 	//   LLMSAFESPACES_BOARD_LEASEEVENTBUS_ADDR  (default unset — design 0072 S4: the nudge ladder's event publisher; unset keeps the v1 point-to-point leg verbatim. Arm WITH the controller's --workspace-eventbus-addr, same Redis)
 	//   LLMSAFESPACES_BOARD_LEASEEVENTBUS_PASSWORD (the secretKeyRef spelling; a URL addr's own credentials win)
 	Board struct {
-		Enabled                bool `mapstructure:"enabled"`
-		AttemptsCap            int  `mapstructure:"attemptsCap"`
-		LeaseSeconds           int  `mapstructure:"leaseSeconds"`
+		Enabled      bool `mapstructure:"enabled"`
+		AttemptsCap  int  `mapstructure:"attemptsCap"`
+		LeaseSeconds int  `mapstructure:"leaseSeconds"`
+		// #2043 two-clock split: the worker-anchored progress clock's
+		// staleness bound (HeartbeatLapseThreshold on the board engine
+		// config). <=0 falls back to the engine default (90m).
+		HeartbeatLapseSeconds int `mapstructure:"heartbeatLapseSeconds"`
+		// #2044 heartbeat-orbit budget: K consecutive heartbeat
+		// responses whose declared watermark never crossed the claim
+		// mint before presence-only renewal declines and the wedge
+		// verdict owns the row (NoAdvanceHeartbeatCap on the board
+		// engine config). <=0 falls back to the engine default (3).
+		NoAdvanceHeartbeatCap int `mapstructure:"noAdvanceHeartbeatCap"`
+		// #2100: the nudge rung's measurement window (seconds) — the
+		// challenge's cost, DECOUPLED from leaseSeconds (the 45→20m
+		// lease retune stays a separately-gated phase, never coupled
+		// here). Default 600; the loader floors the knob at 300 (the
+		// engine honors any positive value so integration pins can run
+		// sub-floor windows — the 200ms LeaseDuration precedent).
+		NudgeMeasureWindowSeconds int `mapstructure:"nudgeMeasureWindowSeconds"`
+		// #2124 dead-claim grace (seconds): how long a provably-dead
+		// claimant (no session record) can hold a claim past its
+		// mint-anchored expiry against the dead-claim depose escape
+		// and the spawn-death scan — the honest lag cover
+		// (session-index propagation, async spawn latency). <=0 falls
+		// back to the engine default (5m).
+		DeadClaimGraceSeconds int `mapstructure:"deadClaimGraceSeconds"`
+		// #2128 fresh-due-mark guard: the observation plane's
+		// trailing-frame lag bound in MILLISECONDS (DueMarkObservationLag
+		// on the board engine config). A lease-due, sentinel-less row
+		// whose due-mark stamp is younger than this may NOT renew on
+		// movement/busy observation evidence — inside the window that
+		// evidence can be the parking turn's own trailing frames (probe
+		// B on v0.44.20: park 05:23:13.2 → due-mark 05:23:13.5 → sweep
+		// renewed 05:23:13.887, +45m, no nudge), so the row takes the
+		// quiet arms and the park's nudge lands within one measure
+		// window. Default 1000 (the measured ~1s observation lag); the
+		// engine treats <=0 as DISABLED (pre-#2128 behavior verbatim —
+		// the rollback lever). Sub-second on purpose: the window bounds
+		// a sub-second masking seam, so the knob is ms-grained unlike
+		// the seconds-class lease knobs.
+		DueMarkObservationLagMs int `mapstructure:"dueMarkObservationLagMs"`
+		// PresenceV2 arms the store-native evidence transport (#2100,
+		// design Phase 2): ungated turn-end emission + store-side
+		// advance derivation — the file-artifact class stops being
+		// authoritative. Default TRUE (the class-kill IS the fix);
+		// false is the kill-switch restoring the v1 path verbatim on
+		// BOTH halves (the agentd side reads the same env).
+		PresenceV2 bool `mapstructure:"presenceV2"`
+		// LadderV3 arms the board engine's presence consult (design
+		// 0073 lane 2, §11): the v3 decision rungs, the store-native
+		// ordinal anchor, the R1 response-quantum rule, the #2044
+		// strike widening, and the §3.5 due-mark leg. Default TRUE
+		// since §11 lane 4's flag flip (the staged default-on rollout;
+		// env/config false is the kill-switch restoring the v2 graph
+		// verbatim on process restart). The pinned flip order held in
+		// the landings (publisher PR first, engine consult second,
+		// demotions last) and holds per-workspace by construction: the
+		// consult is additionally conditioned on that workspace's
+		// presence channel being observed fresh (the F8 coverage gate)
+		// — a workspace whose publisher has not started (no channel
+		// row) is the feature-off shape and takes the v2 graph, never
+		// the 2026-10-29 mid-tool false-wedge.
+		LadderV3               bool `mapstructure:"ladderV3"`
 		ThrottleBackoffSeconds int  `mapstructure:"throttleBackoffSeconds"`
 		FailureBackoffSeconds  int  `mapstructure:"failureBackoffSeconds"`
 		DRRQuantum             int  `mapstructure:"drrQuantum"`
@@ -496,6 +559,22 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.enabled", true)
 	v.SetDefault("board.attemptsCap", 3)
 	v.SetDefault("board.leaseSeconds", 2700)
+	// #2043: the progress clock's staleness bound — 2 lease windows
+	// (one nudge-measurement window + one response-grace window).
+	v.SetDefault("board.heartbeatLapseSeconds", 5400)
+	v.SetDefault("board.noAdvanceHeartbeatCap", 3)
+	// #2100: the nudge measurement window — default 10m.
+	v.SetDefault("board.nudgeMeasureWindowSeconds", 600)
+	v.SetDefault("board.deadClaimGraceSeconds", 300)
+	v.SetDefault("board.dueMarkObservationLagMs", 1000)
+	v.SetDefault("board.presenceV2", true)
+	// 0073 §11 lane 4: default ON — the staged default-on rollout (the
+	// pinned flip order held in the landings; the per-workspace
+	// channel-freshness coverage gate rides the engine side, so a
+	// workspace without a live publisher takes the v2 graph — the
+	// default-on flip can never re-create the mid-tool false-wedge).
+	// env/config false is the kill-switch restoring the v2 graph.
+	v.SetDefault("board.ladderV3", true)
 	v.SetDefault("board.throttleBackoffSeconds", 300)
 	// #1813: failed-attempt auto-return-to-ready BASE backoff (doubling
 	// per consecutive failure, capped at 1h engine-side).
@@ -942,6 +1021,27 @@ func applyBoardEnvOverrides(config *Config) {
 	if n, ok := envInt("LLMSAFESPACES_BOARD_LEASESECONDS"); ok {
 		config.Board.LeaseSeconds = n
 	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS"); ok {
+		config.Board.HeartbeatLapseSeconds = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP"); ok {
+		config.Board.NoAdvanceHeartbeatCap = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW"); ok {
+		config.Board.NudgeMeasureWindowSeconds = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS"); ok {
+		config.Board.DeadClaimGraceSeconds = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS"); ok {
+		config.Board.DueMarkObservationLagMs = n
+	}
+	if v, ok := envBool("LLMSAFESPACES_BOARD_PRESENCEV2"); ok {
+		config.Board.PresenceV2 = v
+	}
+	if v, ok := envBool("LLMSAFESPACES_BOARD_LADDERV3"); ok {
+		config.Board.LadderV3 = v
+	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS"); ok {
 		config.Board.ThrottleBackoffSeconds = n
 	}
@@ -990,15 +1090,37 @@ func applyBoardEnvOverrides(config *Config) {
 	if v := strings.TrimSpace(os.Getenv("LLMSAFESPACES_BOARD_EVENTBUS_PASSWORD")); v != "" {
 		config.Board.Eventbus.Password = v
 	}
-	// Per-field fallback: the S4 leaseEventbus values fill any gap —
-	// one Redis, one arming posture (the S4 knob keeps working
-	// unchanged; the canonical spelling wins field-by-field).
+	// Per-field fallback, BOTH directions: either knob's values fill
+	// the other's gaps — one Redis, one arming posture, whichever knob
+	// the operator arms (the S4 spelling keeps working unchanged; the
+	// canonical spelling wins field-by-field; arming the canonical knob
+	// alone must arm the lease publisher too, not leave it silently on
+	// v1 with lease events unpublished — PR #2007 r3 review).
 	if strings.TrimSpace(config.Board.Eventbus.Addr) == "" {
 		config.Board.Eventbus.Addr = config.Board.LeaseEventbus.Addr
 	}
 	if strings.TrimSpace(config.Board.Eventbus.Password) == "" {
 		config.Board.Eventbus.Password = config.Board.LeaseEventbus.Password
 	}
+	if strings.TrimSpace(config.Board.LeaseEventbus.Addr) == "" {
+		config.Board.LeaseEventbus.Addr = config.Board.Eventbus.Addr
+	}
+	if strings.TrimSpace(config.Board.LeaseEventbus.Password) == "" {
+		config.Board.LeaseEventbus.Password = config.Board.Eventbus.Password
+	}
+}
+
+// envBool parses a boolean env var (ok=false when unset/invalid).
+func envBool(key string) (bool, bool) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return false, false
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, false
+	}
+	return b, true
 }
 
 // envInt parses a positive integer env var (ok=false when unset/invalid).

@@ -22,9 +22,14 @@ type manualClock struct {
 	mu      sync.Mutex
 	now     time.Time
 	tickers []*manualTicker
+	timers  []*manualTimer
 }
 
 type manualTicker struct {
+	ch chan time.Time
+}
+
+type manualTimer struct {
 	ch chan time.Time
 }
 
@@ -38,11 +43,12 @@ func newManualClock(t *testing.T) *manualClock {
 // reading the seam (the runWatchdogLoop precedent).
 func (m *manualClock) install(t *testing.T) {
 	t.Helper()
-	on, ot := agentdNow, agentdNewTicker
+	on, ot, omr := agentdNow, agentdNewTicker, agentdNewTimer
 	agentdNow = m.nowFn
 	agentdNewTicker = m.newTickerFn
+	agentdNewTimer = m.newTimerFn
 	t.Cleanup(func() {
-		agentdNow, agentdNewTicker = on, ot
+		agentdNow, agentdNewTicker, agentdNewTimer = on, ot, omr
 	})
 }
 
@@ -58,6 +64,28 @@ func (m *manualClock) newTickerFn(time.Duration) (<-chan time.Time, func()) {
 	mt := &manualTicker{ch: make(chan time.Time, 64)}
 	m.tickers = append(m.tickers, mt)
 	return mt.ch, func() {}
+}
+
+func (m *manualClock) newTimerFn(time.Duration) (<-chan time.Time, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mt := &manualTimer{ch: make(chan time.Time, 1)}
+	m.timers = append(m.timers, mt)
+	return mt.ch, func() {}
+}
+
+// fireTimers delivers one fire to every live one-shot timer at the
+// current fake now — the modeled "window elapsed" (the zombie
+// sweeper's debounce/backoff legs; the test's choice of when).
+func (m *manualClock) fireTimers() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, mt := range m.timers {
+		select {
+		case mt.ch <- m.now:
+		default: // already fired — one-shot semantics
+		}
+	}
 }
 
 // tick delivers one tick at the current fake now to every live ticker
@@ -81,6 +109,15 @@ func (m *manualClock) tickerCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.tickers)
+}
+
+// timerCount is the locked count of armed one-shot timers (tests
+// synchronize on the debounce arm having built its timer before
+// firing — a fire before the timer exists is silently lost).
+func (m *manualClock) timerCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.timers)
 }
 
 // step moves the fake now WITHOUT delivering a tick — for asserting
@@ -116,6 +153,15 @@ func TestClockSeam_ProductionDefaults(t *testing.T) {
 	case <-ch:
 	case <-time.After(1 * time.Second):
 		t.Fatal("agentdNewTicker must be a real ticker in production")
+	}
+
+	// timer: a real one-shot (fires within 1s at 10ms).
+	tch, tstop := agentdNewTimer(10 * time.Millisecond)
+	defer tstop()
+	select {
+	case <-tch:
+	case <-time.After(1 * time.Second):
+		t.Fatal("agentdNewTimer must be a real timer in production")
 	}
 
 }

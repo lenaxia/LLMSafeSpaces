@@ -101,10 +101,11 @@ type byoServer struct {
 	client   *http.Client
 	metrics  *byoMetrics
 
-	// agedArgs (#1949) stubs aged llmsafespaces_* tool-call arguments in
+	// agedArgs (#1949 v3 / #2141 v4) restructures prior tool usage in
 	// chat-completion request bodies before they are forwarded upstream
-	// — the poisoned-context emission cure. Nil-safe (Compact on a nil
-	// compactor is a passthrough).
+	// — the poisoned-context emission cure (voice/caps/scrub per the
+	// v4 header in agedarg.go). Nil-safe (Compact on a nil compactor
+	// is a passthrough).
 	agedArgs *agedArgCompactor
 }
 
@@ -355,18 +356,18 @@ func (s *byoServer) handleWorkspaceTraffic(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// (4.5) Aged-arg compaction (#1949): stub aged llmsafespaces_* prior-
-	// call arguments in the in-context history before anything else
-	// touches the body. The client's on-disk session store is untouched
-	// (the router never persists bodies, K7) — this only shrinks what
-	// the model re-sees of its own history. Fires loudly: log (metadata
-	// only) + metrics on every fire; passthrough-safe otherwise. The
-	// bytes delta is clamped inside the recorder (small aged args grow
-	// the body; a negative counter delta would panic — r3 finding).
+	// (4.5) Aged-arg compaction v3 (#1949): restructure prior tool
+	// usage in the in-context history into plain markdown (params +
+	// results as bullets — LOSSLESS) before anything else touches the
+	// body: the tool_call JSON structure the tiling pattern-continues
+	// is removed entirely. The client's on-disk session store is
+	// untouched (the router never persists bodies, K7). Fires loudly:
+	// log (metadata only) + metrics on every fire; passthrough-safe
+	// otherwise (any anomalous span forwards verbatim).
 	if r.Method == http.MethodPost && subPath == "chat/completions" {
 		compacted, cstats := s.agedArgs.Compact(bodyBytes)
 		if cstats.Changed {
-			log.Printf("byo-router: ws=%s slug=%s aged-arg compaction: %d llmsafespaces_* tool-call arguments stubbed (recent window %d), body %d -> %d bytes", //nolint:gosec // sanitized metadata + counts only (K7)
+			log.Printf("byo-router: ws=%s slug=%s aged-arg restructure: %d tool calls rendered as markdown (recent window %d), body %d -> %d bytes", //nolint:gosec // sanitized metadata + counts only (K7)
 				sanitizeMeta(workspaceID), sanitizeMeta(providerSlug), cstats.CallsStubbed, s.agedArgs.recentWindow(), cstats.BytesBefore, cstats.BytesAfter)
 			s.metrics.recordAgedArgCompaction(workspaceID, providerSlug, cstats.CallsStubbed, cstats.BytesBefore-cstats.BytesAfter)
 			bodyBytes = compacted
@@ -464,6 +465,18 @@ func (s *byoServer) handleWorkspaceTraffic(w http.ResponseWriter, r *http.Reques
 
 	matcher := newExactValueMatcher(s.redactor)
 	stream := newStreamRedactor(matcher)
+	// v4 (#2141): response-side fabricated-transcript detector — scans
+	// the FIRST bytes of the outbound stream for the fake-bullet
+	// signature (both classes start with the bullet; the interleaved
+	// finish=tool-calls recap and the pure-fake transcript). Detection
+	// only, never modification: log + metric so the fleet census is a
+	// relay-side query, no pod DB access needed. The signature bytes
+	// survive JSON/SSE escaping unchanged (backticks, dashes, spaces
+	// are not escaped), and a chunk-boundary split is covered by the
+	// accumulating buffer. False positives (content legitimately
+	// quoting the format) are possible and merely add a log line —
+	// the same trade the scrub's conservative signature makes.
+	detector := newFabricationDetector()
 	var total int64
 	flusher, canFlush := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
@@ -482,6 +495,11 @@ func (s *byoServer) handleWorkspaceTraffic(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			out := stream.Write(buf[:n])
+			if detector != nil && detector.Scan(out) {
+				log.Printf("byo-router: ws=%s slug=%s fabricated-transcript signature in response (aged-arg v4 detector)", //nolint:gosec // sanitized metadata only
+					sanitizeMeta(workspaceID), sanitizeMeta(providerSlug))
+				s.metrics.recordFabricatedResponse(workspaceID, providerSlug)
+			}
 			if len(out) > 0 {
 				_, _ = w.Write(out)
 				if canFlush {
@@ -492,6 +510,11 @@ func (s *byoServer) handleWorkspaceTraffic(w http.ResponseWriter, r *http.Reques
 		if readErr != nil {
 			break
 		}
+	}
+	if detector != nil && detector.Finish() {
+		log.Printf("byo-router: ws=%s slug=%s fabricated-transcript signature in response (aged-arg v4 detector)", //nolint:gosec // sanitized metadata only
+			sanitizeMeta(workspaceID), sanitizeMeta(providerSlug))
+		s.metrics.recordFabricatedResponse(workspaceID, providerSlug)
 	}
 	if tail := stream.Flush(); len(tail) > 0 {
 		_, _ = w.Write(tail)

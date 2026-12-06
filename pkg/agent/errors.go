@@ -5,6 +5,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -18,6 +19,38 @@ import (
 // errors with this sentinel.
 var ErrHTTPStatus = errors.New("agent http status")
 
+// HTTPStatusError is the typed form of a seam arm's HTTP verdict
+// (status >= 400): the arm's route diagnostic, the numeric status, and
+// a bounded body excerpt. It wraps ErrHTTPStatus (the sentinel
+// contract above — "any HTTP-speaking adapter wraps its status errors
+// with this sentinel") and exposes the numeric status so pod-side
+// callers can render the frozen engine-contract detail phrases ("opencode
+// returned 500" — the lexicon the workflow engine's retry classifier
+// greps) without re-parsing error text (#2176). The text form is the
+// arm's diagnostic, unchanged from the pre-typed plain error.
+type HTTPStatusError struct {
+	Op     string
+	Status int
+	Body   string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("%s: status %d: %s", e.Op, e.Status, e.Body)
+}
+
+// Unwrap keeps the definitive-rejection verdict observable: a caller
+// that only needs "the harness answered and rejected" tests
+// errors.Is(err, ErrHTTPStatus) without switch on this concrete type.
+func (e *HTTPStatusError) Unwrap() error { return ErrHTTPStatus }
+
+// ErrTurnUnparseable marks a completed-turn response the seam arm
+// could not strictly decode (the leg-10 wire-drift class, #1308): the
+// harness answered success with a body the arm's own contract cannot
+// parse. Callers surface this as a deterministic OUTPUT failure
+// (never a phantom success, never a transient retry class) — the
+// workflow executor's script_output_invalid verdict (#2176).
+var ErrTurnUnparseable = errors.New("agent turn response unparseable (wire drift)")
+
 // ErrSessionNotFound marks the definitive not-found verdict: the agent
 // PROCESSED the request and answered that the session does not exist
 // (the V1 wire's 404; the V2 wire's typed session-not-found). Distinct
@@ -30,6 +63,33 @@ var ErrHTTPStatus = errors.New("agent http status")
 // wraps it as "agent V2: %w", and the resulting message must stay
 // byte-identical to the pre-#1340 "agent V2: session not found".
 var ErrSessionNotFound = errors.New("session not found")
+
+// SessionNotFoundError is the DECLARED not-found verdict at a seam
+// boundary (#2190): the loopback opencode arm's session-addressed
+// routes (GET/POST/PATCH on /session/{id}, the platform-indexed
+// archive/delete automation twins, Abort) wrap their 404s in this
+// carrier instead of leaving callers to infer the verdict from error
+// text — the round-2 audit's rot class (the same lesson as the
+// 429-signature fix: string-matched classification breaks when error
+// shapes change; inference also FALSELY classified coincidental 404s,
+// e.g. a session-LIST outage is not an id-typo verdict).
+//
+// Error() delegates to the wrapped error so the caller-visible text
+// is byte-identical to the pre-#2190 shapes (the pinned tool-error
+// lexicon renders verbatim; no new information is exposed). Unwrap
+// yields BOTH the definitive verdict (ErrSessionNotFound — callers
+// classify with errors.Is, which walks this chain through any
+// intermediate re-wrapping, so a reshaped error surface changes
+// nothing) and the underlying error (HTTPStatusError on the V1 wire,
+// so the status marker survives alongside, matching the sentinel's
+// own design contract; Abort's plain error on the frozen lexicon
+// shape). Callers construct this ONLY where a 404 IS a session-gone
+// verdict — never as a blanket 404 wrapper.
+type SessionNotFoundError struct{ Err error }
+
+func (e *SessionNotFoundError) Error() string { return e.Err.Error() }
+
+func (e *SessionNotFoundError) Unwrap() []error { return []error{ErrSessionNotFound, e.Err} }
 
 // ErrImageInTextOnlyHistory marks the #1307 wedge class: the session's
 // replayed history carries an image part and the active model is
@@ -62,3 +122,37 @@ func IsImageInTextOnlyHistoryMessage(msg string) bool {
 // would authoritatively undercount a possibly-correct row. Callers
 // that only display a count may ignore the error and show the floor.
 var ErrMessageCountTruncated = errors.New("message count walk truncated at the page ceiling")
+
+// HarnessUnresolvedError is the #2168 fail-closed verdict: the
+// per-workspace harness could not be resolved for dispatch — the CRD
+// lookup errored (apiserver blip, mid-boot first touch) or the
+// resolved harness's adapter could not be constructed. The router
+// previously failed OPEN to the default (opencode) harness on both
+// arms, which dispatched a wrong-harness adapter against pi pods: a
+// 34s retry-burn of 404s with wrong attribution (the "failed to load
+// models"-class hard errors). Failing closed with a typed error keeps
+// the failure fast, retryable, and attributed to the seam that
+// produced it; the cause chain (errors.As/Unwrap) carries the
+// underlying lookup or construction error.
+type HarnessUnresolvedError struct {
+	// WorkspaceID is the workspace whose harness could not resolve.
+	WorkspaceID string
+	// Cause is the lookup or adapter-construction failure.
+	Cause error
+}
+
+// Error renders the harness-unresolved verdict with the workspace and
+// cause. "harness unresolved" is the grep anchor for operators.
+func (e *HarnessUnresolvedError) Error() string {
+	if e == nil {
+		return "harness unresolved"
+	}
+	msg := "harness unresolved for workspace " + e.WorkspaceID
+	if e.Cause != nil {
+		return msg + ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap exposes the underlying lookup/construction failure.
+func (e *HarnessUnresolvedError) Unwrap() error { return e.Cause }

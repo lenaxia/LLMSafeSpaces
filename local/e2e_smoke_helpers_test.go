@@ -34,6 +34,10 @@ for a in "$@"; do
   case "${a}" in http://*) path="${a}" ;; esac
   prev="${a}"
 done
+# Call-shape observability (the pi-chat credential-row lock): every
+# invocation appends "METHOD path" to SMOKE_CURL_TRACE when armed
+# (off unless a test arms it — the SMOKE_KC_TRACE pattern).
+printf '%s %s\n' "${method}" "${path}" >> "${SMOKE_CURL_TRACE:-/dev/null}"
 body='{"id":"smoke","trigger":{"id":"smoke"},"name":"x","enabled":false,"nextFireAt":"2026-10-01T03:00:00Z","consecutiveFailures":1,"fires":[],"runs":[]}'
 code=200
 case "${path}" in
@@ -43,6 +47,48 @@ case "${path}" in
   */rotate-secret) body='{"webhookSecret":"whsec_smoke","webhookUrl":"/api/v1/hooks/smoke"}' ;;
   */auth/login) body='{"token":"smoke-token"}' ;;
   */auth/me) body='{"user":{"id":"smoke-owner"}}' ;;
+  # The pi-chat gate's statusz surface: a green five-leg block (the
+  # #2192 pi-chat e2e reads it as its precondition). No other script
+  # reaches a pod's statusz.
+  */v1/statusz) body='{"agent_type":"pi","seam_routing":{"harness":"pi","routed":true,"authority":{"routed":true},"models":{"routed":true},"config":{"routed":true},"mcp":{"routed":true},"reload":{"routed":true}}}' ;;
+  # The pi-chat R3 convergence + R4 stream surfaces (review r2:
+  # finding 1 + 2's pins — the poll must parse the REAL flat shape
+  # and the PUT must RETRY, never die, on delivery lag). State-armed
+  # via SMOKE_PI_CHAT_STATE (a dir the test seeds); inert for every
+  # other script. GET /workspaces/:id/models answers the REAL
+  # annotated flat shape ({"models":[{id,providerID,...}]} — what
+  # models_handler.go actually renders, never all/data grouping),
+  # EMPTY for the first SMOKE_PI_CHAT_MODELS_DELAY polls (the async
+  # bind delivery), then listing SMOKE_PI_CHAT_MODEL; PUT
+  # /workspaces/:id/model answers SetModel's live-catalog 400 ("model
+  # not found in workspace catalog") for the first
+  # SMOKE_PI_CHAT_PUT_400S attempts, then its 200 shape. The SSE arm
+  # answers real event lines (the R4 stream row's ^data: grep) — only
+  # this script reaches /session-events.
+  */workspaces/smoke/models)
+    if [[ -n "${SMOKE_PI_CHAT_STATE:-}" ]]; then
+      gets=$(( $(cat "${SMOKE_PI_CHAT_STATE}/models-gets" 2>/dev/null || echo 0) + 1 ))
+      printf '%s' "${gets}" > "${SMOKE_PI_CHAT_STATE}/models-gets"
+      if (( gets > ${SMOKE_PI_CHAT_MODELS_DELAY:-0} )); then
+        body="{\"models\":[{\"id\":\"${SMOKE_PI_CHAT_MODEL}\",\"providerID\":\"litellm\",\"name\":\"${SMOKE_PI_CHAT_MODEL}\",\"enabled\":true}],\"currentModel\":\"\",\"currentModelProviderID\":\"\"}"
+      else
+        body='{"models":[],"currentModel":"","currentModelProviderID":""}'
+      fi
+    fi
+    ;;
+  */workspaces/smoke/model)
+    if [[ -n "${SMOKE_PI_CHAT_STATE:-}" && "${method}" == "PUT" ]]; then
+      puts=$(( $(cat "${SMOKE_PI_CHAT_STATE}/model-puts" 2>/dev/null || echo 0) + 1 ))
+      printf '%s' "${puts}" > "${SMOKE_PI_CHAT_STATE}/model-puts"
+      if (( puts <= ${SMOKE_PI_CHAT_PUT_400S:-0} )); then
+        code=400
+        body='{"error":"model not found in workspace catalog"}'
+      else
+        body="{\"model\":\"litellm/${SMOKE_PI_CHAT_MODEL}\",\"persistedModel\":\"litellm/${SMOKE_PI_CHAT_MODEL}\",\"applied\":true}"
+      fi
+    fi
+    ;;
+  */session-events) body=$'data: {"type":"session.event","event":{"type":"message.part.updated","kind":"text"}}\n\ndata: {"type":"session.event","event":{"type":"turn.completed"}}\n\n' ;;
   *)
     [[ "${method}" == "POST" ]] && code=201
     ;;
@@ -95,6 +141,10 @@ for a in "$@"; do
     # The us-68 sidecar gate's combined both-lists probe (#1456): answer
     # with the nightly's actual mode — an agentd native sidecar present.
     jsonpath='{.spec.containers[*].name} {.spec.initContainers[*].name}'*) printf 'workspace agentd\n'; exit 0 ;;
+    # The pi-chat e2e's born-red env check (#2192 R1): the agentd
+    # container's AGENTD_HARNESS value — the controller wires it =pi
+    # only on pi workspaces.
+    jsonpath='{range .spec.containers'*'AGENTD_HARNESS'*) printf 'agentd=pi\n'; exit 0 ;;
     jsonpath='{.data.'*) printf 'c21va2UtcHdk\n'; exit 0 ;;
   esac
 done

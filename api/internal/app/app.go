@@ -49,10 +49,13 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionalerts"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sso"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/usagestream"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/workspace"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	agentoc "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	agentpi "github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	apisv1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
@@ -67,47 +70,42 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/workflows"
 )
 
-// Compile-time check that *WorkspaceClient satisfies the caller-shaped
-// ModelClient interface (H2-a). If WorkspaceClient.ListModels or
-// .PatchConfig signature drifts, this fails at build time instead of at
-// the SetAgentClient call site.
-var _ handlers.ModelClient = (*agentoc.WorkspaceClient)(nil)
-
 type App struct {
-	config             *config.Config
-	logger             *logger.Logger
-	router             *gin.Engine
-	server             *http.Server
-	k8sClient          *kubernetes.Client
-	services           *services.Services
-	proxyHandler       *handlers.ProxyHandler
-	agentReloadHandler *handlers.AgentReloadHandler
-	bulkReloadHandler  *handlers.BulkReloadHandler
-	sessionIndexSvc    *sessionindex.Service
-	sessionAlertsSvc   *sessionalerts.Service
-	instanceSettings   *settings.InstanceService
-	userSettings       *settings.UserService
-	asyncAudit         *secrets.AsyncAuditLogger // nil if pgxpool path not used
-	secretsPool        *pgxpool.Pool             // pgx pool for secrets store; closed on shutdown
-	dekCacheClient     *redis.Client             // redis client for DEK cache; closed on shutdown
-	healthChecker      *health.Checker           // periodic dependency probe; nil only in degraded test setups
-	pendingOrgCleaner  *handlers.PendingOrgCleaner
-	jwtSessionJanitor  *secrets.JWTSessionJanitor // Epic 56: prunes expired jwt_sessions rows
-	secretsReconcile   *secretsreconcile.Service  // US-70.3: level-triggered secrets-delivery reconcile loop
-	agentPusher        *agentpush.Service         // US-70.3 M2: shared notifier; Stop() cancels pending deferred 429 retries on shutdown
-	keyRewrapSvc       *keyrewrap.Service         // US-70.4: login-independent user_keys re-wrap reconciler
-	wfReconciler       *apiwf.Reconciler          // Epic 64: workflow run executor
-	wfScheduler        *apiwf.Scheduler           // Epic 64: cron trigger scheduler
-	boardReconciler    *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
-	boardPool          *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
-	canarySvc          *canary.Service            // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
-	invitationsHandler *handlers.InvitationsHandler
-	emailService       *emailsvc.Service
-	emailHandler       *handlers.EmailHandler
-	emailVerifyHandler *handlers.EmailVerifyHandler
-	shutdownCh         chan struct{}
-	ctx                context.Context
-	cancel             context.CancelFunc
+	config                *config.Config
+	logger                *logger.Logger
+	router                *gin.Engine
+	server                *http.Server
+	k8sClient             *kubernetes.Client
+	services              *services.Services
+	proxyHandler          *handlers.ProxyHandler
+	agentReloadHandler    *handlers.AgentReloadHandler
+	bulkReloadHandler     *handlers.BulkReloadHandler
+	sessionIndexSvc       *sessionindex.Service
+	sessionAlertsSvc      *sessionalerts.Service
+	instanceSettings      *settings.InstanceService
+	userSettings          *settings.UserService
+	asyncAudit            *secrets.AsyncAuditLogger // nil if pgxpool path not used
+	secretsPool           *pgxpool.Pool             // pgx pool for secrets store; closed on shutdown
+	dekCacheClient        *redis.Client             // redis client for DEK cache; closed on shutdown
+	healthChecker         *health.Checker           // periodic dependency probe; nil only in degraded test setups
+	pendingOrgCleaner     *handlers.PendingOrgCleaner
+	jwtSessionJanitor     *secrets.JWTSessionJanitor // Epic 56: prunes expired jwt_sessions rows
+	secretsReconcile      *secretsreconcile.Service  // US-70.3: level-triggered secrets-delivery reconcile loop
+	agentPusher           *agentpush.Service         // US-70.3 M2: shared notifier; Stop() cancels pending deferred 429 retries on shutdown
+	keyRewrapSvc          *keyrewrap.Service         // US-70.4: login-independent user_keys re-wrap reconciler
+	wfReconciler          *apiwf.Reconciler          // Epic 64: workflow run executor
+	wfScheduler           *apiwf.Scheduler           // Epic 64: cron trigger scheduler
+	boardReconciler       *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
+	boardPresenceWatchdog *boardPresenceWatchdog     // design 0073 lane 1: the presence publisher's health arm (channel-down + ceiling)
+	boardPool             *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
+	canarySvc             *canary.Service            // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
+	invitationsHandler    *handlers.InvitationsHandler
+	emailService          *emailsvc.Service
+	emailHandler          *handlers.EmailHandler
+	emailVerifyHandler    *handlers.EmailVerifyHandler
+	shutdownCh            chan struct{}
+	ctx                   context.Context
+	cancel                context.CancelFunc
 }
 
 // addTurnstileToCSP extends a Content-Security-Policy directive string
@@ -201,6 +199,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// US-65.6-followup: register the agent runtime explicitly instead of
 	// relying on init() side-effects.
 	agentoc.Register()
+	// S5 harness-selection plumbing: register the ADAPTER factories
+	// (the registry seam the per-workspace router constructs through).
+	// pi's runtime+factory import is the second harness the seam was
+	// built for; the factories are cheap no-op registrations.
+	agentoc.RegisterAdapter()
+	agentpi.Register()
+	agentpi.RegisterAdapter()
 
 	svc, err := services.New(cfg, log, k8sClient)
 	if err != nil {
@@ -232,17 +237,28 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		log.Error("FATAL: delivery flag matrix violation", err)
 		os.Exit(1)
 	}
-	// #1314: the adapter split — V1 and V2 are separate types, not a
-	// flag on a shared adapter. Delivery is V1 (the admitter POSTs
-	// /session/:sid/message); the AdapterV1 reads history from the V1
-	// store. The v2Delivery flag remains for the outbox/terminus wiring
-	// but does NOT change the adapter's store path.
-	baseAdapter := agentoc.NewAdapter(
-		agentoc.PasswordResolver(resolverHost.GetPassword),
-		resolverHost,
-		log.ZapLogger(),
-	)
-	agentAdapter := agentoc.NewAdapterV1(baseAdapter)
+	// S5 harness-selection plumbing: the Adapter is constructed
+	// PER-WORKSPACE from the CRD via the registry — the HarnessRouter
+	// resolves spec.harness on each call and dispatches to the
+	// harness's factory-built adapter. The default (opencode) leg is
+	// what app.go hard-constructed pre-S5 (NewAdapter → NewAdapterV1,
+	// #1314's V1 delivery split); parity is structural (the factory
+	// builds the same two calls) and the router is a pure delegator.
+	harnessRouter, err := agent.NewHarnessRouter(agent.HarnessRouterConfig{
+		Default: agent.AgentTypeOpenCode,
+		Lookup:  resolverHost.GetWorkspaceHarness,
+		Deps: agent.AdapterFactoryDeps{
+			PasswordResolver: resolverHost.GetPassword,
+			PodResolver:      resolverHost,
+			Logger:           log.ZapLogger(),
+		},
+		Logger: log.ZapLogger(),
+	})
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("failed to construct harness router: %w", err)
+	}
+	agentAdapter := agent.Adapter(harnessRouter)
 
 	// #944: system-notice injection at the Adapter seam — the ONE point
 	// every entrypoint (HTTP chat, MCP, SDK) shares. The disk-pressure
@@ -269,6 +285,11 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
 		wsSvc.SetSessionIndex(sessionIndexSvc)
 		wsSvc.SetSessionRefs(svc.Database)
+		// Bind-once harness (owner ruling 2026-11-16): the harness
+		// router backs EnsureSession's pi arm (first-session creates
+		// on a pi-bound workspace dial the pod's bridge through the
+		// adapter; the opencode arm keeps its raw pod path).
+		wsSvc.SetAgentAdapter(agentAdapter)
 	}
 	proxyHandler.SetSessionIndex(sessionIndexSvc)
 	proxyHandler.SetSessionRefs(svc.Database)
@@ -451,12 +472,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var ssoHandler *handlers.SSOHandler
 	var loginDiscoveryHandler *handlers.LoginDiscoveryHandler
 	var passkeyHandler *handlers.PasskeyHandler
-	var asyncAudit *secrets.AsyncAuditLogger    // populated when secrets are enabled; drained on Shutdown
-	var secretsPool *pgxpool.Pool               // closed on Shutdown
-	var boardPool *pgxpool.Pool                 // closed on Shutdown (board engine)
-	var boardReconciler *board.Reconciler       // started in Run
-	var boardRESTHandler *handlers.BoardHandler // #1699: REST projection (nil = engine off → routes unregistered)
-	var dekCacheClient *redis.Client            // closed on Shutdown
+	var asyncAudit *secrets.AsyncAuditLogger         // populated when secrets are enabled; drained on Shutdown
+	var secretsPool *pgxpool.Pool                    // closed on Shutdown
+	var boardPool *pgxpool.Pool                      // closed on Shutdown (board engine)
+	var boardReconciler *board.Reconciler            // started in Run
+	var boardPresenceWatchdog *boardPresenceWatchdog // design 0073 lane 1 — started in Run
+	var boardRESTHandler *handlers.BoardHandler      // #1699: REST projection (nil = engine off → routes unregistered)
+	var dekCacheClient *redis.Client                 // closed on Shutdown
 	{
 		// US-50.2: construct per-purpose RootKeyProviders before the earliest
 		// consumer (the Redis DEK cache below). Each purpose yields an
@@ -1326,16 +1348,22 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if fsAuditHandler != nil {
 			fsAuditHandler.SetPasswordGetter(pwGetter)
 		}
-		// US-65.6: wire the status checker factory so agent_reload.go
-		// doesn't import pkg/agent/opencode.
-		agentReloadHandler.SetStatusCheckerFactory(func(podIP, password string) handlers.SessionStatusChecker {
-			return agentoc.NewClient("http://"+podIP, password, log.ZapLogger())
-		})
-		bulkReloadHandler.SetStatusCheckerFactory(func(podIP, password string) handlers.SessionStatusChecker {
-			return agentoc.NewClient("http://"+podIP, password, log.ZapLogger())
-		})
-		// US-29.5: construct ModelsHandler with AgentClient now that
-		// the password getter is available.
+		// US-65.6 / #2174: wire the HARNESS-KEYED status checker factory —
+		// the ONE selection point (status_checker_factory.go) so
+		// agent_reload.go imports no concrete agent package:
+		// opencode/"" → the /session/status client, pi → the bridge's
+		// /v1/pi/status client. Both drain legs receive the workspace's
+		// bound harness at call time.
+		statusCheckerFactory := newHarnessStatusCheckerFactory(log)
+		agentReloadHandler.SetStatusCheckerFactory(statusCheckerFactory)
+		bulkReloadHandler.SetStatusCheckerFactory(statusCheckerFactory)
+		// US-29.5 / #2164 scope 2: construct ModelsHandler's client at
+		// the ONE harness-selection point (models_client_factory.go) —
+		// pre-#2164 this site built the opencode WorkspaceClient
+		// directly, so a pi pod's catalog read was GET /provider
+		// against the pi bridge (404, "failed to load models"). The
+		// opencode arm is the SAME client this site built before (the
+		// parity pin); the pi arm serves the bridge control surface.
 		if modelsHandler != nil {
 			ipResolver := newSecretsPodIPResolver(
 				&k8sWorkspaceGetterAdapter{client: k8sClient, namespace: cfg.Kubernetes.Namespace},
@@ -1344,8 +1372,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			pwAdapter := func(ctx context.Context, wsID string) (string, error) {
 				return pwGetter.WorkspacePassword(ctx, wsID)
 			}
-			agentClient := agentoc.NewWorkspaceClient(pwAdapter, ipResolver, log.ZapLogger())
-			modelsHandler.SetAgentClient(agentClient)
+			modelsHandler.SetAgentClient(newHarnessModelsClient(
+				resolverHost.GetWorkspaceHarness,
+				pwAdapter,
+				ipResolver,
+				log,
+			))
 			if relayURL := cfg.Server.InferenceRelayURL; relayURL != "" {
 				modelsHandler.SetRelayChecker(buildRelayChecker(ipResolver, func(ctx context.Context, wsID string) ([]string, error) {
 					pw, pwErr := pwGetter.WorkspacePassword(ctx, wsID)
@@ -1589,19 +1621,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if boardErr != nil {
 			log.Error("board engine disabled: pgxpool construction failed", boardErr)
 		} else {
-			engineCfg := board.EngineConfig{
-				AttemptsCap:     cfg.Board.AttemptsCap,
-				LeaseDuration:   time.Duration(cfg.Board.LeaseSeconds) * time.Second,
-				ThrottleBackoff: time.Duration(cfg.Board.ThrottleBackoffSeconds) * time.Second,
-				FailureBackoff:  time.Duration(cfg.Board.FailureBackoffSeconds) * time.Second,
-				DRRQuantum:      cfg.Board.DRRQuantum,
-				SweepInterval:   time.Duration(cfg.Board.SweepSeconds) * time.Second,
-				// #1747 backpressure caps + DAG blast-radius bounds.
-				UserClaimCap:    cfg.Board.UserClaimCap,
-				GlobalClaimCap:  cfg.Board.GlobalClaimCap,
-				MaxEdgesPerNode: cfg.Board.MaxEdgesPerNode,
-				MaxNodesPerEpic: cfg.Board.MaxNodesPerEpic,
-			}
+			engineCfg := boardEngineConfigOf(cfg)
 			// The §4.4 dispatch drive: with a spawn seam installed, the
 			// reconciler's sweep feeds claimable work to fresh workers
 			// (event-driven with a sweep backstop — the drive runs on the
@@ -1631,6 +1651,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// today's wall-clock semantics).
 			boardLivenessHub := newBoardLivenessHub(boardPool)
 			proxyHandler.SetFrameObserver(boardLivenessHub.ObserveFrame)
+			// The #2047 silent-worker arm's board seam (the same
+			// one-function wiring style): the proxy-side evaluator
+			// gets a NARROW read lookup — in_progress assignee facts
+			// per workspace — never the board service. Rides the
+			// existing alert evaluation pass (no new polling loop).
+			proxyHandler.SetQuietBoardLookup(newQuietBoardLookup(boardPool, boardLivenessHub))
 			// The busy-gate leg (2026-10-29 live-fire: three workers
 			// died mid-`sleep`-poll — silent-but-busy is alive): the
 			// usagestream singleton's consult-maintained derived truth
@@ -1669,8 +1695,37 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				} else {
 					log.Info("board: built-in reviewer agent role ensured (slug reviewer, verdict-channel charter as system prompt)")
 				}
+				// The built-in wrap-up reviewer (epic wrap-up review,
+				// design §6): the wrapUpReviewer config key's default —
+				// the judgment-half charter as its system prompt. Same
+				// best-effort posture and idempotency as the reviewer
+				// seed (platform-scope slug check; an unseeded role
+				// merely leaves wrap-up resolution degrading to nil
+				// with a warn until the next boot seeds it).
+				if err := seedBuiltinWrapUpReviewerRole(seedCtx, pgOrgStore); err != nil {
+					log.Warn("board: built-in wrap-up reviewer role seeding skipped", "error", err.Error())
+				} else {
+					log.Info("board: built-in wrap-up reviewer agent role ensured (slug wrapup-reviewer, judgment charter as system prompt)")
+				}
+				// The shipped stage-persona vocabulary (2026-11-13):
+				// implementer/reviewer pairs for coding, data analysis,
+				// and writing — selectable from stagePersonas without
+				// authoring custom roles. Same best-effort posture and
+				// idempotency as the reviewer seed (per-role no-op when
+				// the platform vocabulary already carries the slug).
+				if err := seedBuiltinBoardRoles(seedCtx, pgOrgStore); err != nil {
+					log.Warn("board: built-in stage-persona role seeding skipped", "error", err.Error())
+				}
 				seedCancel()
 			}
+			// The spawner's own seams, hoisted to shared locals: the
+			// pod activator + agentd node executor serve BOTH the
+			// fresh-worker spawn and the salvage probe (the
+			// salvage-prefer terminal's production SalvageSource — the
+			// same EnsureActive + sessionless script-node dispatch,
+			// read-only git/GitHub questions in the workspace pod).
+			boardActivator := &apiwf.K8sWorkspaceActivator{K8sClient: k8sClient, Namespace: cfg.Kubernetes.Namespace}
+			boardExecutor := &apiwf.HTTPAgentExecutor{Port: 4097, PasswordProvider: proxyHandler}
 			spawnOpts := []board.Option{
 				board.WithLivenessSource(boardLivenessHub),
 				// RC-C S2 (badge honesty + busy TTL): the read edge's
@@ -1679,14 +1734,33 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// observed MID-TURN under a live lease; idle, unknown,
 				// and lapsed claims render claimed-but-quiet.
 				board.WithBusySource(boardLivenessHub),
-				board.WithNudgeSender(newBoardNudger(boardScopeFor(boardPool), boardSender, boardLivenessHub, boardLeaseBus)),
+				// #2047: the read edge's quiet/busy-seconds seam — the
+				// SAME hub, same purity (the GetTask wire's net-new
+				// assigneeQuietSeconds/assigneeBusySeconds fields).
+				board.WithQuietSource(boardLivenessHub),
+				board.WithNudgeSender(newBoardNudger(boardScopeFor(boardPool), boardSender, boardLeaseBus)),
 				// S4: the ladder's renew/wedge/reclaim decisions project
 				// onto the workspace streams post-commit (nil-receiver
 				// safe: unarmed = inert, the ladder unchanged).
 				board.WithLeaseEventSink(boardLeaseBus.LeaseEventSink),
+				// The suspension freeze (2026-11-13/14 incident): while a
+				// workspace is Suspending/Suspended its claims are frozen
+				// (RC1 renews, no attempt burn) and nothing new is granted
+				// into it (a spawn would auto-RESUME the workspace through
+				// the activator). The adapter answers from the watcher's
+				// phase cache — nil-safe and honest (an unseen workspace
+				// is never frozen; today's semantics).
+				board.WithSuspendSource(newBoardSuspendSource(proxyHandler.GetAllKnownPhases)),
+				// The salvage-prefer terminal (the claim wait lifecycle,
+				// §5): the two worker-claim exhaustion sites probe the
+				// lane's leftover work through this source — the same
+				// activator + node-execution seams as the spawn, asking
+				// git/GitHub the three questions in the workspace pod.
+				// Nil-leg failures degrade loudly to today's terminal.
+				board.WithSalvageSource(newBoardSalvageSource(boardScopeFor(boardPool), boardActivator, boardExecutor)),
 				board.WithWorkerSpawner(newBoardSpawner(
-					&apiwf.K8sWorkspaceActivator{K8sClient: k8sClient, Namespace: cfg.Kubernetes.Namespace},
-					&apiwf.HTTPAgentExecutor{Port: 4097, PasswordProvider: proxyHandler},
+					boardActivator,
+					boardExecutor,
 					// #1966: the spawner stamps the worker-class origin
 					// mark (session_origins, kind='session') on every
 					// successful fresh-worker spawn — the sidebar's
@@ -1742,10 +1816,31 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// semantics); delivery failure falls back to a
 				// fresh-implementer spawn inside pkg/board.
 				board.WithBounceRedispatcher(newBoardRedispatcher(boardScopeFor(boardPool), boardSender)),
+				// #2127: the pending-input coupling's production source —
+				// the automatic user-wait. A board-spawned worker whose
+				// tool call raised an unanswered permission ask gets the
+				// row staged pending_input (wait_on='user', the ask named
+				// in the wait_reason) on the sweep cadence: visible in
+				// board_health's waiting section, the ladder suspended
+				// (the RC1 scan's flag predicate), instead of the ask
+				// suspending the turn invisibly until the wedge verdict
+				// burns an attempt. The source reads the harness's live
+				// ask registry through the same adapter + phrase
+				// resolution the comms seams ride; agentd-side, the
+				// PermissionAskBound resolves what stays unanswered
+				// DENIED so the turn proceeds.
+				board.WithPendingInputSource(newBoardPendingInputSource(agentAdapter, boardPhraseLookupFor(boardPool))),
 				// #1832 WS4: the stillborn guard's evidence source —
 				// the session index's message_count (positive-zero
 				// refuses heartbeat extension; errors fail open).
 				board.WithTurnEvidenceSource(&boardTurnEvidence{pool: boardPool}),
+				// #2124: the provably-dead consult (the dead-claim
+				// escape's gate + the spawn-death scan's record-gone
+				// evidence) — the session index's authoritative
+				// row-absent/deleted check, grace-bounded engine-side.
+				// Shared by the service AND the reconciler (spawnOpts
+				// feeds both).
+				board.WithDeathSource(&boardDeathSource{pool: boardPool}),
 				// Owner ruling 2026-10-29 (role-only): stage personas
 				// are ROLE REFERENCES (the referenced role is the
 				// single source of truth for model/tools/system-prompt)
@@ -1807,6 +1902,36 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				}
 			}()
 			boardReconciler = board.NewReconciler(boardPool, engineCfg, spawnOpts...)
+			// Design 0073 lane 1 (§3): the presence store — the
+			// ground-truth publisher's tables (agentd is the only writer
+			// class, via the /presence publication route installed beside
+			// the board service). Row-driven consumers follow: the
+			// ask-episode consult (the F2 ask_loop escalation's input)
+			// and the presence watchdog (channel-down freeze/escalation
+			// + the turn ceiling). A workspace that never published has
+			// no rows: every consumer reads nothing and keeps today's
+			// behavior verbatim (the flag-off shape is honest by data,
+			// not by code path).
+			boardPresenceStore := board.NewPresenceStore(boardPool)
+			// The seam rides the RECONCILER's service — the sweep is the
+			// pendingCoupling's only caller, and the reconciler owns its
+			// own Service instance (boardSvc above is the event-driven
+			// drive surface; a seam installed there would never reach a
+			// sweep — the CI pin caught exactly this dual-instance shape).
+			boardReconciler.SetAskEpisodeSource(func(ctx context.Context, workspaceID, assigneeSession string) (int, bool) {
+				row, ok, err := boardPresenceStore.RowForAssignee(ctx, workspaceID, assigneeSession,
+					board.PresenceFreshnessDefault, time.Now())
+				if err != nil || !ok {
+					return 0, false // no row / consult failure: the arm is inert this sweep
+				}
+				return row.AskEpisodes, true
+			})
+			boardPresenceWatchdog = newBoardPresenceWatchdog(boardPool, engineCfg.LeaseDuration)
+			// The logger is the shipped-posture crash fix (kind posture
+			// gate, PR #2146 run 1): without it, the watchdog's first
+			// scan error hit a nil logger and segfaulted the API into a
+			// crash loop. The app logger satisfies the Warn/Info shape.
+			boardPresenceWatchdog.setLogger(log)
 			// §4.6 SSE live feed (#1699 gap 4): committed board events
 			// fan out on the user + workspace channels as board.event.
 			// Fail-open by construction — nil publisher (no broker)
@@ -1823,7 +1948,68 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			}
 			if podAutomationHandler != nil {
 				podAutomationHandler.SetBoardService(boardSvc)
+				// Design 0073 lane 1 (review round: presence-store-never-
+				// installed): the publication route's store — without this
+				// the /presence registration 503s "store unwired" forever
+				// and the publisher cadence lands nothing once the flag
+				// flips. Installed beside SetBoardService: construction,
+				// route registration, and the store move together.
+				podAutomationHandler.SetPresenceStore(boardPresenceStore)
 			}
+			// #2061/#2065 story 2: the turn-end(no-advance) consumer —
+			// the usagestream fold's second observer beside the liveness
+			// hub's stamp (SetFrameObserver is late-bound by design, so
+			// the composite re-installs over the hub-only observer wired
+			// earlier: hub stamps FIRST, byte-identical to today for
+			// every frame the consumer ignores; pods cannot stream
+			// before serving starts). A turn-end(no-advance) for a
+			// claim-holder marks the row's lease due (one guarded write
+			// — Service.ConsumeTurnEnd); the NEXT sweep runs the
+			// existing quiet arms. Degraded stream ⇒ no dispatches ⇒
+			// today's sweep semantics verbatim (the accelerator-never-
+			// dependency posture, epic R5).
+			boardTurnEnds := newBoardTurnEndConsumer(boardSvc.ConsumeTurnEnd, log)
+			go boardTurnEnds.Run(ctx)
+			// #2118 AC3: every ACCEPTED fold invalidates the usagestream
+			// gate's derived-busy latch under both identity keys — the
+			// latch cannot outlive a turn whose end just folded (the
+			// next busy-flip consult re-arms it; a no-gate workspace is
+			// a no-op).
+			boardTurnEnds.SetBusyLatchClear(func(workspaceID, sessionID string) {
+				proxyHandler.UsageStream().ClearDerivedBusy(workspaceID, sessionID)
+			})
+			// #2100 §1.3, claim-scoped by #2118 AC4 — the channel's
+			// heartbeat in board_health: each live claim's fold stamp vs
+			// the staleness bound makes a dead (or masked) fold leg read
+			// DEGRADED on the surface a human actually reads; one
+			// session's fold no longer clears another claim's signal.
+			boardSvc.SetTurnEndFoldSource(boardTurnEnds.lastFoldFor)
+			boardFrameObserver := chainFrameObservers(boardLivenessHub.ObserveFrame, boardTurnEnds.ObserveFrame)
+			proxyHandler.SetFrameObserver(boardFrameObserver)
+			// #2118 — the claim-scoped UNGATED turn-end lane: the
+			// busy-gated usagestream consumer above is opened by
+			// user-activity triggers only, so a board-only workspace (a
+			// spawned worker driving its session pod-locally) holds NO
+			// subscription when its turn settles — the fold+cursor die
+			// with the dropped gate and the turn-end is lost
+			// unrecoverably (the #2100 family's remaining delivery
+			// hole). The lane holds one subscription per workspace in
+			// the claim registry's live set (the due-mark's own match
+			// predicate, Suspending/Suspended workspaces skipped via the
+			// phase cache), feeding the SAME observer composite — the
+			// billing/bridge/consult legs stay on the busy-gated
+			// consumer alone. R5 verbatim: resolve/stream failures retry
+			// loud-once; the sweep backstop owns every gap.
+			laneResolve, laneClient := proxyHandler.UsageStreamLaneSeeds()
+			boardTurnEndLane := usagestream.NewLane(usagestream.LaneConfig{
+				Resolve:    laneResolve,
+				NewClient:  laneClient,
+				Workspaces: boardClaimWorkspaces(boardPool, proxyHandler.GetAllKnownPhases),
+				OnFrame:    boardFrameObserver,
+				Logger:     log,
+				Interval:   usagestream.DefaultLaneInterval,
+			})
+			go boardTurnEndLane.Run(ctx)
 			// REST projection (design 0067 §4.3a, #1699 Lane 2): a thin
 			// adapter over the same canonical service — the manager
 			// surface at /api/v1/me/projects|epics|tasks (user-level,
@@ -1955,39 +2141,40 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	}
 
 	return &App{
-		config:             cfg,
-		logger:             log,
-		router:             router,
-		server:             httpServer,
-		k8sClient:          k8sClient,
-		services:           svc,
-		proxyHandler:       proxyHandler,
-		agentReloadHandler: agentReloadHandler,
-		bulkReloadHandler:  bulkReloadHandler,
-		sessionIndexSvc:    sessionIndexSvc,
-		sessionAlertsSvc:   sessionAlertsSvc,
-		instanceSettings:   instanceSettings,
-		userSettings:       userSettings,
-		asyncAudit:         asyncAudit,
-		secretsPool:        secretsPool,
-		pendingOrgCleaner:  pendingOrgCleaner,
-		jwtSessionJanitor:  jwtSessionJanitor,
-		secretsReconcile:   secretsReconcileSvc,
-		agentPusher:        agentPusherSvc,
-		keyRewrapSvc:       keyRewrapSvc,
-		wfReconciler:       wfReconciler,
-		wfScheduler:        wfScheduler,
-		boardReconciler:    boardReconciler,
-		boardPool:          boardPool,
-		canarySvc:          canarySvc,
-		invitationsHandler: invitationsHandler,
-		emailService:       emailService,
-		emailHandler:       emailHandler,
-		emailVerifyHandler: emailVerifyHandler,
-		dekCacheClient:     dekCacheClient,
-		shutdownCh:         make(chan struct{}),
-		ctx:                ctx,
-		cancel:             cancel,
+		config:                cfg,
+		logger:                log,
+		router:                router,
+		server:                httpServer,
+		k8sClient:             k8sClient,
+		services:              svc,
+		proxyHandler:          proxyHandler,
+		agentReloadHandler:    agentReloadHandler,
+		bulkReloadHandler:     bulkReloadHandler,
+		sessionIndexSvc:       sessionIndexSvc,
+		sessionAlertsSvc:      sessionAlertsSvc,
+		instanceSettings:      instanceSettings,
+		userSettings:          userSettings,
+		asyncAudit:            asyncAudit,
+		secretsPool:           secretsPool,
+		pendingOrgCleaner:     pendingOrgCleaner,
+		jwtSessionJanitor:     jwtSessionJanitor,
+		secretsReconcile:      secretsReconcileSvc,
+		agentPusher:           agentPusherSvc,
+		keyRewrapSvc:          keyRewrapSvc,
+		wfReconciler:          wfReconciler,
+		wfScheduler:           wfScheduler,
+		boardReconciler:       boardReconciler,
+		boardPresenceWatchdog: boardPresenceWatchdog,
+		boardPool:             boardPool,
+		canarySvc:             canarySvc,
+		invitationsHandler:    invitationsHandler,
+		emailService:          emailService,
+		emailHandler:          emailHandler,
+		emailVerifyHandler:    emailVerifyHandler,
+		dekCacheClient:        dekCacheClient,
+		shutdownCh:            make(chan struct{}),
+		ctx:                   ctx,
+		cancel:                cancel,
 	}, nil
 }
 
@@ -2084,6 +2271,16 @@ func (a *App) Run() error {
 			}
 		}()
 		a.logger.Info("board reconciler started")
+	}
+
+	// Design 0073 lane 1: the presence watchdog — channel-down freeze +
+	// escalation (never silent, never a kill) and the turn ceiling's
+	// stuck_turn owner question. Any replica may run it (idempotent,
+	// keyed writes); row-driven, so a never-published workspace is
+	// feature-off, never a false channel-down.
+	if a.boardPresenceWatchdog != nil {
+		go a.boardPresenceWatchdog.Run(a.ctx)
+		a.logger.Info("board presence watchdog started")
 	}
 
 	// Start instance settings (loads cache from DB).
@@ -2586,5 +2783,61 @@ func fanOutTimezonePush(ctx context.Context, pusher handlers.TimezonePusher, lis
 				log.Warn("timezone push: pod push failed", "userID", userID, "workspaceID", ws.ID, "error", err.Error())
 			}
 		}
+	}
+}
+
+// boardEngineConfigOf maps the deploy surface (config loader + env
+// overrides + helm) onto the board engine's knobs — the ONE
+// production construction site of board.EngineConfig (extracted from
+// the board wiring for the #2124 wiring pin: a knob documented at the
+// loader/helm layer but unmapped here is a silent no-op — every
+// deploy would ride the engine's built-in defaults). The env→struct
+// leg is pinned in config's TestBoardEnvOverrides_R6; the struct→
+// engine leg is pinned in TestBoardEngineConfig_DeadClaimGraceWired.
+func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
+	return board.EngineConfig{
+		AttemptsCap:   cfg.Board.AttemptsCap,
+		LeaseDuration: time.Duration(cfg.Board.LeaseSeconds) * time.Second,
+		// #2043 two-clock split: the progress clock's staleness
+		// bound; <=0 falls back to the engine's 90m default.
+		HeartbeatLapseThreshold: time.Duration(cfg.Board.HeartbeatLapseSeconds) * time.Second,
+		// #2100: the challenge's measure window — decoupled from the
+		// lease (floor 5m at the loader; engine floors <=0 at the
+		// 10m default).
+		NudgeMeasureWindow: time.Duration(max(cfg.Board.NudgeMeasureWindowSeconds, 300)) * time.Second,
+		// #2124: the dead-claim grace bound — past a claim's
+		// mint-anchored expiry+lease a provably-dead claimant becomes
+		// escape-deposable and the spawn-death scan may mint its
+		// failed fire; <=0 falls back to the engine's 5m default.
+		DeadClaimGrace: time.Duration(cfg.Board.DeadClaimGraceSeconds) * time.Second,
+		// #2128: the fresh-due-mark renewal veto's window — the
+		// observation plane's trailing-frame lag bound. <=0 keeps
+		// the engine guard DISABLED (pre-#2128 behavior verbatim,
+		// the rollback lever); the loader's default arms 1000ms.
+		DueMarkObservationLag: time.Duration(cfg.Board.DueMarkObservationLagMs) * time.Millisecond,
+		// #2100: the store-native evidence transport — the
+		// engine-side half of the kill-switch (the agentd half reads
+		// the same env).
+		PresenceTransportV2: cfg.Board.PresenceV2,
+		// Design 0073 lane 2 (§11): the engine-side presence consult —
+		// v3 rungs on/off. Default OFF (v3-off = today's graph
+		// verbatim); per-workspace the consult is additionally
+		// conditioned on that workspace's presence channel being
+		// observed fresh (the F8 coverage gate — the engine resolves
+		// it per victim, no wiring here).
+		LadderV3: cfg.Board.LadderV3,
+		// #2044 heartbeat-orbit budget: K presence-only heartbeat
+		// responses before the wedge verdict; <=0 falls back to the
+		// engine's default (3).
+		NoAdvanceHeartbeatCap: cfg.Board.NoAdvanceHeartbeatCap,
+		ThrottleBackoff:       time.Duration(cfg.Board.ThrottleBackoffSeconds) * time.Second,
+		FailureBackoff:        time.Duration(cfg.Board.FailureBackoffSeconds) * time.Second,
+		DRRQuantum:            cfg.Board.DRRQuantum,
+		SweepInterval:         time.Duration(cfg.Board.SweepSeconds) * time.Second,
+		// #1747 backpressure caps + DAG blast-radius bounds.
+		UserClaimCap:    cfg.Board.UserClaimCap,
+		GlobalClaimCap:  cfg.Board.GlobalClaimCap,
+		MaxEdgesPerNode: cfg.Board.MaxEdgesPerNode,
+		MaxNodesPerEpic: cfg.Board.MaxNodesPerEpic,
 	}
 }

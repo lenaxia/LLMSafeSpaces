@@ -5,11 +5,14 @@ package board
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -32,6 +35,9 @@ func (s *Service) GetTask(ctx context.Context, taskID, shortIDOrID string) (*Tas
 	// RC-C S2: badge honesty rides the same read edge — busy is
 	// re-derived per read under the lease TTL (busy.go).
 	s.decorateAssigneeBusy(ctx, t)
+	// #2047: …and the quiet/busy-seconds surface (quiet.go) — the
+	// GetTask wire's net-new fields, same re-derived-per-read posture.
+	s.decorateAssigneeQuiet(ctx, t)
 	return t, nil
 }
 
@@ -84,6 +90,9 @@ func (s *Service) ListTasks(ctx context.Context, projectID string, stage, failed
 	// RC-C S2: one batched busy question for the whole list (the
 	// board's primary feed — the badge poll).
 	s.decorateAssigneeBusy(ctx, scanned...)
+	// #2047: …and one batched quiet question (the feed's quiet/busy
+	// seconds ride the same single pass).
+	s.decorateAssigneeQuiet(ctx, scanned...)
 	for _, t := range scanned {
 		if proj == nil || proj.ID != t.ProjectID {
 			p, perr := s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
@@ -109,6 +118,9 @@ func (s *Service) GetEpic(ctx context.Context, epicID, shortIDOrID string) (*Epi
 		return nil, err
 	}
 	s.decorateEpic(ctx, e)
+	// The in-flight wrap-up pointer renders as the live row's short id
+	// (§1b — join at read time, never stored denormalized).
+	s.decorateWrapUpTaskIDs(ctx, e)
 	return e, nil
 }
 
@@ -157,9 +169,33 @@ const (
 // read is the history seam the task-detail drawer renders. Ownership
 // follows the caller's read perimeter (the adapter resolves + checks
 // the row, exactly like GetTask).
+//
+// The GONE-ROW FALLBACK (the 2026-11 row-loss class, issue #2107):
+// delete removes the object, not the history — the delete_task event
+// embeds the row's full snapshot — yet the timeline 404'd the moment
+// the row left the table, sealing the audit trail exactly when an
+// investigation needs it most (the incident's fifth loss was the
+// investigation story itself). When the row no longer resolves,
+// TaskEvents anchors the trail through board_events instead: the
+// item_id directly for UUID input, else any event payload carrying
+// the short id (create_task, delete_task, dependency events all do).
+// No anchor either ⇒ nothing ever existed OR the row vanished below
+// the store with no event trail — the caller's 404 (with its
+// did-you-mean contract) still distinguishes that fork, honestly.
 func (s *Service) TaskEvents(ctx context.Context, taskID, shortIDOrID string, limit int) ([]Event, error) {
 	t, err := s.store.resolveTask(ctx, s.q(), "", pick(taskID, shortIDOrID))
 	if err != nil {
+		var nf *NotFoundError
+		if errors.As(err, &nf) {
+			// The internal fallback is UNSCOPED (no user identity here):
+			// adapters that enforce ownership route gone rows through
+			// TaskEventsTombstone instead (the user-scoped arm).
+			if events, _, found, ferr := s.taskEventsTombstone(ctx, "", pick(taskID, shortIDOrID), limit); ferr != nil {
+				return nil, ferr
+			} else if found {
+				return events, nil
+			}
+		}
 		return nil, err
 	}
 	if limit <= 0 {
@@ -206,6 +242,153 @@ func (s *Service) TaskEvents(ctx context.Context, taskID, shortIDOrID string, li
 	return out, nil
 }
 
+// TaskEventsTombstone is the adapter-facing arm of the gone-row
+// fallback: the audit timeline for a task whose row no longer exists,
+// plus the project the trail itself names — the ownership perimeter's
+// anchor when there is no row to derive it from. The anchor is SCOPED
+// to the caller's projects (userID): short ids are minted user-scoped
+// (taskMintOwnerScope), so a cross-user homonym is mint-normal — the
+// unscoped read would see multiple anchors and refuse, sealing the
+// owner's own trail behind a mislabeled 404 (the r3 review's finding).
+// Returns the original NotFoundError when no trail resolves
+// (never-existed, or a below-store loss that left no events — the
+// honest distinction the investigation fork needs, issue #2107).
+func (s *Service) TaskEventsTombstone(ctx context.Context, userID, idOrShort string, limit int) ([]Event, *Project, error) {
+	nf := &NotFoundError{Item: "task", Identifier: idOrShort}
+	events, p, found, err := s.taskEventsTombstone(ctx, userID, idOrShort, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !found {
+		return nil, nil, nf
+	}
+	return events, p, nil
+}
+
+// taskEventsTombstone is the shared primitive: anchor the (project,
+// item) pair from board_events without the tasks row, then serve the
+// same timeline query the live path runs. userID scopes the anchor to
+// that user's projects (the homonym-correct arm); "" is the UNSCOPED
+// global read — callers without a user identity see cross-user
+// homonyms as multiple anchors and refuse (mint-normal, NOT an
+// anomaly; see the refusal note below). found=false keeps the caller's
+// 404 (the row AND its trail are both gone).
+func (s *Service) taskEventsTombstone(ctx context.Context, userID, idOrShort string, limit int) ([]Event, *Project, bool, error) {
+	if idOrShort == "" {
+		return nil, nil, false, nil
+	}
+	if limit <= 0 {
+		limit = TaskEventsDefaultLimit
+	}
+	if limit > TaskEventsMaxLimit {
+		limit = TaskEventsMaxLimit
+	}
+	// The anchor, split per arm so each stays sargable on its partial
+	// index (migration 000061 — an OR of the two would sequential-scan
+	// the append-only audit table on every probe, the r1 review's
+	// blocking finding): UUID input matches item_id directly; otherwise
+	// any task-scoped event payload carrying the short id (create_task,
+	// delete_task, dependency events — a row that ever existed has at
+	// least its create event). Case-insensitive on the phrase form,
+	// matching the row-resolution contract.
+	type anchor struct{ project, item string }
+	var anchors []anchor
+	var rows pgx.Rows
+	var err error
+	// The UUID arm binds the CANONICAL form: uuid.Parse (what isUUID
+	// leans on) accepts variant spellings — braces, urn:uuid:… — that
+	// the $1::uuid cast rejects (22P02 from a 404-class route, the r2
+	// review's finding). Parsed-and-rerendered, the cast always holds;
+	// anything unparsable falls to the short-id arm. The optional
+	// user scope rides the projects join (homonym correctness, r3).
+	if id, perr := uuid.Parse(strings.TrimSpace(idOrShort)); perr == nil {
+		rows, err = s.q().Query(ctx, `
+			SELECT DISTINCT e.project_id::text, e.item_id::text
+			FROM board_events e
+			JOIN projects p ON p.id = e.project_id AND ($2 = '' OR p.user_id = $2)
+			WHERE e.item_kind='task' AND e.item_id IS NOT NULL
+			  AND e.item_id=$1::uuid`, id.String(), userID)
+	} else {
+		rows, err = s.q().Query(ctx, `
+			SELECT DISTINCT e.project_id::text, e.item_id::text
+			FROM board_events e
+			JOIN projects p ON p.id = e.project_id AND ($2 = '' OR p.user_id = $2)
+			WHERE e.item_kind='task' AND e.item_id IS NOT NULL
+			  AND e.payload->'short_id' IS NOT NULL
+			  AND lower(e.payload->>'short_id')=lower($1)`, idOrShort, userID)
+	}
+	if err != nil {
+		return nil, nil, false, err
+	}
+	var scanned []anchor
+	for rows.Next() {
+		var a anchor
+		if err := rows.Scan(&a.project, &a.item); err != nil {
+			rows.Close()
+			return nil, nil, false, err
+		}
+		scanned = append(scanned, a)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, false, err
+	}
+	rows.Close()
+	anchors = scanned
+	if len(anchors) != 1 {
+		if len(anchors) > 1 {
+			// Cross-user short-id homonyms are MINT-NORMAL (the mint
+			// ladder is user-scoped, ~2M phrase space) — NOT an anomaly.
+			// The unscoped read cannot tell them apart; refuse and keep
+			// the 404 rather than silently merging trails across
+			// projects. User-scoped callers (TaskEventsTombstone) never
+			// land here for their own ids — the r3 review's finding.
+			slog.WarnContext(ctx, "board: task-events tombstone anchor ambiguous (cross-user homonym on the unscoped read?) — refusing",
+				"id", idOrShort, "anchors", len(anchors), "user_scoped", userID != "")
+		}
+		return nil, nil, false, nil
+	}
+	p, err := s.store.resolveProject(ctx, s.q(), "", anchors[0].project)
+	if err != nil {
+		var pnf *NotFoundError
+		if errors.As(err, &pnf) {
+			// The trail outlived its project: no row, no owner
+			// perimeter to check against — the honest shape is the
+			// caller's 404, never a 500 (r2 review's finding).
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
+	}
+	evRows, err := s.q().Query(ctx, `
+		SELECT id, item_kind, item_id, action, actor, payload, created_at
+		FROM board_events
+		WHERE project_id=$1 AND item_kind='task' AND item_id=$2
+		ORDER BY created_at DESC, id DESC
+		LIMIT $3`, anchors[0].project, anchors[0].item, limit)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer evRows.Close()
+	var newestFirst []Event
+	for evRows.Next() {
+		var e Event
+		if err := evRows.Scan(&e.ID, &e.ItemKind, &e.ItemID, &e.Action, &e.Actor, &e.Payload, &e.CreatedAt); err != nil {
+			return nil, nil, false, err
+		}
+		e.ProjectID = anchors[0].project
+		newestFirst = append(newestFirst, e)
+	}
+	if err := evRows.Err(); err != nil {
+		return nil, nil, false, err
+	}
+	out := make([]Event, len(newestFirst))
+	for i, e := range newestFirst {
+		out[len(newestFirst)-1-i] = e
+	}
+	s.translateEventReads(ctx, anchors[0].project, out)
+	return out, p, true, nil
+}
+
 // ListProjects lists the owner's boards (user-level, ruling R7).
 func (s *Service) ListProjects(ctx context.Context, userID string) ([]Project, error) {
 	rows, err := s.q().Query(ctx, `SELECT `+projectColumns+` FROM projects WHERE user_id=$1 ORDER BY created_at`, userID)
@@ -233,7 +416,9 @@ func (s *Service) ListProjects(ctx context.Context, userID string) ([]Project, e
 func (s *Service) ListEpics(ctx context.Context, projectID string) ([]Epic, error) {
 	rows, err := s.q().Query(ctx, `
 		SELECT e.id, e.project_id, e.short_id, e.title, e.outcome, e.status, e.project_name,
-		       e.tags, e.vft, e.deficit, e.quantum, e.created_at, e.updated_at,
+		       e.tags, e.vft, e.deficit, e.quantum,
+		       e.wrap_up_review, e.last_wrapped_at, e.wrapup_count, e.wrapup_task_id::text, e.wrapup_ack_pending,
+		       e.created_at, e.updated_at,
 		       COALESCE(c.done_count, 0), COALESCE(c.total_count, 0)
 		FROM epics e
 		LEFT JOIN (
@@ -252,7 +437,9 @@ func (s *Service) ListEpics(ctx context.Context, projectID string) ([]Epic, erro
 	for rows.Next() {
 		var e Epic
 		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ShortID, &e.Title, &e.Outcome, &e.Status,
-			&e.ProjectName, &e.Tags, &e.VFT, &e.Deficit, &e.Quantum, &e.CreatedAt, &e.UpdatedAt,
+			&e.ProjectName, &e.Tags, &e.VFT, &e.Deficit, &e.Quantum,
+			&e.WrapUpReview, &e.LastWrappedAt, &e.WrapUpCount, &e.WrapUpTaskID, &e.WrapUpAckPending,
+			&e.CreatedAt, &e.UpdatedAt,
 			&e.ProgressDone, &e.ProgressTotal); err != nil {
 			return nil, err
 		}
@@ -260,7 +447,58 @@ func (s *Service) ListEpics(ctx context.Context, projectID string) ([]Epic, erro
 		e.ShortIDDeprecated = IsDeprecatedBoardID(e.ShortID)
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// One batched decorate pass for the whole list (the cross-epic
+	// dedupe rides the single call — one query per list, not per epic).
+	if len(out) > 0 {
+		ptrs := make([]*Epic, len(out))
+		for i := range out {
+			ptrs[i] = &out[i]
+		}
+		s.decorateWrapUpTaskIDs(ctx, ptrs...)
+	}
+	return out, nil
+}
+
+// decorateWrapUpTaskIDs renders each epic's in-flight wrap-up pointer as
+// the LIVE wrap-up row's short id (§1b: join at read time, never stored
+// denormalized — the stored column keeps the UUID identity). One bounded
+// query; a dangling pointer (raced delete between read and join) renders
+// the raw value. The §8 read surface's config-derived half rides along:
+// wrap-up-enabled epics carry the engine's consecutive-close cap.
+func (s *Service) decorateWrapUpTaskIDs(ctx context.Context, epics ...*Epic) {
+	byTask := map[string]*Epic{}
+	ids := make([]string, 0, len(epics))
+	for _, e := range epics {
+		if e.WrapUpReview {
+			e.WrapUpCap = s.cfg.WrapUpConsecutiveCap
+		}
+		if p := e.WrapUpTaskID; p != nil && *p != "" {
+			if _, dup := byTask[*p]; !dup {
+				ids = append(ids, *p)
+			}
+			byTask[*p] = e
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	rows, err := s.q().Query(ctx, `
+		SELECT id::text, short_id FROM tasks WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return // decoration is best-effort; the raw pointer still renders
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, short string
+		if err := rows.Scan(&id, &short); err == nil {
+			if e, ok := byTask[id]; ok {
+				e.WrapUpTaskID = &short
+			}
+		}
+	}
 }
 
 // searchLimit bounds result and suggestion sets (a personal board's
@@ -355,6 +593,9 @@ func (s *Service) SearchTasks(ctx context.Context, userID, q string, filters Sea
 	// RC-C S2: …and the same read-edge busy pass (a search hit's badge
 	// tells the same truth a list row's does).
 	s.decorateAssigneeBusy(ctx, scanned...)
+	// #2047: …and the same quiet pass (a search hit's quiet/busy
+	// seconds tell the same truth a list row's do).
+	s.decorateAssigneeQuiet(ctx, scanned...)
 	for _, t := range scanned {
 		res.Results = append(res.Results, *t)
 	}
@@ -405,6 +646,8 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		PendingInputByOrigin: map[string]int{},
 		RecentReclaims:       []HealthReclaim{},
 		ProjectSlots:         []HealthProjectSlots{},
+		AckWaits:             []HealthAckWait{},
+		Waiting:              []HealthWait{},
 	}
 	if err := s.healthActiveLeases(ctx, userID, h); err != nil {
 		return nil, err
@@ -418,7 +661,271 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	if err := s.healthRecentReclaims(ctx, userID, h); err != nil {
 		return nil, err
 	}
+	if err := s.healthAckWaits(ctx, &userID, nil, h); err != nil {
+		return nil, err
+	}
+	if err := s.healthWaiting(ctx, &userID, nil, h); err != nil {
+		return nil, err
+	}
+	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
+	s.healthPresenceChannel(ctx, h, `SELECT DISTINCT p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
 	return h, s.healthProjectSlots(ctx, userID, h)
+}
+
+// boardEventChannelStaleAfter bounds the turn-end fold channel's age
+// past which the event_channel line renders degraded while claims are
+// active (#2100 design §1.3): 10m — a full measure window of folding
+// silence with live claims is a dead channel, not quiet workers.
+const boardEventChannelStaleAfter = 10 * time.Minute
+
+// healthEventChannel assembles the event_channel line when a fold
+// source is wired (nil source ⇒ absent — back-compat for every
+// existing health consumer). CLAIM-SCOPED (#2118 AC4): claimsSQL yields
+// the perimeter's live claims as (target_workspace_id, assignee)
+// pairs; each claim's channel is answered by the source on its own
+// keys — one session's fold cannot clear another claim's stall signal.
+// Best-effort by the health pass's own posture: a failed query omits
+// the line this pass rather than failing the snapshot.
+func (s *Service) healthEventChannel(ctx context.Context, h *Health, claimsSQL string, args ...any) {
+	if s.turnEndFold == nil {
+		return
+	}
+	rows, err := s.q().Query(ctx, claimsSQL, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var claims, stale, unattributed int
+	var freshest time.Time
+	for rows.Next() {
+		var workspaceID string
+		var assignee *string
+		if err := rows.Scan(&workspaceID, &assignee); err != nil {
+			return // malformed perimeter answer: omit the line this pass
+		}
+		claims++
+		if assignee == nil || *assignee == "" {
+			unattributed++
+			continue
+		}
+		if last, ok := s.turnEndFold(workspaceID, []string{*assignee}); ok {
+			if freshest.IsZero() || last.After(freshest) {
+				freshest = last
+			}
+			if time.Since(last) > boardEventChannelStaleAfter {
+				stale++
+			}
+		} else {
+			stale++ // never folded — the claim-scoped honest input
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return
+	}
+	// #2151 D3 — the honest render: a zero freshest means NO claim in
+	// the perimeter has a recorded fold (never folded, or the fold
+	// stamp aged out of the consumer's FIFO). time.Since(zero-Time)
+	// saturates to maxDuration — the 9.22e9 the state audit caught —
+	// so the age renders null with never_folded: true instead: "no
+	// evidence", never a fabricated age.
+	var age *float64
+	never := freshest.IsZero()
+	if !never {
+		a := time.Since(freshest).Seconds()
+		age = &a
+	}
+	h.EventChannel = &HealthEventChannel{
+		LastFoldAgeSeconds: age,
+		NeverFolded:        never,
+		ClaimsActive:       claims,
+		Degraded:           stale > 0,
+		StaleClaims:        stale,
+		ClaimsUnattributed: unattributed,
+	}
+}
+
+// healthPresenceChannel assembles the presence_channel line (0073
+// §3.2, lane 3): the presence publisher's channel heartbeat, one row
+// per workspace the perimeter's live claims live in. The channel's AGE
+// is the line's whole truth — the watchdog's freeze/escalation arms and
+// the lane-3 in-sweep freeze own the verdicts; this surface owns the
+// #2100 lesson: a dead evidence channel must be READABLE. A
+// claims-carrying workspace with NO channel row is never_published
+// (the flag-off shape — reported, never a degraded verdict). Nil
+// presence store ⇒ the line is absent (back-compat). Best-effort by
+// the health pass's own posture: a failed query omits the line this
+// pass.
+func (s *Service) healthPresenceChannel(ctx context.Context, h *Health, claimsSQL string, args ...any) {
+	if s.presence == nil || s.presence.pool == nil {
+		return
+	}
+	rows, err := s.q().Query(ctx, claimsSQL, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	workspaces := make([]string, 0, 8)
+	seen := map[string]bool{}
+	for rows.Next() {
+		var workspaceID string
+		var assignee *string
+		if err := rows.Scan(&workspaceID, &assignee); err != nil {
+			return // malformed perimeter answer: omit the line this pass
+		}
+		if workspaceID == "" || seen[workspaceID] {
+			continue
+		}
+		seen[workspaceID] = true
+		workspaces = append(workspaces, workspaceID)
+	}
+	if err := rows.Err(); err != nil {
+		return
+	}
+	if len(workspaces) == 0 {
+		return
+	}
+	crows, err := s.q().Query(ctx, `
+		SELECT workspace_id::text, last_beat_at, agentd_instance, sessions_published
+		FROM presence_channels WHERE workspace_id = ANY($1)`, workspaces)
+	if err != nil {
+		return
+	}
+	defer crows.Close()
+	staleAfter := s.cfg.presenceChannelStaleAfterOrDefault()
+	line := &HealthPresenceChannel{
+		Channels: make([]HealthPresenceChannelWorkspace, 0, len(workspaces)),
+	}
+	found := map[string]bool{}
+	now := time.Now()
+	for crows.Next() {
+		var w HealthPresenceChannelWorkspace
+		var instance *string
+		var lastBeat time.Time
+		if err := crows.Scan(&w.WorkspaceID, &lastBeat, &instance, &w.SessionsPublished); err != nil {
+			return
+		}
+		if instance != nil {
+			w.AgentdInstance = *instance
+		}
+		w.LastBeatAgeSeconds = now.Sub(lastBeat).Seconds()
+		w.Stale = w.LastBeatAgeSeconds > staleAfter.Seconds()
+		w.DownEscalatesAt = lastBeat.Add(ChannelDownEscalationDefault)
+		if w.Stale {
+			line.Stale++
+		} else {
+			line.Fresh++
+		}
+		found[w.WorkspaceID] = true
+		line.Channels = append(line.Channels, w)
+	}
+	if err := crows.Err(); err != nil {
+		return
+	}
+	for _, ws := range workspaces {
+		if !found[ws] {
+			line.NeverPublished++
+		}
+	}
+	h.PresenceChannel = line
+}
+
+// healthWaiting renders the typed-wait section (claim-wait lifecycle
+// §2.3): every waiting claimed row — user-waits (flagged; wait_on
+// renders 'user' by the COALESCE read for pre-verb rows) AND
+// event-waits — with {short_id, wait_on, wait_reason, since}. since is
+// the declaration event's timestamp: the verb's wait_declared event,
+// or the flag-op's pending_input_flag event for alias-entered
+// user-waits (the latest flag=true one; zero when history has aged out
+// of board_events — the facts stay, the timestamp degrades honestly).
+// A nil bound widens the perimeter (the agent surface passes only its
+// workspace, the healthAckWaits pattern).
+//
+// #2124 (loud escalation): an ESCALATED row (stage='failed',
+// pending_origin='escalated') rides this list too — wait_on
+// 'escalated', a reason naming the rearm exit, since = the escalate
+// event's timestamp. The 000050 stage swap (pending_input=false, the
+// failure terminus) must not hide the escalation backlog from every
+// per-row surface: the incident's row sat escalated-and-unfed 9 days
+// visible only as a count. The column semantics are untouched (the
+// flag stays false — the stage machine owns candidacy; this is the
+// read surface, one loud row per escalated story).
+func (s *Service) healthWaiting(ctx context.Context, userID, workspaceID *string, h *Health) error {
+	rows, err := s.q().Query(ctx, `
+		SELECT t.id, t.short_id, t.title, t.project_id,
+		       COALESCE(t.wait_on, CASE
+		           WHEN t.pending_input THEN 'user'
+		           WHEN t.stage='failed' AND t.pending_origin='escalated' THEN 'escalated'
+		       END),
+		       COALESCE(t.wait_reason, CASE
+		           WHEN t.stage='failed' AND t.pending_origin='escalated'
+		           THEN 'attempts exhausted — the escalation terminus; rearm (board_rearm_story) re-queues with a fresh attempt ledger'
+		       END, ''),
+		       (SELECT be.created_at FROM board_events be
+		         WHERE be.project_id = t.project_id AND be.item_kind = 'task'
+		           AND be.item_id = t.id
+		           AND (be.action = 'wait_declared'
+		                OR (be.action = 'pending_input_flag' AND (be.payload->>'flag')::boolean)
+		                OR (be.action = 'escalate'))
+		         ORDER BY be.created_at DESC LIMIT 1)
+		FROM tasks t JOIN projects p ON p.id = t.project_id
+		WHERE ($1::text IS NULL OR p.user_id = $1)
+		  AND ($2::uuid IS NULL OR p.target_workspace_id = $2)
+		  AND (t.wait_on IS NOT NULL OR t.pending_input
+		       OR (t.stage='failed' AND t.pending_origin='escalated'))
+		ORDER BY t.created_at, t.id`, userID, workspaceID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var w HealthWait
+		var since *time.Time
+		if err := rows.Scan(&w.TaskID, &w.ShortID, &w.Title, &w.ProjectID, &w.WaitOn, &w.WaitReason, &since); err != nil {
+			return err
+		}
+		if since != nil {
+			w.Since = *since
+		}
+		h.Waiting = append(h.Waiting, w)
+	}
+	return rows.Err()
+}
+
+// healthAckWaits renders the wrap-up circuit-breaker's surface (§8): the
+// owner's epics parked in ack-wait (wrapup_ack_pending — the human holds
+// the gate) or carrying a PARKED in-flight pointer (the pointed row is
+// NOT in_review: a manager-override close, §4's fail-visible tail — a
+// healthy in-flight review never rides this list). A nil bound widens
+// the perimeter (the agent surface passes no user, only its workspace).
+func (s *Service) healthAckWaits(ctx context.Context, userID, workspaceID *string, h *Health) error {
+	rows, err := s.q().Query(ctx, `
+		SELECT e.id, e.short_id, e.project_id, e.title, e.wrapup_count, e.wrapup_ack_pending,
+		       COALESCE(t.short_id, '')
+		FROM epics e
+		JOIN projects p ON p.id = e.project_id
+		LEFT JOIN tasks t ON t.id = e.wrapup_task_id AND t.stage <> 'in_review'
+		WHERE ($1::text IS NULL OR p.user_id = $1)
+		  AND ($2::uuid IS NULL OR p.target_workspace_id = $2::uuid)
+		  AND (e.wrapup_ack_pending OR t.id IS NOT NULL)
+		ORDER BY e.created_at`, userID, workspaceID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var aw HealthAckWait
+		if err := rows.Scan(&aw.EpicID, &aw.EpicShortID, &aw.ProjectID, &aw.EpicTitle,
+			&aw.WrapUpCount, &aw.AckPending, &aw.InFlightShortID); err != nil {
+			return err
+		}
+		aw.Cap = s.cfg.WrapUpConsecutiveCap
+		h.AckWaits = append(h.AckWaits, aw)
+	}
+	return rows.Err()
 }
 
 func (s *Service) healthActiveLeases(ctx context.Context, userID string, h *Health) error {
@@ -616,6 +1123,8 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		PendingInputByOrigin: map[string]int{},
 		RecentReclaims:       []HealthReclaim{},
 		ProjectSlots:         []HealthProjectSlots{},
+		AckWaits:             []HealthAckWait{},
+		Waiting:              []HealthWait{},
 	}
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.short_id, t.title, t.project_id, coalesce(t.assignee_session, ''), t.lease_expires_at
@@ -752,5 +1261,17 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		return nil, err
 	}
 	srows.Close()
+	if err := s.healthAckWaits(ctx, nil, &workspaceID, h); err != nil {
+		return nil, err
+	}
+	if err := s.healthWaiting(ctx, nil, &workspaceID, h); err != nil {
+		return nil, err
+	}
+	s.healthEventChannel(ctx, h, `SELECT p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
+	s.healthPresenceChannel(ctx, h, `SELECT DISTINCT p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	return h, nil
 }

@@ -30,6 +30,13 @@ class Workspace:
     credentialsPendingSince: str | None = None
     devPreviewEnabled: bool = False
     phraseId: str | None = None
+    # Owner ruling 2026-11-16 (bind-once): the bound harness — None =
+    # unbound (no pod until the first-session bind or the bind
+    # endpoint); once bound, immutable for the workspace's lifetime.
+    harness: str | None = None
+    # The instance's enabled harness set (picker context; opencode
+    # always present). Read-only context.
+    harnessOptions: list[str] | None = None
 
 
 @dataclass
@@ -41,6 +48,9 @@ class WorkspaceListItem:
     storageSize: str
     createdAt: str
     updatedAt: str
+    # Owner ruling 2026-11-16 (bind-once): the bound harness; None =
+    # unbound (no pod until the bind), immutable once bound.
+    harness: str | None = None
     phase: str | None = None
     imageTag: str | None = None
     agentVersion: str | None = None
@@ -52,6 +62,15 @@ class WorkspaceListItem:
     # #1757 r2: the phrase rides list responses so display surfaces
     # (#1792) can address workspaces without the UUID.
     phraseId: str | None = None
+    # The picker's offer list (#2110): the instance's enabled harness
+    # set — opencode always present (the union invariant). Populated
+    # on every list item so the first-session picker renders from the
+    # held list (the 2026-11-18 starved-picker incident).
+    harnessOptions: list[str] | None = None
+    # #2092: true while this unbound workspace's binds FAIL to persist
+    # (the cluster's Workspace CRD predates spec.harness, so bind
+    # writes are pruned) — the degraded-bind hint; absent = false.
+    bindBlocked: bool = False
 
 
 @dataclass
@@ -66,6 +85,22 @@ class EnsureSessionResponse:
     workspacePhase: str
     sessionId: str
     resumed: bool
+    # Owner ruling 2026-11-16 (bind-once): the bound harness; on an
+    # unbound workspace the request's harness (or the opencode
+    # default) bound atomically with the session.
+    harness: str | None = None
+
+
+@dataclass
+class BindHarnessResult:
+    """PUT /workspaces/{id}/harness response (owner ruling
+    2026-11-16: bind-once — same value is the idempotent alreadyBound
+    path; any other value on a bound workspace is a 409
+    harness_immutable; no switch or recreate path exists)."""
+
+    harness: str
+    alreadyBound: bool = False
+    harnessOptions: list[str] | None = None
 
 
 @dataclass

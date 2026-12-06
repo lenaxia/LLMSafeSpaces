@@ -45,6 +45,24 @@ const (
 	// concurrency lane and never conflicts with Status().Update
 	// (US-23.3 single-writer migration).
 	AnnotationLastActivityAt = "llmsafespaces.dev/last-activity-at"
+
+	// AnnotationHarnessUnbound marks a workspace as INTENTIONALLY
+	// unbound at create (owner ruling 2026-11-16: harness is a
+	// nullable, bind-once field; "opencode" is no longer the implicit
+	// create default). Stamped by the API server (value "true") ONLY
+	// when CreateWorkspace omits the harness param — the
+	// frontend-picker path, whose first session (or an explicit bind)
+	// sets
+	// spec.harness exactly once. The marker is the LEGACY
+	// DISCRIMINATOR at both enforcement tiers: a workspace with
+	// spec.harness == "" AND this marker is a born-unbound workspace
+	// (bindable to any enabled harness), while spec.harness == ""
+	// WITHOUT the marker is a pre-binding-ruling object that has only
+	// ever run opencode (the old schema default) — the controller
+	// backfills those to an explicit "opencode" on first observe, and
+	// until then binding them to anything but opencode is refused.
+	// Removed at bind; its absence on a bound workspace is normal.
+	AnnotationHarnessUnbound = "llmsafespaces.dev/harness-unbound"
 )
 
 // WorkspaceStorageConfig defines PVC configuration for a Workspace.
@@ -90,6 +108,25 @@ type WorkspaceAutoSuspend struct {
 	// +kubebuilder:validation:Minimum=1
 	IdleTimeoutSeconds int64 `json:"idleTimeoutSeconds,omitempty"`
 }
+
+// HarnessType selects the coding-agent harness a Workspace runs. The
+// harness is a structural dimension of the workspace — sessions,
+// agent config, and artifacts are harness-specific — so it is
+// BIND-ONCE and then immutable forever (owner ruling 2026-11-16:
+// workspaces do NOT switch harnesses; users must never hunt for
+// history or track which conversation happened on which harness —
+// the workspace's identity includes its harness, and its pod
+// topology never changes class). Values align with agent.AgentType;
+// this package keeps its own constants so the API types stay
+// self-contained (the kubebuilder posture).
+type HarnessType string
+
+const (
+	// HarnessOpencode is the default harness (opencode serve, HTTP+SSE).
+	HarnessOpencode HarnessType = "opencode"
+	// HarnessPi is the second harness (earendil-works/pi, RPC mode).
+	HarnessPi HarnessType = "pi"
+)
 
 // WorkspaceCredentialRef refers to a Kubernetes Secret holding agent credentials.
 type WorkspaceCredentialRef struct {
@@ -179,6 +216,22 @@ type WorkspaceSpec struct {
 
 	// Runtime is the runtime environment (e.g. "python:3.11").
 	Runtime string `json:"runtime"`
+
+	// Harness selects the coding-agent harness this workspace runs
+	// (pi-scoping report §6, S5 plumbing). Nullable and BIND-ONCE
+	// (owner ruling 2026-11-16): empty = UNBOUND — set exactly once,
+	// at create (explicit harness param), via an explicit bind while
+	// unbound, or atomically with the first session (the frontend
+	// picker's submit); after that the value is immutable forever and
+	// the validating webhook refuses every change (a switch would
+	// strand the old harness's sessions/config/artifacts on the
+	// shared PVC — there is deliberately NO switch or recreate path).
+	// NO SCHEMA DEFAULT: pre-binding-ruling objects created under the
+	// old default are backfilled to explicit "opencode" by the
+	// controller on first observe (AnnotationHarnessUnbound is the
+	// born-unbound discriminator).
+	// +kubebuilder:validation:Enum=opencode;pi
+	Harness HarnessType `json:"harness,omitempty"`
 
 	// Architecture is the CPU architecture for the workspace pod.
 	// The controller sets a nodeSelector to schedule on matching nodes.
@@ -338,6 +391,25 @@ const (
 	WorkspaceConditionSuspended            WorkspaceConditionType = "Suspended"
 	WorkspaceConditionCredentialsAvailable WorkspaceConditionType = "CredentialsAvailable"
 	WorkspaceConditionAgentHealthy         WorkspaceConditionType = "AgentHealthy"
+	// WorkspaceConditionHarnessBindingPending (owner ruling
+	// 2026-11-16): True while a BORN-UNBOUND workspace (spec.harness
+	// == "" + AnnotationHarnessUnbound) waits for its harness choice —
+	// the controller deliberately builds no pod in this state (the
+	// pod's topology is harness-class, so nothing runs until the
+	// bind). Flips to False/absent on bind; never set on legacy
+	// (marker-less) workspaces — those are backfilled to opencode
+	// instead.
+	WorkspaceConditionHarnessBindingPending WorkspaceConditionType = "HarnessBindingPending"
+	// WorkspaceReasonBindNotPersisted (#2092): the DEGRADED reason on a
+	// True HarnessBindingPending condition — the workspace is not merely
+	// waiting for a choice; bind attempts are FAILING to persist because
+	// the cluster's Workspace CRD predates spec.harness (the apiserver
+	// prunes the bind write). Set by the API tier's bind-verify failure
+	// path; surfaced to the user as the picker/sidebar's "blocked on
+	// cluster CRD — operator action required" hint instead of an
+	// unbounded Creating spinner. Cleared by any successful bind (the
+	// controller's clearHarnessBindingPending bound path).
+	WorkspaceReasonBindNotPersisted = "BindNotPersisted"
 	// WorkspaceConditionLegacyKeysScrubbed (US-72.6, design 0058 §8):
 	// the one-time legacy-key migration scrub's outcome, mirrored from
 	// healthz's (/v1/healthz) legacyScrub slice. True/clean = the steady
@@ -355,6 +427,11 @@ const (
 	// Only set when opencode overlay delivery is enabled; absent when
 	// the binary stays baked into runtimes/base.
 	WorkspaceConditionOpencodeVerified WorkspaceConditionType = "OpencodeVerified"
+	// WorkspaceConditionPiVerified reports the integrity state of the
+	// image-volume-delivered pi binary (the second-harness overlay,
+	// design 0053 §5.4). Only set when the pod carries the pi overlay
+	// wiring (PI_IMAGE_VOLUME=1).
+	WorkspaceConditionPiVerified WorkspaceConditionType = "PiVerified"
 	// WorkspaceConditionBootReady reports the platform boot phase
 	// (design 0051 sidecar migration, step 1): init-fs, bootstrap, and
 	// materialize as executed by the platform containers. False with
@@ -501,6 +578,13 @@ const (
 	ReasonOpencodeVerificationFailed = "OpencodeVerificationFailed"
 	ReasonOpencodeOverlayMissing     = "OpencodeOverlayMissing"
 	ReasonOpencodeVerified           = "OpencodeVerified"
+	// Second-harness pi overlay delivery: supervisor sha256
+	// verification outcomes (exit codes 85/86, distinct from agentd's
+	// 81/82 and opencode's 83/84 so a tri-overlay pod's failure
+	// attribution never crosses artifacts).
+	ReasonPiVerificationFailed = "PiVerificationFailed"
+	ReasonPiOverlayMissing     = "PiOverlayMissing"
+	ReasonPiVerified           = "PiVerified"
 	// Design 0051 sidecar migration step 1: platform boot-phase outcomes
 	// (init-fs / bootstrap / materialize in the platform containers).
 	ReasonPlatformBootFailed = "PlatformBootFailed"

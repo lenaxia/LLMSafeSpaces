@@ -161,7 +161,8 @@ func (b *boardLeaseEventbus) LeaseEventSink(ctx context.Context, ev board.LeaseE
 }
 
 // wrapNudger was considered and rejected: the bus leg must sit INSIDE
-// newBoardNudger (board_liveness.go), after markNudge — the sentinel's
-// ordinal send-mark is recorded BEFORE any delivery path (a mark that
-// precedes its sentinel can only err false-alive), and only the inner
-// nudger holds the hub.
+// newBoardNudger (board_liveness.go) — post-0073-lane-3 there is no
+// send-mark to record (the ordinal anchor is the store-native
+// nudge_reaction_seq column, read at STAMP time in stampLadderNudgeTx's
+// own short transaction), and only the inner nudger spans both
+// delivery paths.

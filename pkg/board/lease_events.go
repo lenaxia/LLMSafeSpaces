@@ -48,7 +48,33 @@ const (
 	RenewSourceHeartbeat = "heartbeat_response"  // the worker answered the sentinel on the response channel
 	RenewSourceMovement  = "movement"            // observed delta since last sweep (frame stream / index)
 	RenewSourceReaction  = "post_nudge_reaction" // events landed after the sentinel
-	RenewSourceBusy      = "busy_gate"           // derived-busy: mid-turn, silent but alive (the 2026-10-29 busy-gate)
+	RenewSourceBusy      = "busy_gate"           // derived-busy: mid-turn, silent but alive (the 2026-10-29 busy-gate; superseded by the belt below)
+	// RenewSourceBusyBelt — 0073 lane 3, §4 busy row's rollout note
+	// (red-team F8): the busy arm DEMOTED from the silent busy_gate
+	// renewal to the R4-shaped BELT — a deferral (freeze-class write,
+	// nudge slot survives, one audit row per cycle, busy_renews still
+	// climbs to the boardBusyRenewCap bound). TEMPORARY by design:
+	// this is the soak posture ("during the soak the busy arm stays as
+	// a temporary, loudly-marked belt under R4"); the post-soak owner
+	// review (lane 4) removes it and the busy map goes badge+#2047-only
+	// (§2's end state). The belt is vetoed by an authority-class
+	// presence row saying idle/dead (the published truth beats the
+	// derived map — pin: #2132 verbatim).
+	RenewSourceBusyBelt = "busy_belt"
+	// RenewSourceChannelDown — 0073 §8.1, lane 3's stale-channel
+	// re-route (the design review's amendment 1 on #2151): a victim
+	// whose workspace's presence channel row is STALE (the publisher
+	// stopped beating) takes the channel-down freeze — renew in place,
+	// never a nudge it cannot answer, never a wedge on a worker it
+	// cannot observe. Composes idempotently with lane 1's watchdog
+	// (the same audit-event id scheme, the same source string): the
+	// watchdog owns pre-expiry, this arm owns the between-ticks race.
+	RenewSourceChannelDown = "channel_down"
+	// RenewSourceSuspended: the workspace-suspension freeze (suspend.go)
+	// — the workspace is Suspending/Suspended, the worker CANNOT answer,
+	// so the claim is renewed without expiry evaluation (no attempt
+	// burn; the 2026-11-13/14 incident class).
+	RenewSourceSuspended = "workspace_suspended"
 )
 
 // Reclaim reasons — WHY the claim was re-queued (LeaseEventReclaimed).
@@ -63,6 +89,12 @@ const (
 	// — the salvage-handoff reclaim; the pointer rides the row, the
 	// event tells the lease plane WHICH claim went away and why.
 	ReclaimReasonDeposed = "deposed"
+	// #2100-R3: the PAUSED-row lapse (pause.go's documented LAPSE-not-
+	// freeze accounting) — a paused row is exempt from the ladder's
+	// arms, so its expiry lapses it straight to backlog where the
+	// paused flag parks it. Distinct from lease_lapse: the row was
+	// never asked whether it was alive (PAUSE MUST PAUSE).
+	ReclaimReasonPausedLapse = "paused_lapse"
 )
 
 // LeaseEvent is one ladder decision, projected post-commit. The bus

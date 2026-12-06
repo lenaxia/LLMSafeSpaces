@@ -61,7 +61,16 @@ type sessionRecord struct {
 	// entries whose fold predates the gather (r5 findings 2-3).
 	pendingSince map[string]uint64
 	resolvedSeq  map[string]uint64
-	lastBusySeq  uint64
+	// pendingFirstSeen (#2127) stamps each ask's FIRST-fold wall clock —
+	// the deny bound's age anchor (a PERMISSION ask older than
+	// Config.PermissionAskBound on a board-worker session resolves
+	// DENIED so the suspended turn proceeds). Stamped idempotently
+	// (only when absent: a lease-diff re-appearance of the same id
+	// keeps the original stamp), cleared with the ask, and seeded
+	// (seedLocked) for asks that survive a restart — the seed stamp is
+	// the conservative floor, never a boot-time denial.
+	pendingFirstSeen map[string]time.Time
+	lastBusySeq      uint64
 	// toolDeadlines carries each tool part's DECLARED deadline (#1576
 	// layer 2): partID → startedAt + input timeout ms. Only parts with
 	// a declared timeout appear here; entries clear at terminal folds.
@@ -74,6 +83,41 @@ type sessionRecord struct {
 	// again is the definitive alive signal; a new turn re-marks busy
 	// through status events).
 	foldedDead bool
+	// --- Design 0073 lane 1: the presence fold's per-session state ----
+	// (presence.go owns the semantics; these are the projections.)
+	//
+	// PresenceState/PresenceStateSince track the DERIVED published state
+	// (mid_turn | suspended_ask | idle | dead | unknown) and when it
+	// began — the transition detector (accountPresenceLocked) updates
+	// both on every applied event.
+	PresenceState      PresenceState
+	PresenceStateSince time.Time
+	// presenceBusyLast/presenceAskOpenLast are the transition detector's
+	// memory: the busy and ask-open booleans as the last accounting pass
+	// saw them (turn boundaries and ask-resolution cycles derive from
+	// their edges).
+	presenceBusyLast    bool
+	presenceAskOpenLast bool
+	// presenceRederive is the boot rule's flag (§3.4): the row publishes
+	// unknown until the ordinals re-derive from the durable harness
+	// event table (the publisher pass clears it).
+	presenceRederive bool
+	// reactionSeq is the per-session monotonic count of TOOL-part events
+	// (#2130's reaction class) — incremented ONLY at the harness-event
+	// boundary (applyHarnessEventLocked), anchored on the durable
+	// harness event log (re-derived at reseed via PresenceRederiver).
+	reactionSeq int64
+	// turnSeq is the per-session monotonic turn count (busy-to-idle
+	// edges observed by the fold).
+	turnSeq int64
+	// lastFrameAt is the fold's own activity clock (advisory — the
+	// #2047 context + the FrameSilenceBound input): the last
+	// worker-activity event (message/part) fold time.
+	lastFrameAt time.Time
+	// askEpisodes counts COMPLETED ask-resolution cycles (§3.3 F2 — the
+	// ask-episode budget's input; askSince anchors the current episode).
+	askEpisodes int
+	askSince    time.Time
 }
 
 func newSessionRecord(status abiv1.SessionStatus) *sessionRecord {
@@ -225,6 +269,15 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 				rec.pendingSince = map[string]uint64{}
 			}
 			rec.pendingSince[in.GetId()] = a.seq
+			// #2127: first-seen stamps only when absent — the idempotent
+			// stamp (a lease-diff re-appearance keeps the original age; the
+			// bound window is measured from the ask's first fold).
+			if rec.pendingFirstSeen == nil {
+				rec.pendingFirstSeen = map[string]time.Time{}
+			}
+			if _, seen := rec.pendingFirstSeen[in.GetId()]; !seen {
+				rec.pendingFirstSeen[in.GetId()] = time.Now()
+			}
 		}
 	case abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED:
 		if in := evt.GetInput(); in != nil {
@@ -233,6 +286,11 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 				rec.resolvedSeq = map[string]uint64{}
 			}
 			rec.resolvedSeq[in.GetId()] = a.seq
+			// #2127: the ask is gone — its age anchor goes with it (a
+			// same-id re-appearance starts a fresh bound window).
+			if rec.pendingFirstSeen != nil {
+				delete(rec.pendingFirstSeen, in.GetId())
+			}
 		}
 	case abiv1.EventType_EVENT_TYPE_ERROR:
 		// A failed step clears busy (the 2026-08-15 orphaned-busy class):
@@ -242,6 +300,12 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 			rec.status = abiv1.SessionStatus_SESSION_STATUS_ERROR
 		}
 	}
+	// Design 0073 lane 1: the presence fold's transition accounting —
+	// ONE call under the same a.mu hold, after the event is fully
+	// folded (state transitions, turn boundaries, ask-resolution
+	// cycles). Cheap field arithmetic only; no seam calls under the
+	// lock.
+	a.accountPresenceLocked(sid, rec)
 }
 
 // DeclaredTimeoutReason is the synthetic terminal-state error folded
@@ -312,9 +376,18 @@ func (a *Authority) registerToolDeadlineLocked(rec *sessionRecord, p *abiv1.Part
 // seedLocked rebuilds one session's record from store truth.
 func seedLocked(seed SessionSeed) *sessionRecord {
 	rec := newSessionRecord(seed.Status)
+	now := time.Now()
 	for _, in := range seed.PendingInputs {
 		if in != nil && in.GetId() != "" {
 			rec.pending[in.GetId()] = in
+			// #2127: a seeded ask (an agentd restart under a live ask) gets
+			// its first-seen stamped AT THE SEED — the conservative floor:
+			// the ask already waited the restart gap we cannot measure, so
+			// the bound runs from here, never a boot-time denial.
+			if rec.pendingFirstSeen == nil {
+				rec.pendingFirstSeen = map[string]time.Time{}
+			}
+			rec.pendingFirstSeen[in.GetId()] = now
 		}
 	}
 	return rec

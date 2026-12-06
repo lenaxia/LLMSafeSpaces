@@ -62,6 +62,24 @@ type Epic struct {
 	Quantum           int       `json:"quantum"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
+	// The epic wrap-up review lifecycle (§1b — explicit columns, never
+	// derived). WrapUpReview is the on/off flag (default off); the rest
+	// is engine-owned state: LastWrappedAt the coverage watermark
+	// (advanced at close), WrapUpCount the consecutive-close ledger,
+	// WrapUpTaskID the in-flight wrap-up pointer (rendered on reads as
+	// the live wrap-up row's SHORT id — resolved at the read edge, never
+	// stored denormalized), WrapUpAckPending the human circuit-breaker.
+	WrapUpReview     bool       `json:"wrap_up_review,omitempty"`
+	LastWrappedAt    *time.Time `json:"last_wrapped_at,omitempty"`
+	WrapUpCount      int        `json:"wrapup_count,omitempty"`
+	WrapUpTaskID     *string    `json:"wrapup_task_id,omitempty"`
+	WrapUpAckPending bool       `json:"wrapup_ack_pending,omitempty"`
+	// WrapUpCap renders the engine's consecutive-close cap beside the
+	// count (§8's read surface: wrapup {count, cap, ack_pending,
+	// in_flight_short_id, last_wrapped_at} — the flat fields above
+	// render the rest; the cap is config-derived, decorated at the read
+	// edge on wrap-up-enabled epics only).
+	WrapUpCap int `json:"wrapup_cap,omitempty"`
 	// Backpressure (derived, informational — see Project.Backpressure).
 	Backpressure string `json:"backpressure,omitempty"`
 	// Derived progress (never stored, ruling R2): Done over ALL tasks
@@ -80,12 +98,19 @@ type Task struct {
 	EpicID    string `json:"epic_id"`
 	ShortID   string `json:"short_id"`
 	// ShortIDDeprecated: see Project.ShortIDDeprecated (#1831 window).
-	ShortIDDeprecated bool    `json:"short_id_deprecated,omitempty"`
-	Title             string  `json:"title"`
-	Description       string  `json:"description"`
-	Stage             string  `json:"stage"`
-	PendingOrigin     *string `json:"pending_origin,omitempty"`
-	PendingInput      bool    `json:"pending_input"`
+	ShortIDDeprecated bool   `json:"short_id_deprecated,omitempty"`
+	Title             string `json:"title"`
+	Description       string `json:"description"`
+	Stage             string `json:"stage"`
+	// Kind is the engine-owned row class (§1b): 'story' (the default —
+	// every user-created row; omitted on the wire) or 'wrapup' (an
+	// engine-minted epic wrap-up review row: born in_review, claimed by
+	// the wrap-up reviewer persona, never served to worker spawns, never
+	// a dependency endpoint, excluded from the epic's own drain/completion
+	// math — no self-blocking paradox).
+	Kind          string  `json:"kind,omitempty"`
+	PendingOrigin *string `json:"pending_origin,omitempty"`
+	PendingInput  bool    `json:"pending_input"`
 	// NudgeID/NudgedAt are the LATEST lease-nudge sentinel (single
 	// nullable slot, overwritten per nudge — owner ruling: only the most
 	// recent nudge matters).
@@ -134,6 +159,20 @@ type Task struct {
 	// TTL: a lapsed claim never spins). Never stored: the answer is a
 	// property of NOW, sampled per read (busy.go's decorate pass).
 	AssigneeBusy bool `json:"assignee_busy,omitempty"`
+	// AssigneeQuietSeconds / AssigneeBusySeconds (#2047, net-new
+	// read-edge surface — owner decision 2026-11-15: the WIRE fields
+	// are camelCase, the heartbeat-response precedent
+	// leaseExpiresAt/lastProgressAt, not the row-shape snake_case):
+	// seconds since the assignee's last WORKER-activity stamp (the
+	// #2040 movement-allowlist index — post-#2042 its stamps are
+	// worker-activity-only, so a quiet stamp is a true quiet), and —
+	// while the derived-busy truth holds the row — how long that busy
+	// worker has been frame-silent (mid-tool-call silence is ALIVE,
+	// the 2026-10-29 ruling). nil = unknown (never observed in this
+	// process / not busy). Never stored: properties of NOW, sampled
+	// per read (quiet.go's decorate pass, beside the busy pass).
+	AssigneeQuietSeconds *int `json:"assigneeQuietSeconds,omitempty"`
+	AssigneeBusySeconds  *int `json:"assigneeBusySeconds,omitempty"`
 	// ImplementerSession is the #1959 bounce-consumer identity: the
 	// session that moved the row to in_review — the ORIGINAL worker the
 	// ruling's bounce re-dispatches. Captured at the forward exit
@@ -162,6 +201,21 @@ type Task struct {
 	Attempts         int        `json:"attempts"`
 	ClaimIncremented bool       `json:"claim_incremented_attempts"`
 	CooldownUntil    *time.Time `json:"cooldown_until,omitempty"`
+	// Typed wait (claim-wait lifecycle, migration 000060): waitOn is
+	// the wait TYPE — 'user' (dress on the 000050 pending_input flag;
+	// byte-identical semantics) or 'event' (the new worker-anchored
+	// state: pending_input stays FALSE, the platform owns resolution).
+	// NET-NEW wire fields are camelCase (the #2047 read-edge precedent
+	// assigneeQuietSeconds/assigneeBusySeconds — the legacy row shape
+	// stays snake_case). WaitOn/WaitReason carry the STORED columns as
+	// rendered by the read rule — no backfill: a pre-migration flagged
+	// row (wait_on NULL) renders WaitOn='user' by COALESCE at the scan
+	// edge. WaitingOnTyped is the composed prose for UIs ("PR 2083
+	// merge" / "user: runtime bump scope" — the incident's "nobody can
+	// see what the story needs" fix), never stored.
+	WaitOn         string `json:"waitOn,omitempty"`
+	WaitReason     string `json:"waitReason,omitempty"`
+	WaitingOnTyped string `json:"waitingOn,omitempty"`
 	// WaitingOn (derived, informational): "concurrency_limit" when the
 	// row is ready but the per-user or per-instance concurrent-claim cap
 	// is saturated (#1747 round 3 — over-cap is never an error; the row
@@ -296,6 +350,23 @@ type HealthProjectSlots struct {
 	InUse       int    `json:"in_use"`
 }
 
+// HealthWait is one waiting claimed row on the health panel's `waiting`
+// section (claim-wait lifecycle §2.3): per-claimed-row wait facts
+// BESIDE the lease facts — the "no indication what is needed to move
+// forward" fix. WaitOn renders the COALESCE read ('user' for flagged
+// rows with NULL columns); Since is the declaration event's timestamp
+// (wait_declared, or the pending_input_flag event for alias-entered
+// user-waits), zero when no event is found.
+type HealthWait struct {
+	TaskID     string    `json:"task_id"`
+	ShortID    string    `json:"short_id"`
+	Title      string    `json:"title"`
+	ProjectID  string    `json:"project_id"`
+	WaitOn     string    `json:"wait_on"`
+	WaitReason string    `json:"wait_reason,omitempty"`
+	Since      time.Time `json:"since,omitempty"`
+}
+
 // Health is the board health snapshot (design §4.2 board_read(health) /
 // §4.8's health panel): active leases + expiry, recent reclaims, task and
 // project-slot cooldowns, pending_input by origin, per-project slots.
@@ -306,6 +377,120 @@ type Health struct {
 	PendingInputByOrigin map[string]int          `json:"pending_input_by_origin"`
 	RecentReclaims       []HealthReclaim         `json:"recent_reclaims"`
 	ProjectSlots         []HealthProjectSlots    `json:"project_slots"`
+	// AckWaits is the wrap-up recursion circuit-breaker's surface (§8):
+	// every epic parked in ack-wait (wrapup_ack_pending — the human
+	// holds the gate) or carrying a PARKED in-flight pointer (a
+	// manager-override close, §4's fail-visible tail). A healthy
+	// in-flight review rides the epic read, not this list.
+	AckWaits []HealthAckWait `json:"ack_waits"`
+	// Waiting is the typed-wait section (claim-wait lifecycle §2.3):
+	// every waiting claimed row — user-waits (flagged) AND event-waits
+	// — with its facts {short_id, wait_on, wait_reason, since}, beside
+	// active_leases (the same health projection pass).
+	Waiting []HealthWait `json:"waiting"`
+	// EventChannel is the turn-end event channel's heartbeat line
+	// (#2100 design §1.3): the fold channel's age compared against
+	// claims-active — the surface that makes a dead fold leg read
+	// DEGRADED instead of invisible. Nil (no source wired) ⇒ the line
+	// is absent, never zero-valued.
+	EventChannel *HealthEventChannel `json:"event_channel,omitempty"`
+	// PresenceChannel is the presence publisher's channel-heartbeat
+	// line (0073 §3.2, lane 3): per-workspace channel age for every
+	// workspace the health perimeter's live claims live in — the
+	// #2100 lesson applied to the NEW evidence channel ("a dead
+	// evidence channel must be visible on a surface a human reads").
+	// A stale row reads stale here with its age and its agentd
+	// instance; a claims-carrying workspace with NO row counts as
+	// never_published (the feature-off shape — reported, never itself
+	// a degraded verdict). Nil (no presence store wired) ⇒ the line
+	// is absent, never zero-valued.
+	PresenceChannel *HealthPresenceChannel `json:"presence_channel,omitempty"`
+}
+
+// HealthEventChannel is the event_channel health line. Degraded is
+// true exactly when SOME live claim's channel is stale — no fold in
+// boardEventChannelStaleAfter, or never folded (#2118 AC4: the
+// claim-scoped comparison; pre-fix any session's fold anywhere cleared
+// every claim's stall signal). LastFoldAgeSeconds renders the age of
+// the FRESHEST claim fold; a perimeter with ZERO recorded folds —
+// never folded, or folded so long ago the 8192-entry FIFO evicted the
+// key — renders null + NeverFolded=true instead (#2151 D3: the
+// honest "no evidence"; time.Since(zero-Time) saturates to maxDuration
+// and painted the line 9.22e9 — a fabricated 292-year age is never the
+// answer).
+type HealthEventChannel struct {
+	// LastFoldAgeSeconds is nil (JSON null) exactly when NeverFolded is
+	// true — the two fields are one render contract, never set apart.
+	LastFoldAgeSeconds *float64 `json:"last_fold_age_seconds"`
+	// NeverFolded reports the zero-fold perimeter: no claim in it has
+	// any recorded fold (the distinct state separating "no evidence"
+	// from "old evidence" — the steady-state quiet board, the
+	// restart-lossy first pass, and the FIFO-evicted key all answer
+	// here, and the verdict layer may split on it later).
+	NeverFolded  bool `json:"never_folded"`
+	ClaimsActive int  `json:"claims_active"`
+	Degraded     bool `json:"degraded"`
+	// StaleClaims counts live claims whose channel has not folded a
+	// turn-end within boardEventChannelStaleAfter, or ever (#2118
+	// AC4). Degraded is exactly StaleClaims > 0.
+	StaleClaims int `json:"stale_claims"`
+	// ClaimsUnattributed counts live claims carrying no assignee key
+	// to query the channel by (a transient mint-window shape —
+	// reported, never itself a degraded verdict).
+	ClaimsUnattributed int `json:"claims_unattributed"`
+}
+
+// HealthPresenceChannel is the presence_channel health line (0073
+// §3.2, lane 3): the presence publisher's channel heartbeat, per
+// workspace the perimeter's live claims live in. One row per
+// claims-carrying workspace — the channel's AGE is the line's whole
+// truth (the watchdog's freeze/escalation arms and the sweep's
+// channel-down freeze all key on the same figure; this surface only
+// makes it human-readable, the #2100 lesson).
+type HealthPresenceChannel struct {
+	// Channels carries one entry per claims-carrying workspace, its
+	// channel row's age and instance when a row exists (Stale=true
+	// past the channel-stale bound — the channel-down signal, the
+	// same threshold every engine arm consults).
+	Channels []HealthPresenceChannelWorkspace `json:"channels"`
+	// Fresh / Stale / NeverPublished count the Channels entries by
+	// their verdict. NeverPublished is the feature-off shape (the
+	// publisher flag default OFF — a claims-carrying workspace that
+	// never beat): reported, never itself a degraded verdict.
+	Fresh          int `json:"fresh"`
+	Stale          int `json:"stale"`
+	NeverPublished int `json:"never_published"`
+}
+
+// HealthPresenceChannelWorkspace is one workspace's channel line.
+type HealthPresenceChannelWorkspace struct {
+	WorkspaceID string `json:"workspace_id"`
+	// LastBeatAgeSeconds: now − last_beat_at. Zero when no channel
+	// row exists (NeverPublished — the honest "never", the
+	// event_channel line's own convention).
+	LastBeatAgeSeconds float64 `json:"last_beat_age_seconds"`
+	Stale              bool    `json:"stale"`
+	AgentdInstance     string  `json:"agentd_instance,omitempty"`
+	SessionsPublished  int     `json:"sessions_published"`
+	// DownEscalatesAt is when the ChannelDownEscalation bound fires
+	// (last beat + 2h, one value everywhere — red-team F6). Zero
+	// value when no row exists; advisory on this surface (the
+	// watchdog owns the write).
+	DownEscalatesAt time.Time `json:"down_escalates_at,omitempty"`
+}
+
+// HealthAckWait is one epic awaiting the human's wrap-up ack.
+type HealthAckWait struct {
+	EpicID      string `json:"epic_id"`
+	EpicShortID string `json:"epic_short_id"`
+	ProjectID   string `json:"project_id"`
+	EpicTitle   string `json:"epic_title"`
+	WrapUpCount int    `json:"wrapup_count"`
+	Cap         int    `json:"cap"`
+	AckPending  bool   `json:"ack_pending"`
+	// InFlightShortID names the wrap-up row the (parked) pointer names —
+	// "" when the epic is in plain ack-wait (no pointer).
+	InFlightShortID string `json:"in_flight_short_id,omitempty"`
 }
 
 // HeartbeatResult reports the nudge-response channel's decision (item 6
@@ -325,16 +510,18 @@ type HeartbeatResult struct {
 
 // SweepResult summarizes one reconciler pass (health panel feed).
 type SweepResult struct {
-	Dispatched      int `json:"dispatched"`       // §4.4 sweep-backstop drive
-	Reclaims        int `json:"reclaims"`         // RC1
-	PersonaReclaims int `json:"persona_reclaims"` // stage-persona claim lapses/re-arms/escalations (in_review)
-	DriftDone       int `json:"drift_done"`       // RC2 merged, criteria met
-	DriftReview     int `json:"drift_review"`     // RC2 merged, criteria unmet
-	DriftReentry    int `json:"drift_reentry"`    // RC2 closed-unmerged → in_progress
-	DepRepairs      int `json:"dep_repairs"`      // RC3 is_blocked recomputes
-	PendingStaged   int `json:"pending_staged"`   // pending-input auto-stage (worker origin)
-	Resumes         int `json:"resumes"`          // pending-input resolutions (lease re-armed)
-	EpicCompletions int `json:"epic_completions"` // RC4 net
+	Dispatched         int `json:"dispatched"`           // §4.4 sweep-backstop drive
+	Reclaims           int `json:"reclaims"`             // RC1
+	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
+	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)
+	DriftDone          int `json:"drift_done"`           // RC2 merged, criteria met
+	DriftReview        int `json:"drift_review"`         // RC2 merged, criteria unmet
+	DriftReentry       int `json:"drift_reentry"`        // RC2 closed-unmerged → in_progress
+	DepRepairs         int `json:"dep_repairs"`          // RC3 is_blocked recomputes
+	PendingStaged      int `json:"pending_staged"`       // pending-input auto-stage (worker origin)
+	Resumes            int `json:"resumes"`              // pending-input resolutions (lease re-armed)
+	AskLoopEscalations int `json:"ask_loop_escalations"` // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
+	EpicCompletions    int `json:"epic_completions"`     // RC4 net
 }
 
 // DeleteResult is the delete_task/delete_epic outcome (#1747 round 3:

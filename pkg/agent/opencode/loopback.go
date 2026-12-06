@@ -32,7 +32,7 @@ package opencode
 //       "not available yet"). On a BUSY session it queues server-side
 //       and completes at the turn boundary (live-proven: 200 after the
 //       generation finished).
-//   - GET  /session/status              → {sesID: {type:"busy"|"idle"|"retry"}} (retry = backing off after stream errors; treat as busy)
+//   - GET  /session/status              → {sesID: {type:"busy"|"idle"|"retry"|"error"|"compacting"}} (retry/error/compacting = live turn activity per the lane-6 vocabulary, cmd/workspace-agentd/session_status_vocab.go; treat as busy)
 //   - GET  /session/{id}/message?limit= → page + X-Next-Cursor header
 //   - GET  /api/session/{id}/context    → {data: [{id,time,text,type}]}
 //   - GET  /config/providers            → per-model limit.context +
@@ -52,96 +52,61 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
-// SessionSummary is the typed V1 session-list entry (validated live on
-// 1.18.15). Only the fields the MCP tools consume are modeled; unknown
-// fields pass through ignored.
-type SessionSummary struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Agent   string `json:"agent"`
-	Version string `json:"version"`
-	// Slug is the harness-native adjective-noun name (opencode 1.18.15
-	// emits one per session). Design 0066 treats it as ALIAS-layer
-	// material — never an id; it resolves requests, never persists.
-	Slug  string `json:"slug"`
-	Model *struct {
-		ID         string `json:"id"`
-		ProviderID string `json:"providerID"`
-	} `json:"model"`
-	Time struct {
-		Created int64 `json:"created"`
-		Updated int64 `json:"updated"`
-	} `json:"time"`
-	Tokens *struct {
-		Input     int64 `json:"input"`
-		Output    int64 `json:"output"`
-		Reasoning int64 `json:"reasoning"`
-		Cache     struct {
-			Read  int64 `json:"read"`
-			Write int64 `json:"write"`
-		} `json:"cache"`
-	} `json:"tokens"`
-	Summary *struct {
-		Additions int64 `json:"additions"`
-		Deletions int64 `json:"deletions"`
-		Files     int64 `json:"files"`
-	} `json:"summary"`
+// SessionSummary is the canonical seam type (pkg/agent/seamclient.go)
+// re-exported as an alias: the seam interface's types cannot live in
+// either arm's package, and existing consumers of this package see
+// zero churn.
+type SessionSummary = agent.SessionSummary
+
+// ImageAttachment is the canonical seam type, aliased (see
+// SessionSummary).
+type ImageAttachment = agent.ImageAttachment
+
+// SendResult is the canonical seam type, aliased (see
+// SessionSummary).
+type SendResult = agent.SendResult
+
+// ModelInfo is the canonical seam type, aliased (see
+// SessionSummary).
+type ModelInfo = agent.ModelInfo
+
+// The opencode arm satisfies the harness seam interface — asserted
+// HERE, at the arm, so signature drift breaks the build at the
+// contained implementation, never at a call site.
+var _ agent.SeamClient = (*Client)(nil)
+
+// Compile-time observability assertion (#2192 Am. 10): the arm names
+// itself for the statusz seam-routing block's mcp:seam-routed leg.
+var _ agent.SeamArmReporter = (*Client)(nil)
+
+// SeamArm reports this client's harness arm — the opencode arm (the
+// #2192 mcp:seam-routed leg type-asserts it off the client the ONE
+// selection point constructed; read-only, no I/O).
+func (c *Client) SeamArm() string {
+	return string(agent.AgentTypeOpenCode)
 }
 
-// ImageAttachment is one image bound for a message's file part. Data is
-// the raw bytes; the seam renders the data URL the wire requires.
-type ImageAttachment struct {
-	Filename string
-	MIME     string
-	Data     []byte
-}
-
-// SendResult is the parsed synchronous V1 message response.
-//
-// PartTypes and NonTextExcerpt exist for the no-text failure path
-// (#1598 ask 4): a response whose parts carry no text must be
-// diagnosable from the tool error alone, so the seam preserves every
-// part's type in wire order plus a bounded excerpt of the first
-// non-text part that carried text (reasoning blocks do). They are
-// diagnostics, never success payload — callers may ignore them on the
-// text-bearing path.
-type SendResult struct {
-	MessageID string
-	ModelID   string
-	Text      string
-	// PartTypes lists every response part's type in wire order,
-	// including text parts.
-	PartTypes []string
-	// NonTextExcerpt is a <=nonTextExcerptMaxRunes excerpt of the first
-	// non-text part that carried text ("" when no such part exists).
-	NonTextExcerpt string
+// ContractSessionList is the seam's lineage-facts read: the raw V1
+// body parsed through the contract translator (the ONLY surface
+// carrying ParentID, translate.go) — the parse lives inside the arm,
+// not at the caller.
+func (c *Client) ContractSessionList(ctx context.Context, workspaceID string) ([]session.Session, error) {
+	raw, err := c.SessionListRaw(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSessionListWire(raw, workspaceID)
 }
 
 // nonTextExcerptMaxRunes bounds SendResult.NonTextExcerpt: enough to
 // recognize what the model emitted instead of text, never enough to
 // leak a full completion into an error string.
 const nonTextExcerptMaxRunes = 256
-
-// ModelInfo is the catalog view of one model (GET /config/providers).
-// ImageInput is only meaningful when ImageInputKnown is true — the
-// catalog entry carried no capabilities signal when it is false, and
-// callers must treat that as UNKNOWN, never as text-only (#1307
-// fail-safe direction: a false "text-only" strips user images from
-// vision-capable models).
-//
-// ImageInput OR-merges two signals: capabilities.input.image (opencode's
-// models.dev catalog merge) and capabilities.attachment (the
-// credential-declared capability — the only truthful signal for
-// custom-endpoint models, where input.image is a synthesized false).
-type ModelInfo struct {
-	ContextLimit    int64
-	ImageInput      bool
-	ImageInputKnown bool
-}
 
 // sessionIDPattern pins what may be interpolated into a seam URL path:
 // the agent's opaque IDs. Anything else (control chars, slashes, "..")
@@ -219,10 +184,10 @@ func (c *Client) SessionCreate(ctx context.Context, title string) (string, error
 		ID string `json:"id"`
 	}
 	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &out); err != nil {
-		return "", fmt.Errorf("POST /session: decode: %w", err)
+		return "", fmt.Errorf("cannot parse created session: decode: %w", err)
 	}
 	if out.ID == "" {
-		return "", fmt.Errorf("POST /session: response carried no id")
+		return "", errors.New("cannot parse created session: response carried no id")
 	}
 	return out.ID, nil
 }
@@ -251,12 +216,17 @@ func (c *Client) SessionRename(ctx context.Context, sessionID, title string) err
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return c.statusError("PATCH /session/"+sessionID, resp)
+		return c.sessionStatusError("PATCH /session/"+sessionID, resp)
 	}
 	return nil
 }
 
 // SessionDelete removes a session and its message history.
+// Idempotent per the seam contract: a 404 (the session already gone)
+// is success, not an error — the caller cannot distinguish "deleted
+// just now" from "was already absent", and the #1470/#1882 existence
+// contracts want exactly that verdict (#2176: the workflow executor's
+// gone-mapping reads err == nil as gone).
 func (c *Client) SessionDelete(ctx context.Context, sessionID string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
@@ -272,6 +242,10 @@ func (c *Client) SessionDelete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+	if resp.StatusCode == http.StatusNotFound {
+		// Already gone: the idempotent success verdict.
+		return nil
+	}
 	if resp.StatusCode >= 400 {
 		return c.statusError("DELETE /session/"+sessionID, resp)
 	}
@@ -344,7 +318,7 @@ func (c *Client) SessionSend(ctx context.Context, sessionID, text, model string,
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return nil, c.statusError("POST /session/"+sessionID+"/message", resp)
+		return nil, c.sessionStatusError("POST /session/"+sessionID+"/message", resp)
 	}
 	var out struct {
 		Info struct {
@@ -400,6 +374,140 @@ func clipRunes(s string, max int) string {
 	return string(runes[:max]) + "…"
 }
 
+// SessionSendAgent delivers one workflow agent-node turn (#2176, the
+// executor's synchronous send): the V1 POST /session/{id}/message with
+// the dispatch's agentID and the execution-derived messageID dedupe key
+// (#1327 — the pinned harness UPSERTS on a repeated msg_-prefixed id,
+// bounding the transcript to one message per logical execution across
+// the engine's retries). The wire body is BYTE-IDENTICAL to the
+// pre-seam executor's fmt.Sprintf construction (field order and %q
+// escaping included) — the workflow_dedupe pins assert those exact
+// shapes.
+//
+// Text joining is the EXECUTOR's semantics (every text part joined
+// with "\n", empty text parts included) — deliberately different from
+// SessionSend's MCP semantics (empty text parts dropped); both pins
+// hold because the join lives in the arm that owns its caller's
+// contract.
+//
+// A 404 fails with agent.ErrSessionNotFound (the typed definitive
+// verdict); any other status verdict is the typed HTTPStatusError. The
+// CALLER's context is the only bound — see sendAgentTurn.
+func (c *Client) SessionSendAgent(ctx context.Context, sessionID, text, agentName, dedupeKey string) (*agent.AgentTurn, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+
+	var body string
+	if dedupeKey != "" {
+		body = fmt.Sprintf(`{"messageID":%q,"agentID":%q,"parts":[{"type":"text","text":%q}]}`, dedupeKey, agentName, text)
+	} else {
+		body = fmt.Sprintf(`{"agentID":%q,"parts":[{"type":"text","text":%q}]}`, agentName, text)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("%s/session/%s/message", c.baseURL, sessionID),
+		strings.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("POST /session/%s/message: build: %w", sessionID, err)
+	}
+	resp, err := c.sendAgentTurn(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+
+	if resp.StatusCode == http.StatusNotFound {
+		// The session the executor addressed is GONE: the typed
+		// definitive verdict (agent.ErrSessionNotFound), never a
+		// generic status error the caller would misread.
+		return nil, fmt.Errorf("POST /session/%s/message: %w", sessionID, agent.ErrSessionNotFound)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, c.statusError("POST /session/"+sessionID+"/message", resp)
+	}
+
+	// The executor's V1 parse (info.id/agent/tokens + parts), strictly
+	// decoded — a drifted 200 must fail the node, never emit phantom
+	// output (leg-10). TurnPart/TurnTokens keep the wire tags so the
+	// executor's result map marshals byte-identically to the pre-seam
+	// shape.
+	var out struct {
+		Info struct {
+			ID     string           `json:"id"`
+			Tokens agent.TurnTokens `json:"tokens"`
+		} `json:"info"`
+		Parts []agent.TurnPart `json:"parts"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 64<<20), &out); err != nil {
+		return nil, fmt.Errorf("cannot parse opencode response: decode: %w: %w", err, agent.ErrTurnUnparseable)
+	}
+
+	var texts []string
+	for _, p := range out.Parts {
+		if p.Type == "text" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return &agent.AgentTurn{
+		MessageID: out.Info.ID,
+		Text:      strings.Join(texts, "\n"),
+		Tokens:    &out.Info.Tokens,
+		Parts:     out.Parts,
+	}, nil
+}
+
+// sendAgentTurn stamps the shared credential and issues the request
+// with the CALLER's context as the only bound: the loopback client's
+// 10m default timeout would preempt the board-worker charter delivery
+// (a 2h bound whose first turn legitimately outlives any default send
+// cap) and agent nodes whose configured timeout exceeds the cap. The
+// transport is the client's own (the keep-alives-off posture is a
+// correctness finding, not a cap); a fresh http.Client per call
+// carries no state beyond it.
+func (c *Client) sendAgentTurn(req *http.Request) (*http.Response, error) {
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	req.Header.Set("Content-Type", "application/json")
+	tr := http.DefaultTransport
+	if c.httpClient != nil && c.httpClient.Transport != nil {
+		tr = c.httpClient.Transport
+	}
+	return (&http.Client{Transport: tr}).Do(req)
+}
+
+// AgentNames resolves opencode's live agent registry (GET /agent) —
+// the A8 pre-validation source. An EMPTY set from a 200 is returned
+// as-is: the pod-side caller (the agentd gate wrapper) is the one
+// holding the "an empty registry is not a usable answer" ruling
+// (agent_list_failed), because that ruling is about opencode's live
+// answer, not the seam's shape.
+func (c *Client) AgentNames(ctx context.Context) (map[string]struct{}, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/agent", nil)
+	if err != nil {
+		return nil, fmt.Errorf("GET /agent: build: %w", err)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("opencode agent list: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+	if resp.StatusCode != http.StatusOK {
+		return nil, &agent.HTTPStatusError{Op: "GET /agent", Status: resp.StatusCode}
+	}
+	var listing []struct {
+		Name string `json:"name"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &listing); err != nil {
+		return nil, fmt.Errorf("cannot parse opencode agent list: %w", err)
+	}
+	names := make(map[string]struct{}, len(listing))
+	for _, a := range listing {
+		if a.Name != "" {
+			names[a.Name] = struct{}{}
+		}
+	}
+	return names, nil
+}
+
 // SessionSummarize compacts a session's history via the working V1 route
 // (POST /session/{id}/summarize). providerID/modelID select the
 // summarizing model. On a busy session the request queues server-side
@@ -425,7 +533,7 @@ func (c *Client) SessionSummarize(ctx context.Context, sessionID, providerID, mo
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return c.statusError("POST /session/"+sessionID+"/summarize", resp)
+		return c.sessionStatusError("POST /session/"+sessionID+"/summarize", resp)
 	}
 	return nil
 }
@@ -484,7 +592,7 @@ func (c *Client) SessionMessagesRaw(ctx context.Context, sessionID string, limit
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return nil, "", c.statusError("GET /session/"+sessionID+"/message", resp)
+		return nil, "", c.sessionStatusError("GET /session/"+sessionID+"/message", resp)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
@@ -541,7 +649,7 @@ func (c *Client) SessionContextCount(ctx context.Context, sessionID string) (int
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return 0, c.statusError("GET /api/session/"+sessionID+"/context", resp)
+		return 0, c.sessionStatusError("GET /api/session/"+sessionID+"/context", resp)
 	}
 	var out struct {
 		Data []json.RawMessage `json:"data"`
@@ -781,12 +889,33 @@ func decodeStrict(r io.Reader, v any) error {
 	return nil
 }
 
-// statusError renders a non-2xx into an error carrying the route, status,
-// and a bounded body excerpt (validation messages name the offending
-// field — load-bearing for callers diagnosing wire drift).
+// statusError renders a non-2xx into the typed status verdict
+// (agent.HTTPStatusError — wraps ErrHTTPStatus, carries the numeric
+// status) with the route, status, and a bounded body excerpt
+// (validation messages name the offending field — load-bearing for
+// callers diagnosing wire drift).
 func (c *Client) statusError(route string, resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("%s: status %d: %s", route, resp.StatusCode, strings.TrimSpace(string(body)))
+	return &agent.HTTPStatusError{Op: route, Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+}
+
+// sessionStatusError is statusError narrowed for SESSION-addressed
+// routes (#2190): there — and only there — a 404 is the definitive
+// not-found verdict, so it wraps agent.ErrSessionNotFound (the typed
+// carrier agentd's isSessionNotFoundErr classifies via errors.Is,
+// retiring the "status 404:" substring match). Callers' error text is
+// byte-identical to the plain statusError verdict (the carrier
+// delegates Error()); the V1 status marker survives alongside the
+// verdict (ErrSessionNotFound's own contract). The boundary mirrors
+// the adapter regime's httpSessionError discipline (#1340's
+// 404-class-only rule): a list outage or a non-session route's 404
+// (different meaning — pending gone, automation lookup miss) must
+// NEVER carry the reap sentinel, so those keep statusError.
+func (c *Client) sessionStatusError(route string, resp *http.Response) error {
+	if resp.StatusCode == http.StatusNotFound {
+		return &agent.SessionNotFoundError{Err: c.statusError(route, resp)}
+	}
+	return c.statusError(route, resp)
 }
 
 // seamDefaultTimeout bounds the seam's own requests when the caller supplies no
@@ -846,7 +975,18 @@ func (c *Client) automationCall(ctx context.Context, method, path, saToken strin
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("automation API %s %s: status %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(out)))
+		// Typed (agent.HTTPStatusError) since #2190: the route keeps its
+		// byte-exact text ("automation API %s %s: status %d: %s") — the
+		// carrier renders the same string — while callers can classify
+		// the definitive-rejection verdict with errors.Is instead of
+		// grepping text. The not-found verdict itself is declared ONLY
+		// by the session-addressed twins (sessionGoneVerdict below), so
+		// a trigger/board lookup 404 stays unclassified.
+		return nil, &agent.HTTPStatusError{
+			Op:     fmt.Sprintf("automation API %s %s", method, path),
+			Status: resp.StatusCode,
+			Body:   strings.TrimSpace(string(out)),
+		}
 	}
 	return &AutomationResponse{Status: resp.StatusCode, Body: string(out)}, nil
 }
@@ -926,6 +1066,21 @@ func (c *Client) BoardTaskGet(ctx context.Context, saToken, workspaceID, taskRef
 		fmt.Sprintf("/internal/v1/automation/board/tasks/%s?workspaceID=%s", taskRef, workspaceID), saToken, nil)
 }
 
+// BoardPresencePublish is the design-0073 lane-1 publication: agentd's
+// presence loop POSTs one batch of session_presence rows plus the
+// per-workspace channel heartbeat to /internal/v1/automation/board/presence
+// (the pod-identity seam; the platform upserts and stamps published_at —
+// the POST itself is the loop's attestation). Machine-to-machine: the
+// caller composes the body; the seam stamps workspaceID like every
+// board route and passes rows through verbatim.
+func (c *Client) BoardPresencePublish(ctx context.Context, saToken, workspaceID string, body json.RawMessage) (*AutomationResponse, error) {
+	stamped, err := withWorkspaceID(body, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return c.automationCall(ctx, http.MethodPost, "/internal/v1/automation/board/presence", saToken, stamped)
+}
+
 // boardWorkerPost is the shared transport for the worker seam's three
 // POST routes: caller body verbatim + the resolver-spelling workspace
 // stamp (the in-body convention the seam's resolve() reads first).
@@ -959,12 +1114,29 @@ func (c *Client) BoardMoveStage(ctx context.Context, saToken, workspaceID string
 	return c.boardWorkerPost(ctx, saToken, workspaceID, "/internal/v1/automation/board/tasks/move-stage", body)
 }
 
+// BoardWait is board_wait (claim-wait lifecycle): the typed-wait entry
+// verb — waitOn 'user' (today's pending_input flag-op, plus dress) or
+// 'event' (the declarative park; grammar validated at the engine's verb
+// edge). Token-guarded on every arm; the platform arbitrates.
+func (c *Client) BoardWait(ctx context.Context, saToken, workspaceID string, body json.RawMessage) (*AutomationResponse, error) {
+	return c.boardWorkerPost(ctx, saToken, workspaceID, "/internal/v1/automation/board/tasks/wait", body)
+}
+
 // BoardRecordVerdict is board_record_verdict (#1947 — the verdict
 // channel): the spawned reviewer persona's ONE authorized write, keyed
 // to the in_review claim its charter carries. The platform arbitrates
 // the agent-surface token guard.
 func (c *Client) BoardRecordVerdict(ctx context.Context, saToken, workspaceID string, body json.RawMessage) (*AutomationResponse, error) {
 	return c.boardWorkerPost(ctx, saToken, workspaceID, "/internal/v1/automation/board/tasks/verdict", body)
+}
+
+// BoardRecordWrapUpVerdict is board_record_wrapup_verdict (the epic
+// wrap-up review's close): the wrap-up reviewer persona's engine-owned
+// verb — pass completes the epic iff still drained, gaps holds it open
+// via the ordinary drain predicate. Claim-token-guarded on every
+// surface; the platform arbitrates every guard.
+func (c *Client) BoardRecordWrapUpVerdict(ctx context.Context, saToken, workspaceID string, body json.RawMessage) (*AutomationResponse, error) {
+	return c.boardWorkerPost(ctx, saToken, workspaceID, "/internal/v1/automation/board/tasks/wrapup-verdict", body)
 }
 
 // BoardSetCriteriaMet is the #1946 scoped grant's worker call: the
@@ -1297,6 +1469,22 @@ func (c *Client) BoardResourcePressure(ctx context.Context, saToken, workspaceID
 	return c.boardWorkerPost(ctx, saToken, workspaceID, "/internal/v1/automation/board/resource-pressure", body)
 }
 
+// sessionGoneVerdict declares the platform-index not-found verdict on
+// the session-addressed automation twins (SessionArchive /
+// PlatformSessionDelete): their 404 means the platform's index lookup
+// missed the id — the id-typo verdict agentd's archive/delete tools
+// classify to append the #1663 near-miss clause (#1836: absence ≡
+// miss ≡ foreign, all three surface identically). Every other
+// automation 404 keeps its untyped verdict (a trigger/board lookup
+// miss is not a session verdict).
+func sessionGoneVerdict(err error) error {
+	var se *agent.HTTPStatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return &agent.SessionNotFoundError{Err: err}
+	}
+	return err
+}
+
 // SessionArchive sets the platform-level archived marker on one session
 // of this pod's workspace (#1627) via the pod-identity internal API.
 func (c *Client) SessionArchive(ctx context.Context, saToken, workspaceID, sessionID string, archived bool) error {
@@ -1309,7 +1497,7 @@ func (c *Client) SessionArchive(ctx context.Context, saToken, workspaceID, sessi
 		return err
 	}
 	_, err = c.automationCall(ctx, http.MethodPost, "/internal/v1/session-archive", saToken, body)
-	return err
+	return sessionGoneVerdict(err)
 }
 
 // PlatformSessionDelete hard-deletes one session of this pod's
@@ -1325,7 +1513,7 @@ func (c *Client) PlatformSessionDelete(ctx context.Context, saToken, workspaceID
 		return err
 	}
 	_, err = c.automationCall(ctx, http.MethodPost, "/internal/v1/session-delete", saToken, body)
-	return err
+	return sessionGoneVerdict(err)
 }
 
 // SessionArchivedSet returns the archived session IDs of this pod's

@@ -51,8 +51,16 @@ type fakeBoardManager struct {
 	lastTaskEventsRef   string
 	lastTaskEventsLimit int
 
+	// #2107: the gone-row trail arm — when true the tombstone fake
+	// resolves (live rows 404 into the fallback in handler pins).
+	tombstoneFound bool
+
 	lastVerdictInput board.VerdictInput
 	verdicts         []board.Verdict
+
+	// The wrap-up close + ack capture arms (board_wrapup_rest_test.go).
+	lastWrapUpVerdict *board.WrapUpVerdictInput
+	lastEpicRef       string
 
 	// #1832 WS2: the manager move-stage capture arms.
 	lastMoveStageTo       string
@@ -67,6 +75,11 @@ type fakeBoardManager struct {
 	// tsk-copper-refectory-generates).
 	lastCreateProjectInput *board.ProjectInput
 	lastPressureSample     *board.PressureSample
+
+	// Epic wrap-up flag arm: the create/update epic input capture (the
+	// wrapUpReview json binding pins — a tag regression in any of the
+	// four request structs would silently drop the on/off flag).
+	lastEpicInput *board.EpicInput
 
 	// #1832 item 6 seam arms: the config write captures.
 	lastGlobalConfigSet  *board.BoardConfigOverride
@@ -279,6 +292,7 @@ func (f *fakeBoardManager) GetEpic(_ context.Context, _, _ string) (*board.Epic,
 func (f *fakeBoardManager) CreateEpic(_ context.Context, actor board.Actor, _, idOrShort string, in board.EpicInput, requestID string) (*board.Epic, error) {
 	f.call("create_epic")
 	f.lastActor, f.lastRequestID = actor, requestID
+	f.lastEpicInput = &in
 	_ = idOrShort
 	if err := f.errFor["create_epic"]; err != nil {
 		return nil, err
@@ -289,6 +303,7 @@ func (f *fakeBoardManager) CreateEpic(_ context.Context, actor board.Actor, _, i
 func (f *fakeBoardManager) UpdateEpic(_ context.Context, actor board.Actor, _, idOrShort string, in board.EpicInput, requestID string) (*board.Epic, error) {
 	f.call("update_epic")
 	f.lastActor, f.lastRequestID = actor, requestID
+	f.lastEpicInput = &in
 	_ = idOrShort
 	if err := f.errFor["update_epic"]; err != nil {
 		return nil, err
@@ -424,6 +439,22 @@ func (f *fakeBoardManager) TaskEvents(_ context.Context, _, shortIDOrID string, 
 	return f.events, nil
 }
 
+// TaskEventsTombstone mirrors the service's gone-row arm (#2107): the
+// fake returns the configured trail + project so handler pins can
+// exercise the deleted-row read path without a live row.
+func (f *fakeBoardManager) TaskEventsTombstone(_ context.Context, userID, idOrShort string, limit int) ([]board.Event, *board.Project, error) {
+	f.call("task_events_tombstone")
+	f.lastTaskEventsRef = idOrShort
+	f.lastTaskEventsLimit = limit
+	if err := f.errFor["task_events_tombstone"]; err != nil {
+		return nil, nil, err
+	}
+	if f.tombstoneFound {
+		return f.events, &f.projects[0], nil
+	}
+	return nil, nil, &board.NotFoundError{Item: "task", Identifier: idOrShort}
+}
+
 func (f *fakeBoardManager) ListTasks(_ context.Context, projectID, stage, failed string) ([]board.Task, error) {
 	f.call("list_tasks")
 	f.lastFailed = failed
@@ -554,6 +585,36 @@ func (f *fakeBoardManager) RecordVerdict(_ context.Context, actor board.Actor, _
 		&board.Verdict{Verdict: in.Verdict, Reviewer: in.Reviewer, Applied: true, Transition: "done"}, nil
 }
 
+// RecordWrapUpVerdict is the wrap-up close verb's capture arm (the
+// board_wrapup_rest_test.go pins).
+func (f *fakeBoardManager) RecordWrapUpVerdict(_ context.Context, actor board.Actor, taskID, idOrShort string, in board.WrapUpVerdictInput, requestID string) (*board.Task, *board.Epic, error) {
+	f.call("record_wrapup_verdict")
+	f.lastActor, f.lastRequestID = actor, requestID
+	wu := in
+	f.lastWrapUpVerdict = &wu
+	_ = taskID
+	_ = idOrShort
+	if err := f.errFor["record_wrapup_verdict"]; err != nil {
+		return nil, nil, err
+	}
+	return &board.Task{ID: "t1", ShortID: "tsk-wwww1111", ProjectID: "p1", EpicID: "e1", Stage: board.StageDone, Tags: []string{}},
+		&board.Epic{ID: "e1", ShortID: "epc-eeee3333", ProjectID: "p1", Status: board.EpicCompleted}, nil
+}
+
+// AckWrapUp is the human ack's capture arm.
+func (f *fakeBoardManager) AckWrapUp(_ context.Context, actor board.Actor, epicID, idOrShort, requestID string) (*board.Epic, error) {
+	f.call("ack_epic_wrapup")
+	f.lastActor, f.lastRequestID = actor, requestID
+	f.lastEpicRef = epicID
+	if idOrShort != "" {
+		f.lastEpicRef = idOrShort
+	}
+	if err := f.errFor["ack_epic_wrapup"]; err != nil {
+		return nil, err
+	}
+	return &board.Epic{ID: "e1", ShortID: "epc-eeee3333", ProjectID: "p1", Status: board.EpicActive}, nil
+}
+
 func (f *fakeBoardManager) TaskVerdicts(_ context.Context, actor board.Actor, _, idOrShort string) ([]board.Verdict, error) {
 	f.call("task_verdicts")
 	f.lastActor = actor
@@ -632,6 +693,7 @@ func newBoardRESTRouter(t *testing.T, svc *fakeBoardManager) *gin.Engine {
 	e.GET("/:id", h.GetEpic)
 	e.PATCH("/:id", h.UpdateEpic)
 	e.POST("/:id/activate", h.ActivateEpic)
+	e.POST("/:id/ack-wrapup", h.AckEpicWrapUp)
 	e.POST("/:id/pause", h.PauseEpic)
 	e.POST("/:id/archive", h.ArchiveEpic)
 	e.POST("/:id/unarchive", h.UnarchiveEpic)
@@ -643,6 +705,7 @@ func newBoardRESTRouter(t *testing.T, svc *fakeBoardManager) *gin.Engine {
 	k.PATCH("/:id", h.UpdateTask)
 	k.POST("/:id/move-stage", h.MoveStageTask)
 	k.POST("/:id/verdict", h.RecordTaskVerdict)
+	k.POST("/:id/wrapup-verdict", h.RecordTaskWrapUpVerdict)
 	k.GET("/:id/verdicts", h.ListTaskVerdicts)
 	k.POST("/:id/start", h.StartTask)
 	k.POST("/:id/rearm", h.RearmTask)
@@ -813,6 +876,45 @@ func TestBoardREST_ImportPlanBindsUnifiedPlanDoc(t *testing.T) {
 		assert.Equal(t, "Legacy", svc.lastPlan.EpicTitle)
 		assert.Nil(t, svc.lastPlan.Epic)
 		assert.Empty(t, svc.lastPlan.EpicID)
+	})
+}
+
+// TestBoardREST_EpicWrapUpReviewBinds (epic wrap-up review, review
+// round 2): the REST epic create/update request bodies bind the
+// wrapUpReview flag — the only user-facing way to enable the feature.
+// A json-tag regression would silently drop the flag (clients set it,
+// the bind eats it, the epic never mints); the pins assert the BOUND
+// EpicInput carries what the wire sent, including nil-for-omitted (the
+// PATCH semantics: absent = unchanged).
+func TestBoardREST_EpicWrapUpReviewBinds(t *testing.T) {
+	t.Run("create binds true", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPost, "/api/v1/me/projects/prj-aaaa1111/epics",
+			`{"title":"E","outcome":"o","wrapUpReview":true}`)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastEpicInput)
+		require.NotNil(t, svc.lastEpicInput.WrapUpReview, "the flag binds (a tag regression would drop it silently)")
+		assert.True(t, *svc.lastEpicInput.WrapUpReview)
+	})
+	t.Run("update binds false", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPatch, "/api/v1/me/epics/epc-bbbb2222",
+			`{"title":"E","outcome":"o","wrapUpReview":false}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastEpicInput)
+		require.NotNil(t, svc.lastEpicInput.WrapUpReview)
+		assert.False(t, *svc.lastEpicInput.WrapUpReview)
+	})
+	t.Run("omitted stays nil (PATCH semantics)", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPatch, "/api/v1/me/epics/epc-bbbb2222",
+			`{"title":"E","outcome":"o"}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastEpicInput)
+		assert.Nil(t, svc.lastEpicInput.WrapUpReview, "absent on the wire = nil = unchanged")
 	})
 }
 

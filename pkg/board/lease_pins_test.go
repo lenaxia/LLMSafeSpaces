@@ -334,9 +334,12 @@ func (s *BoardSuite) TestPin_Lease3_WedgeVerdictFailsAndRearms() {
 	nid, _ := s.nudgeState(task.ID)
 	s.Require().NotEmpty(nid)
 
-	// Next expiry: the ordinal answer is silence — even a thinking
-	// model emits a turn-start; nothing after a positioned sentinel is
-	// a machine verdict, not a guess.
+	// Next expiry: the silence verdict — re-keyed by 0073 lane 3
+	// (named reason: the in-process ordinal marks are deleted, so the
+	// v2 silence verdict is the HEARTBEAT FLOOR — nothing answered the
+	// sentinel on the response channel, whatever the observation seam
+	// says; the store-native ordinal is the v3 consult's, not this
+	// arm's).
 	lives.set(assignee, board.AssigneeObservation{Observed: true, Exists: true, NudgeMarkKnown: true, EventsAfterNudge: false})
 	s.expireLease(task.ID)
 	s.rc1Sweep(recon)
@@ -359,7 +362,8 @@ func (s *BoardSuite) TestPin_Lease3_WedgeVerdictFailsAndRearms() {
 		 FROM board_events WHERE action='wedge' AND item_id=$1`, task.ID).
 		Scan(&verdict, &evidence, &evNudge))
 	s.Equal("wedge", verdict)
-	s.Equal("no session events after the sentinel", evidence, "the evidence states the ordinal fact")
+	s.Equal("no post-nudge heartbeat response (the v2 silence verdict; the store-native ordinal is the v3 consult's)", evidence,
+		"the evidence states the heartbeat-floor fact (the lane-3 re-key)")
 	s.Equal(nid, evNudge, "the verdict cites the sentinel it measured")
 	s.Equal(1, s.countTransitions(task.ID, board.StageFailed), "the verdict writes the transition row")
 
@@ -775,11 +779,13 @@ func (s *BoardSuite) TestPin_Lease11_PeriodicHeartbeatExtendsNothing() {
 // live-fire: three healthy workers died inside `sleep N && poll`
 // CI-wait loops — a silent-but-busy turn is observationally identical
 // to a wedged one on the frame stream, and the ladder killed all three.
-// Busy renews; when the turn ends the queued nudge delivers and the
-// ladder proceeds against a session that can answer — and only THEN may
-// a full window of true silence wedge.
+// 0073 lane 3 re-keyed the arm: busy renews through the BELT (a
+// freeze-class deferral — the slot survives, the cap bounds it, a
+// published idle/dead row vetoes it); when the turn ends the queued
+// sentinel is answered through the response channel — and only THEN may
+// the silence verdict wedge.
 func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
-	s.Run("busy answers renew through the wedge shape", func() {
+	s.Run("busy answers hold through the belt, never a wedge", func() {
 		ws := s.seedWorkspace()
 		p := s.seedProject(ws, 4)
 		e := s.seedEpic(p, board.EpicActive)
@@ -801,7 +807,8 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 
 		// The EXACT wedge shape — sentinel positioned, nothing after
 		// it, no movement — plus Busy: the worker is inside its tool
-		// call. Renew, across three consecutive windows.
+		// call. The belt DEFERS — renew-in-place, the slot survives,
+		// busy_renews climbing — across three consecutive windows.
 		busyMidTool := board.AssigneeObservation{
 			Observed: true, Exists: true, NudgeMarkKnown: true,
 			EventsAfterNudge: false, MovedSinceLastSweep: false,
@@ -822,7 +829,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		s.Equal(0, s.countEvents("wedge"))
 	})
 
-	s.Run("busy clears, the ladder re-climbs from the nudge rung", func() {
+	s.Run("busy clears, the surviving sentinel owns the post-turn silence", func() {
 		ws := s.seedWorkspace()
 		p := s.seedProject(ws, 4)
 		e := s.seedEpic(p, board.EpicActive)
@@ -839,37 +846,34 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		s.rc1Sweep(recon)
 		s.Equal(1, nudger.count())
 
-		// Busy for a window (renewed — and the renewal CLOSES the
-		// episode: pin 9's precedent, a fresh sentinel next time).
+		// Busy for a window: re-pinned by 0073 lane 3 (named reason:
+		// the busy arm DEMOTED to the belt — a deferral, and the
+		// deferral's whole point is the nudge slot SURVIVES; the
+		// renewal that closed the episode is gone).
 		lives.set(assignee, board.AssigneeObservation{
 			Observed: true, Exists: true, NudgeMarkKnown: true, Busy: true,
 		})
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
 		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage)
+		s.leaseFuture(task.ID)
 		cleared, _ := s.nudgeState(task.ID)
-		s.Empty(cleared, "the busy renewal closes the nudge episode cleanly")
+		s.NotEmpty(cleared, "the busy BELT keeps the nudge episode armed — a queued sentinel stays answerable at the turn boundary")
 
-		// The turn ends; the silence is real. The ladder re-climbs from
-		// the NUDGE rung — never wedging on the dead episode's ordinal
-		// question (the slot it would measure against is gone).
+		// The turn ends; the silence is real — re-pinned by 0073 lane 3
+		// (named reason: the R3 re-nudge loop is deleted with the
+		// in-process marks, so no fresh episode opens; the verdict the
+		// belt deferred — never canceled — lands on the SURVIVING
+		// sentinel: the worker had its measure window to answer on the
+		// response channel and did not).
 		lives.set(assignee, board.AssigneeObservation{
 			Observed: true, Exists: true,
 		})
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(2, nudger.count(), "post-turn silence opens a FRESH episode (a new sentinel)")
-		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage)
-
-		// A full window of silence on the fresh sentinel: the verdict
-		// the busy-gate deferred (never canceled) lands.
-		lives.set(assignee, board.AssigneeObservation{
-			Observed: true, Exists: true, NudgeMarkKnown: true,
-		})
-		s.expireLease(task.ID)
-		s.rc1Sweep(recon)
+		s.Equal(1, nudger.count(), "no re-nudge: the surviving sentinel IS the episode (the R3 loop is deleted)")
 		row := s.rawTask(task.ID)
-		s.Equal(board.StageFailed, row.Stage, "silence on both channels after the turn ends is the wedge verdict")
+		s.Equal(board.StageFailed, row.Stage, "post-turn silence on the surviving sentinel is the wedge verdict")
 		s.True(rowIsMarkedFailed(s, task.ID))
 		s.Equal(1, s.countEvents("wedge"))
 	})
@@ -891,17 +895,17 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		stuckBusy := board.AssigneeObservation{Observed: true, Exists: true, Busy: true}
 		lives.set(assignee, stuckBusy)
 
-		// Cap many busy-only renewals: every one renews — the fix's
+		// Cap many busy-only deferrals: every one holds the claim — the fix's
 		// promise holds through the cap.
 		for round := 0; round < 3; round++ {
 			s.expireLease(task.ID)
 			s.rc1Sweep(recon)
 			s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage,
-				"round %d: busy-only renewal within the cap", round)
+				"round %d: busy-only deferral within the cap", round)
 			s.leaseFuture(task.ID)
 		}
 
-		// The renewal past the cap: Busy evidence is EXHAUSTED — the
+		// The deferral past the cap: Busy evidence is EXHAUSTED — the
 		// ladder proceeds as if busy were false (the episode was closed
 		// by the renews, so the next arm is the NUDGE, not the wedge).
 		s.expireLease(task.ID)
@@ -1028,12 +1032,16 @@ func (s *BoardSuite) TestPin_LeaseLadder_FlaggedRowsSuspendTheLadder() {
 // TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost pins review round
 // 2's finding 5: a heartbeat fired in the send→stamp window (after the
 // sentinel is delivered, before nudged_at commits) is NOT lost — it
-// lands as the nudge RESPONSE. The mechanism is Postgres clock
-// semantics (now() is the TRANSACTION clock; nudged_at stamps at the
-// sweep-tx start which precedes every delivery made inside it), and
-// the row-lock ordering serializes the racing UPDATE after the sweep's
-// commit — where the response arm's nudge_id predicate matches. The
-// worker answered; the wedge clock dies in the same window.
+// lands as the nudge RESPONSE. The mechanism was Postgres clock
+// semantics plus row-lock ordering (now() is the TRANSACTION clock;
+// the racing UPDATE blocked on the sweep's FOR UPDATE and re-checked
+// after its commit, where the response arm's nudge_id predicate
+// matched). #2129 tightened the same guarantee into causality: the
+// slot is committed BEFORE the sentinel is delivered
+// (deliverLadderNudges's stamp-first pass), so a response fired from
+// inside the delivery callback — mid-lag, the fastest possible shape —
+// matches the committed slot directly, lock or no lock. The worker
+// answered; the wedge clock dies in the same window.
 func (s *BoardSuite) TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost() {
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 4)
@@ -1049,10 +1057,13 @@ func (s *BoardSuite) TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost() {
 	done := make(chan hbOutcome, 1)
 	var sent int
 	var mu sync.Mutex
-	// The nudger fires the worker's response MID-DELIVERY: the sentinel
-	// is out, the row's nudge_id is still NULL (the apply loop has not
-	// run), and the heartbeat's UPDATE will block on the sweep's FOR
-	// UPDATE until the sweep commits — exactly the reviewer's window.
+	// The nudger fires the worker's response MID-DELIVERY — the sentinel
+	// is in the worker's session and the response goes out within the
+	// delivery lag (#2129: the stamp transaction has already committed
+	// by then; on the pre-#2129 code this same shape leaned on the
+	// sweep's FOR UPDATE lock to serialize the racing UPDATE after the
+	// sweep's commit — the single-DB cover production's async shapes
+	// broke).
 	hbCtx := context.Background()
 	nudger := func(_ context.Context, _ string, _ board.NudgePayload) error {
 		mu.Lock()
@@ -1079,7 +1090,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_HeartbeatInSendWindowIsNotLost() {
 		s.T().Fatalf("the racing heartbeat never completed — the send-window response was dropped")
 	}
 	s.Require().NoError(out.err)
-	s.True(out.res.Extended, "a heartbeat racing the nudge's row write lands as the RESPONSE (nudge_id committed first by the lock ordering)")
+	s.True(out.res.Extended, "a heartbeat racing the nudge's row write lands as the RESPONSE (#2129: the slot is committed before the sentinel is delivered)")
 
 	// And the episode is over: cleared slot, live claim, no wedge on the
 	// next quiet sweep (a FRESH sentinel at most — never the stale one).

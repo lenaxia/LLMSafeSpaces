@@ -252,9 +252,13 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	case from == StageInProgress && toStage == StagePendingInput:
 		// FLAG SET from live work (000050: pending_input is a flag, not a
 		// stage — the row keeps in_progress, the clock suspended by the
-		// RC1 scan's flag exclusion). Token + identity retained.
+		// RC1 scan's flag exclusion). Token + identity retained. Typed
+		// dress: every flag-set stamps wait_on='user' (migration 000060)
+		// and clears any prior wait_reason (an event-wait converting to
+		// the flag leaves its prose behind — the flag's reason is the
+		// next declaration's to state).
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', updated_at=now()
+			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
 			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from)
 		if err != nil {
 			return res, nudge{}, err
@@ -303,8 +307,9 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 
 	case from == StageInReview && toStage == StagePendingInput:
 		// FLAG SET from review (000050: flag-not-stage; row stays in_review).
+		// Typed dress: wait_on='user' (migration 000060).
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', updated_at=now()
+			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
 			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from)
 		if err != nil {
 			return res, nudge{}, err
@@ -335,6 +340,17 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if toStage == StageInProgress && cur.AssigneeSession != "" {
 			resulting, reclaimed, postNudge, err = s.exitPendingReclaim(ctx, tx, actor, cur)
 		} else {
+			// §7: a wrap-up row un-parked to backlog ABORTS the wrap-up
+			// cycle — the epic's in-flight pointer clears in the same
+			// transaction (both rearm exits converge: the pointer either
+			// survives to the reconciler's re-claim or clears to a fresh
+			// mint at the next drain).
+			if cur.Kind == TaskKindWrapup {
+				if _, err := clearWrapUpPointerTx(ctx, tx, cur.ProjectID, cur.ID, actor,
+					"wrapup:ptr_cleared:"+cur.ID, "wrapup_pointer_cleared"); err != nil {
+					return res, nudge{}, err
+				}
+			}
 			resulting, err = s.updateStageTx(ctx, tx, taskID, from, StageBacklog,
 				`claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
 				 claim_incremented_attempts=false, attempts=0, failure_count=0, last_attempt_failed=false, last_failure_at=NULL`, evidenceURL, actor)
@@ -344,8 +360,11 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// The nudge self-fail (000050): a worker that cannot complete
 		// declares failure per the lease-nudge prose. Counts as the
 		// attempt's failure; rearm is the exit. Token+identity cleared.
+		// Typed wait clears with the terminal (migration 000060: no
+		// waiting badge on a failed row).
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='failed', stage_entered_at=now(), pending_input=false, pending_origin=NULL,
+				wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL,
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 				claim_incremented_attempts=false, claim_persona=NULL,
@@ -505,18 +524,19 @@ func (s *Service) doneGuard(t *Task, evidenceURL string) error {
 	return nil
 }
 
-// doneCascade: the reverse-edge unblock + the RC4 completion check +
-// the #1832 review settle (the subject's anchored review tasks complete
-// or park with the transition), all in the →done transaction. The
-// settle's nested events ride the post-commit nudge for publication.
+// doneCascade: the reverse-edge unblock + the wrap-up-aware completion
+// seam + the #1832 review settle (the subject's anchored review tasks
+// complete or park with the transition), all in the →done transaction.
+// The settle's nested events (and a minted wrap-up's spawn, when the
+// drain minted one) ride the post-commit nudge for publication.
 func (s *Service) doneCascade(ctx context.Context, tx pgx.Tx, t *Task, evidenceURL string, n *nudge) error {
 	if _, err := unblockDependents(ctx, txQ{tx}, t.ID, true); err != nil {
 		return err
 	}
-	if _, err := epicCompletionCheck(ctx, tx, t.EpicID); err != nil {
+	if _, _, err := s.wrapUpAwareEpicCompletion(ctx, tx, t.EpicID, n); err != nil {
 		return err
 	}
-	evts, pokes, err := s.completeReviewTasks(ctx, tx, t, evidenceURL, nil)
+	evts, pokes, err := s.completeReviewTasks(ctx, tx, t, evidenceURL, nil, n)
 	if err != nil {
 		return err
 	}
@@ -531,7 +551,11 @@ func (s *Service) doneCascade(ctx context.Context, tx pgx.Tx, t *Task, evidenceU
 // route through here — a stage move off a flagged row resolves the
 // flag with the move).
 func (s *Service) updateStageTx(ctx context.Context, tx pgx.Tx, taskID, from, toStage, extra, evidenceURL string, actor Actor) (string, error) {
-	extra += `, pending_origin=NULL, pending_input=false, nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0`
+	// Typed wait: every STAGE transition is a worker-anchored advance
+	// (or the human exit) — the wait clears with the move (migration
+	// 000060's "any worker-anchored advance clears it"; the flag ops
+	// above never route through here).
+	extra += `, pending_origin=NULL, pending_input=false, wait_on=NULL, wait_reason=NULL, nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0`
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET stage=$2, stage_entered_at=now(), `+extra+`
 		WHERE id=$1 AND stage=$3`, taskID, toStage, from)
@@ -630,8 +654,8 @@ func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer s
 		UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=$4, claim_incremented_attempts=false, claim_persona=NULL,
-			pending_input=false, pending_origin=NULL,
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0
+			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
+			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0
 		WHERE id=$1 AND NOT paused`,
 		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee)
 	if err != nil {
@@ -658,9 +682,11 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 	// worker-origin park (the row kept in_progress), and the enumerated
 	// LANDING for a drift_review park on in_review — the real stage moves
 	// with the re-claim, and the transition row below records that move.
+	// The re-claim MINT also clears the typed wait (the episode rule).
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET stage='in_progress', stage_entered_at=now(), pending_input=false, pending_origin=NULL,
-			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0,
+			wait_on=NULL, wait_reason=NULL,
+			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
 			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
@@ -690,14 +716,17 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 // --- Heartbeat (nudge response) + throttle -------------------------------------------
 
 // heartbeatFutureTolerance bounds honest client-clock drift: an
-// observedProgressAt up to this far ahead of the SERVER clock is clamped
-// to the server clock (a FUTURE stamp is never stored — the C1 poison
-// direction); a stamp beyond it is a hallucinated estimate, not
-// evidence, and rejects outright (#1847 PR1: the C1 incident class).
-// PAST-skewed client stamps remain client-trusted. The tolerance
-// SURVIVES the repurposing (item 6 amendment): worker stamps are
-// RESPONSE events now, not the liveness input — but a response stamp
-// is still stored on the row, so the future direction stays clamped.
+// observedProgressAt up to this far ahead of the SERVER clock is
+// accepted (and simply ignored — the response stamp is NEVER stored
+// now), while a stamp beyond it is a hallucinated estimate, not
+// evidence, and rejects outright (#1847 PR1: the C1 incident class — a
+// stored future watermark locked a worker out of its own lease). The
+// response stamp is no longer a progress writer at all (the heartbeat
+// handler COUNTS, it never CREDITS — the v0.44.19 no-advance fix), so
+// the guard survives purely as input hygiene: a far-future stamp is
+// rejected, a near-future one tolerated. PAST-skewed client stamps were
+// always client-trusted (the comparison is server-clock vs the arrival
+// record, last_heartbeat_at).
 const heartbeatFutureTolerance = 2 * time.Minute
 
 // Heartbeat is the NUDGE-RESPONSE channel (item 6 amendment,
@@ -718,10 +747,13 @@ const heartbeatFutureTolerance = 2 * time.Minute
 //
 // A heartbeat on a NUDGED row (nudge_id set) is the response the nudge
 // prose demands ("First RESPOND (call board_heartbeat once) to confirm
-// you are active"): the lease renews, the nudge slot clears, and the
-// wedge clock is dead — the worker may then run long commands safely.
-// Requires the matching claim token; #1847 future-clamping applies to
-// the carried stamp in every shape.
+// you are active"): below the #2044 orbit cap the lease renews and the
+// nudge slot clears — the worker may then run long commands safely —
+// while the response itself never credits progress: it always counts a
+// no-advance cycle (motion evidence belongs to the observer, in the
+// reconciler). At the cap the response DECLINES (slot armed, lease
+// frozen) and the next lapse lands the wedge verdict. Requires the
+// matching claim token; #1847 rejects a far-future declared stamp.
 func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrID string, observedProgressAt time.Time) (HeartbeatResult, error) {
 	t, err := s.resolveTaskForActor(ctx, actor, pick(taskID, shortIDOrID))
 	if err != nil {
@@ -750,13 +782,32 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// design: the back-fill's failure never fails the heartbeat.
 	s.backfillAssigneeStamp(ctx, t, actor)
 	serverNow := time.Now().UTC()
-	switch {
-	case observedProgressAt.After(serverNow.Add(heartbeatFutureTolerance)):
+	// The heartbeat handler COUNTS, it never CREDITS (#2044 follow-up,
+	// the v0.44.19 prod defect: probe task 615a8cf1 ran ~40 renewal
+	// cycles over 2.5 days, no_advance_renews pinned at 0, wedged only
+	// once the responder went silent). The declared watermark is NEVER
+	// stored as progress and NEVER credited as motion: a responder that
+	// stamps wall-clock now() makes the old `$2 > stage_entered_at`
+	// predicate vacuously true, so the orbit cap could never trip for a
+	// declarer. Every response (declared OR arrival-only) is now a
+	// no-advance cycle that COUNTS against NoAdvanceHeartbeatCap; the
+	// ONLY motion resets are the observer-side ones (the reconciler
+	// renewal write zeroes the budget for movement/busy-backed
+	// renewals; the claim/persona mints reset it) — that is where real
+	// evidence lives. The response clock is last_heartbeat_at (server
+	// clock) alone; last_progress_at stays worker-anchored to the claim
+	// mint, which keeps BOTH the ladder's no-epoch-motion detector and
+	// the heartbeat-lapse arm honest for the cap's final verdict.
+	//
+	// #1847 still guards the carried stamp's SHAPE: a stamp beyond the
+	// skew tolerance ahead of the server clock is an estimate, not
+	// evidence — reject it (the stamp is no longer stored, but a
+	// hallucinated future stamp is still an input error). A stamp within
+	// the tolerance is accepted and simply ignored (nothing stores it).
+	if observedProgressAt.After(serverNow.Add(heartbeatFutureTolerance)) {
 		return HeartbeatResult{}, &GuardError{Code: GuardInput, Detail: fmt.Sprintf(
 			"observedProgressAt %s is stamped in the future (server clock %s) — future stamps are not progress evidence; send the timestamp of your LAST observed progress, never an estimate",
 			observedProgressAt.Format(time.RFC3339), serverNow.Format(time.RFC3339))}
-	case observedProgressAt.After(serverNow):
-		observedProgressAt = serverNow // clamp: a future stamp never stores — the server clock is the authority over the poison direction
 	}
 	// The response arm: ONE guarded write decides atomically whether a
 	// live nudge was answered. The nudge_id predicate makes the race
@@ -767,30 +818,97 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// session cannot call tools, so it can never answer a nudge — the
 	// wedge verdict owns corpses (the turnEvidence seam survives for
 	// the #1959c bounce re-dispatch).
+	//
+	// #2044 (the heartbeat-orbit budget), COUNT-only: EVERY response —
+	// declared or arrival-only — is a motionless cycle that increments
+	// no_advance_renews. The client-clock motion-reset is GONE (the
+	// v0.44.19 defect: it was vacuously true for a responder stamping
+	// now, so the cap never tripped for a declarer). Below cap the
+	// response still renews the lease and clears the sentinel slot
+	// (presence is alive, the budget only counts); at cap it DECLINES:
+	// the arrival is recorded (last_heartbeat_at), the cycle is
+	// counted, the sentinel stays ARMED, and the lease is NOT extended
+	// — so the next lapse proceeds to the wedge verdict instead of
+	// renewing forever. All CASE arms read the PRE-update row (SQL
+	// assignment semantics): "no_advance_renews < cap" is the count
+	// BEFORE this cycle. The write touches NO progress clock —
+	// last_progress_at stays anchored to the claim mint, so the
+	// ladder's no-epoch-motion detector still reads the epoch as
+	// motionless at the cap and the demotion lands the wedge.
+	// The R1 response-quantum rule (0073 §1 R1, v3-only — lane 2): a
+	// response that lands with no epoch advance renews for
+	// NudgeMeasureWindow, not LeaseDuration — presence is not progress,
+	// and the quantum follows the evidence class. The orbit's cost
+	// becomes cap × window (matrix row 1's compression: claim→wedge
+	// ≈30-40m, was 3h06m). The epoch-advance arm: the store-derived
+	// transition/verdict belt (advanceClockSQL's read form — a
+	// board_transitions row by the CALLER on this task newer than the
+	// mint). Structurally unreachable today (any such transition moves
+	// the row out of the response arm's claim stage — the mint is an
+	// epoch's only in-place advance writer, the #2043 re-key's own
+	// posture), but honestly derived, never hardcoded: a future
+	// in-epoch advance write class earns the full window through the
+	// belt, not through this branch's edit. v3-off and every
+	// stale-channel workspace (the F8 coverage gate) keep the full
+	// lease window — today's behavior verbatim.
+	responseLeaseSeconds := s.cfg.LeaseDuration.Seconds()
+	// Resolved ONLY for a slot-armed row (the response arm's own
+	// predicate — an advisory heartbeat never renews, so it never pays
+	// the gate consults).
+	if s.cfg.LadderV3 && t.NudgeID != "" && s.taskLadderV3Active(ctx, t) &&
+		!s.heartbeatResponseAdvanced(ctx, t, actor) {
+		responseLeaseSeconds = s.cfg.nudgeMeasureWindowOrDefault().Seconds()
+	}
 	var lease, progress time.Time
+	var postNoAdvance int
+	var renewedSlot bool
 	responded := false
 	err = s.q().QueryRow(ctx, `
-		UPDATE tasks SET last_heartbeat_at=now(),
-			last_progress_at=$2, lease_expires_at=now()+make_interval(secs=>$3::float8),
-			nudge_id=NULL, nudged_at=NULL, busy_renews=0, updated_at=now()
-		WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$4
+		UPDATE tasks SET last_heartbeat_at=now(), updated_at=now(),
+			no_advance_renews=no_advance_renews+1,
+			lease_expires_at=CASE WHEN no_advance_renews < $4
+				THEN now()+make_interval(secs=>$2::float8) ELSE lease_expires_at END,
+			nudge_id=CASE WHEN no_advance_renews < $4 THEN NULL ELSE nudge_id END,
+			nudged_at=CASE WHEN no_advance_renews < $4 THEN NULL ELSE nudged_at END,
+			busy_renews=CASE WHEN no_advance_renews < $4 THEN 0 ELSE busy_renews END
+		WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$3
 		  AND NOT pending_input AND nudge_id IS NOT NULL
-		RETURNING lease_expires_at`,
-		t.ID, observedProgressAt, s.cfg.LeaseDuration.Seconds(), actor.ClaimToken).Scan(&lease)
+		RETURNING lease_expires_at, no_advance_renews, (nudge_id IS NULL)`,
+		t.ID, responseLeaseSeconds, actor.ClaimToken,
+		s.cfg.NoAdvanceHeartbeatCap).Scan(&lease, &postNoAdvance, &renewedSlot)
 	switch {
 	case err == nil:
 		responded = true
-		progress = observedProgressAt
+		// The response moved no progress clock: the row's standing
+		// last_progress_at IS the answer (the claim mint), never an
+		// echo of the (now-ignored) declared stamp.
+		progress = derefTime(t.LastProgressAt)
+		if !renewedSlot {
+			// The declined response leaves the lease untouched —
+			// surface the row's standing expiry, not the RETURNING
+			// echo of an extension that did not happen.
+			lease = derefTime(t.LeaseExpiresAt)
+		}
 		s.writeAudit(ctx, t.ProjectID, "heartbeat", "task", t.ID, actor)
-		// S4 (design 0072): the response-channel renewal is the
-		// observation plane's STRONGEST alive signal — the worker
-		// answered the sentinel with the tool the prose demanded.
-		// Emitted after the guarded write committed (the sink projects
-		// decisions, never attempts); fail-open like every projection.
-		s.emitLease(ctx, LeaseEvent{
-			Kind: LeaseEventRenewed, TaskID: t.ID, TaskShortID: t.ShortID, ProjectID: t.ProjectID,
-			Assignee: pick(t.AssigneeSession, actor.SessionID), Source: RenewSourceHeartbeat,
-		})
+		if postNoAdvance > 0 {
+			// The motionless cycle is countable whether it renewed
+			// (below cap) or declined (at cap) — the orbit's
+			// always-on signature (#2044 R3).
+			heartbeatNoAdvanceCycles.Inc()
+		}
+		if renewedSlot {
+			// S4 (design 0072): the response-channel renewal is the
+			// observation plane's STRONGEST alive signal — the worker
+			// answered the sentinel with the tool the prose demanded.
+			// Emitted after the guarded write committed (the sink
+			// projects decisions, never attempts); fail-open like
+			// every projection. A DECLINED response emits nothing —
+			// the wedge verdict downstream carries the budget facts.
+			s.emitLease(ctx, LeaseEvent{
+				Kind: LeaseEventRenewed, TaskID: t.ID, TaskShortID: t.ShortID, ProjectID: t.ProjectID,
+				Assignee: pick(t.AssigneeSession, actor.SessionID), Source: RenewSourceHeartbeat,
+			})
+		}
 	case errors.Is(err, pgx.ErrNoRows):
 		// No live nudge (or the claim raced away): record the arrival
 		// — the advisory shape. The lease is NOT extended (the
@@ -811,9 +929,16 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 	default:
 		return HeartbeatResult{}, err
 	}
-	res := HeartbeatResult{Extended: responded, LeaseExpiresAt: lease, LastProgressAt: progress}
-	if !responded {
+	res := HeartbeatResult{Extended: renewedSlot, LeaseExpiresAt: lease, LastProgressAt: progress}
+	switch {
+	case !responded:
 		res.Reason = "no active lease nudge — periodic heartbeats do not extend the lease (no standing renewal discipline); respond when nudged"
+	case !renewedSlot:
+		// The budget decline names itself (#2044 R3 prose): the worker
+		// answered, but presence alone stopped counting.
+		res.Reason = fmt.Sprintf(
+			"%d heartbeats without advancement (cap %d) — presence-only renewal is exhausted, the lease was not extended: advance the work for real (a stage move, or progress the platform can observe — re-declaring a heartbeat stamp credits nothing) or declare failure",
+			postNoAdvance, s.cfg.NoAdvanceHeartbeatCap)
 	}
 	return res, nil
 }

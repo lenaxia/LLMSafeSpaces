@@ -7,11 +7,14 @@ import { useConfirmDialog } from "../../hooks/useConfirmDialog";
 import { orgsApi } from "../../api/orgs";
 import { ApiClientError } from "../../api/client";
 import { useAuth } from "../../providers/AuthProvider";
-import { useSessionStatus, useWorkspaceBusyCount, useSessionPendingActions, useWorkspaceHung, useIsSessionAborted } from "../../providers/SessionActivityProvider";
+import { useAnySessionBusy, useSessionStatus, useWorkspaceBusyCount, useSessionPendingActions, useWorkspaceHung, useIsSessionAborted } from "../../providers/SessionActivityProvider";
 import type { SessionDisplayStatus } from "../../providers/SessionActivityProvider";
 import { RenameWorkspaceDialog } from "../workspace/RenameWorkspaceDialog";
 import { NewWorkspaceSplitButton } from "../workspace/NewWorkspaceSplitButton";
 import { WorkspaceSettingsDrawer } from "../workspace/WorkspaceSettingsDrawer";
+import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
+import { HarnessBadge } from "../workspace/HarnessBadge";
+import { FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
 import { KebabMenu } from "../ui/KebabMenu";
 import type { KebabMenuItem } from "../ui/KebabMenu";
@@ -114,12 +117,42 @@ export function Sidebar({ onNavigate }: Props) {
     },
   });
 
+  // First-session picker wiring (bind-once, 2026-11-16): the optional
+  // harness rides the sessions/new body; the API binds it atomically
+  // with the session. ["workspaces"] is invalidated on BOTH outcomes —
+  // on success the badge replaces the picker forever; on failure the
+  // binding persisted server-side (the choice survives the retry), so
+  // the refetch keeps the sidebar honest instead of re-offering a
+  // decision the workspace has already made.
+  //
+  // D3 (harness-selection audit): onError records the server's error
+  // class (ApiClientError.body.error carries class + remediation —
+  // harness_bind_not_persisted's kubectl action, harness_immutable's
+  // current value, the 422 not-enabled set) keyed to the workspace, so
+  // an open picker renders it INLINE instead of the class-laundering
+  // "Failed to create session." alert. Rows without an open picker
+  // (the single-option silent bind) still alert — with this same
+  // honest text, never the generic one.
+  const [sessionCreateError, setSessionCreateError] = useState<{ wsId: string; message: string } | null>(null);
   const newSessionMutation = useMutation({
-    mutationFn: (wsId: string) => workspacesApi.ensureSession(wsId),
-    onSuccess: (data, wsId) => {
-      queryClient.invalidateQueries({ queryKey: ["sessions", wsId] });
-      navigate(`/chat/${wsId}/${data.sessionId}`);
+    mutationFn: ({ wsId, harness }: { wsId: string; harness?: string }) =>
+      workspacesApi.ensureSession(wsId, { harness }),
+    onMutate: () => setSessionCreateError(null),
+    onSuccess: (data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      queryClient.invalidateQueries({ queryKey: ["sessions", vars.wsId] });
+      navigate(`/chat/${vars.wsId}/${data.sessionId}`);
       onNavigate?.();
+    },
+    onError: (err: unknown, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      setSessionCreateError({
+        wsId: vars.wsId,
+        message:
+          err instanceof ApiClientError && err.body?.error
+            ? err.body.error
+            : "Failed to create session.",
+      });
     },
   });
 
@@ -246,10 +279,12 @@ export function Sidebar({ onNavigate }: Props) {
               selectedWorkspaceId={workspaceId}
               selectedSessionId={sessionId}
               activating={activateMutation.isPending && activateMutation.variables === ws.id}
-              creatingSession={newSessionMutation.isPending && newSessionMutation.variables === ws.id}
+              creatingSession={newSessionMutation.isPending && newSessionMutation.variables?.wsId === ws.id}
+              createError={sessionCreateError}
+              onConsumeCreateError={() => setSessionCreateError(null)}
               onToggle={() => handleWorkspaceClick(ws)}
               onSelectSession={(sid) => handleSessionClick(ws.id, sid)}
-              onNewSession={() => newSessionMutation.mutate(ws.id)}
+              onNewSession={(harness) => newSessionMutation.mutate({ wsId: ws.id, harness })}
               isRenaming={renamingWs === ws.id}
               onRenameClick={() => setRenamingWs(ws.id)}
               onRenameCancel={() => setRenamingWs(null)}
@@ -351,9 +386,19 @@ interface WorkspaceGroupProps {
   selectedSessionId?: string;
   activating: boolean;
   creatingSession: boolean;
+  /** D3: the latest session-create/bind failure (wsId-keyed) — an
+   * open picker renders it inline; a picker-less path (single-option
+   * silent bind) alerts it. Null while no failure is outstanding. */
+  createError?: { wsId: string; message: string } | null;
+  /** Consumes that failure (review r1 F2): called when the picker
+   * closes, so a canceled failure never re-alerts and a later reopen
+   * starts clean. */
+  onConsumeCreateError?: () => void;
   onToggle: () => void;
   onSelectSession: (sessionId: string) => void;
-  onNewSession: () => void;
+  /** Harness rides along only when the workspace is unbound (the
+   * first-session picker's one-time decision; bind-once, 2026-11-16). */
+  onNewSession: (harness?: string) => void;
   isRenaming: boolean;
   onRenameClick: () => void;
   onRenameCancel: () => void;
@@ -379,6 +424,8 @@ function WorkspaceGroup({
   selectedSessionId,
   activating,
   creatingSession,
+  createError,
+  onConsumeCreateError,
   onToggle,
   onSelectSession,
   onNewSession,
@@ -406,8 +453,65 @@ function WorkspaceGroup({
   const busyCount = useWorkspaceBusyCount(workspace.id);
   const hung = useWorkspaceHung(workspace.id);
 
+  // Bind-once harness state (owner ruling 2026-11-16): an unbound
+  // workspace has never had a session (the API binds BEFORE creating
+  // one), so "first session on an unbound workspace" is exactly
+  // "session creation while unbound". The offer list degrades to
+  // opencode-only when the listing predates harnessOptions.
+  const harnessUnbound = !workspace.harness;
+  const harnessOptions =
+    workspace.harnessOptions && workspace.harnessOptions.length > 0
+      ? workspace.harnessOptions
+      : FALLBACK_HARNESS_OPTIONS;
+
   const [showSettings, setShowSettings] = useState(false);
   const [showRefreshConfirm, setShowRefreshConfirm] = useState(false);
+  const [showHarnessPicker, setShowHarnessPicker] = useState(false);
+
+  // D3: the picker STAYS OPEN through submit — on failure the server's
+  // error class renders inline (the error prop) and the choice is
+  // preserved for retry; on success the settled effect below closes it
+  // (the route navigation usually unmounts this row first).
+  const wsCreateError = createError?.wsId === workspace.id ? createError.message : null;
+  const submittedHarnessRef = useRef(false);
+  useEffect(() => {
+    if (submittedHarnessRef.current && !creatingSession && !wsCreateError) {
+      submittedHarnessRef.current = false;
+      setShowHarnessPicker(false);
+    }
+  }, [creatingSession, wsCreateError]);
+
+  // D3 alert fallback: failures on picker-less paths (the single-option
+  // silent bind, the empty-state CTA) have no inline surface — alert
+  // them with the honest class text. Keyed by error-object identity so
+  // a re-render never re-alerts; each failure gets a fresh object. An
+  // error the OPEN dialog renders inline is marked surfaced here, so
+  // closing the dialog after reading it never re-alerts the same
+  // failure (review r1 F2).
+  const alertedCreateErrorRef = useRef<{ wsId: string; message: string } | null>(null);
+  useEffect(() => {
+    if (!createError || createError.wsId !== workspace.id) return;
+    if (showHarnessPicker) {
+      alertedCreateErrorRef.current = createError;
+      return;
+    }
+    if (alertedCreateErrorRef.current === createError) return;
+    alertedCreateErrorRef.current = createError;
+    try { window.alert(createError.message); } catch { /* blocked */ }
+  }, [createError, showHarnessPicker, workspace.id]);
+
+  const handleNewSession = () => {
+    if (harnessUnbound) {
+      // One enabled harness: no decision to make — bind silently, no modal.
+      if (harnessOptions.length <= 1) {
+        onNewSession(harnessOptions[0]);
+        return;
+      }
+      setShowHarnessPicker(true);
+      return;
+    }
+    onNewSession();
+  };
 
   const versionFooter: string[] = [
     ...(workspace.agentVersion ? [`opencode v${workspace.agentVersion}`] : []),
@@ -469,9 +573,24 @@ function WorkspaceGroup({
               )}
             />
             <span className="flex-1 truncate">{workspace.name}</span>
+            {workspace.harness && <HarnessBadge harness={workspace.harness} className="ml-1" />}
             {activating && <Spinner size="sm" />}
             {!activating && workspace.phase && !isActive && !isSuspended && (
-              <span className="text-xs text-muted-foreground">{workspace.phase}</span>
+              workspace.bindBlocked ? (
+                // #2092: binds on this unbound workspace are failing to
+                // persist (cluster CRD predates the harness field) — the
+                // honest state is the operator-actionable hint, never an
+                // unbounded "Creating" that reads as progress.
+                <span
+                  className="text-xs text-amber-600 dark:text-amber-400"
+                  title="blocked on cluster CRD — operator action required: harness bind attempts are failing to persist because the cluster's Workspace CRD predates the harness field (an operator must apply the chart CRD — helm upgrade never touches crds/); the bind did not land — the workspace remains unbound, so re-submit the harness choice after the CRD lands and it will bind."
+                  data-testid="bind-blocked-hint"
+                >
+                  blocked on cluster CRD — operator action required
+                </span>
+              ) : (
+                <span className="text-xs text-muted-foreground">{workspace.phase}</span>
+              )
             )}
             {!expanded && busyCount > 0 && !hung && (
               <BusyIndicator size="sm" />
@@ -495,9 +614,12 @@ function WorkspaceGroup({
               <Play className="h-3 w-3" />
             </button>
           )}
-          {isActive && (
+          {/* Unbound workspaces are parked in Creating (no pod until the
+           * bind), so the first-session trigger must render for them
+           * too — it IS the bind's entrance. */}
+          {(isActive || harnessUnbound) && (
             <button
-              onClick={onNewSession}
+              onClick={handleNewSession}
               disabled={creatingSession}
               className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 transition-opacity"
               aria-label="New chat"
@@ -517,9 +639,10 @@ function WorkspaceGroup({
           workspaceId={workspace.id}
           selectedSessionId={selectedSessionId}
           onSelectSession={onSelectSession}
-          onNewSession={onNewSession}
+          onNewSession={handleNewSession}
           creatingSession={creatingSession}
           isSuspended={isSuspended || isResuming}
+          harnessUnbound={harnessUnbound}
           onRenameSession={onRenameSession}
           onArchiveSession={onArchiveSession}
           onDeleteSession={onDeleteSession}
@@ -533,6 +656,34 @@ function WorkspaceGroup({
         workspace={workspace}
         open={showSettings}
         onOpenChange={setShowSettings}
+      />
+      {/* The first-session picker: opened only by handleNewSession on
+       * an unbound multi-option workspace; the submit rides the
+       * sessions/new call (atomic bind + create). Cancel creates
+       * nothing — the workspace stays unbound and the next attempt
+       * re-offers the same one-time decision. */}
+      <HarnessPickerDialog
+        open={showHarnessPicker}
+        onOpenChange={(open) => {
+          setShowHarnessPicker(open);
+          // Consume the ws-keyed failure with the dialog that carried
+          // it (review r1 F2): a canceled failure must not re-alert
+          // when the dialog closes, and a later reopen must not
+          // inherit the previous attempt's inline error.
+          if (!open) onConsumeCreateError?.();
+        }}
+        workspaceName={workspace.name}
+        options={harnessOptions}
+        submitting={creatingSession}
+        error={wsCreateError}
+        onSubmit={(harness) => {
+          // D3: do NOT close here — the dialog stays open through the
+          // flight; failure renders the class inline (error prop above)
+          // and preserves the choice for retry, success settles it via
+          // the effect (or the route navigation unmounting the row).
+          submittedHarnessRef.current = true;
+          onNewSession(harness);
+        }}
       />
       <ConfirmDialog
         open={showRefreshConfirm}
@@ -553,6 +704,10 @@ function WorkspaceGroup({
 interface SessionListProps {
   workspaceId: string;
   selectedSessionId?: string;
+  /** Unbound-workspace hint context (bind-once, 2026-11-16): an
+   * unbound workspace with zero sessions renders the "choose a
+   * harness" hint under the empty state. */
+  harnessUnbound?: boolean;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   creatingSession: boolean;
@@ -569,9 +724,10 @@ interface SessionListProps {
 function WorkspaceSessionList({
   workspaceId,
   selectedSessionId,
+  harnessUnbound,
   onSelectSession,
-  onNewSession: _onNewSession,
-  creatingSession: _creatingSession,
+  onNewSession,
+  creatingSession,
   isSuspended,
   onRenameSession,
   onArchiveSession,
@@ -855,7 +1011,33 @@ function WorkspaceSessionList({
       )}
 
       {!isLoading && (!mergedSessions || mergedSessions.length === 0) && (
-        <div className="px-2 py-1 text-xs text-muted-foreground">No sessions yet</div>
+        <div className="px-2 py-1">
+          <div className="text-xs text-muted-foreground">No sessions yet</div>
+          {harnessUnbound && (
+            <div
+              className="mt-0.5 text-xs text-muted-foreground/80"
+              data-testid="harness-unbound-hint"
+            >
+              Choose a harness when starting your first session
+            </div>
+          )}
+          {/* D5 (harness-selection audit): the intended empty-state CTA —
+           * the previously dead onNewSession/creatingSession props now
+           * drive a real button (unbound: the bind's entrance; bound: a
+           * plain new session; suspended: hidden — a suspended workspace
+           * cannot create sessions). */}
+          {!isSuspended && (
+            <button
+              type="button"
+              onClick={onNewSession}
+              disabled={creatingSession}
+              className="mt-1 rounded border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent/50 disabled:opacity-50"
+              data-testid="empty-state-new-session"
+            >
+              {creatingSession ? "Creating…" : harnessUnbound ? "Choose harness & start" : "Start a session"}
+            </button>
+          )}
+        </div>
       )}
 
       {mergedSessions && mergedSessions.length > 0 && (
@@ -1301,6 +1483,11 @@ function WorkersGroup({
   contextBySessionId,
   pendingIndicatorIds,
 }: WorkersGroupProps) {
+  // Aggregate activity for the group header: the spinner lights iff at
+  // least one worker row is busy (useAnySessionBusy — an aggregation
+  // over the SAME session-activity busy map the rows read, not a
+  // second source of truth).
+  const anyWorkerBusy = useAnySessionBusy(nodes.map((n) => n.session.id));
   return (
     <>
       <div className="group flex items-center rounded-md transition-colors hover:bg-accent/50" data-testid="workers-group">
@@ -1317,6 +1504,11 @@ function WorkersGroup({
           )}
           <Bot className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
           <span className="flex-1 truncate text-muted-foreground/80">Workers</span>
+          {anyWorkerBusy && (
+            <span className="workers-activity flex-shrink-0" data-testid="workers-group-spinner">
+              <BusyIndicator size="sm" />
+            </span>
+          )}
           <span className="flex-shrink-0 text-xs text-muted-foreground/60">{nodes.length}</span>
         </button>
       </div>

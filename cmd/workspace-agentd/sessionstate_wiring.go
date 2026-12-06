@@ -83,7 +83,10 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 		default:
 			status = abiv1.SessionStatus_SESSION_STATUS_IDLE
 		}
-		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || registrySaysBusy(registry[s.ID])}
+		// The live-turn verdict reads the lane-6 table
+		// (session_status_vocab.go) — the ONE raw-status vocabulary the
+		// statusz floor and MCP busy judge by (D9).
+		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || sessionStatusSaysBusy(registry[s.ID])}
 	}
 	d := &opencode.Dialect{}
 	questions, qerr := fetchList(ctx, r.client, "/question", d.ParseQuestionListItem)
@@ -107,6 +110,68 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 		}
 	}
 	return out, nil
+}
+
+// SessionEventCounts is the sessionstate PresenceRederiver (design 0073
+// §3.4, lane 1): the DURABLE harness event table's own counts for one
+// session — TOOL-part events (the #2130 reaction class: every persisted
+// tool call rides a typed part in its message) and assistant messages
+// (the turn-boundary proxy: one completed assistant message per turn).
+// The boot re-derivation anchors reaction_seq/turn_seq on these counts
+// so ordinals stay valid across agentd restarts — never a process
+// counter.
+//
+// Bounded by the CountMessages discipline (500/page × 40 pages); a
+// page-budget exhaustion is an UNPROVEN count (error) — the caller
+// keeps the row in the boot rule's unknown window, never a floor. Item
+// decode is lenient (unknown part shapes count as non-tool — the
+// count's failure direction is false-low, which suppresses reaction to
+// the heartbeat floor: the safe direction, §5).
+func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
+	cursor := ""
+	for page := 0; page < messageEvidencePageBudget; page++ {
+		path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(messageEvidencePageSize)
+		if cursor != "" {
+			path += "&before=" + url.QueryEscape(cursor)
+		}
+		resp, err := r.client.doRequest(ctx, path)
+		if err != nil {
+			return 0, 0, fmt.Errorf("presence recount GET %s: %w", path, err)
+		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			return 0, 0, fmt.Errorf("presence recount GET %s: status %d", path, resp.StatusCode)
+		}
+		var msgs []struct {
+			Info struct {
+				Role string `json:"role"`
+			} `json:"info"`
+			Parts []struct {
+				Type string `json:"type"`
+			} `json:"parts"`
+		}
+		decodeErr := decodeStrict(io.LimitReader(resp.Body, 8<<20), &msgs)
+		next := resp.Header.Get("X-Next-Cursor")
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return 0, 0, fmt.Errorf("presence recount GET %s: decode: %w", path, decodeErr)
+		}
+		for _, m := range msgs {
+			if m.Info.Role == "assistant" {
+				assistantMessages++
+			}
+			for _, p := range m.Parts {
+				if p.Type == "tool" {
+					toolParts++
+				}
+			}
+		}
+		if next == "" {
+			return toolParts, assistantMessages, nil
+		}
+		cursor = next
+	}
+	return 0, 0, fmt.Errorf("presence recount page budget exhausted for session %s — count unproven", sessionID)
 }
 
 // fetchList GETs a JSON-array endpoint and maps each entry through parse.
@@ -291,6 +356,31 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		// #1817/#1821 piece 1: contract frames leave keyed by the
 		// phrase (harness id additive) — the frontend fold's join.
 		IDTranslator: emissionIDTranslator,
+		// #2061/#2064 story 1: the board turn-end probe seam — the
+		// emitter answers claim-holder + advance at the harness's own
+		// settle fold (applyHarnessEventLocked). Nil would mean the
+		// feature is unwired (degraded); this wiring IS the opencode
+		// leg's probe backend (board_turn_ledger.go).
+		BoardTurnEndProbe: boardTurnEmitterInst().facts,
+		// #2100 transport v2: ungated emission (the flag's kill-switch
+		// is LLMSAFESPACES_BOARD_PRESENCEV2, the same env the engine
+		// half reads; default ON — the class-kill is the fix).
+		BoardTurnEndUngated: boardTransportV2Enabled(),
+		// #2127: the deny bound's worker scope — BOARD WORKERS ONLY (the
+		// spawner-minted registry; user chats keep their asks for the
+		// human for as long as the human takes). The bound itself
+		// resolves once at the authority construction entry (#2191 —
+		// sessionstate.New, the single site both harness legs consume;
+		// env LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND, default 10m).
+		BoardWorkers: boardWorkerSessions.isWorker,
+		// Design 0073 lane 1 (§3): the ground-truth presence publisher —
+		// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER, default ON since §11
+		// lane 4 (env=false is the kill-switch). The sink injection is
+		// the flag's ONLY construction effect: a nil sink (flag off /
+		// deps unresolvable) leaves the authority, the fold, and every
+		// existing surface byte-identical — the loop never starts and no
+		// publication exists anywhere (pinned).
+		PresenceSink: newBoardPresenceSinkForAuthority(),
 	}
 	a, err := sessionstate.New(cfg)
 	if err != nil {
@@ -508,7 +598,12 @@ func (o opencodeAdmitter) post(ctx context.Context, path string, payload any, ou
 	return nil
 }
 
-func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+// Admit is the V1 prompt POST. since (the row's ledger stamp) is
+// unused here: the pinned opencode's keyed upsert (messageID) IS the
+// idempotence — the pi seam is the windowed-text-scan dialect this
+// parameter exists for (ledger.go's Admitter contract).
+func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
+	_ = since
 	if text == "" {
 		return "", fmt.Errorf("admit: empty text")
 	}
@@ -610,17 +705,19 @@ func newSessionInterrupter(password string) sessionInterrupter {
 func isQuestionID(id string) bool   { return strings.HasPrefix(id, "que_") }
 func isPermissionID(id string) bool { return strings.HasPrefix(id, "per_") }
 
-// opencodeActor implements sessionstate.Actor: the five frozen-union verbs
+// opencodeActor implements sessionstate.Actor: the frozen-union verbs
 // against the pod's opencode (localhost :4096, §D1 Basic credential — the
 // admitter's transport discipline). Route selection is measured fact, not
-// assumption: the three regression-pinned routes (V1 abort, V2 model, V1
-// question/permission reply) are declared unconditionally; the two
-// unpinned V2 routes (switchAgent, compact) are boot-probed — the
-// 1.18.10 V2-interrupt removal is the precedent for never trusting route
-// presence across pinned versions.
+// assumption: the regression-pinned routes (V1 abort, V2 model, V1
+// question/permission reply, the #1372 sessions verbs, and — #2145 — V1
+// summarize for compact) are declared unconditionally; the one unpinned
+// V2 route (switchAgent) is boot-probed — the 1.18.10 V2-interrupt
+// removal is the precedent for never trusting route presence across
+// pinned versions.
 
-// opencodeActionSurface probes the two unpinned routes and returns the
-// actor plus the capability declaration the boot report carries.
+// opencodeActionSurface probes the unpinned switchAgent route and
+// returns the actor plus the capability declaration the boot report
+// carries.
 func opencodeActionSurface(client *OpenCodeClient, password string) (sessionstate.Actor, []abiv1.ActionType) {
 	actions := []abiv1.ActionType{
 		abiv1.ActionType_ACTION_TYPE_INTERRUPT,
@@ -636,27 +733,37 @@ func opencodeActionSurface(client *OpenCodeClient, password string) (sessionstat
 		abiv1.ActionType_ACTION_TYPE_SEND,
 		abiv1.ActionType_ACTION_TYPE_DELETE_SESSION,
 		abiv1.ActionType_ACTION_TYPE_RENAME_SESSION,
+		// #2145: compact rides the V1 summarize route (compactSession in
+		// compact.go — the MCP compact tool's production route), NOT the
+		// V2 /api/session/:id/compact endpoint (absent — 503 — on pinned
+		// 1.18.15, which is why the old probe left the verb undeclared
+		// and the frontend /compact action returned unimplemented).
+		// Declared unconditionally: same V1-route confidence class as
+		// the sessions verbs above.
+		abiv1.ActionType_ACTION_TYPE_COMPACT,
 	}
-	switchAgent, agentKey, compact := probeActionRoutes(client)
+	switchAgent, agentKey := probeActionRoutes(client)
 	if switchAgent {
 		actions = append(actions, abiv1.ActionType_ACTION_TYPE_SWITCH_AGENT)
-	}
-	if compact {
-		actions = append(actions, abiv1.ActionType_ACTION_TYPE_COMPACT)
 	}
 	return opencodeActor{password: password, agentKey: agentKey}, actions
 }
 
 // probeActionRoutes measures whether the pinned opencode serves the
-// switchAgent and compact V2 routes. Discrimination (the established
+// switchAgent V2 route. Discrimination (the established
 // probeCapabilities discipline): route present → typed 400 (missing-key
 // validation error, JSON); route absent → catch-all 204 / non-JSON 404.
 // The switchAgent probe also learns the body's required key name (the
 // same missing-key pointer that revealed the model id/modelID split).
-func probeActionRoutes(client *OpenCodeClient) (switchAgent bool, agentKey string, compact bool) {
+//
+// #2145: compact no longer rides the probe — the compact verb executes
+// through compactSession (the V1 summarize route), so its declaration is
+// unconditional (opencodeActionSurface), the same confidence class as
+// the other V1-route verbs. Only switchAgent (a V2 route) stays probed.
+func probeActionRoutes(client *OpenCodeClient) (switchAgent bool, agentKey string) {
 	agentKey = "agentID" // pinned floor default; a positive probe overrides
 	if client == nil {
-		return false, agentKey, false
+		return false, agentKey
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -667,10 +774,7 @@ func probeActionRoutes(client *OpenCodeClient) (switchAgent bool, agentKey strin
 			agentKey = string(m[1])
 		}
 	}
-	if code, _ := postHarnessRaw(ctx, client.password, "/api/session/"+probeSID+"/compact", map[string]any{}); code == 400 {
-		compact = true
-	}
-	return switchAgent, agentKey, compact
+	return switchAgent, agentKey
 }
 
 var missingAgentKeyRe = regexp.MustCompile(`Missing key \[\\"?([a-zA-Z]+)\\"?\]`)
@@ -826,8 +930,22 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_AnswerQuestion{AnswerQuestion: &abiv1.AnswerInputResult{InputId: ans.GetInputId()}}}, nil
 
 	case *abiv1.ActionRequest_Compact:
-		if _, err := o.post(ctx, "/api/session/"+sessionID+"/compact", map[string]any{}, nil); err != nil {
-			return nil, err
+		// #2145: ONE mechanism — compactSession (compact.go), the V1
+		// summarize route the MCP compact tool rides. The old arm posted
+		// the V2 /api/session/{id}/compact route, which the pinned
+		// opencode does not serve (absent — 503 — on 1.18.15): the boot
+		// probe therefore never declared action.compact and the typed
+		// action surfaced unimplemented while the MCP tool kept working
+		// on this very route. Empty model = the session's current model
+		// (compactSession's natural default). The action's HTTP surface
+		// is the ABI's frozen empty CompactResult; the observable
+		// compaction is the summarize write + the compaction events the
+		// harness emits on the stream.
+		if _, err := compactSession(ctx, seamClientWithPassword(o.password), sessionID, ""); err != nil {
+			if isSessionNotFoundErr(err) {
+				return nil, connect.NewError(connect.CodeNotFound, err)
+			}
+			return nil, connect.NewError(connect.CodeInternal, err)
 		}
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Compact{Compact: &abiv1.CompactResult{}}}, nil
 

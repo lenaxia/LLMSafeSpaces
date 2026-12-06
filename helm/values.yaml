@@ -442,6 +442,39 @@ controller:
     binarySHA256Amd64: ""
     binarySHA256Arm64: ""
 
+  # Second harness (design 0053 §5.4: "a second agent is a different
+  # image at the same mount point, not a redesign"): the pi overlay —
+  # digest-pinned image volume mounted read-only at /pi on the workspace
+  # container. The artifact is a directory TREE (binary + runtime
+  # assets + offline model data), trusted hash-the-binary +
+  # digest-the-tree (ruling in runtimes/pi/Dockerfile): the binary at
+  # /pi/pi carries the per-arch sha256 pins the supervisor verifies at
+  # boot (exit 85/86 → PiVerified condition + critical alert — disjoint
+  # from agentd's 81/82 and opencode's 83/84); every other tree member
+  # is non-executable data covered by the image digest. SEPARATE pin
+  # from agentd/opencode by design (independent rollback + cadence; pi
+  # releases ~2×/week upstream).
+  #
+  # MANDATORY from day one — unlike agentd/opencode there was never a
+  # baked-in mode to fall back to (pi never shipped in runtimes/base):
+  # empty fails the Helm render here and controller startup
+  # (ValidatePiDelivery) with the same operator hint.
+  #
+  # RENOVATE-FRIENDLY PIN (the normal form): set ONLY the image:
+  #
+  #   image: ghcr.io/lenaxia/llmsafespaces/pi:1.5.2@sha256:<manifest-digest>
+  #
+  # The per-arch BINARY sha256s are stamped onto the image index as OCI
+  # annotations (dev.llmsafespaces/pi.sha256-{amd64,arm64}) by CI and
+  # resolved by the controller at startup (cached in the
+  # llmsafespaces-pi-pins ConfigMap for registry outages) — they can
+  # never desync from the digest. binarySHA256* are optional per-image
+  # overrides (break-glass): set BOTH or NEITHER.
+  piDelivery:
+    image: ""
+    binarySHA256Amd64: ""
+    binarySHA256Arm64: ""
+
   # Design 0051 (agentd uid separation): split agentd into a native
   # sidecar container (uid 2000/gid 1000, policy half: muxes, watchdog,
   # SSE tracking, relay injector, credential boot phase) plus a same-uid
@@ -1913,6 +1946,41 @@ relayOnlyKeyDelivery:
     maxRespBytes: 52428800
     # Informer resync for the Secret watch.
     informerResync: "5m"
+    # Aged-arg v3 restructure recent window (#1949/#2141): the last N
+    # tool calls (any tool) stay in verbatim tool-call form so the
+    # model's context always holds fresh real-tool_calls emission
+    # examples; older calls render as lossless markdown bullets.
+    # Default 2 — #2141 proved window 0 starves glm-5.3 of every real
+    # tool_calls example and the model pattern-continues the bullet
+    # format as FABRICATED text (fake transcripts, finish=stop, loop
+    # exit, session stall — 82 fabricated turns fleet-wide on
+    # 2026-12-03 alone). ENV-DRIFT INCIDENT (#2141): production carried
+    # an out-of-band kubectl-set BYO_AGED_ARG_RECENT_TOOL_CALLS=0
+    # (kill-switch era) that survived 158 helm revisions because the
+    # chart never owned the name — env lists merge BY NAME, so unowned
+    # live entries persist through every apply. Chart ownership repairs
+    # THAT drift (an apply that adds or changes the entry overwrites
+    # the live value) and routes every intended change through review —
+    # but steady-state applies do NOT repair fresh out-of-band drift:
+    # once the deployed and new manifests agree, the entry's patch is
+    # empty and a new kubectl-set 0 persists (the same mechanism). The
+    # standing guard is the drift DETECTOR: the router exports its
+    # boot-resolved window (llm_relay_byo_aged_arg_recent_window) and
+    # the LlmRelayAgedArgWindowPoisoned alert fires on 0. -1 = kill
+    # switch (BYO_AGED_ARG_RECENT_TOOL_CALLS=-1 disables the
+    # restructure); 0 = restructure-everything (the #2141 poison shape
+    # — explicit operator choice only, never a default).
+    agedArgRecentToolCalls: 2
+    # #2141 v4: render voice (user|legacy|sentinel), rendered head caps
+    # in chars (-1 uncapped), fabrication scrub. See agedarg.go's v4
+    # header for the fleet evidence (window 2 live: 20 sessions / 58
+    # fabricated parts in 19h across 5 workspaces — bullet mass +
+    # context scale + self-authored exemplars, not just exemplar
+    # starvation).
+    agedArgRenderVoice: user
+    agedArgResultHeadChars: 480
+    agedArgArgsHeadChars: 640
+    agedArgScrubFabricated: true
     resources: {}
   # US-72.4 (design 0058 §4.5): the API-side batch builder rides the
   # same flag (an env on the api deployment). api.enabled=false is the
@@ -1937,6 +2005,78 @@ board:
   # pinned (15m burned live workers mid-verification on long tool
   # calls; heartbeats remain evidence-gated, #1685).
   leaseSeconds: 2700
+  # #2043 two-clock split: how stale (seconds) the worker-anchored
+  # progress clock (tasks.last_progress_at — claim mints and heartbeat
+  # responses are its only writers) may get on a lease-due row before
+  # the heartbeat-lapse arm fires: observation renewal evidence
+  # (movement/busy/post-nudge reaction) is overridden and the row takes
+  # the quiet arms (nudge → heartbeat-or-wedge). Default 90m = 2 lease
+  # windows (one nudge measurement + one response grace). Nil progress
+  # lapses immediately; any worker progress write resets the arm.
+  heartbeatLapseSeconds: 5400
+  # #2044 heartbeat-orbit budget: K consecutive heartbeat responses
+  # whose declared progress watermark never crossed the claim mint
+  # (last_progress_at > stage_entered_at) before presence-only renewal
+  # is exhausted — the K+1th motionless response declines (sentinel
+  # kept armed, lease not extended) and the next lapse demotes every
+  # renewal arm for that lapse, landing the existing wedge verdict.
+  # Motion (a fresh declared watermark past the mint), any non-
+  # heartbeat renewal, and every claim mint reset the count. Reviewer
+  # persona rows are structurally exempt (no sentinel ever arms on
+  # in_review). Default 3 ≈ 2¼ h of presence-only orbiting on the 45 m
+  # lease — the same epoch-scale bound as the busy cap.
+  noAdvanceHeartbeatCap: 3
+  # #2100: the nudge rung's measurement window in seconds — the
+  # challenge's cost (park→nudge→verdict latency), DECOUPLED from
+  # leaseSeconds (the 45→20m lease retune stays a separately-gated
+  # follow-up phase; do not couple them). Loader floor 300. Default
+  # 600 = 10m, >=3x the worst observed legitimate response latency.
+  nudgeMeasureWindowSeconds: 600
+  # #2124: the dead-claim grace bound in seconds — past a claim's
+  # mint-anchored window (stage_entered_at + leaseSeconds + this), a
+  # provably-dead claimant (session record gone) becomes
+  # escape-deposable however far the nudge wake-loop re-extended the
+  # lease, and the spawn-death scan may mint its failed-fire event
+  # (the bound doubles as the scan's minimum row age — index lag and
+  # spawn latency never fire). Loader default 300; the engine clamps
+  # <=0 to 5m.
+  deadClaimGraceSeconds: 300
+  # #2128 fresh-due-mark guard: the observation plane's trailing-frame
+  # lag bound in MILLISECONDS. A lease-due, sentinel-less row whose
+  # due-mark stamp (lease_expires_at=now() at the mark) is younger than
+  # this may not renew on movement/busy observation evidence — inside
+  # the window that evidence can be the parking turn's own trailing
+  # frames (probe B on v0.44.20: park 05:23:13.2 → due-mark 05:23:13.5
+  # → sweep renewed 05:23:13.887, +45m, no nudge), so the row takes the
+  # quiet arms and the park's nudge lands within one measure window
+  # instead of a full lease later. Default 1000 (the measured ~1s
+  # observation lag). <=0 disables the guard (pre-#2128 behavior, the
+  # rollback lever). Sub-second on purpose — the seam is sub-second.
+  dueMarkObservationLagMs: 1000
+  # #2100 store-native evidence transport — the ENGINE half's switch:
+  # false makes the API derive no advance store-side (the emitter's
+  # declared flag is trusted verbatim). The AGENTD half (ungated
+  # emission) reads the same LLMSAFESPACES_BOARD_PRESENCEV2 env
+  # directly; its pod-spec injection from this chart is a sequenced
+  # follow-up — until it lands, flipping this value flips the engine
+  # half only (a mixed state that nudges every turn: safe-direction,
+  # loud, not a recommended steady state). Default true — the
+  # class-kill IS the fix.
+  presenceV2: true
+  # Design 0073 (lease ladder v3, §11 lane 2): the board engine's
+  # presence consult — the v3 decision rungs (store-native ordinal
+  # wedge, R4 deferrals, the R1 response-quantum rule, the #2044 strike
+  # widening, the store-native due-mark leg). Default TRUE since §11
+  # lane 4's flag flip — the staged default-on rollout: the pinned flip
+  # order held in the landings (publisher PR #2146 first, engine
+  # consult PR #2158 second, demotions last), and per-workspace the
+  # consult is additionally conditioned on that workspace's presence
+  # channel being observed fresh (the F8 coverage gate), so a workspace
+  # whose publisher (LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER — also
+  # default-on since lane 4) has not started takes the v2 graph
+  # verbatim — the flip can never re-create the 2026-10-29 mid-tool
+  # false-wedge. false is the kill-switch restoring the v2 graph.
+  ladderV3: true
   # 429 cooldown in seconds, applied to BOTH the task and the project's
   # worker slots (new claims into a throttled project pause).
   throttleBackoffSeconds: 300

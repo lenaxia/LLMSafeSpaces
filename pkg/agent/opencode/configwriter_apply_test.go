@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
 // US-65.1 abstraction: AgentConfigWriter.Apply seam on the opencode
@@ -55,9 +56,8 @@ func TestApply_ProvidersOnly_RendersProviderMap(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	formatted := []byte(`{"$schema":"https://opencode.ai/config.json","provider":{"openai":{"options":{"apiKey":"sk-test"}}}}`)
 	restart, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: formatted},
+		Providers: &agent.AgentProvidersChange{Providers: []agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}},
 	})
 	require.NoError(t, err)
 	assert.True(t, restart)
@@ -206,9 +206,8 @@ func TestApply_PartialUpdate_PreservesUnchangedSources(t *testing.T) {
 	w := newTestWriter(t, path)
 
 	// Apply providers.
-	formatted := []byte(`{"provider":{"openai":{"options":{"apiKey":"sk-test"}}}}`)
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: formatted},
+		Providers: &agent.AgentProvidersChange{Providers: []agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}},
 	})
 	require.NoError(t, err)
 
@@ -244,7 +243,7 @@ func TestApply_ProvidersClear_DropsProviderMap(t *testing.T) {
 
 	_, err := w.Apply(agent.AgentConfigInput{
 		Providers: &agent.AgentProvidersChange{
-			Formatted: []byte(`{"provider":{"openai":{"options":{"apiKey":"sk-test"}}}}`),
+			Providers: []agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}},
 		},
 	})
 	require.NoError(t, err)
@@ -273,7 +272,7 @@ func TestApply_ConcurrentCallsSerialize(t *testing.T) {
 		for i := 0; i < 20; i++ {
 			_, _ = w.Apply(agent.AgentConfigInput{
 				Providers: &agent.AgentProvidersChange{
-					Formatted: []byte(`{"provider":{"p` + string(rune('A'+i)) + `":{"options":{"apiKey":"k"}}}}`),
+					Providers: []agent.ProviderEntry{{ID: "p" + string(rune('A'+i)), APIKey: "k"}},
 				},
 			})
 		}
@@ -328,7 +327,7 @@ func TestApply_AtomicAcrossSources(t *testing.T) {
 			// odd goroutine.
 			if n%2 == 0 {
 				in.Providers = &agent.AgentProvidersChange{
-					Formatted: []byte(`{"provider":{"p` + string(rune('A'+n%26)) + `":{"options":{"apiKey":"k"}}}}`),
+					Providers: []agent.ProviderEntry{{ID: "p" + string(rune('A'+n%26)), APIKey: "k"}},
 				}
 			} else {
 				in.Relay = &agent.RelayState{
@@ -384,7 +383,7 @@ func TestApply_AtomicWrite(t *testing.T) {
 
 	_, err := w.Apply(agent.AgentConfigInput{
 		Providers: &agent.AgentProvidersChange{
-			Formatted: []byte(`{"provider":{"openai":{"options":{"apiKey":"sk-test"}}}}`),
+			Providers: []agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}},
 		},
 	})
 	require.NoError(t, err)
@@ -408,7 +407,7 @@ func TestApply_ExistingSettersStillWork(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
-	require.NoError(t, w.SetProviders([]byte(`{"provider":{"openai":{"options":{"apiKey":"sk-test"}}}}`)))
+	require.NoError(t, w.SetProviders([]agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}}))
 	w.SetModel("openai/gpt-4o")
 	require.NoError(t, w.Rebuild())
 
@@ -433,35 +432,12 @@ func TestApply_ExistingSettersStillWork(t *testing.T) {
 
 // --- Apply error paths (review follow-up on PR #713) -----------------------
 //
-// The reviewer flagged two unit-level error paths as missing:
-//   - malformed provider JSON → setProvidersLocked failure
-//   - write failure → rebuildLocked failure
-//
-// Both are simple error-propagation paths but pinning them guards
-// against a future regression that silently swallows the error.
-
-func TestApply_MalformedProviderJSON_ReturnsErrorNoRestart(t *testing.T) {
-	// setProvidersLocked unmarshals the formatted bytes; malformed JSON
-	// must surface as a wrapped error and restartRequired must be
-	// false (Apply failed, no restart should fire).
-	dir := t.TempDir()
-	path := filepath.Join(dir, "agent-config.json")
-	w := newTestWriter(t, path)
-
-	restart, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{
-			Formatted: []byte(`not valid json`),
-		},
-	})
-	require.Error(t, err)
-	assert.False(t, restart, "failed Apply must not signal restart")
-	assert.Contains(t, err.Error(), "set providers", "error must be wrapped with context")
-	assert.Contains(t, err.Error(), "parse formatted providers", "root cause must be visible")
-
-	// Writer state must be unchanged — failed Apply must not corrupt
-	// the existing provider source.
-	assert.Nil(t, w.providerRaw, "failed setProvidersLocked must not have mutated providerRaw")
-}
+// The original two paths: malformed provider JSON → setProvidersLocked
+// failure, and write failure → rebuildLocked failure. #2193 removed the
+// first: the Providers source now arrives as typed agent.ProviderEntry
+// values, so there is no foreign-format byte parse left to fail — the
+// entries render is infallible by construction. The write-failure path
+// (rebuildLocked + rollback) remains the one error-propagation pin.
 
 func TestApply_WriteFailure_ReturnsErrorNoRestart(t *testing.T) {
 	// rebuildLocked writes via atomicRenameWrite to w.path. Pointing
@@ -484,10 +460,95 @@ func TestApply_WriteFailure_ReturnsErrorNoRestart(t *testing.T) {
 
 	restart, err := w.Apply(agent.AgentConfigInput{
 		Providers: &agent.AgentProvidersChange{
-			Formatted: []byte(`{"provider":{"openai":{"options":{"apiKey":"sk-test"}}}}`),
+			Providers: []agent.ProviderEntry{{ID: "openai", APIKey: "sk-test"}},
 		},
 	})
 	require.Error(t, err)
 	assert.False(t, restart, "failed Apply must not signal restart")
 	assert.Contains(t, err.Error(), "rebuild", "error must be wrapped with rebuild context")
+}
+
+// TestApply_ProviderEntries_ByteParityWithFormatter pins #2193's
+// render-parity requirement: the runtime Apply (neutral entries →
+// setProvidersLocked's own-format render) produces a BYTE-IDENTICAL
+// agent-config.json to the boot flow — the materialize subcommand's
+// FlushProviders writes the formatter's bytes to disk, then agentd
+// constructs the writer over that file (loadExisting captures the
+// provider map) and Rebuild re-renders.
+//
+// The pin empirically proves two parities at once: the entries render
+// matches the formatter's staged-data render (same opencodeProvider
+// structs, same rules — npm⇔BaseURL, omitempty options, the
+// both-or-omit limit pair, the attachment tri-state, last-wins
+// duplicate ids), and rebuildLocked's compact + re-marshal makes the
+// STORED whitespace irrelevant (indented formatter bytes and compact
+// entry render converge to identical output).
+func TestApply_ProviderEntries_ByteParityWithFormatter(t *testing.T) {
+	attachment := true
+	staged := []secrets.LLMProviderData{
+		{
+			Kind: "openai_compatible", Slug: "acme", APIKey: "sk-acme", BaseURL: "https://api.acme.test/v1",
+			Models: []secrets.LLMModelConfig{
+				{ID: "acme-large", Label: "Acme Large", ContextLimit: 200000, OutputLimit: 32000},
+				{ID: "acme-vision", Label: "Acme Vision", Attachment: &attachment},
+				{ID: "acme-partial", Label: "Partial Limit", ContextLimit: 100}, // both-or-omit: no limit block
+			},
+			Default: "acme/acme-large",
+		},
+		{Kind: "anthropic", Slug: "anthropic", APIKey: "sk-ant"},
+		// Duplicate slug: the formatter's map render is last-wins.
+		{Kind: "openai_compatible", Slug: "acme", APIKey: "sk-acme-2", BaseURL: "https://api2.acme.test/v1"},
+	}
+	formatted, err := FormatOpenCodeConfig(staged)
+	require.NoError(t, err)
+
+	// Boot flow: flushed formatter bytes → writer constructed over them.
+	dirA := t.TempDir()
+	pathA := filepath.Join(dirA, "agent-config.json")
+	require.NoError(t, os.WriteFile(pathA, formatted, 0o640))
+	wA := NewConfigWriter(pathA)
+	require.NoError(t, wA.Rebuild())
+
+	// Runtime flow: the same staged set as neutral entries (the
+	// platform's providerEntriesFromStaged mapping) → Apply.
+	dirB := t.TempDir()
+	pathB := filepath.Join(dirB, "agent-config.json")
+	wB := newTestWriter(t, pathB)
+	entries := []agent.ProviderEntry{
+		{
+			ID: "acme", APIKey: "sk-acme", BaseURL: "https://api.acme.test/v1", Default: "acme/acme-large",
+			Models: []agent.ProviderModelEntry{
+				{ID: "acme-large", Name: "Acme Large", ContextLimit: 200000, OutputLimit: 32000},
+				{ID: "acme-vision", Name: "Acme Vision", Attachment: &attachment},
+				{ID: "acme-partial", Name: "Partial Limit", ContextLimit: 100},
+			},
+		},
+		{ID: "anthropic", APIKey: "sk-ant"},
+		{ID: "acme", APIKey: "sk-acme-2", BaseURL: "https://api2.acme.test/v1"},
+	}
+	// The model source: the boot flow captured the formatter's
+	// embedded first-wins default from disk; the runtime flow gets it
+	// as its own Model source (the writer's provider render never
+	// captures it).
+	model := agent.ModelSelection("acme/acme-large")
+	_, err = wB.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{Providers: entries},
+		Model:     &model,
+	})
+	require.NoError(t, err)
+
+	gotA, err := os.ReadFile(pathA)
+	require.NoError(t, err)
+	gotB, err := os.ReadFile(pathB)
+	require.NoError(t, err)
+	assert.Equal(t, string(gotA), string(gotB),
+		"boot (formatter bytes → loadExisting → Rebuild) and runtime (entries → Apply) must render byte-identical agent-config.json")
+
+	// And the shared render rules are visible in the bytes: last-wins
+	// duplicate id, the model key, npm on both custom endpoints.
+	var cfg map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(gotB, &cfg))
+	assert.Contains(t, cfg, "model")
+	assert.Contains(t, string(cfg["provider"]), "sk-acme-2")
+	assert.NotContains(t, string(cfg["provider"]), "sk-acme\"")
 }

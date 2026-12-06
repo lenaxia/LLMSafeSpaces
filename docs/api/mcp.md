@@ -234,8 +234,10 @@ external actors hold no claim tokens.
 | `board_create_epic` | `project_id`, `title` | Create a DRAFT epic. Optional: `outcome` (the steering wheel), `tags`, `request_id` |
 | `board_create_story` | `epic_id`, `title`, `description`, `acceptance_criteria` | Create a backlog story (#1849 atomic-create contract: a non-empty `description` — markdown — seeds the fresh worker's charter, and >=1 `acceptance_criteria` entry is REQUIRED; whole-value placeholder-class tokens reject). Optional: `tags` (may carry one `pr:N` anchor — the only PR-drift form the reconciler consumes; malformed anchors are inert), `depends_on` (prerequisite short ids — edges added in the same write, #1747), `request_id` |
 | `board_update_item` | `item_id` | Patch an item; only fields applying to the addressed kind are accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep existing values. **Tags differ by kind** (engine rules, REST-identical): on a task, omitted `tags` keep the set and an explicit `[]` clears it; on a project/epic, tags are written unconditionally — omitting them clears (send the full set to keep). Project fields: `name`, `target_workspace_id`, `worker_slots`, `tags`. Epic: `title`, `outcome`, `tags`. Task: `title`, `description`, `tags`, `acceptance_criteria`, `set_criteria_met` (0-based index check-off). Optional: `request_id` |
-| `board_health` | _(none)_ | The board health snapshot (design 0067 §4.8): active leases with expiry, recent reclaims, story and project-slot cooldowns, pending_input counts by origin, per-project worker slots in use. The same projection `board_read` with `health=true` renders |
+| `board_health` | _(none)_ | The board health snapshot (design 0067 §4.8): active leases with expiry, recent reclaims, story and project-slot cooldowns, pending_input counts by origin, per-project worker slots in use, and the waiting section — typed waits plus every ESCALATED row (wait_on `escalated`, the rearm exit named; #2124's loud escalation). The same projection `board_read` with `health=true` renders |
 | `board_record_verdict` | `story_id`, `verdict`, `reviewer` | Record a structured review verdict on a story (#1832 item 5 — the forge-agnostic core). `verdict` is `approve` or `fail`; approve → `done` still passes the Done guard (all criteria + `evidence_url`), a refusal is a RECORDED outcome (`applied=false`, `transition="refused:<code>"`); fail → `in_progress` rides the bounce with attempts UNCHANGED (an iteration in the verdict chain, never a failure entry). `findings` `[{severity blocker\|major\|minor, pointer, criterionIndex?}]` required on fail. Optional: `findings`, `evidence_url`, `request_id` |
+| `board_record_wrapup_verdict` | `story_id`, `verdict`, `report_url`, `reviewer` | Close an epic's wrap-up review (the epic wrap-up review's engine-owned close verb — the ONLY sanctioned close; a plain `move_stage`→`done` on a wrap-up row runs NO settle and parks the epic until `board_ack_epic_wrapup`). `verdict` is `pass` or `gaps` (a story verdict's `approve`\|`fail` refuses); `pass` completes the epic iff still drained (atomically — never a fresh mint); `gaps` holds the epic open — the non-done gap stories filed FIRST via `board_create_story` (tag `gap`, deduped) are what hold it (no bounce, no re-dispatch). The schema is closed: `report_url` required on BOTH verdicts (the close's evidence), `gap_refs` required non-empty iff gaps (same epic, gap-tagged, filed since the review's mint), `notes` size-capped. THE CLOSE IS THE REVIEWER'S ACT: the engine requires the wrap-up row's LIVE claim token on every surface — this external surface carries NO claim-token parameter (§4.3b), so a call here renders the engine's loud `claim_token` refusal; the owner's levers are reading the row, the manager raw-done posture (parks until ack), and `board_ack_epic_wrapup`. Optional: `gap_refs`, `notes`, `request_id` |
+| `board_ack_epic_wrapup` | `epic_id` | The epic wrap-up review's human ack (manager verb — the recursion cap's exit): reset the consecutive-close ledger, clear the ack-wait flag and any parked in-flight pointer, and re-drain — an acked, still-drained epic mints its next wrap-up immediately (the human said keep going). Also un-wedges a PARKED pointer (a wrap-up row closed by a raw manager `move_stage`→`done` runs no settle; the pointer parks, fail-visible, until this ack clears it). Acking an epic with nothing to ack is the original echo (200, no event, the live review untouched). Optional: `request_id` |
 | `board_story_verdicts` | `story_id` | The story's ordered verdict chain (#1832 item 5): every recorded verdict with findings, reviewer, and whether its transition applied — the record the next claimant's charter embeds after a fail-bounce |
 | `board_move_stage` | `story_id`, `to_stage` | Server-arbitrated stage move (stories; wire rows are tasks). Legal manager targets: `in_progress`, `in_review`, `done`, `pending_input`, and `backlog` (the pending_input human exits); entering from backlog is claim-only (`board_start_story`) and removal is `board_delete` — neither is a stage move. Forward moves refuse on a paused story (409 `task_paused`, #1747). `done` requires all acceptance criteria met + `evidence_url`. Optional: `evidence_url`, `request_id` |
 | `board_move_stage_bulk` | `story_ids`, `to_stage` | #1836 bulk stage move: one shared target stage + evidence across up to 50 stories, per-item result array `[{id, status: done\|failed, error?}]` — partial failures per item, never all-or-nothing; an item already at the target stage returns `done` (idempotent retry). Every single-story guard applies per item. Canonical use: completing review sets (`in_review` → `done`). Optional: `evidence_url`, `request_id` |
@@ -253,11 +255,45 @@ external actors hold no claim tokens.
 | `board_pause_story` | `story_id` | Pause a story (#1747): claims off, forward writes refused (409 `task_paused`), HALT to the in-flight worker; the lease keeps running (lapse accounting). Optional: `request_id` |
 | `board_resume_story` | `story_id` | Resume a paused story (RESUME directive; a lapsed lease re-enters the FIFO pool). Optional: `request_id` |
 | `board_rearm_story` | `story_id` | Re-pool an attempts-exhausted story (#1832 WS3): a `pending_input`/`escalated` row (attempts at the cap) returns to `backlog` with attempts reset to 0 — a fresh-judgment ledger; the pre-reset count rides the `rearm` audit event. Escalated rows only. Optional: `request_id` |
-| `board_depose_story` | `story_id` | Depose a LAPSED claim (S5, the DEPOSED directive): record the salvage pointer — `branch`, `pr`, `head`, `state`, `note` — on the row; the next claim's charter embeds it automatically (inherit, don't restart). An `in_progress` lapsed claim is requeued exactly as the reclaim would; a `backlog` row takes the pointer alone; the stale session gets the DEPOSED directive. A live healthy claim refuses (409 `claim_live`); every deposition is audit-logged. At least one pointer field required |
+| `board_depose_story` | `story_id` | Depose a LAPSED claim (S5, the DEPOSED directive): record the salvage pointer — `branch`, `pr`, `head`, `state`, `note` — on the row; the next claim's charter embeds it automatically (inherit, don't restart). An `in_progress` lapsed claim is requeued exactly as the reclaim would; a `backlog` row takes the pointer alone; the stale session gets the DEPOSED directive. A live healthy claim refuses (409 `claim_live`) — except #2124's bounded dead-claim escape: a provably-dead claimant (no session record) past expiry+grace deposes without force, whatever the re-extended lease reads (the escape is audit-logged); every deposition is audit-logged. At least one pointer field required |
 | `board_delete` | `item_id` | Destructive delete of a story or epic (#1747 — cancel is eliminated): the audit keeps a full final-state snapshot per removed row; orphaned dependents are listed and each carries an `unblocked_by_delete` audit event; no auto-reconnect (`reconnect=true` on tasks lets orphans inherit upstream edges). `force=true` required for an epic with claims in-flight. Optional: `force`, `reconnect` |
 | `board_import_plan` | `project_id`, `epic_title` | Materialize a full plan atomically (one epic + stories + edges, all-or-nothing, #1747). EVERY node carries the #1849 seed contract: a non-empty `description` and >=1 `acceptance_criteria` entry are REQUIRED per story — the dry-run refuses seedless nodes. `dry_run=true` validates and renders the graph + warnings + initial ready set — the plan-approval moment |
 | `board_add_dependency` | `story_id`, `depends_on` | Add a structural dependency edge — story→story within a workspace (cross-epic allowed, never cross-workspace; cycles rejected with did-you-mean suggestions; duplicates are idempotent no-ops; per-node caps, #1747). Optional: `request_id` |
 | `board_remove_dependency` | `story_id`, `depends_on` | Remove a dependency edge |
+
+#### Board configuration and stage personas
+
+`board_get_config` / `board_set_config` manage the two config tiers —
+the user's board-wide defaults and a project's overrides (`reviewColumn`,
+`autoAssignReviewer`, `defaultWorkerSlots`, `stagePersonas`). The
+`stagePersonas` key maps each persona-eligible stage (`in_progress`,
+`in_review`) to a platform agent-role reference (bare id or slug — the
+referenced role's model/tools/system-prompt are the spawned worker's
+single source of behavior; owner ruling 2026-10-29).
+
+The platform seeds these **built-in roles** at startup, so a board is
+useful before any custom role exists — an implementer/reviewer pair per
+domain, the names carrying the stage each seat is meant for:
+
+| Slug | Name | Meant for |
+|------|------|-----------|
+| `implementer-coding` | `implementer: coding` | `in_progress` — coding worker (worktree off origin/main, conventional commits, tests before done) |
+| `reviewer-coding` | `reviewer: coding` | `in_review` — code reviewer (criteria walk with execution evidence, tests/regression checks, verdict via `board_record_verdict`) |
+| `implementer-data-analysis` | `implementer: data analysis` | `in_progress` — analyst (methodology and sources stated, data validated before interpretation) |
+| `reviewer-data-analysis` | `reviewer: data analysis` | `in_review` — analytical QA (methodology, data validity, interpretation) |
+| `implementer-writing` | `implementer: writing` | `in_progress` — writer (audience-accurate drafting) |
+| `reviewer-writing` | `reviewer: writing` | `in_review` — editor (clarity, accuracy, structure) |
+
+Plus the pre-existing built-in `reviewer` (the default reviewer's
+verdict-channel charter). All are platform-scope roles — they appear in
+every persona picker (`GET /api/v1/auth/me/agent-roles`) and validate like
+any other reference. Seeding is idempotent: a restart re-seeds only
+what is missing, and an owner-curated platform role under the same slug
+is left untouched.
+
+The naming conveys stage intent ONLY — deliberately (owner ruling) there
+is **no stage enforcement**: any role may sit in any stage, and a
+reviewer-named role in `in_progress` is a legal, accepted assignment.
 
 Deprecated aliases (the story rename's one-release window — accepted
 through v0.45.x, removed in v0.46.0; every answer carries the

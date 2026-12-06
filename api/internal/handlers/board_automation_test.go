@@ -28,13 +28,17 @@ import (
 
 // fakeBoardService records actors + calls; returns configured outcomes.
 type fakeBoardService struct {
-	lastActor     board.Actor
-	lastWorkspace string
-	lastTaskRef   string
-	lastShortID   string
-	lastToStage   string
-	lastCheck     *board.CriteriaCheck
-	calls         map[string]int
+	lastActor      board.Actor
+	lastWorkspace  string
+	lastTaskRef    string
+	lastShortID    string
+	lastToStage    string
+	lastCheck      *board.CriteriaCheck
+	calls          map[string]int
+	lastWaitOn     string // claim-wait lifecycle: the wait verb's args
+	lastWaitReason string
+	lastCondition  string
+	waitErr        error // the wait verb's guard-class arm
 
 	heartbeatErr  error
 	moveErr       error // board_parity_test.go: the shared-action guard-class arms
@@ -44,6 +48,10 @@ type fakeBoardService struct {
 	lastVerdict   *board.VerdictInput // #1947: the handler's payload pass-through
 	lastRequestID string
 	setCritErr    error // #1946: the criteria-met grant's guard-class arm
+
+	// The wrap-up close's worker-surface arms.
+	lastWrapUpVerdict *board.WrapUpVerdictInput
+	wrapUpVerdictErr  error
 }
 
 func newFakeBoardService() *fakeBoardService {
@@ -74,6 +82,16 @@ func (f *fakeBoardService) MoveStage(_ context.Context, actor board.Actor, taskI
 	return &board.Task{ID: taskID, Stage: toStage}, nil
 }
 
+func (f *fakeBoardService) DeclareWait(_ context.Context, actor board.Actor, taskID, shortIDOrID, waitOn, waitReason, condition, _ string) (*board.Task, error) {
+	f.calls["wait"]++
+	f.lastActor, f.lastTaskRef, f.lastShortID = actor, taskID, shortIDOrID
+	f.lastWaitOn, f.lastWaitReason, f.lastCondition = waitOn, waitReason, condition
+	if f.waitErr != nil {
+		return nil, f.waitErr
+	}
+	return &board.Task{ID: taskID, Stage: board.StageInProgress, WaitOn: waitOn, WaitReason: waitReason}, nil
+}
+
 func (f *fakeBoardService) GetTaskInWorkspace(_ context.Context, workspaceID, taskID, shortIDOrID string) (*board.Task, error) {
 	f.calls["get"]++
 	f.lastWorkspace, f.lastTaskRef, f.lastShortID = workspaceID, taskID, shortIDOrID
@@ -92,6 +110,20 @@ func (f *fakeBoardService) RecordVerdict(_ context.Context, actor board.Actor, t
 		return nil, nil, f.verdictErr
 	}
 	return &board.Task{ID: taskID, Stage: board.StageInProgress}, &board.Verdict{Verdict: in.Verdict, Applied: true}, nil
+}
+
+// RecordWrapUpVerdict is the wrap-up close verb's worker-surface arm
+// (board_wrapup_rest_test.go's automation pins).
+func (f *fakeBoardService) RecordWrapUpVerdict(_ context.Context, actor board.Actor, taskID, shortIDOrID string, in board.WrapUpVerdictInput, requestID string) (*board.Task, *board.Epic, error) {
+	f.calls["record_wrapup_verdict"]++
+	f.lastActor, f.lastTaskRef, f.lastShortID = actor, taskID, shortIDOrID
+	wu := in
+	f.lastWrapUpVerdict, f.lastRequestID = &wu, requestID
+	if f.wrapUpVerdictErr != nil {
+		return nil, nil, f.wrapUpVerdictErr
+	}
+	return &board.Task{ID: taskID, Stage: board.StageDone},
+		&board.Epic{ID: "e1", Status: board.EpicCompleted}, nil
 }
 
 func (f *fakeBoardService) SetCriteriaMet(_ context.Context, actor board.Actor, taskID, shortIDOrID string, check board.CriteriaCheck, _ string) (*board.Task, error) {
@@ -138,7 +170,9 @@ func newBoardAutomationRouterWithManager(t *testing.T, svc *fakeBoardService, mg
 	b.PUT("/config", h.BoardSetConfig) // board_set_config: tier-selected REPLACE write
 	b.POST("/tasks/heartbeat", h.BoardHeartbeat)
 	b.POST("/tasks/throttle", h.BoardReportThrottle)
-	b.POST("/tasks/verdict", h.BoardRecordVerdict) // #1947: the spawned reviewer's verdict channel
+	b.POST("/tasks/wait", h.BoardWait)                          // claim-wait lifecycle: the typed-wait entry verb
+	b.POST("/tasks/verdict", h.BoardRecordVerdict)              // #1947: the spawned reviewer's verdict channel
+	b.POST("/tasks/wrapup-verdict", h.BoardRecordWrapUpVerdict) // epic wrap-up review: the reviewer persona's close
 	b.POST("/tasks/move-stage", h.BoardMoveStage)
 	b.POST("/tasks/set-criteria-met", h.BoardSetCriteriaMet)      // #1946 reviewer-persona scoped grant
 	b.POST("/tasks/move-stage-bulk", h.BoardManagerMoveStageBulk) // #1836 bulk complete
@@ -153,6 +187,7 @@ func newBoardAutomationRouterWithManager(t *testing.T, svc *fakeBoardService, mg
 	b.POST("/projects/:id/import-plan", h.BoardImportPlan)
 	b.PATCH("/epics/:id", h.BoardUpdateEpic)
 	b.POST("/epics/:id/activate", h.BoardEpicActivate)
+	b.POST("/epics/:id/ack-wrapup", h.BoardAckEpicWrapUp) // epic wrap-up review: the human ack
 	b.POST("/epics/:id/pause", h.BoardEpicPause)
 	b.POST("/epics/:id/archive", h.BoardEpicArchive)
 	b.POST("/epics/:id/unarchive", h.BoardEpicUnarchive)
@@ -428,4 +463,33 @@ func TestBoardAutomation_ManagerBeltRemoved(t *testing.T) {
 		`{"workspaceID":"ws-1","title":"T1"}`)
 	require.Equal(t, http.StatusCreated, w.Code, "an omitted sessionId proceeds — attribution-only identity")
 	assert.Equal(t, 1, mgr.calls["create_task"])
+}
+
+// TestBoardAutomation_EpicWrapUpReviewBinds (epic wrap-up review, review
+// round 2 — the manager-surface twin of TestBoardREST_EpicWrapUpReviewBinds):
+// the pod automation manager's epic create/update bodies bind the
+// wrapUpReview flag — the agentd board_create_epic/board_update_epic
+// tools ride exactly these handlers, so a json-tag regression here would
+// strand the flag for every in-workspace manager client.
+func TestBoardAutomation_EpicWrapUpReviewBinds(t *testing.T) {
+	t.Run("create binds", func(t *testing.T) {
+		mgr := newFakeBoardManager()
+		r := newBoardAutomationRouterWithManager(t, newFakeBoardService(), mgr)
+		w := doBoard(t, r, http.MethodPost, "/internal/v1/automation/board/projects/prj-aaaa1111/epics",
+			`{"workspaceID":"ws-1","sessionId":"ses_author1","title":"E","outcome":"o","wrapUpReview":true}`)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		require.NotNil(t, mgr.lastEpicInput)
+		require.NotNil(t, mgr.lastEpicInput.WrapUpReview, "the manager body binds the flag")
+		assert.True(t, *mgr.lastEpicInput.WrapUpReview)
+	})
+	t.Run("update binds false", func(t *testing.T) {
+		mgr := newFakeBoardManager()
+		r := newBoardAutomationRouterWithManager(t, newFakeBoardService(), mgr)
+		w := doBoard(t, r, http.MethodPatch, "/internal/v1/automation/board/epics/epc-bbbb2222",
+			`{"workspaceID":"ws-1","sessionId":"ses_author1","title":"E","outcome":"o","wrapUpReview":false}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, mgr.lastEpicInput)
+		require.NotNil(t, mgr.lastEpicInput.WrapUpReview)
+		assert.False(t, *mgr.lastEpicInput.WrapUpReview)
+	})
 }

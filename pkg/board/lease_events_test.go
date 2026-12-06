@@ -77,8 +77,11 @@ func (s *BoardSuite) pinReconWithSink(lives board.AssigneeLivenessSource, nudger
 
 // TestPin_LeaseEvents_RenewalCarriesItsRung: a MOVING worker's renewal
 // projects with source=movement; a busy-only renewal (the 2026-10-29
-// busy-gate's silent-but-mid-turn shape) projects with source=busy_gate
+// busy-belt's silent-but-mid-turn shape) projects with source=busy_belt
 // — the rung is the operator's "why was this alive" without forensics.
+// (0073 lane 3 re-key: the silent busy_gate renewal is demoted to the
+// belt DEFERRAL — the sink still sees one renewal-class event naming
+// its rung, the freeze write's own projection.)
 func (s *BoardSuite) TestPin_LeaseEvents_RenewalCarriesItsRung() {
 	for _, tc := range []struct {
 		name   string
@@ -86,7 +89,7 @@ func (s *BoardSuite) TestPin_LeaseEvents_RenewalCarriesItsRung() {
 		source string
 	}{
 		{"movement", liveMoving(), board.RenewSourceMovement},
-		{"busy-gate", board.AssigneeObservation{Observed: true, Exists: true, Busy: true}, board.RenewSourceBusy},
+		{"busy-belt", board.AssigneeObservation{Observed: true, Exists: true, Busy: true}, board.RenewSourceBusyBelt},
 	} {
 		s.Run(tc.name, func() {
 			ws := s.seedWorkspace()
@@ -163,7 +166,8 @@ func (s *BoardSuite) TestPin_LeaseEvents_WedgeCarriesEvidenceAndPostCommitState(
 	ev := events[0]
 	s.Equal(board.LeaseEventWedged, ev.Kind)
 	s.Equal(nid, ev.NudgeID, "the verdict names the sentinel it measured")
-	s.Equal("no session events after the sentinel", ev.Evidence)
+	s.Equal("no post-nudge heartbeat response (the v2 silence verdict; the store-native ordinal is the v3 consult's)", ev.Evidence,
+		"the evidence states the heartbeat-floor fact (the lane-3 re-key)")
 	s.Equal(assignee, ev.Assignee)
 	s.Equal(int32(1), ev.FailureCount, "the wedge counts as the attempt failure")
 	s.Equal([]string{board.StageFailed}, stages,

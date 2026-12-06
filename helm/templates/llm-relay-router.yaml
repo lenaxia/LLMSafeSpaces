@@ -58,6 +58,38 @@ spec:
               value: {{ .Values.relayOnlyKeyDelivery.router.maxRespBytes | default 52428800 | include "llmsafespaces.positiveIntEnv" }}
             - name: BYO_INFORMER_RESYNC
               value: {{ .Values.relayOnlyKeyDelivery.router.informerResync | default "5m" | quote }}
+            # #2141: the aged-arg v3 recent window is chart-owned — the
+            # production deployment carried an out-of-band kubectl-set 0
+            # (kill-switch era) that survived every helm apply since
+            # because the chart never owned the name (env lists merge BY
+            # NAME; unowned live entries persist). Chart ownership repairs
+            # THAT drift and routes changes through review; steady-state
+            # applies do NOT repair fresh out-of-band drift (an unchanged
+            # entry patches nothing) — the standing guard is the
+            # LlmRelayAgedArgWindowPoisoned alert on the router's exported
+            # boot-resolved window gauge. Default 2: window 0 starves the
+            # model's context of real tool_calls examples and glm-5.3
+            # pattern-continues the bullet format as fabricated text (the
+            # #2133/#2141 stall class).
+            - name: BYO_AGED_ARG_RECENT_TOOL_CALLS
+              value: {{ .Values.relayOnlyKeyDelivery.router.agedArgRecentToolCalls | include "llmsafespaces.agedArgWindowEnv" }}
+            # #2141 v4 (window 2 proved necessary-not-sufficient in the
+            # fleet): render voice + head caps + fabrication scrub. All
+            # chart-owned for the same drift reason as the window above;
+            # all cache-deterministic pure functions of the message
+            # bytes. user voice: the model does not pattern-continue
+            # user-role tool logs as its own output (the compaction
+            # summary property); caps bound the bullet-mass dose; the
+            # scrub breaks the self-amplification loop (fabricated turns
+            # stop re-entering the next request's context).
+            - name: BYO_AGED_ARG_RENDER_VOICE
+              value: {{ .Values.relayOnlyKeyDelivery.router.agedArgRenderVoice | include "llmsafespaces.agedArgVoiceEnv" }}
+            - name: BYO_AGED_ARG_RESULT_HEAD_CHARS
+              value: {{ .Values.relayOnlyKeyDelivery.router.agedArgResultHeadChars | include "llmsafespaces.agedArgHeadCapEnv" }}
+            - name: BYO_AGED_ARG_ARGS_HEAD_CHARS
+              value: {{ .Values.relayOnlyKeyDelivery.router.agedArgArgsHeadChars | include "llmsafespaces.agedArgHeadCapEnv" }}
+            - name: BYO_AGED_ARG_SCRUB_FABRICATED
+              value: {{ .Values.relayOnlyKeyDelivery.router.agedArgScrubFabricated | include "llmsafespaces.agedArgScrubEnv" }}
           ports:
             - name: http
               containerPort: 8090

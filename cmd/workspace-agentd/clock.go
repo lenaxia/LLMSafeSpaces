@@ -40,6 +40,11 @@ var (
 	agentdNow = time.Now
 	// agentdNewTicker builds the two loops' tick sources.
 	agentdNewTicker = stdNewTicker
+	// agentdNewTimer builds one-shot waits (the zombie sweeper's
+	// retry backoff and trigger debounce — the same #1532 class:
+	// those waits sit inside loop logic tests drive, so they ride
+	// the seam too).
+	agentdNewTimer = stdNewTimer
 )
 
 // stdNewTicker is the production ticker constructor (time.NewTicker
@@ -47,4 +52,19 @@ var (
 func stdNewTicker(d time.Duration) (<-chan time.Time, func()) {
 	t := time.NewTicker(d)
 	return t.C, t.Stop
+}
+
+// stdNewTimer is the production timer constructor (time.NewTimer
+// behind the same shape; the stop drains a fired-but-undelivered
+// value so a discarded wait never leaks).
+func stdNewTimer(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTimer(d)
+	return t.C, func() {
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+	}
 }
