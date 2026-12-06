@@ -61,6 +61,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
 
@@ -144,11 +145,28 @@ var zombieSweepMetrics = struct {
 // one: a trigger while a sweep runs coalesces into the next wake).
 var zombieSweepTrigger = make(chan struct{}, 1)
 
+// harnessZombieSweepArmed reports whether the zombie sweeper runs for
+// this pod's harness (#2151 review r3, the pi topology gap): the sweep
+// reads and writes the opencode store's part rows through the
+// opencode-shaped agent-addr surface — on a pi pod that addr is the
+// supervise-pi bridge (/v1/pi/* only), where /session/status 404s
+// deterministically and sweepUntilReachable would retry forever: a
+// permanent false "sweep failing" signal with zero possible work (the
+// pi store carries no opencode part rows). The opencode-only tracker
+// wiring's else-branch discipline: gate the start AND the trigger.
+func harnessZombieSweepArmed(getenv func(string) string) bool {
+	return !harnessIsPi(getenv)
+}
+
 // triggerHarnessZombieSweep requests a sweep soon (harness generation
 // boundary — every opencode (re)start is when zombies are born).
 // Non-blocking: the loop is either sleeping (signal lands), sweeping
-// (the pending signal re-arms one more sweep), or gone.
+// (the pending signal re-arms one more sweep), or gone. Inert on a pi
+// pod (harnessZombieSweepArmed) — the belt under the call-site gates.
 func triggerHarnessZombieSweep() {
+	if !harnessZombieSweepArmed(os.Getenv) {
+		return
+	}
 	select {
 	case zombieSweepTrigger <- struct{}{}:
 	default:
@@ -199,7 +217,10 @@ func reachedTurnlessVerdict(known bool, status string) bool {
 // topologies wire it (single-container main.go, sidecar_mode.go) — it
 // depends only on the OpenCodeClient, not on the projection.
 func startHarnessZombieSweeper(ctx context.Context, client *OpenCodeClient) *harnessZombieSweeper {
-	if client == nil {
+	if client == nil || !harnessZombieSweepArmed(os.Getenv) {
+		// Nil client = nothing to sweep; a pi pod = the opencode-shaped
+		// surface is not there (harnessZombieSweepArmed) — the belt
+		// under the call-site gates.
 		return nil
 	}
 	s := &harnessZombieSweeper{client: client, now: agentdNow, done: make(chan struct{})}

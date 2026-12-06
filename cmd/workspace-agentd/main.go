@@ -297,8 +297,12 @@ func main() {
 	// generation boundary, and the interval wake. Order note: after the
 	// authority arms (publisher → watchdog → sweep, the merge
 	// adjudication's pinned order) — async starts, semantically inert,
-	// kept for the wiring convention.
-	startHarnessZombieSweeper(bgCtx, client)
+	// kept for the wiring convention. Harness-gated (review r3, the pi
+	// topology gap): opencode-store machinery only — the entry guard is
+	// the belt under this call-site gate.
+	if harnessZombieSweepArmed(os.Getenv) {
+		startHarnessZombieSweeper(bgCtx, client)
+	}
 
 	// Session idle-subscriptions v1 (design/0071): the fully-wired
 	// notifier — a sibling consumer of the authority's ordered frame
@@ -578,8 +582,11 @@ func startManagedProcess(bgCtx context.Context, supervise bool, sseTracker *sess
 			healthCache.noteAgentGeneration()
 		}
 		// #2151 lane 7: a harness restart is when store zombies are
-		// born — request a zombie sweep for the new generation.
-		triggerHarnessZombieSweep()
+		// born — request a zombie sweep for the new generation
+		// (harness-gated, review r3: inert on a pi pod).
+		if harnessZombieSweepArmed(os.Getenv) {
+			triggerHarnessZombieSweep()
+		}
 	}
 	proc.start()
 	return proc

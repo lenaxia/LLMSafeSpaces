@@ -61,6 +61,10 @@ type fakeZombieHarness struct {
 	// listRequests records the limit of each GET /session (the
 	// enumeration growth/cap pins read the actual sequence).
 	listRequests []int
+	// statusRequests counts GET /session/status hits (the pi-gate pin:
+	// under AGENTD_HARNESS=pi the sweep must attempt the registry
+	// exactly zero times).
+	statusRequests int
 	// flipOnRead simulates the harness settling a part between the
 	// sweep's page walk and its single-message re-read (partID → the
 	// terminal state the re-read must report instead).
@@ -130,6 +134,7 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 		writeZombieJSON(w, out)
 
 	case r.Method == http.MethodGet && r.URL.Path == "/session/status":
+		f.statusRequests++
 		if f.registryStatus != 0 {
 			w.WriteHeader(f.registryStatus)
 			return
@@ -442,6 +447,32 @@ func TestZombieSweepListUnreadAborts(t *testing.T) {
 	reached := newTestSweeper().sweepOnce(context.Background(), "test")
 	assert.False(t, reached)
 	assert.Equal(t, 0, f.patchCount("ses_idle", "prt_z"))
+}
+
+// TestZombieSweeperPiHarnessNeverAttemptsRegistry pins the pi topology
+// gate (#2151 review r3): on a pi pod the agent addr is the
+// supervise-pi bridge (/v1/pi/* only) — GET /session/status 404s
+// deterministically and sweepUntilReachable's backoff would retry
+// forever: a permanent false "sweep failing" signal with zero possible
+// work (the pi store carries no opencode part rows). Under
+// AGENTD_HARNESS=pi the sweep's entry points are inert: the start
+// returns nil (no loop goroutine — the deterministic regression
+// catch), the trigger is a no-op, and the counting fake observes ZERO
+// registry attempts.
+func TestZombieSweeperPiHarnessNeverAttemptsRegistry(t *testing.T) {
+	t.Setenv("AGENTD_HARNESS", "pi")
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_idle"}
+	f.addRunningToolPart("ses_idle", "prt_z", time.Now().Add(-3*time.Hour), 0)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	s := startHarnessZombieSweeper(ctx, &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}})
+	require.Nil(t, s, "the sweeper must not start on a pi pod (the loop would 404-loop against the bridge forever)")
+
+	triggerHarnessZombieSweep()
+
+	assert.Equal(t, 0, f.statusRequests, "zero /session/status attempts under AGENTD_HARNESS=pi")
 }
 
 // TestZombieSweepYoungPartUntouched pins the age belt: a running part

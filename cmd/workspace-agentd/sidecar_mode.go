@@ -277,13 +277,19 @@ func runSidecarCommand(_ []string) int {
 		go runSessionStateWatchdog(bgCtx, os.Getenv("WORKSPACE_ID"), sidecarAuthority, sessionstate.ReconcileCadence)
 	}
 
-	// #2151 lane 7: the harness-store zombie repair (both topologies —
-	// the sidecar talks to the harness through the same agent-addr
-	// seam): boot pass, generation boundaries, interval wake. Order
-	// note: after the authority arms (the single-container twin's
-	// pinned order — publisher → watchdog → sweep; async starts,
-	// semantically inert, kept for the wiring convention).
-	startHarnessZombieSweeper(bgCtx, client)
+	// #2151 lane 7: the harness-store zombie repair — the sidecar's
+	// opencode leg (the sweep talks to the harness through the agent-
+	// addr seam): boot pass, generation boundaries, interval wake.
+	// Harness-gated (review r3, the pi topology gap): a pi pod's agent
+	// addr is the supervise-pi bridge (/v1/pi/* only) — /session/status
+	// 404s deterministically and the pi store has no opencode part
+	// rows: never work, only a permanent false "sweep failing" signal.
+	// Order note: after the authority arms (the single-container
+	// twin's pinned order — publisher → watchdog → sweep; async
+	// starts, semantically inert, kept for the wiring convention).
+	if !piWorkspace {
+		startHarnessZombieSweeper(bgCtx, client)
+	}
 	// Design 0071/0072, sidecar edition (the #1332 both-modes
 	// convention): the sidecar's muxes serve the MCP subscription
 	// surface, so THIS process runs the notifier's delivery engine and
@@ -314,8 +320,12 @@ func runSidecarCommand(_ []string) int {
 				go startStateAuthorityReseed(bgCtx, sidecarAuthority, sessionstate.ReseedReasonGenerationChange)
 			}
 			// #2151 lane 7: a harness restart is when store zombies
-			// are born — request a sweep for the new generation.
-			triggerHarnessZombieSweep()
+			// are born — request a sweep for the new generation
+			// (harness-gated, review r3: inert on a pi pod — the
+			// trigger's entry guard is the belt under this gate).
+			if !piWorkspace {
+				triggerHarnessZombieSweep()
+			}
 			// #1632 r1: an agent generation boundary re-arms the
 			// unhealthy-episode clock — a restarted child (operator
 			// restart, crash recovery, kubelet container restart) must
