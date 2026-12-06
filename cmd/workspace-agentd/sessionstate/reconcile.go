@@ -6,7 +6,10 @@ package sessionstate
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -438,6 +441,23 @@ func (a *Authority) clearBusyFromEvidence(sid string, evStatus abiv1.SessionStat
 // worker.
 const PermissionAskBoundDefault = 10 * time.Minute
 
+// permissionAskDenyBoundEnv is the #2127 knob's env leg, resolved by New
+// (#2191's single site — every harness leg's authority construction flows
+// through it): env LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND (seconds).
+// Unset, malformed, or non-positive ⇒ PermissionAskBoundDefault — a broken
+// knob must never widen into a zero bound.
+func permissionAskDenyBoundEnv() time.Duration {
+	v := strings.TrimSpace(os.Getenv("LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND"))
+	if v == "" {
+		return PermissionAskBoundDefault
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		return PermissionAskBoundDefault
+	}
+	return time.Duration(secs) * time.Second
+}
+
 // askDenyCandidate is one permission ask past the bound on a
 // board-worker session.
 type askDenyCandidate struct {
@@ -455,8 +475,12 @@ type pendingAskSnapshot struct {
 	firstSeen time.Time
 }
 
-// permissionAskBound resolves the effective bound (zero/negative ⇒
-// the default — an unset knob must never become a zero bound).
+// permissionAskBound resolves the effective bound (zero/negative ⇒ the
+// default — an unset knob must never become a zero bound). New
+// normalizes the field since #2191 (the env knob resolved at the
+// construction site), so the guard is belt-only: it holds the
+// never-a-zero-bound rule even for an authority shape that skipped the
+// constructor.
 func (a *Authority) permissionAskBound() time.Duration {
 	if a.cfg.PermissionAskBound <= 0 {
 		return PermissionAskBoundDefault

@@ -201,12 +201,17 @@ type Config struct {
 	// past the bound the reconcile pass resolves it DENIED (reply
 	// "reject" through the answer forward) so the turn proceeds — the
 	// worker sees the denial and declares its user-wait, reports, and
-	// ends the turn instead of parking mid-turn forever. Zero or
-	// negative ⇒ PermissionAskBoundDefault (10m). The bound is
-	// permission-scoped by design: questions are the explicit
-	// ask-the-user surface with their own lifecycle, and USER chat
-	// sessions are exempt through BoardWorkers (the inbox
-	// re-presentation owns that class — a human may take hours).
+	// ends the turn instead of parking mid-turn forever. #2191: New is
+	// the knob's SINGLE resolution site — an explicit positive value
+	// wins verbatim (the pins' injection seam); an unset or non-positive
+	// field resolves the env knob
+	// LLMSAFESPACES_PERMISSION_ASK_DENY_BOUND (seconds), whose
+	// unset/malformed/non-positive shapes fall to
+	// PermissionAskBoundDefault (10m). The bound is permission-scoped
+	// by design: questions are the explicit ask-the-user surface with
+	// their own lifecycle, and USER chat sessions are exempt through
+	// BoardWorkers (the inbox re-presentation owns that class — a human
+	// may take hours).
 	PermissionAskBound time.Duration
 	// --- Design 0073 lane 1: the presence publisher (§3) ------------------
 	//
@@ -450,6 +455,15 @@ func New(cfg Config) (*Authority, error) {
 	}
 	if cfg.AskEpisodeCap <= 0 {
 		cfg.AskEpisodeCap = AskEpisodeCapDefault
+	}
+	// #2191: the deny-bound knob resolves HERE — the one construction site
+	// every harness leg flows through (the wiring legs no longer resolve
+	// it; a future third harness cannot forget). An explicit positive
+	// value wins verbatim (the #2127 pins' injection seam); an unset or
+	// non-positive field resolves the env knob, whose degenerate shapes
+	// fall to PermissionAskBoundDefault — never a zero bound.
+	if cfg.PermissionAskBound <= 0 {
+		cfg.PermissionAskBound = permissionAskDenyBoundEnv()
 	}
 	dir := cfg.PlatformDir
 	if dir == "" {
