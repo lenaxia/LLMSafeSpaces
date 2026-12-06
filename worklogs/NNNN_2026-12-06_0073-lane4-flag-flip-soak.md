@@ -128,3 +128,46 @@ the owner against the soak evidence BEFORE any machinery is deleted.
 4. One release cycle of counters/board_health — the three-metric review recorded in the
    evidence dir; zero false-wedge escalations is the hard gate.
 5. The v1 retirement decision — owner go/no-go recorded before any v1 deletion.
+
+## Review round r1 — the coverage gate's never-published hole (merge-gating, CLOSED)
+
+The AI review (formal CHANGES_REQUESTED at head `165140bb`) found the one real defect
+this flip could expose: `ladderV3Active` returned `!ch.Stale` — and `ChannelState` answers
+a MISSING channel row `Stale=false` ("absent is not down") — so a never-published
+workspace (the old-agentd / kill-switched shape during the staged rollout) resolved the
+F8 coverage gate **v3-ACTIVE**. The function's own doc, the PR body, the config/values/
+template comments, and this worklog all claimed the opposite ("both answer false"). The
+bug is lane-2 code, inert on main while the flag defaulted off; the default flip makes it
+load-bearing — old-agentd workspaces would have taken the v3 graph (the R1 quantum
+compression at minimum) instead of the v2 graph.
+
+**The fix** (`pkg/board/ladder_v3.go`): the row-existence guard — `ch.LastBeatAt.IsZero()
+→ false`. The missing row is the feature-off shape; the gate keys on the row's own
+existence, never on a staleness derivation a missing row cannot carry. The other
+`ChannelState` consumers were verified correct for the missing-row shape before fixing
+(`stalePresenceChannels` and the lane-3 channel-down freeze key on `Stale=true` — a
+missing row never reaches them; `board_health`'s never_published line reports the
+feature-off shape honestly).
+
+**Born-red verification** (local PG: zonky PG16 on :5433, api/migrations chain applied
+via golang-migrate, TEST_DATABASE_URL; the prior workers' /tmp/opencode/pg setup
+rediscovered and rebuilt fresh):
+
+- `TestPin_V3_CoverageGate_NeverPublishedRowTakesTheV2Graph` — the new pin: a
+  never-published workspace (claim, NO seedPresence, NO channel row) + flag on → the
+  no-evidence floor arms the sentinel, and the heartbeat response renews for the FULL
+  LEASE (the v2 quantum); the ramp leg then seeds the first publication and proves the
+  response takes the v3 window (the per-workspace staging is the publisher's own doing).
+- RED on the pre-fix tree (guard temporarily removed): the first leg failed with
+  `"197.065683ms" is not greater than "1s"` — the quantum compressed exactly as the
+  review predicted. GREEN with the guard.
+- No regression: the FULL pkg/board integration suite (90s, every PG-harness pin) and
+  the app-side board integration pins (`TestPin_2100|2118|2130|0073`) all green on the
+  fixed tree.
+
+**Event-delivery outage note (#1844)**: GitHub dropped the PR's pull_request events this
+round (zero check-runs on the pushed heads; the run-watchdog posted the delivery-fault
+comments). Recovery used the documented levers: workflow_dispatch on ci.yml + pr-review.yml
+(the #1844 dispatch recovery — it re-dispatched CI automatically) and the `/review`
+comment for the formal review round. The review round itself landed the verdict above.
+

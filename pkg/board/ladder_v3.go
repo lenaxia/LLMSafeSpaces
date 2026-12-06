@@ -96,7 +96,14 @@ func composeStalePresenceWaitReason(staleness, bound time.Duration) string {
 // is armed AND that workspace's presence channel is observed fresh
 // (§11 lane 3's F8 ruling). A channel row that never existed is the
 // feature-off shape (not down); a stale row is down — both answer
-// false and the workspace's rows take today's graph.
+// false and the workspace's rows take today's graph. The missing-row
+// guard is the gate's own fact, not a derivation: ChannelState answers
+// a never-published workspace Stale=false (NOT down — absent is not
+// down), so keying the gate on !Stale alone would arm v3 for a
+// workspace whose publisher has never published — the exact opposite
+// of the staged rollout's per-workspace ramp (the default-on flip
+// makes this load-bearing: an old-agentd workspace must take the v2
+// graph, review r1's merge-gating find).
 func (s *Service) ladderV3Active(ctx context.Context, workspaceID string) bool {
 	if !s.cfg.LadderV3 || workspaceID == "" || s.presence == nil || s.presence.pool == nil {
 		return false
@@ -107,6 +114,12 @@ func (s *Service) ladderV3Active(ctx context.Context, workspaceID string) bool {
 		// direction: an unreadable channel answers NOT active — the v2
 		// graph (the same posture a replica without the presence tables
 		// would take, never a wedge on an unmeasured channel).
+		return false
+	}
+	if ch.LastBeatAt.IsZero() {
+		// No channel row: the workspace's publisher has never
+		// published — the feature-off shape (the flag's flip can never
+		// out-run the publisher's own rollout).
 		return false
 	}
 	return !ch.Stale

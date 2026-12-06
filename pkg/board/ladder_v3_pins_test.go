@@ -714,6 +714,49 @@ func (s *BoardSuite) TestPin_V3_CoverageGate_StaleChannelFreezesNeverWedges() {
 
 // --- The R1 quantum's coverage gate --------------------------------------------
 
+// TestPin_V3_CoverageGate_NeverPublishedRowTakesTheV2Graph — the
+// default-on flip's own safety story (review r1's merge-gating find,
+// born-red on the pre-fix tree): a workspace whose publisher has NEVER
+// published — no channel row, the old-agentd / kill-switched shape
+// during the staged rollout — takes the v2 graph even with the flag
+// armed. ChannelState answers the missing row Stale=false (absent is
+// not down), so the gate keys on the row's EXISTENCE: !Stale alone
+// armed v3 for the never-published workspace and the R1 quantum
+// compressed its responses. The crisp observable: the heartbeat
+// response renews for the FULL LEASE (today's behavior), never the v3
+// window; then the workspace's FIRST publication flips its ramp —
+// the per-workspace staging is the publisher's own doing.
+func (s *BoardSuite) TestPin_V3_CoverageGate_NeverPublishedRowTakesTheV2Graph() {
+	ws, taskID, assignee, token := s.claimForV3("never-published")
+	// NO seedPresence, NO channel beat: the workspace has never
+	// published anything (the pre-flip pod shape).
+	nudger := &fakeNudger{}
+	recon := s.v3Recon(nudger)
+	v3svc := board.NewService(s.pool, s.v3Config())
+
+	s.expireLease(taskID)
+	s.v3Sweep(recon)
+	// The quiet arms own the row either way (the no-evidence floor):
+	// the sentinel is armed and answerable.
+	armed, _ := s.nudgeState(taskID)
+	s.Require().NotEmpty(armed, "never-published workspace: the no-evidence floor armed the sentinel")
+	res := s.v3Heartbeat(v3svc, taskID, token)
+	s.True(res.Extended)
+	s.Greater(s.rawLeaseRemaining(taskID), time.Second,
+		"never-published channel: the coverage gate kept the v2 quantum (the full lease) — the missing row is the feature-off shape, NOT a fresh channel")
+
+	// The ramp leg: the SAME workspace after its first publication
+	// (the publisher starts, the channel goes fresh) takes the v3
+	// window — the staged rollout advances per workspace.
+	s.seedPresence(ws, assignee, board.PresenceStateIdle, 0)
+	s.expireLease(taskID)
+	s.v3Sweep(recon)
+	res = s.v3Heartbeat(v3svc, taskID, token)
+	s.True(res.Extended)
+	s.Less(s.rawLeaseRemaining(taskID), time.Second,
+		"first publication flips the workspace's ramp: fresh channel → the v3 window")
+}
+
 // TestPin_V3_R1Quantum_WindowOnlyWhenChannelFresh — the response-quantum
 // rule applies per the SAME coverage gate: fresh channel → the window
 // (v3); stale channel or flag off → the full lease (today's behavior).
