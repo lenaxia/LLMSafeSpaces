@@ -25,10 +25,12 @@ package app
 //     lease-evidence-core Ceiling ruling).
 //
 // Row-driven by construction: a workspace with NO channel row (the
-// publisher flag default OFF — never published) is the feature-off
-// shape, not channel-down: the watchdog skips it entirely. Lane 2's
-// engine consult (board.ladderV3) composes on the same tables for the
-// decision-loop arms; this file owns only the publisher-health clocks.
+// publisher flag default ON since §11 lane 4, but the pod predates the
+// flip or resolved the kill-switch — never published) is the
+// feature-off shape, not channel-down: the watchdog skips it entirely.
+// Lane 2's engine consult (board.ladderV3) composes on the same tables
+// for the decision-loop arms; this file owns only the
+// publisher-health clocks.
 
 import (
 	"context"

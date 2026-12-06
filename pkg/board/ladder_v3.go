@@ -234,10 +234,11 @@ func (s *Service) taskLadderV3Active(ctx context.Context, t *Task) bool {
 // workspaces carry a STALE presence channel row (0073 §8.1, lane 3's
 // re-route). POSITIVE evidence only, the suspension snapshot's own
 // posture: an unreadable consult, a missing row (the feature-off
-// shape — the publisher flag default off), or a fresh beat all answer
-// nil (NOT stale) and the ladder keeps the workspace's victims — the
-// honest lapse path never freezes on an unmeasured channel. A stale
-// row answers the channel state (the freeze's audit key rides
+// shape — the publisher flag default-on since §11 lane 4, but the pod
+// predates the flip or resolved the kill-switch), or a fresh beat all
+// answer nil (NOT stale) and the ladder keeps the workspace's victims
+// — the honest lapse path never freezes on an unmeasured channel. A
+// stale row answers the channel state (the freeze's audit key rides
 // LastBeatAt).
 func (s *Service) stalePresenceChannels(ctx context.Context, victims []victim) map[string]*PresenceChannelState {
 	out := make(map[string]*PresenceChannelState)

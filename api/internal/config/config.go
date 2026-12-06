@@ -378,15 +378,17 @@ type Config struct {
 		// LadderV3 arms the board engine's presence consult (design
 		// 0073 lane 2, §11): the v3 decision rungs, the store-native
 		// ordinal anchor, the R1 response-quantum rule, the #2044
-		// strike widening, and the §3.5 due-mark leg. Default FALSE —
-		// v3-off runs today's graph verbatim (the kill-switch posture;
-		// flip ONLY after lane 1's publisher soaks, per the pinned
-		// order: publisher first, engine consult second, demotions
-		// last). Per-workspace the consult is additionally conditioned
-		// on that workspace's presence channel being observed fresh
-		// (the F8 coverage gate) — a stale channel degrades that
-		// workspace's rows to the v2 graph, never to the 2026-10-29
-		// mid-tool false-wedge.
+		// strike widening, and the §3.5 due-mark leg. Default TRUE
+		// since §11 lane 4's flag flip (the staged default-on rollout;
+		// env/config false is the kill-switch restoring the v2 graph
+		// verbatim on process restart). The pinned flip order held in
+		// the landings (publisher PR first, engine consult second,
+		// demotions last) and holds per-workspace by construction: the
+		// consult is additionally conditioned on that workspace's
+		// presence channel being observed fresh (the F8 coverage gate)
+		// — a workspace whose publisher has not started (no channel
+		// row) is the feature-off shape and takes the v2 graph, never
+		// the 2026-10-29 mid-tool false-wedge.
 		LadderV3               bool `mapstructure:"ladderV3"`
 		ThrottleBackoffSeconds int  `mapstructure:"throttleBackoffSeconds"`
 		FailureBackoffSeconds  int  `mapstructure:"failureBackoffSeconds"`
@@ -566,11 +568,13 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.deadClaimGraceSeconds", 300)
 	v.SetDefault("board.dueMarkObservationLagMs", 1000)
 	v.SetDefault("board.presenceV2", true)
-	// 0073 §11: default OFF — v3-off is today's graph verbatim (the
-	// pinned flip order: publisher on first, engine consult second,
-	// demotions last; the per-workspace channel-freshness coverage gate
-	// rides the engine side).
-	v.SetDefault("board.ladderV3", false)
+	// 0073 §11 lane 4: default ON — the staged default-on rollout (the
+	// pinned flip order held in the landings; the per-workspace
+	// channel-freshness coverage gate rides the engine side, so a
+	// workspace without a live publisher takes the v2 graph — the
+	// default-on flip can never re-create the mid-tool false-wedge).
+	// env/config false is the kill-switch restoring the v2 graph.
+	v.SetDefault("board.ladderV3", true)
 	v.SetDefault("board.throttleBackoffSeconds", 300)
 	// #1813: failed-attempt auto-return-to-ready BASE backoff (doubling
 	// per consecutive failure, capped at 1h engine-side).

@@ -40,6 +40,23 @@ func TestBoardKillSwitch_ChartDefaults(t *testing.T) {
 	assert.Equal(t, "60", env["LLMSAFESPACES_BOARD_FAILUREBACKOFFSECONDS"], "#1813 default")
 }
 
+// Design 0073 §11 lane 4 — the staged default-on flip: ladderV3's
+// chart default renders ON, and an explicit false is the kill-switch
+// that reaches the api env verbatim (dig honors it — the same
+// false-honoring discipline as board.enabled above).
+func TestBoardKillSwitch_LadderV3DefaultOnAndKillSwitch(t *testing.T) {
+	env := apiEnv(t, apiDeployment(t, helmTemplate(t, "")))
+	assert.Equal(t, "true", env["LLMSAFESPACES_BOARD_LADDERV3"],
+		"0073 §11 lane 4: ladderV3's chart default is ON (the staged default-on rollout; the engine's per-workspace F8 coverage gate rides on top)")
+	assert.Equal(t, "true", env["LLMSAFESPACES_BOARD_PRESENCEV2"], "#2100: the class-kill default stays ON")
+
+	// The kill-switch lever: an explicit false MUST render false.
+	docs := helmTemplate(t, "board:\n  ladderV3: false\n")
+	envOff := apiEnv(t, apiDeployment(t, docs))
+	assert.Equal(t, "false", envOff["LLMSAFESPACES_BOARD_LADDERV3"],
+		"board.ladderV3=false is the rollback lever (the v2 graph verbatim)")
+}
+
 // Knob overrides thread chart → env — ALL seven (the r3 review's pin
 // gap: throttleBackoffSeconds/sweepSeconds were unasserted, and a
 // wrong-key dig on those two is invisible to ChartDefaults because

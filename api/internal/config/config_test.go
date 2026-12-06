@@ -510,6 +510,37 @@ func TestConfig_PreviewOrigin_FrameAncestorsEnv(t *testing.T) {
 
 // --- Canary (epic-71 / 0c) -------------------------------------------------
 
+// --- Board (0073 §11 lane 4) -----------------------------------------------
+
+// TestConfig_Board_LadderV3_DefaultOnAndKillSwitch: design 0073 §11
+// lane 4's flag flip — the engine consult's default is ON (the staged
+// default-on rollout; the per-workspace F8 coverage gate rides the
+// engine side), and the env is the kill-switch restoring the v2 graph.
+func TestConfig_Board_LadderV3_DefaultOnAndKillSwitch(t *testing.T) {
+	path := writeMinimalConfig(t, "")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Board.LadderV3 {
+		t.Fatal("expected Board.LadderV3=true by default (design 0073 §11 lane 4 — the staged default-on rollout)")
+	}
+	if !cfg.Board.PresenceV2 {
+		t.Fatal("expected Board.PresenceV2=true by default (the #2100 class-kill posture, unchanged)")
+	}
+
+	t.Setenv("LLMSAFESPACES_BOARD_LADDERV3", "false")
+	cfgOff, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load with kill-switch: %v", err)
+	}
+	if cfgOff.Board.LadderV3 {
+		t.Fatal("expected LLMSAFESPACES_BOARD_LADDERV3=false to restore the v2 graph (the kill-switch)")
+	}
+}
+
+// --- Canary (epic-71 / 0c) -------------------------------------------------
+
 // TestConfig_Canary_DisabledIsDefault: the knob ships off — no env, no
 // config, no canary.
 func TestConfig_Canary_DisabledIsDefault(t *testing.T) {

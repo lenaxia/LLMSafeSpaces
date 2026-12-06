@@ -5,8 +5,9 @@ package main
 
 // board_presence_publisher.go — design 0073 §3/§11 lane 1 (agentd side):
 // the ground-truth presence publisher behind
-// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER (default OFF — the kill-switch
-// is real: flag-off compiles and publishes NOTHING, pinned). Two legs:
+// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER (default ON since §11 lane 4 —
+// the staged default-on rollout; env=false is the real kill-switch:
+// flag-off compiles and publishes NOTHING, pinned). Two legs:
 //
 //   - opencode pods: the sessionstate authority IS the fold — the sink
 //     is injected into its Config (sessionstate_wiring.go) and
@@ -44,14 +45,16 @@ var (
 )
 
 // boardPresencePublisherEnabled resolves the design-0073 lane-1 flag
-// (env LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER; DEFAULT OFF — the
-// publisher stays dark until the lane is deliberately armed, the §11
-// rollout ruling). Resolved once per process (the emission sites are
+// (env LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER; DEFAULT ON since §11
+// lane 4's flag flip — the publisher IS the ground-truth channel the
+// v3 consult keys on, so default-on is the rollout posture; env=false
+// restores the dark pre-0073 posture after a process restart, the
+// rollback lever). Resolved once per process (the emission sites are
 // loop-lifetime decisions, never runtime toggles — the
 // boardTransportV2Enabled discipline).
 func boardPresencePublisherEnabled() bool {
 	boardPresencePublisherOnce.Do(func() {
-		boardPresencePublisherVal = false // default OFF (§11 lane 1)
+		boardPresencePublisherVal = true // default ON (§11 lane 4)
 		if v, ok := os.LookupEnv("LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER"); ok {
 			if b, err := strconv.ParseBool(v); err == nil {
 				boardPresencePublisherVal = b
