@@ -100,6 +100,14 @@ func (s *BoardSuite) staleChannel(ws string) {
 	s.Require().NoError(err)
 }
 
+// freshChannel re-beats the workspace's channel row (lane 3's
+// re-route tests: the freeze consult reads only the beat's age).
+func (s *BoardSuite) freshChannel(ws string) {
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE presence_channels SET last_beat_at = now() WHERE workspace_id=$1::uuid`, ws)
+	s.Require().NoError(err)
+}
+
 // rawNudgeAnchor reads the row's store-native ordinal anchor.
 func (s *BoardSuite) rawNudgeAnchor(taskID string) *int64 {
 	var anchor *int64
@@ -730,12 +738,34 @@ func (s *BoardSuite) TestPin_V3_R1Quantum_WindowOnlyWhenChannelFresh() {
 	s.True(res.Extended)
 	s.Greater(s.rawLeaseRemaining(taskID), time.Second, "stale channel: the coverage gate kept the v2 quantum (the full lease)")
 
-	// Flag off: today's behavior verbatim.
+	// Flag off — re-pinned by 0073 lane 3 (named reason: the lane-3
+	// stale-channel re-route is PROCESS-GLOBAL, not flag-gated — the
+	// v2 arms' production inputs died with the hub's deltas, so a
+	// stale channel freezes under the v2 flag too; the old "flag off
+	// is today's graph verbatim" leg inherited a stale channel from
+	// the leg above and reddened on the freeze).
+	// (a) STILL stale: the v2 sweep freezes the row — the lane-3 pin:
+	// agentd-down + lease expiry ⇒ freeze, never a nudge it cannot
+	// deliver, whatever the flag reads.
 	s.expireLease(taskID)
 	v2cfg := s.v3Config()
 	v2cfg.LadderV3 = false
 	v2recon := board.NewReconciler(s.pool, v2cfg, board.WithNudgeSender(nudger.Send))
 	s.v3Sweep(v2recon)
+	s.hasEventWith(taskID, "presence_freeze", `"source": "channel_down"`)
+	s.Greater(s.rawLeaseRemaining(taskID), time.Second,
+		"stale channel under the v2 flag: the freeze renewed the claim in place (the re-route is flag-independent)")
+	frozen, _ := s.nudgeState(taskID)
+	s.Empty(frozen, "the freeze never arms a sentinel on a channel it cannot observe")
+
+	// (b) FRESH channel, flag off: the v2 graph's own shape — the
+	// nudge rung arms the slot, and the response renews for the FULL
+	// lease (today's quantum, parity pinned).
+	s.freshChannel(ws)
+	s.expireLease(taskID)
+	s.v3Sweep(v2recon)
+	armed, _ := s.nudgeState(taskID)
+	s.Require().NotEmpty(armed, "fresh channel under the v2 flag: the quiet arms sent the nudge")
 	v2svc := board.NewService(s.pool, v2cfg)
 	res = s.v3Heartbeat(v2svc, taskID, token)
 	s.True(res.Extended)

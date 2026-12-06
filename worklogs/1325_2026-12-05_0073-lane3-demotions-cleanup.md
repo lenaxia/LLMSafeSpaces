@@ -183,3 +183,40 @@ resolved by keeping main's landed 1321/1322 pair and dropping the local rename e
 build, vet (+integration tags), `pkg/board`, app/config/handlers suites,
 `make fmt-check`, gocyclo (`rc1Reclaims` 52, `rc1PersonaClaims` 41 pre-existing on main,
 cap 65) — all green. CHANGELOG [Unreleased] entry added (the lane-3 cluster).
+
+## r2 — the CI secrets-lane re-pins (2026-12-06)
+
+The first CI run of the integration pins (the sandbox has no PG; CI's secrets lane is
+their only executor) reddened FIVE legacy pins the salvage round had believed "run
+unchanged" — each re-pinned with its named reason, the discipline the design's
+pin-survival ruling demands:
+
+1. `TestPin_Lease12_BusyMidTurnNeverWedges/busy_clears,...` — the belt's semantics
+   rewrite the sub-test: the busy window now DEFERS with the nudge slot SURVIVING (the
+   renewal that closed the episode is gone), and the post-turn silence lands the wedge
+   verdict ON THE SURVIVING SENTINEL (the R3 re-nudge loop is deleted — no fresh
+   episode, no re-climb). Re-named "the surviving sentinel owns the post-turn silence";
+   the first sub-test's comments re-keyed (deferrals, not renewals) with its assertions
+   unchanged (still green: stage held, claim kept, no wedge, no re-nudge).
+2. `TestPin_Lease3_WedgeVerdictFailsAndRearms` — the wedge evidence string: the v2
+   silence verdict is the heartbeat floor now ("no post-nudge heartbeat response (the
+   v2 silence verdict; the store-native ordinal is the v3 consult's)"), not the deleted
+   ordinal arm's "no session events after the sentinel".
+3. `TestPin_LeaseEvents_RenewalCarriesItsRung/busy-gate` — the busy rung projects
+   `busy_belt` now (the deferral's freeze write projects one renewal-class event naming
+   its source — the operator's "why was this alive" survives the demotion).
+4. `TestPin_LeaseEvents_WedgeCarriesEvidenceAndPostCommitState` — the same evidence
+   re-key as (2), at the sink.
+5. `TestPin_V3_R1Quantum_WindowOnlyWhenChannelFresh` — the flag-off leg inherited a
+   STALE channel from the leg above, and the lane-3 re-route is PROCESS-GLOBAL (the
+   freeze is not flag-gated): the v2 sweep FROZE the row, no nudge was armed, the
+   heartbeat read the advisory shape. Re-pinned as BOTH halves: (a) stale channel under
+   the v2 flag ⇒ the freeze (the `presence_freeze` audit row, source=channel_down, the
+   claim renewed in place, no sentinel armed — the re-route's flag-independence is now
+   ITSELF pinned); (b) fresh channel + flag off ⇒ the nudge rung arms the slot and the
+   response renews for the FULL lease (the parity pin, restored). `freshChannel` helper
+   added beside `staleChannel`.
+
+The run's only other board-side noise was the pre-existing sink-panic containment
+exercises (intentional injections). All five re-pins verified compile+vet
+(-tags integration) locally; the hermetic belt suite and the app suites stay green.
