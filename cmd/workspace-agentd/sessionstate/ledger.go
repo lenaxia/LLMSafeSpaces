@@ -125,6 +125,10 @@ type deliveryLedger struct {
 	deadline time.Duration
 	// admissionDeadline bounds LEDGERED rows (#1311 deadlines-on-every-state).
 	admissionDeadline time.Duration
+	// renameFn is compact()'s swap step (tmp → WAL), injectable so the
+	// #2194 atomicity pin can fault the rename after a durable rewrite
+	// (default os.Rename).
+	renameFn func(old, new string) error
 }
 
 func openDeliveryLedger(path string) (*deliveryLedger, error) {
@@ -140,6 +144,7 @@ func openDeliveryLedger(path string) (*deliveryLedger, error) {
 		// admission deadline (retry envelope ~6s + boot replay; the
 		// reconcile sweep fails rows past it, re-armable at attempt+1).
 		admissionDeadline: defaultAdmissionDeadline,
+		renameFn:          os.Rename,
 	}
 	created := false
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -587,7 +592,9 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	tmp := l.path + ".compact"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // G302: platform/ payload contract
+	// O_APPEND: the handle outlives the swap — after the rename it
+	// becomes l.file (see below), and every later mutation must append.
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract
 	if err != nil {
 		return err
 	}
@@ -595,23 +602,28 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 		_ = f.Close()
 		return err
 	}
-	// Deterministic order: WAL sequence.
+	// Deterministic order: WAL sequence. The doomed (droppable) rows are
+	// collected, NOT deleted yet — the memory set shrinks only after the
+	// swap is durable (#2194 review: a mid-rewrite failure — ENOSPC/EIO,
+	// the near-full-PVC shape — must leave memory and the WAL in
+	// agreement, or the next sweep's probe finds nothing droppable,
+	// stamps the daily clock, and the rows linger while in-memory dedupe
+	// misses let redeliveries re-admit terminal entries).
 	type kv struct {
 		key ledgerKey
 		rec *ledgerRecord
 	}
-	var kept []kv
+	var kept, doomed []kv
 	for key, rec := range l.rows {
+		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
+			doomed = append(doomed, kv{key, rec})
+			continue
+		}
 		kept = append(kept, kv{key, rec})
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].rec.Seq < kept[j].rec.Seq })
 	for _, e := range kept {
-		rec := e.rec
-		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
-			delete(l.rows, e.key)
-			continue
-		}
-		b, err := json.Marshal(rec)
+		b, err := json.Marshal(e.rec)
 		if err != nil {
 			_ = f.Close()
 			return err
@@ -625,19 +637,50 @@ func (l *deliveryLedger) compact(retentionCutoff, now time.Time) error {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
+	if err := l.renameFn(tmp, l.path); err != nil {
+		_ = f.Close()
 		return err
 	}
-	if err := os.Rename(tmp, l.path); err != nil {
-		return err
+	// Durable swap done: NOW the memory set may shrink.
+	for _, e := range doomed {
+		delete(l.rows, e.key)
 	}
-	nf, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600) //nolint:gosec // G302: platform/ payload contract (uid-isolated)
-	if err != nil {
-		return err
-	}
+	// The tmp handle IS the new WAL (#2194 review r1: a post-swap
+	// reopen could fail — EMFILE/EROFS — AFTER the swap already
+	// happened; returning an error there would count a "failed rewrite
+	// (WAL untouched)" that was nothing of the sort, and l.file would
+	// keep pointing at the unlinked old inode, silently detaching every
+	// later acked append from the durable WAL (I9). The handle's offset
+	// sits at end-of-data and l.mu serializes every write — swap it in
+	// directly, no reopen).
 	_ = l.file.Close()
-	l.file = nf
+	l.file = f
 	return nil
+}
+
+// rowCount is the WAL's current row count — the compaction row-floor's
+// denominator (O(1): the in-memory map is the replayed truth).
+func (l *deliveryLedger) rowCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.rows)
+}
+
+// compactable reports how many terminal rows a compact(retentionCutoff)
+// called NOW would drop — the sweep's due probe, so the rewrite (and its
+// I/O) only runs when there is work. Same predicate as compact()'s drop
+// arm; states never move backwards out of terminal, so the count cannot
+// overstate what the immediately-following compact() drops.
+func (l *deliveryLedger) compactable(retentionCutoff time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var n int
+	for _, rec := range l.rows {
+		if (rec.State == LedgerStateTurnEnded || rec.State == LedgerStateFailed) && rec.UpdatedAt.Before(retentionCutoff) {
+			n++
+		}
+	}
+	return n
 }
 
 func (l *deliveryLedger) close() error {

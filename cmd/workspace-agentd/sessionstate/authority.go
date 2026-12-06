@@ -323,6 +323,17 @@ type Authority struct {
 	ledger  *deliveryLedger
 	deliver *deliveryDriver
 
+	// --- issue #2194: the delivery-WAL compaction sweep's state ---
+	// Atomics, not a.mu-guarded: the watchdog loop is the sole writer
+	// and Metrics()/ops reads must not take a.mu for them (the
+	// panicsContained discipline).
+	compactSweepAt      atomic.Int64 // unix-nano of the last COMPLETED evaluation (0 ⇒ first pass due)
+	compactRetentionVal atomic.Int64 // nanoseconds; 0 ⇒ DeliveryRetention
+	compactEveryVal     atomic.Int64 // nanoseconds; 0 ⇒ DeliveryCompactSweepEvery
+	compactFloorVal     atomic.Int64 // rows; 0 ⇒ DeliveryCompactRowFloor
+	compactRowsCum      atomic.Int64 // terminal rows dropped by compaction, cumulative
+	compactFailsCum     atomic.Int64 // compaction rewrite failures, cumulative
+
 	// sessionLocks is the per-session single-flight domain shared by
 	// delivery admission and Act (US-69.9 sole-writer serialization:
 	// TRANSCRIPT verbs serialize against in-flight delivery on the same
@@ -1168,6 +1179,13 @@ type Metrics struct {
 	PresenceRederived     int64
 	PresenceConsults      int64
 	PresenceBootUnknown   int64
+	// DeliveryCompact (#2194) — the WAL compaction sweep's surface.
+	// Rows counts terminal rows dropped (cumulative; the boot-replay
+	// bound doing its work). Fails counts failed rewrites (the WAL is
+	// untouched and the sweep retries next pass; a sustained non-zero
+	// rate is the PVC-degradation signal).
+	DeliveryCompactRows  int64
+	DeliveryCompactFails int64
 }
 
 func (a *Authority) Metrics() Metrics {
@@ -1216,6 +1234,8 @@ func (a *Authority) Metrics() Metrics {
 	m.PresenceRederived = a.presenceRederived
 	m.PresenceConsults = a.presenceConsults
 	m.PresenceBootUnknown = a.presenceBootUnknownLocked()
+	m.DeliveryCompactRows = a.compactRowsCum.Load()
+	m.DeliveryCompactFails = a.compactFailsCum.Load()
 	return m
 }
 
