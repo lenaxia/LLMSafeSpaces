@@ -520,6 +520,63 @@ type StatuszResponse struct {
 	// silent half-integration. Nil on pods whose writer reports no
 	// landed state (older agents).
 	ConfigLanded *ConfigLandedReport `json:"config_landed,omitempty"`
+	// SeamRouting (#2192, epic #2164 Am. 10 — the pi-epic audit's
+	// headline gap): the seam-routing block, one leg per epic seam
+	// (authority, models, config, mcp, reload). Each leg is derived at
+	// its seam's own selection point via the configLandedReport
+	// type-assert discipline — never a concrete construction at the
+	// observability site — so a seam that stops routing per-harness
+	// flips its leg independently (born red). Routed is the AND of the
+	// five legs: the single gate the pi-chat e2e (nightly rail) and
+	// any routing-regression consumer keys on. Nil on older pods (the
+	// block is additive — readers treat absent as unknown, and the
+	// e2e treats absent as a hard failure, never a skip).
+	SeamRouting *SeamRoutingReport `json:"seam_routing,omitempty"`
+}
+
+// SeamRoutingReport is the statusz rendering of the epic #2164 seam
+// routing state (see StatuszResponse.SeamRouting). Legs are values,
+// not pointers: a leg that cannot derive its truth reports Routed=false
+// with a Reason — unknown is a failure to the gate, never a silent
+// green (the F8/#1459 loud-skip discipline runs at the e2e, not here).
+type SeamRoutingReport struct {
+	// Authority: the session-state authority is mounted (the #2164
+	// scope-1 chat blocker — pre-#2184 the pi branch left
+	// stateAuthority nil and every ABI op 404'd).
+	Authority SeamLeg `json:"authority"`
+	// Models: the platform's model source routed into the harness's
+	// model read (pi: settings.json defaultProvider/defaultModel
+	// resolved against the rendered provider set; opencode: the
+	// agent-config.json model). The scope-2 incident shape —
+	// opencode-shaped boot writes leaving get_state model:unknown —
+	// flips this leg.
+	Models SeamLeg `json:"models"`
+	// Config: the config:landed-where-read invariant (the ConfigLanded
+	// field's summary — one derivation, two renderings).
+	Config SeamLeg `json:"config"`
+	// MCP: the pod-side MCP seam client constructed by the ONE
+	// selection point (seam_client.go) resolved to THIS harness's arm —
+	// the pre-#2180 regression (opencode loopback against the pi
+	// bridge, every agent-side tool 404) flips it.
+	MCP SeamLeg `json:"mcp"`
+	// Reload: the reload route's arm (agent_reload.go) matches the
+	// harness the pod reports — the pre-#2174 regression (an
+	// opencode-shape dispose probe on a pi pod) flips it.
+	Reload SeamLeg `json:"reload"`
+	// Harness is the harness this block certifies (the same value
+	// statusz reports as AgentType).
+	Harness string `json:"harness"`
+	// Routed is the AND of the five legs — the e2e's single gate.
+	Routed bool `json:"routed"`
+}
+
+// SeamLeg is one epic seam's routing verdict in the seam-routing
+// block. Detail carries the leg's evidence when routed (the resolved
+// model, the seam arm, the landed location) or the reason when not
+// (which seam regressed and how) — the at-a-glance regression triage.
+type SeamLeg struct {
+	Routed bool   `json:"routed"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // ConfigLandedReport is the statusz rendering of the

@@ -1,0 +1,128 @@
+# Worklog: #2192 — the Am. 10 pair: the born-red pi-chat e2e + the statusz seam-routing block (the pi-epic audit's headline gap)
+
+Branch `fix/2192-seam-routing-block` (isolated worktree `/workspace/2192-seam-block-wt`, off
+origin/main `1c38e04d2` — the audit's verified HEAD). Parent #2164 (epic "pi S2/S3 platform-side
+integration — the chat works end-to-end"), story tsk-alert-verdict-blooms; issue #2192's two
+implemented halves (the third — the seam-level contract-harness consolidation — is NOT in this
+story's charter; it stays open on the issue).
+
+## The gap (the pi-epic completion audit, Part 2)
+
+The per-PR charters landed every scope's seam; the EPIC-level amendments fell between them:
+
+- **Am. 10, the statusz seam-routing block**: 1/5 built — only `config_landed` existed
+  (`pkg/agentd/types.go:434-527`). No field/marker for authority:mounted, models:routed,
+  mcp:seam-routed, or reload:harness-aware (repo-wide grep clean). "The block was the gate the
+  e2e was to key on; neither landed."
+- **Am. 10, the born-red pi-chat e2e**: UNIMPLEMENTED. The nightly rail BUILDS and DEPLOYS the
+  pi delivery artifacts (`e2e-nightly.yml:131-148,236` — `controller.piDelivery`) but no leg ever
+  creates a pi-harness workspace and chats through it. "The chat works end-to-end" was verified
+  at the wiring level (real mux, real bridge, fixture children — `TestPiSidecarWiringIsBornRed`,
+  `TestWorkflowAgentNode_PiHarness_Completes`, the four MCP round-trips) but never by the single
+  end-to-end row the epic's review demanded.
+
+## Half 1 — the seam-routing block (4 more legs, the configLandedReport pattern)
+
+`StatuszResponse` carries a new `seam_routing` block (`pkg/agentd/types.go`): one leg per epic
+seam, plus `harness` and `routed` (the AND of the five — the e2e's single gate). The discipline
+is the existing `configLandedReport` one (boot_harness.go:509-527): every leg derives at its
+seam's OWN selection point — the observability site never constructs a concrete arm:
+
+- **authority:mounted** — `deps.stateAuthority != nil` (the mount `wirePiSidecarAuthority` /
+  `sidecar_mode.go` / `main.go` performed). Nil is the #2164 chat-blocker class: the pi branch
+  that skipped the mount left every ABI op 404'ing.
+- **models:routed** — a NEW optional `agent.ModelSourceReporter` type-asserted off the runtime
+  `AgentConfigWriter` (both arms implement it; compile-time assertions in both writers): the
+  platform's model source ROUTED into the harness's model read. pi resolves the default
+  provider/model against the rendered provider set (`resolveModelLocked` — the settings.json
+  children read at spawn); opencode reports the `providerID/modelID` source that renders into
+  agent-config.json's model key. The failure it names: the opencode-shaped boot write that left
+  `get_state` reporting `model:unknown`.
+- **config:landed** — the existing Am. 3b `configLandedReport`, summarized (Routed = Landed;
+  reason/torn named). The `config_landed` FIELD stays as-is (back-compat — the torn-file detail
+  surface); the block's config leg is its one-bit verdict.
+- **mcp:seam-routed** — a NEW optional `agent.SeamArmReporter` implemented by both seam arms
+  (`pi.SeamBridgeClient`, `opencode.Client`); the leg constructs the seam client through the ONE
+  selection point (`seamClientWithPassword` — exactly what every MCP call site does) and
+  type-asserts the arm, comparing it against the harness the pod reports. A reverted or
+  mis-keyed seam selects the wrong arm on a pi pod → the leg names the mismatch.
+- **reload:harness-aware** — `reloadArmFor` extracted as the reload seam's ONE arm-selection
+  point (agent_reload.go): the handler's dispatch branches on it, and `agentReloadHandler`
+  records the wired arm at construction (`recordReloadSeamArm` — the `seamPiBusyStatuses`
+  package-scoped wiring-fact precedent). The leg compares the recorded arm against the arm the
+  pod's reported harness selects: a hardcoded/missing key at the route wiring (the pre-#2174
+  shape — the wrong-harness dispose probe) flips it; an unwired route reports red, never hides.
+
+Wiring follows the configLanded precedent exactly: a `seamRouting` closure beside `configLanded`
+at server.go's statusz construction, passed to BOTH branches — `buildPiStatuszHandler` (the
+store-rendered pi statusz) and `buildStatuszHandler` (the opencode deep-introspection path).
+
+## Half 2 — the born-red pi-chat e2e on the nightly rail
+
+`local/pi-chat-e2e.sh` (a new step in `e2e-nightly.yml`, after the e2e suites, before the #1342
+rows), riding the rail that already builds/deploys the pi artifacts:
+
+- **R0** — enable the pi harness in the instance offer set (`instance_settings` seed + the
+  API's 60s settings-cache convergence folded into the create's retry loop — no throwaway
+  workspace).
+- **R1** — create the pi workspace through the REAL API path (POST /workspaces with
+  `harness: "pi"` — the create-time bind, owner ruling 2026-11-16), wait phase Active, and
+  assert the pod's agentd container is wired `AGENTD_HARNESS=pi` (the controller wiring a
+  missing env silently degrades every seam to the opencode arm — asserted directly, not left
+  to the block to catch implicitly).
+- **R2** — **THE GATE**: read the pod's statusz (port-forward 4098, admin bearer from the
+  `workspace-pw-<id>` Secret) and assert `agent_type=pi` + all five legs routed. A red leg
+  FAILS LOUDLY naming the seam and its detail (stderr dump of the full block); an agentd with
+  NO block (mixed fleet) is refused loudly — never a chat against an un-gated pod.
+- **R3** — the models picker: `GET /workspaces/:id/models` non-empty (the scope-2 seam; its
+  #2164 failure was the frontend's "failed to load models").
+- **R4** — the chat: session create → SSE listener attached (`/session-events`) → message
+  deliver (the synchronous V1 turn; credentials land through the pi writer's Apply — the
+  #2175 spawn-bounded ruling, no pod recycle) → stream events observed live → turn end →
+  history carries the assistant's bare-marker echo (the us-63 `history_contains` discipline:
+  the user prompt says "reply with exactly:", so only the assistant's part equals the token).
+
+LLM-gated (R3/R4 are real turns): absent `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` → the #1342
+loud-skip AFTER R0-R2 have already gated the block (the step env wires the secrets; the
+`local/pi_chat_e2e_script_test.go` pins that wiring — the #1342 lesson: a gate on an env var
+nothing populates at that scope silently retires the rows).
+
+## The pins (born-red, each leg flips independently)
+
+`cmd/workspace-agentd/seam_routing_test.go`:
+
+- both harness wirings render a fully-routed block (a false baseline would fail the nightly
+  forever);
+- **TestSeamRouting_EachLegFlipsIndependently** — five subtests, each driving its seam's
+  documented #2164 failure class (authority nil / modelless writer / torn config / the
+  opencode loopback on a pi pod / the hardcoded reload key) and asserting EXACTLY that leg
+  flips (the `legName` five-tuple equality — independence is what makes the block a locator,
+  not just an alarm) plus the AND-gate follows;
+- both statusz branches carry the block in their JSON (parsed end-to-end through the real
+  handlers).
+
+`pkg/agent/pi/configwriter_modelsource_test.go` + `pkg/agent/opencode/configwriter_modelsource_test.go`
+— the ModelSourceRouted pins (resolved / no source / unresolvable-against-provider-set).
+`local/pi_chat_e2e_script_test.go` — the glue pins (bash syntax, nightly registration, the
+block-gate structure, the LLM-creds wiring, and the GATE ITSELF executed against fabricated
+red/green/absent blocks: red exits 1 naming the seam, green passes, absent is refused loudly).
+
+## Verification at this worktree
+
+- `make fmt-check` clean; `go build ./...` and `go vet` clean
+  (cmd/workspace-agentd, pkg/agent/..., pkg/agentd, local).
+- `go test ./cmd/workspace-agentd/ -count=1 -skip 'TestSupervisePiSubprocess_GracefulShutdown|TestSupervisePiSubprocess_RepeatSignalExitsAtOnce'`
+  → ok (the two skipped supervise-pi subprocess rows fail AT HEAD `1c38e04d2` in this sandbox
+  too — verified on the detached audit worktree — pre-existing, environment-class, not this
+  PR's regression; they pass in CI per the audit's executed pin set).
+- `go test ./pkg/agent/... ./pkg/agentd/ ./local/ -run 'ModelSource|TestPiChat'` → ok; the
+  full `./pkg/...` + `./local/` suites green.
+
+## Not done (on purpose)
+
+- The seam-level contract-harness consolidation (issue #2192's third gap) — out of this
+  story's charter; the issue keeps it.
+- The models leg certifies the POD-side half of the models seam (the model chain). The
+  API-side half (the picker factory) is covered by R3 driving the real route — not by a
+  statusz leg, because the factory is API-process state an agentd statusz cannot certify
+  honestly.

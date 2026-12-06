@@ -140,8 +140,10 @@ func piPollOnce(ctx context.Context, poller *harnessStatusPoller, cache *healthz
 // One consistent snapshot per render (the opencode path's ONE-truth
 // rule): sessions, busy ages, and progress all come from the same
 // poll's result. configLanded (Am. 3b) supplies the
-// config:landed-where-read invariant off the runtime pi writer.
-func buildPiStatuszHandler(deps serverDeps, configLanded func() *agentd.ConfigLandedReport) func(w http.ResponseWriter, r *http.Request) {
+// config:landed-where-read invariant off the runtime pi writer;
+// seamRouting (#2192, epic #2164 Am. 10) supplies the seam-routing
+// block the born-red pi-chat e2e gates on.
+func buildPiStatuszHandler(deps serverDeps, configLanded func() *agentd.ConfigLandedReport, seamRouting func() *agentd.SeamRoutingReport) func(w http.ResponseWriter, r *http.Request) {
 	sys := deps.sys.orDefaults()
 	return func(w http.ResponseWriter, r *http.Request) {
 		snap, ok := deps.harnessStatus.snapshot()
@@ -154,6 +156,9 @@ func buildPiStatuszHandler(deps serverDeps, configLanded func() *agentd.ConfigLa
 		}()
 		if configLanded != nil {
 			resp.ConfigLanded = configLanded()
+		}
+		if seamRouting != nil {
+			resp.SeamRouting = seamRouting()
 		}
 		// #2165 [Am. 12]: the session-state authority's degradation
 		// line — mounted-but-degraded is named on statusz, never the
