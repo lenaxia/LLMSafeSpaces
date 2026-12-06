@@ -31,11 +31,20 @@ cycle completes.
    land as owner questions (audit row + board_health.pending_input_by_origin + the
    `board_ladder_v3_escalations_total` counter — never silent).
 3. **`stuck_turn` escalation rate** — `board_ladder_v3_escalations_total{origin=
-   "stuck_turn"}` over the window, with the claim-activity denominator and the honest
+   "stuck_turn"}` over the window, nudge denominator primary (the
+   escalations-per-nudge rate the review prints), with the window's claim
+   activity as context (`board_turn_advances_total`, the board-advancing
+   turn-ends — the claim-activity proxy) and the honest
    assessment: genuine deep work landing in owner questions is the DESIGNED posture
    (the F4 rule), so the rate is not pass/fail — it is the tuning signal for the
    advance-clock keying (R2) and the #2044 strike budget. Recorded with the window's
    claim count and each escalated row's disposition (kept waiting / nudged / released).
+
+   Counter-reset discipline (review r2): the instrument checks per-pod per-metric
+   monotonicity — an api pod restart mid-window (or the flip release's own restart
+   between the baseline and the window start) is detected, the pod's delta clamped
+   at the post-reset value, and reported LOUD with a hard-gate caveat on M2; for
+   clean full-window numbers re-baseline (snapshot) after pod restarts.
 
 ## The soak window
 

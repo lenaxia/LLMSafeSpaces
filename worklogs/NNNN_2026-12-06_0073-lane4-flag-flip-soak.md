@@ -171,3 +171,56 @@ comments). Recovery used the documented levers: workflow_dispatch on ci.yml + pr
 (the #1844 dispatch recovery — it re-dispatched CI automatically) and the `/review`
 comment for the formal review round. The review round itself landed the verdict above.
 
+
+## The merge under main + review round r2 — the instrument's counter-reset semantics (CLOSED)
+
+Main moved under the branch (the pi authority mount #2184 + the model/status seam landings):
+merged origin/main as 6e50eb3c7 — CHANGELOG both-entries-keep (lane 4 + lane 3 above main's
+pi-track rows, the 0ab3eddf3 order); the three auto-merged Go seams (app.go, agentd main.go,
+sessionstate_wiring.go) audited semantically — the publisher+engine co-activation and the pi
+authority mount both survive, the agentd init order unchanged (reseed → watchdog → publisher),
+the [Am. 2a] interrupter re-point stays first and unconditional, the stale-channel arm still
+routes to the watchdog FREEZE. Full battery re-verified on the merged tree (fmt/build/vet,
+helm chart, flag pins, pkg/board integration suite on a rebuilt local PG harness, the app
+board pins, the coverage-gate pins, the TestPi* wiring pins, sessionstate).
+
+The r2 review (on the merge head) returned CHANGES_REQUESTED with two findings, both in the
+soak-review instrument — none in the flag wiring:
+
+1. **Counter-reset handling (the real one)**: `review()` did naive fleet-total delta
+   subtraction. Prometheus counters reset to zero on every api pod restart, and the flip
+   release itself restarts both pods between the pre-flip baseline and the window start —
+   day-one soak numbers would render silently corrupted (negative deltas, garbage M1/M2/M3)
+   with no signal: exactly the evidence the v1-retirement owner gate would read as real.
+   Fix: per-pod per-metric monotonicity in `deltas()` — every decrease is a process restart:
+   the pod's delta is CLAMPED at the post-reset value (the floor of the true increase; the
+   pre-restart segment is unrecoverable) and reported LOUD per pod+metric
+   (`!! counter reset detected for pod <ip>: <metric> <pre> -> <post>`); vanished/new pods
+   (an api rollout re-creates replicas — the day-one shape) are the same class, counted from
+   post-start values, loudly; when resets touch the wedge-class counters (`board_ladder_
+   wedges_total`, `board_ladder_v3_wedges_total`, `board_ladder_v3_escalations_total`) the M2
+   line carries the hard-gate caveat — a zero wedge delta over a reset window is
+   undercount-prone, never a clean verdict. The general reset block ends with the operational
+   guidance: re-snapshot (baseline) AFTER pod restarts for clean full-window numbers.
+2. **M3's denominator (docs-truth, advisory)**: the header + soak-plan.md promised the
+   claim-activity denominator while the code computed stuck/nudges and recorded no claim
+   count. Fix: M3 now names its nudge denominator (the escalations-per-nudge rate) AND
+   prints the window's claim activity as context — `board_turn_advances_total` (the
+   board-advancing turn-ends, the claim-activity proxy) with its own per-advance rate;
+   soak-plan.md's metric-3 wording aligned (nudge denominator primary, claim count as
+   context) and its counter-reset discipline note added.
+
+**Pins** (`scripts/soak_review_script_test.go` — executing the REAL script over fixture
+snapshots planted in a scratch tree): the clean-monotonic parity leg (no loud lines, the
+plain arithmetic byte-identical), the per-pod-decrease leg (the finding's exact shape: 10
+resets named, the clamped fleet deltas pinned exactly — `98/104 = 94.2%`, never the naive
+`-52/-56` garbage; the M2 caveat fires), and the rollout-replacement leg (day one: 2
+vanished + 2 new pods, post-start-value arithmetic, the caveat). Born-red verified by
+swap: leg 2 FAILS on the pre-fix script restored from HEAD (missing every `!!` line and
+every clamped string) and passes on the fixed tree. Smoke check: the fixed review over the
+REAL recorded snapshots (baseline → premerge-check2) renders the pre-flip-baseline.md
+numbers unchanged (event +4, sweep +7, 36.4%, 6 nudges, 1 renewal) plus the new
+claim-activity context line — behavior parity on real data.
+
+The repo lints no scripts (no shellcheck gate in Makefile/workflows) — the pins are the
+gate. `make fmt-check`, `go vet ./scripts/` clean; the scripts suite green.
