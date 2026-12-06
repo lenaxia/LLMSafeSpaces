@@ -146,3 +146,39 @@ assertions redden against each.
   stream-side EVENT_TYPE_BOARD_TURN_END emission (the opencode leg's
   applyHarnessEventLocked twin) — two artifact surfaces, not a double emission onto one.
 - Session-index harness label hardcoding (review Am. 11, notes-class, filed on the parent).
+
+## Review round 1 (CHANGES_REQUESTED) — remediated
+
+The AI reviewer (PR #2184, head 2e7dc140c) found four issues; all remediated:
+
+1. **pi-text-scan-oracle (correctness, merge-gating)** — the admitter's text-scan
+   pre-check was windowless: a distinct outbox entry carrying identical text resolved
+   onto an older delivery's durable user entry and was acknowledged without a second
+   turn — silent message loss. Fix: the `sessionstate.Admitter` seam now carries `since`
+   (the delivery row's ledger stamp — the driver passes `rec.UpdatedAt`; keyed dialects
+   may ignore it, the interface doc says which and why); the pi oracle windows by
+   `since - 2m` (the `verifyClockSkew` discipline). Born-red pins:
+   `TestPiDeliverDuplicateTextNewEntryPromptsSecondTurn` (two same-text entries ⇒ two
+   prompts, both rows drain) + `TestPiAdmitterWindowIdempotenceReDrive` (the in-window
+   re-drive resolves idempotently — no re-prompt; an out-of-window row prompts).
+2. **pi-event-pump-attach-spawn (robustness, merge-gating)** — the pump's
+   `t.Session(...)`+`Events` attached a ~79 MiB pi child per persisted session row (the
+   dir only shrinks via delete; nothing reaps attached children). Fix: the bridge's
+   events endpoint gained `?attach=0` (the pump's signature; API-side consumers keep the
+   attaching default unchanged) and the pump now speaks the SSE contract directly
+   (its own GET + `data: ` line parse) — no attach, no Transport dependency. Records
+   reach the armed feed exactly when a turn runs (the admission path's own attach
+   feeds the hub). Born-red pin: `TestPiEventPumpDoesNotSpawnIdleChildren` (planted
+   rows ⇒ no `.boot` files; a prompt still feeds the fold).
+3. **sidecar-pi-doc-dup (style)** — the `wirePiSidecarAuthority` doc block was
+   duplicated mid-sentence with contradictory return contracts; one accurate contract
+   kept.
+4. **eventtranslator-concurrency-doc (style)** — the exported `EventTranslator`
+   claimed full concurrent safety; the mutex guards only the map lookup. The doc now
+   states the real guarantee: concurrent across DISTINCT sessions, same-session
+   records serialized (the pump's own discipline).
+
+The reviewer also confirmed the core fix sound ("the authority mounting over the real
+bridge with the inherited ledger machinery and the four amendments wired — remains
+sound") and classified the Trivy red as a pre-existing frontend lockfile CVE (path
+untouched by this Go-only diff).

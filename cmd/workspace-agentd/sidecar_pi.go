@@ -186,12 +186,11 @@ func piStatusPollerForSidecar() *harnessStatusPoller {
 // wirePiSidecarAuthority is the #2164-scope-1 construction: the pi
 // session-state authority + delivery ledger, wired into the sidecar's
 // deps at the harness branch (the ONE harness-selection point this
-// boot already has — the AgentConfigWriter ruling applied to the authority seam). Returns the authority and the seam it
-// was built over (nil, nil when construction failed — the callers'
-// nil-safe posture stays honest).
-// authority seam). Returns the authority (nil on construction
-// failure — the ABI surface then stays unmounted, loudly logged by
-// the constructor).
+// boot already has — the AgentConfigWriter ruling applied to the
+// authority seam). Returns the authority and the seam it was built
+// over; a construction failure returns (nil, seam) — the callers'
+// nil-safe posture stays honest (the interrupter re-point above still
+// landed).
 //
 // The wiring's observable contract (each line pinned by
 // sessionstate_pi_wiring_test.go, mutation-verified):
@@ -252,7 +251,12 @@ func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *s
 		return authorityDegradedGate(h, piHealth)
 	}
 	deps.stateAuthorityWarning = piHealth.statuszWarning
-	runPiEventPump(bgCtx, bgWg, piAuthority, piSeam.transport, log)
+	// The event pump: the authority's sole Ingest feeder (the opencode
+	// leg's SSE-tracker hook twin) — the [Am. 2c] single projection
+	// every downstream fold reads. No-attach subscriptions over the
+	// bridge (the pump's own SSE client): children exist only while
+	// turns run — the admission path's own attach feeds the hub.
+	runPiEventPump(bgCtx, bgWg, piAuthority, getAgentAddr(), password, log)
 	return piAuthority, piSeam
 }
 

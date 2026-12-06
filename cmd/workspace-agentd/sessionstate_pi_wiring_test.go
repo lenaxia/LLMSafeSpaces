@@ -58,7 +58,7 @@ import (
 // platform/ dir (the durable cursor + WAL ledger), the pi seam +
 // authority, and the event pump running. Returns the authority, the
 // seam, and the fixture dir (file-side assertions).
-func piAuthorityFixture(t *testing.T) (authority *sessionstate.Authority, seam *piAuthoritySeam, fixture string) {
+func piAuthorityFixture(t *testing.T) (authority *sessionstate.Authority, seam *piAuthoritySeam, fixture string, capture *piBridgeCapture) {
 	t.Helper()
 	withTestLogger(t)
 	fixture = t.TempDir()
@@ -74,7 +74,8 @@ func piAuthorityFixture(t *testing.T) (authority *sessionstate.Authority, seam *
 		pollEvery: time.Hour,
 	}
 	b := newPiBridge(sup, "pi-auth-pin-pw")
-	srv := httptest.NewServer(b.handler())
+	bridgeCap := piAuthCaptureBridge(b.handler())
+	srv := httptest.NewServer(bridgeCap)
 	t.Cleanup(srv.Close)
 
 	// The any-id script: the fake emits start+settle for every prompt
@@ -108,7 +109,16 @@ func piAuthorityFixture(t *testing.T) (authority *sessionstate.Authority, seam *
 	require.NotNil(t, wireDeps.stateAuthority, "the wiring must mount the authority into the deps (the mount's precondition)")
 	require.NotNil(t, seam, "the wiring returns the seam it built over")
 	t.Cleanup(func() { _ = authority.Close() })
-	return authority, seam, fixture
+	return authority, seam, fixture, bridgeCap
+}
+
+// piAuthSawRequest is the capture accessor (nil-capture safe: tests
+// that did not stand up the recording bridge never match).
+func piAuthSawRequest(c *piBridgeCapture, target string) bool {
+	if c == nil {
+		return false
+	}
+	return c.saw(target)
 }
 
 // TestPiSidecarWiringIsBornRed is the mutation anchor for the whole
@@ -165,18 +175,63 @@ func TestPiSidecarWiringIsBornRed(t *testing.T) {
 		"[Am. 2a] the interrupter must NOT be the opencode actor (its abort POSTs the bridge and 404s)")
 }
 
+// piBridgeCapture records every bridge request's method+path (the
+// pump-subscription observability: the no-attach events GET is the
+// pump's subscription signature — nothing else emits that query).
+// It IS an http.Handler (wraps the bridge's mux).
+type piBridgeCapture struct {
+	next  http.Handler
+	mu    sync.Mutex
+	paths []string
+}
+
+func piAuthCaptureBridge(h http.Handler) *piBridgeCapture {
+	return &piBridgeCapture{next: h}
+}
+
+func (c *piBridgeCapture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	c.paths = append(c.paths, r.Method+" "+r.URL.RequestURI())
+	c.mu.Unlock()
+	c.next.ServeHTTP(w, r)
+}
+
+// saw reports whether a request with exactly this method+path crossed.
+func (c *piBridgeCapture) saw(target string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.paths {
+		if p == target {
+			return true
+		}
+	}
+	return false
+}
+
 // piAuthEntriesFor writes one session's get_entries transcript: a user
 // entry carrying text then an assistant entry — the admitter's
 // correlation read and the store reader's presence/counts read both
 // answer from it.
 func piAuthEntriesFor(t *testing.T, fixture, sid, userText, assistantText string) {
 	t.Helper()
+	// Deterministically OLD stamps: outside every idempotence window,
+	// so a delivery's text-scan pre-check misses and the REAL prompt
+	// path runs (the fresh-stamped variant is the crash-window hit).
+	piAuthEntriesForAt(t, fixture, sid, userText, assistantText, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// piAuthEntriesForAt plants the transcript with explicit entry stamps
+// (the replay pin stamps NOW — inside the window: the idempotence hit).
+func piAuthEntriesForAt(t *testing.T, fixture, sid, userText, assistantText string, at time.Time) {
+	t.Helper()
+	stamp := at.UTC().Format("2006-01-02T15:04:05Z")
+	second := at.Add(time.Second).UTC().Format("2006-01-02T15:04:05Z")
 	body := fmt.Sprintf(
 		`{"entries":[`+
-			`{"type":"message","id":"eu_%s","parent":null,"timestamp":"2026-12-06T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":%q}]}},`+
-			`{"type":"message","id":"ea_%s","parentId":"eu_%s","timestamp":"2026-12-06T00:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`+
+			`{"type":"message","id":"eu_%s","parent":null,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%q}]}},`+
+			`{"type":"message","id":"ea_%s","parentId":"eu_%s","timestamp":%q,"message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`+
 			`],"leafId":"ea_%s"}`,
-		sid, userText, sid, sid, assistantText, sid)
+		sid, stamp, userText, sid, sid, second, assistantText, sid)
 	piFakeWriteFile(filepath.Join(fixture, "entries"), sid+".entries.json", body)
 }
 
@@ -267,7 +322,7 @@ func piAuthServe(t *testing.T, authority *sessionstate.Authority, gate func(http
 // admit through the bridge, and drain — the pre-fix pod 404'd the
 // Deliver POST and the outbox entry sat pending forever.
 func TestPiDeliverLandsInLedgerAndQueueDrains(t *testing.T) {
-	authority, _, fixture := piAuthorityFixture(t)
+	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
 
 	sid := "pinchat1"
@@ -302,7 +357,7 @@ func TestPiDeliverLandsInLedgerAndQueueDrains(t *testing.T) {
 // the (entryID, attempt) re-POST dedupes — no second row, no second
 // prompt on the child.
 func TestPiDeliverDedupeByEntryAttempt(t *testing.T) {
-	authority, seam, fixture := piAuthorityFixture(t)
+	authority, seam, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
 
 	sid := "pindedupe1"
@@ -357,7 +412,7 @@ func (a *authTransportPi) RoundTrip(r *http.Request) (*http.Response, error) {
 // events the pump ingests — the pre-fix pod answered 404
 // ("unimplemented: HTTP status 404") every ~2s.
 func TestPiUsageStreamMountsAndStreams(t *testing.T) {
-	authority, seam, fixture := piAuthorityFixture(t)
+	authority, seam, fixture, bridgeCap := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
 	client := piAuthEventsClient(t, base, "pi-auth-pin-pw")
 
@@ -376,12 +431,12 @@ func TestPiUsageStreamMountsAndStreams(t *testing.T) {
 	// up as a live event frame.
 	sid := "pinstream1"
 	piAuthSessionFile(t, fixture, sid)
-	// The pump's subscription must exist BEFORE the prompt (its 2s
-	// discovery tick attaches the child — observable via the boot log).
+	// The pump's subscription must exist BEFORE the prompt (the
+	// no-attach events GET is the pump's signature; the prompt then
+	// attaches the child itself and the records flow to the armed feed).
 	require.Eventually(t, func() bool {
-		_, statErr := os.Stat(filepath.Join(fixture, "boot", sid+".boot"))
-		return statErr == nil
-	}, 10*time.Second, 100*time.Millisecond, "the pump must discover and attach the session")
+		return piAuthSawRequest(bridgeCap, "GET /v1/pi/sessions/"+sid+"/events?attach=0")
+	}, 10*time.Second, 100*time.Millisecond, "the pump must discover and subscribe the session (no attach)")
 	sc, err := seam.transport.Session(ctx, "", "", sid)
 	require.NoError(t, err)
 	promptCtx, promptCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -486,7 +541,7 @@ func TestPiLedgerBootReplayRestoresInFlight(t *testing.T) {
 // POSTs the bridge's /v1/pi/*-only mux and 404s — the interrupt
 // silently never landed.
 func TestPiInterrupterInterruptsPiTurn(t *testing.T) {
-	authority, seam, fixture := piAuthorityFixture(t)
+	authority, seam, fixture, _ := piAuthorityFixture(t)
 	require.NotNil(t, authority)
 
 	sid := "pinhalt1"
@@ -531,7 +586,7 @@ func TestPiInterrupterInterruptsPiTurn(t *testing.T) {
 // Pre-fix: wireSidecarNotifierBus got a NIL authority on pi — Run
 // returned immediately and the wake never delivered.
 func TestPiNotifierWakeDelivers(t *testing.T) {
-	authority, _, fixture := piAuthorityFixture(t)
+	authority, _, fixture, _ := piAuthorityFixture(t)
 	sid := "pinwake1"
 	sub := "pinwakesub1"
 	piAuthSessionFile(t, fixture, sid)
@@ -637,7 +692,7 @@ func TestPiAuthorityDegradedGateTyped503(t *testing.T) {
 // mounted authority with a live store serves Deliver normally — the
 // gate never fires without a failing read.
 func TestPiAuthorityHealthyGatePassthrough(t *testing.T) {
-	authority, seam, fixture := piAuthorityFixture(t)
+	authority, seam, fixture, _ := piAuthorityFixture(t)
 	piAuthSessionFile(t, fixture, "pinhealthy1")
 	piAuthEntriesFor(t, fixture, "pinhealthy1", "Hi", "healthy reply")
 
@@ -844,7 +899,7 @@ func TestPiEventParserPartCorrelation(t *testing.T) {
 // MessagePresence answers from the persisted transcript, and PendingInputs
 // is the §1.5 authoritative empty.
 func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
-	authority, seam, fixture := piAuthorityFixture(t)
+	authority, seam, fixture, _ := piAuthorityFixture(t)
 	require.NotNil(t, authority)
 	sid := "pinstore1"
 	piAuthSessionFile(t, fixture, sid)
@@ -889,10 +944,170 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 // stream, and the proxy actions route dial. Pre-fix, the pi branch
 // left stateAuthority nil and the subtree was absent (404).
 func TestPiAuthorityMountsOnUserMux(t *testing.T) {
-	authority, _, _ := piAuthorityFixture(t)
+	authority, _, _, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
 
 	// The mounted subtree answers (the pre-fix shape: 404 on every op).
 	code, _ := piAuthDeliver(t, base, "pi-auth-pin-pw", "pinmount1", "entry-mount", 1)
 	require.Equal(t, 200, code, "the ABI surface must mount on a pi pod (pre-fix: 404 — the chat blocker)")
+}
+
+// --- review r1 findings: the windowed oracle + the no-attach pump -------------
+
+// TestPiDeliverDuplicateTextNewEntryPromptsSecondTurn pins the
+// text-scan oracle's WINDOW (the review's pi-text-scan-oracle
+// finding): two DISTINCT outbox entries carrying identical text are
+// two turns — the second must prompt, be admitted on its own
+// correlation, and drain. A windowless scan (the r1 defect) resolved
+// entry B onto entry A's durable user entry: B was acknowledged,
+// promoted on A's id, and drained with pi never seeing a second turn
+// — silent message loss.
+func TestPiDeliverDuplicateTextNewEntryPromptsSecondTurn(t *testing.T) {
+	authority, _, fixture, _ := piAuthorityFixture(t)
+	base := piAuthServe(t, authority, nil)
+
+	sid := "pindupetext1"
+	piAuthSessionFile(t, fixture, sid)
+	piAuthEntriesFor(t, fixture, sid, "an earlier turn's text", "the earlier reply")
+
+	// Entry A: prompts (its pre-check misses the old-text entries).
+	code, state := piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-dup-a", 1)
+	require.Equal(t, 200, code)
+	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
+	require.Eventually(t, func() bool {
+		_, st := piAuthLedgerStatus(t, base, "pi-auth-pin-pw", "entry-dup-a", 1)
+		return st != "LEDGER_STATE_LEDGERED"
+	}, 30*time.Second, 200*time.Millisecond, "entry A admits")
+
+	// Entry B: the SAME text, a distinct (newer) outbox entry. Its
+	// idempotence window starts at ITS ledger stamp — A's user entry
+	// (however the transcript grows) is an OLDER delivery's write and
+	// must NOT absorb B: B prompts.
+	code, state = piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-dup-b", 1)
+	require.Equal(t, 200, code)
+	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
+	require.Eventually(t, func() bool {
+		_, st := piAuthLedgerStatus(t, base, "pi-auth-pin-pw", "entry-dup-b", 1)
+		return st != "LEDGER_STATE_LEDGERED"
+	}, 30*time.Second, 200*time.Millisecond, "entry B admits on its own turn")
+
+	// The r1 defect's observable: two prompts at the child — the r1
+	// windowless scan skipped the second entirely.
+	prompts := 0
+	for _, l := range piFakeLines(filepath.Join(fixture, "cmds", sid+".cmds")) {
+		if strings.HasPrefix(l, "prompt") {
+			prompts++
+		}
+	}
+	require.Equal(t, 2, prompts, "two same-text distinct entries must drive two pi turns (the r1 windowless scan dropped the second)")
+
+	// Promotion is store-evidence-driven on pi: one reconcile pass
+	// promotes both admitted rows (each prompt's transcript presence).
+	require.NoError(t, authority.Reseed(context.Background(), sessionstate.ReseedReasonBoot))
+	require.Eventually(t, func() bool {
+		_, stA := piAuthLedgerStatus(t, base, "pi-auth-pin-pw", "entry-dup-a", 1)
+		_, stB := piAuthLedgerStatus(t, base, "pi-auth-pin-pw", "entry-dup-b", 1)
+		return stA == "LEDGER_STATE_PROMOTED" || stA == "LEDGER_STATE_TURN_ENDED" ||
+			stB == "LEDGER_STATE_PROMOTED" || stB == "LEDGER_STATE_TURN_ENDED"
+	}, 10*time.Second, 100*time.Millisecond, "the store evidence promotes the rows")
+	require.EqualValues(t, 0, authority.InFlightDeliveries(), "both rows resolve — the queue drains")
+}
+
+// TestPiAdmitterWindowIdempotenceReDrive pins the window's OTHER side:
+// a re-drive of the SAME entry (the crash/timeout window — the
+// original reason the text-scan exists) still resolves
+// idempotently: an entry persisted inside the row's window (at/after
+// its ledger stamp) admits WITHOUT a second prompt.
+func TestPiAdmitterWindowIdempotenceReDrive(t *testing.T) {
+	_, _, fixture, _ := piAuthorityFixture(t)
+
+	sid := "pinredrive1"
+	piAuthSessionFile(t, fixture, sid)
+	// The transcript's user entry carries the delivery text, stamped
+	// INSIDE the window (after the row's ledger stamp): the prior
+	// attempt landed it (ctx expiry mid-turn — the crash window).
+	admitter := piAdmitter{seam: &piAuthoritySeam{
+		transport: pi.NewLoopbackTransport(getAgentAddr(), "pi-auth-pin-pw"),
+		adapter:   pi.NewAdapter(pi.NewLoopbackTransport(getAgentAddr(), "pi-auth-pin-pw"), log),
+		health:    &piStoreHealth{},
+	}}
+	since := time.Now().Add(-time.Second)
+	piAuthEntriesForAt(t, fixture, sid, "Hi", "the re-drive reply", time.Now())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id, err := admitter.Admit(ctx, sid, "msg_entry-redrive", "Hi", "", since)
+	require.NoError(t, err)
+	require.NotEmpty(t, id, "the in-window hit resolves the durable entry id")
+	require.Equal(t, "eu_"+sid, id, "the correlation is the user entry's durable id")
+
+	// No prompt reached the child — the idempotent leg.
+	prompts := 0
+	for _, l := range piFakeLines(filepath.Join(fixture, "cmds", sid+".cmds")) {
+		if strings.HasPrefix(l, "prompt") {
+			prompts++
+		}
+	}
+	require.Zero(t, prompts, "an in-window re-drive must NOT re-prompt (at-most-once per text inside the window)")
+
+	// OUTSIDE the window: a row ledgered AFTER the entry existed (its
+	// window starts past the prior write) — the same text is a FRESH
+	// admission: the pre-check misses and the prompt runs.
+	future := time.Now().Add(time.Hour)
+	id, err = admitter.Admit(ctx, sid, "msg_entry-old", "Hi", "", future)
+	require.NoError(t, err)
+	require.NotEqual(t, "eu_"+sid, id, "an out-of-window same text is a fresh admission (a new correlation)")
+	prompts = 0
+	for _, l := range piFakeLines(filepath.Join(fixture, "cmds", sid+".cmds")) {
+		if strings.HasPrefix(l, "prompt") {
+			prompts++
+		}
+	}
+	require.Equal(t, 1, prompts, "the out-of-window admission prompts (one fresh turn)")
+}
+
+// TestPiEventPumpDoesNotSpawnIdleChildren pins the review's
+// pi-event-pump-attach-spawn finding: the pump's subscriptions do NOT
+// attach pi children (the r1 defect: one ~79 MiB child per persisted
+// session row just to hold SSE streams). Planted rows, no prompts ⇒
+// no spawned children; a prompt (the admission path's own attach)
+// still feeds the pump's armed subscription.
+func TestPiEventPumpDoesNotSpawnIdleChildren(t *testing.T) {
+	authority, seam, fixture, bridgeCap := piAuthorityFixture(t)
+
+	// Plant three persisted session rows; the pump discovers and
+	// subscribes them all (the no-attach signature).
+	for _, sid := range []string{"pinnospawn1", "pinnospawn2", "pinnospawn3"} {
+		piAuthSessionFile(t, fixture, sid)
+	}
+	for _, sid := range []string{"pinnospawn1", "pinnospawn2", "pinnospawn3"} {
+		require.Eventually(t, func() bool {
+			return piAuthSawRequest(bridgeCap, "GET /v1/pi/sessions/"+sid+"/events?attach=0")
+		}, 10*time.Second, 100*time.Millisecond, "the pump must subscribe %s without attach", sid)
+	}
+
+	// NO child spawned for any of them: no boot logs exist (the
+	// attach — and ONLY the attach — writes them).
+	for _, sid := range []string{"pinnospawn1", "pinnospawn2", "pinnospawn3"} {
+		_, statErr := os.Stat(filepath.Join(fixture, "boot", sid+".boot"))
+		require.True(t, os.IsNotExist(statErr),
+			"the pump must not spawn an idle child for %s (the r1 defect: one ~79 MiB child per persisted row)", sid)
+	}
+
+	// The armed feed still works: prompt ONE session (the admission
+	// path's own attach) — its records reach the authority's fold.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sc, err := seam.transport.Session(ctx, "", "", "pinnospawn1")
+	require.NoError(t, err)
+	_, err = sc.Call(ctx, map[string]any{"type": "prompt", "message": "feed me"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		_, statErr := os.Stat(filepath.Join(fixture, "boot", "pinnospawn1.boot"))
+		return statErr == nil
+	}, 10*time.Second, 100*time.Millisecond, "the prompt's own attach spawns the child")
+	require.Eventually(t, func() bool {
+		state := authority.State()
+		return state.Sessions["pinnospawn1"] != nil
+	}, 15*time.Second, 100*time.Millisecond,
+		"the prompt's records must reach the authority's fold through the pump's no-attach subscription")
 }

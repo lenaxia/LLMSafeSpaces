@@ -40,9 +40,13 @@ package main
 // design" = the 404 class this epic exists to kill).
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -384,17 +388,24 @@ type piAdmitter struct {
 	seam *piAuthoritySeam
 }
 
-func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error) {
+func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	if text == "" {
 		return "", errors.New("pi admit: empty text")
 	}
 	_ = messageID // the ledger's keyed-dedupe id: pi has no keyed upsert (text-scan is the oracle)
 	text = withDiskNotice(text)
-	// Idempotence pre-check: a prior attempt that already landed the
-	// user message (ctx expiry mid-turn, agentd death between prompt
-	// and markAdmitted) resolves here — the retry ladder cannot
-	// manufacture a second turn for the same entry.
-	if id := piNewestUserEntryForText(ctx, a.seam.adapter, sessionID, text); id != "" {
+	// Idempotence pre-check: a prior attempt of THIS row that already
+	// landed the user message (ctx expiry mid-turn, agentd death
+	// between prompt and markAdmitted) resolves here — the retry
+	// ladder cannot manufacture a second turn for the same entry. The
+	// oracle is WINDOWED by the row's ledger stamp (the VerifyDelivery
+	// discipline): a user entry persisted BEFORE this row was ledgered
+	// is an OLDER delivery's transcript (identical text included — a
+	// user's repeated "Hi" is a second message, not a re-drive) and
+	// does NOT dedupe this admission. A windowless scan would
+	// silently acknowledge-and-drain the second message without pi
+	// ever prompting (the review's pi-text-scan-oracle finding).
+	if id := piNewestUserEntryForText(ctx, a.seam.adapter, sessionID, text, since); id != "" {
 		return id, nil
 	}
 	opts := session.SendOpts{}
@@ -412,21 +423,33 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 }
 
 // piNewestUserEntryForText finds the newest user transcript entry
-// carrying the exact text (the adapter's SendAsync correlation
-// discipline, read-side). Unverifiable reads return "" — the caller
-// fails open to the prompt, whose text-scan idempotence this feeds.
-func piNewestUserEntryForText(ctx context.Context, a *pi.Adapter, sessionID, text string) string {
+// carrying the exact text at-or-after the idempotence window's floor
+// (the adapter's VerifyDelivery discipline, read-side: since is the
+// row's ledger stamp, widened by the clock-skew bound the verify scan
+// uses). Unverifiable reads return "" — the caller fails open to the
+// prompt, whose text-scan idempotence this feeds.
+func piNewestUserEntryForText(ctx context.Context, a *pi.Adapter, sessionID, text string, since time.Time) string {
 	msgs, err := a.GetHistory(ctx, "", "", sessionID)
 	if err != nil {
 		return ""
 	}
+	floor := since.Add(-piAdmitOracleSkew)
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Type == session.MessageUser && msgs[i].Text == text {
-			return msgs[i].ID
+			if !msgs[i].CreatedAt.Before(floor) {
+				return msgs[i].ID
+			}
+			return "" // older than the window: a prior delivery's entry, not this row's re-drive
 		}
 	}
 	return ""
 }
+
+// piAdmitOracleSkew is the text-scan oracle's clock-skew widening —
+// the VerifyDelivery scan's own bound (sessionfile.go verifyClockSkew):
+// entry timestamps are wall clocks; the floor must not miss this row's
+// own prior write because the pod and the file disagreed by seconds.
+const piAdmitOracleSkew = 2 * time.Minute
 
 // piModelRefFromString splits the ledger's "provider/id" model ref
 // (empty provider → bare id — pi's set_model needs both fields, so a
@@ -683,7 +706,7 @@ const piEventPumpTick = 2 * time.Second
 
 // piEventPumpMaxSubs bounds concurrent per-session subscriptions — a
 // guard against a pathological session-dir size flooding the bridge
-// with attaches; beyond the bound the tick logs and skips (the next
+// with connections; beyond the bound the tick logs and skips (the next
 // pass re-evaluates; nothing is lost permanently while sessions churn).
 const piEventPumpMaxSubs = 256
 
@@ -692,11 +715,19 @@ const piEventPumpMaxSubs = 256
 // SSE-tracker hook. One subscription per session-dir row, the session
 // id injected into every record (the documented transport annotation
 // the parser reads back); dead streams resubscribe on the next tick.
+//
+// #2165 review finding pi-event-pump-attach-spawn: subscriptions are
+// NO-ATTACH (`?attach=0` — the bridge's pump surface): the pump never
+// spawns children. A session's records exist only while a turn runs,
+// and the turn's own admission path attaches the child — the pump's
+// open SSE receives them the moment the hub does, so proactive attach
+// would buy nothing while holding one ~79 MiB child per persisted row.
+//
 // The pump is the SOLE Ingest feeder on a pi pod, so the authority's
 // ordered stream has exactly one source — the [Am. 2c] single
 // projection the presence fold and every other consumer read.
-func runPiEventPump(ctx context.Context, wg *sync.WaitGroup, authority *sessionstate.Authority, t pi.Transport, logger *zap.Logger) {
-	if authority == nil || t == nil {
+func runPiEventPump(ctx context.Context, wg *sync.WaitGroup, authority *sessionstate.Authority, bridgeURL, password string, logger *zap.Logger) {
+	if authority == nil || bridgeURL == "" {
 		return
 	}
 	if logger == nil {
@@ -708,13 +739,13 @@ func runPiEventPump(ctx context.Context, wg *sync.WaitGroup, authority *sessions
 		defer wg.Done()
 		tick := time.NewTicker(piEventPumpTick)
 		defer tick.Stop()
-		pumpScan(ctx, state, authority, t, logger)
+		pumpScan(ctx, state, authority, bridgeURL, password, logger)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				pumpScan(ctx, state, authority, t, logger)
+				pumpScan(ctx, state, authority, bridgeURL, password, logger)
 			}
 		}
 	}()
@@ -748,10 +779,11 @@ func (s *piEventPumpState) remove(id string) {
 	delete(s.subs, id)
 }
 
-// pumpScan runs one discovery pass: list the session dir, subscribe
-// every row without a live feed.
-func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, t pi.Transport, logger *zap.Logger) {
-	metas, err := t.ListSessionFiles(ctx, "", "")
+// pumpScan runs one discovery pass: list the session dir over the
+// bridge (the list endpoint never attaches), subscribe every row
+// without a live feed.
+func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, bridgeURL, password string, logger *zap.Logger) {
+	ids, err := piBridgeSessionList(ctx, bridgeURL, password)
 	if err != nil {
 		// The store reader's own health tracking carries the loud
 		// signal ([Am. 12]); the pump just retries next tick.
@@ -759,11 +791,7 @@ func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionst
 		return
 	}
 	capped := false
-	for _, m := range metas {
-		id := m.ID
-		if id == "" {
-			id = piSessionIDFromName(m.Name)
-		}
+	for _, id := range ids {
 		if id == "" {
 			continue
 		}
@@ -774,7 +802,7 @@ func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionst
 		if !state.add(id) {
 			continue
 		}
-		go pumpSession(ctx, state, authority, t, id, logger)
+		go pumpSession(ctx, state, authority, bridgeURL, password, id, logger)
 	}
 	if capped {
 		logger.Warn("pi event pump: subscription cap reached — sessions beyond the cap stream on the next churn",
@@ -782,33 +810,98 @@ func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionst
 	}
 }
 
-// pumpSession holds ONE session's SSE subscription: records are
-// session-id-injected and Ingested; a dead stream (child death, bridge
-// hiccup) drops the subscription for the next scan to re-arm.
-func pumpSession(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, t pi.Transport, sessionID string, logger *zap.Logger) {
-	defer state.remove(sessionID)
-	sc, err := t.Session(ctx, "", "", sessionID)
+// piBridgeSessionList lists the session ids over the bridge's list
+// endpoint (the dir scan the store reader also reads — no attach).
+func piBridgeSessionList(ctx context.Context, bridgeURL, password string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(bridgeURL, "/")+"/v1/pi/sessions", nil)
 	if err != nil {
-		logger.Debug("pi event pump: session client unavailable", zap.String("session", sessionID), zap.Error(err))
+		return nil, err
+	}
+	req.SetBasicAuth("opencode", password)
+	resp, err := piPumpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("pi pump list: status %d", resp.StatusCode)
+	}
+	var out struct {
+		Sessions []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"sessions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(out.Sessions))
+	for _, s := range out.Sessions {
+		id := s.ID
+		if id == "" {
+			id = piSessionIDFromName(s.Name)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// piPumpClient is the pump's HTTP client for ordinary calls; the SSE
+// subscription rides its own client (a subscription lives as long as
+// its context — the podtransport stance).
+var piPumpClient = &http.Client{
+	Timeout: 30 * time.Second,
+}
+
+// piPumpStreamClient carries no timeout: the SSE subscription outlives
+// request-scoped deadlines by design.
+var piPumpStreamClient = &http.Client{
+	Transport: &http.Transport{MaxIdleConnsPerHost: 16},
+}
+
+// pumpSession holds ONE session's SSE subscription (no attach): records
+// are session-id-injected and Ingested; a dead stream (bridge hiccup,
+// context end) drops the subscription for the next scan to re-arm.
+// The SSE framing is the bridge's documented contract (one
+// `data: <record>` event per stdout record; comments are keepalives).
+func pumpSession(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, bridgeURL, password, sessionID string, logger *zap.Logger) {
+	defer state.remove(sessionID)
+	url := strings.TrimRight(bridgeURL, "/") + "/v1/pi/sessions/" + sessionID + "/events?attach=0"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
 		return
 	}
-	ch, err := sc.Events(ctx)
+	req.SetBasicAuth("opencode", password)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := piPumpStreamClient.Do(req)
 	if err != nil {
 		logger.Debug("pi event pump: subscribe failed", zap.String("session", sessionID), zap.Error(err))
 		return
 	}
-	for rec := range ch {
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		logger.Debug("pi event pump: subscribe refused", zap.String("session", sessionID), zap.String("status", resp.Status))
+		return
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for scanner.Scan() {
 		if ctx.Err() != nil {
 			return
 		}
-		if rec.Err != nil {
-			logger.Debug("pi event pump: stream record error", zap.String("session", sessionID), zap.Error(rec.Err))
-			return
+		line := scanner.Bytes()
+		if len(line) == 0 || line[0] == ':' {
+			continue // SSE comment/keepalive
 		}
-		if len(rec.Raw) == 0 {
+		const dataPrefix = "data: "
+		if !bytes.HasPrefix(line, []byte(dataPrefix)) {
 			continue
 		}
-		authority.Ingest(pi.InjectSessionID(rec.Raw, sessionID))
+		raw := bytes.TrimPrefix(line, []byte(dataPrefix))
+		if len(raw) == 0 {
+			continue
+		}
+		authority.Ingest(pi.InjectSessionID(append([]byte(nil), raw...), sessionID))
 	}
 }
 

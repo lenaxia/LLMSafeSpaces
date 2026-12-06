@@ -659,8 +659,17 @@ func logger() *zap.Logger { return ledgerLogger }
 // UPSERTS on collision — the same-ID re-POST returns the existing
 // exchange instead of appending (G1-verified on opencode 1.18.15).
 // Returns the harness's response message ID for promotion correlation.
+//
+// since is the delivery row's ledger stamp (the moment THIS (entryID,
+// attempt) row entered the WAL — the driver passes it): dialects whose
+// harness carries no client-keyed upsert (pi) use it to window their
+// text-scan idempotence oracle (the VerifyDelivery discipline — a hit
+// OUTSIDE the window is an older delivery's entry, not this row's
+// re-drive; a windowless scan silently drops legitimately repeated
+// message text, the review's pi-text-scan-oracle finding). Keyed
+// dialects (opencode) may ignore it.
 type Admitter interface {
-	Admit(ctx context.Context, sessionID, messageID, text, model string) (string, error)
+	Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error)
 }
 
 // harnessMessageID derives the entry-level dedupe key: attempt-independent
@@ -803,6 +812,14 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 			return true
 		}
 	}
+	// The idempotence window's anchor: the row's OWN ledger stamp —
+	// this attempt's re-drive sees the prior attempt's user entry
+	// (ledgered-before-prompted, in-window); a DIFFERENT entry with the
+	// same text sees it outside (its own row is newer) and prompts.
+	since := time.Time{}
+	if rec, ok := d.ledger.status(entryID, attempt); ok {
+		since = rec.UpdatedAt
+	}
 	// #1313 follow-up: V1 is SYNCHRONOUS — the response IS the assistant
 	// message, which takes 30-120s for an LLM turn. The 10s timeout was
 	// designed for V2 steer's fast admission (admit-and-return). With V1,
@@ -817,7 +834,7 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		timeout = 3 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout) //nolint:contextcheck // queue-scoped by design
-	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model)
+	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model, since)
 	cancel()
 	if err == nil {
 		if err := d.ledger.markAdmitted(entryID, attempt, msgID); err != nil && logger() != nil {

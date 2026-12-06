@@ -343,8 +343,12 @@ func (tr *streamTranslator) compactionEnd(ev piEvent, sessionID string, now time
 // discipline Stream runs per subscription, lifted to process scope so
 // a pod-wide feed shares one id space per session).
 //
-// Concurrency: safe for concurrent use (per-session translator state
-// under one mutex; the record decode itself is stateless).
+// Concurrency: safe for concurrent use across DISTINCT sessions (the
+// per-session translator lookup is mutex-guarded). Records for the
+// SAME session must arrive serialized — the per-session translator
+// state (message pseudo-ids, tool-part correlation) mutates unlocked,
+// and the shipped wiring delivers exactly that (the pod-side pump is
+// one serial feeder per session).
 type EventTranslator struct {
 	mu  sync.Mutex
 	trs map[string]*streamTranslator

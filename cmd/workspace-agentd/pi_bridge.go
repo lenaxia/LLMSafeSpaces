@@ -390,7 +390,13 @@ func (b *piBridge) handleSessionFile(w http.ResponseWriter, r *http.Request, id 
 // Subscribing before prompting is the documented order (rpc.md) —
 // the endpoint subscribes FIRST, then attaches the child so replay
 // from zero is impossible by construction for records emitted after
-// the subscribe.
+// the subscribe. `?attach=0` (#2165) skips the attach: the pod-side
+// event pump subscribes this way — a per-session child exists only
+// while a turn runs (the admission path's own attach), so a pump that
+// attached proactively would hold one ~79 MiB child per persisted
+// session row just to receive records that only exist mid-turn.
+// API-side consumers (the podtransport path) keep the attaching
+// default unchanged.
 func (b *piBridge) handleSessionEvents(w http.ResponseWriter, r *http.Request, id string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -402,9 +408,11 @@ func (b *piBridge) handleSessionEvents(w http.ResponseWriter, r *http.Request, i
 	// Attach so a session nobody prompted yet has a live child to
 	// prompt; an attach failure for a persisted session still streams
 	// (the next attach attempt rides the rpc endpoint).
-	if _, err := b.sup.policy.Attach(r.Context(), id); err != nil {
-		b.log.Debug("pi bridge: events attach failed; streaming anyway",
-			zap.String("session", id), zap.Error(err))
+	if r.URL.Query().Get("attach") != "0" {
+		if _, err := b.sup.policy.Attach(r.Context(), id); err != nil {
+			b.log.Debug("pi bridge: events attach failed; streaming anyway",
+				zap.String("session", id), zap.Error(err))
+		}
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

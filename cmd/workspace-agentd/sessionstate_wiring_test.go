@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,7 +46,7 @@ func TestOpencodeAdmitter_UsesV1MessagePath(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 
 	a := opencodeAdmitter{password: "pw"}
-	id, err := a.Admit(context.Background(), "ses_1", "msg_ob_w1", "hello", "")
+	id, err := a.Admit(context.Background(), "ses_1", "msg_ob_w1", "hello", "", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestOpencodeAdmitter_SetsSessionModelBeforeSteer(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 
 	a := opencodeAdmitter{password: "pw"}
-	id, err := a.Admit(context.Background(), "ses_1", "msg_ob_w1", "hello", "thekaocloud/glm-5.3")
+	id, err := a.Admit(context.Background(), "ses_1", "msg_ob_w1", "hello", "thekaocloud/glm-5.3", time.Time{})
 	if err != nil || id != "msg_x" {
 		t.Fatalf("admit: %v %q", err, id)
 	}
@@ -120,7 +121,7 @@ func TestOpencodeAdmitter_ModelSetFailureFailsClosed(t *testing.T) {
 	agentAddrAtomic.Store(srv.URL)
 
 	a := opencodeAdmitter{password: "pw"}
-	if _, err := a.Admit(context.Background(), "ses_1", "msg_ob_w1", "hello", "bogus-model"); err == nil {
+	if _, err := a.Admit(context.Background(), "ses_1", "msg_ob_w1", "hello", "bogus-model", time.Time{}); err == nil {
 		t.Fatal("a rejected model must fail the admission loudly, not run the session default")
 	}
 }
@@ -246,7 +247,7 @@ func TestOpencodeAdmitter_WireDriftCorruption(t *testing.T) {
 			agentAddrAtomic.Store(srv.URL)
 
 			a := opencodeAdmitter{password: "pw"}
-			id, err := a.Admit(context.Background(), "ses_1", "msg_1", "hello", "")
+			id, err := a.Admit(context.Background(), "ses_1", "msg_1", "hello", "", time.Time{})
 			require.Error(t, err, "a corrupted ack must never admit")
 			assert.Empty(t, id, "no phantom message ID escapes the admitter")
 		})
