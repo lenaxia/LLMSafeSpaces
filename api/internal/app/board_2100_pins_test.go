@@ -12,12 +12,20 @@ package app
 // 45m lease windows) — compresses park→nudge to ≤ 2 sweeps, asserted
 // as row/state deltas against a REAL engine + the production hub.
 //
-//	2100-B   the masking composition: the parking turn's own frames
-//	         (pre-mark movement in the delta window) + due-mark +
-//	         Rebaseline ⇒ the next observation reports
-//	         MovedSinceLastSweep=false (pre-fix: the first-observation
-//	         zero-frame-baseline reads those frames as movement and
-//	         ladderRenew erases the fresh mark).
+// POST-0073 LANE 3 RE-PIN (the named reason, per the design's
+// pin-survival ruling): the rebaseline machinery is DELETED — the
+// masking class died with the movement delta itself (no cursors to
+// mis-baseline; applyRenewTx's fresh-due-mark WHERE-guard stays as
+// the belt). The 2100-B pin re-pins to the DELETION POSTURE: pre-mark
+// frames, post-mark frames, ANY frames — the observation answers
+// quiet, because there is no movement fact left to answer with. The
+// incident timeline pin is unchanged and STRONGER (nothing can mask
+// the due-mark now); the folds counter pin is untouched.
+//
+//	2100-B   the deletion posture: the parking turn's own frames
+//	         (pre- OR post-mark) never read as movement — the
+//	         masking composition is structurally gone, and the
+//	         worker's renewal channel is the response/heartbeat one.
 //	2100     the incident, end-to-end through the PRODUCTION wiring
 //	         (Service.ConsumeTurnEnd sink + the hub + a real
 //	         Reconciler): claim, park (turn-end, no advance), assert
@@ -44,17 +52,19 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
-// TestPin_2100B_DueMarkThenRebaseline_NextSweepIsQuiet — the masking
-// composition pin (#2100-B). The hub's first-observation posture
-// baselines the FRAME legs at zero by design (any stamp this process
-// ever saw reads as movement on first sight — the busy-worker
-// protection); the defect is that a due-mark landing BEFORE the first
-// observation gets erased by that posture one sweep later. The fix:
-// the due-mark's dispatch rebaselines the cursor to the CURRENT
-// stamps, so the next observation measures from the mark, not from
-// process start. Asserted on the real hub over a real session_index
-// row; no wall-clock anywhere.
-func TestPin_2100B_DueMarkThenRebaseline_NextSweepIsQuiet(t *testing.T) {
+// TestPin_2100B_NoMovementFactCanMaskADueMark — the re-pinned masking
+// composition pin (0073 lane 3: the rebaseline is deleted because the
+// movement delta is deleted). The parking turn's trailing frames —
+// worker activity the process observed BEFORE the due-mark, the exact
+// masking input of the live incident — and a frame AFTER the mark
+// alike read as NOTHING on the observation: the production source has
+// no movement fact to answer with (no cursors, no baselines), so
+// ladderRenew-on-frames is unreachable and the quiet arms own the
+// row. Pre-lane-3 this pin exercised the rebaseline; the belt that
+// survives is applyRenewTx's fresh-due-mark WHERE-guard (pinned in
+// pkg/board's #2128 suite). Asserted on the real hub over a real
+// session_index row.
+func TestPin_2100B_NoMovementFactCanMaskADueMark(t *testing.T) {
 	pool := livenessPool(t)
 	ctx := context.Background()
 	ws := "ws-2100b-" + uuid.New().String()[:8]
@@ -75,14 +85,15 @@ func TestPin_2100B_DueMarkThenRebaseline_NextSweepIsQuiet(t *testing.T) {
 		Type: abiv1.EventType_EVENT_TYPE_MESSAGE_END, InternalSessionId: raw,
 	})
 
-	// The due-mark: sink true ⇒ the consumer rebaselines (production
-	// wiring: the same hub the sweeps read).
-	rebaselined := make(chan time.Time, 1)
+	// The due-mark dispatch (sink true — a landed mark; post-lane-3 it
+	// carries NO observation-side effect: there is no cursor to
+	// rebaseline).
+	dispatched := make(chan time.Time, 1)
 	sink := func(context.Context, board.TurnEndDueMark) (bool, error) {
-		rebaselined <- time.Now()
+		dispatched <- time.Now()
 		return true, nil
 	}
-	consumer := newBoardTurnEndConsumer(sink, nil, hub)
+	consumer := newBoardTurnEndConsumer(sink, nil)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go consumer.Run(runCtx)
@@ -92,32 +103,34 @@ func TestPin_2100B_DueMarkThenRebaseline_NextSweepIsQuiet(t *testing.T) {
 		BoardTurnEnd:      &abiv1.BoardTurnEnd{Epoch: 1, Advanced: false, TurnStartedAtUnixMs: time.Now().UTC().Add(-time.Minute).UnixMilli()},
 	})
 	select {
-	case <-rebaselined:
+	case <-dispatched:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the turn-end dispatch never fired")
 	}
 
-	// THE pin: the next sweep's observation is QUIET — the parked
-	// worker's pre-mark frames are behind the rebaselined cursor, so
-	// MovedSinceLastSweep stays false and the ladder's quiet arms (not
-	// ladderRenew) own the row. Pre-fix this reads TRUE (zero-baseline
-	// movement) and renews the just-marked lease for a full window.
+	// THE pin (re-pinned): the next sweep's observation is quiet —
+	// structurally now. No movement fact exists for the parked
+	// worker's pre-mark frames to answer, so ladderRenew-on-frames is
+	// unreachable and the quiet arms own the row.
 	res := hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: raw}}})
 	require.Contains(t, res, raw)
 	assert.True(t, res[raw].Observed, "the session row is live")
 	assert.True(t, res[raw].Exists)
 	assert.False(t, res[raw].MovedSinceLastSweep,
-		"post-rebaseline the next observation is quiet — ladderRenew must NOT erase a fresh due-mark")
+		"no movement fact can mask a due-mark — the delta class is deleted (the #2128 belt stays engine-side)")
 
-	// And the episode stays measurable: a REAL post-mark frame still
-	// reads as movement (the rebaseline moved the baseline, not the
-	// worker's ability to prove life).
+	// And a REAL post-mark frame reads as nothing either: the worker's
+	// renewal channel is the response/heartbeat one — frames feed the
+	// QuietFor clock (advisory), never the lease.
 	hub.ObserveFrame(ws, &abiv1.Event{
 		Type: abiv1.EventType_EVENT_TYPE_PART_START, InternalSessionId: raw,
 	})
 	res = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: raw}}})
-	assert.True(t, res[raw].MovedSinceLastSweep,
-		"a frame AFTER the rebaseline is movement — a live worker still renews")
+	assert.False(t, res[raw].MovedSinceLastSweep,
+		"frames after the mark are not movement either — the response channel is the worker's renewal (the frames feed QuietFor, advisory)")
+	q, ok := hub.QuietFor(raw)
+	require.True(t, ok)
+	assert.GreaterOrEqual(t, q, time.Duration(0), "the advisory QuietFor clock still answers (the #2047 duty survives)")
 }
 
 // TestPin_2100_Timeline_ParkToNudgeTwoSweeps — the incident, end to
@@ -196,7 +209,7 @@ func TestPin_2100_Timeline_ParkToNudgeTwoSweeps(t *testing.T) {
 	// send-mark), wrapped only to count — the ordinal question needs
 	// the mark the real sender records.
 	var nudges atomicInt
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, hub, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
 		board.WithNudgeSender(func(ctx context.Context, sessionID string, p board.NudgePayload) error {
@@ -207,8 +220,9 @@ func TestPin_2100_Timeline_ParkToNudgeTwoSweeps(t *testing.T) {
 
 	// Park: the turn's trailing frames land (turn 1's PART stream),
 	// then the turn ends with NO advance-class board call — the hub
-	// stamps the frames, the consumer dispatches the due-mark, the
-	// sink marks the row, and the rebaseline runs.
+	// stamps the frames (QuietFor only, post-lane-3), the consumer
+	// dispatches the due-mark, and the sink marks the row (no
+	// observation-side effect: the rebaseline is deleted).
 	hub.ObserveFrame(ws, &abiv1.Event{
 		Type: abiv1.EventType_EVENT_TYPE_PART_START, InternalSessionId: assignee,
 	})
@@ -216,7 +230,7 @@ func TestPin_2100_Timeline_ParkToNudgeTwoSweeps(t *testing.T) {
 		Type: abiv1.EventType_EVENT_TYPE_MESSAGE_END, InternalSessionId: assignee,
 	})
 
-	consumer := newBoardTurnEndConsumer(svc.ConsumeTurnEnd, nil, hub)
+	consumer := newBoardTurnEndConsumer(svc.ConsumeTurnEnd, nil)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go consumer.Run(runCtx)
@@ -247,8 +261,9 @@ func TestPin_2100_Timeline_ParkToNudgeTwoSweeps(t *testing.T) {
 	assert.Greater(t, dueMarksEventTotal(t), before, "the event-triggered due-mark counter moved")
 
 	// ONE sweep. Pre-fix: first-observation movement (the parking
-	// turn's frames) ⇒ ladderRenew ⇒ no sentinel, nudge=0. Post-fix:
-	// the rebaselined cursor ⇒ quiet arms ⇒ the sentinel goes out.
+	// turn's frames) ⇒ ladderRenew ⇒ no sentinel, nudge=0. Post-fix
+	// (lane 3, stronger): there IS no movement fact — the quiet arms
+	// own the row and the sentinel goes out.
 	_, err = recon.Sweep(ctx)
 	require.NoError(t, err)
 
@@ -271,7 +286,7 @@ func TestPin_2100_Timeline_ParkToNudgeTwoSweeps(t *testing.T) {
 // compared them).
 func TestPin_2100_ConsumerFoldsCounter(t *testing.T) {
 	sink := newRecordingSink()
-	c := newBoardTurnEndConsumer(sink.deliver, nil, nil)
+	c := newBoardTurnEndConsumer(sink.deliver, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)

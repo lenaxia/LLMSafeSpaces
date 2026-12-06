@@ -100,6 +100,14 @@ func (s *BoardSuite) staleChannel(ws string) {
 	s.Require().NoError(err)
 }
 
+// freshChannel re-beats the workspace's channel row (lane 3's
+// re-route tests: the freeze consult reads only the beat's age).
+func (s *BoardSuite) freshChannel(ws string) {
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE presence_channels SET last_beat_at = now() WHERE workspace_id=$1::uuid`, ws)
+	s.Require().NoError(err)
+}
+
 // rawNudgeAnchor reads the row's store-native ordinal anchor.
 func (s *BoardSuite) rawNudgeAnchor(taskID string) *int64 {
 	var anchor *int64
@@ -673,7 +681,19 @@ func (s *BoardSuite) TestPin_V3_Row13_PersonaRowsUntouchedByWorkerArms() {
 // TODAY'S graph (the v2 arms — here NilLiveness's no-evidence rung →
 // nudge), never the v3 deferral, so the v3-on/publisher-off skew
 // cannot re-create the 2026-10-29 mid-tool false-wedge.
-func (s *BoardSuite) TestPin_V3_CoverageGate_StaleChannelRunsTodaysGraph() {
+// TestPin_V3_CoverageGate_StaleChannelFreezesNeverWedges — the F8
+// coverage gate, RE-PINNED by 0073 lane 3 with the named reason (the
+// #2151 design review's amendment 1, accepted): "stale-channel runs
+// today's graph verbatim" was a TRANSITIONAL posture — lane 3's
+// deletions are process-global (the v2 arms' production inputs die
+// with the hub's cursors/marks), so the stale-channel branch is
+// RE-ROUTED to the channel-down FREEZE: agentd-down + lease expiry ⇒
+// FREEZE (renew-in-place, source=channel_down, the watchdog's own
+// lastBeat-keyed audit id — the two writers compose idempotently),
+// never a nudge it cannot deliver, never a wedge on a worker the
+// platform cannot observe. The 2h ChannelDownEscalation (origin
+// stale_presence) stays the watchdog's arm.
+func (s *BoardSuite) TestPin_V3_CoverageGate_StaleChannelFreezesNeverWedges() {
 	ws, taskID, assignee, _ := s.claimForV3("coverage-gate")
 	s.seedPresence(ws, assignee, board.PresenceStateMidTurn, 0)
 	s.staleChannel(ws)
@@ -682,14 +702,60 @@ func (s *BoardSuite) TestPin_V3_CoverageGate_StaleChannelRunsTodaysGraph() {
 
 	s.expireLease(taskID)
 	s.v3Sweep(recon)
+	s.Equal(0, nudger.count(), "a stale-channel workspace is never nudged (the platform cannot deliver it)")
+	s.Equal(board.StageInProgress, s.reloadTask(taskID).Stage, "never wedged — the freeze owns the row")
+	s.Greater(s.rawLeaseRemaining(taskID), time.Duration(0), "the freeze renewed the row in place (lease held)")
+	s.hasEventWith(taskID, "presence_freeze", `"source": "channel_down"`)
 	for _, e := range s.boardEventsOf(taskID) {
-		s.NotEqual("defer", e.Action, "a stale-channel workspace never takes the v3 deferral (the F8 gate)")
+		s.NotEqual("wedge", e.Action, "a stale-channel workspace never reaches the wedge verdict (the F8 gate)")
 	}
-	s.Equal(1, nudger.count(), "the v2 no-evidence rung nudged — today's graph verbatim")
-	s.rawNudgeAnchorIsNil(taskID, "a v2-graph stamp writes no ordinal anchor")
+	s.rawNudgeAnchorIsNil(taskID, "no v3 stamp ran — the freeze is pre-consult")
 }
 
 // --- The R1 quantum's coverage gate --------------------------------------------
+
+// TestPin_V3_CoverageGate_NeverPublishedRowTakesTheV2Graph — the
+// default-on flip's own safety story (review r1's merge-gating find,
+// born-red on the pre-fix tree): a workspace whose publisher has NEVER
+// published — no channel row, the old-agentd / kill-switched shape
+// during the staged rollout — takes the v2 graph even with the flag
+// armed. ChannelState answers the missing row Stale=false (absent is
+// not down), so the gate keys on the row's EXISTENCE: !Stale alone
+// armed v3 for the never-published workspace and the R1 quantum
+// compressed its responses. The crisp observable: the heartbeat
+// response renews for the FULL LEASE (today's behavior), never the v3
+// window; then the workspace's FIRST publication flips its ramp —
+// the per-workspace staging is the publisher's own doing.
+func (s *BoardSuite) TestPin_V3_CoverageGate_NeverPublishedRowTakesTheV2Graph() {
+	ws, taskID, assignee, token := s.claimForV3("never-published")
+	// NO seedPresence, NO channel beat: the workspace has never
+	// published anything (the pre-flip pod shape).
+	nudger := &fakeNudger{}
+	recon := s.v3Recon(nudger)
+	v3svc := board.NewService(s.pool, s.v3Config())
+
+	s.expireLease(taskID)
+	s.v3Sweep(recon)
+	// The quiet arms own the row either way (the no-evidence floor):
+	// the sentinel is armed and answerable.
+	armed, _ := s.nudgeState(taskID)
+	s.Require().NotEmpty(armed, "never-published workspace: the no-evidence floor armed the sentinel")
+	res := s.v3Heartbeat(v3svc, taskID, token)
+	s.True(res.Extended)
+	s.Greater(s.rawLeaseRemaining(taskID), time.Second,
+		"never-published channel: the coverage gate kept the v2 quantum (the full lease) — the missing row is the feature-off shape, NOT a fresh channel")
+
+	// The ramp leg: the SAME workspace after its first publication
+	// (the publisher starts, the channel goes fresh) takes the v3
+	// window — the staged rollout advances per workspace.
+	s.seedPresence(ws, assignee, board.PresenceStateIdle, 0)
+	s.expireLease(taskID)
+	s.v3Sweep(recon)
+	res = s.v3Heartbeat(v3svc, taskID, token)
+	s.True(res.Extended)
+	s.Less(s.rawLeaseRemaining(taskID), time.Second,
+		"first publication flips the workspace's ramp: fresh channel → the v3 window")
+}
 
 // TestPin_V3_R1Quantum_WindowOnlyWhenChannelFresh — the response-quantum
 // rule applies per the SAME coverage gate: fresh channel → the window
@@ -715,12 +781,34 @@ func (s *BoardSuite) TestPin_V3_R1Quantum_WindowOnlyWhenChannelFresh() {
 	s.True(res.Extended)
 	s.Greater(s.rawLeaseRemaining(taskID), time.Second, "stale channel: the coverage gate kept the v2 quantum (the full lease)")
 
-	// Flag off: today's behavior verbatim.
+	// Flag off — re-pinned by 0073 lane 3 (named reason: the lane-3
+	// stale-channel re-route is PROCESS-GLOBAL, not flag-gated — the
+	// v2 arms' production inputs died with the hub's deltas, so a
+	// stale channel freezes under the v2 flag too; the old "flag off
+	// is today's graph verbatim" leg inherited a stale channel from
+	// the leg above and reddened on the freeze).
+	// (a) STILL stale: the v2 sweep freezes the row — the lane-3 pin:
+	// agentd-down + lease expiry ⇒ freeze, never a nudge it cannot
+	// deliver, whatever the flag reads.
 	s.expireLease(taskID)
 	v2cfg := s.v3Config()
 	v2cfg.LadderV3 = false
 	v2recon := board.NewReconciler(s.pool, v2cfg, board.WithNudgeSender(nudger.Send))
 	s.v3Sweep(v2recon)
+	s.hasEventWith(taskID, "presence_freeze", `"source": "channel_down"`)
+	s.Greater(s.rawLeaseRemaining(taskID), time.Second,
+		"stale channel under the v2 flag: the freeze renewed the claim in place (the re-route is flag-independent)")
+	frozen, _ := s.nudgeState(taskID)
+	s.Empty(frozen, "the freeze never arms a sentinel on a channel it cannot observe")
+
+	// (b) FRESH channel, flag off: the v2 graph's own shape — the
+	// nudge rung arms the slot, and the response renews for the FULL
+	// lease (today's quantum, parity pinned).
+	s.freshChannel(ws)
+	s.expireLease(taskID)
+	s.v3Sweep(v2recon)
+	armed, _ := s.nudgeState(taskID)
+	s.Require().NotEmpty(armed, "fresh channel under the v2 flag: the quiet arms sent the nudge")
 	v2svc := board.NewService(s.pool, v2cfg)
 	res = s.v3Heartbeat(v2svc, taskID, token)
 	s.True(res.Extended)

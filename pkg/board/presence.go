@@ -171,7 +171,9 @@ type PresenceChannelState struct {
 	// Stale: the channel row exists and its last beat is past the
 	// staleness bound — the channel-down signal (§8.1). A row that
 	// never existed reads ok=false, Stale=false: the feature-off shape
-	// (the publisher flag is default OFF — absent is not down).
+	// (the publisher flag is default ON since §11 lane 4, but the pod
+	// predates the flip or resolved the kill-switch — absent is not
+	// down).
 	Stale bool
 	// DownEscalationAt is when the channel-down bound fires (last beat
 	// + ChannelDownEscalation — the single value, red-team F6). Only

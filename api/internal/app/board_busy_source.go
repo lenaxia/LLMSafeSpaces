@@ -24,13 +24,14 @@ package app
 //     derived-busy truth — the ONLY leg that distinguishes mid-turn
 //     silence from idleness.
 //
-// PURITY is the contract (engine busy.go): NO cursors advance, NO
-// nudge marks are read or written, NO movement deltas are consumed —
-// a read that ate the sweep's same-source delta would blind the lease
-// ladder's next renewal decision. This method answers the badge and
-// nothing else. Degradation is always QUIET: an unreadable index, a
-// missing row, a deleted session, an unobserved frame, an unwired
-// busyFn — each renders claimed-but-quiet, never the dishonest spin.
+// PURITY is the contract (engine busy.go) and, post-0073 lane 3,
+// structural: the cursors, nudge marks, and movement deltas the
+// contract used to guard against are DELETED from the hub — this read
+// cannot consume a sweep-side delta. It answers the badge (and the
+// soak belt's consult) and nothing else. Degradation is always QUIET:
+// an unreadable index, a missing row, a deleted session, an unobserved
+// frame, an unwired busyFn — each renders claimed-but-quiet, never the
+// dishonest spin.
 //
 // The claim-side TTL is NOT here: the engine's decorate pass gates
 // busy on the row's live lease (a lapsed claim quiets whatever this
@@ -81,17 +82,17 @@ func (h *boardLivenessHub) BusyAssignees(ctx context.Context, refs []string) map
 		if !row.present || row.deleted {
 			continue // unknown here, or provably gone: quiet
 		}
-		// The distrust guard reads the WORKER index: the event that
-		// flips a session busy (a PART_START consult) is worker
-		// activity by the #2040 allowlist, so busy-with-no-worker-frame-
-		// ever stays unknown (an opaque-only stamp must not vouch for a
-		// busy leg it never produced).
-		stamp := h.framesWorker[row.rawID]
-		if p := h.framesWorker[row.phrase]; p > stamp {
-			stamp = p
-		}
-		if stamp == 0 {
-			continue // never observed in this process: unknown quiets
+		// The distrust guard reads the WORKER wall-clock index
+		// (framesWorkerAt membership — post-lane-3 the hub's only
+		// index): the event that flips a session busy (a PART_START
+		// consult) is worker activity by the #2040 allowlist, so
+		// busy-with-no-worker-frame-ever stays unknown (a session this
+		// replica never observed must not vouch for a busy leg it
+		// never produced).
+		if _, seen := h.framesWorkerAt[row.rawID]; !seen {
+			if _, seenPhrase := h.framesWorkerAt[row.phrase]; !seenPhrase {
+				continue
+			}
 		}
 		if h.busyFn == nil {
 			continue // no busy leg wired: unknown quiets

@@ -394,6 +394,17 @@ type Health struct {
 	// DEGRADED instead of invisible. Nil (no source wired) ⇒ the line
 	// is absent, never zero-valued.
 	EventChannel *HealthEventChannel `json:"event_channel,omitempty"`
+	// PresenceChannel is the presence publisher's channel-heartbeat
+	// line (0073 §3.2, lane 3): per-workspace channel age for every
+	// workspace the health perimeter's live claims live in — the
+	// #2100 lesson applied to the NEW evidence channel ("a dead
+	// evidence channel must be visible on a surface a human reads").
+	// A stale row reads stale here with its age and its agentd
+	// instance; a claims-carrying workspace with NO row counts as
+	// never_published (the feature-off shape — reported, never itself
+	// a degraded verdict). Nil (no presence store wired) ⇒ the line
+	// is absent, never zero-valued.
+	PresenceChannel *HealthPresenceChannel `json:"presence_channel,omitempty"`
 }
 
 // HealthEventChannel is the event_channel health line. Degraded is
@@ -427,6 +438,45 @@ type HealthEventChannel struct {
 	// to query the channel by (a transient mint-window shape —
 	// reported, never itself a degraded verdict).
 	ClaimsUnattributed int `json:"claims_unattributed"`
+}
+
+// HealthPresenceChannel is the presence_channel health line (0073
+// §3.2, lane 3): the presence publisher's channel heartbeat, per
+// workspace the perimeter's live claims live in. One row per
+// claims-carrying workspace — the channel's AGE is the line's whole
+// truth (the watchdog's freeze/escalation arms and the sweep's
+// channel-down freeze all key on the same figure; this surface only
+// makes it human-readable, the #2100 lesson).
+type HealthPresenceChannel struct {
+	// Channels carries one entry per claims-carrying workspace, its
+	// channel row's age and instance when a row exists (Stale=true
+	// past the channel-stale bound — the channel-down signal, the
+	// same threshold every engine arm consults).
+	Channels []HealthPresenceChannelWorkspace `json:"channels"`
+	// Fresh / Stale / NeverPublished count the Channels entries by
+	// their verdict. NeverPublished is the feature-off shape (the
+	// publisher flag default OFF — a claims-carrying workspace that
+	// never beat): reported, never itself a degraded verdict.
+	Fresh          int `json:"fresh"`
+	Stale          int `json:"stale"`
+	NeverPublished int `json:"never_published"`
+}
+
+// HealthPresenceChannelWorkspace is one workspace's channel line.
+type HealthPresenceChannelWorkspace struct {
+	WorkspaceID string `json:"workspace_id"`
+	// LastBeatAgeSeconds: now − last_beat_at. Zero when no channel
+	// row exists (NeverPublished — the honest "never", the
+	// event_channel line's own convention).
+	LastBeatAgeSeconds float64 `json:"last_beat_age_seconds"`
+	Stale              bool    `json:"stale"`
+	AgentdInstance     string  `json:"agentd_instance,omitempty"`
+	SessionsPublished  int     `json:"sessions_published"`
+	// DownEscalatesAt is when the ChannelDownEscalation bound fires
+	// (last beat + 2h, one value everywhere — red-team F6). Zero
+	// value when no row exists; advisory on this surface (the
+	// watchdog owns the write).
+	DownEscalatesAt time.Time `json:"down_escalates_at,omitempty"`
 }
 
 // HealthAckWait is one epic awaiting the human's wrap-up ack.

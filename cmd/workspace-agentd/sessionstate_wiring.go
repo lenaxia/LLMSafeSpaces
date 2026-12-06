@@ -392,11 +392,12 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		BoardWorkers:       boardWorkerSessions.isWorker,
 		PermissionAskBound: permissionAskDenyBound(),
 		// Design 0073 lane 1 (§3): the ground-truth presence publisher —
-		// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER, default OFF. The sink
-		// injection is the flag's ONLY construction effect: a nil sink
-		// (flag off / deps unresolvable) leaves the authority, the fold,
-		// and every existing surface byte-identical — the loop never
-		// starts and no publication exists anywhere (pinned).
+		// LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER, default ON since §11
+		// lane 4 (env=false is the kill-switch). The sink injection is
+		// the flag's ONLY construction effect: a nil sink (flag off /
+		// deps unresolvable) leaves the authority, the fold, and every
+		// existing surface byte-identical — the loop never starts and no
+		// publication exists anywhere (pinned).
 		PresenceSink: newBoardPresenceSinkForAuthority(),
 	}
 	a, err := sessionstate.New(cfg)

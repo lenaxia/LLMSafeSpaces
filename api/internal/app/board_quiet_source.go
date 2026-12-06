@@ -7,13 +7,14 @@ package app
 // (the board read edge's quiet/busy-seconds seam, quiet.go engine-side)
 // plus the hub's QuietFor single-key read: the liveness hub's pure
 // read-edge answer to "how long has this assignee's last WORKER
-// activity been silent?" (board_liveness.go's hub holds the ordinal
-// index; this file holds the quiet question, mirroring
+// activity been silent?" (board_liveness.go's hub holds the worker
+// wall-clock index; this file holds the quiet question, mirroring
 // board_busy_source.go's split).
 //
-// Purity is the same contract (busy.go / board_busy_source.go): NO
-// cursors advance, NO nudge marks are read or written, NO movement
-// deltas are consumed. Degradation is QUIET: unknown renders nil
+// Purity is the same contract (busy.go / board_busy_source.go) and,
+// post-0073 lane 3, structural: the cursors, nudge marks, and movement
+// deltas the contract used to guard against are DELETED — this read
+// cannot consume them. Degradation is QUIET: unknown renders nil
 // (never 0 — unknown is a first-class answer and never evidence of
 // silence, #1685's fail-toward-silence applied to absence).
 //
@@ -110,14 +111,13 @@ func (h *boardLivenessHub) AssigneeQuiet(ctx context.Context, refs []string) map
 			ans.QuietSeconds = &quiet
 		}
 		// The busy leg: BusyAssignees' guards verbatim — the distrust
-		// guard reads the WORKER ordinal index (a busy truth this
-		// process never observed a worker frame for is not vouched).
+		// guard reads the WORKER wall-clock index's membership (a busy
+		// truth this process never observed a worker frame for is not
+		// vouched).
 		if ans.QuietSeconds != nil && h.busyFn != nil {
-			stamp := h.framesWorker[row.rawID]
-			if p := h.framesWorker[row.phrase]; p > stamp {
-				stamp = p
-			}
-			if stamp > 0 {
+			_, seenRaw := h.framesWorkerAt[row.rawID]
+			_, seenPhrase := h.framesWorkerAt[row.phrase]
+			if seenRaw || seenPhrase {
 				if busy, known := h.busyFn(row.workspaceID, row.rawID); known && busy {
 					busySecs := *ans.QuietSeconds
 					ans.BusySeconds = &busySecs

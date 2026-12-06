@@ -1738,7 +1738,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// SAME hub, same purity (the GetTask wire's net-new
 				// assigneeQuietSeconds/assigneeBusySeconds fields).
 				board.WithQuietSource(boardLivenessHub),
-				board.WithNudgeSender(newBoardNudger(boardScopeFor(boardPool), boardSender, boardLivenessHub, boardLeaseBus)),
+				board.WithNudgeSender(newBoardNudger(boardScopeFor(boardPool), boardSender, boardLeaseBus)),
 				// S4: the ladder's renew/wedge/reclaim decisions project
 				// onto the workspace streams post-commit (nil-receiver
 				// safe: unarmed = inert, the ladder unchanged).
@@ -1968,7 +1968,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// existing quiet arms. Degraded stream ⇒ no dispatches ⇒
 			// today's sweep semantics verbatim (the accelerator-never-
 			// dependency posture, epic R5).
-			boardTurnEnds := newBoardTurnEndConsumer(boardSvc.ConsumeTurnEnd, log, boardLivenessHub)
+			boardTurnEnds := newBoardTurnEndConsumer(boardSvc.ConsumeTurnEnd, log)
 			go boardTurnEnds.Run(ctx)
 			// #2118 AC3: every ACCEPTED fold invalidates the usagestream
 			// gate's derived-busy latch under both identity keys — the

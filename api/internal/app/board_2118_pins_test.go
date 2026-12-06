@@ -186,7 +186,7 @@ func newLaneRig(t *testing.T, withLane bool) *laneRig {
 	// send-mark), wrapped only to count — the same shape as the #2100
 	// timeline pin.
 	rigNudges := &atomicInt{}
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, hub, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
 		board.WithNudgeSender(func(ctx context.Context, sessionID string, p board.NudgePayload) error {
@@ -195,7 +195,7 @@ func newLaneRig(t *testing.T, withLane bool) *laneRig {
 		}),
 	)
 
-	consumer := newBoardTurnEndConsumer(svc.ConsumeTurnEnd, nil, hub)
+	consumer := newBoardTurnEndConsumer(svc.ConsumeTurnEnd, nil)
 	runCtx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	go consumer.Run(runCtx)
@@ -345,7 +345,7 @@ func TestPin_2118_FoldClearsBusyLatchBothKeys(t *testing.T) {
 	var mu sync.Mutex
 	var cleared []string
 	sink := newRecordingSink()
-	c := newBoardTurnEndConsumer(sink.deliver, nil, nil)
+	c := newBoardTurnEndConsumer(sink.deliver, nil)
 	c.SetBusyLatchClear(func(workspaceID, sessionID string) {
 		mu.Lock()
 		cleared = append(cleared, workspaceID+"|"+sessionID)
@@ -447,7 +447,7 @@ func TestPin_2118_HealthEventChannelIsClaimScoped(t *testing.T) {
 	// The REAL consumer as the fold source (the production wiring's
 	// shape: boardSvc.SetTurnEndFoldSource(boardTurnEnds.lastFoldFor)).
 	sink := newRecordingSink()
-	consumer := newBoardTurnEndConsumer(sink.deliver, nil, hub)
+	consumer := newBoardTurnEndConsumer(sink.deliver, nil)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go consumer.Run(runCtx)
