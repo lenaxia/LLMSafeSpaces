@@ -49,8 +49,9 @@ package app
 // Out of this seam's scope (the parent review's [Am. 1] scoping):
 // the pod-side MCP seam client (cmd/workspace-agentd/mcp_tools.go,
 // #2175's selection point) and the reload status-checker factories
-// (app.go's agentoc.NewClient sites, #2174's scope) — each is a
-// separate seam with its own selection point.
+// (#2174's agentoc.NewClient sites — landed as
+// status_checker_factory.go, that scope's own selection point) — each
+// is a separate seam with its own selection point.
 
 import (
 	"context"

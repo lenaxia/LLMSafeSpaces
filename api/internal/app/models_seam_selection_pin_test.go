@@ -21,9 +21,10 @@ package app
 //   - the pod-side MCP seam client (cmd/workspace-agentd/
 //     mcp_tools.go:58, 18 sites) — #2175's selection point
 //     (seam_client.go), a SEPARATE scope;
-//   - the reload status-checker factories (app.go's
-//     agentoc.NewClient sites) — #2174's scope, its own selection
-//     point (status_checker_factory.go), unlanded at this writing;
+//   - the reload status-checker factories (#2174's
+//     agentoc.NewClient sites — landed since as
+//     api/internal/app/status_checker_factory.go, that scope's own
+//     selection point);
 //   - test sources (handlers/models_test.go builds a WorkspaceClient
 //     as its test double — the pin excludes _test.go by design).
 //
