@@ -1280,7 +1280,7 @@ func TestPiReDriveAfterFailedAttemptDoesNotDuplicate(t *testing.T) {
 	// The bridge returns; the outbox re-arms at attempt+1 (the
 	// terminus's automatic re-arm shape — the same entry, a fresh row).
 	proxy.setDown(false)
-	code, state = piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-flap", 2)
+	code, _ = piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-flap", 2)
 	require.Equal(t, 200, code)
 	require.Eventually(t, func() bool {
 		_, st := piAuthLedgerStatus(t, base, "pi-auth-pin-pw", "entry-flap", 2)
