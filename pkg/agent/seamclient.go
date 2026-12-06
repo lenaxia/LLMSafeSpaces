@@ -55,6 +55,17 @@ var ErrSeamUnsupported = errors.New("harness does not support this operation")
 //
 // Thread-safety: implementations must be safe for concurrent use
 // (both arms are: each call is an independent HTTP round trip).
+//
+// Error contract (#2190): session-addressed verbs (rename, send,
+// message reads/counts, context count, summarize, abort, and the
+// platform-indexed archive/delete twins) declare the definitive
+// not-found verdict by wrapping agent.ErrSessionNotFound — callers
+// classify with errors.Is(err, ErrSessionNotFound), NEVER by
+// inspecting error text (string-matched classification rots as error
+// shapes change). Exists answers (false, nil); delete is idempotent;
+// and a 404 on a non-session-addressed surface (the session LIST, a
+// trigger/board automation lookup) is NOT a not-found verdict and
+// must never carry the sentinel.
 type SeamClient interface {
 	// SessionCreate spawns a new session (title optional, "" = none)
 	// and returns the harness-minted session id.
