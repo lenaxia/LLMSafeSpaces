@@ -173,10 +173,10 @@ func (c *Client) SessionCreate(ctx context.Context, title string) (string, error
 		ID string `json:"id"`
 	}
 	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &out); err != nil {
-		return "", fmt.Errorf("POST /session: decode: %w", err)
+		return "", fmt.Errorf("cannot parse created session: decode: %w", err)
 	}
 	if out.ID == "" {
-		return "", fmt.Errorf("POST /session: response carried no id")
+		return "", errors.New("cannot parse created session: response carried no id")
 	}
 	return out.ID, nil
 }
@@ -211,6 +211,11 @@ func (c *Client) SessionRename(ctx context.Context, sessionID, title string) err
 }
 
 // SessionDelete removes a session and its message history.
+// Idempotent per the seam contract: a 404 (the session already gone)
+// is success, not an error — the caller cannot distinguish "deleted
+// just now" from "was already absent", and the #1470/#1882 existence
+// contracts want exactly that verdict (#2176: the workflow executor's
+// gone-mapping reads err == nil as gone).
 func (c *Client) SessionDelete(ctx context.Context, sessionID string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
@@ -226,6 +231,10 @@ func (c *Client) SessionDelete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+	if resp.StatusCode == http.StatusNotFound {
+		// Already gone: the idempotent success verdict.
+		return nil
+	}
 	if resp.StatusCode >= 400 {
 		return c.statusError("DELETE /session/"+sessionID, resp)
 	}
@@ -352,6 +361,140 @@ func clipRunes(s string, max int) string {
 		return s
 	}
 	return string(runes[:max]) + "…"
+}
+
+// SessionSendAgent delivers one workflow agent-node turn (#2176, the
+// executor's synchronous send): the V1 POST /session/{id}/message with
+// the dispatch's agentID and the execution-derived messageID dedupe key
+// (#1327 — the pinned harness UPSERTS on a repeated msg_-prefixed id,
+// bounding the transcript to one message per logical execution across
+// the engine's retries). The wire body is BYTE-IDENTICAL to the
+// pre-seam executor's fmt.Sprintf construction (field order and %q
+// escaping included) — the workflow_dedupe pins assert those exact
+// shapes.
+//
+// Text joining is the EXECUTOR's semantics (every text part joined
+// with "\n", empty text parts included) — deliberately different from
+// SessionSend's MCP semantics (empty text parts dropped); both pins
+// hold because the join lives in the arm that owns its caller's
+// contract.
+//
+// A 404 fails with agent.ErrSessionNotFound (the typed definitive
+// verdict); any other status verdict is the typed HTTPStatusError. The
+// CALLER's context is the only bound — see sendAgentTurn.
+func (c *Client) SessionSendAgent(ctx context.Context, sessionID, text, agentName, dedupeKey string) (*agent.AgentTurn, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+
+	var body string
+	if dedupeKey != "" {
+		body = fmt.Sprintf(`{"messageID":%q,"agentID":%q,"parts":[{"type":"text","text":%q}]}`, dedupeKey, agentName, text)
+	} else {
+		body = fmt.Sprintf(`{"agentID":%q,"parts":[{"type":"text","text":%q}]}`, agentName, text)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("%s/session/%s/message", c.baseURL, sessionID),
+		strings.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("POST /session/%s/message: build: %w", sessionID, err)
+	}
+	resp, err := c.sendAgentTurn(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+
+	if resp.StatusCode == http.StatusNotFound {
+		// The session the executor addressed is GONE: the typed
+		// definitive verdict (agent.ErrSessionNotFound), never a
+		// generic status error the caller would misread.
+		return nil, fmt.Errorf("POST /session/%s/message: %w", sessionID, agent.ErrSessionNotFound)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, c.statusError("POST /session/"+sessionID+"/message", resp)
+	}
+
+	// The executor's V1 parse (info.id/agent/tokens + parts), strictly
+	// decoded — a drifted 200 must fail the node, never emit phantom
+	// output (leg-10). TurnPart/TurnTokens keep the wire tags so the
+	// executor's result map marshals byte-identically to the pre-seam
+	// shape.
+	var out struct {
+		Info struct {
+			ID     string           `json:"id"`
+			Tokens agent.TurnTokens `json:"tokens"`
+		} `json:"info"`
+		Parts []agent.TurnPart `json:"parts"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 64<<20), &out); err != nil {
+		return nil, fmt.Errorf("cannot parse opencode response: decode: %w: %w", err, agent.ErrTurnUnparseable)
+	}
+
+	var texts []string
+	for _, p := range out.Parts {
+		if p.Type == "text" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return &agent.AgentTurn{
+		MessageID: out.Info.ID,
+		Text:      strings.Join(texts, "\n"),
+		Tokens:    &out.Info.Tokens,
+		Parts:     out.Parts,
+	}, nil
+}
+
+// sendAgentTurn stamps the shared credential and issues the request
+// with the CALLER's context as the only bound: the loopback client's
+// 10m default timeout would preempt the board-worker charter delivery
+// (a 2h bound whose first turn legitimately outlives any default send
+// cap) and agent nodes whose configured timeout exceeds the cap. The
+// transport is the client's own (the keep-alives-off posture is a
+// correctness finding, not a cap); a fresh http.Client per call
+// carries no state beyond it.
+func (c *Client) sendAgentTurn(req *http.Request) (*http.Response, error) {
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	req.Header.Set("Content-Type", "application/json")
+	tr := http.DefaultTransport
+	if c.httpClient != nil && c.httpClient.Transport != nil {
+		tr = c.httpClient.Transport
+	}
+	return (&http.Client{Transport: tr}).Do(req)
+}
+
+// AgentNames resolves opencode's live agent registry (GET /agent) —
+// the A8 pre-validation source. An EMPTY set from a 200 is returned
+// as-is: the pod-side caller (the agentd gate wrapper) is the one
+// holding the "an empty registry is not a usable answer" ruling
+// (agent_list_failed), because that ruling is about opencode's live
+// answer, not the seam's shape.
+func (c *Client) AgentNames(ctx context.Context) (map[string]struct{}, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/agent", nil)
+	if err != nil {
+		return nil, fmt.Errorf("GET /agent: build: %w", err)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("opencode agent list: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+	if resp.StatusCode != http.StatusOK {
+		return nil, &agent.HTTPStatusError{Op: "GET /agent", Status: resp.StatusCode}
+	}
+	var listing []struct {
+		Name string `json:"name"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &listing); err != nil {
+		return nil, fmt.Errorf("cannot parse opencode agent list: %w", err)
+	}
+	names := make(map[string]struct{}, len(listing))
+	for _, a := range listing {
+		if a.Name != "" {
+			names[a.Name] = struct{}{}
+		}
+	}
+	return names, nil
 }
 
 // SessionSummarize compacts a session's history via the working V1 route
@@ -735,12 +878,14 @@ func decodeStrict(r io.Reader, v any) error {
 	return nil
 }
 
-// statusError renders a non-2xx into an error carrying the route, status,
-// and a bounded body excerpt (validation messages name the offending
-// field — load-bearing for callers diagnosing wire drift).
+// statusError renders a non-2xx into the typed status verdict
+// (agent.HTTPStatusError — wraps ErrHTTPStatus, carries the numeric
+// status) with the route, status, and a bounded body excerpt
+// (validation messages name the offending field — load-bearing for
+// callers diagnosing wire drift).
 func (c *Client) statusError(route string, resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("%s: status %d: %s", route, resp.StatusCode, strings.TrimSpace(string(body)))
+	return &agent.HTTPStatusError{Op: route, Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 }
 
 // seamDefaultTimeout bounds the seam's own requests when the caller supplies no

@@ -430,6 +430,86 @@ func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, prov
 	return fmt.Errorf("pi: manual compaction is not a pi command (pi compacts automatically at its own threshold): %w", agent.ErrSeamUnsupported)
 }
 
+// --- SeamClient: workflow executor (#2176) --------------------------------
+
+// SessionSendAgent delivers one workflow agent-node turn on pi wiring
+// — the executor's create → send → turn-end → history contract, one
+// composition: the adapter's Send (subscribe-before-prompt, prompt,
+// settle at agent_settled, the authoritative final message off the
+// transcript). Deviations, both recorded on the seam interface:
+//   - agentName: pi has no named agents. A non-empty name is REFUSED
+//     (typed) rather than silently dropped — the wired path reaches
+//     this send only after the AgentNames gate refused named
+//     dispatches; this refusal is the tripwire for direct calls that
+//     skipped the gate (the silent persona-less fallback the A8
+//     ruling condemns).
+//   - dedupeKey: pi's prompt command has no client-supplied
+//     message-id concept; the turn delivers keyless and the
+//     transcript's cardinality across re-drives is the caller's
+//     retry policy.
+//
+// A session pi reports gone fails with errPiSessionGone
+// (agent.ErrSessionNotFound) — the typed definitive verdict the
+// executor maps to session_not_found.
+func (c *SeamBridgeClient) SessionSendAgent(ctx context.Context, sessionID, text, agentName, dedupeKey string) (*agent.AgentTurn, error) {
+	if agentName != "" {
+		return nil, fmt.Errorf("pi: no named agents (refusing the name, never a silent persona-less drop; the A8 gate owns the wired verdict): %w", agent.ErrSeamUnsupported)
+	}
+	_ = dedupeKey
+
+	m, err := c.a.Send(ctx, "", "", sessionID, text, session.SendOpts{})
+	if err != nil {
+		return nil, fmt.Errorf("pi agent turn: %w", err)
+	}
+	turn := &agent.AgentTurn{
+		MessageID: m.ID,
+		Text:      seamTurnText(m),
+	}
+	if m.Model != nil {
+		turn.ModelID = m.Model.ID
+	}
+	if m.Error != nil {
+		// The turn completed with a run error: the turn's identity
+		// rides back (the session exists, the transcript holds the
+		// entry) and the error fails the node — the same envelope
+		// shape the opencode arm gives a failed turn.
+		return turn, fmt.Errorf("pi agent turn %s: %s: %s", m.ID, m.Error.Code, m.Error.Message)
+	}
+	return turn, nil
+}
+
+// seamTurnText flattens one transcript message to the turn text the
+// executor's "response" field carries: user/system messages hold
+// Message.Text; assistant messages carry their text in PARTS (the
+// contract's split) — the text parts join in wire order. A
+// non-assistant final entry (steer consumed mid-run, ...) keeps its
+// own Text verbatim.
+func seamTurnText(m *session.Message) string {
+	if m == nil {
+		return ""
+	}
+	if m.Text != "" {
+		return m.Text
+	}
+	var b strings.Builder
+	for _, p := range m.Parts {
+		if p.Type == session.PartText {
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
+}
+
+// AgentNames is the typed unsupported verdict: pi has no
+// named-agent registry at all, so there is nothing to list — every
+// non-empty agent name is agent_not_found BY CONSTRUCTION (a
+// permanent verdict about the harness, which the executor's A8 gate
+// renders; the board spawner degrades the dispatch persona-less on
+// exactly that code).
+func (c *SeamBridgeClient) AgentNames(_ context.Context) (map[string]struct{}, error) {
+	return nil, fmt.Errorf("pi: no named-agent registry (pi has no agent/persona concept): %w", agent.ErrSeamUnsupported)
+}
+
 // Abort is the adapter's clear_queue → abort → requeue dance (the
 // queued-input-survives contract).
 func (c *SeamBridgeClient) Abort(ctx context.Context, sessionID string) error {

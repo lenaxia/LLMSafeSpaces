@@ -135,6 +135,60 @@ type SeamClient interface {
 	// parse of an arm's raw body lives INSIDE the arm; workspaceID
 	// stamps the returned rows.
 	ContractSessionList(ctx context.Context, workspaceID string) ([]session.Session, error)
+
+	// --- Workflow executor (#2176/#2164 scope 7) ---
+	//
+	// The workflow/routine/trigger executor's agent-node verbs — the
+	// surface execAgentNode consumes. Same ruling as the MCP set above:
+	// the executor is a seam CONSUMER, its needs land on the interface,
+	// never on a concrete type reached around the seam.
+
+	// SessionSendAgent delivers one workflow agent-node turn and
+	// returns its completed assistant exchange: the executor's
+	// synchronous send. agent is the dispatch's named agent (opencode's
+	// agentID; "" = the default dispatch); dedupeKey is the
+	// execution-derived #1327 harness message id ("" = keyless — the
+	// mixed-fleet compat shape).
+	//
+	// A harness message id is one the harness UPSERTS on repetition
+	// (opencode's messageID), bounding the transcript to one message
+	// per logical execution across the engine's retries. Arms whose
+	// harness has no client-supplied message-id concept deliver
+	// keyless (documented deviation): the transcript cardinality bound
+	// is then the caller's retry policy.
+	//
+	// Arms whose harness has no named-agent concept refuse a non-empty
+	// agent (typed error) rather than silently dropping the name — the
+	// silent persona-less fallback the A8 pre-validation exists to
+	// prevent; the wired path reaches the send only after the
+	// AgentNames gate has refused named dispatches on such arms.
+	//
+	// The caller's context is the ONLY bound (no arm-side hard cap):
+	// the executor drives node timeouts on this call, and the
+	// board-worker charter delivery rides a 2-hour bound whose first
+	// turn legitimately outlives any default send cap.
+	//
+	// A session the harness reports gone fails with an error wrapping
+	// ErrSessionNotFound (the typed definitive not-found verdict). A
+	// success-status response the arm cannot strictly decode fails
+	// with an error wrapping ErrTurnUnparseable (the leg-10 drift
+	// class — a deterministic output failure, never phantom output);
+	// an HTTP status verdict fails with the typed HTTPStatusError.
+	SessionSendAgent(ctx context.Context, sessionID, text, agent, dedupeKey string) (*AgentTurn, error)
+
+	// AgentNames resolves the harness's named-agent registry — the A8
+	// pre-validation source for agent-node dispatches: the set of names
+	// the harness would honor on a message (a dispatch naming anything
+	// else is agent_not_found, never a silent default-agent fallback).
+	//
+	// A non-nil error is a probe failure (transport, non-200, drift) —
+	// the caller fails the node agent_list_failed. A harness with NO
+	// named-agent concept returns (nil, ErrSeamUnsupported): every
+	// non-empty agent name is then agent_not_found BY CONSTRUCTION (a
+	// permanent verdict about the harness, distinct from a probe that
+	// could not read a registry that exists). The empty name needs no
+	// resolution and never consults this method.
+	AgentNames(ctx context.Context) (map[string]struct{}, error)
 }
 
 // SessionSummary is the typed session-list entry. Only the fields the
@@ -220,4 +274,39 @@ type ModelInfo struct {
 	ContextLimit    int64
 	ImageInput      bool
 	ImageInputKnown bool
+}
+
+// AgentTurn is one completed workflow agent-node turn
+// (SessionSendAgent's result): the harness-neutral view of the
+// assistant exchange the executor surfaces as the node's output.
+//
+// Text is the "\n" join of the turn's TEXT parts (the executor's
+// "response" field — empty text parts included, the opencode arm's
+// parity rule). Tokens and Parts carry the opencode V1 response's
+// info.tokens / parts verbatim (the executor envelope's "tokens" and
+// "parts" fields — the engine injects tokens into {{.prevResult}});
+// arms without those wire shapes leave them nil and the executor
+// renders the fields absent. They are pass-through parity material,
+// never re-derived.
+type AgentTurn struct {
+	MessageID string
+	ModelID   string
+	Text      string
+	Tokens    *TurnTokens
+	Parts     []TurnPart
+}
+
+// TurnTokens is the workflow envelope's token accounting — the
+// opencode V1 info.tokens parity (input/output/total).
+type TurnTokens struct {
+	Input  int `json:"input"`
+	Output int `json:"output"`
+	Total  int `json:"total"`
+}
+
+// TurnPart is one response part in wire order — the opencode V1 parts
+// parity (type/text).
+type TurnPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
 }

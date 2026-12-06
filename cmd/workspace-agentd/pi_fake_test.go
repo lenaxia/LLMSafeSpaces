@@ -30,6 +30,10 @@ package main
 //                     listings) or creates it
 // PI_FAKE_ENTRIES_DIR get_entries answers <dir>/<sid>.entries.json
 //                     (absent → the empty transcript)
+// PI_FAKE_ANSWER_ON_PROMPT=<text> prompt ALSO writes that entries
+//                     file (user + assistant entry, leaf at the
+//                     answer) — the turn-truth the #2176 workflow
+//                     agent-node pins read back after settle
 // PI_FAKE_BOOTLOG_DIR one argv line per boot (generation counter)
 // PI_FAKE_CMDLOG_DIR  one "<type> <args...>" line per received command
 //
@@ -234,6 +238,28 @@ func piFakePersistUserEntry(sid, text string) {
 	_ = os.WriteFile(path, append(out, '\n'), 0o644)
 }
 
+// piFakeAnswerOnPrompt writes the per-session get_entries answer when
+// PI_FAKE_ANSWER_ON_PROMPT is set: the turn's persisted truth — one
+// user entry (the prompt) plus one assistant entry (the env's text),
+// leaf at the answer. The #2176 workflow-agent-node pins ride it: the
+// executor's send waits for the turn to settle, then reads the answer
+// OFF THE TRANSCRIPT (get_entries) — the file must exist by then, and
+// the minted session id is unknown to the test up front, so the write
+// rides the prompt command itself.
+func piFakeAnswerOnPrompt(sid string) {
+	answer := os.Getenv("PI_FAKE_ANSWER_ON_PROMPT")
+	if answer == "" {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	userEntry := `{"type":"message","id":"u1","parentId":null,"timestamp":` + strconv.Quote(now) +
+		`,"message":{"role":"user","content":[{"type":"text","text":"prompt"}]}}`
+	assistantEntry := `{"type":"message","id":"a1","parentId":"u1","timestamp":` + strconv.Quote(now) +
+		`,"message":{"role":"assistant","content":[{"type":"text","text":` + strconv.Quote(answer) + `}]}}`
+	body := `{"entries":[` + userEntry + `,` + assistantEntry + `],"leafId":"a1"}`
+	piFakeWriteFile(os.Getenv("PI_FAKE_ENTRIES_DIR"), sid+".entries.json", body)
+}
+
 // piFakePersistSessionInfo appends a session_info entry to the
 // session's persisted file (creating it when absent): set_session_name
 // on real pi lands in the file and surfaces in listings — the fake
@@ -356,6 +382,9 @@ func piFakeRun() int {
 			// admitter's text-scan oracle reads grows at the prompt,
 			// not at a fixture plant.
 			piFakePersistUserEntry(sid, cmd.Message)
+			// The #2176 env-gated answer shape (overwrites the entries
+			// file with its u1/a1 pair when armed — those pins' truth).
+			piFakeAnswerOnPrompt(sid)
 			if os.Getenv("PI_FAKE_SUICIDE_ON_PROMPT") == "1" {
 				piFakeEmit(`{"type":"agent_start"}`)
 				return 9 // died mid-turn, no settle

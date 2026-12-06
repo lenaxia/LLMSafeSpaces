@@ -27,6 +27,7 @@ package main
 //	POST   /v1/pi/sessions/{id}/rpc    Session Call    (attach + command)
 //	POST   /v1/pi/control/rpc          Control Call    (ephemeral --no-session child)
 //	GET    /v1/pi/sessions/{id}/events Events          (SSE of raw records)
+//	GET    /v1/pi/status               HarnessStatus   (live session→status map, #2174)
 //
 // SSE framing: one `data: <record>\n\n` per stdout record — the same
 // one-line-per-record contract the JSONL pump sees; the API-side
@@ -142,6 +143,7 @@ func (b *piBridge) handler() http.Handler {
 	mux.HandleFunc("/v1/pi/sessions", b.handleSessionList)
 	mux.HandleFunc("/v1/pi/sessions/", b.handleSessionRoutes)
 	mux.HandleFunc("/v1/pi/control/rpc", b.handleControlRPC)
+	mux.HandleFunc("/v1/pi/status", b.handleStatus)
 	return b.basicAuth(mux)
 }
 
@@ -353,6 +355,33 @@ func (b *piBridge) handleControlRPC(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(resp)
+}
+
+// handleStatus serves the supervisor's LIVE harness-status snapshot
+// projected to the session→status map (#2174, parent #2164 scope 6):
+// the API-side status checker (pkg/agent/pi StatusClient) reads here
+// because the control socket (127.0.0.1:4099, the harness_status
+// method's own surface) is unreachable from the API server, and the
+// design-0055 busy authority on pi IS the supervisor's aggregator.
+// One live HarnessStatus() per read — no caching, no per-session
+// get_state fan-out (a busy child queues RPC behind in-flight work and
+// could never report the busy state a drain waits on). Behind the
+// bridge's existing constant-time workspace-password Basic gate.
+func (b *piBridge) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+	snap := b.sup.HarnessStatus()
+	sessions := make(map[string]string, len(snap.Sessions))
+	for _, s := range snap.Sessions {
+		sessions[s.ID] = s.Status
+	}
+	writeJSONBridge(w, http.StatusOK, map[string]any{
+		"harness":        "pi",
+		"sessions":       sessions,
+		"sessionsActive": snap.SessionsActive,
+	})
 }
 
 // handleSessionFile streams the persisted JSONL (the VerifyDelivery /

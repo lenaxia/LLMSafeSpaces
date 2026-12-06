@@ -70,12 +70,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/workflows"
 )
 
-// Compile-time check that *WorkspaceClient satisfies the caller-shaped
-// ModelClient interface (H2-a). If WorkspaceClient.ListModels or
-// .PatchConfig signature drifts, this fails at build time instead of at
-// the SetAgentClient call site.
-var _ handlers.ModelClient = (*agentoc.WorkspaceClient)(nil)
-
 type App struct {
 	config                *config.Config
 	logger                *logger.Logger
@@ -1354,16 +1348,22 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if fsAuditHandler != nil {
 			fsAuditHandler.SetPasswordGetter(pwGetter)
 		}
-		// US-65.6: wire the status checker factory so agent_reload.go
-		// doesn't import pkg/agent/opencode.
-		agentReloadHandler.SetStatusCheckerFactory(func(podIP, password string) handlers.SessionStatusChecker {
-			return agentoc.NewClient("http://"+podIP, password, log.ZapLogger())
-		})
-		bulkReloadHandler.SetStatusCheckerFactory(func(podIP, password string) handlers.SessionStatusChecker {
-			return agentoc.NewClient("http://"+podIP, password, log.ZapLogger())
-		})
-		// US-29.5: construct ModelsHandler with AgentClient now that
-		// the password getter is available.
+		// US-65.6 / #2174: wire the HARNESS-KEYED status checker factory —
+		// the ONE selection point (status_checker_factory.go) so
+		// agent_reload.go imports no concrete agent package:
+		// opencode/"" → the /session/status client, pi → the bridge's
+		// /v1/pi/status client. Both drain legs receive the workspace's
+		// bound harness at call time.
+		statusCheckerFactory := newHarnessStatusCheckerFactory(log)
+		agentReloadHandler.SetStatusCheckerFactory(statusCheckerFactory)
+		bulkReloadHandler.SetStatusCheckerFactory(statusCheckerFactory)
+		// US-29.5 / #2164 scope 2: construct ModelsHandler's client at
+		// the ONE harness-selection point (models_client_factory.go) —
+		// pre-#2164 this site built the opencode WorkspaceClient
+		// directly, so a pi pod's catalog read was GET /provider
+		// against the pi bridge (404, "failed to load models"). The
+		// opencode arm is the SAME client this site built before (the
+		// parity pin); the pi arm serves the bridge control surface.
 		if modelsHandler != nil {
 			ipResolver := newSecretsPodIPResolver(
 				&k8sWorkspaceGetterAdapter{client: k8sClient, namespace: cfg.Kubernetes.Namespace},
@@ -1372,8 +1372,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			pwAdapter := func(ctx context.Context, wsID string) (string, error) {
 				return pwGetter.WorkspacePassword(ctx, wsID)
 			}
-			agentClient := agentoc.NewWorkspaceClient(pwAdapter, ipResolver, log.ZapLogger())
-			modelsHandler.SetAgentClient(agentClient)
+			modelsHandler.SetAgentClient(newHarnessModelsClient(
+				resolverHost.GetWorkspaceHarness,
+				pwAdapter,
+				ipResolver,
+				log,
+			))
 			if relayURL := cfg.Server.InferenceRelayURL; relayURL != "" {
 				modelsHandler.SetRelayChecker(buildRelayChecker(ipResolver, func(ctx context.Context, wsID string) ([]string, error) {
 					pw, pwErr := pwGetter.WorkspacePassword(ctx, wsID)
