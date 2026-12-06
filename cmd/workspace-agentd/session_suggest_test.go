@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 )
 
@@ -117,8 +119,38 @@ func TestSuggestSessionID_Deterministic(t *testing.T) {
 }
 
 func TestIsSessionNotFoundErr(t *testing.T) {
-	assert.True(t, isSessionNotFoundErr(&stubErr{"GET /session/x/message: status 404: {\"name\":\"NotFoundError\"}"}))
-	assert.True(t, isSessionNotFoundErr(&stubErr{"POST /session/x/abort returned 404: nope"}))
+	// #2190: classification is TYPED (errors.Is on the sentinel the
+	// seam declares), not substring — the round-2 audit's rot class.
+	// The seam's real verdict carriers classify...
+	assert.True(t, isSessionNotFoundErr(&agent.SessionNotFoundError{
+		Err: fmt.Errorf("GET /session/x/message: status 404: {\"name\":\"NotFoundError\"}"),
+	}), "the loopback arm's declared carrier is the verdict")
+	assert.True(t, isSessionNotFoundErr(&agent.SessionNotFoundError{
+		Err: fmt.Errorf("POST /session/x/abort returned 404: nope"),
+	}), "abort's carrier is the verdict")
+	// ...the pi arm's carrier classifies (cross-arm: one sentinel),
+	assert.True(t, isSessionNotFoundErr(fmt.Errorf("pi session gone: %w", agent.ErrSessionNotFound)))
+	// ...and the reshaped-error pin the issue demands: arbitrary
+	// FUTURE text around the sentinel still classifies — the property
+	// the substring matcher never had (it broke the day the shape
+	// changed).
+	assert.True(t, isSessionNotFoundErr(&agent.SessionNotFoundError{
+		Err: fmt.Errorf("harness wire v5: session evaporated during gc (code GX-9)"),
+	}), "a reshaped error surface must not lose the verdict")
+	assert.True(t, isSessionNotFoundErr(fmt.Errorf("failed to rename session (attempt 2): %w",
+		&agent.SessionNotFoundError{Err: fmt.Errorf("status 404: whatever")}),
+	), "caller re-wrapping must not erase the verdict")
+
+	// Negatives: a 404 status WITHOUT the declared verdict is not one
+	// (inference from shape was the rot), and the coincidental
+	// substrings the old matcher keyed on no longer classify.
+	assert.False(t, isSessionNotFoundErr(&agent.HTTPStatusError{
+		Op: "GET /session", Status: http.StatusNotFound, Body: "{\"name\":\"NotFoundError\"}",
+	}), "a bare 404 status error is not a verdict — only the declared carrier is")
+	assert.False(t, isSessionNotFoundErr(&stubErr{"GET /session/x/message: status 404: {\"name\":\"NotFoundError\"}"}),
+		"coincidental 'status 404:' text without the carrier is not a verdict (the retired matcher's key)")
+	assert.False(t, isSessionNotFoundErr(&stubErr{"POST /session/x/abort returned 404: nope"}),
+		"coincidental 'returned 404:' text without the carrier is not a verdict")
 	assert.False(t, isSessionNotFoundErr(&stubErr{"GET /session: status 502: bad gateway"}))
 	assert.False(t, isSessionNotFoundErr(&stubErr{"Get \"http://x\": connection refused"}))
 	assert.False(t, isSessionNotFoundErr(nil))

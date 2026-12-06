@@ -18,6 +18,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
@@ -187,7 +188,16 @@ func (c *Client) Abort(ctx context.Context, sessionID string) error {
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("POST /session/%s/abort returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(body)))
+		err := fmt.Errorf("POST /session/%s/abort returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(body)))
+		if resp.StatusCode == http.StatusNotFound {
+			// #2190: aborting an absent session is the typed not-found
+			// verdict (agentd's abort tool classifies it to append the
+			// #1663 near-miss clause). The carrier delegates Error(), so
+			// the caller-visible text stays byte-identical to the
+			// pre-typed shape.
+			return &agent.SessionNotFoundError{Err: err}
+		}
+		return err
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -107,18 +108,24 @@ func sessionSuggestClause(ctx context.Context, client agent.SeamClient, requeste
 	return suggestRefClauseFrom(requestedID, sessions)
 }
 
-// isSessionNotFoundErr recognizes the seam's 404 error shapes —
-// statusError's "status 404:" (GET/POST routes, the automation surface)
-// and Abort's "returned 404:". The suggestion clause is appended ONLY
-// on not-found: transport failures and 5xx keep their original text
+// isSessionNotFoundErr recognizes the typed not-found verdict: a seam
+// boundary DECLARED agent.ErrSessionNotFound in the error's wrap
+// chain — the opencode arm's agent.SessionNotFoundError carrier
+// (session-addressed GET/POST/PATCH routes, the platform-indexed
+// archive/delete automation twins, Abort), the pi arm's errPiSessionGone,
+// the V2 wire's ErrV2SessionNotFound. #2190 retired the pre-typed
+// substring match ("status 404:" / "returned 404:") — the same rot
+// class as the 429-signature lesson: string-matched classification
+// breaks the day an error shape changes, and it FALSELY classified
+// any coincidental 404 text (a list outage is not an id-typo verdict).
+// errors.Is walks the chain, so a verdict reshaped by intermediate
+// wrapping still classifies; a bare 404 status without the declared
+// verdict does not. The suggestion clause is appended ONLY on
+// not-found: transport failures and 5xx keep their original text
 // (an unreachable server is not a typo, and a suggestion there would
 // train callers to ignore real errors).
 func isSessionNotFoundErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "status 404:") || strings.Contains(msg, "returned 404:")
+	return errors.Is(err, agent.ErrSessionNotFound)
 }
 
 // editDistanceBounded is Levenshtein distance with an early exit: once

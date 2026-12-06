@@ -205,7 +205,7 @@ func (c *Client) SessionRename(ctx context.Context, sessionID, title string) err
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return c.statusError("PATCH /session/"+sessionID, resp)
+		return c.sessionStatusError("PATCH /session/"+sessionID, resp)
 	}
 	return nil
 }
@@ -307,7 +307,7 @@ func (c *Client) SessionSend(ctx context.Context, sessionID, text, model string,
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return nil, c.statusError("POST /session/"+sessionID+"/message", resp)
+		return nil, c.sessionStatusError("POST /session/"+sessionID+"/message", resp)
 	}
 	var out struct {
 		Info struct {
@@ -522,7 +522,7 @@ func (c *Client) SessionSummarize(ctx context.Context, sessionID, providerID, mo
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return c.statusError("POST /session/"+sessionID+"/summarize", resp)
+		return c.sessionStatusError("POST /session/"+sessionID+"/summarize", resp)
 	}
 	return nil
 }
@@ -581,7 +581,7 @@ func (c *Client) SessionMessagesRaw(ctx context.Context, sessionID string, limit
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return nil, "", c.statusError("GET /session/"+sessionID+"/message", resp)
+		return nil, "", c.sessionStatusError("GET /session/"+sessionID+"/message", resp)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
@@ -638,7 +638,7 @@ func (c *Client) SessionContextCount(ctx context.Context, sessionID string) (int
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort drain
 	if resp.StatusCode >= 400 {
-		return 0, c.statusError("GET /api/session/"+sessionID+"/context", resp)
+		return 0, c.sessionStatusError("GET /api/session/"+sessionID+"/context", resp)
 	}
 	var out struct {
 		Data []json.RawMessage `json:"data"`
@@ -888,6 +888,25 @@ func (c *Client) statusError(route string, resp *http.Response) error {
 	return &agent.HTTPStatusError{Op: route, Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 }
 
+// sessionStatusError is statusError narrowed for SESSION-addressed
+// routes (#2190): there — and only there — a 404 is the definitive
+// not-found verdict, so it wraps agent.ErrSessionNotFound (the typed
+// carrier agentd's isSessionNotFoundErr classifies via errors.Is,
+// retiring the "status 404:" substring match). Callers' error text is
+// byte-identical to the plain statusError verdict (the carrier
+// delegates Error()); the V1 status marker survives alongside the
+// verdict (ErrSessionNotFound's own contract). The boundary mirrors
+// the adapter regime's httpSessionError discipline (#1340's
+// 404-class-only rule): a list outage or a non-session route's 404
+// (different meaning — pending gone, automation lookup miss) must
+// NEVER carry the reap sentinel, so those keep statusError.
+func (c *Client) sessionStatusError(route string, resp *http.Response) error {
+	if resp.StatusCode == http.StatusNotFound {
+		return &agent.SessionNotFoundError{Err: c.statusError(route, resp)}
+	}
+	return c.statusError(route, resp)
+}
+
 // seamDefaultTimeout bounds the seam's own requests when the caller supplies no
 // deadline (the synchronous send inherits the caller's budget — a
 // long generation is legitimate).
@@ -945,7 +964,18 @@ func (c *Client) automationCall(ctx context.Context, method, path, saToken strin
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("automation API %s %s: status %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(out)))
+		// Typed (agent.HTTPStatusError) since #2190: the route keeps its
+		// byte-exact text ("automation API %s %s: status %d: %s") — the
+		// carrier renders the same string — while callers can classify
+		// the definitive-rejection verdict with errors.Is instead of
+		// grepping text. The not-found verdict itself is declared ONLY
+		// by the session-addressed twins (sessionGoneVerdict below), so
+		// a trigger/board lookup 404 stays unclassified.
+		return nil, &agent.HTTPStatusError{
+			Op:     fmt.Sprintf("automation API %s %s", method, path),
+			Status: resp.StatusCode,
+			Body:   strings.TrimSpace(string(out)),
+		}
 	}
 	return &AutomationResponse{Status: resp.StatusCode, Body: string(out)}, nil
 }
@@ -1428,6 +1458,22 @@ func (c *Client) BoardResourcePressure(ctx context.Context, saToken, workspaceID
 	return c.boardWorkerPost(ctx, saToken, workspaceID, "/internal/v1/automation/board/resource-pressure", body)
 }
 
+// sessionGoneVerdict declares the platform-index not-found verdict on
+// the session-addressed automation twins (SessionArchive /
+// PlatformSessionDelete): their 404 means the platform's index lookup
+// missed the id — the id-typo verdict agentd's archive/delete tools
+// classify to append the #1663 near-miss clause (#1836: absence ≡
+// miss ≡ foreign, all three surface identically). Every other
+// automation 404 keeps its untyped verdict (a trigger/board lookup
+// miss is not a session verdict).
+func sessionGoneVerdict(err error) error {
+	var se *agent.HTTPStatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound {
+		return &agent.SessionNotFoundError{Err: err}
+	}
+	return err
+}
+
 // SessionArchive sets the platform-level archived marker on one session
 // of this pod's workspace (#1627) via the pod-identity internal API.
 func (c *Client) SessionArchive(ctx context.Context, saToken, workspaceID, sessionID string, archived bool) error {
@@ -1440,7 +1486,7 @@ func (c *Client) SessionArchive(ctx context.Context, saToken, workspaceID, sessi
 		return err
 	}
 	_, err = c.automationCall(ctx, http.MethodPost, "/internal/v1/session-archive", saToken, body)
-	return err
+	return sessionGoneVerdict(err)
 }
 
 // PlatformSessionDelete hard-deletes one session of this pod's
@@ -1456,7 +1502,7 @@ func (c *Client) PlatformSessionDelete(ctx context.Context, saToken, workspaceID
 		return err
 	}
 	_, err = c.automationCall(ctx, http.MethodPost, "/internal/v1/session-delete", saToken, body)
-	return err
+	return sessionGoneVerdict(err)
 }
 
 // SessionArchivedSet returns the archived session IDs of this pod's
