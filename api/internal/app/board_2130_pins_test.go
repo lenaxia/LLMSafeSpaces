@@ -140,10 +140,13 @@ func TestPin_2130A_ProductionSourceAnswersNoRenewalFacts(t *testing.T) {
 	// Re-pinned baseline (lane 3, named reason): the worker wall-clock
 	// index is FRAME-stamped — the deleted first-observation baseline
 	// was the old stamp writer, and a bare ObserveAssignees stamps
-	// nothing. One frame batch seeds the clock.
+	// nothing. One frame batch seeds the clock; the sleep restores the
+	// observation-gap the old baseline bought with SQL time, so the
+	// refresh comparison below has its margin.
 	silentTurnFrames(hub, ws, raw)
 	quietBefore, okBefore := hub.QuietFor(raw)
 	require.True(t, okBefore, "the worker index holds the frame-stamped clock")
+	time.Sleep(25 * time.Millisecond)
 
 	// The silent turn: every frame it emits, then the count bumps the
 	// platform's own delivery and the assistant message landing write.
