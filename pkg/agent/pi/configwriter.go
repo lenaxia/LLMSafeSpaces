@@ -331,16 +331,7 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 	restart := false
 
 	if in.Providers != nil {
-		if len(in.Providers.Formatted) > 0 {
-			entries, err := parseProvidersFormatted(in.Providers.Formatted)
-			if err != nil {
-				return false, fmt.Errorf("pi config writer Apply: providers: %w", err)
-			}
-			w.providers = entries
-		} else {
-			// Clear: non-nil pointer with empty bytes drops the source.
-			w.providers = nil
-		}
+		w.providers = providersFromAgentEntries(in.Providers.Providers)
 		restart = true
 	}
 
@@ -1292,137 +1283,68 @@ func atomicWrite(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// --- providers parsing --------------------------------------------------
+// --- providers source conversion -----------------------------------------
 
-// parseProvidersFormatted parses the Providers source bytes the platform
-// produces. Two shapes are accepted:
+// providersFromAgentEntries converts the seam's agent-neutral
+// ProviderEntry values into the writer's provider entries. This is THE
+// seam boundary (#2193): the pi writer consumes typed entries and
+// renders its own files — it never parses another arm's formatter
+// output (the ~150-line opencode-shape parse, incl. the speculative
+// pi-native probe, is gone with the Formatted bytes it consumed).
 //
-//   - the opencode formatter's output (FormatOpenCodeConfig:
-//     {"$schema", "provider": {"<id>": {"npm", "options":
-//     {"apiKey","baseURL"}, "models": {...}}}, "model"}) — the shape
-//     every existing Apply caller (secrets pipeline, relay injector
-//     paths) produces today, which is why pi accepts it verbatim: the
-//     existing callers work unmodified. The embedded "model" key is
-//     IGNORED — the Model source is owned by its own Apply field
-//     (opencode SetProviders parity).
-//   - pi-native {"providers": {...models.json shape...}} — the shape a
-//     future pi AgentRuntime formatter will emit.
-func parseProvidersFormatted(formatted []byte) ([]providerEntry, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(formatted, &top); err != nil {
-		return nil, fmt.Errorf("parse provider payload: %w", err)
+// The entry Default is IGNORED — the Model source is owned by its own
+// Apply field (opencode SetProviders parity). API stays empty: a
+// declared api discriminator is pi-owned state (models.json on disk,
+// loadExistingModels); platform entries carry none, so the
+// BaseURL⇒openai-completions default applies in buildModelsJSON.
+//
+// Limit pairs render PER-FIELD (pi-native semantics, pinned by
+// TestApply_ProviderEntries_HalfLimitPair): ContextLimit and
+// OutputLimit are independent declarations at the seam, and models.json
+// carries each under its own omitempty (modelJSON) — a half-declared
+// pair renders exactly the declared key. This matches the Relay
+// source's per-field conversion (renderedProvidersLocked) and is a
+// DELIBERATE departure from the demolished pipeline, whose
+// formatter→parse round-trip dropped half pairs: both-or-omit is
+// opencode's own format constraint (its "limit" block requires context
+// and output together) and must not leak into this arm.
+func providersFromAgentEntries(in []agent.ProviderEntry) []providerEntry {
+	if len(in) == 0 {
+		return nil
 	}
-	if raw, ok := top["provider"]; ok {
-		return parseOpenCodeProviders(raw)
+	entries := make([]providerEntry, 0, len(in))
+	for _, e := range in {
+		// The relay id is owned exclusively by the Relay source — an
+		// entry carrying it would collide with the relay entry
+		// rendered from that source.
+		if isRelayID(e.ID) {
+			continue
+		}
+		entry := providerEntry{ID: e.ID, BaseURL: e.BaseURL, APIKey: e.APIKey}
+		if len(e.Models) > 0 {
+			entry.Models = make([]providerSourceModel, 0, len(e.Models))
+			for _, m := range e.Models {
+				pm := providerSourceModel{ID: m.ID, Name: m.Name, Context: m.ContextLimit, Output: m.OutputLimit}
+				if m.Attachment != nil && *m.Attachment {
+					pm.ImageInput = true
+				}
+				entry.Models = append(entry.Models, pm)
+			}
+		}
+		entries = append(entries, entry)
 	}
-	if raw, ok := top["providers"]; ok {
-		return parsePiProviders(raw)
+	// Deterministic provider and model order (golden renders must be
+	// stable; the callers' slice order is not canonical).
+	sortProviders(entries)
+	if len(entries) == 0 {
+		return nil
 	}
-	return nil, fmt.Errorf("provider payload has neither \"provider\" (opencode shape) nor \"providers\" (pi shape) key")
+	return entries
 }
 
 // isRelayID reports whether id is the relay provider id — owned
-// exclusively by the Relay source. A formatted payload carrying it (e.g.
-// one rendered by a writer that merged the relay into its provider map,
-// as the opencode writer does) would otherwise collide with the relay
-// entry rendered from the Relay source.
+// exclusively by the Relay source.
 func isRelayID(id string) bool { return id == relayProviderID }
-
-// parseOpenCodeProviders converts the opencode provider map into the
-// writer's provider entries. npm=="@ai-sdk/openai-compatible" ⇔ the
-// formatter set it for baseURL-carrying providers; the baseURL itself
-// is the discriminator here.
-func parseOpenCodeProviders(raw json.RawMessage) ([]providerEntry, error) {
-	var providers map[string]struct {
-		Options struct {
-			APIKey  string `json:"apiKey"`
-			BaseURL string `json:"baseURL"`
-		} `json:"options"`
-		Models map[string]struct {
-			Name  string `json:"name"`
-			Limit *struct {
-				Context int `json:"context"`
-				Output  int `json:"output"`
-			} `json:"limit"`
-			Attachment *bool `json:"attachment"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &providers); err != nil {
-		return nil, fmt.Errorf("parse opencode provider map: %w", err)
-	}
-	entries := make([]providerEntry, 0, len(providers))
-	for id, p := range providers {
-		if isRelayID(id) {
-			continue
-		}
-		entry := providerEntry{ID: id, BaseURL: p.Options.BaseURL, APIKey: p.Options.APIKey}
-		// Deterministic model order (map iteration is random; pi's
-		// models[] is an array and golden renders must be stable).
-		ids := make([]string, 0, len(p.Models))
-		for mID := range p.Models {
-			ids = append(ids, mID)
-		}
-		sort.Strings(ids)
-		if len(ids) > 0 {
-			entry.Models = make([]providerSourceModel, 0, len(ids))
-		}
-		for _, mID := range ids {
-			m := p.Models[mID]
-			pm := providerSourceModel{ID: mID, Name: m.Name}
-			if m.Limit != nil {
-				pm.Context = m.Limit.Context
-				pm.Output = m.Limit.Output
-			}
-			if m.Attachment != nil && *m.Attachment {
-				pm.ImageInput = true
-			}
-			entry.Models = append(entry.Models, pm)
-		}
-		entries = append(entries, entry)
-	}
-	sortProviders(entries)
-	return entries, nil
-}
-
-// parsePiProviders converts a pi-native providers map (the shape this
-// writer itself renders) into provider entries.
-func parsePiProviders(raw json.RawMessage) ([]providerEntry, error) {
-	var providers map[string]struct {
-		BaseURL string `json:"baseUrl"`
-		API     string `json:"api"`
-		APIKey  string `json:"apiKey"`
-		Models  []struct {
-			ID            string   `json:"id"`
-			Name          string   `json:"name"`
-			ContextWindow int      `json:"contextWindow"`
-			MaxTokens     int      `json:"maxTokens"`
-			Input         []string `json:"input"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &providers); err != nil {
-		return nil, fmt.Errorf("parse pi provider map: %w", err)
-	}
-	entries := make([]providerEntry, 0, len(providers))
-	for id, p := range providers {
-		if isRelayID(id) {
-			continue
-		}
-		entry := providerEntry{ID: id, BaseURL: p.BaseURL, API: p.API, APIKey: p.APIKey}
-		for _, m := range p.Models {
-			pm := providerSourceModel{ID: m.ID, Name: m.Name, Context: m.ContextWindow, Output: m.MaxTokens}
-			for _, in := range m.Input {
-				if in == "image" {
-					pm.ImageInput = true
-				}
-			}
-			entry.Models = append(entry.Models, pm)
-		}
-		sortModels(entry.Models)
-		entries = append(entries, entry)
-	}
-	sortProviders(entries)
-	return entries, nil
-}
 
 func sortProviders(entries []providerEntry) {
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })

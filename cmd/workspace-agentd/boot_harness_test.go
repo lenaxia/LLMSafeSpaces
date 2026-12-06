@@ -32,6 +32,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	agentdsecrets "github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
+	sec "github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
 // piMaterializeFixture isolates the materialize paths and wires the pi
@@ -334,6 +335,107 @@ func TestNewCredentialStager_HarnessKeyed(t *testing.T) {
 	})
 }
 
+// --- provider interchange entries (#2193) ---------------------------------
+//
+// The Providers seam carries agent-neutral entries; the interchange
+// VIEW — which staged credentials the arm's writer receives — is
+// harness-keyed at providerInterchangeEntries, the ONE selection point
+// the harness-keyed formatter used to occupy.
+
+// stagedProviderSet is the three-shape staged fixture: a custom
+// endpoint with a declared model list (incl. the image-input tri-state)
+// and a default model, a first-party credential, and an
+// auth-store-delivered zen credential.
+func stagedProviderSet() []sec.LLMProviderData {
+	attachment := true
+	return []sec.LLMProviderData{
+		{
+			Kind: "openai_compatible", Slug: "acme", APIKey: "sk-acme", BaseURL: "https://api.acme.test/v1",
+			Models: []sec.LLMModelConfig{
+				{ID: "acme-large", Label: "Acme Large", ContextLimit: 200000, OutputLimit: 32000},
+				{ID: "acme-vision", Label: "Acme Vision", Attachment: &attachment},
+			},
+			Default: "acme/acme-large",
+		},
+		{Kind: "anthropic", Slug: "anthropic", APIKey: "sk-ant"},
+		{Kind: "opencode", Slug: "opencode", APIKey: "sk-zen"},
+	}
+}
+
+func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
+	staged := stagedProviderSet()
+
+	t.Run("pi view carries the full set (zen included)", func(t *testing.T) {
+		t.Setenv("AGENTD_HARNESS", "pi")
+		entries := providerInterchangeEntries(staged, os.Getenv)
+		require.Len(t, entries, 3, "the pi writer delivers first-party keys through the entries — zen rides along")
+		assert.Equal(t, "opencode", entries[2].ID)
+		assert.Equal(t, "sk-zen", entries[2].APIKey)
+	})
+
+	t.Run("opencode view drops the auth-store-delivered zen credential", func(t *testing.T) {
+		t.Setenv("AGENTD_HARNESS", "")
+		entries := providerInterchangeEntries(staged, os.Getenv)
+		require.Len(t, entries, 2)
+		for _, e := range entries {
+			assert.NotEqual(t, "opencode", e.ID, "zen credentials reach opencode via the auth-store merge, never the provider map")
+		}
+		// Field-mapping pins: the staged vocabulary becomes the seam's.
+		acme := entries[0]
+		assert.Equal(t, "acme", acme.ID)
+		assert.Equal(t, "sk-acme", acme.APIKey)
+		assert.Equal(t, "https://api.acme.test/v1", acme.BaseURL)
+		require.Len(t, acme.Models, 2)
+		assert.Equal(t, "acme-large", acme.Models[0].ID)
+		assert.Equal(t, "Acme Large", acme.Models[0].Name)
+		assert.Equal(t, 200000, acme.Models[0].ContextLimit)
+		assert.Equal(t, 32000, acme.Models[0].OutputLimit)
+		require.NotNil(t, acme.Models[1].Attachment, "the attachment tri-state rides per model")
+		assert.True(t, *acme.Models[1].Attachment)
+	})
+
+	t.Run("default first-wins over the KEPT entries only", func(t *testing.T) {
+		t.Setenv("AGENTD_HARNESS", "")
+		// A zen credential declaring a default FIRST: the opencode view
+		// drops it, so a kept provider's default wins.
+		zenFirst := append([]sec.LLMProviderData{{
+			Kind: "opencode", Slug: "opencode", APIKey: "sk-zen", Default: "opencode/glm-5",
+		}}, stagedProviderSet()...)
+		entries := providerInterchangeEntries(zenFirst, os.Getenv)
+		assert.Equal(t, "acme/acme-large", firstDefaultModel(entries),
+			"a skipped zen credential's declared default cannot win")
+
+		t.Setenv("AGENTD_HARNESS", "pi")
+		piEntries := providerInterchangeEntries(zenFirst, os.Getenv)
+		assert.Equal(t, "opencode/glm-5", firstDefaultModel(piEntries),
+			"the pi view keeps the zen entry — its declared default wins first-wins")
+	})
+}
+
+func TestProviderInterchangeEntries_NilVsEmptyContract(t *testing.T) {
+	t.Run("nothing staged: nil on both arms (the no-op)", func(t *testing.T) {
+		for _, harness := range []string{"", "pi"} {
+			t.Run("harness="+harness, func(t *testing.T) {
+				t.Setenv("AGENTD_HARNESS", harness)
+				assert.Nil(t, providerInterchangeEntries(nil, os.Getenv))
+				assert.Nil(t, providerInterchangeEntries([]sec.LLMProviderData{}, os.Getenv))
+			})
+		}
+	})
+
+	t.Run("all-zen staged: opencode gets the EMPTY clear payload, pi the entries", func(t *testing.T) {
+		allZen := []sec.LLMProviderData{{Kind: "opencode", Slug: "opencode", APIKey: "sk-zen"}}
+		t.Setenv("AGENTD_HARNESS", "")
+		entries := providerInterchangeEntries(allZen, os.Getenv)
+		require.NotNil(t, entries, "staged-but-all-filtered is the CLEAR payload (non-nil empty), never the nil no-op")
+		assert.Empty(t, entries)
+
+		t.Setenv("AGENTD_HARNESS", "pi")
+		piEntries := providerInterchangeEntries(allZen, os.Getenv)
+		require.Len(t, piEntries, 1, "pi has no zen-skip — the paying user's key rides the writer")
+	})
+}
+
 // TestConfigLandedReport_Surface pins the Am. 3b statusz derivation:
 // a writer implementing agent.ConfigLandedReporter renders its state;
 // one that does not reports unknown, never unhealthy.
@@ -400,7 +502,7 @@ func TestPiStatusz_ConfigLandedBlock(t *testing.T) {
 	w := pi.NewConfigWriter(agentDir)
 	model := agent.ModelSelection("acme/acme-large")
 	_, err := w.Apply(agent.AgentConfigInput{
-		Providers:   &agent.AgentProvidersChange{Formatted: opencodeShapedConfigJSON()},
+		Providers:   &agent.AgentProvidersChange{Providers: agentShapedConfigEntries()},
 		Model:       &model,
 		AdminPrompt: &agent.AdminPromptChange{Text: "platform prompt"},
 	})
@@ -447,18 +549,16 @@ func TestPiStatusz_ConfigLandedBlock(t *testing.T) {
 	assert.Equal(t, []string{"settings.json"}, resp.ConfigLanded.Torn)
 }
 
-// opencodeShapedConfigJSON renders a minimal opencode-shaped provider
-// payload (the neutral interchange form the pi writer parses).
-func opencodeShapedConfigJSON() []byte {
-	return []byte(`{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "acme": {
-      "options": {"apiKey": "sk-acme", "baseURL": "https://acme.example/v1"},
-      "models": {"acme-large": {"name": "Acme Large", "limit": {"context": 200000, "output": 64000}}}
-    }
-  }
-}`)
+// agentShapedConfigEntries renders a minimal neutral provider entry
+// set (the seam's carrier since #2193 — the pi writer renders its own
+// format from these; no sibling arm's output is parsed).
+func agentShapedConfigEntries() []agent.ProviderEntry {
+	return []agent.ProviderEntry{{
+		ID:      "acme",
+		APIKey:  "sk-acme",
+		BaseURL: "https://acme.example/v1",
+		Models:  []agent.ProviderModelEntry{{ID: "acme-large", Name: "Acme Large", ContextLimit: 200000, OutputLimit: 64000}},
+	}}
 }
 
 // TestStatuszOpencode_ConfigLandedBlock pins the opencode branch of

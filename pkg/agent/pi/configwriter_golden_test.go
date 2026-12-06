@@ -46,7 +46,7 @@ func applyGoldenInput(t *testing.T, dir string) {
 
 	model := agent.ModelSelection("acme/acme-large")
 	restart, err := w.Apply(agent.AgentConfigInput{
-		Providers: &agent.AgentProvidersChange{Formatted: opencodeShapedProviders()},
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 		Relay: &agent.RelayState{
 			URL: "https://relay.example.test/v1",
 			Models: []agent.RelayModel{

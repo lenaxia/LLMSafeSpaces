@@ -620,6 +620,32 @@ func TestFormatOpenCodeConfig_SkipsModellessZenCredentials(t *testing.T) {
 	require.True(t, proxy, "allowlisted compatible provider renders")
 }
 
+// TestAuthStoreDelivered pins the exported view rule (#2193): the
+// predicate formatConfig's zen-skip uses and the platform's one
+// harness-selection point (providerInterchangeEntries) resolves the
+// opencode arm's interchange view with. It is opencode-ARM knowledge —
+// the pi arm's writer deliberately does not apply it.
+func TestAuthStoreDelivered(t *testing.T) {
+	cases := []struct {
+		name string
+		p    secrets.LLMProviderData
+		want bool
+	}{
+		{"model-less zen credential", secrets.LLMProviderData{Kind: "opencode", Slug: "opencode", APIKey: "sk-zen"}, true},
+		{"zen credential with a model allowlist", secrets.LLMProviderData{
+			Kind: "opencode", Slug: "opencode", APIKey: "sk-zen",
+			Models: []secrets.LLMModelConfig{{ID: "glm-5"}}}, false},
+		{"first-party key without an allowlist", secrets.LLMProviderData{Kind: "anthropic", Slug: "anthropic", APIKey: "sk-ant"}, false},
+		{"custom endpoint", secrets.LLMProviderData{Kind: "openai_compatible", Slug: "acme", APIKey: "sk-a", BaseURL: "https://a.test/v1"}, false},
+		{"empty", secrets.LLMProviderData{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, AuthStoreDelivered(tc.p))
+		})
+	}
+}
+
 // TestFormatOpenCodeConfig_DisabledProvidersNotEmitted pins fix-design
 // 3(b): the render does NOT emit disabled_providers (the V1-only key
 // the boot-time platform blocks carry); opencode's V1→V2 migration
