@@ -565,7 +565,7 @@ func TestIntegrationLeaseLiveness_ProductionWiring_FramesDoNotRenew_ResponseChan
 	_, err = pool.Exec(ctx, `
 		INSERT INTO board_config_defaults (user_id, key, value)
 		VALUES ('lease-liveness-user', 'stagePersonas', '{}'::jsonb)
-		ON CONFLICT (id) DO NOTHING
+		ON CONFLICT (user_id, key) DO NOTHING
 	`)
 	require.NoError(t, err)
 
@@ -623,9 +623,12 @@ func TestIntegrationLeaseLiveness_ProductionWiring_FramesDoNotRenew_ResponseChan
 	// The mid-command shape, three lease windows long: each window the
 	// worker's tool produces SOMETHING (a tool-part START) — and the
 	// frames renew NOTHING (the deletion posture). Every expiry sweep
-	// CHALLENGES the row (a nudge is never a lapse, never a wedge
-	// while the episode is young), and no renewal event lands on the
-	// trail: no advisory sensor moves lease_expires_at.
+	// CHALLENGES the row through the quiet arms' sentinel, and the
+	// worker answers each sentinel on the RESPONSE channel
+	// (board_heartbeat, the nudge contract's first move) — THAT arm,
+	// never the frames, is what renews. No frame-shaped renewal lands
+	// on the trail: no advisory sensor moves lease_expires_at.
+	worker := board.Actor{Kind: board.ActorUser, UserID: "lease-liveness-user", Surface: board.SurfaceAgent, ClaimToken: c.ClaimToken}
 	for round := 0; round < 3; round++ {
 		_, err = pool.Exec(ctx,
 			`UPDATE tasks SET lease_expires_at = now() - interval '1 millisecond' WHERE id=$1`, task.ID)
@@ -648,6 +651,12 @@ func TestIntegrationLeaseLiveness_ProductionWiring_FramesDoNotRenew_ResponseChan
 		require.NotNil(t, token)
 		assert.Equal(t, round+1, frameNudges.get(),
 			"round %d: BORN-RED — the tool-part frames renewed NOTHING; the quiet arms re-challenge each expiry", round)
+
+		// The response channel answers THIS round's sentinel — the
+		// renewal is the response arm's write; the frames rode along
+		// renewing nothing.
+		_, err = svc.Heartbeat(ctx, worker, task.ID, "", time.Now())
+		require.NoError(t, err)
 	}
 
 	var renewEvents int
@@ -655,12 +664,9 @@ func TestIntegrationLeaseLiveness_ProductionWiring_FramesDoNotRenew_ResponseChan
 		`SELECT count(*) FROM board_events WHERE action='renew' AND item_id=$1`, task.ID).Scan(&renewEvents))
 	assert.Zero(t, renewEvents, "no frame-shaped renewal reached the trail (the #2132 class is gone)")
 
-	// The contrast arm (the re-pin's promise): the worker answers the
-	// sentinel on the RESPONSE channel — board_heartbeat with the
-	// claim token — and the row renews in place, sentinel cleared.
-	worker := board.Actor{Kind: board.ActorUser, UserID: "lease-liveness-user", Surface: board.SurfaceAgent, ClaimToken: c.ClaimToken}
-	_, err = svc.Heartbeat(ctx, worker, task.ID, "", time.Now())
-	require.NoError(t, err)
+	// The contrast arm's post-state (the loop's last response): the
+	// row renewed in place on the RESPONSE channel, sentinel cleared,
+	// lease future, stage kept.
 	var nudgeAfter string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT coalesce(nudge_id,'') FROM tasks WHERE id=$1`, task.ID).Scan(&nudgeAfter))
 	assert.Empty(t, nudgeAfter, "the response cleared the sentinel slot")

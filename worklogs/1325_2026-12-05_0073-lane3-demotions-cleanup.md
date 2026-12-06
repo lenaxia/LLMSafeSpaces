@@ -220,3 +220,33 @@ pin-survival ruling demands:
 The run's only other board-side noise was the pre-existing sink-panic containment
 exercises (intentional injections). All five re-pins verified compile+vet
 (-tags integration) locally; the hermetic belt suite and the app suites stay green.
+
+## r3 — the app-side wiring pins' first real run (2026-12-06)
+
+The r2 push exposed the app-side secrets-lane group
+(`-run 'TestPin_2130|TestPinLeaseLiveness|TestIntegrationLeaseLiveness' ./api/internal/app/`)
+— an invocation the r1 run never reached (it died in pkg/board first). Three failures, each
+a salvage-round re-pin that had never executed (the sandbox has no PG; the group is
+PG-gated, not integration-tagged):
+
+1. `TestPin_2130A_ProductionSourceAnswersNoRenewalFacts` — the quiet-clock baseline read
+   `QuietFor` after a BARE `ObserveAssignees`, but the deleted first-observation baseline
+   was the old stamp writer: the wall-clock index is FRAME-stamped now. The baseline is
+   seeded with one frame batch (the named reason rides the edit).
+2. `TestPin_2130_AnsweringWorkerRenewsOnResponseChannel` — the post-sweep assertions were
+   the movement-renewal world's shape (the renewal cleared the sentinel). The response's
+   renewal is now asserted at the HANDLER's write (the slot consumed, the lease future),
+   and the re-lapse sweep pins the honest quiet arms: a FRESH sentinel (nudge count 2),
+   never a movement renewal eating it.
+3. `TestIntegrationLeaseLiveness_ProductionWiring_FramesDoNotRenew_ResponseChannelDoes` —
+   two salvage bugs: the setup's `board_config_defaults` INSERT used `ON CONFLICT (id)`
+   (the table's PK is (user_id, key) — SQLSTATE 42703), and the loop's rounds would have
+   wedged at round 2 (each round's armed slot + no answer is the silence verdict now that
+   the movement renewal no longer closes episodes). The loop is restructured to the honest
+   graph: each window the frames renew nothing, the sweep's sentinel challenges, and the
+   worker answers on the RESPONSE channel — the renewal is the response arm's write every
+   round; the renewal-event count stays zero (the #2132 class is gone end-to-end).
+
+Local re-verification on the fixed head: fmt-check, build, vet (+integration),
+`pkg/board` + app suites green. The pkg/board integration suite (r2's run) was already
+green — the five r2 re-pins held.

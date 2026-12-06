@@ -137,8 +137,13 @@ func TestPin_2130A_ProductionSourceAnswersNoRenewalFacts(t *testing.T) {
 	seedLivenessSession(t, pool, ws, raw, "silent-teapot-verifies", 5, false)
 	_ = hub.ObserveAssignees(ctx, board.SessionObservations{Refs: []board.AssigneeRef{{SessionID: raw}}})
 
+	// Re-pinned baseline (lane 3, named reason): the worker wall-clock
+	// index is FRAME-stamped — the deleted first-observation baseline
+	// was the old stamp writer, and a bare ObserveAssignees stamps
+	// nothing. One frame batch seeds the clock.
+	silentTurnFrames(hub, ws, raw)
 	quietBefore, okBefore := hub.QuietFor(raw)
-	require.True(t, okBefore, "the worker index holds the session's stamp")
+	require.True(t, okBefore, "the worker index holds the frame-stamped clock")
 
 	// The silent turn: every frame it emits, then the count bumps the
 	// platform's own delivery and the assistant message landing write.
@@ -383,18 +388,35 @@ func TestPin_2130_AnsweringWorkerRenewsOnResponseChannel(t *testing.T) {
 	_, err = svc.Heartbeat(ctx, worker, "", task.ShortID, time.Now())
 	require.NoError(t, err)
 
-	_, err = pool.Exec(ctx, `UPDATE tasks SET lease_expires_at = now() - interval '1 second' WHERE id=$1`, task.ID)
-	require.NoError(t, err)
-	_, err = recon.Sweep(ctx)
-	require.NoError(t, err)
-
+	// The response renewed in place — asserted at the HANDLER's own
+	// write (re-pinned by lane 3, named reason: the old pin read the
+	// post-SWEEP row, where the deleted movement-renewal had done the
+	// work; now the sweep's honest quiet arms re-open the episode, so
+	// the renewal's proof belongs here).
 	var stage, nudgeID *string
 	var leaseUntil *time.Time
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT stage::text, nudge_id::text, lease_expires_at FROM tasks WHERE id=$1`, task.ID).Scan(&stage, &nudgeID, &leaseUntil))
 	require.NotNil(t, stage)
 	assert.Equal(t, board.StageInProgress, *stage, "the answering worker renews on the response channel (no regression)")
-	assert.Nil(t, nudgeID, "the renewal cleared the sentinel")
+	assert.Nil(t, nudgeID, "the response consumed the sentinel slot")
 	require.NotNil(t, leaseUntil)
-	assert.True(t, leaseUntil.After(time.Now()), "the renewal extended the lease")
+	assert.True(t, leaseUntil.After(time.Now()), "the response arm extended the lease")
+
+	// The re-lapse: the answering turn's frames renew NOTHING (the
+	// deletion posture, end-to-end) — the movement renewal that used
+	// to eat this nudge is the deleted class, so the honest quiet arms
+	// re-open the episode with a FRESH sentinel.
+	_, err = pool.Exec(ctx, `UPDATE tasks SET lease_expires_at = now() - interval '1 second' WHERE id=$1`, task.ID)
+	require.NoError(t, err)
+	_, err = recon.Sweep(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, nudges.get(), "the re-lapse sends a fresh sentinel — no movement renewal eats it")
+	var nudge2 *string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT nudge_id::text FROM tasks WHERE id=$1`, task.ID).Scan(&nudge2))
+	assert.NotNil(t, nudge2, "the fresh sentinel is armed — the episode re-opened")
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT stage::text FROM tasks WHERE id=$1`, task.ID).Scan(&stage))
+	assert.Equal(t, board.StageInProgress, *stage, "the nudge is never a verdict")
 }
