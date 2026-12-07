@@ -11,8 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
+
 	"connectrpc.com/connect"
+
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -124,4 +129,64 @@ func TestAuthorityAct_Compact_BusySchedules(t *testing.T) {
 
 	require.Eventually(t, func() bool { return f.lastSummary(s1) != nil },
 		5*time.Second, 50*time.Millisecond, "the detached compaction must fire")
+}
+
+// incapableSeam wraps the real loopback opencode client with the PI
+// arm's compaction verdict: SessionSummarize returns the typed
+// ErrSeamUnsupported (SeamBridgeClient's exact behavior), and the new
+// capability probe reports false. Everything else rides the wrapped
+// client.
+type incapableSeam struct {
+	*opencode.Client
+}
+
+func (incapableSeam) SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error {
+	return fmt.Errorf("pi: manual compaction is not a pi command: %w", agent.ErrSeamUnsupported)
+}
+
+func (incapableSeam) SessionCompactionCapable() bool { return false }
+
+// TestCompactSession_IncapableArm_RefusesEvenWhenBusy pins the
+// 2026-12-07 claret-persimmon finding: the MCP compact tool on a busy
+// pi session answered {"status":"scheduled"} and the detached
+// goroutine swallowed the arm's typed ErrSeamUnsupported into a
+// sidecar WARN — the tool promised a boundary compaction that could
+// never run, and the turn-end arrived with nothing. An arm with no
+// compaction verb must REFUSE at call time, busy or not.
+func TestCompactSession_IncapableArm_RefusesEvenWhenBusy(t *testing.T) {
+	f := newFakeAgent()
+	s1 := f.newSession("one")
+	f.busySet[s1] = true
+	withAgentServer(t, f.handler(t))
+	seam := incapableSeam{opencode.NewLoopbackClient(getAgentAddr(), mcpTestPassword)}
+
+	status, err := compactSession(context.Background(), seam, s1, "p/vision")
+	require.Error(t, err, "an incapable arm must refuse, never answer scheduled")
+	require.Empty(t, status)
+	require.ErrorIs(t, err, agent.ErrSeamUnsupported, "the refusal is the typed seam verdict (the loud-fail contract)")
+	assert.Nil(t, f.lastSummary(s1), "no summarize may fire on an incapable arm")
+}
+
+// TestCompactSession_ModelLookupResolvesPhrase pins the id-space half
+// of the same finding: busy-resolution emits PHRASES (the #1816
+// emission closure) while the arm's SessionList speaks harness ids —
+// the model fallback answered "has no current model" for a session
+// whose model the list DID carry, under the other key space. The
+// fallback must translate the phrase through the short-id replica
+// before giving up.
+func TestCompactSession_ModelLookupResolvesPhrase(t *testing.T) {
+	f := newFakeAgent()
+	s1 := f.newSession("one")
+	withAgentServer(t, f.handler(t))
+
+	old := sessionShortIDsAtomic.Swap(&sessionShortIDStore{byShort: map[string]string{"silver-fox-leaps": s1}, bySession: map[string]string{s1: "silver-fox-leaps"}})
+	t.Cleanup(func() { sessionShortIDsAtomic.Store(old) })
+
+	status, err := compactSession(context.Background(), seamClientWithPassword(mcpTestPassword), "silver-fox-leaps", "")
+	require.NoError(t, err, "the phrase-resolved model fallback must find the harness-keyed row: %v", err)
+	require.Equal(t, "compacted", status)
+	summary := f.lastSummary("silver-fox-leaps")
+	require.NotNil(t, summary, "the summarize fired (under the caller's ref)")
+	assert.Equal(t, "p", summary["providerID"], "the model resolved through the phrase→harness translation")
+	assert.Equal(t, "text", summary["modelID"])
 }

@@ -73,7 +73,12 @@ func TestMessageConstructorSetsDiscriminator(t *testing.T) {
 }
 
 func TestMessageOmitsEmptyOptionalFields(t *testing.T) {
-	m := UserMessage("m1", "hi", time.Now().UTC())
+	// A BARE message (no constructor) — UserMessage now intentionally
+	// materializes its text as a part (the cross-harness parity
+	// contract; see UserMessage's doc), so the omission pin rides a
+	// zero-value message instead.
+	now := time.Now().UTC()
+	m := Message{ID: "m1", Type: MessageUser, Text: "hi", CreatedAt: &now}
 	out, err := json.Marshal(m)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -98,4 +103,14 @@ func TestAssistantMessageCarriesCostAndModel(t *testing.T) {
 	msg.Model = &ModelRef{ID: "gpt-5", Provider: "openai"}
 	msg.Cost = &Cost{InputTokens: 10, OutputTokens: 20, TotalTokens: 30, CostUSD: 0.0012}
 	roundTrip(t, msg)
+}
+
+func TestUserMessageCarriesTextPart(t *testing.T) {
+	m := UserMessage("m1", "hi", time.Now().UTC())
+	if len(m.Parts) != 1 || m.Parts[0].Type != PartText || m.Parts[0].Text != "hi" {
+		t.Fatalf("user text must materialize as a text part (parts-based consumers drop parts-less rows): %+v", m.Parts)
+	}
+	if m.Text != "hi" {
+		t.Fatalf("the Text field stays populated: %q", m.Text)
+	}
 }

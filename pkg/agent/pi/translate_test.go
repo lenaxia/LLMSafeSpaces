@@ -74,11 +74,11 @@ func TestTranslate_ToolFusion(t *testing.T) {
 	if err := json.Unmarshal(bash.Input, &in); err != nil || in["command"] != "ls" {
 		t.Fatalf("bash input: %s (%v)", bash.Input, err)
 	}
-	var out []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(bash.Output, &out); err != nil || len(out) != 1 || out[0].Text != "main.go" {
+	// Text-only results join into ONE string (the opencode
+	// translateV2Tool parity — the frontend renders only string
+	// outputs; the array shape rendered header-only bubbles).
+	var out string
+	if err := json.Unmarshal(bash.Output, &out); err != nil || out != "main.go" {
 		t.Fatalf("bash output: %s (%v)", bash.Output, err)
 	}
 	// edit call + error result → error status carrying the result
@@ -179,10 +179,75 @@ func TestTranslate_ToolResultImageStripped(t *testing.T) {
 	if _, has := wrap["data"]; has || wrap["imageOmitted"] != true {
 		t.Fatalf("nested image block must be stripped + marked: %s", out)
 	}
-	// Non-image content passes through unchanged.
+	// Text-only content joins into the parity STRING (opencode's
+	// joined-texts discipline); arrays survive only for image carriers.
 	plain := &piAgentMessage{Role: "toolResult", ToolCallID: "c2", ToolName: "bash",
 		Content: []byte(`[{"type":"text","text":"main.go"}]`)}
-	if got := string(plain.toolResultOutput()); got != `[{"type":"text","text":"main.go"}]` {
-		t.Fatalf("non-image content must pass through byte-identical, got %s", got)
+	var plainOut string
+	if err := json.Unmarshal(plain.toolResultOutput(), &plainOut); err != nil || plainOut != "main.go" {
+		t.Fatalf("text-only content must join into a string, got %s (%v)", plain.toolResultOutput(), err)
+	}
+}
+
+// TestTranslate_UserMessagesCarryTextParts pins the harness-parity
+// contract the frontend's history renderer requires (the 2026-12-07
+// claret-persimmon finding: ZERO user bubbles rendered — the frontend's
+// transformHistory drops parts-less rows, and the opencode arm
+// materializes user text as a text part while the pi arm emitted Text
+// with NO parts). Every user message must carry its text as a text
+// part, exactly like opencode's translateV2Message.
+func TestTranslate_UserMessagesCarryTextParts(t *testing.T) {
+	msgs := richTranscript(t)
+	users := 0
+	for _, m := range msgs {
+		if m.Type != session.MessageUser {
+			continue
+		}
+		users++
+		if m.Text == "" {
+			t.Fatalf("user message %s lost its Text field", m.ID)
+		}
+		if len(m.Parts) != 1 || m.Parts[0].Type != session.PartText || m.Parts[0].Text != m.Text {
+			t.Fatalf("user message %s must carry its text as a text part (got %d parts: %+v) — the frontend drops parts-less rows",
+				m.ID, len(m.Parts), m.Parts)
+		}
+	}
+	if users == 0 {
+		t.Fatal("the fixture must contain user messages for this pin")
+	}
+}
+
+// TestTranslate_ToolOutputTextIsAString pins the tool-body parity: the
+// frontend renders tool output only when it is a JSON string
+// (opencode's translateV2Tool joins content texts into one string);
+// the pi arm's text-only toolResults must match — the array shape
+// rendered header-only bubbles (✓ name, no body) in the live DOM.
+func TestTranslate_ToolOutputTextIsAString(t *testing.T) {
+	msgs := richTranscript(t)
+	for _, m := range msgs {
+		for _, p := range m.Parts {
+			if p.Type != session.PartTool || p.Tool == nil || len(p.Tool.Output) == 0 {
+				continue
+			}
+			var s string
+			if err := json.Unmarshal(p.Tool.Output, &s); err != nil {
+				// Non-string outputs are allowed ONLY for image-carrying
+				// results (the #1307 stripped metadata shape).
+				var arr []map[string]any
+				if jsonErr := json.Unmarshal(p.Tool.Output, &arr); jsonErr != nil {
+					t.Fatalf("tool %s output is neither string nor array: %s", p.Tool.Name, p.Tool.Output)
+				}
+				hasImage := false
+				for _, blk := range arr {
+					if blk["type"] == "image" {
+						hasImage = true
+					}
+				}
+				if !hasImage {
+					t.Fatalf("tool %s output must be a joined text STRING for text-only results (got %s) — the frontend renders only string outputs",
+						p.Tool.Name, p.Tool.Output)
+				}
+			}
+		}
 	}
 }

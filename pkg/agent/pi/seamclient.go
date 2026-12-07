@@ -435,6 +435,14 @@ func (c *SeamBridgeClient) SessionSend(ctx context.Context, sessionID, text, mod
 	return out, nil
 }
 
+// SessionCompactionCapable is the typed capability probe: pi has NO
+// manual compaction verb (pi compacts automatically at its own
+// threshold — §1.5). The compact tool refuses BEFORE its busy branch:
+// the 2026-12-07 claret-persimmon finding showed "scheduled" promising
+// a boundary compaction that this arm's typed refusal then drowned in
+// a sidecar WARN.
+func (c *SeamBridgeClient) SessionCompactionCapable() bool { return false }
+
 // SessionSummarize is the typed unsupported verdict — pi has no
 // manual compaction command; the compact tool fails loud.
 func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error {

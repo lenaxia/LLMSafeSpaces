@@ -42,6 +42,15 @@ import (
 // the caller returns immediately; a waiting caller may be the busy
 // turn's own client).
 func compactSession(ctx context.Context, client agent.SeamClient, sessionID, model string) (string, error) {
+	// BEFORE any branch (busy or idle): an arm with no compaction verb
+	// refuses at call time. The busy branch's detached fire cannot
+	// surface the typed verdict after "scheduled" already answered —
+	// the 2026-12-07 claret-persimmon finding: the tool scheduled a
+	// boundary compaction on pi that could never run, and the refusal
+	// drowned in a sidecar WARN.
+	if !client.SessionCompactionCapable() {
+		return "", fmt.Errorf("this harness has no compaction verb: %w", agent.ErrSeamUnsupported)
+	}
 	providerID, modelID := "", ""
 	if model != "" {
 		var err error
@@ -53,8 +62,17 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 		if err != nil {
 			return "", fmt.Errorf("failed to resolve the session's model: %w", err)
 		}
+		// The target ref may be a PHRASE (busy-resolution emits phrases,
+		// the #1816 closure) while SessionList speaks harness ids —
+		// translate through the short-id replica before matching (the
+		// 2026-12-07 finding: "has no current model" for a session whose
+		// model the list DID carry, under the other key space).
+		target := sessionID
+		if id, ok := currentSessionShortIDs().resolveShortID(sessionID); ok {
+			target = id
+		}
 		for _, s := range sessions {
-			if s.ID == sessionID && s.Model != nil {
+			if (s.ID == sessionID || s.ID == target) && s.Model != nil {
 				providerID, modelID = s.Model.ProviderID, s.Model.ID
 			}
 		}
