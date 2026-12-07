@@ -365,3 +365,17 @@ backlog row is an idempotent no-op.
 Gates: full pkg/board PG integration suite green, `go build ./...`,
 `go vet`, `make fmt-check`. Never self-merge — iterating with the AI
 reviewer until APPROVED.
+
+## §12 The second rebase (#2203's wedge-arm user-wait guards)
+
+Main moved again under the APPROVED head (the #2203 lane: the wedge
+arm respects declared user-waits — four write-belt guards + the
+reserved wait prefix). Rebased (positional CHANGELOG/COORDINATE
+conflicts only; reconciler.go auto-merged). The composition is the
+designed one: the #2203 guards sit at the DECISION/scan level — a row
+holding a declared wait never reaches the wedge verdict, so no S8
+deposal fires for it (the wait holds the claim; nothing ends); a
+non-waiting row wedges exactly as before and its deposal rides the
+verdict transaction unchanged. Verified: the full pkg/board PG suite
+green on the second rebase — all 15 S8 pins AND #2203's wait-freeze
+pin family (the two features' pins compose).
