@@ -1,6 +1,6 @@
 # Activation ask — the re-soak's forceRoll gate (the owner's hands)
 
-State at the ask (2026-12-07T03:5xZ):
+State at the ask (2026-12-07T03:43Z):
 
 - **The fix is DEPLOYED**: v0.44.28 (tag 8c1e5e6efd, release run 47725218766),
   ops PR #2951 merged, Flux HelmRelease **v688** UpgradeSucceeded 2026-12-07T01:40:43Z
@@ -14,7 +14,7 @@ State at the ask (2026-12-07T03:5xZ):
   (`snapshots/pre-activation-baseline.txt` — both fresh .28 api pods, all-zero
   counters, 01:42:23Z) and the pod IPs pinned (`snapshots/pod-ips.txt`).
 - **The review instrument is ready**: PR #2207 (SOAK_EVID_DIR) re-reviewed
-  APPROVED with the pin leg; the merge is queued behind CI.
+  APPROVED with the pin leg; PR #2207 merged at 03:43:39Z (timeline row 17).
 
 ## The gate
 

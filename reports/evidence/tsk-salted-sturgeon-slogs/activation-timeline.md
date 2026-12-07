@@ -10,7 +10,7 @@ The activation method decision and its execution record, per the re-soak plan's
 | 2026-12-06 (lane-4 handoff) | The owner's recorded directive: **forceRoll** — ONCE, this fleet, only after the fix deploys (the activation option (a); consent to cut in-flight turns declared by the setting itself) |
 | 2026-12-07T00:54Z | The re-soak plan pre-registered (PR #2206): forceRoll pinned as the lever, with the fix-deployed gate |
 | 2026-12-07T01:24Z | **v0.44.28 released** (tag 8c1e5e6efd, release run 47725218766) — the #2203 fix rides |
-| 2026-12-07T01:29Z | Ops bump merged (ops PR #2951: GitRepository tag v0.44.28 + the four image tags + the three delivery digest pins, preflight P1-P4 PASS) |
+| 2026-12-07T01:37:33Z | Ops bump merged (ops PR #2951: GitRepository tag v0.44.28 + the four image tags + the three delivery digest pins, preflight P1-P4 PASS) |
 | 2026-12-07T01:40:43Z | **Flux deploys HelmRelease v688** (UpgradeSucceeded; Ready 01:41:29Z) — the fix is LIVE on the api/controller; the drift arms fleet-wide (every workspace status: `Agentd Pending Digest: sha256:6bce0bde…`) |
 | 2026-12-07T01:42:23Z | Pre-activation baseline snapshot (both fresh .28 api pods, all-zero counters — `snapshots/pre-activation-baseline.txt`) + pod-ips pinned (10.69.1.240 qspm5, 10.69.8.45 2wf2n — unchanged through the activation: the Rolling change touches the controller deployment only) |
 | 2026-12-07T03:43Z | The activation ask declared (user-wait): forceRoll needs a cluster-side kubectl actor — no pod in the fleet can patch CRs (RBAC-scoped workspaces, read-only in-pod cluster access); the ask documents the patch loop + the strictly-safer Rolling alternative (a′) + the natural-cadence fallback (b) (`activation-ask.md`) |
