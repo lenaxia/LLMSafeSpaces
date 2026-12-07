@@ -185,8 +185,43 @@ func TestCompactSession_ModelLookupResolvesPhrase(t *testing.T) {
 	status, err := compactSession(context.Background(), seamClientWithPassword(mcpTestPassword), "silver-fox-leaps", "")
 	require.NoError(t, err, "the phrase-resolved model fallback must find the harness-keyed row: %v", err)
 	require.Equal(t, "compacted", status)
-	summary := f.lastSummary("silver-fox-leaps")
-	require.NotNil(t, summary, "the summarize fired (under the caller's ref)")
+	// The summarize must land under the RESOLVED harness id — the wire
+	// speaks harness ids only (POST /session/{id}/summarize 404s on
+	// phrases on the real harness); the phrase is caller-facing text.
+	summary := f.lastSummary(s1)
+	require.NotNil(t, summary, "the summarize fired under the resolved harness id")
 	assert.Equal(t, "p", summary["providerID"], "the model resolved through the phrase→harness translation")
 	assert.Equal(t, "text", summary["modelID"])
+	assert.Nil(t, f.lastSummary("silver-fox-leaps"), "no phrase-keyed summarize may hit the wire")
+}
+
+// TestCompactSession_BusyPhraseResolvesToHarnessID pins the r1 review's
+// finding: the Act /compact route delivers the platform PHRASE
+// verbatim — the busy map is harness-id-keyed (GET /session/status),
+// so a phrase-keyed lookup read a BUSY session as idle and the
+// synchronous POST /session/{phrase}/summarize would 404 on the real
+// harness. A phrase-addressed BUSY target must read busy (scheduled,
+// detached) and the detached summarize must land under the resolved
+// harness id.
+func TestCompactSession_BusyPhraseResolvesToHarnessID(t *testing.T) {
+	f := newFakeAgent()
+	s1 := f.newSession("one")
+	f.busySet[s1] = true
+	withAgentServer(t, f.handler(t))
+
+	old := sessionShortIDsAtomic.Swap(&sessionShortIDStore{byShort: map[string]string{"amber-vulture-rises": s1}, bySession: map[string]string{s1: "amber-vulture-rises"}})
+	t.Cleanup(func() { sessionShortIDsAtomic.Store(old) })
+
+	start := time.Now()
+	status, err := compactSession(context.Background(), seamClientWithPassword(mcpTestPassword), "amber-vulture-rises", "p/vision")
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), time.Second, "a busy target schedules — the caller must not block")
+	require.Equal(t, "scheduled", status, "the phrase must resolve BEFORE the busy verdict — a busy session never reads idle through the id-space gap")
+
+	// The detached fire lands under the resolved harness id.
+	require.Eventually(t, func() bool {
+		return f.lastSummary(s1) != nil
+	}, 5*time.Second, 50*time.Millisecond, "the detached summarize must land under the resolved harness id")
+	assert.Equal(t, "p", f.lastSummary(s1)["providerID"])
+	assert.Nil(t, f.lastSummary("amber-vulture-rises"), "no phrase-keyed summarize may hit the wire")
 }

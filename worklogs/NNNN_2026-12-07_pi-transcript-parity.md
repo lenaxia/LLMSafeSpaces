@@ -23,3 +23,9 @@ The user pointed at the pi session's own forensics — its agent analyzed its JS
 ## Verification
 
 `go build`, `go vet`, golangci-lint clean; full `pkg/session`, `pkg/agent/pi`, `pkg/agent/opencode`, `cmd/workspace-agentd` (525s) suites green.
+
+## Review round 1 (CHANGES_REQUESTED) — remediated
+
+The reviewer's merge-gating finding (correctness): the id-space fix covered only the SessionList model match — the busy verdict (`busy[sessionID]`) and both `SessionSummarize` calls still consumed the caller's raw ref, and the **Act /compact route delivers the platform phrase verbatim** (no ref resolution in the Act chain; `SessionListItem.ID` IS the phrase; the frontend posts /compact from the phrase context). A phrase-addressed compact would read a BUSY session as idle (the busy map is `GET /session/status`-keyed by harness ids) and the synchronous `POST /session/{phrase}/summarize` would 404 on the real harness — the "no current model" defect recurring one step later as session-not-found, and the busy→scheduled contract degrading into a synchronous 404.
+
+Remediation: the phrase→harness translation moved to `compactSession` ENTRY — one resolution, used by the busy verdict and both summarize calls (the caller's ref survives only in error text via emitID). The pin now asserts the summarize lands under the RESOLVED harness id (and NO phrase-keyed summarize hits the wire), plus the new `TestCompactSession_BusyPhraseResolvesToHarnessID` (a phrase-addressed BUSY target reads busy, schedules, and the detached fire lands under the harness id).
