@@ -69,3 +69,13 @@ The untracked design-0064 S1 pin file (`sessionstate/busy_age_test.go`, authored
 - The bridge hub's drop-on-slow-consumer (64-record channel, no replay) still loses records mid-turn on a slow/hiccuping pump subscription. With statusz reconciled (root cause 1 fixed), a lost settle now heals through two independent paths: the authority's evidence-sweep ordered IDLE publication (≤~45s) and the busy-snapshot flight (≤ one lease cycle). A hub replay buffer would be the structural fix — it needs a cursor discipline the fold lacks (Ingest is not idempotent); that is design work, not a patch.
 - Deleted sessions linger as ghost rows (aggregator cells + API index rows; the "harness count walk failed; serving the index value" warnings) — the #2151 lane-7 / index-tail class, adjacent but not these two symptoms.
 - Cluster verification of all three fixes rides the next release train (agentd binary → overlay → HelmRelease); the live pod still runs 0.44.27.
+
+## Review round 1 (CI race-detector finding, post-merge follow-up PR)
+
+The PR's first CI run caught a genuine DATA RACE the local `-race` pass had missed (timing-dependent): the ledger's admission goroutine (`deliver → driveAdmission → Admit → bootstrapSessionFeed → warmEmissionPhrase`) reads `piPhraseWarmFloor`/`piPhraseWarmLast`/`piPullSessionShortIDs` while the FIRST-TURN PINS' cleanups write those same package vars unsynchronized — the admission goroutine legitimately outlives the test body (admission is async), so the test-side floor-zeroing/pull-seam swaps raced it. The post-merge runs on 1c8c92e6 passed only by timing luck; the defect was real.
+
+Fix (both sides of the seam, one mutex):
+- production: `warmEmissionPhrase` reads the pull fn var INTO a local under `piPhraseWarmMu` (the floor/last reads were already under it) — the call itself stays outside the lock.
+- tests: every mutation of `piPhraseWarmFloor`/`piPhraseWarmLast`/`piPullSessionShortIDs` in the first-turn pins rides `piPhraseWarmMu` (swap and restore both directions).
+
+Verified: `go test -race ./cmd/workspace-agentd/` full suite (600s) clean, the first-turn pins `-race -count=3` clean. The origin-plugin freeze-pin job's failure on the same first run was independent (pkg/agent/opencode, untouched by this diff; the post-merge runs on the same head passed it).

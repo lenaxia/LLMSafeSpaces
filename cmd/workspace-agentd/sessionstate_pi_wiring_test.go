@@ -1328,13 +1328,20 @@ func TestPiReDriveAfterFailedAttemptDoesNotDuplicate(t *testing.T) {
 func TestPiFirstTurnFoldIsComplete(t *testing.T) {
 	// Order independence: zero the warm floor (a prior test's failed
 	// real pull stamps the shared last-pull clock; the floor would
-	// otherwise skip this test's own warm attempts).
+	// otherwise skip this test's own warm attempts). Every mutation
+	// rides piPhraseWarmMu: the ledger's admission goroutine can
+	// outlive the test body and reads these vars under the same mutex
+	// (the CI race detector's exact finding).
+	piPhraseWarmMu.Lock()
 	oldFloor := piPhraseWarmFloor
 	piPhraseWarmFloor = 0
-	t.Cleanup(func() { piPhraseWarmFloor = oldFloor })
-	piPhraseWarmMu.Lock()
 	piPhraseWarmLast = time.Time{}
 	piPhraseWarmMu.Unlock()
+	t.Cleanup(func() {
+		piPhraseWarmMu.Lock()
+		piPhraseWarmFloor = oldFloor
+		piPhraseWarmMu.Unlock()
+	})
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -1410,13 +1417,20 @@ func TestPiFirstTurnFoldIsComplete(t *testing.T) {
 func TestPiFirstTurnFramesArePhraseKeyed(t *testing.T) {
 	// Order independence: zero the warm floor (a prior test's warm —
 	// failed real pull or fixture — stamps the shared last-pull clock
-	// and would skip THIS test's fake pull).
+	// and would skip THIS test's fake pull). Every mutation rides
+	// piPhraseWarmMu: the ledger's admission goroutine can outlive the
+	// test body and reads these vars under the same mutex (the CI race
+	// detector's exact finding).
+	piPhraseWarmMu.Lock()
 	oldFloor := piPhraseWarmFloor
 	piPhraseWarmFloor = 0
-	t.Cleanup(func() { piPhraseWarmFloor = oldFloor })
-	piPhraseWarmMu.Lock()
 	piPhraseWarmLast = time.Time{}
 	piPhraseWarmMu.Unlock()
+	t.Cleanup(func() {
+		piPhraseWarmMu.Lock()
+		piPhraseWarmFloor = oldFloor
+		piPhraseWarmMu.Unlock()
+	})
 
 	authority, _, fixture, _ := piAuthorityFixture(t)
 	base := piAuthServe(t, authority, nil)
@@ -1436,8 +1450,7 @@ func TestPiFirstTurnFramesArePhraseKeyed(t *testing.T) {
 	sid := fmt.Sprintf("pinphrase%d", time.Now().UnixNano())
 	phrase := fmt.Sprintf("shiny-phrase-pin-%d", time.Now().UnixNano())
 	pulled := make(chan string, 1)
-	oldPull := piPullSessionShortIDs
-	piPullSessionShortIDs = func(ctx context.Context) bool {
+	fakePull := func(ctx context.Context) bool {
 		currentSessionShortIDs().put(phrase, sid)
 		select {
 		case pulled <- sid:
@@ -1445,7 +1458,15 @@ func TestPiFirstTurnFramesArePhraseKeyed(t *testing.T) {
 		}
 		return true
 	}
-	t.Cleanup(func() { piPullSessionShortIDs = oldPull })
+	piPhraseWarmMu.Lock()
+	oldPull := piPullSessionShortIDs
+	piPullSessionShortIDs = fakePull
+	piPhraseWarmMu.Unlock()
+	t.Cleanup(func() {
+		piPhraseWarmMu.Lock()
+		piPullSessionShortIDs = oldPull
+		piPhraseWarmMu.Unlock()
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
