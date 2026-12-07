@@ -541,6 +541,15 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 			CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
 		}}, nil
 	case *abiv1.ActionRequest_Send:
+		// The production V1-synchronous route (actSend → the ABI Act
+		// op → here) bypasses the ledger/admitter — the FIRST-TURN
+		// bootstrap must arm this path too, or a new session's first
+		// records (agent_start + the user's message) are lost exactly
+		// as before the admitter-side fix (live evidence on v0.44.29:
+		// the fold opened 2.3s into the turn, zero USER frames).
+		if o.seam.bootstrapFeed != nil {
+			o.seam.bootstrapFeed(ctx, sessionID)
+		}
 		m, err := o.seam.adapter.Send(ctx, "", "", sessionID, withDiskNotice(act.Send.GetText()), session.SendOpts{
 			Model: modelRefFromABI(act.Send.GetModel()),
 		})

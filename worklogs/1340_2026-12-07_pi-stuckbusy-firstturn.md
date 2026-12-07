@@ -79,3 +79,9 @@ Fix (both sides of the seam, one mutex):
 - tests: every mutation of `piPhraseWarmFloor`/`piPhraseWarmLast`/`piPullSessionShortIDs` in the first-turn pins rides `piPhraseWarmMu` (swap and restore both directions).
 
 Verified: `go test -race ./cmd/workspace-agentd/` full suite (600s) clean, the first-turn pins `-race -count=3` clean. The origin-plugin freeze-pin job's failure on the same first run was independent (pkg/agent/opencode, untouched by this diff; the post-merge runs on the same head passed it).
+
+## Review round 2 (the v0.44.29 live-verification finding, PR follow-up)
+
+The .29 cluster verification caught the bootstrap covering only HALF the production send surface. Live evidence (fresh session `western-almanac-weeds`, turn 05:32:59.26): the fold's first frame landed at 05:33:01.56 (the 2s discovery scan — the ensure never held), zero `MESSAGE_TYPE_USER` frames, agent_start lost — while the busy→idle deltas and statusz reconciliation (root cause 1) verified FIXED. The miss: the frontend's synchronous `POST /message` rides `actSend` → the ABI **Act** op → `piActor.Act`'s Send arm → `adapter.Send` — which bypassed the ledger/admitter where the bootstrap lived (the V2 outbox path carries it; V1 does not).
+
+Fix: the actor's Send arm arms the same `seam.bootstrapFeed` before `adapter.Send` (both production routes now bootstrap). Born-red pin: `TestPiActSendFirstTurnFoldIsComplete` — drives the exact Act-op route for a new session's first turn and asserts the USER message records + busy mark reach the fold (red pre-fix, reproducing the live 2.3s-late fold; mutation: removing the actor's bootstrap call redds it).
