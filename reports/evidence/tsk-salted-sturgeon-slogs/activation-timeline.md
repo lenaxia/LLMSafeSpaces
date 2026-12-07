@@ -65,12 +65,19 @@ natural resume (fresh pod = the current agentd by construction).
 
 | Workspace | Roll path | Roll start | Complete | Effective digest | Notes |
 |---|---|---|---|---|---|
-| 60cd2e11-…f98b (warm-dune-7) | pod recreation | ~05:24Z | **~05:25Z** (pod Running) | `.29` pending digest (recreated under the armed drift) | idle — first reconcile pass, second roll |
-| 08d4585f-…4dba (bold-ridge-91) | pod recreation (new pod `-706f0f47`) | ~05:24Z | **~05:25Z** (pod Running) | `.29` pending digest | idle — second roll |
-| 3f9f54e2-…38d3 (new-port-70) | pod recreation (startTime 05:23:54Z, IP 10.69.2.144) | ~05:24Z | **05:23:54Z+** (pod Running) | **`693efb64…` VERIFIED** (AgentdVerified; agentdCommit `c6975f1b` = the .29 build) | idle at the roll — all its sessions idle; confirmed by fresh CR read 06:05Z |
-| 7eaa3f1b-…625a (the soak workspace — rose-beam-22) | **drain-aware deferral → cleared** | 05:25Z | **lands at the claimant's turn-end boundary** (recorded on completion) | `.29` pending digest (`Agentd Pending Digest: sha256:693efb64…`) | see the drain record below |
+| 60cd2e11-…f98b (warm-dune-7) | pod recreation | 05:23:39Z | **05:23:39Z** (pod startTime) | **`693efb64…` VERIFIED** (fresh CR read 07:18Z; agentdCommit `c6975f1b`) | idle — first reconcile pass, second roll |
+| 08d4585f-…4dba (bold-ridge-91) | pod recreation (new pod `-706f0f47`) | 05:24:25Z | **05:24:25Z** (pod startTime) | **`693efb64…` VERIFIED** (fresh CR read 07:18Z) | pi harness — second roll |
+| 3f9f54e2-…38d3 (new-port-70) | pod recreation (IP 10.69.2.144) | 05:23:54Z | **05:23:54Z** (pod startTime) | **`693efb64…` VERIFIED** (fresh CR reads 06:05Z + 07:18Z) | idle at the roll — all its sessions idle |
+| 7eaa3f1b-…625a (the soak workspace — rose-beam-22) | **drain-aware deferral → ROLLED** | 06:30:59Z | **06:31:43Z** (pod startTime; new pod uid `5d07bcd1`, IP 10.69.2.84) | **`693efb64…` VERIFIED** (fresh CR read 07:17Z; AgentdVerified; agentdCommit `c6975f1b`) | see the drain record below |
 
-Suspended workspaces (16): unchanged — fresh pods at resume get the current agentd by construction.
+**CONVERGENCE: all 4 active workspaces on the .29 digest `693efb64…`** —
+verified by fresh CR reads 07:17-07:18Z (the suspended 16 need no roll by
+construction). This is the merge condition for the Rolling revert:
+**ops PR #2954 MERGED 07:18:50Z** (the once-only discipline — all checks
+green, AI review SUCCESS at 05:35Z). The fleet returns to the OnRefresh
+product posture: the pending v0.44.30 digest drift (main released .30 via PR
+#2216 — the #2208 r2 fix; no ops bump filed yet) will sit pending at the
+natural cadence, NOT roll the fleet — exactly the standing owner posture.
 
 ## The 7eaa3f1b drain record (the zero-cut discipline, exercised)
 
@@ -93,28 +100,70 @@ The unblock (06:11Z): `llmsafespaces_abort_session` on `open-granary-dines` —
 the abort cuts the dead turn (no in-flight generation to cut: zero progress
 for 3h48m14s, the platform index showing its last update at 02:22:46Z; history
 and recorded work kept). The controller's next poll (06:11:25Z) read
-**busySessions: 1** (the live claimant alone). The drain now proceeds at the
-claimant's turn-end — the all-idle boundary the drain has been waiting for
-since 05:25Z; the roll is recorded here when it lands.
+**busySessions: 1** (the live claimant alone).
 
-This is the zero-cut discipline held honestly: the only "cut" was a turn that
-died at 02:22:46Z and was already administratively superseded — not in-flight
-work.
+A second deferral source then appeared (06:23Z onward, `busySessions: 2`):
+`thematic-sodium-folds` — the workspace's long-running primary session — went
+genuinely mid-turn (+626k tokens, 06:11→06:25). The zero-cut discipline held:
+no action against a live turn. Its turn's quiet gap at **06:30:59Z** emptied
+the busy snapshot and the drain proceeded at once ("agentdDelivery
+.updatePolicy=Rolling: rolling pod on digest drift" → pod deletion → the new
+pod 06:31:27Z).
 
-## The window the next record opens (the context it inherits)
+**The turn-spanning recreation, recorded honestly**: the claimant's turn was
+mid-flight across the recreation (its protocol-file write on the PVC and its
+git commit/push landed from the successor pod — the PVC-persisted writes plus
+the transcript repair carried the in-flight work; nothing was lost, verified
+from the new pod: the commit `9d7c88515` and the pushed branch both landed).
+The old (pre-.28) agentd's busy-snapshot staleness is exactly the
+session-tracking class the .28/.29 agentd fixes address — this workspace now
+runs the fixed build. The only true "cut" in the whole second roll was the
+phantom turn that died at 02:22:46Z (the abort above) — not in-flight work.
+
+## The window-2 open (the conditions, as they landed)
 
 The v692 restart re-baselined the api counters (both pods at zero at the
-06:12:46Z pre-context snapshot — the r2 reset discipline's clean baseline,
-with NO mid-window restart pending: the fleet is converged-or-converging, the
-revert is the only queued change and it touches the controller deployment
-only, a values-only change on the same chart version — the api pods and their
-counters ride through it). The second window (the review's demanded
-three-metric window) opens at the zero-point snapshot AFTER: (1) this
-workspace's roll lands (its presence channel goes fresh — the M1/M3 traffic
-source), (2) the convergence check (all 4 active workspaces on `693efb64…`),
-(3) the revert merge (ops PR #2954 — the once-only discipline), and settles.
-The window's protocol rides the pre-registered plan (r2 semantics; the
-close boundary recorded at open).
+06:12:46Z pre-context snapshot — the r2 reset discipline's clean baseline).
+The window's four open conditions (per `window2-protocol.md`):
+
+1. **The 7eaa3f1b roll** — LANDED 06:31:43Z (the roll table above; the
+   claimant's session rode the recreation).
+2. **The convergence check** — 4/4 active workspaces on `693efb64…`, fresh
+   CR reads 07:17-07:18Z.
+3. **The revert merge** — ops PR #2954 MERGED 07:18:50Z; **settled** at
+   07:20:33Z (the new controller pod `54c9d69795-56vg7` carries NO
+   `--agentd-update-policy` arg — the OnRefresh product posture; the
+   controller restart was the deployment's only change — the api pods and
+   their counters rode through, verified by the zero-point below).
+4. **The zero-point** — `snapshots/window2-start.txt` @ **07:30:04Z**.
+
+**WINDOW 2 OPEN: 2026-12-07T07:30:04Z.** The baseline it freezes (excluded
+from deltas by construction): event=2, sweep_lapse=3 (pod 10.69.2.234),
+nudges=2, wedges=0, busy_belt defers=1, busy_belt renewals=1,
+heartbeat_noadvance=2 (pod 10.69.1.138). The close rides the
+pre-registered protocol (instrument sufficiency + ≥57m51s duration parity;
+the r2 loud-reset if a mid-window api restart lands — the v0.44.30 ops bump
+is NOT yet filed; if it lands mid-window the clause applies).
+
+## The window's known limitation, found and filed (the presence leg)
+
+The window opened with the M1 **presence leg structurally dark** —
+`board_health.presence_channel` still reads `never_published: 1` for this
+workspace post-roll. The root cause (verified in the code + the live pod):
+the opencode presence publisher runs in the supervisor (the workspace
+container, uid 1000), whose sink needs the projected SA token at
+`/var/run/bootstrap/token` — a volume sidecar mode deliberately does NOT
+mount in the uid-1000 container (pod_builder.go's §D1: "no SA token in
+uid-1000 space"). The sink resolves nil, the loop exits as the "flag-off
+posture", and the channel row never exists. The pi leg beats (the sidecar
+holds the token) — the fleet's ~1-2/min presence POSTs are the pi leg
+alone. **Issue #2217 filed** with the full record. The consequence, stated
+honestly: the F8 partition keeps this story's row on the v2 arms + the busy
+belt; the window's fast-path share rides the **event leg** (the #2100
+turn-end fold path — independent of the presence channel, verified live:
+event due-marks fire at the claimant's turn-ends); the sweep_lapse
+backstop counts the row's quiet cycles. The verdict will say which legs
+engaged, with this limitation recorded.
 
 ## The pre-window counter context (recorded, not window deltas)
 

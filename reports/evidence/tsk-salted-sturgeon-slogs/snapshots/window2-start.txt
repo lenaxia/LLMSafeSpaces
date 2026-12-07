@@ -1,0 +1,23 @@
+# snapshot window2-start @ 2026-12-07T07:30:04Z
+## api pod 10.69.1.138
+board_due_marks_total{trigger="event"} 2
+board_due_marks_total{trigger="sweep_lapse"} 0
+board_heartbeat_noadvance_cycles_total 2
+board_ladder_fresh_due_mark_guard_total 0
+board_ladder_heartbeat_lapse_total 0
+board_ladder_nudges_total 0
+board_ladder_wedges_total 0
+board_spawn_fires_failed_total 0
+board_turn_advances_total 0
+## api pod 10.69.2.234
+board_due_marks_total{trigger="event"} 2
+board_due_marks_total{trigger="sweep_lapse"} 3
+board_heartbeat_noadvance_cycles_total 0
+board_ladder_fresh_due_mark_guard_total 0
+board_ladder_heartbeat_lapse_total 0
+board_ladder_nudges_total 2
+board_ladder_v3_defers_total{source="busy_belt"} 1
+board_ladder_wedges_total 0
+board_lease_renewals_total{source="busy_belt"} 1
+board_spawn_fires_failed_total 1
+board_turn_advances_total 0
