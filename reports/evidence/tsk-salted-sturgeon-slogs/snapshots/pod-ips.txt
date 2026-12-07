@@ -1,0 +1,3 @@
+# api pod IPs @ v0.44.28 deploy (HelmRelease v688, 01:41:29Z; both replicas post-restart)
+10.69.1.240 llmsafespaces-api-59c57b5848-qspm5
+10.69.8.45 llmsafespaces-api-59c57b5848-2wf2n
