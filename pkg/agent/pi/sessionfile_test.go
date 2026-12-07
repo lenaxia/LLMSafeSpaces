@@ -60,11 +60,102 @@ func TestScanSessionFile_RecordedArtifact(t *testing.T) {
 	if got := sum.title(); got != "remember the number 42" {
 		t.Fatalf("title fallback: %q", got)
 	}
+	// The recorded artifact's single run-start model_change
+	// (fixture/fixture-model) folds into the summary — the recorded-
+	// fixture pin of the context-limit parity story.
+	if sum.Model == nil || sum.Model.ID != "fixture-model" || sum.Model.Provider != "fixture" {
+		t.Fatalf("recorded model fold: %+v", sum.Model)
+	}
 	msgs := sum.transcriptMessages()
 	// model_change + user + assistant (thinking/system entries have no
 	// transcript surface).
 	if len(msgs) != 3 {
 		t.Fatalf("transcript: %d", len(msgs))
+	}
+}
+
+func TestScanSessionFile_ModelFold(t *testing.T) {
+	// The model fold pins (the context-limit parity story): the
+	// latest model_change entry wins, a switch mid-file (after
+	// messages, the common shape — pi emits one at run start and one
+	// per /model) folds the same as any other, and a transcript with
+	// no switch leaves Model nil (an absent model must stay absent,
+	// never guessed from assistant attribution).
+	header := `{"type":"session","version":3,"id":"s","timestamp":"2026-11-13T10:00:00.000Z","cwd":"/w"}` + "\n"
+	msg := func(id, ts string) string {
+		return `{"type":"message","id":"` + id + `","parentId":null,"timestamp":"` + ts + `","message":{"role":"user","content":"hello","timestamp":100}}` + "\n"
+	}
+	switchTo := func(id, ts, provider, model string) string {
+		return `{"type":"model_change","id":"` + id + `","parentId":null,"timestamp":"` + ts + `","provider":"` + provider + `","modelId":"` + model + `"}` + "\n"
+	}
+
+	// A single switch (top-of-file, the run-start shape) folds its
+	// id+provider pair verbatim — the pair the catalog lookup needs.
+	single := header + switchTo("m1", "2026-11-13T10:00:01.000Z", "thekaocloud", "glm-5.3") +
+		msg("u1", "2026-11-13T10:00:02.000Z")
+	sum, err := scanSessionFile(strings.NewReader(single))
+	if err != nil {
+		t.Fatalf("scan single: %v", err)
+	}
+	if sum.Model == nil || sum.Model.ID != "glm-5.3" || sum.Model.Provider != "thekaocloud" {
+		t.Fatalf("single switch fold: %+v", sum.Model)
+	}
+
+	// No switch anywhere: nil Model (not zero-valued — nil — the
+	// JSON field is omitempty and the renderer distinguishes absent).
+	noSwitch := header + msg("u1", "2026-11-13T10:00:02.000Z") + msg("u2", "2026-11-13T10:00:03.000Z")
+	sum, err = scanSessionFile(strings.NewReader(noSwitch))
+	if err != nil {
+		t.Fatalf("scan no-switch: %v", err)
+	}
+	if sum.Model != nil {
+		t.Fatalf("no switch must fold nil model, got %+v", sum.Model)
+	}
+
+	// Multiple switches: the LAST wins (append order is
+	// chronological; the mirrors of the real /workspace/pi-sessions
+	// fixtures, which carry a dozen same-model re-switches).
+	multi := header +
+		switchTo("m1", "2026-11-13T10:00:01.000Z", "opencode-relay", "big-pickle") +
+		msg("u1", "2026-11-13T10:00:02.000Z") +
+		switchTo("m2", "2026-11-13T10:00:03.000Z", "thekaocloud", "glm-5.3") +
+		msg("u2", "2026-11-13T10:00:04.000Z") +
+		switchTo("m3", "2026-11-13T10:00:05.000Z", "fixture", "fixture-model-2")
+	sum, err = scanSessionFile(strings.NewReader(multi))
+	if err != nil {
+		t.Fatalf("scan multi: %v", err)
+	}
+	if sum.Model == nil || sum.Model.ID != "fixture-model-2" || sum.Model.Provider != "fixture" {
+		t.Fatalf("multiple switches must fold the last: %+v", sum.Model)
+	}
+
+	// A switch mid-file AFTER messages (the /model mid-conversation
+	// shape): still folded, and it overwrites the earlier run-start
+	// selection — the conversation's tail model is the current one.
+	midFile := header +
+		switchTo("m1", "2026-11-13T10:00:01.000Z", "thekaocloud", "glm-5.3") +
+		msg("u1", "2026-11-13T10:00:02.000Z") +
+		msg("u2", "2026-11-13T10:00:03.000Z") +
+		switchTo("m2", "2026-11-13T10:00:04.000Z", "fixture", "fixture-model-2")
+	sum, err = scanSessionFile(strings.NewReader(midFile))
+	if err != nil {
+		t.Fatalf("scan mid-file: %v", err)
+	}
+	if sum.Model == nil || sum.Model.ID != "fixture-model-2" || sum.Model.Provider != "fixture" {
+		t.Fatalf("mid-file switch after messages: %+v", sum.Model)
+	}
+
+	// A malformed model_change (empty modelId) is skipped, not a
+	// selection: it must not clear an earlier fold nor set a bogus one.
+	trailing := header +
+		switchTo("m1", "2026-11-13T10:00:01.000Z", "thekaocloud", "glm-5.3") +
+		`{"type":"model_change","id":"m2","parentId":null,"timestamp":"2026-11-13T10:00:05.000Z","provider":"orphan"}` + "\n"
+	sum, err = scanSessionFile(strings.NewReader(trailing))
+	if err != nil {
+		t.Fatalf("scan malformed: %v", err)
+	}
+	if sum.Model == nil || sum.Model.ID != "glm-5.3" || sum.Model.Provider != "thekaocloud" {
+		t.Fatalf("empty-modelId switch must not disturb the fold: %+v", sum.Model)
 	}
 }
 

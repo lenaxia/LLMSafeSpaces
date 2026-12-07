@@ -39,7 +39,7 @@ import (
 const verifyClockSkew = 2 * time.Minute
 
 // sessionFileSummary is what one full-file pass learns. The scan is
-// single-pass: title, counts, and delivery matching all ride it.
+// single-pass: title, counts, model, and delivery matching all ride it.
 type sessionFileSummary struct {
 	// Header fields (absent when the file's first line is not a
 	// session header — tolerated; the scan still answers from entries).
@@ -48,6 +48,14 @@ type sessionFileSummary struct {
 	// Title is the latest session_info name, else the first user
 	// message text (truncated), else "".
 	Title string
+	// Model is the latest model_change entry's selection — "the
+	// latest entry is the selected model" (session-format.md). The
+	// platform vocabulary calls the same record a model_switch; the
+	// file spells it flat (provider+modelId fields, no toModel
+	// object — piEntry models both). nil when the transcript never
+	// switched; the id+provider pair is what the context-limit
+	// rendering resolves against the catalog (Story 2).
+	Model *session.ModelRef
 	// LeafID is the last entry id in append order ("" for an empty
 	// file).
 	LeafID string
@@ -85,6 +93,18 @@ func scanSessionFile(r io.Reader) (*sessionFileSummary, error) {
 						sum.LeafID = e.ID
 						if e.Type == "session_info" && e.Name != nil && *e.Name != "" {
 							sum.Title = *e.Name
+						}
+						// The model fold rides the same pass, the same way
+						// Title does: the file is append-only, so a later
+						// model_change overwrites — the LAST switch wins
+						// by construction (pi's own replay rule,
+						// virtual-models.md: "resuming a session restores
+						// the virtual selection from its latest
+						// model_change entry"). A model_change with no
+						// modelId is malformed, not a selection — it does
+						// not clear the fold.
+						if e.Type == "model_change" && e.ModelID != "" {
+							sum.Model = &session.ModelRef{ID: e.ModelID, Provider: e.Provider}
 						}
 					}
 				}

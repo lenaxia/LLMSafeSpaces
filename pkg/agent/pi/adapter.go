@@ -137,11 +137,13 @@ func (a *Adapter) GetSession(ctx context.Context, userID, workspaceID, sessionID
 // ListSessions scans the session dir (pi has no list-sessions RPC;
 // "sessions are found by scanning the session dir", session-format.md)
 // and derives each view from the persisted file — works while pi is
-// down. A session with a live streaming child is busy by definition
-// (work happens only in a child); the file scan cannot see streaming
-// state, so rows report idle unless the transport knows better — the
-// design-0055 authority for busy state is the supervisor's statusz,
-// not this list.
+// down. Each row's model comes off the same file scan (the latest
+// model_change entry — no child attach, no new RPC; Story 2 renders
+// context_limit from it). A session with a live streaming child is
+// busy by definition (work happens only in a child); the file scan
+// cannot see streaming state, so rows report idle unless the transport
+// knows better — the design-0055 authority for busy state is the
+// supervisor's statusz, not this list.
 func (a *Adapter) ListSessions(ctx context.Context, userID, workspaceID string) ([]session.Session, error) {
 	metas, err := a.transport.ListSessionFiles(ctx, userID, workspaceID)
 	if err != nil {
@@ -191,6 +193,17 @@ func (a *Adapter) ListSessions(ctx context.Context, userID, workspaceID string) 
 		s.Title = sum.title()
 		if !sum.CreatedAt.IsZero() && s.Time == nil {
 			s.Time = &session.TimeRange{StartedAt: sum.CreatedAt}
+		}
+		// The row's model rides the same single scan — ZERO child
+		// attaches, ZERO new RPCs (the seamclient hard-zero posture is
+		// the deliberate contrast: real usage would cost one attach
+		// per row; the model never does). pi persists every switch as
+		// a model_change entry and "the latest entry is the selected
+		// model" (session-format.md), so the scan's fold IS the
+		// session's current model — the field Story 2's context-limit
+		// rendering resolves against the catalog.
+		if sum.Model != nil {
+			s.Model = &session.ModelRef{ID: sum.Model.ID, Provider: sum.Model.Provider}
 		}
 		out = append(out, s)
 	}

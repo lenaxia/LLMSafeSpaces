@@ -24,6 +24,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +140,60 @@ func TestContract_ListSessions_ScansDirWhileDown(t *testing.T) {
 	}
 	if rich.Status != session.StatusIdle {
 		t.Fatalf("status: %q", rich.Status)
+	}
+	// The row's model rides the same down-safe file scan: the rich
+	// artifact carries TWO model_change entries (fixture-model, then
+	// fixture-model-2) — the LAST wins; the fixture session carries
+	// one (fixture-model) and folds it verbatim. Zero attaches were
+	// available (pi is down — an attach would have failed the list).
+	if rich.Model == nil || rich.Model.ID != "fixture-model-2" || rich.Model.Provider != "fixture" {
+		t.Fatalf("rich model fold (two switches, last wins): %+v", rich.Model)
+	}
+	plain, ok := byID[fixtureSessionID]
+	if !ok {
+		t.Fatalf("fixture session missing: %+v", out)
+	}
+	if plain.Model == nil || plain.Model.ID != "fixture-model" || plain.Model.Provider != "fixture" {
+		t.Fatalf("fixture model fold (single switch): %+v", plain.Model)
+	}
+}
+
+func TestContract_ListSessions_ModelFromScan_NoAttach(t *testing.T) {
+	// The context-limit parity story's zero-attach pin: the model on
+	// the row comes from the persisted file alone — while pi is DOWN
+	// (every RPC surface fails, so any child attach would fail the
+	// list outright) rows still carry their folded model, and NO
+	// command was issued along the way. A switchless transcript
+	// reports nil Model, never a guessed one.
+	a, ft := newFixtureAdapter(t)
+	// A switchless session: header + user message, nothing else.
+	noSwitch := "cccc0001-cccc-dddd-eeee-ffff00001112"
+	name := fmt.Sprintf("2026-11-13T12-00-00-000Z_%s.jsonl", noSwitch)
+	raw := `{"type":"session","version":3,"id":"` + noSwitch + `","timestamp":"2026-11-13T12:00:00.000Z","cwd":"/workspace"}` + "\n" +
+		`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-13T12:00:01.000Z","message":{"role":"user","content":"hello","timestamp":100}}` + "\n"
+	if err := os.WriteFile(filepath.Join(ft.dir, name), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ft.setDown()
+	out, err := a.ListSessions(context.Background(), fUserID, fWorkspaceID)
+	if err != nil {
+		t.Fatalf("ListSessions while down: %v", err)
+	}
+	byID := map[string]session.Session{}
+	for _, s := range out {
+		byID[s.ID] = s
+	}
+	if s, ok := byID[noSwitch]; !ok || s.Model != nil {
+		t.Fatalf("switchless session must list with nil model: %+v", s)
+	}
+	if s, ok := byID[fixtureSessionID]; !ok || s.Model == nil || s.Model.ID != "fixture-model" || s.Model.Provider != "fixture" {
+		t.Fatalf("switched session must list the folded model: %+v", s.Model)
+	}
+	// Zero commands issued: the model cost no child attach, no new
+	// RPC (the seamclient usage posture's whole point — model parity
+	// without the per-row attach).
+	if got := len(ft.calls); got != 0 {
+		t.Fatalf("ListSessions must not issue commands, got %d: %+v", got, ft.calls)
 	}
 }
 
