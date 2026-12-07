@@ -129,7 +129,13 @@ func fetchHarnessStatus(ctx context.Context, addr string) (harnessStatusSnapshot
 	} else {
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	}
-	req := controlRequest{V: intPtr(controlProtocolVersion), Method: "harness_status"}
+	// The v1 socket contract (control_socket.go) rejects an id-less
+	// request ("bad_request: missing id") — one request per connection,
+	// so a fixed id satisfies the correlation field (the 2026-12-07
+	// pi-busy incident: the poll answered bad_request on every pass and
+	// statusz served sessions_ok:false forever, killing the API's
+	// busy-snapshot reconciliation).
+	req := controlRequest{V: intPtr(controlProtocolVersion), ID: int64Ptr(1), Method: "harness_status"}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return harnessStatusSnapshot{}, err
@@ -157,6 +163,9 @@ func fetchHarnessStatus(ctx context.Context, addr string) (harnessStatusSnapshot
 }
 
 func intPtr(i int) *int { return &i }
+
+// int64Ptr boxes an int64 (the control request's id correlation field).
+func int64Ptr(i int64) *int64 { return &i }
 
 // piStatuszResponse renders the pi-harness statusz body — the same
 // StatuszResponse shape the opencode path emits, sourced from the

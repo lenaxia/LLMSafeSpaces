@@ -1,0 +1,71 @@
+# Worklog: the pi harness's two live user-facing defects — stuck-busy sessions + first-turn message loss (2026-12-07)
+
+**Date:** 2026-12-07
+**Status:** complete; cluster verification pending the next release train (the fixes are agentd-binary-side)
+**Related:** #2208 (this fix), #2164 (pi epic, parent), #2165 (the authority landing these defects ride), #1821 (busy-signal fragility, the class), 0073 lane 4 soak (the presence 401's M1 vacuity)
+
+---
+
+## The two reported symptoms
+
+Live workspace `08d4585f-25a5-4379-8b83-eb9449624dba` (`bold-ridge-91`, harness `pi`, pod `-706f0f47`, 0.44.27):
+
+1. **"Session always shows busy"** — the UI's busy badge latches and never clears.
+2. **"Messages show up out of order"** — the first reply of a session does not stream; messages land late via history, in the wrong live order.
+
+Reproduction was end-to-end over the real API (a minted owner JWT, the exact frontend flows: `POST /sessions/new` → `POST /message` with `clientMessageID` → `GET /events` (user stream) + `GET /contract-events` (the chat's fold feed)), plus direct pod-level probes (bridge SSE, control socket, statusz).
+
+## Root cause 1 — the sidecar's harness_status poll never spoke the v1 control-socket contract (stuck busy)
+
+`fetchHarnessStatus` (harness_driver.go) sent `controlRequest{V, Method:"harness_status"}` with **no `id`** — the v1 server (control_socket.go) rejects id-less requests: `bad_request: missing id`. Live proof: statusz on the pod answered
+
+```json
+{"healthy":false,"ready":false,"sessions":null,"sessions_ok":false,
+ "last_error":"harness_status: bad_request: missing id"}
+```
+
+Consequences, all live-observed:
+
+- **The API's busy-snapshot flights (#1821/#1848 — the frontend's ONLY authoritative busy-clear reconciliation) answered `snapshot_ok:false` for every pi workspace** (`fetchStatuszSessions` treats `sessions_ok:false` as non-authoritative, correctly). A busy badge latched by any `session.status busy` delta whose idle twin was missed (broker drop, reconnect gap, pump record loss) could then NEVER be authoritatively cleared: the lease recheck re-requests the snapshot, which fails again — "keep your state" forever.
+- The authority store reader's LiveBusy source (`piBusy` reading the poller's store) was permanently empty (no poll ever landed).
+- statusz/readyz/healthz reported unhealthy forever.
+
+**Fix:** one line + the honest comment — `ID: int64Ptr(1)` (one request per connection; the correlation field only needs to be present). Born-red pin: `TestFetchHarnessStatus_SpeaksControlSocketV1` runs the poll against a REAL protocol-enforcing control socket (pre-fix: the exact live `missing id` error).
+
+## Root cause 2 — the pump's discovery race loses a NEW session's first-turn records (message ordering)
+
+pi writes the session file **at the first prompt** (live proof: the session-dir mtime is the first message's timestamp, not the create's), and the sidecar's event pump discovers rows by scanning that dir every 2s. **A new session's first turn therefore always starts before the pump can subscribe** — and the bridge's hub has no replay. Live proof (the first delivery to a fresh session): the authority's ABI stream opened the turn at seq 92 with the ASSISTANT's `MESSAGE_START` — `agent_start`, the busy mark, and the USER's `message_start`/`message_end` never folded at all.
+
+Two user-visible effects:
+
+- The chat's `MESSAGE_START(USER)` → landed-user reconcile never fires; the fold never announces the turn's own question; the reply's early frames are absent from the live transcript — messages arrive late/via history, "out of order".
+- The first busy mark never crosses the ABI stream from the fold (the flip arm catches it only when parts start).
+
+**Fix — the admission bootstrap (`bootstrapSessionFeed`)**: the admitter (the one component that ALWAYS runs before every turn) arms the session's fold inputs before prompting:
+
+- **the FEED leg** — `piEventPump.ensureSubscribed`: the pump gains an ensure channel + live-subscription tracking (`markLive` after the SSE 200); the admitter waits (bounded 3s) for the subscription before `adapter.Send`. The pump remains the SOLE Ingest feeder ([Am. 2c] single projection — the admitter arms, never ingests); the EventTranslator's same-session serialization discipline is untouched.
+- **the PHRASE leg** — `warmEmissionPhrase`: the emission translator (`emissionIDTranslator`) resolves the phrase from the local short-id replica, which the async warm worker fills ~1s after the FIRST FOLD — a race the first turn's frames lose: live proof, seq 92/93 left **harness-keyed** (`sessionId:"77f66…"`, no internal) while seq 94+ left phrase-keyed — and the chat's session filter (`evt.sessionId !== sessionId`) drops harness-keyed frames as another session's noise. The admitter now warms the replica (one bounded registry pull, floored 1/s, skipped when resolved) BEFORE the prompt, so every frame of the turn is phrase-keyed.
+
+Both legs are best-effort and bounded; a miss degrades to the pre-fix shape (never worse, never blocking admission beyond the bounds). Born-red pin: `TestPiFirstTurnFoldIsComplete` — a first delivery to a file-less session must carry the USER message records AND the busy mark on the authority's stream (pre-fix: both assertions red, the exact live loss).
+
+Also hardened while refactoring the pump into its object shape: the scan's LIST call is bounded to the tick (an unbounded 30s list would hold the select loop and starve the ensure channel); the subscriptions it spawns still ride the loop's long-lived ctx (the first cut of this bound wrongly flowed the scan ctx into `pumpSession`, killing every subscription after 2s — caught by the existing `TestPiUsageStreamMountsAndStreams` pin before it could land).
+
+## Root cause 3 — the presence sink cached the kubelet-rotated SA token (found in the forensics, fixed alongside)
+
+`platformPresenceSink` resolved the SA token ONCE at construction (its comment claimed "a mid-loop credential rotation is a pod restart" — false for projected volumes: `expirationSeconds: 600`, the kubelet swaps the file IN PLACE). Live proof: the sidecar's presence heartbeats answered `401 token not authenticated` every 15s from boot+10m on; the 0073 lane-4 soak's M1 ("presence=0, ZERO workspaces activated") is consistent with every pod's presence channel dying ten minutes in. Fix: the token is read per POST (`resolveToken`, injectable; `readBootstrapSAToken`). Born-red pin: `TestPlatformPresenceSink_RotatedTokenReachesWire` — a token swap between two beats must reach the wire on the second.
+
+## Also landed (blocking the tree, not ours)
+
+The untracked design-0064 S1 pin file (`sessionstate/busy_age_test.go`, authored TDD-red before the S1 derivation existed) failed to compile against the current `Admitter` seam — the whole `sessionstate` test package was un-buildable. Landed the minimal derivation it pins: `SessionView.BusyAge` (age derived at view time from the projection's re-stamped `busySince` — design 0064 I3: never an accumulated clock; zero when not busy). All of the file's pins (resurrection regression, zero-when-idle, chaos stress, -race hammer) pass; the full sessionstate suite is green. S1's statusz reader unification itself remains the 0064 lane's work.
+
+## Verification
+
+- `go build ./...`, `go vet`, `golangci-lint` (agentd + pkg/agent/pi): clean.
+- `go test ./cmd/workspace-agentd/` (514s), `./cmd/workspace-agentd/sessionstate/` (121s), `./pkg/agent/pi/`: green — including every pre-existing #2165/#2203/#0073 pin.
+- Born-red: all three new pins were authored against the pre-fix tree and red (missing id / missing user-message records / stale token on the wire) before their fixes.
+
+## Residuals (observed, not fixed — filed for the lanes that own them)
+
+- The bridge hub's drop-on-slow-consumer (64-record channel, no replay) still loses records mid-turn on a slow/hiccuping pump subscription. With statusz reconciled (root cause 1 fixed), a lost settle now heals through two independent paths: the authority's evidence-sweep ordered IDLE publication (≤~45s) and the busy-snapshot flight (≤ one lease cycle). A hub replay buffer would be the structural fix — it needs a cursor discipline the fold lacks (Ingest is not idempotent); that is design work, not a patch.
+- Deleted sessions linger as ghost rows (aggregator cells + API index rows; the "harness count walk failed; serving the index value" warnings) — the #2151 lane-7 / index-tail class, adjacent but not these two symptoms.
+- Cluster verification of all three fixes rides the next release train (agentd binary → overlay → HelmRelease); the live pod still runs 0.44.27.

@@ -70,11 +70,19 @@ import (
 // and the [Am. 12] store health tracker. Constructed ONCE per boot by
 // newPiAuthoritySeam; every seam implementation below holds it by
 // reference so the health and busy truths stay shared.
+//
+// bootstrapFeed (the 2026-12-07 first-turn fix) is the admission path's
+// pre-prompt arm: it guarantees the session's event feed is subscribed
+// (the pump) and the emission phrase is warm (the short-id replica)
+// BEFORE the first records flow. nil (tests, degraded construction) is
+// skipped — the pre-fix discovery-cadence shape, never worse.
 type piAuthoritySeam struct {
 	transport pi.Transport
 	adapter   *pi.Adapter
 	busy      func() map[string]string
 	health    *piStoreHealth
+	// bootstrapFeed arms one session's fold inputs before its turn.
+	bootstrapFeed func(ctx context.Context, sessionID string)
 }
 
 // newPiAuthoritySeam builds the seam against the pod's bridge
@@ -414,6 +422,15 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	if m := piModelRefFromString(model); m != nil {
 		opts.Model = m
 	}
+	// The first-turn arm (2026-12-07): pi writes the session file AT
+	// the prompt, so the pump's dir-scan cadence cannot subscribe
+	// before a NEW session's records — the fold ate agent_start and
+	// the user's message records (the chat's ordering input). Arm the
+	// feed (and the emission phrase) before the prompt; best-effort,
+	// bounded, never blocks the admission on a miss.
+	if a.seam.bootstrapFeed != nil {
+		a.seam.bootstrapFeed(ctx, sessionID)
+	}
 	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, text, opts)
 	if err != nil {
 		return "", err
@@ -724,7 +741,92 @@ const piEventPumpTick = 2 * time.Second
 // pass re-evaluates; nothing is lost permanently while sessions churn).
 const piEventPumpMaxSubs = 256
 
-// runPiEventPump feeds the authority's Ingest from the bridge's
+// piEventPumpEnsureBound caps how long an admission's feed bootstrap
+// waits for the session's subscription to go live. The subscription is
+// one HTTP round trip once the pump wakes; the bound covers the
+// worst-case wake (the ensure channel rides the pump's select loop)
+// and degrades — a bootstrap that expires prompts anyway, exactly the
+// pre-bootstrap shape (the records before the subscription are lost).
+const piEventPumpEnsureBound = 3 * time.Second
+
+// piPhraseWarmBound caps the emission-phrase warm leg of the bootstrap
+// (one registry pull): the phrase lands or the turn proceeds on the
+// harness-keyed heal window — never blocked longer than this.
+const piPhraseWarmBound = 2 * time.Second
+
+// piPhraseWarmFloor bounds consecutive bootstrap pulls: new sessions
+// admitted faster than the floor share one pull's outcome (the warm
+// worker's own batch discipline — a failing registry is not re-hit per
+// admission).
+var piPhraseWarmFloor = time.Second
+
+// piPhraseWarmMu guards the floor's last-pull stamp.
+var piPhraseWarmMu sync.Mutex
+
+// piPhraseWarmLast is the last bootstrap pull's stamp (zero = due).
+var piPhraseWarmLast time.Time
+
+// bootstrapSessionFeed is the admission path's pre-prompt arm (the
+// 2026-12-07 first-turn incident fix, live evidence on workspace
+// 08d4585f):
+//
+//   - the FEED leg: the pump's subscription for the session must be
+//     live before the prompt — pi writes the session file at the first
+//     prompt, so the 2s dir-scan can NEVER win that race for a new
+//     session (the fold ate agent_start + the user's message records;
+//     the chat's ordering and the busy mark never crossed the ABI
+//     stream).
+//   - the PHRASE leg: the emission translator resolves the session's
+//     phrase from the local short-id replica, which the async warm
+//     worker fills within ~1s of the first fold — a race the first
+//     turn's frames lose (they left harness-keyed and the chat dropped
+//     them as another session's noise). Warming the replica BEFORE the
+//     prompt makes every frame of the turn phrase-keyed.
+//
+// Both legs are best-effort and bounded: a miss degrades to the
+// pre-fix shape (discovery cadence + the harness-keyed heal window),
+// never worse, never blocking the admission beyond the bounds.
+func bootstrapSessionFeed(ctx context.Context, pump *piEventPump, sessionID string) {
+	if pump != nil {
+		pump.ensureSubscribed(ctx, sessionID)
+	}
+	warmEmissionPhrase(ctx, sessionID)
+}
+
+// piPullSessionShortIDs is the registry pull seam the warm leg rides
+// (the piAdmitterTimeoutBudget injectability discipline — the pins
+// drive the warm without a platform client). Production binds
+// pullSessionShortIDs; tests inject a recorder that populates the
+// replica directly.
+var piPullSessionShortIDs = pullSessionShortIDs
+
+// warmEmissionPhrase fills the short-id replica for one session's
+// emission before its first frames fold: skipped when the replica
+// already resolves the session (the steady state), floored so a burst
+// of new sessions shares pulls, bounded so the admission never waits
+// on a slow registry.
+func warmEmissionPhrase(ctx context.Context, sessionID string) {
+	if sessionID == "" || currentSessionShortIDs().shortIDFor(sessionID) != "" {
+		return
+	}
+	piPhraseWarmMu.Lock()
+	due := time.Since(piPhraseWarmLast) >= piPhraseWarmFloor
+	if due {
+		piPhraseWarmLast = time.Now()
+	}
+	piPhraseWarmMu.Unlock()
+	if !due {
+		return
+	}
+	warmCtx, cancel := context.WithTimeout(ctx, piPhraseWarmBound)
+	defer cancel()
+	// The pull merges the registry into the replica (upsert); a failure
+	// returns false — the async warm worker keeps retrying on its own
+	// cadence.
+	_ = piPullSessionShortIDs(warmCtx)
+}
+
+// piEventPump feeds the authority's Ingest from the bridge's
 // per-session SSE records — the pi pod's answer to the opencode leg's
 // SSE-tracker hook. One subscription per session-dir row, the session
 // id injected into every record (the documented transport annotation
@@ -740,35 +842,123 @@ const piEventPumpMaxSubs = 256
 // The pump is the SOLE Ingest feeder on a pi pod, so the authority's
 // ordered stream has exactly one source — the [Am. 2c] single
 // projection the presence fold and every other consumer read.
-func runPiEventPump(ctx context.Context, wg *sync.WaitGroup, authority *sessionstate.Authority, bridgeURL, password string, logger *zap.Logger) {
-	if authority == nil || bridgeURL == "" {
-		return
-	}
+//
+// The first-turn race (2026-12-07 incident, live evidence on workspace
+// 08d4585f): pi writes the session file AT the first prompt, so the
+// dir-scan cadence can never subscribe before a NEW session's first
+// records — the fold ate agent_start and the user's message records
+// (the chat's ordering input). ensureSubscribed is the admission
+// path's bootstrap: the admitter arms the session's feed BEFORE the
+// prompt, so the turn's records flow from the first line.
+type piEventPump struct {
+	authority *sessionstate.Authority
+	bridgeURL string
+	password  string
+	logger    *zap.Logger
+	state     *piEventPumpState
+	// ensure wakes the loop for one session's immediate subscription
+	// (the admission bootstrap's arm leg).
+	ensure chan string
+}
+
+// newPiEventPump constructs the pump (no loop yet — start binds the
+// authority and launches). Constructed BEFORE the authority so the
+// admitter's bootstrap seam can hold it.
+func newPiEventPump(bridgeURL, password string, logger *zap.Logger) *piEventPump {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	state := &piEventPumpState{subs: map[string]struct{}{}}
+	return &piEventPump{
+		bridgeURL: bridgeURL,
+		password:  password,
+		logger:    logger,
+		state:     &piEventPumpState{subs: map[string]struct{}{}, liveSub: map[string]struct{}{}},
+		ensure:    make(chan string, 16),
+	}
+}
+
+// start binds the authority and launches the discovery loop. No-op
+// without an authority or bridge (the unwired shape — the boot's
+// construction-failure path).
+func (p *piEventPump) start(ctx context.Context, wg *sync.WaitGroup, authority *sessionstate.Authority) {
+	if p == nil || authority == nil || p.bridgeURL == "" {
+		return
+	}
+	p.authority = authority
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		tick := time.NewTicker(piEventPumpTick)
 		defer tick.Stop()
-		pumpScan(ctx, state, authority, bridgeURL, password, logger)
+		pumpScan(ctx, p.state, p.authority, p.bridgeURL, p.password, p.logger)
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case sid := <-p.ensure:
+				p.subscribeOne(ctx, sid)
 			case <-tick.C:
-				pumpScan(ctx, state, authority, bridgeURL, password, logger)
+				pumpScan(ctx, p.state, p.authority, p.bridgeURL, p.password, p.logger)
 			}
 		}
 	}()
 }
 
-// piEventPumpState tracks live subscriptions (id → subscribed).
+// ensureSubscribed arms (or confirms) the session's feed and waits —
+// bounded — for the SSE subscription to go live. The admission path's
+// arm: called before the prompt so the turn's records flow from the
+// first line. Idempotent and cheap for already-live sessions; a miss
+// (empty id, cap, expiry) degrades to the discovery-cadence shape.
+func (p *piEventPump) ensureSubscribed(ctx context.Context, sessionID string) bool {
+	if p == nil || sessionID == "" || !bridgeSessionIDRe.MatchString(sessionID) {
+		return false
+	}
+	if p.state.live(sessionID) {
+		return true
+	}
+	select {
+	case p.ensure <- sessionID:
+	default: // the loop is busy — the wait bound below still covers the tick
+	}
+	deadline := time.Now().Add(piEventPumpEnsureBound)
+	for !p.state.live(sessionID) {
+		if err := ctx.Err(); err != nil {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return true
+}
+
+// subscribeOne arms one session's subscription immediately (the ensure
+// leg): the add/cap/launch shape of pumpScan's per-row branch, minus
+// the dir listing.
+func (p *piEventPump) subscribeOne(ctx context.Context, sid string) {
+	if sid == "" {
+		return
+	}
+	if p.state.count() >= piEventPumpMaxSubs {
+		p.logger.Warn("pi event pump: ensure hit the subscription cap — the session streams on churn",
+			zap.String("session", sid), zap.Int("cap", piEventPumpMaxSubs))
+		return
+	}
+	if !p.state.add(sid) {
+		return
+	}
+	go pumpSession(ctx, p.state, p.authority, p.bridgeURL, p.password, sid, p.logger)
+}
+
+// piEventPumpState tracks live subscriptions (id → subscribed) and the
+// subset whose SSE response is established (liveSubs — the ensure
+// waiter's confirmation; a reserved-but-not-yet-live subscription is
+// still racing the dial).
 type piEventPumpState struct {
-	mu   sync.Mutex
-	subs map[string]struct{}
+	mu      sync.Mutex
+	subs    map[string]struct{}
+	liveSub map[string]struct{}
 }
 
 func (s *piEventPumpState) count() int {
@@ -787,17 +977,39 @@ func (s *piEventPumpState) add(id string) bool {
 	return true
 }
 
+// markLive records an established subscription (the SSE response
+// returned a viable status — the hub now delivers to this feed).
+func (s *piEventPumpState) markLive(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.liveSub[id] = struct{}{}
+}
+
+func (s *piEventPumpState) live(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.liveSub[id]
+	return ok
+}
+
 func (s *piEventPumpState) remove(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.subs, id)
+	delete(s.liveSub, id)
 }
 
 // pumpScan runs one discovery pass: list the session dir over the
 // bridge (the list endpoint never attaches), subscribe every row
-// without a live feed.
+// without a live feed. The LIST call is bounded tighter than the
+// loop's cadence — an unbounded (client-timeout: 30s) list would hold
+// the select loop and starve the ensure channel (the admission
+// bootstrap's arm leg). The subscriptions it spawns ride the CALLER's
+// long-lived ctx (pumpScan's own ctx is the loop's, never a scan bound).
 func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, bridgeURL, password string, logger *zap.Logger) {
-	ids, err := piBridgeSessionList(ctx, bridgeURL, password)
+	listCtx, cancel := context.WithTimeout(ctx, piEventPumpTick)
+	defer cancel()
+	ids, err := piBridgeSessionList(listCtx, bridgeURL, password)
 	if err != nil {
 		// The store reader's own health tracking carries the loud
 		// signal ([Am. 12]); the pump just retries next tick.
@@ -897,6 +1109,10 @@ func pumpSession(ctx context.Context, state *piEventPumpState, authority *sessio
 		logger.Debug("pi event pump: subscribe refused", zap.String("session", sessionID), zap.String("status", resp.Status))
 		return
 	}
+	// The hub registered this feed when it served the response: every
+	// record published from here on reaches it (the ensure waiter's
+	// confirmation).
+	state.markLive(sessionID)
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	for scanner.Scan() {

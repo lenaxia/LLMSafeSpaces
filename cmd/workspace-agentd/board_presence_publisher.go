@@ -29,8 +29,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,25 +94,31 @@ type presenceWireBody struct {
 }
 
 // platformPresenceSink is the opencode leg's transport: the sessionstate
-// PresenceSink implemented over the pod-identity automation seam. Deps
-// (SA token + API URL + workspace) resolve ONCE at construction — the
-// loop's lifetime shape (a mid-loop credential rotation is a pod
-// restart, the automation surface's own posture). Every call is
-// best-effort (the caller's contract: fail = retry next tick).
+// PresenceSink implemented over the pod-identity automation seam. The
+// SA token resolves PER CALL: it is a kubelet-rotated projected volume
+// (expirationSeconds: 600) — the kubelet swaps the file IN PLACE with
+// no pod restart, so a construction-time capture goes stale ten
+// minutes into every pod's life and every beat answers 401 "token not
+// authenticated" forever (the live shape on workspace 08d4585f, and a
+// contributor to the 0073 lane-4 soak's vacuous M1). API URL and
+// workspace are boot-static env facts and stay at construction. Every
+// call is best-effort (the caller's contract: fail = retry next tick).
 type platformPresenceSink struct {
-	client      *opencode.Client
-	saToken     string
-	workspaceID string
-	instance    string
-	harness     string
-	logger      *zap.Logger
+	client *opencode.Client
+	// resolveToken reads the CURRENT projected token (per call — the
+	// rotation contract). Injectable for the rotation pin.
+	resolveToken func() (string, error)
+	workspaceID  string
+	instance     string
+	harness      string
+	logger       *zap.Logger
 }
 
 // newPlatformPresenceSink resolves the deps and builds the sink; nil
 // (and a WARN) when the pod lacks the automation surface (degraded
 // posture — the publisher runs unwired, the flag-off shape).
 func newPlatformPresenceSink(harness string) *platformPresenceSink {
-	saToken, apiURL, workspaceID, err := automationDeps()
+	_, apiURL, workspaceID, err := automationDeps()
 	if err != nil {
 		log.Warn("board presence publisher: automation deps unavailable — publisher unwired (flag-off shape)",
 			zap.Error(err))
@@ -122,13 +130,24 @@ func newPlatformPresenceSink(harness string) *platformPresenceSink {
 		instance = "agentd"
 	}
 	return &platformPresenceSink{
-		client:      opencode.NewLoopbackClient(apiURL, ""),
-		saToken:     saToken,
-		workspaceID: workspaceID,
-		instance:    instance,
-		harness:     harness,
-		logger:      log,
+		client:       opencode.NewLoopbackClient(apiURL, ""),
+		resolveToken: readBootstrapSAToken,
+		workspaceID:  workspaceID,
+		instance:     instance,
+		harness:      harness,
+		logger:       log,
 	}
+}
+
+// readBootstrapSAToken reads the projected SA token file per call (the
+// kubelet rotates it in place; a read that races the rotation errors —
+// the beat retries next tick, the loop's own contract).
+func readBootstrapSAToken() (string, error) {
+	raw, err := os.ReadFile(bootstrapTokenPathFromEnv())
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
 // PublishPresence lands one batch (rows verbatim; the channel member
@@ -165,13 +184,17 @@ func (s *platformPresenceSink) post(ctx context.Context, rows []presenceWireRow,
 	if rows != nil {
 		channel.AgentdInstance = s.instance
 	}
+	saToken, err := s.resolveToken()
+	if err != nil {
+		return fmt.Errorf("presence sink: token read: %w", err)
+	}
 	body, err := json.Marshal(presenceWireBody{Rows: rows, Channel: channel})
 	if err != nil {
 		return err
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err = s.client.BoardPresencePublish(cctx, s.saToken, s.workspaceID, body)
+	_, err = s.client.BoardPresencePublish(cctx, saToken, s.workspaceID, body)
 	return err
 }
 
