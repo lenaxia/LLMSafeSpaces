@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Michael Kao
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+//go:build integration
+
 package board_test
 
 // ask_outbox_health_2152_test.go — the ask_outbox health line's pins
