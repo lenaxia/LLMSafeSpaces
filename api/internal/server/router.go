@@ -2080,6 +2080,13 @@ func registerProxyRoutes(idGroup *gin.RouterGroup, proxyHandler *handlers.ProxyH
 	// rejected first, the record terminalizes as dismissed (S11).
 	session.DELETE("/sessions/:sessionId/inbox/:requestID", proxyHandler.DismissInboxRecord)
 
+	// #2152 (the ask-notification outbox): the delivery-state
+	// observability surface (attempts + ack state per record) and the
+	// browser leg's ack (a connected tab confirms it rendered the ask —
+	// the ack that clears the record when every channel is satisfied).
+	idGroup.GET("/notifications", proxyHandler.ListAskNotifications)
+	idGroup.POST("/notifications/:askID/ack", proxyHandler.AckAskNotification)
+
 	// D10: on-demand input-snapshot flight (ChatPage arms reconnect mode on
 	// in-workspace switches where no SSE reconnect fires).
 	idGroup.POST("/input-snapshot", proxyHandler.RequestInputSnapshot)

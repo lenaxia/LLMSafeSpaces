@@ -133,6 +133,36 @@ func (s *Service) SendEmailVerification(ctx context.Context, to, token string) e
 	})
 }
 
+// SendAskDigest sends the #2152 "waiting on you" digest: the periodic
+// rendering of the ask-notification outbox (pending asks) plus the
+// board's waiting rows. lines are pre-rendered by the caller (the
+// app-level worker) so this stays a construction seam, not a data
+// source — the digest is a RENDERING of the outbox, never its delivery
+// authority.
+func (s *Service) SendAskDigest(ctx context.Context, to, workspaceID string, lines []string) error {
+	if s.provider == nil {
+		return ErrNotConfigured
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "LLMSafeSpaces workspace %s has items waiting on you:\n\n", workspaceID)
+	for _, l := range lines {
+		fmt.Fprintf(&text, "- %s\n", l)
+	}
+	text.WriteString("\nThis is a periodic digest; reply in the app to resolve any item. If nothing is pending on your next visit, this will not repeat.")
+	var htmlB strings.Builder
+	fmt.Fprintf(&htmlB, "<p>LLMSafeSpaces workspace %s has items waiting on you:</p><ul>", html.EscapeString(workspaceID))
+	for _, l := range lines {
+		fmt.Fprintf(&htmlB, "<li>%s</li>", html.EscapeString(l))
+	}
+	htmlB.WriteString("</ul><p>This is a periodic digest; reply in the app to resolve any item.</p>")
+	return s.provider.Send(ctx, email.Message{
+		To:       to,
+		Subject:  fmt.Sprintf("LLMSafeSpaces: %d item(s) waiting on you", len(lines)),
+		TextBody: text.String(),
+		HTMLBody: htmlB.String(),
+	})
+}
+
 // buildLink constructs a frontend URL carrying the token in the query string.
 // Trims trailing slashes from baseURL; URL-encodes the token as
 // defense-in-depth (tokens are crypto/rand base64url which is URL-safe, but

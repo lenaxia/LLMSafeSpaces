@@ -5,6 +5,7 @@ import { useParams } from "react-router-dom";
 import { useUserEventStream } from "../hooks/useUserEventStream";
 import { workspacesApi } from "../api/workspaces";
 import { sessionsApi } from "../api/sessions";
+import { notifyAskOnce } from "../lib/askNotifications";
 import { clearSessionDraft, clearWorkspaceDrafts } from "../lib/sessionDrafts";
 import type { InputRequest } from "../api/types";
 import {
@@ -900,6 +901,12 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
           const requestId = evt.request_id;
           // Always apply optimistically for responsiveness.
           addPendingAction(wsId, sessionId, requestId);
+          // #2152 (the ask-notification outbox): the browser channel's
+          // native leg — one Notification per ask (tag dedup) shown even
+          // when the tab is backgrounded, plus the ack that tells the
+          // outbox a tab rendered the ask. Fire-and-forget; the pill
+          // remains the primary in-tab surface.
+          notifyAskOnce(wsId, requestId, evt.type, (evt as unknown as { data: InputRequest }).data);
           // #1313 / 4a D3: an envelope-tagged whileAway event is an INBOX
           // re-presentation — API-owned content the pod-side contract
           // fold never carries (the live ask is gone; that is the
