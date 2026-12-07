@@ -1521,10 +1521,18 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			m.InContext = -1
 		}
 		m.ContextTokens = client.SessionPromptTokens(ctx, s.ID)
-		if s.Model != nil && m.ContextTokens > 0 {
+		// #2227: the limit is resolved from the MODEL alone — usage
+		// never gates the lookup (pi reports 0 tokens by design, so
+		// the old `&& m.ContextTokens > 0` gate left every pi
+		// session's limit unknown even with the model folded). The
+		// FILL still requires token evidence: 0 tokens is "no
+		// evidence" (the pi 0-encoding), never a 0% bar.
+		if s.Model != nil {
 			if info, err := client.ModelInfo(ctx, s.Model.ProviderID, s.Model.ID); err == nil && info.ContextLimit > 0 {
 				m.ContextLimit = info.ContextLimit
-				m.ContextFill = float64(m.ContextTokens) / float64(info.ContextLimit)
+				if m.ContextTokens > 0 {
+					m.ContextFill = float64(m.ContextTokens) / float64(info.ContextLimit)
+				}
 			}
 		}
 		metas = append(metas, m)

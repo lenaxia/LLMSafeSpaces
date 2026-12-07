@@ -235,6 +235,19 @@ func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *s
 		return m
 	}
 	setSeamPiBusyStatuses(piBusy)
+	// #2227: the pi arm's agent-version source — the supervisor's
+	// --version probe as it rides the same harness-status snapshot
+	// (AgentVersion). Same injection shape as the busy truth; the
+	// metadata render's sessions[0].Version reads it through the seam
+	// rows instead of an unset field. "" until the first poll lands —
+	// unreported, never a guess.
+	setSeamPiAgentVersion(func() string {
+		snap, ok := poller.store.snapshot()
+		if !ok {
+			return ""
+		}
+		return snap.AgentVersion
+	})
 	// One seam over the bridge; the authority's own machinery carries
 	// the WAL ledger, (entryID, attempt) dedupe, boot replay, the
 	// durable seq cursor, and per-session single-flight — the opencode

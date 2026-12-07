@@ -148,3 +148,66 @@ func TestActiveBranch_CycleGuard(t *testing.T) {
 		t.Fatalf("cycle chain: %d", len(chain))
 	}
 }
+
+// TestScanSessionFile_ModelFold pins #2227's fold: the summary's model
+// is the LAST model_change on the ACTIVE branch — zero attach cost,
+// populated from the file the scan already read. Born-red against the
+// pre-fold scan: model() answered nil even though the recorded file
+// carries a model_change on the branch.
+func TestScanSessionFile_ModelFold(t *testing.T) {
+	// The recorded artifact: one model_change (fixture/fixture-model)
+	// on the active branch.
+	f, err := os.Open("testdata/fixture_session.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sum, err := scanSessionFile(f)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	m := sum.model()
+	if m == nil {
+		t.Fatalf("the recorded session's model must fold (was: every pi row rendered no model)")
+	}
+	if m.ID != "fixture-model" || m.Provider != "fixture" {
+		t.Fatalf("folded model: %+v", m)
+	}
+}
+
+// TestScanSessionFile_ModelFold_LatestOnActiveBranch pins the LATEST
+// switch discipline: a second model_change deeper in the branch wins,
+// and one recorded on an ABANDONED branch never governs the row.
+func TestScanSessionFile_ModelFold_LatestOnActiveBranch(t *testing.T) {
+	content := "{\"type\":\"session\",\"id\":\"s\",\"timestamp\":\"2026-12-01T00:00:00Z\"}\n" +
+		// m1 on the branch root: the initial selection.
+		"{\"type\":\"model_change\",\"id\":\"m1\",\"parentId\":null,\"provider\":\"p\",\"modelId\":\"first-model\"}\n" +
+		"{\"type\":\"message\",\"id\":\"u1\",\"parentId\":\"m1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"go\"}]}}\n" +
+		// m2 on an ABANDONED branch (child of m1, not of u1): a switch
+		// that never governed the session the leaf represents.
+		"{\"type\":\"model_change\",\"id\":\"m2\",\"parentId\":\"m1\",\"provider\":\"p\",\"modelId\":\"dead-branch-model\"}\n" +
+		// m3 on the ACTIVE branch (child of u1): the current selection.
+		"{\"type\":\"model_change\",\"id\":\"m3\",\"parentId\":\"u1\",\"provider\":\"p2\",\"modelId\":\"second-model\"}\n"
+	sum, err := scanSessionFile(strings.NewReader(content))
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	m := sum.model()
+	if m == nil || m.ID != "second-model" || m.Provider != "p2" {
+		t.Fatalf("the ACTIVE branch's latest model_change must win: %+v", m)
+	}
+}
+
+// TestScanSessionFile_ModelFold_NoSwitch pins the honest unknown: no
+// model_change on the branch → nil (never a guessed default).
+func TestScanSessionFile_ModelFold_NoSwitch(t *testing.T) {
+	content := "{\"type\":\"session\",\"id\":\"s\",\"timestamp\":\"2026-12-01T00:00:00Z\"}\n" +
+		"{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
+	sum, err := scanSessionFile(strings.NewReader(content))
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if m := sum.model(); m != nil {
+		t.Fatalf("no model_change on the branch → nil, got %+v", m)
+	}
+}
