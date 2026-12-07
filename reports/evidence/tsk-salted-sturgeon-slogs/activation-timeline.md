@@ -91,7 +91,7 @@ stalled" — controller log, every ~10s). The busy set:
 
 The unblock (06:11Z): `llmsafespaces_abort_session` on `open-granary-dines` —
 the abort cuts the dead turn (no in-flight generation to cut: zero progress
-for 3h45m, the platform index showing its last update at 02:22:46Z; history
+for 3h48m14s, the platform index showing its last update at 02:22:46Z; history
 and recorded work kept). The controller's next poll (06:11:25Z) read
 **busySessions: 1** (the live claimant alone). The drain now proceeds at the
 claimant's turn-end — the all-idle boundary the drain has been waiting for
