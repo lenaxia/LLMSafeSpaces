@@ -208,6 +208,10 @@ jobs:
     # @playwright/test 1.60.0 cannot install chromium there — same break
     # as the ci.yml frontend-test pin. Unpin together with it.
     runs-on: ubuntu-24.04
+    # Belt for any wedging step (issue #953): the Playwright browser
+    # download has stalled for 25-57 minutes before; 30 minutes is well
+    # above a normal run of this job.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -221,8 +225,21 @@ jobs:
         run: cd frontend && npx tsc --noEmit
       - name: Unit tests
         run: cd frontend && npx vitest run
+      # Cache the browser binaries by the locked Playwright version
+      # (frontend/package-lock.json) so a normal run restores them
+      # instead of downloading from the CDN — same key as the ci.yml
+      # frontend job, so every workflow shares one entry per version.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+          restore-keys: playwright-browsers-${{ runner.os }}-
       - name: Install Playwright browsers
-        run: cd frontend && npx playwright install --with-deps chromium
+        # A stalled download must fail visibly in minutes, not hang a
+        # tagged release until the runner timeout (issue #953).
+        timeout-minutes: 5
+        run: cd frontend && timeout 300 npx playwright install --with-deps chromium
       - name: E2E tests
         run: cd frontend && npx playwright test --reporter=line
 
