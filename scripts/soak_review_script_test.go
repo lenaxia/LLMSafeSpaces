@@ -22,12 +22,19 @@ package scripts_test
 //     the clamped floor, never negative), and the M2 hard-gate caveat fires
 //     (resets touched wedge-class counters);
 //   - leg 3 (day one of the flip): both pods replaced by the rollout — new
-//     pods counted from their post-start values, loudly, M2 caveat fires.
+//     pods counted from their post-start values, loudly, M2 caveat fires;
+//   - leg 4 (the SOAK_EVID_DIR knob): the override dir is BOTH the read and
+//     the write surface — the review renders from fixtures planted under the
+//     override dir and the default dir is never created under the run's CWD
+//     (the first soak's recorded history stays untouched; the #2203 re-soak
+//     runs its window on the override).
 //
 // Leg 2 redds on the pre-fix script: naive subtraction renders
 // "M1  event|presence share: -52/-56 = 92.9%" (negative numerator and
 // denominator) and prints no "!!" line anywhere; the clamped-exact strings
-// below fail character-for-character against that output.
+// below fail character-for-character against that output. Leg 4 redds on a
+// script that drops or misnames the knob: the fixtures exist nowhere the
+// default path can find, so the review fails outright.
 
 import (
 	"os"
@@ -106,6 +113,27 @@ func pod(ip, counters string) string {
 // REAL script's review subcommand over them.
 func runReview(t *testing.T, from, to string) string {
 	t.Helper()
+	wd := t.TempDir()
+	snapDir := filepath.Join(wd, "reports", "evidence", "tsk-pristine-mosaic-puzzles", "snapshots")
+	if err := os.MkdirAll(snapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for label, body := range map[string]string{"from": from, "to": to} {
+		if err := os.WriteFile(filepath.Join(snapDir, label+".txt"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return execReview(t, wd)
+}
+
+// execReview executes the REAL script's review subcommand with cwd as the
+// child's working directory and env appended to the child's environment
+// (any inherited SOAK_EVID_DIR dropped first so the leg's override is
+// authoritative). Where the from/to fixtures are planted is the CALLER's
+// concern — the EVID_DIR leg plants them under the override dir, so what
+// the script reads and where it writes is exactly the thing under test.
+func execReview(t *testing.T, cwd string, env ...string) string {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not available")
@@ -117,18 +145,16 @@ func runReview(t *testing.T, from, to string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wd := t.TempDir()
-	snapDir := filepath.Join(wd, "reports", "evidence", "tsk-pristine-mosaic-puzzles", "snapshots")
-	if err := os.MkdirAll(snapDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for label, body := range map[string]string{"from": from, "to": to} {
-		if err := os.WriteFile(filepath.Join(snapDir, label+".txt"), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	cmd := exec.Command(bash, script, "review", "from", "to")
-	cmd.Dir = wd
+	cmd.Dir = cwd
+	childEnv := make([]string, 0, len(os.Environ())+len(env))
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "SOAK_EVID_DIR=") {
+			continue
+		}
+		childEnv = append(childEnv, kv)
+	}
+	cmd.Env = append(childEnv, env...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("soak-review.sh review failed: %v\n%s", err, out)
@@ -220,5 +246,46 @@ func TestSoakReview_RolloutReplacedPods_CountFromPostStartLoudly(t *testing.T) {
 	// Day one's M2 carries the caveat too (new pods reset everything).
 	if !strings.Contains(out, "COUNTER RESETS TOUCHED WEDGE-CLASS COUNTERS") {
 		t.Errorf("rollout window: the M2 hard-gate caveat must fire for new pods; got:\n%s", out)
+	}
+}
+
+// Leg 4 — the SOAK_EVID_DIR knob the re-soak runs on: the override dir is
+// BOTH the read surface (the from/to fixtures exist only there — a script
+// that drops or misnames the knob cannot find them and fails outright) and
+// the write surface (mkdir lands in the override, never the default dir
+// under the run's CWD — the first soak's recorded history is never touched,
+// the PR's own claim, pinned).
+func TestSoakReview_EvidDirOverride_LandsInOverriddenDir(t *testing.T) {
+	wd := t.TempDir()
+	evidDir := filepath.Join(t.TempDir(), "re-soak")
+	snapDir := filepath.Join(evidDir, "snapshots")
+	if err := os.MkdirAll(snapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for label, body := range map[string]string{
+		"from": "# snapshot from @ 2026-12-07T00:00:00Z\n" + pod("10.0.0.1", countersA) + pod("10.0.0.2", countersA),
+		"to":   "# snapshot to @ 2026-12-07T01:00:00Z\n" + pod("10.0.0.1", countersB) + pod("10.0.0.2", countersRestarted),
+	} {
+		if err := os.WriteFile(filepath.Join(snapDir, label+".txt"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := execReview(t, wd, "SOAK_EVID_DIR="+evidDir)
+	// The READ side: the review renders the override dir's fixtures (the
+	// reset-window shape — loud lines and the clamped arithmetic).
+	for _, want := range []string{
+		"!! counter reset detected for pod 10.0.0.2: board_due_marks_total{trigger=\"event\"} 100 -> 5",
+		"!! 10 counter reset(s), 0 vanished, 0 new pod(s)",
+		"due_marks deltas: event=65 presence=33 sweep_lapse=6",
+		"M1  event|presence share: 98/104 = 94.2%",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("EVID_DIR override: missing %q (the review must render from the override dir's fixtures); got:\n%s", want, out)
+		}
+	}
+	// The WRITE side: the default evidence dir is never created under the
+	// run's CWD — the knob redirects mkdir just as it redirects the reads.
+	if _, err := os.Stat(filepath.Join(wd, "reports")); !os.IsNotExist(err) {
+		t.Errorf("EVID_DIR override: the default evidence dir must stay untouched under the run CWD (Stat err=%v); got:\n%s", err, out)
 	}
 }
