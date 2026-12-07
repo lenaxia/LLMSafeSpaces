@@ -140,10 +140,28 @@ The window's four open conditions (per `window2-protocol.md`):
 **WINDOW 2 OPEN: 2026-12-07T07:30:04Z.** The baseline it freezes (excluded
 from deltas by construction): event=2, sweep_lapse=3 (pod 10.69.2.234),
 nudges=2, wedges=0, busy_belt defers=1, busy_belt renewals=1,
-heartbeat_noadvance=2 (pod 10.69.1.138). The close rides the
-pre-registered protocol (instrument sufficiency + ≥57m51s duration parity;
-the r2 loud-reset if a mid-window api restart lands — the v0.44.30 ops bump
-is NOT yet filed; if it lands mid-window the clause applies).
+heartbeat_noadvance=2 (pod 10.69.1.138).
+
+**Take 1's close, 24m in — the r2 loud-reset clause fired**: ops PR #2955
+(the **v0.44.30 bump**, the #2208 r2 ACT-route fix) merged ~07:54Z and the
+chart churn restarted BOTH api pods mid-window (new pods
+`c8d48495b-6c5pj`/`-jmzzz`, ~07:54Z) — the same class as window 1's
+mid-window restart, this time from the release cadence rather than
+uncoordinated churn. Take 1's segment (07:30:04→~07:54) is unrecoverable
+from the counters; per `window2-protocol.md`'s close-rule clause 3 the
+window **re-opens on the re-baseline** (the recorded history extended,
+never overwritten). The fleet itself was untouched (the .30 bump arms the
+new agentd digest PENDING under OnRefresh — the revert holds; no third
+roll).
+
+**WINDOW 2 (take 2) OPEN: 2026-12-07T08:01:12Z** —
+`snapshots/window2b-start.txt` (the fresh pods' baseline: sweep_lapse=1,
+nudges=1, noadvance=1 — the row's restart-window activity, frozen at the
+zero point; the ladder demonstrably live within minutes of the api boot:
+this story's row swept, nudged — the nudge that woke the claimant at
+~07:59 — and answered). The close rides the same protocol: instrument
+sufficiency + ≥57m51s from 08:01:12Z (≥ 08:59:03Z), the close boundary
+recorded at close.
 
 ## The window's known limitation, found and filed (the presence leg)
 
