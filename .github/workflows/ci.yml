@@ -508,6 +508,9 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    # Belt for any wedging step in this job: the Playwright browser download has stalled for
+    # 25-57 minutes and blocked every PR behind it. 30 minutes is well above a normal run.
+    timeout-minutes: 30
     # No `needs: [lint]` — see the comment on the `test` job.
     steps:
       - uses: actions/checkout@v6
@@ -530,9 +533,20 @@ jobs:
         working-directory: frontend
         run: npx vitest run
 
+      # The browser binary download is the step that wedges; cache it by the locked Playwright version
+      # (frontend/package-lock.json) so a normal run restores it instead of downloading from the CDN.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+          restore-keys: playwright-browsers-${{ runner.os }}-
+
       - name: Install Playwright browsers
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        # A stalled download must fail visibly in minutes, not hang until the job timeout.
+        timeout-minutes: 5
+        run: timeout 300 npx playwright install --with-deps chromium
 
       - name: Playwright e2e (mocked backend)
         working-directory: frontend
@@ -1164,7 +1178,16 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.API_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=api-${{ matrix.platform }}
-          cache-to: type=gha,scope=api-${{ matrix.platform }},mode=max
+          # mode=min on ALL image builds in this file (PR #2015): the gha
+          # cache store is capped at 10 GB per repo, and mode=max on nine
+          # per-PR matrix exports wrote multi-GB buildkit-blob-* entries
+          # continuously, keeping the store pinned at cap and LRU-evicting
+          # every other cache (the Playwright browser cache and the npm
+          # node-cache included) within ~an hour of saving it. min exports
+          # only image metadata (KBs), so the store stays healthy. Build
+          # speed was already forfeit: a mode=max entry was never surviving
+          # long enough to be restored either.
+          cache-to: type=gha,scope=api-${{ matrix.platform }},mode=min
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
             COMMIT_SHA=${{ github.sha }}
@@ -1267,7 +1290,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.CONTROLLER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=controller-${{ matrix.platform }}
-          cache-to: type=gha,scope=controller-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=controller-${{ matrix.platform }},mode=min
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
             COMMIT_SHA=${{ github.sha }}
@@ -1394,7 +1417,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_ROUTER_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=relay-router-${{ matrix.platform }}
-          cache-to: type=gha,scope=relay-router-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=relay-router-${{ matrix.platform }},mode=min
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
             COMMIT_SHA=${{ github.sha }}
@@ -1497,7 +1520,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RELAY_PROXY_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=relay-proxy-${{ matrix.platform }}
-          cache-to: type=gha,scope=relay-proxy-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=relay-proxy-${{ matrix.platform }},mode=min
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
             COMMIT_SHA=${{ github.sha }}
@@ -1601,7 +1624,7 @@ jobs:
           push: false
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=runtime-${{ matrix.platform }}
-          cache-to: type=gha,scope=runtime-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=runtime-${{ matrix.platform }},mode=min
 
   build-agentd:
     name: Build Agentd (${{ matrix.platform }})
@@ -1645,7 +1668,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.AGENTD_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=agentd-${{ matrix.platform }}
-          cache-to: type=gha,scope=agentd-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=agentd-${{ matrix.platform }},mode=min
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
             COMMIT_SHA=${{ github.sha }}
@@ -1868,7 +1891,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.OPENCODE_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=opencode-${{ matrix.platform }}
-          cache-to: type=gha,scope=opencode-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=opencode-${{ matrix.platform }},mode=min
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
             COMMIT_SHA=${{ github.sha }}
@@ -2101,7 +2124,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.PI_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=pi-${{ matrix.platform }}
-          cache-to: type=gha,scope=pi-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=pi-${{ matrix.platform }},mode=min
 
       # Mode-pin guard (the 2026-09-19 /plugins incident class, applied
       # to the tree overlay): assert the built image's /pi tree is
@@ -2301,7 +2324,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,scope=frontend-${{ matrix.platform }}
-          cache-to: type=gha,scope=frontend-${{ matrix.platform }},mode=max
+          cache-to: type=gha,scope=frontend-${{ matrix.platform }},mode=min
 
       - name: Export digest
         if: github.event_name != 'pull_request'
