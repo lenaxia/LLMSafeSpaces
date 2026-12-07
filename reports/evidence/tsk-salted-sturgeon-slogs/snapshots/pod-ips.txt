@@ -1,3 +1,3 @@
-# api pod IPs @ the window-end churn (v690/v691 chart roll 05:02:54Z — pre-restart IPs dead; v692 (.29 images) imminent)
-10.69.8.106 llmsafespaces-api-59c57b5848-8p9r8
-10.69.2.233 llmsafespaces-api-59c57b5848-zkwwg
+# api pod IPs @ v692 (the .29 chart, rolled ~05:25Z; both api pods restarted — counters re-baselined)
+10.69.1.138 llmsafespaces-api-7c5cc9f97-jhkz6
+10.69.2.234 llmsafespaces-api-7c5cc9f97-k9xwq
