@@ -122,7 +122,7 @@ type SeamClient interface {
 
 	// SessionCompactionCapable reports whether the arm has a compaction
 	// verb AT ALL. The compact tool asks BEFORE its busy branch: a busy
-	// session on an incapable arm (pi) must refuse at call time — the
+	// session on an incapable arm must refuse at call time — the
 	// detached run-at-boundary fire cannot surface the typed verdict
 	// after "scheduled" already answered, and the 2026-12-07
 	// claret-persimmon finding showed exactly that lie (the tool

@@ -254,7 +254,7 @@ func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *s
 	// even a failed authority construction (nil below) must not leave
 	// the wrong-harness opencode actor behind (its abort 404s at the
 	// bridge: the interrupt silently never lands).
-	deps.interrupter = newPiSessionInterrupter(piActor{seam: piSeam})
+	deps.interrupter = newPiSessionInterrupter(piActor{seam: piSeam, password: password})
 	piAuthority, piHealth := newPiStateAuthority(piSeam, password, controlPlanePassword)
 	if piAuthority == nil {
 		return nil, piSeam

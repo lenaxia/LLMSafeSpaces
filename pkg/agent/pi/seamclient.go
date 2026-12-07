@@ -29,9 +29,13 @@ package pi
 //     rely on (mime/url/uri) cannot see — so the arm owns its strip,
 //     with the imageOmitted marker, at the same translate step the
 //     opencode arm strips its own shapes.
-//   - SessionSummarize is the typed unsupported verdict: pi has no
-//     manual compaction command — the compact tool fails loud, never
-//     a 404-shaped probe of a harness that never had the verb.
+//   - SessionSummarize IS pi's manual compaction — the compact RPC
+//     command (rpc-commands.md #compact, pinned v1.5.2; the #2222
+//     "declared divergence" was a mis-read of the pinned surface).
+//     Model overrides are refused typed (pi summarizes with the
+//     session's current model); the busy policy (pi's compact aborts
+//     a running turn, so it is never fired at one) is
+//     compactSession's — the ONE mechanism.
 //   - SessionContextCount / SessionPromptTokens answer 0 — the
 //     unknown encoding (the live legs cost one child attach per
 //     metadata row; 0 is "no evidence", never a guess).
@@ -435,18 +439,40 @@ func (c *SeamBridgeClient) SessionSend(ctx context.Context, sessionID, text, mod
 	return out, nil
 }
 
-// SessionCompactionCapable is the typed capability probe: pi has NO
-// manual compaction verb (pi compacts automatically at its own
-// threshold — §1.5). The compact tool refuses BEFORE its busy branch:
-// the 2026-12-07 claret-persimmon finding showed "scheduled" promising
-// a boundary compaction that this arm's typed refusal then drowned in
-// a sidecar WARN.
-func (c *SeamBridgeClient) SessionCompactionCapable() bool { return false }
+// SessionCompactionCapable is the typed capability probe: pi HAS a
+// manual compaction verb — the compact RPC command (rpc-commands.md
+// #compact, pinned v1.5.2). The parity audit's "declared divergence"
+// (#2222: "pi compacts automatically at its own threshold — §1.5")
+// mis-read the pinned surface: pi ALSO compacts on demand, and this
+// arm drives it. The call-time busy policy (never fire pi's compact
+// at a running turn — it aborts the turn) is compactSession's, the
+// ONE mechanism, not this probe's.
+func (c *SeamBridgeClient) SessionCompactionCapable() bool { return true }
 
-// SessionSummarize is the typed unsupported verdict — pi has no
-// manual compaction command; the compact tool fails loud.
+// SessionSummarize is pi's manual compaction: the compact RPC command
+// (rpc-commands.md #compact) issued against the session's child —
+// synchronous (the response envelope arrives after the summarization
+// completes), the session's CURRENT model doing the summarizing. A
+// provider/model override is REFUSED typed (never silently dropped):
+// pi's compact takes no model, and a set_model+compact dance would
+// move the WHOLE session onto the override model and keep it there —
+// a persistent side effect the caller never asked for. pi's own
+// success:false verdicts ("Already compacted", "Nothing to compact
+// (session too small)", "No model selected") surface through the
+// call()'s piCallError family.
 func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error {
-	return fmt.Errorf("pi: manual compaction is not a pi command (pi compacts automatically at its own threshold): %w", agent.ErrSeamUnsupported)
+	if providerID != "" || modelID != "" {
+		return fmt.Errorf("pi: compaction always uses the session's current model — a summarizing-model override is not a pi concept; omit model")
+	}
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	sc, err := c.t.Session(ctx, "", "", sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = call(ctx, sc, cmdCompact())
+	return err
 }
 
 // --- SeamClient: workflow executor (#2176) --------------------------------

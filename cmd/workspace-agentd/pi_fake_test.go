@@ -401,6 +401,21 @@ func piFakeRun() int {
 			// surfaces in listings (the rename round-trip's truth).
 			piFakePersistSessionInfo(sid, cmd.Name)
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
+		case "compact":
+			// Real-pi shape (rpc-commands.md #compact, pinned v1.5.2):
+			// compaction_start {reason:"manual"} + compaction_end
+			// {result} stream first, then the response envelope carries
+			// the compaction result data (summary, firstKeptEntryId,
+			// tokensBefore, estimatedTokensAfter — usage/details are
+			// optional on the wire and omitted here).
+			piFakeEmit(`{"type":"compaction_start","reason":"manual"}`)
+			piFakeEmit(`{"type":"compaction_end","result":{"summary":"fixture compaction summary","firstKeptEntryId":"m1","tokensBefore":150000,"estimatedTokensAfter":32000}}`)
+			piFakeRespond(cmd.ID, cmd.Type, map[string]any{
+				"summary":              "fixture compaction summary",
+				"firstKeptEntryId":     "m1",
+				"tokensBefore":         150000,
+				"estimatedTokensAfter": 32000,
+			}, true, "")
 		case "switch_session", "clear_queue", "abort", "set_model":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
 		default:
