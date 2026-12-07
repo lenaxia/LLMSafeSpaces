@@ -123,16 +123,16 @@ func TestInbox_InputRequested_AutoApproveDoesNotRecord(t *testing.T) {
 }
 
 func TestInbox_InputResolved_TerminalizesRecord(t *testing.T) {
-	// #2155 (superseding #1310's keep-pending pin): the harness-side
-	// resolution event terminalizes the inbox record. The keep-pending
-	// semantics let every deny-bounded ask, resolve-by-absence, and
-	// agentd-side Act answer leave a PENDING record that re-presented as
-	// whileAway zombies for the full 24h TTL — the live-reported (?)
-	// indicator on sessions with nothing pending (the D4 state-truth
-	// finding: two records surviving on every snapshot flight). The
-	// bridge event carries no answer-kind distinction, so terminalize as
-	// answered — the resolution is the harness's authoritative "this
-	// ask's lifecycle ended".
+	// #2155 (superseding #1310's keep-pending pin, wired by #2152 as
+	// its first dependency): the harness-side resolution event
+	// terminalizes the inbox record. The keep-pending semantics let
+	// every deny-bounded ask, resolve-by-absence, and agentd-side Act
+	// answer leave a PENDING record that re-presented as whileAway
+	// zombies for the full 24h TTL (the #2155 live proof: two records
+	// surviving an API-pod restart on every snapshot flight). The
+	// bridge event carries no answer-kind distinction, so terminalize
+	// as answered — the resolution event is the harness's authoritative
+	// "this ask's lifecycle ended".
 	h, in, _, _ := newInboxBackend(t)
 	(&usageBridge{h: h}).InputRequested("ws-1", inboxAbiQuestion("que_1", "ses_1"))
 
