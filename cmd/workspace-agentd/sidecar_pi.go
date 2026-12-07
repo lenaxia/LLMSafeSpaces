@@ -240,6 +240,15 @@ func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *s
 	// durable seq cursor, and per-session single-flight — the opencode
 	// leg's discipline, inherited.
 	piSeam := newPiAuthoritySeam(password, piBusy)
+	// The event pump is constructed BEFORE the authority: the
+	// admitter's bootstrap seam (the first-turn feed arm — the pump's
+	// ensureSubscribed + the emission phrase warm) must be set on the
+	// seam at authority construction; the loop itself starts below,
+	// once the authority exists to Ingest.
+	pump := newPiEventPump(getAgentAddr(), password, log)
+	piSeam.bootstrapFeed = func(ctx context.Context, sessionID string) {
+		bootstrapSessionFeed(ctx, pump, sessionID)
+	}
 	// [Am. 2a] FIRST and unconditionally: the interrupter re-points
 	// through the pi authority's actor the moment the seam exists —
 	// even a failed authority construction (nil below) must not leave
@@ -261,7 +270,7 @@ func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *s
 	// every downstream fold reads. No-attach subscriptions over the
 	// bridge (the pump's own SSE client): children exist only while
 	// turns run — the admission path's own attach feeds the hub.
-	runPiEventPump(bgCtx, bgWg, piAuthority, getAgentAddr(), password, log)
+	pump.start(bgCtx, bgWg, piAuthority)
 	return piAuthority, piSeam
 }
 

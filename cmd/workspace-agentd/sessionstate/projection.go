@@ -38,8 +38,15 @@ type SessionView struct {
 	// carry the why.
 	Busy           bool
 	BusyComponents *abiv1.BusyComponents
-	InFlightParts  []*abiv1.Part
-	PendingInputs  []*abiv1.InputRequest
+	// BusyAge is design 0064 S1's derived age: now − the LAST busy
+	// transition (markBusy re-stamps on every busy event). Derived at
+	// view time — never an accumulated local clock (I3: the retired
+	// tracker's first-mark-wins stamp resurrected multi-hour ages
+	// across evidence clears, the d8bed486 signature). Zero when not
+	// busy, whatever the history.
+	BusyAge       time.Duration
+	InFlightParts []*abiv1.Part
+	PendingInputs []*abiv1.InputRequest
 }
 
 // sessionView is the internal mutable projection record. lastBusySeq is
@@ -138,9 +145,16 @@ func (r *sessionRecord) markBusy(seq uint64) {
 
 // view returns a PRIVATE copy: views (and the snapshots built from them)
 // are serialized outside the lock — sharing projection pointers would race
-// live mutations against in-flight sends.
+// live mutations against in-flight sends. BusyAge derives HERE (the age is
+// a function of read time; a copied stamp would drift with the copy's
+// lifetime, so the view carries the already-derived duration).
 func (r *sessionRecord) view() *SessionView {
 	v := &SessionView{Status: r.status, Busy: r.busy, InFlightParts: make([]*abiv1.Part, len(r.inFly))}
+	if r.busy && !r.busySince.IsZero() {
+		if age := time.Since(r.busySince); age > 0 {
+			v.BusyAge = age
+		}
+	}
 	for i, p := range r.inFly {
 		v.InFlightParts[i] = proto.Clone(p).(*abiv1.Part)
 	}

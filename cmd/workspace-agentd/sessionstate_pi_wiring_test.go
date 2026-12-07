@@ -50,6 +50,7 @@ import (
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	abiconnect "github.com/lenaxia/llmsafespaces/pkg/abi/v1/abiconnect"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
 // piAuthorityFixture is the pi-authority twin of piSeamFixture: the
@@ -1310,4 +1311,298 @@ func TestPiReDriveAfterFailedAttemptDoesNotDuplicate(t *testing.T) {
 	}
 	require.Equal(t, 1, prompts,
 		"the FAILED→re-arm re-drive must resolve the landed entry idempotently — no second pi turn for one delivery")
+}
+
+// --- the turn-start feed bootstrap (the 2026-12-07 first-turn incident) -----
+
+// TestPiFirstTurnFoldIsComplete pins the pump's discovery race: a NEW
+// session's first prompt (pi writes the session file AT the prompt;
+// the pump discovers rows on its 2s dir scan) must not lose the turn's
+// records. The pre-fix shape (live evidence, workspace 08d4585f):
+// the authority's fold missed agent_start AND the user's
+// message_start/message_end — the frontend's chat never saw the landed
+// user message (the ordering defect) and the first busy mark never
+// crossed the ABI stream. The admission path now bootstraps the
+// session's event feed BEFORE the prompt: the folded stream must carry
+// the USER message events for the delivery's session.
+func TestPiFirstTurnFoldIsComplete(t *testing.T) {
+	// Order independence: zero the warm floor (a prior test's failed
+	// real pull stamps the shared last-pull clock; the floor would
+	// otherwise skip this test's own warm attempts).
+	oldFloor := piPhraseWarmFloor
+	piPhraseWarmFloor = 0
+	t.Cleanup(func() { piPhraseWarmFloor = oldFloor })
+	piPhraseWarmMu.Lock()
+	piPhraseWarmLast = time.Time{}
+	piPhraseWarmMu.Unlock()
+
+	authority, _, fixture, _ := piAuthorityFixture(t)
+	base := piAuthServe(t, authority, nil)
+	client := piAuthEventsClient(t, base, "pi-auth-pin-pw")
+
+	// The real-pi first-turn sequence (live capture, json.md): the
+	// user's message_start/message_end ride the stream BEFORE the
+	// assistant's — exactly the records the discovery race ate.
+	piFakeWriteFile(filepath.Join(fixture, "script"), "_default.script",
+		`{"type":"agent_start"}`+"\n"+
+			`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Hi"}],"timestamp":1796602424000}}`+"\n"+
+			`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Hi"}],"timestamp":1796602424000}}`+"\n"+
+			`{"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"pong"}]}}`+"\n"+
+			`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"pong"}]}}`+"\n"+
+			`{"type":"agent_settled"}`+"\n")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	stream, err := client.Events(ctx, connect.NewRequest(&abiv1.EventsRequest{}))
+	require.NoError(t, err, "the Events op must mount")
+	defer func() { _ = stream.Close() }()
+	require.True(t, stream.Receive(), "the snapshot frame must arrive: %v", stream.Err())
+	require.NotNil(t, stream.Msg().GetSnapshot(), "the stream opens with the snapshot")
+
+	// The first turn of a session whose file does not exist yet (the
+	// pump's discovery surface is empty — no planted rows).
+	sid := "pinfirstturn1"
+	code, state := piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-firstturn", 1)
+	require.Equal(t, 200, code, "Deliver must land")
+	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
+
+	// The folded stream must carry the user's message records — the
+	// events the chat's ordering (landed-user reconcile) and the busy
+	// mark (agent_start) ride.
+	sawUser, sawBusy := false, false
+	deadline := time.Now().Add(25 * time.Second)
+	for (!sawUser || !sawBusy) && time.Now().Before(deadline) {
+		if !stream.Receive() {
+			break
+		}
+		ev := stream.Msg().GetEvent()
+		if ev == nil || ev.GetEvent().GetSessionId() != sid {
+			continue
+		}
+		switch ev.GetEvent().GetType() {
+		case abiv1.EventType_EVENT_TYPE_MESSAGE_START, abiv1.EventType_EVENT_TYPE_MESSAGE_END:
+			if ev.GetEvent().GetMessage().GetType() == abiv1.MessageType_MESSAGE_TYPE_USER {
+				sawUser = true
+			}
+		case abiv1.EventType_EVENT_TYPE_SESSION_STATUS:
+			if ev.GetEvent().GetStatus() == abiv1.SessionStatus_SESSION_STATUS_BUSY {
+				sawBusy = true
+			}
+		}
+	}
+	require.True(t, sawUser,
+		"the first turn's USER message records must reach the authority's fold (the discovery race ate them pre-fix — the chat never saw the landed user message)")
+	require.True(t, sawBusy,
+		"the first turn's busy mark must reach the authority's fold (the discovery race ate agent_start pre-fix)")
+}
+
+// TestPiFirstTurnFramesArePhraseKeyed pins the bootstrap's PHRASE leg:
+// the emission translator resolves the session's phrase from the local
+// short-id replica, which the async warm worker fills ~1s after the
+// FIRST FOLD — a race the first turn's frames lose (live evidence,
+// workspace 08d4585f: seq 92/93 left harness-keyed, the chat dropped
+// them as another session's noise). The admitter's pre-prompt warm
+// fills the replica BEFORE the prompt, so every frame of the turn is
+// phrase-keyed (wire session_id = the phrase, internal_session_id =
+// the harness id — the #1817/#1821 piece-1 id space the frontend fold
+// joins on). Pre-fix: no pull runs at all and the frames leave
+// harness-keyed — both assertions red.
+func TestPiFirstTurnFramesArePhraseKeyed(t *testing.T) {
+	// Order independence: zero the warm floor (a prior test's warm —
+	// failed real pull or fixture — stamps the shared last-pull clock
+	// and would skip THIS test's fake pull).
+	oldFloor := piPhraseWarmFloor
+	piPhraseWarmFloor = 0
+	t.Cleanup(func() { piPhraseWarmFloor = oldFloor })
+	piPhraseWarmMu.Lock()
+	piPhraseWarmLast = time.Time{}
+	piPhraseWarmMu.Unlock()
+
+	authority, _, fixture, _ := piAuthorityFixture(t)
+	base := piAuthServe(t, authority, nil)
+	client := piAuthEventsClient(t, base, "pi-auth-pin-pw")
+
+	piFakeWriteFile(filepath.Join(fixture, "script"), "_default.script",
+		`{"type":"agent_start"}`+"\n"+
+			`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Hi"}]}}`+"\n"+
+			`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Hi"}]}}`+"\n"+
+			`{"type":"agent_settled"}`+"\n")
+
+	// The registry pull seam: the pin's fake answers the warm by
+	// populating the replica (the API's registry role in production).
+	// Run-unique ids (count>1 / suite order independence): a fixed id
+	// would already sit in the SHARED replica after the first run and
+	// the warm would skip — the pull would never fire.
+	sid := fmt.Sprintf("pinphrase%d", time.Now().UnixNano())
+	phrase := fmt.Sprintf("shiny-phrase-pin-%d", time.Now().UnixNano())
+	pulled := make(chan string, 1)
+	oldPull := piPullSessionShortIDs
+	piPullSessionShortIDs = func(ctx context.Context) bool {
+		currentSessionShortIDs().put(phrase, sid)
+		select {
+		case pulled <- sid:
+		default:
+		}
+		return true
+	}
+	t.Cleanup(func() { piPullSessionShortIDs = oldPull })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	stream, err := client.Events(ctx, connect.NewRequest(&abiv1.EventsRequest{}))
+	require.NoError(t, err, "the Events op must mount")
+	defer func() { _ = stream.Close() }()
+	require.True(t, stream.Receive(), "the snapshot frame must arrive: %v", stream.Err())
+	require.NotNil(t, stream.Msg().GetSnapshot(), "the stream opens with the snapshot")
+
+	code, state := piAuthDeliver(t, base, "pi-auth-pin-pw", sid, "entry-phrasekey", 1)
+	require.Equal(t, 200, code, "Deliver must land")
+	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
+
+	// The warm leg ran (the pull fired for the session's turn).
+	select {
+	case <-pulled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the admitter's pre-prompt warm must invoke the registry pull (the phrase leg)")
+	}
+
+	// EVERY event frame for the session is phrase-keyed from the first
+	// (the chat's join contract; the harness id rides additively). The
+	// turn's settle ends the frame set — the loop exits there.
+	frames, harnessKeyed := 0, ""
+	deadline := time.Now().Add(20 * time.Second)
+	settled := false
+	for !settled && time.Now().Before(deadline) {
+		if !stream.Receive() {
+			break
+		}
+		ev := stream.Msg().GetEvent()
+		if ev == nil {
+			continue
+		}
+		// Match the session in EITHER id space: the phrase-keyed frame
+		// carries internal_session_id=sid; a harness-keyed frame (the
+		// defect) carries session_id=sid and NO internal — excluding it
+		// here would exclude the failure mode the pin exists to catch.
+		if ev.GetEvent().GetSessionId() != sid && ev.GetEvent().GetInternalSessionId() != sid {
+			continue
+		}
+		frames++
+		if ev.GetEvent().GetSessionId() != phrase && harnessKeyed == "" {
+			harnessKeyed = ev.GetEvent().GetSessionId()
+		}
+		if ev.GetEvent().GetType() == abiv1.EventType_EVENT_TYPE_SESSION_STATUS &&
+			ev.GetEvent().GetStatus() == abiv1.SessionStatus_SESSION_STATUS_IDLE {
+			settled = true
+		}
+	}
+	require.Greater(t, frames, 0, "the turn's frames must cross the Events op")
+	require.Empty(t, harnessKeyed,
+		"no frame of the turn may leave harness-keyed (sessionId=%q — the chat drops those as another session's noise); want the phrase on every frame", harnessKeyed)
+}
+
+// TestPiSidecarWiringInstallsFeedBootstrap is the bootstrap's mutation
+// anchor: the production wiring must install the seam's feed
+// bootstrap (delete the assignment and the first-turn pins above lose
+// their arm — the admitter silently reverts to the discovery race).
+func TestPiSidecarWiringInstallsFeedBootstrap(t *testing.T) {
+	_, seam, _, _ := piAuthorityFixture(t)
+	require.NotNil(t, seam.bootstrapFeed,
+		"wirePiSidecarAuthority must install the seam's feed bootstrap (the admitter's pre-prompt arm)")
+}
+
+// TestPiEventPumpEnsureSubscribed_Contract pins the ensure leg's unit
+// contract: an invalid id is refused without touching the pump, and an
+// ensure against a serving bridge arms the subscription (live) so the
+// second call is a cheap confirmation.
+func TestPiEventPumpEnsureSubscribed_Contract(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(": subscribed\n\n"))
+			// SSE flush: without it the response headers sit in the
+			// server's bufio and the pump's Do never returns (the real
+			// bridge flushes per record).
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(30 * time.Second):
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"sessions":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	// A real authority for start's binding (its Ingest receives nothing
+	// — the fake bridge emits no records); the pump under test points
+	// at THIS test's bridge, not the fixture's.
+	authority, _, _, _ := piAuthorityFixture(t)
+	pump := newPiEventPump(srv.URL, "pw", zap.NewNop())
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	pump.start(ctx, &wg, authority)
+
+	// Invalid ids (charset / empty) are refused, never subscribed.
+	for _, bad := range []string{"", "../etc", "sid.with.dots", "s " + strings.Repeat("x", 200)} {
+		if pump.ensureSubscribed(ctx, bad) {
+			t.Fatalf("ensureSubscribed must refuse an invalid session id %q", bad)
+		}
+	}
+
+	// A valid id arms the feed: ensure returns true, the state reports
+	// live, and the second ensure is the cheap confirmation.
+	if !pump.ensureSubscribed(ctx, "pinensure1") {
+		t.Fatal("ensureSubscribed must arm a serving bridge's subscription")
+	}
+	if !pump.state.live("pinensure1") {
+		t.Fatal("the armed subscription must report live")
+	}
+	if !pump.ensureSubscribed(ctx, "pinensure1") {
+		t.Fatal("an already-live session's ensure is a cheap confirmation")
+	}
+	cancel()
+	wg.Wait()
+}
+
+// TestPiStatusz_ServesPollerSnapshot pins the statusz end of the
+// missing-id chain: the poller's store (fed by the now-protocol-clean
+// harness_status round trip) renders through buildPiStatuszHandler
+// with sessions_ok:true and the snapshot's sessions/busy ages — the
+// body the API's busy-snapshot flights decode authoritatively
+// (sessions_ok:false is the "keep your state" answer that latched
+// busy forever pre-fix).
+func TestPiStatusz_ServesPollerSnapshot(t *testing.T) {
+	store := &harnessStatusStore{}
+	store.store(harnessStatusSnapshot{
+		Sessions: []agentd.SessionInfo{
+			{ID: "s1", Status: "busy"},
+			{ID: "s2", Status: "idle"},
+		},
+		SessionsActive:    1,
+		OldestBusySeconds: 42,
+		BusyAges:          map[string]int{"s1": 42},
+		AgentVersion:      "1.5.2",
+	})
+	deps := serverDeps{harnessStatus: store, healthCache: newHealthzCache(), startedAt: time.Now()}
+	h := buildPiStatuszHandler(deps, nil, nil)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/statusz", nil)
+	h(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp agentd.StatuszResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.NotNil(t, resp.SessionsOK, "sessions_ok must be present (the API's authoritative-signal gate)")
+	require.True(t, *resp.SessionsOK, "a stored poll snapshot is authoritative session truth")
+	require.Len(t, resp.Sessions, 2)
+	require.Equal(t, "busy", resp.Sessions[0].Status)
+	require.EqualValues(t, 42, resp.OldestBusySeconds)
+	require.Equal(t, "1.5.2", resp.AgentVersion)
+	require.Equal(t, "pi", resp.AgentType)
 }

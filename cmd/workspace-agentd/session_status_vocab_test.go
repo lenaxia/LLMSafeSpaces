@@ -230,11 +230,11 @@ func d9PresenceRowAnswer(t *testing.T, status string) sessionstate.PresenceState
 	}))
 	t.Cleanup(srv.Close)
 	sink := &platformPresenceSink{
-		client:      opencode.NewLoopbackClient(srv.URL, ""),
-		saToken:     "d9-token",
-		workspaceID: "ws-d9",
-		instance:    "d9",
-		harness:     "pi",
+		client:       opencode.NewLoopbackClient(srv.URL, ""),
+		resolveToken: func() (string, error) { return "d9-token", nil },
+		workspaceID:  "ws-d9",
+		instance:     "d9",
+		harness:      "pi",
 	}
 	poller := &harnessStatusPoller{store: &harnessStatusStore{}}
 	poller.store.store(harnessStatusSnapshot{
