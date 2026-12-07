@@ -81,7 +81,7 @@ stalled" — controller log, every ~10s). The busy set:
 1. **The live claimant's turn** (this story's current worker — genuine busy,
    zero-cut protected by design).
 2. **`open-granary-dines` — the story's FIRST claimant, stuck busy since
-   02:22:46Z** (3h45m, no progress): the session that declared the original
+   02:22:46Z** (3h48m14s, no progress): the session that declared the original
    forceRoll ask via the blocking question tool — the ask that "never reached
    the owner and lapsed the claim" (recorded above in the method record). Its
    claim lapsed at ~03:20Z, the ask was superseded by the board user-wait
