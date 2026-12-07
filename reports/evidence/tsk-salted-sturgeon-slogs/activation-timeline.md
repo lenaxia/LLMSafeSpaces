@@ -44,11 +44,22 @@ The activation method decision and its execution record, per the re-soak plan's
 |---|---|---|---|---|---|
 | 60cd2e11-…f98b (warm-dune-7) | pod recreation (new pod `-357939e7`) | 04:12:45Z | **04:13:13Z** (pod Running) | `6bce0bde…` (build 04:12:52Z) | idle — rolled in the first reconcile pass; `AgentdVerified`, Phase Active |
 | 08d4585f-…4dba (bold-ridge-91) | **in-place overlay swap** (the #1724/#1746 lazy-delivery path — no pod recreation; supervisor restart, Restart Count 3) | 04:12:5xZ | **04:12:52Z** (agentd build time) | `6bce0bde…` | pi harness; `AgentdVersionStale=False` (version comparable now: build stamped) |
-| 3f9f54e2-…38d3 | **DEFERRING** — drain-aware | 04:12:45Z | pending | (old) | "1 busy session(s), polling until idle or stalled" — a live worker turn; the drain polls ~10s; rolls at the turn boundary |
-| 7eaa3f1b-…625a (the soak worker's own) | **DEFERRING** — drain-aware | 04:12:46Z | pending | (old) | "2 busy session(s)" — this story's live turn(s); rolls LAST by design (between turns — the zero-cut guarantee demonstrated on the soak worker itself) |
+| 3f9f54e2-…38d3 | pod recreation (new IP 10.69.2.144) | 04:12:45Z (deferred) | **~04:25Z — IN-WINDOW** | `6bce0bde…` (post-roll) | "1 busy session(s)" deferral cleared at its worker's turn-end (~04:24) — the drain proceeded, the pod rolled with zero cuts; the turn-end's event due-marks rode the pre-restart counters (lost to the 05:02:54 restart) |
+| 7eaa3f1b-…625a (the soak worker's own) | **DEFERRING** — drain-aware | 04:12:46Z | pending | (old) | this workspace hosts the fleet's busiest session set (the platform's many worker sessions) — the drain waits for an all-idle boundary ("until idle or stalled"); the zero-cut guarantee demonstrated on the soak worker itself; the roll lands at the next boundary and is recorded here when it does |
 
 Suspended workspaces (16): no pods to roll — the drift applies at their next
-natural resume (fresh pod = the .28 agentd by construction).
+natural resume (fresh pod = the current agentd by construction).
+
+## The window's close (the boundary events)
+
+| When (UTC) | Event |
+|---|---|
+| 04:22:01Z | **WINDOW START** (`snapshots/window-start.txt`) |
+| ~04:24Z | 3f9f54e2's worker turn ends (the drain's deferral clears) → its in-window roll (~04:25Z); the event due-marks fire on the pre-restart pods |
+| 05:00:52Z / 05:02:32Z | **The uncoordinated chart churn**: Flux rolls main's new chart revision (v690 `0.12.27+c6975f1b52ba` from the .29-prep PRs, then v691 back to the `da5a3e220111` chart with the identical config) — BOTH api pods restart at **05:02:54Z** (new IPs 10.69.8.106 / 10.69.2.233). The pre-restart window segment (04:22:01→05:02:54, the active 40m53s) is unrecoverable from the counters (the successor pods start at zero; the monitoring namespace is unreachable from workspace pods) |
+| 05:19:52Z | **THE WINDOW CLOSES**: the v0.44.29 ops bump merge (ops PR #2953 — the pi stuck-busy + first-turn ordering fixes; tag c6975f1b5, release run 47748760656) |
+| 05:21:53Z | **WINDOW-END SNAPSHOT** (`snapshots/window-end.txt` — the successor pods, all-zero counters: the fleet's only claimed rows were this story's frozen wait and 3f9f54e2's next busy turn; the review's three gates render over this reset window with the r2 caveat, loudly) |
+| ~05:30Z (pending) | v692 deploys the .29 images — the controller restarts on .29, the .29 agentd digest arms a NEW drift, and with the Rolling key still live the fleet begins the **second roll event** (drain-aware, zero cuts — the timing-race consequence of the revert not landing before the deploy; the fleet converges uniformly on the .29 agentd, which carries the pi stuck-busy fix). The Rolling key's REVERT (the once-only discipline) lands when the second roll converges — the revert PR documents the merge condition |
 
 ## The pre-window counter context (recorded, not window deltas)
 
@@ -89,12 +100,12 @@ natural resume (fresh pod = the .28 agentd by construction).
 
 - **START: 2026-12-07T04:22:01Z** (`snapshots/window-start.txt`, both api
   pods, 16 board_ counter lines).
-- **END: one release cycle** — the v0.44.29 release train is already on
-  main (the race-flake fix PR #2210 + the prep PR #2211): the .29 ops bump
-  is the natural boundary (the first soak's window closed at its next
-  release's deploy), or the orchestrator's deliberate early close (recorded
-  if used). The window-end snapshot lands at the boundary — BEFORE any .29
-  api-pod restart (the r2 reset-clamp caveat stays a last resort, never the
-  verdict's basis).
-- The review: `scripts/soak-review.sh review window-start window-end` with
-  `SOAK_EVID_DIR=reports/evidence/tsk-salted-sturgeon-slogs`.
+- **END: 2026-12-07T05:19:52Z** (the v0.44.29 ops bump merge — one release
+  cycle; the window-end snapshot at 05:21:53Z is the closest recoverable
+  state). The review renders over the reset window (the mid-window api
+  restart at 05:02:54Z is recorded above): `soak-review.md`.
+- The verdict: M2's substance verified (the fix's class live-proven — this
+  story's declared wait survived the whole window + the restart + the
+  boundary), M1/M3 vacuous on counters (the restart ate the active segment;
+  the post-restart fleet's claimed rows were frozen/busy) — the
+  re-decision: `v1-retirement-decision.md`.
