@@ -36,7 +36,11 @@
 
 set -euo pipefail
 
-EVID_DIR="reports/evidence/tsk-pristine-mosaic-puzzles"
+# SOAK_EVID_DIR: the evidence dir this run's snapshots land in (the
+# #2203 re-soak runs with reports/evidence/tsk-salted-sturgeon-slogs;
+# the default stays the lane-4 first soak's dir — the recorded history
+# is never overwritten, only read).
+EVID_DIR="${SOAK_EVID_DIR:-reports/evidence/tsk-pristine-mosaic-puzzles}"
 SNAP_DIR="$EVID_DIR/snapshots"
 mkdir -p "$SNAP_DIR"
 
