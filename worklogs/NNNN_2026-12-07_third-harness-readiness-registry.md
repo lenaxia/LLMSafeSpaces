@@ -144,3 +144,30 @@ The AI reviewer (senior-frontier-kicks) returned 6 findings; all fixed:
 The walkthrough's touch list was corrected (the seam client, the
 zombie sweep gate, the healthz warn path, and the interchange view
 are registration points; the PR body now says so).
+
+## §6 Review round 2 (CHANGES_REQUESTED -> addressed)
+
+One finding (test-integrity), self-inflicted at r1's last step, plus
+the CI Lint job's two gosec findings on the new file:
+
+1. The r1-finding-5 pin `TestSyncHarnessEnums_ToleratesMissingMirror`
+   asserted a malformed literal: `+"]")` (string value `]`) where the
+   sibling assertion at line 253 carries `+"\"]")` (value `"]"`), so
+   the needle `enum: ["opencode", "pi]` — missing the closing quote —
+   cannot occur in any synced chart: born-red, `pkg/repolint` red at
+   the r1 head, and the r1-finding-5 fix went unpinned. The one-
+   character literal is restored; the pin is green now (full
+   `pkg/repolint` suite re-run locally).
+2. CI Lint (gosec G703, taint analysis) flagged the two rewrite
+   helpers' `os.WriteFile` calls (`harness_enum_drift.go:413/:462`):
+   the `path` parameter carries taint from `SyncHarnessEnums(root)`.
+   The root is the repolint CLI's own root — the `-repo` flag / CWD
+   auto-detect (cmd/repolint/main.go:60-71), the same operator-
+   supplied working tree every repolint check reads — and each helper
+   writes back the very file it read from that root. Suppressed with
+   the repo's established function-level `//nolint:gosec // G703
+   (taint via path)` convention (spawn_files_apply.go:208,
+   redact_wrapper.go:49).
+
+Verification at this head: `gofmt`/`goimports` clean, `go vet` clean,
+`go build ./...` clean, `go test ./pkg/repolint/ -count=1` green.

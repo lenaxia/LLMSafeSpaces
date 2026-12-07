@@ -383,10 +383,12 @@ func SyncHarnessEnums(root string) error {
 }
 
 // rewriteMarkerLine swaps the harness marker line's enum values in
-// place. When no candidate marker exists it fails loudly — inserting
-// a comment line blind (without knowing the field position) is not a
+// place. When no candidate marker exists it fails loudly — inserting a
+// comment line blind (without knowing the field position) is not a
 // fix repolint can do safely; the operator adds the marker once by
 // hand.
+//
+//nolint:gosec // G703 (taint via path): path is not user input — every caller passes the repolint root (the -repo flag / CWD auto-detect in cmd/repolint/main.go, the same operator-supplied tree every repolint check reads) joined with a package-constant relative file. The rewrite writes back the very file it read from that root. Function-level directive: the pinned gosec taint release attributes the finding inconsistently across lines.
 func rewriteMarkerLine(path, want string) error {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -422,6 +424,8 @@ var harnessEnumLineRe = regexp.MustCompile(`^(\s*enum:\s*)\[.*\]\s*$`)
 // disambiguates the schema's harness property from any other
 // `harness:` key); the rewrite swaps only that line's bracket list,
 // preserving every other byte of the file.
+//
+//nolint:gosec // G703 (taint via path): path is not user input — every caller passes the repolint root (the -repo flag / CWD auto-detect in cmd/repolint/main.go, the same operator-supplied tree every repolint check reads) joined with a package-constant relative file; the absent-flux-mirror case skips by design. The rewrite writes back the very file it read from that root. Function-level directive: the pinned gosec taint release attributes the finding inconsistently across lines.
 func rewriteCRDEnumLine(path string, names []string) error {
 	src, err := os.ReadFile(path)
 	if err != nil {

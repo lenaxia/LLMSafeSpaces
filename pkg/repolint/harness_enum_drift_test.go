@@ -306,7 +306,7 @@ func TestSyncHarnessEnums_ToleratesMissingMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(chartRaw), "enum: [\""+strings.Join(names, "\", \"")+"]") {
+	if !strings.Contains(string(chartRaw), "enum: [\""+strings.Join(names, "\", \"")+"\"]") {
 		t.Fatalf("chart enum not regenerated:\n%s", chartRaw)
 	}
 	// The mirror stays absent (the flux step's job).
