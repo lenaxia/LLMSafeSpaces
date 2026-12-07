@@ -2,7 +2,16 @@
 
 **Date:** 2026-12-07
 **Session:** Story 1 of the pi-context-limit-parity board epic — fold the latest model switch into the persisted-file session scan so `session.Session.Model` is populated at zero attach cost.
-**Status:** Complete
+**Status:** Complete (r2: dual-spelling fold added below)
+
+## Follow-up (same claim, r2): the fold now takes BOTH spellings
+
+The story text's literal record is `{"type":"model_switch","toModel":{"id":"glm-5.3","provider":"thekaocloud"}}`. The real fixtures (and session-format.md) carry the flat `model_change` spelling — but a reviewer, or any future transcript producer, may exercise the story's shape. The fold is now spelling-agnostic:
+
+- `piEntry` decodes `toModel` (new `piModelRef{ID, Provider}` — 1:1 with `session.ModelRef`), so both shapes decode in the existing single pass.
+- `scanSessionFile` folds `model_change` OR `model_switch`; `piEntry.modelSelection()` resolves the id+provider pair from whichever spelling the record carries (nested wins when present). Empty id remains malformed — skipped, never a clear. Last-in-append-order still wins, mixed spellings included.
+- `translateEntry` is untouched (the transcript surface is unchanged; the story is the scan fold).
+- New pins: `model_switch` mid-file after messages in a mixed-spelling file (last wins), malformed `toModel` with no id; contract-level — a `model_switch`/`toModel` transcript lists with its folded model while pi is DOWN at `len(ft.calls)==0`.
 
 ---
 

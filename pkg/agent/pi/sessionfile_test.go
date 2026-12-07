@@ -76,17 +76,26 @@ func TestScanSessionFile_RecordedArtifact(t *testing.T) {
 
 func TestScanSessionFile_ModelFold(t *testing.T) {
 	// The model fold pins (the context-limit parity story): the
-	// latest model_change entry wins, a switch mid-file (after
-	// messages, the common shape — pi emits one at run start and one
-	// per /model) folds the same as any other, and a transcript with
-	// no switch leaves Model nil (an absent model must stay absent,
-	// never guessed from assistant attribution).
+	// latest switch entry wins, a switch mid-file (after messages, the
+	// common shape — pi emits one at run start and one per /model)
+	// folds the same as any other, and a transcript with no switch
+	// leaves Model nil (an absent model must stay absent, never
+	// guessed from assistant attribution). Both spellings of the
+	// switch record are pinned: pi's flat model_change (the on-disk
+	// shape, every real fixture) and the platform contract's
+	// model_switch nesting the pair in a toModel object.
 	header := `{"type":"session","version":3,"id":"s","timestamp":"2026-11-13T10:00:00.000Z","cwd":"/w"}` + "\n"
 	msg := func(id, ts string) string {
 		return `{"type":"message","id":"` + id + `","parentId":null,"timestamp":"` + ts + `","message":{"role":"user","content":"hello","timestamp":100}}` + "\n"
 	}
 	switchTo := func(id, ts, provider, model string) string {
 		return `{"type":"model_change","id":"` + id + `","parentId":null,"timestamp":"` + ts + `","provider":"` + provider + `","modelId":"` + model + `"}` + "\n"
+	}
+	// The platform contract's model_switch spelling: the SAME record
+	// with the id+provider pair nested in a toModel object (the
+	// story's literal example shape — glm-5.3/thekaocloud).
+	switchNested := func(id, ts, provider, model string) string {
+		return `{"type":"model_switch","id":"` + id + `","parentId":null,"timestamp":"` + ts + `","toModel":{"id":"` + model + `","provider":"` + provider + `"}}` + "\n"
 	}
 
 	// A single switch (top-of-file, the run-start shape) folds its
@@ -156,6 +165,36 @@ func TestScanSessionFile_ModelFold(t *testing.T) {
 	}
 	if sum.Model == nil || sum.Model.ID != "glm-5.3" || sum.Model.Provider != "thekaocloud" {
 		t.Fatalf("empty-modelId switch must not disturb the fold: %+v", sum.Model)
+	}
+
+	// A model_switch (toModel) mid-file AFTER messages — the story's
+	// literal record — folds its nested id+provider pair, and as the
+	// LAST switch in a mixed-spelling file it wins over the earlier
+	// flat model_change (append order is the only order).
+	nested := header +
+		switchTo("m1", "2026-11-13T10:00:01.000Z", "opencode-relay", "big-pickle") +
+		msg("u1", "2026-11-13T10:00:02.000Z") +
+		switchNested("m2", "2026-11-13T10:00:03.000Z", "thekaocloud", "glm-5.3") +
+		msg("u2", "2026-11-13T10:00:04.000Z")
+	sum, err = scanSessionFile(strings.NewReader(nested))
+	if err != nil {
+		t.Fatalf("scan nested: %v", err)
+	}
+	if sum.Model == nil || sum.Model.ID != "glm-5.3" || sum.Model.Provider != "thekaocloud" {
+		t.Fatalf("model_switch (toModel) mid-file fold: %+v", sum.Model)
+	}
+
+	// A malformed model_switch (toModel with no id) is skipped like a
+	// flat one with no modelId: never a selection, never a clear.
+	orphan := header +
+		switchNested("m1", "2026-11-13T10:00:01.000Z", "thekaocloud", "glm-5.3") +
+		`{"type":"model_switch","id":"m2","parentId":null,"timestamp":"2026-11-13T10:00:05.000Z","toModel":{"provider":"orphan"}}` + "\n"
+	sum, err = scanSessionFile(strings.NewReader(orphan))
+	if err != nil {
+		t.Fatalf("scan orphan toModel: %v", err)
+	}
+	if sum.Model == nil || sum.Model.ID != "glm-5.3" || sum.Model.Provider != "thekaocloud" {
+		t.Fatalf("empty toModel.id must not disturb the fold: %+v", sum.Model)
 	}
 }
 

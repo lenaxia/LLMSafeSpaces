@@ -39,9 +39,13 @@ type piEntry struct {
 	// message entries.
 	Message *piAgentMessage `json:"message,omitempty"`
 
-	// model_change entries.
-	Provider string `json:"provider,omitempty"`
-	ModelID  string `json:"modelId,omitempty"`
+	// model_change entries — pi persists the switch flat (provider+
+	// modelId, session-format.md §ModelChangeEntry); the platform
+	// contract spells the same record model_switch and nests the pair
+	// in a toModel object, so piEntry decodes both shapes.
+	Provider string      `json:"provider,omitempty"`
+	ModelID  string      `json:"modelId,omitempty"`
+	ToModel  *piModelRef `json:"toModel,omitempty"`
 
 	// thinking_level_change entries.
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
@@ -61,6 +65,14 @@ type piEntry struct {
 	// session_info entries (and session_info_changed events carry the
 	// same field at the envelope top level).
 	Name *string `json:"name,omitempty"`
+}
+
+// piModelRef is the id+provider pair a model_switch record nests in
+// its toModel object — the platform contract's shape of the selection
+// pi persists flat on disk (session.ModelRef mirrors it 1:1).
+type piModelRef struct {
+	ID       string `json:"id,omitempty"`
+	Provider string `json:"provider,omitempty"`
 }
 
 // ts parses the entry's ISO-8601 timestamp (millisecond precision).

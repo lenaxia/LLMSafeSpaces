@@ -48,13 +48,15 @@ type sessionFileSummary struct {
 	// Title is the latest session_info name, else the first user
 	// message text (truncated), else "".
 	Title string
-	// Model is the latest model_change entry's selection — "the
-	// latest entry is the selected model" (session-format.md). The
-	// platform vocabulary calls the same record a model_switch; the
-	// file spells it flat (provider+modelId fields, no toModel
-	// object — piEntry models both). nil when the transcript never
-	// switched; the id+provider pair is what the context-limit
-	// rendering resolves against the catalog (Story 2).
+	// Model is the latest model-switch entry's selection — "the
+	// latest entry is the selected model" (session-format.md). pi
+	// persists the record as model_change with the pair FLAT (provider+
+	// modelId — the shape every /workspace/pi-sessions fixture carries);
+	// the platform contract calls the same record model_switch and
+	// nests the pair in a toModel object — the scan folds either
+	// spelling, whichever the transcript carries. nil when the
+	// transcript never switched; the id+provider pair is what the
+	// context-limit rendering resolves against the catalog (Story 2).
 	Model *session.ModelRef
 	// LeafID is the last entry id in append order ("" for an empty
 	// file).
@@ -96,15 +98,19 @@ func scanSessionFile(r io.Reader) (*sessionFileSummary, error) {
 						}
 						// The model fold rides the same pass, the same way
 						// Title does: the file is append-only, so a later
-						// model_change overwrites — the LAST switch wins
+						// switch overwrites — the LAST switch wins
 						// by construction (pi's own replay rule,
 						// virtual-models.md: "resuming a session restores
 						// the virtual selection from its latest
-						// model_change entry"). A model_change with no
-						// modelId is malformed, not a selection — it does
-						// not clear the fold.
-						if e.Type == "model_change" && e.ModelID != "" {
-							sum.Model = &session.ModelRef{ID: e.ModelID, Provider: e.Provider}
+						// model_change entry"). Both spellings of the switch
+						// record fold — pi's flat model_change and the
+						// platform contract's model_switch (toModel object)
+						// — and a switch carrying no model id is malformed,
+						// not a selection: it does not clear the fold.
+						if e.Type == "model_change" || e.Type == "model_switch" {
+							if id, prov := e.modelSelection(); id != "" {
+								sum.Model = &session.ModelRef{ID: id, Provider: prov}
+							}
 						}
 					}
 				}
@@ -119,6 +125,19 @@ func scanSessionFile(r io.Reader) (*sessionFileSummary, error) {
 			return sum, err
 		}
 	}
+}
+
+// modelSelection resolves a switch record's id+provider pair from
+// either spelling of the record: pi's on-disk model_change carries
+// the pair flat (provider+modelId — session-format.md
+// §ModelChangeEntry, the shape every real fixture carries); the
+// platform contract's model_switch nests it in a toModel object.
+// An empty id is malformed, not a selection — callers skip it.
+func (e piEntry) modelSelection() (id, provider string) {
+	if e.ToModel != nil && e.ToModel.ID != "" {
+		return e.ToModel.ID, e.ToModel.Provider
+	}
+	return e.ModelID, e.Provider
 }
 
 // readJSONLLine reads one LF-terminated record, stripping an optional

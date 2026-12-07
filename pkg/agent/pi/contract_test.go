@@ -174,6 +174,18 @@ func TestContract_ListSessions_ModelFromScan_NoAttach(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ft.dir, name), []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A session carrying the platform contract's model_switch spelling
+	// (toModel object, mid-file after a message — the story's literal
+	// record): its row must fold the nested pair the same zero-attach
+	// way.
+	nestedID := "cccc0002-cccc-dddd-eeee-ffff00001113"
+	nested := fmt.Sprintf("2026-11-13T12-05-00-000Z_%s.jsonl", nestedID)
+	nestedRaw := `{"type":"session","version":3,"id":"` + nestedID + `","timestamp":"2026-11-13T12:05:00.000Z","cwd":"/workspace"}` + "\n" +
+		`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-13T12:05:01.000Z","message":{"role":"user","content":"switch please","timestamp":100}}` + "\n" +
+		`{"type":"model_switch","id":"m1","parentId":"u1","timestamp":"2026-11-13T12:05:02.000Z","toModel":{"id":"glm-5.3","provider":"thekaocloud"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(ft.dir, nested), []byte(nestedRaw), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ft.setDown()
 	out, err := a.ListSessions(context.Background(), fUserID, fWorkspaceID)
 	if err != nil {
@@ -188,6 +200,9 @@ func TestContract_ListSessions_ModelFromScan_NoAttach(t *testing.T) {
 	}
 	if s, ok := byID[fixtureSessionID]; !ok || s.Model == nil || s.Model.ID != "fixture-model" || s.Model.Provider != "fixture" {
 		t.Fatalf("switched session must list the folded model: %+v", s.Model)
+	}
+	if s, ok := byID[nestedID]; !ok || s.Model == nil || s.Model.ID != "glm-5.3" || s.Model.Provider != "thekaocloud" {
+		t.Fatalf("model_switch (toModel) session must list the folded model: %+v", s.Model)
 	}
 	// Zero commands issued: the model cost no child attach, no new
 	// RPC (the seamclient usage posture's whole point — model parity
