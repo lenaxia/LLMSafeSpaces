@@ -814,6 +814,11 @@ func warmEmissionPhrase(ctx context.Context, sessionID string) {
 	if due {
 		piPhraseWarmLast = time.Now()
 	}
+	// The pull fn is read under the same mutex: tests swap it (the
+	// injectability seam) while the ledger's admission goroutine may
+	// still be inside this call — an unsynchronized read/write pair
+	// there is a data race the CI detector catches.
+	pull := piPullSessionShortIDs
 	piPhraseWarmMu.Unlock()
 	if !due {
 		return
@@ -823,7 +828,7 @@ func warmEmissionPhrase(ctx context.Context, sessionID string) {
 	// The pull merges the registry into the replica (upsert); a failure
 	// returns false — the async warm worker keeps retrying on its own
 	// cadence.
-	_ = piPullSessionShortIDs(warmCtx)
+	_ = pull(warmCtx)
 }
 
 // piEventPump feeds the authority's Ingest from the bridge's
