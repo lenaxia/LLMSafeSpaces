@@ -59,15 +59,24 @@ type HarnessEnumReport struct {
 	// MarkerMissing is true when no marker line exists at all.
 	MarkerMissing bool
 	// CRD is the enum each CRD yaml copy declares, keyed by path
-	// ("" value = enum missing at that site).
+	// ("" value = enum missing at that site) — the FIRST version
+	// carrying the harness property (the report's display value).
 	CRD map[string][]string
 	// CRDMissing lists CRD files with no harness enum at all.
 	CRDMissing []string
+	// CRDVersionDrift lists per-version enum drift the versions[0]
+	// read would have missed: one "file@version" entry per CRD
+	// VERSION whose harness enum does not match the registry (or
+	// whose harness property carries no enum). kube-apiserver
+	// validates each served version against ITS schema, so a stale
+	// enum on any served version is drift even when the first one
+	// matches (#2222 review finding 3).
+	CRDVersionDrift []string
 }
 
 // OK reports whether every enum site matches the registry exactly.
 func (r HarnessEnumReport) OK() bool {
-	if r.MarkerMissing || len(r.CRDMissing) > 0 {
+	if r.MarkerMissing || len(r.CRDMissing) > 0 || len(r.CRDVersionDrift) > 0 {
 		return false
 	}
 	if !stringSlicesEqual(r.Registry, r.Marker) {
@@ -106,6 +115,9 @@ func (r HarnessEnumReport) String() string {
 			fmt.Fprintf(&b, "  - %s: harness enum [%s] != registry\n", p, strings.Join(r.CRD[p], ";"))
 		}
 	}
+	for _, d := range r.CRDVersionDrift {
+		fmt.Fprintf(&b, "  - %s\n", d)
+	}
 	fmt.Fprintf(&b, "  The harness vocabulary moved to pkg/agent's registry; every enum site\n"+
 		"    derives from it:\n"+
 		"    make sync-harness-enum   (or: repolint -fix-harness-enum)\n"+
@@ -132,17 +144,33 @@ func HarnessEnumDriftCheck(root string) (HarnessEnumReport, error) {
 	rep.MarkerMissing = missing
 
 	for _, f := range []string{harnessChartCRD, harnessMirrorCRD} {
-		enum, err := readCRDHarnessEnum(filepath.Join(root, f))
+		perVersion, err := readCRDHarnessEnums(filepath.Join(root, f))
 		if err != nil {
 			return rep, fmt.Errorf("read %s: %w", f, err)
 		}
-		if enum == nil {
+		if len(perVersion) == 0 {
 			rep.CRDMissing = append(rep.CRDMissing, f)
 			continue
 		}
-		rep.CRD[f] = enum
+		first := true
+		for _, v := range perVersion {
+			if first {
+				rep.CRD[f] = v.Enum
+				first = false
+			}
+			if v.Enum == nil {
+				rep.CRDVersionDrift = append(rep.CRDVersionDrift,
+					fmt.Sprintf("%s@%s: harness property carries no enum", f, v.Version))
+				continue
+			}
+			if !stringSlicesEqual(v.Enum, rep.Registry) {
+				rep.CRDVersionDrift = append(rep.CRDVersionDrift,
+					fmt.Sprintf("%s@%s: harness enum [%s] != registry", f, v.Version, strings.Join(v.Enum, ";")))
+			}
+		}
 	}
 	sort.Strings(rep.CRDMissing)
+	sort.Strings(rep.CRDVersionDrift)
 	return rep, nil
 }
 
@@ -160,7 +188,6 @@ func readHarnessMarker(path string) (enum []string, missing bool, err error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s: %w", path, err)
 	}
-	found := false
 	for _, line := range strings.Split(string(src), "\n") {
 		m := harnessMarkerRe.FindStringSubmatch(line)
 		if m == nil {
@@ -168,22 +195,23 @@ func readHarnessMarker(path string) (enum []string, missing bool, err error) {
 		}
 		vals := strings.Split(m[1], ";")
 		if stringSlicesEqual(vals, agent.HarnessTypeNames()) {
-			// The registry match — this is (must be) the Harness
-			// marker in a healthy repo.
-			found = true
-			enum = vals
-			continue
+			// The exact registry match — this is (must be) the
+			// Harness marker. Return IMMEDIATELY: a later overlapping
+			// marker (another field whose enum happens to share a
+			// harness name — a future harness literally named
+			// "high" or "unknown") must not clobber the match.
+			return vals, false, nil
 		}
 		// A non-harness enum marker (Architecture, SecurityLevel) —
 		// legitimate; a NEAR-miss (registry drifted from what the
-		// marker spells) must fail, so record it as the candidate the
-		// report will show as drift.
-		if isHarnessMarkerCandidate(vals) {
-			found = true
+		// marker spells) must fail. The FIRST near-miss is the drift
+		// the report shows (deterministic; later near-misses are the
+		// same failing state).
+		if enum == nil && isHarnessMarkerCandidate(vals) {
 			enum = vals
 		}
 	}
-	if !found {
+	if enum == nil {
 		return nil, true, nil
 	}
 	return enum, false, nil
@@ -211,35 +239,59 @@ func isHarnessMarkerCandidate(vals []string) bool {
 	return overlap > 0
 }
 
-// readCRDHarnessEnum extracts the harness enum's values from a CRD
-// yaml. Returns (nil, nil) when the harness field carries no enum —
-// the missing-enum verdict.
-func readCRDHarnessEnum(path string) ([]string, error) {
+// crdVersionEnum is one served CRD version's harness enum.
+type crdVersionEnum struct {
+	Version string
+	// Enum is the version's harness enum values; nil = the harness
+	// property exists but carries no enum.
+	Enum []string
+	// Line is the enum node's 1-based source line (0 when no enum).
+	Line int
+}
+
+// readCRDHarnessEnums walks EVERY served version of the CRD and
+// returns each version's harness enum (versions with no harness
+// property at all are skipped — a different schema, not drift). The
+// versions[0] hardcode read a single version and could false-green
+// while a later served version drifted (#2222 review finding 3).
+func readCRDHarnessEnums(path string) ([]crdVersionEnum, error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	node, err := crdHarnessEnumNode(path, src)
+	versions, err := crdHarnessEnumNodes(path, src)
 	if err != nil {
 		return nil, err
 	}
-	if node == nil {
-		return nil, nil // no enum at the harness field — the missing verdict
-	}
-	out := make([]string, 0, len(node.Content))
-	for _, c := range node.Content {
-		if c.Kind != yaml.ScalarNode {
-			return nil, fmt.Errorf("%s: harness enum entry is not a scalar", path)
+	out := make([]crdVersionEnum, 0, len(versions))
+	for _, v := range versions {
+		ve := crdVersionEnum{Version: v.name}
+		if v.node != nil {
+			ve.Line = v.node.Line
+			vals := make([]string, 0, len(v.node.Content))
+			for _, c := range v.node.Content {
+				if c.Kind != yaml.ScalarNode {
+					return nil, fmt.Errorf("%s: harness enum entry is not a scalar", path)
+				}
+				vals = append(vals, c.Value)
+			}
+			ve.Enum = vals
 		}
-		out = append(out, c.Value)
+		out = append(out, ve)
 	}
 	return out, nil
 }
 
-// crdHarnessEnumNode walks the parsed CRD to
-// spec.properties.spec.properties.harness.enum and returns the enum
-// node (nil when the field carries no enum).
-func crdHarnessEnumNode(path string, src []byte) (*yaml.Node, error) {
+// namedNode is a version's enum node (nil node = the harness property
+// carries no enum).
+type namedNode struct {
+	name string
+	node *yaml.Node
+}
+
+// crdHarnessEnumNodes walks the parsed CRD to spec.versions[] and
+// returns each version's harness enum node, with the version's name.
+func crdHarnessEnumNodes(path string, src []byte) ([]namedNode, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(src, &doc); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -250,25 +302,55 @@ func crdHarnessEnumNode(path string, src []byte) (*yaml.Node, error) {
 		}
 		doc = *doc.Content[0]
 	}
-	cur := &doc
-	for _, key := range []string{
-		"spec", "versions", "0", "schema", "openAPIV3Schema",
-		"properties", "spec", "properties", "harness",
-	} {
+	versions, err := stepInto(&doc, "spec")
+	if err != nil {
+		return nil, fmt.Errorf("%s: at \"spec\": %w", path, err)
+	}
+	versions, err = stepInto(versions, "versions")
+	if err != nil {
+		return nil, fmt.Errorf("%s: at \"versions\": %w", path, err)
+	}
+	if versions.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s: versions is not a sequence (kind=%d)", path, versions.Kind)
+	}
+	var out []namedNode
+	for i, v := range versions.Content {
+		name := fmt.Sprintf("%d", i)
+		if n, err := stepInto(v, "name"); err == nil && n.Kind == yaml.ScalarNode {
+			name = n.Value
+		}
+		harness, err := stepIntoVersionHarness(path, v)
+		if err != nil {
+			if strings.Contains(err.Error(), "key \"harness\" not found") {
+				continue // this version has no harness property — a different schema
+			}
+			return nil, err
+		}
+		enumNode, enumErr := stepInto(harness, "enum")
+		if enumErr != nil {
+			out = append(out, namedNode{name: name}) // harness property, no enum
+			continue
+		}
+		if enumNode.Kind != yaml.SequenceNode {
+			return nil, fmt.Errorf("%s: version %s harness enum is not a sequence (kind=%d)", path, name, enumNode.Kind)
+		}
+		out = append(out, namedNode{name: name, node: enumNode})
+	}
+	return out, nil
+}
+
+// stepIntoVersionHarness walks one version node to its
+// schema.openAPIV3Schema.properties.spec.properties.harness node.
+func stepIntoVersionHarness(path string, v *yaml.Node) (*yaml.Node, error) {
+	cur := v
+	for _, key := range []string{"schema", "openAPIV3Schema", "properties", "spec", "properties", "harness"} {
 		next, err := stepInto(cur, key)
 		if err != nil {
 			return nil, fmt.Errorf("%s: at %q: %w", path, key, err)
 		}
 		cur = next
 	}
-	enumNode, err := stepInto(cur, "enum")
-	if err != nil {
-		return nil, nil
-	}
-	if enumNode.Kind != yaml.SequenceNode {
-		return nil, fmt.Errorf("%s: harness enum is not a sequence (kind=%d)", path, enumNode.Kind)
-	}
-	return enumNode, nil
+	return cur, nil
 }
 
 // SyncHarnessEnums performs the fix side of the guard: regenerates
@@ -335,43 +417,49 @@ func rewriteMarkerLine(path, want string) error {
 // `enum: ["opencode", "pi"]` (the form both CRD copies carry).
 var harnessEnumLineRe = regexp.MustCompile(`^(\s*enum:\s*)\[.*\]\s*$`)
 
-// rewriteCRDEnumLine swaps the harness property's enum line in
-// place. The parsed yaml tree LOCATES the line (yaml.Node.Line — the
-// walk disambiguates the schema's harness property from any other
-// `harness:` key in the file); the rewrite swaps only that line's
-// bracket list, preserving every other byte.
+// rewriteCRDEnumLine swaps every served version's harness enum line
+// in place (the parsed yaml tree LOCATES each line — the walk
+// disambiguates the schema's harness property from any other
+// `harness:` key); the rewrite swaps only that line's bracket list,
+// preserving every other byte of the file.
 func rewriteCRDEnumLine(path string, names []string) error {
 	src, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			// The flux mirror is absent (fresh checkout, or the chart
+			// is brand-new): the harness-enum sync covers the marker
+			// and the chart; the flux-sync step that follows in the
+			// make target recreates the mirror from the synced chart.
+			// Skipping here (rather than failing) lets
+			// `make sync-harness-enum` self-heal in one invocation
+			// (#2222 review finding 5).
+			return nil
+		}
 		return err
 	}
-	enumLine, err := locateCRDHarnessEnumLine(path, src)
+	versions, err := crdHarnessEnumNodes(path, src)
 	if err != nil {
 		return err
+	}
+	if len(versions) == 0 {
+		return fmt.Errorf("no version carries a harness property to rewrite")
 	}
 	lines := strings.Split(string(src), "\n")
-	if enumLine < 1 || enumLine > len(lines) {
-		return fmt.Errorf("enum line %d out of range", enumLine)
+	for _, v := range versions {
+		if v.node == nil {
+			return fmt.Errorf("version %s harness property carries no enum to rewrite", v.name)
+		}
+		enumLine := v.node.Line
+		if enumLine < 1 || enumLine > len(lines) {
+			return fmt.Errorf("version %s enum line %d out of range", v.name, enumLine)
+		}
+		m := harnessEnumLineRe.FindStringSubmatch(lines[enumLine-1])
+		if m == nil {
+			return fmt.Errorf("version %s line %d is not a flow-style enum list: %q", v.name, enumLine, lines[enumLine-1])
+		}
+		lines[enumLine-1] = m[1] + `["` + strings.Join(names, `", "`) + `"]`
 	}
-	m := harnessEnumLineRe.FindStringSubmatch(lines[enumLine-1])
-	if m == nil {
-		return fmt.Errorf("line %d is not a flow-style enum list: %q", enumLine, lines[enumLine-1])
-	}
-	lines[enumLine-1] = m[1] + `["` + strings.Join(names, `", "`) + `"]`
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o644)
-}
-
-// locateCRDHarnessEnumLine returns the harness property's enum line
-// (1-based) in the CRD source.
-func locateCRDHarnessEnumLine(path string, src []byte) (int, error) {
-	node, err := crdHarnessEnumNode(path, src)
-	if err != nil {
-		return 0, err
-	}
-	if node == nil || len(node.Content) == 0 {
-		return 0, fmt.Errorf("harness field carries no enum to rewrite")
-	}
-	return node.Line, nil
 }
 
 func stringSlicesEqual(a, b []string) bool {

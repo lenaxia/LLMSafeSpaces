@@ -156,12 +156,17 @@ var zombieSweepTrigger = make(chan struct{}, 1)
 // pi store carries no opencode part rows). The opencode-only tracker
 // wiring's else-branch discipline: gate the start AND the trigger.
 //
-// #2222 gap 1: an UNKNOWN harness value disarms the sweep — the
+// #2222 gap 1: the gate is keyed POSITIVELY on the harness whose
+// store the sweep walks — t == opencode — not negatively on pi. The
 // pre-#2222 !pi test armed the opencode-shaped walk on any typo'd
-// value, the wrong-shape-probe class. The verdict is loud (the typed
-// refusal is logged at every gate evaluation; the boot-time entry
-// validation fails the process outright) and closed: no sweep, no
-// probe.
+// value (the wrong-shape-probe class), and a `!= pi` form would
+// re-encode the same shape one registry entry later (a future
+// registered harness would silently arm this opencode-shaped sweep
+// with no registration decision). pi disarms, an unknown value
+// disarms (loudly — the typed refusal is logged at every gate
+// evaluation; the boot-time entry validation fails the process
+// outright), and the third harness must make its arming decision
+// HERE, at this gate, when it lands.
 func harnessZombieSweepArmed(getenv func(string) string) bool {
 	t, err := agentdHarnessType(getenv)
 	if err != nil {
@@ -171,7 +176,7 @@ func harnessZombieSweepArmed(getenv func(string) string) bool {
 		}
 		return false
 	}
-	return t != agent.AgentTypePi
+	return t == agent.AgentTypeOpenCode
 }
 
 // triggerHarnessZombieSweep requests a sweep soon (harness generation

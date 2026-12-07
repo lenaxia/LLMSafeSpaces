@@ -371,7 +371,8 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 
 	t.Run("pi view carries the full set (zen included)", func(t *testing.T) {
 		t.Setenv("AGENTD_HARNESS", "pi")
-		entries := providerInterchangeEntries(staged, os.Getenv)
+		entries, err := providerInterchangeEntries(staged, os.Getenv)
+		require.NoError(t, err)
 		require.Len(t, entries, 3, "the pi writer delivers first-party keys through the entries — zen rides along")
 		assert.Equal(t, "opencode", entries[2].ID)
 		assert.Equal(t, "sk-zen", entries[2].APIKey)
@@ -379,7 +380,8 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 
 	t.Run("opencode view drops the auth-store-delivered zen credential", func(t *testing.T) {
 		t.Setenv("AGENTD_HARNESS", "")
-		entries := providerInterchangeEntries(staged, os.Getenv)
+		entries, err := providerInterchangeEntries(staged, os.Getenv)
+		require.NoError(t, err)
 		require.Len(t, entries, 2)
 		for _, e := range entries {
 			assert.NotEqual(t, "opencode", e.ID, "zen credentials reach opencode via the auth-store merge, never the provider map")
@@ -405,12 +407,14 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 		zenFirst := append([]sec.LLMProviderData{{
 			Kind: "opencode", Slug: "opencode", APIKey: "sk-zen", Default: "opencode/glm-5",
 		}}, stagedProviderSet()...)
-		entries := providerInterchangeEntries(zenFirst, os.Getenv)
+		entries, ocErr := providerInterchangeEntries(zenFirst, os.Getenv)
+		require.NoError(t, ocErr)
 		assert.Equal(t, "acme/acme-large", firstDefaultModel(entries),
 			"a skipped zen credential's declared default cannot win")
 
 		t.Setenv("AGENTD_HARNESS", "pi")
-		piEntries := providerInterchangeEntries(zenFirst, os.Getenv)
+		piEntries, piErr := providerInterchangeEntries(zenFirst, os.Getenv)
+		require.NoError(t, piErr)
 		assert.Equal(t, "opencode/glm-5", firstDefaultModel(piEntries),
 			"the pi view keeps the zen entry — its declared default wins first-wins")
 	})
@@ -421,8 +425,12 @@ func TestProviderInterchangeEntries_NilVsEmptyContract(t *testing.T) {
 		for _, harness := range []string{"", "pi"} {
 			t.Run("harness="+harness, func(t *testing.T) {
 				t.Setenv("AGENTD_HARNESS", harness)
-				assert.Nil(t, providerInterchangeEntries(nil, os.Getenv))
-				assert.Nil(t, providerInterchangeEntries([]sec.LLMProviderData{}, os.Getenv))
+				nilEntries, nilErr := providerInterchangeEntries(nil, os.Getenv)
+				require.NoError(t, nilErr)
+				assert.Nil(t, nilEntries)
+				emptyEntries, emptyErr := providerInterchangeEntries([]sec.LLMProviderData{}, os.Getenv)
+				require.NoError(t, emptyErr)
+				assert.Nil(t, emptyEntries)
 			})
 		}
 	})
@@ -430,12 +438,14 @@ func TestProviderInterchangeEntries_NilVsEmptyContract(t *testing.T) {
 	t.Run("all-zen staged: opencode gets the EMPTY clear payload, pi the entries", func(t *testing.T) {
 		allZen := []sec.LLMProviderData{{Kind: "opencode", Slug: "opencode", APIKey: "sk-zen"}}
 		t.Setenv("AGENTD_HARNESS", "")
-		entries := providerInterchangeEntries(allZen, os.Getenv)
+		entries, ocErr := providerInterchangeEntries(allZen, os.Getenv)
+		require.NoError(t, ocErr)
 		require.NotNil(t, entries, "staged-but-all-filtered is the CLEAR payload (non-nil empty), never the nil no-op")
 		assert.Empty(t, entries)
 
 		t.Setenv("AGENTD_HARNESS", "pi")
-		piEntries := providerInterchangeEntries(allZen, os.Getenv)
+		piEntries, piErr := providerInterchangeEntries(allZen, os.Getenv)
+		require.NoError(t, piErr)
 		require.Len(t, piEntries, 1, "pi has no zen-skip — the paying user's key rides the writer")
 	})
 }

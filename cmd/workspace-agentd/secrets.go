@@ -1220,7 +1220,15 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 	// carries typed entries — each arm's writer renders its own
 	// format; the pi arm additionally carries the auth-store-delivered
 	// credentials through the writer.
-	entries := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	entries, viewErr := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	if viewErr != nil {
+		// Fail-closed (#2222 gap 1): the provider source is NOT
+		// written against a harness whose interchange view is unknown
+		// — the typed refusal is loud, and the next resync retries.
+		log.Error("secrets apply: refusing the provider write on an unknown harness (fail-closed)",
+			zap.Error(viewErr))
+		entries = nil
+	}
 	if entries != nil && deps.AgentConfigWriter != nil {
 		// Build a single partial-update input carrying the
 		// sources this caller owns (providers + MCP servers).

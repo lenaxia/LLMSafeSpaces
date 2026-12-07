@@ -31,6 +31,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	sec "github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
 // unknownHarnessValue is the fail-closed fixture: a harness outside
@@ -180,3 +181,82 @@ func TestBootConstructors_UnknownHarness_FailClosedTyped(t *testing.T) {
 // discardWriter is a no-op io.Writer for the materialize chain's
 // stderr (the typed error is asserted on the return, not the log).
 func discardWriter() io.Writer { return io.Discard }
+
+// TestSeamClient_UnknownHarness_FailsClosed pins the MCP seam's
+// selection point: an unknown harness (or a registered harness with
+// no seam arm yet) gets the REFUSING client — every tool call answers
+// the typed verdict, never an opencode-shaped probe (the #2175
+// dead-surface class).
+func TestSeamClient_UnknownHarness_FailsClosed(t *testing.T) {
+	t.Setenv("AGENTD_HARNESS", unknownHarnessValue)
+
+	c := seamClientWithPassword("pw")
+	require.NotNil(t, c)
+
+	// The arm reports what it is (the statusz mcp leg's input).
+	if reporter, ok := c.(agent.SeamArmReporter); ok {
+		assert.Equal(t, "fail-closed:unknown-harness", reporter.SeamArm(), "the refusal names its arm")
+	}
+
+	// Every verb refuses with the typed verdict — spot the surface's
+	// corners (send, raw, workflow executor, agent names).
+	ctx := context.Background()
+	_, err := c.SessionCreate(ctx, "")
+	requireUnknownHarnessVerdict(t, err, unknownHarnessValue)
+
+	_, err = c.SessionSend(ctx, "ses-1", "hi", "", nil)
+	requireUnknownHarnessVerdict(t, err, unknownHarnessValue)
+
+	_, err = c.SessionListRaw(ctx)
+	requireUnknownHarnessVerdict(t, err, unknownHarnessValue)
+
+	_, err = c.SessionSendAgent(ctx, "ses-1", "hi", "", "")
+	requireUnknownHarnessVerdict(t, err, unknownHarnessValue)
+
+	_, err = c.AgentNames(ctx)
+	requireUnknownHarnessVerdict(t, err, unknownHarnessValue)
+
+	assert.False(t, c.SessionCompactionCapable(), "the refusal is not compaction-capable")
+}
+
+// TestSeamClient_KnownHarnesses_KeepTheirArms pins the parity side:
+// the opencode and pi selections are unchanged.
+func TestSeamClient_KnownHarnesses_KeepTheirArms(t *testing.T) {
+	t.Run("absent = opencode", func(t *testing.T) {
+		t.Setenv("AGENTD_HARNESS", "")
+		c := seamClientWithPassword("pw")
+		if reporter, ok := c.(agent.SeamArmReporter); ok {
+			assert.Equal(t, "opencode", reporter.SeamArm())
+		}
+	})
+	t.Run("pi", func(t *testing.T) {
+		t.Setenv("AGENTD_HARNESS", "pi")
+		c := seamClientWithPassword("pw")
+		if reporter, ok := c.(agent.SeamArmReporter); ok {
+			assert.Equal(t, "pi", reporter.SeamArm())
+		}
+	})
+}
+
+// TestProviderInterchangeEntries_UnknownHarness_FailsClosed pins the
+// interchange view's refusal: no provider entries are rendered (and
+// no opencode auth-store filtering applied) for an unknown harness.
+func TestProviderInterchangeEntries_UnknownHarness_FailsClosed(t *testing.T) {
+	t.Setenv("AGENTD_HARNESS", unknownHarnessValue)
+	staged := []sec.LLMProviderData{{Kind: "anthropic", Slug: "anthropic", APIKey: "sk-1"}}
+	entries, err := providerInterchangeEntries(staged, os.Getenv)
+	requireUnknownHarnessVerdict(t, err, unknownHarnessValue)
+	assert.Nil(t, entries)
+}
+
+// TestHarnessZombieSweepArmed_PositiveKeying pins the gate's positive
+// form: ONLY opencode arms the sweep — pi and any future registry
+// member must decide HERE, never inherit the opencode-shaped walk.
+func TestHarnessZombieSweepArmed_PositiveKeying(t *testing.T) {
+	t.Setenv("AGENTD_HARNESS", "")
+	assert.True(t, harnessZombieSweepArmed(os.Getenv), "the opencode store walk arms for the opencode harness")
+	t.Setenv("AGENTD_HARNESS", "pi")
+	assert.False(t, harnessZombieSweepArmed(os.Getenv), "pi carries no opencode part rows — disarmed")
+	t.Setenv("AGENTD_HARNESS", unknownHarnessValue)
+	assert.False(t, harnessZombieSweepArmed(os.Getenv), "unknown — disarmed (fail-closed)")
+}

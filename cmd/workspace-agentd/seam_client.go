@@ -26,27 +26,148 @@ package main
 // never the harness; rename-class debt, out of this seam's scope.
 
 import (
+	"context"
 	"os"
 	"sync"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // seamClientWithPassword is THE seam client construction: one
 // harness-keyed selection point. Every MCP-surface call routes through
 // it; no call site constructs a harness client itself (pinned by
 // mcp_seam_selection_pin_test.go).
+//
+// #2222 gap 1: the selection is positively keyed on the registry's
+// resolved harness — ""/opencode selects the opencode arm, pi the pi
+// arm, and ANY other value (an unknown env key, or a future
+// registered harness whose seam arm has not landed yet) selects the
+// FAIL-CLOSED arm: every call answers the typed
+// agent.UnknownHarnessError naming the harness and the registration
+// site, never an opencode-shaped loopback probe (the #2175
+// dead-surface class). The statusz mcp leg still reports the wired
+// arm (SeamArmReporter, below), so the refusal is observable.
 func seamClientWithPassword(password string) agent.SeamClient {
-	if harnessIsPi(os.Getenv) {
+	t, err := agentdHarnessType(os.Getenv)
+	if err != nil {
+		return &failClosedSeamClient{err: err}
+	}
+	switch t {
+	case agent.AgentTypePi:
 		return pi.NewLoopbackSeamClient(
 			getAgentAddr(),
 			password,
 			pi.WithSeamStatusProvider(seamPiBusyStatuses),
 		)
+	case agent.AgentTypeOpenCode:
+		return opencode.NewLoopbackClient(getAgentAddr(), password)
+	default:
+		// A registry harness with no seam arm here yet (the third
+		// harness mid-landing): the typed refusal names the site to
+		// register at — fail-closed, never the opencode loopback.
+		return &failClosedSeamClient{err: &agent.UnknownHarnessError{
+			Harness: string(t),
+			Site:    "seam client: no arm (add it at cmd/workspace-agentd/seam_client.go)",
+		}}
 	}
-	return opencode.NewLoopbackClient(getAgentAddr(), password)
+}
+
+// failClosedSeamClient is the seam's refusal arm: every method answers
+// the typed verdict — the wrong-shape-probe class this selection point
+// exists to prevent never runs. Zero-value methods (the counters and
+// the capability flags) answer their unknown encodings, matching the
+// interface's documented unknown postures.
+type failClosedSeamClient struct{ err error }
+
+var (
+	_ agent.SeamClient      = (*failClosedSeamClient)(nil)
+	_ agent.SeamArmReporter = (*failClosedSeamClient)(nil)
+)
+
+// SeamArm implements SeamArmReporter: the statusz mcp leg sees the
+// fail-closed arm by name (observable, never a silent opencode arm).
+func (f *failClosedSeamClient) SeamArm() string { return "fail-closed:unknown-harness" }
+
+func (f *failClosedSeamClient) SessionCreate(context.Context, string) (string, error) {
+	return "", f.err
+}
+
+func (f *failClosedSeamClient) SessionRename(context.Context, string, string) error { return f.err }
+
+func (f *failClosedSeamClient) SessionDelete(context.Context, string) error { return f.err }
+
+func (f *failClosedSeamClient) SessionSend(_ context.Context, _ string, _ string, _ string, _ []agent.ImageAttachment) (*agent.SendResult, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) SessionList(context.Context) ([]agent.SessionSummary, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) SessionListRaw(context.Context) ([]byte, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) SessionMessagesRaw(context.Context, string, int, string) ([]byte, string, error) {
+	return nil, "", f.err
+}
+
+func (f *failClosedSeamClient) SessionExists(context.Context, string) (bool, error) {
+	return false, f.err
+}
+
+func (f *failClosedSeamClient) SessionMessageCount(context.Context, string) (int, error) {
+	return 0, f.err
+}
+
+func (f *failClosedSeamClient) SessionContextCount(context.Context, string) (int, error) {
+	return 0, f.err
+}
+
+// SessionPromptTokens has no error return (the interface's unknown
+// encoding is 0); the refusal is carried by every other method and
+// the SeamArm name.
+func (f *failClosedSeamClient) SessionPromptTokens(context.Context, string) int64 { return 0 }
+
+func (f *failClosedSeamClient) SessionSummarize(context.Context, string, string, string) error {
+	return f.err
+}
+
+// SessionCompactionCapable answers false — refusing (never claiming) a
+// verb the arm cannot run.
+func (f *failClosedSeamClient) SessionCompactionCapable() bool { return false }
+
+func (f *failClosedSeamClient) Abort(context.Context, string) error { return f.err }
+
+func (f *failClosedSeamClient) GetSessionStatuses(context.Context) (map[string]string, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) AvailableModels(context.Context) ([]session.ModelInfo, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) ModelInfo(context.Context, string, string) (*agent.ModelInfo, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) ModelCapabilities(context.Context) (map[string]map[string]agent.ModelInfo, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) ContractSessionList(context.Context, string) ([]session.Session, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) SessionSendAgent(_ context.Context, _ string, _ string, _ string, _ string) (*agent.AgentTurn, error) {
+	return nil, f.err
+}
+
+func (f *failClosedSeamClient) AgentNames(context.Context) (map[string]struct{}, error) {
+	return nil, f.err
 }
 
 // seamPiBusyStatusesMu + seamPiBusyStatusesFn carry the injected busy

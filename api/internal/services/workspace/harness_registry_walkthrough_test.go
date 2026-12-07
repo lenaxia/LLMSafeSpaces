@@ -29,6 +29,20 @@ import (
 // pinned in pkg/agent/harness_registry_walkthrough_test.go, and the
 // agentd fail-closed half in
 // cmd/workspace-agentd/harness_failclosed_test.go.
+//
+// Pin-strength limitation (review r1, stated plainly): with the
+// registry at its current {opencode, pi} vocabulary, the order/dedup
+// subtests below would ALSO pass under the old pi hardcode — this
+// suite alone cannot detect a regression back to it. The honest
+// regression detector is the "outside the registry" subtest (the
+// hardcode would not ignore a settings-listed value the registry
+// does not know... the hardcode ignored everything but pi, so it
+// passes that too — the limitation stands: hardcode-regression
+// detection needs a THIRD registry member, which only the pkg/agent
+// walkthrough can add). The compile-time derivation (v1 constants
+// from agent.AgentType) and this suite together bracket the
+// registry-driven behavior to the extent a two-member vocabulary
+// allows.
 
 func TestEnabledHarnesses_RegistryDrivenOffer(t *testing.T) {
 	t.Run("a value outside the registry is ignored even when settings list it", func(t *testing.T) {

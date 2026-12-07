@@ -113,3 +113,34 @@ suite (the before state).
   127.0.0.1:4099, which this pod's own agentd holds; CI's namespace
   is clean). Not a regression of this PR: verified by running the
   same test at origin/main in a separate worktree.
+
+## §5 Review round 1 (CHANGES_REQUESTED -> addressed)
+
+The AI reviewer (senior-frontier-kicks) returned 6 findings; all fixed:
+
+1. (major) Four `harnessIsPi`-keyed sites still failed open for
+   non-pi values — the PR's "every arm-selection site" claim was
+   false, and the zombie sweep's `t != pi` re-encoded the exact bug
+   shape the fix indicts. Converted to POSITIVE registry keying:
+   `seamClientWithPassword` returns a refusing `agent.SeamClient`
+   (typed error on every verb, SeamArm "fail-closed:unknown-harness");
+   `harnessZombieSweepArmed` arms only for `AgentTypeOpenCode`;
+   `providerInterchangeEntries` returns the typed refusal; healthz
+   serves no warn path. New pins: TestSeamClient_UnknownHarness_
+   FailsClosed, TestHarnessZombieSweepArmed_PositiveKeying,
+   TestProviderInterchangeEntries_UnknownHarness_FailsClosed.
+2. (minor) readHarnessMarker's candidate scan could clobber an exact
+   registry match — exact match returns immediately now.
+3. (minor) The CRD guard hardcoded versions[0] — it now reads EVERY
+   served version (per-version drift lines; a stale second version
+   cannot hide; pinned).
+4. (minor) The enabled-set walkthrough pin overstated — the header
+   states the pin-strength limitation plainly.
+5. (minor) SyncHarnessEnums hard-failed on an absent flux mirror —
+   it now tolerates absence (the make target's flux-sync step
+   recreates it; pinned).
+6. (trivial) Stale ModelCatalogParser comment — fixed.
+
+The walkthrough's touch list was corrected (the seam client, the
+zombie sweep gate, the healthz warn path, and the interchange view
+are registration points; the PR body now says so).

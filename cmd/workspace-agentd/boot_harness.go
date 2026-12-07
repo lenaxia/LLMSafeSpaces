@@ -228,7 +228,14 @@ func (c *piMaterializeChain) ApplyProviders(m *secrets.Materializer, stderr io.W
 	// identical on either harness (review r1: the blanket no-bypass
 	// premise was false — a pi pod CAN hold a personal opencode-zen
 	// key).
-	entries := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	entries, viewErr := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	if viewErr != nil {
+		// Fail-closed (#2222 gap 1): no provider write happens against
+		// a harness whose interchange view is unknown — hard failure,
+		// exit 3 (the chain's contract).
+		_, _ = fmt.Fprintf(stderr, "materialize: %v\n", viewErr)
+		return viewErr
+	}
 	if entries == nil {
 		return nil // no staged providers: no-op (FlushProviders parity)
 	}
@@ -477,21 +484,38 @@ func newRelayInjectorKit(getenv func(string) string) (relayInjectorKit, error) {
 // A non-nil empty slice = providers staged but every one filtered out
 // by the arm's view (an all-zen set on opencode) — the clear payload,
 // matching the formatter's "provider": {} render the writer dropped.
-func providerInterchangeEntries(staged []sec.LLMProviderData, getenv func(string) string) []agent.ProviderEntry {
+//
+// #2222 gap 1: the view is positively keyed on the registry's
+// resolved harness — an unknown value (or a registered harness with
+// no view here yet) is the typed refusal, never the opencode
+// auth-store-filtered view rendered against a harness this build
+// does not know.
+func providerInterchangeEntries(staged []sec.LLMProviderData, getenv func(string) string) ([]agent.ProviderEntry, error) {
 	if len(staged) == 0 {
-		return nil
+		return nil, nil
 	}
-	if harnessIsPi(getenv) {
-		return providerEntriesFromStaged(staged)
+	t, err := agentdHarnessType(getenv)
+	if err != nil {
+		return nil, err
 	}
-	kept := make([]sec.LLMProviderData, 0, len(staged))
-	for _, p := range staged {
-		if opencode.AuthStoreDelivered(p) {
-			continue
+	switch t {
+	case agent.AgentTypePi:
+		return providerEntriesFromStaged(staged), nil
+	case agent.AgentTypeOpenCode:
+		kept := make([]sec.LLMProviderData, 0, len(staged))
+		for _, p := range staged {
+			if opencode.AuthStoreDelivered(p) {
+				continue
+			}
+			kept = append(kept, p)
 		}
-		kept = append(kept, p)
+		return providerEntriesFromStaged(kept), nil
+	default:
+		return nil, &agent.UnknownHarnessError{
+			Harness: string(t),
+			Site:    "provider interchange: no view (add it at cmd/workspace-agentd/boot_harness.go)",
+		}
 	}
-	return providerEntriesFromStaged(kept)
 }
 
 // providerEntriesFromStaged performs the staged-data → seam-entry
