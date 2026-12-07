@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.28] - 2026-12-07
+
 ### Added — the worked-pattern catalog teaches the prelim-story pattern: requirements before filing, design stories gating + patching implementation (tsk-primal-vignette-covers)
 
 - **Owner direction 2026-11-15**: the board tooling's core prompting should teach agents the process the epic itself uses — (1) a PRELIM STORY is a choice when an ask is complex or under-specified: a story whose deliverable is scoping + high/low-level design, implementation stories gated on it, and the prelim PATCHING those implementation stories from its findings (`board_update_story` is part of the pattern, not an exception); (2) REQUIREMENTS BEFORE FILING — work with the user to flesh out requirements before creating stories/epics when complexity calls (filing is the output of design conversation, not its substitute); (3) story-updating from findings applies generally (workers surface charter-stale scope; manager-side updates are normal).
