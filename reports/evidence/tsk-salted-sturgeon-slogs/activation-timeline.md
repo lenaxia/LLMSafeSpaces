@@ -16,7 +16,7 @@ The activation method decision and its execution record, per the re-soak plan's
 | 2026-12-07T03:43Z | The activation ask declared (user-wait): forceRoll needs a cluster-side kubectl actor — no pod in the fleet can patch CRs (RBAC-scoped workspaces, read-only in-pod cluster access); the ask documents the patch loop + the strictly-safer Rolling alternative (a′) + the natural-cadence fallback (b) (`activation-ask.md`) |
 | 2026-12-07T03:43:39Z | The review instrument merged (PR #2207 — SOAK_EVID_DIR + the four pin legs; the orchestrator's merge leg) |
 | 2026-12-07T04:0xZ | **The owner's GO (relayed by the orchestrator): Option (a′) — Rolling-via-GitOps**, the strictly-safer substitute for the forceRoll directive: drain-aware (#761 — busy sessions defer, NO in-flight cuts), fully executable from inside the fleet. The Go covers the method substitution |
-| 2026-12-07T04:18Z | **The activation PR merged** (ops PR #2952, 7bd1629e: `controller.agentdDelivery.updatePolicy: Rolling` — kubeconform, both Flux diffs, gitleaks green, AI review APPROVED) |
+| 2026-12-07T04:09:39Z | **The activation PR merged** (ops PR #2952, 7bd1629e: `controller.agentdDelivery.updatePolicy: Rolling` — kubeconform, both Flux diffs, gitleaks green, AI review APPROVED) |
 | 2026-12-07T04:12:20Z | **The Rolling controller is live** (new controller pod `llmsafespaces-controller-6bfcb794b7-cxz8p`; the .28 agentd binary pins resolved at startup) — the roll begins |
 | 2026-12-07T04:22:01Z | **WINDOW START** (`snapshots/window-start.txt`) — the activation's completed portion + the drain-deferring remainder recorded below |
 
