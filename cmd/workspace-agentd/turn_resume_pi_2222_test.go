@@ -20,6 +20,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -31,6 +35,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -197,7 +202,7 @@ func TestPiTurnInterruptedByRestartAutoResumes(t *testing.T) {
 	// message → idle), not an abort.
 	sawBusy, sawAssistant, sawIdle := false, false, false
 	deadline := time.Now().Add(30 * time.Second)
-	for !(sawBusy && sawAssistant && sawIdle) && time.Now().Before(deadline) {
+	for (!sawBusy || !sawAssistant || !sawIdle) && time.Now().Before(deadline) {
 		if !stream.Receive() {
 			break
 		}
@@ -375,4 +380,279 @@ func TestPiTurnResumeLiveTurnNeverDoublePrompts(t *testing.T) {
 	require.True(t, resumer.Scan(ctx))
 	require.Zero(t, piTurnResumeCountText(t, fixture, sid, TurnResumeText),
 		"a live turn must never be double-prompted (the busy gate)")
+}
+
+// --- r1 review pins: the failure arm, the dependency failures ----------------
+//
+// The r1 review's two major findings: the re-drive's FAILURE arm had
+// no ledger (a persistently failing prompt would re-admit every 30s
+// cadence pass for the whole staleness window — the hot loop), and
+// every pin ran against a LIVE bridge (dependency-failure coverage
+// was absent — Scan=false, the warn dedup, and the boot deadline
+// redden nothing if regressed). The pins below ride a STUB bridge (no
+// children, deterministic 502s) and a fake clock: the failure modes
+// are injected, not hoped for.
+
+// piTurnResumeStub is a deterministic bridge stand-in: the routes the
+// scan and the re-prompt consume (list / file / status / rpc), each
+// individually failable, every rpc hit counted.
+type piTurnResumeStub struct {
+	mu        sync.Mutex
+	failList  bool
+	failRPC   bool
+	rpcHits   int
+	sessionID string
+	fileBody  string
+}
+
+func (s *piTurnResumeStub) handler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case path == "/v1/pi/sessions" && r.Method == http.MethodGet:
+			s.mu.Lock()
+			fail := s.failList
+			s.mu.Unlock()
+			if fail {
+				http.Error(w, `{"error":"stub outage"}`, http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(fmt.Sprintf(
+				`{"sessions":[{"id":%q,"name":"stub.jsonl","modifiedAt":%q,"sizeBytes":1024}]}`,
+				s.sessionID, time.Now().UTC().Format(time.RFC3339Nano))))
+		case strings.HasSuffix(path, "/file") && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(s.fileBody))
+		case path == "/v1/pi/status" && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"harness":"pi","sessions":{}}`))
+		case strings.HasSuffix(path, "/rpc") && r.Method == http.MethodPost:
+			s.mu.Lock()
+			s.rpcHits++
+			fail := s.failRPC
+			s.mu.Unlock()
+			if fail {
+				http.Error(w, `{"error":"stub prompt outage"}`, http.StatusBadGateway)
+				return
+			}
+			// The response envelope the loopback transport decodes:
+			// prompt answers started; get_entries answers the (empty)
+			// transcript (SendAsync's correlation read).
+			body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			cmd := "prompt"
+			var probe struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(body, &probe) == nil && probe.Type != "" {
+				cmd = probe.Type
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(fmt.Sprintf(
+				`{"type":"response","id":"stub","command":%q,"success":true,"data":{"disposition":"started","entries":[],"leafId":null}}`,
+				cmd)))
+		default:
+			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		}
+	}
+}
+
+func (s *piTurnResumeStub) hits() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rpcHits
+}
+
+func (s *piTurnResumeStub) setFailList(fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failList = fail
+}
+
+// piTurnResumeStubRig wires the seam + supervisor over one stub
+// bridge (the agent addr pinned to it) with a fake clock pinned to
+// clockStart — the stamp the file body's tail carries must be FRESH
+// against THAT clock or the 30m staleness gate eats the pin.
+func piTurnResumeStubRig(t *testing.T, stub *piTurnResumeStub, clockStart time.Time) (*piTurnResumeSupervisor, *fakeTurnClock) {
+	t.Helper()
+	srv := httptest.NewServer(stub.handler())
+	t.Cleanup(srv.Close)
+	old := agentAddrAtomic.Load().(string)
+	agentAddrAtomic.Store(srv.URL)
+	t.Cleanup(func() { agentAddrAtomic.Store(old) })
+	seam := newPiAuthoritySeam("pi-resume-pw", nil)
+	clock := &fakeTurnClock{t: clockStart}
+	sup := newPiTurnResumeSupervisor(seam, "pi-resume-pw")
+	sup.now = clock.Now
+	return sup, clock
+}
+
+// fakeTurnClock is the supervisor's deterministic clock (the
+// piAdmitterTimeoutBudget injectability discipline).
+type fakeTurnClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeTurnClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeTurnClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// TestPiTurnResumePromptFailureDoesNotHotLoop pins the r1 failure-arm
+// finding: a deterministically failing prompt (the stub's rpc route
+// 502s) must be BOUNDED — one attempt per ResumeCooldown backoff, the
+// shared hourly attempt cap as the give-up, and the give-up escalates
+// to ERROR with wedge_suspect (the #2045 R4 mirror). Pre-fix (no
+// failure ledger): the 30s cadence re-admitted every pass — ~60
+// attach-and-fail attempts over the 30m staleness window.
+func TestPiTurnResumePromptFailureDoesNotHotLoop(t *testing.T) {
+	logs := withObservedGlobalLog(t)
+	sid := "pinhotloop1"
+	stub := &piTurnResumeStub{
+		sessionID: sid,
+		failRPC:   true,
+		fileBody: `{"type":"session","id":"` + sid + `","timestamp":"2026-12-07T19:00:00Z"}` + "\n" +
+			`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-07T19:00:01Z","message":{"role":"user","content":[{"type":"text","text":"the ask"}]}}` + "\n",
+	}
+	base := time.Date(2026, 12, 7, 19, 0, 31, 0, time.UTC)
+	sup, clock := piTurnResumeStubRig(t, stub, base)
+	ctx := context.Background()
+
+	// The first scan fires attempt 1 (the failure stamps the backoff).
+	require.True(t, sup.Scan(ctx))
+	require.Equal(t, 1, stub.hits(), "the first scan fires exactly one prompt attempt")
+
+	// Six cadence passes INSIDE the ResumeCooldown backoff: nothing.
+	for i := 0; i < 6; i++ {
+		clock.Advance(30 * time.Second)
+		require.True(t, sup.Scan(ctx))
+	}
+	require.Equal(t, 1, stub.hits(),
+		"a failed prompt must back off a full ResumeCooldown — the 30s cadence must not hot-loop a wedged prompt path")
+
+	// Past the backoff: attempt 2; past the next: attempt 3 — the
+	// hourly cap, all failed, is the give-up.
+	clock.Advance(ResumeCooldown + time.Second)
+	require.True(t, sup.Scan(ctx))
+	require.Equal(t, 2, stub.hits())
+	clock.Advance(ResumeCooldown + time.Second)
+	require.True(t, sup.Scan(ctx))
+	require.Equal(t, 3, stub.hits(), "three attempts land across three cooldown windows")
+
+	// The give-up escalated: ERROR with wedge_suspect.
+	require.Len(t, logs.FilterLevelExact(zapcore.ErrorLevel).
+		FilterMessage("pi turn auto-resume gave up — the prompt path is failing repeatedly (attempts at the hourly cap, all failed — session wedge-suspect)").
+		All(), 1, "the give-up must escalate to ERROR with the wedge-suspect verdict (the #2045 R4 mirror)")
+
+	// Further scans (even past the backoff) are held by the shared
+	// hourly attempt cap: no fourth attempt.
+	for i := 0; i < 4; i++ {
+		clock.Advance(ResumeCooldown + time.Second)
+		require.True(t, sup.Scan(ctx))
+	}
+	require.Equal(t, 3, stub.hits(),
+		"the shared hourly attempt cap is the give-up bound — no open-ended retry against a persistently failing bridge")
+}
+
+// TestPiTurnResumeScanStoreFailureDedupsWarn pins the dependency
+// failure the live-bridge rigs never exercised: a dead bridge fails
+// the scan (false), and the outage warn fires exactly ONCE per outage
+// (noteStoreFailure's dedup), not once per failed pass.
+func TestPiTurnResumeScanStoreFailureDedupsWarn(t *testing.T) {
+	logs := withObservedGlobalLog(t)
+	// One stub bridge whose LIST route fails on demand — the seam's
+	// transport binds the URL at construction, so the outage/recovery
+	// cycle rides the SAME server (the honest per-outage shape).
+	sid := "pinrecover1"
+	stub := &piTurnResumeStub{sessionID: sid, failList: true}
+	sup, _ := piTurnResumeStubRig(t, stub, time.Now())
+	ctx := context.Background()
+
+	require.False(t, sup.Scan(ctx), "a failing store read must fail the scan (Scan=false)")
+	require.False(t, sup.Scan(ctx), "the retry must fail again — the boot leg's signal")
+	require.Len(t, logs.FilterLevelExact(zapcore.WarnLevel).
+		FilterMessage("pi turn auto-resume: session store read failed — scans paused until the bridge answers").
+		All(), 1,
+		"the outage warn must dedup to exactly one per outage (a failing store must not warn per pass)")
+
+	// Recovery resets the dedup: a live scan marks the store OK and a
+	// LATER outage warns again (the once-per-OUTAGE contract).
+	stub.setFailList(false)
+	require.True(t, sup.Scan(ctx), "the recovered store must scan clean (the empty tail classifies not-interrupted)")
+	stub.setFailList(true)
+	require.False(t, sup.Scan(ctx))
+	require.Len(t, logs.FilterLevelExact(zapcore.WarnLevel).
+		FilterMessage("pi turn auto-resume: session store read failed — scans paused until the bridge answers").
+		All(), 2,
+		"a SECOND outage after a recovery must warn again (the dedup is per-outage, not per-process)")
+}
+
+// TestPiTurnResumeBootDeadlineHandsOffToCadence pins the boot leg's
+// deadline arm (r1's coverage finding): a bridge that stays dead past
+// the (injected, tiny) boot wait produces ONE deadline warn and the
+// leg hands off to the cadence pass — which then picks the store up
+// the moment it comes back. The pre-pin risk: the deadline arm
+// redden nothing if the hand-off regressed into a stuck boot loop.
+func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
+	logs := withObservedGlobalLog(t)
+	sid := "pinbootdl1"
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	stub := &piTurnResumeStub{
+		sessionID: sid,
+		failList:  true,
+		fileBody: `{"type":"session","id":"` + sid + `","timestamp":"` + now + `"}` + "\n" +
+			`{"type":"message","id":"u1","parentId":null,"timestamp":"` + now + `","message":{"role":"user","content":[{"type":"text","text":"the boot ask"}]}}` + "\n",
+	}
+	srv := httptest.NewServer(stub.handler())
+	t.Cleanup(srv.Close)
+
+	// The injected timing seams (the piAdmitterTimeoutBudget
+	// discipline): a tiny boot wait so the deadline arm runs in the
+	// test's timescale, a fast tick, a fast cadence.
+	piTurnResumeBootWait = 120 * time.Millisecond
+	piTurnResumeBootTick = 20 * time.Millisecond
+	piTurnResumeScanInterval = 40 * time.Millisecond
+	t.Cleanup(func() {
+		piTurnResumeBootWait = 5 * time.Minute
+		piTurnResumeBootTick = 2 * time.Second
+		piTurnResumeScanInterval = 30 * time.Second
+	})
+
+	old := agentAddrAtomic.Load().(string)
+	agentAddrAtomic.Store(srv.URL)
+	t.Cleanup(func() { agentAddrAtomic.Store(old) })
+	seam := newPiAuthoritySeam("pi-resume-pw", nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	started := startPiTurnResumeSupervisor(ctx, &wg, seam, "pi-resume-pw")
+	require.NotNil(t, started)
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
+
+	// The boot deadline expires against the dead store: ONE warn.
+	require.Eventually(t, func() bool {
+		return len(logs.FilterLevelExact(zapcore.WarnLevel).
+			FilterMessage("pi turn auto-resume: the bridge never answered within the boot wait — the boot scan is skipped; the cadence pass owns later windows").
+			All()) == 1
+	}, 10*time.Second, 50*time.Millisecond, "the expired boot wait must warn exactly once (the deadline arm)")
+
+	// The cadence leg takes over: the store recovers, the scan runs,
+	// the resume fires — the hand-off, not a stuck boot loop.
+	stub.setFailList(false)
+	require.Eventually(t, func() bool {
+		return stub.hits() >= 1
+	}, 15*time.Second, 100*time.Millisecond,
+		"the cadence pass must own the window after the boot deadline — the store's recovery must fire the resume")
 }

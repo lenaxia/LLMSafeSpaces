@@ -31,8 +31,14 @@ package main
 //   - USER ABORTS never resume: on pi the abort marker is DURABLE (the
 //     assistant entry's stopReason "aborted"), so the rule needs no
 //     event ledger — the classifier reads it off the tail;
-//   - the ledger stamps only SUCCESSFUL prompts (a wedged bridge
-//     stays eligible; the next scan retries inside the same bounds).
+//   - the SUCCESS ledger stamps only successful prompts; the FAILURE
+//     arm carries its own ledger (#2045 R4's twin, scan-cadence
+//     shaped): a failed prompt backs off one full ResumeCooldown (the
+//     scan would otherwise re-admit every 30s — the hot loop), the
+//     rolling-hour failure count mirrors the success cap, and the
+//     cap-th failure escalates to ERROR with wedge_suspect=true and
+//     feeds the admission canary (timeout-class failures also feed
+//     the strike ring, exactly as turn_resume.go's resume does).
 //
 // Where the harnesses differ (and why):
 //
@@ -74,18 +80,21 @@ import (
 // piTurnResumeBootWait bounds the boot leg's wait for the main
 // container's bridge (the kubelet starts it after this sidecar's
 // startup probe — the first scan cannot assume it). Expired: one loud
-// warn and the cadence leg owns later windows.
-const piTurnResumeBootWait = 5 * time.Minute
+// warn and the cadence leg owns later windows. A var (the
+// piAdmitterTimeoutBudget injectability discipline) so the pins drive
+// the deadline→cadence hand-off without a 5-minute wait.
+var piTurnResumeBootWait = 5 * time.Minute
 
-// piTurnResumeBootTick is the boot leg's bridge retry spacing.
-const piTurnResumeBootTick = 2 * time.Second
+// piTurnResumeBootTick is the boot leg's bridge retry spacing (var:
+// same injectability seam).
+var piTurnResumeBootTick = 2 * time.Second
 
 // piTurnResumeScanInterval is the steady-state cadence: how often the
 // durable tails are re-derived. Slow by design — this is the
 // restart-window watcher for a surviving sidecar, not a liveness poll
 // (the bounds make misses cheap: the mtime gate reads nothing, and a
-// missed window is only one interval late).
-const piTurnResumeScanInterval = 30 * time.Second
+// missed window is only one interval late). Var for the same seam.
+var piTurnResumeScanInterval = 30 * time.Second
 
 // piTurnResumeScanBudget bounds one whole pass (list + file reads +
 // resume prompts); sessions beyond the budget retry next pass.
@@ -115,6 +124,12 @@ type piTurnResumeSupervisor struct {
 	// status is the live busy read (the bridge's /v1/pi/status — the
 	// aggregator's own truth, fresher than the 5s poller store).
 	status *pi.StatusClient
+	// watch is the #2045 prompt-path admission canary, the opencode
+	// supervisor's twin: timeout-class prompt failures feed the strike
+	// ring, and the give-up escalates with the wedge-suspect marker.
+	// Defaults to the process-wide pkgAdmissionWatch; injectable for
+	// tests (the newTurnResumeSupervisorWithWatch discipline).
+	watch *admissionWatch
 	// now is the clock seam (tests).
 	now func() time.Time
 
@@ -131,10 +146,26 @@ type piTurnResumeSupervisor struct {
 }
 
 // piTurnResumeSession is one session's resume ledger (the #1732
-// shape: cooldown spacing + a rolling-hour budget).
+// shape: cooldown spacing + a rolling-hour budget) plus the R4
+// failure ledger the scan cadence needs (the opencode twin retries
+// only on the NEXT interrupted turn; a scan re-attempts every pass,
+// so a persistently-failing prompt must back off and eventually give
+// up loudly, never hot-loop).
 type piTurnResumeSession struct {
 	lastResumeAt time.Time
 	resumes      []time.Time
+	// lastPromptFailureAt stamps the last failed prompt; a failure
+	// backs off one full ResumeCooldown (the bridge is likely still
+	// wedged — retrying into it every 30s is the hot loop).
+	lastPromptFailureAt time.Time
+	// promptFailures is the rolling-hour failure ledger; the
+	// ResumeHourlyCap-th failure inside the hour is the give-up
+	// (ERROR with wedge_suspect + the canary suspect — the #2045 R4
+	// escalation's scan-cadence shape: attempts, successful or not,
+	// are bounded by the SAME cap).
+	promptFailures []time.Time
+	// gaveUp marks the hourly give-up (lifted by the ledger prune).
+	gaveUp bool
 }
 
 // piTurnTailMemo is the mtime gate's memory: the last classification
@@ -153,6 +184,7 @@ func newPiTurnResumeSupervisor(seam *piAuthoritySeam, bridgePassword string) *pi
 	return &piTurnResumeSupervisor{
 		seam:   seam,
 		status: pi.NewStatusClient(getAgentAddr(), bridgePassword, log),
+		watch:  pkgAdmissionWatch,
 		now:    time.Now,
 		state:  map[string]*piTurnResumeSession{},
 		memo:   map[string]piTurnTailMemo{},
@@ -258,7 +290,7 @@ func (s *piTurnResumeSupervisor) Scan(ctx context.Context) bool {
 			// again).
 			continue
 		}
-		s.resume(f.ID)
+		s.resume(ctx, f.ID)
 	}
 	return true
 }
@@ -319,13 +351,14 @@ func (s *piTurnResumeSupervisor) noteStoreOK() {
 }
 
 // resume fires the single bounded re-prompt (the #1732 shape:
-// admit-and-schedule — the ledger stamps only a successful prompt).
-// The fire-time live-status re-check narrows the started-turn race to
-// the child's own persist→agent_start gap; the bootstrap feed arms the
-// pump's subscription BEFORE the prompt so the resumed turn's records
-// reach the authority's ordered stream — the user-visible surface —
+// admit-and-schedule — a success stamps the resume ledger, a failure
+// stamps the backoff + attempt ledger). The fire-time live-status
+// re-check narrows the started-turn race to the child's own
+// persist→agent_start gap; the bootstrap feed arms the pump's
+// subscription BEFORE the prompt so the resumed turn's records reach
+// the authority's ordered ABI stream — the user-visible surface —
 // from the first line.
-func (s *piTurnResumeSupervisor) resume(sessionID string) {
+func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
 	now := s.now()
 	s.mu.Lock()
 	st := s.stateForLocked(sessionID)
@@ -334,28 +367,39 @@ func (s *piTurnResumeSupervisor) resume(sessionID string) {
 	if !eligible {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), piTurnResumePromptBudget)
+	// The prompt's budget derives from the scan's ctx (the contextcheck
+	// discipline — a detached context.Background() is the #2045 class):
+	// a scan-budget expiry mid-prompt aborts it and the failure ledger
+	// below owns the backoff.
+	promptCtx, cancel := context.WithTimeout(ctx, piTurnResumePromptBudget)
 	defer cancel()
 	// Fire-time re-check: a turn that started since the scan's gate
 	// must not be double-prompted.
-	if live, err := s.status.GetSessionStatuses(ctx); err == nil && sessionStatusSaysBusy(live[sessionID]) {
+	if live, err := s.status.GetSessionStatuses(promptCtx); err == nil && sessionStatusSaysBusy(live[sessionID]) {
 		return
 	}
 	if s.seam.bootstrapFeed != nil {
-		s.seam.bootstrapFeed(ctx, sessionID)
+		s.seam.bootstrapFeed(promptCtx, sessionID)
 	}
-	if _, err := s.seam.adapter.SendAsync(ctx, "", "", sessionID, TurnResumeText, session.SendOpts{}); err != nil {
-		log.Warn("pi turn auto-resume prompt failed (roll-classified loss; bounded retry on the next pass)",
-			zap.String("sessionID", sessionID), zap.Error(err))
+	if _, err := s.seam.adapter.SendAsync(promptCtx, "", "", sessionID, TurnResumeText, session.SendOpts{}); err != nil {
+		s.notePromptFailure(sessionID, err)
 		return
 	}
 	s.noteResume(sessionID)
 }
 
 // eligibleLocked applies the cooldown + rolling-hour budget (the
-// opencode supervisor's constants, verbatim). Caller holds s.mu.
+// opencode supervisor's constants, verbatim), plus the FAILURE backoff:
+// a failed prompt stamps a full ResumeCooldown before the next attempt
+// — the scan cadence (30s) would otherwise re-admit a wedged bridge
+// every pass (the r1 review's hot-loop finding: ~60
+// attach-and-fail attempts per session against the same dead bridge).
+// Caller holds s.mu.
 func (s *piTurnResumeSupervisor) eligibleLocked(st *piTurnResumeSession, now time.Time) bool {
 	if !st.lastResumeAt.IsZero() && now.Sub(st.lastResumeAt) < ResumeCooldown {
+		return false
+	}
+	if !st.lastPromptFailureAt.IsZero() && now.Sub(st.lastPromptFailureAt) < ResumeCooldown {
 		return false
 	}
 	kept := st.resumes[:0]
@@ -365,7 +409,49 @@ func (s *piTurnResumeSupervisor) eligibleLocked(st *piTurnResumeSession, now tim
 		}
 	}
 	st.resumes = kept
-	return len(st.resumes) < ResumeHourlyCap
+	keptF := st.promptFailures[:0]
+	for _, at := range st.promptFailures {
+		if now.Sub(at) < time.Hour {
+			keptF = append(keptF, at)
+		}
+	}
+	st.promptFailures = keptF
+	// One ledger of ATTEMPTS: successes and failures share the hourly
+	// cap (the give-up bound — a persistently failing bridge exhausts
+	// the same budget a healthy one does, never an open-ended retry).
+	return len(st.resumes)+len(st.promptFailures) < ResumeHourlyCap
+}
+
+// notePromptFailure records one failed re-prompt: the backoff stamp
+// (eligibleLocked's cooldown leg), the hourly attempt ledger, and the
+// #2045 R4 escalation — a timeout-class failure feeds the admission
+// canary (strike ring), and the SESSION-GIVE-UP (attempts at the cap,
+// all failed) escalates to ERROR with wedge_suspect=true plus the
+// suspects counter, mirroring turn_resume.go's repeated-failure arm.
+// The warn stays a Warn (never silent), but the give-up is loud.
+func (s *piTurnResumeSupervisor) notePromptFailure(sessionID string, err error) {
+	s.mu.Lock()
+	st := s.stateForLocked(sessionID)
+	now := s.now()
+	st.lastPromptFailureAt = now
+	st.promptFailures = append(st.promptFailures, now)
+	gaveUp := len(st.promptFailures) >= ResumeHourlyCap
+	s.mu.Unlock()
+	if classified := classifyAdmission(sessionID, err); classified != nil && s.watch != nil {
+		s.watch.record(classified)
+	}
+	if gaveUp {
+		log.Error("pi turn auto-resume gave up — the prompt path is failing repeatedly (attempts at the hourly cap, all failed — session wedge-suspect)",
+			zap.String("sessionID", sessionID),
+			zap.Bool("wedge_suspect", true),
+			zap.Error(err))
+		if s.watch != nil {
+			s.watch.noteSuspect(sessionID)
+		}
+		return
+	}
+	log.Warn("pi turn auto-resume prompt failed (backing off one cooldown; the give-up bound is the shared hourly attempt cap)",
+		zap.String("sessionID", sessionID), zap.Error(err))
 }
 
 // noteResume stamps the ledger (a fired resume) and the shared
