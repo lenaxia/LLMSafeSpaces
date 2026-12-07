@@ -958,7 +958,7 @@ func (p *piEventPump) ensureSubscribed(ctx context.Context, sessionID string) bo
 }
 
 // subscribeOne arms one session's subscription immediately (the ensure
-// leg): the add/cap/launch shape of pumpScan's per-row branch, minus
+// leg): the add/cap/launch shape of scan's per-row branch, minus
 // the dir listing.
 func (p *piEventPump) subscribeOne(ctx context.Context, sid string) {
 	if sid == "" {
