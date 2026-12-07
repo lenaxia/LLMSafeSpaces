@@ -12,7 +12,7 @@ on the re-soak's evidence (`soak-review.md`, window 2026-12-07T04:22:01Z →
    (the coupling's resume half resumes only its own parks), the verdict-site
    belt (the wedge write re-checks `NOT pending_input`), the nudge arm and
    the failed-nudge reclaim belt, and the reserved wait-reason prefix — with
-   six born-red pins (2203-A–F, red on the pre-fix tree) and the full
+   pins 2203-A–F (A/B/D demonstrated red on the pre-fix tree; C the no-regression control; E/F added in r1) and the full
    pkg/board integration suite green.
 
 2. **A re-soak with an ACTIVATION plan, the presence channels going fresh —

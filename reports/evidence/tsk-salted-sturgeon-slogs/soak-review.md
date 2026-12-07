@@ -1,6 +1,6 @@
 # Re-soak review — the three gates on the ACTIVATED fleet (tsk-salted-sturgeon-slogs)
 
-Window: **2026-12-07T04:22:01Z → 05:19:52Z** (58m51s — the .29 ops-bump merge,
+Window: **2026-12-07T04:22:01Z → 05:19:52Z** (57m51s — the .29 ops-bump merge,
 ops PR #2953, the window's administratively closed boundary; the window-end
 snapshot landed 05:21:53Z, the closest recoverable state to the merge).
 Activation method: **Rolling-via-GitOps** (the owner's GO on option a′, ops PR
@@ -30,7 +30,7 @@ M3  stuck_turn escalation rate: 0/0 nudges = 0.0% (claim activity: 0 ...)
 churn (Flux rolling main's new chart revision — v690 at 05:00:52Z, v691 at
 05:02:32Z, from the .29-prep PRs #2210/#2211 already on main) restarted BOTH
 api pods at **05:02:54Z** — 17 minutes BEFORE the .29 bump merge (05:19:52Z).
-The pre-restart segment (04:22:01→05:02:54, the window's first 40m52s —
+The pre-restart segment (04:22:01→05:02:54, the window's first 40m53s —
 including 3f9f54e2's worker turn-end at ~04:24 and its in-window roll) is
 unrecoverable from the counters (the successor pods carry post-start zeros;
 the monitoring namespace is unreachable from workspace pods — the standing
@@ -49,7 +49,7 @@ The re-soak's M2 evidence, by class:
 - **The reproduction — LIVE and SURVIVING**: this story's own row declared
   `board_wait{waitOn=user}` at **03:43:47Z** (the activation ask) and has sat
   in that wait through **1h38m+** of production: the pre-window sweeps (the
-  old pods' nudge/heartbeat-lapse counters ticked), the window's full 58m51s,
+  old pods' nudge/heartbeat-lapse counters ticked), the window's full 57m51s,
   a mid-window api-pod restart (05:02:54Z), and the .29 boundary — **INTACT
   at every fresh read** (stage in_progress, `pending_input` kept, claim kept,
   attempts 1, no wedge, no failure overlay, no coupling resume; the freeze
