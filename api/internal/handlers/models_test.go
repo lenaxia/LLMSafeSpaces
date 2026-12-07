@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
@@ -559,7 +560,7 @@ func TestAnnotateModels_RelayActive_OnlyRemapsOpencode(t *testing.T) {
 		]
 	}`
 
-	cat, err := NewOpencodeProviderParser().Parse([]byte(raw))
+	cat, err := opencode.ParseProviderCatalog([]byte(raw))
 	require.NoError(t, err)
 	result := annotateModels(cat, true, true)
 	require.Len(t, result, 2)
@@ -590,7 +591,7 @@ func TestAnnotateModels_FullResponse(t *testing.T) {
 		]
 	}`
 
-	cat, err := NewOpencodeProviderParser().Parse([]byte(raw))
+	cat, err := opencode.ParseProviderCatalog([]byte(raw))
 	require.NoError(t, err)
 	result := annotateModels(cat, false, false)
 	require.Len(t, result, 3)
@@ -657,7 +658,7 @@ func TestAnnotateModels_NilCatalog(t *testing.T) {
 // parser then annotates. Replaces the old annotateModels([]byte, …) signature.
 func parseAndAnnotate(t *testing.T, raw string, relayActive, relayInjected bool) []annotatedModel {
 	t.Helper()
-	cat, err := NewOpencodeProviderParser().Parse([]byte(raw))
+	cat, err := opencode.ParseProviderCatalog([]byte(raw))
 	require.NoError(t, err)
 	return annotateModels(cat, relayActive, relayInjected)
 }
@@ -723,12 +724,15 @@ func TestListModels_ResponseAnnotated(t *testing.T) {
 	require.Equal(t, "", resp.CurrentModel) // no updater set = empty
 }
 
-// fakeCatalogClient is a ModelClient returning a canned /provider body —
-// lets the ListModels e2e run without binding the opencode port.
+// fakeCatalogClient is a ModelClient answering the canned /provider
+// body THROUGH the arm's parser (#2222 gap 2 — the seam carries the
+// typed catalog; the fake runs exactly the conversion production's
+// opencode arm runs) — lets the ListModels e2e run without binding
+// the opencode port.
 type fakeCatalogClient struct{ body string }
 
-func (f fakeCatalogClient) ListModels(_ context.Context, _, _ string) ([]byte, error) {
-	return []byte(f.body), nil
+func (f fakeCatalogClient) ListModels(_ context.Context, _, _ string) (*agent.ModelCatalog, error) {
+	return opencode.ParseProviderCatalog([]byte(f.body))
 }
 func (f fakeCatalogClient) PatchConfig(_ context.Context, _, _ string, _ map[string]any) error {
 	return nil
@@ -1020,7 +1024,7 @@ func TestListModels_FiltersPaidOpencodeModels(t *testing.T) {
 // resolution method returns providerID/modelID format.
 // Regression test for the opencode 1.15.x ProviderModelNotFoundError bug.
 func TestCatalog_ResolveModel_PrefixesProvider(t *testing.T) {
-	cat, err := NewOpencodeProviderParser().Parse([]byte(`{
+	cat, err := opencode.ParseProviderCatalog([]byte(`{
 		"connected": ["openai","anthropic"],
 		"all": [
 			{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","name":"GPT-5.5","cost":{"input":5,"output":15}}}},
@@ -1039,7 +1043,7 @@ func TestCatalog_ResolveModel_PrefixesProvider(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.catalogID, func(t *testing.T) {
-			got := cat.resolveModel(tt.catalogID, false, false)
+			got := resolveCatalogModel(cat, tt.catalogID, false, false)
 			require.Equal(t, tt.want, got)
 		})
 	}

@@ -231,7 +231,8 @@ func TestNewRuntimeBootConfigWriter_HarnessKeyed(t *testing.T) {
 
 	t.Run("absent key = opencode (byte-identical default)", func(t *testing.T) {
 		t.Setenv("AGENTD_HARNESS", "")
-		w := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		w, wErr := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		require.NoError(t, wErr)
 		_, ok := w.(*opencode.ConfigWriter)
 		assert.True(t, ok, "absent AGENTD_HARNESS must construct the opencode writer")
 		assert.FileExists(t, filepath.Join(dir, "agent-config.json"),
@@ -245,7 +246,8 @@ func TestNewRuntimeBootConfigWriter_HarnessKeyed(t *testing.T) {
 		// cannot mask the absence.
 		cfgPath := filepath.Join(t.TempDir(), "agent-config.json")
 		t.Setenv("LLMSAFESPACES_AGENT_CONFIG_PATH", cfgPath)
-		w := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		w, wErr := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		require.NoError(t, wErr)
 		_, ok := w.(*pi.ConfigWriter)
 		assert.True(t, ok, "AGENTD_HARNESS=pi must construct the pi writer")
 		assert.NoFileExists(t, cfgPath,
@@ -267,7 +269,8 @@ func TestNewRelayInjectorKit_HarnessKeyed(t *testing.T) {
 			_, _ = w.Write([]byte(`{"connected":["opencode"],"all":[{"id":"opencode","models":{"glm-free":{"id":"glm-free","name":"GLM Free","cost":{"input":0,"output":0},"limit":{"context":128000,"output":32000}}}}]}`))
 		}))
 		defer srv.Close()
-		kit := newRelayInjectorKit(os.Getenv)
+		kit, kitErr := newRelayInjectorKit(os.Getenv)
+		require.NoError(t, kitErr)
 		models, err := kit.FetchFreeModels(ctx, srv.URL, "pw")
 		require.NoError(t, err)
 		require.Len(t, models, 1)
@@ -290,7 +293,8 @@ func TestNewRelayInjectorKit_HarnessKeyed(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "free-models.json"),
 			[]byte(`{"models":[{"id":"glm-5-free","name":"GLM 5 Free","context_limit":200000,"output_limit":64000}]}`), 0o600))
 
-		kit := newRelayInjectorKit(os.Getenv)
+		kit, kitErr := newRelayInjectorKit(os.Getenv)
+		require.NoError(t, kitErr)
 		// baseURL points at a server that would FAIL any opencode-shaped
 		// probe (the pi bridge 404s GET /provider): the pi kit must not
 		// touch it.
@@ -659,7 +663,8 @@ func TestMaterializePi_PersonalOpencodeKeySkipsRelay(t *testing.T) {
 	// And the runtime kit's bypass fires on the same signal (the pi
 	// auth.json — never the opencode auth-store path).
 	t.Setenv("AGENTD_HARNESS", "pi")
-	kit := newRelayInjectorKit(os.Getenv)
+	kit, kitErr := newRelayInjectorKit(os.Getenv)
+	require.NoError(t, kitErr)
 	skip, reason := kit.SkipRelayReport(filepath.Join(dir, "unused-opencode-auth.json"))
 	assert.True(t, skip, "the pi kit bypass reads the rendered pi auth.json")
 	assert.Contains(t, reason, "personal opencode API key")

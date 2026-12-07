@@ -69,6 +69,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -154,8 +155,23 @@ var zombieSweepTrigger = make(chan struct{}, 1)
 // permanent false "sweep failing" signal with zero possible work (the
 // pi store carries no opencode part rows). The opencode-only tracker
 // wiring's else-branch discipline: gate the start AND the trigger.
+//
+// #2222 gap 1: an UNKNOWN harness value disarms the sweep — the
+// pre-#2222 !pi test armed the opencode-shaped walk on any typo'd
+// value, the wrong-shape-probe class. The verdict is loud (the typed
+// refusal is logged at every gate evaluation; the boot-time entry
+// validation fails the process outright) and closed: no sweep, no
+// probe.
 func harnessZombieSweepArmed(getenv func(string) string) bool {
-	return !harnessIsPi(getenv)
+	t, err := agentdHarnessType(getenv)
+	if err != nil {
+		if log != nil {
+			log.Warn("zombie sweep: refusing to arm on an unknown harness (fail-closed — the opencode-shaped sweep never runs against it)",
+				zap.Error(err))
+		}
+		return false
+	}
+	return t != agent.AgentTypePi
 }
 
 // triggerHarnessZombieSweep requests a sweep soon (harness generation

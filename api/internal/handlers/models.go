@@ -149,7 +149,7 @@ func annotateModels(cat *Catalog, relayGloballyEnabled, relayInjected bool) []an
 	if cat == nil {
 		return nil
 	}
-	connectedSet := cat.connectedSet()
+	connectedSet := catalogConnectedSet(cat)
 
 	var result []annotatedModel
 	for _, p := range cat.Providers {

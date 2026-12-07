@@ -93,12 +93,21 @@ type materializeBootChain interface {
 // admin-prompt side-car source and the platform MCP entry; the
 // opencode arm needs no writer instance (its writes are the legacy
 // direct-file sequence; the pre-boot relay step constructs the
-// opencode writer itself, exactly as before).
-func newMaterializeBootChain(cfg materializeConfig, getenv func(string) string, stderr io.Writer) materializeBootChain {
-	if harnessIsPi(getenv) {
-		return newPiMaterializeChain(cfg, getenv, stderr)
+// opencode writer itself, exactly as before). An unknown harness
+// value fails CLOSED with the typed UnknownHarnessError (#2222 gap
+// 1): the caller exits 3 (kubelet surfaces CrashLoopBackOff with the
+// reason) — never the wrong-shape opencode write sequence against a
+// harness this build does not know.
+func newMaterializeBootChain(cfg materializeConfig, getenv func(string) string, stderr io.Writer) (materializeBootChain, error) {
+	t, err := agentdHarnessType(getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "materialize: %v\n", err)
+		return nil, err
 	}
-	return &opencodeMaterializeChain{cfg: cfg}
+	if t == agent.AgentTypePi {
+		return newPiMaterializeChain(cfg, getenv, stderr), nil
+	}
+	return &opencodeMaterializeChain{cfg: cfg}, nil
 }
 
 // --- opencode arm (byte parity) -------------------------------------------
@@ -382,13 +391,21 @@ func (c *piMaterializeChain) applyModel(model string) {
 // ensureBootAgentConfig call ONE-for-ONE (same options, same
 // position); the pi arm replaces sidecar_mode's construct-then-swap —
 // a pi boot no longer constructs (and stamps) the opencode writer at
-// all, so agent-config.json is never written on a pi pod.
-func newRuntimeBootConfigWriter(getenv func(string) string, password string) agent.AgentConfigWriter {
-	if harnessIsPi(getenv) {
-		return ensureBootPiConfig(sidecarPiAgentDir(), adminPromptPathFromEnv(), password)
+// all, so agent-config.json is never written on a pi pod. An unknown
+// harness value fails CLOSED with the typed UnknownHarnessError
+// (#2222 gap 1): the process refuses to construct an opencode-shaped
+// writer against a harness it does not know — the caller treats the
+// error as a boot failure.
+func newRuntimeBootConfigWriter(getenv func(string) string, password string) (agent.AgentConfigWriter, error) {
+	t, err := agentdHarnessType(getenv)
+	if err != nil {
+		return nil, err
+	}
+	if t == agent.AgentTypePi {
+		return ensureBootPiConfig(sidecarPiAgentDir(), adminPromptPathFromEnv(), password), nil
 	}
 	bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath := bootAgentConfigPathsWithEnv()
-	return ensureBootAgentConfig(bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath, password)
+	return ensureBootAgentConfig(bootCfgPath, bootPromptPath, bootDirsPath, bootRolesPath, password), nil
 }
 
 // --- relay injector kit ----------------------------------------------------
@@ -408,8 +425,17 @@ type relayInjectorKit struct {
 }
 
 // newRelayInjectorKit resolves the kit at the harness-selection point.
-func newRelayInjectorKit(getenv func(string) string) relayInjectorKit {
-	if harnessIsPi(getenv) {
+// An unknown harness value fails CLOSED with the typed
+// UnknownHarnessError (#2222 gap 1): the opencode kit's model-list
+// source is the opencode HTTP probe — wiring it against an unknown
+// harness is exactly the wrong-shape probe class. The caller skips
+// the injector (fail-closed) and logs the refusal.
+func newRelayInjectorKit(getenv func(string) string) (relayInjectorKit, error) {
+	t, err := agentdHarnessType(getenv)
+	if err != nil {
+		return relayInjectorKit{}, err
+	}
+	if t == agent.AgentTypePi {
 		return relayInjectorKit{
 			FetchFreeModels: fetchFreeModelsFromCatalogFile,
 			// pi: the writer owns credentials — the relay apiKey renders
@@ -426,13 +452,13 @@ func newRelayInjectorKit(getenv func(string) string) relayInjectorKit {
 			SkipRelayReport: func(string) (bool, string) {
 				return shouldSkipRelay(filepath.Join(sidecarPiAgentDir(), "auth.json"))
 			},
-		}
+		}, nil
 	}
 	return relayInjectorKit{
 		FetchFreeModels: fetchFreeModels,
 		UpdateAuth:      updateAuthJSONForRelay,
 		SkipRelayReport: shouldSkipRelay,
-	}
+	}, nil
 }
 
 // providerInterchangeEntries converts the staged provider data into
@@ -553,9 +579,19 @@ type credentialStager func(ctx context.Context, staged []sec.LLMProviderData) er
 // newCredentialStager resolves the stager at the harness-selection
 // point. The opencode client is constructed HERE (never at the apply
 // call site — the "concrete at the call site" anti-pattern the
-// #2164 ruling indicts).
+// #2164 ruling indicts). An unknown harness value fails CLOSED
+// (#2222 gap 1): the returned stager answers every call with the
+// typed UnknownHarnessError — the opencode auth-store PUT is a
+// wrong-shape probe this seam refuses to run against an unknown
+// harness. (The process-level entry validation makes this
+// unreachable in production; the in-seam refusal is the
+// defense-in-depth belt for tests and future call sites.)
 func newCredentialStager(getenv func(string) string, password string, lg *zap.Logger) credentialStager {
-	if harnessIsPi(getenv) {
+	t, err := agentdHarnessType(getenv)
+	if err != nil {
+		return func(context.Context, []sec.LLMProviderData) error { return err }
+	}
+	if t == agent.AgentTypePi {
 		return func(context.Context, []sec.LLMProviderData) error { return nil }
 	}
 	oc := opencode.NewClient(fmt.Sprintf("http://localhost:%d", agentd.AgentPort), password, lg)

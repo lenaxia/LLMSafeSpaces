@@ -40,7 +40,10 @@ type PodIPResolver interface {
 // userID is required for workspace ownership verification (the PodIPResolver
 // enforces that the caller owns the workspace before returning the IP).
 type AgentClient interface {
-	ListModels(ctx context.Context, userID, workspaceID string) ([]byte, error)
+	// ListModels answers the typed model catalog (#2222 gap 2: the
+	// opencode /provider JSON is parsed inside the arm — the seam
+	// carries agent.ModelCatalog, never this package's wire bytes).
+	ListModels(ctx context.Context, userID, workspaceID string) (*agent.ModelCatalog, error)
 	PatchConfig(ctx context.Context, userID, workspaceID string, config map[string]any) error
 	DisposeInstance(ctx context.Context, userID, workspaceID string) error
 	GetSessionStatuses(ctx context.Context, userID, workspaceID string) (map[string]string, error)
@@ -160,12 +163,26 @@ func resolveWorkspaceClient(
 	return NewClient(baseURL, password, logger, WithHTTPClient(httpClient)), nil
 }
 
-func (w *WorkspaceClient) ListModels(ctx context.Context, userID, workspaceID string) ([]byte, error) {
+// ListModels fetches the workspace's model catalog and answers it in
+// the SEAM's typed interchange (#2222 gap 2): the opencode /provider
+// JSON is parsed HERE, inside the arm — the wire format never crosses
+// the ModelClient seam. An empty body yields a nil catalog ("no
+// catalog" — callers' degraded path); an unparseable body wraps
+// agent.ErrModelCatalogUnparseable (the handler's degraded-parse
+// branch: the fetch answered, the schema did not).
+func (w *WorkspaceClient) ListModels(ctx context.Context, userID, workspaceID string) (*agent.ModelCatalog, error) {
 	c, err := w.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return c.ListModels(ctx)
+	raw, err := c.ListModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	return ParseProviderCatalog(raw)
 }
 
 func (w *WorkspaceClient) PatchConfig(ctx context.Context, userID, workspaceID string, config map[string]any) error {

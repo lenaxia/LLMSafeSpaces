@@ -51,12 +51,12 @@ type recordingArm struct {
 	name       string
 	listCalls  []string
 	patchCalls []string
-	listBody   []byte
+	listBody   *agent.ModelCatalog
 	listErr    error
 	patchErr   error
 }
 
-func (a *recordingArm) ListModels(_ context.Context, userID, workspaceID string) ([]byte, error) {
+func (a *recordingArm) ListModels(_ context.Context, userID, workspaceID string) (*agent.ModelCatalog, error) {
 	a.listCalls = append(a.listCalls, userID+"/"+workspaceID)
 	return a.listBody, a.listErr
 }
@@ -67,8 +67,14 @@ func (a *recordingArm) PatchConfig(_ context.Context, userID, workspaceID string
 }
 
 func newRecordingRig(lookup agent.HarnessLookup) (*harnessModelsClient, *recordingArm, *recordingArm) {
-	oc := &recordingArm{name: "oc", listBody: []byte(`{"connected":[],"all":[]}`)}
-	pi := &recordingArm{name: "pi", listBody: []byte(`{"connected":[],"all":[]}`)}
+	oc := &recordingArm{name: "oc", listBody: &agent.ModelCatalog{
+		Connected: []string{"opencode"},
+		Providers: []agent.ModelProviderEntry{{ID: "opencode", Models: map[string]agent.ModelEntry{"glm-free": {ID: "glm-free"}}}},
+	}}
+	pi := &recordingArm{name: "pi", listBody: &agent.ModelCatalog{
+		Connected: []string{"anthropic"},
+		Providers: []agent.ModelProviderEntry{{ID: "anthropic", Models: map[string]agent.ModelEntry{"claude-4.6-sonnet": {ID: "claude-4.6-sonnet"}}}},
+	}}
 	return &harnessModelsClient{lookup: lookup, oc: oc, pi: pi}, oc, pi
 }
 
@@ -99,7 +105,8 @@ func TestHarnessModelsClient_PiWorkspaceDispatchesPiArmOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"user-1/ws-pi"}, pi.listCalls)
 	assert.Empty(t, oc.listCalls, "no opencode-arm call may leave the routing for a pi workspace")
-	assert.NotEmpty(t, body)
+	require.NotNil(t, body)
+	assert.Equal(t, []string{"anthropic"}, body.Connected, "the typed catalog crosses the seam")
 
 	err = client.PatchConfig(context.Background(), "user-1", "ws-pi", map[string]any{"model": "anthropic/claude-4.6-sonnet"})
 	require.NoError(t, err)

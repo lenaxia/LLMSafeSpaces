@@ -63,16 +63,31 @@ import (
 const (
 	reloadArmPi       = "pi:spawn-bounded-no-dispose"
 	reloadArmOpencode = "opencode:instance-dispose"
+	// reloadArmUnknown is the fail-closed "arm" an unknown harness
+	// wires (#2222 gap 1): the route exists and answers, but with the
+	// typed refusal — never an opencode-shaped probe. The recorded
+	// value lets the statusz leg see and report exactly that.
+	reloadArmUnknown = "unknown-harness:fail-closed"
 )
 
-// reloadArmFor names the reload arm a harness key selects. "" (the
-// mixed-fleet opencode encoding) and every non-pi value select the
-// opencode arm — the pre-#2174 behavior for every non-pi wiring.
-func reloadArmFor(harness string) string {
-	if agent.AgentType(harness) == agent.AgentTypePi {
-		return reloadArmPi
+// reloadArmFor names the reload arm a harness key selects. ""
+// (the mixed-fleet opencode encoding) and "opencode" select the
+// opencode arm; "pi" selects the pi arm. Any OTHER value fails
+// CLOSED with the typed UnknownHarnessError (#2222 gap 1): the
+// pre-#2222 arm sent opencode instance-dispose to ANY unknown
+// harness — the wrong-shape-probe class this seam exists to prevent.
+func reloadArmFor(harness string) (string, error) {
+	switch agent.AgentType(harness) {
+	case agent.AgentTypePi:
+		return reloadArmPi, nil
+	case agent.AgentTypeOpenCode, "":
+		return reloadArmOpencode, nil
+	default:
+		return "", &agent.UnknownHarnessError{
+			Harness: harness,
+			Site:    "agent reload arm selection",
+		}
 	}
-	return reloadArmOpencode
 }
 
 // reloadSeamMu + reloadSeamArm carry the arm the /v1/agent/reload route
@@ -102,7 +117,15 @@ func reloadSeamArmNow() string {
 func agentReloadHandler(log *zap.Logger, harness string, workspacePassword string, extraAuth ...string) http.HandlerFunc {
 	// The arm is resolved ONCE at construction and recorded for the
 	// statusz seam-routing block — the leg sees what the route serves.
-	arm := reloadArmFor(harness)
+	// An unknown harness wires the FAIL-CLOSED arm (#2222 gap 1): the
+	// route answers the typed refusal, never an opencode dispose
+	// probe (the wrong-shape burn the pre-#2222 arm performed).
+	arm, armErr := reloadArmFor(harness)
+	if armErr != nil {
+		log.Error("agent reload: refusing to wire an arm for an unknown harness — the route fails closed",
+			zap.String("harness", harness), zap.Error(armErr))
+		arm = reloadArmUnknown
+	}
 	recordReloadSeamArm(arm)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !checkBasicAuthAny(r, append([]string{workspacePassword}, extraAuth...)...) {
@@ -112,6 +135,20 @@ func agentReloadHandler(log *zap.Logger, harness string, workspacePassword strin
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+
+		if armErr != nil {
+			// Fail closed: the typed verdict names the harness; no
+			// probe of any shape runs. 502 (the route's existing
+			// "cannot serve this request" class), retryable once the
+			// harness value is fixed at the source.
+			log.Error("agent reload: unknown harness — fail closed", zap.String("harness", harness), zap.Error(armErr))
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error":   armErr.Error(),
+				"harness": harness,
+			})
 			return
 		}
 
