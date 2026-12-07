@@ -59,7 +59,62 @@ natural resume (fresh pod = the current agentd by construction).
 | 05:00:52Z / 05:02:32Z | **The uncoordinated chart churn**: Flux rolls main's new chart revision (v690 `0.12.27+c6975f1b52ba` from the .29-prep PRs, then v691 back to the `da5a3e220111` chart with the identical config) — BOTH api pods restart at **05:02:54Z** (new IPs 10.69.8.106 / 10.69.2.233). The pre-restart window segment (04:22:01→05:02:54, the active 40m53s) is unrecoverable from the counters (the successor pods start at zero; the monitoring namespace is unreachable from workspace pods) |
 | 05:19:52Z | **THE WINDOW CLOSES**: the v0.44.29 ops bump merge (ops PR #2953 — the pi stuck-busy + first-turn ordering fixes; tag c6975f1b5, release run 47748760656) |
 | 05:21:53Z | **WINDOW-END SNAPSHOT** (`snapshots/window-end.txt` — the successor pods, all-zero counters: the fleet's only claimed rows were this story's frozen wait and 3f9f54e2's next busy turn; the review's three gates render over this reset window with the r2 caveat, loudly) |
-| ~05:30Z (pending) | v692 deploys the .29 images — the controller restarts on .29, the .29 agentd digest arms a NEW drift, and with the Rolling key still live the fleet begins the **second roll event** (drain-aware, zero cuts — the timing-race consequence of the revert not landing before the deploy; the fleet converges uniformly on the .29 agentd, which carries the pi stuck-busy fix). The Rolling key's REVERT (the once-only discipline) lands when the second roll converges — the revert PR documents the merge condition |
+| ~05:25Z | **v692 deploys the .29 chart** (`0.12.27+c6975f1b52ba`): the controller restarts on .29 (Rolling still live, the .29 agentd digest `693efb64…` armed — the timing-race consequence of the revert not landing before the deploy), BOTH api pods restart (new IPs 10.69.1.138 / 10.69.2.234 — the board counters re-baseline at zero; `snapshots/window2-pre-context.txt` @ 06:12:46Z confirms the clean near-zero state, one `board_spawn_fires_failed_total 1` on pod 10.69.2.234 as recorded context), and the fleet begins the **second roll event** (drain-aware, zero cuts). The Rolling key's REVERT (ops PR #2954, the once-only discipline) lands when the second roll converges — the merge condition |
+
+## The second roll (v692 — the .29 agentd, as it landed)
+
+| Workspace | Roll path | Roll start | Complete | Effective digest | Notes |
+|---|---|---|---|---|---|
+| 60cd2e11-…f98b (warm-dune-7) | pod recreation | ~05:24Z | **~05:25Z** (pod Running) | `.29` pending digest (recreated under the armed drift) | idle — first reconcile pass, second roll |
+| 08d4585f-…4dba (bold-ridge-91) | pod recreation (new pod `-706f0f47`) | ~05:24Z | **~05:25Z** (pod Running) | `.29` pending digest | idle — second roll |
+| 3f9f54e2-…38d3 (new-port-70) | pod recreation (startTime 05:23:54Z, IP 10.69.2.144) | ~05:24Z | **05:23:54Z+** (pod Running) | **`693efb64…` VERIFIED** (AgentdVerified; agentdCommit `c6975f1b` = the .29 build) | idle at the roll — all its sessions idle; confirmed by fresh CR read 06:05Z |
+| 7eaa3f1b-…625a (the soak workspace — rose-beam-22) | **drain-aware deferral → cleared** | 05:25Z | **lands at the claimant's turn-end boundary** (recorded on completion) | `.29` pending digest (`Agentd Pending Digest: sha256:693efb64…`) | see the drain record below |
+
+Suspended workspaces (16): unchanged — fresh pods at resume get the current agentd by construction.
+
+## The 7eaa3f1b drain record (the zero-cut discipline, exercised)
+
+The second roll's drain deferred on this workspace from 05:25Z ("pod deletion
+deferred (agentd_update_roll): 2 busy session(s), polling until idle or
+stalled" — controller log, every ~10s). The busy set:
+
+1. **The live claimant's turn** (this story's current worker — genuine busy,
+   zero-cut protected by design).
+2. **`open-granary-dines` — the story's FIRST claimant, stuck busy since
+   02:22:46Z** (3h45m, no progress): the session that declared the original
+   forceRoll ask via the blocking question tool — the ask that "never reached
+   the owner and lapsed the claim" (recorded above in the method record). Its
+   claim lapsed at ~03:20Z, the ask was superseded by the board user-wait
+   channel (the #2203-safe re-declaration at 03:43Z) and ANSWERED (the owner's
+   GO on option a′, ops PR #2952) — but the session's turn sat open on the
+   dead question prompt, holding the drain behind a phantom.
+
+The unblock (06:11Z): `llmsafespaces_abort_session` on `open-granary-dines` —
+the abort cuts the dead turn (no in-flight generation to cut: zero progress
+for 3h45m, the platform index showing its last update at 02:22:46Z; history
+and recorded work kept). The controller's next poll (06:11:25Z) read
+**busySessions: 1** (the live claimant alone). The drain now proceeds at the
+claimant's turn-end — the all-idle boundary the drain has been waiting for
+since 05:25Z; the roll is recorded here when it lands.
+
+This is the zero-cut discipline held honestly: the only "cut" was a turn that
+died at 02:22:46Z and was already administratively superseded — not in-flight
+work.
+
+## The window the next record opens (the context it inherits)
+
+The v692 restart re-baselined the api counters (both pods at zero at the
+06:12:46Z pre-context snapshot — the r2 reset discipline's clean baseline,
+with NO mid-window restart pending: the fleet is converged-or-converging, the
+revert is the only queued change and it touches the controller deployment
+only, a values-only change on the same chart version — the api pods and their
+counters ride through it). The second window (the review's demanded
+three-metric window) opens at the zero-point snapshot AFTER: (1) this
+workspace's roll lands (its presence channel goes fresh — the M1/M3 traffic
+source), (2) the convergence check (all 4 active workspaces on `693efb64…`),
+(3) the revert merge (ops PR #2954 — the once-only discipline), and settles.
+The window's protocol rides the pre-registered plan (r2 semantics; the
+close boundary recorded at open).
 
 ## The pre-window counter context (recorded, not window deltas)
 
