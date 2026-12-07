@@ -57,7 +57,7 @@ The re-soak's M2 evidence, by class:
   landed at 45m; the re-soak's proof stands at 98m and holds. The exact
   defect chain (coupling destroys the wait → lease re-arms → silence verdict
   → wedge) is closed in production: the four write-belt guards (PR #2204,
-  merged, deployed with v0.44.28) plus the born-red pins 2203-A–F.
+  merged, deployed with v0.44.28) plus pins 2203-A–F (A/B/D born-red; C the no-regression control; E/F added in r1).
 - **Every recoverable segment shows zero wedges**: the post-restart segment
   (05:02:54→05:21:53, both successor pods) — `board_ladder_wedges_total 0`;
   no v3 escalations, no defers (the fleet's board surface was quiet — see M3).
