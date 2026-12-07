@@ -17,6 +17,14 @@ func newMessage(id string, t MessageType, createdAt time.Time) Message {
 func UserMessage(id, text string, createdAt time.Time) Message {
 	m := newMessage(id, MessageUser, createdAt)
 	m.Text = text
+	// The text ALSO rides as a text part — the cross-harness parity
+	// contract every consumer's renderer relies on: user text is
+	// materialized as a PartText exactly like the assistant arms do,
+	// because parts-based consumers (the chat history renderer) drop
+	// parts-less rows — the 2026-12-07 claret-persimmon finding: one
+	// harness emitted Text with no parts and its chats rendered
+	// assistant-only (every user bubble dropped).
+	m.Parts = []Part{{Type: PartText, Text: text}}
 	return m
 }
 

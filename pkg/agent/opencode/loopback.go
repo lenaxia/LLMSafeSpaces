@@ -508,6 +508,10 @@ func (c *Client) AgentNames(ctx context.Context) (map[string]struct{}, error) {
 	return names, nil
 }
 
+// SessionCompactionCapable reports the arm's compaction verb: the V1
+// summarize route exists (below) — compaction is supported.
+func (c *Client) SessionCompactionCapable() bool { return true }
+
 // SessionSummarize compacts a session's history via the working V1 route
 // (POST /session/{id}/summarize). providerID/modelID select the
 // summarizing model. On a busy session the request queues server-side

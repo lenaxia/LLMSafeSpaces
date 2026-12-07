@@ -42,6 +42,27 @@ import (
 // the caller returns immediately; a waiting caller may be the busy
 // turn's own client).
 func compactSession(ctx context.Context, client agent.SeamClient, sessionID, model string) (string, error) {
+	// BEFORE any branch (busy or idle): an arm with no compaction verb
+	// refuses at call time. The busy branch's detached fire cannot
+	// surface the typed verdict after "scheduled" already answered —
+	// the 2026-12-07 claret-persimmon finding: the tool scheduled a
+	// boundary compaction on pi that could never run, and the refusal
+	// drowned in a sidecar WARN.
+	if !client.SessionCompactionCapable() {
+		return "", fmt.Errorf("this harness has no compaction verb: %w", agent.ErrSeamUnsupported)
+	}
+	// The caller's ref may be a PHRASE — the Act /compact route delivers
+	// the platform phrase verbatim (no ref resolution anywhere in the
+	// Act chain), and busy-resolution emits phrases (the #1816 closure).
+	// The wire below speaks harness ids (the busy map is
+	// GET /session/status-keyed; POST /session/{id}/summarize 404s on
+	// unknown ids — live-proven), so translate ONCE at entry and use the
+	// resolved id everywhere; the caller's ref survives only in error
+	// text (emitID below).
+	target := sessionID
+	if id, ok := currentSessionShortIDs().resolveShortID(sessionID); ok {
+		target = id
+	}
 	providerID, modelID := "", ""
 	if model != "" {
 		var err error
@@ -54,7 +75,7 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 			return "", fmt.Errorf("failed to resolve the session's model: %w", err)
 		}
 		for _, s := range sessions {
-			if s.ID == sessionID && s.Model != nil {
+			if s.ID == target && s.Model != nil {
 				providerID, modelID = s.Model.ProviderID, s.Model.ID
 			}
 		}
@@ -72,12 +93,12 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 	// vocabulary table — sessionStatusSaysBusy — not a surface-local
 	// literal pair (wire drift is never busy evidence; the table owns
 	// every busy site, mcp path included).
-	if sessionStatusSaysBusy(busy[sessionID]) {
+	if sessionStatusSaysBusy(busy[target]) {
 		// Detached: completes at the turn boundary; the caller must not
 		// wait (the waiting turn may be the caller's own).
 		logger := log
 		go func() {
-			if err := client.SessionSummarize(context.WithoutCancel(ctx), sessionID, providerID, modelID); err != nil {
+			if err := client.SessionSummarize(context.WithoutCancel(ctx), target, providerID, modelID); err != nil {
 				logger.Warn("compact: background summarize failed",
 					zap.String("sessionID", sessionID), zap.Error(err))
 			}
@@ -85,7 +106,7 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 		return "scheduled", nil
 	}
 
-	if err := client.SessionSummarize(ctx, sessionID, providerID, modelID); err != nil {
+	if err := client.SessionSummarize(ctx, target, providerID, modelID); err != nil {
 		return "", err
 	}
 	return "compacted", nil

@@ -178,13 +178,17 @@ func (m *piAgentMessage) createdAt(entry *piEntry) time.Time {
 }
 
 // toolResultOutput renders a toolResult's content as the ToolPart
-// Output payload: the content-block array with pi image blocks
-// stripped to metadata + omission marker (#1307 — image BYTES never
-// cross the seam; the pi block shape, mimeType+data keys, is
-// invisible to the opencode read-surface stripper's mime/url/uri
-// matcher, so the pi arm owns the strip at translate time, the same
-// place the opencode arm strips its shapes), else a JSON string of
-// the concatenated text.
+// Output payload, harness-parity first: a TEXT-ONLY content array
+// joins into ONE string (opencode's translateV2Tool discipline —
+// "Output prefers the joined content texts"; the frontend renders
+// only string outputs, and the array shape rendered header-only tool
+// bubbles in the live DOM). Arrays survive ONLY when they carry image
+// blocks — then pi image blocks are stripped to metadata + omission
+// marker (#1307 — image BYTES never cross the seam; the pi block
+// shape, mimeType+data keys, is invisible to the opencode read-side
+// stripper's mime/url/uri matcher, so the pi arm owns the strip at
+// translate time, the same place the opencode arm strips its shapes).
+// A content-less result falls back to the legacy scalar text shape.
 func (m *piAgentMessage) toolResultOutput() json.RawMessage {
 	if m == nil {
 		return nil
@@ -192,6 +196,11 @@ func (m *piAgentMessage) toolResultOutput() json.RawMessage {
 	if len(m.Content) > 0 {
 		var arr []json.RawMessage
 		if err := json.Unmarshal(m.Content, &arr); err == nil && arr != nil {
+			if texts, others := joinPiTextBlocks(arr); others == 0 && len(texts) > 0 {
+				if raw, err := json.Marshal(strings.Join(texts, "\n")); err == nil {
+					return raw
+				}
+			}
 			return stripPiImageBlocks(m.Content)
 		}
 	}
@@ -200,6 +209,27 @@ func (m *piAgentMessage) toolResultOutput() json.RawMessage {
 		return nil
 	}
 	return out
+}
+
+// joinPiTextBlocks splits a raw content-block array into its text
+// bodies and its non-text (image) blocks. A block that fails to decode
+// as an object counts as non-text (conservative: keep the array shape
+// rather than lose content).
+func joinPiTextBlocks(arr []json.RawMessage) (texts []string, others int) {
+	for _, raw := range arr {
+		var blk struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &blk); err != nil || blk.Type != "text" {
+			others++
+			continue
+		}
+		if t := strings.TrimRight(blk.Text, "\n"); t != "" {
+			texts = append(texts, t)
+		}
+	}
+	return texts, others
 }
 
 // stripPiImageBlocks rewrites every pi image block in a raw

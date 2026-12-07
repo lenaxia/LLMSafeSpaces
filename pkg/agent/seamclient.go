@@ -120,6 +120,16 @@ type SeamClient interface {
 	// LOUD, never a silent 404-shaped probe of a wrong harness.
 	SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error
 
+	// SessionCompactionCapable reports whether the arm has a compaction
+	// verb AT ALL. The compact tool asks BEFORE its busy branch: a busy
+	// session on an incapable arm (pi) must refuse at call time — the
+	// detached run-at-boundary fire cannot surface the typed verdict
+	// after "scheduled" already answered, and the 2026-12-07
+	// claret-persimmon finding showed exactly that lie (the tool
+	// scheduled a compaction that could never run; the refusal drowned
+	// in a sidecar WARN).
+	SessionCompactionCapable() bool
+
 	// Abort cancels a session's in-flight turn, preserving queued
 	// input per the platform's non-destructive contract.
 	Abort(ctx context.Context, sessionID string) error
