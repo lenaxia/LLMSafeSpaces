@@ -218,6 +218,7 @@ func runSidecarCommand(_ []string) int {
 	// 404'd before. The opencode store-projection wiring stays
 	// opencode-only (the else branch, byte-identical).
 	var sidecarAuthority *sessionstate.Authority
+	var piSeam *piAuthoritySeam
 	if piWorkspace {
 		poller := piStatusPollerForSidecar()
 		deps.harnessStatus = poller.store
@@ -228,7 +229,16 @@ func runSidecarCommand(_ []string) int {
 		// construct-opencode-then-swap-on-pi shape wrote a spurious
 		// agent-config.json on every pi boot — #2167).
 		// #2165 (scope 1): the authority + delivery ledger wiring.
-		sidecarAuthority, _ = wirePiSidecarAuthority(bgCtx, &bgWg, &deps, password, deps.controlPlanePassword, poller)
+		sidecarAuthority, piSeam = wirePiSidecarAuthority(bgCtx, &bgWg, &deps, password, deps.controlPlanePassword, poller)
+		// #2222 gap 4: the pi twin of #1732's turn-resume supervisor
+		// (the else branch below) — a mid-turn pi restart leaves the
+		// turn honestly aborted while opencode re-drives it; the pi
+		// supervisor detects the interrupted turn from the durable
+		// session tail and fires the same bounded re-prompt. Same
+		// kill-switch, same bounds (turn_resume_pi.go).
+		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
+			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)
+		}
 	} else {
 		// Epic 69 US-69.2: the sidecar runs the session-state authority too —
 		// same machinery, boot reseed only (the sidecar is not opencode's

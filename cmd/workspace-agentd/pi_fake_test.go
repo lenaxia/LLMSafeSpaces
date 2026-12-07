@@ -172,6 +172,51 @@ func piFakeStatsData(sid string) any {
 	}
 }
 
+// piFakePersistFileUserEntry appends the REAL session-format.md user
+// entry shape to the session's persisted .jsonl (the #2222 file
+// surface: production pi persists the user message entry to the
+// session FILE at the run start — the durable tail the turn-resume
+// scan classifies; the entries-dir growth above models the same fact
+// for the get_entries surface). The parent is the file's current leaf
+// (the last id-bearing line), the id a file-scoped counter — the fake
+// keeps the two surfaces' id chains separate, exactly as two writes
+// to two stores.
+func piFakePersistFileUserEntry(sid, text string) {
+	dir := os.Getenv("PI_FAKE_PERSIST_DIR")
+	if dir == "" || text == "" {
+		return
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "*_"+sid+".jsonl")) //nolint:gosec // test fixture dir
+	target := ""
+	if len(matches) > 0 {
+		target = matches[len(matches)-1]
+	} else {
+		target = filepath.Join(dir, time.Now().UTC().Format("20060102T150405")+"_"+sid+".jsonl")
+	}
+	raw := piFakeReadFile(target)
+	parent := "null"
+	ids := 0
+	for _, line := range strings.Split(raw, "\n") {
+		var probe struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(line)), &probe) == nil && probe.ID != "" {
+			parent = strconv.Quote(probe.ID)
+			ids++
+		}
+	}
+	id := fmt.Sprintf("fu%d", ids+1)
+	entry := fmt.Sprintf(
+		`{"type":"message","id":%q,"parentId":%s,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%q}]}}`,
+		id, parent, time.Now().UTC().Format(time.RFC3339Nano), text)
+	f, err := os.OpenFile(target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //nolint:gosec // test fixture path
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = f.WriteString(entry + "\n")
+}
+
 // piFakeRunScript emits the prompt's scripted event lines (one JSON
 // record per line; blank lines and # comments allowed for readability).
 // A missing <sid>.script falls back to _default.script (the any-id
@@ -380,8 +425,12 @@ func piFakeRun() int {
 			// Real-pi shape (#2165 review r2): the run START persists
 			// the user message entry — the get_entries surface the
 			// admitter's text-scan oracle reads grows at the prompt,
-			// not at a fixture plant.
+			// not at a fixture plant. The persisted FILE grows the
+			// real entry shape too (#2222: the durable tail the
+			// turn-resume scan classifies is the file, not the
+			// entries dir).
 			piFakePersistUserEntry(sid, cmd.Message)
+			piFakePersistFileUserEntry(sid, cmd.Message)
 			// The #2176 env-gated answer shape (overwrites the entries
 			// file with its u1/a1 pair when armed — those pins' truth).
 			piFakeAnswerOnPrompt(sid)
