@@ -1627,3 +1627,104 @@ func TestPiStatusz_ServesPollerSnapshot(t *testing.T) {
 	require.Equal(t, "1.5.2", resp.AgentVersion)
 	require.Equal(t, "pi", resp.AgentType)
 }
+
+// piAuthAct issues one ABI Act op (the production V1-synchronous send
+// route: the API's actSend → actSessionAction → this op).
+func piAuthAct(t *testing.T, base, pw, sessionID, text string) (int, string) {
+	t.Helper()
+	payload := map[string]any{
+		"sessionId": sessionID,
+		"send":      map[string]any{"text": text},
+	}
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	req, err := http.NewRequest(http.MethodPost, base+"/llmsafespaces.abi.v1.HarnessABIService/Act", bytes.NewReader(body))
+	require.NoError(t, err)
+	req.SetBasicAuth("opencode", pw)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, string(raw)
+}
+
+// TestPiActSendFirstTurnFoldIsComplete pins the PRODUCTION send route's
+// first turn (the 2026-12-07 follow-up finding, live on v0.44.29): the
+// frontend's synchronous POST /message rides actSend → the ABI Act op →
+// piActor.Act's Send arm — which called adapter.Send directly and
+// BYPASSED the admitter's feed bootstrap (the ledger/V2 path carried
+// it). The actor's Send arm must arm the session's fold inputs (the
+// pump subscription + the emission phrase) before the prompt too, or
+// the new session's first-turn records — agent_start and the USER's
+// message — are lost exactly as before the first fix (live evidence:
+// turn started 05:32:59.26, the fold's first frame 05:33:01.56 — the
+// 2s scan, no user records, zero MESSAGE_TYPE_USER frames).
+func TestPiActSendFirstTurnFoldIsComplete(t *testing.T) {
+	// Order independence: zero the warm floor (the shared-state
+	// discipline of the first-turn pins above).
+	piPhraseWarmMu.Lock()
+	oldFloor := piPhraseWarmFloor
+	piPhraseWarmFloor = 0
+	piPhraseWarmLast = time.Time{}
+	piPhraseWarmMu.Unlock()
+	t.Cleanup(func() {
+		piPhraseWarmMu.Lock()
+		piPhraseWarmFloor = oldFloor
+		piPhraseWarmMu.Unlock()
+	})
+
+	authority, _, fixture, _ := piAuthorityFixture(t)
+	base := piAuthServe(t, authority, nil)
+	client := piAuthEventsClient(t, base, "pi-auth-pin-pw")
+
+	piFakeWriteFile(filepath.Join(fixture, "script"), "_default.script",
+		`{"type":"agent_start"}`+"\n"+
+			`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Hi"}]}}`+"\n"+
+			`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Hi"}]}}`+"\n"+
+			`{"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"pong"}]}}`+"\n"+
+			`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"pong"}]}}`+"\n"+
+			`{"type":"agent_settled"}`+"\n")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	stream, err := client.Events(ctx, connect.NewRequest(&abiv1.EventsRequest{}))
+	require.NoError(t, err, "the Events op must mount")
+	defer func() { _ = stream.Close() }()
+	require.True(t, stream.Receive(), "the snapshot frame must arrive: %v", stream.Err())
+	require.NotNil(t, stream.Msg().GetSnapshot(), "the stream opens with the snapshot")
+
+	// A NEW session's first turn, driven the way production drives it
+	// (the Act send op — no ledger Deliver, no planted file).
+	sid := "pinactsend1"
+	code, body := piAuthAct(t, base, "pi-auth-pin-pw", sid, "Hi")
+	require.Equal(t, 200, code, "the Act send must complete: %s", body)
+
+	sawUser, sawBusy := false, false
+	deadline := time.Now().Add(20 * time.Second)
+	for (!sawUser || !sawBusy) && time.Now().Before(deadline) {
+		if !stream.Receive() {
+			break
+		}
+		ev := stream.Msg().GetEvent()
+		if ev == nil {
+			continue
+		}
+		if ev.GetEvent().GetSessionId() != sid && ev.GetEvent().GetInternalSessionId() != sid {
+			continue
+		}
+		switch ev.GetEvent().GetType() {
+		case abiv1.EventType_EVENT_TYPE_MESSAGE_START, abiv1.EventType_EVENT_TYPE_MESSAGE_END:
+			if ev.GetEvent().GetMessage().GetType() == abiv1.MessageType_MESSAGE_TYPE_USER {
+				sawUser = true
+			}
+		case abiv1.EventType_EVENT_TYPE_SESSION_STATUS:
+			if ev.GetEvent().GetStatus() == abiv1.SessionStatus_SESSION_STATUS_BUSY {
+				sawBusy = true
+			}
+		}
+	}
+	require.True(t, sawUser,
+		"the ACT-driven first turn's USER message records must reach the fold (the actor's Send arm bypassed the bootstrap — the production route's live defect)")
+	require.True(t, sawBusy, "the ACT-driven first turn's busy mark must reach the fold")
+}

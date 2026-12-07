@@ -541,6 +541,15 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 			CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
 		}}, nil
 	case *abiv1.ActionRequest_Send:
+		// The production V1-synchronous route (actSend → the ABI Act
+		// op → here) bypasses the ledger/admitter — the FIRST-TURN
+		// bootstrap must arm this path too, or a new session's first
+		// records (agent_start + the user's message) are lost exactly
+		// as before the admitter-side fix (live evidence on v0.44.29:
+		// the fold opened 2.3s into the turn, zero USER frames).
+		if o.seam.bootstrapFeed != nil {
+			o.seam.bootstrapFeed(ctx, sessionID)
+		}
 		m, err := o.seam.adapter.Send(ctx, "", "", sessionID, withDiskNotice(act.Send.GetText()), session.SendOpts{
 			Model: modelRefFromABI(act.Send.GetModel()),
 		})
@@ -864,6 +873,15 @@ type piEventPump struct {
 	// ensure wakes the loop for one session's immediate subscription
 	// (the admission bootstrap's arm leg).
 	ensure chan string
+	// wg tracks EVERY goroutine the pump launches — the loop AND each
+	// per-session reader. Written once at start (before any launch),
+	// read after; nil only in the never-started construction-failure
+	// shape. The gated join (PR #1986's deflake pattern, the class the
+	// r2 review traced): a pumpSession parked inside Ingest's WAL
+	// write must be joined by the caller's Wait BEFORE t.TempDir
+	// removal, or "unlinkat: directory not empty" redds the pin family
+	// spuriously.
+	wg *sync.WaitGroup
 }
 
 // newPiEventPump constructs the pump (no loop yet — start binds the
@@ -886,16 +904,17 @@ func newPiEventPump(bridgeURL, password string, logger *zap.Logger) *piEventPump
 // without an authority or bridge (the unwired shape — the boot's
 // construction-failure path).
 func (p *piEventPump) start(ctx context.Context, wg *sync.WaitGroup, authority *sessionstate.Authority) {
-	if p == nil || authority == nil || p.bridgeURL == "" {
+	if p == nil || authority == nil || p.bridgeURL == "" || wg == nil {
 		return
 	}
 	p.authority = authority
+	p.wg = wg
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		tick := time.NewTicker(piEventPumpTick)
 		defer tick.Stop()
-		pumpScan(ctx, p.state, p.authority, p.bridgeURL, p.password, p.logger)
+		p.scan(ctx)
 		for {
 			select {
 			case <-ctx.Done():
@@ -903,7 +922,7 @@ func (p *piEventPump) start(ctx context.Context, wg *sync.WaitGroup, authority *
 			case sid := <-p.ensure:
 				p.subscribeOne(ctx, sid)
 			case <-tick.C:
-				pumpScan(ctx, p.state, p.authority, p.bridgeURL, p.password, p.logger)
+				p.scan(ctx)
 			}
 		}
 	}()
@@ -939,7 +958,7 @@ func (p *piEventPump) ensureSubscribed(ctx context.Context, sessionID string) bo
 }
 
 // subscribeOne arms one session's subscription immediately (the ensure
-// leg): the add/cap/launch shape of pumpScan's per-row branch, minus
+// leg): the add/cap/launch shape of scan's per-row branch, minus
 // the dir listing.
 func (p *piEventPump) subscribeOne(ctx context.Context, sid string) {
 	if sid == "" {
@@ -953,7 +972,21 @@ func (p *piEventPump) subscribeOne(ctx context.Context, sid string) {
 	if !p.state.add(sid) {
 		return
 	}
-	go pumpSession(ctx, p.state, p.authority, p.bridgeURL, p.password, sid, p.logger)
+	p.spawnSession(ctx, sid)
+}
+
+// spawnSession launches one per-session reader under the pump's
+// WaitGroup (the gated-join discipline — see the wg field's doc).
+func (p *piEventPump) spawnSession(ctx context.Context, sid string) {
+	if p.wg != nil {
+		p.wg.Add(1)
+	}
+	go func() {
+		if p.wg != nil {
+			defer p.wg.Done()
+		}
+		pumpSession(ctx, p.state, p.authority, p.bridgeURL, p.password, sid, p.logger)
+	}()
 }
 
 // piEventPumpState tracks live subscriptions (id → subscribed) and the
@@ -1004,21 +1037,21 @@ func (s *piEventPumpState) remove(id string) {
 	delete(s.liveSub, id)
 }
 
-// pumpScan runs one discovery pass: list the session dir over the
-// bridge (the list endpoint never attaches), subscribe every row
-// without a live feed. The LIST call is bounded tighter than the
-// loop's cadence — an unbounded (client-timeout: 30s) list would hold
-// the select loop and starve the ensure channel (the admission
-// bootstrap's arm leg). The subscriptions it spawns ride the CALLER's
-// long-lived ctx (pumpScan's own ctx is the loop's, never a scan bound).
-func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionstate.Authority, bridgeURL, password string, logger *zap.Logger) {
+// scan runs one discovery pass: list the session dir over the bridge
+// (the list endpoint never attaches), subscribe every row without a
+// live feed. The LIST call is bounded tighter than the loop's cadence —
+// an unbounded (client-timeout: 30s) list would hold the select loop
+// and starve the ensure channel (the admission bootstrap's arm leg).
+// The subscriptions it spawns ride the LOOP's long-lived ctx and the
+// pump's WaitGroup (the gated-join discipline).
+func (p *piEventPump) scan(ctx context.Context) {
 	listCtx, cancel := context.WithTimeout(ctx, piEventPumpTick)
 	defer cancel()
-	ids, err := piBridgeSessionList(listCtx, bridgeURL, password)
+	ids, err := piBridgeSessionList(listCtx, p.bridgeURL, p.password)
 	if err != nil {
 		// The store reader's own health tracking carries the loud
 		// signal ([Am. 12]); the pump just retries next tick.
-		logger.Debug("pi event pump: session list failed", zap.Error(err))
+		p.logger.Debug("pi event pump: session list failed", zap.Error(err))
 		return
 	}
 	capped := false
@@ -1026,17 +1059,17 @@ func pumpScan(ctx context.Context, state *piEventPumpState, authority *sessionst
 		if id == "" {
 			continue
 		}
-		if state.count() >= piEventPumpMaxSubs {
+		if p.state.count() >= piEventPumpMaxSubs {
 			capped = true
 			break
 		}
-		if !state.add(id) {
+		if !p.state.add(id) {
 			continue
 		}
-		go pumpSession(ctx, state, authority, bridgeURL, password, id, logger)
+		p.spawnSession(ctx, id)
 	}
 	if capped {
-		logger.Warn("pi event pump: subscription cap reached — sessions beyond the cap stream on the next churn",
+		p.logger.Warn("pi event pump: subscription cap reached — sessions beyond the cap stream on the next churn",
 			zap.Int("cap", piEventPumpMaxSubs))
 	}
 }
