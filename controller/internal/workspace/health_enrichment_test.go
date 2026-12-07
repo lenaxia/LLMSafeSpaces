@@ -316,3 +316,56 @@ func TestCheckAgentHealth_NilContext_PreservesOldValues(t *testing.T) {
 	assert.Equal(t, int64(12345), ws.Status.ContextUsed, "nil Context → old ContextUsed preserved")
 	assert.Equal(t, int64(200000), ws.Status.ContextTotal, "nil Context → old ContextTotal preserved")
 }
+
+// TestCheckAgentHealth_PiPodReadyEmptyProviders_NoDegradation pins the
+// 2026-12-07 false alarm: pi dials providers per-turn — a READY pi pod
+// with no observed providers must NOT flip AgentHealthy=False (the old
+// opencode-shaped gate degraded every healthy pi pod, and the
+// HealthBanner rendered "no providers connected (configured=0,
+// connected=[])" regularly).
+func TestCheckAgentHealth_PiPodReadyEmptyProviders_NoDegradation(t *testing.T) {
+	r, ws, server := setupHealthTest(t, agentd.StatuszResponse{
+		Healthy: true, Ready: true, AgentType: "pi",
+		ProvidersConfigured: 0, Connected: nil, UptimeSeconds: 100,
+		Sessions:   []agentd.SessionInfo{{ID: "f1", Status: "idle", Model: "thekaocloud/glm-5.3"}},
+		SessionsOK: func() *bool { v := true; return &v }(),
+	})
+	defer server.Close()
+
+	r.enrichAgentStatus(context.Background(), ws, 60*time.Second)
+
+	for _, c := range ws.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionAgentHealthy {
+			assert.Equal(t, "True", string(c.Status), "a READY pi pod is healthy — providers dial per-turn: %s", c.Message)
+			assert.NotContains(t, c.Message, "no providers connected")
+		}
+	}
+	assert.Len(t, ws.Status.Sessions, 1, "the metadata enrichment must run for a ready pi pod")
+}
+
+// TestCheckAgentHealth_PiPodNotReady_DegradedWithoutProviderWording: a
+// NOT-ready pi pod degrades on the supervisor verdict, not the
+// provider set.
+func TestCheckAgentHealth_PiPodNotReady_DegradedWithoutProviderWording(t *testing.T) {
+	r, ws, server := setupHealthTest(t, agentd.StatuszResponse{
+		// Healthy but not Ready (the poll answered, readiness false) —
+		// the only path that reaches the pi carve-out (an unhealthy
+		// statusz returns early above it).
+		Healthy: true, Ready: false, AgentType: "pi",
+		ProvidersConfigured: 0, Connected: nil,
+	})
+	defer server.Close()
+
+	r.enrichAgentStatus(context.Background(), ws, 60*time.Second)
+
+	found := false
+	for _, c := range ws.Status.Conditions {
+		if c.Type == v1.WorkspaceConditionAgentHealthy {
+			found = true
+			assert.Equal(t, "False", string(c.Status))
+			assert.Contains(t, c.Message, "pi supervisor not ready")
+			assert.NotContains(t, c.Message, "no providers connected")
+		}
+	}
+	assert.True(t, found, "AgentHealthy condition must be set")
+}

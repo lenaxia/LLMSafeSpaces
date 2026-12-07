@@ -555,24 +555,34 @@ func (f *fakeClient) consultCount() int {
 	return f.consults
 }
 
-// TestRunningToolBridgesBusyTruth: THE acceptance row at the bridge
-// level. The harness reports IDLE (streaming-only semantics) while the
-// authority's components say busy (a bash tool mid-execution) — the
-// bridge must publish BUSY, not the raw idle. The reverse leg: the
-// harness's BUSY mark while the authority carved the session out
-// (permission wait, nothing else in flight) publishes IDLE.
+// TestRunningToolBridgesBusyTruth: the #1602 acceptance row,
+// re-scoped to the #2219 contract. The folded SESSION_STATUS frame IS
+// the authority's derived truth — the emission is the frame's own
+// status. The #1602 threat (a raw idle while a tool executes) cannot
+// produce a folded IDLE (the projection holds busy while parts are
+// active); the guard lives on the FLIP ARMS (a part starting after an
+// idle baseline consults — see TestFlipArmSkipsConsultWhenNoFlipPossible
+// and the consult-on-possible-flip pins), and the old consult-on-status
+// behavior is RETIRED as the chained-turn inversion: a consult taken at
+// processing time reads the NEXT turn's busy and swallowed every
+// settle edge (live-measured on the workflow-engine pod — the
+// busy-latch that persisted "for some time after the turn ends").
+// The consult-vs-event combination below is now exactly the stale-
+// event shape: the frame says idle, the CURRENT snapshot says busy
+// (turn N+1) — the frame's truth must win; turn N+1's own status
+// event follows.
 func TestRunningToolBridgesBusyTruth(t *testing.T) {
 	c, fc, _, br := newTestConsumer(t)
 	requireOpen(t, c, fc)
 
-	fc.setSnapshot("s1", true) // bash mid-execution: derived busy
+	fc.setSnapshot("s1", true) // turn N+1 already busy (the stale-event shape)
 	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
-	require.Equal(t, []string{"ws1:s1:busy"}, br.statuses,
-		"the intermediate idle must be overlaid with the authority's busy truth")
+	require.Equal(t, []string{"ws1:s1:idle"}, br.statuses,
+		"the folded IDLE is the event-time truth — a later snapshot must not invert it (the chained-turn race)")
 
 	fc.setSnapshot("s2", false) // permission wait: the carve-out leg
 	fc.apply(2, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s2", Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
-	require.Equal(t, []string{"ws1:s1:busy", "ws1:s2:idle"}, br.statuses,
+	require.Equal(t, []string{"ws1:s1:idle", "ws1:s2:busy"}, br.statuses,
 		"a tracker-side busy the authority does not back must publish idle")
 }
 
@@ -771,15 +781,17 @@ func TestConsultFailureIsObservable(t *testing.T) {
 	})
 	requireOpen(t, c, fc)
 
+	// #2219: status events no longer consult — the consult-failure
+	// observability rides the flip arms (idle baseline + busy-ward
+	// candidates consult).
 	fc.failSnapshot(errors.New("pod glitch"))
 	for i := 1; i <= 3; i++ {
-		fc.apply(uint64(i), &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+		fc.apply(uint64(i), &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_PART_START, SessionId: "s1", PartId: "p"})
 	}
-	require.Len(t, br.statuses, 3, "the raw fail-open mapping still publishes")
 	require.Equal(t, 1, lg.count(), "first failure warns; the next two are rate-limited silent")
 
 	for i := 4; i <= 52; i++ {
-		fc.apply(uint64(i), &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+		fc.apply(uint64(i), &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_PART_START, SessionId: "s1", PartId: "p"})
 	}
 	require.Equal(t, 2, lg.count(), "the 51st failure warns again (every 50th)")
 }
@@ -801,14 +813,18 @@ func TestConsultResolvesPhraseToHarness(t *testing.T) {
 	const phrase = "amber-river-7"
 	const harness = "ses_harness_1817"
 	fc.setSnapshot(harness, true)
+	// #2219: the folded frame is authoritative — the KEY resolution
+	// (phrase→harness, the consult keys and the belt's scan) pins via
+	// the status arm's derived write, which lands under consultSessionID.
 	fc.apply(1, &abiv1.Event{
 		Type:              abiv1.EventType_EVENT_TYPE_SESSION_STATUS,
 		SessionId:         phrase,
 		InternalSessionId: harness,
-		Status:            abiv1.SessionStatus_SESSION_STATUS_IDLE,
+		Status:            abiv1.SessionStatus_SESSION_STATUS_BUSY,
 	})
-	require.Equal(t, []string{"ws1:" + phrase + ":busy"}, br.statuses,
-		"the consult must key the authority by the harness id (internal_session_id) — a phrase key 404s and fails open to the raw idle")
+	require.Equal(t, []string{"ws1:" + phrase + ":busy"}, br.statuses)
+	busy, ok := c.DerivedBusy("ws1", harness)
+	require.True(t, ok && busy, "the derived baseline must land under the HARNESS key (consultSessionID's phrase→harness resolution) — the belt scans that key space")
 }
 
 // TestConsultLegacyEventFallsBackToSessionId: a pre-piece-1 event (no
@@ -821,9 +837,10 @@ func TestConsultLegacyEventFallsBackToSessionId(t *testing.T) {
 
 	const harness = "ses_legacy_1817"
 	fc.setSnapshot(harness, true)
-	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: harness, Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
-	require.Equal(t, []string{"ws1:" + harness + ":busy"}, br.statuses,
-		"an event without internal_session_id must consult on the wire session_id")
+	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: harness, Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	require.Equal(t, []string{"ws1:" + harness + ":busy"}, br.statuses)
+	busy, ok := c.DerivedBusy("ws1", harness)
+	require.True(t, ok && busy, "the fallback key is the wire session_id when the additive field is absent")
 }
 
 // TestConsultEmptyInternalFallsBack: the additive field present but EMPTY
@@ -835,9 +852,10 @@ func TestConsultEmptyInternalFallsBack(t *testing.T) {
 
 	const harness = "ses_empty_internal_1817"
 	fc.setSnapshot(harness, true)
-	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: harness, InternalSessionId: "", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
-	require.Equal(t, []string{"ws1:" + harness + ":busy"}, br.statuses,
-		"an empty internal_session_id must fall back to the wire session_id, never consult an empty key")
+	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: harness, InternalSessionId: "", Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	require.Equal(t, []string{"ws1:" + harness + ":busy"}, br.statuses)
+	busy, ok := c.DerivedBusy("ws1", harness)
+	require.True(t, ok && busy, "an empty internal_session_id falls back to the wire session_id, never an empty key")
 }
 
 // --- #1666: the reconnect/resync snapshot fold reconciles the BRIDGE
@@ -975,4 +993,61 @@ func TestGateNoLatch_PhraseKeyedSnapshotThenIdle(t *testing.T) {
 		return !g.busyNow
 	}, 2*time.Second, 10*time.Millisecond,
 		"the gate must drop to idle after the idle event — a stale phrase-keyed derived entry would hold it busy forever (the latch)")
+}
+
+// TestSessionStatusIdleNotInvertedByLateConsult pins the 2026-12-07
+// busy-persistence finding (the workflow-engine pod, live-measured):
+// the folded SESSION_STATUS frame IS the authority's derived truth —
+// turn N's IDLE must emit IDLE even when a consult taken at processing
+// time would read turn N+1's busy (the chained-turn race that
+// swallowed every settle edge and latched the badge busy).
+func TestSessionStatusIdleNotInvertedByLateConsult(t *testing.T) {
+	c, fc, _, br := newTestConsumer(t)
+	requireOpen(t, c, fc)
+
+	// The consult's answer: BUSY (turn N+1 already started — the
+	// authority's CURRENT truth, not the event's).
+	fc.mu.Lock()
+	if fc.snapshots == nil {
+		fc.snapshots = map[string]*abiv1.SessionSnapshot{}
+	}
+	fc.snapshots["s1"] = &abiv1.SessionSnapshot{SessionId: "s1", Busy: &abiv1.BusyComponents{Busy: true, Streaming: true}}
+	fc.mu.Unlock()
+
+	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+
+	require.Equal(t, []string{"ws1:s1:idle"}, br.statuses,
+		"the folded IDLE event must not be inverted by a later consult snapshot (the chained-turn race)")
+}
+
+// TestFlipArmSkipsConsultWhenNoFlipPossible pins the consult-storm fix:
+// mid-turn part floods paid a GetSnapshot round trip per event (2s
+// budget under the fold's lock — the measured 23s SSE backlog). A
+// busy-ward candidate (PART_START/MESSAGE_START) on an already-busy
+// baseline cannot flip; an idle-ward candidate on an idle baseline
+// cannot either — those consults are dead weight.
+func TestFlipArmSkipsConsultWhenNoFlipPossible(t *testing.T) {
+	c, fc, _, br := newTestConsumer(t)
+	requireOpen(t, c, fc)
+
+	// Turn start: the status event marks busy (no consult needed for
+	// status events post-fix).
+	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	// The mid-turn flood: message + 20 parts, all busy-ward on a busy
+	// baseline — no consult may fire.
+	for i := 0; i < 20; i++ {
+		fc.apply(uint64(2+i), &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_PART_START, SessionId: "s1", PartId: "p"})
+	}
+	fc.mu.Lock()
+	consults := fc.consults
+	fc.mu.Unlock()
+	require.Zero(t, consults, "mid-turn busy-ward candidates on a busy baseline must not consult (the SSE-backlog fix)")
+
+	// The emissions stay exactly the flip contract: one busy from the
+	// status event, nothing from the flood.
+	require.Equal(t, []string{"ws1:s1:busy"}, br.statuses)
+
+	// The turn settles: the IDLE event (no consult) clears.
+	fc.apply(30, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	require.Equal(t, []string{"ws1:s1:busy", "ws1:s1:idle"}, br.statuses)
 }

@@ -76,10 +76,16 @@ func newBeltConsumer(t *testing.T) (*Consumer, *fakeClient, *recordedBridge) {
 // latching busyNow with the stream quiet.
 func armLatch(t *testing.T, c *Consumer, fc *fakeClient) {
 	t.Helper()
-	fc.setSnapshot("s1", true) // bash mid-execution: the authority's busy truth
+	// #2219 arming: a folded BUSY status event writes the derived-busy
+	// baseline directly (the status arm owns it post-#2219 — the
+	// consult no longer maintains it), and the authority's snapshot
+	// answers busy (the tool-run truth the belt's re-consults read).
+	// The latch's production shape is the MISSED TURN-END: no IDLE
+	// frame ever folds (the dropped-settle class the belt exists for) —
+	// arming applies the busy edge and nothing else.
+	fc.setSnapshot("s1", true)
 	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
-	fc.apply(2, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
-	require.Equal(t, 1, c.Gates(), "the #1602 posture: the derived-busy tool run holds the gate")
+	require.Equal(t, 1, c.Gates(), "the folded busy edge holds the gate (the missed-settle posture)")
 }
 
 // waitDerivedBusy polls the wedge verdict's read until it answers (busy, ok)
@@ -94,20 +100,6 @@ func waitDerivedBusy(t *testing.T, c *Consumer, wantBusy, wantOK bool, within ti
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("%s: DerivedBusy never answered (busy=%v, ok=%v) within %v", msg, wantBusy, wantOK, within)
-}
-
-// waitGates waits until the consumer's open-gate count reaches want
-// (bounded — no unbounded polling loops).
-func waitGates(t *testing.T, c *Consumer, want int, within time.Duration, msg string) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if c.Gates() == want {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("%s: open gates = %d, want %d (deadline %v)", msg, c.Gates(), want, within)
 }
 
 // TestPin_2151_D1Belt_DefaultTTL — the production default is wired (the
@@ -135,15 +127,19 @@ func TestPin_2151_D1Belt_StaleTrueRenewsNothing(t *testing.T) {
 	fc.setSnapshot("s1", false)
 	consultsAtArm := fc.consultCount()
 
-	// The belt: TTL elapses, the watchdog tick re-consults, the fresh
-	// false answer flips the entry (the flip is observable while the
-	// gate still holds — the settle window is 600ms), the settle window
-	// runs, the gate drops.
+	// #2219 re-scope: the belt's value post-consult-removal is the
+	// WEDGE VERDICT's freshness — the re-consult's fresh false answer
+	// flips the entry so DerivedBusy (the hung-session ladder's input)
+	// reads the truth, not the immortal stale-true. The GATE itself
+	// rides the fold's own publication (the missed-settle fold latch
+	// clears on the next connection's snapshot seed — the reconnect
+	// reconcile #1602 path, pinned by its own family).
 	waitDerivedBusy(t, c, false, true, 2*time.Second,
 		"P-D1-belt: the re-consult's fresh answer is RECORDED — the entry flips to busy=false (the wedge verdict reads the fresh truth, not the immortal stale-true)")
-	waitGates(t, c, 0, 2*time.Second, "P-D1-belt: the stale-true entry renewed nothing — the gate must drop")
 	require.Greater(t, fc.consultCount(), consultsAtArm,
 		"the re-consult FIRED: the belt asked the authority again before letting the entry hold")
+	require.Equal(t, 1, c.Gates(),
+		"#2219: the gate holds the FOLD's own answer (busy published, no idle frame) — the reconnect seed owns that clear, the belt owns the verdict input")
 }
 
 // TestPin_2151_D1Belt_FailedConsultClearsEntry — the clear arm: a
@@ -159,13 +155,14 @@ func TestPin_2151_D1Belt_FailedConsultClearsEntry(t *testing.T) {
 	fc.failSnapshot(errNoSuchSession("s1"))
 	consultsAtArm := fc.consultCount()
 
-	// The clear is observable while the gate still holds: the entry is
-	// GONE (unknown — the wedge verdict stops reading the latch), the
-	// settle window then drops the gate.
+	// #2219 re-scope (same as the renew pin): the clear is the WEDGE
+	// VERDICT's degradation to unknown — the gate rides the fold's own
+	// publication (the reconnect seed owns its clear).
 	waitDerivedBusy(t, c, false, false, 2*time.Second,
 		"P-D1-belt clear: the failed re-consult CLEARS the entry — unknown to the wedge verdict while the gate still holds")
-	waitGates(t, c, 0, 2*time.Second, "P-D1-belt clear: a failed re-consult clears the entry — the gate must drop")
 	require.Greater(t, fc.consultCount(), consultsAtArm, "the re-consult fired (and failed)")
+	require.Equal(t, 1, c.Gates(),
+		"#2219: the gate holds the fold's own answer — the reconnect seed owns that clear")
 }
 
 // TestPin_2151_D1Belt_LiveToolRunRenews — the #1602 posture survives
