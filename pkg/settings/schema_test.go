@@ -116,9 +116,11 @@ func TestInstanceSettingIndex(t *testing.T) {
 
 // TestInstanceSetting_AllowedExternalDirectories pins the contract for the
 // workspace.allowedExternalDirectories setting: it exists, is TypeStrings,
-// defaults to ["/tmp/*"] only (NOT /sandbox-cfg/* — that emptyDir holds
-// plaintext credential files the agent must never silently read), and is
-// registered in KnownKeys so the typed constant and schema agree.
+// defaults to ["/tmp/*", "/exchange", "/exchange/*"] (the #2149 A4 default —
+// /exchange is the root-level board-payload mount, NOT a credential tree;
+// still NOT /sandbox-cfg/* — that emptyDir holds plaintext credential files
+// the agent must never silently read), and is registered in KnownKeys so the
+// typed constant and schema agree.
 func TestInstanceSetting_AllowedExternalDirectories(t *testing.T) {
 	idx := InstanceSettingIndex()
 	def, ok := idx["workspace.allowedExternalDirectories"]
@@ -132,14 +134,23 @@ func TestInstanceSetting_AllowedExternalDirectories(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected []string default, got %T", def.Default)
 	}
-	if len(got) != 1 || got[0] != "/tmp/*" {
-		t.Errorf("expected default [/tmp/*], got %v", got)
+	want := []string{"/tmp/*", "/exchange", "/exchange/*"}
+	if len(got) != len(want) {
+		t.Errorf("expected default %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("expected default %v, got %v", want, got)
+		}
 	}
 	if !IsKnown("workspace.allowedExternalDirectories") {
 		t.Error("workspace.allowedExternalDirectories not registered in KnownKeys")
 	}
 	if KeyWorkspaceAllowedExternalDirs.Name() != "workspace.allowedExternalDirectories" {
 		t.Errorf("typed key name mismatch: %q", KeyWorkspaceAllowedExternalDirs.Name())
+	}
+	if kdef, ok := KeyWorkspaceAllowedExternalDirs.Default().([]string); !ok || len(kdef) != len(want) {
+		t.Errorf("registry default must match the schema default (#2149 A4): got %v", KeyWorkspaceAllowedExternalDirs.Default())
 	}
 	// Sanity: /sandbox-cfg/* must NOT be in the default (credential path).
 	for _, p := range got {

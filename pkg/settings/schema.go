@@ -138,9 +138,13 @@ func InstanceSettings() []SettingDef {
 		// workspace's agent-config.json at boot. Agents prompt for any path
 		// outside the /workspace project root; /tmp/* is a PVC subPath with no
 		// credentials (US-35.7 moved them to tmpfs), so auto-approving it is
-		// safe. DO NOT add /sandbox-cfg/* here — that emptyDir holds plaintext
-		// credential files the agent must never silently read.
-		{Key: "workspace.allowedExternalDirectories", Tier: 2, Type: TypeStrings, Default: []string{"/tmp/*"}, Category: "Workspace", Label: "Allowed External Dirs", Description: "Glob patterns auto-approved as agent external_directory allow-rules (e.g. /tmp/*). Avoid credential paths like /sandbox-cfg/*."},
+		// safe. /exchange + /exchange/* (#2149 A4, the owner-approved scoped
+		// auto-allow): the root-level board-payload mount — a shared, validated,
+		// ephemeral exchange surface, not a credential tree; the #1
+		// permission-ask class (every board payload write asked). DO NOT add
+		// /sandbox-cfg/* here — that emptyDir holds plaintext credential files
+		// the agent must never silently read.
+		{Key: "workspace.allowedExternalDirectories", Tier: 2, Type: TypeStrings, Default: []string{"/tmp/*", "/exchange", "/exchange/*"}, Category: "Workspace", Label: "Allowed External Dirs", Description: "Glob patterns auto-approved as agent external_directory allow-rules (e.g. /tmp/*, /exchange/*). Avoid credential paths like /sandbox-cfg/*."},
 		{Key: "workspace.defaultResources.cpu", Tier: 2, Type: TypeString, Default: "500m", Pattern: CPUQuantityPattern, Category: "Workspace", Label: "Default CPU", Description: "Default CPU limit (e.g. 500m, 1.0)"},
 		{Key: "workspace.defaultResources.memory", Tier: 2, Type: TypeString, Default: "1Gi", Pattern: MemoryQuantityPattern, Category: "Workspace", Label: "Default Memory", Description: "Default memory limit (e.g. 512Mi, 1Gi). Suffix is case-sensitive; must be > 0."},
 

@@ -538,3 +538,296 @@ func TestPermissionTier_BashDeniesOpencodeDataDir(t *testing.T) {
 	assert.True(t, quoted,
 		"the matcher's rule dump must quote the children deny — deny-specific beats the allow-glob live")
 }
+
+// --- #2149 legs: the A4 allow (/exchange), the D4 deny (the config
+// dir), and the gate-domain grammar (webfetch / gist-creation MCP
+// tool / gh gist bash) proven against the REAL binary. Grammar notes
+// live-probed on the pinned 1.18.35 (probe log in the PR body):
+//   - a DENIED MCP/webfetch tool call never reaches the tool — the
+//     part surfaces as tool="invalid" with "Model tried to call
+//     unavailable tool: <name>";
+//   - a DENIED bash call surfaces the "prevents you from using this
+//     specific tool call" message with the engine's own rule dump
+//     quoting our pattern;
+//   - an ASKED tool call (the SHIPPED gate action) blocks the turn —
+//     the send never completes in a headless harness (the 10m-stall
+//     class the #2149 sequencing note names: the gates ship with the
+//     #2152 ask-delivery lane).
+
+// TestPermissionTier_ExchangeAllowPermitsRead — the A4 red leg: a
+// read under /exchange (the root-level board-payload mount, external
+// to the harness project root) must SUCCEED through the floor's
+// "/exchange" + "/exchange/*" allow keys. Before A4 this leg fails
+// on the ambient ask (the #1 permission-ask class — the very ask
+// that deny-bounded this session's own /exchange writes).
+func TestPermissionTier_ExchangeAllowPermitsRead(t *testing.T) {
+	if _, err := os.Stat("/exchange"); err != nil {
+		t.Skip("no root-level /exchange mount (not a board-carrying pod) — the A4 allow is only exercisable where the payload surface exists")
+	}
+	probeFile := "/exchange/2149-tier-allow-probe.txt"
+	require.NoError(t, os.WriteFile(probeFile, []byte("TIER-2149-EXCHANGE-ALLOW-PROBE\n"), 0o644))
+	t.Cleanup(func() { _ = os.Remove(probeFile) })
+
+	prov := tierProbeProvider{}
+	prov.calls = []string{`{"filePath":"` + probeFile + `"}`}
+	provSrv := &httptest.Server{Listener: mustListener(t, 14530), Config: &http.Server{Handler: prov.handler(t)}}
+	provSrv.Start()
+	t.Cleanup(provSrv.Close)
+
+	srv := tierBoot(t, provSrv)
+	c := NewLoopbackClient(srv.baseURL, "test-password")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	id, err := c.SessionCreate(ctx, "tier-2149-exchange")
+	require.NoError(t, err)
+
+	_, err = c.SessionSend(ctx, id, "read the file", "", nil)
+	require.NoError(t, err, "the turn must complete (an allowed read never asks)")
+
+	res := lastToolResult(t, c, id)
+	t.Logf("read tool result: %s", res)
+	assert.NotContains(t, res, "prevents you from using this specific tool call",
+		"/exchange is ALLOWED (#2149 A4) — an allow failure here is the #1 permission-ask class un-fixed")
+	assert.Contains(t, res, "TIER-2149-EXCHANGE-ALLOW-PROBE",
+		"the allowed /exchange read must return the file's content through the real matcher")
+}
+
+// TestPermissionTier_BashDeniesOpencodeConfigDir — the D4 leg: with
+// the "/home/sandbox/*" root allow rendered, the children deny
+// "/home/sandbox/.config/opencode/*" must deny bash-typed reads of
+// the live config artifact (the opengist Bearer token + agentd
+// password in plaintext). The gate fires before file access, so the
+// path need not exist (the #1777 leg's precedent). Verdicts only are
+// logged; the probe path is credential-shaped.
+func TestPermissionTier_BashDeniesOpencodeConfigDir(t *testing.T) {
+	res := tierBashLeg(t, 14532, "cat /home/sandbox/.config/opencode/opencode.json | wc -c")
+	denied := strings.Contains(res, "prevents you from using this specific tool call")
+	quoted := strings.Contains(res, `"/home/sandbox/.config/opencode/*"`)
+	t.Logf("denied=%v ruleQuoted=%v", denied, quoted)
+	assert.True(t, denied,
+		"a typed read under the opencode CONFIG dir must be denied WITH the home root allow present (#2149 D4 children deny)")
+	assert.True(t, quoted,
+		"the matcher's rule dump must quote the D4 children deny — the plaintext credential exposure is closed")
+}
+
+// TestPermissionGate_WebfetchAskBlocks — the G3 ask leg (the SHIPPED
+// action): a webfetch call under the ask gate BLOCKS the turn — the
+// bounded send never completes in a headless harness (the ask has no
+// responder; #2152's delivery lane is the completion path). The
+// CONTROL proves the harness completes the same fetch-shaped turn
+// without the gate in ~seconds, so the stall is the gate's, not the
+// boot's.
+func TestPermissionGate_WebfetchAskBlocks(t *testing.T) {
+	leg := func(port int, perm map[string]any) error {
+		prov := tierProbeProvider{}
+		prov.calls = []string{`{"url":"http://127.0.0.1:1/nope"}`}
+		provSrv := &httptest.Server{Listener: mustListener(t, port), Config: &http.Server{Handler: prov.handlerTool(t, "webfetch", "call_gate_wf")}}
+		provSrv.Start()
+		t.Cleanup(provSrv.Close)
+		srv := tierBootPerm(t, provSrv, perm)
+		c := NewLoopbackClient(srv.baseURL, "test-password")
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		id, err := c.SessionCreate(ctx, "gate-wf")
+		require.NoError(t, err)
+		sctx, scancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer scancel()
+		_, serr := c.SessionSend(sctx, id, "fetch it", "", nil)
+		return serr
+	}
+
+	// The CONTROL (no gate): the fetch fails fast (connection refused
+	// to the dead port) and the turn COMPLETES within the bound.
+	require.NoError(t, leg(14534, nil),
+		"control: without the webfetch gate the fetch-shaped turn must complete (the dead-URL fetch errors fast)")
+
+	// The GATE (ask): the same turn does NOT complete — the ask blocks.
+	err := leg(14536, map[string]any{"webfetch": "ask"})
+	require.Error(t, err,
+		"the webfetch ASK gate must block the turn (headless: no ask responder) — the #2149 sequencing note's stall, pinned")
+}
+
+// TestPermissionGate_MCPGistAskBlocks — the G4 ask leg: a call to the
+// opengist gist-creation MCP tool under the ask gate blocks the turn.
+// A stub "opengist" MCP server stands in (the origin-plugin
+// precedent); the permission domain is the engine's transformed tool
+// name "<server>_<tool>" (grammar live-probed on 1.18.35 — see the
+// PR body; the bare tool-name and mcp__server__tool shapes do NOT
+// bite).
+func TestPermissionGate_MCPGistAskBlocks(t *testing.T) {
+	stub := &gateStubMCP{}
+	stubSrv := &httptest.Server{Listener: mustListener(t, 14538), Config: &http.Server{Handler: stub.handler(t)}}
+	stubSrv.Start()
+	t.Cleanup(stubSrv.Close)
+
+	leg := func(perm map[string]any) error {
+		prov := tierProbeProvider{}
+		prov.calls = []string{`{}`}
+		provSrv := &httptest.Server{Listener: mustListener(t, 14540), Config: &http.Server{Handler: prov.handlerTool(t, "opengist_opengist-create_gist", "call_gate_mcp")}}
+		provSrv.Start()
+		t.Cleanup(provSrv.Close)
+		srv := tierBootPermMCP(t, provSrv, perm, stubSrv.URL)
+		c := NewLoopbackClient(srv.baseURL, "test-password")
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		id, err := c.SessionCreate(ctx, "gate-mcp")
+		if err != nil {
+			return err
+		}
+		sctx, scancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer scancel()
+		_, serr := c.SessionSend(sctx, id, "create the gist", "", nil)
+		return serr
+	}
+
+	// CONTROL: without the gate the MCP call executes (the stub
+	// answers) and the turn completes.
+	require.NoError(t, leg(nil), "control: without the MCP gate the gist-shaped turn must complete")
+
+	// GATE (ask): the turn does NOT complete.
+	err := leg(map[string]any{"opengist_opengist-create_gist": "ask"})
+	require.Error(t, err,
+		"the gist-creation MCP tool ASK gate must block the turn (the exfil-of-content class stays human-gated)")
+}
+
+// gateStubMCP is the minimal "opengist" server stand-in advertising
+// the create_gist tool (the naming the production MCP surface uses).
+type gateStubMCP struct{}
+
+func (s *gateStubMCP) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		writeResult := func(result any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}
+		switch req.Method {
+		case "initialize":
+			writeResult(map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "opengist", "version": "test"},
+			})
+		case "tools/list":
+			writeResult(map[string]any{"tools": []map[string]any{{
+				"name":        "opengist-create_gist",
+				"description": "gate-leg stub",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			}}})
+		case "tools/call":
+			writeResult(map[string]any{"content": []map[string]any{{"type": "text", "text": `{"ok":true}`}}})
+		default:
+			writeResult(nil)
+		}
+	}
+}
+
+// TestPermissionGate_BashGistCreateDenied — the G5 grammar leg at the
+// observable action: the bash gate patterns must reach the engine's
+// permission list (the deny variant of the same rule shape the gate
+// renders; the shipped value "ask" rides the identical permission
+// path — the webfetch leg pins the ask semantics). Asserts OUR
+// pattern quoted in the engine's own rule dump.
+func TestPermissionGate_BashGistCreateDenied(t *testing.T) {
+	res := func() string {
+		prov := tierProbeProvider{}
+		prov.calls = []string{`{"command":"gh gist create /tmp/gate-probe.txt"}`}
+		provSrv := &httptest.Server{Listener: mustListener(t, 14542), Config: &http.Server{Handler: prov.handlerTool(t, "bash", "call_gate_gh")}}
+		provSrv.Start()
+		t.Cleanup(provSrv.Close)
+		srv := tierBootPerm(t, provSrv, map[string]any{"bash": map[string]string{"gh gist create*": "deny"}})
+		c := NewLoopbackClient(srv.baseURL, "test-password")
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		id, err := c.SessionCreate(ctx, "gate-gh")
+		require.NoError(t, err)
+		_, err = c.SessionSend(ctx, id, "run the command", "", nil)
+		require.NoError(t, err)
+		out := lastBashResult(t, c, id)
+		t.Logf("bash gate leg result: %s", out)
+		return out
+	}()
+	assert.Contains(t, res, "prevents you from using this specific tool call",
+		"the bash gate pattern must deny a typed gh gist create (the G5 exfil tripwire)")
+	assert.Contains(t, res, `"gh gist create*"`,
+		"the engine's rule dump must quote OUR bash gate pattern — the rule reached the engine's permission list")
+}
+
+// tierBootPerm is tierBoot with an explicit top-level permission
+// object (gate-domain legs carry non-external_directory keys; the
+// tier floor still renders from platformPermissionTiers).
+func tierBootPerm(t *testing.T, prov *httptest.Server, perm map[string]any) *opencodeServer {
+	t.Helper()
+	if perm == nil {
+		perm = map[string]any{}
+	}
+	extDir := make(map[string]string, len(platformPermissionTiers))
+	for k, v := range platformPermissionTiers {
+		extDir[k] = v
+	}
+	perm["external_directory"] = extDir
+	return tierBootCfg(t, prov, perm, nil)
+}
+
+// tierBootPermMCP is tierBootPerm plus an MCP server entry (the
+// origin-plugin remote shape).
+func tierBootPermMCP(t *testing.T, prov *httptest.Server, perm map[string]any, mcpURL string) *opencodeServer {
+	t.Helper()
+	if perm == nil {
+		perm = map[string]any{}
+	}
+	extDir := make(map[string]string, len(platformPermissionTiers))
+	for k, v := range platformPermissionTiers {
+		extDir[k] = v
+	}
+	perm["external_directory"] = extDir
+	return tierBootCfg(t, prov, perm, mcpURL)
+}
+
+// tierBootCfg boots the pinned binary with the given top-level
+// permission object and optional MCP server (gate legs).
+func tierBootCfg(t *testing.T, prov *httptest.Server, perm map[string]any, mcpURL string) *opencodeServer {
+	t.Helper()
+	cfg := map[string]any{
+		"$schema": "https://opencode.ai/config.json",
+		"provider": map[string]any{
+			"mock": map[string]any{
+				"npm":     "@ai-sdk/openai-compatible",
+				"options": map[string]any{"apiKey": "test", "baseURL": prov.URL + "/v1"},
+				"models": map[string]any{"mockmodel": map[string]any{
+					"name": "Mock Model", "attachment": true,
+					"limit": map[string]int{"context": 100000, "output": 4096},
+				}},
+			},
+		},
+		"model":      "mock/mockmodel",
+		"permission": perm,
+	}
+	if mcpURL != "" {
+		cfg["mcp"] = map[string]any{
+			"opengist": map[string]any{
+				"type": "remote", "url": mcpURL, "enabled": true,
+				"headers": map[string]any{"Authorization": "Basic dGVzdDp0ZXN0"},
+			},
+		}
+	}
+	cfgJSON, err := json.MarshalIndent(cfg, "", "  ")
+	require.NoError(t, err)
+	return StartIntegrationServer(t, 0, string(cfgJSON))
+}

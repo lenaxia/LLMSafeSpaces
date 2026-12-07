@@ -766,6 +766,17 @@ func (w *ConfigWriter) rebuildLocked() error {
 			return fmt.Errorf("agent-config writer: marshal external_directory: %w", err)
 		}
 		perm["external_directory"] = extDirJSON
+
+		// #2149: the gate-domain floor — the non-external_directory
+		// permission domains (webfetch / bash / MCP tools) the platform
+		// floors at "ask". The tamper defense must extend beyond
+		// external_directory: without this stamp, a seeded value in
+		// every other domain round-trips verbatim (the artifact is
+		// agent-writable). Re-stamped EVERY rebuild; allow-weakenings
+		// dropped per-domain (see renderGateDomains).
+		if err := renderGateDomains(perm); err != nil {
+			return fmt.Errorf("agent-config writer: gate domains: %w", err)
+		}
 		permJSON, err := json.Marshal(perm)
 		if err != nil {
 			return fmt.Errorf("agent-config writer: marshal permission: %w", err)

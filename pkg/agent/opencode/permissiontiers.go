@@ -4,7 +4,10 @@
 package opencode
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -28,7 +31,8 @@ import (
 //	"/sys/*"  (deny)      < "/sys/fs/cgroup/*" (allow)
 //	"/home/sandbox/*" allow < "/home/sandbox/.ssh…" denies — '*' (0x2A) < '.' (0x2E)
 //
-// TIER MAP (per the 2026-09-19 ruling, amended 2026-10-19 by #1759):
+// TIER MAP (per the 2026-09-19 ruling, amended 2026-10-19 by #1759,
+// 2026-12-07 by #2149 — the owner-approved scoped auto-allow):
 //
 //   - DEFAULT-ALLOW (#1759, the PVC mount points): /workspace, /tmp,
 //     /home/sandbox — the three subPath mounts of the one workspace
@@ -40,6 +44,9 @@ import (
 //     pre-#1759 subpath pre-allows (.cache/.config/.local) are
 //     superseded by the root allow and removed — dead rules in a
 //     security floor are noise.
+//   - DEFAULT-ALLOW A4 (#2149): /exchange — the root-level payload
+//     exchange mount (board payload traffic). Same both-keys shape.
+//     Kills the #1 permission-ask class (every board payload write).
 //   - PRE-ALLOW (kernel-ro verified live for the artifact/cgroup paths —
 //     the mount is the boundary; the rule only stops prompts):
 //     /sys/fs/cgroup (carved out of the /sys deny), /opencode.
@@ -47,18 +54,25 @@ import (
 //     /agentd-config, /sandbox-runtime, and the credential SYMLINK
 //     NAMES rt/ssh + rt/git-credentials (git/ssh tooling consumes them
 //     out-of-band, ungated by permissions; the ambient ask catches a
-//     curious agent typing the name).
+//     curious agent typing the name). #2149 made this honest for the
+//     bare credential names too: their exact-key "denies" never fired
+//     live, so the bare names now sit exactly where the live engine
+//     always had them — ask/deny-bound by the children globs.
 //   - HARD-DENY: /etc /proc /sys /dev /run /root /var /home (parent);
-//     the home credential names /home/sandbox/.ssh, .secrets,
-//     .git-credentials, .local/opencode/auth.json (bash-typed
-//     tripwire — matching for parsed bash commands uses the TYPED
-//     path); and the RESOLVED secret targets /sandbox-runtime/rt/secrets
-//     and rt/auth.json (file tools resolve symlinks to canonical paths
-//     before asking, so in the MODEL only the resolved target denies
-//     read-tool access; live, both targets are keyed as exact denies
-//     — the shape that never fires — so read-tool reads fall to
-//     ambient ask, while rt/secrets children stay denied by the /*
-//     key: residual 3).
+//     the home credential CHILDREN globs .ssh/*, .secrets/*,
+//     .git-credentials/* (bash-typed tripwire — matching for parsed
+//     bash commands uses the TYPED path; #2149 D5 removed the five
+//     inert exact-key denies — see the map block comments); the #1777
+//     children deny /workspace/.local/opencode/*; the #2149 D4
+//     children deny /home/sandbox/.config/opencode/* (the live config
+//     artifact carries the opengist Bearer token and agentd basic
+//     password in plaintext under an allowed tree); and the RESOLVED
+//     secret targets /sandbox-runtime/rt/secrets/* (children) plus
+//     rt/auth.json (exact — kept as the G1 deny-bound backstop; see
+//     the map block comment: in the MODEL only the resolved target
+//     denies read-tool access; live the exact key never fires a deny
+//     but IS the filter guard against operator allows targeting the
+//     credential path).
 //
 // Design 0060 Part D transcribes the pre-allow set as
 // "caches/config/workspace". #1759 makes the workspace/home/tmp roots
@@ -166,18 +180,37 @@ var platformPermissionTiers = map[string]string{
 	"/home/sandbox":   "allow",
 	"/home/sandbox/*": "allow",
 
+	// --- D4 (#2149): the opencode CONFIG dir under the home root —
+	//     children deny. The live config artifact
+	//     (/home/sandbox/.config/opencode/opencode.json) carries the
+	//     opengist Bearer token and the agentd basic password in
+	//     PLAINTEXT under an allowed tree; any agent could read it
+	//     (verified on the live pod). Same accepted trade as #1777:
+	//     agent bash/file tools lose the dir; the opencode server's own
+	//     config read is not gated (external_directory gates tool
+	//     invocations only). Sorts after "/home/sandbox/*" ('*' 0x2A <
+	//     '.' 0x2E) — the deny is the last matching rule for every
+	//     path under the dir. The bare dir itself stays allowed (the
+	//     listing is not the exposure; only X/* keys fire denies). ---
+	"/home/sandbox/.config/opencode/*": "deny",
+
 	// --- credential-name denies (bash-typed tripwire; each sorts after
 	//     the "/home/sandbox/*" allow: '*' 0x2A < '.' 0x2E — in the
 	//     MODEL the deny is the LAST matching rule for every credential
 	//     path; live, the bare/exact keys never fire a deny and the /*
-	//     variants are what bite — residual 3(a)) ---
-	"/home/sandbox/.git-credentials":          "deny",
-	"/home/sandbox/.git-credentials/*":        "deny",
-	"/home/sandbox/.local/opencode/auth.json": "deny",
-	"/home/sandbox/.secrets":                  "deny",
-	"/home/sandbox/.secrets/*":                "deny",
-	"/home/sandbox/.ssh":                      "deny",
-	"/home/sandbox/.ssh/*":                    "deny",
+	//     variants are what bite — residual 3(a)). #2149 D5 removed the
+	//     five INERT exact-key denies (dead rules in a security floor:
+	//     exact keys never fire a deny live, and every operator-allow
+	//     pattern they could have stopped in the floor-dominance filter
+	//     is already stopped by a surviving sibling or the /home/*
+	//     parent): the bare names .git-credentials, .secrets, .ssh, the
+	//     home auth.json, and the resolved rt/secrets directory. The
+	//     engine verdicts are unchanged (those keys never fired); the
+	//     honest posture for the bare names is ambient ask on the name
+	//     + the children /* denies as the backstop. ---
+	"/home/sandbox/.git-credentials/*": "deny",
+	"/home/sandbox/.secrets/*":         "deny",
+	"/home/sandbox/.ssh/*":             "deny",
 
 	// --- /sys carve-out: cgroup2 is ro at the kernel level (runtime
 	//     default — assert before trusting; see the residuals). BOTH
@@ -189,6 +222,17 @@ var platformPermissionTiers = map[string]string{
 
 	// --- standalone pre-allows ---
 	"/opencode/*": "allow",
+
+	// --- A4 (#2149): the /exchange payload mount root, read-write. The
+	//     root-level board-payload surface (workspace ↔ platform file
+	//     exchange — board bodyFile/patchFile/planFile traffic), NOT
+	//     under /workspace: before this key every board payload write
+	//     was an ambient external_directory ask — the #1 permission-ask
+	//     class. BOTH keys (bare + children), same rule as the other
+	//     roots. No tier deny governs anything under /exchange, so no
+	//     precedence coupling. ---
+	"/exchange":   "allow",
+	"/exchange/*": "allow",
 
 	// --- #1759: the tmp PVC mount root, read-write by default. BOTH
 	//     keys (bare + children), same rule as the other roots. ---
@@ -214,9 +258,20 @@ var platformPermissionTiers = map[string]string{
 	// --- resolved secret targets (canonical matching for file tools).
 	//     rt/ssh and rt/git-credentials are deliberately ABSENT: ambient
 	//     ask on the name only; the git/ssh tooling reads them
-	//     out-of-band, ungated by the permission model. ---
+	//     out-of-band, ungated by the permission model. #2149 D5 removed
+	//     the inert exact deny for the rt/secrets DIRECTORY (its filter
+	//     role is fully covered by the children key: any operator allow
+	//     pattern that can match the directory or anything under it
+	//     reopens "/sandbox-runtime/rt/secrets/*" and is dropped).
+	//     rt/auth.json is the ONE kept exact deny — the G1 deny-bound
+	//     backstop (#2149 ruleset: credential material = ambient ask +
+	//     backstop): live it never fires (engine deny grammar, residual
+	//     3), but it is NOT dead — allowReopensTierDeny evaluates it via
+	//     the ported model, and it is the ONLY tier key covering the
+	//     exact resolved-credential path (no parent, no sibling), so it
+	//     is what drops an operator allow targeting
+	//     /sandbox-runtime/rt/auth.json outright. ---
 	"/sandbox-runtime/rt/auth.json": "deny",
-	"/sandbox-runtime/rt/secrets":   "deny",
 	"/sandbox-runtime/rt/secrets/*": "deny",
 }
 
@@ -291,4 +346,236 @@ func allowReopensTierDeny(pattern string) bool {
 		}
 	}
 	return false
+}
+
+// platformPermissionGateDomains is the #2149 NON-external_directory
+// permission floor (ruleset G3/G4/G5 — the owner-approved scoped
+// auto-allow's complement: the friction classes are auto-allowed in
+// platformPermissionTiers and the settings default; the
+// exfiltration-shaped classes stay human-gated HERE). Rendered into
+// the TOP-LEVEL permission object by the writer (configwriter.go) and
+// RE-STAMPED every rebuild — the tamper defense must extend beyond
+// external_directory: the artifact is agent-writable, and without the
+// re-stamp a seeded value in any other domain round-trips verbatim.
+//
+// Value shapes follow the pinned harness schema
+// (testdata/opencode-config.schema.json, PermissionConfig) and the
+// live-probed 1.18.35 grammar:
+//   - "webfetch" is a BARE action string — the schema gives webfetch
+//     no pattern grammar (PermissionActionConfig, not a rule map);
+//     the host allowlist accumulates via persisted always-approvals
+//     instead.
+//   - "bash" is a command-pattern map (PermissionRuleConfig object
+//     form) — the same Glob grammar the external_directory matcher
+//     compiles, matched against the typed command.
+//   - the opengist gist-creation MCP tool key is a bare action —
+//     MCP tools surface as "<server>_<tool>" (the engine's transformed
+//     name), and additionalProperties of PermissionConfig admits any
+//     tool-name key as a PermissionRuleConfig.
+//
+// The gate is a FLOOR, not a pin: a stronger local verdict at a gate
+// domain ("deny") is not a weakening and survives the re-stamp; only
+// "allow" is a weakening and is replaced by the gate action. Map
+// domains compose with seeded/user entries under the same findLast +
+// byte-sorted-key precedence as external_directory: "*" (0x2A) sorts
+// before every letter, so a broad allow-all does NOT defeat a gate
+// key; an allow that can still match strings a gate rule governs
+// (e.g. a deeper pattern sorting after it) is DROPPED by
+// allowWeakensGateRule — the allowReopensTierDeny analysis, per-domain.
+var platformPermissionGateDomains = map[string]any{
+	// G3: webfetch → ask. Fetching arbitrary URLs stays human-gated
+	// (network exfiltration of workspace content); hosts the human
+	// approves accumulate via the persisted always-approvals.
+	"webfetch": "ask",
+
+	// G5: gh gist create/edit via bash → ask (exfil-of-content shape —
+	// a gist publish IS a content upload). Tripwire-grade, stated
+	// honestly: quoting bypasses exist ("bash -c 'gh gist create …'"
+	// parses as a bash command, not a gh command) — the pod egress
+	// lane is the real boundary; this rule is the checkpoint.
+	"bash": map[string]string{
+		"gh gist create*": "ask",
+		"gh gist edit*":   "ask",
+	},
+
+	// G4: the opengist gist-creation MCP tool → ask (exfil-of-content
+	// shape: create_gist uploads file content off-pod). The key is the
+	// engine's transformed MCP tool name "<server>_<tool>" for the
+	// "opengist" server's create_gist tool.
+	"opengist_opengist-create_gist": "ask",
+}
+
+// gateDomains is the ordered (deterministic) domain list of
+// platformPermissionGateDomains — map iteration order is random in Go;
+// the render and the tests need a stable sequence.
+func gateDomains() []string {
+	out := make([]string, 0, len(platformPermissionGateDomains))
+	for k := range platformPermissionGateDomains {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// allowWeakensGateRule reports whether an allow-valued pattern in a
+// map-valued gate domain can match ANY string a gate rule of that
+// domain governs — the allowReopensTierDeny analysis transposed from
+// path denies to command gates: gate keys are exact commands or
+// command globs (no trailing-"/\*" premise), so the gate's literal
+// prefix is the bytes before its FIRST wildcard of either kind, and
+// the pattern P (also exact or glob) intersects gate G iff:
+//
+//   - G exact: tierMatch(G, P) — P matches the concrete command;
+//   - G glob with literal prefix g: with L the literal prefix of P,
+//     iff L is empty (P matches anything), g is empty (G matches
+//     anything), L extends g, or g extends L.
+//
+// Over-drops are conservative in the same direction as the tier
+// filter: a pattern that cannot actually share a command with the
+// gate is dropped only when its literal prefix prefixes the gate's —
+// the safe direction for a floor that must not be weakened.
+func allowWeakensGateRule(pattern, gateKey string) bool {
+	// Normalize like the matcher (r6): the shared Glob helper
+	// backslash-normalizes before compiling.
+	pattern = strings.ReplaceAll(pattern, "\\", "/")
+	gateKey = strings.ReplaceAll(gateKey, "\\", "/")
+	wild := strings.IndexAny(pattern, "*?")
+	litPrefix := pattern
+	if wild >= 0 {
+		litPrefix = pattern[:wild]
+	}
+	gWild := strings.IndexAny(gateKey, "*?")
+	if gWild < 0 {
+		return tierMatch(gateKey, pattern)
+	}
+	gatePrefix := gateKey[:gWild]
+	return litPrefix == "" || gatePrefix == "" ||
+		strings.HasPrefix(litPrefix, gatePrefix) ||
+		strings.HasPrefix(gatePrefix, litPrefix)
+}
+
+// weakensGateDomain reports whether an existing (seeded/operator)
+// value at a gate domain would weaken the gate: only "allow" is a
+// weakening ("ask" equals, "deny" exceeds the floor). A value of any
+// other shape (bare "allow", an object carrying allow entries, or an
+// unparseable/tampered blob) weakens when it can render an allow at
+// the gate's scope.
+func weakensGateDomain(existing json.RawMessage, gate map[string]string) bool {
+	if len(existing) == 0 {
+		return false
+	}
+	var action string
+	if err := json.Unmarshal(existing, &action); err == nil {
+		return action == "allow"
+	}
+	var m map[string]string
+	if err := json.Unmarshal(existing, &m); err == nil {
+		for k, v := range m {
+			if v != "allow" {
+				continue
+			}
+			for gk := range gate {
+				if allowWeakensGateRule(k, gk) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// Unparseable at both shapes: tampered noise — the stamp replaces
+	// it wholesale (treated as weakening).
+	return true
+}
+
+// renderGateDomains stamps the platformPermissionGateDomains floor
+// into the TOP-LEVEL permission object (perm — the live key's parsed
+// map, mutated in place). Called from rebuildLocked on EVERY rebuild:
+// the re-stamp IS the tamper defense — the artifact is agent-writable,
+// and without it a seeded value in any non-external_directory domain
+// would round-trip verbatim.
+//
+// Floor semantics (the gate is a MINIMUM, not a pin):
+//   - an existing "deny" at a gate domain or gate key is STRONGER than
+//     the gate and survives (ask/deny are not weakenings — the
+//     external_directory ingress precedent);
+//   - an existing "allow" (the only weakening) is replaced by the gate
+//     action — at a map domain only after the per-domain drop of any
+//     allow entry that can reopen a gate rule (allowWeakensGateRule,
+//     the allowReopensTierDeny analysis transposed);
+//   - everything else non-weakening survives and COMPOSES with the
+//     gate under findLast (byte-sorted keys: "*" sorts before every
+//     gate key, so a broad allow-all does not defeat the gate).
+func renderGateDomains(perm map[string]json.RawMessage) error {
+	for _, domain := range gateDomains() {
+		existing, _ := perm[domain]
+
+		switch gate := platformPermissionGateDomains[domain].(type) {
+		case string:
+			// Bare-action domain (webfetch; MCP tool keys per the pinned
+			// schema's PermissionRuleConfig): the gate action replaces an
+			// absent, weakening ("allow"), or tampered (unparseable)
+			// existing value; "ask"/"deny" satisfy or exceed the floor
+			// and round-trip untouched.
+			action := ""
+			if len(existing) > 0 {
+				if err := json.Unmarshal(existing, &action); err != nil || action == "" {
+					action = "allow" // unparseable/noise → treated as a weakening, replaced
+				}
+			}
+			if action == "" || action == "allow" {
+				j, err := json.Marshal(gate)
+				if err != nil {
+					return fmt.Errorf("gate domain %s: %w", domain, err)
+				}
+				perm[domain] = j
+			}
+
+		case map[string]string:
+			// Map domain (bash command patterns): merge the existing map
+			// (dropping allow entries that reopen a gate rule) with the
+			// gate entries stamped last. A bare-string existing value
+			// weakens only when it is "allow" (a blanket allow-all);
+			// "ask"/"deny" satisfy or exceed the floor and round-trip
+			// verbatim (no merge — the domain-wide verdict already covers
+			// every gate rule).
+			var action string
+			if err := json.Unmarshal(existing, &action); err == nil && (action == "ask" || action == "deny") {
+				continue
+			}
+			merged := make(map[string]string, len(gate))
+			var m map[string]string
+			if json.Unmarshal(existing, &m) == nil && m != nil {
+				for k, v := range m {
+					if v == "allow" {
+						weakens := false
+						for gk := range gate {
+							if allowWeakensGateRule(k, gk) {
+								weakens = true
+								break
+							}
+						}
+						if weakens {
+							// Dropped: this allow can match strings a gate
+							// rule governs and would sort after or collide
+							// with it under findLast — the reopen.
+							continue
+						}
+					}
+					merged[k] = v
+				}
+			}
+			for k, v := range gate {
+				if cur, ok := merged[k]; ok && cur == "deny" {
+					continue // stronger local policy at the gate key survives
+				}
+				merged[k] = v
+			}
+			j, err := json.Marshal(merged)
+			if err != nil {
+				return fmt.Errorf("gate domain %s: %w", domain, err)
+			}
+			perm[domain] = j
+		}
+	}
+	return nil
 }

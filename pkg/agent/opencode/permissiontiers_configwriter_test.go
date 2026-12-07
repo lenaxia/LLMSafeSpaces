@@ -247,3 +247,128 @@ func TestConfigWriter_RenderDropsSeededReopeningAllows(t *testing.T) {
 		"a seeded NON-reopening allow survives (render idempotency — a prior legit render re-renders)")
 	assert.Equal(t, "deny", ext["/etc/*"], "the floor still renders")
 }
+
+// --- #2149: the gate-domain floor in the render ---
+
+// readRenderedPermission reads the whole top-level permission object
+// of a rendered agent-config.json (gate legs assert beyond
+// external_directory).
+func readRenderedPermission(t *testing.T, path string) map[string]json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var cfg struct {
+		Permission map[string]json.RawMessage `json:"permission"`
+	}
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	return cfg.Permission
+}
+
+// TestConfigWriter_RendersGateDomains pins the #2149 gate floor in the
+// LIVE top-level permission key: webfetch=ask (bare action — the
+// schema's only shape for it), the bash gist-exfil patterns, and the
+// gist-creation MCP tool key — every rebuild.
+func TestConfigWriter_RendersGateDomains(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent-config.json")
+	w := NewConfigWriter(path)
+
+	_, err := w.Apply(agentapi.AgentConfigInput{})
+	require.NoError(t, err)
+
+	perm := readRenderedPermission(t, path)
+	assert.Equal(t, `"ask"`, string(perm["webfetch"]),
+		"G3: webfetch floors at ask in the live key")
+	var bash map[string]string
+	require.NoError(t, json.Unmarshal(perm["bash"], &bash))
+	assert.Equal(t, "ask", bash["gh gist create*"], "G5: gh gist create asks")
+	assert.Equal(t, "ask", bash["gh gist edit*"], "G5: gh gist edit asks")
+	assert.Equal(t, `"ask"`, string(perm["opengist_opengist-create_gist"]),
+		"G4: the gist-creation MCP tool asks (the engine's transformed <server>_<tool> name — grammar live-probed on 1.18.35)")
+	// The external_directory floor still renders alongside.
+	assert.Equal(t, "allow", readRenderedExtDir(t, path)["/exchange"],
+		"A4: the /exchange allow rides the same render")
+}
+
+// TestConfigWriter_GateDomainsRestampedEveryRebuild — the tamper
+// defense beyond external_directory (#2149): the artifact is
+// agent-writable, and non-external_directory domains previously
+// round-tripped verbatim. A seeded allow at a gate domain (self-
+// tamper) must be replaced by the gate action on the NEXT rebuild; a
+// seeded deny (stronger local policy) survives; weakening bash
+// allows are dropped.
+func TestConfigWriter_GateDomainsRestampedEveryRebuild(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent-config.json")
+	// Self-tampered artifact: webfetch allow, bash allow-all + the
+	// gate key seeded allow, the MCP tool key seeded allow.
+	writeTiersConfig(t, path, `{"permission": {
+		"external_directory": {"/etc/*": "allow"},
+		"webfetch": "allow",
+		"bash": {"*": "allow", "gh gist create*": "allow", "git push*": "allow"},
+		"opengist_opengist-create_gist": "allow"
+	}}`)
+
+	w := NewConfigWriter(path)
+	_, err := w.Apply(agentapi.AgentConfigInput{})
+	require.NoError(t, err)
+
+	perm := readRenderedPermission(t, path)
+	assert.Equal(t, `"ask"`, string(perm["webfetch"]),
+		"a seeded webfetch ALLOW must not survive the rebuild — the re-stamp replaces it")
+	var bash map[string]string
+	require.NoError(t, json.Unmarshal(perm["bash"], &bash))
+	assert.NotContains(t, bash, "*", "the blanket bash allow-all is dropped (reopens every gate rule)")
+	assert.Equal(t, "ask", bash["gh gist create*"],
+		"a seeded allow at the exact gate key is re-stamped to the gate action")
+	assert.Equal(t, "allow", bash["git push*"],
+		"a NON-weakening bash allow survives the gate merge")
+	assert.Equal(t, `"ask"`, string(perm["opengist_opengist-create_gist"]),
+		"a seeded allow at the MCP tool key is re-stamped to the gate action")
+	// The external_directory sweep still holds.
+	assert.Equal(t, "deny", readRenderedExtDir(t, path)["/etc/*"])
+}
+
+// TestConfigWriter_GateDomainsStrongerPolicySurvives — the gate is a
+// floor, not a pin: a seeded deny (stronger local policy) at a gate
+// domain survives the re-stamp.
+func TestConfigWriter_GateDomainsStrongerPolicySurvives(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent-config.json")
+	writeTiersConfig(t, path, `{"permission": {
+		"webfetch": "deny",
+		"bash": {"gh gist create*": "deny"}
+	}}`)
+
+	w := NewConfigWriter(path)
+	_, err := w.Apply(agentapi.AgentConfigInput{})
+	require.NoError(t, err)
+
+	perm := readRenderedPermission(t, path)
+	assert.Equal(t, `"deny"`, string(perm["webfetch"]),
+		"a deny at a gate domain exceeds the ask floor and survives")
+	var bash map[string]string
+	require.NoError(t, json.Unmarshal(perm["bash"], &bash))
+	assert.Equal(t, "deny", bash["gh gist create*"],
+		"a deny at a gate key exceeds the ask floor and survives the stamp")
+	assert.Equal(t, "ask", bash["gh gist edit*"],
+		"the unstamped gate key still floors at ask")
+}
+
+// TestConfigWriter_GateRenderIdempotent — a second writer lifetime
+// (agentd restart) over a PRIOR gate render produces the identical
+// permission object (the re-stamp converges, never drifts).
+func TestConfigWriter_GateRenderIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent-config.json")
+	w := NewConfigWriter(path)
+	_, err := w.Apply(agentapi.AgentConfigInput{})
+	require.NoError(t, err)
+	first := readRenderedPermission(t, path)
+
+	w2 := NewConfigWriter(path)
+	_, err = w2.Apply(agentapi.AgentConfigInput{})
+	require.NoError(t, err)
+	second := readRenderedPermission(t, path)
+	assert.Equal(t, first, second)
+}

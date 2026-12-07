@@ -1146,11 +1146,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			podBootstrapHandler.SetRelayOutcomeSink(wsSvc)
 		}
 		// Wire the instance settings reader so the bootstrap response carries
-		// workspace.allowedExternalDirectories (default ["/tmp/*"]) — agentd
+		// workspace.allowedExternalDirectories (default ["/tmp/*", "/exchange",
+		// "/exchange/*"] — #2149 A4) — agentd
 		// materializes it into /sandbox-runtime/allowed-dirs.json and the
 		// AgentConfigWriter injects allow-rules into the TOP-LEVEL
 		// permission.external_directory (the LIVE key on pinned opencode)
-		// so agents stop prompting for /tmp/* on every session.
+		// so agents stop prompting for /tmp/* and /exchange on every session.
 		podBootstrapHandler.SetSettingsReader(instanceSettings)
 		// Wire the agent-role vocabulary reader so the bootstrap response
 		// carries the workspace's addressable roles (platform + the
