@@ -245,10 +245,11 @@ type piSupervisor struct {
 	// disables the pull; cfg.envProvider reads the live state at every
 	// child build.
 	envPuller *spawnEnvPuller
-	envMu     sync.Mutex
-	envDelta  map[string]string
-	envRev    string
-	envReason string
+	envMu      sync.Mutex
+	envDelta   map[string]string
+	envRev     string
+	envReason  string
+	envAnchor  string
 	// pullCtx bounds the pulls. runSupervisePiCommand points it at the
 	// supervisor lifetime context BEFORE the control socket binds (a
 	// shutdown signal cancels in-flight pull I/O); nil falls back to
@@ -326,7 +327,7 @@ func newPiSupervisorFromEnv(log *zap.Logger) (*piSupervisor, error) {
 		sup.refreshFiles()
 		sup.refreshEnv()
 	}
-	sup.cfg.envProvider = sup.currentSpawnEnvPairs
+	sup.cfg.envProvider = sup.currentSpawnEnvFor
 
 	policyName := piEnvDefault(envPiPolicy, piPolicyPerSession)
 	var policy piProcessPolicy
@@ -405,22 +406,40 @@ func (sup *piSupervisor) refreshEnv() {
 		return
 	}
 	sup.envReason = ""
-	sup.envRev = res.Rev
+	// I4 (rev_anchor.go): the served Rev is a CLAIM, not truth — the
+	// anchor prefix ("<seq>:<manifestHash>") is the identity the
+	// derived rev rides on; the content hash is ALWAYS recomputed at
+	// child build over the delta that actually lands. envRev stays
+	// the last build's derived rev until the next build recomputes it
+	// (composeChild parity: no build, no spawn claim).
+	sup.envAnchor = anchoredPrefix(res.Rev)
 	sup.envDelta = res.Env
 }
 
-// currentSpawnEnvPairs renders the last-good delta as sorted K=V
-// pairs (deterministic order; supervisor memory only — design 0057
-// I7). Nil puller (zero-value construction) renders nothing: no
-// contract claimed, never an invented set.
-func (sup *piSupervisor) currentSpawnEnvPairs() []string {
+// currentSpawnEnvFor is the pi translation of the opencode adapter's
+// composeChild: given the child build's assembled parent env, resolve
+// the EFFECTIVE delta (parent-wins — spawn_env_consumer.go's
+// effectiveDelta parity: a delta key colliding with a parent entry
+// drops out), render it as sorted K=V pairs, and record the derived
+// spawned revision (anchoredSpawnRev over spawnDeltaRev of the
+// effective delta — I4: the rev covers what ACTUALLY lands in the
+// child's env, never the served claim, and no build means no spawn
+// claim). Supervisor memory only (design 0057 I7). Nil puller
+// (zero-value construction) renders nothing: no contract claimed,
+// never an invented set.
+func (sup *piSupervisor) currentSpawnEnvFor(parent []string) []string {
 	sup.envMu.Lock()
 	defer sup.envMu.Unlock()
 	if len(sup.envDelta) == 0 {
 		return nil
 	}
-	pairs := make([]string, 0, len(sup.envDelta))
-	for k, v := range sup.envDelta {
+	effective := effectiveDelta(parent, sup.envDelta)
+	sup.envRev = anchoredSpawnRev(sup.envAnchor, spawnDeltaRev(effective))
+	if len(effective) == 0 {
+		return nil
+	}
+	pairs := make([]string, 0, len(effective))
+	for k, v := range effective {
 		pairs = append(pairs, k+"="+v)
 	}
 	sort.Strings(pairs)

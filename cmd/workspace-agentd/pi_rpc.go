@@ -129,16 +129,19 @@ type piSpawnConfig struct {
 	// Env carries extra env pairs appended after the process env
 	// (PI_CODING_AGENT_DIR is always set from AgentDir).
 	Env []string
-	// envProvider, when set, is read at EVERY child build (each
-	// generation: first attach, crash respawn, watchdog restart) and
-	// its pairs are appended after Env — the #2245 env-class twin of
-	// beforeSpawn: the supervisor's live last-good spawn-env delta,
-	// read through a closure so a policy's by-value cfg copy never
+	// envProvider, when set, receives the child's assembled parent env
+	// (process env + PI_CODING_AGENT_DIR + Env, password-filtered) at
+	// EVERY child build and returns the effective spawn-env pairs to
+	// append — the #2245 env-class twin of beforeSpawn: the supervisor
+	// resolves parent-wins key conflicts (spawn_env_consumer.go's
+	// parentPlusDelta parity), derives the spawned revision from the
+	// delta that ACTUALLY lands (I4 — never the served claim), and
+	// reads through a closure so a policy's by-value cfg copy never
 	// serves a stale credential set. Pairs carrying the bridge
-	// password are dropped (the os.Environ filter's rule: a pi child
-	// has no HTTP surface and must never see the workspace
-	// credential).
-	envProvider func() []string
+	// password are dropped at this boundary (the os.Environ filter's
+	// rule: a pi child has no HTTP surface and must never see the
+	// workspace credential).
+	envProvider func(parent []string) []string
 	// Dir is the child's working directory ("" = inherit).
 	Dir string
 	// beforeSpawn, when set, runs before EVERY child build in the
@@ -239,32 +242,17 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	}
 	env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
 	cmd.Env = append(env, cfg.Env...)
-	// #2245: the live spawn-env delta rides after the static pairs —
-	// with the twin's conflict contract (spawn_env_consumer.go's
-	// parentPlusDelta parity): PARENT ENTRIES WIN on key conflict
-	// (platform vars — PI_CODING_AGENT_DIR, LLMSAFESPACES_*, the
-	// process env — must not be overridable by user secrets; the
-	// blind-append alternative makes the winner consumer-defined:
-	// bun/Node resolve last-wins, glibc/Go first-wins). The bridge
-	// password never rides either way (the os.Environ filter's rule:
-	// a pi child has no HTTP surface and must never see the workspace
-	// credential).
+	// #2245: the live spawn-env delta composes onto the assembled
+	// parent block — the provider resolves parent-wins conflicts
+	// (spawn_env_consumer.go's parentPlusDelta parity: platform vars
+	// must not be overridable by user secrets) and records the derived
+	// spawned revision over what actually lands (I4). The bridge
+	// password never rides either way (a pi child has no HTTP surface
+	// and must never see the workspace credential).
 	if cfg.envProvider != nil {
-		present := make(map[string]struct{}, len(cmd.Env))
-		for _, e := range cmd.Env {
-			if i := strings.IndexByte(e, '='); i > 0 {
-				present[e[:i]] = struct{}{}
-			}
-		}
-		for _, kv := range cfg.envProvider() {
+		for _, kv := range cfg.envProvider(cmd.Env) {
 			if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {
 				continue
-			}
-			if i := strings.IndexByte(kv, '='); i > 0 {
-				if _, dup := present[kv[:i]]; dup {
-					continue
-				}
-				present[kv[:i]] = struct{}{}
 			}
 			cmd.Env = append(cmd.Env, kv)
 		}

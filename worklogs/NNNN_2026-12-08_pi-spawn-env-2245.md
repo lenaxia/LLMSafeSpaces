@@ -56,3 +56,17 @@ Born-red proof method: `git stash` of the implementation files → the pins cann
 - `cmd/workspace-agentd/pi_rpc.go` — `envProvider` on the spawn config + the guarded append in `piChildCmd`.
 - `cmd/workspace-agentd/pi_supervisor.go` — env state, `refreshEnv`/`currentSpawnEnvPairs`/`setSpawnEnv`, the beforeSpawn composition, the wiring, the honored push, the honest `SpawnEnvState`.
 - `cmd/workspace-agentd/pi_spawn_env_2245_test.go` — the five pins.
+
+---
+
+## R2 (review round 2 — the I4 rev contract)
+
+The reviewer's correctness finding: `refreshEnv` stored the sidecar's served `Rev` verbatim and `SpawnEnvState` reported it as `SpawnedRev` — the opposite of the documented I4 contract ("the supervisor derives spawned_rev from the delta IT applied — never from this Rev field"), with a downstream chain that certifies convergence (control socket → healthz → CRD `SecretsDelivery.SpawnedRev` → `classify()`).
+
+**The fix (the opencode `composeChild` translation):**
+- `refreshEnv` records only the served rev's ANCHOR PREFIX (`anchoredPrefix` — the `<seq>:<manifestHash>` identity); the content segment is a claim, never truth.
+- The derived rev is computed at CHILD BUILD time: `cfg.envProvider` became `func(parent []string) []string` — `currentSpawnEnvFor` receives the assembled parent env, resolves the EFFECTIVE delta (`effectiveDelta` parity — parent-wins), renders the pairs, and records `anchoredSpawnRev(anchor, spawnDeltaRev(effective))`. A skewed served rev is ignored; parent-shadowed keys drop out of the rev; a push-only state (no build) claims no spawn; a failed pull never advances the rev.
+
+**New pin:** `TestPiRefreshEnv_SkewedServedRevNotTrusted` (the `TestAdapterComposeChild_RecordsEffectiveRevNotServerRev` twin) — a deliberately-wrong served rev never reaches `SpawnedRev`, and a platform-shadowed key does not count into the effective revision. `TestPiRefreshEnv_AppliesDeltaToChildEnv` now asserts the derived-anchored form; `FailureKeepsLastGoodAndDegrades` asserts the rev describes the last build, not a failed pull.
+
+Born-red: pre-fix the pins are un-compilable (the delivery surface and the provider signature did not exist); post-fix the full `cmd/workspace-agentd` suite is green except the two pre-existing `TestSupervisePiSubprocess` sandbox-signal failures (verified pre-existing at the parent, unrelated).

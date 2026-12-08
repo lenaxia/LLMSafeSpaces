@@ -69,32 +69,25 @@ func newPiSupervisorWithEnv(t *testing.T, puller *spawnEnvPuller) *piSupervisor 
 		envPuller: puller,
 		pullCtx:   context.Background(),
 	}
-	sup.cfg.envProvider = sup.currentSpawnEnvPairs
+	sup.cfg.envProvider = sup.currentSpawnEnvFor
 	return sup
 }
 
 // TestPiRefreshEnv_AppliesDeltaToChildEnv is the #2245 born-red
 // acceptance pin: the served delta reaches the child build's
 // environment (was: zero env vars in every pi child while the
-// endpoint served both values), appended after the process env.
+// endpoint served both values), composed with parent-wins, and the
+// recorded SpawnedRev is DERIVED from the delta that actually lands
+// (I4 — never the served claim).
 func TestPiRefreshEnv_AppliesDeltaToChildEnv(t *testing.T) {
 	withTestLogger(t)
 	srv := serveSpawnEnv2245(t, "pw", map[string]string{
 		"GH_TOKEN":                  "ghp_testtoken",
 		"AGENTIC_ACTOR_CODER_APPID": "5111445",
-	}, "38:abc", nil)
+	}, "36:manifest:irrelevant", nil)
 	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
 
 	sup.refreshEnv()
-
-	pairs := sup.currentSpawnEnvPairs()
-	require.Equal(t, []string{
-		"AGENTIC_ACTOR_CODER_APPID=5111445",
-		"GH_TOKEN=ghp_testtoken",
-	}, pairs, "sorted K=V pairs, supervisor memory only")
-
-	// The child build consumes the provider: the pairs land in cmd.Env
-	// after the process env (PI_CODING_AGENT_DIR included).
 	sup.cfg.Binary = "/bin/true"
 	cmd := piChildCmd(sup.cfg)
 	joined := strings.Join(cmd.Env, "\n")
@@ -102,6 +95,17 @@ func TestPiRefreshEnv_AppliesDeltaToChildEnv(t *testing.T) {
 	assert.Contains(t, joined, "AGENTIC_ACTOR_CODER_APPID=5111445")
 	assert.Contains(t, joined, "PI_CODING_AGENT_DIR=")
 	assert.NotContains(t, joined, "OPENCODE_SERVER_PASSWORD=")
+
+	// I4: the rev covers what actually landed — the served content
+	// segment is ignored, the derived hash is anchored by the served
+	// prefix.
+	proc := &piSupervisorProc{sup: sup}
+	want := anchoredSpawnRev("36:manifest", spawnDeltaRev(map[string]string{
+		"GH_TOKEN":                  "ghp_testtoken",
+		"AGENTIC_ACTOR_CODER_APPID": "5111445",
+	}))
+	assert.Equal(t, want, proc.SpawnEnvState().SpawnedRev,
+		"SpawnedRev derives from the effective delta at build time, never the served content claim")
 }
 
 // TestPiRefreshEnv_EmptyDeltaIsRevocation pins I12 for the pi arm: a
@@ -112,13 +116,16 @@ func TestPiRefreshEnv_EmptyDeltaIsRevocation(t *testing.T) {
 	srv := serveSpawnEnv2245(t, "pw", map[string]string{"GH_TOKEN": "ghp_one"}, "39:a", nil)
 	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
 	sup.refreshEnv()
-	require.NotEmpty(t, sup.currentSpawnEnvPairs())
+	sup.cfg.Binary = "/bin/true"
+	require.NotEmpty(t, piChildCmd(sup.cfg).Env, "the delta landed in the child env")
 
 	srv2 := serveSpawnEnv2245(t, "pw", map[string]string{}, "40:b", nil)
 	sup.envPuller = newSpawnEnvPuller(hostOf(t, srv2), "pw")
 	sup.refreshEnv()
+	sup.cfg.Binary = "/bin/true"
 
-	assert.Empty(t, sup.currentSpawnEnvPairs(), "an empty served delta revokes the set")
+	assert.NotContains(t, strings.Join(piChildCmd(sup.cfg).Env, "\n"), "GH_TOKEN=",
+		"an empty served delta revokes the set (I12: absence is the delete)")
 }
 
 // TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades pins the loud
@@ -129,12 +136,15 @@ func TestPiRefreshEnv_EmptyDeltaIsRevocation(t *testing.T) {
 func TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades(t *testing.T) {
 	withTestLogger(t)
 	var fail atomic.Bool
-	srv := serveSpawnEnv2245(t, "pw", map[string]string{"GH_TOKEN": "ghp_lastgood"}, "38:good", &fail)
+	srv := serveSpawnEnv2245(t, "pw", map[string]string{"GH_TOKEN": "ghp_lastgood"}, "38:manifest:claim", &fail)
 	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
 	proc := &piSupervisorProc{sup: sup}
 
 	sup.refreshEnv()
-	require.Equal(t, "38:good", proc.SpawnEnvState().SpawnedRev)
+	sup.cfg.Binary = "/bin/true"
+	_ = piChildCmd(sup.cfg) // the build records the derived rev
+	healthyRev := proc.SpawnEnvState().SpawnedRev
+	require.NotEmpty(t, healthyRev, "a build happened; the rev is the derived one")
 	require.False(t, proc.SpawnEnvState().Degraded)
 
 	fail.Store(true)
@@ -142,7 +152,9 @@ func TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades(t *testing.T) {
 	state := proc.SpawnEnvState()
 	assert.True(t, state.Degraded, "the failure must be loud")
 	assert.NotEmpty(t, state.Reason, "a typed machine-readable reason, never the silent zero report")
-	assert.Equal(t, []string{"GH_TOKEN=ghp_lastgood"}, sup.currentSpawnEnvPairs(),
+	assert.Equal(t, healthyRev, state.SpawnedRev, "the rev describes the last build, not a failed pull")
+	sup.cfg.Binary = "/bin/true"
+	assert.Contains(t, strings.Join(piChildCmd(sup.cfg).Env, "\n"), "GH_TOKEN=ghp_lastgood",
 		"last-good delta kept in memory")
 
 	fail.Store(false)
@@ -174,7 +186,7 @@ func TestPiChildCmd_DropsBridgePasswordFromProvider(t *testing.T) {
 	withTestLogger(t)
 	cfg := piSpawnConfig{
 		Binary: "/bin/true",
-		envProvider: func() []string {
+		envProvider: func([]string) []string {
 			return []string{
 				"GH_TOKEN=ghp_ok",
 				"OPENCODE_SERVER_PASSWORD=never-leak-me",
@@ -199,19 +211,19 @@ func TestPiChildCmd_DropsBridgePasswordFromProvider(t *testing.T) {
 func TestPiChildCmd_ParentWinsOnDeltaConflict(t *testing.T) {
 	withTestLogger(t)
 	t.Setenv("LLMSAFESPACES_PARENT_VAR", "platform-value")
-	cfg := piSpawnConfig{
-		Binary:   "/bin/true",
-		AgentDir: "/agent",
-		Env:      []string{"STATIC_PAIR=static"},
-		envProvider: func() []string {
-			return []string{
-				"LLMSAFESPACES_PARENT_VAR=user-secret", // collides with process env
-				"PI_CODING_AGENT_DIR=/evil",            // collides with the static pair
-				"STATIC_PAIR=user-secret",              // collides with cfg.Env
-				"GH_TOKEN=ghp_fresh",                   // no collision — lands
-			}
-		},
-	}
+	sup := newPiSupervisorWithEnv(t, nil) // push-only: no puller
+	// The delta attempts every conflict class: process env, the static
+	// PI_CODING_AGENT_DIR pair, and cfg.Env.
+	sup.setSpawnEnv(map[string]string{
+		"LLMSAFESPACES_PARENT_VAR": "user-secret",
+		"PI_CODING_AGENT_DIR":      "/evil",
+		"STATIC_PAIR":              "user-secret",
+		"GH_TOKEN":                 "ghp_fresh",
+	})
+	cfg := sup.cfg
+	cfg.Binary = "/bin/true"
+	cfg.AgentDir = "/agent"
+	cfg.Env = []string{"STATIC_PAIR=static"}
 	cmd := piChildCmd(cfg)
 	values := map[string]string{}
 	for _, e := range cmd.Env {
@@ -222,11 +234,11 @@ func TestPiChildCmd_ParentWinsOnDeltaConflict(t *testing.T) {
 	assert.Equal(t, "platform-value", values["LLMSAFESPACES_PARENT_VAR"],
 		"a user secret must not override a platform var (parent wins)")
 	assert.Equal(t, "/agent", values["PI_CODING_AGENT_DIR"],
-		"PI_CODING_AGENT_DIR is the supervisor's static pair, never the delta's")
-	assert.Equal(t, "static", values["STATIC_PAIR"], "cfg.Env pairs win over delta keys")
-	assert.Equal(t, "ghp_fresh", values["GH_TOKEN"], "non-colliding delta keys land")
-	assert.Equal(t, 1, strings.Count(strings.Join(cmd.Env, "\n"), "LLMSAFESPACES_PARENT_VAR="),
-		"exactly one entry per key — no duplicate environ")
+		"the delta must not override the static PI_CODING_AGENT_DIR pair")
+	assert.Equal(t, "static", values["STATIC_PAIR"],
+		"the delta must not override cfg.Env pairs")
+	assert.Equal(t, "ghp_fresh", values["GH_TOKEN"],
+		"a collision-free delta key lands")
 }
 
 // TestNewPiSupervisorFromEnv_WiresEnvDelivery pins the construction
@@ -285,7 +297,7 @@ func TestPiChildSpawn_RunsEnvRefreshEveryGeneration(t *testing.T) {
 		envPuller: newSpawnEnvPuller(hostOf(t, srv), "pw"),
 		pullCtx:   context.Background(),
 	}
-	sup.cfg.envProvider = sup.currentSpawnEnvPairs
+	sup.cfg.envProvider = sup.currentSpawnEnvFor
 	sup.cfg.beforeSpawn = func() { sup.refreshEnv() }
 
 	fixture := t.TempDir()
@@ -297,7 +309,7 @@ func TestPiChildSpawn_RunsEnvRefreshEveryGeneration(t *testing.T) {
 
 	require.True(t, s.waitLive(), "the first generation must come up")
 	require.EqualValues(t, 1, pulls.Load(), "the env pull ran before the FIRST child build")
-	require.Equal(t, []string{"GH_TOKEN=gen-one"}, sup.currentSpawnEnvPairs())
+	require.Equal(t, []string{"GH_TOKEN=gen-one"}, sup.currentSpawnEnvFor(nil))
 
 	// The watchdog respawn path: generation 2 re-pulls, and the served
 	// delta has CHANGED — the new generation inherits the new value.
@@ -306,8 +318,36 @@ func TestPiChildSpawn_RunsEnvRefreshEveryGeneration(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return s.Generation() >= 2 && pulls.Load() >= 2
 	}, 15*time.Second, 50*time.Millisecond, "every child build re-runs the env pull")
-	require.Equal(t, []string{"GH_TOKEN=gen-two"}, sup.currentSpawnEnvPairs(),
+	require.Equal(t, []string{"GH_TOKEN=gen-two"}, sup.currentSpawnEnvFor(nil),
 		"the second generation's provider serves the refreshed delta, not the first's")
 
 	s.stop(context.Background(), 5*time.Second)
+}
+
+// TestPiRefreshEnv_SkewedServedRevNotTrusted pins the I4 negative
+// (TestAdapterComposeChild_RecordsEffectiveRevNotServerRev's pi twin):
+// the server-advertised rev is deliberately wrong and a delta key
+// attempts to shadow a platform var — the pi arm reports the DERIVED
+// rev over the effective delta and the platform value wins.
+func TestPiRefreshEnv_SkewedServedRevNotTrusted(t *testing.T) {
+	withTestLogger(t)
+	env := map[string]string{"A": "1", "PI_CODING_AGENT_DIR": "/shadow-attempt"}
+	srv := serveSpawnEnv2245(t, "pw", env, "deliberately-stale-server-rev", nil)
+	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
+
+	sup.refreshEnv()
+	sup.cfg.Binary = "/bin/true"
+	sup.cfg.AgentDir = "/parent-pi-dir"
+	cmd := piChildCmd(sup.cfg)
+
+	require.Contains(t, cmd.Env, "A=1")
+	assert.Contains(t, cmd.Env, "PI_CODING_AGENT_DIR=/parent-pi-dir",
+		"platform vars win over the delta (parentPlusDelta parity)")
+
+	proc := &piSupervisorProc{sup: sup}
+	st := proc.SpawnEnvState()
+	require.NotEqual(t, "deliberately-stale-server-rev", st.SpawnedRev,
+		"the served claim is never terminal verification truth")
+	assert.Equal(t, spawnDeltaRev(map[string]string{"A": "1"}), st.SpawnedRev,
+		"the shadowed key drops out of the derived revision")
 }
