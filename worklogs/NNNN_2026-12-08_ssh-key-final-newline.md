@@ -3,6 +3,8 @@
 **Date:** 2026-12-08
 **Related:** #2240 (this fix), #1793 (the belt this extends), #2226 (the file-class delivery whose landing surfaced this), the live investigation (paste.thekao.cloud/mike/6dd53b01739f4a3aa3688dc83b8615e2, workspace 08d4585f)
 
+**R1 (review round 1, the AI reviewer's finding):** the same parser-asymmetry class has a second shape — a PEM opened by a LEADING BLANK LINE (`\n-----BEGIN…`). Every line trim-clean, final newline present, no CRLF — the fast path staged it verbatim while C OpenSSH (which requires MARK_BEGIN at offset 0) refused it with the same `error in libcrypto`. The reviewer probed this end-to-end on real keys through the real belt. Fixed with the ENVELOPE rule (BEGIN marker at offset 0 in `structurallyCleanPEMLines`) + a leading-blank strip in the repair join + born-red `TestSSHKey_LeadingBlankLineRepaired` / `TestSSHKey_StructuralCleanRequiresBeginAtOffsetZero`.
+
 ---
 
 ## The defect (observed live)
@@ -17,14 +19,16 @@ The workspace's delivered `id_ed25519_github` was a **valid key missing only the
 
 1. **The suffix rule** (`structurallyCleanPEMLines`): the final newline after the END marker is part of the stock round-trip shape — its absence is structural uncleanliness, so the fast path refuses to pass it byte-identical.
 2. **The restore** (repair path): after the per-line trim join, append exactly one `\n` when missing. The parse gate still governs what is staged; a trailing newline is formatting, never key material — the belt's never-worse rule is unbroken.
+3. **The envelope rule** (R1): the BEGIN marker must sit at offset 0 — a leading blank line is structurally unclean, and the repair strips leading blank lines before the join.
 
-Healthy keys (newline present) remain staged byte-identical through the fast path — no gratuitous rewrite.
+Healthy keys (newline present, BEGIN at offset 0) remain staged byte-identical through the fast path — no gratuitous rewrite.
 
 ## Born-red pins (verified red against the pre-fix behavior, then green)
 
 - `TestSSHKey_MissingFinalNewlineRepaired` — the live byte-shape (clean key, ONLY the trailing newline stripped) stages with the END marker + exactly one `\n`, parses, and equals the clean PEM.
 - `TestSSHKey_TrailingSpacesAndMissingNewlineRepaired` — #1793 and #2240 stacked: per-line trim + suffix restore converge on the original bytes.
 - `TestSSHKey_StructuralCleanRequiresFinalNewline` — the helper's suffix rule pinned directly.
+- `TestSSHKey_LeadingBlankLineRepaired` / `TestSSHKey_StructuralCleanRequiresBeginAtOffsetZero` — the R1 envelope rule: the lead-blank shape stages repaired to the clean PEM, and the helper refuses a BEGIN marker not at offset 0.
 
 Born-red proof method: `git stash` of the sshkey.go hunks → all three pins FAIL at the pre-fix behaviors (verbatim newline-less staging) → restore → package green.
 

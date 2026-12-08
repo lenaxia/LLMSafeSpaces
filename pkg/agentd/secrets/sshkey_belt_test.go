@@ -296,3 +296,51 @@ func TestSSHKey_StructuralCleanRequiresFinalNewline(t *testing.T) {
 	require.False(t, structurallyCleanPEMLines(stripFinalNewline(clean)),
 		"a text whose END marker lacks the final newline is not the stock round-trip shape")
 }
+
+// --- #2240 r1: the leading blank line (review round 1) -----------------
+//
+// The envelope rule: C OpenSSH's PEM reader requires MARK_BEGIN at
+// offset 0; x/crypto parses a PEM opened by a blank line. Probed on
+// real keys through the real belt pre-fix: staged VERBATIM
+// (repaired=false — every line trim-clean, final newline present, no
+// CRLF) and refused by ssh-keygen with "error in libcrypto". The
+// envelope rule makes the shape structurally unclean; the repair
+// strips the leading blank lines before the join.
+
+// leadBlankLine reproduces the #2240 r1 live byte-shape: the clean
+// key opened by one blank line.
+func leadBlankLine(clean string) string {
+	return "\n" + clean
+}
+
+// PIN (#2240 r1, born-red): a key opened by a leading blank line must
+// be staged REPAIRED — the blank line is stripped, the staged bytes
+// are the clean PEM (MARK_BEGIN at offset 0), and they parse.
+func TestSSHKey_LeadingBlankLineRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: leadBlankLine(clean),
+	}})
+	require.NoError(t, err)
+
+	got := string(fs.contents[stagedKeyPath])
+	require.True(t, strings.HasPrefix(got, "-----BEGIN "),
+		"the staged key must begin with the BEGIN marker at offset 0 (stock OpenSSH's PEM reader rejects a leading blank line)")
+	_, err = ssh.ParsePrivateKey([]byte(got))
+	require.NoError(t, err, "the staged key must load")
+	require.Equal(t, clean, got, "leading-blank strip reproduces the clean PEM byte-for-byte")
+}
+
+// PIN (the envelope rule itself): structurallyCleanPEMLines refuses a
+// text whose BEGIN marker does not sit at offset 0.
+func TestSSHKey_StructuralCleanRequiresBeginAtOffsetZero(t *testing.T) {
+	clean := genTestKey(t)
+	require.True(t, structurallyCleanPEMLines(clean))
+	require.False(t, structurallyCleanPEMLines(leadBlankLine(clean)),
+		"a PEM opened by a blank line is not the stock round-trip shape")
+}
