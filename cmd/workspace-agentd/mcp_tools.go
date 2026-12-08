@@ -315,8 +315,12 @@ func mcpCallWithModel(ctx context.Context, password, prompt, model string, image
 	// restarts. The error must say so (#1598 ask 3) — a remedy that
 	// silently changes nothing is worse than no remedy.
 	if len(imgs) > 0 {
+		// info nil-guard: the pi arm answers (nil, nil) for a model
+		// absent from its catalog — an uncatalogued model must fall
+		// through to the send (unknown capability, never fatal, the
+		// #1307 fail-safe direction), never a panic.
 		info, err := client.ModelInfo(ctx, providerID, modelID)
-		if err == nil && info.ImageInputKnown && !info.ImageInput {
+		if err == nil && info != nil && info.ImageInputKnown && !info.ImageInput {
 			return "", fmt.Errorf("model %s does not accept image input per the workspace catalog — pick a vision-capable model (find one with the list_models tool), or, when this is a custom-endpoint model that really does accept images, ask the user to declare attachment:true on the credential's model entry (custom models absent from opencode's catalog are marked text-only by default until declared). The catalog is frozen at workspace agent startup and does not hot-reload: a newly declared capability takes effect only after the workspace agent restarts (ask the user to restart the workspace) — editing the config or PATCHing /config changes nothing until then", model)
 		}
 		// Catalog lookup failure / unknown capability is not fatal: the
@@ -1526,9 +1530,13 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 		// the old `&& m.ContextTokens > 0` gate left every pi
 		// session's limit unknown even with the model folded). The
 		// FILL still requires token evidence: 0 tokens is "no
-		// evidence" (the pi 0-encoding), never a 0% bar.
+		// evidence" (the pi 0-encoding), never a 0% bar. The info
+		// nil-guard is load-bearing: the pi arm answers (nil, nil)
+		// for a model absent from its catalog (a stale .jsonl can
+		// name a model the current models.json dropped) — an
+		// uncatalogued row renders no limit, never a panic.
 		if s.Model != nil {
-			if info, err := client.ModelInfo(ctx, s.Model.ProviderID, s.Model.ID); err == nil && info.ContextLimit > 0 {
+			if info, err := client.ModelInfo(ctx, s.Model.ProviderID, s.Model.ID); err == nil && info != nil && info.ContextLimit > 0 {
 				m.ContextLimit = info.ContextLimit
 				if m.ContextTokens > 0 {
 					m.ContextFill = float64(m.ContextTokens) / float64(info.ContextLimit)
