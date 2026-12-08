@@ -25,10 +25,11 @@ package app
 //     with the same resolvers — the catalog path is byte-identical
 //     (the parity pin);
 //   - pi → agentpi.NewModelsClient: get_available_models over the
-//     bridge's control RPC, rendered into the ModelClient catalog
+//     bridge's control RPC, rendered into the typed catalog
 //     interchange (pkg/agent/pi/modelsclient.go — every byte of pi
-//     wire knowledge stays in that package), and the honest
-//     spawn-bounded PatchConfig verdict;
+//     wire knowledge stays in that package; #2222 gap 2: the seam
+//     carries agent.ModelCatalog, not a sibling arm's JSON), and the
+//     honest spawn-bounded PatchConfig verdict;
 //   - anything else → fail CLOSED with the typed
 //     agent.HarnessUnresolvedError (the #2168 lesson: an unknown
 //     harness probing the opencode shape is the wrong-shape burn this
@@ -158,8 +159,9 @@ func (c *harnessModelsClient) resolveHarness(ctx context.Context, workspaceID st
 	return t, nil
 }
 
-// ListModels routes the catalog read through the workspace's arm.
-func (c *harnessModelsClient) ListModels(ctx context.Context, userID, workspaceID string) ([]byte, error) {
+// ListModels routes the catalog read through the workspace's arm —
+// the typed catalog interchange (#2222 gap 2).
+func (c *harnessModelsClient) ListModels(ctx context.Context, userID, workspaceID string) (*agent.ModelCatalog, error) {
 	arm, err := c.armFor(ctx, workspaceID)
 	if err != nil {
 		return nil, err

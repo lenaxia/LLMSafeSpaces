@@ -31,11 +31,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
@@ -51,10 +53,14 @@ const (
 	PresenceStateUnknown      = "unknown"
 )
 
-// Harness authority classes (§3.4).
+// Harness authority classes (§3.4). The vocabulary DERIVES from the
+// ONE harness registry (#2222 gap 3 — no second spelling to drift);
+// authority classification stays a board-local fact: opencode rows
+// are authority-class (R3/R4), every other harness is
+// diagnostic-class until its consult semantics earn otherwise.
 const (
-	PresenceHarnessOpencode = "opencode"
-	PresenceHarnessPi       = "pi"
+	PresenceHarnessOpencode = string(agent.AgentTypeOpenCode)
+	PresenceHarnessPi       = string(agent.AgentTypePi)
 )
 
 // Ladder-v3 presence clocks (design 0073 §3.3/§8; deploy-tunable knobs
@@ -213,10 +219,12 @@ func validatePresenceRow(r PresenceRowIn) error {
 	if r.StateSince.IsZero() {
 		return errors.New("board: presence row stateSince required")
 	}
-	switch r.Harness {
-	case PresenceHarnessOpencode, PresenceHarnessPi:
-	default:
-		return errors.New("board: presence row harness outside vocabulary")
+	// The vocabulary is the registry's (IsKnownHarness); opencode's
+	// const is kept for the authority classification only — a third
+	// harness's rows validate without this file learning its name.
+	if !agent.IsKnownHarness(agent.AgentType(r.Harness)) {
+		return fmt.Errorf("board: presence row harness %q outside vocabulary (known: %s)",
+			r.Harness, strings.Join(agent.HarnessTypeNames(), ", "))
 	}
 	if r.ReactionSeq < 0 || r.TurnSeq < 0 || r.AskEpisodes < 0 {
 		return errors.New("board: presence counters negative")

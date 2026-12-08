@@ -17,9 +17,11 @@ package pi
 // byte of pi wire knowledge stays in this package.
 //
 // ListModels answers in the ModelClient catalog interchange shape —
-// the opencode GET /provider response ({"connected": [...], "all":
-// [{"id", "models"}]}) the handler's ModelCatalogParser
-// (opencodeProviderParser) consumes. The conversion is pi-faithful:
+// the TYPED agent.ModelCatalog (#2222 gap 2: the neutral entries the
+// seam carries; the opencode /provider JSON era — where this arm
+// FORGED a sibling document for the handler's opencodeProviderParser
+// — is gone, and pi's wire knowledge stops at this package). The
+// conversion is pi-faithful:
 //   - get_available_models over the sessionless control surface (the
 //     same command the pi Adapter's ListAvailableModels issues —
 //     models are workspace config, not per-session state);
@@ -53,7 +55,6 @@ package pi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -99,12 +100,12 @@ func NewModelsClient(
 }
 
 // ListModels fetches the workspace's model catalog (get_available_models
-// over the bridge's control RPC) and renders it in the ModelClient
-// interchange shape (the opencode /provider response the API's parser
-// consumes). The userID rides the transport's resolver so an
-// ownership-checking pod resolver enforces the same contract the
-// opencode path enforces.
-func (m *ModelsClient) ListModels(ctx context.Context, userID, workspaceID string) ([]byte, error) {
+// over the bridge's control RPC) and answers it as the typed
+// interchange catalog (#2222 gap 2 — the arm renders the neutral
+// entries directly; no sibling-arm JSON is forged). The userID rides
+// the transport's resolver so an ownership-checking pod resolver
+// enforces the same contract the opencode path enforces.
+func (m *ModelsClient) ListModels(ctx context.Context, userID, workspaceID string) (*agent.ModelCatalog, error) {
 	c, err := m.transport.Control(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
@@ -117,7 +118,7 @@ func (m *ModelsClient) ListModels(ctx context.Context, userID, workspaceID strin
 	if err := decodeInto(data, &res); err != nil {
 		return nil, fmt.Errorf("pi models client: get_available_models decode: %w", err)
 	}
-	return interchangeCatalogJSON(res.Models)
+	return interchangeCatalog(res.Models), nil
 }
 
 // PatchConfig is the spawn-bounded verdict (see ErrModelPushSpawnBounded).
@@ -134,47 +135,21 @@ func (m *ModelsClient) PatchConfig(_ context.Context, _, _ string, config map[st
 
 // --- the interchange conversion -------------------------------------------
 
-// interchangeCatalog is the ModelClient catalog interchange: the
-// opencode GET /provider response shape (the wire contract of
-// handlers.ModelClient.ListModels — parsed by opencodeProviderParser).
-type interchangeCatalog struct {
-	Connected []string              `json:"connected"`
-	All       []interchangeProvider `json:"all"`
-}
-
-type interchangeProvider struct {
-	ID     string                      `json:"id"`
-	Models map[string]interchangeModel `json:"models"`
-}
-
-type interchangeModel struct {
-	ID         string                 `json:"id"`
-	Name       string                 `json:"name"`
-	Cost       *interchangeCost       `json:"cost,omitempty"`
-	Modalities *interchangeModalities `json:"modalities,omitempty"`
-}
-
-type interchangeCost struct {
-	Input  float64 `json:"input"`
-	Output float64 `json:"output"`
-}
-
-type interchangeModalities struct {
-	Input []string `json:"input"`
-}
-
-// interchangeCatalogJSON converts the pi catalog into the interchange
-// bytes. Entries with no provider or no id are skipped: the
+// interchangeCatalog converts the pi catalog objects into the seam's
+// typed agent.ModelCatalog (#2222 gap 2 — the ProviderEntry pattern:
+// neutral entries at the seam; the pi wire shapes stay in this
+// package). Entries with no provider or no id are skipped: the
 // interchange's whole point is the qualified "providerID/modelID"
-// routing form (the handler's resolveModel + pi's own set_model both
-// need the provider half), so a provider-less entry is unroutable on
-// every consumer — surfaced as absence, never as a malformed catalog.
-func interchangeCatalogJSON(models []piModelObject) ([]byte, error) {
-	cat := interchangeCatalog{
+// routing form (the handler's resolveCatalogModel + pi's own
+// set_model both need the provider half), so a provider-less entry
+// is unroutable on every consumer — surfaced as absence, never as a
+// malformed catalog.
+func interchangeCatalog(models []piModelObject) *agent.ModelCatalog {
+	cat := &agent.ModelCatalog{
 		Connected: []string{},
-		All:       []interchangeProvider{},
+		Providers: []agent.ModelProviderEntry{},
 	}
-	byProvider := map[string]map[string]interchangeModel{}
+	byProvider := map[string]map[string]agent.ModelEntry{}
 	order := []string{}
 	for _, m := range models {
 		if m.Provider == "" || m.ID == "" {
@@ -182,27 +157,34 @@ func interchangeCatalogJSON(models []piModelObject) ([]byte, error) {
 		}
 		pm, ok := byProvider[m.Provider]
 		if !ok {
-			pm = map[string]interchangeModel{}
+			pm = map[string]agent.ModelEntry{}
 			byProvider[m.Provider] = pm
 			order = append(order, m.Provider)
 			cat.Connected = append(cat.Connected, m.Provider)
 		}
-		im := interchangeModel{ID: m.ID, Name: m.Name}
+		entry := agent.ModelEntry{ID: m.ID, Name: m.Name}
 		if m.Cost != nil {
-			im.Cost = &interchangeCost{Input: m.Cost.Input, Output: m.Cost.Output}
+			entry.Cost = agent.ModelCost{Input: m.Cost.Input, Output: m.Cost.Output}
 		}
 		if len(m.Input) > 0 {
 			// The input-modality list is the only truthful image signal
 			// pi carries (seamModelImageInfo's rule): a present list is
 			// a KNOWN verdict, an absent list must stay unknown — so the
-			// modalities block is emitted ONLY when the list is present
-			// (the parser's tri-state: absent → nil, never false).
-			im.Modalities = &interchangeModalities{Input: m.Input}
+			// vision tri-state is emitted ONLY when the list is present
+			// (nil → unknown, never false).
+			vision := false
+			for _, mod := range m.Input {
+				if mod == "image" {
+					vision = true
+					break
+				}
+			}
+			entry.SupportsVision = &vision
 		}
-		pm[m.ID] = im
+		pm[m.ID] = entry
 	}
 	for _, p := range order {
-		cat.All = append(cat.All, interchangeProvider{ID: p, Models: byProvider[p]})
+		cat.Providers = append(cat.Providers, agent.ModelProviderEntry{ID: p, Models: byProvider[p]})
 	}
-	return json.Marshal(cat)
+	return cat
 }

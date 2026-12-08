@@ -156,3 +156,47 @@ func (e *HarnessUnresolvedError) Error() string {
 
 // Unwrap exposes the underlying lookup/construction failure.
 func (e *HarnessUnresolvedError) Unwrap() error { return e.Cause }
+
+// ErrUnknownHarness is the fail-closed sentinel for #2222 gap 1: a
+// harness value OUTSIDE the vocabulary registry reached a dispatch
+// site. Pre-#2222 the agentd harness branches failed OPEN to
+// opencode — reloadArmFor sent opencode instance-dispose to ANY
+// unknown harness, the zombie sweep armed its opencode-shaped probe
+// on any non-pi value — the wrong-shape-probe class the seams exist
+// to prevent. UnknownHarnessError wraps this sentinel so every
+// fail-closed site is errors.Is-able with one check.
+var ErrUnknownHarness = errors.New("unknown harness")
+
+// UnknownHarnessError is the #2222 gap-1 fail-closed verdict: the
+// named harness value is not in the vocabulary registry
+// (pkg/agent/harness_registry.go), so NO arm may be selected for it
+// — probing the default harness's shape would burn 404s against a
+// pod that serves a different surface (the wrong-shape-probe class:
+// instance-dispose against the pi bridge, /session/status on a
+// non-opencode port). Sites that hold a workspaceID wrap
+// HarnessUnresolvedError around this verdict instead.
+type UnknownHarnessError struct {
+	// Harness is the unrecognized value as it arrived.
+	Harness string
+	// Site names the dispatch point that refused it (the fix's
+	// coordinate: "agent_reload.go reloadArmFor", the boot chain,
+	// …).
+	Site string
+}
+
+// Error renders the verdict with the vocabulary the registry
+// carries — "unknown harness" is the grep anchor, the known list is
+// the operator's next step.
+func (e *UnknownHarnessError) Error() string {
+	if e == nil {
+		return ErrUnknownHarness.Error()
+	}
+	msg := fmt.Sprintf("unknown harness %q (known: %s)", e.Harness, strings.Join(HarnessTypeNames(), ", "))
+	if e.Site != "" {
+		return msg + " at " + e.Site
+	}
+	return msg
+}
+
+// Is makes the verdict match the ErrUnknownHarness sentinel.
+func (e *UnknownHarnessError) Is(target error) bool { return target == ErrUnknownHarness }

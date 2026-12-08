@@ -22,8 +22,17 @@ import (
 // agent client: fetch the catalog and push config changes. Worklog 0377
 // H2-a: split from the fat AgentClient (5 methods) so the handler depends
 // on exactly the 2 methods it uses, and fakes only need to stub 2.
+//
+// #2222 gap 2: ListModels answers the typed agent.ModelCatalog — the
+// neutral seam interchange (the #2193 ProviderEntry pattern). The raw
+// []byte era (opencode /provider JSON crossing the seam, the pi arm
+// forging a sibling) is gone; each arm parses its own wire format
+// inside itself. A nil catalog is "no catalog" (degraded paths); an
+// unparseable body surfaces as agent.ErrModelCatalogUnparseable
+// (transport answered, schema did not — the degraded-parse branch,
+// not a 502).
 type ModelClient interface {
-	ListModels(ctx context.Context, userID, workspaceID string) ([]byte, error)
+	ListModels(ctx context.Context, userID, workspaceID string) (*agent.ModelCatalog, error)
 	PatchConfig(ctx context.Context, userID, workspaceID string, config map[string]any) error
 }
 
@@ -38,11 +47,11 @@ type RelayStateChecker func(ctx context.Context, userID, workspaceID string) boo
 // ModelsHandler handles GET /workspaces/:id/models and
 // PUT /workspaces/:id/model (US-29.5). Extracted from SecretsHandler
 // to enforce single responsibility. Consumes ModelClient (H2-a) for
-// opencode HTTP communication and ModelCatalogParser (H1-a′) to decode
-// the catalog response into a typed Catalog.
+// harness communication — the typed catalog arrives parsed (#2222
+// gap 2: the ModelCatalogParser seam is retired; the handler layer
+// has nothing left to parse).
 type ModelsHandler struct {
 	agentClient     ModelClient
-	catalogParser   ModelCatalogParser
 	wsUpdater       ModelStore
 	policyChecker   OrgPolicyChecker
 	metricsRecorder ModelSelectionRecorder
@@ -53,20 +62,17 @@ type ModelsHandler struct {
 }
 
 // NewModelsHandler creates a ModelsHandler with the required ModelClient.
-// The parser defaults to opencodeProviderParser; override via SetCatalogParser
-// for tests or a future agent variant. Optional deps via the Set methods.
+// Optional deps via the Set methods.
 func NewModelsHandler(agentClient ModelClient) *ModelsHandler {
 	return &ModelsHandler{
-		agentClient:   agentClient,
-		catalogParser: NewOpencodeProviderParser(),
-		modelCache:    newInMemoryModelCache(),
+		agentClient: agentClient,
+		modelCache:  newInMemoryModelCache(),
 	}
 }
 
-func (h *ModelsHandler) SetAgentClient(ac ModelClient)         { h.agentClient = ac }
-func (h *ModelsHandler) SetCatalogParser(p ModelCatalogParser) { h.catalogParser = p }
-func (h *ModelsHandler) SetModelStore(s ModelStore)            { h.wsUpdater = s }
-func (h *ModelsHandler) SetPolicyChecker(p OrgPolicyChecker)   { h.policyChecker = p }
+func (h *ModelsHandler) SetAgentClient(ac ModelClient)       { h.agentClient = ac }
+func (h *ModelsHandler) SetModelStore(s ModelStore)          { h.wsUpdater = s }
+func (h *ModelsHandler) SetPolicyChecker(p OrgPolicyChecker) { h.policyChecker = p }
 func (h *ModelsHandler) SetMetricsRecorder(r ModelSelectionRecorder) {
 	h.metricsRecorder = r
 }
@@ -144,15 +150,23 @@ func (h *ModelsHandler) ListModels(c *gin.Context) {
 	}
 
 	if annotated == nil {
-		// Fetch model catalog via ModelClient (resolves podIP + password internally).
-		body, err := h.agentClient.ListModels(c.Request.Context(), userID, workspaceID)
+		// Fetch the typed catalog via ModelClient (resolves podIP +
+		// password internally; the arm parsed its own wire format).
+		catalog, err := h.agentClient.ListModels(c.Request.Context(), userID, workspaceID)
 		if err != nil {
 			if errors.Is(err, agent.ErrNoRunningPod) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "workspace pod not running"})
 				return
 			}
-			c.JSON(http.StatusBadGateway, gin.H{"error": "failed to reach agent"})
-			return
+			if errors.Is(err, agent.ErrModelCatalogUnparseable) {
+				// The degraded-parse branch (pre-#2222 the handler's
+				// own parser error): the fetch ANSWERED, the body did
+				// not decode — serve the empty list, same as before.
+				catalog = nil
+			} else {
+				c.JSON(http.StatusBadGateway, gin.H{"error": "failed to reach agent"})
+				return
+			}
 		}
 
 		// Check relay injection state via the admin-port relay checker.
@@ -164,9 +178,7 @@ func (h *ModelsHandler) ListModels(c *gin.Context) {
 			relayInjected = h.relayChecker(c.Request.Context(), userID, workspaceID)
 		}
 
-		// Parse the catalog via the injected parser (H1-a′).
-		catalog, parseErr := h.catalogParser.Parse(body)
-		if parseErr != nil {
+		if catalog == nil {
 			annotated = []annotatedModel{}
 		} else {
 			annotated = annotateModels(catalog, h.relayActive, relayInjected)
@@ -259,15 +271,16 @@ func (h *ModelsHandler) SetModel(c *gin.Context) {
 		return
 	}
 
-	// Fetch and parse the catalog (if pod is running) to validate + resolve.
+	// Fetch the typed catalog (if pod is running) to validate + resolve.
+	// The degraded verdicts degrade exactly as the pre-#2222 parse
+	// branches did: transport error OR unparseable body OR empty/nil
+	// catalog → catalog stays nil → validation skipped (optimistic
+	// persist), never a 400 against a catalog we could not read.
 	var catalog *Catalog
-	catalogBytes, catErr := h.agentClient.ListModels(c.Request.Context(), userID, workspaceID)
-	if catErr == nil && len(catalogBytes) > 0 {
-		if parsed, parseErr := h.catalogParser.Parse(catalogBytes); parseErr == nil {
-			catalog = parsed
-		}
+	if fetched, catErr := h.agentClient.ListModels(c.Request.Context(), userID, workspaceID); catErr == nil {
+		catalog = fetched
 	}
-	if catalog != nil && !catalog.modelExists(req.Model) && !catalog.modelExists(flatModel) {
+	if catalog != nil && !modelExists(catalog, req.Model) && !modelExists(catalog, flatModel) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "model not found in workspace catalog"})
 		return
 	}
@@ -287,10 +300,10 @@ func (h *ModelsHandler) SetModel(c *gin.Context) {
 			relayInjected = h.relayChecker(c.Request.Context(), userID, workspaceID)
 		}
 		lookup := flatModel
-		if catalog.modelExists(req.Model) {
+		if modelExists(catalog, req.Model) {
 			lookup = req.Model
 		}
-		resolved = catalog.resolveModel(lookup, h.relayActive, relayInjected)
+		resolved = resolveCatalogModel(catalog, lookup, h.relayActive, relayInjected)
 	}
 
 	// Org policy enforcement (PR #912). Runs on EVERY path — not only when

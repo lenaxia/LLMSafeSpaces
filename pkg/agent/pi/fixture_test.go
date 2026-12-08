@@ -273,6 +273,18 @@ func (fc *fixtureClient) Call(ctx context.Context, command map[string]any) (json
 		return okEnvelope(name, nil), nil
 	case "set_model":
 		return okEnvelope(name, nil), nil
+	case "compact":
+		// rpc-commands.md #compact's response data (doc-shaped, pinned
+		// v1.5.2): the summarization result. success gates in call();
+		// the fields ride for shape-realism (the same family
+		// piCompactionResult decodes on the compaction_end event).
+		// usage/details are optional on the wire and omitted.
+		return okEnvelope(name, map[string]any{
+			"summary":              "fixture compaction summary",
+			"firstKeptEntryId":     "m1",
+			"tokensBefore":         150000,
+			"estimatedTokensAfter": 32000,
+		}), nil
 	case "clear_queue":
 		fc.ft.mu.Lock()
 		drain := append([]string(nil), fc.ft.drainResponse...)

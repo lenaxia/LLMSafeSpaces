@@ -231,7 +231,8 @@ func TestNewRuntimeBootConfigWriter_HarnessKeyed(t *testing.T) {
 
 	t.Run("absent key = opencode (byte-identical default)", func(t *testing.T) {
 		t.Setenv("AGENTD_HARNESS", "")
-		w := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		w, wErr := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		require.NoError(t, wErr)
 		_, ok := w.(*opencode.ConfigWriter)
 		assert.True(t, ok, "absent AGENTD_HARNESS must construct the opencode writer")
 		assert.FileExists(t, filepath.Join(dir, "agent-config.json"),
@@ -245,7 +246,8 @@ func TestNewRuntimeBootConfigWriter_HarnessKeyed(t *testing.T) {
 		// cannot mask the absence.
 		cfgPath := filepath.Join(t.TempDir(), "agent-config.json")
 		t.Setenv("LLMSAFESPACES_AGENT_CONFIG_PATH", cfgPath)
-		w := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		w, wErr := newRuntimeBootConfigWriter(os.Getenv, "pw")
+		require.NoError(t, wErr)
 		_, ok := w.(*pi.ConfigWriter)
 		assert.True(t, ok, "AGENTD_HARNESS=pi must construct the pi writer")
 		assert.NoFileExists(t, cfgPath,
@@ -267,7 +269,8 @@ func TestNewRelayInjectorKit_HarnessKeyed(t *testing.T) {
 			_, _ = w.Write([]byte(`{"connected":["opencode"],"all":[{"id":"opencode","models":{"glm-free":{"id":"glm-free","name":"GLM Free","cost":{"input":0,"output":0},"limit":{"context":128000,"output":32000}}}}]}`))
 		}))
 		defer srv.Close()
-		kit := newRelayInjectorKit(os.Getenv)
+		kit, kitErr := newRelayInjectorKit(os.Getenv)
+		require.NoError(t, kitErr)
 		models, err := kit.FetchFreeModels(ctx, srv.URL, "pw")
 		require.NoError(t, err)
 		require.Len(t, models, 1)
@@ -290,7 +293,8 @@ func TestNewRelayInjectorKit_HarnessKeyed(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "free-models.json"),
 			[]byte(`{"models":[{"id":"glm-5-free","name":"GLM 5 Free","context_limit":200000,"output_limit":64000}]}`), 0o600))
 
-		kit := newRelayInjectorKit(os.Getenv)
+		kit, kitErr := newRelayInjectorKit(os.Getenv)
+		require.NoError(t, kitErr)
 		// baseURL points at a server that would FAIL any opencode-shaped
 		// probe (the pi bridge 404s GET /provider): the pi kit must not
 		// touch it.
@@ -367,7 +371,8 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 
 	t.Run("pi view carries the full set (zen included)", func(t *testing.T) {
 		t.Setenv("AGENTD_HARNESS", "pi")
-		entries := providerInterchangeEntries(staged, os.Getenv)
+		entries, err := providerInterchangeEntries(staged, os.Getenv)
+		require.NoError(t, err)
 		require.Len(t, entries, 3, "the pi writer delivers first-party keys through the entries — zen rides along")
 		assert.Equal(t, "opencode", entries[2].ID)
 		assert.Equal(t, "sk-zen", entries[2].APIKey)
@@ -375,7 +380,8 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 
 	t.Run("opencode view drops the auth-store-delivered zen credential", func(t *testing.T) {
 		t.Setenv("AGENTD_HARNESS", "")
-		entries := providerInterchangeEntries(staged, os.Getenv)
+		entries, err := providerInterchangeEntries(staged, os.Getenv)
+		require.NoError(t, err)
 		require.Len(t, entries, 2)
 		for _, e := range entries {
 			assert.NotEqual(t, "opencode", e.ID, "zen credentials reach opencode via the auth-store merge, never the provider map")
@@ -401,12 +407,14 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 		zenFirst := append([]sec.LLMProviderData{{
 			Kind: "opencode", Slug: "opencode", APIKey: "sk-zen", Default: "opencode/glm-5",
 		}}, stagedProviderSet()...)
-		entries := providerInterchangeEntries(zenFirst, os.Getenv)
+		entries, ocErr := providerInterchangeEntries(zenFirst, os.Getenv)
+		require.NoError(t, ocErr)
 		assert.Equal(t, "acme/acme-large", firstDefaultModel(entries),
 			"a skipped zen credential's declared default cannot win")
 
 		t.Setenv("AGENTD_HARNESS", "pi")
-		piEntries := providerInterchangeEntries(zenFirst, os.Getenv)
+		piEntries, piErr := providerInterchangeEntries(zenFirst, os.Getenv)
+		require.NoError(t, piErr)
 		assert.Equal(t, "opencode/glm-5", firstDefaultModel(piEntries),
 			"the pi view keeps the zen entry — its declared default wins first-wins")
 	})
@@ -417,8 +425,12 @@ func TestProviderInterchangeEntries_NilVsEmptyContract(t *testing.T) {
 		for _, harness := range []string{"", "pi"} {
 			t.Run("harness="+harness, func(t *testing.T) {
 				t.Setenv("AGENTD_HARNESS", harness)
-				assert.Nil(t, providerInterchangeEntries(nil, os.Getenv))
-				assert.Nil(t, providerInterchangeEntries([]sec.LLMProviderData{}, os.Getenv))
+				nilEntries, nilErr := providerInterchangeEntries(nil, os.Getenv)
+				require.NoError(t, nilErr)
+				assert.Nil(t, nilEntries)
+				emptyEntries, emptyErr := providerInterchangeEntries([]sec.LLMProviderData{}, os.Getenv)
+				require.NoError(t, emptyErr)
+				assert.Nil(t, emptyEntries)
 			})
 		}
 	})
@@ -426,12 +438,14 @@ func TestProviderInterchangeEntries_NilVsEmptyContract(t *testing.T) {
 	t.Run("all-zen staged: opencode gets the EMPTY clear payload, pi the entries", func(t *testing.T) {
 		allZen := []sec.LLMProviderData{{Kind: "opencode", Slug: "opencode", APIKey: "sk-zen"}}
 		t.Setenv("AGENTD_HARNESS", "")
-		entries := providerInterchangeEntries(allZen, os.Getenv)
+		entries, ocErr := providerInterchangeEntries(allZen, os.Getenv)
+		require.NoError(t, ocErr)
 		require.NotNil(t, entries, "staged-but-all-filtered is the CLEAR payload (non-nil empty), never the nil no-op")
 		assert.Empty(t, entries)
 
 		t.Setenv("AGENTD_HARNESS", "pi")
-		piEntries := providerInterchangeEntries(allZen, os.Getenv)
+		piEntries, piErr := providerInterchangeEntries(allZen, os.Getenv)
+		require.NoError(t, piErr)
 		require.Len(t, piEntries, 1, "pi has no zen-skip — the paying user's key rides the writer")
 	})
 }
@@ -659,7 +673,8 @@ func TestMaterializePi_PersonalOpencodeKeySkipsRelay(t *testing.T) {
 	// And the runtime kit's bypass fires on the same signal (the pi
 	// auth.json — never the opencode auth-store path).
 	t.Setenv("AGENTD_HARNESS", "pi")
-	kit := newRelayInjectorKit(os.Getenv)
+	kit, kitErr := newRelayInjectorKit(os.Getenv)
+	require.NoError(t, kitErr)
 	skip, reason := kit.SkipRelayReport(filepath.Join(dir, "unused-opencode-auth.json"))
 	assert.True(t, skip, "the pi kit bypass reads the rendered pi auth.json")
 	assert.Contains(t, reason, "personal opencode API key")

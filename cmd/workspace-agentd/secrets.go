@@ -587,8 +587,14 @@ func runMaterializeCommand(args []string, stdout, stderr io.Writer) int {
 	// point (boot_harness.go — newMaterializeBootChain): opencode keeps
 	// the legacy direct-write sequence byte-for-byte; pi routes every
 	// source through the pi ConfigWriter so the config lands where pi
-	// reads it. This function stays harness-blind.
-	chain := newMaterializeBootChain(cfg, os.Getenv, stderr)
+	// reads it. This function stays harness-blind. An unknown harness
+	// value is the hard failure (#2222 gap 1): exit 3, kubelet surfaces
+	// CrashLoopBackOff with the typed reason — never the opencode write
+	// sequence against a harness this build does not know.
+	chain, chainErr := newMaterializeBootChain(cfg, os.Getenv, stderr)
+	if chainErr != nil {
+		return 3
+	}
 	anchorPath := revAnchorPath(cfg.toPaths().SecretsEnvPath)
 
 	// Load the base batch from the bootstrap-written file — a v2 envelope
@@ -1214,7 +1220,15 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 	// carries typed entries — each arm's writer renders its own
 	// format; the pi arm additionally carries the auth-store-delivered
 	// credentials through the writer.
-	entries := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	entries, viewErr := providerInterchangeEntries(m.StagedProviders(), os.Getenv)
+	if viewErr != nil {
+		// Fail-closed (#2222 gap 1): the provider source is NOT
+		// written against a harness whose interchange view is unknown
+		// — the typed refusal is loud, and the next resync retries.
+		log.Error("secrets apply: refusing the provider write on an unknown harness (fail-closed)",
+			zap.Error(viewErr))
+		entries = nil
+	}
 	if entries != nil && deps.AgentConfigWriter != nil {
 		// Build a single partial-update input carrying the
 		// sources this caller owns (providers + MCP servers).

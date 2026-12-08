@@ -36,10 +36,12 @@ var branchCallers = []struct {
 // in the pinned callers (a read is allowed only inside boot_harness.go,
 // harness_driver.go's key resolver, and the S5 status/loop wiring that
 // predates this seam — the config chain's branch is the one being
-// pinned here).
+// pinned here). #2222 gap 1 added the VALIDATED resolver to the
+// forbidden set: agentdHarnessType is the branch key in its hardened
+// form — a caller reaching for it directly is the same violation.
 func forbiddenBranchSites(src string) []string {
 	var hits []string
-	for _, key := range []string{"harnessIsPi(", "harnessFromEnv("} {
+	for _, key := range []string{"harnessIsPi(", "harnessFromEnv(", "agentdHarnessType("} {
 		if strings.Contains(src, key) {
 			hits = append(hits, key)
 		}
@@ -75,8 +77,15 @@ func TestBootConfigChain_HarnessBranchLivesOnlyInBootHarness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("boot_harness.go is the ONE harness-selection point and must exist: %v", err)
 	}
-	if !strings.Contains(string(raw), "harnessIsPi(") {
-		t.Error("boot_harness.go must own the harnessIsPi branch for the boot config chain")
+	// The seam file itself must exist and own the branch. #2222 gap 1
+	// hardened the branch form: the arms select through the VALIDATED
+	// resolver (agentdHarnessType — registry-checked, typed refusal)
+	// rather than the raw pi string test, so the pin accepts either
+	// form — the invariant is that the branch lives HERE, at the ONE
+	// selection point. A file carrying neither is the regression (the
+	// branch moved out).
+	if !strings.Contains(string(raw), "agentdHarnessType(") && !strings.Contains(string(raw), "harnessIsPi(") {
+		t.Error("boot_harness.go must own the harness branch for the boot config chain (agentdHarnessType( or harnessIsPi( — the ONE selection point)")
 	}
 }
 

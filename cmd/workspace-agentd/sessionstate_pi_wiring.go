@@ -495,18 +495,26 @@ func piModelRefFromString(model string) *session.ModelRef {
 // piActor implements sessionstate.Actor over the pi adapter's typed
 // verbs. Interrupt is the adapter's abort dance (clear_queue → abort →
 // requeue — the queued-input-survives contract); the sessions verbs
-// mint ids and drive the bridge exactly as the API-side adapter does.
-// The ask/permission verbs carry pi's typed not-supported (§1.5): no
-// silent no-ops.
+// mint ids and drive the bridge exactly as the API-side adapter does;
+// Compact routes the ONE mechanism (compactSession, compact.go)
+// through the seam client's pi arm — the #2222 compact-verb closure,
+// the same route the opencode actor rides. The ask/permission verbs
+// carry pi's typed not-supported (§1.5): no silent no-ops.
 type piActor struct {
 	seam *piAuthoritySeam
+	// password is the workspace's bridge Basic credential — the seam
+	// client the Compact arm routes through is constructed by the ONE
+	// selection point (seamClientWithPassword), which needs it.
+	password string
 }
 
 // piActionSurface reports the actor's declared action set (the
-// capability report's SupportedActions): the verbs whose pi routes are
-// regression-pinned through the adapter. Deliberately absent:
-// ANSWER_QUESTION / SWITCH_AGENT (no pi surface, §1.5), COMPACT (pi
-// compacts automatically — no manual command).
+// capability report's SupportedActions): the verbs whose pi routes
+// are regression-pinned. Deliberately absent: ANSWER_QUESTION /
+// SWITCH_AGENT (no pi surface, §1.5). COMPACT is declared — pi's
+// compact RPC command is a real manual compaction verb on the pinned
+// binary (rpc-commands.md #compact; the "pi compacts automatically —
+// no manual command" read of the audit was wrong, closed by #2222).
 func piActionSurface() []abiv1.ActionType {
 	return []abiv1.ActionType{
 		abiv1.ActionType_ACTION_TYPE_INTERRUPT,
@@ -515,6 +523,7 @@ func piActionSurface() []abiv1.ActionType {
 		abiv1.ActionType_ACTION_TYPE_SEND,
 		abiv1.ActionType_ACTION_TYPE_DELETE_SESSION,
 		abiv1.ActionType_ACTION_TYPE_RENAME_SESSION,
+		abiv1.ActionType_ACTION_TYPE_COMPACT,
 	}
 }
 
@@ -573,6 +582,28 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_RenameSession{
 			RenameSession: &abiv1.RenameSessionResult{},
 		}}, nil
+	case *abiv1.ActionRequest_Compact:
+		// #2222 compact-verb closure: the ONE mechanism (compactSession,
+		// compact.go) through the seam client's pi arm — pi's compact
+		// RPC command. Same shape as the opencode arm
+		// (sessionstate_wiring.go's Compact): empty model (the union
+		// member carries none), not-found typed, the frozen empty
+		// result. The busy verdict now matches by route AND by harness
+		// truth: both arms answer "scheduled" — opencode's summarize
+		// queues server-side, pi's boundary watcher
+		// (compact_pi_boundary.go) owns the wait — and this arm answers
+		// the frozen empty CompactResult either way (the observable
+		// compaction is the harness write + the compaction events the
+		// stream emits).
+		if _, err := compactSession(ctx, seamClientWithPassword(o.password), sessionID, ""); err != nil {
+			if isSessionNotFoundErr(err) {
+				return nil, connect.NewError(connect.CodeNotFound, err)
+			}
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
+		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Compact{
+			Compact: &abiv1.CompactResult{},
+		}}, nil
 	default:
 		return nil, connect.NewError(connect.CodeUnimplemented, errPiActionUnsupported(req))
 	}
@@ -587,8 +618,6 @@ func errPiActionUnsupported(req *abiv1.ActionRequest) error {
 		kind = "answer_question"
 	case *abiv1.ActionRequest_SwitchAgent:
 		kind = "switch_agent"
-	case *abiv1.ActionRequest_Compact:
-		kind = "compact"
 	}
 	return piActionUnsupportedError{kind: kind}
 }
@@ -658,7 +687,7 @@ var piAdmitterTimeoutBudget time.Duration
 // ABI surface's degraded gate (nil when construction failed).
 func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword string) (*sessionstate.Authority, *piStoreHealth) {
 	var authority *sessionstate.Authority
-	actor := piActor{seam: seam}
+	actor := piActor{seam: seam, password: password}
 	cfg := sessionstate.Config{
 		PlatformDir:     platformDirFromEnv(),
 		Parser:          newPiEventParser(),

@@ -144,11 +144,29 @@ func mcpSeamLeg(client agent.SeamClient, harness string) agentd.SeamLeg {
 // reloadSeamLeg compares the arm the reload route actually wired with
 // the arm this pod's reported harness selects. wiredArm "" = the route
 // never wired; any divergence from reloadArmFor(harness) — a hardcoded
-// key at the route, a missing route — is the leg's flip.
+// key at the route, a missing route — is the leg's flip. An unknown
+// reported harness fails the leg closed with the typed verdict's
+// detail (#2222 gap 1): the fail-closed arm wired by the handler is
+// reported by name (the operator sees the route serves the honest
+// refusal), but the leg stays UNROUTED — a refusal is not a working
+// reload arm, and statusz must never read "reload works" under an
+// unknown harness.
 func reloadSeamLeg(wiredArm, harness string) agentd.SeamLeg {
-	want := reloadArmFor(harness)
+	want, wantErr := reloadArmFor(harness)
 	if wiredArm == "" {
 		return agentd.SeamLeg{Routed: false, Detail: "reload route not wired (no /v1/agent/reload handler constructed)"}
+	}
+	if wantErr != nil {
+		if wiredArm == reloadArmUnknown {
+			return agentd.SeamLeg{
+				Routed: false,
+				Detail: "reload arm " + reloadArmUnknown + " — the route serves the typed refusal (" + wantErr.Error() + ")",
+			}
+		}
+		return agentd.SeamLeg{
+			Routed: false,
+			Detail: fmt.Sprintf("reload route wired %q while harness %q is unknown: %s", wiredArm, harness, wantErr.Error()),
+		}
 	}
 	if wiredArm == want {
 		return agentd.SeamLeg{Routed: true, Detail: "reload arm " + wiredArm}

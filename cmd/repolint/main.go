@@ -18,6 +18,9 @@
 //	repolint -fix-drift            # also: copy api/migrations/ → helm/migrations/
 //	repolint -fix-flux-crds        # also: sync helm/crds/ → deploy/flux/crds/ (the
 //	                               # release-train CRD guard's fix side, #2092)
+//	repolint -fix-harness-enum     # also: regenerate the kubebuilder harness marker and
+//	                               # both CRD harness enums from pkg/agent's registry
+//	                               # (#2222 gap 3's schema generation)
 //	repolint -fix-worklogs         # also: auto-renumber duplicate worklog files, then run all checks
 //	repolint -fix-worklogs-only    # ONLY auto-renumber; skip checks. For .githooks/post-rewrite
 //	                               # where the tree may be mid-rebase and checks would be noisy.
@@ -41,6 +44,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/repolint"
@@ -56,6 +60,7 @@ func main() {
 	repoFlag := flag.String("repo", "", "repository root to lint (default: auto-detect from CWD)")
 	fixDrift := flag.Bool("fix-drift", false, "copy api/migrations/*.sql into helm/migrations/ to resolve drift")
 	fixFluxCRDs := flag.Bool("fix-flux-crds", false, "sync helm/crds/*.yaml into deploy/flux/crds/ (byte-identical mirror + kustomization), the release-train CRD guard's fix side (#2092)")
+	fixHarnessEnum := flag.Bool("fix-harness-enum", false, "regenerate the kubebuilder harness marker and both CRD yaml harness enums from pkg/agent's harness registry (#2222 gap 3)")
 	fixWorklogs := flag.Bool("fix-worklogs", false, "auto-renumber duplicate worklog files to the next available number, then run all checks")
 	fixWorklogsOnly := flag.Bool("fix-worklogs-only", false, "auto-renumber duplicate worklog files and exit (no checks). Used by .githooks/post-rewrite.")
 	numberingOnly := flag.Bool("numbering-only", false, "run ONLY the numbering gates (migrations sequence + worklog uniqueness) and exit. Used by the numbering-gate workflow against merge trees (#1838).")
@@ -83,6 +88,14 @@ func main() {
 			os.Exit(exitInternal)
 		}
 		fmt.Println("ok: synced deploy/flux/crds/ from helm/crds/")
+	}
+
+	if *fixHarnessEnum {
+		if err := repolint.SyncHarnessEnums(root); err != nil {
+			fmt.Fprintf(os.Stderr, "fix-harness-enum failed: %v\n", err)
+			os.Exit(exitInternal)
+		}
+		fmt.Println("ok: regenerated harness enums from pkg/agent's registry (kubebuilder marker + both CRD copies)")
 	}
 
 	// -fix-worklogs-only is the hook mode: do the rename pass and exit
@@ -139,6 +152,7 @@ func main() {
 	failures += runChartDrift(root)
 	failures += runCRDDrift(root)
 	failures += runFluxCRDDrift(root)
+	failures += runHarnessEnumDrift(root)
 	failures += runGinSetMode(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
@@ -443,6 +457,24 @@ func runFluxCRDDrift(root string) int {
 		return 1
 	}
 	fmt.Printf("ok    flux-crd mirror (%d CRDs byte-identical in %s)\n", len(rep.ChartCRDs), repolint.FluxCRDMirrorDir)
+	return 0
+}
+
+// runHarnessEnumDrift compares pkg/agent's harness registry against
+// the kubebuilder marker and both CRD yaml harness enums (#2222 gap
+// 3): the vocabulary must be spelled in exactly ONE place; every
+// schema site derives from it or the PR fails.
+func runHarnessEnumDrift(root string) int {
+	rep, err := repolint.HarnessEnumDriftCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  harness-enum drift: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  harness-enum drift:\n%s", rep.String())
+		return 1
+	}
+	fmt.Printf("ok    harness enum (%s matches pkg/agent's registry at all schema sites)\n", strings.Join(rep.Registry, ","))
 	return 0
 }
 

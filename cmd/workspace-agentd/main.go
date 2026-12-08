@@ -237,7 +237,17 @@ func main() {
 	// pi workspace would stamp the pi agent dir (single-container pi is
 	// not a shippable topology today — the controller requires the
 	// sidecar for pi — but the seam routes it identically anyway).
-	agentConfigWriter := newRuntimeBootConfigWriter(os.Getenv, password)
+	// #2222 gap 1: an unknown harness value is the hard entry
+	// failure — the process refuses to serve (kubelet surfaces
+	// CrashLoopBackOff with the typed reason in the log), never the
+	// opencode-shaped stamp against a harness this build does not
+	// know.
+	agentConfigWriter, harnessErr := newRuntimeBootConfigWriter(os.Getenv, password)
+	if harnessErr != nil {
+		log.Error("FATAL: unknown harness — refusing to serve (fail-closed)", zap.Error(harnessErr))
+		_ = os.WriteFile("/dev/termination-log", []byte(harnessErr.Error()), 0o644) //nolint:gosec // best-effort, mirrors runSupervisorSelfVerify
+		os.Exit(1)
+	}
 
 	// The tracker must exist before the supervisor starts: its
 	// generation-change hook (design 0050 D2) clears orphaned busy flags
@@ -619,8 +629,15 @@ func maybeStartRelayInjector(rootCtx, bgCtx context.Context, bgWg *sync.WaitGrou
 	// — boot_harness.go): opencode probes its HTTP /provider; pi reads
 	// the cluster-wide catalog file (never the opencode HTTP probe —
 	// :4096 is the pi bridge on a pi pod and 404s opencode-shaped
-	// calls).
-	kit := newRelayInjectorKit(os.Getenv)
+	// calls). #2222 gap 1: an unknown harness refuses the kit (typed,
+	// logged) and the injector never starts — the opencode probe is a
+	// wrong-shape burn this seam no longer performs.
+	kit, kitErr := newRelayInjectorKit(os.Getenv)
+	if kitErr != nil {
+		log.Error("relay injector: refusing to start on an unknown harness (fail-closed — no model-list probe)",
+			zap.Error(kitErr))
+		return
+	}
 	startRelayInjector(rootCtx, relayInjectorConfig{
 		RelayURL:          relayURL,
 		OpenCodeBaseURL:   getAgentAddr(),

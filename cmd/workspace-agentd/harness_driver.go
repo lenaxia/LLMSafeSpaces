@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
@@ -56,6 +57,32 @@ func harnessFromEnv(getenv func(string) string) string {
 		return "opencode"
 	}
 	return h
+}
+
+// agentdHarnessType is the VALIDATED harness resolution (#2222 gap
+// 1): harnessFromEnv's raw value checked against the ONE registry
+// (pkg/agent/harness_registry.go). Pre-#2222 every branch keyed on
+// the raw string failed OPEN to opencode — an unknown harness value
+// (controller/agentd skew, a typo'd env) probed opencode-shaped
+// routes: reloadArmFor sent instance-dispose to it, the zombie sweep
+// armed its opencode store walk, the seam client answered
+// opencode-loopback. The typed UnknownHarnessError is the
+// fail-closed verdict every arm-selection site refuses on — never a
+// wrong-shape probe.
+//
+// "" (the mixed-fleet encoding: the controller wires the env only
+// for non-default harnesses) resolves to opencode — the DEFAULT is a
+// known harness, distinct from an unknown value.
+func agentdHarnessType(getenv func(string) string) (agent.AgentType, error) {
+	h := harnessFromEnv(getenv)
+	t := agent.AgentType(h)
+	if !agent.IsKnownHarness(t) {
+		return "", &agent.UnknownHarnessError{
+			Harness: h,
+			Site:    "agentd env " + envAgentdHarness,
+		}
+	}
+	return t, nil
 }
 
 // harnessIsPi reports whether THIS process serves a pi workspace.
