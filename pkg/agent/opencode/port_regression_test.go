@@ -5,6 +5,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,7 +18,7 @@ import (
 // The port regression gates (#2234, owner requirement 2026-12-08). Three
 // legs live here; the live-binary legs (consumer integration + the
 // contract script's 2.x variant) live in the integration harness and
-// local/opencode-binary-contract.sh.
+// local/opencode-binary-contract-v2.sh.
 //
 // LEG 1 — ROUTE MAPPING EXHAUSTIVENESS: the V1→V2 route table below is
 // the port's contract. It is enforced against BOTH sides of the wire:
@@ -120,57 +121,95 @@ var v1RouteRoots = map[string]bool{
 // stringLiteralRe extracts every double-quoted Go string literal.
 var stringLiteralRe = regexp.MustCompile(`"([^"\\]*(\\.[^"\\]*)*)"`)
 
+// scanDirV1RouteRoots scans one consumer dir's non-test .go files for
+// V1 opencode route literals and returns the found route roots. An
+// unreadable dir is an ERROR — the declared consumer scans must fail
+// loudly, never silently skip (the port-route-scan-paths finding: the
+// two-levels-short paths made agentd/handlers invisible while the leg
+// stayed green).
+func scanDirV1RouteRoots(dir string) (map[string]bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("scan dir %s unreadable: %w", dir, err)
+	}
+	roots := map[string]bool{}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, fmt.Errorf("scan file %s: %w", filepath.Join(dir, name), err)
+		}
+		for _, m := range stringLiteralRe.FindAllStringSubmatch(string(raw), -1) {
+			lit := m[1]
+			if !strings.HasPrefix(lit, "/") {
+				continue
+			}
+			seg := strings.TrimPrefix(lit, "/")
+			if i := strings.IndexAny(seg, "/?"); i >= 0 {
+				seg = seg[:i]
+			}
+			if v1RouteRoots[seg] {
+				roots[seg] = true
+			}
+		}
+	}
+	return roots, nil
+}
+
+// portTableRoots extracts the V1 route-root set of a route table.
+func portTableRoots(routes []portRoute) map[string]bool {
+	roots := map[string]bool{}
+	for _, r := range routes {
+		seg := strings.TrimPrefix(r.v1Path, "/")
+		if i := strings.IndexAny(seg, "/"); i >= 0 {
+			seg = seg[:i]
+		}
+		roots[seg] = true
+	}
+	return roots
+}
+
 // TestPortRouteMappingExhaustive — LEG 1. See the file doc.
 func TestPortRouteMappingExhaustive(t *testing.T) {
 	// --- side A: every table V1 root appears in the consuming source ---
 	// Scan the three consumers (the opencode seam, the in-pod agentd, the
-	// API proxy) for opencode V1 route literals.
+	// API proxy) for opencode V1 route literals. The paths are relative
+	// to THIS package's dir (pkg/agent/opencode) — the repo root is
+	// three levels up.
 	scanDirs := []string{
 		".",
-		"../../cmd/workspace-agentd",
-		"../../api/internal/handlers",
+		"../../../cmd/workspace-agentd",
+		"../../../api/internal/handlers",
 	}
 	foundRoots := map[string]bool{}
+	agentdRoots := map[string]bool{}
 	for _, dir := range scanDirs {
-		entries, err := os.ReadDir(dir)
+		roots, err := scanDirV1RouteRoots(dir)
 		if err != nil {
-			continue // api handlers dir may not exist on all checkouts
+			t.Fatalf("LEG 1 consumer scan: %v — a declared scan dir must exist and be readable; a silent skip here would unsupervise the agentd/API route families (port-route-scan-paths)", err)
 		}
-		for _, e := range entries {
-			name := e.Name()
-			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
+		if dir == "../../../cmd/workspace-agentd" {
+			for r := range roots {
+				agentdRoots[r] = true
 			}
-			raw, err := os.ReadFile(filepath.Join(dir, name))
-			if err != nil {
-				continue
-			}
-			for _, m := range stringLiteralRe.FindAllStringSubmatch(string(raw), -1) {
-				lit := m[1]
-				if !strings.HasPrefix(lit, "/") {
-					continue
-				}
-				seg := strings.TrimPrefix(lit, "/")
-				if i := strings.IndexAny(seg, "/?"); i >= 0 {
-					seg = seg[:i]
-				}
-				if v1RouteRoots[seg] {
-					foundRoots[seg] = true
-				}
-			}
+		}
+		for r := range roots {
+			foundRoots[r] = true
 		}
 	}
 	if len(foundRoots) == 0 {
 		t.Fatalf("source scan found no V1 route literals — the scanner is broken, not the code")
 	}
-	tableRoots := map[string]bool{}
-	for _, r := range portRoutes {
-		seg := strings.TrimPrefix(r.v1Path, "/")
-		if i := strings.IndexAny(seg, "/"); i >= 0 {
-			seg = seg[:i]
-		}
-		tableRoots[seg] = true
+	// The agentd dir must actually contribute: its consumer literals
+	// (session/, permission/, question/, config/providers, global/health,
+	// provider, event) are the leg's declared supervision surface.
+	if len(agentdRoots) == 0 {
+		t.Fatalf("the agentd scan found no V1 route literals — cmd/workspace-agentd is a declared consumer; an empty result means the scan is pointed at the wrong dir (port-route-scan-paths)")
 	}
+	tableRoots := portTableRoots(portRoutes)
 	for root := range foundRoots {
 		if !tableRoots[root] {
 			t.Errorf("LEG 1 GAP: source calls V1 route root /%s but the port route table has no entry — unmapped route family (the silent-404/HTML-shell class)", root)
@@ -398,5 +437,59 @@ func TestDualStack_V1PathUnchanged(t *testing.T) {
 	}
 	if wire.IsKnownEventType("session.step.ended.1") {
 		t.Errorf("LEG 3: suffix rule must not extend into the V2 set (2.x types are unsuffixed)")
+	}
+}
+
+// TestPortRouteMapping_ScannerGapScenario pins the LEG 1 failure mode
+// the wrong scan paths hid (#2238 review: port-route-scan-paths): a
+// bogus V1 route literal dropped into a SCANNED consumer dir must fail
+// the leg. The scanner runs against a synthetic consumer dir; the found
+// root must survive to the coverage check, a table lacking that root's
+// entries must report the GAP, and an unreadable scan dir must error
+// loudly (never the silent continue that unsupervised agentd).
+func TestPortRouteMapping_ScannerGapScenario(t *testing.T) {
+	// A synthetic consumer dir carrying a bogus V1 literal family.
+	dir := t.TempDir()
+	src := "package consumer\n" +
+		"const bogus = \"/question/frm_bogus/reply\"\n" +
+		"const root = \"/session\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "bogus_consumer.go"), []byte(src), 0o644); err != nil {
+		t.Fatalf("write bogus consumer: %v", err)
+	}
+	roots, err := scanDirV1RouteRoots(dir)
+	if err != nil {
+		t.Fatalf("scan bogus dir: %v", err)
+	}
+	if !roots["question"] || !roots["session"] {
+		t.Fatalf("scanner missed the bogus V1 literals: found %v", roots)
+	}
+
+	// The coverage check: a table copy WITHOUT the question entries must
+	// report the GAP for the found question root — this is the exact
+	// arm that stays green when the scanner silently skips the dir.
+	table := make([]portRoute, 0, len(portRoutes))
+	for _, r := range portRoutes {
+		if r.v1Path == "/question" || strings.HasPrefix(r.v1Path, "/question/") {
+			continue
+		}
+		table = append(table, r)
+	}
+	tableRoots := portTableRoots(table)
+	if tableRoots["question"] {
+		t.Fatal("scenario setup: the question root must be absent from the reduced table")
+	}
+	gapReported := false
+	for root := range roots {
+		if !tableRoots[root] {
+			gapReported = true
+		}
+	}
+	if !gapReported {
+		t.Fatal("a bogus V1 literal in a scanned dir reported NO gap — the unmapped-family guard is broken")
+	}
+
+	// The loud-dir guard: an unreadable scan dir must error, not skip.
+	if _, err := scanDirV1RouteRoots(filepath.Join(dir, "does-not-exist")); err == nil {
+		t.Fatal("scanning a nonexistent dir must fail loudly — the silent continue is how agentd went unsupervised")
 	}
 }
