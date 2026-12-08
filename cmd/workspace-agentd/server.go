@@ -1009,9 +1009,25 @@ func legacyScrubHealthSnapshot(deps serverDeps) func() *agentd.LegacyScrubHealth
 // fallback silently dropped the sidecar mirror, the exact nightly
 // regression this PR fixes).
 func healthzRoute(deps serverDeps) http.HandlerFunc {
-	warnPath := modelWarnPathFromEnv()
-	if harnessIsPi(os.Getenv) {
-		warnPath = piModelWarnPathFromEnv()
+	// #2222 gap 1: the warn-path selection is positively keyed on the
+	// registry's resolved harness — the negative pi test read the
+	// opencode warn path for any other value. An unknown harness (or
+	// a registered harness with no arm here yet) serves NO warn path
+	// (the snapshot stays absent — honest unknown, never a wrong
+	// file's stale content) and logs the typed refusal.
+	warnPath := ""
+	if t, err := agentdHarnessType(os.Getenv); err != nil {
+		if log != nil {
+			log.Warn("healthz: unknown harness — model-warn snapshot not served (fail-closed)",
+				zap.Error(err))
+		}
+	} else {
+		switch t {
+		case agent.AgentTypePi:
+			warnPath = piModelWarnPathFromEnv()
+		case agent.AgentTypeOpenCode:
+			warnPath = modelWarnPathFromEnv()
+		}
 	}
 	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps))
 }

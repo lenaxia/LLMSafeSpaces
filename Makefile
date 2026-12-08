@@ -286,6 +286,18 @@ flux-sync-crds:
 	$(GOBUILD) -o bin/repolint ./cmd/repolint
 	./bin/repolint -fix-flux-crds
 
+# sync-harness-enum: regenerate the kubebuilder harness enum marker and
+# BOTH CRD yaml enum lists (helm/crds/ + the deploy/flux/crds/ mirror)
+# from pkg/agent's harness registry — the ONE vocabulary (#2222 gap 3;
+# "the CRD schema generates from the registry"). Run this in the SAME
+# PR that adds a registry entry; the pre-commit hook and CI fail on
+# drift, and the CRD schema change also trips the flux-sync-crds train
+# gate (the mirror must ride the same PR).
+sync-harness-enum:
+	$(GOBUILD) -o bin/repolint ./cmd/repolint
+	./bin/repolint -fix-harness-enum
+	./bin/repolint -fix-flux-crds
+
 # install-hooks: wire .githooks/ into git's hook path. Run once per fresh
 # clone. After this, every `git commit` runs `make repolint` and rejects the
 # commit on failure, and every `git rebase` / `git commit --amend` runs

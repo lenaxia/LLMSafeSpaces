@@ -8,6 +8,8 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 )
 
 // WorkspaceOwner identifies the user who owns a Workspace.
@@ -116,16 +118,20 @@ type WorkspaceAutoSuspend struct {
 // workspaces do NOT switch harnesses; users must never hunt for
 // history or track which conversation happened on which harness —
 // the workspace's identity includes its harness, and its pod
-// topology never changes class). Values align with agent.AgentType;
-// this package keeps its own constants so the API types stay
-// self-contained (the kubebuilder posture).
+// topology never changes class). Values derive from the ONE harness
+// vocabulary registry (pkg/agent/harness_registry.go, #2222 gap 3):
+// the constants below are the registry's AgentType values in this
+// package's type — no second spelling to drift (repolint's
+// harness-enum check pins the kubebuilder marker and the CRD enums
+// against the same registry; `make sync-harness-enum` regenerates
+// them).
 type HarnessType string
 
 const (
 	// HarnessOpencode is the default harness (opencode serve, HTTP+SSE).
-	HarnessOpencode HarnessType = "opencode"
+	HarnessOpencode HarnessType = HarnessType(agent.AgentTypeOpenCode)
 	// HarnessPi is the second harness (earendil-works/pi, RPC mode).
-	HarnessPi HarnessType = "pi"
+	HarnessPi HarnessType = HarnessType(agent.AgentTypePi)
 )
 
 // WorkspaceCredentialRef refers to a Kubernetes Secret holding agent credentials.

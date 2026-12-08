@@ -102,7 +102,7 @@ const fixtureModelsReply = `{"id":"r1","type":"response","command":"get_availabl
 func TestModelsClient_ListModels_InterchangeShape(t *testing.T) {
 	mc, _, h := modelsClientTestRig(t, fixtureModelsReply)
 
-	body, err := mc.ListModels(context.Background(), "user-1", "ws-1")
+	catalog, err := mc.ListModels(context.Background(), "user-1", "ws-1")
 	require.NoError(t, err)
 
 	// The bridge request: POST /v1/pi/control/rpc, basic auth, the
@@ -114,84 +114,60 @@ func TestModelsClient_ListModels_InterchangeShape(t *testing.T) {
 	assert.Equal(t, "test-bridge-password", req.pass)
 	assert.Equal(t, map[string]any{"type": "get_available_models"}, req.body)
 
-	// The interchange shape: opencode's GET /provider response.
-	var got struct {
-		Connected []string `json:"connected"`
-		All       []struct {
-			ID     string `json:"id"`
-			Models map[string]struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-				Cost *struct {
-					Input  float64 `json:"input"`
-					Output float64 `json:"output"`
-				} `json:"cost"`
-				Modalities *struct {
-					Input []string `json:"input"`
-				} `json:"modalities"`
-			} `json:"models"`
-		} `json:"all"`
-	}
-	require.NoError(t, json.Unmarshal(body, &got))
+	// The typed interchange (#2222 gap 2): the catalog arrives as
+	// agent.ModelCatalog — pi's wire knowledge never crosses the seam,
+	// and no sibling-arm JSON is forged.
+	require.NotNil(t, catalog)
 
 	// Provider grouping + connected: both routable providers, in
 	// first-seen order; the provider-less entry is skipped.
-	assert.Equal(t, []string{"anthropic", "fixture"}, got.Connected)
-	require.Len(t, got.All, 2)
-	assert.Equal(t, "anthropic", got.All[0].ID)
-	assert.Equal(t, "fixture", got.All[1].ID)
+	assert.Equal(t, []string{"anthropic", "fixture"}, catalog.Connected)
+	require.Len(t, catalog.Providers, 2)
+	assert.Equal(t, "anthropic", catalog.Providers[0].ID)
+	assert.Equal(t, "fixture", catalog.Providers[1].ID)
 
-	sonnet, ok := got.All[0].Models["claude-4.6-sonnet"]
+	sonnet, ok := catalog.Providers[0].Models["claude-4.6-sonnet"]
 	require.True(t, ok, "models keyed by id")
 	assert.Equal(t, "Claude 4.6 Sonnet", sonnet.Name)
-	require.NotNil(t, sonnet.Cost, "cost rides through")
-	assert.Equal(t, 3.0, sonnet.Cost.Input)
+	assert.Equal(t, 3.0, sonnet.Cost.Input, "cost rides through")
 	assert.Equal(t, 15.0, sonnet.Cost.Output)
-	require.NotNil(t, sonnet.Modalities, "a present modality list is carried (KNOWN verdict)")
-	assert.Equal(t, []string{"text", "image"}, sonnet.Modalities.Input)
+	require.NotNil(t, sonnet.SupportsVision, "a present modality list is a KNOWN verdict")
+	assert.True(t, *sonnet.SupportsVision, "input [text,image] → vision true")
 
-	fixture, ok := got.All[1].Models["fixture-model"]
+	fixture, ok := catalog.Providers[1].Models["fixture-model"]
 	require.True(t, ok)
-	require.NotNil(t, fixture.Cost, "zero cost is carried as zero (evidence), not dropped")
-	assert.Equal(t, 0.0, fixture.Cost.Input)
-	assert.NotNil(t, fixture.Modalities)
+	assert.Equal(t, 0.0, fixture.Cost.Input, "zero cost is carried as zero (evidence), not dropped")
+	require.NotNil(t, fixture.SupportsVision, "input [text] → KNOWN verdict")
+	assert.False(t, *fixture.SupportsVision)
 
-	_, present := got.All[0].Models["no-provider-entry"]
+	_, present := catalog.Providers[0].Models["no-provider-entry"]
 	assert.False(t, present, "provider-less entries are unroutable — skipped")
 
-	// json.Marshal orders map keys; the body must round-trip stably
-	// (the handler caches these bytes verbatim).
+	// The conversion is deterministic (map iteration order is the
+	// only variable and the provider order is first-seen).
 	again, err := mc.ListModels(context.Background(), "user-1", "ws-1")
 	require.NoError(t, err)
-	assert.JSONEq(t, string(body), string(again))
+	require.NotNil(t, again)
+	assert.Equal(t, catalog.Connected, again.Connected)
 }
 
 func TestModelsClient_ListModels_VisionTriState(t *testing.T) {
 	// The #1307 tri-state at the conversion boundary: a model with NO
-	// input list must render with NO modalities block (the parser's
-	// unknown — never a false).
+	// input list stays unknown (nil SupportsVision — never a false).
 	reply := `{"success":true,"data":{"models":[{"id":"m1","name":"m1","provider":"p1"},{"id":"m2","name":"m2","provider":"p1","input":["text"]}]}}`
 	mc, _, _ := modelsClientTestRig(t, reply)
-	body, err := mc.ListModels(context.Background(), "u", "ws")
+	catalog, err := mc.ListModels(context.Background(), "u", "ws")
 	require.NoError(t, err)
+	require.Len(t, catalog.Providers, 1)
 
-	var got struct {
-		All []struct {
-			Models map[string]json.RawMessage `json:"models"`
-		} `json:"all"`
-	}
-	require.NoError(t, json.Unmarshal(body, &got))
-	require.Len(t, got.All, 1)
+	m1, ok := catalog.Providers[0].Models["m1"]
+	require.True(t, ok)
+	assert.Nil(t, m1.SupportsVision, "absent input list → nil → unknown")
 
-	var m1 map[string]any
-	require.NoError(t, json.Unmarshal(got.All[0].Models["m1"], &m1))
-	_, hasModalities := m1["modalities"]
-	assert.False(t, hasModalities, "absent input list → no modalities block → parser unknown")
-
-	var m2 map[string]any
-	require.NoError(t, json.Unmarshal(got.All[0].Models["m2"], &m2))
-	_, hasModalities = m2["modalities"]
-	assert.True(t, hasModalities, "present list → modalities block → KNOWN verdict")
+	m2, ok := catalog.Providers[0].Models["m2"]
+	require.True(t, ok)
+	require.NotNil(t, m2.SupportsVision, "present list → KNOWN verdict")
+	assert.False(t, *m2.SupportsVision, "input [text] → text-only")
 }
 
 func TestModelsClient_ListModels_UserIDThreadsToPodResolver(t *testing.T) {

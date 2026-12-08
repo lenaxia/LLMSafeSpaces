@@ -33,7 +33,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 
 	"go.uber.org/zap"
 
@@ -63,17 +62,18 @@ func newHarnessStatusCheckerFactory(log *logger.Logger) func(harness, podAddr, p
 			return agentoc.NewClient("http://"+podAddr, password, zapLog)
 		default:
 			// A harness with no arm here is a wiring gap, not a
-			// default-harness probe: fail closed with a typed error
-			// (the #2168 fail-open lesson — an unknown harness
+			// default-harness probe: fail closed with the typed
+			// verdict (the #2168 fail-open lesson — an unknown harness
 			// probing the opencode shape is the wrong-shape burn this
-			// seam exists to prevent).
+			// seam exists to prevent; #2222 gap 1: the verdict is the
+			// shared agent.UnknownHarnessError, errors.As-able).
 			return unknownHarnessStatusChecker{harness: harness}
 		}
 	}
 }
 
-// unknownHarnessStatusChecker answers every probe with a loud typed
-// error naming the harness that has no status-checker arm.
+// unknownHarnessStatusChecker answers every probe with the typed
+// fail-closed error naming the harness that has no status-checker arm.
 type unknownHarnessStatusChecker struct {
 	harness string
 }
@@ -81,5 +81,8 @@ type unknownHarnessStatusChecker struct {
 var _ handlers.SessionStatusChecker = unknownHarnessStatusChecker{}
 
 func (c unknownHarnessStatusChecker) GetSessionStatuses(context.Context) (map[string]string, error) {
-	return nil, fmt.Errorf("status checker: no arm for harness %q (reload drain aborted — add the arm at api/internal/app/status_checker_factory.go)", c.harness)
+	return nil, &agent.UnknownHarnessError{
+		Harness: c.harness,
+		Site:    "status checker: no arm (add it at api/internal/app/status_checker_factory.go)",
+	}
 }

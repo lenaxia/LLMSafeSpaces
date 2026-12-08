@@ -6,6 +6,7 @@ package workspace
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -41,16 +42,20 @@ import (
 // (NewHarnessImmutableError); the validating webhook's admission
 // denial is the CRD-tier twin.
 
-// knownHarness reports whether h is a harness the platform knows.
+// knownHarness reports whether h is a harness the platform knows —
+// the ONE registry's vocabulary (pkg/agent/harness_registry.go,
+// #2222 gap 3), not a hand-spelled list.
 func knownHarness(h string) bool {
-	return h == string(v1.HarnessOpencode) || h == string(v1.HarnessPi)
+	return agent.IsKnownHarness(agent.AgentType(h))
 }
 
 // EnabledHarnesses returns the instance's enabled harness set (the
 // picker's offer list): opencode ALWAYS (union-enforced — the
-// platform's default harness cannot be withdrawn), plus pi when the
-// instance lists it (settings key harness.enabled; v1 platform
-// config per the ruling). Values outside the known set are ignored.
+// platform's default harness cannot be withdrawn), plus every OTHER
+// registry harness the instance lists (settings key
+// harness.enabled; v1 platform config per the ruling). The registry
+// drives the offer (#2222 gap 3: the former pi hardcode here was a
+// third-harness edit site); values outside the registry are ignored.
 // A settings failure degrades to opencode-only (the pre-ruling
 // offer), never to an error: reads must not 500 on a settings hiccup.
 func (s *Service) EnabledHarnesses(ctx context.Context) []string {
@@ -63,10 +68,18 @@ func (s *Service) EnabledHarnesses(ctx context.Context) []string {
 		s.logger.Warn("harness enabled-set read failed; serving opencode-only", "error", err.Error())
 		return out
 	}
+	// Canonical registry order, no duplicates: one pass over the
+	// registry, membership-tested against the settings list.
+	listed := make(map[string]bool, len(list))
 	for _, h := range list {
-		if h == string(v1.HarnessPi) {
-			out = append(out, string(v1.HarnessPi))
-			break // canonical order, no duplicates
+		listed[h] = true
+	}
+	for _, spec := range agent.KnownHarnesses() {
+		if spec.Type == agent.AgentTypeOpenCode {
+			continue // already offered unconditionally
+		}
+		if listed[string(spec.Type)] {
+			out = append(out, string(spec.Type))
 		}
 	}
 	return out
@@ -93,7 +106,7 @@ func (s *Service) validateHarnessForBind(ctx context.Context, harness string) er
 	}
 	if !knownHarness(harness) {
 		return apierrors.NewValidationError(
-			fmt.Sprintf("unknown harness %q (known: opencode, pi)", harness),
+			fmt.Sprintf("unknown harness %q (known: %s)", harness, strings.Join(agent.HarnessTypeNames(), ", ")),
 			map[string]interface{}{"field": "harness"},
 			fmt.Errorf("unknown harness %q", harness))
 	}
