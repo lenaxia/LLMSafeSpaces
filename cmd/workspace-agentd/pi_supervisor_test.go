@@ -259,20 +259,20 @@ func piVersionFakeBinary(t *testing.T, body string) string {
 func TestProbePiVersion_ReportsTrimmedStdout(t *testing.T) {
 	withTestLogger(t)
 	bin := piVersionFakeBinary(t, `printf '1.5.2\n\n'`)
-	require.Equal(t, "1.5.2", probePiVersion(bin, zap.NewNop()))
+	require.Equal(t, "1.5.2", probePiVersion(context.Background(), bin, zap.NewNop()))
 }
 
 func TestProbePiVersion_FailureIsUnreported(t *testing.T) {
 	withTestLogger(t)
 	bin := piVersionFakeBinary(t, `echo boom >&2; exit 3`)
-	require.Equal(t, "", probePiVersion(bin, zap.NewNop()), "a failed probe reports empty (unreported), never blocks boot")
+	require.Equal(t, "", probePiVersion(context.Background(), bin, zap.NewNop()), "a failed probe reports empty (unreported), never blocks boot")
 }
 
 func TestProbePiVersion_BoundedOnHang(t *testing.T) {
 	withTestLogger(t)
 	bin := piVersionFakeBinary(t, `sleep 60`)
 	start := time.Now()
-	require.Equal(t, "", probePiVersion(bin, zap.NewNop()))
+	require.Equal(t, "", probePiVersion(context.Background(), bin, zap.NewNop()))
 	require.Less(t, time.Since(start), 30*time.Second, "the 5s bound must cap a hanging --version")
 }
 

@@ -440,11 +440,10 @@ func TestCore_NilPullersDisableFamilies(t *testing.T) {
 // effective pairs land in the child env (here: appended after the
 // assembled parent block, the pi shape).
 type fakeHarness struct {
-	core    *Core
-	child   [][]string // one env block per child build
-	boots   int
-	spawns  int
-	resyncs int
+	core   *Core
+	child  [][]string // one env block per child build
+	boots  int
+	spawns int
 }
 
 func (h *fakeHarness) boot() {
@@ -457,11 +456,6 @@ func (h *fakeHarness) spawnChild(parent []string) {
 	h.core.BeforeChildSpawn()
 	// THE ONE harness-specific line:
 	h.child = append(h.child, append(append([]string(nil), parent...), h.core.EnvProvider()(parent)...))
-}
-
-func (h *fakeHarness) resync() (string, string) {
-	h.resyncs++
-	return h.core.OnResync()
 }
 
 // TestFakeHarness_EmbeddingContract pins the whole contract end-to-end

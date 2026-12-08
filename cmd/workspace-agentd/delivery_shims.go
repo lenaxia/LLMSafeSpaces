@@ -14,7 +14,11 @@ package main
 // deleted the first pair: piSupervisor was pullAndApplySpawnFiles'
 // last production caller, so that forward and its spawnFilesOutcome
 // alias are gone (rev_anchor_test.go's files pin wires the core's
-// PullAndApplyFiles directly).
+// PullAndApplyFiles directly). The proof story's review round 1
+// (lint gate) deleted the second: effectiveDelta — the opencode
+// migration's provider routing dropped its last caller (composeChild
+// composes the provider's pairs directly), so the dead forward is
+// gone; parentPlusDelta keeps its script-exec seam caller.
 //
 // The concrete client/applier types (spawnEnvPuller, fileDelivery) stay
 // in this package: the pin families construct and mutate them through
@@ -81,10 +85,6 @@ func anchoredSpawnRev(anchor, contentHash string) string {
 }
 
 func anchoredPrefix(servedRev string) string { return delivery.AnchoredPrefix(servedRev) }
-
-func effectiveDelta(parent []string, delta map[string]string) map[string]string {
-	return delivery.EffectiveDelta(parent, delta)
-}
 
 func parentPlusDelta(parent []string, delta map[string]string) []string {
 	return delivery.ParentPlusDelta(parent, delta)

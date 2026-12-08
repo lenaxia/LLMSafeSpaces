@@ -307,7 +307,7 @@ func newPiSupervisorFromEnv(ctx context.Context, log *zap.Logger) (*piSupervisor
 		pollEvery:     pollEvery,
 		pollTimeout:   pollEvery,
 		shutdownGrace: grace,
-		agentVersion:  probePiVersion(bin, log),
+		agentVersion:  probePiVersion(ctx, bin, log),
 		pullCtx:       ctx,
 	}
 	// Design 0075 §4.3 — the delivery-core embedding (the #2252
@@ -385,9 +385,11 @@ func (sup *piSupervisor) coreOrInit() *delivery.Core {
 
 // probePiVersion runs `<bin> --version` once, bounded, non-fatal: a
 // version probe failure must never block the supervisor (statusz then
-// reports an empty AgentVersion — unreported, not wrong).
-func probePiVersion(bin string, log *zap.Logger) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+// reports an empty AgentVersion — unreported, not wrong). ctx is the
+// supervisor lifetime context (the bounded probe rides it — a shutdown
+// signal cancels the probe too, review round 1's contextcheck).
+func probePiVersion(ctx context.Context, bin string, log *zap.Logger) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// #nosec G702 -- bin is the sha256-verified overlay binary path
 	// (verifyPiBinary, exit 85) with a fixed argv – no shell, no
@@ -546,7 +548,7 @@ func (sup *piSupervisor) run(ctx context.Context, sigCh <-chan os.Signal) error 
 	// opencode does not — its boot pass is the supervisor loop's first
 	// BeforeChildSpawn. There is no boot env pass: env applies at child
 	// builds only, the #2245 r1 docs-truth).
-	sup.coreOrInit().AtBoot()
+	sup.coreOrInit().AtBoot() //nolint:contextcheck // the core's pulls ride Config.PullCtx — the SAME lifetime ctx run() holds, wired at construction (newPiSupervisorFromEnv); design 0075 §4.2's hooks take no ctx parameter by design
 
 	// Boot attach (env knob): bring-up/tests drive children without
 	// the S5 HTTP surface. Failures are loud but not fatal — a bad
