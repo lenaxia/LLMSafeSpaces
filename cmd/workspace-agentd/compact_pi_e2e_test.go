@@ -173,3 +173,43 @@ func TestPiActorAct_Compact_RoutesTheOneMechanism(t *testing.T) {
 		return strings.Contains(cmds, "compact")
 	}, 10*time.Second, 50*time.Millisecond, "the compact command must reach the pinned child through the actor's route")
 }
+
+// TestPiActorAct_Compact_BusyRefuses pins the ACT route's busy verdict
+// (review r1, finding compact-pi-e2e-act-busy-unpinned): the actor
+// arm must surface compactSessionPi's call-time refusal as an Act
+// ERROR — never the frozen empty CompactResult (a silent false
+// success on the frontend /compact), never opencode's "scheduled" —
+// and no compact command may reach the child. The MCP route's busy
+// refusal is pinned above (TestMCPCompact_PiHarness_BusyRefusesClear);
+// this is the actor arm's own error-mapping surface — a regression
+// that swallows the refusal and answers success stays red here.
+func TestPiActorAct_Compact_BusyRefuses(t *testing.T) {
+	authority, _, fixture, _ := piAuthorityFixture(t)
+	require.NotNil(t, authority)
+
+	sid := "pinactbusy1"
+	piAuthSessionFile(t, fixture, sid)
+	piAuthEntriesFor(t, fixture, sid, "Hi", "busy refusal reply")
+
+	// The busy truth the seam client reads (the injected
+	// harness-status snapshot — the design-0055 busy authority).
+	withSeamPiBusy(t, map[string]string{sid: "busy"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := authority.Act(ctx, connect.NewRequest(&abiv1.ActionRequest{
+		SessionId: sid,
+		Action:    &abiv1.ActionRequest_Compact{Compact: &abiv1.CompactAction{}},
+	}))
+	require.Error(t, err, "a busy target must surface the refusal as an Act error — never a silent empty CompactResult")
+	require.Nil(t, res, "no result may ride a refused compact")
+	require.Contains(t, err.Error(), "never interrupts a running turn",
+		"the actor arm must map compactSessionPi's actionable verdict verbatim, not swallow it")
+	require.Contains(t, err.Error(), "auto-compacts at its own threshold",
+		"the remedy rides the refusal (the worker's actionable path)")
+
+	// The refusal happened BEFORE any wire call: no child, no compact.
+	for _, l := range piFakeLines(filepath.Join(fixture, "cmds", sid+".cmds")) {
+		require.NotEqual(t, "compact", l, "no compact may reach the child on a busy refusal")
+	}
+}

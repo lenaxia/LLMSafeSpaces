@@ -112,3 +112,16 @@ version-neutral (the 1.8.0 light-touch bump kept the 1.5.2-captured
 fixtures; the manifest now pins 1.8.0 with my compact rows unioned
 in). Code conflicts: none (seamclient/sidecar_pi/pi_fake_test/rpc_surface
 auto-merged — disjoint regions); CHANGELOG union only.
+
+## r3 — review round 1 remediations
+
+Both findings folded (mutation-verified):
+- `TestPiActorAct_Compact_BusyRefuses` (compact-pi-e2e-act-busy-unpinned)
+  — the Act route's busy verdict pinned: `authority.Act` ERRORS with
+  the actionable refusal (never the frozen empty CompactResult, never
+  "scheduled") and no `compact` reaches the child's cmds log. Mutation
+  (busy-refusal neutered → Act returned nil error) → pin RED.
+- `incapableSeam` comment + fake message rewritten
+  (incapable-seam-stale-comment) — the fake is now a HYPOTHETICAL
+  future arm without a compaction verb ("harness-x"), never a claim
+  about pi (whose seam now drives the real command).

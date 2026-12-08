@@ -131,17 +131,20 @@ func TestAuthorityAct_Compact_BusySchedules(t *testing.T) {
 		5*time.Second, 50*time.Millisecond, "the detached compaction must fire")
 }
 
-// incapableSeam wraps the real loopback opencode client with the PI
-// arm's compaction verdict: SessionSummarize returns the typed
-// ErrSeamUnsupported (SeamBridgeClient's exact behavior), and the new
-// capability probe reports false. Everything else rides the wrapped
-// client.
+// incapableSeam wraps the real loopback opencode client with a
+// HYPOTHETICAL third arm's compaction verdict: SessionSummarize
+// returns the typed ErrSeamUnsupported and the capability probe
+// reports false. NO in-tree arm behaves this way anymore — pi's
+// SeamBridgeClient drives the real compact command (#2222) and
+// opencode answers true — but the claret-persimmon guard must hold
+// for any FUTURE arm without a compaction verb, so this fake stands
+// in for one. Everything else rides the wrapped client.
 type incapableSeam struct {
 	*opencode.Client
 }
 
 func (incapableSeam) SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error {
-	return fmt.Errorf("pi: manual compaction is not a pi command: %w", agent.ErrSeamUnsupported)
+	return fmt.Errorf("harness-x: manual compaction is not a harness-x command: %w", agent.ErrSeamUnsupported)
 }
 
 func (incapableSeam) SessionCompactionCapable() bool { return false }
