@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"go.uber.org/zap"
 )
@@ -26,6 +27,27 @@ import (
 type OpenCodeClient struct {
 	password string
 	client   *http.Client
+
+	// v2Server is the CONSTRUCTION-time server-generation pin (the
+	// 2.4.5 port, #2238): true = the opencode 2.x HttpApi, and every
+	// generation-dispatching surface the tracker consumes (the SSE
+	// subscribe route, the live-turn registry fetch) picks its V2 arm.
+	// The zero value (unknown) is V1 — the mixed-fleet rollback
+	// posture, byte-identical V1 wire — mirroring the pkg/agent/
+	// opencode seam's WithServerGeneration shape. Set once at
+	// construction, read-only afterwards: the supervisor wiring pins
+	// it from the binary truth before any consumer goroutine starts;
+	// it is NEVER probed per call.
+	v2Server bool
+}
+
+// withServerGeneration pins the server generation on the client (the
+// construction-time truth — the agentd twin of the opencode seam's
+// WithServerGeneration). Callers: the pod wiring (main), tests pinning
+// either generation. After construction the pin is immutable.
+func (c *OpenCodeClient) withServerGeneration(v2 bool) *OpenCodeClient {
+	c.v2Server = v2
+	return c
 }
 
 func (c *OpenCodeClient) doRequest(ctx context.Context, path string) (*http.Response, error) {
@@ -242,6 +264,45 @@ func (c *OpenCodeClient) GetSessionStatuses(ctx context.Context) (map[string]str
 	result := make(map[string]string, len(raw))
 	for id, info := range raw {
 		result[id] = info.Type
+	}
+	return result, nil
+}
+
+// GetSessionActiveMap calls GET /api/session/active — the 2.x busy
+// truth (spike §3: presence-only {data: {sesID: {type: "running"}};
+// ABSENCE = idle) — and renders it in the live-turn registry's shape
+// (session ID → status word): presence is a live turn, mapped onto
+// "busy" — the lane-6 table's (session_status_vocab.go) live-turn
+// word, so the registry floor and every sessionStatusSaysBusy consumer
+// keep one vocabulary. The richer five-value vocabulary (retry/error/
+// compacting) re-derives from session.execution.* events, which the
+// tracker's SSE leg already marks. The mirrored twin of
+// GetSessionStatuses (V1 → GET /session/status); the status bridge
+// (session_tracker.go fetchLiveTurnRegistry) dispatches between the
+// two on the client's construction-time generation pin.
+func (c *OpenCodeClient) GetSessionActiveMap(ctx context.Context) (map[string]string, error) {
+	resp, err := c.doRequest(ctx, (&opencode.DialectV2{}).SessionActivePath())
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("GET /api/session/active returned %d: %s", resp.StatusCode, string(body))
+	}
+	var active struct {
+		Data map[string]struct {
+			Type string `json:"type"`
+		} `json:"data"`
+	}
+	// 64 KB cap, mirroring GetSessionStatuses: the active map is the
+	// same registry shape (one live-turn entry per running session).
+	if err := decodeStrict(io.LimitReader(resp.Body, 64*1024), &active); err != nil {
+		return nil, fmt.Errorf("GET /api/session/active: decode: %w", err)
+	}
+	result := make(map[string]string, len(active.Data))
+	for id := range active.Data {
+		result[id] = "busy"
 	}
 	return result, nil
 }

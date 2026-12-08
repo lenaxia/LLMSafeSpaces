@@ -147,3 +147,24 @@ func TestStatusz_LastProgressSeconds_WireShapeOmitWhenZero(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), "last_progress_seconds", "0 must omit (evidence-unavailable shape)")
 }
+
+// TestTrackerMessageProgress_V2FramesDoNotStamp pins the #1685 clock's
+// honest degradation on the 2.x stream (#2238): the wire seam has no V2
+// message-level classifier (message.updated does not exist on 2.x), so
+// 2.x frames leave the evidence clock unstamped — never a guess — while
+// the ANY-EVENT clock (#1342) still stamps through the envelope
+// normalization (the belt: the session reads alive).
+func TestTrackerMessageProgress_V2FramesDoNotStamp(t *testing.T) {
+	tracker := newSessionStatusTracker()
+	tracker.set("ses_v2", "busy")
+
+	tracker.processEvent(`{"id":"evt_1","type":"session.execution.started","data":{"sessionID":"ses_v2"}}`)
+	tracker.processEvent(`{"id":"evt_2","type":"session.text.delta","data":{"sessionID":"ses_v2","assistantMessageID":"msg_a","delta":"chunk"}}`)
+	tracker.processEvent(`{"id":"evt_3","type":"session.step.ended","data":{"sessionID":"ses_v2","assistantMessageID":"msg_a","finish":"stop","tokens":{"input":9,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}`)
+
+	assert.NotContains(t, tracker.lastMessageAges(), "ses_v2",
+		"no V2 message-level classifier exists — the evidence clock stays unstamped, never guessed")
+	prog, stalled := tracker.busyPartitions(30 * time.Second)
+	assert.Contains(t, prog, "ses_v2")
+	assert.Empty(t, stalled, "the any-event clock DID stamp — the session observably progresses")
+}

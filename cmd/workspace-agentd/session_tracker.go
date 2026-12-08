@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode/wire"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
@@ -430,7 +431,20 @@ func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenC
 	connCtx, cancel := context.WithTimeout(ctx, sseConnectionTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(connCtx, "GET", getAgentAddr()+"/event", nil)
+	// The SSE subscribe route dispatches on the client's CONSTRUCTION-
+	// time generation pin (#2238, the 2.4.5 port): the V1 wire stays
+	// GET /event byte-identically (same headers, same auth, same
+	// data:-only framing); a 2.x-pinned client subscribes GET
+	// /api/event (spike §2 — frames are data: {json} only in BOTH
+	// generations; only the payload's envelope field moves, which
+	// processEvent normalizes). Route knowledge is the seam dialect's
+	// (never a hand-rolled literal); no ?types= server-side filter —
+	// the tracker never filtered on V1, so it filters on neither.
+	streamPath := (&opencode.Dialect{}).EventStreamPath()
+	if client.v2Server {
+		streamPath = (&opencode.DialectV2{}).EventStreamPath()
+	}
+	req, err := http.NewRequestWithContext(connCtx, "GET", getAgentAddr()+streamPath, nil)
 	if err != nil {
 		return err
 	}
@@ -481,6 +495,28 @@ func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenC
 	return scanner.Err()
 }
 
+// sseEnvelope is the wire envelope BOTH opencode generations speak
+// (spike §2, the 2.4.5 port): V1 carries the event payload in
+// `properties`; 2.x carries it in `data`. payload() returns whichever
+// the frame carried — the same normalization the ABI translator's
+// Parse performs (translate_abi.go) — so every properties-based
+// decoder below is generation-neutral: a V1 frame reads identically to
+// pre-port, and a 2.x frame feeds the SAME decoders its data payload.
+type sseEnvelope struct {
+	Type       string          `json:"type"`
+	Properties json.RawMessage `json:"properties"`
+	Data       json.RawMessage `json:"data"`
+}
+
+// payload returns the frame's event payload: V1 `properties`, 2.x
+// `data` (V1 wins when both are somehow present).
+func (e sseEnvelope) payload() json.RawMessage {
+	if len(e.Properties) == 0 && len(e.Data) > 0 {
+		return e.Data
+	}
+	return e.Properties
+}
+
 func (t *sessionStatusTracker) processEvent(data string) {
 	// Epic 69 US-69.2: forward the raw payload to the session-state
 	// authority BEFORE any dialect parsing — the authority's recover wall
@@ -491,27 +527,32 @@ func (t *sessionStatusTracker) processEvent(data string) {
 	}
 	// #1732: the turn-level classifier feed (abort markers, interrupted
 	// finishes) — before the flat-envelope early-returns below, same as
-	// onRawEvent.
+	// onRawEvent. Payload normalized for the 2.x envelope so V2 frames
+	// deliver their data payload (the classifier's V2 arms are the
+	// turn-resume leg's own port).
 	if t.onTurnEvent != nil {
-		var head struct {
-			Type       string          `json:"type"`
-			Properties json.RawMessage `json:"properties"`
-		}
+		var head sseEnvelope
 		if json.Unmarshal([]byte(data), &head) == nil {
-			t.onTurnEvent(head.Type, head.Properties)
+			t.onTurnEvent(head.Type, head.payload())
 		}
 	}
 	// Parse flat envelope first (cheap). Only try nested if flat fails.
-	var evt struct {
-		Type       string          `json:"type"`
-		Properties json.RawMessage `json:"properties"`
-	}
+	var evt sseEnvelope
 	if json.Unmarshal([]byte(data), &evt) != nil {
 		return
 	}
+	props := evt.payload()
 	switch evt.Type {
 	case "session.status":
-		t.handleSessionStatus(evt.Properties)
+		t.handleSessionStatus(props)
+	case "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		// #2238: the 2.x turn lifecycle — V1's session.status busy/idle
+		// pair. The event-type arms are generation-neutral (the V1 and
+		// V2 taxonomies are disjoint, LEG 3: a V1 stream never carries
+		// execution.*), mirroring the ABI translator's single-switch
+		// shape. The ROUTE dispatch (generation pin) is above; this is
+		// payload dispatch by type name.
+		t.handleExecutionEvent(evt.Type, []byte(data))
 	case "":
 		// Nested format (legacy global SSE endpoint only): its events
 		// have no top-level type. Gated on evt.Type == "" so flat
@@ -554,27 +595,39 @@ func (t *sessionStatusTracker) processEvent(data string) {
 		// heartbeats never stamp. Independent of the any-event progress
 		// signal (#1342) handled below — the two notions answer
 		// different questions ("has either side said anything new?" vs
-		// "is the harness alive?").
-		if sid, ok := wire.ParseMessageLevelProgress(evt.Type, evt.Properties); ok {
+		// "is the harness alive?"). The 2.x stream has no message.updated
+		// family; its frames leave this clock unstamped (honest
+		// degradation — the sessionstate fold is the richer authority).
+		if sid, ok := wire.ParseMessageLevelProgress(evt.Type, props); ok {
 			t.noteMessage(sid)
 		}
 		// Per-step usage (statusz ContextUsed until the usage-authority
-		// cutover): every usage-bearing shape is decoded by the wire
-		// seam — the legacy standalone step-ended event (mixed fleet)
-		// and 1.18.x step-finish parts, suffixed or not. The Props
-		// variant reuses the envelope already parsed above — part
-		// updates are the dominant event type on an active stream.
-		if u, ok, err := wire.ParseStepUsageProps(evt.Type, evt.Properties); err != nil {
+		// cutover), both generations through the wire seam: the 2.x
+		// session.step.ended/failed events carry the step's tokens
+		// directly in the data payload (ParseStepUsageV2 decodes the full
+		// envelope), then the legacy standalone step-ended event (mixed
+		// fleet) and 1.18.x step-finish parts, suffixed or not — the
+		// Props variant reuses the envelope already parsed above (part
+		// updates are the dominant event type on an active stream).
+		if u, ok, err := wire.ParseStepUsageV2(evt.Type, []byte(data)); err != nil {
 			log.Warn("usage event claims tokens but fails to decode — wire drift?",
 				zap.Error(err), zap.String("eventType", evt.Type))
 		} else if ok {
 			t.noteActivity(u.SessionID)
 			t.setPromptTokens(u.SessionID, u.Tokens.PromptTokens())
-		} else if sid := wire.SessionIDFromProps(evt.Properties); sid != "" {
+		} else if u, ok, err := wire.ParseStepUsageProps(evt.Type, props); err != nil {
+			log.Warn("usage event claims tokens but fails to decode — wire drift?",
+				zap.Error(err), zap.String("eventType", evt.Type))
+		} else if ok {
+			t.noteActivity(u.SessionID)
+			t.setPromptTokens(u.SessionID, u.Tokens.PromptTokens())
+		} else if sid := wire.SessionIDFromProps(props); sid != "" {
 			// #1342: non-usage part updates (streaming text/tool output)
 			// are the progress signal for long-running turns — the
 			// 40-min build rule. Extracted through the wire seam, not
-			// re-derived here.
+			// re-derived here. Generation-neutral: the 2.x streaming
+			// family (session.text.*, session.tool.*, …) carries the
+			// same sessionID field inside the normalized payload.
 			t.noteActivity(sid)
 		}
 	}
@@ -598,6 +651,31 @@ func (t *sessionStatusTracker) handleSessionStatus(props json.RawMessage) {
 		t.set(p.SessionID, "idle")
 	} else if sessionStatusSaysBusy(p.Status.Type) {
 		t.set(p.SessionID, "busy")
+	}
+}
+
+// handleExecutionEvent marks the 2.x turn lifecycle (#2238): V1's
+// session.status busy/idle pair is the session.execution.* family on
+// 2.x — execution.started is the turn START (busy); succeeded/failed/
+// interrupted are the turn ENDS (idle — every terminal outcome ends
+// the live turn; the per-outcome vocabulary re-derives on the
+// registry/floor planes, not here). Decoded by the wire seam's V2
+// lifecycle decoder (ParseExecutionV2) — never re-parsed in place.
+func (t *sessionStatusTracker) handleExecutionEvent(eventType string, raw []byte) {
+	x, ok, err := wire.ParseExecutionV2(eventType, raw)
+	if err != nil {
+		log.Warn("execution event claims lifecycle but fails to decode — wire drift?",
+			zap.Error(err), zap.String("eventType", eventType))
+		return
+	}
+	if !ok || x.SessionID == "" {
+		return
+	}
+	t.noteActivity(x.SessionID)
+	if x.Outcome == "started" {
+		t.set(x.SessionID, "busy")
+	} else {
+		t.set(x.SessionID, "idle")
 	}
 }
 
@@ -712,6 +790,21 @@ var registryFetchBudget = 2 * time.Second
 // that finished its turn cannot stay phantom-busy indefinitely.
 const registryStalenessGrace = 60 * time.Second
 
+// fetchLiveTurnRegistry is the status bridge's fetch — the ONE
+// generation dispatch on the client's CONSTRUCTION-time pin (#2238):
+// the V1 wire stays GET /session/status byte-identically (the
+// five-value registry); a 2.x-pinned client reads the ACTIVE MAP
+// (GET /api/session/active, presence-only) rendered into the same
+// map[string]string registry shape, so every registry consumer
+// (the #1672 busy floor, the settle gates) judges one vocabulary.
+// Never a wire probe: the pin was set at construction.
+func fetchLiveTurnRegistry(ctx context.Context, client *OpenCodeClient) (map[string]string, error) {
+	if client.v2Server {
+		return client.GetSessionActiveMap(ctx)
+	}
+	return client.GetSessionStatuses(ctx)
+}
+
 // refreshRegistryLocked fetches the harness live-turn registry with its
 // own budget and stores it. On failure the previous registry survives
 // only inside the staleness grace; beyond it the floor goes inert
@@ -719,7 +812,7 @@ const registryStalenessGrace = 60 * time.Second
 func refreshRegistryLocked(ctx context.Context, client *OpenCodeClient, cache *providerCache) {
 	fetchCtx, cancel := context.WithTimeout(ctx, registryFetchBudget)
 	defer cancel()
-	registry, err := client.GetSessionStatuses(fetchCtx)
+	registry, err := fetchLiveTurnRegistry(fetchCtx, client)
 	if err != nil {
 		log.Debug("harness session registry fetch failed; busy floor degrading",
 			zap.Error(err),
