@@ -199,7 +199,13 @@ jobs:
       - name: Install helm
         run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
       - name: Run full test suite with race detector
-        run: go test -timeout 600s -race -count=1 ./...
+        # 1500s (2026-12-08): the per-package race ceiling. 0.44.33's
+        # cmd/workspace-agentd additions (spawn-files, turn-tail auto-resume)
+        # build the agentd fixture binary inside tests and pushed that package
+        # past 600s on CI runners — the release run 47966889598 died on the
+        # package timeout, not a real failure. Locally the same package
+        # passes in ~75s.
+        run: go test -timeout 1500s -race -count=1 ./...
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
