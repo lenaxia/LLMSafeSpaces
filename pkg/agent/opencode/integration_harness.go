@@ -106,8 +106,9 @@ func waitForPortFree(t *testing.T, port int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	var lc net.ListenConfig // noctx: the config form, the port-claim precedent above
 	for time.Now().Before(deadline) {
-		l, err := net.Listen("tcp", addr)
+		l, err := lc.Listen(context.Background(), "tcp", addr)
 		if err == nil {
 			_ = l.Close()
 			return
