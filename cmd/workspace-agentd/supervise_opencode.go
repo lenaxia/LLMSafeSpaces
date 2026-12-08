@@ -254,21 +254,10 @@ func newSupervisorControlServer(addr string, adapter *managedProcAdapter, upload
 	return srv, nil
 }
 
-// spawnEnvStateReport is the terminal-verified spawn-env state (US-70.1,
-// design 0057 I4/I10): the revision of the delta the last-spawned child
-// actually spawned with, plus the machine-readable degrade reason when
-// delivery is not complete. Crosses the control socket as part of
-// `status`; contains no env values (A.4 invariant 1).
-type spawnEnvStateReport struct {
-	SpawnedRev string
-	Degraded   bool
-	Reason     string
-	// R2b (#1165): the file-class delivery state — the terminal revision
-	// over the files actually written by this uid and its degrade reason
-	// ("" healthy).
-	FilesRev    string
-	FilesReason string
-}
+// spawnEnvStateReport moved to pkg/agentd/delivery (StateReport —
+// design 0075 §4.1); the type alias in delivery_shims.go keeps the
+// package-level name (same exported fields) for the control socket's
+// supervisedProcIface and the pins.
 
 // managedProcAdapter maps control-socket vocabulary (Appendix A) onto
 // managedProcess. It owns the US-70.1 spawn-time pull state: the
@@ -493,22 +482,22 @@ func (a *managedProcAdapter) refreshFiles() {
 	out := pullAndApplySpawnFiles(a.filesPuller, a.pullCtx, a.delivery)
 	a.pullMu.Lock()
 	defer a.pullMu.Unlock()
-	if out.err != nil {
-		if a.filesReason != out.reason {
-			if out.applyFailed {
+	if out.Err != nil {
+		if a.filesReason != out.Reason {
+			if out.ApplyFailed {
 				log.Warn("spawn-files delivery failed; keeping the delivered set",
-					zap.String("reason", out.reason), zap.Error(out.err))
+					zap.String("reason", out.Reason), zap.Error(out.Err))
 			} else {
 				log.Warn("spawn-files pull failed; keeping the delivered set",
-					zap.String("reason", out.reason), zap.Error(out.err))
+					zap.String("reason", out.Reason), zap.Error(out.Err))
 			}
 		}
-		a.filesReason = out.reason
+		a.filesReason = out.Reason
 		return
 	}
 	a.filesReason = ""
-	a.servedFilesRevAnchor = out.anchor
-	a.filesRev = out.rev
+	a.servedFilesRevAnchor = out.Anchor
+	a.filesRev = out.Rev
 }
 
 // credentialPuller is the read-only seam the credential_reload gate peeks

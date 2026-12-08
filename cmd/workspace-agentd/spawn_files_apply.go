@@ -21,7 +21,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,10 +35,10 @@ const (
 	sshConfigDFrag                = "config.d"
 )
 
-// errBadDeliveryPath marks a manifest entry outside the delivery roots or
-// with a deliverable-weakening mode — the whole manifest is refused (a
-// manifest the platform did not build would surface as spawn_files_bad_path).
-var errBadDeliveryPath = errors.New("delivery path/mode outside contract")
+// errBadDeliveryPath moved to pkg/agentd/delivery (ErrBadDeliveryPath —
+// the shared sentinel, ONE instance across the seam); the
+// delivery_shims.go var keeps the package-level name and identity for
+// this package's applier and the pins' errors.Is checks.
 
 // fileDelivery is the supervisor-side applier. All fields are settable so
 // tests can point roots/ledger at temp dirs; production uses

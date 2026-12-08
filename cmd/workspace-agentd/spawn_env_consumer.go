@@ -232,38 +232,7 @@ func (s *socketReloadProc) refreshFiles() {
 	}
 }
 
-// effectiveDelta returns the subset of delta that parentPlusDelta will
-// actually append: keys absent from the parent env block. Platform vars
-// shadow delta keys (buildEnvFrom parity), and the shadowed keys drop
-// out of the effective revision the supervisor records (design 0057 I4
-// — the rev covers what actually landed in the child's env).
-func effectiveDelta(parent []string, delta map[string]string) map[string]string {
-	present := make(map[string]struct{}, len(parent))
-	for _, e := range parent {
-		if i := strings.IndexByte(e, '='); i > 0 {
-			present[e[:i]] = struct{}{}
-		}
-	}
-	out := make(map[string]string, len(delta))
-	for k, v := range delta {
-		if _, dup := present[k]; dup {
-			continue
-		}
-		out[k] = v
-	}
-	return out
-}
-
-// parentPlusDelta merges a spawn delta onto a parent env block: parent
-// entries win on key conflict (platform vars must not be overridable by
-// user secrets — buildEnvFrom parity), delta keys absent from the parent
-// are appended.
-func parentPlusDelta(parent []string, delta map[string]string) []string {
-	effective := effectiveDelta(parent, delta)
-	out := make([]string, 0, len(parent)+len(effective))
-	out = append(out, parent...)
-	for k, v := range effective {
-		out = append(out, k+"="+v)
-	}
-	return out
-}
+// The parent-wins merge (effectiveDelta, parentPlusDelta) moved to
+// pkg/agentd/delivery (design 0075 §4.1); the one-line forwards in
+// delivery_shims.go keep the package-level names the pin families
+// reference.

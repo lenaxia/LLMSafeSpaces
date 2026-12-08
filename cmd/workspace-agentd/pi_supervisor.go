@@ -362,22 +362,22 @@ func (sup *piSupervisor) refreshFiles() {
 	out := pullAndApplySpawnFiles(sup.filesPuller, sup.pullCtx, sup.delivery)
 	sup.filesMu.Lock()
 	defer sup.filesMu.Unlock()
-	if out.err != nil {
-		if sup.filesReason != out.reason {
-			if out.applyFailed {
+	if out.Err != nil {
+		if sup.filesReason != out.Reason {
+			if out.ApplyFailed {
 				sup.log.Warn("pi spawn-files delivery failed; keeping the delivered set",
-					zap.String("reason", out.reason), zap.Error(out.err))
+					zap.String("reason", out.Reason), zap.Error(out.Err))
 			} else {
 				sup.log.Warn("pi spawn-files pull failed; keeping the delivered set",
-					zap.String("reason", out.reason), zap.Error(out.err))
+					zap.String("reason", out.Reason), zap.Error(out.Err))
 			}
 		}
-		sup.filesReason = out.reason
+		sup.filesReason = out.Reason
 		return
 	}
 	sup.filesReason = ""
-	sup.servedFilesRevAnchor = out.anchor
-	sup.filesRev = out.rev
+	sup.servedFilesRevAnchor = out.Anchor
+	sup.filesRev = out.Rev
 }
 
 // refreshEnv is the #2245 env twin of refreshFiles: one bounded pull

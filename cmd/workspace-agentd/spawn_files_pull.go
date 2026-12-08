@@ -21,8 +21,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,65 +28,24 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
 )
 
-// Machine-readable file-delivery degrade reason codes (design 0057 I10):
-// plumbed supervisor → control socket → healthz → CRD alongside the env
-// family. A silent file-delivery degrade is a review-failing defect.
-const (
-	spawnFilesReasonUnavailable  = "spawn_files_unavailable"
-	spawnFilesReasonUnauthorized = "spawn_files_unauthorized"
-	spawnFilesReasonNoCredential = "spawn_files_no_credential"
-	spawnFilesReasonBadResponse  = "spawn_files_bad_response"
-	spawnFilesReasonBadPath      = "spawn_files_bad_path"
-)
+// The file-family reason codes, the derived file revision, the one-pass
+// pull+apply chain (pullAndApplySpawnFiles), and the wire shapes moved
+// to pkg/agentd/delivery (design 0075 §4.1); the one-line forwards in
+// delivery_shims.go keep every package-level name the pin families
+// reference. What stays in this file is the sidecar-side endpoint and
+// the concrete supervisor-side client the pins construct and mutate
+// directly.
 
 const (
 	spawnFilesURLPath     = "/v1/spawn-files"
 	stagingDirEnvOverride = "LLMSAFESPACES_STAGED_FILES_DIR"
 )
-
-// spawnFileEntry is one delivered file in the /v1/spawn-files wire shape:
-// the absolute target (validated against the delivery roots by the
-// supervisor), the consumer-contract mode, and the canonical bytes.
-type spawnFileEntry struct {
-	Path    string `json:"path"`
-	Mode    int    `json:"mode"`
-	Content []byte `json:"content"`
-}
-
-// spawnFilesResponse carries the manifest plus the staging-side revision.
-// The supervisor derives files_rev from the files IT applied — never from
-// this Rev field (terminal verification, design 0057 I4, same doctrine as
-// spawned_rev).
-type spawnFilesResponse struct {
-	Files []spawnFileEntry `json:"files"`
-	Rev   string           `json:"rev"`
-}
-
-// spawnFilesRev derives the terminal revision over a delivered file set:
-// hex SHA-256 over the canonical serialization (sorted by path:
-// `path\x00mode\x00content` joined by `\n`). Order, timestamps, and
-// replica identity never affect it.
-func spawnFilesRev(files []spawnFileEntry) string {
-	sorted := make([]spawnFileEntry, len(files))
-	copy(sorted, files)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
-	h := sha256.New()
-	for i, f := range sorted {
-		if i > 0 {
-			h.Write([]byte("\n"))
-		}
-		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", f.Path, f.Mode)
-		h.Write(f.Content)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
 
 // stagingDirPath resolves the staging tree the endpoint serves. Production
 // keeps the fixed /sandbox-runtime/staged-secret-files; the env override is
@@ -252,47 +209,4 @@ func (p *spawnEnvPuller) attemptFilesOnce(ctx context.Context) (spawnFilesRespon
 		return spawnFilesResponse{}, "",
 			fmt.Errorf("spawn-files pull %s: status %d", p.url, resp.StatusCode)
 	}
-}
-
-// spawnFilesOutcome is one pull+apply pass over the file-class manifest
-// — the shared outcome shape of BOTH harness supervisors' refreshFiles
-// (opencode's managedProcAdapter, design 0057 R2b #1165; the pi
-// supervisor's #2226 twin). err != nil is the typed degrade (pull or
-// apply refused — the last-good delivered set is kept); on success rev
-// is the anchored terminal revision over what THIS process applied and
-// anchor the served rev's anchored prefix (I4: the served content hash
-// is never trusted).
-type spawnFilesOutcome struct {
-	rev    string
-	anchor string
-	reason string
-	err    error
-	// applyFailed distinguishes the two degrade sources for the
-	// caller's transition log: a pull failure never saw the manifest;
-	// an apply failure had it in hand and refused it (path/mode
-	// outside contract). Same loud posture, different operator signal.
-	applyFailed bool
-}
-
-// pullAndApplySpawnFiles is the one-pass core both supervisors share:
-// pull the staged manifest, apply it through the uid-owned applier
-// (the SAME delivery.apply — ownership by construction), report the
-// terminal state. Callers own the last-good state, the transition
-// logging, and the locking discipline; ctx must be a real context
-// (the supervisors' lifetime contexts).
-func pullAndApplySpawnFiles(puller *spawnEnvPuller, ctx context.Context, delivery fileDelivery) spawnFilesOutcome {
-	files, reason, err := puller.pullFilesBounded(ctx)
-	if err != nil {
-		return spawnFilesOutcome{reason: reason, err: err}
-	}
-	rev, applyErr := delivery.apply(files.Files)
-	if applyErr != nil {
-		out := spawnFilesOutcome{reason: spawnFilesReasonUnavailable, err: applyErr, applyFailed: true}
-		if errors.Is(applyErr, errBadDeliveryPath) {
-			out.reason = spawnFilesReasonBadPath
-		}
-		return out
-	}
-	anchor := anchoredPrefix(files.Rev)
-	return spawnFilesOutcome{rev: anchoredSpawnRev(anchor, rev), anchor: anchor}
 }
