@@ -245,11 +245,11 @@ type piSupervisor struct {
 	// disables the pull; cfg.envProvider reads the live state at every
 	// child build.
 	envPuller *spawnEnvPuller
-	envMu      sync.Mutex
-	envDelta   map[string]string
-	envRev     string
-	envReason  string
-	envAnchor  string
+	envMu     sync.Mutex
+	envDelta  map[string]string
+	envRev    string
+	envReason string
+	envAnchor string
 	// pullCtx bounds the pulls. runSupervisePiCommand points it at the
 	// supervisor lifetime context BEFORE the control socket binds (a
 	// shutdown signal cancels in-flight pull I/O); nil falls back to
@@ -437,6 +437,14 @@ func (sup *piSupervisor) currentSpawnEnvFor(parent []string) []string {
 	// the stale-rev alternative reads as permanent seq divergence in
 	// the convergence chain downstream).
 	effective := effectiveDelta(parent, sup.envDelta)
+	// r4: the exec-boundary guard (piChildCmd drops OPENCODE_SERVER_
+	// PASSWORD pairs) must be mirrored here BEFORE the rev computation
+	// — counting a pair the child never receives is the over-claim
+	// family (the twin shadows the key structurally: its parent env
+	// carries the password, so parent-wins drops it from delivery AND
+	// rev; the pi parent deliberately filters it, so the exclusion is
+	// explicit on both sides of the boundary).
+	delete(effective, "OPENCODE_SERVER_PASSWORD")
 	sup.envRev = anchoredSpawnRev(sup.envAnchor, spawnDeltaRev(effective))
 	if len(effective) == 0 {
 		return nil

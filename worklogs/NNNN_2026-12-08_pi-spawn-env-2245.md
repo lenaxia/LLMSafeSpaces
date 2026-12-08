@@ -74,3 +74,7 @@ Born-red: pre-fix the pins are un-compilable (the delivery surface and the provi
 ## R3 (review round 3 — the revocation rev)
 
 The empty-delta early return in `currentSpawnEnvFor` skipped the rev recomputation the twin performs unconditionally: a correctly-revoked pi workspace would report a stale `SpawnedRev` over the revoked set forever (permanent seq divergence in the convergence chain). Fixed by composeChild parity — the `effectiveDelta`/`spawnDeltaRev` recomputation runs at every provider call, so the revocation build records `anchoredSpawnRev(anchor, spawnDeltaRev(nil))`. `TestPiRefreshEnv_EmptyDeltaIsRevocation` now asserts the derived empty rev (born-red: the pre-r3 early return leaves the stale claim).
+
+## R4 (review round 4 — the boundary-parity over-claim)
+
+The exec-boundary guard (piChildCmd drops `OPENCODE_SERVER_PASSWORD` pairs — a user-bound pair with that name passes the validation blocklists) was not mirrored into the rev derivation: the derived hash counted a pair the child never received. The twin avoids this structurally (its parent env carries the password, so parent-wins shadows it out of delivery AND rev); the pi parent deliberately filters the password, so the exclusion is now explicit on both sides — `delete(effective, "OPENCODE_SERVER_PASSWORD")` before the rev computation. Pinned by `TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev` (born-red: the pre-r4 rev over-claims). Also gofmt-clean at this head (the r4 advisory).

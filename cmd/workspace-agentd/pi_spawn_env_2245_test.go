@@ -357,3 +357,28 @@ func TestPiRefreshEnv_SkewedServedRevNotTrusted(t *testing.T) {
 	assert.Equal(t, spawnDeltaRev(map[string]string{"A": "1"}), st.SpawnedRev,
 		"the shadowed key drops out of the derived revision")
 }
+
+// TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev pins the r4
+// boundary-parity: a user-bound OPENCODE_SERVER_PASSWORD pair (it
+// passes the validation blocklists) is dropped at the exec boundary —
+// so it must also drop out of the DERIVED rev. Counting it (the
+// pre-r4 behavior) is the over-claim family: the terminal hash
+// describes a set the child never received.
+func TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev(t *testing.T) {
+	withTestLogger(t)
+	sup := newPiSupervisorWithEnv(t, nil) // push-only
+	sup.setSpawnEnv(map[string]string{
+		"OPENCODE_SERVER_PASSWORD": "never-leak-me",
+		"GH_TOKEN":                 "ghp_ok",
+	})
+	sup.cfg.Binary = "/bin/true"
+	cmd := piChildCmd(sup.cfg)
+	joined := strings.Join(cmd.Env, "\n")
+	assert.Contains(t, joined, "GH_TOKEN=ghp_ok")
+	assert.NotContains(t, joined, "never-leak-me")
+
+	proc := &piSupervisorProc{sup: sup}
+	assert.Equal(t, spawnDeltaRev(map[string]string{"GH_TOKEN": "ghp_ok"}),
+		proc.SpawnEnvState().SpawnedRev,
+		"the derived rev covers exactly the child-received set (no anchor: push-only state)")
+}
