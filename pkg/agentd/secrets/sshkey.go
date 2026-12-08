@@ -66,7 +66,8 @@ import (
 //     OpenSSH's reader requires MARK_BEGIN at offset 0 and refuses
 //     it (probed on real keys through the real belt: staged verbatim,
 //     "error in libcrypto" at consume). The fast path refuses the
-//     shape; the repair strips leading blank lines before the join.
+//     shape; the repair truncates the pre-BEGIN region (blank lines
+//     and paste debris alike) before the join.
 //
 // Validation uses x/crypto's ssh.ParsePrivateKey — the in-process
 // equivalent of the suggested `ssh-keygen -y` check (no subprocess at
