@@ -47,29 +47,35 @@ import (
 type opencodeStoreReader struct {
 	client *OpenCodeClient
 	// gen is the fold's construction-pinned generation verdict (#2238,
-	// the 2.4.5 port): the pending-ask lists' route + body-shape arm —
-	// V1's bare-array /question + /permission, or the 2.x /api/form +
-	// /api/permission/request behind the {data} envelope. nil (degraded
-	// construction) serves the V1 arm.
+	// the 2.4.5 port): EVERY harness-facing store arm this reader
+	// serves dispatches on it — the pending-ask lists + the ask/reply
+	// routes (V1's bare-array /question + /permission vs the 2.x
+	// /api/form + /api/permission/request behind the {data} envelope),
+	// the live-turn registry read (V1 GET /session/status vs the 2.x
+	// presence-only GET /api/session/active), and the message-evidence
+	// walk (V1's X-Next-Cursor pages vs the 2.x body-cursored typed
+	// union). nil (degraded construction) serves the V1 arms.
 	gen *ocAskGeneration
 }
 
 // --- #2238: the fold wiring's generation dispatch -----------------------
 //
 // ocAskGeneration is the fold's construction-time server-generation
-// verdict for the ask surface (the pending-ask lists + the ask/reply
-// routes): GET /api/info answered 200-JSON carrying a "version" string
-// ⇒ opencode 2.x (the rewritten HttpApi); any other HTTP answer ⇒ the
-// 1.x line (1.18.x serves the web-app HTML catch-all there — the status
-// code carries no information, only the decoded body does; the
-// capabilities.go /api/info discipline, agentd-local twin). A transport
-// failure is INDEFINITE — opencode is not yet up (the supervisor spawns
-// it after the authority wires) — and leaves the pin unresolved: the
-// interim serves the V1 arm byte-identically and the next ask-surface
-// call re-probes, so the verdict converges exactly when the boot
-// reseed's retry loop does (opencode answering). A definitive answer
-// LATCHES for the authority's lifetime — no wire probing on any hot
-// path after the first definitive read.
+// verdict for EVERY harness-facing store arm the wiring serves (the
+// pending-ask lists, the ask/reply routes, the live-turn registry
+// read, and the message-evidence walk): GET /api/info answered
+// 200-JSON carrying a "version" string ⇒ opencode 2.x (the rewritten
+// HttpApi); any other HTTP answer ⇒ the 1.x line (1.18.x serves the
+// web-app HTML catch-all there — the status code carries no
+// information, only the decoded body does; the capabilities.go
+// /api/info discipline, agentd-local twin). A transport failure is
+// INDEFINITE — opencode is not yet up (the supervisor spawns it after
+// the authority wires) — and leaves the pin unresolved: the interim
+// serves the V1 arms byte-identically and the next store-surface call
+// re-probes, so the verdict converges exactly when the boot reseed's
+// retry loop does (opencode answering). A definitive answer LATCHES
+// for the authority's lifetime — no wire probing on any hot path
+// after the first definitive read.
 type ocAskGeneration struct {
 	mu      sync.Mutex
 	client  *OpenCodeClient
@@ -84,9 +90,12 @@ func newOCAskGeneration(client *OpenCodeClient) *ocAskGeneration {
 }
 
 // v2 reports the pinned verdict, probing (bounded) while unresolved.
-// The lock spans the probe: callers are ask-surface reads (the
-// reseed/lease cadence, the deny forward) — the serialization IS the
-// once-ness, and a latched verdict is a locked bool read.
+// The lock spans the probe: callers are the fold's store-surface reads
+// (the reseed/lease cadence, the deny forward, the reconcile sweeps)
+// — the serialization IS the once-ness, and a latched verdict is a
+// locked bool read. One pass's arms can never mix generations: every
+// dispatch in a store read consults the same verdict under the same
+// latch discipline.
 func (g *ocAskGeneration) v2() bool {
 	if g == nil {
 		return false
@@ -152,7 +161,7 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 	registry, regErr := func() (map[string]string, error) {
 		regCtx, cancel := context.WithTimeout(ctx, liveRegistryBudget)
 		defer cancel()
-		return r.client.GetSessionStatuses(regCtx)
+		return r.fetchLiveTurnRegistry(regCtx)
 	}()
 	liveUnknown := regErr != nil
 	out := make(map[string]sessionstate.SessionSeed, len(sessions))
@@ -194,6 +203,23 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 	return out, nil
 }
 
+// fetchLiveTurnRegistry reads the live-turn registry through the
+// construction-pinned generation arm (#2238): V1's GET /session/status
+// (byte-identical — the five-value vocabulary), or the 2.x
+// presence-only GET /api/session/active (GetSessionActiveMap, the
+// client's mirrored twin: presence renders as "busy" — the lane-6
+// live-turn word — and absence = idle). One verdict per fold: the
+// registry read can never mix generations with the ask lists or the
+// message-evidence walk. An unreadable registry stays the conservative
+// liveUnknown=true posture on BOTH arms (the settle retries on the
+// next 15s pass, never mis-fires mid-turn).
+func (r opencodeStoreReader) fetchLiveTurnRegistry(ctx context.Context) (map[string]string, error) {
+	if r.gen != nil && r.gen.v2() {
+		return r.client.GetSessionActiveMap(ctx)
+	}
+	return r.client.GetSessionStatuses(ctx)
+}
+
 // fetchQuestionList gathers the pending QUESTION asks through the
 // construction-pinned generation arm — V1's bare-array /question list
 // (byte-identical), or the 2.x global /api/form list behind the {data}
@@ -231,41 +257,25 @@ func (r opencodeStoreReader) fetchPermissionList(ctx context.Context) ([]*agent.
 // decode is lenient (unknown part shapes count as non-tool — the
 // count's failure direction is false-low, which suppresses reaction to
 // the heartbeat floor: the safe direction, §5).
+//
+// #2238: the pages walk the construction-pinned generation arm — V1's
+// X-Next-Cursor pages byte-identically, or the 2.x body-cursored typed
+// union (assistant items carry their parts in content[]; one assistant
+// item per turn, tool content parts per call — the same counts the V1
+// walk derives, from the 2.x store's own shape).
 func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
 	cursor := ""
 	for page := 0; page < messageEvidencePageBudget; page++ {
-		path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(messageEvidencePageSize)
-		if cursor != "" {
-			path += "&before=" + url.QueryEscape(cursor)
+		items, next, ferr := r.fetchMessageEvidencePage(ctx, sessionID, cursor)
+		if ferr != nil {
+			return 0, 0, ferr
 		}
-		resp, err := r.client.doRequest(ctx, path)
-		if err != nil {
-			return 0, 0, fmt.Errorf("presence recount GET %s: %w", path, err)
-		}
-		if resp.StatusCode >= 400 {
-			_ = resp.Body.Close()
-			return 0, 0, fmt.Errorf("presence recount GET %s: status %d", path, resp.StatusCode)
-		}
-		var msgs []struct {
-			Info struct {
-				Role string `json:"role"`
-			} `json:"info"`
-			Parts []struct {
-				Type string `json:"type"`
-			} `json:"parts"`
-		}
-		decodeErr := decodeStrict(io.LimitReader(resp.Body, 8<<20), &msgs)
-		next := resp.Header.Get("X-Next-Cursor")
-		_ = resp.Body.Close()
-		if decodeErr != nil {
-			return 0, 0, fmt.Errorf("presence recount GET %s: decode: %w", path, decodeErr)
-		}
-		for _, m := range msgs {
-			if m.Info.Role == "assistant" {
+		for _, m := range items {
+			if m.Kind == "assistant" {
 				assistantMessages++
 			}
 			for _, p := range m.Parts {
-				if p.Type == "tool" {
+				if p == "tool" {
 					toolParts++
 				}
 			}
@@ -276,6 +286,125 @@ func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID s
 		cursor = next
 	}
 	return 0, 0, fmt.Errorf("presence recount page budget exhausted for session %s — count unproven", sessionID)
+}
+
+// messageEvidenceItem is one message row in the evidence walk's
+// generation-neutral shape: the store id, the item's kind word (V1's
+// info.role / the 2.x top-level type — "assistant", "user", …), and
+// the part type words (V1's top-level parts[] / the assistant item's
+// content[] on 2.x). Both evidence readers (the presence recount and
+// the promotion-presence membership scan) walk pages of these.
+type messageEvidenceItem struct {
+	ID    string
+	Kind  string
+	Parts []string
+}
+
+// fetchMessageEvidencePage reads ONE page of a session's message
+// history through the construction-pinned generation arm:
+//
+//   - V1: GET /session/{id}/message?limit=N[&before=<cursor>] — the
+//     bare array of {info:{id,role}, parts:[{type}]} rows, the next
+//     cursor in the X-Next-Cursor response header (the wire
+//     byte-identical to the pre-port walk).
+//
+//   - 2.x: GET /api/session/{id}/message?limit=N[&cursor=<opaque>] —
+//     the {data:[items], cursor:{next}} envelope, the typed union rows
+//     (top-level id + type; the assistant items' content[] parts), the
+//     next cursor from the BODY (the header is gone). The path rides
+//     DialectV2's SessionMessagePath (never a hand-rolled literal).
+//
+// The failure philosophy is the leg-10 discipline on BOTH arms: a
+// transport failure, a non-2xx status, or a corrupted 200 body is an
+// ERROR (indeterminate — never a phantom absence/low count), and the
+// decode is strict with the same 8 MiB page bound.
+func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessionID, cursor string) ([]messageEvidenceItem, string, error) {
+	if r.gen != nil && r.gen.v2() {
+		return r.fetchMessageEvidencePageV2(ctx, sessionID, cursor)
+	}
+	path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(messageEvidencePageSize)
+	if cursor != "" {
+		path += "&before=" + url.QueryEscape(cursor)
+	}
+	resp, err := r.client.doRequest(ctx, path)
+	if err != nil {
+		return nil, "", fmt.Errorf("message evidence GET %s: %w", path, err)
+	}
+	if resp.StatusCode >= 400 {
+		_ = resp.Body.Close()
+		return nil, "", fmt.Errorf("message evidence GET %s: status %d", path, resp.StatusCode)
+	}
+	var msgs []struct {
+		Info struct {
+			ID   string `json:"id"`
+			Role string `json:"role"`
+		} `json:"info"`
+		Parts []struct {
+			Type string `json:"type"`
+		} `json:"parts"`
+	}
+	decodeErr := decodeStrict(io.LimitReader(resp.Body, 8<<20), &msgs)
+	next := resp.Header.Get("X-Next-Cursor")
+	_ = resp.Body.Close()
+	if decodeErr != nil {
+		return nil, "", fmt.Errorf("message evidence GET %s: decode: %w", path, decodeErr)
+	}
+	items := make([]messageEvidenceItem, 0, len(msgs))
+	for _, m := range msgs {
+		it := messageEvidenceItem{ID: m.Info.ID, Kind: m.Info.Role}
+		for _, p := range m.Parts {
+			it.Parts = append(it.Parts, p.Type)
+		}
+		items = append(items, it)
+	}
+	return items, next, nil
+}
+
+// fetchMessageEvidencePageV2 is fetchMessageEvidencePage's 2.x arm:
+// the body-cursored typed-union page (route + envelope from the seam's
+// DialectV2, the shapes per the pinned 2.4.5 spec — Session.Message.
+// Info's union: top-level id + type, the assistant content[] parts).
+// A null/absent cursor.next is the exhaustion verdict ("" — absence
+// proven / count complete), mirroring V1's empty X-Next-Cursor.
+func (r opencodeStoreReader) fetchMessageEvidencePageV2(ctx context.Context, sessionID, cursor string) ([]messageEvidenceItem, string, error) {
+	path := (&opencode.DialectV2{}).SessionMessagePath(sessionID) + "?limit=" + strconv.Itoa(messageEvidencePageSize)
+	if cursor != "" {
+		path += "&cursor=" + cursor
+	}
+	resp, err := r.client.doRequest(ctx, path)
+	if err != nil {
+		return nil, "", fmt.Errorf("message evidence GET %s: %w", path, err)
+	}
+	if resp.StatusCode >= 400 {
+		_ = resp.Body.Close()
+		return nil, "", fmt.Errorf("message evidence GET %s: status %d", path, resp.StatusCode)
+	}
+	var page struct {
+		Data []struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+			} `json:"content"`
+		} `json:"data"`
+		Cursor struct {
+			Next string `json:"next"`
+		} `json:"cursor"`
+	}
+	decodeErr := decodeStrict(io.LimitReader(resp.Body, 8<<20), &page)
+	_ = resp.Body.Close()
+	if decodeErr != nil {
+		return nil, "", fmt.Errorf("message evidence GET %s: decode: %w", path, decodeErr)
+	}
+	items := make([]messageEvidenceItem, 0, len(page.Data))
+	for _, m := range page.Data {
+		it := messageEvidenceItem{ID: m.ID, Kind: m.Type}
+		for _, p := range m.Content {
+			it.Parts = append(it.Parts, p.Type)
+		}
+		items = append(items, it)
+	}
+	return items, page.Cursor.Next, nil
 }
 
 // fetchList GETs a JSON-array endpoint and maps each entry through parse.
@@ -359,32 +488,13 @@ func (r opencodeStoreReader) MessagePresence(ctx context.Context, sessionID stri
 	cursor := ""
 	found := 0
 	for page := 0; page < messageEvidencePageBudget; page++ {
-		path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(messageEvidencePageSize)
-		if cursor != "" {
-			path += "&before=" + url.QueryEscape(cursor)
+		items, next, ferr := r.fetchMessageEvidencePage(ctx, sessionID, cursor)
+		if ferr != nil {
+			return nil, ferr
 		}
-		resp, err := r.client.doRequest(ctx, path)
-		if err != nil {
-			return nil, fmt.Errorf("GET %s: %w", path, err)
-		}
-		if resp.StatusCode >= 400 {
-			_ = resp.Body.Close()
-			return nil, fmt.Errorf("GET %s: status %d", path, resp.StatusCode)
-		}
-		var msgs []struct {
-			Info struct {
-				ID string `json:"id"`
-			} `json:"info"`
-		}
-		decodeErr := decodeStrict(io.LimitReader(resp.Body, 8<<20), &msgs)
-		next := resp.Header.Get("X-Next-Cursor")
-		_ = resp.Body.Close()
-		if decodeErr != nil {
-			return nil, fmt.Errorf("GET %s: decode: %w", path, decodeErr)
-		}
-		for _, m := range msgs {
-			if _, ok := want[m.Info.ID]; ok && !present[m.Info.ID] {
-				present[m.Info.ID] = true
+		for _, m := range items {
+			if _, ok := want[m.ID]; ok && !present[m.ID] {
+				present[m.ID] = true
 				found++
 			}
 		}

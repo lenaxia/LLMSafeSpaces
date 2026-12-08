@@ -299,3 +299,210 @@ func TestPin_2238_V2QuestionAnswerThroughForms(t *testing.T) {
 	st = authority.State()
 	require.Empty(t, st.Sessions["ses_0002"].PendingInputs, "the 2.x form resolution folded")
 }
+
+// --- #2238 r2: the fold's STORE-EVIDENCE arms — the same dual-stack pins --
+//
+// The store reader's other generation-dispatched arms (the live-turn
+// registry read and the message-evidence walk) get the same pin
+// treatment as the ask surface above: the 2.x arms dispatched on the
+// construction-pinned verdict, the V1 arms byte-identical. The V1 wire
+// itself is pinned by the unchanged V1 stubs (messagePresenceStub's
+// X-Next-Cursor pages, the SessionStates drift pins, TestPin_2191) —
+// the pins here pin the DISPATCH boundary: which routes each
+// generation's store read actually consults.
+
+// v2StoreEvidenceServer serves the 2.x store surfaces the fold's
+// reader arms read: the generation probe (JSON /api/info), the V1
+// session list (the client's own ListSessions arm — unpinned in these
+// pins; the client-leg latch is a different leg's wiring), the
+// presence-only active map, and the body-cursored message history.
+// Every request's path+query lands in hits under mu.
+func v2StoreEvidenceServer(t *testing.T, hits *[]string, active, msgPage1, msgPage2 string) {
+	t.Helper()
+	var mu sync.Mutex
+	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "opencode" || pass != mcpTestPassword {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		*hits = append(*hits, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "2.4.5"})
+		case r.Method == http.MethodGet && r.URL.Path == "/session":
+			_, _ = w.Write([]byte(`[{"id":"ses_ev","title":"t"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(active))
+		case r.Method == http.MethodGet && r.URL.Path == "/session/status":
+			// POISON: the 2.x arm must never consult the V1 registry.
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/form" || r.URL.Path == "/api/permission/request"):
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_ev/message":
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("cursor") == "" {
+				_, _ = w.Write([]byte(msgPage1))
+				return
+			}
+			_, _ = w.Write([]byte(msgPage2))
+		case r.Method == http.MethodGet && r.URL.Path == "/session/ses_ev/message":
+			// POISON: the 2.x arm must never page the V1 route.
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+}
+
+// v2MsgPage1 / v2MsgPage2 are the body-cursored typed-union pages of
+// the 2.x message history for ses_ev: page 1 carries an assistant item
+// (msg_ev_a — one text part + one TOOL content part) and a user item
+// (msg_ev_u) with cursor.next pointing deeper; page 2 carries one more
+// assistant item and NO next cursor (exhaustion — absence proven /
+// count complete). The item shapes follow the pinned 2.4.5 spec
+// (Session.Message.Info's union: top-level id + type; the assistant
+// items' content[] parts).
+const v2MsgPage1 = `{"data":[{"id":"msg_ev_a","type":"assistant","content":[{"type":"text","id":"pt_t0","text":"the turn's reply"},{"type":"tool","id":"pt_tool0","name":"bash"}]},{"id":"msg_ev_u","type":"user","text":"hi"}],"cursor":{"next":"pg2"}}`
+
+const v2MsgPage2 = `{"data":[{"id":"msg_ev_b","type":"assistant","content":[{"type":"text","id":"pt_t1","text":"second turn"}]}],"cursor":{"next":null}}`
+
+// TestPin_2238_V2MessageEvidenceWalk: the message-evidence walk's 2.x
+// arm — the presence scan pages the BODY-CURSOR route (cursor.next
+// rides the envelope, never the X-Next-Cursor header; the opaque
+// cursor passes verbatim), membership reads the typed union's
+// top-level ids, absence is proven only at cursor exhaustion, and the
+// recount counts assistant items + TOOL content parts. The V1 walk's
+// wire stays pinned by messagePresenceStub's before/X-Next-Cursor
+// pages (byte-identical — those tests are unchanged).
+func TestPin_2238_V2MessageEvidenceWalk(t *testing.T) {
+	var hits []string
+	v2StoreEvidenceServer(t, &hits, `{"data":{}}`, v2MsgPage1, v2MsgPage2)
+
+	const password = mcpTestPassword
+	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
+	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+
+	// Presence: msg_ev_a is found (page 1), msg_ev_gone is ABSENT —
+	// proven only after page 2's cursor exhaustion, so the walk pages
+	// both.
+	present, err := r.MessagePresence(context.Background(), "ses_ev", []string{"msg_ev_a", "msg_ev_gone"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"msg_ev_a": true, "msg_ev_gone": false}, present)
+
+	// Counts: two assistant items, one TOOL content part.
+	toolParts, assistantMessages, err := r.SessionEventCounts(context.Background(), "ses_ev")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, toolParts, "the TOOL content part counts")
+	require.EqualValues(t, 2, assistantMessages, "one assistant item per turn")
+
+	// The dispatch boundary: both reads paged the 2.x route (each walk
+	// opens the first page, then follows the opaque body cursor one
+	// page deeper); the V1 message route was never consulted.
+	firstPages, cursorPages := 0, 0
+	for _, h := range hits {
+		switch h {
+		case "/api/session/ses_ev/message?limit=50":
+			firstPages++
+		case "/api/session/ses_ev/message?limit=50&cursor=pg2":
+			cursorPages++
+		}
+	}
+	require.Equal(t, 2, firstPages, "each walk opened the 2.x first page")
+	require.Equal(t, 2, cursorPages, "each walk followed the body cursor one page deeper (the opaque cursor passes verbatim)")
+	require.NotContains(t, hits, "/session/ses_ev/message?limit=50", "the V1 evidence route stays unconsulted on the 2.x arm")
+}
+
+// TestPin_2238_V2LiveRegistryRead: the live-turn registry's 2.x arm —
+// the #1722 settle-gate evidence reads the presence-only active map
+// (GET /api/session/active; presence renders as the lane-6 live-turn
+// word), never V1's GET /session/status. A session present in the
+// active map seeds LiveBusy.
+func TestPin_2238_V2LiveRegistryRead(t *testing.T) {
+	var hits []string
+	v2StoreEvidenceServer(t, &hits, `{"data":{"ses_ev":{"type":"running"}}}`, v2MsgPage1, v2MsgPage2)
+
+	const password = mcpTestPassword
+	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
+	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+
+	seeds, err := r.SessionStates(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, seeds["ses_ev"])
+	require.True(t, seeds["ses_ev"].LiveBusy, "the active map's presence seeds the live-busy verdict")
+
+	require.Contains(t, hits, "/api/session/active?", "the registry read rode the 2.x active map")
+	require.NotContains(t, hits, "/session/status", "the V1 registry route stays unconsulted on the 2.x arm")
+	// The ask lists rode their 2.x arms too — one verdict, one pass.
+	require.Contains(t, hits, "/api/form?")
+	require.Contains(t, hits, "/api/permission/request?")
+}
+
+// TestPin_2238_V1StoreArmsUnchanged: the dispatch boundary's V1 half —
+// the probe's body-read discrimination (200 + the 1.18.x HTML
+// catch-all ⇒ the 1.x line, definitively) latches the V1 verdict, and
+// every store arm then consults the V1 routes: the five-value
+// /session/status registry and the /question + /permission bare-array
+// lists. The V1 evidence pages themselves are pinned by the unchanged
+// messagePresenceStub family (byte-identical wire).
+func TestPin_2238_V1StoreArmsUnchanged(t *testing.T) {
+	var hits []string
+	var mu sync.Mutex
+	withAgentServer(t, func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "opencode" || pass != mcpTestPassword {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		hits = append(hits, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			// The REAL 1.18.x shape: the web-app HTML catch-all answers
+			// 200 here — only the decoded body discriminates.
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<!doctype html><html><body>opencode</body></html>`))
+		case r.Method == http.MethodGet && r.URL.Path == "/session":
+			_, _ = w.Write([]byte(`[{"id":"ses_v1","title":"t"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/session/status":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ses_v1":{"type":"busy"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+			// POISON: the V1 arm must never consult the 2.x registry.
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodGet && (r.URL.Path == "/question" || r.URL.Path == "/permission"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/session/ses_v1/message":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	const password = mcpTestPassword
+	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
+	r := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+
+	seeds, err := r.SessionStates(context.Background())
+	require.NoError(t, err)
+	require.True(t, seeds["ses_v1"].LiveBusy, "the V1 five-value registry's busy seeds the live-busy verdict")
+
+	require.Contains(t, hits, "/session/status?", "the V1 registry route stays the V1 arm's read")
+	require.Contains(t, hits, "/question?", "the V1 ask list stays the V1 arm's read")
+	require.Contains(t, hits, "/permission?", "the V1 permission list stays the V1 arm's read")
+	require.NotContains(t, hits, "/api/session/active", "the 2.x registry route stays unconsulted on the V1 arm")
+	require.NotContains(t, hits, "/api/form", "the 2.x ask lists stay unconsulted on the V1 arm")
+
+	// The evidence walk on the V1 arm: the before/X-Next-Cursor pages
+	// (the stub serves the V1 shape — an empty page, cursor exhausted).
+	present, err := r.MessagePresence(context.Background(), "ses_v1", []string{"msg_gone"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"msg_gone": false}, present)
+	require.Contains(t, hits, "/session/ses_v1/message?limit=50", "the V1 evidence route stays the V1 arm's page")
+}
