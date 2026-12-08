@@ -1932,6 +1932,15 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// scan error hit a nil logger and segfaulted the API into a
 			// crash loop. The app logger satisfies the Warn/Info shape.
 			boardPresenceWatchdog.setLogger(log)
+			// Design 0073 lane 4b (issue #2151 Option 5 — the frontend
+			// truth re-sourcing, behind the v3 flip): the handler-side
+			// consumers read the SAME store — the busy-snapshot flight's
+			// re-source (read leg) and the presence watcher (delta leg,
+			// started in Run). One seam, one truth table; the flag off
+			// (or the store unwired) keeps every one of them on today's
+			// statusz path verbatim (v3-off parity).
+			proxyHandler.SetPresenceSource(boardPresenceStore)
+			proxyHandler.SetLadderV3(cfg.Board.LadderV3)
 			// §4.6 SSE live feed (#1699 gap 4): committed board events
 			// fan out on the user + workspace channels as board.event.
 			// Fail-open by construction — nil publisher (no broker)
@@ -2281,6 +2290,19 @@ func (a *App) Run() error {
 	if a.boardPresenceWatchdog != nil {
 		go a.boardPresenceWatchdog.Run(a.ctx)
 		a.logger.Info("board presence watchdog started")
+	}
+
+	// Design 0073 lane 4b (issue #2151 Option 5, the delta leg): the
+	// API presence watcher — ONE 2s watermark poll per replica, a
+	// stateless diff-over-rows emitting session.status deltas on
+	// transitions. RunPresenceWatcher is inert when unwired or v3-off
+	// (deltas then flow from the usagestream gate's bridge exactly as
+	// today); any replica may run it — duplicate-safe across the two
+	// API replicas (the board_sse fail-open precedent: the frontend's
+	// per-session EventID ordering absorbs a duplicate delta).
+	if a.proxyHandler != nil {
+		go a.proxyHandler.RunPresenceWatcher(a.ctx)
+		a.logger.Info("presence watcher started (lane 4b, v3-gated)")
 	}
 
 	// Start instance settings (loads cache from DB).

@@ -228,8 +228,23 @@ func (b *usageBridge) SessionStatus(workspaceID, sessionID string, busy bool) {
 // translation can detect an already-phrase-keyed frame and avoid the
 // double-translation phantom row. A harness-keyed frame (heal window /
 // legacy) has an empty internal and still translates normally.
+//
+// Design 0073 lane 4b (issue #2151 Option 5) — THE DEMOTION: behind
+// the v3 flip this bridge's session-status leg is RETIRED. The gate's
+// actual D1-B competence is billing, context persistence, titles and
+// agent-death — the busy/status truth flows from the API presence
+// watcher (session_status deltas derived from session_presence rows)
+// and the re-sourced busy flight; the ABI fold's derived view is no
+// longer load-bearing display truth (the D1 latch lineage ends here).
+// v3-off: today's emission verbatim (the parity pin).
 func (b *usageBridge) SessionStatusWithInternal(workspaceID, sessionID, internalID string, busy bool) {
 	if b.h.userBroker == nil {
+		return
+	}
+	if b.h.ladderV3.Load() {
+		// The demoted leg: billing/context/title/agent-death keep
+		// flowing through the bridge's other methods; busy truth
+		// flows from the watcher.
 		return
 	}
 	status := "idle"

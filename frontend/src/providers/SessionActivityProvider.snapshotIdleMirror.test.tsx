@@ -74,12 +74,19 @@ function pushedReader(initial: string[]) {
 // (no read-timeout reconnect, no onReconnect wipe) while no busy
 // evidence arrives (the lost-idle shape of the #1883 incident).
 async function advanceHealthy(stream: ReturnType<typeof pushedReader>, ms: number) {
-  const STEP = 8_000;
+  // Lane 4b: steps stay under the 2.5s busy-lease SWEEP so each sweep
+  // tick that POSTs gets an act flush (the re-arm renders) before the
+  // next tick — mirroring production's immediate render, or a
+  // within-step double-POST follows (the 8s steps predate the 2.5s
+  // sweep; steps stay under the 35s read timeout either way).
+  const STEP = 2_000;
   let left = ms;
   while (left > 0) {
     stream.push(":\n\n");
     const step = Math.min(STEP, left);
-    await vi.advanceTimersByTimeAsync(step);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(step);
+    });
     left -= step;
   }
 }
@@ -175,8 +182,8 @@ describe("SessionActivityProvider — snapshot-commit idle cache mirror (#1883)"
     expect(rowStatus(qc)).toBe("active");
 
     // The confirming idle frame is lost (never pushed). The lease
-    // expires and fires the authoritative recheck.
-    await advanceHealthy(stream, 105_000);
+    // (30s, lane 4b) expires and fires the authoritative recheck.
+    await advanceHealthy(stream, 34_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
 
     // The recheck flight answers idle — the badge clears.
@@ -215,7 +222,7 @@ describe("SessionActivityProvider — snapshot-commit idle cache mirror (#1883)"
     expect(screen.getByTestId("busy").textContent).toBe("yes");
     expect(rowStatus(qc)).toBe("active");
 
-    await advanceHealthy(stream, 105_000);
+    await advanceHealthy(stream, 34_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
 
     // The flight's stale idle answer races a NEWER busy delta (id 25 >
@@ -271,7 +278,7 @@ describe("SessionActivityProvider — snapshot-commit idle cache mirror (#1883)"
     expect(screen.getByTestId("busy").textContent).toBe("yes");
     expect(rowStatus(qc)).toBe("active");
 
-    await advanceHealthy(stream, 105_000);
+    await advanceHealthy(stream, 34_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
 
     // Two overlapping flights answer the same session (the broker
@@ -304,7 +311,7 @@ describe("SessionActivityProvider — snapshot-commit idle cache mirror (#1883)"
     expect(screen.getByTestId("busy").textContent).toBe("yes");
     expect(rowStatus(qc)).toBe("active");
 
-    await advanceHealthy(stream, 105_000);
+    await advanceHealthy(stream, 34_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
 
     // The NEWER authority answer is idle (cursor 50): the badge clears
@@ -344,7 +351,7 @@ describe("SessionActivityProvider — snapshot-commit idle cache mirror (#1883)"
     expect(screen.getByTestId("busy").textContent).toBe("yes");
     expect(rowStatus(qc)).toBe("active");
 
-    await advanceHealthy(stream, 105_000);
+    await advanceHealthy(stream, 34_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
 
     // The flight's stale busy row (cursor 50) races a NEWER idle delta
