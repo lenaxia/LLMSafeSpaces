@@ -354,6 +354,74 @@ func TestMCPSessionMetadata_PiHarness_ContextLimitFromCatalog(t *testing.T) {
 	_ = srv
 }
 
+// TestMCPSessionMetadata_PiHarness_AgentVersionFromProbe pins the
+// tsk-superb-okra-triumphs fallback END-TO-END on the pi arm: the
+// file-scan rows never carry a Version, so agent_version renders the
+// supervisor's --version probe — the same harnessStatusSnapshot
+// statusz reports. The pin installs the source through the same
+// shape the sidecar wiring installs (a harnessStatusStore snapshot
+// read — the wiring-level pin lives in
+// sessionstate_pi_wiring_test.go) and asserts the render consults it
+// only because the row's own Version is empty: a real row Version
+// always wins (the opencode-side precedence pin in mcp_tools_test.go),
+// and a missing probe stays empty (the companion pin below).
+func TestMCPSessionMetadata_PiHarness_AgentVersionFromProbe(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFile(t, fixture, "pinver1", "Pin Version Title", "hello from version", "the version reply")
+
+	// The wiring's own shape: the snapshot the sidecar's poller would
+	// have stored (supervisor probe → control socket → store).
+	store := &harnessStatusStore{}
+	store.store(harnessStatusSnapshot{AgentVersion: "pi 1.7.0-probe"})
+	setSeamPiAgentVersion(func() string {
+		snap, ok := store.snapshot()
+		if !ok {
+			return ""
+		}
+		return snap.AgentVersion
+	})
+	t.Cleanup(func() { setSeamPiAgentVersion(nil) })
+
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "", "", true, false)
+	require.NoError(t, err, "session_metadata must round-trip through the pi seam")
+	var doc struct {
+		AgentVersion string `json:"agent_version"`
+		Sessions     []struct {
+			Title string `json:"title"`
+		} `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	require.Len(t, doc.Sessions, 1, "the persisted session must render: %s", out)
+	assert.Equal(t, "pi 1.7.0-probe", doc.AgentVersion,
+		"agent_version must render the supervisor's probe when the row carries no Version")
+	_ = srv
+}
+
+// TestMCPSessionMetadata_PiHarness_AgentVersionMissingProbeStaysEmpty
+// pins the fallback's honesty: no probe reported (none installed, or
+// a probe that failed) leaves agent_version EMPTY — unreported, never
+// a placeholder ("unknown", "n/a", a build constant, ...). The field
+// still renders (the output shape is unchanged) — with an empty
+// string value.
+func TestMCPSessionMetadata_PiHarness_AgentVersionMissingProbeStaysEmpty(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFile(t, fixture, "pinver0", "Pin No Probe Title", "hello from no probe", "the no probe reply")
+
+	// No probe installed — and none may leak from an earlier test in
+	// this binary (package-level seam state): reset explicitly.
+	setSeamPiAgentVersion(nil)
+	t.Cleanup(func() { setSeamPiAgentVersion(nil) })
+
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "", "", true, false)
+	require.NoError(t, err, "session_metadata must round-trip through the pi seam")
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	require.Contains(t, doc, "agent_version", "the field must render — empty, not absent")
+	assert.Equal(t, "", doc["agent_version"],
+		"a missing probe leaves agent_version empty — unreported, never a guess")
+	_ = srv
+}
+
 // pinImagePayload stands in for the multi-KB base64 blob a pi
 // toolResult image block carries: it must NEVER cross the seam
 // (review r1: pi-toolresult-image-unstripped).

@@ -122,6 +122,48 @@ func piAuthSawRequest(c *piBridgeCapture, target string) bool {
 	return c.saw(target)
 }
 
+// TestPiSidecarWiringInstallsAgentVersionSource pins the
+// tsk-superb-okra-triumphs wiring line: wirePiSidecarAuthority
+// installs the seam's agent-version source over the SAME
+// harness-status store the busy truth reads (poller.store) — so the
+// supervisor's --version boot probe (harnessStatusSnapshot.
+// AgentVersion, crossed over the control socket by the sidecar's
+// poller) reaches session_metadata's agent_version render through
+// seamPiAgentVersion(). A store no poll ever succeeded against
+// answers empty (the zero-value snapshot) — unreported, never a
+// guess; the render-level pins live in mcp_seam_pi_test.go.
+func TestPiSidecarWiringInstallsAgentVersionSource(t *testing.T) {
+	withTestLogger(t)
+	fixture := t.TempDir()
+	t.Setenv("AGENTD_HARNESS", "pi")
+	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", filepath.Join(fixture, "platform"))
+	old := agentAddrAtomic.Load().(string)
+	agentAddrAtomic.Store("http://127.0.0.1:1") // no bridge: construction must not need it
+	t.Cleanup(func() { agentAddrAtomic.Store(old) })
+
+	// Clean slate: no earlier test's install may answer this pin
+	// (package-level seam state, shared across this test binary).
+	setSeamPiAgentVersion(nil)
+	t.Cleanup(func() { setSeamPiAgentVersion(nil) })
+
+	// The snapshot the sidecar's poller would have stored: the
+	// supervisor's boot probe, crossed over the control socket.
+	poller := newHarnessStatusPoller("127.0.0.1:1", time.Hour) // no live control socket: the store is the test's
+	poller.store.store(harnessStatusSnapshot{AgentVersion: "pi 9.9.9-wiring-pin"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait) // LIFO: runs AFTER the cancel below
+	t.Cleanup(cancel)
+	deps := serverDeps{interrupter: newSessionInterrupter("pw")} // the pre-#2165 default the branch overwrites
+	authority, _ := wirePiSidecarAuthority(ctx, &wg, &deps, "pw", "control-pw", poller)
+	require.NotNil(t, authority)
+	t.Cleanup(func() { _ = authority.Close() })
+
+	require.Equal(t, "pi 9.9.9-wiring-pin", seamPiAgentVersion(),
+		"the wiring must install the agent-version source over the poller's harness-status store")
+}
+
 // TestPiSidecarWiringIsBornRed is the mutation anchor for the whole
 // story: the PRODUCTION wiring function must (a) mount the authority
 // into serverDeps (the user mux's ABI subtree — delete the assignment

@@ -1086,6 +1086,32 @@ func TestMCPSessionMetadata_AllSessions(t *testing.T) {
 	assert.Equal(t, false, byID[s2]["busy"])
 }
 
+// TestMCPSessionMetadata_AgentVersionPrecedenceRowWins pins the
+// tsk-superb-okra-triumphs precedence on the opencode arm: a real
+// session Version ALWAYS wins over the supervisor probe. The pin
+// installs a probe (through the seam accessor — normally a pi-pod-only
+// wiring) and proves it LOSES: the render must keep the live row's
+// own Version, exactly as before. The probe is a FALLBACK for rows
+// that carry none (the pi file-scan shape — pinned on the pi arm in
+// mcp_seam_pi_test.go).
+func TestMCPSessionMetadata_AgentVersionPrecedenceRowWins(t *testing.T) {
+	f := newFakeAgent()
+	f.newSession("one")
+	withAgentServer(t, f.handler(t))
+
+	// An adversarially-installed probe: a correct render ignores it.
+	setSeamPiAgentVersion(func() string { return "pi 0.0.0-probe-must-lose" })
+	t.Cleanup(func() { setSeamPiAgentVersion(nil) })
+
+	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", "", true, false)
+	require.NoError(t, err)
+	var res map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	assert.Equal(t, "1.18.15", res["agent_version"],
+		"a real session Version wins over the probe — the probe is fallback-only")
+	assert.NotEqual(t, "pi 0.0.0-probe-must-lose", res["agent_version"])
+}
+
 // TestMCPSessionMetadata_ContextLimitDecoupledFromTokens pins the
 // tsk-handsome-teapot-supports decoupling: context_limit is
 // model-catalog EVIDENCE, not usage evidence — it renders whenever

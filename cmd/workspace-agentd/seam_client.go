@@ -79,3 +79,40 @@ func seamPiBusyStatuses() map[string]string {
 	}
 	return fn()
 }
+
+// seamPiAgentVersionMu + seamPiAgentVersionFn carry the injected
+// agent-version truth for the pi arm: the supervisor's pinned-binary
+// --version probe (harnessStatusSnapshot.AgentVersion — "empty =
+// unreported", probed once at supervise-pi boot), polled over the
+// control socket by the sidecar's harness-status poller. Installed
+// once during sidecar wiring at the SAME point the busy truth
+// installs; read per call by the session_metadata render when a
+// session row carries no Version of its own (pi's file-scan rows
+// never do — opencode's /session rows always do).
+var (
+	seamPiAgentVersionMu sync.RWMutex
+	seamPiAgentVersionFn func() string
+)
+
+// setSeamPiAgentVersion installs the pi arm's agent-version source
+// (the sidecar's harnessStatusStore snapshot). Called from the pi
+// branch of the sidecar wiring before any seam call can serve.
+func setSeamPiAgentVersion(fn func() string) {
+	seamPiAgentVersionMu.Lock()
+	defer seamPiAgentVersionMu.Unlock()
+	seamPiAgentVersionFn = fn
+}
+
+// seamPiAgentVersion reads the installed source; empty when none is
+// installed (opencode pods — never wired), when no poll ever
+// succeeded, or when the supervisor's probe failed — unreported,
+// never a guess.
+func seamPiAgentVersion() string {
+	seamPiAgentVersionMu.RLock()
+	fn := seamPiAgentVersionFn
+	seamPiAgentVersionMu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return fn()
+}

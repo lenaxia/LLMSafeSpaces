@@ -1559,6 +1559,18 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 	version := ""
 	if len(sessions) > 0 {
 		version = sessions[0].Version
+		// The pi file-scan rows never set Version (pi has no per-session
+		// version record), so the render would ship an empty
+		// agent_version on every pi pod. The supervisor's pinned-binary
+		// --version probe — the same harnessStatusSnapshot statusz
+		// reports — fills the gap through the seam accessor
+		// (seam_client.go, installed by the pi sidecar wiring; empty on
+		// opencode pods by construction). Precedence: a real row Version
+		// (opencode's live rows) always wins; a missing probe leaves the
+		// field empty — unreported, never a placeholder.
+		if version == "" {
+			version = seamPiAgentVersion()
+		}
 	}
 	outFields := map[string]any{
 		"workspace_id":  os.Getenv("WORKSPACE_ID"),
