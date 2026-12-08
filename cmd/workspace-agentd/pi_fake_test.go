@@ -36,6 +36,9 @@ package main
 //                     agent-node pins read back after settle
 // PI_FAKE_BOOTLOG_DIR one argv line per boot (generation counter)
 // PI_FAKE_CMDLOG_DIR  one "<type> <args...>" line per received command
+// PI_FAKE_MODELS_JSON get_available_models answers {"models":<json>}
+//                     (absent → a one-model default catalog) — the
+//                     #2227 metadata pins' context-limit truth
 //
 //	PI_FAKE_STOP_READ_AFTER=N  stop reading stdin after N commands (wedge)
 //	PI_FAKE_IGNORE_EOF=1       survive stdin EOF (SIGTERM ladder)
@@ -302,6 +305,19 @@ func piFakeEntriesData(sid string) any {
 	return map[string]any{"entries": []any{}, "leafId": nil}
 }
 
+// piFakeModelsData renders get_available_models' data payload: the
+// PI_FAKE_MODELS_JSON array verbatim (model objects — provider, id,
+// contextWindow, input modalities; the #2227 metadata pins arm it with
+// a known contextWindow), else a one-model default catalog.
+func piFakeModelsData() any {
+	if raw := os.Getenv("PI_FAKE_MODELS_JSON"); raw != "" {
+		return json.RawMessage(raw)
+	}
+	return map[string]any{"models": []any{
+		map[string]any{"provider": "fixture", "id": "fixture-model", "contextWindow": 1000},
+	}}
+}
+
 // piFakeHugeRecord builds one agent_end record whose message array
 // blows past bufio.Scanner's 64 KiB cap — the framing contract pinned
 // the hard way (real agent_end records carry the full message array).
@@ -396,6 +412,8 @@ func piFakeRun() int {
 			piFakeRespond(cmd.ID, cmd.Type, piFakeStatsData(sid), true, "")
 		case "get_entries":
 			piFakeRespond(cmd.ID, cmd.Type, piFakeEntriesData(sid), true, "")
+		case "get_available_models":
+			piFakeRespond(cmd.ID, cmd.Type, piFakeModelsData(), true, "")
 		case "set_session_name":
 			// Real-pi behavior: the name lands in the session file and
 			// surfaces in listings (the rename round-trip's truth).
