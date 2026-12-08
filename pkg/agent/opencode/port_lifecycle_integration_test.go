@@ -267,12 +267,13 @@ func TestV2LifecycleIntegration(t *testing.T) {
 			user++
 			require.Equal(t, "run the echo tool", m.Text)
 		case "assistant":
-			if m.Finish == "tool-calls" {
-				assistantTool++
-				require.NotNil(t, m.Tokens)
-				require.Equal(t, int64(42), m.Tokens.Input)
-			} else if m.Finish == "stop" {
-				assistantText++
+			switch m.Finish {
+				case "tool-calls":
+					assistantTool++
+					require.NotNil(t, m.Tokens)
+					require.Equal(t, int64(42), m.Tokens.Input)
+				case "stop":
+					assistantText++
 				require.Equal(t, int64(84), m.Tokens.Input)
 			}
 		case "idle":
