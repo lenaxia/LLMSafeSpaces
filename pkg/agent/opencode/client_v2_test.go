@@ -241,7 +241,7 @@ func TestInterruptV2_Success204(t *testing.T) {
 	ts.respBody = ""
 
 	c := NewClient(ts.server.URL, pw, nil)
-	err := c.InterruptV2(context.Background(), "ses_123")
+	_, err := c.InterruptV2(context.Background(), "ses_123")
 	if err != nil {
 		t.Fatalf("InterruptV2: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestInterruptV2_IdleSession204(t *testing.T) {
 	ts.respStatus = http.StatusNoContent
 
 	c := NewClient(ts.server.URL, pw, nil)
-	err := c.InterruptV2(context.Background(), "idle_ses")
+	_, err := c.InterruptV2(context.Background(), "idle_ses")
 	if err != nil {
 		t.Fatalf("interrupt on idle should be 204 success, got: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestInterruptV2_ServerError(t *testing.T) {
 	ts.respStatus = http.StatusInternalServerError
 
 	c := NewClient(ts.server.URL, pw, nil)
-	err := c.InterruptV2(context.Background(), "ses_1")
+	_, err := c.InterruptV2(context.Background(), "ses_1")
 	if err == nil {
 		t.Fatal("expected error on 500")
 	}
@@ -285,7 +285,7 @@ func TestInterruptV2_AuthHeaderSent(t *testing.T) {
 	ts.respStatus = http.StatusNoContent
 
 	c := NewClient(ts.server.URL, pw, nil)
-	_ = c.InterruptV2(context.Background(), "s")
+	_, _ = c.InterruptV2(context.Background(), "s")
 
 	user, pass, _ := ts.lastReq.BasicAuth()
 	if user != "opencode" || pass != pw {

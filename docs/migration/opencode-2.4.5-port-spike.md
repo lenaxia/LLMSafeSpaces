@@ -102,6 +102,12 @@ session.compaction.started, session.compaction.delta, session.compaction.failed,
 - `POST /api/session/{id}/model {model: {id, providerID}}` → **204**; wrong
   shape `{modelID}` → 400 `InvalidRequestError: Missing key at ["model"]["id"]`
   — **the exact message our capabilities.go probe regex matches (unchanged)**.
+- `DELETE /api/session/{id}`: hit → **204**; miss → **404 with the typed
+  `SessionNotFoundError` body** (spike-verified on the 2.4.5 rig) — the
+  idempotent-miss classification maps straight onto V1's #2176 rule
+  (delete-404 = no-op success). (An earlier draft of this doc attributed
+  200+HTML delete responses to 2.4.5 — that evidence was actually taken
+  against the 1.18.35 harness's revived V2 group; corrected.)
 - `PATCH /api/session/{id} {title}` → 204.
 - `POST /api/session/{id}/interrupt`: idle → **200 `{"interrupted":false}`**;
   mid-turn → **200 `{"interrupted":true}`** (NOT 204 — disproves the analysis).
