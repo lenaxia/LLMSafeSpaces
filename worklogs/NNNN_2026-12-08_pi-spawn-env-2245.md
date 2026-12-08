@@ -70,3 +70,7 @@ The reviewer's correctness finding: `refreshEnv` stored the sidecar's served `Re
 **New pin:** `TestPiRefreshEnv_SkewedServedRevNotTrusted` (the `TestAdapterComposeChild_RecordsEffectiveRevNotServerRev` twin) — a deliberately-wrong served rev never reaches `SpawnedRev`, and a platform-shadowed key does not count into the effective revision. `TestPiRefreshEnv_AppliesDeltaToChildEnv` now asserts the derived-anchored form; `FailureKeepsLastGoodAndDegrades` asserts the rev describes the last build, not a failed pull.
 
 Born-red: pre-fix the pins are un-compilable (the delivery surface and the provider signature did not exist); post-fix the full `cmd/workspace-agentd` suite is green except the two pre-existing `TestSupervisePiSubprocess` sandbox-signal failures (verified pre-existing at the parent, unrelated).
+
+## R3 (review round 3 — the revocation rev)
+
+The empty-delta early return in `currentSpawnEnvFor` skipped the rev recomputation the twin performs unconditionally: a correctly-revoked pi workspace would report a stale `SpawnedRev` over the revoked set forever (permanent seq divergence in the convergence chain). Fixed by composeChild parity — the `effectiveDelta`/`spawnDeltaRev` recomputation runs at every provider call, so the revocation build records `anchoredSpawnRev(anchor, spawnDeltaRev(nil))`. `TestPiRefreshEnv_EmptyDeltaIsRevocation` now asserts the derived empty rev (born-red: the pre-r3 early return leaves the stale claim).

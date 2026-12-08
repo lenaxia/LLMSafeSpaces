@@ -119,13 +119,19 @@ func TestPiRefreshEnv_EmptyDeltaIsRevocation(t *testing.T) {
 	sup.cfg.Binary = "/bin/true"
 	require.NotEmpty(t, piChildCmd(sup.cfg).Env, "the delta landed in the child env")
 
-	srv2 := serveSpawnEnv2245(t, "pw", map[string]string{}, "40:b", nil)
+	srv2 := serveSpawnEnv2245(t, "pw", map[string]string{}, "40:manifest:claim", nil)
 	sup.envPuller = newSpawnEnvPuller(hostOf(t, srv2), "pw")
 	sup.refreshEnv()
 	sup.cfg.Binary = "/bin/true"
 
 	assert.NotContains(t, strings.Join(piChildCmd(sup.cfg).Env, "\n"), "GH_TOKEN=",
 		"an empty served delta revokes the set (I12: absence is the delete)")
+	// r3 (composeChild parity): the revocation build MOVES the rev to
+	// the derived empty rev — a stale claim over the revoked set would
+	// read as permanent seq divergence downstream (classify()).
+	assert.Equal(t, "40:manifest:"+spawnDeltaRev(nil),
+		(&piSupervisorProc{sup: sup}).SpawnEnvState().SpawnedRev,
+		"the revocation build records the derived EMPTY rev (anchored by the new prefix)")
 }
 
 // TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades pins the loud

@@ -430,9 +430,12 @@ func (sup *piSupervisor) refreshEnv() {
 func (sup *piSupervisor) currentSpawnEnvFor(parent []string) []string {
 	sup.envMu.Lock()
 	defer sup.envMu.Unlock()
-	if len(sup.envDelta) == 0 {
-		return nil
-	}
+	// composeChild parity: the rev recomputation runs UNCONDITIONALLY —
+	// an empty delta is a REVOCATION (I12) and must move SpawnedRev to
+	// the derived empty rev, not leave a stale claim over the revoked
+	// set (the twin computes spawnedRev even when the delta is empty;
+	// the stale-rev alternative reads as permanent seq divergence in
+	// the convergence chain downstream).
 	effective := effectiveDelta(parent, sup.envDelta)
 	sup.envRev = anchoredSpawnRev(sup.envAnchor, spawnDeltaRev(effective))
 	if len(effective) == 0 {
