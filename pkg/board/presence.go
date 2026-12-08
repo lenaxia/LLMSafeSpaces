@@ -491,11 +491,21 @@ type PresenceDeltaRow struct {
 	Phrase string
 }
 
-// presenceWatchBatch caps one watermark read (the poll is one indexed
-// query per replica per 2s; a batch past the cap is a wire drift, not
-// a silent skip — the next poll re-reads past the SAME watermark, so
-// nothing is lost, the poll just carries more rows).
-const presenceWatchBatch = 4096
+// PresenceWatchBatch caps one watermark read (the poll is one indexed
+// query per replica per 2s). The value is EXPORTED because the
+// watcher's seed drain reads the SAME number — a batch that comes
+// back FULL means the fleet read is incomplete and the watcher's seed
+// must keep draining (issue #2151 lane 4b review finding 1: a
+// truncated seed would re-classify the tail as NEW sessions on the
+// next poll and flood the frontend with unread marks on every API
+// restart past 4096 rows) — one value everywhere so the store's LIMIT
+// and the watcher's drain detector can never drift. The drain's
+// termination is bounded by the writer: one publication POST carries
+// at most presencePublicationMaxBatch (1024) rows under one store
+// stamp, so >PresenceWatchBatch rows can never share a published_at
+// — every full batch strictly advances the watermark, the drain is
+// finite, and a short batch proves the fleet read complete.
+const PresenceWatchBatch = 4096
 
 // RowsPublishedSince is the watcher's ONE watermark poll: every row
 // whose published_at is past the watermark, phrase-joined, ordered by
@@ -512,7 +522,7 @@ func (s *PresenceStore) RowsPublishedSince(ctx context.Context, watermark time.T
 		FROM session_presence sp`+presencePhraseJoin+`
 		WHERE sp.published_at > $1
 		ORDER BY sp.published_at
-		LIMIT $2`, watermark, presenceWatchBatch)
+		LIMIT $2`, watermark, PresenceWatchBatch)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"expvar"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,9 @@ type fakePresenceSource struct {
 	watchErr  error
 	watermark time.Time
 	polls     int
+	// batchCap mimics the store's LIMIT (default: uncapped — most pins
+	// read the whole scripted window in one call).
+	batchCap int
 }
 
 func (f *fakePresenceSource) Snapshot(_ context.Context, _ string, _, _, _ time.Duration, _ time.Time) (board.PresenceSnapshot, error) {
@@ -69,6 +73,9 @@ func (f *fakePresenceSource) RowsPublishedSince(_ context.Context, watermark tim
 	for _, r := range f.watchRows {
 		if r.PublishedAt.After(watermark) {
 			out = append(out, r)
+			if f.batchCap > 0 && len(out) >= f.batchCap {
+				break
+			}
 		}
 	}
 	return out, nil
@@ -478,4 +485,104 @@ func TestPresenceWatcher_PayloadWireShape(t *testing.T) {
 	assert.EqualValues(t, 2, decoded["turn_seq"])
 	assert.Contains(t, decoded["state_since"], "T", "RFC3339-ish string")
 	assert.Equal(t, "h-1", decoded["internal_session_id"])
+}
+
+// ===== Review round 1 (PR #2247) =====
+
+// W15 (finding 1, the seed-truncation flood): a fleet PAST the batch
+// cap must seed WITHOUT emitting — the store's LIMIT truncates the
+// first read, and the tail must drain silently INSIDE the seed pass,
+// never arrive on poll 2 as "new sessions" (the unread flood).
+// Born red against the pre-fix watcher: poll 1 would markSeeded on the
+// full batch, poll 2 would emit every tail row.
+func TestPresenceWatcher_SeedTruncationNeverFloods(t *testing.T) {
+	_, w, _, sub, src := newWatcherHarness(t, true)
+	src.mu.Lock()
+	src.batchCap = board.PresenceWatchBatch
+	// A fleet past the cap: the cap-sized head plus a tail the first
+	// read cannot carry (the flood's exact shape at restart).
+	head := make([]board.PresenceDeltaRow, board.PresenceWatchBatch)
+	t0 := time.Now().Add(-time.Minute)
+	for i := range head {
+		head[i] = watchRow(fmt.Sprintf("h-head-%d", i), "ws-w", "phrase-head", board.PresenceStateIdle, 1, t0)
+	}
+	tail := make([]board.PresenceDeltaRow, 64)
+	for i := range tail {
+		tail[i] = watchRow(fmt.Sprintf("h-tail-%d", i), "ws-w", "phrase-tail", board.PresenceStateIdle, 1, t0.Add(2*time.Second))
+	}
+	src.watchRows = append(head, tail...)
+	src.mu.Unlock()
+
+	w.poll(context.Background())
+
+	// The seed drained to a short batch and emitted NOTHING (the
+	// pre-fix watcher emits the 64-row tail here — the flood).
+	assert.Empty(t, drainDeltas(t, sub), "a truncated seed drains silently — no unread flood at scale")
+	assert.True(t, w.isSeeded(), "the drain completed the seed")
+
+	// And the watcher is live for the NEXT real transition.
+	src.setRows(watchRow("h-tail-0", "ws-w", "phrase-tail", board.PresenceStateMidTurn, 2, t0.Add(time.Minute)))
+	w.poll(context.Background())
+	deltas := drainDeltas(t, sub)
+	require.Len(t, deltas, 1)
+	assert.Equal(t, "busy", deltas[0].Status)
+}
+
+// W16 (finding 2, the diff map's bound): the dead settle is terminal —
+// the entry is PRUNED, so w.last stays bounded by the LIVE fleet, not
+// the fleet's history.
+func TestPresenceWatcher_DeadSettlePrunesDiffState(t *testing.T) {
+	_, w, _, sub, src := newWatcherHarness(t, true)
+
+	t0 := time.Now().Add(-time.Minute)
+	src.setRows(
+		watchRow("h-live", "ws-w", "phrase-live", board.PresenceStateIdle, 1, t0),
+		watchRow("h-doomed", "ws-w", "phrase-doomed", board.PresenceStateMidTurn, 2, t0),
+	)
+	w.poll(context.Background())
+	require.Empty(t, drainDeltas(t, sub))
+	require.Equal(t, 2, w.diffSize())
+
+	// The dead settle emits the idle clear AND prunes the entry.
+	src.setRows(
+		watchRow("h-live", "ws-w", "phrase-live", board.PresenceStateIdle, 1, t0.Add(2*time.Second)),
+		watchRow("h-doomed", "ws-w", "phrase-doomed", board.PresenceStateDead, 2, t0.Add(2*time.Second)),
+	)
+	w.poll(context.Background())
+	deltas := drainDeltas(t, sub)
+	require.Len(t, deltas, 1)
+	assert.Equal(t, "idle", deltas[0].Status)
+	assert.Equal(t, "phrase-doomed", deltas[0].SessionID)
+	assert.Equal(t, 1, w.diffSize(), "the dead session's diff entry is pruned — the map tracks the LIVE fleet")
+
+	// A re-published dead row after the prune is a first-sight again:
+	// it re-emits (the clear is idempotent) and re-prunes — never a
+	// silent resurrection, never unbounded growth.
+	src.setRows(watchRow("h-doomed", "ws-w", "phrase-doomed", board.PresenceStateDead, 2, t0.Add(time.Minute)))
+	w.poll(context.Background())
+	deltas = drainDeltas(t, sub)
+	assert.Len(t, deltas, 1, "a re-published dead row after the prune re-settles (idempotent clear)")
+	assert.Equal(t, 1, w.diffSize())
+}
+
+// W17 (finding 3, the run loop): the flag-ON loop itself — ticker →
+// poll → ctx cancel — is pinned (the poll-direct pins cover the diff
+// logic; this owns the wiring).
+func TestPresenceWatcher_RunLoopPolls(t *testing.T) {
+	h, _, _, sub, src := newWatcherHarness(t, true)
+	w := newPresenceWatcher(h, 5*time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go w.Run(ctx)
+	t.Cleanup(cancel)
+
+	require.Eventually(t, func() bool {
+		polls, _ := src.calls()
+		return polls >= 3
+	}, 2*time.Second, 5*time.Millisecond, "the Run loop polls at its cadence (≥3 polls)")
+
+	// The loop is silent while the rows are unchanged (the seed, then
+	// the steady state — the drain discipline rides the same path).
+	assert.Empty(t, drainDeltas(t, sub))
+	cancel()
 }

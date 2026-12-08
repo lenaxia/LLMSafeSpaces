@@ -170,32 +170,63 @@ func (w *presenceWatcher) Run(ctx context.Context) {
 	}
 }
 
-// poll runs ONE watermark read + diff pass. Fails open on a store
-// error: nothing is emitted, the watermark stays (the next poll
-// re-reads the same window — loss never happens, latency accrues).
+// poll runs ONE watermark read + diff pass — DRAINING the seed to a
+// short batch when the read comes back full (finding 1). Fails open
+// on a store error: nothing is emitted, the watermark stays (the next
+// poll re-reads the same window — loss never happens, latency
+// accrues).
 func (w *presenceWatcher) poll(ctx context.Context) {
-	rows, err := w.h.presence.RowsPublishedSince(ctx, w.currentWatermark())
-	if err != nil {
-		presenceWatcherErrors.Add(1)
-		if w.h.logger != nil {
-			w.h.logger.Debug("presence watcher: poll failed (deltas pause this tick; the lease recheck heals)",
-				"error", err.Error())
+	for {
+		// Each read is bounded (10s — a hung store stalls the loop
+		// fail-open, never the app): the drain's sequential reads each
+		// carry their own budget.
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		rows, err := w.h.presence.RowsPublishedSince(readCtx, w.currentWatermark())
+		cancel()
+		if err != nil {
+			presenceWatcherErrors.Add(1)
+			if w.h.logger != nil {
+				w.h.logger.Debug("presence watcher: poll failed (deltas pause this tick; the lease recheck heals)",
+					"error", err.Error())
+			}
+			return
+		}
+		presenceWatcherPolls.Add(1)
+		presenceWatcherRows.Add(int64(len(rows)))
+
+		seedPass := !w.isSeeded()
+		for i := range rows {
+			row := rows[i]
+			w.observe(row, seedPass)
+			w.setWatermark(row.PublishedAt)
+		}
+		if seedPass && len(rows) >= board.PresenceWatchBatch {
+			// Review finding 1 (the seed-truncation flood): a FULL batch
+			// means the fleet read is INCOMPLETE — the store's LIMIT cut
+			// it. The remaining rows must not wait for the next poll:
+			// poll 2 would no longer be the seed pass, so every tail row
+			// would read as a NEW session (no diff state) and emit —
+			// flooding the frontend's unread marks on every API restart
+			// once the fleet exceeds the batch cap. The seed DRAINS to a
+			// short batch instead (all silent); each full batch advances
+			// the watermark strictly, so the drain terminates unless the
+			// table grows faster than the cap per read — the publisher's
+			// arithmetic precludes that (a publication POST carries at
+			// most 1024 rows; ~120 rows/s fleet-wide at 10x).
+			continue
+		}
+		if seedPass {
+			w.markSeeded()
+			presenceWatcherSeeds.Add(1)
 		}
 		return
 	}
-	presenceWatcherPolls.Add(1)
-	presenceWatcherRows.Add(int64(len(rows)))
+}
 
-	seedPass := !w.seeded
-	for i := range rows {
-		row := rows[i]
-		w.observe(row, seedPass)
-		w.setWatermark(row.PublishedAt)
-	}
-	if seedPass {
-		w.markSeeded()
-		presenceWatcherSeeds.Add(1)
-	}
+func (w *presenceWatcher) isSeeded() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.seeded
 }
 
 func (w *presenceWatcher) currentWatermark() time.Time {
@@ -226,7 +257,19 @@ func (w *presenceWatcher) markSeeded() {
 // frontend's own current state.
 func (w *presenceWatcher) observe(row board.PresenceDeltaRow, seedPass bool) {
 	prev, known := w.recall(row.SessionID)
-	w.remember(row)
+	if row.State == board.PresenceStateDead {
+		// Review finding 2 (the diff map never evicts): dead is the
+		// TERMINAL settle — one-shot, the session cannot transition
+		// again — so its diff entry dies with it. Without the prune
+		// w.last grows by one entry per session the fleet has EVER
+		// observed (dead rows linger stable under staleness), an
+		// unbounded leak on a long-lived replica. A row for the same
+		// harness id published LATER (a revival) reads as NEW state
+		// and emits — correct: a revival is a transition.
+		w.forget(row.SessionID)
+	} else {
+		w.remember(row)
+	}
 	if seedPass {
 		return
 	}
@@ -263,6 +306,21 @@ func (w *presenceWatcher) remember(row board.PresenceDeltaRow) {
 		stateSince: row.StateSince,
 		turnSeq:    row.TurnSeq,
 	}
+}
+
+// forget prunes one session's diff entry (the dead settle's terminal
+// prune — see observe).
+func (w *presenceWatcher) forget(sessionID string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.last, sessionID)
+}
+
+// diffSize is the diff map's entry count (the prune pin's oracle).
+func (w *presenceWatcher) diffSize() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.last)
 }
 
 // emit publishes one session.status delta on the user stream — the
