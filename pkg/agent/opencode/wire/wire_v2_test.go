@@ -16,6 +16,50 @@ import (
 // mid-turn interrupt) and the spec fixture (openapi-2.4.5.json), which
 // pins the taxonomy itself.
 
+// TestDualStack_TaxonomiesDisjoint — the port's LEG 3 invariant: the V1
+// and V2 event maps must not share names EXCEPT the sanctioned overlaps
+// — six lifecycle/catalog names that survived the 2.x rewrite verbatim
+// (verified against the 2.x spec enum): server.connected,
+// session.created, session.idle, session.status (the compat/TUI pair,
+// present in the enum even though 2.x turns end via
+// session.execution.*), integration.updated, reference.updated. Any
+// OTHER shared name would make the unknown-type drift counter blind to
+// the generation mix — a 1.x-only type classifying as known on 2.x
+// streams and vice versa — defeating the #739 drift signal during the
+// mixed-fleet rollout.
+func TestDualStack_TaxonomiesDisjoint(t *testing.T) {
+	sanctioned := map[string]bool{
+		"server.connected":    true,
+		"session.created":     true,
+		"session.idle":        true,
+		"session.status":      true,
+		"integration.updated": true,
+		"reference.updated":   true,
+	}
+	for ty := range knownEventTypes {
+		if knownEventTypesV2[ty] && !sanctioned[ty] {
+			t.Errorf("LEG 3 OVERLAP: %q is in BOTH taxonomies — drift masking", ty)
+		}
+	}
+}
+
+func TestV2Envelope_DecodesLiveFixtureLine(t *testing.T) {
+	raw := []byte(`{"id":"evt_2532ad04d001pl4ABo2PClo4ta","created":1796691644493,"type":"session.execution.succeeded","data":{"sessionID":"ses_dacd5367fffemwmosfDiKxyjGz"},"durable":{"aggregateID":"ses_dacd5367fffemwmosfDiKxyjGz","seq":19,"version":1}}`)
+	env, err := ParseEnvelopeV2(raw)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if env.Type != EventTypeV2ExecutionSucceeded {
+		t.Fatalf("type = %q", env.Type)
+	}
+	if env.Durable == nil || env.Durable.Seq != 19 || env.Durable.AggregateID != "ses_dacd5367fffemwmosfDiKxyjGz" {
+		t.Fatalf("durable = %+v", env.Durable)
+	}
+	if sid := SessionIDFromData(env); sid != "ses_dacd5367fffemwmosfDiKxyjGz" {
+		t.Fatalf("SessionIDFromData = %q", sid)
+	}
+}
+
 func v2FixtureLines(t *testing.T, fixture string) []EnvelopeV2 {
 	t.Helper()
 	data, err := os.ReadFile(fixture)

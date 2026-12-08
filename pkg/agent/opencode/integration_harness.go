@@ -295,6 +295,25 @@ func (s *opencodeServer) waitForHealthy(timeout time.Duration) {
 				return
 			}
 		}
+		// 2.x generation: /global/health is the web-app HTML catch-all
+		// (200, non-JSON — the silent-200 trap), so the V1 probe above
+		// never turns healthy. The 2.x readiness route is /api/info
+		// (JSON with a version string). Probing it makes the shared
+		// harness boot BOTH generations (the 2.4.5 port, #2234).
+		req2, err2 := http.NewRequestWithContext(context.Background(), http.MethodGet, s.baseURL+"/api/info", nil) //nolint:gosec // G107 harness baseURL //nolint:gosec // G107 test-harness pattern (tag-gated)
+		if err2 == nil {
+			req2.SetBasicAuth("opencode", "test-password")
+			if resp2, err2 := probeClient.Do(req2); err2 == nil {
+				var info struct {
+					Version string `json:"version"`
+				}
+				_ = json.NewDecoder(resp2.Body).Decode(&info)
+				_ = resp2.Body.Close()
+				if info.Version != "" {
+					return
+				}
+			}
+		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	s.t.Fatal("opencode did not become healthy within " + timeout.String())
