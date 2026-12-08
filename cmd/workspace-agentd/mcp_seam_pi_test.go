@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
@@ -274,6 +275,82 @@ func TestMCPSessionMetadata_PiHarness_TimestampsMilli(t *testing.T) {
 	require.NoError(t, err, "age must be a duration: %q", doc.Sessions[0].Age)
 	require.Less(t, age, 30*24*time.Hour,
 		"age must track the persisted instant (~days), never the ~56-year 1970 misread")
+	_ = srv
+}
+
+// TestMCPSessionMetadata_PiHarness_ContextLimitFromCatalog pins the
+// tsk-handsome-teapot-supports decoupling END-TO-END on the pi arm:
+// the row's model (the model-scan fold off the persisted file) drives
+// a ModelInfo catalog lookup, so context_limit renders with ZERO
+// token evidence — the pi seam hard-zeroes SessionPromptTokens by
+// design (the unknown encoding), and the fill stays unset so
+// "unknown usage" stays honest. A switchless row renders neither
+// field; a model the catalog lacks, or a zero contextWindow entry,
+// leaves the fields unset exactly as before.
+func TestMCPSessionMetadata_PiHarness_ContextLimitFromCatalog(t *testing.T) {
+	srv, fixture := piSeamFixture(t,
+		`PI_FAKE_MODELS_JSON={"models":[`+
+			`{"id":"pin-model","provider":"pinprov","contextWindow":2000},`+
+			`{"id":"pin-zero","provider":"pinprov","contextWindow":0}]}`)
+	piSeamWriteSessionFile(t, fixture, "pinlim1", "Pin Limit Title", "hello from limit", "the limit reply")
+	piSeamWriteSessionFile(t, fixture, "pinlim0", "Pin No Model Title", "hello from bare", "the bare reply")
+	piSeamWriteSessionFile(t, fixture, "pinlim2", "Pin Absent Model Title", "hello from absent", "the absent reply")
+	piSeamWriteSessionFile(t, fixture, "pinlim3", "Pin Zero Window Title", "hello from zero", "the zero reply")
+	// The fold's source: one model_change record per switched file
+	// (pi's on-disk spelling — provider+modelId flat; the entry's id
+	// is the key the scan keys records on).
+	persist := filepath.Join(fixture, "persist")
+	piFakeAppend(persist, "20251205T000000_pinlim1.jsonl",
+		`{"type":"model_change","id":"mc1","provider":"pinprov","modelId":"pin-model"}`)
+	piFakeAppend(persist, "20251205T000000_pinlim2.jsonl",
+		`{"type":"model_change","id":"mc2","provider":"pinprov","modelId":"pin-absent"}`)
+	piFakeAppend(persist, "20251205T000000_pinlim3.jsonl",
+		`{"type":"model_change","id":"mc3","provider":"pinprov","modelId":"pin-zero"}`)
+
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "", "", true, false)
+	require.NoError(t, err, "session_metadata must round-trip through the pi seam")
+	var doc struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	byTitle := map[string]map[string]any{}
+	for _, s := range doc.Sessions {
+		title, _ := s["title"].(string)
+		byTitle[title] = s
+	}
+
+	// Model + zero tokens (the pi shape, by design): the LIMIT
+	// renders from catalog evidence; the FILL and the token count
+	// stay unset.
+	lim := byTitle["Pin Limit Title"]
+	require.NotNil(t, lim, "the switched session must render: %s", out)
+	assert.Equal(t, "pinprov/pin-model", lim["model"], "the scan's model fold reaches the row end-to-end")
+	assert.Equal(t, float64(2000), lim["context_limit"],
+		"the catalog window renders with NO token evidence (the seam's hard-zero)")
+	assert.NotContains(t, lim, "context_fill", "hard-zero prompt tokens → no fill (unknown usage stays unknown)")
+	assert.NotContains(t, lim, "context_tokens", "the pi unknown-usage encoding omits the count")
+
+	// Switchless row: no model → no catalog lookup → neither field.
+	bare := byTitle["Pin No Model Title"]
+	require.NotNil(t, bare, "the switchless session must render: %s", out)
+	assert.NotContains(t, bare, "model", "no model_change in the file → no model on the row")
+	assert.NotContains(t, bare, "context_limit")
+	assert.NotContains(t, bare, "context_fill")
+
+	// Catalog miss (ModelInfo answers nil): fields unset exactly as
+	// before — the model itself still renders.
+	absent := byTitle["Pin Absent Model Title"]
+	require.NotNil(t, absent)
+	assert.Equal(t, "pinprov/pin-absent", absent["model"])
+	assert.NotContains(t, absent, "context_limit", "model absent from the catalog → no limit")
+	assert.NotContains(t, absent, "context_fill")
+
+	// Zero contextWindow (ContextLimit <= 0): fields unset.
+	zero := byTitle["Pin Zero Window Title"]
+	require.NotNil(t, zero)
+	assert.Equal(t, "pinprov/pin-zero", zero["model"])
+	assert.NotContains(t, zero, "context_limit", "a zero contextWindow is no limit evidence")
+	assert.NotContains(t, zero, "context_fill")
 	_ = srv
 }
 

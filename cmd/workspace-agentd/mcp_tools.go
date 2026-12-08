@@ -1521,10 +1521,25 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 			m.InContext = -1
 		}
 		m.ContextTokens = client.SessionPromptTokens(ctx, s.ID)
-		if s.Model != nil && m.ContextTokens > 0 {
-			if info, err := client.ModelInfo(ctx, s.Model.ProviderID, s.Model.ID); err == nil && info.ContextLimit > 0 {
+		// The context LIMIT is model-catalog evidence, not usage
+		// evidence: it renders whenever the row names a model, even
+		// when usage is unknown — the pi seam hard-zeroes prompt
+		// tokens by design (the unknown encoding), and a limit display
+		// needs no token count. The FILL stays strictly usage-gated:
+		// without token evidence it stays unset so "unknown usage"
+		// stays honest, never a fabricated 0/limit. A ModelInfo
+		// failure or a non-positive ContextLimit leaves both fields
+		// unset exactly as before.
+		if s.Model != nil {
+			// info == nil is the interface's legal "absent from the
+			// catalog" answer (the pi arm returns it on a miss) — the
+			// fields stay unset, same as an error or a non-positive
+			// ContextLimit.
+			if info, err := client.ModelInfo(ctx, s.Model.ProviderID, s.Model.ID); err == nil && info != nil && info.ContextLimit > 0 {
 				m.ContextLimit = info.ContextLimit
-				m.ContextFill = float64(m.ContextTokens) / float64(info.ContextLimit)
+				if m.ContextTokens > 0 {
+					m.ContextFill = float64(m.ContextTokens) / float64(info.ContextLimit)
+				}
 			}
 		}
 		metas = append(metas, m)

@@ -247,13 +247,25 @@ func (c *SeamBridgeClient) SessionDelete(ctx context.Context, sessionID string) 
 	return c.a.DeleteSession(ctx, "", "", sessionID)
 }
 
+// seamSummaryModel is the seam summary row's Model shape (the
+// anonymous struct agent.SessionSummary.Model declares) — an alias so
+// the pi arm can populate it without re-declaring the wire fields.
+type seamSummaryModel = struct {
+	ID         string `json:"id"`
+	ProviderID string `json:"providerID"`
+}
+
 // SessionList is the typed view: file scan + title scan (adapter's
 // ListSessions), recency-ordered, mapped onto the seam's summary
 // shape. Slug is opencode's alias layer — pi has none, and an empty
 // slug degrades title-only alias resolution (honest, never forged).
 // Time carries the persisted file's clock (mtime-or-created), pi's
 // only session clock — the same signal the adapter sorts on —
-// rendered in the seam's epoch-millisecond contract.
+// rendered in the seam's epoch-millisecond contract. Model is the
+// scan's latest model_change fold (the model-scan story): the same
+// zero-attach evidence session_metadata resolves ModelInfo against
+// — a row with no switch in its transcript carries no model, never
+// a forged one.
 func (c *SeamBridgeClient) SessionList(ctx context.Context) ([]agent.SessionSummary, error) {
 	sessions, err := c.a.ListSessions(ctx, "", "")
 	if err != nil {
@@ -263,6 +275,9 @@ func (c *SeamBridgeClient) SessionList(ctx context.Context) ([]agent.SessionSumm
 	for i := range sessions {
 		s := &sessions[i]
 		row := agent.SessionSummary{ID: s.ID, Title: s.Title}
+		if s.Model != nil {
+			row.Model = &seamSummaryModel{ID: s.Model.ID, ProviderID: s.Model.Provider}
+		}
 		if s.Time != nil && !s.Time.StartedAt.IsZero() {
 			// The seam's Time contract is epoch MILLISECONDS (the
 			// opencode V1 fields every consumer reads with

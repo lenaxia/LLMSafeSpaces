@@ -401,6 +401,21 @@ func piFakeRun() int {
 			// surfaces in listings (the rename round-trip's truth).
 			piFakePersistSessionInfo(sid, cmd.Name)
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
+		case "get_available_models":
+			// The catalog knob (the control-child command the seam's
+			// ModelInfo/catalog surfaces resolve against). Env-gated:
+			// unset keeps the pre-existing unknown-command posture so
+			// drift/error paths stay exercisable.
+			if raw := os.Getenv("PI_FAKE_MODELS_JSON"); raw != "" {
+				var v any
+				if json.Unmarshal([]byte(raw), &v) != nil {
+					piFakeRespond(cmd.ID, cmd.Type, nil, false, "PI_FAKE_MODELS_JSON is not JSON")
+					break
+				}
+				piFakeRespond(cmd.ID, cmd.Type, v, true, "")
+			} else {
+				piFakeRespond(cmd.ID, cmd.Type, nil, false, "unknown command "+cmd.Type)
+			}
 		case "switch_session", "clear_queue", "abort", "set_model":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
 		default:

@@ -55,6 +55,14 @@ type fakeAgent struct {
 	slugs        map[string]string // session -> adjective-noun slug (design 0066 alias material)
 	parents      map[string]string // session -> parent session id (subtask lineage, the wire list's parentID)
 
+	// Row-shape knobs for the session_metadata context-decoupling pins:
+	// noModel omits the model object from the wire row entirely (the
+	// no-model row shape); noPromptTokens serves an empty message
+	// page (no completed assistant step — SessionPromptTokens 0, the
+	// pi seam's hard-zero unknown-usage shape).
+	noModel        map[string]bool
+	noPromptTokens map[string]bool
+
 	catalogImage map[string]bool // "prov/model" -> image input
 
 	failCreate    bool
@@ -71,19 +79,21 @@ type fakeAgent struct {
 
 func newFakeAgent() *fakeAgent {
 	return &fakeAgent{
-		nextID:       1,
-		titles:       map[string]string{},
-		renamed:      map[string]string{},
-		sentBodies:   map[string][]map[string]any{},
-		summaries:    map[string]map[string]string{},
-		busySet:      map[string]bool{},
-		msgArrived:   map[string][]map[string]any{},
-		msgDone:      map[string]int{},
-		abortDropped: map[string]bool{},
-		models:       map[string]string{},
-		slugs:        map[string]string{},
-		parents:      map[string]string{},
-		catalogImage: map[string]bool{"p/vision": true, "p/text": false},
+		nextID:         1,
+		titles:         map[string]string{},
+		renamed:        map[string]string{},
+		sentBodies:     map[string][]map[string]any{},
+		summaries:      map[string]map[string]string{},
+		busySet:        map[string]bool{},
+		msgArrived:     map[string][]map[string]any{},
+		msgDone:        map[string]int{},
+		abortDropped:   map[string]bool{},
+		models:         map[string]string{},
+		slugs:          map[string]string{},
+		parents:        map[string]string{},
+		noModel:        map[string]bool{},
+		noPromptTokens: map[string]bool{},
+		catalogImage:   map[string]bool{"p/vision": true, "p/text": false},
 	}
 }
 
@@ -229,12 +239,14 @@ func (f *fakeAgent) handler(t *testing.T) http.HandlerFunc {
 				}
 				row := map[string]any{
 					"id": id, "title": title, "agent": "build", "version": "1.18.15",
-					"model": map[string]any{"id": model, "providerID": prov},
-					"time":  map[string]int64{"created": 1789274402332, "updated": 1789274854576},
+					"time": map[string]int64{"created": 1789274402332, "updated": 1789274854576},
 					"tokens": map[string]any{
 						"input": 100, "output": 50, "reasoning": 10,
 						"cache": map[string]int64{"read": 400, "write": 0},
 					},
+				}
+				if !f.noModel[id] {
+					row["model"] = map[string]any{"id": model, "providerID": prov}
 				}
 				if slug := f.slugs[id]; slug != "" {
 					row["slug"] = slug
@@ -278,6 +290,12 @@ func (f *fakeAgent) handler(t *testing.T) http.HandlerFunc {
 				"declared":{"id":"declared","limit":{"context":3000},"capabilities":{"attachment":true,"input":{"image":false}}}
 			}}]}`))
 		case r.Method == http.MethodGet && strings.Contains(path, "/message"):
+			// The unknown-usage row shape: no completed assistant step
+			// in the page — SessionPromptTokens answers 0.
+			if f.noPromptTokens[sessionIDFromPath(path, "/message")] {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
 			_, _ = w.Write([]byte(`[{"info":{"role":"assistant","tokens":{"input":84,"cache":{"read":916,"write":0}}}}]`))
 		case r.Method == http.MethodGet && strings.HasPrefix(path, "/session/"):
 			// By-ID get (the SessionExists probe): unknown IDs return
@@ -1066,6 +1084,62 @@ func TestMCPSessionMetadata_AllSessions(t *testing.T) {
 	assert.NotEmpty(t, one["age"])
 	assert.NotEmpty(t, one["created_at"])
 	assert.Equal(t, false, byID[s2]["busy"])
+}
+
+// TestMCPSessionMetadata_ContextLimitDecoupledFromTokens pins the
+// tsk-handsome-teapot-supports decoupling: context_limit is
+// model-catalog EVIDENCE, not usage evidence — it renders whenever
+// the row carries a Model, with or without token counts — while
+// context_fill stays strictly usage-gated (unknown usage renders
+// nothing, never a fabricated 0/limit). Three row shapes:
+// model+tokens (both fields), model+zero-tokens (limit only — the
+// pi seam's hard-zero shape), no-model (neither).
+func TestMCPSessionMetadata_ContextLimitDecoupledFromTokens(t *testing.T) {
+	f := newFakeAgent()
+	withTokens := f.newSession("model-and-tokens")
+	zeroTokens := f.newSession("model-zero-tokens")
+	noModel := f.newSession("no-model-row")
+	f.noPromptTokens[zeroTokens] = true
+	f.noModel[noModel] = true
+	withAgentServer(t, f.handler(t))
+	t.Setenv("WORKSPACE_ID", "ws-meta")
+
+	out, err := mcpSessionMetadata(context.Background(), mcpTestPassword, "", "", true, false)
+	require.NoError(t, err)
+	var res map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	byID := map[string]map[string]any{}
+	for _, s := range res["sessions"].([]any) {
+		m := s.(map[string]any)
+		byID[m["session_id"].(string)] = m
+	}
+	require.Contains(t, byID, withTokens)
+	require.Contains(t, byID, zeroTokens)
+	require.Contains(t, byID, noModel)
+
+	// Row with Model + tokens: both render (the opencode regression
+	// shape — unchanged behavior).
+	both := byID[withTokens]
+	assert.Equal(t, float64(1000), both["context_tokens"], "message-page token evidence")
+	assert.Equal(t, float64(2000), both["context_limit"], "p/text catalog limit")
+	assert.InDelta(t, 0.5, both["context_fill"], 0.0001, "1000/2000")
+
+	// Row with Model + zero tokens: the LIMIT renders without usage
+	// evidence; the FILL (and the zeroed token count) stay unset.
+	limitOnly := byID[zeroTokens]
+	assert.Equal(t, float64(2000), limitOnly["context_limit"],
+		"the limit is catalog evidence — it must not need token evidence")
+	assert.NotContains(t, limitOnly, "context_fill",
+		"no token evidence → no fill (unknown usage stays unknown)")
+	assert.NotContains(t, limitOnly, "context_tokens",
+		"zero tokens omit the field (omitempty), never render 0")
+	assert.Equal(t, "p/text", limitOnly["model"])
+
+	// Row without Model: neither field renders — no catalog lookup.
+	neither := byID[noModel]
+	assert.NotContains(t, neither, "model", "the wire row carried no model")
+	assert.NotContains(t, neither, "context_limit", "no model → no catalog lookup → no limit")
+	assert.NotContains(t, neither, "context_fill", "no model → no fill")
 }
 
 func TestMCPSessionMetadata_SingleSession(t *testing.T) {
