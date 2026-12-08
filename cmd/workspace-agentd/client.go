@@ -60,12 +60,35 @@ func (c *OpenCodeClient) doRequest(ctx context.Context, path string) (*http.Resp
 }
 
 // ResumeTurn re-prompts a session whose turn was interrupted by a
-// roll-classified infrastructure loss (#1732): POST /session/:id/message
-// with a plain text part — the same user-message wire shape the adapter
-// uses (admit-and-schedule on the harness side). The fixed audit text
+// roll-classified infrastructure loss (#1732): the fixed audit text
 // (TurnResumeText) makes every auto-resume identifiable in the
-// transcript.
-func (c *OpenCodeClient) ResumeTurn(ctx context.Context, sessionID, text string) error {
+// transcript. Admit-and-schedule on both arms — the prompt is FIRED,
+// never awaited (a waiting resume could be the busy turn's own
+// client).
+//
+// Dual-stack (the 2.4.5 port, #2238 consumer 3/4), dispatched on the
+// CONSTRUCTION-time generation pin — never a per-call probe:
+//
+//   - V1 (the zero value): POST /session/:id/message with a plain text
+//     part — the same user-message wire shape the adapter uses,
+//     byte-identical to the pre-port wire. resumeID is IGNORED: V1's
+//     message POST has no id field; the supervisor's in-memory budget
+//     is the only re-drive bound.
+//   - 2.x: POST /api/session/:id/prompt (the dialect's prompt route)
+//     with the FLAT body {text, delivery: "queue"} — queue delivery is
+//     the queue-at-boundary replacement (spike §9.3: a prompt fired
+//     while a turn runs lands queued, the V1 admit-and-schedule
+//     semantics) — plus the id: resumeID when non-empty. The 2.x inbox
+//     is IDEMPOTENT by id (msg_-prefixed, spike §8): a re-drive of the
+//     same interrupted turn (SSE replay after reconnect, a supervisor
+//     restart re-observing the turn-end) re-POSTs the same id and the
+//     server dedupes — the resume survives restarts natively, one
+//     resume per interrupted turn regardless of how many times the
+//     classification re-fires.
+func (c *OpenCodeClient) ResumeTurn(ctx context.Context, sessionID, resumeID, text string) error {
+	if c.v2Server {
+		return c.resumeTurnV2(ctx, sessionID, resumeID, text)
+	}
 	body, err := json.Marshal(map[string]any{
 		"parts": []map[string]string{{"type": "text", "text": text}},
 	})
@@ -95,6 +118,48 @@ func (c *OpenCodeClient) ResumeTurn(ctx context.Context, sessionID, text string)
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("POST /session/%s/message returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// resumeTurnV2 is ResumeTurn's 2.x arm: the inbox prompt with queue
+// delivery and (when known) the idempotent resume id. Fire-and-forget
+// like the V1 arm — the 200 response's inbox item is drained, never
+// awaited (the turn runs asynchronously; V1's synchronous message POST
+// is the seam's Send contract, not this one's). The #2045 admission
+// classification rides the same transport-error path as V1: the
+// wedge's wire signature (await-headers timeout) is arm-independent.
+func (c *OpenCodeClient) resumeTurnV2(ctx context.Context, sessionID, resumeID, text string) error {
+	body := map[string]any{
+		"text":     text,
+		"delivery": "queue",
+	}
+	if resumeID != "" {
+		body["id"] = resumeID
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	url := getAgentAddr() + (&opencode.DialectV2{}).SessionPromptPath(sessionID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		if classified := classifyAdmission(sessionID, err); classified != nil {
+			return classified
+		}
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("POST /api/session/%s/prompt returned %d: %s", sessionID, resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
@@ -148,7 +213,16 @@ func decodeStrict(r io.Reader, v any) error {
 	return nil
 }
 
+// IsHealthy probes the harness's own health route. Dual-stack (the
+// 2.4.5 port, #2238): a 2.x-pinned client asks GET /api/info — 2.x has
+// no /global/health (the V1 route answers the web-app HTML shell
+// there, spike §1); the info route answering 200-JSON with a version
+// string IS the health verdict. The V1 arm below is byte-identical to
+// the pre-port wire (LEG 3).
 func (c *OpenCodeClient) IsHealthy(ctx context.Context) (bool, string, error) {
+	if c.v2Server {
+		return c.isHealthyV2(ctx)
+	}
 	resp, err := c.doRequest(ctx, "/global/health")
 	if err != nil {
 		return false, "", err
@@ -164,7 +238,42 @@ func (c *OpenCodeClient) IsHealthy(ctx context.Context) (bool, string, error) {
 	return result.Healthy, result.Version, nil
 }
 
+// isHealthyV2 is IsHealthy's 2.x arm: GET /api/info (the
+// capabilities.go /api/info discipline, agentd-local twin). The Server
+// Info document is decoded strict: a 200 HTML shell (the dead-route
+// trap) or a truncated body is a LOUD error, never a healthy verdict —
+// the healthz watchdog restarts on error, exactly as it did on V1
+// decode failures.
+func (c *OpenCodeClient) isHealthyV2(ctx context.Context) (bool, string, error) {
+	resp, err := c.doRequest(ctx, (&opencode.DialectV2{}).InfoPath())
+	if err != nil {
+		return false, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return false, "", fmt.Errorf("GET /api/info returned %d: %s", resp.StatusCode, string(body))
+	}
+	var info struct {
+		Version string `json:"version"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 8*1024), &info); err != nil {
+		return false, "", fmt.Errorf("GET /api/info: decode: %w", err)
+	}
+	// The route answering a decodable ServerInfo with a version string
+	// is the 2.x health verdict (2.x has no /global/health).
+	return info.Version != "", info.Version, nil
+}
+
+// ConnectedProviders returns the harness's CONNECTED provider IDs —
+// the statusz readiness input (ready = healthy && len(connected) > 0).
+// Dual-stack: a 2.x-pinned client reads GET /api/provider (the
+// providers whose package is loaded — spike §6), the V1 arm GET
+// /provider stays byte-identical.
 func (c *OpenCodeClient) ConnectedProviders(ctx context.Context) ([]string, error) {
+	if c.v2Server {
+		return c.connectedProvidersV2(ctx)
+	}
 	resp, err := c.doRequest(ctx, "/provider")
 	if err != nil {
 		return nil, err
@@ -179,7 +288,46 @@ func (c *OpenCodeClient) ConnectedProviders(ctx context.Context) ([]string, erro
 	return result.Connected, nil
 }
 
+// connectedProvidersV2 is ConnectedProviders' 2.x arm: the {data}
+// envelope of provider records (id per row). A non-2xx or undecodable
+// body is an error — never a decodable-empty catalog (the #1848
+// sessions_ok discipline: a swallowed HTML shell would render every
+// pod NOT-ready).
+func (c *OpenCodeClient) connectedProvidersV2(ctx context.Context) ([]string, error) {
+	resp, err := c.doRequest(ctx, (&opencode.DialectV2{}).ProviderListPath())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("GET /api/provider returned %d: %s", resp.StatusCode, string(body))
+	}
+	var doc struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 256*1024), &doc); err != nil {
+		return nil, fmt.Errorf("GET /api/provider: decode: %w", err)
+	}
+	ids := make([]string, 0, len(doc.Data))
+	for _, p := range doc.Data {
+		ids = append(ids, p.ID)
+	}
+	return ids, nil
+}
+
+// ConfiguredProviderCount returns how many providers the harness is
+// CONFIGURED with (statusz's providers_configured display value).
+// Dual-stack: a 2.x-pinned client counts the distinct providerIDs of
+// the /api/model catalog (the /config/providers replacement, spike §6
+// — the seam's ModelCapabilities precedent); the V1 arm stays
+// byte-identical.
 func (c *OpenCodeClient) ConfiguredProviderCount(ctx context.Context) (int, error) {
+	if c.v2Server {
+		return c.configuredProviderCountV2(ctx)
+	}
 	resp, err := c.doRequest(ctx, "/config/providers")
 	if err != nil {
 		return 0, err
@@ -194,9 +342,32 @@ func (c *OpenCodeClient) ConfiguredProviderCount(ctx context.Context) (int, erro
 	return len(result.Providers), nil
 }
 
+// configuredProviderCountV2 is ConfiguredProviderCount's 2.x arm: the
+// distinct providerIDs in the model catalog. Failures error loudly —
+// same discipline as the V1 arm.
+func (c *OpenCodeClient) configuredProviderCountV2(ctx context.Context) (int, error) {
+	rows, err := c.fetchModelCatalogV2(ctx)
+	if err != nil {
+		return 0, err
+	}
+	distinct := make(map[string]struct{}, len(rows))
+	for _, m := range rows {
+		distinct[m.ProviderID] = struct{}{}
+	}
+	return len(distinct), nil
+}
+
 // ModelContextLimit queries /config/providers for the context window limit of a given model.
 // Returns 0 if the model or limit cannot be found.
+// ModelContextLimit resolves a model's context window (statusz
+// ContextUsed's TotalTokens — a display value). Dual-stack: a
+// 2.x-pinned client reads the /api/model catalog (entries carry
+// limit.context, spike §6 — the /config/providers replacement); the
+// V1 arm stays byte-identical. Fail-open 0 by contract on both arms.
 func (c *OpenCodeClient) ModelContextLimit(ctx context.Context, modelID, providerID string) int64 {
+	if c.v2Server {
+		return c.modelContextLimitV2(ctx, modelID, providerID)
+	}
 	resp, err := c.doRequest(ctx, "/config/providers")
 	if err != nil {
 		return 0
@@ -269,7 +440,7 @@ func (c *OpenCodeClient) GetSessionStatuses(ctx context.Context) (map[string]str
 }
 
 // GetSessionActiveMap calls GET /api/session/active — the 2.x busy
-// truth (spike §3: presence-only {data: {sesID: {type: "running"}};
+// truth (spike §3: presence-only {data: {sesID: {type: "running"}}};
 // ABSENCE = idle) — and renders it in the live-turn registry's shape
 // (session ID → status word): presence is a live turn, mapped onto
 // "busy" — the lane-6 table's (session_status_vocab.go) live-turn
@@ -285,7 +456,7 @@ func (c *OpenCodeClient) GetSessionActiveMap(ctx context.Context) (map[string]st
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("GET /api/session/active returned %d: %s", resp.StatusCode, string(body))
@@ -307,7 +478,16 @@ func (c *OpenCodeClient) GetSessionActiveMap(ctx context.Context) (map[string]st
 	return result, nil
 }
 
+// ListSessions lists the harness sessions for statusz's session rows
+// (#1848: only a successful list marks the cache authoritative —
+// sessions_ok). Dual-stack: a 2.x-pinned client reads GET /api/session
+// (the {data, cursor} envelope, first page — 50 rows, the
+// sessionListV2 seam precedent); the V1 arm GET /session stays
+// byte-identical.
 func (c *OpenCodeClient) ListSessions(ctx context.Context) ([]agentd.SessionInfo, error) {
+	if c.v2Server {
+		return c.listSessionsV2(ctx)
+	}
 	resp, err := c.doRequest(ctx, "/session")
 	if err != nil {
 		return nil, err
@@ -366,6 +546,9 @@ func (c *OpenCodeClient) ListSessions(ctx context.Context) ([]agentd.SessionInfo
 }
 
 func (c *OpenCodeClient) fetchSessionTitle(ctx context.Context, sessionID string) string {
+	if c.v2Server {
+		return c.fetchSessionTitleV2(ctx, sessionID)
+	}
 	resp, err := c.doRequest(ctx, "/session/"+sessionID)
 	if err != nil {
 		return ""
@@ -381,6 +564,163 @@ func (c *OpenCodeClient) fetchSessionTitle(ctx context.Context, sessionID string
 		log.Debug("fetchSessionTitle: decode failed", zap.Error(err), zap.String("sessionID", sessionID))
 	}
 	return s.Title
+}
+
+// --- #2238: the statusz compose legs' 2.x arms ----------------------------
+//
+// Every arm renders the SAME agentd-facing shape its V1 twin renders
+// (the statusz parity pin): the session list, the provider surfaces,
+// and the model context window differ only in route + envelope on the
+// wire, never in what statusz sees.
+
+// fetchSessionTitleV2 is fetchSessionTitle's 2.x arm: GET
+// /api/session/{id} behind the {data} envelope. Same best-effort
+// contract, same strict decode.
+func (c *OpenCodeClient) fetchSessionTitleV2(ctx context.Context, sessionID string) string {
+	resp, err := c.doRequest(ctx, (&opencode.DialectV2{}).SessionGetPath(sessionID))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var doc struct {
+		Data struct {
+			Title string `json:"title"`
+		} `json:"data"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 64*1024), &doc); err != nil {
+		log.Debug("fetchSessionTitleV2: decode failed", zap.Error(err), zap.String("sessionID", sessionID))
+	}
+	return doc.Data.Title
+}
+
+// ocSessionRowV2 is one GET /api/session row (the Session.Info subset
+// statusz renders — same fields V1's list carried: id, title, tokens,
+// model.id).
+type ocSessionRowV2 struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Tokens *struct {
+		Input     int64 `json:"input"`
+		Output    int64 `json:"output"`
+		Reasoning int64 `json:"reasoning"`
+		Cache     struct {
+			Read  int64 `json:"read"`
+			Write int64 `json:"write"`
+		} `json:"cache"`
+	} `json:"tokens"`
+	Model *struct {
+		ID string `json:"id"`
+	} `json:"model"`
+}
+
+// listSessionsV2 is ListSessions' 2.x arm: the FIRST page of GET
+// /api/session (50 rows — the sessionListV2 seam precedent; V1
+// silently capped at 100) rendered as agentd.SessionInfo, Status
+// defaulting "idle" exactly as V1's list does (the tracker's SSE marks
+// and the registry floor own the busy vocabulary). The #1848 r1
+// discipline holds: a non-2xx is an ERROR, never a decodable empty
+// list.
+func (c *OpenCodeClient) listSessionsV2(ctx context.Context) ([]agentd.SessionInfo, error) {
+	resp, err := c.doRequest(ctx, (&opencode.DialectV2{}).SessionListPath())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("GET /api/session: status %d", resp.StatusCode)
+	}
+	var page struct {
+		Data []ocSessionRowV2 `json:"data"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 4<<20), &page); err != nil {
+		return nil, fmt.Errorf("GET /api/session: decode: %w", err)
+	}
+	result := make([]agentd.SessionInfo, len(page.Data))
+	for i, s := range page.Data {
+		info := agentd.SessionInfo{ID: s.ID, Title: s.Title, Status: "idle"}
+		if s.Tokens != nil {
+			info.Tokens = &agentd.SessionTokens{
+				Input:      s.Tokens.Input,
+				Output:     s.Tokens.Output,
+				Reasoning:  s.Tokens.Reasoning,
+				CacheRead:  s.Tokens.Cache.Read,
+				CacheWrite: s.Tokens.Cache.Write,
+			}
+		}
+		if s.Model != nil {
+			info.Model = s.Model.ID
+		}
+		if info.Title == "" {
+			if title := c.fetchSessionTitleV2(ctx, s.ID); title != "" {
+				info.Title = title
+			}
+		}
+		result[i] = info
+	}
+	return result, nil
+}
+
+// ocModelCatalogRowV2 is one GET /api/model row (the subset the
+// compose legs read: modelID, providerID, limit.context).
+type ocModelCatalogRowV2 struct {
+	ModelID    string `json:"modelID"`
+	ProviderID string `json:"providerID"`
+	Limit      struct {
+		Context int64 `json:"context"`
+	} `json:"limit"`
+}
+
+// fetchModelCatalogV2 reads GET /api/model once (the 2.x replacement
+// for both /config/providers legs: the configured count and the
+// per-model context window). Shared by configuredProviderCountV2 and
+// modelContextLimitV2.
+func (c *OpenCodeClient) fetchModelCatalogV2(ctx context.Context) ([]ocModelCatalogRowV2, error) {
+	resp, err := c.doRequest(ctx, (&opencode.DialectV2{}).ModelCatalogPath())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("GET /api/model returned %d: %s", resp.StatusCode, string(body))
+	}
+	var doc struct {
+		Data []ocModelCatalogRowV2 `json:"data"`
+	}
+	// 4 MB cap — the same bound the seam's provider-catalog read uses
+	// order-of-magnitude (the catalog is the /config/providers
+	// replacement; a real catalog is well under this).
+	if err := decodeStrict(io.LimitReader(resp.Body, 4<<20), &doc); err != nil {
+		return nil, fmt.Errorf("GET /api/model: decode: %w", err)
+	}
+	return doc.Data, nil
+}
+
+// modelContextLimitV2 is ModelContextLimit's 2.x arm: the catalog row
+// matching modelID (providerID filters when given, same convention as
+// the V1 arm) carries limit.context. Fail-open 0 by contract — but
+// loud on decode failure, never a silent swallow.
+func (c *OpenCodeClient) modelContextLimitV2(ctx context.Context, modelID, providerID string) int64 {
+	if modelID == "" {
+		return 0
+	}
+	rows, err := c.fetchModelCatalogV2(ctx)
+	if err != nil {
+		log.Debug("modelContextLimitV2: catalog read failed", zap.Error(err), zap.String("modelID", modelID))
+		return 0
+	}
+	for _, m := range rows {
+		if m.ModelID != modelID {
+			continue
+		}
+		if providerID != "" && m.ProviderID != providerID {
+			continue
+		}
+		if m.Limit.Context > 0 {
+			return m.Limit.Context
+		}
+	}
+	return 0
 }
 
 // fetchSessionPromptTokens recovers the most recent assistant prompt-token

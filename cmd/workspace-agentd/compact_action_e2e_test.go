@@ -465,18 +465,30 @@ func TestCompactSession_V2Generation_ExplicitModelSetsSessionModelFirst(t *testi
 // lands the compact; the seam's V2 turn-await then reads the terminal
 // page and the detached goroutine EXITS (no poll loop outliving the
 // test).
+//
+// The busy registry is pinned through the seam METHOD's contract (a
+// table-live status word — the classification domain of the lane-6
+// table the consumer MUST follow, v2SeamWithRegistry below): the 2.x
+// presence word ("running", served by the fake for the busy arm's own
+// legs) reaches this consumer's table through the busy-vocabulary
+// leg's §9.4 bridge — the compact gate is that leg's NAMED consumer,
+// and its word's table row is that leg's deliverable. This consumer's
+// law is pinned here regardless: whatever word the seam's registry
+// carries, the branch follows the ONE table — never a surface-local
+// literal (the D9 ruling).
 func TestCompactSession_V2Generation_BusySchedules(t *testing.T) {
 	f := newFakeAgent245()
 	s1 := "ses_v2busy"
 	f.addSession(s1)
 	f.busySet[s1] = true
 	withAgentServer(t, f.handler(t))
+	seam := v2SeamWithRegistry{Client: pinnedV2Seam(), registry: map[string]string{s1: "busy"}}
 
 	start := time.Now()
-	status, err := compactSession(context.Background(), pinnedV2Seam(), s1, "")
+	status, err := compactSession(context.Background(), seam, s1, "")
 	require.NoError(t, err)
 	require.Less(t, time.Since(start), time.Second, "a busy 2.x target schedules — the caller must not block")
-	require.Equal(t, "scheduled", status)
+	require.Equal(t, "scheduled", status, "a registry word the lane-6 table calls live schedules the detached fire")
 
 	require.Eventually(t, func() bool { return f.compactCount(s1) >= 1 },
 		5*time.Second, 50*time.Millisecond, "the detached 2.x compaction must fire")
@@ -485,6 +497,29 @@ func TestCompactSession_V2Generation_BusySchedules(t *testing.T) {
 		defer f.mu.Unlock()
 		return f.msgGets[s1] >= 1
 	}, 5*time.Second, 50*time.Millisecond, "the seam's V2 turn-await must read the terminal page (the detached goroutine exits)")
-	_, compacts, _ := f.state()
+	models, compacts, _ := f.state()
+	require.Empty(t, models, "the busy branch's default model passes the empty pair — no model-route write")
 	require.Equal(t, "{}", strings.TrimSpace(strings.Join(compacts, ",")), "the 2.x compact body is {}")
+}
+
+// v2SeamWithRegistry is the pinned 2.x seam client with the busy
+// registry pinned to a table-live status word — the seam METHOD's
+// contract level (id → status word, the lane-6 table's classification
+// domain), decoupled from the busy arm's in-flight 2.x wire word. See
+// TestCompactSession_V2Generation_BusySchedules's doc for the leg
+// boundary: the 2.x presence word's table bridge is the
+// busy-vocabulary leg's §9.4 deliverable; the compact consumer's law —
+// the branch follows the ONE table, whatever word the registry carries
+// — is what this wrapper lets this file pin generation-stably. The
+// embedded client carries every other verb (the compact route's V2 arm
+// included), so the detached fire below is the real 2.x arm end to end.
+type v2SeamWithRegistry struct {
+	*opencode.Client
+	registry map[string]string
+}
+
+// GetSessionStatuses answers the pinned registry — the seam method's
+// contract, one table-live word.
+func (w v2SeamWithRegistry) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
+	return w.registry, nil
 }
