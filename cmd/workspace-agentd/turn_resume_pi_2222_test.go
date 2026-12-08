@@ -418,9 +418,9 @@ func (s *piTurnResumeStub) handler() http.HandlerFunc {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(fmt.Sprintf(
+			_, _ = fmt.Fprintf(w,
 				`{"sessions":[{"id":%q,"name":"stub.jsonl","modifiedAt":%q,"sizeBytes":1024}]}`,
-				s.sessionID, time.Now().UTC().Format(time.RFC3339Nano))))
+				s.sessionID, time.Now().UTC().Format(time.RFC3339Nano))
 		case strings.HasSuffix(path, "/file") && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = w.Write([]byte(s.fileBody))
@@ -448,9 +448,9 @@ func (s *piTurnResumeStub) handler() http.HandlerFunc {
 				cmd = probe.Type
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(fmt.Sprintf(
+			_, _ = fmt.Fprintf(w,
 				`{"type":"response","id":"stub","command":%q,"success":true,"data":{"disposition":"started","entries":[],"leafId":null}}`,
-				cmd)))
+				cmd)
 		default:
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		}

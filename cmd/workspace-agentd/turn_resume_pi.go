@@ -164,8 +164,6 @@ type piTurnResumeSession struct {
 	// escalation's scan-cadence shape: attempts, successful or not,
 	// are bounded by the SAME cap).
 	promptFailures []time.Time
-	// gaveUp marks the hourly give-up (lifted by the ledger prune).
-	gaveUp bool
 }
 
 // piTurnTailMemo is the mtime gate's memory: the last classification
