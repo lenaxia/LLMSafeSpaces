@@ -214,6 +214,16 @@ func cmdGetAvailableModels() map[string]any {
 	return map[string]any{"type": "get_available_models"}
 }
 
+// cmdCompact is pi's MANUAL compaction trigger (rpc-commands.md
+// #compact, pinned v1.8.0 (verified identical on v1.5.2)): the response envelope arrives after the
+// summarization completes (synchronous), the session's CURRENT model
+// does the summarizing (no model field exists), and any running turn
+// is ABORTED first — pi's own AgentSession.compact: "Manual
+// compaction never retries or continues the interrupted agent turn."
+// customInstructions is not carried from this seam (the seam's
+// compaction contract passes none; pi's default instructions apply).
+func cmdCompact() map[string]any { return map[string]any{"type": "compact"} }
+
 // piImage is pi's ImageContent (message-types.md) — the Send attachment
 // path's wire shape.
 type piImage struct {

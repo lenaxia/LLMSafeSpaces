@@ -122,7 +122,7 @@ type SeamClient interface {
 
 	// SessionCompactionCapable reports whether the arm has a compaction
 	// verb AT ALL. The compact tool asks BEFORE its busy branch: a busy
-	// session on an incapable arm (pi) must refuse at call time — the
+	// session on an incapable arm must refuse at call time — the
 	// detached run-at-boundary fire cannot surface the typed verdict
 	// after "scheduled" already answered, and the 2026-12-07
 	// claret-persimmon finding showed exactly that lie (the tool
@@ -240,12 +240,13 @@ type SessionSummary struct {
 	// Slug is the harness-native adjective-noun name (opencode emits
 	// one per session). Design 0066 treats it as ALIAS-layer material
 	// — never an id; it resolves requests, never persists.
-	Slug  string `json:"slug"`
-	Model *struct {
-		ID         string `json:"id"`
-		ProviderID string `json:"providerID"`
-	} `json:"model"`
-	Time struct {
+	Slug string `json:"slug"`
+	// Model is the session's current model selection. Arms that can
+	// resolve it without a live child (opencode's session rows, the
+	// pi arm's transcript fold) set it; arms with no cheap truthful
+	// read leave it nil (unknown, never guessed).
+	Model *SessionModelRef `json:"model"`
+	Time  struct {
 		Created int64 `json:"created"`
 		Updated int64 `json:"updated"`
 	} `json:"time"`
@@ -263,6 +264,15 @@ type SessionSummary struct {
 		Deletions int64 `json:"deletions"`
 		Files     int64 `json:"files"`
 	} `json:"summary"`
+}
+
+// SessionModelRef is the model selection a SessionSummary row carries.
+// The wire shape is opencode's V1 session-row model object (id /
+// providerID), decoded verbatim by the opencode arm and constructed by
+// arms whose rows derive it from their own truth.
+type SessionModelRef struct {
+	ID         string `json:"id"`
+	ProviderID string `json:"providerID"`
 }
 
 // ImageAttachment is one image bound for a message. Data is the raw

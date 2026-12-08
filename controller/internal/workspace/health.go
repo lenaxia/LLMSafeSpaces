@@ -548,7 +548,25 @@ func (r *WorkspaceReconciler) enrichAgentStatus(ctx context.Context, ws *v1.Work
 		return
 	}
 
-	if !status.Ready || len(status.Connected) == 0 {
+	// #2219: pi dials providers PER-TURN — the deep-status
+	// provider-connected gate is an opencode-leg semantic (opencode
+	// connects at boot and reports the live set). A pi pod with no
+	// observed providers yet is READY, not degraded: the empty list
+	// flipped AgentHealthy=False on every healthy pi pod ("no
+	// providers connected (configured=0, connected=[])") — the
+	// HealthBanner's regular false alarm.
+	piPod := status.AgentType == "pi"
+	if !status.Ready || (!piPod && len(status.Connected) == 0) {
+		if piPod {
+			// Ready=false on a pi pod is the poll's verdict (the
+			// supervisor is unreachable) — degrade WITHOUT the
+			// provider wording.
+			r.setCondition(ws, v1.WorkspaceConditionAgentHealthy, "False",
+				v1.ReasonAgentDegraded, appendAgentWarnings("pi supervisor not ready", status.Warnings))
+			r.setCondition(ws, v1.WorkspaceConditionProviderReady, "False",
+				v1.ReasonProvidersNotConnected, "pi providers dial per-turn (no boot-time connection)")
+			return
+		}
 		r.setCondition(ws, v1.WorkspaceConditionAgentHealthy, "False",
 			v1.ReasonAgentDegraded, appendAgentWarnings(
 				fmt.Sprintf("no providers connected (configured=%d, connected=%v)",

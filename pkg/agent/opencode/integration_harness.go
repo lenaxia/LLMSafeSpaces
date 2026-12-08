@@ -98,6 +98,54 @@ type opencodeServer struct {
 	t       *testing.T
 }
 
+// waitForPortFree blocks until 127.0.0.1:port binds cleanly (nothing
+// listening) or fails the test — the wedge-retry's inter-boot guard
+// (the killed child releases the port on death; this closes the
+// microseconds-to-seconds window before the reboot's bind).
+func waitForPortFree(t *testing.T, port int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	var lc net.ListenConfig // noctx: the config form, the port-claim precedent above
+	for time.Now().Before(deadline) {
+		l, err := lc.Listen(context.Background(), "tcp", addr)
+		if err == nil {
+			_ = l.Close()
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("port %d never freed after the wedged child was killed", port)
+}
+
+// wedgeRetryCreate is the third live-debugged hang class's harness
+// guard (2026-12-08, after setsid 2026-09-13 and stderr-to-file
+// #1469 r2): the pinned binary sometimes boots, serves /global/health
+// green, then wedges POST /session — the create never completes and
+// the server logs NOTHING past the config-load phase (run 48029396227
+// et al; ~half of CI runs on the 1.18.35 pin; never reproduced
+// locally). The wedge is inside the third-party binary, not the
+// platform surface under test, so the harness retries: reboot() once,
+// re-attempt. This is flake hardening, NEVER error masking — only the
+// BOOT is retried, the caller's attempt closure runs in full against
+// the fresh server, and a second failure is fatal with the
+// deterministic-breakage message (a real API error fails identically
+// on both boots and the retry surfaces it verbatim).
+func wedgeRetryCreate(t *testing.T, attempt func() (string, error), reboot func()) (string, error) {
+	t.Helper()
+	sessionID, err := attempt()
+	if err == nil {
+		return sessionID, nil
+	}
+	t.Logf("[wedge-retry] session create failed against a healthy boot (%v) — killing the child and rebooting once: the pinned binary's third hang class (POST /session wedges, no server log activity past config load)", err)
+	reboot()
+	sessionID, err = attempt()
+	if err != nil {
+		return "", fmt.Errorf("session create failed on the fresh boot too — deterministic breakage (the ORIGINAL failure is logged above; this is the retry's). Not the boot-wedge flake this retry exists for: %w", err)
+	}
+	return sessionID, nil
+}
+
 func startOpencodeServer(t *testing.T, port int) *opencodeServer {
 	t.Helper()
 	return startOpencodeServerWithConfig(t, port, legacyIntegrationConfig)

@@ -1,5 +1,5 @@
 {
-  "piVersion": "1.5.2",
+  "piVersion": "1.8.0",
   "capturedAt": "2026-11-13",
   "provenance": "Live capture from the pinned binary in RPC mode (pi --mode rpc, session dir on disk) against a fixture OpenAI endpoint; session file is the real persisted artifact. Capture harness + redaction rules: REFRESH.md (this directory).",
   "notes": [
@@ -10,6 +10,7 @@
   "commands": [
     { "name": "abort", "fields": ["type"] },
     { "name": "clear_queue", "fields": ["type"] },
+    { "name": "compact", "fields": ["type"], "optionalFields": ["customInstructions"] },
     { "name": "follow_up", "fields": ["type", "message"] },
     { "name": "get_available_models", "fields": ["type"] },
     { "name": "get_entries", "fields": ["type"], "optionalFields": ["since"] },
@@ -22,6 +23,7 @@
   ],
   "responses": [
     { "command": "clear_queue", "recorded": false, "dataFields": ["steering", "followUp"] },
+    { "command": "compact", "recorded": false, "dataFields": ["summary", "firstKeptEntryId", "tokensBefore", "estimatedTokensAfter"], "optionalDataFields": ["usage", "details"] },
     { "command": "get_available_models", "recorded": true, "dataFields": ["models"] },
     { "command": "get_entries", "recorded": false, "dataFields": ["entries", "leafId"] },
     { "command": "get_session_stats", "recorded": true, "dataFields": ["sessionId", "sessionFile", "userMessages", "assistantMessages", "toolCalls", "toolResults", "totalMessages", "tokens", "cost", "contextUsage"] },

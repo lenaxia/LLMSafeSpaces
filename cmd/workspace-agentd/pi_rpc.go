@@ -129,8 +129,29 @@ type piSpawnConfig struct {
 	// Env carries extra env pairs appended after the process env
 	// (PI_CODING_AGENT_DIR is always set from AgentDir).
 	Env []string
+	// envProvider, when set, receives the child's assembled parent env
+	// (process env + PI_CODING_AGENT_DIR + Env, password-filtered) at
+	// EVERY child build and returns the effective spawn-env pairs to
+	// append — the #2245 env-class twin of beforeSpawn: the supervisor
+	// resolves parent-wins key conflicts (spawn_env_consumer.go's
+	// parentPlusDelta parity), derives the spawned revision from the
+	// delta that ACTUALLY lands (I4 — never the served claim), and
+	// reads through a closure so a policy's by-value cfg copy never
+	// serves a stale credential set. Pairs carrying the bridge
+	// password are dropped at this boundary (the os.Environ filter's
+	// rule: a pi child has no HTTP surface and must never see the
+	// workspace credential).
+	envProvider func(parent []string) []string
 	// Dir is the child's working directory ("" = inherit).
 	Dir string
+	// beforeSpawn, when set, runs before EVERY child build in the
+	// supervisedPiChild loop (each generation: first attach, crash
+	// respawn, watchdog restart) — the pi translation of opencode's
+	// preSpawn hook point. #2226: the file-class credential pull rides
+	// here so ~/.ssh and ~/.git-credentials land before any child (and
+	// the tools it invokes) can consume them. Bounded I/O — the loop
+	// runs it outside its mutex (the preSpawn lock discipline).
+	beforeSpawn func()
 }
 
 // piChild manages ONE pi --mode rpc process: the pipes, the id/response
@@ -221,6 +242,21 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	}
 	env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
 	cmd.Env = append(env, cfg.Env...)
+	// #2245: the live spawn-env delta composes onto the assembled
+	// parent block — the provider resolves parent-wins conflicts
+	// (spawn_env_consumer.go's parentPlusDelta parity: platform vars
+	// must not be overridable by user secrets) and records the derived
+	// spawned revision over what actually lands (I4). The bridge
+	// password never rides either way (a pi child has no HTTP surface
+	// and must never see the workspace credential).
+	if cfg.envProvider != nil {
+		for _, kv := range cfg.envProvider(cmd.Env) {
+			if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {
+				continue
+			}
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	if cfg.Dir != "" {
 		cmd.Dir = cfg.Dir
 	}

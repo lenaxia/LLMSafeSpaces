@@ -34,10 +34,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
@@ -197,11 +199,18 @@ func int64Ptr(i int64) *int64 { return &i }
 // piStatuszResponse renders the pi-harness statusz body — the same
 // StatuszResponse shape the opencode path emits, sourced from the
 // snapshot. Honest values only: pi has no provider-connectivity HTTP
-// surface (models.json IS the config), so Connected stays empty and
-// Configured carries the snapshot's count; readiness is the poll
-// itself succeeding (a reachable supervisor with persisted sessions is
-// the pi pod's serving state — busy children are healthy, not
-// unready).
+// surface (models.json IS the config), so Connected/ProvidersConfigured
+// report the providers OBSERVED IN USE — the distinct providers across
+// the snapshot's sessions (pi connects per-turn; a provider that served
+// a session this pod's life is connected truth). The 2026-12-07 false
+// degradation: the empty list flipped the controller's deep-status
+// gate (AgentHealthy=False, "no providers connected (configured=0,
+// connected=[])") on EVERY healthy pi pod — the HealthBanner's regular
+// false alarm. An idle pod with no sessions yet reports the
+// WORKSPACE-CONFIGURED default provider (the one any prompt will use);
+// readiness is the poll itself succeeding (a reachable supervisor with
+// persisted sessions is the pi pod's serving state — busy children are
+// healthy, not unready).
 func piStatuszResponse(snap harnessStatusSnapshot, ok bool, startedAt time.Time, mem func() *agentd.MemoryUsage, cpu func() *agentd.CPUUsage, disk func() *agentd.DiskUsage) *agentd.StatuszResponse {
 	resp := &agentd.StatuszResponse{
 		Healthy:   ok,
@@ -219,6 +228,13 @@ func piStatuszResponse(snap harnessStatusSnapshot, ok bool, startedAt time.Time,
 		Context:             snap.Context,
 		UptimeSeconds:       int(time.Since(startedAt).Seconds()),
 	}
+	// The observed-provider truth (see the doc comment): the distinct
+	// providers across the snapshot's sessions; empty-snapshot pods
+	// fall back to the configured default (the first provider of the
+	// workspace's default model — the provider pi will dial).
+	connected := piObservedProviders(snap)
+	resp.Connected = connected
+	resp.ProvidersConfigured = len(connected)
 	// Am. 3b: the config:landed-where-read invariant — the caller
 	// (buildPiStatuszHandler) fills it from the runtime pi writer;
 	// nil here only in direct unit calls of this constructor.
@@ -235,4 +251,27 @@ func piStatuszResponse(snap harnessStatusSnapshot, ok bool, startedAt time.Time,
 		resp.BusyAges = map[string]int{}
 	}
 	return resp
+}
+
+// piObservedProviders reports the distinct providers the snapshot's
+// sessions actually use — pi's honest "connected" truth (providers
+// dial per-turn; a provider that served a session is connected).
+func piObservedProviders(snap harnessStatusSnapshot) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, s := range snap.Sessions {
+		if s.Model == "" {
+			continue
+		}
+		// The session model rides the snapshot as "provider/model".
+		if _, _, err := opencode.SplitModelRef(s.Model); err == nil {
+			if p, _, ok := strings.Cut(s.Model, "/"); ok && p != "" {
+				if _, dup := seen[p]; !dup {
+					seen[p] = struct{}{}
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
 }

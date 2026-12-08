@@ -137,11 +137,14 @@ func (a *Adapter) GetSession(ctx context.Context, userID, workspaceID, sessionID
 // ListSessions scans the session dir (pi has no list-sessions RPC;
 // "sessions are found by scanning the session dir", session-format.md)
 // and derives each view from the persisted file — works while pi is
-// down. A session with a live streaming child is busy by definition
-// (work happens only in a child); the file scan cannot see streaming
-// state, so rows report idle unless the transport knows better — the
-// design-0055 authority for busy state is the supervisor's statusz,
-// not this list.
+// down. The row's model is the file's own truth too: the latest
+// model_change on the active branch, folded at zero attach cost
+// (#2227 — Session.Model was empty before, deadening every
+// context-limit consumer). A session with a live streaming child is
+// busy by definition (work happens only in a child); the file scan
+// cannot see streaming state, so rows report idle unless the transport
+// knows better — the design-0055 authority for busy state is the
+// supervisor's statusz, not this list.
 func (a *Adapter) ListSessions(ctx context.Context, userID, workspaceID string) ([]session.Session, error) {
 	metas, err := a.transport.ListSessionFiles(ctx, userID, workspaceID)
 	if err != nil {
@@ -189,6 +192,7 @@ func (a *Adapter) ListSessions(ctx context.Context, userID, workspaceID string) 
 			continue
 		}
 		s.Title = sum.title()
+		s.Model = sum.model()
 		if !sum.CreatedAt.IsZero() && s.Time == nil {
 			s.Time = &session.TimeRange{StartedAt: sum.CreatedAt}
 		}

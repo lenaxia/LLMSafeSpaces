@@ -83,13 +83,30 @@ func piSeamFixture(t *testing.T, extraEnv ...string) (srv *httptest.Server, fixt
 // piSeamWriteSessionFile writes one persisted pi session (the
 // file-driven truth the read/list pins assert against).
 func piSeamWriteSessionFile(t *testing.T, fixture, sid, title, userText, assistantText string) {
+	piSeamWriteSessionFileModel(t, fixture, sid, title, userText, assistantText, "")
+}
+
+// piSeamWriteSessionFileModel is piSeamWriteSessionFile plus an
+// optional model_change line — the persisted truth the #2227 metadata
+// pins fold (empty model line = a session that never recorded a
+// model selection). Real pi chains the message entries UNDER the
+// model_change (the recorded artifact's shape — the fold reads the
+// branch, so a detached switch line would prove nothing).
+func piSeamWriteSessionFileModel(t *testing.T, fixture, sid, title, userText, assistantText, modelLine string) {
 	t.Helper()
+	m1Parent := "null"
+	if modelLine != "" {
+		m1Parent = `"pm0"`
+	}
 	body := fmt.Sprintf(
 		`{"type":"session","id":%q,"timestamp":"2026-12-05T00:00:00Z"}`+"\n"+
 			`{"type":"session_info","id":"si1","name":%q}`+"\n"+
-			`{"type":"message","id":"m1","parent":null,"timestamp":"2026-12-05T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":%q}]}}`+"\n"+
+			`{"type":"message","id":"m1","parentId":`+m1Parent+`,"timestamp":"2026-12-05T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":%q}]}}`+"\n"+
 			`{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-12-05T00:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`+"\n",
 		sid, title, userText, assistantText)
+	if modelLine != "" {
+		body = modelLine + "\n" + body
+	}
 	piFakeWriteFile(filepath.Join(fixture, "persist"), "20251205T000000_"+sid+".jsonl", body)
 }
 
@@ -301,5 +318,154 @@ func TestMCPSessionRead_PiHarness_ImageStripped(t *testing.T) {
 	require.Contains(t, served, "vision probe complete", "the sibling text block must survive the strip")
 	require.NotContains(t, served, pinImagePayload, "image BYTES must never cross the seam (#1307)")
 	require.Contains(t, served, "imageOmitted", "the stripped block must carry the omission marker")
+	_ = srv
+}
+
+// pinPiModelLine is the persisted model_change the #2227 metadata pins
+// fold: fixture/fixture-model — the pair the fake's catalog answers
+// (contextWindow 1000).
+const pinPiModelLine = `{"type":"model_change","id":"pm0","parentId":null,"timestamp":"2026-12-05T00:00:00.500Z","provider":"fixture","modelId":"fixture-model"}`
+
+// pinPiSetVersion installs the seam's agent-version source (the
+// supervisor --version probe's injection surface — the sidecar wiring
+// installs the real one; the pin exercises the seam path with a known
+// answer) and resets it on cleanup.
+func pinPiSetVersion(t *testing.T, version string) {
+	t.Helper()
+	setSeamPiAgentVersion(func() string { return version })
+	t.Cleanup(func() { setSeamPiAgentVersion(nil) })
+}
+
+// TestMCPSessionMetadata_PiHarness_ContextRendered is the #2227
+// born-red pin: a pi session's metadata must render model (folded from
+// the persisted model_change), context_limit (resolved from the model
+// catalog — usage no longer gates the lookup), and agent_version (the
+// supervisor probe's answer through the seam's injection). Before the
+// fix all three were empty: no fold, the 0-token gate, and an unset
+// Version field.
+func TestMCPSessionMetadata_PiHarness_ContextRendered(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFileModel(t, fixture, "pinmeta2", "Pin Context Title", "hello from context pin", "context pin reply", pinPiModelLine)
+	pinPiSetVersion(t, "pi-pin-1.4.2")
+
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "Pin Context Title", "", false, false)
+	require.NoError(t, err, "session_metadata must round-trip through the pi seam")
+	var doc struct {
+		AgentVersion string `json:"agent_version"`
+		Sessions     []struct {
+			Model        string  `json:"model"`
+			ContextLimit float64 `json:"context_limit"`
+			ContextFill  float64 `json:"context_fill"`
+		} `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	require.Len(t, doc.Sessions, 1, "the scoped session must render: %s", out)
+	row := doc.Sessions[0]
+	require.Equal(t, "fixture/fixture-model", row.Model,
+		"model must fold from the persisted model_change (was: empty — the scan never folded it)")
+	require.Equal(t, float64(1000), row.ContextLimit,
+		"context_limit must resolve from the catalog whenever the model is known (was: gated on the 0-encoding tokens)")
+	require.Empty(t, row.ContextFill, "context_fill stays ABSENT: 0 tokens is the unknown encoding, never a 0%% bar")
+	require.Equal(t, "pi-pin-1.4.2", doc.AgentVersion,
+		"agent_version must report the supervisor probe's answer (was: sessions[0].Version never set)")
+	_ = srv
+}
+
+// TestMCPSessionMetadata_PiHarness_NoModelStaysUnknown guards the
+// honest-unknown edge: a session that never recorded a model_change
+// renders neither model nor limit — the fold must not fabricate a
+// selection the file never made.
+func TestMCPSessionMetadata_PiHarness_NoModelStaysUnknown(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFile(t, fixture, "pinmeta3", "Pin No Model Title", "hello from no-model pin", "no-model pin reply")
+	pinPiSetVersion(t, "pi-pin-1.4.2")
+
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "Pin No Model Title", "", false, false)
+	require.NoError(t, err, "session_metadata must round-trip through the pi seam")
+	var doc struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	require.Len(t, doc.Sessions, 1, "the scoped session must render: %s", out)
+	row := doc.Sessions[0]
+	require.NotContains(t, row, "model", "no model_change on the branch → no model field, never a guess")
+	require.NotContains(t, row, "context_limit", "no model → no limit lookup, never a fabricated window")
+	require.NotContains(t, row, "context_fill", "no fill without a limit")
+	_ = srv
+}
+
+// TestMCPSessionMetadata_PiHarness_CatalogMemoizedOnce pins the cost
+// posture #2227's decouple could have broken: the catalog fetch is one
+// EPHEMERAL CONTROL-CHILD SPAWN per client instance (per tool
+// invocation), NOT one per row — the metadata render of N model-bearing
+// sessions must spawn the control child exactly once (the memo), the
+// same per-invocation shape the opencode arm's /config/providers GET
+// has. Without the memo, N sessions = N spawns per render — the exact
+// per-row child cost the 0-encoding exists to avoid.
+func TestMCPSessionMetadata_PiHarness_CatalogMemoizedOnce(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFileModel(t, fixture, "pinmemo1", "Pin Memo One", "hello one", "reply one", pinPiModelLine)
+	piSeamWriteSessionFileModel(t, fixture, "pinmemo2", "Pin Memo Two", "hello two", "reply two", pinPiModelLine)
+	piSeamWriteSessionFileModel(t, fixture, "pinmemo3", "Pin Memo Three", "hello three", "reply three", pinPiModelLine)
+	pinPiSetVersion(t, "pi-pin-1.4.2")
+
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "", "", true, false)
+	require.NoError(t, err, "session_metadata (all sessions) must round-trip through the pi seam")
+	var doc struct {
+		Sessions []struct {
+			Model        string  `json:"model"`
+			ContextLimit float64 `json:"context_limit"`
+		} `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	require.Len(t, doc.Sessions, 3, "all three sessions must render: %s", out)
+	for _, row := range doc.Sessions {
+		require.Equal(t, "fixture/fixture-model", row.Model)
+		require.Equal(t, float64(1000), row.ContextLimit)
+	}
+	// The control child (no --session-id) logs to _nosession_.cmds: the
+	// ONE catalog spawn this render was allowed.
+	spawns := 0
+	for _, l := range piFakeLines(filepath.Join(fixture, "cmds", "_nosession_.cmds")) {
+		if l == "get_available_models" {
+			spawns++
+		}
+	}
+	require.Equal(t, 1, spawns,
+		"one metadata render of 3 model-bearing rows must spawn the control child EXACTLY once (the per-instance memo); got %d", spawns)
+	_ = srv
+}
+
+// TestMCPSessionMetadata_PiHarness_UncataloguedModelNoPanic pins the
+// review-r1 blocker: a persisted model_change naming a model ABSENT
+// from the live catalog (a stale .jsonl outliving a config change)
+// must render no limit and NO PANIC. The pi arm's ModelInfo answers
+// (nil, nil) for an uncataloged pair — the seam contract ("nil when
+// absent") — so the metadata caller MUST nil-guard info before
+// reading ContextLimit; the pre-fix caller (r1) dereferenced it
+// unguarded and one stale row killed the whole all-sessions render.
+func TestMCPSessionMetadata_PiHarness_UncataloguedModelNoPanic(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	// The model line names a model the fake's catalog (fixture/
+	// fixture-model, contextWindow 1000) does not carry.
+	stale := `{"type":"model_change","id":"pm0","parentId":null,"timestamp":"2026-12-05T00:00:00Z","provider":"fixture","modelId":"gone-model"}`
+	piSeamWriteSessionFileModel(t, fixture, "pinstale1", "Pin Stale Model Title", "hello from stale pin", "stale pin reply", stale)
+
+	// A panic inside the tool would fail the test via the runtime's
+	// panic propagation (mcpSessionMetadata has no recover()); the
+	// assertion is the SURVIVAL plus the honest-unknown render.
+	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "Pin Stale Model Title", "", false, false)
+	require.NoError(t, err, "an uncataloged model must not fail the metadata render")
+	var doc struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc), "session_metadata body: %s", out)
+	require.Len(t, doc.Sessions, 1, "the scoped session must render: %s", out)
+	row := doc.Sessions[0]
+	require.Equal(t, "fixture/gone-model", row["model"],
+		"the model still folds from the file (the file is the truth) even when the catalog no longer knows it")
+	require.NotContains(t, row, "context_limit",
+		"an uncataloged model renders NO limit — (nil,nil) is the not-found contract, never a panic and never a fabricated window")
+	require.NotContains(t, row, "context_fill")
 	_ = srv
 }

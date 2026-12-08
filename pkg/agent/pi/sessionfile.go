@@ -159,6 +159,27 @@ func (s *sessionFileSummary) title() string {
 	return s.firstUserText()
 }
 
+// model resolves the session's current model selection: the LAST
+// model_change on the ACTIVE branch (the branch the leaf represents —
+// a switch recorded on an abandoned steer/branch never governed the
+// session as it stands). pi persists one at every model resolution,
+// including the initial default, so a prompted session's branch
+// carries one; nil when it carries none (unknown, never guessed —
+// #2227: the fold is free, no child attach).
+func (s *sessionFileSummary) model() *session.ModelRef {
+	byID := make(map[string]*piEntry, len(s.Entries))
+	for i := range s.Entries {
+		byID[s.Entries[i].ID] = &s.Entries[i]
+	}
+	var ref *session.ModelRef
+	for _, e := range activeBranch(byID, s.LeafID) {
+		if e.Type == "model_change" && e.ModelID != "" {
+			ref = &session.ModelRef{ID: e.ModelID, Provider: e.Provider}
+		}
+	}
+	return ref
+}
+
 // transcriptMessages derives the platform transcript from the file
 // (active-branch translation — the same function the live get_entries
 // path uses, so file-derived and RPC-derived history agree by

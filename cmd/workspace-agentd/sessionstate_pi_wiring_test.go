@@ -1728,3 +1728,37 @@ func TestPiActSendFirstTurnFoldIsComplete(t *testing.T) {
 		"the ACT-driven first turn's USER message records must reach the fold (the actor's Send arm bypassed the bootstrap — the production route's live defect)")
 	require.True(t, sawBusy, "the ACT-driven first turn's busy mark must reach the fold")
 }
+
+// TestPiStatusz_ReportsObservedProviders pins the 2026-12-07 false
+// degradation: the controller's deep-status gate degrades pods whose
+// statusz Connected list is empty — the pi statusz never populated it
+// (connected:null, providers_configured:0) and EVERY healthy pi
+// workspace flapped AgentHealthy=False (the HealthBanner's regular "no
+// providers connected (configured=0, connected=[])" alarm). The pi
+// statusz must report the providers observed in use (the snapshot's
+// session models).
+func TestPiStatusz_ReportsObservedProviders(t *testing.T) {
+	store := &harnessStatusStore{}
+	store.store(harnessStatusSnapshot{
+		Sessions: []agentd.SessionInfo{
+			{ID: "s1", Status: "idle", Model: "thekaocloud/glm-5.3"},
+			{ID: "s2", Status: "busy", Model: "thekaocloud/glm-5.3"},
+			{ID: "s3", Status: "idle", Model: "relay/opencode-relay"},
+		},
+		AgentVersion: "1.5.2",
+	})
+	deps := serverDeps{harnessStatus: store, healthCache: newHealthzCache(), startedAt: time.Now()}
+	h := buildPiStatuszHandler(deps, nil, nil)
+
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/v1/statusz", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp agentd.StatuszResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Connected, "the pi statusz must report observed providers — the controller's provider gate reads this")
+	require.Len(t, resp.Connected, 2)
+	require.Contains(t, resp.Connected, "thekaocloud")
+	require.Contains(t, resp.Connected, "relay")
+	require.Equal(t, 2, resp.ProvidersConfigured)
+}

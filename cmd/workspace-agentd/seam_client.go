@@ -61,6 +61,7 @@ func seamClientWithPassword(password string) agent.SeamClient {
 			getAgentAddr(),
 			password,
 			pi.WithSeamStatusProvider(seamPiBusyStatuses),
+			pi.WithSeamVersionProvider(seamPiAgentVersion),
 		)
 	case agent.AgentTypeOpenCode:
 		return opencode.NewLoopbackClient(getAgentAddr(), password)
@@ -197,6 +198,36 @@ func seamPiBusyStatuses() map[string]string {
 	seamPiBusyStatusesMu.RUnlock()
 	if fn == nil {
 		return nil
+	}
+	return fn()
+}
+
+// seamPiAgentVersionMu + seamPiAgentVersionFn carry the injected agent
+// version for the pi arm (#2227): the supervisor's --version probe as
+// it rides the harness-status snapshot. Same install-once wiring shape
+// as the busy truth above.
+var (
+	seamPiAgentVersionMu sync.RWMutex
+	seamPiAgentVersionFn func() string
+)
+
+// setSeamPiAgentVersion installs the pi arm's version source (the
+// snapshot's AgentVersion). Called from the same sidecar wiring point
+// as the busy truth.
+func setSeamPiAgentVersion(fn func() string) {
+	seamPiAgentVersionMu.Lock()
+	defer seamPiAgentVersionMu.Unlock()
+	seamPiAgentVersionFn = fn
+}
+
+// seamPiAgentVersion reads the installed source; "" when none is
+// installed or the probe came back empty — unreported, never a guess.
+func seamPiAgentVersion() string {
+	seamPiAgentVersionMu.RLock()
+	fn := seamPiAgentVersionFn
+	seamPiAgentVersionMu.RUnlock()
+	if fn == nil {
+		return ""
 	}
 	return fn()
 }

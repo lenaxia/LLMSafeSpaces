@@ -29,12 +29,27 @@ package pi
 //     rely on (mime/url/uri) cannot see — so the arm owns its strip,
 //     with the imageOmitted marker, at the same translate step the
 //     opencode arm strips its own shapes.
-//   - SessionSummarize is the typed unsupported verdict: pi has no
-//     manual compaction command — the compact tool fails loud, never
-//     a 404-shaped probe of a harness that never had the verb.
+//   - SessionSummarize IS pi's manual compaction — the compact RPC
+//     command (rpc-commands.md #compact, pinned v1.8.0 (verified identical on v1.5.2); the #2222
+//     "declared divergence" was a mis-read of the pinned surface).
+//     Model overrides are refused typed (pi summarizes with the
+//     session's current model); the busy policy (pi's compact aborts
+//     a running turn, so it is never fired at one) is
+//     compactSession's — the ONE mechanism.
 //   - SessionContextCount / SessionPromptTokens answer 0 — the
 //     unknown encoding (the live legs cost one child attach per
 //     metadata row; 0 is "no evidence", never a guess).
+//   - Rows carry the SUPERVISOR-PROBED agent version (the --version
+//     probe's answer, injected at construction the same way the busy
+//     truth is — #2227: sessions[0].Version was never set, rendering
+//     agent_version empty on every pi metadata call).
+//   - The catalog fetch memoizes per CLIENT instance: the client is
+//     constructed once per tool invocation, so the memo bounds one
+//     metadata render's N ModelInfo lookups to ONE ephemeral control
+//     child spawn (the per-row spawn storm would regress the exact
+//     child-attach cost posture the 0-encoding exists to defend)
+//     while keeping per-invocation freshness — the opencode arm's
+//     GET /config/providers has the same lifetime.
 //   - Gone-class errors carry errPiSessionGone, whose phrasing the
 //     #1663 did-you-mean machinery classifies unchanged.
 //   - Busy truth (GetSessionStatuses) is INJECTED by the construction
@@ -51,6 +66,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -62,10 +78,18 @@ import (
 // SeamBridgeClient is pkg/agent.SeamClient's pi arm: one workspace's
 // in-pod bridge, one status injection.
 type SeamBridgeClient struct {
-	a        *Adapter
-	t        Transport
-	statusFn func() map[string]string
-	logger   *zap.Logger
+	a         *Adapter
+	t         Transport
+	statusFn  func() map[string]string
+	versionFn func() string
+	logger    *zap.Logger
+
+	// catalogMu guards catalogMemo: the per-instance (=
+	// per-tool-invocation) memo of the control child's model catalog.
+	// Only successful fetches memoize — a failed fetch retries on the
+	// next lookup (fail-open, never a cached empty).
+	catalogMu   sync.Mutex
+	catalogMemo []piModelObject
 }
 
 // Compile-time arm assertion: signature drift breaks HERE.
@@ -91,6 +115,14 @@ type SeamClientOption func(*SeamBridgeClient)
 // never a probe.
 func WithSeamStatusProvider(fn func() map[string]string) SeamClientOption {
 	return func(c *SeamBridgeClient) { c.statusFn = fn }
+}
+
+// WithSeamVersionProvider injects the agent-version source the rows'
+// Version field reports: the supervise-pi harness-status snapshot's
+// AgentVersion (the supervisor's --version probe, #2227). Without
+// one, Version stays empty — unreported, never guessed.
+func WithSeamVersionProvider(fn func() string) SeamClientOption {
+	return func(c *SeamBridgeClient) { c.versionFn = fn }
 }
 
 // NewLoopbackSeamClient constructs the pi arm against the in-pod
@@ -253,16 +285,26 @@ func (c *SeamBridgeClient) SessionDelete(ctx context.Context, sessionID string) 
 // slug degrades title-only alias resolution (honest, never forged).
 // Time carries the persisted file's clock (mtime-or-created), pi's
 // only session clock — the same signal the adapter sorts on —
-// rendered in the seam's epoch-millisecond contract.
+// rendered in the seam's epoch-millisecond contract. Model is the
+// adapter's file-scan fold (#2227) and Version the supervisor probe's
+// answer — both zero-attach reads off truth the listing already
+// touches.
 func (c *SeamBridgeClient) SessionList(ctx context.Context) ([]agent.SessionSummary, error) {
 	sessions, err := c.a.ListSessions(ctx, "", "")
 	if err != nil {
 		return nil, err
 	}
+	version := ""
+	if c.versionFn != nil {
+		version = c.versionFn()
+	}
 	out := make([]agent.SessionSummary, 0, len(sessions))
 	for i := range sessions {
 		s := &sessions[i]
-		row := agent.SessionSummary{ID: s.ID, Title: s.Title}
+		row := agent.SessionSummary{ID: s.ID, Title: s.Title, Version: version}
+		if s.Model != nil {
+			row.Model = &agent.SessionModelRef{ID: s.Model.ID, ProviderID: s.Model.Provider}
+		}
 		if s.Time != nil && !s.Time.StartedAt.IsZero() {
 			// The seam's Time contract is epoch MILLISECONDS (the
 			// opencode V1 fields every consumer reads with
@@ -435,18 +477,40 @@ func (c *SeamBridgeClient) SessionSend(ctx context.Context, sessionID, text, mod
 	return out, nil
 }
 
-// SessionCompactionCapable is the typed capability probe: pi has NO
-// manual compaction verb (pi compacts automatically at its own
-// threshold — §1.5). The compact tool refuses BEFORE its busy branch:
-// the 2026-12-07 claret-persimmon finding showed "scheduled" promising
-// a boundary compaction that this arm's typed refusal then drowned in
-// a sidecar WARN.
-func (c *SeamBridgeClient) SessionCompactionCapable() bool { return false }
+// SessionCompactionCapable is the typed capability probe: pi HAS a
+// manual compaction verb — the compact RPC command (rpc-commands.md
+// #compact, pinned v1.8.0 (verified identical on v1.5.2)). The parity audit's "declared divergence"
+// (#2222: "pi compacts automatically at its own threshold — §1.5")
+// mis-read the pinned surface: pi ALSO compacts on demand, and this
+// arm drives it. The call-time busy policy (never fire pi's compact
+// at a running turn — it aborts the turn) is compactSession's, the
+// ONE mechanism, not this probe's.
+func (c *SeamBridgeClient) SessionCompactionCapable() bool { return true }
 
-// SessionSummarize is the typed unsupported verdict — pi has no
-// manual compaction command; the compact tool fails loud.
+// SessionSummarize is pi's manual compaction: the compact RPC command
+// (rpc-commands.md #compact) issued against the session's child —
+// synchronous (the response envelope arrives after the summarization
+// completes), the session's CURRENT model doing the summarizing. A
+// provider/model override is REFUSED typed (never silently dropped):
+// pi's compact takes no model, and a set_model+compact dance would
+// move the WHOLE session onto the override model and keep it there —
+// a persistent side effect the caller never asked for. pi's own
+// success:false verdicts ("Already compacted", "Nothing to compact
+// (session too small)", "No model selected") surface through the
+// call()'s piCallError family.
 func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error {
-	return fmt.Errorf("pi: manual compaction is not a pi command (pi compacts automatically at its own threshold): %w", agent.ErrSeamUnsupported)
+	if providerID != "" || modelID != "" {
+		return fmt.Errorf("pi: compaction always uses the session's current model — a summarizing-model override is not a pi concept; omit model")
+	}
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	sc, err := c.t.Session(ctx, "", "", sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = call(ctx, sc, cmdCompact())
+	return err
 }
 
 // --- SeamClient: workflow executor (#2176) --------------------------------
@@ -556,8 +620,25 @@ func (c *SeamBridgeClient) AvailableModels(ctx context.Context) ([]session.Model
 }
 
 // catalog pulls get_available_models off the control child (one decode
-// shared by ModelInfo and ModelCapabilities).
+// shared by ModelInfo and ModelCapabilities), memoized per client
+// instance (#2227): the control surface is an EPHEMERAL child spawn
+// per call, and session_metadata resolves ModelInfo once per row —
+// without the memo a pod with N sessions would spawn N children per
+// metadata render, the exact per-row attach cost the 0-encoding
+// exists to avoid. The client is constructed once per tool
+// invocation (seamClientWithPassword), so the memo's freshness
+// horizon is one invocation — the same per-call resolution cadence
+// the opencode arm's GET /config/providers keeps (and the pi catalog
+// is itself spawn-frozen: children read models.json at boot). Only a
+// successful fetch memoizes; a failure retries on the next lookup.
 func (c *SeamBridgeClient) catalog(ctx context.Context) ([]piModelObject, error) {
+	c.catalogMu.Lock()
+	if c.catalogMemo != nil {
+		memo := c.catalogMemo
+		c.catalogMu.Unlock()
+		return memo, nil
+	}
+	c.catalogMu.Unlock()
 	sc, err := c.t.Control(ctx, "", "")
 	if err != nil {
 		return nil, err
@@ -570,6 +651,9 @@ func (c *SeamBridgeClient) catalog(ctx context.Context) ([]piModelObject, error)
 	if err := decodeInto(data, &res); err != nil {
 		return nil, fmt.Errorf("pi get_available_models: decode: %w", err)
 	}
+	c.catalogMu.Lock()
+	c.catalogMemo = res.Models
+	c.catalogMu.Unlock()
 	return res.Models, nil
 }
 
