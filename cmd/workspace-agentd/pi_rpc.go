@@ -240,12 +240,31 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
 	cmd.Env = append(env, cfg.Env...)
 	// #2245: the live spawn-env delta rides after the static pairs —
-	// same append order, same credential guard (a pushed/pulled pair
-	// can never smuggle the bridge password into a child).
+	// with the twin's conflict contract (spawn_env_consumer.go's
+	// parentPlusDelta parity): PARENT ENTRIES WIN on key conflict
+	// (platform vars — PI_CODING_AGENT_DIR, LLMSAFESPACES_*, the
+	// process env — must not be overridable by user secrets; the
+	// blind-append alternative makes the winner consumer-defined:
+	// bun/Node resolve last-wins, glibc/Go first-wins). The bridge
+	// password never rides either way (the os.Environ filter's rule:
+	// a pi child has no HTTP surface and must never see the workspace
+	// credential).
 	if cfg.envProvider != nil {
+		present := make(map[string]struct{}, len(cmd.Env))
+		for _, e := range cmd.Env {
+			if i := strings.IndexByte(e, '='); i > 0 {
+				present[e[:i]] = struct{}{}
+			}
+		}
 		for _, kv := range cfg.envProvider() {
 			if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {
 				continue
+			}
+			if i := strings.IndexByte(kv, '='); i > 0 {
+				if _, dup := present[kv[:i]]; dup {
+					continue
+				}
+				present[kv[:i]] = struct{}{}
 			}
 			cmd.Env = append(cmd.Env, kv)
 		}

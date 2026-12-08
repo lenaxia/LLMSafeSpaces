@@ -26,9 +26,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 )
 
@@ -184,4 +186,128 @@ func TestPiChildCmd_DropsBridgePasswordFromProvider(t *testing.T) {
 	assert.Contains(t, joined, "GH_TOKEN=ghp_ok")
 	assert.NotContains(t, joined, "never-leak-me")
 	assert.NotContains(t, joined, "OPENCODE_SERVER_PASSWORD=")
+}
+
+// --- round 1: the twin's contract seams -------------------------------
+
+// TestPiChildCmd_ParentWinsOnDeltaConflict pins the parentPlusDelta
+// parity (design 0057 I4): a delta key colliding with a parent entry
+// (platform var or static pair) NEVER shadows the parent value —
+// parent wins, the shadowed pair is dropped (the blind-append
+// alternative made the winner consumer-defined: bun/Node last-wins,
+// glibc/Go first-wins).
+func TestPiChildCmd_ParentWinsOnDeltaConflict(t *testing.T) {
+	withTestLogger(t)
+	t.Setenv("LLMSAFESPACES_PARENT_VAR", "platform-value")
+	cfg := piSpawnConfig{
+		Binary:   "/bin/true",
+		AgentDir: "/agent",
+		Env:      []string{"STATIC_PAIR=static"},
+		envProvider: func() []string {
+			return []string{
+				"LLMSAFESPACES_PARENT_VAR=user-secret", // collides with process env
+				"PI_CODING_AGENT_DIR=/evil",            // collides with the static pair
+				"STATIC_PAIR=user-secret",              // collides with cfg.Env
+				"GH_TOKEN=ghp_fresh",                   // no collision — lands
+			}
+		},
+	}
+	cmd := piChildCmd(cfg)
+	values := map[string]string{}
+	for _, e := range cmd.Env {
+		if i := strings.IndexByte(e, '='); i > 0 {
+			values[e[:i]] = e[i+1:]
+		}
+	}
+	assert.Equal(t, "platform-value", values["LLMSAFESPACES_PARENT_VAR"],
+		"a user secret must not override a platform var (parent wins)")
+	assert.Equal(t, "/agent", values["PI_CODING_AGENT_DIR"],
+		"PI_CODING_AGENT_DIR is the supervisor's static pair, never the delta's")
+	assert.Equal(t, "static", values["STATIC_PAIR"], "cfg.Env pairs win over delta keys")
+	assert.Equal(t, "ghp_fresh", values["GH_TOKEN"], "non-colliding delta keys land")
+	assert.Equal(t, 1, strings.Count(strings.Join(cmd.Env, "\n"), "LLMSAFESPACES_PARENT_VAR="),
+		"exactly one entry per key — no duplicate environ")
+}
+
+// TestNewPiSupervisorFromEnv_WiresEnvDelivery pins the construction
+// seam (the files twin's TestNewPiSupervisorFromEnv_WiresFileDelivery
+// counterpart): the env-built supervisor owns the env puller and the
+// provider closure, and its control-socket surface already reports
+// the honest state — the composed hook against the dead test-env mux
+// latches the TYPED degrade, never the pre-fix zero report.
+func TestNewPiSupervisorFromEnv_WiresEnvDelivery(t *testing.T) {
+	withTestLogger(t)
+	t.Setenv(envPiImageVolume, "")
+	t.Setenv(envPiBinary, piFakeBinary(t))
+	t.Setenv(envPiSessionDir, t.TempDir())
+	t.Setenv(envPiAgentDir, t.TempDir())
+	t.Setenv(supervisorCredentialEnv, "pw")
+	t.Setenv(spawnEnvPullAddrEnvVar, "127.0.0.1:1")
+	t.Setenv(spawnEnvPullBoundEnvVar, "150ms")
+	t.Setenv(spawnEnvPullAttemptEnvVar, "100ms")
+
+	sup, err := newPiSupervisorFromEnv(zap.NewNop())
+	require.NoError(t, err)
+	require.NotNil(t, sup.envPuller, "the pi supervisor must own a spawn-env puller (#2245)")
+	require.NotNil(t, sup.cfg.envProvider, "every child build must read the live delta")
+
+	// The composed hook latches the typed degrade against the dead mux.
+	sup.cfg.beforeSpawn()
+	state := (&piSupervisorProc{sup: sup}).SpawnEnvState()
+	assert.True(t, state.Degraded, "the dead delivery must be loud, not the pre-fix zero report")
+	assert.Equal(t, spawnEnvReasonUnavailable, state.Reason, "the typed machine-readable reason")
+}
+
+// TestPiChildSpawn_RunsEnvRefreshEveryGeneration pins the every-build
+// refresh through the REAL child loop: the composed beforeSpawn pulls
+// the served delta before the FIRST child build, and the watchdog
+// respawn path (generation 2) re-pulls — the delta the second
+// generation inherits is the NEW one, not the first's.
+func TestPiChildSpawn_RunsEnvRefreshEveryGeneration(t *testing.T) {
+	withTestLogger(t)
+	var pulls atomic.Int32
+	env := map[string]string{"GH_TOKEN": "gen-one"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/spawn-env", func(w http.ResponseWriter, r *http.Request) {
+		pulls.Add(1)
+		_, pass, ok := r.BasicAuth()
+		if !ok || pass != "pw" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(spawnEnvResponse{Env: env, Rev: "r"})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	sup := &piSupervisor{
+		log:       zaptest.NewLogger(t),
+		envPuller: newSpawnEnvPuller(hostOf(t, srv), "pw"),
+		pullCtx:   context.Background(),
+	}
+	sup.cfg.envProvider = sup.currentSpawnEnvPairs
+	sup.cfg.beforeSpawn = func() { sup.refreshEnv() }
+
+	fixture := t.TempDir()
+	cfg := piFakeBaseConfig(t, fixture)
+	cfg.beforeSpawn = sup.cfg.beforeSpawn
+	cfg.envProvider = sup.cfg.envProvider
+	s := newSupervisedPiChild(cfg, zap.NewNop(), newPiStateAggregator(), func() string { return "sess-2245" })
+	s.start()
+
+	require.True(t, s.waitLive(), "the first generation must come up")
+	require.EqualValues(t, 1, pulls.Load(), "the env pull ran before the FIRST child build")
+	require.Equal(t, []string{"GH_TOKEN=gen-one"}, sup.currentSpawnEnvPairs())
+
+	// The watchdog respawn path: generation 2 re-pulls, and the served
+	// delta has CHANGED — the new generation inherits the new value.
+	env["GH_TOKEN"] = "gen-two"
+	s.requestRestart()
+	require.Eventually(t, func() bool {
+		return s.Generation() >= 2 && pulls.Load() >= 2
+	}, 15*time.Second, 50*time.Millisecond, "every child build re-runs the env pull")
+	require.Equal(t, []string{"GH_TOKEN=gen-two"}, sup.currentSpawnEnvPairs(),
+		"the second generation's provider serves the refreshed delta, not the first's")
+
+	s.stop(context.Background(), 5*time.Second)
 }
