@@ -57,6 +57,9 @@ the gist as their spec — see the board evidence).
   merge; #2226-pi and #2245 both in).
 - The doc cites file:line anchors for every inventory row and every semantic
   (verified against `293d42110`).
-- Gist URL recorded on the board task (the stories' spec pointer).
+- Gist URL: https://paste.thekao.cloud/mike/9f6d924a779e419f862a3ad380441786
+  (unlisted; created 2026-12-08T17:03:06Z; 42,398 bytes, byte-identical to
+  the committed `design/0075_2026-12-08_harness-neutral-delivery.md`) —
+  also recorded on the board task (the stories' spec pointer).
 - No production code touched: `git diff --stat origin/main...HEAD` is
   docs-only (this doc, this worklog, COORDINATE.md).
