@@ -68,7 +68,7 @@ func pinServerGenerationWhenKnown(ctx context.Context, client *OpenCodeClient, l
 		if ctx.Err() != nil {
 			return
 		}
-		if v2, definitive := probeServerGeneration(client); definitive {
+		if v2, definitive := probeServerGeneration(ctx, client); definitive {
 			client.withServerGeneration(v2)
 			agentdServerGeneration.Store(v2)
 			if v2 {

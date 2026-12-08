@@ -96,7 +96,7 @@ func newOCAskGeneration(client *OpenCodeClient) *ocAskGeneration {
 // locked bool read. One pass's arms can never mix generations: every
 // dispatch in a store read consults the same verdict under the same
 // latch discipline.
-func (g *ocAskGeneration) v2() bool {
+func (g *ocAskGeneration) v2(ctx context.Context) bool {
 	if g == nil {
 		return false
 	}
@@ -105,7 +105,7 @@ func (g *ocAskGeneration) v2() bool {
 	if g.done {
 		return g.verdict
 	}
-	if v2, definitive := probeServerGeneration(g.client); definitive {
+	if v2, definitive := probeServerGeneration(ctx, g.client); definitive {
 		g.verdict, g.done = v2, true
 	}
 	return g.verdict
@@ -116,11 +116,14 @@ func (g *ocAskGeneration) v2() bool {
 // (the 1.18.x HTML catch-all, a 404, a versionless body) ⇒ the 1.x
 // line, definitively; a transport failure ⇒ indefinite (retried on the
 // next ask-surface read — never latched).
-func probeServerGeneration(client *OpenCodeClient) (v2, definitive bool) {
+func probeServerGeneration(ctx context.Context, client *OpenCodeClient) (v2, definitive bool) {
 	if client == nil {
 		return false, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// The caller's ctx bounds the probe; the 2s ceiling caps it
+	// regardless (a caller with a longer deadline must not hang the
+	// ask-surface read on one probe).
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	resp, err := client.doRequest(ctx, "/api/info")
 	if err != nil {
@@ -214,7 +217,7 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 // liveUnknown=true posture on BOTH arms (the settle retries on the
 // next 15s pass, never mis-fires mid-turn).
 func (r opencodeStoreReader) fetchLiveTurnRegistry(ctx context.Context) (map[string]string, error) {
-	if r.gen != nil && r.gen.v2() {
+	if r.gen != nil && r.gen.v2(ctx) {
 		return r.client.GetSessionActiveMap(ctx)
 	}
 	return r.client.GetSessionStatuses(ctx)
@@ -227,7 +230,7 @@ func (r opencodeStoreReader) fetchLiveTurnRegistry(ctx context.Context) (map[str
 // posture (fetchList): unreachable/unimplemented routes are an
 // authoritative empty; a corrupted 200 is not.
 func (r opencodeStoreReader) fetchQuestionList(ctx context.Context) ([]*agent.QuestionRequest, error) {
-	if r.gen != nil && r.gen.v2() {
+	if r.gen != nil && r.gen.v2(ctx) {
 		return fetchList(ctx, r.client, (&opencode.DialectV2{}).FormListPath(), opencode.ParseAskListV2, (&opencode.DialectV2{}).ParseQuestionListItem)
 	}
 	return fetchList(ctx, r.client, "/question", unwrapBareItemList, (&opencode.Dialect{}).ParseQuestionListItem)
@@ -236,7 +239,7 @@ func (r opencodeStoreReader) fetchQuestionList(ctx context.Context) ([]*agent.Qu
 // fetchPermissionList is fetchQuestionList's permission twin (V1
 // /permission, 2.x /api/permission/request).
 func (r opencodeStoreReader) fetchPermissionList(ctx context.Context) ([]*agent.PermissionRequest, error) {
-	if r.gen != nil && r.gen.v2() {
+	if r.gen != nil && r.gen.v2(ctx) {
 		return fetchList(ctx, r.client, (&opencode.DialectV2{}).PermissionListPath(), opencode.ParseAskListV2, (&opencode.DialectV2{}).ParsePermissionListItem)
 	}
 	return fetchList(ctx, r.client, "/permission", unwrapBareItemList, (&opencode.Dialect{}).ParsePermissionListItem)
@@ -319,7 +322,7 @@ type messageEvidenceItem struct {
 // ERROR (indeterminate — never a phantom absence/low count), and the
 // decode is strict with the same 8 MiB page bound.
 func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessionID, cursor string) ([]messageEvidenceItem, string, error) {
-	if r.gen != nil && r.gen.v2() {
+	if r.gen != nil && r.gen.v2(ctx) {
 		return r.fetchMessageEvidencePageV2(ctx, sessionID, cursor)
 	}
 	path := "/session/" + sessionID + "/message?limit=" + strconv.Itoa(messageEvidencePageSize)
@@ -564,7 +567,10 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 	// retry loop does (opencode answering) — one pin per process, never
 	// a wire probe on a hot path after the first definitive read.
 	askGen := newOCAskGeneration(client)
-	_ = askGen.v2()
+	// The construction-time warm-up has no caller ctx — one bounded
+	// probe off Background (contextcheck-sanctioned: this function has
+	// no ctx to thread); the latch re-probes on the first ask read.
+	_ = askGen.v2(context.Background())
 	actor, supportedActions := opencodeActionSurface(client, password)
 	if a, ok := actor.(opencodeActor); ok {
 		// The shared pin: the store's ask lists and the actor's replies
@@ -1095,7 +1101,7 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		// permission decision key) is construction-pinned — never a
 		// per-call probe; the V1 body below stays byte-identical (the
 		// dual-stack rule: a 1.x fleet's reply wire is unchanged).
-		if o.gen != nil && o.gen.v2() {
+		if o.gen != nil && o.gen.v2(ctx) {
 			return o.answerQuestionV2(ctx, sessionID, ans)
 		}
 		// The reply form (#1302 contract delta) carries the permission
@@ -1689,7 +1695,7 @@ func (r opencodeStoreReader) PendingInputs(ctx context.Context) (map[string][]*a
 // empty. The construction-pinned generation arm selects the route,
 // body shape, and parser (V1 bare-array, 2.x enveloped).
 func (r opencodeStoreReader) fetchQuestionListStrict(ctx context.Context) ([]*agent.QuestionRequest, error) {
-	if r.gen != nil && r.gen.v2() {
+	if r.gen != nil && r.gen.v2(ctx) {
 		return fetchListStrict(ctx, r.client, (&opencode.DialectV2{}).FormListPath(), opencode.ParseAskListV2, (&opencode.DialectV2{}).ParseQuestionListItem)
 	}
 	return fetchListStrict(ctx, r.client, "/question", unwrapBareItemList, (&opencode.Dialect{}).ParseQuestionListItem)
@@ -1698,7 +1704,7 @@ func (r opencodeStoreReader) fetchQuestionListStrict(ctx context.Context) ([]*ag
 // fetchPermissionListStrict is fetchQuestionListStrict's permission
 // twin (V1 /permission, 2.x /api/permission/request).
 func (r opencodeStoreReader) fetchPermissionListStrict(ctx context.Context) ([]*agent.PermissionRequest, error) {
-	if r.gen != nil && r.gen.v2() {
+	if r.gen != nil && r.gen.v2(ctx) {
 		return fetchListStrict(ctx, r.client, (&opencode.DialectV2{}).PermissionListPath(), opencode.ParseAskListV2, (&opencode.DialectV2{}).ParsePermissionListItem)
 	}
 	return fetchListStrict(ctx, r.client, "/permission", unwrapBareItemList, (&opencode.Dialect{}).ParsePermissionListItem)
