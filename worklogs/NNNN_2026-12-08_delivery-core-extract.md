@@ -66,4 +66,4 @@ Design 0075 §4.1 says cmd keeps "the `spawnEnvPuller`/`fileDelivery` types as a
 ## Evidence
 
 - Branch `delivery-core/extract` (stacked from `delivery-core/design` @ 232e78525), this worklog, `CHANGELOG.md` ([Unreleased]), `COORDINATE.md`.
-- Evidence gist (test output + gate transcript): see the board task's evidence URL.
+- Evidence gist: https://paste.thekao.cloud/mike/090f13b9c3234bc3bfdb03fc8bbe93cf (unlisted; created 2026-12-08T18:19:06Z — the gate transcripts: baseline-vs-post-change suite parity, the zero-pin-file git attestation, the machine-verified rename-only move audit, the 17 embedding-contract pins, gofmt/vet/race) — also reported on the board task as the review evidence.
