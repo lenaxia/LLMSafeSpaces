@@ -145,5 +145,7 @@ The `delivery-core/pi` story (stacked from this branch): `piSupervisor` delegate
 
 - Branch `delivery-core/opencode` (stacked from `delivery-core/extract` @ efe0ede4b), this worklog,
   `CHANGELOG.md` ([Unreleased]), `COORDINATE.md`.
-- Evidence gist: `<GIST_URL>` (unlisted; the gate transcripts — full-suite baseline parity incl. the two
-  known-unrelated failures reproduced on the base, the -race runs, gofmt/vet, the pin-adaptation table).
+- Evidence gist: https://paste.thekao.cloud/mike/09e0d16542264b17b5c27cca1995b71f (unlisted, created
+  2026-12-08T19:30Z — the gate transcripts: full-suite baseline parity incl. the two
+  known-unrelated failures reproduced on the base, the -race runs, gofmt/vet, the pin-adaptation
+  table) — also reported on the board task as the review evidence.
