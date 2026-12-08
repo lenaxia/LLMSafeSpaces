@@ -6,12 +6,21 @@ package main
 // client_v2_compose_test.go — the statusz 3-way compose's V2 legs
 // (#2234 consumer 1/4, the 2.4.5 port). The tracker's statusz render
 // composes THREE live-turn inputs — the SSE-tracked statuses, the
-// harness live-turn registry, and the session/provider legs the
-// compose fetches (session list, connected providers, configured
-// count, model context window, health) — and criterion 1 pins the
-// whole compose: a 2.x-pinned client fed the SAME FACTS through the
-// 2.x wire shapes must render the SAME statusz output the V1 wire
-// renders (LEG 3's dual-stack parity, the seam's freeze legs' sibling
+// harness live-turn registry, and the session list — and the parity
+// claim (#2238 review: the docs-truth advisory) is FIRST-PAGE-BOUND:
+// a 2.x-pinned client fed the SAME FACTS through the 2.x wire shapes
+// renders the SAME statusz output the V1 wire renders FOR THE FIRST
+// PAGE — the 2.x arm reads one GET /api/session page (50 rows, the
+// listSessionsV2 precedent; V1 silently capped at 100), so a
+// workspace with more than 50 sessions renders FEWER session facts
+// on 2.x than V1 would. Deliberate (the statusz compose is a liveness
+// view, not an inventory; the busy vocabulary lives on the SSE marks
+// and the registry floor, both unbounded) — the parity pin's fixtures
+// stay under the page bound. The row also pins the session/provider
+// legs the compose fetches (session list, connected providers,
+// configured count, model context window, health) — and criterion 1
+// pins the whole compose: same facts, both dialects, the same statusz
+// render (LEG 3's dual-stack parity, the seam's freeze legs' sibling
 // pin). The V1 legs' byte-identity is pinned by the route recorder:
 // an unpinned client touches exactly the pre-port route set, never
 // an /api/* route.

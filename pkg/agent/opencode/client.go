@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -48,9 +49,12 @@ type Client struct {
 	// (LEG 3 — no probe traffic, no extra round-trips; the strict
 	// single-wire-call seam tests pin exactly that). Runtime discovery
 	// stays available via Capabilities() (the /api/info body-read
-	// probe) for callers that genuinely cannot know.
-	v2Server      bool
-	v2ServerKnown bool
+	// probe) for callers that genuinely cannot know. ATOMIC: the
+	// supervisor's one-shot boot resolution may land (PinServerGeneration)
+	// while consumer goroutines are mid-flight — arms read the pin
+	// through isV2Server and converge on the next call.
+	v2Server      atomic.Bool
+	v2ServerKnown atomic.Bool
 
 	// Capability detection (#1119): probed lazily once per client; see
 	// capabilities.go. Upstream changes wire shapes across patch releases,
@@ -69,9 +73,20 @@ type Client struct {
 // arms); false = the 1.x line. Once pinned, no generation probing
 // happens — the caller owns the truth (the supervisor's binary pin).
 func (c *Client) withServerGeneration(v2 bool) *Client {
-	c.v2Server = v2
-	c.v2ServerKnown = true
+	c.v2Server.Store(v2)
+	c.v2ServerKnown.Store(true)
 	return c
+}
+
+// PinServerGeneration re-pins the server generation AFTER construction
+// — the supervisor wiring's boot-window form (#2238): the process's
+// clients exist before the harness answers, and the ONE bounded
+// /api/info body-read lands the verdict once it does (never a probe:
+// the caller owns the truth). Idempotent; safe while arms run (the pin
+// is an atomic read on every dispatch — in-flight V1 calls complete,
+// the next call converges).
+func (c *Client) PinServerGeneration(v2 bool) {
+	c.withServerGeneration(v2)
 }
 
 // WithServerGeneration is the Option form of withServerGeneration.

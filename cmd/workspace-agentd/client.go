@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
@@ -28,26 +29,36 @@ type OpenCodeClient struct {
 	password string
 	client   *http.Client
 
-	// v2Server is the CONSTRUCTION-time server-generation pin (the
-	// 2.4.5 port, #2238): true = the opencode 2.x HttpApi, and every
-	// generation-dispatching surface the tracker consumes (the SSE
-	// subscribe route, the live-turn registry fetch) picks its V2 arm.
-	// The zero value (unknown) is V1 — the mixed-fleet rollback
-	// posture, byte-identical V1 wire — mirroring the pkg/agent/
-	// opencode seam's WithServerGeneration shape. Set once at
-	// construction, read-only afterwards: the supervisor wiring pins
-	// it from the binary truth before any consumer goroutine starts;
-	// it is NEVER probed per call.
-	v2Server bool
+	// v2Server is the server-generation pin (the 2.4.5 port, #2238):
+	// true = the opencode 2.x HttpApi, and every generation-dispatching
+	// surface the client serves (the SSE subscribe route, the live-turn
+	// registry fetch, resume/compact/statusz arms) picks its V2 arm. The
+	// zero value (unknown) is V1 — the mixed-fleet rollback posture,
+	// byte-identical V1 wire — mirroring the pkg/agent/opencode seam's
+	// WithServerGeneration shape. It is NEVER probed per call: the pin
+	// lands from the ONE boot-time /api/info body-read
+	// (pinServerGenerationWhenKnown — the supervisor's binary answers
+	// its generation before the DB routes leave the 503 window), or at
+	// construction when the caller already knows (tests). ATOMIC: the
+	// pin may land while consumer goroutines (the tracker's reconnect
+	// loop, the health poll) are mid-flight — they take V1 arms during
+	// the boot window and converge on the next arm read.
+	v2Server atomic.Bool
 }
 
 // withServerGeneration pins the server generation on the client (the
-// construction-time truth — the agentd twin of the opencode seam's
-// WithServerGeneration). Callers: the pod wiring (main), tests pinning
-// either generation. After construction the pin is immutable.
+// agentd twin of the opencode seam's WithServerGeneration). Callers:
+// the pod wiring (post-readiness, via pinServerGenerationWhenKnown's
+// latch), tests pinning either generation. Idempotent.
 func (c *OpenCodeClient) withServerGeneration(v2 bool) *OpenCodeClient {
-	c.v2Server = v2
+	c.v2Server.Store(v2)
 	return c
+}
+
+// serverGenerationV2 is the generation pin's race-free read — every
+// arm's dispatch goes through this, never the raw field.
+func (c *OpenCodeClient) serverGenerationV2() bool {
+	return c.v2Server.Load()
 }
 
 func (c *OpenCodeClient) doRequest(ctx context.Context, path string) (*http.Response, error) {
@@ -86,7 +97,7 @@ func (c *OpenCodeClient) doRequest(ctx context.Context, path string) (*http.Resp
 //     resume per interrupted turn regardless of how many times the
 //     classification re-fires.
 func (c *OpenCodeClient) ResumeTurn(ctx context.Context, sessionID, resumeID, text string) error {
-	if c.v2Server {
+	if c.serverGenerationV2() {
 		return c.resumeTurnV2(ctx, sessionID, resumeID, text)
 	}
 	body, err := json.Marshal(map[string]any{
@@ -220,7 +231,7 @@ func decodeStrict(r io.Reader, v any) error {
 // string IS the health verdict. The V1 arm below is byte-identical to
 // the pre-port wire (LEG 3).
 func (c *OpenCodeClient) IsHealthy(ctx context.Context) (bool, string, error) {
-	if c.v2Server {
+	if c.serverGenerationV2() {
 		return c.isHealthyV2(ctx)
 	}
 	resp, err := c.doRequest(ctx, "/global/health")
@@ -271,7 +282,7 @@ func (c *OpenCodeClient) isHealthyV2(ctx context.Context) (bool, string, error) 
 // providers whose package is loaded — spike §6), the V1 arm GET
 // /provider stays byte-identical.
 func (c *OpenCodeClient) ConnectedProviders(ctx context.Context) ([]string, error) {
-	if c.v2Server {
+	if c.serverGenerationV2() {
 		return c.connectedProvidersV2(ctx)
 	}
 	resp, err := c.doRequest(ctx, "/provider")
@@ -325,7 +336,7 @@ func (c *OpenCodeClient) connectedProvidersV2(ctx context.Context) ([]string, er
 // — the seam's ModelCapabilities precedent); the V1 arm stays
 // byte-identical.
 func (c *OpenCodeClient) ConfiguredProviderCount(ctx context.Context) (int, error) {
-	if c.v2Server {
+	if c.serverGenerationV2() {
 		return c.configuredProviderCountV2(ctx)
 	}
 	resp, err := c.doRequest(ctx, "/config/providers")
@@ -365,7 +376,7 @@ func (c *OpenCodeClient) configuredProviderCountV2(ctx context.Context) (int, er
 // limit.context, spike §6 — the /config/providers replacement); the
 // V1 arm stays byte-identical. Fail-open 0 by contract on both arms.
 func (c *OpenCodeClient) ModelContextLimit(ctx context.Context, modelID, providerID string) int64 {
-	if c.v2Server {
+	if c.serverGenerationV2() {
 		return c.modelContextLimitV2(ctx, modelID, providerID)
 	}
 	resp, err := c.doRequest(ctx, "/config/providers")
@@ -485,7 +496,7 @@ func (c *OpenCodeClient) GetSessionActiveMap(ctx context.Context) (map[string]st
 // sessionListV2 seam precedent); the V1 arm GET /session stays
 // byte-identical.
 func (c *OpenCodeClient) ListSessions(ctx context.Context) ([]agentd.SessionInfo, error) {
-	if c.v2Server {
+	if c.serverGenerationV2() {
 		return c.listSessionsV2(ctx)
 	}
 	resp, err := c.doRequest(ctx, "/session")
@@ -546,7 +557,7 @@ func (c *OpenCodeClient) ListSessions(ctx context.Context) ([]agentd.SessionInfo
 }
 
 func (c *OpenCodeClient) fetchSessionTitle(ctx context.Context, sessionID string) string {
-	if c.v2Server {
+	if c.serverGenerationV2() {
 		return c.fetchSessionTitleV2(ctx, sessionID)
 	}
 	resp, err := c.doRequest(ctx, "/session/"+sessionID)

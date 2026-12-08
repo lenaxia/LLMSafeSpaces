@@ -1006,13 +1006,21 @@ const seamDefaultTimeout = 10 * time.Minute
 // reused POST hangs forever on a ghost socket with no established
 // connection and no FIN; fresh connections always complete). Loopback
 // does not need reuse; correctness does.
-func NewLoopbackClient(baseURL, password string) *Client {
+// NewLoopbackClient builds the seam client for the pod's loopback
+// opencode serve (keep-alives off — the loopback one-shot pattern).
+// The optional opts land AFTER the transport defaults, so the pod
+// wiring can pin the server generation (#2238:
+// WithServerGeneration from the boot /api/info latch) while every
+// existing two-arg caller is unchanged.
+func NewLoopbackClient(baseURL, password string, opts ...Option) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
-	return NewClient(baseURL, password, nil, WithHTTPClient(&http.Client{
+	args := []Option{WithHTTPClient(&http.Client{
 		Timeout:   seamDefaultTimeout,
 		Transport: transport,
-	}))
+	})}
+	args = append(args, opts...)
+	return NewClient(baseURL, password, nil, args...)
 }
 
 // AutomationResponse is the raw passthrough of one automation API call:

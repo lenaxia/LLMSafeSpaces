@@ -182,6 +182,13 @@ func runSidecarCommand(_ []string) int {
 
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 
+	// #2238 production wiring: the ONE boot-time server-generation
+	// resolution — same discipline as main.go's (the pin lands from
+	// the bounded /api/info body-read once the supervisor's child
+	// answers; the latch feeds this client and every later seam
+	// construction). See server_generation.go.
+	go pinServerGenerationWhenKnown(bgCtx, client, log)
+
 	// #857 stamp-before-read, harness-keyed (boot_harness.go — the ONE
 	// selection point for the boot-time config chain, #2167): the
 	// platform blocks — the built-in llmsafespaces MCP server, the

@@ -47,7 +47,14 @@ func seamClientWithPassword(password string) agent.SeamClient {
 			pi.WithSeamVersionProvider(seamPiAgentVersion),
 		)
 	}
-	return opencode.NewLoopbackClient(getAgentAddr(), password)
+	return opencode.NewLoopbackClient(getAgentAddr(), password,
+		// #2238 production wiring: the generation pin from the process
+		// latch (resolved once at boot — server_generation.go). A
+		// memory read at construction, never a wire probe: the value is
+		// the boot /api/info body-read's latched verdict. Zero value
+		// (the boot window) = V1 — the mixed-fleet posture; the per-call
+		// constructions here converge with the latch.
+		opencode.WithServerGeneration(agentdServerGeneration.Load()))
 }
 
 // seamPiBusyStatusesMu + seamPiBusyStatusesFn carry the injected busy

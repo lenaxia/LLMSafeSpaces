@@ -441,7 +441,7 @@ func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenC
 	// (never a hand-rolled literal); no ?types= server-side filter —
 	// the tracker never filtered on V1, so it filters on neither.
 	streamPath := (&opencode.Dialect{}).EventStreamPath()
-	if client.v2Server {
+	if client.serverGenerationV2() {
 		streamPath = (&opencode.DialectV2{}).EventStreamPath()
 	}
 	req, err := http.NewRequestWithContext(connCtx, "GET", getAgentAddr()+streamPath, nil)
@@ -799,7 +799,7 @@ const registryStalenessGrace = 60 * time.Second
 // (the #1672 busy floor, the settle gates) judges one vocabulary.
 // Never a wire probe: the pin was set at construction.
 func fetchLiveTurnRegistry(ctx context.Context, client *OpenCodeClient) (map[string]string, error) {
-	if client.v2Server {
+	if client.serverGenerationV2() {
 		return client.GetSessionActiveMap(ctx)
 	}
 	return client.GetSessionStatuses(ctx)

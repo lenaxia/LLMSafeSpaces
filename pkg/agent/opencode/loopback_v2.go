@@ -41,7 +41,7 @@ import (
 // Runtime discovery lives in Capabilities() for callers that cannot
 // know (tests, ad-hoc diagnostics).
 func (c *Client) isV2Server(ctx context.Context) bool {
-	return c.v2ServerKnown && c.v2Server
+	return c.v2ServerKnown.Load() && c.v2Server.Load()
 }
 
 // v2TurnResult is the awaited terminal state of one 2.x turn.
