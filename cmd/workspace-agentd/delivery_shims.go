@@ -10,7 +10,11 @@ package main
 // running BYTE-FOR-BYTE UNTOUCHED — that is the mechanism behind "pins
 // stay green UNMODIFIED", and the migration stories
 // (delivery-core/opencode, delivery-core/pi) delete these shims as the
-// supervisors delegate.
+// supervisors delegate. The pi migration (design 0075 §6 story 4)
+// deleted the first pair: piSupervisor was pullAndApplySpawnFiles'
+// last production caller, so that forward and its spawnFilesOutcome
+// alias are gone (rev_anchor_test.go's files pin wires the core's
+// PullAndApplyFiles directly).
 //
 // The concrete client/applier types (spawnEnvPuller, fileDelivery) stay
 // in this package: the pin families construct and mutate them through
@@ -37,7 +41,6 @@ type spawnEnvResponse = delivery.EnvResponse
 type spawnFilesResponse = delivery.FilesResponse
 type spawnFileEntry = delivery.FileEntry
 type spawnEnvStateReport = delivery.StateReport
-type spawnFilesOutcome = delivery.FilesOutcome
 
 // --- moved consts (the reason codes are the wire vocabulary — frozen;
 // the budget/env-var names are the exec-level test seams). ---
@@ -92,13 +95,6 @@ func spawnEnvPullAddr() string { return delivery.SpawnEnvPullAddr() }
 func supervisorSpawnCredential() string { return delivery.SupervisorSpawnCredential() }
 
 func spawnPullBudgets() (bound, attempt time.Duration) { return delivery.PullBudgets() }
-
-// pullAndApplySpawnFiles forwards the shared one-pass files chain; the
-// argument order matches the historical call sites (the supervisors
-// still own their wiring this story).
-func pullAndApplySpawnFiles(puller *spawnEnvPuller, ctx context.Context, d fileDelivery) spawnFilesOutcome {
-	return delivery.PullAndApplyFiles(puller, d, ctx)
-}
 
 // --- the shared sentinel: ONE instance across the seam, so errors.Is
 // classifies an apply refusal identically on both sides. ---

@@ -24,10 +24,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/delivery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -61,16 +63,66 @@ func serveSpawnEnv2245(t *testing.T, password string, env map[string]string, rev
 
 // newPiSupervisorWithEnv builds a pi supervisor whose env-class
 // delivery points at the fake server (tests construct directly; the
-// zero-value supervisors elsewhere keep envPuller nil and skip).
+// zero-value supervisors elsewhere keep the env family unwired and
+// skip). Design 0075 §4.3 adaptation (intent-preserving): the env
+// family has no supervisor fields anymore — the helper wires the core
+// directly with the same Config production composes in
+// newPiSupervisorFromEnv (the puller + pi's BoundaryDropKeys
+// declaration; assertions unchanged).
 func newPiSupervisorWithEnv(t *testing.T, puller *spawnEnvPuller) *piSupervisor {
 	t.Helper()
 	sup := &piSupervisor{
-		log:       zaptest.NewLogger(t),
-		envPuller: puller,
-		pullCtx:   context.Background(),
+		log: zaptest.NewLogger(t),
+		deliveryCore: delivery.New(delivery.Config{
+			EnvPuller:        puller,
+			PullCtx:          context.Background(),
+			BoundaryDropKeys: []string{supervisorCredentialEnv},
+		}),
 	}
-	sup.cfg.envProvider = sup.currentSpawnEnvFor
+	sup.cfg.envProvider = sup.deliveryCore.EnvProvider()
 	return sup
+}
+
+// scriptedSpawnEnv is the MOVING mux state a scripted timeline
+// serves: the delta+rev pair RESTAGES between pulls. Design 0075 §4.3
+// adaptation (intent-preserving): the pre-core pins swapped
+// sup.envPuller mid-flight (a deleted field — the puller is the
+// core's Config now); the equivalent — and the production shape the
+// swap modeled, the platform re-staging the manifest — is ONE puller
+// with a mux that moves.
+type scriptedSpawnEnv struct {
+	mu  sync.Mutex
+	env map[string]string
+	rev string
+}
+
+func (s *scriptedSpawnEnv) restage(env map[string]string, rev string) {
+	s.mu.Lock()
+	s.env, s.rev = env, rev
+	s.mu.Unlock()
+}
+
+// serveSpawnEnvScripted is serveSpawnEnv2245 over a moving state: the
+// handler reads the CURRENT delta+rev per request under the §D1
+// Basic gate (a wrong password gets the production 401).
+func serveSpawnEnvScripted(t *testing.T, password string, served *scriptedSpawnEnv) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/spawn-env", func(w http.ResponseWriter, r *http.Request) {
+		_, pass, ok := r.BasicAuth()
+		if !ok || pass != password {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		served.mu.Lock()
+		env, rev := served.env, served.rev
+		served.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(spawnEnvResponse{Env: env, Rev: rev})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 // TestPiRefreshEnv_AppliesDeltaToChildEnv is the #2245 born-red
@@ -87,7 +139,12 @@ func TestPiRefreshEnv_AppliesDeltaToChildEnv(t *testing.T) {
 	}, "36:manifest:irrelevant", nil)
 	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
 
-	sup.refreshEnv()
+	// (design 0075 §4.3 adaptation, intent-preserving) The env pass
+	// rides the core's BeforeChildSpawn — the exact hook production
+	// wires as cfg.beforeSpawn (the files family is unwired in this
+	// pin, so the hook IS the env pull; the historical refreshEnv had
+	// no public single-family equivalent on the core).
+	sup.deliveryCore.BeforeChildSpawn()
 	sup.cfg.Binary = "/bin/true"
 	cmd := piChildCmd(sup.cfg)
 	joined := strings.Join(cmd.Env, "\n")
@@ -113,15 +170,20 @@ func TestPiRefreshEnv_AppliesDeltaToChildEnv(t *testing.T) {
 // absence is the delete, no restart needed.
 func TestPiRefreshEnv_EmptyDeltaIsRevocation(t *testing.T) {
 	withTestLogger(t)
-	srv := serveSpawnEnv2245(t, "pw", map[string]string{"GH_TOKEN": "ghp_one"}, "39:a", nil)
+	// (design 0075 §4.3 adaptation, intent-preserving) The pre-core
+	// pin swapped envPuller mid-flight between two servers; the mux
+	// now RESTAGES between pulls (scriptedSpawnEnv — one puller, the
+	// served delta+rev moves, the production shape of a re-stage).
+	// Assertions unchanged.
+	served := &scriptedSpawnEnv{env: map[string]string{"GH_TOKEN": "ghp_one"}, rev: "39:a"}
+	srv := serveSpawnEnvScripted(t, "pw", served)
 	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
-	sup.refreshEnv()
+	sup.deliveryCore.BeforeChildSpawn()
 	sup.cfg.Binary = "/bin/true"
 	require.NotEmpty(t, piChildCmd(sup.cfg).Env, "the delta landed in the child env")
 
-	srv2 := serveSpawnEnv2245(t, "pw", map[string]string{}, "40:manifest:claim", nil)
-	sup.envPuller = newSpawnEnvPuller(hostOf(t, srv2), "pw")
-	sup.refreshEnv()
+	served.restage(map[string]string{}, "40:manifest:claim")
+	sup.deliveryCore.BeforeChildSpawn()
 	sup.cfg.Binary = "/bin/true"
 
 	assert.NotContains(t, strings.Join(piChildCmd(sup.cfg).Env, "\n"), "GH_TOKEN=",
@@ -146,7 +208,7 @@ func TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades(t *testing.T) {
 	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
 	proc := &piSupervisorProc{sup: sup}
 
-	sup.refreshEnv()
+	sup.deliveryCore.BeforeChildSpawn()
 	sup.cfg.Binary = "/bin/true"
 	_ = piChildCmd(sup.cfg) // the build records the derived rev
 	healthyRev := proc.SpawnEnvState().SpawnedRev
@@ -154,7 +216,7 @@ func TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades(t *testing.T) {
 	require.False(t, proc.SpawnEnvState().Degraded)
 
 	fail.Store(true)
-	sup.refreshEnv()
+	sup.deliveryCore.BeforeChildSpawn()
 	state := proc.SpawnEnvState()
 	assert.True(t, state.Degraded, "the failure must be loud")
 	assert.NotEmpty(t, state.Reason, "a typed machine-readable reason, never the silent zero report")
@@ -164,7 +226,7 @@ func TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades(t *testing.T) {
 		"last-good delta kept in memory")
 
 	fail.Store(false)
-	sup.refreshEnv()
+	sup.deliveryCore.BeforeChildSpawn()
 	assert.False(t, proc.SpawnEnvState().Degraded, "the next pass heals")
 }
 
@@ -220,7 +282,7 @@ func TestPiChildCmd_ParentWinsOnDeltaConflict(t *testing.T) {
 	sup := newPiSupervisorWithEnv(t, nil) // push-only: no puller
 	// The delta attempts every conflict class: process env, the static
 	// PI_CODING_AGENT_DIR pair, and cfg.Env.
-	sup.setSpawnEnv(map[string]string{
+	sup.deliveryCore.SetSpawnEnv(map[string]string{
 		"LLMSAFESPACES_PARENT_VAR": "user-secret",
 		"PI_CODING_AGENT_DIR":      "/evil",
 		"STATIC_PAIR":              "user-secret",
@@ -264,9 +326,15 @@ func TestNewPiSupervisorFromEnv_WiresEnvDelivery(t *testing.T) {
 	t.Setenv(spawnEnvPullBoundEnvVar, "150ms")
 	t.Setenv(spawnEnvPullAttemptEnvVar, "100ms")
 
-	sup, err := newPiSupervisorFromEnv(zap.NewNop())
+	sup, err := newPiSupervisorFromEnv(context.Background(), zap.NewNop())
 	require.NoError(t, err)
-	require.NotNil(t, sup.envPuller, "the pi supervisor must own a spawn-env puller (#2245)")
+	// (design 0075 §4.3 adaptation, intent-preserving) The puller is
+	// the core's Config now — the wiring pin asserts the embedding:
+	// the core exists and the hook/provider are wired; that the env
+	// family is LIVE is proven by the pass below (a nil family would
+	// no-op and report healthy — the typed degrade is the wiring
+	// proof, not just the state).
+	require.NotNil(t, sup.deliveryCore, "the pi supervisor must embed a delivery core wired with the spawn-env family (#2245)")
 	require.NotNil(t, sup.cfg.envProvider, "every child build must read the live delta")
 
 	// The composed hook latches the typed degrade against the dead mux.
@@ -299,12 +367,19 @@ func TestPiChildSpawn_RunsEnvRefreshEveryGeneration(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	sup := &piSupervisor{
-		log:       zaptest.NewLogger(t),
-		envPuller: newSpawnEnvPuller(hostOf(t, srv), "pw"),
-		pullCtx:   context.Background(),
+		log: zaptest.NewLogger(t),
+		// (design 0075 §4.3 adaptation, intent-preserving) The pin
+		// wires the core directly — the same Config shape production
+		// composes (env family + pi's boundary declaration); the
+		// historical envPuller field is the core's Config now.
+		deliveryCore: delivery.New(delivery.Config{
+			EnvPuller:        newSpawnEnvPuller(hostOf(t, srv), "pw"),
+			PullCtx:          context.Background(),
+			BoundaryDropKeys: []string{supervisorCredentialEnv},
+		}),
 	}
-	sup.cfg.envProvider = sup.currentSpawnEnvFor
-	sup.cfg.beforeSpawn = func() { sup.refreshEnv() }
+	sup.cfg.envProvider = sup.deliveryCore.EnvProvider()
+	sup.cfg.beforeSpawn = sup.deliveryCore.BeforeChildSpawn
 
 	fixture := t.TempDir()
 	cfg := piFakeBaseConfig(t, fixture)
@@ -315,7 +390,7 @@ func TestPiChildSpawn_RunsEnvRefreshEveryGeneration(t *testing.T) {
 
 	require.True(t, s.waitLive(), "the first generation must come up")
 	require.EqualValues(t, 1, pulls.Load(), "the env pull ran before the FIRST child build")
-	require.Equal(t, []string{"GH_TOKEN=gen-one"}, sup.currentSpawnEnvFor(nil))
+	require.Equal(t, []string{"GH_TOKEN=gen-one"}, sup.deliveryCore.EnvProvider()(nil))
 
 	// The watchdog respawn path: generation 2 re-pulls, and the served
 	// delta has CHANGED — the new generation inherits the new value.
@@ -324,7 +399,7 @@ func TestPiChildSpawn_RunsEnvRefreshEveryGeneration(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return s.Generation() >= 2 && pulls.Load() >= 2
 	}, 15*time.Second, 50*time.Millisecond, "every child build re-runs the env pull")
-	require.Equal(t, []string{"GH_TOKEN=gen-two"}, sup.currentSpawnEnvFor(nil),
+	require.Equal(t, []string{"GH_TOKEN=gen-two"}, sup.deliveryCore.EnvProvider()(nil),
 		"the second generation's provider serves the refreshed delta, not the first's")
 
 	s.stop(context.Background(), 5*time.Second)
@@ -341,7 +416,7 @@ func TestPiRefreshEnv_SkewedServedRevNotTrusted(t *testing.T) {
 	srv := serveSpawnEnv2245(t, "pw", env, "deliberately-stale-server-rev", nil)
 	sup := newPiSupervisorWithEnv(t, newSpawnEnvPuller(hostOf(t, srv), "pw"))
 
-	sup.refreshEnv()
+	sup.deliveryCore.BeforeChildSpawn()
 	sup.cfg.Binary = "/bin/true"
 	sup.cfg.AgentDir = "/parent-pi-dir"
 	cmd := piChildCmd(sup.cfg)
@@ -367,7 +442,7 @@ func TestPiRefreshEnv_SkewedServedRevNotTrusted(t *testing.T) {
 func TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev(t *testing.T) {
 	withTestLogger(t)
 	sup := newPiSupervisorWithEnv(t, nil) // push-only
-	sup.setSpawnEnv(map[string]string{
+	sup.deliveryCore.SetSpawnEnv(map[string]string{
 		"OPENCODE_SERVER_PASSWORD": "never-leak-me",
 		"GH_TOKEN":                 "ghp_ok",
 	})

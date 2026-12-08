@@ -26,10 +26,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/delivery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -88,19 +90,69 @@ func newPiFileDeliveryFixture(t *testing.T) *piFileDeliveryFixture {
 
 // newPiSupervisorWithFiles builds a pi supervisor whose file-class
 // delivery points at the fixture tree (tests construct directly; the
-// zero-value supervisors elsewhere keep filesPuller nil and skip).
+// zero-value supervisors elsewhere keep the files family unwired and
+// skip). Design 0075 §4.3 adaptation (intent-preserving): the
+// file-family wiring has no supervisor fields anymore — the helper
+// wires the core directly with the same puller/applier pair the
+// production wiring composes in newPiSupervisorFromEnv
+// (rev_anchor_test.go's files pin set the precedent; assertions
+// unchanged).
 func newPiSupervisorWithFiles(t *testing.T, f *piFileDeliveryFixture, puller *spawnEnvPuller) *piSupervisor {
 	t.Helper()
 	return &piSupervisor{
-		log:         zaptest.NewLogger(t),
-		filesPuller: puller,
-		pullCtx:     context.Background(),
-		delivery: fileDelivery{
-			roots:      []string{f.rtDir},
-			ledgerPath: filepath.Join(f.root, "ledger.json"),
-			sshDir:     f.rtSSH,
-		},
+		log: zaptest.NewLogger(t),
+		deliveryCore: delivery.New(delivery.Config{
+			FilesPuller: puller,
+			Delivery: fileDelivery{
+				roots:      []string{f.rtDir},
+				ledgerPath: filepath.Join(f.root, "ledger.json"),
+				sshDir:     f.rtSSH,
+			},
+			PullCtx: context.Background(),
+		}),
 	}
+}
+
+// scriptedSpawnFiles is the MOVING manifest state a scripted timeline
+// serves: the staged file set + rev RESTAGE between pulls. Design 0075
+// §4.3 adaptation (intent-preserving): the pre-core pins swapped
+// sup.filesPuller mid-flight (a deleted field — the puller is the
+// core's Config now); the equivalent — and the production shape the
+// swap modeled, a credential unbind re-staging the manifest — is ONE
+// puller with a mux that moves.
+type scriptedSpawnFiles struct {
+	mu    sync.Mutex
+	files []spawnFileEntry
+	rev   string
+}
+
+func (s *scriptedSpawnFiles) restage(files []spawnFileEntry, rev string) {
+	s.mu.Lock()
+	s.files, s.rev = files, rev
+	s.mu.Unlock()
+}
+
+// serveSpawnFilesScripted is serveSpawnFiles over a moving state: the
+// handler reads the CURRENT manifest+rev per request under the §D1
+// Basic gate.
+func serveSpawnFilesScripted(t *testing.T, password string, served *scriptedSpawnFiles) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/spawn-files", func(w http.ResponseWriter, r *http.Request) {
+		_, pass, ok := r.BasicAuth()
+		if !ok || pass != password {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		served.mu.Lock()
+		files, rev := served.files, served.rev
+		served.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(spawnFilesResponse{Files: files, Rev: rev})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 // TestPiRefreshFiles_DeliversSSHKeyAndGitCredentials is the #2226
@@ -129,10 +181,15 @@ func TestPiRefreshFiles_DeliversSSHKeyAndGitCredentials(t *testing.T) {
 	sup := newPiSupervisorWithFiles(t, f, p)
 	proc := &piSupervisorProc{sup: sup}
 
-	// The spawn-time pull — the boot pass, every child build, and the
-	// socket's refresh_files all ride this one method (#2226's
-	// "uid-1000 file puller").
-	sup.refreshFiles()
+	// The spawn-time pull — the boot pass (the core's AtBoot), every
+	// child build (cfg.beforeSpawn — the core's BeforeChildSpawn), and
+	// the socket's refresh_files (proc.RefreshFiles — the core's
+	// OnResync) all ride the same one-pass files chain (#2226's
+	// "uid-1000 file puller"). (design 0075 §4.3 adaptation,
+	// intent-preserving: the pre-core single method became the core's
+	// three entry points; this pin drives the child-build hook, the
+	// socket path below drives OnResync — same assertions.)
+	sup.deliveryCore.BeforeChildSpawn()
 
 	st, err := os.Stat(filepath.Join(f.home, ".ssh", "id_ed25519"))
 	require.NoError(t, err, "~/.ssh/id_ed25519 must exist after spawn (#2226: pre-fix it was never written)")
@@ -179,13 +236,22 @@ func TestPiRefreshFiles_RevocationHealsThroughTheSymlink(t *testing.T) {
 		{Path: filepath.Join(f.rtSSH, "id_ed25519"), Mode: 0o600, Content: []byte("key")},
 		{Path: f.rtGit, Mode: 0o600, Content: []byte("https://u:p@h")},
 	}
-	srv := serveSpawnFiles(t, "pw", files, "1:mh-1:aa")
+	// (design 0075 §4.3 adaptation, intent-preserving) The scripted
+	// mux carries BOTH stages: one puller, the served manifest RESTAGES
+	// between passes — the production shape the pre-core mid-flight
+	// puller swap modeled (the platform re-staged the manifest; the
+	// puller is the core's Config now and cannot be hot-swapped).
+	served := &scriptedSpawnFiles{files: files, rev: "1:mh-1:aa"}
+	srv := serveSpawnFilesScripted(t, "pw", served)
 	p := newSpawnFilesPuller(hostOf(t, srv), "pw")
 	p.bound, p.attempt, p.retryGap = fastTiming()
 	sup := newPiSupervisorWithFiles(t, f, p)
 	proc := &piSupervisorProc{sup: sup}
 
-	sup.refreshFiles()
+	// The pass rides the core's BeforeChildSpawn (the child-build
+	// hook; the env family is unwired in this pin, so the hook IS the
+	// files pull).
+	sup.deliveryCore.BeforeChildSpawn()
 	_, err := os.Stat(filepath.Join(f.home, ".ssh", "id_ed25519"))
 	require.NoError(t, err, "delivered first")
 
@@ -194,12 +260,9 @@ func TestPiRefreshFiles_RevocationHealsThroughTheSymlink(t *testing.T) {
 	userOwned := filepath.Join(f.rtSSH, "known_hosts")
 	require.NoError(t, os.WriteFile(userOwned, []byte("host key\n"), 0o600))
 
-	// The unbind: the empty manifest revokes the delivered set.
-	empty := []spawnFileEntry{}
-	srv2 := serveSpawnFiles(t, "pw", empty, "2:mh-2:bb")
-	p2 := newSpawnFilesPuller(hostOf(t, srv2), "pw")
-	p2.bound, p2.attempt, p2.retryGap = fastTiming()
-	sup.filesPuller = p2
+	// The unbind: the empty manifest revokes the delivered set — the
+	// mux restages (see the scripted-mux note above).
+	served.restage([]spawnFileEntry{}, "2:mh-2:bb")
 
 	rev, reason := proc.RefreshFiles()
 	require.Empty(t, reason)
@@ -304,11 +367,17 @@ func TestNewPiSupervisorFromEnv_WiresFileDelivery(t *testing.T) {
 	t.Setenv(spawnEnvPullBoundEnvVar, "150ms")
 	t.Setenv(spawnEnvPullAttemptEnvVar, "100ms")
 
-	sup, err := newPiSupervisorFromEnv(zap.NewNop())
+	sup, err := newPiSupervisorFromEnv(context.Background(), zap.NewNop())
 	require.NoError(t, err)
-	require.NotNil(t, sup.filesPuller, "the pi supervisor must own a spawn-files puller (#2226)")
+	// (design 0075 §4.3 adaptation, intent-preserving) The puller and
+	// the applier are the core's Config now — the wiring pin asserts
+	// the embedding: the core exists and the hook is wired; that the
+	// files family is LIVE is proven by the pass below (an unwired
+	// family would no-op and report healthy — the typed degrade is the
+	// wiring proof, not just the state). The roots-from-env resolution
+	// stays pinned by spawn_files_apply_test.go's from-env family.
+	require.NotNil(t, sup.deliveryCore, "the pi supervisor must embed a delivery core wired with the spawn-files family (#2226)")
 	require.NotNil(t, sup.cfg.beforeSpawn, "every child build must run the file pull")
-	require.NotNil(t, sup.delivery.roots, "the delivery roots resolve from env")
 
 	rev, reason := (&piSupervisorProc{sup: sup}).RefreshFiles()
 	assert.Empty(t, rev)

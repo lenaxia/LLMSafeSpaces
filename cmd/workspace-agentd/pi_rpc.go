@@ -132,25 +132,36 @@ type piSpawnConfig struct {
 	// envProvider, when set, receives the child's assembled parent env
 	// (process env + PI_CODING_AGENT_DIR + Env, password-filtered) at
 	// EVERY child build and returns the effective spawn-env pairs to
-	// append — the #2245 env-class twin of beforeSpawn: the supervisor
-	// resolves parent-wins key conflicts (spawn_env_consumer.go's
-	// parentPlusDelta parity), derives the spawned revision from the
-	// delta that ACTUALLY lands (I4 — never the served claim), and
-	// reads through a closure so a policy's by-value cfg copy never
-	// serves a stale credential set. Pairs carrying the bridge
-	// password are dropped at this boundary (the os.Environ filter's
-	// rule: a pi child has no HTTP surface and must never see the
-	// workspace credential).
+	// append — design 0075 §4.3's ONE harness-specific seam of the
+	// delivery-core embedding: newPiSupervisorFromEnv routes this
+	// closure through the core's provider (delivery.Core.EnvProvider
+	// via the supervisor's one-line wiring), which resolves
+	// parent-wins key conflicts (spawn_env_consumer.go's parity:
+	// platform vars must not be overridable by user secrets), drops
+	// the declared boundary keys, and derives the spawned revision
+	// from the delta that ACTUALLY lands (I4 — never the served claim,
+	// never a pair the child does not receive), reading live state per
+	// call so a policy's by-value cfg copy never serves a stale
+	// credential set. WHERE the returned pairs land is this struct's
+	// business alone: piChildCmd copy-appends them after the parent
+	// block, belt-and-suspenders-filtering bridge-password pairs (a pi
+	// child has no HTTP surface and must never see the workspace
+	// credential — the same key pi declares in the core's
+	// BoundaryDropKeys, mirrored on both sides of the boundary).
 	envProvider func(parent []string) []string
 	// Dir is the child's working directory ("" = inherit).
 	Dir string
 	// beforeSpawn, when set, runs before EVERY child build in the
 	// supervisedPiChild loop (each generation: first attach, crash
-	// respawn, watchdog restart) — the pi translation of opencode's
-	// preSpawn hook point. #2226: the file-class credential pull rides
-	// here so ~/.ssh and ~/.git-credentials land before any child (and
-	// the tools it invokes) can consume them. Bounded I/O — the loop
-	// runs it outside its mutex (the preSpawn lock discipline).
+	// respawn, watchdog restart) — the hook point of the delivery-core
+	// embedding (design 0075 §4.3): newPiSupervisorFromEnv wires the
+	// CORE's hook here (delivery.Core.BeforeChildSpawn — BOTH pulls,
+	// files then env, the #2226 ordering), so ~/.ssh and
+	// ~/.git-credentials land before any child (and the tools it
+	// invokes) can consume them and the env delta is fresh for the
+	// build that reads it. Bounded I/O — the loop runs it outside its
+	// mutex (the preSpawn lock discipline; never-block-boot extends to
+	// never-block-spawn).
 	beforeSpawn func()
 }
 
@@ -242,13 +253,18 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	}
 	env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
 	cmd.Env = append(env, cfg.Env...)
-	// #2245: the live spawn-env delta composes onto the assembled
-	// parent block — the provider resolves parent-wins conflicts
-	// (spawn_env_consumer.go's parentPlusDelta parity: platform vars
-	// must not be overridable by user secrets) and records the derived
-	// spawned revision over what actually lands (I4). The bridge
-	// password never rides either way (a pi child has no HTTP surface
-	// and must never see the workspace credential).
+	// #2245 (design 0075 §4.3): the ONE harness-specific line of the
+	// delivery-core embedding — the provider (the core's, routed
+	// through the supervisor's wiring) composes the live spawn-env
+	// delta onto the assembled parent block: it resolves parent-wins
+	// conflicts (platform vars must not be overridable by user
+	// secrets), drops the declared boundary keys, and records the
+	// derived spawned revision over what actually lands (I4). The
+	// append is copy-style after the parent block; the per-pair
+	// password filter below is the belt-and-suspenders mirror of the
+	// boundary declaration (the provider already dropped the key — a
+	// pi child has no HTTP surface and must never see the workspace
+	// credential).
 	if cfg.envProvider != nil {
 		for _, kv := range cfg.envProvider(cmd.Env) {
 			if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {

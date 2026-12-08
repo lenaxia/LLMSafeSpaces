@@ -12,6 +12,7 @@ package main
 // pending work), a second signal exits at once.
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -225,12 +226,16 @@ func TestSupervisePiPolicySwitchValidation(t *testing.T) {
 	t.Setenv(envPiSessionDir, t.TempDir())
 	t.Setenv(envPiAgentDir, t.TempDir())
 	t.Setenv(envPiPolicy, "per-session")
-	_, err := newPiSupervisorFromEnv(log)
+	// (design 0075 §4.3 adaptation, mechanical) The constructor takes
+	// the supervisor lifetime ctx the delivery core's pulls ride —
+	// construction-only line change; the error-path assertions are
+	// unchanged.
+	_, err := newPiSupervisorFromEnv(context.Background(), log)
 	require.ErrorContains(t, err, "not found", "binary presence is checked before policy")
 
 	t.Setenv(envPiBinary, piFakeBinary(t))
 	t.Setenv(envPiPolicy, "nonsense")
-	_, err = newPiSupervisorFromEnv(log)
+	_, err = newPiSupervisorFromEnv(context.Background(), log)
 	require.ErrorContains(t, err, "unknown LLMSAFESPACES_PI_POLICY")
 	require.Contains(t, err.Error(), piPolicyPerSession)
 	require.Contains(t, err.Error(), piPolicySingle)
@@ -278,7 +283,7 @@ func TestPiSupervisor_BootVersionFlowsToHarnessStatus(t *testing.T) {
 	t.Setenv(envPiSessionDir, t.TempDir())
 	t.Setenv(envPiAgentDir, t.TempDir())
 	t.Setenv(envPiPolicy, piPolicyPerSession)
-	sup, err := newPiSupervisorFromEnv(zap.NewNop())
+	sup, err := newPiSupervisorFromEnv(context.Background(), zap.NewNop())
 	require.NoError(t, err)
 	require.Equal(t, "1.5.2", sup.HarnessStatus().AgentVersion,
 		"the boot probed --version must surface through HarnessStatus into statusz AgentVersion")
