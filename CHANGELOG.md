@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.33] - 2026-12-08
+
+### Fixed — pi: #2226 file-class secrets delivered + #2227 session metadata + #2222 turn auto-resume + pi 1.8.0
+
+- **File-class secrets now land on pi pods**: SSH keys and git-credentials are delivered to ~/.ssh and ~/.git-credentials (the uid-1000 spawn pull + credential reload path, matching opencode's delivery semantics). Previously they staged on the sidecar but never reached the user's home.
+- **Session metadata now renders model/context_limit/agent_version on pi sessions**: the model is folded from the session transcript's model_switch records, the context limit resolves from the platform catalog, and the agent version reports from the supervisor's version probe.
+- **Pi turn auto-resume**: a mid-turn pod restart no longer loses the turn — the supervisor re-drives it (matching opencode's behavior).
+- **Pi upgraded to 1.8.0**: zero wire-surface changes (verified by doc-diff), security fixes (cross-spawn, minimatch, undici), performance fixes (large-message quadratic scan, 120k-entry session load), better diagnostics.
+
+
 ### Fixed — pi: #2226 — file-class secrets never delivered: SSH keys and git-credentials staged forever, ~/.ssh empty, ~/.git-credentials dangling (the silent permanent degrade)
 
 - **The gap**: on pi pods the sidecar's materializer STAGES file-class credentials (ssh keys + config, git-credentials, secret-files) into the staging tree, but the uid-1000 supervisor never pulled them — `piSupervisorProc.RefreshFiles` returned the empty pair ("the ConfigWriter handles it") while the pi ConfigWriter only handles PROVIDER-class credentials (models.json, auth, relay, MCP). Nobody wrote `/sandbox-runtime/rt/*`: `~/.ssh` (the init-fs symlink to `rt/ssh`) stayed empty, `~/.git-credentials` dangled as a symlink to a target that never exists, SSH auth failed — and `secrets_resync` reported converged the whole time, a permanent silent degrade (issue #2226, live investigation in pi workspace 08d4585f).
