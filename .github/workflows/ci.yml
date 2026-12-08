@@ -496,7 +496,9 @@ jobs:
 
       - name: Run full test suite with race detector
         run: |
-          go test -timeout 600s -race -count=1 ./...
+          # 1500s (2026-12-08): match release.yml — cmd/workspace-agentd
+          # outgrew the 600s per-package race ceiling (see release.yml note).
+          go test -timeout 1500s -race -count=1 ./...
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
