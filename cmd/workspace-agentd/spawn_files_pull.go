@@ -35,12 +35,14 @@ import (
 )
 
 // The file-family reason codes, the derived file revision, the one-pass
-// pull+apply chain (pullAndApplySpawnFiles), and the wire shapes moved
-// to pkg/agentd/delivery (design 0075 §4.1); the one-line forwards in
-// delivery_shims.go keep every package-level name the pin families
-// reference. What stays in this file is the sidecar-side endpoint and
-// the concrete supervisor-side client the pins construct and mutate
-// directly.
+// pull+apply chain (delivery.PullAndApplyFiles), and the wire shapes
+// moved to pkg/agentd/delivery (design 0075 §4.1); the one-line
+// forwards in delivery_shims.go keep every package-level name the pin
+// families reference (the set shrinks as the supervisor migrations
+// delegate — the pi story deleted the files-chain forward, its last
+// production caller). What stays in this file is the sidecar-side
+// endpoint and the concrete supervisor-side client the pins construct
+// and mutate directly.
 
 const (
 	spawnFilesURLPath     = "/v1/spawn-files"

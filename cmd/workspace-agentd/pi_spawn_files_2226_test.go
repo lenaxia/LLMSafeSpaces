@@ -17,7 +17,8 @@ package main
 // init-fs symlink farm (~/.ssh → rt/ssh, ~/.git-credentials →
 // rt/git-credentials), the sidecar's staged manifest served at
 // /v1/spawn-files, and the uid-1000 supervisor's pull+apply — the
-// SAME applier opencode's path uses (pullAndApplySpawnFiles).
+// SAME one-pass chain and applier opencode's path uses (design 0075
+// §4.3: both arms ride the delivery core's files family now).
 
 import (
 	"context"
