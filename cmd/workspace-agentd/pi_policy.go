@@ -149,6 +149,15 @@ func (s *supervisedPiChild) start() {
 func (s *supervisedPiChild) supervise() {
 	defer close(s.doneCh)
 	for {
+		// #2226: the file-class pull before every child build — the
+		// preSpawn translation (boot delivery + self-heal at each
+		// generation). Runs BEFORE s.mu is taken (bounded I/O must not
+		// block restart/state readers), and the loop re-checks
+		// stopRequested under the lock: a stop landing during the pull
+		// returns here instead of spawning a child nothing will reap.
+		if pre := s.cfg.beforeSpawn; pre != nil {
+			pre()
+		}
 		s.mu.Lock()
 		if s.stopRequested {
 			s.mu.Unlock()

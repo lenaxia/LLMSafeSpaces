@@ -483,39 +483,32 @@ func (a *managedProcAdapter) preSpawn() {
 // reads them at invocation time). Called from preSpawn (spawn path) and
 // the control socket's refresh_files method (live-reload path). Safe for
 // concurrent callers: pullMu serializes state writes; a pull racing a
-// spawn simply applies the newer set on the next pass.
+// spawn simply applies the newer set on the next pass. The pull+apply
+// pass itself is the shared pullAndApplySpawnFiles core — the pi
+// supervisor's #2226 twin rides the exact same seam.
 func (a *managedProcAdapter) refreshFiles() {
 	if a.filesPuller == nil {
 		return
 	}
-	files, reason, err := a.filesPuller.pullFilesBounded(a.pullCtx)
+	out := pullAndApplySpawnFiles(a.filesPuller, a.pullCtx, a.delivery)
 	a.pullMu.Lock()
 	defer a.pullMu.Unlock()
-	if err != nil {
-		if a.filesReason != reason {
-			log.Warn("spawn-files pull failed; keeping the delivered set",
-				zap.String("reason", reason), zap.Error(err))
+	if out.err != nil {
+		if a.filesReason != out.reason {
+			if out.applyFailed {
+				log.Warn("spawn-files delivery failed; keeping the delivered set",
+					zap.String("reason", out.reason), zap.Error(out.err))
+			} else {
+				log.Warn("spawn-files pull failed; keeping the delivered set",
+					zap.String("reason", out.reason), zap.Error(out.err))
+			}
 		}
-		a.filesReason = reason
-		return
-	}
-	rev, applyErr := a.delivery.apply(files.Files)
-	if applyErr != nil {
-		if errors.Is(applyErr, errBadDeliveryPath) {
-			reason = spawnFilesReasonBadPath
-		} else {
-			reason = spawnFilesReasonUnavailable
-		}
-		if a.filesReason != reason {
-			log.Warn("spawn-files delivery failed; keeping the delivered set",
-				zap.String("reason", reason), zap.Error(applyErr))
-		}
-		a.filesReason = reason
+		a.filesReason = out.reason
 		return
 	}
 	a.filesReason = ""
-	a.servedFilesRevAnchor = anchoredPrefix(files.Rev)
-	a.filesRev = anchoredSpawnRev(a.servedFilesRevAnchor, rev)
+	a.servedFilesRevAnchor = out.anchor
+	a.filesRev = out.rev
 }
 
 // credentialPuller is the read-only seam the credential_reload gate peeks
