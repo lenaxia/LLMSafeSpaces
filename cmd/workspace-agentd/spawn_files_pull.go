@@ -253,3 +253,46 @@ func (p *spawnEnvPuller) attemptFilesOnce(ctx context.Context) (spawnFilesRespon
 			fmt.Errorf("spawn-files pull %s: status %d", p.url, resp.StatusCode)
 	}
 }
+
+// spawnFilesOutcome is one pull+apply pass over the file-class manifest
+// — the shared outcome shape of BOTH harness supervisors' refreshFiles
+// (opencode's managedProcAdapter, design 0057 R2b #1165; the pi
+// supervisor's #2226 twin). err != nil is the typed degrade (pull or
+// apply refused — the last-good delivered set is kept); on success rev
+// is the anchored terminal revision over what THIS process applied and
+// anchor the served rev's anchored prefix (I4: the served content hash
+// is never trusted).
+type spawnFilesOutcome struct {
+	rev    string
+	anchor string
+	reason string
+	err    error
+	// applyFailed distinguishes the two degrade sources for the
+	// caller's transition log: a pull failure never saw the manifest;
+	// an apply failure had it in hand and refused it (path/mode
+	// outside contract). Same loud posture, different operator signal.
+	applyFailed bool
+}
+
+// pullAndApplySpawnFiles is the one-pass core both supervisors share:
+// pull the staged manifest, apply it through the uid-owned applier
+// (the SAME delivery.apply — ownership by construction), report the
+// terminal state. Callers own the last-good state, the transition
+// logging, and the locking discipline; ctx must be a real context
+// (the supervisors' lifetime contexts).
+func pullAndApplySpawnFiles(puller *spawnEnvPuller, ctx context.Context, delivery fileDelivery) spawnFilesOutcome {
+	files, reason, err := puller.pullFilesBounded(ctx)
+	if err != nil {
+		return spawnFilesOutcome{reason: reason, err: err}
+	}
+	rev, applyErr := delivery.apply(files.Files)
+	if applyErr != nil {
+		out := spawnFilesOutcome{reason: spawnFilesReasonUnavailable, err: applyErr, applyFailed: true}
+		if errors.Is(applyErr, errBadDeliveryPath) {
+			out.reason = spawnFilesReasonBadPath
+		}
+		return out
+	}
+	anchor := anchoredPrefix(files.Rev)
+	return spawnFilesOutcome{rev: anchoredSpawnRev(anchor, rev), anchor: anchor}
+}
