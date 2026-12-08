@@ -1,5 +1,5 @@
 {
-  "piVersion": "1.5.2",
+  "piVersion": "1.8.0",
   "capturedAt": "2026-11-13",
   "provenance": "Live capture from the pinned binary in RPC mode (pi --mode rpc, session dir on disk) against a fixture OpenAI endpoint; session file is the real persisted artifact. Capture harness + redaction rules: REFRESH.md (this directory).",
   "notes": [

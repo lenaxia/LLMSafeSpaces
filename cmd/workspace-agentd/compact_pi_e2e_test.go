@@ -18,7 +18,8 @@ import (
 // compact_pi_e2e_test.go — #2222's compact-verb closure, the pi arm.
 // The parity audit recorded pi's missing manual compaction as a
 // "declared divergence" (seamclient.go's §1.5 citation); the pinned
-// binary (v1.5.2) actually serves the compact RPC command
+// binary (v1.5.2, re-verified identical on the now-pinned v1.8.0)
+// actually serves the compact RPC command
 // (rpc-commands.md #compact) — synchronous, model-free (the session's
 // current model summarizes), ABORTING any running turn first (pi's
 // own AgentSession.compact: "Manual compaction never retries or

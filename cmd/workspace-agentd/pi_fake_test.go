@@ -36,6 +36,9 @@ package main
 //                     agent-node pins read back after settle
 // PI_FAKE_BOOTLOG_DIR one argv line per boot (generation counter)
 // PI_FAKE_CMDLOG_DIR  one "<type> <args...>" line per received command
+// PI_FAKE_MODELS_JSON get_available_models answers {"models":<json>}
+//                     (absent → a one-model default catalog) — the
+//                     #2227 metadata pins' context-limit truth
 //
 //	PI_FAKE_STOP_READ_AFTER=N  stop reading stdin after N commands (wedge)
 //	PI_FAKE_IGNORE_EOF=1       survive stdin EOF (SIGTERM ladder)
@@ -172,6 +175,51 @@ func piFakeStatsData(sid string) any {
 	}
 }
 
+// piFakePersistFileUserEntry appends the REAL session-format.md user
+// entry shape to the session's persisted .jsonl (the #2222 file
+// surface: production pi persists the user message entry to the
+// session FILE at the run start — the durable tail the turn-resume
+// scan classifies; the entries-dir growth above models the same fact
+// for the get_entries surface). The parent is the file's current leaf
+// (the last id-bearing line), the id a file-scoped counter — the fake
+// keeps the two surfaces' id chains separate, exactly as two writes
+// to two stores.
+func piFakePersistFileUserEntry(sid, text string) {
+	dir := os.Getenv("PI_FAKE_PERSIST_DIR")
+	if dir == "" || text == "" {
+		return
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "*_"+sid+".jsonl")) //nolint:gosec // test fixture dir
+	target := ""
+	if len(matches) > 0 {
+		target = matches[len(matches)-1]
+	} else {
+		target = filepath.Join(dir, time.Now().UTC().Format("20060102T150405")+"_"+sid+".jsonl")
+	}
+	raw := piFakeReadFile(target)
+	parent := "null"
+	ids := 0
+	for _, line := range strings.Split(raw, "\n") {
+		var probe struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(line)), &probe) == nil && probe.ID != "" {
+			parent = strconv.Quote(probe.ID)
+			ids++
+		}
+	}
+	id := fmt.Sprintf("fu%d", ids+1)
+	entry := fmt.Sprintf(
+		`{"type":"message","id":%q,"parentId":%s,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%q}]}}`,
+		id, parent, time.Now().UTC().Format(time.RFC3339Nano), text)
+	f, err := os.OpenFile(target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //nolint:gosec // test fixture path
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = f.WriteString(entry + "\n")
+}
+
 // piFakeRunScript emits the prompt's scripted event lines (one JSON
 // record per line; blank lines and # comments allowed for readability).
 // A missing <sid>.script falls back to _default.script (the any-id
@@ -302,6 +350,19 @@ func piFakeEntriesData(sid string) any {
 	return map[string]any{"entries": []any{}, "leafId": nil}
 }
 
+// piFakeModelsData renders get_available_models' data payload: the
+// PI_FAKE_MODELS_JSON array verbatim (model objects — provider, id,
+// contextWindow, input modalities; the #2227 metadata pins arm it with
+// a known contextWindow), else a one-model default catalog.
+func piFakeModelsData() any {
+	if raw := os.Getenv("PI_FAKE_MODELS_JSON"); raw != "" {
+		return json.RawMessage(raw)
+	}
+	return map[string]any{"models": []any{
+		map[string]any{"provider": "fixture", "id": "fixture-model", "contextWindow": 1000},
+	}}
+}
+
 // piFakeHugeRecord builds one agent_end record whose message array
 // blows past bufio.Scanner's 64 KiB cap — the framing contract pinned
 // the hard way (real agent_end records carry the full message array).
@@ -380,8 +441,12 @@ func piFakeRun() int {
 			// Real-pi shape (#2165 review r2): the run START persists
 			// the user message entry — the get_entries surface the
 			// admitter's text-scan oracle reads grows at the prompt,
-			// not at a fixture plant.
+			// not at a fixture plant. The persisted FILE grows the
+			// real entry shape too (#2222: the durable tail the
+			// turn-resume scan classifies is the file, not the
+			// entries dir).
 			piFakePersistUserEntry(sid, cmd.Message)
+			piFakePersistFileUserEntry(sid, cmd.Message)
 			// The #2176 env-gated answer shape (overwrites the entries
 			// file with its u1/a1 pair when armed — those pins' truth).
 			piFakeAnswerOnPrompt(sid)
@@ -396,6 +461,8 @@ func piFakeRun() int {
 			piFakeRespond(cmd.ID, cmd.Type, piFakeStatsData(sid), true, "")
 		case "get_entries":
 			piFakeRespond(cmd.ID, cmd.Type, piFakeEntriesData(sid), true, "")
+		case "get_available_models":
+			piFakeRespond(cmd.ID, cmd.Type, piFakeModelsData(), true, "")
 		case "set_session_name":
 			// Real-pi behavior: the name lands in the session file and
 			// surfaces in listings (the rename round-trip's truth).

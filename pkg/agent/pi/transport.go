@@ -215,7 +215,7 @@ func cmdGetAvailableModels() map[string]any {
 }
 
 // cmdCompact is pi's MANUAL compaction trigger (rpc-commands.md
-// #compact, pinned v1.5.2): the response envelope arrives after the
+// #compact, pinned v1.8.0 (verified identical on v1.5.2)): the response envelope arrives after the
 // summarization completes (synchronous), the session's CURRENT model
 // does the summarizing (no model field exists), and any running turn
 // is ABORTED first — pi's own AgentSession.compact: "Manual

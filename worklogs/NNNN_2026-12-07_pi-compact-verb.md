@@ -99,3 +99,16 @@ golangci-lint (v2) 0 issues on the touched packages;
 `./pkg/agent/...` and `./cmd/workspace-agentd/` full suites;
 the opencode compact family green (parity pin). See the PR for
 the exact head's runs.
+
+## r2 — the pi 1.8.0 re-verification + catch-up merge
+
+PR #2231 (pi 1.5.2 → 1.8.0) merged under this lane. The compact
+command re-verified against the **v1.8.0 tag** of
+earendil-works/pi (rpc-commands.md §Compaction): byte-identical
+shape — `{"type":"compact"}`, optional `customInstructions`, response
+data `{summary, firstKeptEntryId, tokensBefore,
+estimatedTokensAfter, usage, details}`. The mapping is
+version-neutral (the 1.8.0 light-touch bump kept the 1.5.2-captured
+fixtures; the manifest now pins 1.8.0 with my compact rows unioned
+in). Code conflicts: none (seamclient/sidecar_pi/pi_fake_test/rpc_surface
+auto-merged — disjoint regions); CHANGELOG union only.

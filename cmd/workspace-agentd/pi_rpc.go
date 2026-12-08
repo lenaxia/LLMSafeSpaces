@@ -131,6 +131,14 @@ type piSpawnConfig struct {
 	Env []string
 	// Dir is the child's working directory ("" = inherit).
 	Dir string
+	// beforeSpawn, when set, runs before EVERY child build in the
+	// supervisedPiChild loop (each generation: first attach, crash
+	// respawn, watchdog restart) — the pi translation of opencode's
+	// preSpawn hook point. #2226: the file-class credential pull rides
+	// here so ~/.ssh and ~/.git-credentials land before any child (and
+	// the tools it invokes) can consume them. Bounded I/O — the loop
+	// runs it outside its mutex (the preSpawn lock discipline).
+	beforeSpawn func()
 }
 
 // piChild manages ONE pi --mode rpc process: the pipes, the id/response

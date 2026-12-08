@@ -47,6 +47,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -129,6 +130,11 @@ func runSupervisePiCommand(_ []string) int {
 	}
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stopSignals()
+	// #2226: file-class pulls ride the supervisor lifetime context (a
+	// shutdown signal cancels in-flight pull I/O, matching opencode's
+	// pullCtx). Set BEFORE the control socket serves below so a fast
+	// refresh_files request never races the assignment.
+	sup.pullCtx = rootCtx
 	go pkgOrphanReaper.run(rootCtx)
 
 	// The repeat-signal channel rides BESIDE NotifyContext: ctx feeds
@@ -219,6 +225,27 @@ type piSupervisor struct {
 	// HarnessStatus into statusz's AgentVersion (the RC-A fleet-
 	// currency field; empty = unreported).
 	agentVersion string
+
+	// #2226 file-class delivery (pi parity with opencode's
+	// managedProcAdapter): the staged-manifest pull plus the uid-owned
+	// apply. The boot pass (run), every child build (cfg.beforeSpawn),
+	// and the control socket's refresh_files are the writers;
+	// SpawnEnvState/RefreshFiles are the readers. filesPuller nil (the
+	// zero-value construction tests use) disables the pass entirely.
+	filesPuller *spawnEnvPuller
+	delivery    fileDelivery
+	// pullCtx bounds the pulls. runSupervisePiCommand points it at the
+	// supervisor lifetime context BEFORE the control socket binds (a
+	// shutdown signal cancels in-flight pull I/O); nil falls back to
+	// context.Background() per pass.
+	pullCtx context.Context
+	// filesMu guards the last-good state below (the opencode adapter's
+	// pullMu discipline: the supervisor-side writers serialize here,
+	// the socket's status reader reads snapshot-only).
+	filesMu              sync.Mutex
+	filesRev             string
+	servedFilesRevAnchor string
+	filesReason          string
 }
 
 // newPiSupervisorFromEnv resolves the spawn contract + policy from the
@@ -252,30 +279,78 @@ func newPiSupervisorFromEnv(log *zap.Logger) (*piSupervisor, error) {
 	}
 
 	agg := newPiStateAggregator()
-	policyName := piEnvDefault(envPiPolicy, piPolicyPerSession)
-	var policy piProcessPolicy
-	switch policyName {
-	case piPolicyPerSession:
-		policy = newProcessPerSessionPolicy(cfg, log, agg)
-	case piPolicySingle:
-		policy = newSingleProcessPolicy(cfg, log, agg)
-	default:
-		return nil, fmt.Errorf("supervise-pi: unknown %s=%q (legal: %s | %s)",
-			envPiPolicy, policyName, piPolicyPerSession, piPolicySingle)
-	}
-
 	pollEvery := piEnvDuration(log, envPiPollInterval, piDefaultPollInterval)
 	grace := piEnvDuration(log, envPiShutdownGrace, piDefaultShutdownGrace)
-	return &piSupervisor{
+	sup := &piSupervisor{
 		log:           log.With(zap.String("component", "pi_supervisor")),
-		policy:        policy,
 		agg:           agg,
 		cfg:           cfg,
 		pollEvery:     pollEvery,
 		pollTimeout:   pollEvery,
 		shutdownGrace: grace,
 		agentVersion:  probePiVersion(bin, log),
-	}, nil
+		// #2226: the file-class twin of the opencode spawn pull — the
+		// same puller (sidecar user mux, same credential), the same
+		// applier (delivery.apply), the same typed-degrade reporting.
+		filesPuller: newSpawnFilesPuller(spawnEnvPullAddr(), supervisorSpawnCredential()),
+		delivery:    fileDeliveryFromEnv(),
+		pullCtx:     context.Background(),
+	}
+	// The spawn hook closes over the supervisor: every child build
+	// (first attach, crash respawn, watchdog restart) re-pulls and
+	// re-applies the manifest before newPiChild runs — the preSpawn
+	// translation. The policies copy cfg below; the hook rides along.
+	sup.cfg.beforeSpawn = sup.refreshFiles
+
+	policyName := piEnvDefault(envPiPolicy, piPolicyPerSession)
+	var policy piProcessPolicy
+	switch policyName {
+	case piPolicyPerSession:
+		policy = newProcessPerSessionPolicy(sup.cfg, log, agg)
+	case piPolicySingle:
+		policy = newSingleProcessPolicy(sup.cfg, log, agg)
+	default:
+		return nil, fmt.Errorf("supervise-pi: unknown %s=%q (legal: %s | %s)",
+			envPiPolicy, policyName, piPolicyPerSession, piPolicySingle)
+	}
+	sup.policy = policy
+	return sup, nil
+}
+
+// refreshFiles is the pi twin of managedProcAdapter.refreshFiles
+// (#2226): one bounded pull of the staged spawn-files manifest,
+// applied by THIS uid-1000 process — ~/.ssh/*, ~/.git-credentials, and
+// the secrets base land owned by the consuming uid (the ownership
+// property OpenSSH's config check and git's credential store demand and
+// a uid-2000 sidecar writer could never confer). Runs at boot (run's
+// ordering pass), before every child build (cfg.beforeSpawn), and on
+// the control socket's refresh_files (the credential-change reload).
+// A failed pull or apply keeps the last-good delivered set and latches
+// the typed machine-readable reason — never the silent empty degrade
+// the issue was filed on; the next pass heals.
+func (sup *piSupervisor) refreshFiles() {
+	if sup.filesPuller == nil {
+		return
+	}
+	out := pullAndApplySpawnFiles(sup.filesPuller, sup.pullCtx, sup.delivery)
+	sup.filesMu.Lock()
+	defer sup.filesMu.Unlock()
+	if out.err != nil {
+		if sup.filesReason != out.reason {
+			if out.applyFailed {
+				sup.log.Warn("pi spawn-files delivery failed; keeping the delivered set",
+					zap.String("reason", out.reason), zap.Error(out.err))
+			} else {
+				sup.log.Warn("pi spawn-files pull failed; keeping the delivered set",
+					zap.String("reason", out.reason), zap.Error(out.err))
+			}
+		}
+		sup.filesReason = out.reason
+		return
+	}
+	sup.filesReason = ""
+	sup.servedFilesRevAnchor = out.anchor
+	sup.filesRev = out.rev
 }
 
 // probePiVersion runs `<bin> --version` once, bounded, non-fatal: a
@@ -319,9 +394,11 @@ func (sup *piSupervisor) HarnessStatus() harnessStatusSnapshot {
 // supervised-process surface (design 0051 Appendix A) so the SIDECAR's
 // existing status poller keeps its contract on a pi pod. Every method
 // maps honestly: pi is process-per-session (no single child pid), and
-// the pi credential flow is FILE-delivered (models.json via the S3
-// ConfigWriter — the opencode spawn-env push/pull contract does not
-// apply). Nothing here claims a delivery that did not happen.
+// the credential flow splits by class — provider-class credentials
+// ride the S3 ConfigWriter's agent-dir files (models.json, auth,
+// relay, MCP), file-class credentials (ssh keys, git-credentials,
+// secret files) are pulled and applied by THIS uid-1000 supervisor
+// (#2226 — the opt-out below left them staged forever).
 type piSupervisorProc struct{ sup *piSupervisor }
 
 func (p *piSupervisorProc) State() (pid int, state string, restarts int, lastRestartAt time.Time) {
@@ -335,11 +412,13 @@ func (p *piSupervisorProc) State() (pid int, state string, restarts int, lastRes
 
 func (p *piSupervisorProc) Restart(reason string, graceSeconds int) (restarted, inProgress bool) {
 	// The opencode single-process restart path has no pi analog: a
-	// credential change applies through the ConfigWriter seam
+	// provider-class change applies through the ConfigWriter seam
 	// (restartRequired per source — pi hot-reloads !command/env-keyed
-	// models.json at request time); a blanket child restart would cut
-	// in-flight turns for nothing. (false,false) reports honestly:
-	// nothing restarted.
+	// models.json at request time); a file-class change needs no
+	// restart at all (files land on disk, the children's tools read
+	// them at invocation time — RefreshFiles above); a blanket child
+	// restart would cut in-flight turns for nothing. (false,false)
+	// reports honestly: nothing restarted.
 	_ = reason
 	_ = graceSeconds
 	return false, false
@@ -348,21 +427,42 @@ func (p *piSupervisorProc) Restart(reason string, graceSeconds int) (restarted, 
 func (p *piSupervisorProc) SetSpawnEnv(env map[string]string) {
 	// Accepted for protocol compatibility, deliberately NOT injected:
 	// pi children take their credential surface from the agent-dir
-	// files (S3), never from a spawn env delta. See SpawnEnvState.
+	// files (S3) and the file-class delivery (below), never from a
+	// spawn env delta. See SpawnEnvState.
 	_ = env
 }
 
 func (p *piSupervisorProc) SpawnEnvState() spawnEnvStateReport {
-	// Zero report = no spawn-env contract claimed. The sidecar's
-	// healthz mirror reads this as "unreported" (the pre-US-70.1
-	// mixed-fleet posture), never as a delivered revision.
-	return spawnEnvStateReport{}
+	// The env family stays unclaimed (zero fields — the mixed-fleet
+	// decode reads "no spawn-env contract", never a delivered
+	// revision); the files family reports the terminal state over what
+	// this process applied: rev on success, the typed degrade reason
+	// when the last pull/apply failed (the healthz mirror surfaces
+	// both — pre-#2226 this returned the all-zero report and a dead
+	// file delivery was indistinguishable from no contract).
+	p.sup.filesMu.Lock()
+	defer p.sup.filesMu.Unlock()
+	return spawnEnvStateReport{
+		Degraded:    p.sup.filesReason != "",
+		FilesRev:    p.sup.filesRev,
+		FilesReason: p.sup.filesReason,
+	}
 }
 
+// RefreshFiles is the control-socket entry point for refresh_files on a
+// pi pod (#2226): re-pull the staged spawn-files manifest and apply it
+// in this uid-1000 process. The sidecar calls it after a secrets batch
+// with file-class entries materialized (the credential-change reload)
+// and once shortly after its own boot (the boot-race heal); pi children
+// read the delivered files at tool-invocation time, so no child
+// restart is warranted. Returns the applied set's terminal revision or
+// the typed degrade reason — never the silent empty pair the issue was
+// filed on.
 func (p *piSupervisorProc) RefreshFiles() (filesRev string, filesReason string) {
-	// The file-class manifest consumer on a pi pod is the CONFIG
-	// WRITER's apply path (agentd sidecar), not the supervisor.
-	return "", ""
+	p.sup.refreshFiles()
+	p.sup.filesMu.Lock()
+	defer p.sup.filesMu.Unlock()
+	return p.sup.filesRev, p.sup.filesReason
 }
 
 // piEnvDefault reads env with a default; empty means the default.
@@ -400,6 +500,13 @@ func (sup *piSupervisor) run(ctx context.Context, sigCh <-chan os.Signal) error 
 	sup.log.Info("supervise-pi: driver up",
 		zap.Duration("poll_every", sup.pollEvery),
 		zap.Duration("shutdown_grace", sup.shutdownGrace))
+
+	// #2226 boot ordering: the consuming-uid deliver runs at boot —
+	// before any boot-attach child spawns and before the socket can
+	// report state. The sidecar materializes in parallel; a lost race
+	// here heals at the next child build (cfg.beforeSpawn) or the
+	// sidecar's own refresh_files boot heal — never silently.
+	sup.refreshFiles()
 
 	// Boot attach (env knob): bring-up/tests drive children without
 	// the S5 HTTP surface. Failures are loud but not fatal — a bad

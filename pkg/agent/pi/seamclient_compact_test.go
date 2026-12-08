@@ -4,7 +4,8 @@
 package pi
 
 // seamclient_compact_test.go — the pi seam arm's compaction verb pins
-// (#2222's compact-verb closure). The pinned binary (v1.5.2) serves
+// (#2222's compact-verb closure). The pinned binary (v1.5.2,
+// re-verified identical on the now-pinned v1.8.0) serves
 // the compact RPC command (rpc-commands.md #compact); the seam's
 // SessionSummarize IS that command. Pins: the capability probe
 // answers true (the parity audit's "pi has no manual compaction verb"
@@ -39,7 +40,7 @@ func newSeamFixtureClient(t *testing.T) (*SeamBridgeClient, *fixtureTransport) {
 func TestSeamClient_CompactionCapable(t *testing.T) {
 	c, _ := newSeamFixtureClient(t)
 	require.True(t, c.SessionCompactionCapable(),
-		"pi's compact RPC command IS a manual compaction verb (rpc-commands.md #compact, pinned v1.5.2)")
+		"pi's compact RPC command IS a manual compaction verb (rpc-commands.md #compact, pinned v1.8.0 (verified identical on v1.5.2))")
 }
 
 // TestSeamClient_SessionSummarize_CompactCommand pins the verb's
