@@ -46,12 +46,15 @@ import (
 type ABITranslator struct {
 	Now func() time.Time
 
-	// toolCalls remembers tool.called frames by callID so the terminal
-	// tool.success/failure frames — which carry NO name/input on the
-	// pinned wire — can emit a COMPLETE part instead of a nameless,
+	// toolCalls remembers the tool-call identity by callID so the
+	// terminal tool.success/failed frames — which carry NO name/input on
+	// the pinned wires — can emit a COMPLETE part instead of a nameless,
 	// input-less one that wipes the running bubble at completion
-	// (#1291 review r1). ONE translator instance is process-lifetime in
-	// production (the authority's Parser seam), so the memo is purged on
+	// (#1291 review r1). On 2.x the identity is SPLIT across frames
+	// (input.started carries the name, called the input), so the memo
+	// MERGES per frame rather than replaces (rememberTool). ONE
+	// translator instance is process-lifetime in production (the
+	// authority's Parser seam), so the memo is purged on
 	// step.ended/step.failed (every memo of that session) and on
 	// success/failure consumption — a turn aborted before its tools end
 	// still frees at its step boundary.
@@ -65,13 +68,35 @@ type toolCallMemo struct {
 	Input     json.RawMessage
 }
 
-func (t *ABITranslator) rememberTool(sessionID, callID, name string, input json.RawMessage) {
+// rememberTool MERGES the frame's fields into the callID memo — never
+// replaces. The 2.x wire splits the tool identity across events
+// (session.tool.input.started carries the name, session.tool.called the
+// input, the terminal frames neither), so a replace would clobber the
+// START's name with the called frame's empty one; the terminal recall
+// then treats the nameless memo as a miss and DROPS every PART_END
+// (#2238 review: tool-memo-clobber-v2 — the r1 bug class reborn on the
+// split wire). Frame fields that are present win; empty ones keep the
+// memo's. Returns the merged memo.
+func (t *ABITranslator) rememberTool(sessionID, callID, name string, input json.RawMessage) toolCallMemo {
 	t.toolCallsMu.Lock()
 	defer t.toolCallsMu.Unlock()
 	if t.toolCalls == nil {
 		t.toolCalls = map[string]toolCallMemo{}
 	}
-	t.toolCalls[callID] = toolCallMemo{SessionID: sessionID, Name: name, Input: input}
+	if m, ok := t.toolCalls[callID]; ok && (m.SessionID == sessionID || sessionID == "") {
+		if name == "" {
+			name = m.Name
+		}
+		if len(input) == 0 {
+			input = m.Input
+		}
+		if sessionID == "" {
+			sessionID = m.SessionID
+		}
+	}
+	m := toolCallMemo{SessionID: sessionID, Name: name, Input: input}
+	t.toolCalls[callID] = m
+	return m
 }
 
 // purgeSessionMemos frees every tool memo of a session at its step
@@ -536,30 +561,40 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 		return evt, evt.MessageId != "" || evt.Delta != "", nil
 
 	case "session.tool.input.started", "session.tool.called":
+		// input.delta/input.ended stay in the known-taxonomy drop below
+		// — generation-neutral with V1's translateNextTool (the contract
+		// has no tool-input delta event; the input rides the called
+		// frame). The name rides input.started alone on this wire.
 		var p struct {
 			SessionID          string          `json:"sessionID"`
 			AssistantMessageID string          `json:"assistantMessageID"`
 			ID                 string          `json:"id"`
 			Name               string          `json:"name"`
 			Input              json.RawMessage `json:"input"`
-			Text               string          `json:"text"`
 		}
 		if err := json.Unmarshal(env.Properties, &p); err != nil {
 			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
 		}
 		partID := p.ID
 		input := p.Input
-		if len(input) == 0 && p.Text != "" {
-			input = json.RawMessage(p.Text) // input.ended carries the serialized input as text
-		}
+		name := p.Name
 		if partID != "" {
-			t.rememberTool(p.SessionID, partID, p.Name, input)
+			// Merge into the callID memo and emit the MERGED identity:
+			// the called frame carries the input but no name, so the
+			// emission without the merge would start a nameless part
+			// and clobber the memo for the terminal recall
+			// (tool-memo-clobber-v2).
+			memo := t.rememberTool(p.SessionID, partID, name, input)
+			name = memo.Name
+			if len(input) == 0 {
+				input = memo.Input
+			}
 		}
 		evt.Type = abiv1.EventType_EVENT_TYPE_PART_START
 		evt.SessionId = p.SessionID
 		evt.MessageId = p.AssistantMessageID
 		evt.PartId = partID
-		evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TOOL, Payload: toolPartPayload(p.Name, partID, input, nil, AcpToolStatusInProgress)}
+		evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TOOL, Payload: toolPartPayload(name, partID, input, nil, AcpToolStatusInProgress)}
 		return evt, partID != "", nil
 
 	case "session.tool.success", "session.tool.failed":

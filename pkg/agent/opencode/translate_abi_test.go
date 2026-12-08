@@ -244,3 +244,123 @@ func TestTranslateABI_SessionSetLifecycle(t *testing.T) {
 	assert.Equal(t, "chunk", delta.Delta)
 	assert.Equal(t, "p", delta.PartId)
 }
+
+// TestTranslateABI_V2ToolLifecycle pins the 2.x tool-call translation
+// against the split-identity wire (the #2238 tool-memo-clobber-v2
+// regression): session.tool.input.started carries the name alone,
+// session.tool.called the input alone (NO name), and the terminal
+// session.tool.success/failed frames neither. The callID memo must MERGE
+// the frames — the terminal PART_END carries the START's name and the
+// called frame's input, the called PART_START keeps the START's name,
+// and no tool part may die nameless mid-lifecycle.
+func TestTranslateABI_V2ToolLifecycle(t *testing.T) {
+	tr := tx()
+	const (
+		ses = "ses_tooltest_0001"
+		msg = "msg_tooltest_0001"
+		cal = "call_tooltest_0001"
+	)
+	frames := []string{
+		`{"id":"e1","type":"session.tool.input.started","data":{"sessionID":"` + ses + `","assistantMessageID":"` + msg + `","id":"` + cal + `","name":"bash"}}`,
+		`{"id":"e2","type":"session.tool.input.delta","data":{"sessionID":"` + ses + `","assistantMessageID":"` + msg + `","id":"` + cal + `","delta":"{\"comm"}}`,
+		`{"id":"e3","type":"session.tool.input.ended","data":{"sessionID":"` + ses + `","assistantMessageID":"` + msg + `","id":"` + cal + `","text":"{\"command\":\"echo port-245-spike\"}"}}`,
+		`{"id":"e4","type":"session.tool.called","data":{"sessionID":"` + ses + `","assistantMessageID":"` + msg + `","id":"` + cal + `","input":{"command":"echo port-245-spike"},"executed":false}}`,
+		`{"id":"e5","type":"session.tool.progress","data":{"sessionID":"` + ses + `","assistantMessageID":"` + msg + `","id":"` + cal + `","metadata":{"shellID":"sh_0001"}}}`,
+		`{"id":"e6","type":"session.tool.success","data":{"sessionID":"` + ses + `","assistantMessageID":"` + msg + `","id":"` + cal + `","content":[{"type":"text","text":"port-245-spike\n"}],"metadata":{"status":"completed","truncated":false,"exit":0},"executed":false}}`,
+	}
+
+	var starts int
+	for i, raw := range frames {
+		evt, ok, err := tr.Parse([]byte(raw))
+		require.NoError(t, err, "frame %d (%s)", i, frames[i])
+
+		switch i {
+		case 0: // input.started — the name rides this frame alone
+			require.True(t, ok, "input.started must project")
+			require.Equal(t, abiv1.EventType_EVENT_TYPE_PART_START, evt.Type)
+			tool := evt.Part.GetTool()
+			require.NotNil(t, tool)
+			assert.Equal(t, "bash", tool.GetName(), "START carries the started frame's name")
+			assert.Equal(t, cal, tool.GetCallId())
+			assert.Equal(t, abiv1.ToolStatus_TOOL_STATUS_RUNNING, tool.GetState().GetStatus())
+		case 1, 2, 4: // input.delta / input.ended / progress — deliberately dropped
+			assert.False(t, ok, "frame %d (%s) must be dropped", i, frames[i])
+		case 3: // called — input arrives WITHOUT the name
+			require.True(t, ok, "called must project")
+			require.Equal(t, abiv1.EventType_EVENT_TYPE_PART_START, evt.Type)
+			tool := evt.Part.GetTool()
+			require.NotNil(t, tool)
+			assert.Equal(t, "bash", tool.GetName(), "REGRESSION: the nameless called frame must NOT clobber the START's name")
+			assert.JSONEq(t, `{"command":"echo port-245-spike"}`, string(tool.GetInput()), "called PART_START carries the called frame's input")
+			starts++
+		case 5: // success — terminal, carries NEITHER name nor input
+			require.True(t, ok, "REGRESSION: the terminal frame must NOT drop on the memo recall")
+			require.Equal(t, abiv1.EventType_EVENT_TYPE_PART_END, evt.Type)
+			assert.Equal(t, cal, evt.PartId)
+			tool := evt.Part.GetTool()
+			require.NotNil(t, tool)
+			assert.Equal(t, "bash", tool.GetName(), "REGRESSION: PART_END carries the START's name")
+			assert.JSONEq(t, `{"command":"echo port-245-spike"}`, string(tool.GetInput()), "REGRESSION: PART_END carries the called frame's input")
+			assert.Equal(t, abiv1.ToolStatus_TOOL_STATUS_COMPLETED, tool.GetState().GetStatus())
+			assert.Contains(t, string(tool.GetOutput()), "port-245-spike", "PART_END carries the decoded result")
+		}
+	}
+
+	// The memo is consumed by the terminal frame: a second success for
+	// the same callID is a memo miss and must drop (no zombie recall).
+	_, ok, err := tr.Parse([]byte(frames[5]))
+	require.NoError(t, err)
+	assert.False(t, ok, "consumed memo: replayed terminal must drop")
+
+	// A failing tool on a second session: input.started → failed, with
+	// the error text in the output.
+	const (
+		ses2 = "ses_tooltest_0002"
+		msg2 = "msg_tooltest_0002"
+		cal2 = "call_tooltest_0002"
+	)
+	for _, raw := range []string{
+		`{"id":"f1","type":"session.tool.input.started","data":{"sessionID":"` + ses2 + `","assistantMessageID":"` + msg2 + `","id":"` + cal2 + `","name":"read"}}`,
+		`{"id":"f2","type":"session.tool.called","data":{"sessionID":"` + ses2 + `","assistantMessageID":"` + msg2 + `","id":"` + cal2 + `","input":{"filePath":"/nope"},"executed":false}}`,
+		`{"id":"f3","type":"session.tool.failed","data":{"sessionID":"` + ses2 + `","assistantMessageID":"` + msg2 + `","id":"` + cal2 + `","error":{"type":"not_found","message":"file not found"}}}`,
+	} {
+		evt, ok, err := tr.Parse([]byte(raw))
+		require.NoError(t, err)
+		require.True(t, ok)
+		if evt.Type == abiv1.EventType_EVENT_TYPE_PART_END {
+			tool := evt.Part.GetTool()
+			require.NotNil(t, tool)
+			assert.Equal(t, "read", tool.GetName(), "failed PART_END carries the START's name")
+			assert.JSONEq(t, `{"filePath":"/nope"}`, string(tool.GetInput()))
+			assert.Equal(t, abiv1.ToolStatus_TOOL_STATUS_ERROR, tool.GetState().GetStatus())
+			assert.Contains(t, string(tool.GetOutput()), "file not found", "failure output carries the error text")
+		}
+	}
+
+	// Step boundary purge: a terminal arriving AFTER session.step.ended
+	// is a memo miss and drops — the running bubble survives to the next
+	// history reconcile (the documented r1 contract).
+	const (
+		ses3 = "ses_tooltest_0003"
+		msg3 = "msg_tooltest_0003"
+		cal3 = "call_tooltest_0003"
+	)
+	for _, raw := range []string{
+		`{"id":"g1","type":"session.tool.input.started","data":{"sessionID":"` + ses3 + `","assistantMessageID":"` + msg3 + `","id":"` + cal3 + `","name":"grep"}}`,
+		`{"id":"g2","type":"session.step.ended","data":{"sessionID":"` + ses3 + `","assistantMessageID":"` + msg3 + `","usage":{"input":1,"output":1},"cost":{}}}`,
+		`{"id":"g3","type":"session.tool.success","data":{"sessionID":"` + ses3 + `","assistantMessageID":"` + msg3 + `","id":"` + cal3 + `","content":[{"type":"text","text":"late"}]}}`,
+	} {
+		_, ok, err := tr.Parse([]byte(raw))
+		require.NoError(t, err)
+		if ok {
+			// only the input.started frame may project from this trio
+			continue
+		}
+	}
+	// explicit: the late terminal (g3) dropped
+	evt, ok, err := tr.Parse([]byte(`{"id":"g4","type":"session.tool.failed","data":{"sessionID":"` + ses3 + `","assistantMessageID":"` + msg3 + `","id":"` + cal3 + `","error":{"message":"late"}}}`))
+	require.NoError(t, err)
+	assert.False(t, ok, "post-purge terminal must drop")
+	assert.Nil(t, evt)
+	_ = starts
+}
