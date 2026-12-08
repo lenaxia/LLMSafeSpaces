@@ -270,14 +270,13 @@ func TestClearDerivedBusyInvalidatesTheLatch(t *testing.T) {
 	c, fc, _, _ := newTestConsumer(t)
 	requireOpen(t, c, fc)
 
-	// Arm the latch consult-style: the harness reported idle while the
-	// authority's derived truth says busy (the silent-tool-run shape —
-	// exactly the incident's stale-latch risk).
+	// #2219 arming: a folded BUSY status event writes the derived-busy
+	// baseline directly (the status arm owns the latch's source now).
 	fc.setSnapshot("s1", true)
-	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	fc.apply(1, &abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: "s1", Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
 	busy, ok := c.DerivedBusy("ws1", "s1")
 	require.True(t, ok)
-	require.True(t, busy, "sanity: the consult armed the latch")
+	require.True(t, busy, "sanity: the folded busy edge armed the latch")
 
 	// The folded turn-end clears it — ok=false (unknown), never a
 	// stale-true the wedge verdict would honor.

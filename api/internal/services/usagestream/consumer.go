@@ -933,26 +933,38 @@ func (c *Consumer) onEvent(workspaceID string, g *gate, evt *abiv1.Event, seq ui
 		switch evt.GetStatus() {
 		case abiv1.SessionStatus_SESSION_STATUS_BUSY, abiv1.SessionStatus_SESSION_STATUS_COMPACTING,
 			abiv1.SessionStatus_SESSION_STATUS_IDLE, abiv1.SessionStatus_SESSION_STATUS_ERROR:
-			// #1602: the emission carries the authority's DERIVED busy
-			// truth (#1574 BusyComponents — read via GetSnapshot, never
-			// recomputed here). The raw dialect status is streaming-only
-			// semantics — its idle while a tool executes is the incident
-			// this fixes. Consult failure (pod glitch, projection-
-			// unknown session) fails open to the raw mapping: the pipe
-			// goes legacy, never quiet.
-			// #1722: ERROR joins the bridged set — an errored turn is
-			// OVER, not busy (the evidence settle publishes SESSION_STATUS
-			// ERROR for a harness-reported error verdict; the raw mapping
-			// below must not read it as busy). The consult governs.
+			// #2219 (the busy-persistence finding, live-measured on a
+			// workflow-engine pod): the folded SESSION_STATUS frame IS
+			// the authority's derived truth — emit IT. The old consult
+			// (a GetSnapshot round trip taken at processing time, not
+			// event time) INVERTED chained turns' edges: turn N's IDLE
+			// consulted after turn N+1 had already started, read busy,
+			// and emitted busy FOR THE IDLE EVENT — the user stream
+			// never saw the settle, and the badge latched busy until
+			// the engine's chain broke (measured: idle edge swallowed
+			// 16.4s late as busy; consults under engine load also
+			// backed the SSE loop up 23s — each a 2s-budget round trip
+			// against the fsync-serializing fold).
+			//
+			// #1602's original threat — the RAW dialect's idle-while-
+			// tool-running — cannot produce a folded IDLE: the
+			// projection holds busy while parts are active. The
+			// consult survives on the flip arms below (the part-level
+			// guard), where the derived truth is not yet on the wire.
+			// #1722: ERROR is not busy — an errored turn is OVER.
 			busy := evt.GetStatus() == abiv1.SessionStatus_SESSION_STATUS_BUSY ||
 				evt.GetStatus() == abiv1.SessionStatus_SESSION_STATUS_COMPACTING
-			if derived, ok := c.consultBusy(workspaceID, g, consultSessionID(evt)); ok {
-				busy = derived
-			}
 			c.emitSessionStatus(workspaceID, evt, busy)
-			// #1666: the emission is the reconcile baseline — record it.
+			// #1666: the emission is the reconcile baseline — record it
+			// (BOTH maps: bridged under the wire key, and the derived
+			// baseline under the consult key so the flip arms below read
+			// the turn's truth without consulting — pre-#2219 the consult
+			// itself maintained this baseline; the status arm must own it
+			// now that it no longer consults).
+			consultKey := consultSessionID(evt)
 			g.mu.Lock()
 			g.bridged[evt.GetSessionId()] = busy
+			g.derived[consultKey] = derivedBusy{busy: busy, at: time.Now()}
 			g.mu.Unlock()
 		}
 	// Busy-flip candidates that fire NO status event (a tool part
@@ -974,6 +986,23 @@ func (c *Consumer) onEvent(workspaceID string, g *gate, evt *abiv1.Event, seq ui
 		g.mu.Lock()
 		prev := g.derived[consultKey].busy
 		g.mu.Unlock()
+		// #2219: consult ONLY when the event could flip the state —
+		// busy-ward candidates (PART_START/MESSAGE_START) cannot flip
+		// busy→busy, idle-ward (PART_END/ERROR) cannot flip idle→idle.
+		// Mid-turn part floods paid a GetSnapshot round trip per event
+		// (2s budget under the fold's lock) — the measured 23s SSE
+		// backlog. The consult survives exactly where a flip is
+		// possible: the #1602 guard, minus the dead weight.
+		couldFlip := prev
+		switch evt.GetType() {
+		case abiv1.EventType_EVENT_TYPE_PART_START, abiv1.EventType_EVENT_TYPE_MESSAGE_START:
+			couldFlip = !prev // busy-ward: only an idle baseline can flip
+		case abiv1.EventType_EVENT_TYPE_PART_END, abiv1.EventType_EVENT_TYPE_ERROR:
+			couldFlip = prev // idle-ward: only a busy baseline can flip
+		}
+		if !couldFlip {
+			return
+		}
 		if derived, ok := c.consultBusy(workspaceID, g, consultKey); ok && derived != prev {
 			c.emitSessionStatus(workspaceID, evt, derived)
 			// #1666: the emission is the reconcile baseline — record it.
