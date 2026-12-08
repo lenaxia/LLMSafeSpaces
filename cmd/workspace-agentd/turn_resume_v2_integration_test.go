@@ -14,14 +14,37 @@ package main
 // Observe → OpenCodeClient.ResumeTurn — exactly as main.go wires it,
 // with the client's construction-time 2.x pin.
 //
-// Acceptance (the task's criterion): a mid-turn provider severance on
-// 2.x AUTO-RESUMES — the supervisor classifies the interrupted turn
-// off the REAL 2.x event stream (session.step.ended finish "unknown",
-// no execution.interrupted — the empirical pin this row exists for),
-// fires ONE re-prompt through the 2.x inbox (POST /api/session/:id/
-// prompt, queue delivery, the msg_-prefixed idempotent id), and the
-// healed provider completes the turn: the session's messages end with
-// a completed assistant turn and the tracker settles idle.
+// Acceptance — the EMPIRICALLY RESOLVED 2.x contract (the r1 review
+// tap + the persistent-severance probe; the row originally assumed
+// V1's finish-"unknown" shape — the real binary tells a different
+// story, and the two rows below pin what the wire actually does):
+//
+//   - A mid-turn provider severance is classified BY THE BINARY as
+//     session.step.failed with a provider-class error
+//     (provider.invalid-output, "stream ended without finish_reason")
+//     — NOT step.ended finish "unknown" — and opencode RETRIES the
+//     step itself (internal exponential backoff: ~10 attempts over
+//     ~85s, spike-probed).
+//   - TRANSIENT cut (row 1): the binary's retry heals the turn
+//     (finish "stop", execution.succeeded) and the supervisor fires
+//     ZERO re-prompts — the non-interference guarantee (a re-prompt
+//     alongside the retry would double-fire the turn). The #1732
+//     guarantee (the severed turn is never silently dead) is delivered
+//     by the BINARY's retry on 2.x.
+//   - PERSISTENT cut (row 2 — the acceptance row for criterion 1):
+//     the retries exhaust and the turn terminates
+//     session.execution.failed {error} — the OUTCOME-TYPED infra loss
+//     (the parity table's mapping of V1's assistant finish "unknown").
+//     The supervisor fires ONE re-prompt through the 2.x inbox (POST
+//     /api/session/:id/prompt, queue delivery, the msg_resume_-prefixed
+//     idempotent id derived from the interrupted turn's last assistant
+//     message), the healed provider completes the resumed turn, and
+//     the tracker settles idle. Exactly one auto-resume (the budget +
+//     the inbox idempotency underneath).
+//
+// The supervisor's step.ended finish-"unknown" arm remains for any
+// provider shape that surfaces it (unit-pinned; unobserved on 2.4.5,
+// where the finish-less stream fails the step instead).
 //
 // The 1.x twin (turn_resume_1732_integration_test.go) stays green
 // untouched — dual-stack parity at the live-binary layer.
@@ -43,7 +66,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	opencode "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
@@ -94,11 +116,18 @@ func findOrDownloadBinary245(t *testing.T) string {
 // no [DONE]), phase healed (clean turns again; the auto-resume's
 // re-prompt answered with a marker so the test can pin WHICH turn
 // completed the session).
+//
+// healOnResume is the persistent-severance row's mode: the cut stays
+// armed through the whole internal retry storm, and the provider
+// heals EXACTLY when the supervisor's re-prompt arrives (a request
+// carrying the auto-resume audit text is served clean) — the roll
+// ends the moment the platform's recovery fires, deterministically.
 type cutProvider245 struct {
-	cut     atomic.Bool
-	cuts    atomic.Int64
-	mu      sync.Mutex
-	request []string
+	cut          atomic.Bool
+	healOnResume atomic.Bool
+	cuts         atomic.Int64
+	mu           sync.Mutex
+	request      []string
 }
 
 func (p *cutProvider245) handler() http.HandlerFunc {
@@ -108,7 +137,8 @@ func (p *cutProvider245) handler() http.HandlerFunc {
 		p.request = append(p.request, string(body))
 		p.mu.Unlock()
 
-		if p.cut.Load() {
+		isResume := strings.Contains(string(body), "auto-resume")
+		if p.cut.Load() && !(p.healOnResume.Load() && isResume) {
 			p.cuts.Add(1)
 			hj := w.(http.Hijacker)
 			conn, buf, _ := hj.Hijack()
@@ -126,7 +156,7 @@ func (p *cutProvider245) handler() http.HandlerFunc {
 		flusher := w.(http.Flusher)
 		send := func(s string) { fmt.Fprintf(w, "data: %s\n\n", s); flusher.Flush() }
 		text := "done"
-		if strings.Contains(string(body), "auto-resume") {
+		if isResume {
 			text = "resumed"
 		}
 		send(fmt.Sprintf(`{"id":"c2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"finish_reason":null,"delta":{"role":"assistant","content":%q}}]}`, text))
@@ -144,16 +174,39 @@ func (p *cutProvider245) requests() []string {
 	return out
 }
 
-// TestIntegrationV2_RollClassifiedLossAutoResumes — the acceptance row
-// for the 2.x arm (see the file doc).
-func TestIntegrationV2_RollClassifiedLossAutoResumes(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integration row: boots the real opencode 2.4.5 binary")
+// autoResumeRequests counts the provider requests carrying the fixed
+// resume audit text (the supervisor's re-prompt signature).
+func (p *cutProvider245) autoResumeRequests() int {
+	n := 0
+	for _, b := range p.requests() {
+		if strings.Contains(b, "auto-resume") {
+			n++
+		}
 	}
+	return n
+}
 
+// resumeRig245 is one row's full rig: the real 2.4.5 binary, the mock
+// provider, the PRODUCTION supervisor wiring (tracker.subscribe →
+// onTurnEvent → turnResumeSupervisor.Observe → OpenCodeClient.
+// ResumeTurn with the construction-time 2.x pin — main.go's shape),
+// the diagnostic tap, and the session/prompt helpers.
+type resumeRig245 struct {
+	base     string
+	password string
+	mock     *cutProvider245
+	tracker  *sessionStatusTracker
+	sessID   string
+}
+
+// startResumeRig245 boots the rig. healOnResume selects the persistent
+// row's provider mode (see cutProvider245).
+func startResumeRig245(t *testing.T, healOnResume bool) *resumeRig245 {
+	t.Helper()
 	mockLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	mock := &cutProvider245{}
+	mock.healOnResume.Store(healOnResume)
 	mockSrv := &http.Server{Handler: mock.handler()} //nolint:gosec // test rig
 	go mockSrv.Serve(mockLn)
 	t.Cleanup(func() { _ = mockSrv.Close() })
@@ -241,7 +294,8 @@ func TestIntegrationV2_RollClassifiedLossAutoResumes(t *testing.T) {
 		for _, f := range tapFrames {
 			t.Logf("[tap] %s", f)
 		}
-		t.Logf("[tap] provider requests: %d, cuts: %d", len(mock.requests()), mock.cuts.Load())
+		t.Logf("[tap] provider requests: %d, cuts: %d, auto-resumes: %d",
+			len(mock.requests()), mock.cuts.Load(), mock.autoResumeRequests())
 		for i, b := range mock.requests() {
 			t.Logf("[tap] provider[%d]: %.200s", i, b)
 		}
@@ -282,91 +336,214 @@ func TestIntegrationV2_RollClassifiedLossAutoResumes(t *testing.T) {
 		return out.Data.ID
 	}()
 
-	// The 2.x prompt is ADMIT-and-run-async (unlike V1's synchronous
-	// message POST): fire it detached and let the event stream carry
-	// the turn.
-	prompt := func(text string) string {
-		body := fmt.Sprintf(`{"text":%q,"delivery":"queue"}`, text)
-		preq, _ := http.NewRequest(http.MethodPost, base+"/api/session/"+sessID+"/prompt", strings.NewReader(body))
-		preq.SetBasicAuth("opencode", password)
-		preq.Header.Set("Content-Type", "application/json")
-		presp, perr := (&http.Client{Timeout: 0}).Do(preq)
-		require.NoError(t, perr)
-		var out struct {
-			Data struct {
-				ID string `json:"id"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.NewDecoder(presp.Body).Decode(&out))
-		_ = presp.Body.Close()
-		return out.Data.ID
+	return &resumeRig245{base: base, password: password, mock: mock, tracker: tracker, sessID: sessID}
+}
+
+// prompt posts one user prompt through the real 2.x inbox. The 2.x
+// prompt is ADMIT-and-run-async (unlike V1's synchronous message
+// POST): fire it detached and let the event stream carry the turn.
+func (rg *resumeRig245) prompt(text string) string {
+	body := fmt.Sprintf(`{"text":%q,"delivery":"queue"}`, text)
+	preq, _ := http.NewRequest(http.MethodPost, rg.base+"/api/session/"+rg.sessID+"/prompt", strings.NewReader(body))
+	preq.SetBasicAuth("opencode", rg.password)
+	preq.Header.Set("Content-Type", "application/json")
+	presp, perr := (&http.Client{Timeout: 0}).Do(preq)
+	must(perr)
+	var out struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
+	must(json.NewDecoder(presp.Body).Decode(&out))
+	_ = presp.Body.Close()
+	return out.Data.ID
+}
+
+// must is the rig's tiny fatal-error helper (test-scoped, keeps the
+// prompt helper readable).
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+// lastAssistantFinish reads the session's message list through the
+// real 2.x route and reports the most recent assistant message's
+// finish value ("" when no assistant row exists yet). The order param
+// is pinned EXPLICITLY: desc = newest first, so the page-1 scan finds
+// the newest assistant row even in a long session (the route's
+// default page order is newest-first too, but pinning beats assuming).
+func (rg *resumeRig245) lastAssistantFinish() string {
+	req, _ := http.NewRequest(http.MethodGet, rg.base+"/api/session/"+rg.sessID+"/message?order=desc", nil)
+	req.SetBasicAuth("opencode", rg.password)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Type   string `json:"type"`
+			Finish string `json:"finish"`
+		} `json:"data"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return ""
+	}
+	for i := range out.Data {
+		if out.Data[i].Type == "assistant" {
+			return out.Data[i].Finish // desc order: the first row IS the newest
+		}
+	}
+	return ""
+}
+
+// TestIntegrationV2_TransientSeverance_BinaryRetryNonInterference —
+// row 1 (see the file doc): a transient provider cut is healed by the
+// BINARY's own internal retry; the supervisor stays out of it.
+func TestIntegrationV2_TransientSeverance_BinaryRetryNonInterference(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration row: boots the real opencode 2.4.5 binary")
+	}
+	rg := startResumeRig245(t, false)
 
 	// THE ROLL: arm the cut, send a turn — the provider stream dies
 	// mid-generation.
-	mock.cut.Store(true)
-	prompt("say something")
+	rg.mock.cut.Store(true)
+	rg.prompt("say something")
 
 	// The roll completes: heal the provider the moment the FIRST cut is
-	// served, so the supervisor's re-prompt lands on the healthy path.
-	require.Eventually(t, func() bool { return mock.cuts.Load() >= 1 },
+	// served, so the BINARY's own retry lands on the healthy path (the
+	// empirically resolved contract: opencode retries provider-class
+	// step.failed itself — the supervisor stays out of it).
+	requireEventually(t, func() bool { return rg.mock.cuts.Load() >= 1 },
 		20*time.Second, 100*time.Millisecond, "the cut turn never reached the provider")
-	// PROBE MODE: the provider stays severed (no heal)
+	rg.mock.cut.Store(false)
 
-	// PIN 1 — the auto-resume fired: a provider request carrying the
-	// fixed resume text arrived.
-	_ = func() bool { // PROBE: no pin 1
-		for _, b := range mock.requests() {
-			if strings.Contains(b, "auto-resume") {
-				return true
-			}
-		}
+	// PIN 1 — the binary retried the severed step: a second provider
+	// request landed (the tap at cleanup carries the step.failed
+	// provider.invalid-output frame the binary classified the cut as).
+	requireEventually(t, func() bool { return len(rg.mock.requests()) >= 2 },
+		60*time.Second, 200*time.Millisecond, "PIN 1: the binary must retry the severed step — a second provider request lands")
+
+	// PIN 2 — NON-INTERFERENCE: the supervisor fired ZERO auto-resumes.
+	// The binary owns provider-class recovery on 2.x (its own retry);
+	// a supervisor re-prompt alongside would double-fire the turn.
+	requireEventually(t, func() bool { return rg.mock.autoResumeRequests() == 0 },
+		5*time.Second, 200*time.Millisecond, "PIN 2: the supervisor must NOT re-prompt a provider-class step.failed — the binary's own retry owns the recovery (double-fire guard)")
+
+	// PIN 3 — the turn completes: the healed provider answers the
+	// binary's retry; the session's messages end with a completed
+	// assistant turn (finish "stop").
+	requireEventually(t, func() bool { return rg.lastAssistantFinish() == "stop" },
+		60*time.Second, 500*time.Millisecond, "PIN 3: the recovered turn must complete — the last assistant message carries finish stop")
+
+	// PIN 4 — the tracker settles idle (execution.succeeded — the 2.x
+	// busy/idle pair closing the row: the session survived the roll
+	// unwedged).
+	requireEventually(t, func() bool { return rg.tracker.get(rg.sessID) == "idle" },
+		30*time.Second, 100*time.Millisecond, "PIN 4: the session must settle idle after the recovered turn")
+
+	if n := rg.mock.autoResumeRequests(); n != 0 {
+		t.Errorf("PIN 2 final: zero auto-resumes, got %d", n)
+	}
+}
+
+// resumePromptIDVisible reports whether any message row carries the
+// resume prompt's idempotency id (the msg_resume_ prefix the
+// supervisor derived from the interrupted turn's last assistant
+// message — the inbox item's id IS the message row's id).
+func (rg *resumeRig245) resumePromptIDVisible() bool {
+	req, _ := http.NewRequest(http.MethodGet, rg.base+"/api/session/"+rg.sessID+"/message?order=desc", nil)
+	req.SetBasicAuth("opencode", rg.password)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
 		return false
-	}()
-
-	// PIN 2 — the session SURVIVES unwedged: the resumed turn completes
-	// (the messages end with a completed assistant turn) and the
-	// tracker settles idle (execution.succeeded — the 2.x busy/idle
-	// pair).
-	require.Eventually(t, func() bool {
-		req, _ := http.NewRequest(http.MethodGet, base+"/api/session/"+sessID+"/message", nil)
-		req.SetBasicAuth("opencode", password)
-		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
-		if err != nil {
-			return false
-		}
-		defer func() { _ = resp.Body.Close() }()
-		var out struct {
-			Data []struct {
-				ID     string `json:"id"`
-				Type   string `json:"type"`
-				Finish string `json:"finish"`
-			} `json:"data"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-			return false
-		}
-		for i := len(out.Data) - 1; i >= 0; i-- {
-			m := out.Data[i]
-			if m.Type == "assistant" {
-				return m.Finish == "stop"
-			}
-		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out struct {
+		Data []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"data"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
 		return false
-	}, 240*time.Second, 500*time.Millisecond, "PROBE: the resumed turn must complete — the last assistant message carries finish stop")
-
-	require.Eventually(t, func() bool { return tracker.get(sessID) == "idle" },
-		30*time.Second, 100*time.Millisecond, "the session must settle idle after the resumed turn")
-
-	// PIN 3 — bounded: exactly ONE auto-resume for this interruption
-	// (the resume text appears in exactly one provider request; the
-	// 2.x inbox's idempotent id is the second bound underneath the
-	// supervisor's budget).
-	resumeRequests := 0
-	for _, b := range mock.requests() {
-		if strings.Contains(b, "auto-resume") {
-			resumeRequests++
+	}
+	for _, m := range out.Data {
+		if strings.HasPrefix(m.ID, "msg_resume_") {
+			return true
 		}
 	}
-	assert.Equal(t, 1, resumeRequests, "exactly one bounded auto-resume per interruption")
+	return false
+}
+
+// TestIntegrationV2_PersistentSeverance_AutoResumes — row 2, the
+// acceptance row for criterion 1: the persistent cut exhausts the
+// binary's retries, the turn terminates session.execution.failed (the
+// outcome-typed infra loss), and the supervisor fires ONE re-prompt
+// through the real 2.x inbox — the #1732 guarantee's 2.x shape.
+func TestIntegrationV2_PersistentSeverance_AutoResumes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration row: boots the real opencode 2.4.5 binary")
+	}
+	rg := startResumeRig245(t, true)
+
+	// THE ROLL: arm the cut and NEVER heal it from the test side — the
+	// provider heals exactly when the supervisor's re-prompt arrives
+	// (healOnResume). The binary retries the severed step internally
+	// (~10 attempts / ~85s of backoff, spike-probed) and then fails the
+	// turn terminally.
+	rg.mock.cut.Store(true)
+	rg.prompt("say something")
+
+	// PIN 1 — the auto-resume fired: a provider request carrying the
+	// fixed resume text arrived (the supervisor's re-prompt through the
+	// 2.x inbox, fired on the terminal session.execution.failed).
+	requireEventually(t, func() bool { return rg.mock.autoResumeRequests() >= 1 },
+		240*time.Second, 500*time.Millisecond,
+		"PIN 1: the persistent cut's execution.failed never auto-resumed — the turn died terminally and nothing re-prompted")
+
+	// PIN 2 — the resumed turn completes: the healed provider answers
+	// the re-prompt; the session's messages end with a completed
+	// assistant turn (finish "stop").
+	requireEventually(t, func() bool { return rg.lastAssistantFinish() == "stop" },
+		60*time.Second, 500*time.Millisecond, "PIN 2: the resumed turn must complete — the last assistant message carries finish stop")
+
+	// PIN 2b — the idempotency id on the real wire: the re-prompt lands
+	// as the user message row carrying the msg_resume_-prefixed id (the
+	// inbox's dedupe key, derived from the interrupted turn's last
+	// assistant message — the resume's durable one-per-turn guarantee).
+	if !rg.resumePromptIDVisible() {
+		t.Errorf("PIN 2b: no message row carries the msg_resume_-prefixed id — the idempotency key never surfaced on the wire")
+	}
+
+	// PIN 3 — the tracker settles idle (execution.succeeded after the
+	// resumed turn — the 2.x busy/idle pair closing the row).
+	requireEventually(t, func() bool { return rg.tracker.get(rg.sessID) == "idle" },
+		30*time.Second, 100*time.Millisecond, "PIN 3: the session must settle idle after the resumed turn")
+
+	// PIN 4 — bounded: exactly ONE auto-resume for this interruption
+	// (the resume text appears in exactly one provider request; the
+	// supervisor's budget above, the inbox's idempotent id underneath).
+	if n := rg.mock.autoResumeRequests(); n != 1 {
+		t.Errorf("PIN 4: exactly one bounded auto-resume per interruption, got %d", n)
+	}
+}
+
+// requireEventually is testify's require.Eventually wrapped for the
+// rig rows (single import site, readable rows).
+func requireEventually(t *testing.T, cond func() bool, waitFor, tick time.Duration, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(waitFor)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(tick)
+	}
+	if !cond() {
+		t.Fatalf("condition never satisfied: %s", msg)
+	}
 }

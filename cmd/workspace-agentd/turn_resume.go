@@ -23,29 +23,36 @@ package main
 // never when the user has already re-engaged (a user message newer than
 // the interrupted turn means the human took over).
 //
-// Dual-stack (the 2.4.5 port, #2238 consumer 3/4): the 2.x taxonomy
-// carries the same asymmetry in first-class shapes — the turn terminal
-// is session.step.ended with a finish value from the SAME enum as V1's
-// message finish ("unknown" = the severed stream; "stop"/"length"/
-// "tool-calls"/"content-filter" are clean ends), the user-abort marker
-// is session.execution.interrupted {reason:"user"} plus a step.failed
-// error terminal (the openapi-2.4.5 finish enum carries "error" for
-// that leg — never "unknown"), and the user-takeover clock stamps on
-// session.inbox.enqueued of a "user" item (V1's user-sent
-// message.updated twin; a RESUME's own admission stamps it too, exactly
-// as V1's own re-prompt did). The V1 and V2 taxonomies are disjoint
-// (LEG 3, pinned by the taxonomy-disjointness gate), so both arms run
-// on every frame and exactly one can ever match. The re-prompt itself
-// is generation-dispatched at the prompter (OpenCodeClient.ResumeTurn):
-// V1 POST /session/:id/message (admit-and-schedule, byte-identical to
-// the pre-port wire), 2.x POST /api/session/:id/prompt with delivery
+// Dual-stack (the 2.4.5 port, #2238 consumer 3/4): the 2.x wire carries
+// the same asymmetry in OUTCOME-TYPED shapes — empirically resolved on
+// the real 2.4.5 binary (r1 review tap + the persistent-severance
+// probe): a severed provider stream is classified by the binary as
+// session.step.failed {error: provider.*} and retried INTERNALLY (a
+// transient cut self-heals — the supervisor must NOT interfere, or it
+// would double-fire the turn); a persistent cut exhausts the retries
+// and the turn terminates session.execution.failed {error} — the
+// outcome-typed infra loss, the parity table's mapping of V1's
+// assistant finish "unknown". The user-abort marker is
+// session.execution.interrupted {reason: "user"} (first-class — no
+// MessageAbortedError heuristic), with an abort-signature step.failed
+// as its step companion. The step.ended finish "unknown" leg survives
+// as the V1-shaped enum arm for any provider shape that surfaces it.
+// The user-takeover clock stamps on session.inbox.enqueued of a "user"
+// item (V1's user-sent message.updated twin; a RESUME's own admission
+// stamps it too, exactly as V1's own re-prompt did). The V1 and V2
+// taxonomies are disjoint (LEG 3, pinned by the taxonomy-disjointness
+// gate), so both arms run on every frame and exactly one can ever
+// match. The re-prompt itself is generation-dispatched at the prompter
+// (OpenCodeClient.ResumeTurn, its construction-time pin): V1 POST
+// /session/:id/message (admit-and-schedule, byte-identical to the
+// pre-port wire), 2.x POST /api/session/:id/prompt with delivery
 // "queue" (the queue-at-boundary replacement) and an IDEMPOTENT
-// msg_-prefixed inbox id derived from the interrupted turn's assistant
-// message — a re-drive (SSE replay after reconnect, a supervisor
-// restart re-observing the same turn-end) re-POSTs the same id and the
-// 2.x inbox dedupes server-side: one resume per interrupted turn,
-// durable, exactly the V1 budget's semantics with a wire-native
-// guarantee underneath.
+// msg_-prefixed inbox id derived from the interrupted turn's last
+// assistant message — a re-drive (SSE replay after reconnect, a
+// supervisor restart re-observing the same turn-end) re-POSTs the
+// same id and the 2.x inbox dedupes server-side: one resume per
+// interrupted turn, durable, exactly the V1 budget's semantics with a
+// wire-native guarantee underneath.
 
 import (
 	"context"
@@ -139,10 +146,13 @@ type turnResumeSession struct {
 	lastUserMessageAt time.Time
 	// lastInterruptedAt is the last finish-unknown completion seen.
 	lastInterruptedAt time.Time
-	// lastInterruptedMsgID is the 2.x interrupted turn's assistant
-	// message id — the resume prompt's idempotency key source (empty on
-	// the V1 arm, which has no message identity on the turn-end event
-	// and no inbox id to pass anyway).
+	// lastInterruptedMsgID is the session's most recent 2.x assistant
+	// message id (the step-terminal ledger noteAssistantMessage keeps;
+	// the execution verdicts that end a turn carry no message
+	// identity) — the resume prompt's idempotency key source when the
+	// terminal verdict fires (empty on the V1 arm, which has no
+	// message identity on the turn-end event and no inbox id to pass
+	// anyway).
 	lastInterruptedMsgID string
 	// lastResumeAt stamps fired resumes; resumes[] is the rolling-hour
 	// budget ledger.
@@ -221,14 +231,49 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 	// above and a V2 arm below, so both run on every frame and exactly
 	// one can ever fire — no generation dispatch needed here, the same
 	// generation-neutrality the tracker's own event arms use. ----
+	//
+	// The 2.x loss/abort mapping is EMPIRICALLY RESOLVED on the real
+	// 2.4.5 binary (the r1 review tap + the persistent-severance
+	// probe — the frames are pinned by the integration rows in
+	// turn_resume_v2_integration_test.go): a severed provider stream is
+	// classified BY THE BINARY as session.step.failed with a
+	// provider-class error (provider.invalid-output, "stream ended
+	// without finish_reason") and retried INTERNALLY — ~10 attempts
+	// over ~85s of exponential backoff. A TRANSIENT cut heals via that
+	// retry (the turn ends execution.succeeded — the supervisor must
+	// NOT interfere; a re-prompt alongside the retry would double-fire
+	// the turn). A PERSISTENT cut exhausts the retries and the turn
+	// terminates session.execution.failed {error} — the OUTCOME-TYPED
+	// infra loss, exactly the parity table's row ("assistant finish
+	// unknown → session.execution.failed + session.step.failed
+	// {error} — infra loss is outcome-typed, no finish-unknown
+	// heuristic"). The user abort is session.execution.interrupted
+	// {reason: user} (V1's MessageAbortedError heuristic, first-class).
 
-	// The 2.x turn terminal: session.step.ended (finish "unknown" = the
-	// severed stream — the roll-classified loss, the SAME enum value
-	// V1's message finish used) or session.step.failed (an error-typed
-	// terminal: the user-abort burst's companion — never a silent cut;
-	// it feeds the error clock, never a resume). err checks FIRST (the
-	// parsers' drift contract: a matching type that fails to decode
-	// returns ok=false WITH err — the tracker's own usage-arm shape).
+	// The 2.x step terminals: session.step.ended / session.step.failed.
+	// BOTH record the assistant-message ledger (execution events carry
+	// no message identity — the resume's idempotency key derives from
+	// the interrupted turn's LAST step terminal). Beyond the ledger:
+	//
+	//   - step.failed with a provider-class error is MID-TURN — the
+	//     binary's retry owns it. NO fire (double-fire guard) and NO
+	//     error-clock stamp: the clock would poison the very
+	//     execution.failed resume that follows a persistent cut (the
+	//     recency window spans the whole ~85s retry storm — the r1
+	//     tap's finding).
+	//   - step.failed with an ABORT-signature error ("aborted" — the
+	//     user-abort burst's step companion, spike capture seq 12)
+	//     stamps the error clock: the interrupt verdict follows at
+	//     once, and the belt costs nothing.
+	//   - step.ended finish "unknown" is the V1-shaped enum leg (the
+	//     SAME finish vocabulary V1's message turn-end used — kept for
+	//     whatever provider shape surfaces it; unobserved on 2.4.5,
+	//     where the finish-less stream fails the step instead): the
+	//     loss fires exactly as V1's message terminal did.
+	//
+	// err checks FIRST (the parsers' drift contract: a matching type
+	// that fails to decode returns ok=false WITH err — the tracker's
+	// own usage-arm shape).
 	te, ok, err := wire.ParseAssistantTurnEndV2Props(eventType, props)
 	if err != nil {
 		// A turn-terminal frame that claims the type but fails to
@@ -241,10 +286,14 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 	}
 	if ok {
 		if te.Failed {
-			s.markError(te.SessionID)
+			if isAbortSignatureError(te.ErrorType, te.ErrorMsg) {
+				s.markError(te.SessionID)
+			}
+			s.noteAssistantMessage(te.SessionID, te.MessageID)
 			return
 		}
 		if te.Finish != wire.TurnFinishUnknown {
+			s.noteAssistantMessage(te.SessionID, te.MessageID)
 			return
 		}
 		s.mu.Lock()
@@ -260,14 +309,17 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 		return
 	}
 
-	// The 2.x abort/error markers: session.execution.interrupted (the
-	// FIRST-CLASS user abort — reason "user"; V1 needed the
-	// MessageAbortedError heuristic for this) and session.execution.failed
-	// (the explicit turn failure). Both stamp the error clock — the
-	// #1732 amendment's hard rule, 2.x-first-class: user abort and
-	// explicit failure never auto-resume. started/succeeded never stamp
-	// (a clean turn is not an abort; the interrupted FINISH is the only
-	// loss signal).
+	// The 2.x turn terminal — the EXECUTION verdict (the empirical
+	// loss trigger): session.execution.failed is the outcome-typed
+	// infra loss (the persistent cut's terminus — the resume fires
+	// here); session.execution.interrupted is the first-class user
+	// abort (V1's MessageAbortedError rule — the abort marker stamps
+	// the error clock, never a resume; a platform-initiated interrupt
+	// lands the same verdict and is equally intentional — V1's own
+	// abort route twin). started/succeeded stamp nothing: a clean turn
+	// is not an abort, and a step failure the binary's retry HEALED
+	// (transient cut → succeeded) is exactly the non-interference
+	// contract — the supervisor stays out of the binary's recovery.
 	ex, ok, err := wire.ParseExecutionV2Props(eventType, props)
 	if err != nil {
 		log.Warn("turn auto-resume: 2.x execution event undecodable — wire drift?",
@@ -276,8 +328,18 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 	}
 	if ok {
 		switch ex.Outcome {
-		case "interrupted", "failed":
+		case "interrupted":
 			s.markError(ex.SessionID)
+		case "failed":
+			s.mu.Lock()
+			st := s.stateFor(ex.SessionID)
+			st.lastInterruptedAt = s.now()
+			now := s.now()
+			eligible := s.eligibleLocked(st, now)
+			s.mu.Unlock()
+			if eligible {
+				s.resume(ex.SessionID)
+			}
 		}
 		return
 	}
@@ -320,6 +382,33 @@ func (s *turnResumeSupervisor) markUserMessage(sessionID string) {
 	st := s.stateFor(sessionID)
 	st.lastUserMessageAt = s.now()
 	s.mu.Unlock()
+}
+
+// noteAssistantMessage records the session's most recent assistant
+// message id (the 2.x step terminals carry it; the execution verdicts
+// that END a turn do not) — the ledger resumeIDFor reads when the
+// turn's terminal verdict (session.execution.failed) fires the
+// resume. Empty ids never overwrite: a turn whose steps carried no
+// message identity keeps the ledger it has.
+func (s *turnResumeSupervisor) noteAssistantMessage(sessionID, messageID string) {
+	if sessionID == "" || messageID == "" {
+		return
+	}
+	s.mu.Lock()
+	st := s.stateFor(sessionID)
+	st.lastInterruptedMsgID = messageID
+	s.mu.Unlock()
+}
+
+// isAbortSignatureError reports whether a step.failed's error carries
+// the user-abort signature — the 2.x twin of V1's MessageAbortedError
+// name match. The spike capture's abort burst carries {"type":
+// "aborted", "message": "Step interrupted"}; the substring match
+// covers the family ("aborted", "AbortError", "MessageAbortedError")
+// on either field. A provider-class error ("provider.invalid-output",
+// "provider.*", timeouts) never matches — those are the loss class.
+func isAbortSignatureError(errorType, errorMsg string) bool {
+	return strings.Contains(strings.ToLower(errorType+errorMsg), "abort")
 }
 
 // eligibleLocked applies the full gate stack. Caller holds s.mu.
