@@ -129,6 +129,16 @@ type piSpawnConfig struct {
 	// Env carries extra env pairs appended after the process env
 	// (PI_CODING_AGENT_DIR is always set from AgentDir).
 	Env []string
+	// envProvider, when set, is read at EVERY child build (each
+	// generation: first attach, crash respawn, watchdog restart) and
+	// its pairs are appended after Env — the #2245 env-class twin of
+	// beforeSpawn: the supervisor's live last-good spawn-env delta,
+	// read through a closure so a policy's by-value cfg copy never
+	// serves a stale credential set. Pairs carrying the bridge
+	// password are dropped (the os.Environ filter's rule: a pi child
+	// has no HTTP surface and must never see the workspace
+	// credential).
+	envProvider func() []string
 	// Dir is the child's working directory ("" = inherit).
 	Dir string
 	// beforeSpawn, when set, runs before EVERY child build in the
@@ -229,6 +239,17 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	}
 	env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
 	cmd.Env = append(env, cfg.Env...)
+	// #2245: the live spawn-env delta rides after the static pairs —
+	// same append order, same credential guard (a pushed/pulled pair
+	// can never smuggle the bridge password into a child).
+	if cfg.envProvider != nil {
+		for _, kv := range cfg.envProvider() {
+			if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {
+				continue
+			}
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	if cfg.Dir != "" {
 		cmd.Dir = cfg.Dir
 	}
