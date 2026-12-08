@@ -647,7 +647,7 @@ jobs:
           echo "OPENCODE_BINARY=/tmp/opencode-pin/opencode" >> "$GITHUB_ENV"
 
       - name: Run the origin-plugin harness pin (freeze leg)
-        run: go test -tags=integration -timeout 600s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
+        run: go test -tags=integration -timeout 600s -count=1 -run 'TestOriginPlugin|TestWedgeRetryCreate|TestWaitForPortFree' ./pkg/agent/opencode/
 
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash)"
         run: go test -tags=integration -timeout 600s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/

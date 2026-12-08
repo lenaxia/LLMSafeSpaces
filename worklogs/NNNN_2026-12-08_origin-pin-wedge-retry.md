@@ -20,8 +20,8 @@ The plugin under test is repo-owned and clean (pure `tool.execute.before` hook m
 ## Born-red pins (wedge_retry_test.go, fake-based — the full integration path is CI-validated; this sandbox's egress posture itself wedges boots)
 
 - `TestWedgeRetryCreate_RebootsOnceAndRecovers` — a first-attempt deadline error triggers exactly one reboot; the recovery returns the session.
-- `TestWedgeRetryCreate_SuccessNeedsNoReboot` — the happy path never reboots.
-- `TestWedgeRetryCreate_SecondWedgeIsLoud` — a second failure returns the deterministic-breakage error carrying the retry's cause (never a silent pass).
+- `TestWedgeRetryCreate_SuccessDoesNotReboot` — the happy path never reboots.
+- `TestWedgeRetryCreate_SecondFailureIsAnError` — a second failure returns the deterministic-breakage error carrying the retry's cause (never a silent pass).
 - `TestWaitForPortFree` — the guard waits out a held port and passes a freed one promptly.
 
 ## Tests run
@@ -33,3 +33,7 @@ The plugin under test is repo-owned and clean (pure `tool.execute.before` hook m
 
 - #2249 (the ceiling bump) and this PR compose: whichever failure class a run hits, one of them covers it.
 - The `port/opencode-2.4.5` effort retires the wedge root cause; this harness guard then becomes belt-and-braces history, like setsid and stderr-to-file before it.
+
+## R1 (review round 1)
+
+The reviewer's two findings: (1) the four pins carried the integration tag but NO CI step invoked them (the ci.yml filters ran only TestOriginPlugin / the permission-tier legs) — a future regression of the guard would ship green; the ci.yml freeze-leg filter now includes `TestWedgeRetryCreate|TestWaitForPortFree` (the fakes are closure-based, ~0.3s). (2) The PR body and this worklog cited two test names that did not match the tree — corrected to `TestWedgeRetryCreate_SuccessDoesNotReboot` and `TestWedgeRetryCreate_SecondFailureIsAnError`. The reviewer traced the reboot path itself (kill semantics, port guard, no double-Wait, worst-case timing, non-masking) — clean.
