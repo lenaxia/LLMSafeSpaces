@@ -34,27 +34,32 @@
 # by the pinned binary itself.
 
 # Override to use a different release: --build-arg OPENCODE_VERSION=<version>
-# Pinned to 1.18.35 (Nov 2026) — the 1.18.x line's latest release, past the
-# v1.18.16–.18 bad window. DO NOT cross into 1.19+: v1.19.5 (shipped in
-# v0.44.17/.18, PR #2083) broke the legacy GET /provider + GET /config/providers
-# routes (instant HTTP 499, empty body — merged upstream into /api/provider +
-# /api/model), blanking the frontend model picker and zeroing agentd's
-# ProviderReady/catalog consumers; production was emergency-reverted to the
-# 1.18.15 overlay on 2026-11-20. Re-pin to 1.19+ ONLY after the pkg/agent/
-# opencode + agentd consumers migrate to the /api/* routes and the bump
-# checklist covers the model-catalog endpoints.
-# 1.18-line lineage: 1.18.15 (Aug 2026) was validated against the proxy code
-# in api/internal/handlers/proxy.go and session_tracker.go; 1.18.35 preserves
-# every legacy/v1 HTTP route, auth scheme, SSE envelope, and config-schema
-# shape LLMSafeSpaces depends on (verified empirically on the release binary:
-# local/opencode-binary-contract.sh green, origin-plugin freeze legs green —
-# the 2026-11-20 v0.44.19 bump validation). Contains the upstream V2
-# queue-drain fixes (#40990/#40991, first landed .15) that fix our #755.
-# DO NOT bump into v1.18.16–v1.18.18: that window contains a projector/DB
-# change that breaks v1-format session databases (fixed only in v1.18.19 by
-# upstream #42444) — existing pod session volumes would traverse the broken
-# migration.
-ARG OPENCODE_VERSION=1.18.35
+# Pinned to 2.4.5 (Dec 2026) — the 2.x port, issue #2234. opencode 2 is a
+# ground-up rewrite of the HTTP surface: the entire V1 route group we lived
+# on (/session, /event, /question, /permission, /session/status,
+# /session/:id/message, /session/:id/summarize, /session/:id/abort,
+# /provider, /config/providers, /global/config, /auth/:id,
+# /instance/dispose) is DELETED — not deprecated — the SSE envelope moved
+# the event payload from `properties` to `data` with the type riding both
+# the SSE `event:` field and the body, and the event taxonomy went 36 →
+# 101 types. The pkg/agent/opencode + agentd consumers port in the same
+# change and DUAL-STACK: a runtime version check keeps the 1.18.35 wire
+# path alive so this digest-pinned 1.18.35 image remains a valid rollback
+# target during the transition (the supervisor sha256 pin, exit 83/84).
+# Lineage: 1.18.35 (Nov 2026) was a TERMINAL 1.x pin — the 1.x line ended
+# at v1.19.6 (2026-11-17, zero fixes after), and v1.19.5 had already
+# merged GET /provider + GET /config/providers into /api/provider +
+# /api/model (instant HTTP 499, empty body; the 2026-11-20 production
+# emergency revert, PR #2083). 1.18.16–.18 remain known-bad windows (the
+# broken v1-format session-DB migration, fixed in v1.18.19 by upstream
+# #42444) — both now irrelevant to the 2.x floor but retained for
+# rollback history. 2.4.5 is validated by the 2.x legs of
+# local/opencode-binary-contract.sh + the CI origin-plugin freeze job.
+# v1 session volumes (the 1.18.16–.18 scar, now in 2.x form): 2.x carries
+# a first-class V1Migration plus GET/POST /api/experimental/migration/v1
+# (status: required | running | completed) — validated against a copy of
+# a real 1.18.35 session volume in the port spike before any pod rolls.
+ARG OPENCODE_VERSION=2.4.5
 
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS fetch
 
