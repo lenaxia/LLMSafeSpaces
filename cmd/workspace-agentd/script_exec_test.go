@@ -336,7 +336,12 @@ func TestSidecarDepsWireScriptExecForwarder(t *testing.T) {
 // parity). Delta parity is asserted by composing a delta var through
 // the engine's childEnv and finding it in the built environment.
 func TestSupervisorControlServerWiresScriptExecEngine(t *testing.T) {
-	adapter := &managedProcAdapter{currentDelta: map[string]string{"WT1878_WIRING_PROBE": "delta-parity"}}
+	// (design 0075 §4.3 adaptation, intent-preserving) The probe delta
+	// lands through the public push path (SetSpawnEnv — the core's push
+	// slot) instead of the deleted currentDelta field; the pin's
+	// assertions are unchanged.
+	adapter := &managedProcAdapter{}
+	adapter.SetSpawnEnv(map[string]string{"WT1878_WIRING_PROBE": "delta-parity"})
 	srv, err := newSupervisorControlServer("127.0.0.1:0", adapter, nil)
 	if err != nil {
 		t.Fatalf("supervisor control server: %v", err)

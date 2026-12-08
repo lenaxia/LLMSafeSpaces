@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/delivery"
 
 	"go.uber.org/zap"
 )
@@ -185,23 +186,48 @@ func runSuperviseOpencodeCommand(_ []string) int {
 // regressing to the PATH-lookup default. Verify failure exits 83/84 from
 // opencodeSpawnBaseFactory before this function returns.
 //
-// US-70.1 (design 0057 R2): every spawn PULLS the secrets delta from the
-// sidecar user mux with a bounded wait (preSpawn, outside managedProcess
-// locks); composeChild merges the fresh-or-last-good delta onto the base
-// env and records spawned_rev at the point of consumption (I4).
+// US-70.1 (design 0057 R2) / design 0075 §4.3: the delivery state
+// machine is the core's — the adapter embeds `delivery.Core` with the
+// full production wiring (env family over the live puller seam, files
+// family over the §D1 pair + the uid-owned applier, opencode's
+// no-boundary-drops declaration, the transition-log seam). Every spawn
+// still PULLS the secrets delta from the sidecar user mux with a
+// bounded wait (BeforeChildSpawn, outside managedProcess locks);
+// composeChild's one line routes the provider's effective pairs into
+// the child env and records spawned_rev at the point of consumption
+// (I4 — inside the provider, inside the same build).
 func newSupervisorProcess(ctx context.Context) (*managedProcess, *managedProcAdapter) {
 	base := opencodeSpawnBaseFactory()
 	// Second-harness pi overlay (design 0053 §5.4): verify at the same
 	// construction seam — before the socket, before any child. No-op
 	// without PI_IMAGE_VOLUME; exits 85/86 on tamper (pi_overlay.go).
 	verifyPiOverlayAtBoot()
+	puller := newSpawnEnvPuller(spawnEnvPullAddr(), supervisorSpawnCredential())
 	a := &managedProcAdapter{
 		baseCmdFactory: base,
-		puller:         newSpawnEnvPuller(spawnEnvPullAddr(), supervisorSpawnCredential()),
+		puller:         puller,
 		pullCtx:        ctx,
-		filesPuller:    newSpawnFilesPuller(spawnEnvPullAddr(), supervisorSpawnCredential()),
-		delivery:       fileDeliveryFromEnv(),
 	}
+	// The FULL production core (the lazy zero-value wiring in coreOrInit
+	// covers the env family only — the files family has no adapter
+	// fields anymore, production is its only wiring site).
+	a.deliveryCore = delivery.New(delivery.Config{
+		// EnvPuller is the live seam over the adapter's puller field —
+		// the same client the credential_reload gate peeks through (§5.6).
+		EnvPuller: adapterEnvPuller{a},
+		// The file-class twin (#2226/#1165): same §D1 address/credential
+		// pair, applied by THIS uid through the roots+ledger+sshDir
+		// applier (ownership by construction).
+		FilesPuller: newSpawnFilesPuller(spawnEnvPullAddr(), supervisorSpawnCredential()),
+		Delivery:    fileDeliveryFromEnv(),
+		PullCtx:     ctx,
+		// opencode declares NO boundary drop keys (§5.5): its parent env
+		// carries OPENCODE_SERVER_PASSWORD, so parent-wins shadows a
+		// user-bound pair out of delivery AND rev structurally — and the
+		// opencode child legitimately receives it.
+		BoundaryDropKeys: nil,
+		LogWarn:          opencodeDeliveryWarn,
+	})
 	proc := &managedProcess{cmdFactory: a.composeChild, preSpawn: a.preSpawn}
 	proc.onChildStarted = nil
 	proc.skipHealthProbe = true
@@ -260,8 +286,15 @@ func newSupervisorControlServer(addr string, adapter *managedProcAdapter, upload
 // supervisedProcIface and the pins.
 
 // managedProcAdapter maps control-socket vocabulary (Appendix A) onto
-// managedProcess. It owns the US-70.1 spawn-time pull state: the
-// last-good delta and the spawned revision live here, in supervisor
+// managedProcess. Since design 0075 §4.3 the DELIVERY state machine is
+// the core's: the adapter carries no duplicated delivery state (no env
+// delta, no latches, no anchors, no derived revs, no files wiring) —
+// every delivery method below is a one-line forward onto
+// a.deliveryCore, and composeChild keeps the ONE harness-specific line
+// of the embedding contract (where the provider's effective pairs land
+// in the child exec). What stays adapter-owned is supervision POLICY:
+// Restart/State/ChildVitals, crash attribution (#1776), and the
+// credential_reload rev gate (§5.6). Spawn env values stay in supervisor
 // memory only (design 0057 I7 — no PVC, no logs, no socket read-back of
 // values).
 type managedProcAdapter struct {
@@ -277,41 +310,89 @@ type managedProcAdapter struct {
 	// (newSupervisorProcess) always sets it to the once-resolved base.
 	baseCmdFactory func() *exec.Cmd
 
-	// pullMu guards the US-70.1 pull state below. Deliberately NOT
-	// managedProcess's mutex: preSpawn runs outside it (bounded I/O must
-	// never block restart/state/metrics readers), and the socket's
-	// spawn_env push can land between spawns.
-	pullMu         sync.Mutex
-	puller         credentialPuller
-	pullCtx        context.Context
-	currentDelta   map[string]string
-	degradedReason string
-	spawnedRev     string
-	// servedEnvRevAnchor is the "<seq>:<manifestHash>" prefix of the last
-	// successfully pulled served rev (US-70.2): composeChild anchors
-	// spawned_rev with it while the content hash stays self-computed
-	// (I4). Empty for legacy (content-hash-only) served revs.
-	servedEnvRevAnchor string
+	// deliveryCore owns the delivery state machine (the env delta, the
+	// two families' latches, the served anchors, the derived revs, the
+	// push slot — design 0075 §4.3). Production wires the full Config in
+	// newSupervisorProcess; nil is wired lazily on first use by
+	// coreOrInit (the pin families construct the adapter as a literal —
+	// with puller/pullCtx set, or bare — and exercise the same
+	// forwarding surface production does).
+	deliveryCore *delivery.Core
 
-	// R2b (#1165) file-class delivery state, same locking discipline as
-	// the env pull state (preSpawn is the sole writer; SpawnEnvState the
-	// sole reader of record).
-	filesPuller *spawnEnvPuller
-	delivery    fileDelivery
-	filesRev    string
-	// servedFilesRevAnchor anchors files_rev the same way
-	// servedEnvRevAnchor anchors spawned_rev.
-	servedFilesRevAnchor string
-	filesReason          string
+	// puller is the credential_reload gate's peek source (§5.6: the gate
+	// is restart POLICY, it stays adapter-side — it pulls the mux itself
+	// and fails open). The core's env family reads the SAME client
+	// through the adapterEnvPuller live seam, so there is exactly one
+	// env-family client per adapter. Nil: gate inert (restarts), and the
+	// lazily-wired core's env family disabled.
+	puller credentialPuller
+	// pullCtx bounds the gate's own pull (the supervisor lifetime
+	// context; also the lazily-wired core's PullCtx). Nil falls back to
+	// context.Background().
+	pullCtx context.Context
 
-	// #1776 crash attribution, guarded by pullMu (same discipline as
-	// the pull state: the supervisor goroutine is the sole writer via
-	// observeCrashRestart; the socket's status reader is the reader of
-	// record). crashRestarts is a LIFETIME count since supervisor boot;
-	// the reason/time pair is the latest crash's classification.
+	// pullMu guards the crash attribution below and the one-time lazy
+	// core wiring. Deliberately NOT managedProcess's mutex: preSpawn
+	// runs outside it (bounded I/O must never block restart/state/metrics
+	// readers), and the socket's spawn_env push can land between spawns.
+	// The delivery state itself is the core's own mutex's (§5.2's
+	// single-lock ruling).
+	pullMu          sync.Mutex
 	crashRestarts   int
 	lastCrashReason string
 	lastCrashAt     time.Time
+}
+
+// adapterEnvPuller is the live seam between the core's env family and
+// the adapter's puller field: the core's pulls and the credential gate's
+// peek read the SAME client, and the pin families swap the field
+// mid-flight (spawn_env_pull_adapter_test.go's empty-pull supersession
+// exchanges the puller between passes), so the seam reads the field at
+// call time rather than capturing the construction-time value — the
+// extraction story's pins-outrank-the-mechanism precedent (its worklog:
+// the pins mutate the concrete clients through package-internal fields,
+// the core reaches them through seams), applied one level up.
+type adapterEnvPuller struct{ a *managedProcAdapter }
+
+// PullBounded satisfies delivery.EnvPuller: one bounded pull of
+// /v1/spawn-env over the adapter's current puller.
+func (e adapterEnvPuller) PullBounded(ctx context.Context) (delivery.EnvResponse, string, error) {
+	return e.a.puller.pullBounded(ctx)
+}
+
+// opencodeDeliveryWarn is the transition-log seam (design 0075 §4.2):
+// the core reports a delivery state TRANSITION (a latch moving to a new
+// reason — reason-change-only; the steady state never logs) and the
+// adapter renders it with the opencode field set. The core's message
+// set is the frozen base (the pi migration prefixes at this seam).
+func opencodeDeliveryWarn(msg, reason string, err error) {
+	log.Warn(msg, zap.String("reason", reason), zap.Error(err))
+}
+
+// coreOrInit returns the adapter's delivery core, wiring one lazily on
+// first use: production (newSupervisorProcess) installs the FULL core
+// (files family + boundary declaration + log seam); the zero-value
+// constructions the pin families build get an env-only core whose
+// EnvPuller is the live seam over the puller field and whose PullCtx is
+// the adapter's. The files family has no lazy path — its adapter fields
+// are deleted, so a pin that needs it wires a.deliveryCore explicitly
+// (rev_anchor_test.go's files pin).
+func (a *managedProcAdapter) coreOrInit() *delivery.Core {
+	a.pullMu.Lock()
+	core := a.deliveryCore
+	if core == nil {
+		cfg := delivery.Config{
+			PullCtx: a.pullCtx,
+			LogWarn: opencodeDeliveryWarn,
+		}
+		if a.puller != nil {
+			cfg.EnvPuller = adapterEnvPuller{a}
+		}
+		core = delivery.New(cfg)
+		a.deliveryCore = core
+	}
+	a.pullMu.Unlock()
+	return core
 }
 
 // observeCrashRestart is the supervisor's restartObserver target
@@ -417,94 +498,45 @@ func (a *managedProcAdapter) ChildVitals() (pid int, cpuTicks float64, throttled
 
 // SetSpawnEnv stores a pushed secrets delta (the legacy US-0.2(a)/US-4a
 // push path — superseded by the spawn-time pull; demolition lands with
-// US-70.5). The delta composes onto the base env at the NEXT spawn; a
-// later successful pull supersedes it (pull is the sole correctness
-// source, I3). Memory-only (A.2): never returned over the socket, never
-// written to disk.
+// US-70.5): the core's push slot — it becomes the last-good set, serves
+// at the NEXT spawn through the provider, and the next BeforeChildSpawn
+// pull re-syncs (pull is the sole correctness source, I3). Memory-only
+// (A.2): never returned over the socket, never written to disk.
 func (a *managedProcAdapter) SetSpawnEnv(env map[string]string) {
-	a.pullMu.Lock()
-	a.currentDelta = env
-	a.pullMu.Unlock()
+	a.coreOrInit().SetSpawnEnv(env)
 }
 
-// preSpawn is the US-70.1 spawn-time pull, invoked by the supervisor
-// loop before every child build (first boot, restarts, crash recovery).
-// A successful pull — including an EMPTY delta, which is revocation (I12:
-// absence is the delete) — becomes the current delta and clears any
-// degrade. A failed pull keeps the last-good delta from memory and marks
-// the degrade with a machine-readable reason. Never blocks beyond the
-// puller's bound: never-block-boot extends to never-block-spawn.
-// preSpawn is the US-70.1 spawn-time pull (env) plus the R2b file-class
-// delivery, invoked by the supervisor loop before every child build.
-// Env: a successful pull — including an EMPTY delta (revocation, I12) —
-// becomes the current delta; failure keeps the last-good delta in memory
-// and degrades loudly. Files: the pulled manifest is applied by THIS uid
-// (ownership by construction); the on-disk delivered set is the
-// last-good cache — a failed pull keeps it and degrades loudly, and
+// preSpawn is the spawn-time pull pair (env + files) — the core's
+// BeforeChildSpawn (design 0075 §4.3), invoked by the supervisor loop
+// before every child build (first boot, restarts, crash recovery).
+// Ordering is the core's: files, then env (§5.1's ruling — the two
+// pulls touch disjoint state, neither reads the other's output, the
+// combined Degraded flag is a disjunction evaluated at read time, and
+// both must complete before the child build that consumes them; the
+// only observable difference from the adapter's historical env-first
+// order is the order of two transition-log lines on a
+// both-families-degraded boot). Env: a successful pull — including an
+// EMPTY delta, which is revocation (I12: absence is the delete) —
+// becomes the current delta; failure keeps the last-good delta in
+// memory and degrades loudly. Files: the pulled manifest is applied by
+// THIS uid (ownership by construction); the on-disk delivered set is
+// the last-good cache — a failed pull keeps it and degrades loudly, and
 // tools read files at invocation time, so the next successful apply
-// heals without losing the session. Never blocks beyond the bounds.
+// heals without losing the session. Never blocks beyond the pullers'
+// bounds: never-block-boot extends to never-block-spawn. Design 0075
+// §5.3: opencode does NOT call AtBoot — its boot pass is the supervisor
+// loop's first preSpawn (an extra boot files pull would double boot I/O
+// for zero semantic gain).
 func (a *managedProcAdapter) preSpawn() {
-	if a.puller != nil {
-		res, reason, err := a.puller.pullBounded(a.pullCtx)
-		a.pullMu.Lock()
-		if err != nil {
-			if a.degradedReason != reason {
-				log.Warn("spawn-env pull failed; spawning with the last-good delta",
-					zap.String("reason", reason), zap.Error(err))
-			}
-			a.degradedReason = reason
-		} else {
-			a.degradedReason = ""
-			a.currentDelta = res.Env
-			a.servedEnvRevAnchor = anchoredPrefix(res.Rev)
-		}
-		a.pullMu.Unlock()
-	}
-
-	if a.filesPuller != nil {
-		a.refreshFiles()
-	}
-}
-
-// refreshFiles pulls the staged spawn-files manifest and applies it —
-// the file half of preSpawn, extracted so file-class secret changes can
-// re-deliver WITHOUT restarting opencode (files land on disk; the editor
-// reads them at invocation time). Called from preSpawn (spawn path) and
-// the control socket's refresh_files method (live-reload path). Safe for
-// concurrent callers: pullMu serializes state writes; a pull racing a
-// spawn simply applies the newer set on the next pass. The pull+apply
-// pass itself is the shared pullAndApplySpawnFiles core — the pi
-// supervisor's #2226 twin rides the exact same seam.
-func (a *managedProcAdapter) refreshFiles() {
-	if a.filesPuller == nil {
-		return
-	}
-	out := pullAndApplySpawnFiles(a.filesPuller, a.pullCtx, a.delivery)
-	a.pullMu.Lock()
-	defer a.pullMu.Unlock()
-	if out.Err != nil {
-		if a.filesReason != out.Reason {
-			if out.ApplyFailed {
-				log.Warn("spawn-files delivery failed; keeping the delivered set",
-					zap.String("reason", out.Reason), zap.Error(out.Err))
-			} else {
-				log.Warn("spawn-files pull failed; keeping the delivered set",
-					zap.String("reason", out.Reason), zap.Error(out.Err))
-			}
-		}
-		a.filesReason = out.Reason
-		return
-	}
-	a.filesReason = ""
-	a.servedFilesRevAnchor = out.Anchor
-	a.filesRev = out.Rev
+	a.coreOrInit().BeforeChildSpawn()
 }
 
 // credentialPuller is the read-only seam the credential_reload gate peeks
 // through (narrow so tests can pin the rev arithmetic without a live
 // mux; production wires *spawnEnvPuller, whose pullBounded is a pure
-// read — the commit to currentDelta/anchor happens only in preSpawn at
-// spawn time).
+// read — the state commit happens only inside the core's refreshEnv at
+// spawn time). The core's env family reaches the SAME client through
+// the adapterEnvPuller seam above.
 type credentialPuller interface {
 	pullBounded(ctx context.Context) (spawnEnvResponse, string, error)
 }
@@ -532,11 +564,13 @@ func (a *managedProcAdapter) suppressRedundantCredentialRestart() bool {
 	if err != nil {
 		return false
 	}
-	a.pullMu.Lock()
-	anchor, degraded := a.servedEnvRevAnchor, a.degradedReason
-	a.pullMu.Unlock()
+	// The peek is the core's (design 0075 §5.6): the anchor + degrade
+	// pair is delivery STATE; the gate itself — the fail-open decision,
+	// the suppression counter, the restartMu interplay — is restart
+	// POLICY and stays here.
+	anchor, degraded := a.coreOrInit().CredentialGatePeek()
 	serving := anchoredPrefix(res.Rev)
-	if degraded != "" || serving == "" || serving != anchor {
+	if degraded || serving == "" || serving != anchor {
 		return false
 	}
 	log.Info("control: credential_reload suppressed — mux already serving the spawned revision",
@@ -549,47 +583,51 @@ func (a *managedProcAdapter) suppressRedundantCredentialRestart() bool {
 // RefreshFiles is the control-socket entry point for refresh_files: the
 // sidecar calls it after a secrets batch containing file-class entries
 // materialized, so the delivered set (~/.ssh, git creds, secret files)
-// updates without an editor restart.
+// updates without an editor restart — the core's OnResync (re-pull +
+// re-apply WITHOUT touching the child; files land on disk and the
+// harness's children read them at invocation time; anchored rev + typed
+// reason, never a silent empty pair).
 func (a *managedProcAdapter) RefreshFiles() (filesRev string, filesReason string) {
-	a.refreshFiles()
-	a.pullMu.Lock()
-	defer a.pullMu.Unlock()
-	return a.filesRev, a.filesReason
+	return a.coreOrInit().OnResync()
 }
 
+// composeChild builds the opencode child over the verified base — the
+// ONE harness-specific line of the embedding contract (design 0075
+// §4.3): the provider's effective pairs (parent-wins, no boundary
+// drops for opencode) are appended onto the parent env block, and the
+// provider records the derived spawned rev at the same instant, over
+// the delta that actually lands (I4 — the recompute runs inside the
+// same build, unconditional: an empty delta is the derived EMPTY rev,
+// r3). The delta tail is the provider's SORTED pairs (deterministic;
+// the historical parentPlusDelta append order was map-iteration order —
+// set-identical, and parent-wins keeps the env duplicate-free either
+// way). Copy-appended: the base factory's backing array is never
+// aliased (the pin factories hand out shared slices).
 func (a *managedProcAdapter) composeChild() *exec.Cmd {
 	cmd := a.factory()()
-	delta := a.snapshotDelta()
-	var effective map[string]string
-	if len(delta) > 0 {
-		effective = effectiveDelta(cmd.Env, delta)
-		cmd.Env = parentPlusDelta(cmd.Env, delta)
+	pairs := a.coreOrInit().EnvProvider()(cmd.Env)
+	if len(pairs) == 0 {
+		return cmd
 	}
-	rev := spawnDeltaRev(effective)
-	a.pullMu.Lock()
-	a.spawnedRev = anchoredSpawnRev(a.servedEnvRevAnchor, rev)
-	a.pullMu.Unlock()
+	env := make([]string, 0, len(cmd.Env)+len(pairs))
+	env = append(env, cmd.Env...)
+	env = append(env, pairs...)
+	cmd.Env = env
 	return cmd
 }
 
+// snapshotDelta is the core's live last-good delta — the script-exec
+// seam (#1878: ParentPlusDelta(opencodeBaseEnv(), SnapshotDelta()), so
+// script children see exactly what the harness tool children see).
 func (a *managedProcAdapter) snapshotDelta() map[string]string {
-	a.pullMu.Lock()
-	defer a.pullMu.Unlock()
-	return a.currentDelta
+	return a.coreOrInit().SnapshotDelta()
 }
 
 // SpawnEnvState reports the terminal-verified spawn-env state for the
-// control socket's status method (I10/I13: loud, machine-readable).
+// control socket's status method (I10/I13: loud, machine-readable) —
+// the core's StateReport over the unchanged §3.7 wire shape.
 func (a *managedProcAdapter) SpawnEnvState() spawnEnvStateReport {
-	a.pullMu.Lock()
-	defer a.pullMu.Unlock()
-	return spawnEnvStateReport{
-		SpawnedRev:  a.spawnedRev,
-		Degraded:    a.degradedReason != "" || a.filesReason != "",
-		Reason:      a.degradedReason,
-		FilesRev:    a.filesRev,
-		FilesReason: a.filesReason,
-	}
+	return a.coreOrInit().StateReport()
 }
 
 // ensureMiseShims regenerates mise's shim directory (best-effort, never

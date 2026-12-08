@@ -44,8 +44,26 @@ func mkAdapterWithPuller(t *testing.T, delta map[string]string, password string)
 }
 
 func TestAdapterPreSpawn_PullSuccessComposesAndClearsDegrade(t *testing.T) {
-	a, _ := mkAdapterWithPuller(t, map[string]string{"PULLED": "fresh"}, "pw")
-	a.degradedReason = spawnEnvReasonUnavailable
+	// (design 0075 §4.3 adaptation, intent-preserving) The degrade
+	// precondition is the CORE's latch now — it is seeded through the
+	// same real path that clears it: one failing pass over a dead
+	// address latches spawn_env_unavailable, then the healthy pull must
+	// clear it and compose the fresh delta. The pre-core pin seeded
+	// a.degradedReason directly (the field is deleted with the adapter's
+	// duplicated state); every assertion below is unchanged.
+	dead := newSpawnEnvPuller("127.0.0.1:1", "pw")
+	dead.bound, dead.attempt, dead.retryGap = fastTiming()
+	a := &managedProcAdapter{
+		baseCmdFactory: mkFactoryEnv(staticEnv("PLATFORM=1", "PATH=/bin")),
+		puller:         dead,
+		pullCtx:        context.Background(),
+	}
+	a.preSpawn() // failing pass: the degrade latches (no delta yet)
+
+	srv := serveSpawnEnv(t, "pw", map[string]string{"PULLED": "fresh"})
+	healthy := newSpawnEnvPuller(hostOf(t, srv), "pw")
+	healthy.bound, healthy.attempt, healthy.retryGap = fastTiming()
+	a.puller = healthy
 
 	a.preSpawn()
 	cmd := a.composeChild()
@@ -147,10 +165,23 @@ func TestAdapterSetSpawnEnv_StillComposesAtNextSpawn(t *testing.T) {
 }
 
 func TestControlSocketStatus_ReportsSpawnEnvState(t *testing.T) {
-	a := &managedProcAdapter{p: &managedProcess{}, baseCmdFactory: mkFactoryEnv(staticEnv("PLATFORM=1"))}
+	// (design 0075 §4.3 adaptation, intent-preserving) The degrade is
+	// established through the real path the wire reports on: a failing
+	// pull pass AFTER the pushed delta's build latches the latch without
+	// clobbering the last-good set (failure keeps it). The pre-core pin
+	// seeded a.degradedReason directly (the field is deleted with the
+	// adapter's duplicated state); every assertion below is unchanged.
+	dead := newSpawnEnvPuller("127.0.0.1:1", "pw")
+	dead.bound, dead.attempt, dead.retryGap = fastTiming()
+	a := &managedProcAdapter{
+		p:              &managedProcess{},
+		baseCmdFactory: mkFactoryEnv(staticEnv("PLATFORM=1")),
+		puller:         dead,
+		pullCtx:        context.Background(),
+	}
 	a.SetSpawnEnv(map[string]string{"K": "v"})
 	a.composeChild()
-	a.degradedReason = spawnEnvReasonUnavailable
+	a.preSpawn() // failing pass: the degrade latches, K=v kept
 
 	srv := newControlSocketServerWithProc(t, "127.0.0.1:0", a)
 	go srv.serve()
