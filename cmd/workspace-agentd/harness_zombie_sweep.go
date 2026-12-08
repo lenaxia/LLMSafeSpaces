@@ -29,13 +29,23 @@ package main
 // Safety belts (STRICT failure semantics, the #1310 lesson — a failed
 // or ambiguous read never reads as "idle"):
 //
-//   - the live /session/status registry is read FIRST; any fetch error
-//     aborts the whole sweep (a transport failure must never
-//     manufacture a no-turn verdict).
+//   - the live-turn registry is read FIRST, through the harness seam
+//     (the ONE selection point — construction-time generation
+//     dispatch, never a per-call probe); any fetch error aborts the
+//     whole sweep (a transport failure must never manufacture a
+//     no-turn verdict). V1 → GET /session/status (the five-value
+//     registry, wire-identical to the pre-port read); 2.x-pinned →
+//     GET /api/session/active, where the map is PRESENCE-ONLY: a
+//     session present in the map is running, absence = idle (the
+//     portRoutes row for /session/status → /api/session/active; the
+//     5-value vocabulary re-derives from session.execution.* events
+//     on the consumers that need it — for a registry read, presence
+//     IS the answer).
 //   - only sessions the registry proves turnless are walked: an
-//     explicit "idle" entry, or absence from the registry (opencode
-//     reports only sessions with active turns). busy/retry/error/
-//     compacting — and any UNKNOWN vocab value (wire drift) — are
+//     explicit "idle" entry or absence from the registry (V1 reports
+//     only sessions with active turns; the 2.x active map lists only
+//     running sessions). busy/retry/error/compacting — any present
+//     2.x entry, and any UNKNOWN vocab value (wire drift) — are
 //     conservatively live: never touched. This is deliberately
 //     stricter than the tracker's registrySaysBusy floor ("error"
 //     counts as live here) because the sweep WRITES; a skipped
@@ -69,6 +79,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"go.uber.org/zap"
 
+	agent "github.com/lenaxia/llmsafespaces/pkg/agent"
 	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -145,6 +156,13 @@ var zombieSweepMetrics = struct {
 // one: a trigger while a sweep runs coalesces into the next wake).
 var zombieSweepTrigger = make(chan struct{}, 1)
 
+// zombieSweepNewSeam is the sweep's seam-client resolution: production
+// routes through the ONE harness-selection point (seamClientWithPassword
+// — the sweep is opencode-gated, so the arm is the opencode loopback);
+// tests pin the generation (WithServerGeneration) against a fake
+// harness. Var, not const — the clock.go seam discipline.
+var zombieSweepNewSeam = seamClientWithPassword
+
 // harnessZombieSweepArmed reports whether the zombie sweeper runs for
 // this pod's harness (#2151 review r3, the pi topology gap): the sweep
 // reads and writes the opencode store's part rows through the
@@ -176,6 +194,20 @@ func triggerHarnessZombieSweep() {
 // harnessZombieSweeper is the store-side zombie repair.
 type harnessZombieSweeper struct {
 	client *OpenCodeClient
+	// newSeam resolves the seam client the sweep's LIVENESS consult
+	// routes through — the ONE harness-selection point
+	// (seamClientWithPassword), resolved PER SWEEP so agent-addr
+	// changes ride through (the session notifier's factory
+	// precedent). The resolved client's generation is CONSTRUCTION
+	// truth on its side (WithServerGeneration — the supervisor's
+	// binary pin; never a per-call probe): a 2.x-pinned seam consults
+	// GET /api/session/active (the presence-only busy map — absence
+	// from the map = idle), a V1/unpinned seam consults GET
+	// /session/status, byte-identical to the pre-port registry read.
+	// The walk/settle store path stays on the V1 part routes: the 2.x
+	// API has no part-update equivalent (the portRoutes no-equivalent
+	// decision — the #2151 lane-7 2.x redesign note).
+	newSeam func(password string) agent.SeamClient
 	// now is the clock seam (agentdNow in production; the #1532 class —
 	// no real-clock reads inside testable logic).
 	now func() time.Time
@@ -223,7 +255,7 @@ func startHarnessZombieSweeper(ctx context.Context, client *OpenCodeClient) *har
 		// under the call-site gates.
 		return nil
 	}
-	s := &harnessZombieSweeper{client: client, now: agentdNow, done: make(chan struct{})}
+	s := &harnessZombieSweeper{client: client, newSeam: zombieSweepNewSeam, now: agentdNow, done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
 		s.loop(ctx)
@@ -310,9 +342,15 @@ func (s *harnessZombieSweeper) sweepOnce(ctx context.Context, reason string) boo
 
 	now := s.now()
 
-	// STRICT order: the registry is read BEFORE anything else — a
-	// transport failure is an ABORT, never an idle verdict.
-	registry, err := s.client.GetSessionStatuses(sweepCtx)
+	// STRICT order: the live registry is read BEFORE anything else — a
+	// transport failure is an ABORT, never an idle verdict. The read
+	// routes through the harness seam (newSeam — the ONE selection
+	// point): construction-time generation dispatch on the seam client,
+	// never a per-call wire probe. V1/unpinned → GET /session/status
+	// (the five-value registry, wire-identical to the pre-port read);
+	// 2.x-pinned → GET /api/session/active (presence-only — absence
+	// from the map = idle, any present entry = a live turn).
+	registry, err := s.newSeam(s.client.password).GetSessionStatuses(sweepCtx)
 	if err != nil {
 		zombieSweepMetrics.runs.WithLabelValues(reason, "registry_unread").Inc()
 		log.Warn("zombie sweep: live registry unread — sweep aborted (never repair on an ambiguous registry)",

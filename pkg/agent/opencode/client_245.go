@@ -265,6 +265,29 @@ func (c *Client) SessionActiveV2(ctx context.Context) (map[string]ActiveSessionV
 	return active.Data, nil
 }
 
+// getSessionStatusesV2 is GetSessionStatuses' 2.x arm (construction-time
+// dispatch, never a wire probe): the active map (GET /api/session/active)
+// rendered as the id → status-word registry the seam's consumers classify
+// through. The 2.x route is PRESENCE-ONLY — a session present in the map
+// is running, ABSENCE = idle (the portRoutes row for /session/status →
+// /api/session/active); the V1 five-value vocabulary's retry/error/
+// compacting distinctions re-derive from the session.execution.* event
+// stream on the consumers that need them, not from a registry read. The
+// entry's type word is carried VERBATIM: present-but-not-"idle" is the
+// conservative live verdict in every consumer's vocabulary table, so a
+// future type value degrades safe (never a manufactured idle).
+func (c *Client) getSessionStatusesV2(ctx context.Context) (map[string]string, error) {
+	active, err := c.SessionActiveV2(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(active))
+	for sid, entry := range active {
+		out[sid] = entry.Type
+	}
+	return out, nil
+}
+
 // SessionRenameV2 renames a session (PATCH /api/session/:id, body
 // {title}) → 204. V1's POST-and-ignore rename is gone; PATCH is real on
 // both generations (the V1 loopback already used PATCH).

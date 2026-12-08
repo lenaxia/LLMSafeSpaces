@@ -297,3 +297,46 @@ func TestSeamV2_ListsCountsCatalogs(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, info.ImageInput)
 }
+
+// TestSeamV2_GetSessionStatuses_ActiveMap pins the liveness registry's
+// V2 dispatch: a 2.x-pinned seam consults GET /api/session/active and
+// renders the presence-only map as the id → status-word registry
+// (present = the entry's type word, ABSENT = not in the map — never a
+// synthesized "idle" entry); the V1 /session/status route is never
+// touched. The unknown-generation leg (LEG 3, the V1 dispatch
+// contract) rides the same server: an UNPINNED client must take the
+// V1 route set, byte-identical.
+func TestSeamV2_GetSessionStatuses_ActiveMap(t *testing.T) {
+	ts := new245TestServer(t, "pw", true)
+	ctx := context.Background()
+
+	activeHits, statusHits := 0, 0
+	ts.handlers["GET /api/session/active"] = func(w http.ResponseWriter, r *http.Request) {
+		activeHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"ses_run":{"type":"running"}}}`))
+	}
+	ts.handlers["GET /session/status"] = func(w http.ResponseWriter, r *http.Request) {
+		statusHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ses_v1":{"type":"busy"}}`))
+	}
+
+	c := NewClient(ts.server.URL, "pw", nil, WithServerGeneration(true))
+	got, err := c.GetSessionStatuses(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"ses_run": "running"}, got,
+		"the 2.x arm renders the presence map as the status-word registry")
+	require.Equal(t, 1, activeHits, "the 2.x-pinned client reads the active map")
+	require.Zero(t, statusHits, "the 2.x-pinned client never touches the V1 status route")
+
+	// Unknown generation = the V1 route set (the strict single-wire-
+	// call discipline: no probe traffic, the V1 arm runs verbatim).
+	v1c := NewClient(ts.server.URL, "pw", nil)
+	gotV1, err := v1c.GetSessionStatuses(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"ses_v1": "busy"}, gotV1,
+		"unknown generation takes the V1 status route")
+	require.Equal(t, 1, statusHits)
+	require.Equal(t, 1, activeHits, "the unpinned client never probes the 2.x route")
+}

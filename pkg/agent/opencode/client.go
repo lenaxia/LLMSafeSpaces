@@ -242,13 +242,22 @@ func (c *Client) StageCredentials(ctx context.Context, providers []secrets.LLMPr
 	return c.PushCredentials(ctx, providers)
 }
 
-// GetSessionStatuses calls GET /session/status on opencode and returns
-// the current status of all known sessions. The map key is the session ID;
-// the value is the status type string: "idle", "busy", "retry", "error",
+// GetSessionStatuses calls the live-turn registry and returns the current
+// status of all known sessions. The map key is the session ID; the value
+// is the status type string: "idle", "busy", "retry", "error",
 // or "compacting" — the raw vocabulary agentd classifies through ONE
 // table (cmd/workspace-agentd/session_status_vocab.go, issue #2151 lane
 // 6: everything but idle is live turn activity).
+//
+// Dual-stack (the 2.4.5 port, #2234): the method's generation is the
+// CONSTRUCTION-time pin (isV2Server — no wire probe on this path). The
+// 2.x arm (getSessionStatusesV2) reads GET /api/session/active —
+// presence-only, absence = idle, the portRoutes mapping for this route;
+// the V1 arm below is byte-identical to the pre-port wire (LEG 3).
 func (c *Client) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
+	if c.isV2Server(ctx) {
+		return c.getSessionStatusesV2(ctx)
+	}
 	url := c.baseURL + "/session/status"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
