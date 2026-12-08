@@ -222,3 +222,178 @@ func TestSSHKey_CorruptCRLFAndTrailingSpacesRepaired(t *testing.T) {
 	require.Equal(t, clean, string(fs.contents[stagedKeyPath]),
 		"CRLF + trailing-space corruption must repair to the clean PEM")
 }
+
+// --- #2240: the missing final newline ---------------------------------
+//
+// The live reproduction: the stored ssh-key plaintext was a valid key
+// missing ONLY the trailing \n after the END marker. x/crypto parses
+// those bytes (fast path: structurally clean + parses → staged
+// VERBATIM), while C OpenSSH's reader refuses them — every ssh
+// consumer in the workspace failed with "error in libcrypto" and each
+// materialize cycle re-delivered the broken shape. The suffix rule
+// now makes the shape structurally unclean; the repair restores
+// exactly one final newline.
+
+// stripFinalNewline reproduces the #2240 live byte-shape: the clean
+// key with ONLY its trailing newline removed.
+func stripFinalNewline(clean string) string {
+	return strings.TrimSuffix(clean, "\n")
+}
+
+// PIN (#2240, born-red): a key missing only the final newline must be
+// staged WITH the trailing newline restored — the staged bytes end
+// with the END marker + \n and parse. Pre-fix this staged the
+// newline-less bytes verbatim (the fast path's structural check did
+// not look at the suffix), which is exactly the delivered corruption
+// the live workspace showed.
+func TestSSHKey_MissingFinalNewlineRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: stripFinalNewline(clean),
+	}})
+	require.NoError(t, err)
+
+	got := string(fs.contents[stagedKeyPath])
+	require.True(t, strings.HasSuffix(got, "-----END OPENSSH PRIVATE KEY-----\n"),
+		"the staged key must end with the END marker followed by exactly one newline (stock OpenSSH's PEM reader rejects the newline-less END line with 'error in libcrypto')")
+	_, err = ssh.ParsePrivateKey([]byte(got))
+	require.NoError(t, err, "the staged key must load")
+	require.Equal(t, clean, got, "newline restoration reproduces the clean PEM byte-for-byte")
+}
+
+// PIN (#2240 stacked with #1793): trailing space per line AND the
+// missing final newline repair to the clean key — per-line trim plus
+// the suffix restore converge on the original bytes.
+func TestSSHKey_TrailingSpacesAndMissingNewlineRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: stripFinalNewline(corruptTrailingSpaces(clean)),
+	}})
+	require.NoError(t, err)
+
+	got := string(fs.contents[stagedKeyPath])
+	require.Equal(t, clean, got,
+		"trim + newline restore must reproduce the original clean PEM (formatting-only corruption, both classes at once)")
+}
+
+// PIN (the suffix rule itself): structurallyCleanPEMLines treats the
+// missing final newline as UNCLEAN (the stock round-trip shape
+// requires it) while a newline-carrying clean text stays clean — the
+// fast path's refusal to pass the #2240 shape through byte-identical.
+func TestSSHKey_StructuralCleanRequiresFinalNewline(t *testing.T) {
+	clean := genTestKey(t)
+	require.True(t, structurallyCleanPEMLines(clean))
+	require.False(t, structurallyCleanPEMLines(stripFinalNewline(clean)),
+		"a text whose END marker lacks the final newline is not the stock round-trip shape")
+}
+
+// --- #2240 r1: the leading blank line (review round 1) -----------------
+//
+// The envelope rule: C OpenSSH's PEM reader requires MARK_BEGIN at
+// offset 0; x/crypto parses a PEM opened by a blank line. Probed on
+// real keys through the real belt pre-fix: staged VERBATIM
+// (repaired=false — every line trim-clean, final newline present, no
+// CRLF) and refused by ssh-keygen with "error in libcrypto". The
+// envelope rule makes the shape structurally unclean; the repair
+// strips the leading blank lines before the join.
+
+// leadBlankLine reproduces the #2240 r1 live byte-shape: the clean
+// key opened by one blank line.
+func leadBlankLine(clean string) string {
+	return "\n" + clean
+}
+
+// PIN (#2240 r1, born-red): a key opened by a leading blank line must
+// be staged REPAIRED — the blank line is stripped, the staged bytes
+// are the clean PEM (MARK_BEGIN at offset 0), and they parse.
+func TestSSHKey_LeadingBlankLineRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: leadBlankLine(clean),
+	}})
+	require.NoError(t, err)
+
+	got := string(fs.contents[stagedKeyPath])
+	require.True(t, strings.HasPrefix(got, "-----BEGIN "),
+		"the staged key must begin with the BEGIN marker at offset 0 (stock OpenSSH's PEM reader rejects a leading blank line)")
+	_, err = ssh.ParsePrivateKey([]byte(got))
+	require.NoError(t, err, "the staged key must load")
+	require.Equal(t, clean, got, "leading-blank strip reproduces the clean PEM byte-for-byte")
+}
+
+// PIN (the envelope rule itself): structurallyCleanPEMLines refuses a
+// text whose BEGIN marker does not sit at offset 0.
+func TestSSHKey_StructuralCleanRequiresBeginAtOffsetZero(t *testing.T) {
+	clean := genTestKey(t)
+	require.True(t, structurallyCleanPEMLines(clean))
+	require.False(t, structurallyCleanPEMLines(leadBlankLine(clean)),
+		"a PEM opened by a blank line is not the stock round-trip shape")
+}
+
+// --- #2240 r2: non-blank pre-BEGIN junk (review round 2) ---------------
+//
+// The envelope rule's repair half, completed: a stray non-blank line
+// before the BEGIN marker (paste debris — the same corruption source
+// as #1793) is truncated, not preserved. Probed end-to-end through
+// the real belt pre-fix: the fast path refused the shape (envelope
+// rule), the repair stripped only blank lines, the parse gate PASSED
+// (x/crypto's pem.Decode skips prelude) and the junk staged intact
+// with repaired=true — while C OpenSSH refused it with the same
+// "error in libcrypto". The repair must truncate the whole pre-BEGIN
+// region.
+
+// PIN (#2240 r2, born-red): a key prefixed with a stray paste line
+// stages as the clean PEM — the pre-BEGIN junk is truncated, the
+// staged bytes parse, and nothing of the prelude survives.
+func TestSSHKey_PreBeginJunkRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: "ssh-ed25519 AAAA... a stray pasted line\n" + clean,
+	}})
+	require.NoError(t, err)
+
+	got := string(fs.contents[stagedKeyPath])
+	require.Equal(t, clean, got,
+		"the pre-BEGIN junk must be truncated; the staged bytes are the clean PEM")
+	_, err = ssh.ParsePrivateKey([]byte(got))
+	require.NoError(t, err, "the staged key must load")
+}
+
+// PIN (#2240 r2 — blank lead is the junk subset): the r1 lead-blank
+// case stays repaired under the generalized truncation (blank lines
+// are pre-BEGIN region too).
+func TestSSHKey_PreBeginBlankAndJunkTogetherRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: "\n\nsome paste debris\n" + clean,
+	}})
+	require.NoError(t, err)
+
+	require.Equal(t, clean, string(fs.contents[stagedKeyPath]),
+		"blank lines and junk before BEGIN truncate together")
+}
