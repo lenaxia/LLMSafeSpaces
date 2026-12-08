@@ -38,13 +38,18 @@ import (
 // differ from the opencode leg in two load-bearing ways, so the pi arm
 // dispatches to compactSessionPi BEFORE the shared machinery:
 //
-//   - pi's compact NEVER queues: it aborts any running turn first
-//     (pi's AgentSession.compact: "Manual compaction never retries or
-//     continues the interrupted agent turn"), so the shared busy
-//     branch's detached "scheduled" fire would answer a promise the
-//     harness then breaks by killing the caller's own turn — the
-//     claret-persimmon lie one layer deeper. A busy pi target is
-//     refused at call time with the actionable verdict.
+//   - pi's compact verb has no server-side queue: the RPC is
+//     synchronous and ABORTS a running turn first (pi's
+//     AgentSession.compact: "Manual compaction never retries or
+//     continues the interrupted agent turn"). The busy branch still
+//     answers "scheduled" (the opencode response shape — the parity
+//     this closure owes the worker whose own turn IS the busy one),
+//     but the boundary wait lives in agentd: the watcher
+//     (compact_pi_boundary.go) polls the status bridge for the idle
+//     transition, re-confirms idle immediately before the fire, and
+//     only then issues the RPC — never at a running turn, never
+//     detached-blind (the claret-persimmon lesson, kept one layer
+//     deeper: the promise is real because the wait is real).
 //   - pi's compact takes no model (the session's current model
 //     summarizes) and needs no model RESOLUTION either: the shared
 //     SessionList fallback cannot answer on pi (the arm's typed rows
@@ -59,12 +64,13 @@ import (
 //
 // Returns the status string "compacted" (synchronous — the session was
 // idle; on BOTH arms the compaction is complete when this returns) or
-// "scheduled" (opencode only: the session was busy, the summarize
+// "scheduled" (the session was busy — on opencode the summarize
 // request queues server-side and completes exactly when the current
-// turn ends — live-proven run-at-boundary semantics — so it is fired
-// DETACHED and the caller returns immediately; a waiting caller may be
-// the busy turn's own client. pi never answers "scheduled": see
-// compactSessionPi).
+// turn ends, live-proven run-at-boundary semantics, fired DETACHED;
+// on pi the boundary watcher (compact_pi_boundary.go) owns the wait:
+// it fires the compact RPC at the observed, re-confirmed idle
+// transition. A waiting caller may be the busy turn's own client —
+// neither arm blocks it).
 func compactSession(ctx context.Context, client agent.SeamClient, sessionID, model string) (string, error) {
 	// BEFORE any branch (busy or idle): an arm with no compaction verb
 	// refuses at call time. The busy branch's detached fire cannot
@@ -92,11 +98,11 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 	// different VERB shape than the shared busy/scheduled machinery
 	// below — synchronous, model-free, and turn-ABORTING (see the file
 	// header). Dispatch at entry, BEFORE the model resolution (pi needs
-	// no model on the wire) and BEFORE the busy branch (a busy pi
-	// session must refuse HERE, at call time — the detached fire cannot
-	// surface the refusal after "scheduled" already answered). The
-	// opencode path below is byte-identical to the pre-#2222 shape (the
-	// parity pin).
+	// no model on the wire) and BEFORE the busy branch (the detached
+	// summarize fire below queues server-side — a promise pi's compact
+	// RPC cannot keep; pi's busy branch schedules its OWN watcher
+	// inside compactSessionPi). The opencode path below is
+	// byte-identical to the pre-#2222 shape (the parity pin).
 	if r, ok := client.(agent.SeamArmReporter); ok && r.SeamArm() == string(agent.AgentTypePi) {
 		return compactSessionPi(ctx, client, target, sessionID, model)
 	}
@@ -153,18 +159,25 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 // compactSessionPi is the pi arm's compaction path (#2222's
 // compact-verb closure) — the ONE mechanism's pi dispatch, not a
 // second mechanism. pi's compact RPC command is synchronous (the
-// response envelope arrives after the summarization) and never
-// queues: it runs against the idle session or is REFUSED at call
-// time. The refusals are the actionable verdicts the tool's callers
-// read (never a bare error):
+// response envelope arrives after the summarization) and has no
+// server-side queue: it runs against the idle session, ABORTING any
+// running turn it finds. The branch verdicts the tool's callers read
+// (never a bare error):
 //
-//   - busy target: pi's compact ABORTS the running turn (its own
-//     semantics), so the shared machinery's "scheduled at the turn
-//     boundary" promise — true on opencode, whose summarize route
-//     queues server-side — would be a lie on pi that kills the very
-//     turn it claims to wait for. The refusal names the remedy:
-//     retry once the turn ends, or rely on pi's auto-compaction
-//     (autoCompactionEnabled, get_state).
+//   - busy target: "scheduled" — the opencode response shape, backed
+//     by a real wait this time. The boundary watcher
+//     (compact_pi_boundary.go) polls the SAME status channel the
+//     call-time verdict read (the design-0055 busy authority as the
+//     sidecar's snapshot carries it), and at the observed idle
+//     transition gates the fire on a FRESH busy probe (one
+//     control-socket read of the supervisor's live aggregator — the
+//     snapshot alone is ~5s stale and would green-light an abort of a
+//     turn that just started; a busy probe re-arms the wait, a failed
+//     probe holds the fire), dedups queued compactions per session,
+//     drops the wait when the session leaves the status channel
+//     (deleted), and times out bounded (10 minutes). The most common caller is the busy turn's own worker compacting itself
+//     mid-turn — the call-time refusal this branch replaced always
+//     failed for exactly that caller (the worker IS the busy session).
 //   - model override: pi's compact takes no model (the session's
 //     current model summarizes; a set_model+compact dance would move
 //     the whole session to the override model and keep it there — a
@@ -185,7 +198,20 @@ func compactSessionPi(ctx context.Context, client agent.SeamClient, target, call
 	// The same lane-6 ONE raw-status vocabulary table every busy site
 	// reads — sessionStatusSaysBusy (0073 D9).
 	if sessionStatusSaysBusy(busy[target]) {
-		return "", fmt.Errorf("pi: the session is busy — pi's manual compaction never interrupts a running turn; retry when the current turn ends (pi also auto-compacts at its own threshold)")
+		// Busy: answer the opencode shape ("scheduled") and arm the
+		// boundary watcher — the promise is real because the wait is
+		// real. The fire never happens on this call's goroutine (the
+		// waiting turn may be the caller's own — same discipline as the
+		// opencode leg's detached summarize).
+		schedulePiBoundaryCompact(ctx, target, piBoundaryWatcher{
+			status: func(c context.Context) (map[string]string, error) {
+				return client.GetSessionStatuses(c)
+			},
+			fire: func(c context.Context) error {
+				return client.SessionSummarize(c, target, "", "")
+			},
+		})
+		return "scheduled", nil
 	}
 	if err := client.SessionSummarize(ctx, target, "", ""); err != nil {
 		return "", err

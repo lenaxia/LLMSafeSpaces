@@ -588,10 +588,13 @@ func (o piActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionReq
 		// RPC command. Same shape as the opencode arm
 		// (sessionstate_wiring.go's Compact): empty model (the union
 		// member carries none), not-found typed, the frozen empty
-		// result. The busy verdict differs by harness TRUTH, not by
-		// route: pi never queues, so a busy target surfaces
-		// compactSession's refusal (the actionable verdict) instead of
-		// opencode's "scheduled".
+		// result. The busy verdict now matches by route AND by harness
+		// truth: both arms answer "scheduled" — opencode's summarize
+		// queues server-side, pi's boundary watcher
+		// (compact_pi_boundary.go) owns the wait — and this arm answers
+		// the frozen empty CompactResult either way (the observable
+		// compaction is the harness write + the compaction events the
+		// stream emits).
 		if _, err := compactSession(ctx, seamClientWithPassword(o.password), sessionID, ""); err != nil {
 			if isSessionNotFoundErr(err) {
 				return nil, connect.NewError(connect.CodeNotFound, err)
