@@ -667,6 +667,22 @@ jobs:
       - name: Run the #1530 arg-mutation falsification probe
         run: node scripts/1530-arg-mutation-probe.mjs 2000
 
+      # --- The 2.x port legs (#2234): the Dockerfile pin is 2.4.5 on
+      # the port branch, so the pinned-binary harness above now fetches
+      # the 2.x HttpApi. These legs lock the 2.x contract empirically —
+      # the LEG 4 lifecycle (the seam + client surface end-to-end) and
+      # the LEG 5 binary-contract variant (generation probe, the
+      # silent-200 trap, inbox admission, durable monotonicity).
+      # NOTE: the V1-contract legs above (origin e2e, #1722) are
+      # mid-port on the 2.x floor — their consumer ports land with the
+      # tracker/fold phase; the fixture-freshness gate and this job's
+      # red are the designed loud failure, not a regression.
+      - name: Run the 2.x lifecycle integration (LEG 4)
+        run: go test -tags=integration -timeout 600s -count=1 -run TestV2LifecycleIntegration ./pkg/agent/opencode/
+
+      - name: Run the 2.x binary contract (LEG 5)
+        run: OPENCODE_BIN="${OPENCODE_BINARY}" bash local/opencode-binary-contract-v2.sh
+
   sdk-contract:
     name: SDK Contract Tests
     # Pinned (2026-11-09): the ubuntu-latest image rolled to 26.04, which
