@@ -158,5 +158,7 @@ against main referencing #2252, iterating with the AI reviewer.
 
 - Branch `delivery-core/pi` (stacked from `delivery-core/opencode` @ 791590cec), this worklog,
   `CHANGELOG.md` ([Unreleased]), `COORDINATE.md`.
-- Evidence gist: (recorded post-commit — the gate transcripts: full-suite baseline parity on the base
-  worktree, the -race batteries, gofmt/vet, the pin-adaptation table, the flake dispositions).
+- Evidence gist: https://paste.thekao.cloud/mike/26f58ef9c46b4f49a6f1e6d66f93f7c7
+  (unlisted, created 2026-12-08T20:54Z — the gate transcripts: full-suite baseline parity on the base
+  worktree, the -race batteries, gofmt/vet, the pin-adaptation table, the flake dispositions) — also
+  reported on the board task as the review evidence.
