@@ -618,8 +618,17 @@ func newCredentialStager(getenv func(string) string, password string, lg *zap.Lo
 	if t == agent.AgentTypePi {
 		return func(context.Context, []sec.LLMProviderData) error { return nil }
 	}
-	oc := opencode.NewClient(fmt.Sprintf("http://localhost:%d", agentd.AgentPort), password, lg)
+	oc := opencode.NewClient(fmt.Sprintf("http://localhost:%d", agentd.AgentPort), password, lg,
+		// #2238 production wiring: the generation pin from the process
+		// latch (resolved once at boot — server_generation.go): a
+		// memory read at construction, never a wire probe. The stager is
+		// constructed before the harness answers, so the closure re-pins
+		// from the latch per apply (idempotent, one atomic store — the
+		// boot-window convergence; credential applies land post-boot
+		// when the latch is already resolved).
+		opencode.WithServerGeneration(agentdServerGeneration.Load()))
 	return func(ctx context.Context, staged []sec.LLMProviderData) error {
+		oc.PinServerGeneration(agentdServerGeneration.Load())
 		return oc.StageCredentials(ctx, staged)
 	}
 }

@@ -197,7 +197,7 @@ func TestResumeTurn_SlowHeadersTimeout_ClassifiedAsAdmissionTimeout(t *testing.T
 	c := quickClient(f.url())
 
 	start := time.Now()
-	err := c.ResumeTurn(context.Background(), "ses_a", "probe")
+	err := c.ResumeTurn(context.Background(), "ses_a", "", "probe")
 	require.Error(t, err, "the hung POST must fail on the client timeout")
 	assert.Less(t, time.Since(start), time.Second, "the client timeout (150ms) must fire, not the wedge's 2s answer")
 	assert.True(t, isAdmissionTimeout(err), "await-headers timeout must classify as errAdmissionTimeout, got %T: %v", err, err)
@@ -211,7 +211,7 @@ func TestResumeTurn_SlowBody_IsSuccessfulAdmission_NeverClassified(t *testing.T)
 
 	// Do returns when the headers land; the drain ignores the
 	// mid-body timeout — a successful admission, never a strike.
-	err := c.ResumeTurn(context.Background(), "ses_a", "probe")
+	err := c.ResumeTurn(context.Background(), "ses_a", "", "probe")
 	assert.NoError(t, err, "slow BODY is a successful admission (headers landed): ResumeTurn must succeed")
 }
 
@@ -221,7 +221,7 @@ func TestResumeTurn_FastRefusal_NeverClassified(t *testing.T) {
 	f := newFakeOpencodeServe(t, "refuse401")
 	c := quickClient(f.url())
 
-	err := c.ResumeTurn(context.Background(), "ses_a", "probe")
+	err := c.ResumeTurn(context.Background(), "ses_a", "", "probe")
 	require.Error(t, err, "a 401 must surface as an error")
 	assert.False(t, isAdmissionTimeout(err), "a fast provider 4xx refusal is NOT an admission timeout (R5)")
 }

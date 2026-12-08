@@ -630,11 +630,10 @@ jobs:
           cache: true
 
       # The pin must test the version PRODUCTION runs: the delivery
-      # artifact pins 1.18.15 (runtimes/opencode/Dockerfile ARG
-      # OPENCODE_VERSION) while the shared integration-test const still
-      # defaults to 1.18.10 — fetch the Dockerfile's version explicitly
-      # so a hook-surface change on any .11–.15 (or a future bump) is
-      # caught HERE, not in production.
+      # artifact pins the runtimes/opencode/Dockerfile ARG
+      # OPENCODE_VERSION — fetch the Dockerfile's version explicitly
+      # so a hook-surface change on any patch bump is caught HERE, not
+      # in production. On the port branch this is 2.4.5 (the 2.x floor).
       - name: Fetch the pinned opencode binary (Dockerfile pin)
         run: |
           version="$(grep -oP 'ARG OPENCODE_VERSION=\K[0-9.]+' runtimes/opencode/Dockerfile | head -1)"
@@ -645,30 +644,70 @@ jobs:
             -o oc.tar.gz
           tar -xzf oc.tar.gz opencode
           echo "OPENCODE_BINARY=/tmp/opencode-pin/opencode" >> "$GITHUB_ENV"
+          {
+            echo "### origin-plugin-pin job — binary floors"
+            echo "- Dockerfile pin (production, 2.x legs): v${version} — sha $(sha256sum /tmp/opencode-pin/opencode | cut -c1-16)…"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run the origin-plugin harness pin (freeze leg)
-        # 1500s (2026-12-08): the origin-plugin integration suite outgrew
-        # the 600s per-step ceiling — run 48029396227 died on the step
-        # timeout (panic: test timed out after 10m0s, mid-suite), not a
-        # real failure; the same class the race lane's bump fixed
-        # (#2244's commit). The suite spins real pinned-opencode
-        # subprocesses; CI runners are slower than local runs.
-        run: go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
+      # The V1 freeze legs (origin plugin, permission tiers, origin e2e,
+      # #1722) speak the V1 wire — they cannot pass against the 2.x
+      # Dockerfile pin. They run against the FROZEN LAST V1 (1.18.35,
+      # the pin main carried before the port): the mixed-fleet surface
+      # existing deployments still run. #2238 review: freeze-pin-gate —
+      # a required job red-by-design gates nothing; this fetch keeps
+      # every leg a REAL, passable gate. Retire the V1 legs together
+      # with the mixed-fleet window (see runtimes/opencode/Dockerfile).
+      - name: Fetch the frozen V1 opencode binary (1.18.35 — the V1 freeze legs)
+        run: |
+          version="1.18.35"
+          mkdir -p /tmp/opencode-v1 && cd /tmp/opencode-v1
+          curl -fsSL --retry 5 \
+            "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz" \
+            -o oc.tar.gz
+          tar -xzf oc.tar.gz opencode
+          echo "OPENCODE_V1_BINARY=/tmp/opencode-v1/opencode" >> "$GITHUB_ENV"
+          echo "- V1 freeze floor: v${version} — sha $(sha256sum /tmp/opencode-v1/opencode | cut -c1-16)…" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash)"
-        run: go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+      # --- The 2.x port legs (#2234) run FIRST against the Dockerfile
+      # pin — the production floor. #2238 review: ci-2x-legs-unreachable
+      # — they sat AFTER the V1 freeze legs and never executed when a
+      # V1 leg failed by design; ordering them first (plus the
+      # dual-binary fetch above) makes every leg reachable and
+      # observable: the step summary records the binary each group ran
+      # against. LEG 4 is the lifecycle integration (the seam + client
+      # surface end-to-end); LEG 5 is the binary-contract variant
+      # (generation probe, the silent-200 trap, inbox admission, durable
+      # monotonicity) via local/opencode-binary-contract-v2.sh.
+      - name: Run the 2.x lifecycle integration (LEG 4)
+        run: |
+          echo "- LEG 4 (2.x lifecycle) ran against the Dockerfile-pinned binary: ${OPENCODE_BINARY}" >> "$GITHUB_STEP_SUMMARY"
+          go test -tags=integration -timeout 1500s -count=1 -run TestV2LifecycleIntegration ./pkg/agent/opencode/
 
-      - name: Run the origin e2e (real opencode + real agentd dispatch)
-        # 1500s (2026-12-08): same ceiling class — the E2E leg (run
-        # 48029396227) hit the 600s alarm with TestOriginE2E1816_PhraseTargetedSendMessage mid-flight at 35s: the suite's earlier
-        # E2E tests had already consumed the budget.
-        run: go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
+      - name: Run the 2.x binary contract (LEG 5)
+        run: |
+          echo "- LEG 5 (2.x binary contract) ran against the Dockerfile-pinned binary: ${OPENCODE_BINARY}" >> "$GITHUB_STEP_SUMMARY"
+          OPENCODE_BIN="${OPENCODE_BINARY}" bash local/opencode-binary-contract-v2.sh
+
+      # --- The V1 freeze legs against the frozen 1.18.35 floor ------
+      # 1500s (2026-12-08, main's #2249): the origin-plugin and E2E
+      # integration suites outgrew the 600s per-step ceiling (run
+      # 48029396227 died on the step timeout mid-suite, not a real
+      # failure). The suites spin real pinned-opencode subprocesses; CI
+      # runners are slower than local runs.
+      - name: Run the origin-plugin harness pin (freeze leg, V1 floor)
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
+
+      - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, V1 floor)"
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+
+      - name: Run the origin e2e (real opencode + real agentd dispatch, V1 floor)
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
 
       # #1722: the abort-path busy-settle repro (real opencode + real
       # abort mid-tool + the clear burst dropped at the /event boundary)
-      # rides the same pinned-binary harness as the origin e2e above.
-      - name: Run the #1722 abort busy-settle repro (real opencode)
-        run: go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
+      # rides the same V1 floor as the origin e2e above.
+      - name: Run the #1722 abort busy-settle repro (real opencode, V1 floor)
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
 
       # #1530: the falsification harness (replica of the pinned
       # dispatch — sequential awaited hooks, shared args reference,

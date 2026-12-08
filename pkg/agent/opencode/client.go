@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -40,6 +41,21 @@ type Client struct {
 	httpClient *http.Client
 	logger     *zap.Logger
 
+	// Server generation (the 2.4.5 port, #2234): construction-time
+	// truth, NOT wire discovery. The pod's supervisor knows the binary
+	// pin it verified (sha256 + version) and agentd constructs the
+	// client accordingly — withServerGeneration. Unknown (zero value)
+	// means the V1 route set: the V1 wire path stays byte-identical
+	// (LEG 3 — no probe traffic, no extra round-trips; the strict
+	// single-wire-call seam tests pin exactly that). Runtime discovery
+	// stays available via Capabilities() (the /api/info body-read
+	// probe) for callers that genuinely cannot know. ATOMIC: the
+	// supervisor's one-shot boot resolution may land (PinServerGeneration)
+	// while consumer goroutines are mid-flight — arms read the pin
+	// through isV2Server and converge on the next call.
+	v2Server      atomic.Bool
+	v2ServerKnown atomic.Bool
+
 	// Capability detection (#1119): probed lazily once per client; see
 	// capabilities.go. Upstream changes wire shapes across patch releases,
 	// so the adapter detects instead of assuming.
@@ -50,6 +66,34 @@ type Client struct {
 	// probe — clients are constructed per resolve, so a per-client cache
 	// would re-probe every message.
 	capsSource func(ctx context.Context, sessionID string) (Capabilities, error)
+}
+
+// withServerGeneration pins the server generation on the client: true
+// = the opencode 2.x HttpApi (the seam methods dispatch to their V2
+// arms); false = the 1.x line. Once pinned, no generation probing
+// happens — the caller owns the truth (the supervisor's binary pin).
+func (c *Client) withServerGeneration(v2 bool) *Client {
+	c.v2Server.Store(v2)
+	c.v2ServerKnown.Store(true)
+	return c
+}
+
+// PinServerGeneration re-pins the server generation AFTER construction
+// — the supervisor wiring's boot-window form (#2238): the process's
+// clients exist before the harness answers, and the ONE bounded
+// /api/info body-read lands the verdict once it does (never a probe:
+// the caller owns the truth). Idempotent; safe while arms run (the pin
+// is an atomic read on every dispatch — in-flight V1 calls complete,
+// the next call converges).
+func (c *Client) PinServerGeneration(v2 bool) {
+	c.withServerGeneration(v2)
+}
+
+// WithServerGeneration is the Option form of withServerGeneration.
+func WithServerGeneration(v2 bool) Option {
+	return func(c *Client) {
+		c.withServerGeneration(v2)
+	}
 }
 
 // setCapabilitySource injects the adapter-scoped capability source.
@@ -213,13 +257,22 @@ func (c *Client) StageCredentials(ctx context.Context, providers []secrets.LLMPr
 	return c.PushCredentials(ctx, providers)
 }
 
-// GetSessionStatuses calls GET /session/status on opencode and returns
-// the current status of all known sessions. The map key is the session ID;
-// the value is the status type string: "idle", "busy", "retry", "error",
+// GetSessionStatuses calls the live-turn registry and returns the current
+// status of all known sessions. The map key is the session ID; the value
+// is the status type string: "idle", "busy", "retry", "error",
 // or "compacting" — the raw vocabulary agentd classifies through ONE
 // table (cmd/workspace-agentd/session_status_vocab.go, issue #2151 lane
 // 6: everything but idle is live turn activity).
+//
+// Dual-stack (the 2.4.5 port, #2234): the method's generation is the
+// CONSTRUCTION-time pin (isV2Server — no wire probe on this path). The
+// 2.x arm (getSessionStatusesV2) reads GET /api/session/active —
+// presence-only, absence = idle, the portRoutes mapping for this route;
+// the V1 arm below is byte-identical to the pre-port wire (LEG 3).
 func (c *Client) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
+	if c.isV2Server(ctx) {
+		return c.getSessionStatusesV2(ctx)
+	}
 	url := c.baseURL + "/session/status"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

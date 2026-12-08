@@ -23,14 +23,20 @@ import (
 //     slash command rides through
 //     POST /workspaces/:id/sessions/:sid/actions).
 //
-// The opencode mechanism is the V1 summarize route (POST
-// /session/{id}/summarize via Client.SessionSummarize) — the route the
-// pinned opencode actually serves. The V2 /api/session/{id}/compact
-// endpoint is absent (503) on 1.18.15, which is what made the action
-// path diverge: the actor's old arm posted the dead V2 route, the boot
-// probe never declared action.compact, and the typed action surfaced
-// unimplemented (501) while the MCP tool kept working. One mechanism,
-// every caller — never diverge them again.
+// The opencode mechanism is the seam's ONE compaction verb —
+// agent.SeamClient.SessionSummarize — driven with CONSTRUCTION-time
+// generation dispatch (the 2.4.5 port, #2238): on the 1.x generation
+// it is POST /session/{id}/summarize (providerID/modelID in the body,
+// byte-identical to the pre-port wire); on the 2.x generation the same
+// seam method drives POST /api/session/{id}/compact (empty body — the
+// session's model summarizes; a caller-passed model is set via the
+// session's model route first, by the seam's V2 arm). This consumer
+// holds no route knowledge and never probes the wire per call — the
+// mixed fleet's 1.x path stays byte-identical (LEG 3). The route the
+// pinned opencode actually serves is the seam's concern; what made
+// the action path diverge once (#2145: the old arm posted the dead V2
+// compact route on 1.18.15) cannot recur here. One mechanism, every
+// caller — never diverge them again.
 //
 // The pi mechanism (#2222's compact-verb closure) is the arm's compact
 // RPC command (pi's OWN manual compaction trigger — the parity audit's
@@ -60,7 +66,14 @@ import (
 //
 // On the opencode arm, model selects the summarizing model
 // ("provider/model"); empty resolves the session's current model (the
-// natural choice — same routing the session already uses).
+// natural choice — same routing the session already uses). That
+// resolution is arm-shaped: 1.x session rows carry the model (the
+// pair lands in the summarize body — V1 byte-identical); 2.x rows
+// NEVER carry it (the SessionSummary "no cheap truthful read"
+// contract) and the 2.x compact route has no providerID/modelID pair
+// at all — the session's own model summarizes, so the EMPTY pair is
+// the resolution and the seam's V2 arm applies exactly that. The loud
+// refusal survives only for a session the list does not know at all.
 //
 // Returns the status string "compacted" (synchronous — the session was
 // idle; on BOTH arms the compaction is complete when this returns) or
@@ -85,8 +98,8 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 	// the platform phrase verbatim (no ref resolution anywhere in the
 	// Act chain), and busy-resolution emits phrases (the #1816 closure).
 	// The wire below speaks harness ids (the busy map is
-	// GET /session/status-keyed; POST /session/{id}/summarize 404s on
-	// unknown ids — live-proven), so translate ONCE at entry and use the
+	// GET /session/status-keyed; the compact routes 404 on unknown ids —
+	// live-proven), so translate ONCE at entry and use the
 	// resolved id everywhere; the caller's ref survives only in error
 	// text (emitID below).
 	target := sessionID
@@ -114,16 +127,31 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 			return "", err
 		}
 	} else {
+		// The natural default — the session's current model — resolves
+		// through the session list when the arm's rows can name it
+		// (1.x rows always do; the pair lands in the summarize body,
+		// V1 byte-identical). A row that cannot name it is the 2.x
+		// shape (the "no cheap truthful read" contract above): the
+		// empty pair passes through and the seam's arm owns its
+		// meaning (the 2.x compact route — the session's model
+		// summarizes). The loud refusal survives only for a session
+		// the list does not know at all — absent on both generations
+		// (the compact would 404; refuse early, naming the caller's
+		// ref).
 		sessions, err := client.SessionList(ctx)
 		if err != nil {
 			return "", fmt.Errorf("failed to resolve the session's model: %w", err)
 		}
+		listed := false
 		for _, s := range sessions {
-			if s.ID == target && s.Model != nil {
-				providerID, modelID = s.Model.ProviderID, s.Model.ID
+			if s.ID == target {
+				listed = true
+				if s.Model != nil {
+					providerID, modelID = s.Model.ProviderID, s.Model.ID
+				}
 			}
 		}
-		if providerID == "" {
+		if providerID == "" && !listed {
 			return "", fmt.Errorf("session %s has no current model — pass model explicitly", emitID(sessionID))
 		}
 	}

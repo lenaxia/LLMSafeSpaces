@@ -193,6 +193,16 @@ func main() {
 	bootAgentPassword = password
 	client := &OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}
 
+	// #2238 production wiring: the ONE boot-time server-generation
+	// resolution. The client is constructed BEFORE the supervisor's
+	// child answers, so the pin lands from this bounded /api/info
+	// body-read (opencode answers /api/info before its DB routes leave
+	// the 503 window) — every generation-dispatching arm on this client
+	// and every later seam construction (the process latch) converges
+	// on it. Without this, the dual-stack arms take V1 routes against
+	// the 2.4.5-pinned binary (the #2238 review's critical finding).
+	go pinServerGenerationWhenKnown(bgCtx, client, log)
+
 	// #887 D5.2: refuse to boot without an admin-mux credential (unset
 	// historically DISABLED the bearer gate — fail open). D5.1 TOCTOU
 	// note: resolved ONCE here; mux wrap + health probe read this value.

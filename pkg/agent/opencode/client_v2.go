@@ -88,7 +88,26 @@ func (c *Client) PromptV2(ctx context.Context, sessionID, text string, delivery 
 
 // PromptV2WithModel is PromptV2 with an optional per-prompt model override
 // in object form (nil = session default).
+//
+// Dual-stack (the 2.4.5 port): the prompt body generation is selected by
+// the server-generation capability probe. opencode 1.18.x's revived V2
+// route takes the nested {prompt:{text, model?}, delivery} body; opencode
+// 2.x's inbox takes the FLAT {text, delivery} body and has NO per-prompt
+// model field at all (spike-verified on the 2.4.5 release binary: the
+// model override is silently dropped — the #1119 regression class), so a
+// non-nil model against a 2.x server is a loud error: set the session
+// model first (postModel / SetSessionModel).
 func (c *Client) PromptV2WithModel(ctx context.Context, sessionID, text string, delivery V2Delivery, model *V2ModelRef) (*V2PromptResponse, error) {
+	caps, err := c.capabilitiesFor(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("probe capabilities for V2 prompt: %w", err)
+	}
+	if caps.ServerGenerationV2 {
+		if model != nil {
+			return nil, fmt.Errorf("V2 prompt: per-prompt model override does not exist on the opencode 2.x inbox — set the session model first (POST /api/session/%s/model), then prompt", sessionID)
+		}
+		return c.promptV2Flat(ctx, sessionID, text, delivery)
+	}
 	wire, err := c.modelRefWireFor(ctx, sessionID, model)
 	if err != nil {
 		return nil, err
@@ -142,34 +161,113 @@ func (c *Client) PromptV2WithModel(ctx context.Context, sessionID, text string, 
 	return &envelope.Data, nil
 }
 
-// InterruptV2 sends a non-destructive interrupt to an opencode V2 session.
-// It POSTs to /api/session/:sid/interrupt with Basic auth.
-//
-// The spike confirmed: returns HTTP 204 (No Content) both when a turn is
-// in-flight AND when the session is idle (no-op success). Interrupt is
-// non-destructive (F8): admitted-but-unpromoted queue entries survive and
-// run on the next execution.wake. This replaces the V1 destructive abort
-// that cleared the Redis queue.
-func (c *Client) InterruptV2(ctx context.Context, sessionID string) error {
-	url := fmt.Sprintf("%s/api/session/%s/interrupt", c.baseURL, sessionID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte(`{}`)))
+// promptV2Flat sends the 2.x inbox prompt: POST /api/session/:sid/prompt
+// with the FLAT body {text, delivery}. Wire shape pinned by the 2.4.5
+// spike (testdata/sse_events_2_4_5_live.jsonl's inbox.enqueued item and
+// docs/migration/opencode-2.4.5-port-spike.md §3): 200 with the inbox
+// item {data: {id: msg_…, sessionID, time, type: "user", payload: {text},
+// delivery}} — no admittedSeq (queue position is unobservable; the
+// admission signal is the session.inbox.enqueued SSE event). Delivery
+// default on 2.x is steer.
+func (c *Client) promptV2Flat(ctx context.Context, sessionID, text string, delivery V2Delivery) (*V2PromptResponse, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	if delivery != V2DeliveryQueue && delivery != V2DeliverySteer {
+		return nil, fmt.Errorf("V2 prompt: invalid delivery %q (queue|steer)", delivery)
+	}
+	body, err := json.Marshal(struct {
+		Text     string     `json:"text"`
+		Delivery V2Delivery `json:"delivery"`
+	}{Text: text, Delivery: delivery})
 	if err != nil {
-		return fmt.Errorf("build V2 interrupt request: %w", err)
+		return nil, fmt.Errorf("marshal 2.x prompt body: %w", err)
+	}
+	url := fmt.Sprintf("%s/api/session/%s/prompt", c.baseURL, sessionID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("build 2.x prompt request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.SetBasicAuth(agentd.AuthUsername, c.password)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("POST /api/session/%s/interrupt: %w", sessionID, err)
+		return nil, fmt.Errorf("POST /api/session/%s/prompt (2.x): %w", sessionID, err)
+	}
+	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusConflict {
+		return nil, fmt.Errorf("%w: %w: session %s: HTTP 409 (inbox id reuse)", agent.ErrHTTPStatus, ErrV2PromptConflict, sessionID)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %w: session %s: HTTP 404", agent.ErrHTTPStatus, ErrV2SessionNotFound, sessionID)
+	}
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if wedgeErr := textOnlyWedgeError("POST /api/session/"+sessionID+"/prompt", resp.StatusCode, string(errBody)); wedgeErr != nil {
+			return nil, wedgeErr
+		}
+		return nil, fmt.Errorf("%w: POST /api/session/%s/prompt (2.x) returned %d: %s", agent.ErrHTTPStatus, sessionID, resp.StatusCode, string(errBody))
+	}
+
+	var envelope struct {
+		Data struct {
+			ID        string `json:"id"`
+			SessionID string `json:"sessionID"`
+		} `json:"data"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 64<<10), &envelope); err != nil {
+		return nil, fmt.Errorf("decode 2.x prompt response: %w", err)
+	}
+	return &V2PromptResponse{ID: envelope.Data.ID, SessionID: envelope.Data.SessionID}, nil
+}
+
+// InterruptV2 sends a non-destructive interrupt to an opencode V2 session.
+// It POSTs to /api/session/:sid/interrupt with Basic auth.
+//
+// Dual-stack wire shapes (both spike-verified on the release binaries):
+//   - opencode 2.x answers 200 with a JSON body {"interrupted": bool} —
+//     false when the session was idle, true when a turn was cut (the
+//     mid-turn outcome is session.execution.interrupted on the event
+//     stream). The bool is returned.
+//   - opencode 1.18.x answers 204 with no body; the bool is unknowable
+//     there and reads as false — callers that need certainty on 1.18.x
+//     must consult the event stream, same as before.
+//
+// Interrupt is non-destructive (F8): admitted-but-unpromoted queue
+// entries survive and run on the next execution.wake. This replaces the
+// V1 destructive abort that cleared the Redis queue.
+func (c *Client) InterruptV2(ctx context.Context, sessionID string) (bool, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return false, err
+	}
+	url := fmt.Sprintf("%s/api/session/%s/interrupt", c.baseURL, sessionID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		return false, fmt.Errorf("build V2 interrupt request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("POST /api/session/%s/interrupt: %w", sessionID, err)
 	}
 	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("POST /api/session/%s/interrupt returned %d: %s", sessionID, resp.StatusCode, string(errBody))
+		return false, fmt.Errorf("POST /api/session/%s/interrupt returned %d: %s", sessionID, resp.StatusCode, string(errBody))
 	}
-	return nil
+	var body struct {
+		Interrupted bool `json:"interrupted"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 4096), &body); err != nil {
+		// 1.18.x's 204 carries no body — not an error, just no signal.
+		return false, nil
+	}
+	return body.Interrupted, nil
 }
 
 // V2Message is one message from the V2 store's history view
@@ -201,6 +299,10 @@ type V2Message struct {
 	Finish  string            `json:"finish,omitempty"`
 	Cost    float64           `json:"cost,omitempty"`
 	Tokens  *V2Tokens         `json:"tokens,omitempty"`
+
+	// idle items carry the turn-end outcome ("succeeded" | "failed" |
+	// "interrupted"); compaction items carry their own type field.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // V2ModelInMessage is the model attribution on a V2 assistant message.

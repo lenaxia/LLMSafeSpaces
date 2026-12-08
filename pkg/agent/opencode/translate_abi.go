@@ -46,12 +46,15 @@ import (
 type ABITranslator struct {
 	Now func() time.Time
 
-	// toolCalls remembers tool.called frames by callID so the terminal
-	// tool.success/failure frames — which carry NO name/input on the
-	// pinned wire — can emit a COMPLETE part instead of a nameless,
+	// toolCalls remembers the tool-call identity by callID so the
+	// terminal tool.success/failed frames — which carry NO name/input on
+	// the pinned wires — can emit a COMPLETE part instead of a nameless,
 	// input-less one that wipes the running bubble at completion
-	// (#1291 review r1). ONE translator instance is process-lifetime in
-	// production (the authority's Parser seam), so the memo is purged on
+	// (#1291 review r1). On 2.x the identity is SPLIT across frames
+	// (input.started carries the name, called the input), so the memo
+	// MERGES per frame rather than replaces (rememberTool). ONE
+	// translator instance is process-lifetime in production (the
+	// authority's Parser seam), so the memo is purged on
 	// step.ended/step.failed (every memo of that session) and on
 	// success/failure consumption — a turn aborted before its tools end
 	// still frees at its step boundary.
@@ -65,13 +68,35 @@ type toolCallMemo struct {
 	Input     json.RawMessage
 }
 
-func (t *ABITranslator) rememberTool(sessionID, callID, name string, input json.RawMessage) {
+// rememberTool MERGES the frame's fields into the callID memo — never
+// replaces. The 2.x wire splits the tool identity across events
+// (session.tool.input.started carries the name, session.tool.called the
+// input, the terminal frames neither), so a replace would clobber the
+// START's name with the called frame's empty one; the terminal recall
+// then treats the nameless memo as a miss and DROPS every PART_END
+// (#2238 review: tool-memo-clobber-v2 — the r1 bug class reborn on the
+// split wire). Frame fields that are present win; empty ones keep the
+// memo's. Returns the merged memo.
+func (t *ABITranslator) rememberTool(sessionID, callID, name string, input json.RawMessage) toolCallMemo {
 	t.toolCallsMu.Lock()
 	defer t.toolCallsMu.Unlock()
 	if t.toolCalls == nil {
 		t.toolCalls = map[string]toolCallMemo{}
 	}
-	t.toolCalls[callID] = toolCallMemo{SessionID: sessionID, Name: name, Input: input}
+	if m, ok := t.toolCalls[callID]; ok && (m.SessionID == sessionID || sessionID == "") {
+		if name == "" {
+			name = m.Name
+		}
+		if len(input) == 0 {
+			input = m.Input
+		}
+		if sessionID == "" {
+			sessionID = m.SessionID
+		}
+	}
+	m := toolCallMemo{SessionID: sessionID, Name: name, Input: input}
+	t.toolCalls[callID] = m
+	return m
 }
 
 // purgeSessionMemos frees every tool memo of a session at its step
@@ -110,17 +135,38 @@ func (t *ABITranslator) recallTool(sessionID, callID string) toolCallMemo {
 // properties fail to decode. Callers MUST treat err as governing over
 // ok (the authority's Ingest does); feeding the nil event into a fold
 // panics. Wire drift landing here is counted, never fatal.
+// sseEnvelope is the wire envelope both generations speak: V1 carries
+// the payload in properties, 2.x in data (normalized in Parse).
+type sseEnvelope struct {
+	ID         string          `json:"id"`
+	Type       string          `json:"type"`
+	Properties json.RawMessage `json:"properties"`
+	Data       json.RawMessage `json:"data"`
+}
+
+// Parse decodes one raw SSE frame — either generation's envelope
+// (properties or data) — into the V1 ABI event the authority consumes,
+// with ok=false for frames that project to nothing. The body is a flat
+// event-type dispatch: one case arm per wire type, each arm a straight
+// decode-and-emit, inherently sequential like config.Load/app.New.
+//
+//nolint:gocyclo,funlen // grandfathered; tracked for incremental reduction per .golangci.yml
 func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
-	var env struct {
-		ID         string          `json:"id"`
-		Type       string          `json:"type"`
-		Properties json.RawMessage `json:"properties"`
-	}
+	var env sseEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, false, nil
 	}
+	// The 2.x generation (#2234) carries the payload in `data` — the
+	// properties field is gone (spike §2). Normalizing here lets the
+	// generation-shared cases read env.Properties regardless of source;
+	// the V2-only cases below decode from it too (the type names are
+	// disjoint from the V1 set, the sanctioned overlaps aside).
+	if len(env.Properties) == 0 && len(env.Data) > 0 {
+		env.Properties = env.Data
+	}
 	evt := &abiv1.Event{Timestamp: timestamppb.New(t.now())}
 	d := &Dialect{}
+	d2 := &DialectV2{}
 
 	switch env.Type {
 	case "session.status":
@@ -149,6 +195,7 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 		var p struct {
 			SessionID string          `json:"sessionID"`
 			Info      json.RawMessage `json:"info"`
+			Title     string          `json:"title"`
 		}
 		if err := json.Unmarshal(env.Properties, &p); err != nil {
 			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
@@ -156,6 +203,11 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 		sess, err := translateSessionABI(p.Info)
 		if err != nil {
 			return nil, true, fmt.Errorf("%s info: %w", env.Type, err)
+		}
+		if sess == nil && p.SessionID != "" {
+			// The 2.x session.created payload is the record itself (no
+			// info wrapper): {sessionID, title, …}.
+			sess = &abiv1.Session{Id: p.SessionID, Title: p.Title}
 		}
 		evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_UPDATED
 		evt.SessionId = firstNonEmpty(p.SessionID, sess.GetId())
@@ -272,13 +324,9 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 
 	case "session.next.step.started":
 		var p struct {
-			SessionID          string `json:"sessionID"`
-			AssistantMessageID string `json:"assistantMessageID"`
-			Model              *struct {
-				ID         string `json:"id"`
-				ModelID    string `json:"modelID"`
-				ProviderID string `json:"providerID"`
-			} `json:"model"`
+			SessionID          string        `json:"sessionID"`
+			AssistantMessageID string        `json:"assistantMessageID"`
+			Model              *stepModelRef `json:"model"`
 		}
 		if err := json.Unmarshal(env.Properties, &p); err != nil || p.SessionID == "" {
 			return nil, true, fmt.Errorf("session.next.step.started: %v", err)
@@ -368,7 +416,309 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 	case "session.next.tool.called", "session.next.tool.input.started", "session.next.tool.input.delta", "session.next.tool.input.ended", "session.next.tool.success", "session.next.tool.failure":
 		return t.translateNextTool(env, evt)
 
+	// --- The 2.x generation arms (#2234): disjoint type names, payloads
+	// normalized into env.Properties. Same ABI outputs as the V1 arms —
+	// the fold's vocabulary is generation-neutral (the LEG 2 parity
+	// table). Deltas vs the V1 heuristics, both forced by the richer 2.x
+	// vocabulary: the turn-level BUSY/IDLE truth is the execution.*
+	// family (V1 had to infer idle from step finishes — #1292a); the
+	// per-step events stay message-scoped.
+
+	case "session.execution.started":
+		var p struct {
+			SessionID string `json:"sessionID"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil || p.SessionID == "" {
+			return nil, true, fmt.Errorf("session.execution.started: %v", err)
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_STATUS
+		evt.SessionId = p.SessionID
+		evt.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
+		return evt, true, nil
+
+	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		var p struct {
+			SessionID string `json:"sessionID"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil || p.SessionID == "" {
+			return nil, true, fmt.Errorf("%s: %v", env.Type, err)
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_STATUS
+		evt.SessionId = p.SessionID
+		evt.Status = abiv1.SessionStatus_SESSION_STATUS_IDLE
+		return evt, true, nil
+
+	case "session.inbox.enqueued":
+		var p struct {
+			SessionID string `json:"sessionID"`
+			InboxID   string `json:"inboxID"`
+			Item      struct {
+				Payload struct {
+					Text string `json:"text"`
+				} `json:"payload"`
+			} `json:"item"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil {
+			return nil, true, fmt.Errorf("session.inbox.enqueued: %w", err)
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_MESSAGE_START
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.InboxID
+		evt.Message = &abiv1.Message{Id: p.InboxID, SessionId: p.SessionID, Type: abiv1.MessageType_MESSAGE_TYPE_USER, Text: p.Item.Payload.Text}
+		return evt, p.SessionID != "" || p.InboxID != "", nil
+
+	case "session.inbox.delivered":
+		var p struct {
+			SessionID string `json:"sessionID"`
+			InboxID   string `json:"inboxID"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil || p.SessionID == "" {
+			return nil, true, fmt.Errorf("session.inbox.delivered: %v", err)
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_STATUS
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.InboxID
+		evt.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
+		return evt, true, nil
+
+	case "session.step.started":
+		var p struct {
+			SessionID          string        `json:"sessionID"`
+			AssistantMessageID string        `json:"assistantMessageID"`
+			Agent              string        `json:"agent"`
+			Model              *stepModelRef `json:"model"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil || p.SessionID == "" {
+			return nil, true, fmt.Errorf("session.step.started: %v", err)
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_MESSAGE_START
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.AssistantMessageID
+		evt.Message = &abiv1.Message{
+			Id: p.AssistantMessageID, SessionId: p.SessionID,
+			Type:  abiv1.MessageType_MESSAGE_TYPE_ASSISTANT,
+			Model: translateStepModel(p.Model),
+		}
+		return evt, true, nil
+
+	case "session.step.ended":
+		var purge struct {
+			SessionID string `json:"sessionID"`
+		}
+		if json.Unmarshal(env.Properties, &purge) == nil && purge.SessionID != "" {
+			t.purgeSessionMemos(purge.SessionID)
+		}
+		var p struct {
+			SessionID          string  `json:"sessionID"`
+			AssistantMessageID string  `json:"assistantMessageID"`
+			Tokens             *tokens `json:"tokens"`
+			Finish             string  `json:"finish"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil || p.SessionID == "" {
+			return nil, true, fmt.Errorf("session.step.ended: %v", err)
+		}
+		// The turn-level status is execution.* on 2.x — a terminal step
+		// finish does NOT imply idle (V1's #1292a heuristic is retired):
+		// every step end is the MESSAGE_END upsert with its cost.
+		evt.Type = abiv1.EventType_EVENT_TYPE_MESSAGE_END
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.AssistantMessageID
+		msg := &abiv1.Message{Id: p.AssistantMessageID, SessionId: p.SessionID, Type: abiv1.MessageType_MESSAGE_TYPE_ASSISTANT}
+		if p.Tokens != nil {
+			msg.Cost = p.Tokens.cost()
+		}
+		evt.Message = msg
+		return evt, true, nil
+
+	case "session.step.failed":
+		var p struct {
+			SessionID          string          `json:"sessionID"`
+			AssistantMessageID string          `json:"assistantMessageID"`
+			Error              json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil || p.SessionID == "" {
+			return nil, true, fmt.Errorf("session.step.failed: %v", err)
+		}
+		t.purgeSessionMemos(p.SessionID)
+		evt.Type = abiv1.EventType_EVENT_TYPE_ERROR
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.AssistantMessageID
+		evt.Error = translateErrorPayload(p.Error)
+		if evt.Error == nil {
+			evt.Error = &abiv1.Error{Code: "step.failed", Message: "step failed"}
+		}
+		return evt, true, nil
+
+	case "session.text.delta":
+		var p struct {
+			SessionID          string `json:"sessionID"`
+			AssistantMessageID string `json:"assistantMessageID"`
+			Delta              string `json:"delta"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil {
+			return nil, true, fmt.Errorf("session.text.delta: %w", err)
+		}
+		// 2.x text deltas are ordinal-keyed (no partID): the delta
+		// addresses the assistant MESSAGE; the contract's PartId stays
+		// empty (the projection tolerates message-level deltas).
+		evt.Type = abiv1.EventType_EVENT_TYPE_PART_DELTA
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.AssistantMessageID
+		evt.Delta = p.Delta
+		return evt, evt.MessageId != "" || evt.Delta != "", nil
+
+	case "session.tool.input.started", "session.tool.called":
+		// input.delta/input.ended stay in the known-taxonomy drop below
+		// — generation-neutral with V1's translateNextTool (the contract
+		// has no tool-input delta event; the input rides the called
+		// frame). The name rides input.started alone on this wire.
+		var p struct {
+			SessionID          string          `json:"sessionID"`
+			AssistantMessageID string          `json:"assistantMessageID"`
+			ID                 string          `json:"id"`
+			Name               string          `json:"name"`
+			Input              json.RawMessage `json:"input"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil {
+			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
+		}
+		partID := p.ID
+		input := p.Input
+		name := p.Name
+		if partID != "" {
+			// Merge into the callID memo and emit the MERGED identity:
+			// the called frame carries the input but no name, so the
+			// emission without the merge would start a nameless part
+			// and clobber the memo for the terminal recall
+			// (tool-memo-clobber-v2).
+			memo := t.rememberTool(p.SessionID, partID, name, input)
+			name = memo.Name
+			if len(input) == 0 {
+				input = memo.Input
+			}
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_PART_START
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.AssistantMessageID
+		evt.PartId = partID
+		evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TOOL, Payload: toolPartPayload(name, partID, input, nil, AcpToolStatusInProgress)}
+		return evt, partID != "", nil
+
+	case "session.tool.success", "session.tool.failed":
+		var p struct {
+			SessionID          string           `json:"sessionID"`
+			AssistantMessageID string           `json:"assistantMessageID"`
+			ID                 string           `json:"id"`
+			Content            *[]ocContentItem `json:"content"`
+			Metadata           *ocMeta245       `json:"metadata"`
+			Error              *ocToolError     `json:"error"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil {
+			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
+		}
+		partID := p.ID
+		memo := t.recallTool(p.SessionID, partID)
+		if memo.Name == "" {
+			return nil, false, nil // memo miss: drop rather than wipe (the r1 bug class)
+		}
+		var structured *ocStructuredResult
+		if p.Metadata != nil {
+			structured = &ocStructuredResult{Exit: p.Metadata.Exit, Truncated: p.Metadata.Truncated}
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_PART_END
+		evt.SessionId = p.SessionID
+		evt.MessageId = p.AssistantMessageID
+		evt.PartId = partID
+		if env.Type == "session.tool.success" {
+			evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TOOL,
+				Payload: toolPartPayload(memo.Name, partID, memo.Input, toolResultOutput(p.Content, structured), AcpToolStatusCompleted)}
+			return evt, true, nil
+		}
+		var errOut json.RawMessage
+		if p.Error != nil {
+			errOut = marshalOrEmpty(map[string]any{"error": p.Error.Message})
+		}
+		failureOut := errOut
+		if failureOut == nil {
+			failureOut = toolResultOutput(p.Content, structured)
+		}
+		evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TOOL,
+			Payload: toolPartPayload(memo.Name, partID, memo.Input, failureOut, AcpToolStatusFailed)}
+		return evt, true, nil
+
+	case "session.usage.updated":
+		// The cumulative metering rides the step.ended MESSAGE_END frames
+		// (per-step cost, the billing-completion signal). The cumulative
+		// session total is the usagestream consumer's own input — it
+		// reads this event via wire.ParseSessionUsageV2 directly, not
+		// through the projection.
+		return nil, false, nil
+
+	case "session.compaction.started", "session.compaction.delta", "session.compaction.ended", "session.compaction.failed":
+		// Compaction detail is the compact consumer's gate (the
+		// session.compaction.* vocabulary) — not projectable into the
+		// session fold.
+		return nil, false, nil
+
+	case "form.created":
+		req, err := d2.ParseQuestionRequest(env.Type, env.Properties)
+		if err != nil {
+			return nil, true, err
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_INPUT_REQUEST
+		evt.SessionId = req.SessionID
+		evt.Input = &abiv1.InputRequest{Id: req.ID, SessionId: req.SessionID, Kind: abiv1.InputKind_INPUT_KIND_QUESTION}
+		if len(req.Questions) > 0 {
+			q := req.Questions[0]
+			evt.Input.Question = q.Question
+			evt.Input.Header = q.Header
+			evt.Input.Multiple = q.Multiple
+			evt.Input.Custom = q.Custom
+			for _, o := range q.Options {
+				evt.Input.Options = append(evt.Input.Options, &abiv1.InputOption{Label: o.Label, Description: o.Description})
+			}
+		}
+		return evt, true, nil
+
+	case "form.replied", "form.cancelled":
+		var p struct {
+			ID        string `json:"id"`
+			SessionID string `json:"sessionID"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil {
+			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED
+		evt.SessionId = p.SessionID
+		evt.Input = &abiv1.InputRequest{Id: p.ID, SessionId: p.SessionID}
+		return evt, p.ID != "", nil
+
+	case "permission.replied":
+		var p struct {
+			RequestID string `json:"requestID"`
+			SessionID string `json:"sessionID"`
+		}
+		if err := json.Unmarshal(env.Properties, &p); err != nil {
+			return nil, true, fmt.Errorf("permission.replied: %w", err)
+		}
+		evt.Type = abiv1.EventType_EVENT_TYPE_INPUT_RESOLVED
+		evt.SessionId = p.SessionID
+		evt.Input = &abiv1.InputRequest{Id: p.RequestID, SessionId: p.SessionID}
+		return evt, p.RequestID != "", nil
+
 	default:
+		if env.Type == "permission.asked" && hasV2PermissionShape(env.Properties) {
+			// permission.asked exists on BOTH generations with different
+			// payload shapes — the action field discriminates (2.x).
+			req, err := d2.ParsePermissionRequest(env.Type, env.Properties)
+			if err != nil {
+				return nil, true, err
+			}
+			evt.Type = abiv1.EventType_EVENT_TYPE_INPUT_REQUEST
+			evt.SessionId = req.SessionID
+			evt.Input = &abiv1.InputRequest{Id: req.ID, SessionId: req.SessionID, Kind: abiv1.InputKind_INPUT_KIND_PERMISSION, Permission: req.Permission}
+			return evt, true, nil
+		}
 		if d.IsQuestionAsked(env.Type) {
 			return translateQuestionAsked(d, env, evt)
 		}
@@ -665,11 +1015,15 @@ func translateMessageRole(role string) abiv1.MessageType {
 	}
 }
 
-func translateStepModel(m *struct {
+// stepModelRef is the model attribution shape on step-start events
+// (both generations: V1 {id, modelID, providerID}; 2.x {id, providerID}).
+type stepModelRef struct {
 	ID         string `json:"id"`
 	ModelID    string `json:"modelID"`
 	ProviderID string `json:"providerID"`
-}) *abiv1.ModelRef {
+}
+
+func translateStepModel(m *stepModelRef) *abiv1.ModelRef {
 	if m == nil {
 		return nil
 	}
@@ -683,11 +1037,7 @@ func translateStepModel(m *struct {
 // translateSessionDiff maps session.diff file entries to FileChange part
 // events (design 0049 rule 4: patch text authoritative). An empty diff
 // carries nothing projectable.
-func translateSessionDiff(env struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type"`
-	Properties json.RawMessage `json:"properties"`
-}, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+func translateSessionDiff(env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	var p struct {
 		SessionID string `json:"sessionID"`
 		Diff      []struct {
@@ -758,11 +1108,7 @@ type nextStreamIDs struct {
 
 func (p *nextStreamIDs) messageID() string { return firstNonEmpty(p.AssistantMessageID, p.MessageID) }
 
-func translateNextText(env struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type"`
-	Properties json.RawMessage `json:"properties"`
-}, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+func translateNextText(env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	var p nextStreamIDs
 	if err := json.Unmarshal(env.Properties, &p); err != nil {
 		return nil, true, fmt.Errorf("%s: %w", env.Type, err)
@@ -791,11 +1137,7 @@ func translateNextText(env struct {
 // reasoningID + assistantMessageID (#1288 fix 2 capture). Previously
 // these fell through the Custom valve with no IDs and no message
 // attribution — reasoning never rendered live.
-func translateNextReasoning(env struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type"`
-	Properties json.RawMessage `json:"properties"`
-}, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+func translateNextReasoning(env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	var p nextStreamIDs
 	if err := json.Unmarshal(env.Properties, &p); err != nil {
 		return nil, true, fmt.Errorf("%s: %w", env.Type, err)
@@ -833,11 +1175,7 @@ func translateNextReasoning(env struct {
 // input plus the decoded result (content[]/structured on success, the
 // error text on failure). Captured wire: callID + assistantMessageID +
 // tool name + input object (#1288 fix 2 capture).
-func (t *ABITranslator) translateNextTool(env struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type"`
-	Properties json.RawMessage `json:"properties"`
-}, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+func (t *ABITranslator) translateNextTool(env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	// #1291 r1: the pinned success frame carries the result as content[]
 	// (text items) + structured{exit,...} — NOT `output`.
 	var p struct {
@@ -970,11 +1308,7 @@ func marshalOrEmpty(v any) json.RawMessage {
 	return b
 }
 
-func translateQuestionAsked(d *Dialect, env struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type"`
-	Properties json.RawMessage `json:"properties"`
-}, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+func translateQuestionAsked(d *Dialect, env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	req, err := d.ParseQuestionRequest(env.Type, env.Properties)
 	if err != nil {
 		return nil, true, err
@@ -995,11 +1329,7 @@ func translateQuestionAsked(d *Dialect, env struct {
 	return evt, true, nil
 }
 
-func translatePermissionAsked(d *Dialect, env struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type"`
-	Properties json.RawMessage `json:"properties"`
-}, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+func translatePermissionAsked(d *Dialect, env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	req, err := d.ParsePermissionRequest(env.Type, env.Properties)
 	if err != nil {
 		return nil, true, err
@@ -1016,11 +1346,7 @@ func translatePermissionAsked(d *Dialect, env struct {
 	return evt, true, nil
 }
 
-func translateInputResolved(env struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type"`
-	Properties json.RawMessage `json:"properties"`
-}, evt *abiv1.Event, idField string) (*abiv1.Event, bool, error) {
+func translateInputResolved(env sseEnvelope, evt *abiv1.Event, idField string) (*abiv1.Event, bool, error) {
 	var p struct {
 		ID        string `json:"id"`
 		SessionID string `json:"sessionID"`
@@ -1102,3 +1428,30 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func millisToTS(ms int64) *timestamppb.Timestamp { return timestamppb.New(time.UnixMilli(ms)) }
+
+// ocMeta245 is the 2.x tool terminal frame's metadata block (the
+// success frame carries {status, truncated, exit} there — the V1
+// structured{} fields moved).
+type ocMeta245 struct {
+	Status    string `json:"status"`
+	Truncated bool   `json:"truncated"`
+	Exit      int    `json:"exit"`
+}
+
+// hasV2PermissionShape discriminates the generation of a
+// permission.asked payload: the 2.x shape carries the action field
+// (V1 carried permission). Same type name, different payloads — the
+// discriminator is the field, never the event name.
+func hasV2PermissionShape(props json.RawMessage) bool {
+	if len(props) == 0 {
+		return false
+	}
+	var probe struct {
+		Action     string `json:"action"`
+		Permission string `json:"permission"`
+	}
+	if err := json.Unmarshal(props, &probe); err != nil {
+		return false
+	}
+	return probe.Action != "" && probe.Permission == ""
+}

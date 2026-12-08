@@ -510,11 +510,19 @@ var knownEventTypes = map[string]bool{
 // emits suffixed variants of the same logical types). Unknown types are
 // not errors — they are the drift signal consumers count and warn on
 // (#739 Gap 2: a taxonomy rename must be observable, not silent).
+//
+// Dual-stack (the 2.4.5 port): both the V1 set above and the 2.x set in
+// wire_v2.go are checked, so a mixed 1.18.35/2.x fleet classifies the
+// same. The suffix rule stays V1-only — 2.x type names are unsuffixed on
+// the wire (store versioning rides durable.version).
 func IsKnownEventType(eventType string) bool {
 	if eventType == "" {
 		return false
 	}
 	if knownEventTypes[eventType] {
+		return true
+	}
+	if IsKnownEventTypeV2(eventType) {
 		return true
 	}
 	// Version-suffixed variants (numeric last segment only — same rule

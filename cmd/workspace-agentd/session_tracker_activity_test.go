@@ -175,3 +175,51 @@ func TestTrackerActivity_PartUpdateJSONDecodes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(evt.Properties, &props))
 	assert.Equal(t, "ses_a", props.SessionID)
 }
+
+// --- the 2.x generation arms (#2238) --------------------------------------
+//
+// The V2 streaming family (session.text.*, session.tool.*, …) carries
+// the same sessionID field inside the data payload; the envelope
+// normalization feeds it to the SAME #1342 activity path — the progress
+// signal survives the port byte-for-byte in behavior.
+
+// TestTrackerActivity_V2TextDeltaNotesActivity: a 2.x streaming delta
+// (data envelope) is harness activity — the 40-min build rule's
+// progress signal, generation-neutral.
+func TestTrackerActivity_V2TextDeltaNotesActivity(t *testing.T) {
+	tracker := newSessionStatusTracker()
+	tracker.set("ses_v2", "busy")
+
+	tracker.processEvent(`{"id":"evt_d","type":"session.text.delta","data":{"sessionID":"ses_v2","assistantMessageID":"msg_a","delta":"chunk"}}`)
+
+	prog, stalled := tracker.busyPartitions(30 * time.Second)
+	assert.Contains(t, prog, "ses_v2", "a 2.x streaming delta is fresh activity")
+	assert.Empty(t, stalled)
+}
+
+// TestTrackerActivity_V2StepEndedNotesActivity: the 2.x usage-bearing
+// step end stamps the any-event clock through the V2 usage arm.
+func TestTrackerActivity_V2StepEndedNotesActivity(t *testing.T) {
+	tracker := newSessionStatusTracker()
+	tracker.set("ses_v2", "busy")
+
+	tracker.processEvent(`{"id":"evt_s","type":"session.step.ended","data":{"sessionID":"ses_v2","assistantMessageID":"msg_a","finish":"stop","tokens":{"input":9,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}`)
+
+	prog, stalled := tracker.busyPartitions(30 * time.Second)
+	assert.Contains(t, prog, "ses_v2")
+	assert.Empty(t, stalled)
+}
+
+// TestTrackerActivity_V2ExecutionEventsNoteActivity: the 2.x lifecycle
+// events stamp the session's activity (handleExecutionEvent notes it),
+// same as V1's session.status marks.
+func TestTrackerActivity_V2ExecutionEventsNoteActivity(t *testing.T) {
+	tracker := newSessionStatusTracker()
+
+	tracker.processEvent(`{"id":"evt_x","type":"session.execution.started","data":{"sessionID":"ses_v2"}}`)
+
+	tracker.mu.RLock()
+	_, stamped := tracker.lastEventAt["ses_v2"]
+	tracker.mu.RUnlock()
+	assert.True(t, stamped, "the execution.started mark itself is activity evidence")
+}

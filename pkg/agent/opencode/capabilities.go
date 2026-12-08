@@ -35,6 +35,18 @@ type Capabilities struct {
 	// "indeterminate" — the latter defaults to the pinned floor's
 	// id-key shape (see probeCapabilities).
 	ModelRefLegacy bool
+	// ServerGenerationV2 is true when the server is opencode 2.x (the
+	// rewritten HttpApi). Discriminator: GET /api/info answers JSON with
+	// a "version" string on 2.x; on 1.18.x the same URL answers the
+	// web-app HTML catch-all — 200 text/html, the SAME silent-200 trap
+	// as the dead V1 GET routes on 2.x (spike 2026-12-08, both binaries
+	// live-probed: 1.18.35 /api/info → 200 HTML; 2.4.5 → 200 JSON
+	// {"version":"2.4.5"}). The status code carries no information; only
+	// the decoded body does. This field selects the prompt body
+	// generation (nested {prompt:{text}} on 1.18.x vs flat
+	// {text, delivery} on 2.x — spike-verified) and gates the 2.x-only
+	// routes.
+	ServerGenerationV2 bool
 	// Probed is true once a probe completed (successfully or not); callers
 	// can distinguish "not yet probed" from "probed, route absent".
 	Probed bool
@@ -63,6 +75,19 @@ var missingKeyRe = regexp.MustCompile(`\[\\?"model\\?"\]\[\\?"(id|modelID)\\?"\]
 // runtime floor (id-key shape).
 func (c *Client) probeCapabilities(ctx context.Context, sessionID string) Capabilities {
 	caps := Capabilities{Probed: true}
+
+	// Server generation: GET /api/info — JSON with a version string means
+	// the 2.x HttpApi; anything else (1.18.x answers the web-app HTML
+	// catch-all with 200) means the 1.x line. Read-only, no session
+	// state touched.
+	if code, body := c.getRaw(ctx, "/api/info"); code == http.StatusOK {
+		var info struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(body, &info); err == nil && info.Version != "" {
+			caps.ServerGenerationV2 = true
+		}
+	}
 
 	// Route existence: POST /api/session/:sid/prompt with an invalid body.
 	// Route present  -> 400 InvalidRequestError (JSON, "_tag":"InvalidRequestError")
@@ -179,6 +204,24 @@ func (c *Client) postRaw(ctx context.Context, path string, body any) (int, []byt
 		return 0, nil
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil
+	}
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // probe path
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	return resp.StatusCode, b
+}
+
+// getRaw issues a GET with the standard opencode basic auth and returns
+// the status code and (bounded) body. Like postRaw it is for capability
+// probes: the body is inspected, never treated as an error.
+func (c *Client) getRaw(ctx context.Context, path string) (int, []byte) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return 0, nil
+	}
 	req.SetBasicAuth(agentd.AuthUsername, c.password)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

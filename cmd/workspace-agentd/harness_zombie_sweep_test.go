@@ -38,6 +38,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	agent "github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -53,6 +55,12 @@ type fakeZombieHarness struct {
 	// registry is the live-turn registry (opencode reports only
 	// sessions with ACTIVE turns — an idle session is absent).
 	registry map[string]string
+	// active is the 2.x active map (GET /api/session/active —
+	// presence-only: a session present is running, absent = idle; the
+	// portRoutes replacement for the registry route).
+	active map[string]string
+	// activeStatus injects /api/session/active failures (0 = ok).
+	activeStatus int
 	// registryStatus / listStatus / patchStatus inject endpoint
 	// failures (0 = ok).
 	registryStatus int
@@ -63,8 +71,12 @@ type fakeZombieHarness struct {
 	listRequests []int
 	// statusRequests counts GET /session/status hits (the pi-gate pin:
 	// under AGENTD_HARNESS=pi the sweep must attempt the registry
-	// exactly zero times).
+	// exactly zero times; the V2-dispatch pin: a 2.x-pinned seam must
+	// read the active map instead, zero V1 status hits).
 	statusRequests int
+	// activeRequests counts GET /api/session/active hits (the V2
+	// dispatch pin's positive leg).
+	activeRequests int
 	// flipOnRead simulates the harness settling a part between the
 	// sweep's page walk and its single-message re-read (partID → the
 	// terminal state the re-read must report instead).
@@ -91,6 +103,7 @@ func newFakeZombieHarness(t *testing.T) *fakeZombieHarness {
 	f := &fakeZombieHarness{
 		messages: map[string][]fakeMessage{},
 		registry: map[string]string{},
+		active:   map[string]string{},
 	}
 	orig := agentAddrAtomic.Load().(string)
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -144,6 +157,21 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 			out[id] = map[string]any{"type": typ}
 		}
 		writeZombieJSON(w, out)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+		// The 2.x busy truth (the portRoutes row for /session/status →
+		// /api/session/active): {data: {sesID: {type: running}}} —
+		// presence-only, only running sessions appear.
+		f.activeRequests++
+		if f.activeStatus != 0 {
+			w.WriteHeader(f.activeStatus)
+			return
+		}
+		active := map[string]any{}
+		for id, typ := range f.active {
+			active[id] = map[string]any{"type": typ}
+		}
+		writeZombieJSON(w, map[string]any{"data": active})
 
 	case r.Method == http.MethodGet && isMessageListPath(rest):
 		sid := pathSegment(rest, 1)
@@ -365,10 +393,17 @@ func zombiePartDelta(t *testing.T, disposition string, fn func()) float64 {
 
 // --- the sweeper under test ----------------------------------------------
 
+// newTestSweeper builds the sweeper with the PRODUCTION seam resolution
+// (zombieSweepNewSeam — the ONE selection point, unpinned = the V1 wire
+// path). Every pre-existing test below is therefore the V1 parity pin:
+// the sweep's liveness consult now routes through the seam and the
+// suite's behavior is unchanged — same routes, same verdicts, same
+// settles (LEG 3's byte-identical V1 arm).
 func newTestSweeper() *harnessZombieSweeper {
 	return &harnessZombieSweeper{
-		client: &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
-		now:    time.Now,
+		client:  &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
+		newSeam: zombieSweepNewSeam,
+		now:     time.Now,
 	}
 }
 
@@ -682,12 +717,13 @@ func TestZombieSweepProductionBounds(t *testing.T) {
 // TestZombieSweepVocabulary pins the write-path registry vocabulary:
 // only "idle" or ABSENCE proves turnless; busy/retry/error/compacting
 // are live activity; unknown values are conservatively live (wire
-// drift must not manufacture writes).
+// drift must not manufacture writes). "running" is the 2.x active
+// map's presence word — present is live, generation-neutrally.
 func TestZombieSweepVocabulary(t *testing.T) {
 	assert.True(t, reachedTurnlessVerdict(false, ""), "absent from the registry = no active turn")
 	assert.True(t, reachedTurnlessVerdict(false, "busy"), "absence is turnless regardless of the would-be value")
 	assert.True(t, reachedTurnlessVerdict(true, "idle"), "an explicit idle entry = no active turn")
-	for _, live := range []string{"busy", "retry", "error", "compacting", "banana"} {
+	for _, live := range []string{"busy", "retry", "error", "compacting", "running", "banana"} {
 		assert.False(t, reachedTurnlessVerdict(true, live),
 			"registry value %q is conservatively live — the sweep never writes", live)
 	}
@@ -725,6 +761,90 @@ func TestZombieSweepVocabularyEndToEnd(t *testing.T) {
 			assert.Equal(t, 0, n, "session %s (registry %q) is live — never written", sid, st)
 		}
 	}
+}
+
+// TestZombieSweepV2LivenessConsultsActiveMap pins the V2 arm (the 2.4.5
+// port, #2234): with a 2.x-pinned seam client the sweep's liveness
+// consult reads GET /api/session/active — the V1 /session/status route
+// is NEVER touched — and the verdict flows the presence semantics: a
+// session ABSENT from the active map is turnless (its aged zombie is
+// walked and settled), a session PRESENT is live (never written). The
+// walk/settle store path stays V1-shaped under this pin: the 2.x API
+// has no part-update route (the portRoutes no-equivalent decision —
+// the #2151 lane-7 2.x redesign note), so this leg's port scope is the
+// liveness dispatch the fake pins here.
+func TestZombieSweepV2LivenessConsultsActiveMap(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_v2idle", "ses_v2run"}
+	f.active = map[string]string{"ses_v2run": "running"}
+
+	oldStart := time.Now().Add(-3 * time.Hour)
+	zombieID := "prt_v2_zombie"
+	f.addRunningToolPart("ses_v2idle", zombieID, oldStart, 0)
+	liveID := "prt_v2_live"
+	f.addRunningToolPart("ses_v2run", liveID, oldStart, 0)
+
+	s := &harnessZombieSweeper{
+		client: &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
+		newSeam: func(string) agent.SeamClient {
+			// The 2.x pin: CONSTRUCTION truth on the seam client
+			// (WithServerGeneration), the generation dispatch the
+			// supervisor's binary pin will carry in production.
+			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+		},
+		now: time.Now,
+	}
+
+	var reached bool
+	settledDelta := zombiePartDelta(t, "settled", func() {
+		reached = s.sweepOnce(context.Background(), "test")
+	})
+	require.True(t, reached, "the 2.x-pinned seam must reach the harness (the active map answered)")
+	assert.Equal(t, 1.0, settledDelta, "one settle is counted")
+	assert.GreaterOrEqual(t, f.activeRequests, 1, "the liveness consult reads the 2.x active map")
+	assert.Zero(t, f.statusRequests, "a 2.x-pinned seam NEVER touches the V1 /session/status route")
+
+	// ABSENCE from the active map = turnless: the zombie settled in the store.
+	assert.Equal(t, 1, f.patchCount("ses_v2idle", zombieID),
+		"a session absent from the active map is turnless — its zombie is settled")
+	st, ok := f.partState("ses_v2idle", zombieID)
+	require.True(t, ok, "part still present after the sweep")
+	assert.Equal(t, "error", st["status"], "the part settles to a terminal state")
+	assert.Equal(t, session.ToolAbortReasonHarnessRestart, st["error"],
+		"the terminal reason is the shared harness-restart vocabulary")
+
+	// PRESENCE = a live turn: never written.
+	assert.Equal(t, 0, f.patchCount("ses_v2run", liveID),
+		"a session present in the active map is live — never written")
+	stRun, ok := f.partState("ses_v2run", liveID)
+	require.True(t, ok)
+	assert.Equal(t, "running", stRun["status"], "the active session's part stays running")
+}
+
+// TestZombieSweepV2RegistryUnreadAborts pins the STRICT failure semantic
+// on the 2.x arm (#1310's lesson, generation-neutrally): an unreadable
+// active map aborts the whole sweep — a transport failure must never
+// read as "absent = idle" and manufacture writes.
+func TestZombieSweepV2RegistryUnreadAborts(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_v2idle"}
+	f.addRunningToolPart("ses_v2idle", "prt_v2z", time.Now().Add(-3*time.Hour), 0)
+	f.activeStatus = http.StatusInternalServerError
+
+	s := &harnessZombieSweeper{
+		client: &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}},
+		newSeam: func(string) agent.SeamClient {
+			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+		},
+		now: time.Now,
+	}
+
+	reached := s.sweepOnce(context.Background(), "test")
+	assert.False(t, reached, "an unreadable active map makes the sweep unreachable")
+	assert.Equal(t, 0, f.patchCount("ses_v2idle", "prt_v2z"),
+		"no write may happen when the active map cannot be read")
+	st, _ := f.partState("ses_v2idle", "prt_v2z")
+	assert.Equal(t, "running", st["status"], "the part is left as-is")
 }
 
 // TestZombieSweepPatchBodyShape pins the wire body: the required Part
@@ -808,8 +928,9 @@ func TestZombieSweepLivePod(t *testing.T) {
 	// rides the shared 5s client; the evidence run must not skip heavy
 	// sessions on a slow page).
 	s := &harnessZombieSweeper{
-		client: &OpenCodeClient{password: pw, client: &http.Client{Timeout: 60 * time.Second}},
-		now:    time.Now,
+		client:  &OpenCodeClient{password: pw, client: &http.Client{Timeout: 60 * time.Second}},
+		newSeam: zombieSweepNewSeam,
+		now:     time.Now,
 	}
 	ctx := context.Background()
 	before := countAgedRunningParts(t, ctx, s)

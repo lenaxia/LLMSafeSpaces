@@ -64,7 +64,14 @@ func seamClientWithPassword(password string) agent.SeamClient {
 			pi.WithSeamVersionProvider(seamPiAgentVersion),
 		)
 	case agent.AgentTypeOpenCode:
-		return opencode.NewLoopbackClient(getAgentAddr(), password)
+		// #2238 production wiring: the generation pin from the process
+		// latch (resolved once at boot — server_generation.go). A
+		// memory read at construction, never a wire probe: the value is
+		// the boot /api/info body-read's latched verdict. Zero value
+		// (the boot window) = V1 — the mixed-fleet posture; the
+		// per-call constructions here converge with the latch.
+		return opencode.NewLoopbackClient(getAgentAddr(), password,
+			opencode.WithServerGeneration(agentdServerGeneration.Load()))
 	default:
 		// A registry harness with no seam arm here yet (the third
 		// harness mid-landing): the typed refusal names the site to
