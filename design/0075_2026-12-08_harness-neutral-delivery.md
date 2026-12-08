@@ -2,7 +2,10 @@
 
 **Status:** Design (2026-12-08) — the spec for the delivery-core extraction epic
 (#2252). Anchors verified against `origin/main` `293d42110` (post PR #2246, the
-#2245 merge; the #2226 pi twin landed earlier via PR #2236). This doc is the
+#2245 merge; the #2226 pi twin landed earlier via PR #2236); the branch then
+rebased onto `3b9fafe8f` (post #2248/#2249/#2250) — the twelve commits between
+those bases touch NO delivery-wiring file, so every anchor below resolves at
+both. This doc is the
 contract the implementation stories (`tsk-atomic-leopard-mines`,
 `tsk-tonal-sapling-stencils`, `tsk-granite-cipher-hovers`,
 `tsk-spatial-plaza-feels`) build against; where it diverges from the board plan,
@@ -177,9 +180,9 @@ A silent degrade is a review-failing defect. Every failure latches a
 machine-readable reason from the closed sets and keeps the last-good state
 (memory-only, design 0057 I7 — no PVC, no logs of values, no socket read-back):
 env family `spawn_env_unavailable|unauthorized|no_credential|bad_response`
-(`spawn_env_pull.go:38–43`); files family
+(`spawn_env_pull.go:47–55`); files family
 `spawn_files_unavailable|unauthorized|no_credential|bad_response|bad_path`
-(`spawn_files_pull.go:37–43`). Latch rules both arms share: failure sets
+(`spawn_files_pull.go:40–49`). Latch rules both arms share: failure sets
 `reason` and KEEPS the last-good delta/delivered set (OC:461–467,
 PI:398–406); success clears the reason and commits the fresh state (OC:468–471,
 PI:407–416); the transition log fires only ON REASON CHANGE (OC:462–464,

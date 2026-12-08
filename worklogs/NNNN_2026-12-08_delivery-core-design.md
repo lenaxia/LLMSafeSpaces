@@ -63,3 +63,27 @@ the gist as their spec — see the board evidence).
   also recorded on the board task (the stories' spec pointer).
 - No production code touched: `git diff --stat origin/main...HEAD` is
   docs-only (this doc, this worklog, COORDINATE.md).
+
+## Review pass (the in_review claim, 2026-12-08)
+
+- `origin/main` moved mid-flight (`293d42110` → `3b9fafe8f`): #2248
+  (pi busy-compact parity), #2249/#2250 (CI lane timeouts + the
+  wedge-retry pin). None touch a delivery-wiring file — the branch
+  rebased onto `3b9fafe8f`, all anchors re-verified at the new base
+  (the delivery files are byte-identical between the two bases).
+- Full pin-sweep: every cited pin exists at its cited file:line —
+  pi_spawn_env_2245_test.go (:82/:114/:142/:174/:191/:217/:256/:284/:338/:367),
+  spawn_env_pull_adapter_test.go (:61/:76/:94/:113/:139/:149),
+  pi_spawn_files_2226_test.go (:111/:175/:222/:246/:264/:291),
+  rev_anchor_test.go (:232/:252), supervisor_status_test.go
+  (:49/:80/:115/:161), cred_restart_gate_test.go
+  (:62/:101/:245/:278/:294), spawn_env_pull_test.go (:284),
+  spawn_files_pull_test.go (:143), spawn_env_pull_exec_test.go
+  (:104/:231/:273), spawn_files_exec_test.go (:102/:151/:201),
+  spawn_files_size_exec_test.go (:34/:86), spawn_files_apply_test.go
+  (:70/:102/:117/:130/:140/:149/:160), control_socket_test.go (:227
+  files_rev), cross_uid_boot_matrix_test.go (:107). Two citation
+  drifts found and fixed in the doc (the reason-code const ranges:
+  spawn_env_pull.go :47–55, spawn_files_pull.go :40–49).
+- The gist was updated to the post-rebase doc (still byte-identical
+  to the committed file).
