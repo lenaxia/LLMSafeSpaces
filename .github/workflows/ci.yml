@@ -496,7 +496,9 @@ jobs:
 
       - name: Run full test suite with race detector
         run: |
-          go test -timeout 600s -race -count=1 ./...
+          # 1500s (2026-12-08): match release.yml — cmd/workspace-agentd
+          # outgrew the 600s per-package race ceiling (see release.yml note).
+          go test -timeout 1500s -race -count=1 ./...
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
@@ -679,7 +681,7 @@ jobs:
       - name: Run the 2.x lifecycle integration (LEG 4)
         run: |
           echo "- LEG 4 (2.x lifecycle) ran against the Dockerfile-pinned binary: ${OPENCODE_BINARY}" >> "$GITHUB_STEP_SUMMARY"
-          go test -tags=integration -timeout 600s -count=1 -run TestV2LifecycleIntegration ./pkg/agent/opencode/
+          go test -tags=integration -timeout 1500s -count=1 -run TestV2LifecycleIntegration ./pkg/agent/opencode/
 
       - name: Run the 2.x binary contract (LEG 5)
         run: |
@@ -687,20 +689,25 @@ jobs:
           OPENCODE_BIN="${OPENCODE_BINARY}" bash local/opencode-binary-contract-v2.sh
 
       # --- The V1 freeze legs against the frozen 1.18.35 floor ------
+      # 1500s (2026-12-08, main's #2249): the origin-plugin and E2E
+      # integration suites outgrew the 600s per-step ceiling (run
+      # 48029396227 died on the step timeout mid-suite, not a real
+      # failure). The suites spin real pinned-opencode subprocesses; CI
+      # runners are slower than local runs.
       - name: Run the origin-plugin harness pin (freeze leg, V1 floor)
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 600s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
       - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, V1 floor)"
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 600s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
 
       - name: Run the origin e2e (real opencode + real agentd dispatch, V1 floor)
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 600s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
 
       # #1722: the abort-path busy-settle repro (real opencode + real
       # abort mid-tool + the clear burst dropped at the /event boundary)
       # rides the same V1 floor as the origin e2e above.
       - name: Run the #1722 abort busy-settle repro (real opencode, V1 floor)
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 600s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
+        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
 
       # #1530: the falsification harness (replica of the pinned
       # dispatch — sequential awaited hooks, shared args reference,

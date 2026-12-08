@@ -203,7 +203,19 @@ func runSidecarCommand(_ []string) int {
 	// writer at all, so agent-config.json is never written on a pi
 	// pod. Every later write path (relay injector, credential reload)
 	// flows through the same AgentConfigWriter seam unchanged.
-	agentConfigWriter := newRuntimeBootConfigWriter(os.Getenv, password)
+	//
+	// #2222 gap 1: an unknown harness value is the hard entry
+	// failure — the sidecar refuses to serve (the main container's
+	// gate stays closed; kubelet surfaces CrashLoopBackOff with the
+	// typed reason in this log) — never the opencode-shaped config
+	// stamp against a harness this build does not know.
+	agentConfigWriter, harnessErr := newRuntimeBootConfigWriter(os.Getenv, password)
+	if harnessErr != nil {
+		log.Error("FATAL: unknown harness — sidecar refusing to serve (fail-closed)",
+			zap.Error(harnessErr))
+		bgCancel()
+		return 1
+	}
 	piWorkspace := harnessIsPi(os.Getenv)
 
 	deps := buildSidecarDeps(sidecarConfig{

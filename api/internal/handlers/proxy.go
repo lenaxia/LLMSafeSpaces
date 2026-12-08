@@ -174,6 +174,26 @@ type ProxyHandler struct {
 	quietBoardLookupMu sync.RWMutex
 	quietBoardLookup   QuietBoardLookup
 
+	// presence is design 0073 lane 4b's read seam (issue #2151 Option
+	// 5): the ONE PresenceStore surface the handler-side consumers —
+	// the busy-snapshot flight (read leg) and the presence watcher
+	// (delta leg) — read through. Satisfied by *board.PresenceStore in
+	// production; nil (or the v3 flag off) keeps every consumer on
+	// today's statusz path verbatim (v3-off parity). Set via
+	// SetPresenceSource before Start.
+	presence presenceSource
+
+	// ladderV3 arms lane 4b's presence-truth legs at the handler
+	// surface — the SAME board.ladderV3 flip that arms the engine
+	// consult (design 0073 §11): on, the flight reads session_presence
+	// (fallback to statusz on store/channel failure), the watcher runs,
+	// and the usagestream gate's session-status bridge demotes to
+	// billing/context/title/agent-death; off, every one of those runs
+	// today's path byte-for-byte. Atomic in the agentdTerminus style:
+	// background goroutines (the watcher) read it while tests flip it
+	// after construction.
+	ladderV3 atomic.Bool
+
 	// silentAlerts / silentAlertsMu back the #2047 worker_silent
 	// cooldown — SESSION-scoped (key: workspace + "\x00" + session),
 	// unlike busyAlerts' workspace scope: 3 silent workers are 3

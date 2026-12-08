@@ -141,15 +141,16 @@ const (
 	ModelFreeTier    ModelAvailability = "free"
 )
 
-// annotateModels enriches a parsed Catalog with tier, availability, and relay
-// information. Only models whose providerID is in connected[] are returned.
-// Worklog 0377 H1-a′: takes *Catalog (parsed by ModelCatalogParser) instead
-// of raw []byte, removing the parsing burden from this function.
+// annotateModels enriches the typed Catalog with tier, availability,
+// and relay information. Only models whose providerID is in
+// connected[] are returned. #2222 gap 2: takes the seam's typed
+// *Catalog (the arm parsed its own wire format) — the handler layer
+// parses nothing.
 func annotateModels(cat *Catalog, relayGloballyEnabled, relayInjected bool) []annotatedModel {
 	if cat == nil {
 		return nil
 	}
-	connectedSet := cat.connectedSet()
+	connectedSet := catalogConnectedSet(cat)
 
 	var result []annotatedModel
 	for _, p := range cat.Providers {

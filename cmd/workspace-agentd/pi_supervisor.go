@@ -45,6 +45,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -234,6 +235,21 @@ type piSupervisor struct {
 	// zero-value construction tests use) disables the pass entirely.
 	filesPuller *spawnEnvPuller
 	delivery    fileDelivery
+	// #2245 env-class delivery — the env twin of the file state above:
+	// the US-70.1 spawn-time PULL (refreshEnv, run before every child
+	// build via the same beforeSpawn chain) plus the legacy control-
+	// socket PUSH (SetSpawnEnv). envDelta is the last-good set in
+	// supervisor memory ONLY (design 0057 I7 — no PVC, no logs, no
+	// socket read-back of values); an EMPTY delta is revocation (I12:
+	// absence is the delete). envPuller nil (zero-value tests)
+	// disables the pull; cfg.envProvider reads the live state at every
+	// child build.
+	envPuller *spawnEnvPuller
+	envMu     sync.Mutex
+	envDelta  map[string]string
+	envRev    string
+	envReason string
+	envAnchor string
 	// pullCtx bounds the pulls. runSupervisePiCommand points it at the
 	// supervisor lifetime context BEFORE the control socket binds (a
 	// shutdown signal cancels in-flight pull I/O); nil falls back to
@@ -294,13 +310,24 @@ func newPiSupervisorFromEnv(log *zap.Logger) (*piSupervisor, error) {
 		// applier (delivery.apply), the same typed-degrade reporting.
 		filesPuller: newSpawnFilesPuller(spawnEnvPullAddr(), supervisorSpawnCredential()),
 		delivery:    fileDeliveryFromEnv(),
-		pullCtx:     context.Background(),
+		// #2245: the env-class twin — the US-70.1 spawn-time pull over
+		// the same §D1 seam, the same credential.
+		envPuller: newSpawnEnvPuller(spawnEnvPullAddr(), supervisorSpawnCredential()),
+		pullCtx:   context.Background(),
 	}
 	// The spawn hook closes over the supervisor: every child build
 	// (first attach, crash respawn, watchdog restart) re-pulls and
 	// re-applies the manifest before newPiChild runs — the preSpawn
-	// translation. The policies copy cfg below; the hook rides along.
-	sup.cfg.beforeSpawn = sup.refreshFiles
+	// translation. The env pull rides the SAME chain (files first: the
+	// #2226 ordering is unchanged), and the provider closure reads the
+	// live delta at build time so the policies' by-value cfg copies
+	// never serve a stale credential set. The policies copy cfg below;
+	// the hook and provider ride along.
+	sup.cfg.beforeSpawn = func() {
+		sup.refreshFiles()
+		sup.refreshEnv()
+	}
+	sup.cfg.envProvider = sup.currentSpawnEnvFor
 
 	policyName := piEnvDefault(envPiPolicy, piPolicyPerSession)
 	var policy piProcessPolicy
@@ -353,6 +380,95 @@ func (sup *piSupervisor) refreshFiles() {
 	sup.filesRev = out.rev
 }
 
+// refreshEnv is the #2245 env twin of refreshFiles: one bounded pull
+// of /v1/spawn-env, folded into the in-memory last-good delta — the
+// pairs the NEXT child build inherits through cfg.envProvider (a
+// running child keeps its start-time env; env applies at process
+// start, exactly the opencode contract's semantics). A successful
+// pull INCLUDING AN EMPTY DELTA becomes current (I12: absence is the
+// delete — revocation lands without a restart); a failed pull keeps
+// the last-good set and latches the typed reason (the healthz mirror
+// surfaces it — never the silent zero report the issue was filed
+// on); the next pass heals.
+func (sup *piSupervisor) refreshEnv() {
+	if sup.envPuller == nil {
+		return
+	}
+	res, reason, err := sup.envPuller.pullBounded(sup.pullCtx)
+	sup.envMu.Lock()
+	defer sup.envMu.Unlock()
+	if err != nil {
+		if sup.envReason != reason {
+			sup.log.Warn("pi spawn-env pull failed; keeping the last-good delta",
+				zap.String("reason", reason), zap.Error(err))
+		}
+		sup.envReason = reason
+		return
+	}
+	sup.envReason = ""
+	// I4 (rev_anchor.go): the served Rev is a CLAIM, not truth — the
+	// anchor prefix ("<seq>:<manifestHash>") is the identity the
+	// derived rev rides on; the content hash is ALWAYS recomputed at
+	// child build over the delta that actually lands. envRev stays
+	// the last build's derived rev until the next build recomputes it
+	// (composeChild parity: no build, no spawn claim).
+	sup.envAnchor = anchoredPrefix(res.Rev)
+	sup.envDelta = res.Env
+}
+
+// currentSpawnEnvFor is the pi translation of the opencode adapter's
+// composeChild: given the child build's assembled parent env, resolve
+// the EFFECTIVE delta (parent-wins — spawn_env_consumer.go's
+// effectiveDelta parity: a delta key colliding with a parent entry
+// drops out), render it as sorted K=V pairs, and record the derived
+// spawned revision (anchoredSpawnRev over spawnDeltaRev of the
+// effective delta — I4: the rev covers what ACTUALLY lands in the
+// child's env, never the served claim, and no build means no spawn
+// claim). Supervisor memory only (design 0057 I7). Nil puller
+// (zero-value construction) renders nothing: no contract claimed,
+// never an invented set.
+func (sup *piSupervisor) currentSpawnEnvFor(parent []string) []string {
+	sup.envMu.Lock()
+	defer sup.envMu.Unlock()
+	// composeChild parity: the rev recomputation runs UNCONDITIONALLY —
+	// an empty delta is a REVOCATION (I12) and must move SpawnedRev to
+	// the derived empty rev, not leave a stale claim over the revoked
+	// set (the twin computes spawnedRev even when the delta is empty;
+	// the stale-rev alternative reads as permanent seq divergence in
+	// the convergence chain downstream).
+	effective := effectiveDelta(parent, sup.envDelta)
+	// r4: the exec-boundary guard (piChildCmd drops OPENCODE_SERVER_
+	// PASSWORD pairs) must be mirrored here BEFORE the rev computation
+	// — counting a pair the child never receives is the over-claim
+	// family (the twin shadows the key structurally: its parent env
+	// carries the password, so parent-wins drops it from delivery AND
+	// rev; the pi parent deliberately filters it, so the exclusion is
+	// explicit on both sides of the boundary).
+	delete(effective, "OPENCODE_SERVER_PASSWORD")
+	sup.envRev = anchoredSpawnRev(sup.envAnchor, spawnDeltaRev(effective))
+	if len(effective) == 0 {
+		return nil
+	}
+	pairs := make([]string, 0, len(effective))
+	for k, v := range effective {
+		pairs = append(pairs, k+"="+v)
+	}
+	sort.Strings(pairs)
+	return pairs
+}
+
+// setSpawnEnv stores a PUSHED delta (the legacy control-socket push
+// contract — the opencode adapter's SetSpawnEnv stores the same
+// last-good slot). The next child build serves it via the provider;
+// the next beforeSpawn pull re-syncs from the served rev. The push
+// carries no revision, so envRev stays the last pull's (the state
+// reader reports the pulled rev, never a fabricated one).
+func (sup *piSupervisor) setSpawnEnv(env map[string]string) {
+	sup.envMu.Lock()
+	defer sup.envMu.Unlock()
+	sup.envDelta = env
+}
+
 // probePiVersion runs `<bin> --version` once, bounded, non-fatal: a
 // version probe failure must never block the supervisor (statusz then
 // reports an empty AgentVersion — unreported, not wrong).
@@ -398,7 +514,10 @@ func (sup *piSupervisor) HarnessStatus() harnessStatusSnapshot {
 // ride the S3 ConfigWriter's agent-dir files (models.json, auth,
 // relay, MCP), file-class credentials (ssh keys, git-credentials,
 // secret files) are pulled and applied by THIS uid-1000 supervisor
-// (#2226 — the opt-out below left them staged forever).
+// (#2226 — the opt-out below left them staged forever), and
+// env-class credentials ride the spawn-env pull/push into every
+// child build's environment (#2245 — the twin opt-out below left
+// GH_TOKEN and the App ID served but never delivered).
 type piSupervisorProc struct{ sup *piSupervisor }
 
 func (p *piSupervisorProc) State() (pid int, state string, restarts int, lastRestartAt time.Time) {
@@ -416,34 +535,40 @@ func (p *piSupervisorProc) Restart(reason string, graceSeconds int) (restarted, 
 	// (restartRequired per source — pi hot-reloads !command/env-keyed
 	// models.json at request time); a file-class change needs no
 	// restart at all (files land on disk, the children's tools read
-	// them at invocation time — RefreshFiles above); a blanket child
-	// restart would cut in-flight turns for nothing. (false,false)
-	// reports honestly: nothing restarted.
+	// them at invocation time — RefreshFiles above); an env-class
+	// change applies at the NEXT child build through cfg.envProvider
+	// (#2245 — env applies at process start, opencode's own contract
+	// semantics); a blanket child restart would cut in-flight turns
+	// for nothing. (false,false) reports honestly: nothing restarted.
 	_ = reason
 	_ = graceSeconds
 	return false, false
 }
 
 func (p *piSupervisorProc) SetSpawnEnv(env map[string]string) {
-	// Accepted for protocol compatibility, deliberately NOT injected:
-	// pi children take their credential surface from the agent-dir
-	// files (S3) and the file-class delivery (below), never from a
-	// spawn env delta. See SpawnEnvState.
-	_ = env
+	// #2245: the push contract is now HONORED — the delta becomes the
+	// last-good set (the opencode adapter's SetSpawnEnv semantics); the
+	// NEXT child build serves it through cfg.envProvider, and the next
+	// beforeSpawn pull re-syncs from the served rev. In-flight children
+	// keep their start-time env — env applies at process start, the
+	// same contract opencode runs under.
+	p.sup.setSpawnEnv(env)
 }
 
 func (p *piSupervisorProc) SpawnEnvState() spawnEnvStateReport {
-	// The env family stays unclaimed (zero fields — the mixed-fleet
-	// decode reads "no spawn-env contract", never a delivered
-	// revision); the files family reports the terminal state over what
-	// this process applied: rev on success, the typed degrade reason
-	// when the last pull/apply failed (the healthz mirror surfaces
-	// both — pre-#2226 this returned the all-zero report and a dead
-	// file delivery was indistinguishable from no contract).
+	// #2245: the env family is now claimed and reported honestly — rev
+	// on success, typed degrade reason when the last pull failed
+	// (never the zero report the issue was filed on; the healthz mirror
+	// surfaces both). The files family keeps its #2226 report unchanged.
+	p.sup.envMu.Lock()
+	envRev, envReason := p.sup.envRev, p.sup.envReason
+	p.sup.envMu.Unlock()
 	p.sup.filesMu.Lock()
 	defer p.sup.filesMu.Unlock()
 	return spawnEnvStateReport{
-		Degraded:    p.sup.filesReason != "",
+		SpawnedRev:  envRev,
+		Degraded:    envReason != "" || p.sup.filesReason != "",
+		Reason:      envReason,
 		FilesRev:    p.sup.filesRev,
 		FilesReason: p.sup.filesReason,
 	}

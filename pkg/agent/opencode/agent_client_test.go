@@ -175,9 +175,10 @@ func TestWorkspaceClient_ListModels_EndToEnd(t *testing.T) {
 	)
 	wcl.agentPort = testPort
 
-	body, err := wcl.ListModels(context.Background(), "user-1", "ws-e2e")
+	catalog, err := wcl.ListModels(context.Background(), "user-1", "ws-e2e")
 	require.NoError(t, err)
-	assert.Contains(t, string(body), "anthropic")
+	require.NotNil(t, catalog)
+	assert.Equal(t, []string{"anthropic"}, catalog.Connected)
 	assert.True(t, gotAuth, "end-to-end call must send Basic auth")
 }
 

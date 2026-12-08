@@ -35,6 +35,7 @@ import (
 	"testing"
 
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"go.uber.org/zap"
 )
 
 // --- Manifest model ------------------------------------------------------
@@ -403,6 +404,12 @@ func driveGoldenScenario(t *testing.T, ft *fixtureTransport) {
 	created, err := a.CreateSession(ctx, fUserID, fWorkspaceID, "golden create")
 	must("CreateSession", err)
 	_ = created
+
+	// The seam arm's compaction verb (#2222): the pod-side MCP surface
+	// emits the SAME wire the adapter does — its compact emission joins
+	// the pinned outgoing wire (SessionSummarize's pi mapping).
+	seam := &SeamBridgeClient{a: NewAdapter(ft, nil), t: ft, logger: zap.NewNop()}
+	must("Seam.SessionSummarize", seam.SessionSummarize(ctx, fixtureSessionID, "", ""))
 }
 
 // goldenScenarioOps labels each recorded call with the adapter op that
@@ -421,6 +428,9 @@ func goldenScenarioOps(ft *fixtureTransport, calls []fixtureCall) []goldenComman
 		"Abort.clear_queue", "Abort.abort", "Abort.requeue",
 		"RenameSession.set_session_name", "ListAvailableModels.get_available_models",
 		"CreateSession.set_session_name", "CreateSession.state",
+		// The seam arm's compaction verb (#2222): one compact command
+		// against the fixture session — the MCP compact tool's pi wire.
+		"Seam.SessionSummarize.compact",
 	}
 	out := make([]goldenCommand, 0, len(calls))
 	for i, c := range calls {

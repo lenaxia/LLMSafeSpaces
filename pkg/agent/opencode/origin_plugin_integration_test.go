@@ -306,15 +306,30 @@ func bootOriginHarness(t *testing.T, ocPort, mockPort int, withPlugin bool, arm 
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
 
-	srv := startOpencodeServerWithConfig(t, ocPort,
-		originPluginConfig(provSrv.URL+"/v1", mcpSrv.URL, pluginPath))
-	client := NewLoopbackClient(srv.baseURL, "test-password")
+	configJSON := originPluginConfig(provSrv.URL+"/v1", mcpSrv.URL, pluginPath)
+	srv := startOpencodeServerWithConfig(t, ocPort, configJSON)
 
+	// The third hang class (integration_harness.go's wedgeRetryCreate):
+	// the pinned binary can wedge POST /session on a healthy boot — the
+	// create is retried once against a freshly booted child. Only the
+	// boot is retried; the test's assertions below run in full against
+	// whichever server came up.
+	sessionID, err := wedgeRetryCreate(t,
+		func() (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+			return NewLoopbackClient(srv.baseURL, "test-password").SessionCreate(ctx, "origin-pin")
+		},
+		func() {
+			srv.cancel()
+			waitForPortFree(t, ocPort)
+			srv = startOpencodeServerWithConfig(t, ocPort, configJSON)
+		})
+	require.NoError(t, err)
+
+	client := NewLoopbackClient(srv.baseURL, "test-password")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-
-	sessionID, err := client.SessionCreate(ctx, "origin-pin")
-	require.NoError(t, err)
 	provider.mu.Lock()
 	provider.targetID = sessionID
 	provider.mu.Unlock()

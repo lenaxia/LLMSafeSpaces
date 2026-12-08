@@ -17,6 +17,7 @@ import (
 
 	apitypes "github.com/lenaxia/llmsafespaces/api/internal/types"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
 // #1821 pieces 2-4 — the busy-snapshot handshake on the user-stream
@@ -146,6 +147,130 @@ func (h *ProxyHandler) fetchStatuszSessions(ctx context.Context, workspaceID str
 // exists to close.
 var busyFlightsInFlight sync.Map // workspaceID → struct{}
 
+// presenceFlightVerdict is the re-sourced flight's authority answer
+// (design 0073 lane 4b — issue #2151 Option 5's read leg, phase-1
+// audit finding D5): the statusz compose (k8s GET + password fetch +
+// pod HTTP into agentd's 3-way render — the 15s-TTL cachedState cache
+// over tracker latches, the idle-biased ListSessions join, the
+// stale-grace floors) is REPLACED by one indexed session_presence
+// read. The verdict names the failure direction:
+//
+//   - rows: the channel beats fresh — the rows ARE the answer.
+//   - unknown: the channel row is STALE (agentd stopped beating — the
+//     §8.1 signal). Honest unknown: the flight reports ok=false
+//     ("keep your state"), NEVER rows — a dead agentd must not
+//     stale-true the indicator off decayed rows, and must not
+//     false-idle it either.
+//   - fallback: the store read failed (postgres down — the §3.6
+//     no-regression rule: flights fall back to today's statusz path,
+//     loudly) or the workspace never published (no channel row — the
+//     feature-off shape, honest by data: a pod that predates the flip
+//     serves today's path verbatim).
+type presenceFlightVerdict int
+
+const (
+	presenceFlightRows presenceFlightVerdict = iota
+	presenceFlightUnknown
+	presenceFlightFallback
+)
+
+// presenceBusy maps a presence state onto the busy-snapshot row's
+// answer — the lane-6 ruling applied at the flight (issue #2151: ONE
+// busy vocabulary): only idle (and dead, the terminal settle) declares
+// the turn ended. mid_turn and suspended_ask are live turns (suspended
+// wins over mid_turn in the state machine — the ask suspends a LIVE
+// turn). unknown is the boot-window hold: the row is a measurement
+// gap, never a verdict, and the flight must not answer idle for it —
+// it rides as a busy-HOLD row (derived_busy=true, status "unknown") so
+// the commit's removal path cannot clear a latched badge on it; the
+// hold converges when re-derivation completes and the watcher emits
+// the true state.
+func presenceBusy(state string) (status string, busy bool) {
+	switch state {
+	case board.PresenceStateMidTurn:
+		return board.PresenceStateMidTurn, true
+	case board.PresenceStateSuspendedAsk:
+		return board.PresenceStateSuspendedAsk, true
+	case board.PresenceStateUnknown:
+		return board.PresenceStateUnknown, true
+	case board.PresenceStateIdle:
+		return board.PresenceStateIdle, false
+	case board.PresenceStateDead:
+		return board.PresenceStateDead, false
+	default:
+		// wire drift: not busy evidence, not idle evidence either —
+		// the conservative hold (the lane-6 unknown-value posture).
+		return board.PresenceStateUnknown, true
+	}
+}
+
+// fetchPresenceFlight reads the workspace's session truth from
+// session_presence — ONE indexed read (rows + channel + phrase join;
+// the ≤5s k8s+HTTP budget collapses to milliseconds). The v3 flag OFF
+// never reaches here (emitSessionStatusSnapshot consults statusz
+// verbatim — the parity pin).
+func (h *ProxyHandler) fetchPresenceFlight(ctx context.Context, workspaceID string) ([]busySnapshotRow, presenceFlightVerdict) {
+	if h.presence == nil {
+		return nil, presenceFlightFallback
+	}
+	snap, err := h.presence.Snapshot(ctx, workspaceID,
+		board.PresenceFreshnessDefault, board.PresenceChannelStaleAfterDef,
+		board.ChannelDownEscalationDefault, time.Now())
+	if err != nil {
+		// postgres down: the fallback must be VISIBLE, never silent
+		// (the failure-mode matrix row) — and the statusz leg below
+		// still owns the answer.
+		if h.logger != nil {
+			h.logger.Warn("busy snapshot: presence read failed — falling back to the statusz compose",
+				"workspaceID", workspaceID, "error", err.Error())
+		}
+		return nil, presenceFlightFallback
+	}
+	if snap.Channel.LastBeatAt.IsZero() {
+		// No channel row: the pod never published (pre-flip pod or
+		// kill-switch) — the feature-off shape is honest BY DATA. The
+		// flight serves today's statusz path verbatim for it.
+		return nil, presenceFlightFallback
+	}
+	if snap.Channel.Stale {
+		// agentd down (≥ ~2 missed beats): the honest unknown — the
+		// D10 marker owns it (ok=false, keep your state). Never rows:
+		// a decaying row is a measurement gap, and stale-true is the
+		// exact failure the channel bound exists to refuse.
+		if h.logger != nil {
+			h.logger.Debug("busy snapshot: presence channel stale — the unknown hold (ok=false)",
+				"workspaceID", workspaceID, "lastBeatAt", snap.Channel.LastBeatAt.Format(time.RFC3339))
+		}
+		return nil, presenceFlightUnknown
+	}
+	rows := make([]busySnapshotRow, 0, len(snap.Rows))
+	for _, r := range snap.Rows {
+		status, busy := presenceBusy(r.EffectiveState)
+		row := busySnapshotRow{
+			Status:      status,
+			DerivedBusy: busy,
+		}
+		// The phrase join IS the id-resolution seam (issue #2151:
+		// "phrase join via session_index"); a row it cannot resolve
+		// (index row absent or deleted) is the DEGRADE shape — the
+		// harness id on the wire, flagged deprecated, the #1848
+		// degraded-row discipline at the frontend. NO Register/mint
+		// here: the flight is a read surface over rows the publisher
+		// already owns; minting index rows for a session the index
+		// never listed (or already deleted) is the phantom-row class
+		// the #1817 piece-3 no-mint ruling closed.
+		if r.Phrase != "" {
+			row.SessionID = r.Phrase
+			row.InternalSessionID = r.SessionID
+		} else {
+			row.SessionID = r.SessionID
+			row.SessionIDDeprecated = true
+		}
+		rows = append(rows, row)
+	}
+	return rows, presenceFlightRows
+}
+
 // emitSessionStatusSnapshot runs one busy-snapshot flight for the
 // workspace on the user stream — the D9/D10 template from
 // emitPendingInputRequests (proxy_input.go): announce the flight, fetch
@@ -200,12 +325,59 @@ func (h *ProxyHandler) emitSessionStatusSnapshot(ctx context.Context, workspaceI
 	flightCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	rawRows, fetched := h.fetchStatuszSessions(flightCtx, workspaceID)
+	// Design 0073 lane 4b (issue #2151 Option 5): the flight's
+	// authority is session_presence — one indexed SQL read — behind
+	// the v3 flip. v3-off (flag off, or the store unwired): today's
+	// statusz path VERBATIM (the parity pin — the 3-way compose, the
+	// Register row loop, everything byte-for-byte). v3-on fallback
+	// shapes (postgres down, never-published pod): also today's path —
+	// the §3.6 no-regression rule. v3-on unknown (agentd down, channel
+	// stale): ok=false, the D10 hold.
+	var rows []busySnapshotRow
+	fetched := false
+	if h.ladderV3.Load() && h.presence != nil {
+		pRows, verdict := h.fetchPresenceFlight(flightCtx, workspaceID)
+		switch verdict {
+		case presenceFlightRows:
+			rows, fetched = pRows, true
+		case presenceFlightUnknown:
+			// fetched stays false — the deferred snapshot_complete
+			// carries ok=false ("keep your state").
+		case presenceFlightFallback:
+			rawRows, statuszOK := h.fetchStatuszSessions(flightCtx, workspaceID)
+			fetched = statuszOK
+			if statuszOK {
+				rows = h.statuszSnapshotRows(flightCtx, workspaceID, rawRows)
+			}
+		}
+	} else {
+		rawRows, statuszOK := h.fetchStatuszSessions(flightCtx, workspaceID)
+		fetched = statuszOK
+		if statuszOK {
+			rows = h.statuszSnapshotRows(flightCtx, workspaceID, rawRows)
+		}
+	}
 	ok = fetched
 	if !fetched {
 		return
 	}
 
+	h.userBroker.PublishToUser(userID, apitypes.WorkspaceSSEEvent{
+		Type:        "session.status.snapshot",
+		WorkspaceID: workspaceID,
+		SnapshotID:  flightID,
+		Data: busySnapshotPayload{
+			Cursor:   cursor,
+			Sessions: rows,
+		},
+	})
+}
+
+// statuszSnapshotRows is today's row construction (the statusz leg —
+// v3-off parity AND the v3-on fallback): translate every statusz row
+// onto the phrase key through the Register seam (the emission-surface
+// discipline, unchanged).
+func (h *ProxyHandler) statuszSnapshotRows(flightCtx context.Context, workspaceID string, rawRows []statuszSessionRow) []busySnapshotRow {
 	rows := make([]busySnapshotRow, 0, len(rawRows))
 	for _, raw := range rawRows {
 		row := busySnapshotRow{
@@ -213,8 +385,8 @@ func (h *ProxyHandler) emitSessionStatusSnapshot(ctx context.Context, workspaceI
 			Status:      raw.Status,
 			DerivedBusy: raw.Status != "idle",
 		}
-		// The #1821 piece-1 ID discipline on the new surface: key EVERY
-		// row — busy and idle alike — by the phrase, harness id
+		// The #1821 piece-1 ID discipline on the statusz surface: key
+		// EVERY row — busy and idle alike — by the phrase, harness id
 		// additive. Register is the emission-surface seam (idempotent,
 		// LRU-cached after first sight). #1848 r3 finding 3: idle rows
 		// must join the same id space too — the client keys its
@@ -239,16 +411,7 @@ func (h *ProxyHandler) emitSessionStatusSnapshot(ctx context.Context, workspaceI
 		}
 		rows = append(rows, row)
 	}
-
-	h.userBroker.PublishToUser(userID, apitypes.WorkspaceSSEEvent{
-		Type:        "session.status.snapshot",
-		WorkspaceID: workspaceID,
-		SnapshotID:  flightID,
-		Data: busySnapshotPayload{
-			Cursor:   cursor,
-			Sessions: rows,
-		},
-	})
+	return rows
 }
 
 // triggerBusySnapshotFlight runs one coalesced, detached

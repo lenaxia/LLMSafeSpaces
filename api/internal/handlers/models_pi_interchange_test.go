@@ -4,12 +4,12 @@
 package handlers
 
 // models_pi_interchange_test.go — the #2164 scope 2 picker-load
-// contract at the HANDLER layer: the ModelsHandler, its default
-// opencodeProviderParser, the annotation pipeline, and the frontend
-// payload are UNCHANGED consumers of the ModelClient catalog bytes;
-// the pi arm (pkg/agent/pi/modelsclient.go) serves those bytes in the
-// interchange shape. This suite pins that contract with the pi arm's
-// emission shape (the emission side is pinned in
+// contract at the HANDLER layer: the ModelsHandler, the annotation
+// pipeline, and the frontend payload are UNCHANGED consumers of the
+// ModelClient catalog; the pi arm (pkg/agent/pi/modelsclient.go)
+// serves the TYPED interchange catalog (#2222 gap 2 — no arm's wire
+// JSON crosses the seam). This suite pins that contract with the pi
+// arm's emission shape (the emission side is pinned in
 // pkg/agent/pi/modelsclient_test.go — the two suites bracket the
 // contract without a cross-layer import):
 //
@@ -38,6 +38,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	agentpi "github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
@@ -45,11 +46,25 @@ import (
 // piInterchangeCatalog is what the pi arm's ListModels emits for the
 // pi catalog pkg/agent/pi's fixture pins: one connected provider,
 // three models — a vision-capable one with a cost block, a text-only
-// one, and one with NO modality list (the unknown-vision leg).
-const piInterchangeCatalog = `{"connected":["anthropic"],"all":[{"id":"anthropic","models":{` +
-	`"claude-4.6-sonnet":{"id":"claude-4.6-sonnet","name":"Claude 4.6 Sonnet","cost":{"input":3,"output":15},"modalities":{"input":["text","image"]}},` +
-	`"claude-haiku-4.1":{"id":"claude-haiku-4.1","name":"Claude Haiku 4.1","cost":{"input":0.8,"output":4},"modalities":{"input":["text"]}},` +
-	`"legacy-no-list":{"id":"legacy-no-list","name":"Legacy","cost":{"input":1,"output":1}}}}]}`
+// one, and one with NO modality list (the unknown-vision leg). The
+// typed form mirrors interchangeCatalog's conversion (vision = the
+// input-modality tri-state; no list → nil).
+func piInterchangeCatalog() *agent.ModelCatalog {
+	sonnetVision, haikuVision := true, false
+	return &agent.ModelCatalog{
+		Connected: []string{"anthropic"},
+		Providers: []agent.ModelProviderEntry{
+			{
+				ID: "anthropic",
+				Models: map[string]agent.ModelEntry{
+					"claude-4.6-sonnet": {ID: "claude-4.6-sonnet", Name: "Claude 4.6 Sonnet", Cost: agent.ModelCost{Input: 3, Output: 15}, SupportsVision: &sonnetVision},
+					"claude-haiku-4.1":  {ID: "claude-haiku-4.1", Name: "Claude Haiku 4.1", Cost: agent.ModelCost{Input: 0.8, Output: 4}, SupportsVision: &haikuVision},
+					"legacy-no-list":    {ID: "legacy-no-list", Name: "Legacy", Cost: agent.ModelCost{Input: 1, Output: 1}, SupportsVision: nil},
+				},
+			},
+		},
+	}
+}
 
 // piCatalogModelClient serves the pi interchange bytes and the pi
 // arm's spawn-bounded push verdict.
@@ -59,9 +74,9 @@ type piCatalogModelClient struct {
 	patchBody  map[string]any
 }
 
-func (c *piCatalogModelClient) ListModels(context.Context, string, string) ([]byte, error) {
+func (c *piCatalogModelClient) ListModels(context.Context, string, string) (*agent.ModelCatalog, error) {
 	c.listCalls++
-	return []byte(piInterchangeCatalog), nil
+	return piInterchangeCatalog(), nil
 }
 
 func (c *piCatalogModelClient) PatchConfig(_ context.Context, _, _ string, config map[string]any) error {

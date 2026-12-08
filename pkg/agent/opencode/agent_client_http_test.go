@@ -37,7 +37,9 @@ func TestWorkspaceClient_ReusesHTTPClientAcrossCalls(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&requestCount, 1)
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`[]`))
+		// #2222 gap 2: ListModels parses the /provider body — the
+		// fixture is a minimal (empty) catalog, not a bare array.
+		_, _ = w.Write([]byte(`{"connected":[],"all":[]}`))
 	}))
 	defer srv.Close()
 
@@ -78,11 +80,11 @@ func TestWorkspaceClient_ReusesHTTPClientAcrossCalls(t *testing.T) {
 // respective servers.
 func TestWorkspaceClient_CustomPort(t *testing.T) {
 	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"server":1}`))
+		_, _ = w.Write([]byte(`{"connected":["srv1"],"all":[{"id":"srv1","models":{"m":{"id":"m","name":"S1"}}}]}`))
 	}))
 	defer srv1.Close()
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"server":2}`))
+		_, _ = w.Write([]byte(`{"connected":["srv2"],"all":[{"id":"srv2","models":{"m":{"id":"m","name":"S2"}}}]}`))
 	}))
 	defer srv2.Close()
 
@@ -100,8 +102,14 @@ func TestWorkspaceClient_CustomPort(t *testing.T) {
 	body2, err := wc2.ListModels(context.Background(), "u1", "ws1")
 	require.NoError(t, err)
 
-	assert.Contains(t, string(body1), `"server":1`)
-	assert.Contains(t, string(body2), `"server":2`)
+	// #2222 gap 2: the arm answers the TYPED catalog — each pooled
+	// client's round trip lands its own server's provider set.
+	require.NotNil(t, body1)
+	require.NotNil(t, body2)
+	assert.Equal(t, []string{"srv1"}, body1.Connected)
+	assert.Equal(t, []string{"srv2"}, body2.Connected)
+	assert.Equal(t, "S1", body1.Providers[0].Models["m"].Name)
+	assert.Equal(t, "S2", body2.Providers[0].Models["m"].Name)
 }
 
 // TestWorkspaceClient_DefaultPortIsAgentd verifies the default port matches

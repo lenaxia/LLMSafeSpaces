@@ -44,13 +44,21 @@ export interface BusyEntry {
   internalId?: string;
 }
 
-// #1821 piece 4: the lease window. L = 90s ≈ 3× the 25s heartbeat and
-// above the 60s liveness-silence window: only a genuinely
-// confirmation-less span (heartbeats flowing, no busy evidence — the
-// lost-idle case) expires, and expiry buys ONE authoritative recheck,
-// not a self-made answer.
-export const BUSY_LEASE_MS = 90_000;
-const BUSY_LEASE_SWEEP_MS = 15_000;
+// #1821 piece 4 → design 0073 lane 4b (issue #2151 Option 5): the
+// lease window tightened 90s → 30s. The lease is the WORST-CASE heal
+// bound, not a heartbeat multiple: with the re-sourced presence
+// authority (session_presence — one indexed SQL read behind the v3
+// flag; the statusz compose as fallback) the recheck is cheap and
+// correct, so a missed delta heals in lease + sweep + flight ≈ ≤35s —
+// the staleness contract's pills/ChatPage worst case. Typical
+// freshness is NOT the lease: the watcher's session.status deltas
+// carry transitions in ≤5s; the lease only catches what the delta leg
+// missed (broker drop, API restart seed window). Expiry still buys
+// ONE authoritative recheck per window, never a self-made answer —
+// and an unreachable authority holds the badge as unknown and retries
+// once per window (never a hammering loop).
+export const BUSY_LEASE_MS = 30_000;
+const BUSY_LEASE_SWEEP_MS = 2_500;
 
 // useWhileAwayStalenessSweep (#1365) drives the whileAway staleness bound
 // with a TIMER while any whileAway pill is pending. The fold-sync effect's

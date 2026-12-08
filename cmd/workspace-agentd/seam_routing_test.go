@@ -103,7 +103,7 @@ func TestSeamRouting_AllLegsRouted_PiWiring(t *testing.T) {
 	t.Setenv("AGENTD_HARNESS", "pi")
 	w := seamTestPiWriter(t, "acme/acme-large")
 	authority := seamTestAuthority(t)
-	recordReloadSeamArm(reloadArmFor("pi"))
+	recordReloadSeamArm(mustReloadArm(t, "pi"))
 	deps := serverDeps{
 		harnessName:        "pi",
 		agentConfigWriter:  w,
@@ -132,7 +132,7 @@ func TestSeamRouting_AllLegsRouted_OpencodeWiring(t *testing.T) {
 	})
 	require.NoError(t, err)
 	authority := seamTestAuthority(t)
-	recordReloadSeamArm(reloadArmFor(""))
+	recordReloadSeamArm(mustReloadArm(t, ""))
 	deps := serverDeps{
 		agentConfigWriter: w,
 		stateAuthority:    authority,
@@ -160,7 +160,7 @@ func TestSeamRouting_EachLegFlipsIndependently(t *testing.T) {
 	}
 
 	t.Run("authority-unmounted (the pre-#2165 pi branch: every ABI op 404'd)", func(t *testing.T) {
-		recordReloadSeamArm(reloadArmFor("pi"))
+		recordReloadSeamArm(mustReloadArm(t, "pi"))
 		deps := serverDeps{harnessName: "pi", agentConfigWriter: piWriter, password: "pw"}
 		r := buildSeamRoutingReport(deps, landed)
 		assert.Equal(t, legName{false, true, true, true, true}, legs(r), "exactly the authority leg flips: %+v", r)
@@ -168,7 +168,7 @@ func TestSeamRouting_EachLegFlipsIndependently(t *testing.T) {
 	})
 
 	t.Run("models-unrouted (the opencode-shaped boot write: model:unknown)", func(t *testing.T) {
-		recordReloadSeamArm(reloadArmFor("pi"))
+		recordReloadSeamArm(mustReloadArm(t, "pi"))
 		deps := serverDeps{harnessName: "pi", agentConfigWriter: modellessWriter, stateAuthority: authority, password: "pw"}
 		r := buildSeamRoutingReport(deps, configLandedReport(modellessWriter, "pi"))
 		assert.Equal(t, legName{true, false, true, true, true}, legs(r), "exactly the models leg flips: %+v", r)
@@ -176,7 +176,7 @@ func TestSeamRouting_EachLegFlipsIndependently(t *testing.T) {
 	})
 
 	t.Run("config-torn (the restart-between-writes tear)", func(t *testing.T) {
-		recordReloadSeamArm(reloadArmFor("pi"))
+		recordReloadSeamArm(mustReloadArm(t, "pi"))
 		deps := serverDeps{harnessName: "pi", agentConfigWriter: piWriter, stateAuthority: authority, password: "pw"}
 		torn := &agentd.ConfigLandedReport{Harness: "pi", Torn: []string{"settings.json"}}
 		r := buildSeamRoutingReport(deps, torn)
@@ -193,7 +193,7 @@ func TestSeamRouting_EachLegFlipsIndependently(t *testing.T) {
 		assert.Contains(t, leg.Detail, "opencode")
 		assert.Contains(t, leg.Detail, "pi")
 		// And the pi arm through the ONE selection point stays green.
-		recordReloadSeamArm(reloadArmFor("pi"))
+		recordReloadSeamArm(mustReloadArm(t, "pi"))
 		deps := serverDeps{harnessName: "pi", agentConfigWriter: piWriter, stateAuthority: authority, password: "pw"}
 		r := buildSeamRoutingReport(deps, landed)
 		assert.True(t, r.MCP.Routed)
@@ -202,7 +202,7 @@ func TestSeamRouting_EachLegFlipsIndependently(t *testing.T) {
 	t.Run("reload-seam-wrong-arm (the hardcoded key: the wrong-harness dispose probe)", func(t *testing.T) {
 		// A pi pod whose reload route was wired with the opencode
 		// key — the pre-#2174 shape the leg must name.
-		wrong := reloadSeamLeg(reloadArmFor(""), "pi")
+		wrong := reloadSeamLeg(mustReloadArm(t, ""), "pi")
 		assert.False(t, wrong.Routed)
 		assert.Contains(t, wrong.Detail, "opencode")
 		// And the unwired route (arm never recorded) is red too.
@@ -210,7 +210,7 @@ func TestSeamRouting_EachLegFlipsIndependently(t *testing.T) {
 		assert.False(t, unwired.Routed)
 		// The report-level flip: same deps, only the recorded arm
 		// regressed — exactly the reload leg goes red.
-		recordReloadSeamArm(reloadArmFor(""))
+		recordReloadSeamArm(mustReloadArm(t, ""))
 		deps := serverDeps{harnessName: "pi", agentConfigWriter: piWriter, stateAuthority: authority, password: "pw"}
 		r := buildSeamRoutingReport(deps, landed)
 		assert.Equal(t, legName{true, true, true, true, false}, legs(r), "exactly the reload leg flips: %+v", r)
@@ -223,7 +223,7 @@ func TestSeamRouting_EachLegFlipsIndependently(t *testing.T) {
 func TestStatuszRendersSeamRoutingBlock_PiBranch(t *testing.T) {
 	t.Setenv("AGENTD_HARNESS", "pi")
 	w := seamTestPiWriter(t, "acme/acme-large")
-	recordReloadSeamArm(reloadArmFor("pi"))
+	recordReloadSeamArm(mustReloadArm(t, "pi"))
 	store := &harnessStatusStore{}
 	store.store(harnessStatusSnapshot{AgentVersion: "1.7.0"})
 	deps := serverDeps{
@@ -266,7 +266,7 @@ func TestStatuszRendersSeamRoutingBlock_OpencodeBranch(t *testing.T) {
 		Model:     &m,
 	})
 	require.NoError(t, err)
-	recordReloadSeamArm(reloadArmFor(""))
+	recordReloadSeamArm(mustReloadArm(t, ""))
 	authority := seamTestAuthority(t)
 
 	deps := serverDeps{agentConfigWriter: w, stateAuthority: authority, password: "pw"}
@@ -288,4 +288,16 @@ func TestStatuszRendersSeamRoutingBlock_OpencodeBranch(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	assert.Equal(t, "opencode", resp.AgentType)
 	assertBlockRouted(t, resp.SeamRouting, "opencode")
+}
+
+// mustReloadArm is the test seam for reloadArmFor's two-value shape:
+// the wiring pins exercise known harness keys, where resolution
+// cannot fail.
+func mustReloadArm(t *testing.T, harness string) string {
+	t.Helper()
+	arm, err := reloadArmFor(harness)
+	if err != nil {
+		t.Fatalf("reloadArmFor(%q): %v", harness, err)
+	}
+	return arm
 }
