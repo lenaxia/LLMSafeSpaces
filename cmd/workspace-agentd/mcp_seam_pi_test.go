@@ -440,7 +440,7 @@ func TestMCPSessionMetadata_PiHarness_CatalogMemoizedOnce(t *testing.T) {
 // review-r1 blocker: a persisted model_change naming a model ABSENT
 // from the live catalog (a stale .jsonl outliving a config change)
 // must render no limit and NO PANIC. The pi arm's ModelInfo answers
-// (nil, nil) for an uncatalogued pair — the seam contract ("nil when
+// (nil, nil) for an uncataloged pair — the seam contract ("nil when
 // absent") — so the metadata caller MUST nil-guard info before
 // reading ContextLimit; the pre-fix caller (r1) dereferenced it
 // unguarded and one stale row killed the whole all-sessions render.
@@ -455,7 +455,7 @@ func TestMCPSessionMetadata_PiHarness_UncataloguedModelNoPanic(t *testing.T) {
 	// panic propagation (mcpSessionMetadata has no recover()); the
 	// assertion is the SURVIVAL plus the honest-unknown render.
 	out, err := mcpSessionMetadata(context.Background(), "seam-pin-pw", "Pin Stale Model Title", "", false, false)
-	require.NoError(t, err, "an uncatalogued model must not fail the metadata render")
+	require.NoError(t, err, "an uncataloged model must not fail the metadata render")
 	var doc struct {
 		Sessions []map[string]any `json:"sessions"`
 	}
@@ -465,7 +465,7 @@ func TestMCPSessionMetadata_PiHarness_UncataloguedModelNoPanic(t *testing.T) {
 	require.Equal(t, "fixture/gone-model", row["model"],
 		"the model still folds from the file (the file is the truth) even when the catalog no longer knows it")
 	require.NotContains(t, row, "context_limit",
-		"an uncatalogued model renders NO limit — (nil,nil) is the not-found contract, never a panic and never a fabricated window")
+		"an uncataloged model renders NO limit — (nil,nil) is the not-found contract, never a panic and never a fabricated window")
 	require.NotContains(t, row, "context_fill")
 	_ = srv
 }

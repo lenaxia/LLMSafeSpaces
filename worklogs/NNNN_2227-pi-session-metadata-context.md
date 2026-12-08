@@ -31,8 +31,8 @@ Every pi session's `session_metadata` row rendered `model`, `context_tokens`, `c
 ## Born-red pins (verified red against the pre-fix behavior, then green)
 
 - `TestMCPSessionMetadata_PiHarness_ContextRendered` — model folds (`fixture/fixture-model`), context_limit resolves (1000, through the REAL bridge control RPC → the fake child's `get_available_models`), agent_version renders from the injected probe, context_fill ABSENT (the 0-encoding).
-- `TestMCPSessionMetadata_PiHarness_CatalogMemoizedOnce` — two model-bearing sessions, one metadata call, exactly ONE `get_available_models` in the control child's command log.
-- `TestMCPSessionMetadata_PiHarness_NoModelLineStaysUnknown` — a session with no `model_change` renders NO model/limit (honest unknown, never fabricated).
+- `TestMCPSessionMetadata_PiHarness_CatalogMemoizedOnce` — three model-bearing sessions (pinmemo1–pinmemo3), one metadata call, exactly ONE `get_available_models` in the control child's command log.
+- `TestMCPSessionMetadata_PiHarness_NoModelStaysUnknown` — a session with no `model_change` renders NO model/limit (honest unknown, never fabricated).
 - `TestScanSessionFile_ModelFold` — the active-branch fold: latest switch wins, an off-branch switch (appended last but parented off the live chain) is ignored, no switches → nil.
 - The fake pi child gained a `get_available_models` case (env-driven catalog, default one-model list) — the pins needed a real catalog answer through the bridge.
 

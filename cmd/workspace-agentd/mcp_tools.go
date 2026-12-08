@@ -316,7 +316,7 @@ func mcpCallWithModel(ctx context.Context, password, prompt, model string, image
 	// silently changes nothing is worse than no remedy.
 	if len(imgs) > 0 {
 		// info nil-guard: the pi arm answers (nil, nil) for a model
-		// absent from its catalog — an uncatalogued model must fall
+		// absent from its catalog — an uncataloged model must fall
 		// through to the send (unknown capability, never fatal, the
 		// #1307 fail-safe direction), never a panic.
 		info, err := client.ModelInfo(ctx, providerID, modelID)
@@ -1534,7 +1534,7 @@ func mcpSessionMetadata(ctx context.Context, password, sessionID, injectedSessio
 		// nil-guard is load-bearing: the pi arm answers (nil, nil)
 		// for a model absent from its catalog (a stale .jsonl can
 		// name a model the current models.json dropped) — an
-		// uncatalogued row renders no limit, never a panic.
+		// uncataloged row renders no limit, never a panic.
 		if s.Model != nil {
 			if info, err := client.ModelInfo(ctx, s.Model.ProviderID, s.Model.ID); err == nil && info != nil && info.ContextLimit > 0 {
 				m.ContextLimit = info.ContextLimit
