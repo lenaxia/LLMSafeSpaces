@@ -144,6 +144,13 @@ type sseEnvelope struct {
 	Data       json.RawMessage `json:"data"`
 }
 
+// Parse decodes one raw SSE frame — either generation's envelope
+// (properties or data) — into the V1 ABI event the authority consumes,
+// with ok=false for frames that project to nothing. The body is a flat
+// event-type dispatch: one case arm per wire type, each arm a straight
+// decode-and-emit, inherently sequential like config.Load/app.New.
+//
+//nolint:gocyclo,funlen // grandfathered; tracked for incremental reduction per .golangci.yml
 func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 	var env sseEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {

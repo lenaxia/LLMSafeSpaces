@@ -125,7 +125,9 @@ linters:
       # code. app.New is the only function >350 lines (502) — it is
       # inherently sequential service initialization that resists further
       # decomposition without massive plumbing. It has an explicit
-      # //nolint:funlen directive with justification.
+      # //nolint:funlen directive with justification. The ABI
+      # translator's Parse (#2238) joins it: a flat event-type dispatch
+      # (339 statements) with a //nolint:gocyclo,funlen directive.
       #
       # Target: tighten incrementally — 300 → 200 → 100 → 60 (Rule 4).
       # Test files are excluded (see exclusions) since table-driven tests
@@ -134,9 +136,10 @@ linters:
       statements: 250
     gocyclo:
       # Threshold set above current maxima. The former transport
-      # functions were deleted in #828's final batch; config.Load and
-      # app.New are the remaining offenders with documented //nolint
-      # directives.
+      # functions were deleted in #828's final batch; config.Load,
+      # app.New, and the ABI translator's Parse (the flat event-type
+      # dispatch, #2238) are the remaining offenders with documented
+      # //nolint directives.
       # Target: tighten incrementally — 55 → 30 → 15.
       min-complexity: 65
     errcheck:

@@ -99,7 +99,7 @@ func (d *DialectV2) IsPermissionResolved(eventType string) bool {
 	return eventType == "permission.replied"
 }
 
-// IsSessionIdle: a 2.x turn END is outcome-typed — the V1 five-value
+// IsSessionIdle matches a 2.x turn END (outcome-typed) — the V1 five-value
 // session.status vocabulary collapses to the session.execution.*
 // family plus the active map (spike §2). The sanctioned compat names
 // session.idle / session.status are NOT relied on: they are in the 2.x
@@ -112,7 +112,7 @@ func (d *DialectV2) IsSessionIdle(eventType string, properties json.RawMessage) 
 	return false
 }
 
-// IsSessionBusy: a 2.x turn START (execution.started). Mid-turn busy
+// IsSessionBusy matches a 2.x turn START (execution.started). Mid-turn busy
 // re-assertion is the active map's presence, not an event.
 func (d *DialectV2) IsSessionBusy(eventType string, properties json.RawMessage) bool {
 	return eventType == "session.execution.started"
@@ -164,9 +164,10 @@ type ocFormOption struct {
 	Description string `json:"description"`
 }
 
-// ParseQuestionListItemV2 parses one entry of GET /api/form into the
-// normalized QuestionRequest (the 2.x replacement of
-// ParseQuestionListItem; the list entries are bare Form.Info objects).
+// ParseQuestionListItem parses one entry of GET /api/form into the
+// normalized QuestionRequest — the DialectV2 arm of the dialect's
+// question-list parse (the 2.x list entries are bare Form.Info
+// objects).
 func (d *DialectV2) ParseQuestionListItem(raw json.RawMessage) (*agent.QuestionRequest, error) {
 	var form ocFormInfo
 	if err := json.Unmarshal(raw, &form); err != nil {
@@ -178,7 +179,7 @@ func (d *DialectV2) ParseQuestionListItem(raw json.RawMessage) (*agent.QuestionR
 	return formToQuestionRequest(&form)
 }
 
-// ParseQuestionRequestV2 parses a form.created event's data payload
+// ParseQuestionRequest parses a form.created event's data payload
 // ({form: {...}}) into the normalized QuestionRequest. The field's
 // description carries the question text; the title is the header (the
 // question tool's schema: {question, header} maps to the form field's
@@ -257,7 +258,7 @@ type ocPermissionSourceV2 struct {
 	ID        string `json:"id"`
 }
 
-// ParsePermissionListItemV2 parses one entry of the 2.x permission
+// ParsePermissionListItem parses one entry of the 2.x permission
 // list (GET /api/session/{sid}/permission or /api/permission/request —
 // the entries are bare Permission.Request objects, not {location,
 // data} envelopes; callers strip the envelope).
@@ -265,7 +266,7 @@ func (d *DialectV2) ParsePermissionListItem(raw json.RawMessage) (*agent.Permiss
 	return d.ParsePermissionRequest("permission.asked", raw)
 }
 
-// ParsePermissionRequestV2 parses a permission.asked event's data
+// ParsePermissionRequest parses a permission.asked event's data
 // payload into the normalized PermissionRequest. Permission ← action,
 // Patterns ← resources, Always ← save (the V1 field names survive
 // INTERNALLY; the wire names changed).
@@ -294,7 +295,7 @@ func (d *DialectV2) ParsePermissionRequest(eventType string, properties json.Raw
 	return req, nil
 }
 
-// ParseSessionStatusV2 classifies a 2.x lifecycle event into the V1
+// ParseSessionStatus classifies a 2.x lifecycle event into the V1
 // status vocabulary ("busy"/"idle") — the bridge the V1-shaped
 // consumers (the status table, the settle gates) use until their full
 // port: execution.started → busy; the terminal outcomes → idle.

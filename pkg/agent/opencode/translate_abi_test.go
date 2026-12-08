@@ -345,6 +345,7 @@ func TestTranslateABI_V2ToolLifecycle(t *testing.T) {
 		msg3 = "msg_tooltest_0003"
 		cal3 = "call_tooltest_0003"
 	)
+	projected := 0
 	for _, raw := range []string{
 		`{"id":"g1","type":"session.tool.input.started","data":{"sessionID":"` + ses3 + `","assistantMessageID":"` + msg3 + `","id":"` + cal3 + `","name":"grep"}}`,
 		`{"id":"g2","type":"session.step.ended","data":{"sessionID":"` + ses3 + `","assistantMessageID":"` + msg3 + `","usage":{"input":1,"output":1},"cost":{}}}`,
@@ -353,10 +354,13 @@ func TestTranslateABI_V2ToolLifecycle(t *testing.T) {
 		_, ok, err := tr.Parse([]byte(raw))
 		require.NoError(t, err)
 		if ok {
-			// only the input.started frame may project from this trio
-			continue
+			projected++
 		}
 	}
+	// g2 (step.ended) projects its usage event — the step boundary is a
+	// lifecycle projection, not a part; g3 (the post-purge terminal)
+	// must NOT project — the memo was purged at the step boundary
+	assert.Equal(t, 2, projected, "the input.started PART_START and the step.ended usage event project from this trio; the purged late terminal (g3) must not")
 	// explicit: the late terminal (g3) dropped
 	evt, ok, err := tr.Parse([]byte(`{"id":"g4","type":"session.tool.failed","data":{"sessionID":"` + ses3 + `","assistantMessageID":"` + msg3 + `","id":"` + cal3 + `","error":{"message":"late"}}}`))
 	require.NoError(t, err)
