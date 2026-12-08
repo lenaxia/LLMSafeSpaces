@@ -139,8 +139,15 @@ func (f *fakeAgentBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		promoteDelay := f.promoteDelay
 		admitStatus, admitReset := f.admitStatus, f.admitReset
 		f.mu.Unlock()
-		// #1119: persist at PROMOTION (async), never at admission.
-		if promoteDelay >= 0 {
+		// #1119: persist at PROMOTION (async), never at admission — and
+		// only for a REAL admission: the capability probe's validation
+		// POST ({} — empty text) is rejected by the real server's body
+		// validation and persists NOTHING. The 2.4.5 port put the probe
+		// on this route pre-admission (PromptV2WithModel →
+		// capabilitiesFor), so a persist-always fake would pollute the
+		// transcript with a phantom row per client (the #2238
+		// post-admission-promotion window failure).
+		if promoteDelay >= 0 && body.Prompt.Text != "" {
 			go func() {
 				if promoteDelay > 0 {
 					time.Sleep(promoteDelay)
