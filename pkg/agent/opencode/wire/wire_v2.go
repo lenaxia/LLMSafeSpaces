@@ -561,9 +561,18 @@ func IsPartDeltaV2(eventType string) bool {
 }
 
 // IsPartLifecycleV2 reports whether eventType belongs to the 2.x
-// part-lifecycle family — the per-part progress events that replaced V1's
-// message.part.updated: session.text.*, session.reasoning.*, and
-// session.tool.* events.
+// part-lifecycle family — the streaming activity events that replaced
+// V1's message.part.updated: session.text.*, session.reasoning.*, and
+// session.tool.* (V1's text/reasoning/tool parts), PLUS session.step.*
+// — INTENTIONAL: V1's message.part.updated also carried the step
+// boundary as step-start/step-finish PARTS, and 2.x lifted them to
+// step-level events; the fold/presence consumers dispatch step
+// activity through the same family. The per-part identity lives on the
+// text/reasoning/tool arms only — the step arms are message-scoped
+// (no part ID); the family groups them as V1's part-stream successor.
+// Not in the family: session lifecycle (created/updated/status/idle/
+// error), usage metering, permission/form asks — session-surface, not
+// streaming activity. Pinned by TestIsPartLifecycleV2FamilySemantics.
 func IsPartLifecycleV2(eventType string) bool {
 	for _, prefix := range [...]string{"session.text.", "session.reasoning.", "session.tool.", "session.step."} {
 		if len(eventType) > len(prefix) && eventType[:len(prefix)] == prefix {

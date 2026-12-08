@@ -455,3 +455,46 @@ func TestIsPartLifecycleV2PrefixSafety(t *testing.T) {
 		}
 	}
 }
+
+// TestIsPartLifecycleV2FamilySemantics pins the RESOLVED family semantics
+// (#2238 review: ispartlifecycle-step-family). session.step.* IS in the
+// family — deliberate: V1's message.part.updated carried the step boundary
+// as step-start/step-finish PARTS, and 2.x lifted them to step-level
+// events; the fold/presence consumer port dispatches step activity through
+// the same family. The step arms stay message-scoped in the translator
+// (no part identity) — the family groups V1's part-stream successor.
+func TestIsPartLifecycleV2FamilySemantics(t *testing.T) {
+	// Every family member: per-part text/reasoning/tool arms...
+	for _, ty := range []string{
+		EventTypeV2TextStarted, EventTypeV2TextDelta, EventTypeV2TextEnded,
+		"session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended",
+		EventTypeV2ToolInputStarted, EventTypeV2ToolInputDelta, EventTypeV2ToolInputEnded,
+		EventTypeV2ToolCalled, EventTypeV2ToolProgress, EventTypeV2ToolSuccess, EventTypeV2ToolFailed, "session.tool.durable",
+	} {
+		if !IsPartLifecycleV2(ty) {
+			t.Errorf("IsPartLifecycleV2(%q) = false, want true (per-part arm)", ty)
+		}
+	}
+	// ...and the message-scoped step arms (the V1 step-start/step-finish
+	// parts' successor — in the family BY DECISION, not by accident).
+	for _, ty := range []string{
+		EventTypeV2StepStarted, EventTypeV2StepEnded, EventTypeV2StepFailed,
+		"session.step.first-token", "session.step.streamed", "session.step.updated",
+	} {
+		if !IsPartLifecycleV2(ty) {
+			t.Errorf("IsPartLifecycleV2(%q) = false, want true (step arm — the lifted step-start/step-finish successor)", ty)
+		}
+	}
+	// Session surface — NOT streaming activity, not the family.
+	for _, ty := range []string{
+		"session.created", "session.updated", "session.status", "session.idle", "session.error",
+		EventTypeV2UsageUpdated, EventTypeV2PermissionAsked, EventTypeV2PermissionReplied,
+		EventTypeV2FormCreated, EventTypeV2FormReplied,
+		"session.compaction.started", "session.inbox.delivered",
+		"server.connected", "message.part.updated", // V1 wire, never the 2.x family
+	} {
+		if IsPartLifecycleV2(ty) {
+			t.Errorf("IsPartLifecycleV2(%q) = true, want false (session surface, not part lifecycle)", ty)
+		}
+	}
+}
