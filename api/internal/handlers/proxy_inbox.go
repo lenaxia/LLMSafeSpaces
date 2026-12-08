@@ -41,6 +41,45 @@ func (h *ProxyHandler) recordInboxAsk(ctx context.Context, workspaceID string, r
 
 func nowUTC() time.Time { return time.Now().UTC() }
 
+// terminalizeAskOnBridgeResolution is the #2155 fix: the harness-side
+// ask resolutions (the #2127 deny bound, the turn-end/lease-diff
+// cleanup, the agentd-side Act answer) all fold INPUT_RESOLVED frames
+// that the usagestream bridge consumes — and the bridge previously
+// published the resolved SSE event and NOTHING else. The inbox record
+// stayed PENDING for the full 24h TTL and re-presented as a whileAway
+// zombie on every browser SSE reconnect (emitInboxOnlyRecords) — the
+// live-reported (?) on sessions with nothing pending behind them.
+// The bridge event carries no answer-kind distinction, so the record
+// terminalizes as answered: the resolution event is the harness's
+// authoritative "this ask's lifecycle ended", superseding #1310's
+// keep-pending pin (the D4 finding of the state-truth audit).
+//
+// Idempotent — Resolve is a no-op on absent and already-terminal
+// records, so this racing the API edge's own terminalization (late
+// answer, dismiss) is safe in both directions.
+//
+// Id spaces: the record is keyed by the ask's own session id (the
+// nested InputRequest's SessionId — the HARNESS id; agentd's wireEvent
+// translates only the frame id). The resolution frame carries the
+// PHRASE on the wire (refreshed pods, #1817/#1821) with the harness id
+// riding additively as internal_session_id, or the harness id itself
+// (legacy frames). Resolve BOTH keys — each is a no-op on an absent
+// record, and a missed key is exactly the zombie this issue ends.
+func (h *ProxyHandler) terminalizeAskOnBridgeResolution(ctx context.Context, workspaceID, wireSessionID, internalSessionID, askID string) {
+	if h.inbox == nil || workspaceID == "" || askID == "" {
+		return
+	}
+	for _, ses := range []string{internalSessionID, wireSessionID} {
+		if ses == "" {
+			continue
+		}
+		if err := h.inbox.Resolve(ctx, workspaceID, ses, askID, inbox.StatusAnswered); err != nil {
+			h.logger.Warn("bridge resolution: inbox terminalize failed",
+				"error", err, "workspace", workspaceID, "ask", askID)
+		}
+	}
+}
+
 // recordInboxAskFromSession is the snapshot-path sibling of
 // recordInboxAsk — the recovering write under droppable events.
 func (h *ProxyHandler) recordInboxAskFromSession(ctx context.Context, workspaceID string, ir session.InputRequest) {

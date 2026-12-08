@@ -312,6 +312,11 @@ func (b *usageBridge) InputResolved(workspaceID, sessionID, inputID string) {
 // prompt). A harness-keyed frame (legacy) has an empty internal and still
 // translates normally.
 func (b *usageBridge) InputResolvedWithInternal(workspaceID, sessionID, internalID, inputID string) {
+	// #2155: the harness-side resolution paths (deny bound, turn-end
+	// cleanup, agentd-side Act answer) land here as their ONLY inbox
+	// touchpoint — terminalize the record BEFORE the publish leg (the
+	// inbox clear must not depend on the user broker being present).
+	b.h.terminalizeAskOnBridgeResolution(context.Background(), workspaceID, sessionID, internalID, inputID)
 	if b.h.userBroker == nil {
 		return
 	}
