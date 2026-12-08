@@ -41,6 +41,17 @@ vi.mock("../api/workspaces", () => ({
   },
 }));
 
+// Lane 4b (issue #2151): the tightened 30s busy lease fires recheck
+// POSTs during these convergence windows. They are NOT stream
+// connects — the sessions API mock keeps the fetch counter honest.
+const mockRequestStatusSnapshot = vi.fn();
+vi.mock("../api/sessions", () => ({
+  sessionsApi: {
+    create: vi.fn(),
+    requestStatusSnapshot: (id: string) => mockRequestStatusSnapshot(id),
+  },
+}));
+
 const encoder = new TextEncoder();
 
 // A scripted reader: delivers the given chunks in order, then goes
@@ -81,6 +92,7 @@ describe("SessionActivityProvider — silent SSE death convergence (#1646)", () 
     global.fetch = fetchMock;
     connects = 0;
     mockGetAlerts.mockResolvedValue([]);
+    mockRequestStatusSnapshot.mockResolvedValue(undefined);
 
     fetchMock.mockImplementation(() => {
       connects++;

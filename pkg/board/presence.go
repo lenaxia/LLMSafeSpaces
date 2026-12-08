@@ -143,6 +143,14 @@ type PresenceRow struct {
 	Harness        string
 	AgentdInstance string
 	PublishedAt    time.Time
+	// Phrase is the session's platform address (session_index.short_id
+	// — the id space the frontend joins on), joined at read time by the
+	// phrase-joined read surfaces (issue #2151 Option 5: "phrase join
+	// via session_index" is part of the ONE PresenceStore seam). Empty
+	// when the index has no live row for the session (unknown harness
+	// id, pre-backfill short_id, or deleted — the DEGRADE shape, never
+	// a mint: reads never create index rows).
+	Phrase string
 	// EffectiveState is the read model's verdict on this row: the
 	// stored state when fresh, UNKNOWN for mid_turn/suspended_ask rows
 	// past the freshness bound (the loop stopped attesting — §3.3).
@@ -301,13 +309,28 @@ func truncStr(v string, max int) string {
 	return v[:max]
 }
 
+// presencePhraseJoin is the read-side phrase resolution every lane-4b
+// read shares: session_index's live row for the session (deleted rows
+// resolve to no phrase — a deleted session has no frontend pill to
+// address). The probe keys on the index's PRIMARY KEY
+// (workspace_id, session_id); the uuid→text cast rides the PRESENCE
+// side of the predicate so the index stays usable.
+const presencePhraseJoin = `
+	LEFT JOIN session_index si
+	       ON si.workspace_id = sp.workspace_id::text
+	      AND si.session_id = sp.session_id
+	      AND si.deleted_at IS NULL`
+
 // snapshotPresenceRows reads every presence row of one workspace with
-// the freshness derivation applied (EffectiveState).
+// the freshness derivation applied (EffectiveState) and the phrase
+// joined (the flight's one-SQL-read shape — issue #2151 Option 5).
 func (s *PresenceStore) snapshotPresenceRows(ctx context.Context, workspaceID string, freshness time.Duration, now time.Time) ([]PresenceRow, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT session_id, workspace_id::text, state, state_since, turn_started_at, last_frame_at,
-		       reaction_seq, turn_seq, ask_episodes, harness, agentd_instance, published_at
-		FROM session_presence WHERE workspace_id=$1`, workspaceID)
+		SELECT sp.session_id, sp.workspace_id::text, sp.state, sp.state_since, sp.turn_started_at, sp.last_frame_at,
+		       sp.reaction_seq, sp.turn_seq, sp.ask_episodes, sp.harness, sp.agentd_instance, sp.published_at,
+		       si.short_id
+		FROM session_presence sp`+presencePhraseJoin+`
+		WHERE sp.workspace_id=$1`, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +340,7 @@ func (s *PresenceStore) snapshotPresenceRows(ctx context.Context, workspaceID st
 		var r PresenceRow
 		var turnStart, lastFrame *time.Time
 		if err := rows.Scan(&r.SessionID, &r.WorkspaceID, &r.State, &r.StateSince, &turnStart, &lastFrame,
-			&r.ReactionSeq, &r.TurnSeq, &r.AskEpisodes, &r.Harness, &r.AgentdInstance, &r.PublishedAt); err != nil {
+			&r.ReactionSeq, &r.TurnSeq, &r.AskEpisodes, &r.Harness, &r.AgentdInstance, &r.PublishedAt, &r.Phrase); err != nil {
 			return nil, err
 		}
 		r.TurnStartedAt, r.LastFrameAt = turnStart, lastFrame
@@ -436,4 +459,64 @@ func (s *PresenceStore) RowForAssignee(ctx context.Context, workspaceID, assigne
 	r.EffectiveState = effectivePresenceState(r.State, r.PublishedAt, freshness, now)
 	r.Authority = r.Harness == PresenceHarnessOpencode
 	return r, true, nil
+}
+
+// PresenceDeltaRow is one row of the presence watcher's watermark read
+// (issue #2151 Option 5, lane 4b — the delta leg): every presence row
+// whose publication advanced past the watermark, with the phrase joined
+// and the transition-detection inputs (state, state_since, turn_seq)
+// the watcher diffs on. A re-published unchanged row appears here (the
+// publication IS the loop's attestation); the WATCHER's diff decides
+// whether it carries a transition — the store never editorializes.
+type PresenceDeltaRow struct {
+	SessionID   string // the raw harness id (the publisher's key)
+	WorkspaceID string
+	State       string
+	StateSince  time.Time
+	TurnSeq     int64
+	PublishedAt time.Time
+	Harness     string
+	// Phrase is session_index.short_id for the session ("" when the
+	// index has no live row — the degrade shape; the watcher's
+	// emission falls back to its LRU and then to the deprecated
+	// harness-keyed frame, never a mint).
+	Phrase string
+}
+
+// presenceWatchBatch caps one watermark read (the poll is one indexed
+// query per replica per 2s; a batch past the cap is a wire drift, not
+// a silent skip — the next poll re-reads past the SAME watermark, so
+// nothing is lost, the poll just carries more rows).
+const presenceWatchBatch = 4096
+
+// RowsPublishedSince is the watcher's ONE watermark poll: every row
+// whose published_at is past the watermark, phrase-joined, ordered by
+// publication (the watermark advances monotonically with the last row
+// seen; equal-timestamp stragglers are re-read harmlessly — the
+// watcher's diff no-ops rows it has already classified).
+func (s *PresenceStore) RowsPublishedSince(ctx context.Context, watermark time.Time) ([]PresenceDeltaRow, error) {
+	if s == nil || s.pool == nil {
+		return nil, errors.New("board: presence store unwired")
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT sp.session_id, sp.workspace_id::text, sp.state, sp.state_since,
+		       sp.turn_seq, sp.published_at, sp.harness, si.short_id
+		FROM session_presence sp`+presencePhraseJoin+`
+		WHERE sp.published_at > $1
+		ORDER BY sp.published_at
+		LIMIT $2`, watermark, presenceWatchBatch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PresenceDeltaRow, 0, 64)
+	for rows.Next() {
+		var r PresenceDeltaRow
+		if err := rows.Scan(&r.SessionID, &r.WorkspaceID, &r.State, &r.StateSince,
+			&r.TurnSeq, &r.PublishedAt, &r.Harness, &r.Phrase); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

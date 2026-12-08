@@ -68,12 +68,19 @@ function pushedReader(initial: string[]) {
 // onReconnect wipe) while no busy evidence arrives. Steps stay well
 // under the 35s read timeout.
 async function advanceHealthy(stream: ReturnType<typeof pushedReader>, ms: number) {
-  const STEP = 8_000;
+  // Lane 4b: steps stay under the 2.5s busy-lease SWEEP so each sweep
+  // tick that POSTs gets an act flush (the re-arm renders) before the
+  // next tick — mirroring production's immediate render, or a
+  // within-step double-POST follows (the 8s steps predate the 2.5s
+  // sweep; steps stay under the 35s read timeout either way).
+  const STEP = 2_000;
   let left = ms;
   while (left > 0) {
     stream.push(":\n\n");
     const step = Math.min(STEP, left);
-    await vi.advanceTimersByTimeAsync(step);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(step);
+    });
     left -= step;
   }
 }
@@ -264,7 +271,7 @@ describe("SessionActivityProvider — busy snapshot + lease (#1821 pieces 2-4)",
     expect(screen.getByTestId("busy").textContent).toBe("no");
   });
 
-  it("T0.2e lease expiry (90s without confirmation) triggers exactly ONE authoritative recheck, then the flight clears", async () => {
+  it("T0.2e lease expiry (30s without confirmation — lane 4b tightened 90s→30s) triggers exactly ONE authoritative recheck, then the flight clears", async () => {
     vi.useFakeTimers();
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -286,11 +293,11 @@ describe("SessionActivityProvider — busy snapshot + lease (#1821 pieces 2-4)",
 
     // The heartbeat-healthy stream carries nothing for just under the
     // lease — no recheck may fire early.
-    await advanceHealthy(stream, 89_000);
+    await advanceHealthy(stream, 29_000);
     expect(mockRequestStatusSnapshot).not.toHaveBeenCalled();
 
     // Expiry: exactly one recheck fires (one flight per workspace).
-    await advanceHealthy(stream, 16_000);
+    await advanceHealthy(stream, 4_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
     expect(mockRequestStatusSnapshot.mock.calls[0]![0]).toBe("ws-1");
 
@@ -325,7 +332,7 @@ describe("SessionActivityProvider — busy snapshot + lease (#1821 pieces 2-4)",
     await settle(1_000);
 
     // Expiry fires the recheck; the request rejects.
-    await advanceHealthy(stream, 105_000);
+    await advanceHealthy(stream, 34_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
     await advanceHealthy(stream, 3_000);
 
@@ -334,7 +341,7 @@ describe("SessionActivityProvider — busy snapshot + lease (#1821 pieces 2-4)",
 
     // The lease re-armed at trigger: exactly one more attempt a full
     // window later — not a hammering retry loop.
-    await advanceHealthy(stream, 90_000);
+    await advanceHealthy(stream, 31_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(2);
   });
 });
@@ -785,7 +792,7 @@ describe("SessionActivityProvider — ordering/partial-join findings (#1848 r2)"
     stream.push(`id: 21\ndata: {"event_id":21,"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-down","snapshot_ok":false}\n\n`);
     await settle(500);
     expect(screen.getByTestId("busy").textContent).toBe("yes");
-    await advanceHealthy(stream, 80_000);
+    await advanceHealthy(stream, 25_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(1);
 
     await advanceHealthy(stream, 20_000);
@@ -804,13 +811,13 @@ describe("SessionActivityProvider — ordering/partial-join findings (#1848 r2)"
     expect(screen.getByTestId("busy").textContent).toBe("yes");
     // The authoritative answer cleared the pending retry. The
     // confirmed-busy lease then ticks at its designed cadence — one
-    // recheck per ~90s window (sweep-tick jitter ≤15s) for as long as
+    // recheck per ~30s window (sweep-tick jitter ≤2.5s) for as long as
     // the session stays genuinely busy. Pin the SPACING: nothing fires
-    // inside an 85s quiet window, and the next one lands within a
+    // inside a 25s quiet window, and the next one lands within a
     // window + jitter.
-    await advanceHealthy(stream, 85_000);
+    await advanceHealthy(stream, 25_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(2);
-    await advanceHealthy(stream, 30_000);
+    await advanceHealthy(stream, 8_000);
     expect(mockRequestStatusSnapshot.mock.calls.length).toBe(3);
   });
 });
@@ -965,7 +972,7 @@ describe("SessionActivityProvider — commit-path correctness (#1848 r3)", () =>
     renderProbe();
 
     // Nothing latched and no wipe memory → the ok=false answer takes
-    // the PENDING-recheck branch (scheduled at +90s).
+    // the PENDING-recheck branch (scheduled at +30s).
     stream.push(`id: 20\ndata: {"event_id":20,"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-d"}\n\n`);
     stream.push(`id: 21\ndata: {"event_id":21,"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-d","snapshot_ok":false}\n\n`);
     await settle(300);
@@ -983,7 +990,7 @@ describe("SessionActivityProvider — commit-path correctness (#1848 r3)", () =>
     renderProbe();
 
     // ok=false with nothing latched and no wipe memory → the pending
-    // recheck is armed at +90s.
+    // recheck is armed at +30s.
     stream.push(`id: 20\ndata: {"event_id":20,"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-d"}\n\n`);
     stream.push(`id: 21\ndata: {"event_id":21,"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-d","snapshot_ok":false}\n\n`);
     await settle(300);
@@ -1168,10 +1175,10 @@ describe("SessionActivityProvider — wipe-memory + recheck cadence (#1848 r5)",
     stream.push(`id: 22\ndata: {"event_id":22,"type":"session.status","workspace_id":"ws-1","session_id":"phrase-one","status":"busy"}\n\n`);
     await settle(100);
 
-    // Two full windows: pre-fix the pending (+90) and the lease (+105)
-    // both fire in window one, then again — 4 POSTs by +220s; the
-    // bound is ONE per window (2 by +220s).
-    await advanceHealthy(stream, 220_000);
+    // Two full windows (lane 4b: 30s lease + 2.5s sweep): pre-fix the
+    // pending and the lease both fire in window one, then again — 4
+    // POSTs by +65s; the bound is ONE per window (2 by +65s).
+    await advanceHealthy(stream, 65_000);
     expect(mockRequestStatusSnapshot).toHaveBeenCalledTimes(2);
   });
 });
