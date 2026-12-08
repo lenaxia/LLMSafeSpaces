@@ -87,7 +87,7 @@ active one is busy returns a typed refusal (`piErrBusySwitch`).
 ### The measured cost (the ruling's number)
 
 Per-session means one pi process per session. Measured against the
-REAL pinned binary (v1.5.2, linux-x64, sha256 `811c6f2c…` verified
+REAL pinned binary (v1.8.0, linux-x64, sha256 `811c6f2c…` verified
 against the release `SHA256SUMS`), an idle RPC-mode child:
 
 - **VmRSS ≈ 78.8 MiB**, VmHWM ≈ 89.5 MiB, 8 threads
