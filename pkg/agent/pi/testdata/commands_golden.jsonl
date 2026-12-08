@@ -15,3 +15,4 @@
 {"op":"ListAvailableModels.get_available_models","command":{"type":"get_available_models"}}
 {"op":"CreateSession.set_session_name","command":{"name":"golden create","type":"set_session_name"}}
 {"op":"CreateSession.state","command":{"type":"get_state"}}
+{"op":"Seam.SessionSummarize.compact","command":{"type":"compact"}}
