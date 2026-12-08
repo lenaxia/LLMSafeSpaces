@@ -40,6 +40,18 @@ type Client struct {
 	httpClient *http.Client
 	logger     *zap.Logger
 
+	// Server generation (the 2.4.5 port, #2234): construction-time
+	// truth, NOT wire discovery. The pod's supervisor knows the binary
+	// pin it verified (sha256 + version) and agentd constructs the
+	// client accordingly — withServerGeneration. Unknown (zero value)
+	// means the V1 route set: the V1 wire path stays byte-identical
+	// (LEG 3 — no probe traffic, no extra round-trips; the strict
+	// single-wire-call seam tests pin exactly that). Runtime discovery
+	// stays available via Capabilities() (the /api/info body-read
+	// probe) for callers that genuinely cannot know.
+	v2Server      bool
+	v2ServerKnown bool
+
 	// Capability detection (#1119): probed lazily once per client; see
 	// capabilities.go. Upstream changes wire shapes across patch releases,
 	// so the adapter detects instead of assuming.
@@ -50,6 +62,23 @@ type Client struct {
 	// probe — clients are constructed per resolve, so a per-client cache
 	// would re-probe every message.
 	capsSource func(ctx context.Context, sessionID string) (Capabilities, error)
+}
+
+// withServerGeneration pins the server generation on the client: true
+// = the opencode 2.x HttpApi (the seam methods dispatch to their V2
+// arms); false = the 1.x line. Once pinned, no generation probing
+// happens — the caller owns the truth (the supervisor's binary pin).
+func (c *Client) withServerGeneration(v2 bool) *Client {
+	c.v2Server = v2
+	c.v2ServerKnown = true
+	return c
+}
+
+// WithServerGeneration is the Option form of withServerGeneration.
+func WithServerGeneration(v2 bool) Option {
+	return func(c *Client) {
+		c.withServerGeneration(v2)
+	}
 }
 
 // setCapabilitySource injects the adapter-scoped capability source.

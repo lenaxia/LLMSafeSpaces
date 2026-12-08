@@ -44,7 +44,12 @@ func new245TestServer(tb testing.TB, pw string, gen2x bool) *v245TestServer {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
-		ts.lastBody = body
+		// Only body-bearing methods update lastBody — the GET polls
+		// (message walks, active checks) carry empty bodies and would
+		// clobber the POST-body capture the tests assert against.
+		if r.Method != http.MethodGet {
+			ts.lastBody = body
+		}
 		ts.lastPath = r.URL.Path
 		// Capability probes (read-only / cannot-be-accepted payloads).
 		if r.URL.Path == "/api/info" {

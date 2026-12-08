@@ -138,6 +138,9 @@ func (c *Client) SessionExists(ctx context.Context, sessionID string) (bool, err
 	if err := validateSessionID(sessionID); err != nil {
 		return false, err
 	}
+	if c.isV2Server(ctx) {
+		return c.sessionExistsV2(ctx, sessionID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/session/"+sessionID, nil)
 	if err != nil {
 		return false, err
@@ -160,6 +163,13 @@ func (c *Client) SessionExists(ctx context.Context, sessionID string) (bool, err
 // SessionCreate creates a session; title may be empty (omitted — the
 // agent auto-titles).
 func (c *Client) SessionCreate(ctx context.Context, title string) (string, error) {
+	if c.isV2Server(ctx) {
+		info, err := c.SessionCreateV2(ctx, title)
+		if err != nil {
+			return "", err
+		}
+		return info.ID, nil
+	}
 	body := map[string]any{}
 	if title != "" {
 		body["title"] = title
@@ -200,6 +210,9 @@ func (c *Client) SessionRename(ctx context.Context, sessionID, title string) err
 	if err := validateSessionID(sessionID); err != nil {
 		return err
 	}
+	if c.isV2Server(ctx) {
+		return c.SessionRenameV2(ctx, sessionID, title)
+	}
 
 	raw, err := json.Marshal(map[string]string{"title": title})
 	if err != nil {
@@ -230,6 +243,9 @@ func (c *Client) SessionRename(ctx context.Context, sessionID, title string) err
 func (c *Client) SessionDelete(ctx context.Context, sessionID string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
+	}
+	if c.isV2Server(ctx) {
+		return c.SessionDeleteV2(ctx, sessionID)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
@@ -282,6 +298,9 @@ func SplitModelRef(model string) (providerID, modelID string, err error) {
 func (c *Client) SessionSend(ctx context.Context, sessionID, text, model string, images []ImageAttachment) (*SendResult, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
+	}
+	if c.isV2Server(ctx) {
+		return c.sessionSendV2(ctx, sessionID, text, model, images)
 	}
 
 	parts := make([]map[string]any, 0, len(images)+1)
@@ -397,6 +416,9 @@ func (c *Client) SessionSendAgent(ctx context.Context, sessionID, text, agentNam
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
+	if c.isV2Server(ctx) {
+		return c.sessionSendAgentV2(ctx, sessionID, text, agentName, dedupeKey)
+	}
 
 	var body string
 	if dedupeKey != "" {
@@ -481,6 +503,10 @@ func (c *Client) sendAgentTurn(req *http.Request) (*http.Response, error) {
 // (agent_list_failed), because that ruling is about opencode's live
 // answer, not the seam's shape.
 func (c *Client) AgentNames(ctx context.Context) (map[string]struct{}, error) {
+	if c.isV2Server(ctx) {
+		return c.agentNamesV2(ctx)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/agent", nil)
 	if err != nil {
 		return nil, fmt.Errorf("GET /agent: build: %w", err)
@@ -521,6 +547,9 @@ func (c *Client) SessionSummarize(ctx context.Context, sessionID, providerID, mo
 	if err := validateSessionID(sessionID); err != nil {
 		return err
 	}
+	if c.isV2Server(ctx) {
+		return c.sessionSummarizeV2(ctx, sessionID, providerID, modelID)
+	}
 
 	raw, err := json.Marshal(map[string]string{"providerID": providerID, "modelID": modelID})
 	if err != nil {
@@ -544,6 +573,10 @@ func (c *Client) SessionSummarize(ctx context.Context, sessionID, providerID, mo
 
 // SessionList returns the typed session inventory (GET /session).
 func (c *Client) SessionList(ctx context.Context) ([]SessionSummary, error) {
+	if c.isV2Server(ctx) {
+		return c.sessionListV2(ctx)
+	}
+
 	raw, err := c.SessionListRaw(ctx)
 	if err != nil {
 		return nil, err
@@ -560,6 +593,10 @@ func (c *Client) SessionList(ctx context.Context) ([]SessionSummary, error) {
 // richer than the typed subset and is part of that tool's output
 // contract).
 func (c *Client) SessionListRaw(ctx context.Context) ([]byte, error) {
+	if c.isV2Server(ctx) {
+		return c.sessionListRawV2(ctx)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/session", nil)
 	if err != nil {
 		return nil, err
@@ -578,6 +615,10 @@ func (c *Client) SessionListRaw(ctx context.Context) ([]byte, error) {
 // SessionMessagesRaw returns one page of the V1 message list plus the
 // X-Next-Cursor continuation token ("" when exhausted).
 func (c *Client) SessionMessagesRaw(ctx context.Context, sessionID string, limit int, cursor string) ([]byte, string, error) {
+	if c.isV2Server(ctx) {
+		return c.sessionMessagesRawV2(ctx, sessionID, limit, cursor)
+	}
+
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, "", err
 	}
@@ -609,6 +650,10 @@ func (c *Client) SessionMessagesRaw(ctx context.Context, sessionID string, limit
 // returns the total message count. The bound keeps a pathological
 // session from making the metadata call unbounded.
 func (c *Client) SessionMessageCount(ctx context.Context, sessionID string) (int, error) {
+	if c.isV2Server(ctx) {
+		return c.sessionMessageCountV2(ctx, sessionID)
+	}
+
 	if err := validateSessionID(sessionID); err != nil {
 		return 0, err
 	}
@@ -676,6 +721,10 @@ func (c *Client) SessionContextCount(ctx context.Context, sessionID string) (int
 // always carries input > 0, so busy sessions report the last completed
 // step — the honest "as of last step" number.
 func (c *Client) SessionPromptTokens(ctx context.Context, sessionID string) int64 {
+	if c.isV2Server(ctx) {
+		return c.sessionPromptTokensV2(ctx, sessionID)
+	}
+
 	if validateSessionID(sessionID) != nil {
 		return 0
 	}
@@ -717,6 +766,9 @@ func (c *Client) SessionModelRef(ctx context.Context, sessionID string) (*sessio
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
+	if c.isV2Server(ctx) {
+		return c.sessionModelRefV2(ctx, sessionID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/session/"+sessionID, nil)
 	if err != nil {
 		return nil, err
@@ -747,6 +799,23 @@ func (c *Client) SessionModelRef(ctx context.Context, sessionID string) (*sessio
 // ModelInfo resolves one model's catalog entry (GET /config/providers):
 // its context-window limit and whether it accepts image input.
 func (c *Client) ModelInfo(ctx context.Context, providerID, modelID string) (*ModelInfo, error) {
+	if c.isV2Server(ctx) {
+		catalog, err := c.modelCatalogV2(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for p, models := range catalog {
+			if providerID != "" && p != providerID {
+				continue
+			}
+			if m, ok := models[modelID]; ok {
+				mi := m
+				return &mi, nil
+			}
+		}
+		return nil, fmt.Errorf("model %q not found in the workspace catalog (provider %q)", modelID, providerID)
+	}
+
 	result, err := c.fetchConfigProviders(ctx)
 	if err != nil {
 		return nil, err
@@ -768,6 +837,10 @@ func (c *Client) ModelInfo(ctx context.Context, providerID, modelID string) (*Mo
 // vision capability rides model discovery (#1598 ask 2) without N
 // per-model round-trips.
 func (c *Client) ModelCapabilities(ctx context.Context) (map[string]map[string]ModelInfo, error) {
+	if c.isV2Server(ctx) {
+		return c.modelCatalogV2(ctx)
+	}
+
 	result, err := c.fetchConfigProviders(ctx)
 	if err != nil {
 		return nil, err

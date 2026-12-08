@@ -268,12 +268,12 @@ func TestV2LifecycleIntegration(t *testing.T) {
 			require.Equal(t, "run the echo tool", m.Text)
 		case "assistant":
 			switch m.Finish {
-				case "tool-calls":
-					assistantTool++
-					require.NotNil(t, m.Tokens)
-					require.Equal(t, int64(42), m.Tokens.Input)
-				case "stop":
-					assistantText++
+			case "tool-calls":
+				assistantTool++
+				require.NotNil(t, m.Tokens)
+				require.Equal(t, int64(42), m.Tokens.Input)
+			case "stop":
+				assistantText++
 				require.Equal(t, int64(84), m.Tokens.Input)
 			}
 		case "idle":
@@ -334,4 +334,18 @@ func TestV2LifecycleIntegration(t *testing.T) {
 
 	require.NoError(t, c.SessionDeleteV2(ctx, info.ID))
 	require.NoError(t, c.SessionDeleteV2(ctx, info.ID), "re-delete must classify idempotent (#2176 rule)")
+
+	// --- the SEAM dispatch (LEG 4's strongest leg): the generation-
+	// pinned client drives the loopback seam surface itself — the full
+	// SessionSend flow (prompt + await + SendResult) through the
+	// dispatched V2 route set, against the real binary + mock turn. ---
+	seamC := NewClient(base, "test-password", nil, WithServerGeneration(true))
+	seamID, err := seamC.SessionCreate(ctx, "leg4-seam-dispatch")
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(seamID, "ses_"), "seam dispatch create id %q", seamID)
+	seamRes, err := seamC.SessionSend(ctx, seamID, "seam dispatch turn", "", nil)
+	require.NoError(t, err)
+	require.Equal(t, "MOCK-REPLY-TEXT", seamRes.Text, "the seam Send returns the turn's terminal text")
+	require.Equal(t, "mockmodel", seamRes.ModelID)
+	require.NoError(t, seamC.SessionDelete(ctx, seamID))
 }

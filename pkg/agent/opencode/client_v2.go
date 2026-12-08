@@ -299,6 +299,10 @@ type V2Message struct {
 	Finish  string            `json:"finish,omitempty"`
 	Cost    float64           `json:"cost,omitempty"`
 	Tokens  *V2Tokens         `json:"tokens,omitempty"`
+
+	// idle items carry the turn-end outcome ("succeeded" | "failed" |
+	// "interrupted"); compaction items carry their own type field.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // V2ModelInMessage is the model attribution on a V2 assistant message.
