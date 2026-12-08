@@ -79,13 +79,20 @@ func normalizeOpenSSHPrivateKey(plaintext string) (staged string, repaired bool)
 	for i, l := range lines {
 		lines[i] = strings.TrimSpace(l)
 	}
-	// #2240 r1 (the envelope rule's repair half): drop leading blank
-	// lines before the join — a PEM opened by a blank line is the
-	// C-OpenSSH-fatal, Go-tolerated shape (MARK_BEGIN must sit at
-	// offset 0), and the join would otherwise re-emit it. The parse
-	// gate below still governs what is staged.
-	for len(lines) > 0 && lines[0] == "" {
-		lines = lines[1:]
+	// #2240 r1/r2 (the envelope rule's repair half): truncate the
+	// pre-BEGIN region — everything before the first line starting
+	// "-----BEGIN " is prelude (blank lines, stray paste text), not
+	// key material. C OpenSSH requires MARK_BEGIN at offset 0 while
+	// x/crypto's pem.Decode SKIPS prelude, so the parse gate still
+	// governs what is staged and the verbatim fallback on repair
+	// failure keeps never-worse unbroken.
+	for i, l := range lines {
+		if strings.HasPrefix(l, "-----BEGIN ") {
+			if i > 0 {
+				lines = lines[i:]
+			}
+			break
+		}
 	}
 	repairedText := strings.Join(lines, "\n")
 	// #2240: the join reproduces the source's missing final newline

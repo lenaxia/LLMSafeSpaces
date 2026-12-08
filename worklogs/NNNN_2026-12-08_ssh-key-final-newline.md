@@ -5,6 +5,8 @@
 
 **R1 (review round 1, the AI reviewer's finding):** the same parser-asymmetry class has a second shape — a PEM opened by a LEADING BLANK LINE (`\n-----BEGIN…`). Every line trim-clean, final newline present, no CRLF — the fast path staged it verbatim while C OpenSSH (which requires MARK_BEGIN at offset 0) refused it with the same `error in libcrypto`. The reviewer probed this end-to-end on real keys through the real belt. Fixed with the ENVELOPE rule (BEGIN marker at offset 0 in `structurallyCleanPEMLines`) + a leading-blank strip in the repair join + born-red `TestSSHKey_LeadingBlankLineRepaired` / `TestSSHKey_StructuralCleanRequiresBeginAtOffsetZero`.
 
+**R2 (review round 2):** the envelope rule was half-complete — the fast path refused any non-BEGIN-at-0 prefix, but the repair stripped only BLANK lines, so a stray non-blank paste line before BEGIN staged intact (`repaired=true`, parse gate green because x/crypto's `pem.Decode` skips prelude) while C OpenSSH refused it. Probed by the reviewer on both parser sides. Fixed by generalizing the repair to TRUNCATE the pre-BEGIN region (everything before the first `-----BEGIN ` line — prelude is not key material; parse gate still governs; verbatim fallback keeps never-worse) + born-red `TestSSHKey_PreBeginJunkRepaired` / `TestSSHKey_PreBeginBlankAndJunkTogetherRepaired`.
+
 ---
 
 ## The defect (observed live)
@@ -19,7 +21,8 @@ The workspace's delivered `id_ed25519_github` was a **valid key missing only the
 
 1. **The suffix rule** (`structurallyCleanPEMLines`): the final newline after the END marker is part of the stock round-trip shape — its absence is structural uncleanliness, so the fast path refuses to pass it byte-identical.
 2. **The restore** (repair path): after the per-line trim join, append exactly one `\n` when missing. The parse gate still governs what is staged; a trailing newline is formatting, never key material — the belt's never-worse rule is unbroken.
-3. **The envelope rule** (R1): the BEGIN marker must sit at offset 0 — a leading blank line is structurally unclean, and the repair strips leading blank lines before the join.
+3. **The envelope rule** (R1): the BEGIN marker must sit at offset 0 — a leading blank line is structurally unclean.
+4. **The pre-BEGIN truncation** (R2): the repair drops the whole pre-BEGIN region — blank lines and stray paste debris alike — before the join. Prelude is not key material; the parse gate still governs; the verbatim fallback on repair failure keeps never-worse.
 
 Healthy keys (newline present, BEGIN at offset 0) remain staged byte-identical through the fast path — no gratuitous rewrite.
 

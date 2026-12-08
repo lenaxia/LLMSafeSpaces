@@ -344,3 +344,56 @@ func TestSSHKey_StructuralCleanRequiresBeginAtOffsetZero(t *testing.T) {
 	require.False(t, structurallyCleanPEMLines(leadBlankLine(clean)),
 		"a PEM opened by a blank line is not the stock round-trip shape")
 }
+
+// --- #2240 r2: non-blank pre-BEGIN junk (review round 2) ---------------
+//
+// The envelope rule's repair half, completed: a stray non-blank line
+// before the BEGIN marker (paste debris — the same corruption source
+// as #1793) is truncated, not preserved. Probed end-to-end through
+// the real belt pre-fix: the fast path refused the shape (envelope
+// rule), the repair stripped only blank lines, the parse gate PASSED
+// (x/crypto's pem.Decode skips prelude) and the junk staged intact
+// with repaired=true — while C OpenSSH refused it with the same
+// "error in libcrypto". The repair must truncate the whole pre-BEGIN
+// region.
+
+// PIN (#2240 r2, born-red): a key prefixed with a stray paste line
+// stages as the clean PEM — the pre-BEGIN junk is truncated, the
+// staged bytes parse, and nothing of the prelude survives.
+func TestSSHKey_PreBeginJunkRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: "ssh-ed25519 AAAA... a stray pasted line\n" + clean,
+	}})
+	require.NoError(t, err)
+
+	got := string(fs.contents[stagedKeyPath])
+	require.Equal(t, clean, got,
+		"the pre-BEGIN junk must be truncated; the staged bytes are the clean PEM")
+	_, err = ssh.ParsePrivateKey([]byte(got))
+	require.NoError(t, err, "the staged key must load")
+}
+
+// PIN (#2240 r2 — blank lead is the junk subset): the r1 lead-blank
+// case stays repaired under the generalized truncation (blank lines
+// are pre-BEGIN region too).
+func TestSSHKey_PreBeginBlankAndJunkTogetherRepaired(t *testing.T) {
+	clean := genTestKey(t)
+	m, fs := newFixture(t)
+
+	_, err := m.Materialize([]Secret{{
+		Type:      "ssh-key",
+		Name:      "github",
+		Metadata:  map[string]string{"key_type": "ed25519", "host": "github.com"},
+		Plaintext: "\n\nsome paste debris\n" + clean,
+	}})
+	require.NoError(t, err)
+
+	require.Equal(t, clean, string(fs.contents[stagedKeyPath]),
+		"blank lines and junk before BEGIN truncate together")
+}
