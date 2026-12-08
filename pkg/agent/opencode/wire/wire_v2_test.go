@@ -498,3 +498,191 @@ func TestIsPartLifecycleV2FamilySemantics(t *testing.T) {
 		}
 	}
 }
+
+// TestV2Parsers_PropsFeed pins the PAYLOAD-form decoders (the *Props
+// twins) — the turn-resume classifier's feed shape. The tracker hands
+// its onTurnEvent consumer (type, payload) — the sseEnvelope.payload()
+// normalization (V1 properties, 2.x data) — NOT the whole envelope, so
+// the classifier's parsers must decode the bare data payload. Unit
+// shapes first (every classification branch, including the drift
+// refusals), then the live fixtures replayed through the same feed
+// contract the production tracker drives.
+func TestV2Parsers_PropsFeed(t *testing.T) {
+	// --- ParseAssistantTurnEndV2Props: the turn terminal ---
+	// The severed-stream shape: step.ended, finish "unknown" (the
+	// roll-classified loss — the #1732 discriminator, same enum value
+	// V1's message finish used).
+	te, ok, err := ParseAssistantTurnEndV2Props(EventTypeV2StepEnded,
+		json.RawMessage(`{"sessionID":"ses_1","assistantMessageID":"msg_7","finish":"unknown"}`))
+	if err != nil || !ok {
+		t.Fatalf("step.ended props: ok=%v err=%v", ok, err)
+	}
+	if te.SessionID != "ses_1" || te.MessageID != "msg_7" || te.Finish != "unknown" || te.Failed {
+		t.Errorf("interrupted turn-end decode: %+v", te)
+	}
+	// Clean ends never classify as interrupted (the enum's other legs).
+	te, ok, err = ParseAssistantTurnEndV2Props(EventTypeV2StepEnded,
+		json.RawMessage(`{"sessionID":"ses_1","assistantMessageID":"msg_7","finish":"stop"}`))
+	if err != nil || !ok || te.Finish != "stop" {
+		t.Fatalf("clean step.ended props: ok=%v err=%v te=%+v", ok, err, te)
+	}
+	// The error-typed terminal: step.failed carries Failed + the error
+	// identity (the user-abort burst's companion — never a silent cut).
+	te, ok, err = ParseAssistantTurnEndV2Props(EventTypeV2StepFailed,
+		json.RawMessage(`{"sessionID":"ses_1","assistantMessageID":"msg_7","finish":"error","error":{"type":"aborted","message":"User aborted"}}`))
+	if err != nil || !ok || !te.Failed || te.ErrorType != "aborted" || te.ErrorMsg != "User aborted" {
+		t.Fatalf("step.failed props: ok=%v err=%v te=%+v", ok, err, te)
+	}
+	// Non-terminal types: ok=false, no error claimed.
+	if _, ok, err := ParseAssistantTurnEndV2Props(EventTypeV2StepStarted, json.RawMessage(`{}`)); ok || err != nil {
+		t.Errorf("step.started must not claim: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := ParseAssistantTurnEndV2Props("message.updated", json.RawMessage(`{}`)); ok || err != nil {
+		t.Errorf("a V1 type must not claim the V2 parser: ok=%v err=%v", ok, err)
+	}
+	// Drift refusals: undecodable payload, empty payload, missing
+	// sessionID — all LOUD (a failed read must not read as a clean end).
+	if _, _, err := ParseAssistantTurnEndV2Props(EventTypeV2StepEnded, json.RawMessage(`{nope`)); err == nil {
+		t.Errorf("undecodable payload must err")
+	}
+	if _, _, err := ParseAssistantTurnEndV2Props(EventTypeV2StepEnded, nil); err == nil {
+		t.Errorf("empty payload must err")
+	}
+	if _, _, err := ParseAssistantTurnEndV2Props(EventTypeV2StepEnded, json.RawMessage(`{"finish":"unknown"}`)); err == nil {
+		t.Errorf("payload without sessionID must err")
+	}
+
+	// --- ParseExecutionV2Props: the turn lifecycle ---
+	ex, ok, err := ParseExecutionV2Props(EventTypeV2ExecutionInterrupted,
+		json.RawMessage(`{"sessionID":"ses_3","reason":"user"}`))
+	if err != nil || !ok || ex.Outcome != "interrupted" || ex.Reason != "user" {
+		t.Fatalf("execution.interrupted props: ok=%v err=%v ex=%+v", ok, err, ex)
+	}
+	ex, ok, err = ParseExecutionV2Props(EventTypeV2ExecutionFailed, json.RawMessage(`{"sessionID":"ses_3"}`))
+	if err != nil || !ok || ex.Outcome != "failed" {
+		t.Fatalf("execution.failed props: ok=%v err=%v ex=%+v", ok, err, ex)
+	}
+	// started/succeeded decode (the classifier ignores them, the
+	// parser still owns their shapes).
+	for ty, want := range map[string]string{
+		EventTypeV2ExecutionStarted:   "started",
+		EventTypeV2ExecutionSucceeded: "succeeded",
+	} {
+		ex, ok, err = ParseExecutionV2Props(ty, json.RawMessage(`{"sessionID":"ses_3"}`))
+		if err != nil || !ok || ex.Outcome != want {
+			t.Fatalf("%s props: ok=%v err=%v ex=%+v", ty, ok, err, ex)
+		}
+	}
+	if _, ok, err := ParseExecutionV2Props("session.error", json.RawMessage(`{}`)); ok || err != nil {
+		t.Errorf("a V1 type must not claim the V2 parser: ok=%v err=%v", ok, err)
+	}
+	if _, _, err := ParseExecutionV2Props(EventTypeV2ExecutionInterrupted, json.RawMessage(`{nope`)); err == nil {
+		t.Errorf("undecodable execution payload must err")
+	}
+	if _, _, err := ParseExecutionV2Props(EventTypeV2ExecutionInterrupted, json.RawMessage(`{}`)); err == nil {
+		t.Errorf("execution payload without sessionID must err")
+	}
+
+	// --- ParseInboxUserPromptV2Props: the user-takeover clock ---
+	in, ok, err := ParseInboxUserPromptV2Props(EventTypeV2InboxEnqueued,
+		json.RawMessage(`{"sessionID":"ses_1","inboxID":"msg_9","item":{"type":"user","payload":{"text":"hi"}}}`))
+	if err != nil || !ok || in.SessionID != "ses_1" || in.InboxID != "msg_9" || in.Kind != "enqueued" {
+		t.Fatalf("user inbox.enqueued props: ok=%v err=%v in=%+v", ok, err, in)
+	}
+	// A compaction inbox item never counts (V1's summarize never
+	// stamped the user clock either).
+	if _, ok, err := ParseInboxUserPromptV2Props(EventTypeV2InboxEnqueued,
+		json.RawMessage(`{"sessionID":"ses_1","inboxID":"msg_c","item":{"type":"compaction"}}`)); ok || err != nil {
+		t.Errorf("compaction item must not claim: ok=%v err=%v", ok, err)
+	}
+	// delivered carries no item shape (the spike fixtures) — it cannot
+	// classify user vs compaction, so it never claims.
+	if _, ok, err := ParseInboxUserPromptV2Props(EventTypeV2InboxDelivered,
+		json.RawMessage(`{"sessionID":"ses_1","inboxID":"msg_9"}`)); ok || err != nil {
+		t.Errorf("delivered must not claim (no item shape): ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := ParseInboxUserPromptV2Props("message.updated", json.RawMessage(`{}`)); ok || err != nil {
+		t.Errorf("a V1 type must not claim the V2 parser: ok=%v err=%v", ok, err)
+	}
+	if _, _, err := ParseInboxUserPromptV2Props(EventTypeV2InboxEnqueued, json.RawMessage(`{nope`)); err == nil {
+		t.Errorf("undecodable inbox payload must err")
+	}
+	if _, _, err := ParseInboxUserPromptV2Props(EventTypeV2InboxEnqueued, json.RawMessage(`{}`)); err == nil {
+		t.Errorf("inbox payload without sessionID must err")
+	}
+}
+
+// TestV2Parsers_PropsFeed_FixtureReplay drives the LIVE captures
+// through the tracker's exact feed contract — envelope decoded once,
+// (type, data payload) handed to the Props parsers — and asserts the
+// classifications the turn-resume classifier derives: the happy turn
+// admits one user prompt and ends clean (no interrupted turn-end, a
+// succeeded execution); the asks fixture's interrupt leg classifies
+// step.failed + execution.interrupted (the abort markers) and its
+// user prompts stamp the takeover clock.
+func TestV2Parsers_PropsFeed_FixtureReplay(t *testing.T) {
+	type verdict struct {
+		userPrompts   int
+		interrupted   int
+		stepFailed    int
+		execAborts    int // interrupted | failed
+		execSucceeded int
+	}
+	run := func(fixture string) verdict {
+		t.Helper()
+		var v verdict
+		for _, env := range v2FixtureLines(t, fixture) {
+			props := env.Data
+			if te, ok, err := ParseAssistantTurnEndV2Props(env.Type, props); ok {
+				if err != nil {
+					t.Fatalf("%s: turn-terminal drift: %v", fixture, err)
+				}
+				if te.Failed {
+					v.stepFailed++
+				} else if te.Finish == "unknown" {
+					v.interrupted++
+				}
+			}
+			if ex, ok, err := ParseExecutionV2Props(env.Type, props); ok {
+				if err != nil {
+					t.Fatalf("%s: execution drift: %v", fixture, err)
+				}
+				switch ex.Outcome {
+				case "interrupted", "failed":
+					v.execAborts++
+				case "succeeded":
+					v.execSucceeded++
+				}
+			}
+			if in, ok, err := ParseInboxUserPromptV2Props(env.Type, props); ok {
+				if err != nil {
+					t.Fatalf("%s: inbox drift: %v", fixture, err)
+				}
+				if in.SessionID != "" {
+					v.userPrompts++
+				}
+			}
+		}
+		return v
+	}
+
+	happy := run("../testdata/sse_events_2_4_5_live.jsonl")
+	if happy.userPrompts != 1 || happy.interrupted != 0 || happy.stepFailed != 0 ||
+		happy.execAborts != 0 || happy.execSucceeded != 1 {
+		t.Errorf("happy-turn replay: %+v, want {userPrompts:1 interrupted:0 stepFailed:0 execAborts:0 execSucceeded:1}", happy)
+	}
+
+	asks := run("../testdata/sse_events_2_4_5_asks_live.jsonl")
+	// Three sessions' prompts (ASKPERM ses_0001, ASKFORM ses_0002, the
+	// interrupt session ses_0003) and the interrupt leg's abort pair.
+	if asks.userPrompts != 3 || asks.interrupted != 0 || asks.stepFailed != 1 ||
+		asks.execAborts != 1 || asks.execSucceeded != 2 {
+		t.Errorf("asks+interrupt replay: %+v, want {userPrompts:3 interrupted:0 stepFailed:1 execAborts:1 execSucceeded:2}", asks)
+	}
+	// The wire's honest asymmetry, pinned: an interrupted turn never
+	// produces a finish-unknown step.ended on 2.x — the explicit
+	// interrupt is step.failed + execution.interrupted. The
+	// finish-unknown leg (the severed stream) has no fixture: it is
+	// the openapi's enum value V1 wire-proved, asserted at the unit
+	// level above.
+}

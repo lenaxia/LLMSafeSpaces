@@ -495,6 +495,128 @@ type PermissionAskV2 struct {
 	Resources []string
 }
 
+// --- The 2.x PAYLOAD-form parsers (the turn-resume classifier's feed) ---
+//
+// The tracker hands its onTurnEvent consumer the frame's PAYLOAD — the
+// sseEnvelope.payload() normalization (V1 `properties`, 2.x `data`), not
+// the whole envelope. The envelope decoders above serve full-frame
+// callers (the tracker's own usage arms, the ABI translator); these
+// Props twins serve the payload feed. Same taxonomy, same decoded
+// structs, no envelope. The turn-resume port (#2238 consumer 3/4) is
+// the first consumer; the shapes are pinned by the same fixtures.
+
+// ParseAssistantTurnEndV2Props decodes the payload of a
+// session.step.ended / session.step.failed event. ok=false for every
+// other event type. err is non-nil when the event type matches but the
+// payload fails to decode — wire drift, must surface (same contract as
+// every decoder here).
+func ParseAssistantTurnEndV2Props(eventType string, props json.RawMessage) (AssistantTurnEndV2, bool, error) {
+	if eventType != EventTypeV2StepEnded && eventType != EventTypeV2StepFailed {
+		return AssistantTurnEndV2{}, false, nil
+	}
+	if len(props) == 0 {
+		return AssistantTurnEndV2{}, false, fmt.Errorf("%s payload empty", eventType)
+	}
+	var p struct {
+		SessionID          string `json:"sessionID"`
+		AssistantMessageID string `json:"assistantMessageID"`
+		Finish             string `json:"finish"`
+		Error              *struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(props, &p); err != nil {
+		return AssistantTurnEndV2{}, false, fmt.Errorf("%s payload undecodable: %w", eventType, err)
+	}
+	if p.SessionID == "" {
+		return AssistantTurnEndV2{}, false, fmt.Errorf("%s payload lacks sessionID", eventType)
+	}
+	te := AssistantTurnEndV2{
+		SessionID: p.SessionID,
+		MessageID: p.AssistantMessageID,
+		Finish:    p.Finish,
+		Failed:    eventType == EventTypeV2StepFailed,
+	}
+	if p.Error != nil {
+		te.ErrorType = p.Error.Type
+		te.ErrorMsg = p.Error.Message
+	}
+	return te, true, nil
+}
+
+// ParseExecutionV2Props decodes the payload of a
+// session.execution.{started,succeeded,failed,interrupted} event.
+// ok=false for every other event type; err non-nil on payload drift.
+func ParseExecutionV2Props(eventType string, props json.RawMessage) (ExecutionV2, bool, error) {
+	var outcome string
+	switch eventType {
+	case EventTypeV2ExecutionStarted:
+		outcome = "started"
+	case EventTypeV2ExecutionSucceeded:
+		outcome = "succeeded"
+	case EventTypeV2ExecutionFailed:
+		outcome = "failed"
+	case EventTypeV2ExecutionInterrupted:
+		outcome = "interrupted"
+	default:
+		return ExecutionV2{}, false, nil
+	}
+	if len(props) == 0 {
+		return ExecutionV2{}, false, fmt.Errorf("%s payload empty", eventType)
+	}
+	var p struct {
+		SessionID string `json:"sessionID"`
+		Reason    string `json:"reason"`
+	}
+	if err := json.Unmarshal(props, &p); err != nil {
+		return ExecutionV2{}, false, fmt.Errorf("%s payload undecodable: %w", eventType, err)
+	}
+	if p.SessionID == "" {
+		return ExecutionV2{}, false, fmt.Errorf("%s payload lacks sessionID", eventType)
+	}
+	return ExecutionV2{SessionID: p.SessionID, Outcome: outcome, Reason: p.Reason}, true, nil
+}
+
+// ParseInboxUserPromptV2Props decodes the payload of a
+// session.inbox.enqueued event whose inbox item is a USER prompt —
+// the user-takeover clock's 2.x definition (V1's user-sent
+// message.updated leg maps onto the inbox admission; the turn-resume
+// supervisor stamps the clock here). Only ENQUEUED classifies: the
+// enqueued frame carries the full item {type, payload, delivery}
+// (spike fixtures) while delivered carries only ids — and the
+// admission IS the user action. Compaction inbox items (type
+// "compaction") do NOT classify: V1's summarize never stamped the
+// clock either — compact and resume stay orthogonal. ok=false for
+// every other shape.
+func ParseInboxUserPromptV2Props(eventType string, props json.RawMessage) (InboxV2, bool, error) {
+	if eventType != EventTypeV2InboxEnqueued {
+		return InboxV2{}, false, nil
+	}
+	if len(props) == 0 {
+		return InboxV2{}, false, fmt.Errorf("%s payload empty", eventType)
+	}
+	var p struct {
+		SessionID string `json:"sessionID"`
+		InboxID   string `json:"inboxID"`
+		Item      *struct {
+			Type string `json:"type"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(props, &p); err != nil {
+		return InboxV2{}, false, fmt.Errorf("%s payload undecodable: %w", eventType, err)
+	}
+	if p.SessionID == "" {
+		return InboxV2{}, false, fmt.Errorf("%s payload lacks sessionID", eventType)
+	}
+	if p.Item == nil || p.Item.Type != "user" {
+		// A compaction admission (or an item-less wire drift) — not a
+		// user prompt; the caller's clock stays unstamped.
+		return InboxV2{}, false, nil
+	}
+	return InboxV2{SessionID: p.SessionID, InboxID: p.InboxID, Kind: "enqueued"}, true, nil
+}
+
 // ParsePermissionAskV2 decodes a permission.asked event.
 func ParsePermissionAskV2(eventType string, raw []byte) (PermissionAskV2, bool, error) {
 	if eventType != EventTypeV2PermissionAsked {

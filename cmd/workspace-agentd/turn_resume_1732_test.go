@@ -34,13 +34,17 @@ import (
 type fakeResumePrompter struct {
 	mu     sync.Mutex
 	promts []string // session IDs prompted, in order
-	err    error
+	// resumeIDs mirrors promts: the idempotency id each fire carried
+	// ("" on the V1 arm's fires — V1 ignores the id).
+	resumeIDs []string
+	err       error
 }
 
-func (f *fakeResumePrompter) ResumeTurn(_ context.Context, sessionID, _ string) error {
+func (f *fakeResumePrompter) ResumeTurn(_ context.Context, sessionID, resumeID, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.promts = append(f.promts, sessionID)
+	f.resumeIDs = append(f.resumeIDs, resumeID)
 	return f.err
 }
 

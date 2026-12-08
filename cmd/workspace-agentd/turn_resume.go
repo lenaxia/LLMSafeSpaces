@@ -22,9 +22,34 @@ package main
 // (bounded per-session budget + cooldown), never for user aborts, and
 // never when the user has already re-engaged (a user message newer than
 // the interrupted turn means the human took over).
+//
+// Dual-stack (the 2.4.5 port, #2238 consumer 3/4): the 2.x taxonomy
+// carries the same asymmetry in first-class shapes — the turn terminal
+// is session.step.ended with a finish value from the SAME enum as V1's
+// message finish ("unknown" = the severed stream; "stop"/"length"/
+// "tool-calls"/"content-filter" are clean ends), the user-abort marker
+// is session.execution.interrupted {reason:"user"} plus a step.failed
+// error terminal (the openapi-2.4.5 finish enum carries "error" for
+// that leg — never "unknown"), and the user-takeover clock stamps on
+// session.inbox.enqueued of a "user" item (V1's user-sent
+// message.updated twin; a RESUME's own admission stamps it too, exactly
+// as V1's own re-prompt did). The V1 and V2 taxonomies are disjoint
+// (LEG 3, pinned by the taxonomy-disjointness gate), so both arms run
+// on every frame and exactly one can ever match. The re-prompt itself
+// is generation-dispatched at the prompter (OpenCodeClient.ResumeTurn):
+// V1 POST /session/:id/message (admit-and-schedule, byte-identical to
+// the pre-port wire), 2.x POST /api/session/:id/prompt with delivery
+// "queue" (the queue-at-boundary replacement) and an IDEMPOTENT
+// msg_-prefixed inbox id derived from the interrupted turn's assistant
+// message — a re-drive (SSE replay after reconnect, a supervisor
+// restart re-observing the same turn-end) re-POSTs the same id and the
+// 2.x inbox dedupes server-side: one resume per interrupted turn,
+// durable, exactly the V1 budget's semantics with a wire-native
+// guarantee underneath.
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +63,27 @@ import (
 // auditable in the transcript (the owner's amendment: infra-loss must
 // never masquerade as silent user action).
 const TurnResumeText = "[auto-resume] The previous turn was interrupted by a platform infrastructure event (not a user action). Please continue from where the response left off."
+
+// v2ResumePromptIDPrefix builds the 2.x resume prompt's idempotency id
+// from the interrupted turn's assistant message id: the inbox requires
+// the msg_ prefix (spike §8), so the resume id is "msg_resume_" + the
+// message id with its own msg_ prefix trimmed (msg_0002 →
+// msg_resume_0002). A message id that does not carry the prefix is
+// kept verbatim after the resume prefix. Deterministic by INPUT — the
+// same interrupted turn always derives the same id, on any supervisor
+// instance, across any restart (the re-drive dedup's source).
+const v2ResumePromptIDPrefix = "msg_resume_"
+
+// v2ResumePromptID derives the resume prompt's inbox id from the
+// interrupted turn's assistant message id ("" for "" — no message
+// identity, no idempotency: the 2.x arm then omits the id and the
+// server assigns one; the supervisor's own budget still bounds fires).
+func v2ResumePromptID(messageID string) string {
+	if messageID == "" {
+		return ""
+	}
+	return v2ResumePromptIDPrefix + strings.TrimPrefix(messageID, "msg_")
+}
 
 // Turn-resume bounds. The budget shape (per-session hourly cap + hard
 // cooldown) guarantees a persistently-broken provider path can never
@@ -57,9 +103,13 @@ const (
 )
 
 // turnResumePrompter is the action seam (OpenCodeClient satisfies it;
-// tests fake it).
+// tests fake it). resumeID is the 2.x idempotency key derived from the
+// interrupted turn's assistant message (v2ResumePromptID): the V1 arm
+// ignores it (V1's message POST has no id field — the wire stays
+// byte-identical), the 2.x arm passes it as the prompt's inbox id so a
+// re-drive of the SAME interrupted turn dedupes server-side.
 type turnResumePrompter interface {
-	ResumeTurn(ctx context.Context, sessionID, text string) error
+	ResumeTurn(ctx context.Context, sessionID, resumeID, text string) error
 }
 
 // turnResumeSupervisor classifies turn ends off the tracker's raw event
@@ -89,6 +139,11 @@ type turnResumeSession struct {
 	lastUserMessageAt time.Time
 	// lastInterruptedAt is the last finish-unknown completion seen.
 	lastInterruptedAt time.Time
+	// lastInterruptedMsgID is the 2.x interrupted turn's assistant
+	// message id — the resume prompt's idempotency key source (empty on
+	// the V1 arm, which has no message identity on the turn-end event
+	// and no inbox id to pass anyway).
+	lastInterruptedMsgID string
 	// lastResumeAt stamps fired resumes; resumes[] is the rolling-hour
 	// budget ledger.
 	lastResumeAt time.Time
@@ -149,10 +204,7 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 	// The abort marker: any session.error recency kills resume
 	// eligibility for the session's interrupted turns.
 	if se, ok := wire.ParseSessionError(eventType, props); ok {
-		s.mu.Lock()
-		st := s.stateFor(se.SessionID)
-		st.lastErrorAt = s.now()
-		s.mu.Unlock()
+		s.markError(se.SessionID)
 		return
 	}
 
@@ -162,6 +214,101 @@ func (s *turnResumeSupervisor) Observe(eventType string, props []byte) {
 	if sid, ok := wire.ParseMessageLevelProgress(eventType, props); ok {
 		s.markUserMessage(sid)
 	}
+
+	// ---- The 2.x arms (the 2.4.5 port, #2238 consumer 3/4). The V1
+	// and V2 taxonomies are DISJOINT (LEG 3, pinned by the
+	// taxonomy-disjointness gate): a frame can never match a V1 arm
+	// above and a V2 arm below, so both run on every frame and exactly
+	// one can ever fire — no generation dispatch needed here, the same
+	// generation-neutrality the tracker's own event arms use. ----
+
+	// The 2.x turn terminal: session.step.ended (finish "unknown" = the
+	// severed stream — the roll-classified loss, the SAME enum value
+	// V1's message finish used) or session.step.failed (an error-typed
+	// terminal: the user-abort burst's companion — never a silent cut;
+	// it feeds the error clock, never a resume). err checks FIRST (the
+	// parsers' drift contract: a matching type that fails to decode
+	// returns ok=false WITH err — the tracker's own usage-arm shape).
+	te, ok, err := wire.ParseAssistantTurnEndV2Props(eventType, props)
+	if err != nil {
+		// A turn-terminal frame that claims the type but fails to
+		// decode is wire drift: LOUD, and never a classification
+		// (a failed read must not read as a clean end — the #1310
+		// rule).
+		log.Warn("turn auto-resume: 2.x turn terminal undecodable — wire drift?",
+			zap.String("eventType", eventType), zap.Error(err))
+		return
+	}
+	if ok {
+		if te.Failed {
+			s.markError(te.SessionID)
+			return
+		}
+		if te.Finish != wire.TurnFinishUnknown {
+			return
+		}
+		s.mu.Lock()
+		st := s.stateFor(te.SessionID)
+		st.lastInterruptedAt = s.now()
+		st.lastInterruptedMsgID = te.MessageID
+		now := s.now()
+		eligible := s.eligibleLocked(st, now)
+		s.mu.Unlock()
+		if eligible {
+			s.resume(te.SessionID)
+		}
+		return
+	}
+
+	// The 2.x abort/error markers: session.execution.interrupted (the
+	// FIRST-CLASS user abort — reason "user"; V1 needed the
+	// MessageAbortedError heuristic for this) and session.execution.failed
+	// (the explicit turn failure). Both stamp the error clock — the
+	// #1732 amendment's hard rule, 2.x-first-class: user abort and
+	// explicit failure never auto-resume. started/succeeded never stamp
+	// (a clean turn is not an abort; the interrupted FINISH is the only
+	// loss signal).
+	ex, ok, err := wire.ParseExecutionV2Props(eventType, props)
+	if err != nil {
+		log.Warn("turn auto-resume: 2.x execution event undecodable — wire drift?",
+			zap.String("eventType", eventType), zap.Error(err))
+		return
+	}
+	if ok {
+		switch ex.Outcome {
+		case "interrupted", "failed":
+			s.markError(ex.SessionID)
+		}
+		return
+	}
+
+	// The 2.x user-takeover clock: a USER prompt's inbox admission
+	// (session.inbox.enqueued with item.type "user" — the user-sent
+	// message.updated twin; the compaction inbox item never counts,
+	// V1's summarize never stamped this clock either). The supervisor's
+	// own resume admission stamps it too — exactly as V1's own
+	// re-prompt did (the budget's built-in single-flight shape).
+	in, inOK, err := wire.ParseInboxUserPromptV2Props(eventType, props)
+	if err != nil {
+		log.Warn("turn auto-resume: 2.x inbox admission undecodable — wire drift?",
+			zap.String("eventType", eventType), zap.Error(err))
+		return
+	}
+	if inOK {
+		s.markUserMessage(in.SessionID)
+	}
+}
+
+// markError stamps the session's error clock (the abort-marker leg:
+// V1 session.error, 2.x execution.interrupted/failed + step.failed).
+func (s *turnResumeSupervisor) markError(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	st := s.stateFor(sessionID)
+	st.lastErrorAt = s.now()
+	s.mu.Unlock()
 }
 
 // markUserMessage stamps the session's user-message clock.
@@ -206,7 +353,9 @@ func (s *turnResumeSupervisor) eligibleLocked(st *turnResumeSession, now time.Ti
 // the prompter (OpenCodeClient.ResumeTurn — admit-and-schedule). The
 // ledger is stamped ONLY on a successful prompt, so a wedged harness
 // (prompt refused) stays eligible and the next interrupted turn retries
-// within the same bounds.
+// within the same bounds. The 2.x arm carries the resume's idempotency
+// id (resumeIDFor): the inbox dedupes a re-drive of the SAME
+// interrupted turn server-side, underneath the in-memory budget.
 //
 // #2045 R4: a timeout-class failure additionally feeds the admission
 // canary (strike ring), and the SECOND such failure inside
@@ -218,7 +367,7 @@ func (s *turnResumeSupervisor) eligibleLocked(st *turnResumeSession, now time.Ti
 func (s *turnResumeSupervisor) resume(sessionID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.prompt.ResumeTurn(ctx, sessionID, TurnResumeText); err != nil {
+	if err := s.prompt.ResumeTurn(ctx, sessionID, s.resumeIDFor(sessionID), TurnResumeText); err != nil {
 		if classified := classifyAdmission(sessionID, err); classified != nil {
 			s.watch.record(classified)
 			if s.noteAdmissionFailure(sessionID, s.now()) {
@@ -275,4 +424,19 @@ func (s *turnResumeSupervisor) stateFor(sessionID string) *turnResumeSession {
 		s.state[sessionID] = st
 	}
 	return st
+}
+
+// resumeIDFor derives the 2.x idempotency key for the session's most
+// recent interrupted turn ("" when the interrupted turn carried no
+// assistant message identity — the 2.x arm then omits the id and the
+// server assigns one; the supervisor's in-memory budget still bounds
+// fires).
+func (s *turnResumeSupervisor) resumeIDFor(sessionID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.state[sessionID]
+	if st == nil || st.lastInterruptedMsgID == "" {
+		return ""
+	}
+	return v2ResumePromptID(st.lastInterruptedMsgID)
 }

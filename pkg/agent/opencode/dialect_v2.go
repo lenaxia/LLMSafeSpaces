@@ -54,6 +54,8 @@ func (d *DialectV2) SessionGetPath(sessionID string) string { return "/api/sessi
 func (d *DialectV2) SessionActivePath() string              { return "/api/session/active" }
 func (d *DialectV2) EventStreamPath() string                { return "/api/event" }
 func (d *DialectV2) InfoPath() string                       { return "/api/info" }
+func (d *DialectV2) ProviderListPath() string               { return "/api/provider" }
+func (d *DialectV2) ModelCatalogPath() string               { return "/api/model" }
 
 // --- Input request route paths (2.x: forms replace questions) ---
 
