@@ -14,18 +14,17 @@ import (
 )
 
 // compact_pi_boundary_test.go — the boundary watcher's unit pins
-// (compact_pi_boundary.go): the four edge cases the busy branch's
+// (compact_pi_boundary.go): the edge cases the busy branch's
 // "scheduled" promise rests on, scripted straight against the waiter's
-// two-func surface (status/fire) — the real seam binding is pinned
-// end-to-end by compact_pi_e2e_test.go's fixture tests. Fast cadence
-// (poll/timeout overrides) keeps every pin deterministic; the
-// production constants are the package defaults the zero values fall
-// back to.
+// three-func surface (snapshot status / fresh probe / fire) — the real
+// seam binding is pinned end-to-end by compact_pi_e2e_test.go's
+// fixture tests. Fast cadence (poll/timeout overrides) keeps every pin
+// deterministic; the production constants are the package defaults the
+// zero values fall back to.
 
 // scriptedStatus feeds the waiter a fixed SEQUENCE of reads — one map
-// popped per call — so the pins drive observation and confirmation
-// reads precisely: the confirm read is the pop AFTER the idle
-// observation, which is what the re-prompt edge case exercises.
+// popped per call — so the pins drive the snapshot channel's
+// observation reads precisely.
 type scriptedStatus struct {
 	mu     sync.Mutex
 	reads  []map[string]string
@@ -63,51 +62,61 @@ func (s *staticStatus) read(_ context.Context) (map[string]string, error) {
 	return s.m, s.err
 }
 
+func (s *staticStatus) set(m map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m = m
+}
+
 // TestPiBoundaryWaiter_FiresAtObservedIdle is the born-red core: busy,
-// busy, idle (observed), idle (confirmed) → exactly ONE fire, logged,
-// and the wait ENDS (no further polls).
+// busy, idle (observed) → the fresh probe agrees (idle) → exactly ONE
+// fire, logged, and the wait ENDS (no further polls).
 func TestPiBoundaryWaiter_FiresAtObservedIdle(t *testing.T) {
 	st := &scriptedStatus{reads: []map[string]string{
 		{"s1": "busy"},
 		{"s1": "busy"},
 		{"s1": "idle"},
-		{"s1": "idle"},
 	}}
+	fresh := &staticStatus{m: map[string]string{"s1": "idle"}}
 	var fired int
 	w := piBoundaryWatcher{
 		status:  st.read,
+		fresh:   fresh.read,
 		fire:    func(context.Context) error { fired++; return nil },
 		poll:    5 * time.Millisecond,
 		timeout: 2 * time.Second,
 	}
 	w.wait(context.Background(), "s1")
-	require.Equal(t, 1, fired, "the compact fires exactly once at the re-confirmed idle transition")
-	// The wait ended: no further status reads past the confirm pair.
+	require.Equal(t, 1, fired, "the compact fires exactly once at the fresh-confirmed idle transition")
+	// The wait ended: no further snapshot reads past the fire.
 	st.mu.Lock()
 	calls := st.calls
 	st.mu.Unlock()
-	require.Equal(t, 4, calls, "the waiter stops polling after the fire")
+	require.Equal(t, 3, calls, "the waiter stops polling after the fire")
 }
 
 // TestPiBoundaryWaiter_RePromptBeforeFire pins the re-prompt edge: the
-// session went idle (observation) but a NEW prompt landed before the
-// compact fired (the confirm read says busy) — the waiter must NOT
-// fire; it keeps watching, and a later idle observation (re-confirmed)
-// fires exactly once, only AFTER the busy confirmation was read (the
-// fire's read-count is the direct semantic: firing at the first idle
-// observation — the mutation — reads 2, not 6).
+// session went idle (snapshot observation) but a NEW prompt landed
+// before the compact fired — the FRESH probe says busy (the live
+// authority already saw the turn start) — the waiter must NOT fire; it
+// keeps watching, and a later idle observation (fresh-confirmed) fires
+// exactly once, only AFTER the busy probe was read (the fire's
+// read-count is the direct semantic: firing at the first observation —
+// the mutation — reads 2, not 3).
 func TestPiBoundaryWaiter_RePromptBeforeFire(t *testing.T) {
 	st := &scriptedStatus{reads: []map[string]string{
 		{"s1": "busy"},
 		{"s1": "idle"}, // observation
-		{"s1": "busy"}, // confirm: a new prompt landed — NO fire
-		{"s1": "busy"}, // still running
 		{"s1": "idle"}, // second observation
-		{"s1": "idle"}, // confirm holds
+	}}
+	fresh := &scriptedStatus{reads: []map[string]string{
+		{"s1": "busy"}, // a new prompt landed — NO fire
+		{"s1": "idle"}, // the later transition holds
 	}}
 	var fired, firedAtCalls int
 	w := piBoundaryWatcher{
 		status: st.read,
+		fresh:  fresh.read,
 		fire: func(context.Context) error {
 			fired++
 			st.mu.Lock()
@@ -119,12 +128,50 @@ func TestPiBoundaryWaiter_RePromptBeforeFire(t *testing.T) {
 		timeout: 2 * time.Second,
 	}
 	w.wait(context.Background(), "s1")
-	require.Equal(t, 1, fired, "the pre-fire busy confirmation defers the fire — the new turn is never aborted")
-	require.Equal(t, 6, firedAtCalls, "the fire happened only after the busy confirm was read and a re-confirmed idle followed — never at the first idle observation")
-	st.mu.Lock()
-	calls := st.calls
-	st.mu.Unlock()
-	require.Equal(t, 6, calls, "the watch resumed after the busy confirmation and ended at the re-confirmed idle")
+	require.Equal(t, 1, fired, "the pre-fire fresh busy probe defers the fire — the new turn is never aborted")
+	require.Equal(t, 3, firedAtCalls, "the fire happened only after the busy probe vetoed once and a fresh-confirmed idle followed — never at the first observation")
+}
+
+// TestPiBoundaryWaiter_FreshProbeVetoesStaleSnapshotIdle is the r1
+// review's pinned scenario (finding pi-boundary-stale-snapshot-fire):
+// the SNAPSHOT channel says idle (it lags — the readiness loop's ~5s
+// cache has not yet folded the new turn), while the FRESH authority
+// says busy. A confirm sourced from the same stale snapshot would
+// green-light an abort of the just-started turn; the fire gate's
+// fresh probe must veto it — no fire, ever, while the live authority
+// says the session runs.
+func TestPiBoundaryWaiter_FreshProbeVetoesStaleSnapshotIdle(t *testing.T) {
+	stale := &staticStatus{m: map[string]string{"s1": "idle"}}
+	fresh := &staticStatus{m: map[string]string{"s1": "busy"}}
+	var fired int
+	w := piBoundaryWatcher{
+		status:  stale.read,
+		fresh:   fresh.read,
+		fire:    func(context.Context) error { fired++; return nil },
+		poll:    5 * time.Millisecond,
+		timeout: 60 * time.Millisecond,
+	}
+	w.wait(context.Background(), "s1")
+	require.Zero(t, fired, "the fresh probe vetoes the fire — a stale snapshot's idle is not evidence enough to abort a just-started turn")
+}
+
+// TestPiBoundaryWaiter_FreshProbeFailureHoldsTheFire pins the
+// fail-closed posture: a FAILED fresh probe is no evidence at all —
+// the fire is held (the queue stays armed, the timeout still bounds
+// the watch), never released on the stale snapshot's say-so alone.
+func TestPiBoundaryWaiter_FreshProbeFailureHoldsTheFire(t *testing.T) {
+	stale := &staticStatus{m: map[string]string{"s1": "idle"}}
+	fresh := &staticStatus{m: map[string]string{"s1": "idle"}, err: errors.New("control socket unreachable")}
+	var fired int
+	w := piBoundaryWatcher{
+		status:  stale.read,
+		fresh:   fresh.read,
+		fire:    func(context.Context) error { fired++; return nil },
+		poll:    5 * time.Millisecond,
+		timeout: 60 * time.Millisecond,
+	}
+	w.wait(context.Background(), "s1")
+	require.Zero(t, fired, "a failed fresh probe holds the fire — no fresh evidence, no fire")
 }
 
 // TestPiBoundaryWaiter_DeletedWhileWaiting pins the deletion edge: the
@@ -138,9 +185,11 @@ func TestPiBoundaryWaiter_DeletedWhileWaiting(t *testing.T) {
 		{"s1": "busy"},
 		{}, // the session left the map
 	}}
+	fresh := &staticStatus{m: map[string]string{"s1": "idle"}}
 	var fired int
 	w := piBoundaryWatcher{
 		status:  st.read,
+		fresh:   fresh.read,
 		fire:    func(context.Context) error { fired++; return nil },
 		poll:    5 * time.Millisecond,
 		timeout: 2 * time.Second,
@@ -155,14 +204,41 @@ func TestPiBoundaryWaiter_DeletedWhileWaiting(t *testing.T) {
 	require.Zero(t, fired, "no compact may fire for a session the busy authority forgot")
 }
 
+// TestPiBoundaryWaiter_FreshProbeSessionGone pins the fire gate's
+// deletion arm: a fresh probe that no longer lists the session (the
+// live authority forgot it between the observation and the gate)
+// voids the queue the same way the snapshot channel does.
+func TestPiBoundaryWaiter_FreshProbeSessionGone(t *testing.T) {
+	stale := &staticStatus{m: map[string]string{"s1": "idle"}}
+	fresh := &staticStatus{m: map[string]string{}}
+	var fired int
+	w := piBoundaryWatcher{
+		status:  stale.read,
+		fresh:   fresh.read,
+		fire:    func(context.Context) error { fired++; return nil },
+		poll:    5 * time.Millisecond,
+		timeout: 2 * time.Second,
+	}
+	done := make(chan struct{})
+	go func() { w.wait(context.Background(), "s1"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the wait must end when the fresh probe drops the session")
+	}
+	require.Zero(t, fired, "no compact may fire for a session the fresh authority forgot")
+}
+
 // TestPiBoundaryWaiter_TimeoutBoundsTheWatch pins the leak guard: a
 // session that never goes idle drops its queue at the deadline — no
 // fire, the wait returns.
 func TestPiBoundaryWaiter_TimeoutBoundsTheWatch(t *testing.T) {
 	st := &staticStatus{m: map[string]string{"s1": "busy"}}
+	fresh := &staticStatus{m: map[string]string{"s1": "idle"}}
 	var fired int
 	w := piBoundaryWatcher{
 		status:  st.read,
+		fresh:   fresh.read,
 		fire:    func(context.Context) error { fired++; return nil },
 		poll:    2 * time.Millisecond,
 		timeout: 30 * time.Millisecond,
@@ -182,13 +258,13 @@ func TestPiBoundaryWaiter_TransientReadMissesKeepWatching(t *testing.T) {
 	st := &scriptedStatus{reads: []map[string]string{
 		{"s1": "busy"},
 		{"s1": "idle"},
-		{"s1": "idle"},
 	}}
+	fresh := &staticStatus{m: map[string]string{"s1": "idle"}}
 	var fired int
 	var readErr int
 	w := piBoundaryWatcher{
 		// First read errors (transient), then the script runs: busy →
-		// idle → idle.
+		// idle.
 		status: func(ctx context.Context) (map[string]string, error) {
 			if readErr == 0 {
 				readErr++
@@ -196,6 +272,7 @@ func TestPiBoundaryWaiter_TransientReadMissesKeepWatching(t *testing.T) {
 			}
 			return st.read(ctx)
 		},
+		fresh:   fresh.read,
 		fire:    func(context.Context) error { fired++; return nil },
 		poll:    5 * time.Millisecond,
 		timeout: 2 * time.Second,
@@ -209,9 +286,11 @@ func TestPiBoundaryWaiter_TransientReadMissesKeepWatching(t *testing.T) {
 // holds its "scheduled" response; the WARN is the audit trail).
 func TestPiBoundaryWaiter_FireFailureLogsAndEnds(t *testing.T) {
 	st := &staticStatus{m: map[string]string{"s1": "idle"}}
+	fresh := &staticStatus{m: map[string]string{"s1": "idle"}}
 	var fired int
 	w := piBoundaryWatcher{
 		status: st.read,
+		fresh:  fresh.read,
 		fire: func(context.Context) error {
 			fired++
 			return errors.New("pi: Already compacted")
@@ -230,10 +309,12 @@ func TestPiBoundaryWaiter_FireFailureLogsAndEnds(t *testing.T) {
 // ONCE, the slot frees, and a LATER compact can queue fresh.
 func TestPiBoundarySchedule_DedupOneFire(t *testing.T) {
 	st := &staticStatus{m: map[string]string{"s1": "busy"}}
+	fresh := &staticStatus{m: map[string]string{"s1": "busy"}}
 	var fired int
 	var fireMu sync.Mutex
 	w := piBoundaryWatcher{
 		status: st.read,
+		fresh:  fresh.read,
 		fire: func(context.Context) error {
 			fireMu.Lock()
 			defer fireMu.Unlock()
@@ -250,11 +331,12 @@ func TestPiBoundarySchedule_DedupOneFire(t *testing.T) {
 	second := schedulePiBoundaryCompact(context.Background(), "s1", w)
 	require.False(t, second, "a second compact while one is queued dedups — the same scheduled answer, no second fire")
 
-	// The turn ends: the status bridge flips to idle; the ONE queued
+	// The turn ends: BOTH channels flip to idle; the ONE queued
 	// watcher fires.
 	st.mu.Lock()
 	st.m = map[string]string{"s1": "idle"}
 	st.mu.Unlock()
+	fresh.set(map[string]string{"s1": "idle"})
 
 	require.Eventually(t, func() bool {
 		fireMu.Lock()
@@ -267,9 +349,8 @@ func TestPiBoundarySchedule_DedupOneFire(t *testing.T) {
 	// A later compact queues fresh (dedup is per-queue, not forever).
 	third := schedulePiBoundaryCompact(context.Background(), "s1", w)
 	require.True(t, third, "a compact after the queue drained schedules fresh")
-	// Drain it: flip busy then let the fast timeout... it is idle now;
-	// it will fire. Wait for the fire so the test leaves no live
-	// watcher behind.
+	// Both channels are idle now; the fresh queue fires. Wait for the
+	// fire so the test leaves no live watcher behind.
 	require.Eventually(t, func() bool {
 		fireMu.Lock()
 		defer fireMu.Unlock()

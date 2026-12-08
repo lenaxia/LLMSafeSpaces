@@ -168,13 +168,14 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 //     by a real wait this time. The boundary watcher
 //     (compact_pi_boundary.go) polls the SAME status channel the
 //     call-time verdict read (the design-0055 busy authority as the
-//     sidecar's snapshot carries it), fires the compact RPC at the
-//     observed idle transition with a busy RE-CONFIRMATION immediately
-//     before the fire (a new prompt that landed between observation
-//     and fire re-arms the wait), dedups queued compactions per
-//     session, drops the wait when the session leaves the status
-//     channel (deleted), and times out bounded (10 minutes). The most
-//     common caller is the busy turn's own worker compacting itself
+//     sidecar's snapshot carries it), and at the observed idle
+//     transition gates the fire on a FRESH busy probe (one
+//     control-socket read of the supervisor's live aggregator — the
+//     snapshot alone is ~5s stale and would green-light an abort of a
+//     turn that just started; a busy probe re-arms the wait, a failed
+//     probe holds the fire), dedups queued compactions per session,
+//     drops the wait when the session leaves the status channel
+//     (deleted), and times out bounded (10 minutes). The most common caller is the busy turn's own worker compacting itself
 //     mid-turn — the call-time refusal this branch replaced always
 //     failed for exactly that caller (the worker IS the busy session).
 //   - model override: pi's compact takes no model (the session's

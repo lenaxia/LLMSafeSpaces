@@ -80,6 +80,21 @@ func withSeamPiBusyFn(t *testing.T, fn func() map[string]string) {
 	t.Cleanup(func() { setSeamPiBusyStatuses(nil) })
 }
 
+// withSeamPiFreshStatuses swaps the boundary watcher's FRESH probe
+// (the fire gate's live busy check — compact_pi_boundary.go) for a
+// test source. The production default is one control-socket round
+// trip (the supervisor's live aggregator); the fixture runs no
+// control socket, so every fire-expecting pin installs a flippable
+// stub here — the veto pins (fresh stays busy, or the probe fails)
+// exercise the fail-closed arm the production default would take on a
+// socket miss.
+func withSeamPiFreshStatuses(t *testing.T, fn func(context.Context) (map[string]string, error)) {
+	t.Helper()
+	old := piFreshSessionStatuses
+	piFreshSessionStatuses = fn
+	t.Cleanup(func() { piFreshSessionStatuses = old })
+}
+
 // piFakeCompactCount counts the compact commands the pinned child
 // recorded for one session (the cmdlog's evidence — one line per
 // received command).
@@ -133,6 +148,14 @@ func TestMCPCompact_PiHarness_BusySchedulesAndFiresAtBoundary(t *testing.T) {
 	piSeamWriteSessionFile(t, fixture, "pincompact2", "Pin Busy Title", "hello from busy pin", "the busy pin reply")
 	busy := &seamPiBusyMap{m: map[string]string{"pincompact2": "busy"}}
 	withSeamPiBusyFn(t, busy.snapshot)
+	// The fire gate's fresh probe, stubbed flippable (the fixture runs
+	// no control socket — the production default would fail-closed and
+	// hold the fire forever, which is the SAFE posture the veto pins
+	// exercise).
+	fresh := &seamPiBusyMap{m: map[string]string{"pincompact2": "busy"}}
+	withSeamPiFreshStatuses(t, func(context.Context) (map[string]string, error) {
+		return fresh.snapshot(), nil
+	})
 
 	// The self-compact shape first: no session_id, exactly one busy
 	// session (this caller's own) — resolves to the busy target.
@@ -155,9 +178,11 @@ func TestMCPCompact_PiHarness_BusySchedulesAndFiresAtBoundary(t *testing.T) {
 		return piFakeCompactCount(fixture, "pincompact2") > 0
 	}, 500*time.Millisecond, 50*time.Millisecond, "no compact command may be issued against a busy pi target")
 
-	// The turn ends: the status bridge flips to idle; the queued
-	// compaction fires and succeeds.
+	// The turn ends: the status bridge flips to idle — snapshot AND
+	// fresh authority (the queued compaction's fire gate reads the
+	// fresh one) — and the queued compaction fires and succeeds.
 	busy.set(map[string]string{"pincompact2": "idle"})
+	fresh.set(map[string]string{"pincompact2": "idle"})
 	require.Eventually(t, func() bool {
 		return piFakeCompactCount(fixture, "pincompact2") == 1
 	}, 10*time.Second, 100*time.Millisecond, "the queued compaction must fire when the session transitions to idle")
@@ -276,9 +301,15 @@ func TestPiActorAct_Compact_BusyMatchesOpenCodeRoute(t *testing.T) {
 
 	// The busy truth the seam client reads (the injected
 	// harness-status snapshot — the design-0055 busy authority), held
-	// flippable: the turn ends when the test swaps it to idle.
+	// flippable: the turn ends when the test swaps it to idle. The
+	// fire gate's fresh probe is stubbed the same way (the fixture
+	// runs no control socket).
 	busy := &seamPiBusyMap{m: map[string]string{sid: "busy"}}
 	withSeamPiBusyFn(t, busy.snapshot)
+	fresh := &seamPiBusyMap{m: map[string]string{sid: "busy"}}
+	withSeamPiFreshStatuses(t, func(context.Context) (map[string]string, error) {
+		return fresh.snapshot(), nil
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -294,11 +325,54 @@ func TestPiActorAct_Compact_BusyMatchesOpenCodeRoute(t *testing.T) {
 		return piFakeCompactCount(fixture, sid) > 0
 	}, 500*time.Millisecond, 50*time.Millisecond, "no compact may reach the child while the target is busy")
 
-	// The turn ends: the queued boundary compaction fires.
+	// The turn ends: both channels flip to idle and the queued boundary
+	// compaction fires.
 	busy.set(map[string]string{sid: "idle"})
+	fresh.set(map[string]string{sid: "idle"})
 	require.Eventually(t, func() bool {
 		return piFakeCompactCount(fixture, sid) == 1
 	}, 10*time.Second, 100*time.Millisecond, "the boundary compaction must fire when the actor-scheduled wait sees idle")
 	require.Eventually(t, func() bool { return !piBoundaryCompactQueued(sid) },
 		5*time.Second, 100*time.Millisecond, "the registry slot frees once the boundary compaction fired")
+}
+
+// TestMCPCompact_PiHarness_FreshProbeVetoesStaleSnapshotIdle pins the
+// r1 review finding (pi-boundary-stale-snapshot-fire) at the real seam:
+// the snapshot channel flips to idle (the settle landed in the ~5s-stale
+// cache) while a NEW prompt is already running (the fresh authority —
+// the supervisor's live aggregator — still says busy). The fire gate
+// must VETO the fire: the stale snapshot's idle is not evidence enough
+// to abort a live turn. When the fresh authority goes idle too, the
+// queue fires exactly once.
+func TestMCPCompact_PiHarness_FreshProbeVetoesStaleSnapshotIdle(t *testing.T) {
+	srv, fixture := piSeamFixture(t)
+	piSeamWriteSessionFile(t, fixture, "pincompact5", "Pin Stale Title", "hello from stale pin", "the stale pin reply")
+	busy := &seamPiBusyMap{m: map[string]string{"pincompact5": "busy"}}
+	withSeamPiBusyFn(t, busy.snapshot)
+	fresh := &seamPiBusyMap{m: map[string]string{"pincompact5": "busy"}}
+	withSeamPiFreshStatuses(t, func(context.Context) (map[string]string, error) {
+		return fresh.snapshot(), nil
+	})
+
+	_, err := mcpCompact(context.Background(), "seam-pin-pw", "pincompact5", "")
+	require.NoError(t, err, "the busy branch schedules")
+	require.True(t, piBoundaryCompactQueued("pincompact5"), "the watcher is queued")
+
+	// The stale snapshot says idle; a new turn is ALREADY running (the
+	// fresh authority says busy). No fire: the veto holds.
+	busy.set(map[string]string{"pincompact5": "idle"})
+	require.Never(t, func() bool {
+		return piFakeCompactCount(fixture, "pincompact5") > 0
+	}, 500*time.Millisecond, 50*time.Millisecond,
+		"a stale-snapshot idle must NOT green-light the fire while the fresh authority says busy — pi's compact would abort the just-started turn")
+
+	// The fresh authority goes idle (the new turn ends): NOW the queue
+	// fires, exactly once.
+	fresh.set(map[string]string{"pincompact5": "idle"})
+	require.Eventually(t, func() bool {
+		return piFakeCompactCount(fixture, "pincompact5") == 1
+	}, 10*time.Second, 100*time.Millisecond, "the fire lands once the FRESH authority confirms idle")
+	require.Eventually(t, func() bool { return !piBoundaryCompactQueued("pincompact5") },
+		5*time.Second, 100*time.Millisecond, "the registry slot frees once the boundary compaction fired")
+	_ = srv
 }

@@ -39,9 +39,11 @@ watcher, plus the `compactSessionPi` busy-branch rewrite in
   verdict read (the design-0055 busy authority as the sidecar's seam
   wiring injects it; classified by the lane-6
   `sessionStatusSaysBusy` table) — until the target stops saying
-  busy. On an observed idle it re-reads busy once more IMMEDIATELY
-  before firing (the re-prompt edge: a new prompt between
-  observation and fire re-arms the wait). Only then does it fire the
+  busy. On an observed idle it checks busy again IMMEDIATELY before
+  firing, against the FRESH authority (r1: one control-socket read of
+  the supervisor's live aggregator — see the r1 section; a new
+  prompt between observation and fire re-arms the wait, a failed
+  probe holds the fire fail-closed). Only then does it fire the
   compact RPC (`SessionSummarize`, the ONE mechanism) and log the
   outcome — the caller already holds its response.
 - **Deletion:** the target's entry vanishing from the status map (the
@@ -114,3 +116,48 @@ fail identically on CLEAN origin/main (verified by `git stash -u` +
 re-run in this worktree — 60s ladder timeouts, unrelated to this
 change; no compaction code on their path). See the PR for the exact
 head's runs.
+
+## r1 — review round 1 remediation (pi-boundary-stale-snapshot-fire)
+
+The AI review's robustness finding, validated and fixed: the pre-fire
+confirm re-read rode the SAME ~5s-stale harness-status snapshot as
+the observation (both binds of `client.GetSessionStatuses` read the
+readiness loop's cached store), so a turn that started between the
+snapshot's idle flip and the fire was invisible to BOTH reads — the
+watcher would fire pi's compact (which aborts the running turn) at
+the just-started turn, once per queued compact, contradicting the
+never-at-a-running-turn guarantee. And unlike the call-time idle
+path (which fires only when a caller happens to land inside the
+window), this fire is automatic.
+
+The fix — the fire gate now reads the FRESH authority:
+
+- `pollOnce`'s confirm step calls `piFreshSessionStatuses` (a
+  package var; production default `piControlSocketSessionStatuses` —
+  ONE control-socket `harness_status` round trip reading the
+  supervisor's LIVE aggregator fold, the design-0055 busy authority,
+  5s-bounded per probe) instead of re-reading the snapshot. A busy
+  probe re-arms the wait; a FAILED probe holds the fire —
+  fail-closed: no fresh evidence, no fire (the queue retries on the
+  next tick, bounded by the watch timeout).
+- The snapshot channel keeps the cheap per-tick poll and the
+  deletion edge; the fresh probe runs only at the fire gate (one
+  RTT per idle observation, never per tick).
+- Pins (mutation-verified RED — the probe neutered to re-read the
+  snapshot):
+  `TestPiBoundaryWaiter_FreshProbeVetoesStaleSnapshotIdle` (the
+  reviewer's exact scenario — stale observation AND stale confirm
+  idle, fresh busy → no fire), `..._FreshProbeFailureHoldsTheFire`
+  (probe error → no fire), `..._FreshProbeSessionGone`
+  (fresh-absent → the queue drops), and the e2e twin
+  `TestMCPCompact_PiHarness_FreshProbeVetoesStaleSnapshotIdle` on
+  the real seam chain (the stale map flips idle, the fresh stub
+  stays busy → Never fires; the fresh flip lands the fire).
+- The unit `RePromptBeforeFire` pin re-scripted for the two channels
+  (snapshot busy → snapshot idle + fresh busy → veto → snapshot
+  idle + fresh idle → fire; the fire's read-count asserts the fire
+  happened only AFTER the busy fresh probe was consumed).
+- The fire-expecting e2e pins install a flippable fresh stub
+  (`withSeamPiFreshStatuses`): the fixture runs no control socket,
+  so the production default would fail-closed and hold the fire
+  forever — which IS the safe posture the veto pins exercise.

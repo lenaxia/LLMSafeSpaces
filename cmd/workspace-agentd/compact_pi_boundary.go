@@ -23,13 +23,27 @@ package main
 //     design-0055 busy authority as the sidecar's seam wiring injects
 //     it; the lane-6 table classifies every value) — until the target
 //     stops saying busy;
-//   - on an observed idle the watcher re-reads busy once more
-//     immediately before firing (a new prompt can land between the
-//     observation and the fire — the re-read is the check-again; a
-//     busy confirm sends the watch back to polling);
+//   - on an observed idle the watcher checks busy AGAIN before the
+//     fire — against the FRESH authority, not the polled snapshot:
+//     one control-socket harness_status round trip reading the
+//     supervisor's LIVE aggregator fold (the r1 review finding
+//     pi-boundary-stale-snapshot-fire: the snapshot channel is the
+//     readiness loop's ~5s-stale cache, so a turn that started between
+//     the snapshot's idle flip and the fire is INVISIBLE to a
+//     snapshot-sourced confirm — the stale read would green-light an
+//     abort of the very turn that just started). A busy fresh probe
+//     re-arms the wait; a FAILED fresh probe holds the fire
+//     (fail-closed: the never-at-a-running-turn guarantee outranks the
+//     queue's progress — no fresh evidence, no fire);
 //   - only then does it fire the compact RPC (SessionSummarize, the
 //     ONE mechanism) and log the outcome — the caller already holds
 //     its "scheduled" response.
+//
+// compactSessionPi binds the seam client's snapshot read as the
+// watcher's poll channel; the fire gate's fresh probe is the package
+// default below (piFreshSessionStatuses) — the unit pins script BOTH
+// channels directly (piBoundaryWatcher.fresh), the e2e pins swap the
+// package var the way they swap the busy truth.
 //
 // This is NOT the 2026-12-07 claret-persimmon regression (a busy
 // session answered "scheduled" while the detached fire drowned a
@@ -37,7 +51,7 @@ package main
 // That guard still stands at compactSession's entry: an arm with no
 // compaction verb refuses at call time, busy or not. Here the verb
 // exists (pinned pi serves the compact command), the wait is real,
-// and the fire lands only on a re-confirmed idle target.
+// and the fire lands only on a freshly re-confirmed idle target.
 //
 // Edge cases the waiter owns:
 //
@@ -83,6 +97,38 @@ const piBoundaryCompactTimeout = 10 * time.Minute
 // polling faster than the snapshot refresh buys nothing.
 const piBoundaryCompactPoll = time.Second
 
+// piFreshProbeTimeout bounds ONE fresh busy probe (the control-socket
+// round trip). Without it a wedged socket would stall the waiter's
+// loop up to the WATCH deadline; bounded, a missed probe is just one
+// held fire (fail-closed) retried on the next tick.
+const piFreshProbeTimeout = 5 * time.Second
+
+// piFreshSessionStatuses is the fire gate's fresh busy probe: one
+// control-socket harness_status round trip — the supervisor's LIVE
+// aggregator fold (the design-0055 busy authority, the same source the
+// sidecar's readiness loop caches into the snapshot channel) —
+// projected to the session→status map. Package var (not a plain func)
+// so the e2e pins can swap it the way they swap the busy truth; the
+// production default never changes after boot.
+var piFreshSessionStatuses = piControlSocketSessionStatuses
+
+// piControlSocketSessionStatuses is the production fresh probe: one
+// RTT to the supervise-pi control socket, one live HarnessStatus()
+// read per connection (no caching, no per-session get_state fan-out).
+func piControlSocketSessionStatuses(ctx context.Context) (map[string]string, error) {
+	snap, err := fetchHarnessStatus(ctx, ControlSocketAddr())
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]string, len(snap.Sessions))
+	for _, s := range snap.Sessions {
+		if s.ID != "" {
+			m[s.ID] = s.Status
+		}
+	}
+	return m, nil
+}
+
 // piBoundaryCompacts is the dedup registry: the set of sessions with
 // a queued boundary compaction. Keyed by the resolved harness id (the
 // same key the status map speaks); package-level because the queue
@@ -111,14 +157,18 @@ func piBoundaryCompactRelease(target string) {
 	piBoundaryCompacts.mu.Unlock()
 }
 
-// piBoundaryWatcher is the waiter's scriptable surface: one status
-// read and one compact fire. Production binds both to the seam client
-// the tool call held (schedulePiBoundaryCompact's caller); the unit
-// pins script them directly. poll/timeout override the cadence and
-// the wait bound (zero → the package defaults) — the test knob, never
-// a production input.
+// piBoundaryWatcher is the waiter's scriptable surface: the poll
+// channel (one snapshot status read), the fresh probe (the fire gate's
+// live busy check), and the compact fire. Production binds the poll
+// and fire to the seam client the tool call held
+// (schedulePiBoundaryCompact's caller) and leaves fresh nil — the
+// package default (piFreshSessionStatuses) resolves at call time; the
+// unit pins script all three directly. poll/timeout override the
+// cadence and the wait bound (zero → the package defaults) — the test
+// knob, never a production input.
 type piBoundaryWatcher struct {
 	status  func(ctx context.Context) (map[string]string, error)
+	fresh   func(ctx context.Context) (map[string]string, error)
 	fire    func(ctx context.Context) error
 	poll    time.Duration
 	timeout time.Duration
@@ -188,9 +238,9 @@ func (w piBoundaryWatcher) wait(ctx context.Context, target string) {
 	}
 }
 
-// pollOnce is one pass: read the status bridge, classify, and on an
-// observed idle re-confirm and fire. Returns true when the watch is
-// over (fired, deleted, or a confirm-read that found the session
+// pollOnce is one pass: read the snapshot channel, classify, and on an
+// observed idle run the fresh busy probe and fire. Returns true when
+// the watch is over (fired, deleted, or a probe that found the session
 // gone); false keeps polling.
 func (w piBoundaryWatcher) pollOnce(ctx context.Context, target string, logger *zap.Logger) bool {
 	statuses, err := w.status(ctx)
@@ -210,21 +260,36 @@ func (w piBoundaryWatcher) pollOnce(ctx context.Context, target string, logger *
 	} else if sessionStatusSaysBusy(st) {
 		return false
 	}
-	// Observed idle — check busy AGAIN before calling (a new prompt
-	// can land between the observation and the fire; the re-read is
-	// the same status channel, one fresh read closer to the wire).
-	confirm, err := w.status(ctx)
+	// Observed idle on the snapshot channel — check busy AGAIN before
+	// calling, against the FRESH authority (r1 review finding
+	// pi-boundary-stale-snapshot-fire): the snapshot lags the
+	// supervisor by up to one readiness poll, so a turn that started
+	// after the snapshot's idle flip is invisible to the snapshot but
+	// NOT to the live aggregator this probe reads. Fail-closed: a
+	// failed probe holds the fire (no fresh evidence, no fire).
+	probe := w.fresh
+	if probe == nil {
+		probe = piFreshSessionStatuses
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, piFreshProbeTimeout)
+	defer cancel()
+	confirm, err := probe(probeCtx)
 	if err != nil {
+		logger.Warn("compact: pi boundary compaction held — the fresh busy probe failed",
+			zap.String("sessionID", target), zap.Error(err))
 		return false
 	}
 	st, present := confirm[target]
 	if !present {
-		logger.Info("compact: pi boundary compaction dropped — the session left the status bridge at the confirm read",
+		// The live authority forgot the session between the snapshot's
+		// idle and the probe — deleted; the queue is void.
+		logger.Info("compact: pi boundary compaction dropped — the session left the fresh authority at the fire gate",
 			zap.String("sessionID", target))
 		return true
 	}
 	if sessionStatusSaysBusy(st) {
-		// A new turn started: back to the watch.
+		// A new turn is running (the snapshot's idle was stale): back
+		// to the watch.
 		return false
 	}
 	if err := w.fire(ctx); err != nil {
