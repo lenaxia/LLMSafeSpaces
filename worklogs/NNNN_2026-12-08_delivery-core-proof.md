@@ -58,9 +58,9 @@ The charter and design 0075 §6 story 5 say "the third-harness consumer in the c
 - **Gates:** `go test ./cmd/workspace-agentd/ -count=1` — green except the two known-unrelated pre-existing `TestSupervisePiSubprocess_{GracefulShutdown,RepeatSignalExitsAtOnce}` sandbox-signal failures, **reproduced identically on the pristine delivery-core/pi base with this story's file removed** (fresh re-verification this session, 123s run). `go test ./pkg/agentd/...` green. Targeted `-race` over the proof + the #2226/#2245 pin families + the core pins green. `gofmt`/`go vet` clean.
 - **No production code changed:** the diff is one NEW test file + this worklog + CHANGELOG + COORDINATE rows. `git status` clean otherwise.
 - **PR:** against `main` from `delivery-core/proof` (title referencing #2252), carrying the whole stacked chain (design → extract → opencode → pi → proof) per the owner's one-PR preference; AI reviewer iterated to APPROVED — the PR URL and the final verdict are recorded below in the review-evidence section.
-- **Evidence gist:** (recorded by the follow-up docs commit once created — the review evidence pointer).
+- **Evidence gist:** `https://paste.thekao.cloud/mike/622e61c8471a474aa9a80238652e7471` (the pin run, the mutation matrix, the gates).
 
 ## Review evidence
 
-- PR: (URL recorded by the follow-up docs commit once opened against main).
+- PR: #2254 — `https://github.com/lenaxia/LLMSafeSpaces/pull/2254` (against main, title referencing #2252, carrying the whole stacked chain per the owner's one-PR preference).
 - AI reviewer verdict: (recorded after the final review round — the details live in the PR review thread).
