@@ -50,7 +50,15 @@ import (
 //     under the never-worse rule (pinned; review r2);
 //   - a plaintext that is garbage even after normalization is staged
 //     VERBATIM: the belt repairs formatting, it never invents keys or
-//     rejects the secret (never worse than the pre-belt behavior).
+//     rejects the secret (never worse than the pre-belt behavior);
+//   - #2240: the END marker's FINAL NEWLINE is part of the stock
+//     round-trip shape. x/crypto parses a newline-less PEM; C
+//     OpenSSH's reader does not ("error in libcrypto" — the live
+//     reproduction: a stored key missing only the trailing \n went
+//     through the fast path VERBATIM and was refused by every ssh
+//     consumer; each materialize cycle re-delivered it broken). Its
+//     absence is structural UNCLEANNESS, and the repair restores
+//     exactly one.
 //
 // Validation uses x/crypto's ssh.ParsePrivateKey — the in-process
 // equivalent of the suggested `ssh-keygen -y` check (no subprocess at
@@ -64,6 +72,14 @@ func normalizeOpenSSHPrivateKey(plaintext string) (staged string, repaired bool)
 		lines[i] = strings.TrimSpace(l)
 	}
 	repairedText := strings.Join(lines, "\n")
+	// #2240: the join reproduces the source's missing final newline
+	// when the last line was the END marker (split left no trailing
+	// "" element to re-emit it). Restore exactly one — the parse gate
+	// below still governs what is staged, and a trailing newline is
+	// formatting, never key material.
+	if !strings.HasSuffix(repairedText, "\n") {
+		repairedText += "\n"
+	}
 	if parsesOrPassphraseProtected([]byte(repairedText)) {
 		return repairedText, true
 	}
@@ -87,11 +103,18 @@ func parsesOrPassphraseProtected(pemBytes []byte) bool {
 }
 
 // structurallyCleanPEMLines reports whether every line is free of
-// leading/trailing whitespace and the text carries no CRLF — the byte
-// shape stock OpenSSH round-trips. The #1793 corruption (one trailing
-// space per line, markers included) fails this by construction.
+// leading/trailing whitespace, the text carries no CRLF, and the END
+// marker is followed by a final newline — the byte shape stock
+// OpenSSH round-trips. The #1793 corruption (one trailing space per
+// line, markers included) fails this by construction; the #2240
+// corruption (missing final newline — parseable to x/crypto, refused
+// by C OpenSSH's reader with "error in libcrypto") fails the suffix
+// rule.
 func structurallyCleanPEMLines(text string) bool {
 	if strings.Contains(text, "\r") {
+		return false
+	}
+	if !strings.HasSuffix(text, "\n") {
 		return false
 	}
 	for _, l := range strings.Split(text, "\n") {
