@@ -40,11 +40,15 @@
 # /session/:id/message, /session/:id/summarize, /session/:id/abort,
 # /provider, /config/providers, /global/config, /auth/:id,
 # /instance/dispose) is DELETED — not deprecated — the SSE envelope moved
-# the event payload from `properties` to `data` with the type riding both
-# the SSE `event:` field and the body, and the event taxonomy went 36 →
-# 101 types. The pkg/agent/opencode + agentd consumers port in the same
-# change and DUAL-STACK: a runtime version check keeps the 1.18.35 wire
-# path alive so this digest-pinned 1.18.35 image remains a valid rollback
+# the event payload from `properties` to `data` (data-only frames: the
+# type rides the frame body, there is no `event:` field on the wire), and
+# the event taxonomy went 35 → 102 map entries (the spec's 101-type
+# filter enum plus server.connected). The pkg/agent/opencode consumer
+# port landed with the seam change; the agentd consumers (session
+# tracker, sessionstate fold, deny-bound, compact, turn resume, zombie
+# sweep) land in this PR's consumer phase — construction-time generation
+# dispatch DUAL-STACKS: the 1.18.35 wire path stays alive so this
+# digest-pinned 1.18.35 image remains a valid rollback
 # target during the transition (the supervisor sha256 pin, exit 83/84).
 # Lineage: 1.18.35 (Nov 2026) was a TERMINAL 1.x pin — the 1.x line ended
 # at v1.19.6 (2026-11-17, zero fixes after), and v1.19.5 had already
@@ -53,8 +57,10 @@
 # emergency revert, PR #2083). 1.18.16–.18 remain known-bad windows (the
 # broken v1-format session-DB migration, fixed in v1.18.19 by upstream
 # #42444) — both now irrelevant to the 2.x floor but retained for
-# rollback history. 2.4.5 is validated by the 2.x legs of
-# local/opencode-binary-contract.sh + the CI origin-plugin freeze job.
+# rollback history. 2.4.5 is validated by local/opencode-binary-contract-v2.sh
+# (the 2.x contract script, live-validated PASS) + the CI origin-plugin
+# freeze job's 2.x legs (LEG 4/5 run first against this pin; the V1
+# freeze legs run against the frozen 1.18.35 floor).
 # v1 session volumes (the 1.18.16–.18 scar, now in 2.x form): 2.x carries
 # a first-class V1Migration plus GET/POST /api/experimental/migration/v1
 # (status: required | running | completed) — validated against a copy of

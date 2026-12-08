@@ -63,7 +63,7 @@ form.created, form.replied,
 session.compaction.started, session.compaction.delta, session.compaction.failed,
 ```
 
-### Rename map for our load-bearing branches (36-type → 2.x)
+### Rename map for our load-bearing branches (V1 map 35 entries → 2.x)
 
 | 1.18.35 event | 2.4.5 replacement |
 |---|---|
@@ -223,7 +223,8 @@ Open questions for the seam port:
    replacement; version probe via `GET /api/info`; HTML-on-a-JSON-route as a
    hard classification error.
 2. Wire envelope: `data:`-only parse survives; `{id, created, type, location,
-   data, durable}` struct; the 36→101 taxonomy table + rename map (§2);
+   data, durable}` struct; the taxonomy table (35 → 102 map entries: the
+   spec's 101-type filter enum plus server.connected) + rename map (§2);
    `wire.IsKnownEventType` + repolint literal table re-pin.
 3. Inbox semantics for Send: `POST /prompt` flat body; per-prompt model
    override is GONE (SetSessionModel first — already `client_v2.go`'s

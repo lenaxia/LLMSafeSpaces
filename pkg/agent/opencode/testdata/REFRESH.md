@@ -41,8 +41,9 @@ Opencode's schema has three `$ref` targets pointing at `https://models.dev/model
 
 # SSE event fixtures — refresh procedure
 
-Four fixture PAIRS pin the opencode event surfaces (1.18.10 + 1.18.15 +
-1.19.5 + 1.18.35, the current pin). They exist because wire-shape drift was
+Four fixture PAIRS pin the opencode V1 event surfaces (1.18.10 + 1.18.15 +
+1.19.5 + 1.18.35, the last V1 pin) — plus two 2.x captures pin the 2.4.5
+port pin. They exist because wire-shape drift was
 the root cause of issue #739 (context usage silently NULL for weeks):
 
 | Fixture | Surface | Type names | How captured |
@@ -55,6 +56,8 @@ the root cause of issue #739 (context usage silently NULL for weeks):
 | `event_store_1_19_5.jsonl` | same store surface, opencode 1.19.5 | **version-suffixed** | rows read from the same serve's `opencode.db` `event` table, ordered by insertion |
 | `sse_events_1_18_35_live.jsonl` | same `/event` surface, opencode 1.18.35 (the current pin, 2026-11-20 re-pin off the broken 1.19.5 line) | **unsuffixed** | local `opencode serve` (1.18.35) + OpenAI-compatible mock provider; same turn design and redaction as the 1.19.5 pair (bash tool round → text round; `server.heartbeat` keepalives dropped — never in fixtures); event-type multiset identical to the 1.19.5 capture |
 | `event_store_1_18_35.jsonl` | same store surface, opencode 1.18.35 | **version-suffixed** | rows read from the same serve's `opencode.db` `event` table, ordered by insertion |
+| `sse_events_2_4_5_live.jsonl` | the 2.x `/api/event` SSE surface (data-only frames, `durable` envelope — no `event:` field), opencode 2.4.5 (the port pin) | **2.x family** (`session.{created,updated,status,idle,step.*,text.*,tool.*,usage.updated}`, `server.connected`, `shell.created`) | local `opencode serve` (2.4.5) + mock provider; the port spike's capture (docs/migration/opencode-2.4.5-port-spike.md); same redaction (IDs → synthetic per-prefix sequences evt_/ses_/msg_/sh_…, >120-char strings → 60 chars + `…[trimmed]`) |
+| `sse_events_2_4_5_asks_live.jsonl` | same 2.x surface, the ask lifecycle (question/form asks + permission replies + tool failures) | **2.x family** (adds `form.{created,replied,cancelled}`, `permission.{asked,replied}`, `session.tool.failed`) | same serve + spike, four sessions driving question/permission/bash-tool turns; same redaction |
 | `events-text-turn.txt` | `/event` SSE stream, the `session.next.*` V2 family (what the authority consumes under steer admission) | text turn: `session.next.{prompt.admitted,prompted,step.started,reasoning.started/ended,text.started/delta/ended,step.ended}` | verbatim `curl -N /event` capture on a production pod during a live steer-admitted turn (#1291); SSE `data:` lines kept verbatim; IDs mapped to synthetic sequences (consistent within a fixture), >120-char strings trimmed, non-frame lines dropped |
 | `events-tool-turn.txt` | same surface, same family | tool turn: adds `session.next.tool.{called,input.started/delta/ended,success}` | same capture method, a second turn that calls the bash tool; same redaction |
 
