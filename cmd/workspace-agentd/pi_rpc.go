@@ -215,6 +215,25 @@ func newPiChild(cfg piSpawnConfig, log *zap.Logger, onEvent piEventObserver) *pi
 	}
 }
 
+// piChildParentEnv is the pi child's parent env block — the SINGLE
+// construction point for "the environment the pi sessions run in"
+// (the opencode arm's opencodeBaseEnv analog): the supervisor's own
+// env MINUS the bridge password, plus PI_CODING_AGENT_DIR. Shared by
+// piChildCmd (the session children) and the #2261 script-exec engine
+// (the workflow/trigger script children — #1878's "same environment
+// that the sessions run" ruling, pi edition) so the two consumers
+// cannot drift apart.
+func piChildParentEnv(agentDir string) []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "PI_CODING_AGENT_DIR="+agentDir)
+}
+
 // piChildCmd assembles the argv + env for the RPC-mode spawn. Single
 // construction point (the opencodeServeCmd precedent) so the persisted
 // and ephemeral shapes cannot drift:
@@ -244,15 +263,9 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	// bridge password: the supervisor seeds it into the harness-port
 	// bridge only (readBridgePasswordEnv); a pi child has no HTTP
 	// surface and must never see the workspace credential.
-	env := make([]string, 0, len(os.Environ())+len(cfg.Env)+1)
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
-	cmd.Env = append(env, cfg.Env...)
+	env := piChildParentEnv(cfg.AgentDir)
+	env = append(env, cfg.Env...)
+	cmd.Env = env
 	// #2245 (design 0075 §4.3): the ONE harness-specific line of the
 	// delivery-core embedding — the provider (the core's, routed
 	// through the supervisor's wiring) composes the live spawn-env
