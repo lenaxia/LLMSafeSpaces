@@ -69,3 +69,17 @@ The AI reviewer's verdict on the first head (a236126b5): the core fix sound, the
 - `Test (-short, with coverage)` — one test, `Test1732_ReArmSparesIdleWorkspaces_D1BHolds` (api/internal/handlers). In the SAME CI run, the full race-detector suite passed that package (`ok … api/internal/handlers 239.823s`), and the test passes locally on this head (0.37s, `--- PASS`). A timing flake of the D1-B boundary pin, not a regression.
 
 **Round-1 verdict: APPROVED** (review run 48369870831, head c4c7934f4). The reviewer independently confirmed the finding fixed (`firstUserText` strips before truncation; title-path-only verified by tracing `title()` → adapter.go:194 ListSessions as the sole consumer; `translateEntries`/`GetHistory`/`verifyScan` keep their byte-intact/equality-site contracts), re-verified the pin born-red locally with the exact RED line, and reported no new findings. Review decision on PR #2260: APPROVED.
+
+---
+
+## Reclaim + independent re-verification (attempt 2, 2026-12-09 19:20Z–19:51Z)
+
+The prior attempt completed the PR work (the fix, review rounds 0–2, the docs commits through `b76ab8e4a`) but the worker session was OOM-killed at 18:57:37 (restart reason `oom`) while watching CI land; the claim lapsed, the board marked the attempt failed at 19:19:05, and the story re-served. Nothing in-flight was lost — the worktree was clean at the pushed head — only the board bookkeeping (the criteria check-off) was pending. This attempt re-verified everything independently before closing the bookkeeping:
+
+- **Pin green:** `TestPiRedeliveryAfterAnsweredTurnNoOps` PASS (11.92s) and `TestFirstUserTextStripsDeliveryKey` PASS; `go test ./pkg/agent/pi/... -count=1` ok (0.425s).
+- **Mutation re-run (the criterion's red check):** keyed dedup scan disabled (`if line := pi.DeliveryKeyLine(messageID); line != "" && false`) → RED at `admission_redelivery_2257_test.go:207`, `Not equal: expected: 1, actual: 5` — the sibling-record incident at test scale, the exact claimed signature; restore → green (`ok 11.945s`), `git diff` empty.
+- **Suites:** `api/internal/handlers` ok (119.5s); the full `cmd/workspace-agentd` run carries the 8 known environmental failures (spawn-env/supervisor tests reading this sandbox's live env) — this attempt reproduced the IDENTICAL 8-test set on a detached clean-base worktree at `origin/main` (the base fails them too, 133.5s), and CI's full race-detector suite is green on this head; the #2257 pin and every non-environmental test pass.
+- **Lint:** `gofmt -l` empty; `go vet` clean; `golangci-lint` v2.13.1 (CI's pin, `GOBIN=/tmp/gobin go install …@v2.13.1`) — 0 issues on the affected packages.
+- **PR #2260 at `b76ab8e4a`:** reviewDecision APPROVED (round-2 review run 48374098830, zero open findings); every check green except "Origin plugin freeze pin" — exit 143, "The runner has received a shutdown signal" mid-run (job 148554678632), the same infra-flake class triaged in round 1; this change touches no opencode surface.
+
+The evidence gist gained §8 carrying the same record: https://paste.thekao.cloud/mike/558077f288e744308c14284ec193a961
