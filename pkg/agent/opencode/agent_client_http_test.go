@@ -68,7 +68,12 @@ func TestWorkspaceClient_ReusesHTTPClientAcrossCalls(t *testing.T) {
 	_, err = wc.ListModels(context.Background(), "u1", "ws1")
 	require.NoError(t, err)
 
-	assert.Equal(t, int32(2), atomic.LoadInt32(&requestCount), "both calls must reach the server")
+	// Each ListModels now makes TWO requests: the generation probe
+	// (GET /api/info — the dispatch's ONE bounded read, generation.go;
+	// this fixture's versionless 200 JSON body answers the 1.x line)
+	// plus the /provider fetch — both through the SAME shared transport
+	// (the pooling pin: the counter is shared, never reset).
+	assert.Equal(t, int32(4), atomic.LoadInt32(&requestCount), "both calls must reach the server (probe + provider each)")
 	// dialCount may be 1 or 2 depending on timing, but the key assertion is
 	// that the shared transport was used (not a fresh one). We verify this by
 	// checking the transport's counter was incremented at all.

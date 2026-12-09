@@ -28,11 +28,19 @@ import (
 // scripted mode the i-th request returns pages[i] (a full page carries
 // X-Next-Cursor when more scripted pages remain); in alwaysCursor mode
 // every response is a full 500-page with a fresh cursor — the
-// pathological never-ending history the ceiling must bound.
+// pathological never-ending history the ceiling must bound. The
+// generation probe (GET /api/info, generation.go) is answered with the
+// 1.18.x HTML shell — the fake models a 1.x pod — and is NOT recorded:
+// `got` stays purely the message-walk traffic the pins count.
 func countWalkServer(t *testing.T, pages []int, alwaysCursor bool) (*httptest.Server, *[]string) {
 	t.Helper()
 	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/info" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+			return
+		}
 		i := len(got)
 		got = append(got, r.URL.RequestURI())
 		if alwaysCursor {

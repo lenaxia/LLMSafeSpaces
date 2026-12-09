@@ -139,6 +139,16 @@ func (w *WorkspaceClient) resolve(ctx context.Context, userID, workspaceID strin
 // WorkspaceClient.resolve and Adapter.resolve. Returns a *Client
 // configured for the workspace's pod + password, or an error wrapping
 // ErrNoRunningPod when the pod IP is empty.
+//
+// Generation dispatch (the 2.x port lane): after the pod + password
+// resolve, the ONE bounded /api/info body-read (generation.go) decides
+// the dialect the resolved client speaks. A 1.x pod keeps the V1
+// construction BYTE-IDENTICALLY to the pre-port shape (the probe never
+// mutates the client on the 1.x verdict — LEG 3, the rollback state
+// untouched); a 2.x pod gets the V2 route surface (the port's dual-stack
+// arms, pinned via withServerGeneration). An UNREADABLE generation
+// refuses the resolution loudly — the caller never receives a client
+// guessing at the pod's wire dialect (fail-closed; see generation.go).
 func resolveWorkspaceClient(
 	ctx context.Context,
 	ipResolver PodIPResolver,
@@ -160,7 +170,15 @@ func resolveWorkspaceClient(
 		return nil, fmt.Errorf("resolve password for workspace %s: %w", workspaceID, err)
 	}
 	baseURL := fmt.Sprintf("http://%s:%d", podIP, agentPort)
-	return NewClient(baseURL, password, logger, WithHTTPClient(httpClient)), nil
+	c := NewClient(baseURL, password, logger, WithHTTPClient(httpClient))
+	v2, err := probeWorkspaceGeneration(ctx, c)
+	if err != nil {
+		return nil, fmt.Errorf("workspace %s: opencode generation unreadable, refusing to guess the wire dialect (GET /api/info): %w", workspaceID, err)
+	}
+	if v2 {
+		c.withServerGeneration(true)
+	}
+	return c, nil
 }
 
 // ListModels fetches the workspace's model catalog and answers it in

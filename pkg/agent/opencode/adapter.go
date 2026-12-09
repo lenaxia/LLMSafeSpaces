@@ -396,16 +396,21 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 // message's model selection to the SESSION before admission, matching
 // the SPA's own UX (pick a model → session default changes).
 func (a *Adapter) SetSessionModel(ctx context.Context, userID, workspaceID, sessionID string, m *session.ModelRef) error {
-	c, err := a.resolve(ctx, userID, workspaceID)
-	if err != nil {
-		return err
-	}
+	// The no-op and rejected-ref verdicts PRECEDE the resolve: a no-op
+	// set must not touch the wire at all, and since the generation
+	// dispatch landed, resolution itself reads the pod (the ONE
+	// /api/info probe) — a no-op that resolved first would hit the
+	// agent just to decide it had nothing to say.
 	if m == nil || m.ID == "" {
 		return nil
 	}
 	mid, prov, ok := modelOverride(m)
 	if !ok {
 		return fmt.Errorf("session model for %s: unexpressible model ref", sessionID)
+	}
+	c, err := a.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return err
 	}
 	c.setCapabilitySource(func(ctx context.Context, sid string) (Capabilities, error) {
 		return a.adapterCapabilities(ctx, c, sid)

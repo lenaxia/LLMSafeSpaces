@@ -1555,6 +1555,15 @@ func TestE2E_GetHistory_FirstPage_UsesNativeLimit(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path == "/api/info" {
+			// The resolve seam's generation probe (generation.go):
+			// resolution traffic, not transcript traffic — uncounted by
+			// either bucket. The 1.18.x HTML shell is the live /api/info
+			// answer (this backend models a 1.x pod).
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+			return
+		}
 		if r.URL.Query().Get("limit") != "" {
 			pagedHits++
 			// Native shape: limit=N returns the NEWEST N, ascending.
@@ -1610,6 +1619,14 @@ func TestE2E_GetHistory_BackPage_FallsBackToFull(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path == "/api/info" {
+			// The resolve seam's generation probe: resolution traffic,
+			// not transcript traffic — uncounted by either bucket (the
+			// 1.18.x HTML shell answers it).
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+			return
+		}
 		if r.URL.Query().Get("limit") != "" {
 			pagedHits++
 		} else {

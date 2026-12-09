@@ -157,6 +157,13 @@ func TestWorkspaceClient_ListModels_EndToEnd(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
 		gotAuth = ok && user == "opencode" && pass == "e2e-pw"
+		if r.URL.Path == "/api/info" {
+			// The generation probe (generation.go): this e2e models a
+			// 1.18.x pod, whose live /api/info answer is the HTML shell.
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+			return
+		}
 		assert.Equal(t, "/provider", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"connected":["anthropic"]}`))
