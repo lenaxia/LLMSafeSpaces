@@ -138,7 +138,9 @@ func (p *cutProvider245) handler() http.HandlerFunc {
 		p.mu.Unlock()
 
 		isResume := strings.Contains(string(body), "auto-resume")
-		if p.cut.Load() && !(p.healOnResume.Load() && isResume) {
+		// QF1001 (De Morgan's): the cut fires unless the heal exception
+		// holds — the explicit form reads as the rule it encodes.
+		if p.cut.Load() && (!p.healOnResume.Load() || !isResume) {
 			p.cuts.Add(1)
 			hj := w.(http.Hijacker)
 			conn, buf, _ := hj.Hijack()
