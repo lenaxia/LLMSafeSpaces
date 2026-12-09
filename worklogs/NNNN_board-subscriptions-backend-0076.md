@@ -84,3 +84,32 @@ The claim lapsed between sessions; a fresh claim re-ran the gates on the SAME tr
   Tree restored byte-identical (`git status` clean).
 
 The addendum is in the evidence gist's tail (same URL).
+
+## Re-claim re-verification addendum II (third session, fresh claim f8065e72)
+
+The second claim lapsed in in_review (stage already moved, criteria not yet checked);
+a fresh claim re-ran the full gate set on the SAME tree (`83b15213d`, clean, synced with
+`origin/board-sub/backend`) before marking the criteria:
+
+- `go build ./...` clean; `go vet ./...` clean; `gofmt -l` empty; `go run ./cmd/repolint` —
+  all checks passed (65 migrations, worklog conventions, chart mirror).
+- `go test ./api/internal/app/` — **ok, 48.9s** (full suite; `TestBoardBusPublisher_StageChangedHonesty`
+  PASS — confirmed by direct run AND by empty `git diff` vs the identity-seam base on
+  `board_bus.go`/`board_bus_test.go`/`pkg/board/events.go`, the untouched-anchor check).
+- `go test ./api/internal/services/boardsubwake/ ./pkg/session/ ./pkg/board/ ./pkg/agent/...` — all ok.
+- `go test ./cmd/workspace-agentd/ -run 'TestPiBridge|TestSession'` — ok.
+- The §11 pin set, isolated: `TestBoardSubscriptionMatcher_{OneStageChangeOneWake,
+  DuplicateEventNoSecondWake (all 3 legs incl. the born-red control), TerminalWakesAndRemoves,
+  ProjectArchiveStopsWakes, NoSubscriberNoEnqueue, DrainedFiresOnceOnFlip, ActorSelfSuppression,
+  EventsFilterRefines, EpicLifecycleWakeRendersFrom, CompletedFlipIsTerminal}` +
+  `TestBoardWakeWorker_{DeadSubscriberDropsLoudly, AmbiguousFailureBacksOff, RateBoundHoldsTheStorm}`
+  — all PASS.
+- **Born-red re-proven live (third time)**: worker patched `boardWakeSendDedupKeys = false` →
+  `TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake/restart_the_worker_mid-record…` FAILS
+  (`expected: 1, actual: 2` — the session sees 2 messages, the naive at-least-once shape);
+  restored (`= true`) → the full pin set PASSES; tree byte-identical after restore
+  (`git status` clean).
+- The evidence gist (same URL) confirmed live and carries the born-red transcript; this
+  addendum's transcript appended to it.
+
+No code changes this session — the verification-only re-claim.
