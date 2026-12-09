@@ -57,6 +57,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/lenaxia/llmsafespaces/pkg/version"
@@ -81,6 +82,10 @@ type piAuthoritySeam struct {
 	adapter   *pi.Adapter
 	busy      func() map[string]string
 	health    *piStoreHealth
+	// log is the sidecar boot's logger — the admitter's dedup-drop
+	// line (#2257: one logged drop per resolved redelivery) rides it.
+	// nil (degraded/test construction) skips the line, never blocks.
+	log *zap.Logger
 	// bootstrapFeed arms one session's fold inputs before its turn.
 	bootstrapFeed func(ctx context.Context, sessionID string)
 }
@@ -96,6 +101,7 @@ func newPiAuthoritySeam(password string, busy func() map[string]string) *piAutho
 		adapter:   pi.NewAdapter(t, log),
 		busy:      busy,
 		health:    &piStoreHealth{},
+		log:       log,
 	}
 }
 
@@ -400,22 +406,43 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	if text == "" {
 		return "", errors.New("pi admit: empty text")
 	}
-	_ = messageID // the ledger's keyed-dedupe id: pi has no keyed upsert (text-scan is the oracle)
-	text = withDiskNotice(text)
-	// Idempotence pre-check, windowed by the ENTRY's first ledger
-	// stamp (Admitter.since): THIS entry's own prior attempt that
-	// already landed the user message (ctx expiry mid-turn, agentd
-	// death between prompt and markAdmitted) resolves here — the retry
-	// ladder cannot manufacture a second turn for the same entry. An
-	// OLDER delivery's same-text write falls before the floor and
-	// misses: a legitimately repeated message prompts its own turn.
-	// The residual exposure is the seconds-scale skew (a repeat
-	// delivered within piAdmitOracleSkew of the prior same-text
-	// turn's completion) — bounded, pod-local-clock-shaped, and the
-	// honest cost of the crash-window guarantee (the outbox's
-	// per-session delivery lock serializes everything coarser out of
-	// existence; a windowless scan would silently drop every repeat).
-	if id := piNewestUserEntryForText(ctx, a.seam.adapter, sessionID, text, since); id != "" {
+	// #2257 (the fix, at the seam the diagnosis named — this call's
+	// messageID discard was "_ = messageID"): the ledger's stable
+	// per-entry key (harnessMessageID, "msg_"+entryID — immutable
+	// across every attempt of this entry's ladders) rides the prompt
+	// as the keyed marker line (pi.WithDeliveryKey — pi has no keyed
+	// upsert, so the prompt text is the only channel a redelivery's
+	// prior write can be recognized by). The oracle below scans for
+	// that line FIRST: a retry landing after the turn completed
+	// resolves onto the prior write exactly — no window dependency,
+	// no same-text collisions — instead of minting a sibling message
+	// record.
+	base := withDiskNotice(text)
+	promptText := pi.WithDeliveryKey(base, messageID)
+	// Idempotence pre-check (the keyed pass plus the windowed
+	// text-scan fallback — see piResolveAdmittedEntry). FAILS CLOSED
+	// on an unverifiable read (#2257's mint window was this read
+	// failing open: the 120s-capped get_entries against a mid-limbo
+	// child returned an error, the pre-check returned "", and the
+	// ladder's re-drive prompted a second turn for a message pi had
+	// already delivered-and-answered). An error here hands the
+	// attempt back to the retry ladder — at-most-once prompting per
+	// entry, at-least-once delivery via the ladder + terminus re-arm.
+	id, rerr := piResolveAdmittedEntry(ctx, a.seam.adapter, sessionID, messageID, base, since)
+	if rerr != nil {
+		return "", rerr
+	}
+	if id != "" {
+		// The dedup-drop: the task contract's countable signal — one
+		// line per resolved redelivery (the retry saw the message
+		// already delivered-and-answered and dropped it; nothing is
+		// re-enqueued into pi).
+		if a.seam.log != nil {
+			a.seam.log.Info("sessionstate: pi admit dedup — redelivery dropped (already delivered-and-answered)",
+				zap.String("session", sessionID),
+				zap.String("message", messageID),
+				zap.String("entry", id))
+		}
 		return id, nil
 	}
 	opts := session.SendOpts{}
@@ -431,7 +458,7 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	if a.seam.bootstrapFeed != nil {
 		a.seam.bootstrapFeed(ctx, sessionID)
 	}
-	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, text, opts)
+	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, promptText, opts)
 	if err != nil {
 		return "", err
 	}
@@ -441,31 +468,73 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	return msg.ID, nil
 }
 
-// piNewestUserEntryForText finds the newest user transcript entry
-// carrying the exact text at-or-after the idempotence window's floor
-// (the adapter's VerifyDelivery discipline, read-side). since is the
-// ENTRY's first ledger stamp — IMMUTABLE across the row's transitions
-// (review r3: a FAILED re-arm's floor must stay at the entry's first
-// Deliver, not slide to the fail stamp) — widened by
+// errPiAdmitUnverifiable is the admitter's fail-closed verdict for an
+// oracle read that is neither a healthy transcript nor a gone session
+// (#2257): the admission returns it to the ladder instead of
+// prompting — the pre-fix contract failed open here and every
+// re-drive inside the blind window minted another prompt. Wrapped
+// errors keep the cause in the message; errors.Is identifies the
+// class.
+var errPiAdmitUnverifiable = errors.New("pi admit: transcript read unverifiable")
+
+// piResolveAdmittedEntry is the idempotence oracle: does THIS
+// delivery's message already sit in the session transcript? Pass 1
+// scans for the keyed marker line (pi.DeliveryKeyLine(messageID) —
+// exact and unique per entry, UNWINDOWED: the marker can only be a
+// write THIS entry's own admissions made, so any hit is this row's
+// prior landing, however old, and a redelivery resolves onto it).
+// Pass 2 is the legacy windowed text-scan (the pre-marker writes of
+// an upgraded pod, and the crash-window discipline below). since is
+// the ENTRY's first ledger stamp — IMMUTABLE across the row's
+// transitions (review r3: a FAILED re-arm's floor must stay at the
+// entry's first Deliver, not slide to the fail stamp) — widened by
 // piAdmitOracleSkew's 5s kernel-clock bound (not the verify scan's
-// 2-minute API-plane constant). Unverifiable reads return "" — the
-// caller fails open to the prompt, whose text-scan idempotence this
-// feeds.
-func piNewestUserEntryForText(ctx context.Context, a *pi.Adapter, sessionID, text string, since time.Time) string {
+// 2-minute API-plane constant).
+//
+// The read's own verdict is #2257's fix: a GetHistory error that is
+// NOT a gone session is UNVERIFIABLE, and unverifiable fails CLOSED
+// (the typed error) — the caller retries the check, never prompts
+// blind. A gone session (agent.ErrSessionNotFound) is a definitive
+// absence (VerifyDelivery's posture): a first admission into a
+// session pi has not created yet must still prompt.
+func piResolveAdmittedEntry(ctx context.Context, a *pi.Adapter, sessionID, messageID, text string, since time.Time) (string, error) {
 	msgs, err := a.GetHistory(ctx, "", "", sessionID)
 	if err != nil {
-		return ""
+		if errors.Is(err, agent.ErrSessionNotFound) {
+			return "", nil // gone session: definitive absence — the prompt creates it
+		}
+		return "", fmt.Errorf("%w (%s)", errPiAdmitUnverifiable, err)
 	}
+	if line := pi.DeliveryKeyLine(messageID); line != "" {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Type == session.MessageUser && strings.Contains(msgs[i].Text, line) {
+				return msgs[i].ID, nil // the keyed hit: this entry's own prior landing
+			}
+		}
+	}
+	// Pass 2 — the windowed text scan (legacy): THIS entry's own
+	// prior attempt that already landed the user message (ctx expiry
+	// mid-turn, agentd death between prompt and markAdmitted)
+	// resolves here — the retry ladder cannot manufacture a second
+	// turn for the same entry. An OLDER delivery's same-text write
+	// falls before the floor and misses: a legitimately repeated
+	// message prompts its own turn. The residual exposure is the
+	// seconds-scale skew (a repeat delivered within piAdmitOracleSkew
+	// of the prior same-text turn's completion) — bounded,
+	// pod-local-clock-shaped, and the honest cost of the crash-window
+	// guarantee (the outbox's per-session delivery lock serializes
+	// everything coarser out of existence; a windowless scan would
+	// silently drop every repeat).
 	floor := since.Add(-piAdmitOracleSkew)
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Type == session.MessageUser && msgs[i].Text == text {
 			if !msgs[i].CreatedAt.Before(floor) {
-				return msgs[i].ID
+				return msgs[i].ID, nil
 			}
-			return "" // older than the window: a prior delivery's entry, not this row's re-drive
+			return "", nil // older than the window: a prior delivery's entry, not this row's re-drive
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // piAdmitOracleSkew is the text-scan window's clock-skew bound:
