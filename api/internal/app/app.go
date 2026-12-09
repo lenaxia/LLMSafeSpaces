@@ -31,6 +31,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/agentpush"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/auth"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/boardsubwake"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/cache"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/canary"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
@@ -299,6 +300,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	sessionAlertsSvc := sessionalerts.New(svc.Database, log)
 	proxyHandler.SetSessionAlerts(sessionAlertsSvc)
 
+	// Design 0076 (board-entity subscriptions): the wake outbox store
+	// and the shared Redis client for the flip latches — declared
+	// before the cache block that constructs them; the matcher and the
+	// wake worker wire inside the board block below.
+	var boardSubWakeStore *boardsubwake.Service
+	var boardSubRedis *redis.Client
+
 	if cacheSvc, ok := svc.Cache.(*cache.Service); ok {
 		if v2Delivery {
 			proxyHandler.SetV2Delivery(true)
@@ -330,6 +338,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// outbox's sibling for inbound asks; Redis-side so records
 		// survive workspace suspension.
 		proxyHandler.SetInboxStore(inbox.New(cacheSvc.GetClient()))
+		// Design 0076 §7: the board-subscription wake outbox (the
+		// #2152 asknotify pattern, pattern-not-import) — one Redis HASH
+		// per workspace, Lua single-insert mint deduped on
+		// {subscriber}:{eventID} across all statuses; delivered
+		// at-least-once by the wake worker (wired after the board
+		// block, which needs the pool + the V1 sender).
+		boardSubWakeStore = boardsubwake.New(cacheSvc.GetClient())
+		boardSubRedis = cacheSvc.GetClient()
 		if v2Delivery {
 			// Design 0052: admission-scale delivery windows. The V1
 			// sync send blocks turn-to-completion (hence 10-minute
@@ -1952,8 +1968,71 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// verbatim otherwise (and per-event on any publish
 			// failure).
 			if boardPub := boardBusPublisherOrV1(boardBusPub, boardV1Publisher); boardPub != nil {
+				// Design 0076 §3: the board-subscription matcher WRAPS the
+				// installed chain (works in BOTH bus postures — armed and
+				// unarmed; no new consumer group): every committed row the
+				// SSE/bus plane sees, the matcher sees too, through a
+				// bounded hand-off (256, drop-loud). Post-commit observer
+				// only — engine-dark deployments (no publisher) get no
+				// matcher, exactly as they get no SSE plane.
+				if boardSubWakeStore != nil {
+					// The ONE shared registry store (the surfaces' store —
+					// one instance so the subscribe-time latch observer
+					// rides every admission).
+					boardSubRegistry := board.NewSubscriptionStore(boardPool)
+					boardSubMatcherDB := newBoardSubMatcherDB(boardSubRegistry, boardPool)
+					boardSubLatches := newBoardFlipLatches(boardSubRedis)
+					boardSubRegistry.SetSubscribeObserver(boardSubscriptionLatchInit(boardSubMatcherDB, boardSubLatches, log))
+					subMatcher := newBoardSubscriptionMatcher(boardSubscriptionMatcherDeps{
+						Next:    boardPub,
+						DB:      boardSubMatcherDB,
+						Outbox:  boardSubWakeStore,
+						Latches: boardSubLatches,
+						Logger:  log,
+					})
+					if subMatcher != nil {
+						// The boot latch reconciliation (§5b): initialize
+						// missing flip latches from the entities' current
+						// state — init-if-absent, never clobbering a live
+						// latch. Bounded, best-effort (a failure warns; the
+						// lazy evaluation initializes on first sight).
+						go func() {
+							rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+							defer cancel()
+							if err := subMatcher.ReconcileLatches(rctx); err != nil {
+								log.Warn("board: subscription flip-latch boot reconciliation did not finish (lazy initialization covers it)", "error", err.Error())
+							}
+						}()
+						boardPub = subMatcher.Publisher()
+						log.Info("board: subscription matcher wired onto the event publisher chain (design 0076)")
+					}
+				}
 				boardSvc.SetEventPublisher(boardPub)
 				boardReconciler.SetEventPublisher(boardPub)
+			}
+			// Design 0076 §3/§7: the wake delivery worker (the
+			// ask_notify_worker shape) — a 30s pass over every board
+			// workspace (DiscoverBoardWorkspaces), per pending record a
+			// ChannelState ledger with backoff/MaxAttempts/TTL, delivery
+			// over the SAME V1 sender the board directives ride
+			// (deliverBoardTextV1's route: detached POST
+			// /session/{subscriber}/message; a busy target queues at the
+			// turn boundary — the queue-wait IS the wake), the stable
+			// event id as the send's #2257 boundary dedup key, the 60/h
+			// per-subscriber storm bound, dead-subscriber edge drops, and
+			// the lazy orphan sweep. Runs whenever the outbox exists
+			// (Redis wired) and the board engine is on.
+			if boardSubWakeStore != nil {
+				wakeWorker := newBoardWakeWorker(boardWakeWorkerDeps{
+					Store:  boardSubWakeStore,
+					DB:     newBoardWakeDB(boardPool),
+					Sender: boardSender,
+					Logger: log,
+				})
+				if wakeWorker != nil {
+					go wakeWorker.Run(ctx)
+					log.Info("board: subscription wake delivery worker started (design 0076)")
+				}
 			}
 			if podAutomationHandler != nil {
 				podAutomationHandler.SetBoardService(boardSvc)
