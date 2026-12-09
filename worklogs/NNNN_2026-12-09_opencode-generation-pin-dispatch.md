@@ -88,7 +88,7 @@ Full command output in the evidence gist.
 
 ## Evidence
 
-- Evidence gist: (linked below — unlisted, created this session)
+- Evidence gist: https://paste.thekao.cloud/mike/2c6236726e8c4a37acfc5400c8734bc2 (unlisted, created 2026-12-09T06:46:16Z — sections: the born-red run on the pre-change tree (origin/main + pins only), the six pins at HEAD, the full package suite, -race -short, the api-side consumers (api/internal/handlers + api/internal/app), and the gofmt/go vet/golangci-lint gates) — also reported on the board task as the review evidence.
 - Born-red → green: sections 1–3 of the gist (the same pin file, pre-change vs HEAD).
 - `go test ./pkg/agent/opencode/... -count=1` — green (gist §2).
 - `go test ./pkg/agent/opencode/ -count=1 -race -short` — green; `api/internal/handlers`, `api/internal/app` — green (gist §6).
