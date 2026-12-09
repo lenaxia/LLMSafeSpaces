@@ -1123,6 +1123,17 @@ func mcpHandler(password string) http.HandlerFunc {
 				writeMCPResult(w, req.ID, res)
 				return
 			}
+			// #2258: the harness-neutral caller-identity seam — derive the
+			// calling session from the connection (X-LLS-Caller-Session)
+			// and stamp it into the args exactly where the opencode origin
+			// plugin's lsp_injected_session lands: AFTER argument-shape
+			// validation (strict mode), BEFORE dispatch — the board advance
+			// ledger's choke-point stamp and every identity consumer
+			// (send_message's origin, subscribe_session's caller, the board
+			// tools' audit attribution) see it exactly as they see the
+			// plugin's. No header on the wire (the opencode leg) leaves the
+			// args byte-identical to today.
+			injectCallerSession(r.Context(), password, r.Header.Get(mcpCallerSessionHeader), params.Name, toolArgs)
 			result, err := callMCPTool(r.Context(), password, toolName, toolArgs)
 			if err != nil {
 				res := map[string]any{

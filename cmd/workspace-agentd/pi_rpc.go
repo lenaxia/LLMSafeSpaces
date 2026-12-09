@@ -244,7 +244,7 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	// bridge password: the supervisor seeds it into the harness-port
 	// bridge only (readBridgePasswordEnv); a pi child has no HTTP
 	// surface and must never see the workspace credential.
-	env := make([]string, 0, len(os.Environ())+len(cfg.Env)+1)
+	env := make([]string, 0, len(os.Environ())+len(cfg.Env)+2)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") {
 			continue
@@ -253,6 +253,27 @@ func piChildCmd(cfg piSpawnConfig) *exec.Cmd {
 	}
 	env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
 	cmd.Env = append(env, cfg.Env...)
+	// #2258: the per-session caller identity. mcp.json's platform MCP
+	// entry renders its X-LLS-Caller-Session header as
+	// "${LLMSAFESPACES_CALLER_SESSION}" and pi expands env vars in
+	// header values (verified against the pinned binary) — so this
+	// one env line is what makes every JSON-RPC request off THIS
+	// child's MCP connection name its session. Children with no
+	// single session identity (the ephemeral control child, the
+	// single-process policy's shared child) get the non-empty
+	// UNATTRIBUTED placeholder: pi refuses to resolve a header whose
+	// env var is unset/empty (the whole MCP server would fail for
+	// that child), so the env is always seeded and the derivation's
+	// format guard ('.' is outside every id charset) drops it.
+	// Appended AFTER cfg.Env (bun/Node last-wins: a fixture/user copy
+	// can never win) and BEFORE envProvider, whose parent-wins
+	// conflict resolution sees cmd.Env (this line included) and keeps
+	// platform vars unoverridable by user secrets.
+	callerSession := cfg.SessionID
+	if callerSession == "" {
+		callerSession = piCallerSessionUnattributed
+	}
+	cmd.Env = append(cmd.Env, piCallerSessionEnv+"="+callerSession)
 	// #2245 (design 0075 §4.3): the ONE harness-specific line of the
 	// delivery-core embedding — the provider (the core's, routed
 	// through the supervisor's wiring) composes the live spawn-env
