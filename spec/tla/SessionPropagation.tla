@@ -104,11 +104,11 @@ Consume == \E e \in delivered :
     /\ e.id \notin ackedIds
     /\ IF e.id \in consumedIds
        THEN /\ ackedIds'  = ackedIds \cup {e.id}
-            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed >>
+            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, feBusy, armed >>
        ELSE /\ consumedIds' = consumedIds \cup {e.id}
             /\ ackedIds'    = ackedIds \cup {e.id}
             /\ feBusy'      = e.busy
-            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, ackedIds, armed >>
+            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, armed >>
 
 \* --- the restart machinery ------------------------------------------------
 
@@ -117,11 +117,15 @@ Arm == /\ armed = FALSE
       /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy >>
 
 \* The executed restart: the child generation resets (busy dies with the
-\* dead child), the aggregator reconciles, the arm clears.
+\* dead child) - and the AGGREGATOR IS LEFT STALE (it held busy=TRUE from
+\* the turn the child was running when the restart killed it). The arm
+\* clears; the poll closes the gap. This is the state that makes
+\* PollReconcile reachable: aggBusy=TRUE while the freshly-started child
+\* is idle.
 Execute == /\ armed = TRUE
           /\ armed'    = FALSE
           /\ childBusy' = FALSE
-          /\ aggBusy'   = FALSE
+          /\ aggBusy'   = aggBusy
           /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, feBusy >>
 
 \* The corroboration poll: the aggregator reconciles to the child's live
