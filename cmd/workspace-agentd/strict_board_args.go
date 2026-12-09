@@ -72,6 +72,12 @@ func boardStrictArgsEnabled() bool {
 // lsp_injected_session stamp; every other tool arrives without.
 // Kept in lockstep by TestStrictBoardArgs_PluginSetParity, which
 // parses the plugin file and refuses drift in either direction.
+// TWO consumers now key on it, both platform-side: strict mode's
+// stamp-set admission (below) and the #2258 caller-identity choke
+// point (mcp_caller_identity.go) — which stamps lsp_injected_session
+// into exactly this tool set on header-bearing (pi) connections, the
+// same set the plugin stamps on opencode pods, so the two injection
+// legs can never drift apart.
 var boardStampSetTools = map[string]bool{
 	"send_message":            true,
 	"session_metadata":        true,
