@@ -214,6 +214,34 @@ failed loudly:
   `cmd/workspace-agentd/mcp_session_mesh_pi_test.go` (new) — the pins.
 - `CHANGELOG.md` — [Unreleased] Fixed entry.
 
+## Addendum — re-claim re-verification (2026-12-09 ~08:35 UTC)
+
+The story was reclaimed at 08:11:05 UTC (the prior worker's turn was aborted
+mid-suite-run at 07:35 and its lease lapsed) and re-served to a fresh worker
+(linear-leopard-greets). The work itself was already committed and pushed; the
+fresh claim re-verified everything from a clean state:
+
+- `go build ./...` — clean.
+- All 13 identity pins re-run with `-race` — green (both acceptance pins,
+  both supply pins, all seam pins, the opencode byte-identity pin).
+- **Full agentd suite** (`go test ./cmd/workspace-agentd/ -count=1`, 592s):
+  only the 8 documented sandbox-identical failures — 6 spawn-env pins broken
+  by this sandbox's exported `GH_TOKEN` (TestPiRefreshEnv_* ×4,
+  TestPiSupervisor_SetSpawnEnvStores, TestPiChildCmd_ParentWinsOnDeltaConflict)
+  + the 2 known TestSupervisePiSubprocess sandbox-signal failures. Zero
+  failures in any session-mesh/identity/caller-seam pin.
+- **api suites**: `api/internal/handlers` ok 107.9s, `api/internal/app` ok
+  47.3s — green.
+- **Born-red re-demonstrated independently** (isolated worktree at 63cc61c21
+  with the four production files reverted to 4bcd7ee6d, mcp_caller_identity.go
+  removed, inert symbol stub): all four pins fail loudly — the send pin (was:
+  'no origin'), the subscribe pin (was: 'no caller identity'),
+  TestPiChildCmd_CallerSessionEnv (env pair absent),
+  TestPlatformMCPPentry_CallerSessionHeader (header absent).
+
+The evidence gist carries the same addendum:
+https://paste.thekao.cloud/mike/2624127c831141bb8122c1d25fdffeb5
+
 ## Notes / honest limits
 
 - The single-process policy's shared child cannot be attributed
