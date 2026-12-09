@@ -16,6 +16,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/activity"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/asknotify"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/inbox"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/metrics"
@@ -225,6 +226,14 @@ type ProxyHandler struct {
 	// SetInboxStore before Start.
 	inbox *inbox.Service
 
+	// askNotify is the ask-notification outbox (#2152): the durable
+	// record minted at ask projection, delivered at-least-once per
+	// channel by the app-level worker (webhook/digest), acked by the
+	// browser leg, cleared on resolution. nil = notifications disabled
+	// (dev/test); mint/resolve/ack are all no-ops. Set via
+	// SetAskNotifyStore before Start.
+	askNotify *asknotify.Service
+
 	// adapter is the US-65.3 Agent Adapter seam, ctor-required since
 	// the #828 final batch (nil → construction error). The
 	// outbox-backed queue view routes never consult it, and
@@ -311,6 +320,26 @@ func (h *ProxyHandler) SetInboxStore(s *inbox.Service) {
 // production wires via SetInboxStore before Start).
 func (h *ProxyHandler) SetInboxStoreForTest(s *inbox.Service) {
 	h.inbox = s
+}
+
+// SetAskNotifyStore wires the ask-notification outbox (#2152). nil (or
+// a nil service) leaves notifications disabled — mint/resolve/ack are
+// no-ops and the REST observability surface reports 503.
+func (h *ProxyHandler) SetAskNotifyStore(s *asknotify.Service) {
+	if s == nil {
+		return
+	}
+	if h.started {
+		panic("SetAskNotifyStore called after Start — request goroutines may already be reading h.askNotify")
+	}
+	h.askNotify = s
+}
+
+// SetAskNotifyStoreForTest wires the ask-notification outbox after
+// Start (tests only; production wires via SetAskNotifyStore before
+// Start).
+func (h *ProxyHandler) SetAskNotifyStoreForTest(s *asknotify.Service) {
+	h.askNotify = s
 }
 
 // SetOutbox wires the D3 durable-prompt outbox (design 0050 §D3, #907).

@@ -164,6 +164,12 @@ type Service struct {
 	// event_channel line (#2100 design §1.3, #2118 AC4). Nil = the line
 	// is absent. Wired by the app beside the consumer.
 	turnEndFold TurnEndFoldQuery
+	// askOutbox answers the ask-notification outbox's facts for the
+	// perimeter's workspaces — the health assembly's ask_outbox line
+	// (#2152: the outbox's failure direction readable on the panel a
+	// human already reads). Nil = the line is absent. Wired by the app
+	// beside the asknotify store.
+	askOutbox AskOutboxQuery
 	// salvage is the salvage-prefer terminal's probe seam (the claim
 	// wait lifecycle, §5): the two worker-claim exhaustion sites
 	// (claimOnce + TaskStart escalate arms) consult it before writing
@@ -340,6 +346,18 @@ type TurnEndFoldQuery func(workspaceID string, refs []string) (time.Time, bool)
 // the event_channel line absent (back-compat). Read per health call;
 // the app wires the turn-end consumer's per-ref stamps.
 func (s *Service) SetTurnEndFoldSource(fn TurnEndFoldQuery) { s.turnEndFold = fn }
+
+// AskOutboxQuery answers the ask-notification outbox's facts for the
+// given workspaces (the #2152 ask_outbox health line's source). The
+// map may omit workspaces with no records; the line renders only what
+// the source answers. Read per health call; the app wires the
+// asknotify store's stats read.
+type AskOutboxQuery func(workspaceIDs []string) map[string]AskOutboxFacts
+
+// SetAskOutboxSource wires the ask-notification outbox's facts source
+// (#2152). Nil/unset keeps the ask_outbox line absent (back-compat for
+// every existing health consumer).
+func (s *Service) SetAskOutboxSource(fn AskOutboxQuery) { s.askOutbox = fn }
 
 // --- Inputs ------------------------------------------------------------------
 

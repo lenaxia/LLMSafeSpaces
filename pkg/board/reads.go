@@ -673,6 +673,9 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	s.healthPresenceChannel(ctx, h, `SELECT DISTINCT p.target_workspace_id::text, t.assignee_session FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
+	s.healthAskOutbox(ctx, h, `SELECT DISTINCT p.target_workspace_id::text FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
 	return h, s.healthProjectSlots(ctx, userID, h)
 }
 
@@ -831,6 +834,82 @@ func (s *Service) healthPresenceChannel(ctx context.Context, h *Health, claimsSQ
 		}
 	}
 	h.PresenceChannel = line
+}
+
+// healthAskOutbox assembles the ask_outbox line (#2152): the
+// ask-notification outbox's facts for the perimeter's workspaces —
+// pending counts with honest ages, and the LOUD expirations (the
+// undeliverable-past-TTL class; the escalation events are written by
+// the outbox's expiry pass — this surface makes them readable beside
+// the claims that raised them). Nil source ⇒ the line is absent
+// (back-compat). Best-effort by the health pass's own posture: a
+// failed query omits the line this pass; the source answers with the
+// board-local AskOutboxFacts shape (the store lives in api/internal —
+// the app closure adapts).
+func (s *Service) healthAskOutbox(ctx context.Context, h *Health, perimeterSQL string, args ...any) {
+	if s.askOutbox == nil {
+		return
+	}
+	rows, err := s.q().Query(ctx, perimeterSQL, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	workspaces := make([]string, 0, 8)
+	seen := map[string]bool{}
+	for rows.Next() {
+		var workspaceID string
+		if err := rows.Scan(&workspaceID); err != nil {
+			return // malformed perimeter answer: omit the line this pass
+		}
+		if workspaceID == "" || seen[workspaceID] {
+			continue
+		}
+		seen[workspaceID] = true
+		workspaces = append(workspaces, workspaceID)
+	}
+	if err := rows.Err(); err != nil {
+		return
+	}
+	if len(workspaces) == 0 {
+		return
+	}
+	facts := s.askOutbox(workspaces)
+	if len(facts) == 0 {
+		return
+	}
+	now := time.Now()
+	line := &HealthAskOutbox{
+		Workspaces: make([]HealthAskOutboxWorkspace, 0, len(facts)),
+	}
+	for _, ws := range workspaces {
+		f, ok := facts[ws]
+		if !ok {
+			continue
+		}
+		w := HealthAskOutboxWorkspace{
+			WorkspaceID: ws,
+			Pending:     f.Pending,
+			Expired:     f.Expired,
+			LoudExpired: f.LoudExpired,
+		}
+		// The honest render (the event_channel line's own convention):
+		// no pending records ⇒ null age, never a fabricated zero.
+		if !f.Oldest.IsZero() {
+			a := now.Sub(f.Oldest).Seconds()
+			w.OldestAgeSeconds = &a
+		}
+		if f.LoudExpired > 0 {
+			line.Degraded = true
+		}
+		line.Pending += f.Pending
+		line.LoudExpired += f.LoudExpired
+		line.Workspaces = append(line.Workspaces, w)
+	}
+	if len(line.Workspaces) == 0 {
+		return
+	}
+	h.AskOutbox = line
 }
 
 // healthWaiting renders the typed-wait section (claim-wait lifecycle
@@ -1271,6 +1350,9 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	s.healthPresenceChannel(ctx, h, `SELECT DISTINCT p.target_workspace_id::text, t.assignee_session FROM tasks t
+		JOIN projects p ON p.id=t.project_id
+		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
+	s.healthAskOutbox(ctx, h, `SELECT DISTINCT p.target_workspace_id::text FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
 	return h, nil

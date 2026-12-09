@@ -1,0 +1,581 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package app
+
+// ask_notify_worker.go — #2152's delivery worker (API-side): the
+// at-least-once engine over the asknotify store. Three arms per pass:
+//
+//   - EXPIRY: ExpireDue terminalizes past-TTL records; the LOUD class
+//     (undeliverable — never a silent drop) escalates: a board_events
+//     row when the ask's session holds a board claim (the
+//     recordBoardWatchdogEvent discipline — deterministic id, ON
+//     CONFLICT no-op), the session-alerts row + SSE workspace.alert
+//     (the D6 surface), and the ask_outbox health line (wired beside
+//     this worker). One escalation per record (the expiry flip is
+//     atomic; the run-watchdog's dedup shape).
+//   - WEBHOOK: the owner-configured endpoint (user setting
+//     notifyAskWebhookURL) is POSTed one JSON payload per pending
+//     record, retried with asknotify's backoff until delivered, acked
+//     (HTTP 2xx), or the TTL clock escalates.
+//   - DIGEST: every digest interval, a per-workspace "waiting on you"
+//     summary (pending asks + the board's Waiting[] rows) sent via
+//     email (provider-configured) and/or the webhook. Strict
+//     once-per-state-change: the digest fires only when a record has
+//     never been digest-delivered or the waiting shape changed since
+//     the last SENT digest — never per snapshot (the zombie
+//     re-presentation class the amendment calls out).
+//
+// Multi-replica: every store mutation is an atomic Lua transition —
+// two replicas racing a webhook POST may double-send (at-least-once,
+// exactly the amendment's contract) but cannot double-escalate or
+// double-book a terminal state.
+//
+// The worker's seams are narrow interfaces (test-injectable; the
+// handlers package owns the mint/ack/resolve call sites — this file
+// owns the background delivery only).
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lenaxia/llmsafespaces/api/internal/services/asknotify"
+	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
+)
+
+// askNotifyInterval is the delivery pass cadence (the sweep rhythm's
+// 30s class — bounded work per pass, no sleep-polling: one tick, one
+// bounded pass).
+const askNotifyInterval = 30 * time.Second
+
+// askNotifyDigestInterval is the digest arm's cadence: the periodic
+// summary bound (#2152's digest channel). 10 minutes — the "waiting on
+// you" reminder rhythm, an order past the snapshot flight cadence the
+// state-change dedup exists to suppress.
+const askNotifyDigestInterval = 10 * time.Minute
+
+// askWebhookTimeout bounds one webhook POST.
+const askWebhookTimeout = 5 * time.Second
+
+// askNotifyEscalator is the escalation leg's seam (app-wired: the
+// ProxyHandler's SSE alert + session-alerts row). One call per LOUD
+// expired record.
+type askNotifyEscalator interface {
+	PublishAskNotifyEscalation(workspaceID string, rec asknotify.Record)
+}
+
+// askNotifyOwnerConfig reads the owner-side channel config: the
+// webhook URL (empty = channel off) and the digest-email toggle.
+type askNotifyOwnerConfig interface {
+	WebhookURL(ctx context.Context, userID string) string
+	DigestEmail(ctx context.Context, userID string) bool
+}
+
+// askNotifyBoardWaiting renders the workspace's board Waiting[] lines
+// for the digest (nil board = no lines).
+type askNotifyBoardWaiting interface {
+	BoardHealthInWorkspace(ctx context.Context, workspaceID string) (*board.Health, error)
+}
+
+// askNotifyEmailer is the digest email seam.
+type askNotifyEmailer interface {
+	SendAskDigest(ctx context.Context, to, workspaceID string, lines []string) error
+}
+
+// askNotifyDB answers the workspace→owner map (the webhook/digest
+// config reads key on the workspace's USER).
+type askNotifyDB interface {
+	ListAllWorkspaceOwners(ctx context.Context) (map[string]string, error)
+}
+
+// askNotifyUserDB resolves a user's email (the digest's destination).
+type askNotifyUserDB interface {
+	GetUser(ctx context.Context, userID string) (*types.User, error)
+}
+
+// askNotifyWorker is the loop owner.
+type askNotifyWorker struct {
+	store   *asknotify.Service
+	pool    *pgxpool.Pool
+	esc     askNotifyEscalator
+	cfg     askNotifyOwnerConfig
+	waiting askNotifyBoardWaiting
+	emailer askNotifyEmailer
+	emailOn bool // provider != noop (app-wired; the digest email leg's precondition)
+	owners  askNotifyDB
+	userDB  askNotifyUserDB
+	// phraseFor resolves a harness session id to its board phrase (the
+	// tasks.assignee_session key space); nil = harness ids only.
+	phraseFor func(workspaceID, sessionID string) string
+	interval  time.Duration
+	digest    time.Duration
+	logger    interface {
+		Warn(msg string, args ...any)
+		Info(msg string, args ...any)
+	}
+	// lastDigest throttles the digest arm per worker (the state-change
+	// hash in the store dedups per workspace; this bounds the pass
+	// frequency).
+	lastDigest time.Time
+	mu         sync.Mutex
+}
+
+// askNotifyWorkerDeps is the app-assembly wiring (all seams optional —
+// a nil seam degrades that arm loudly, never panics).
+type askNotifyWorkerDeps struct {
+	Store   *asknotify.Service
+	Pool    *pgxpool.Pool
+	Esc     askNotifyEscalator
+	Cfg     askNotifyOwnerConfig
+	Waiting askNotifyBoardWaiting
+	Emailer askNotifyEmailer
+	// EmailOn is the app-wired precondition (provider != noop); the
+	// digest email leg is inert without it.
+	EmailOn   bool
+	Owners    askNotifyDB
+	UserDB    askNotifyUserDB
+	PhraseFor func(workspaceID, sessionID string) string
+	Logger    interface {
+		Warn(msg string, args ...any)
+		Info(msg string, args ...any)
+	}
+}
+
+func newAskNotifyWorker(d askNotifyWorkerDeps) *askNotifyWorker {
+	interval := askNotifyInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	digest := askNotifyDigestInterval
+	if digest <= 0 {
+		digest = 10 * time.Minute
+	}
+	lg := d.Logger
+	if lg == nil {
+		lg = noopAskNotifyLogger{}
+	}
+	return &askNotifyWorker{
+		store:     d.Store,
+		pool:      d.Pool,
+		esc:       d.Esc,
+		cfg:       d.Cfg,
+		waiting:   d.Waiting,
+		emailer:   d.Emailer,
+		emailOn:   d.EmailOn,
+		owners:    d.Owners,
+		userDB:    d.UserDB,
+		phraseFor: d.PhraseFor,
+		interval:  interval,
+		digest:    digest,
+		logger:    lg,
+	}
+}
+
+// noopAskNotifyLogger keeps a nil Logger inert.
+type noopAskNotifyLogger struct{}
+
+func (noopAskNotifyLogger) Warn(string, ...any) {}
+func (noopAskNotifyLogger) Info(string, ...any) {}
+
+func (w *askNotifyWorker) Run(ctx context.Context) {
+	t := time.NewTicker(w.interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			w.pass(ctx)
+		}
+	}
+}
+
+func (w *askNotifyWorker) pass(ctx context.Context) {
+	workspaces, err := w.store.Workspaces(ctx)
+	if err != nil {
+		w.logger.Warn("asknotify: workspaces scan failed", "error", err.Error())
+		return
+	}
+	if len(workspaces) == 0 {
+		return
+	}
+	var owners map[string]string
+	if w.owners != nil {
+		owners, err = w.owners.ListAllWorkspaceOwners(ctx)
+		if err != nil {
+			owners = map[string]string{} // degraded: webhook/digest skip; expiry still escalates
+		}
+	}
+	now := time.Now().UTC()
+	for _, ws := range workspaces {
+		w.expiryArm(ctx, ws, now)
+		w.webhookArm(ctx, ws, owners, now)
+	}
+	w.digestArm(ctx, workspaces, owners, now)
+}
+
+// expiryArm terminalizes past-TTL records and escalates the LOUD class.
+func (w *askNotifyWorker) expiryArm(ctx context.Context, workspaceID string, now time.Time) {
+	expired, err := w.store.ExpireDue(ctx, workspaceID, now)
+	if err != nil {
+		w.logger.Warn("asknotify: expiry pass failed", "workspace", workspaceID, "error", err.Error())
+		return
+	}
+	for _, rec := range expired {
+		if !rec.Loud {
+			continue // delivered+acked: quiet aging (the inbox convention)
+		}
+		w.escalateBoardEvent(ctx, workspaceID, rec.Record)
+		if w.esc != nil {
+			w.esc.PublishAskNotifyEscalation(workspaceID, rec.Record)
+		}
+		w.logger.Warn("asknotify: ask expired undeliverable (loud escalation)",
+			"workspace", workspaceID, "session", rec.SessionID, "ask", rec.ID,
+			"kind", rec.Kind, "age", now.Sub(rec.CreatedAt).Round(time.Second).String())
+	}
+}
+
+// escalateBoardEvent writes the board_events audit row when the ask's
+// session holds a board claim (the worker-ask case that killed tasks
+// during this program): the assignee linkage (tasks.assignee_session
+// is the PHRASE; the ask carries the harness id — resolve, then match).
+// Deterministic event id keyed on the ask: one row per record per
+// expiry (the run-watchdog's FaultMarker discipline).
+func (w *askNotifyWorker) escalateBoardEvent(ctx context.Context, workspaceID string, rec asknotify.Record) {
+	if w.pool == nil || rec.SessionID == "" {
+		return
+	}
+	// session_index is not reachable here without a cycle; the tasks
+	// table's assignee is the phrase — match BOTH id spaces the
+	// pending-coupling writes (the phrase and, for legacy rows, the
+	// harness id).
+	phrase := ""
+	if resolver := w.phraseFor; resolver != nil {
+		phrase = resolver(workspaceID, rec.SessionID)
+	}
+	rows, err := w.pool.Query(ctx, `
+		SELECT t.id, t.project_id FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		WHERE p.target_workspace_id = $1::uuid
+		  AND t.assignee_session = ANY($2)`, workspaceID, []string{rec.SessionID, phrase})
+	if err != nil {
+		w.logger.Warn("asknotify: escalation task lookup failed", "workspace", workspaceID, "error", err.Error())
+		return
+	}
+	defer rows.Close()
+	type task struct{ id, project string }
+	var tasks []task
+	for rows.Next() {
+		var t task
+		if err := rows.Scan(&t.id, &t.project); err != nil {
+			return
+		}
+		tasks = append(tasks, t)
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].id < tasks[j].id })
+	t := tasks[0]
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		return
+	}
+	evtID := fmt.Sprintf("asknotify:expire:%s", rec.ID)
+	if err := recordBoardWatchdogEvent(ctx, tx, t.project, evtID, "notify_undeliverable", t.id, map[string]any{
+		"task_id":    t.id,
+		"ask_id":     rec.ID,
+		"session_id": rec.SessionID,
+		"kind":       rec.Kind,
+		"summary":    rec.Summary,
+		"age":        time.Since(rec.CreatedAt).Round(time.Second).String(),
+		"channels":   channelLedger(rec.Channels),
+	}); err != nil {
+		_ = tx.Rollback(ctx)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return
+	}
+}
+
+func channelLedger(channels map[string]*asknotify.ChannelState) map[string]any {
+	out := map[string]any{}
+	for name, ch := range channels {
+		if ch == nil {
+			continue
+		}
+		out[name] = map[string]any{
+			"attempts":  ch.Attempts,
+			"delivered": ch.Delivered,
+			"acked":     ch.Acked,
+			"lastError": ch.LastError,
+		}
+	}
+	return out
+}
+
+// webhookAskPayload is the per-record POST body (the owner-configured
+// endpoint contract: one JSON object per ask).
+type webhookAskPayload struct {
+	Type        string    `json:"type"`
+	WorkspaceID string    `json:"workspace_id"`
+	SessionID   string    `json:"session_id"`
+	AskID       string    `json:"ask_id"`
+	Kind        string    `json:"kind"`
+	Summary     string    `json:"summary"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// webhookArm delivers pending records to the workspace owner's
+// configured webhook endpoint: at-least-once with backoff, acked by a
+// 2xx, bounded by MaxAttempts and the TTL escalation.
+func (w *askNotifyWorker) webhookArm(ctx context.Context, workspaceID string, owners map[string]string, now time.Time) {
+	owner := owners[workspaceID]
+	if owner == "" || w.cfg == nil {
+		return
+	}
+	url := w.cfg.WebhookURL(ctx, owner)
+	if url == "" || !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return
+	}
+	records, err := w.store.ListPending(ctx, workspaceID)
+	if err != nil {
+		w.logger.Warn("asknotify: webhook list failed", "workspace", workspaceID, "error", err.Error())
+		return
+	}
+	client := &http.Client{Timeout: askWebhookTimeout}
+	for _, rec := range records {
+		ch := rec.Channels[asknotify.ChannelWebhook]
+		if ch != nil && (ch.Delivered || ch.Acked) {
+			continue // at-least-once achieved on this channel
+		}
+		if ch != nil && ch.Attempts >= asknotify.MaxAttempts {
+			continue // bounded retries; the TTL clock escalates
+		}
+		if ch != nil && !ch.NextAttemptAt.IsZero() && now.Before(ch.NextAttemptAt) {
+			continue // backoff window
+		}
+		w.webhookDeliver(ctx, client, url, workspaceID, rec, now)
+	}
+}
+
+func (w *askNotifyWorker) webhookDeliver(ctx context.Context, client *http.Client, url, workspaceID string, rec asknotify.Record, now time.Time) {
+	attempts := 1
+	if ch := rec.Channels[asknotify.ChannelWebhook]; ch != nil {
+		attempts = ch.Attempts + 1
+	}
+	body, err := json.Marshal(webhookAskPayload{
+		Type: "ask", WorkspaceID: workspaceID, SessionID: rec.SessionID,
+		AskID: rec.ID, Kind: rec.Kind, Summary: rec.Summary, CreatedAt: rec.CreatedAt,
+	})
+	if err != nil {
+		return
+	}
+	if err := postWebhookJSONBytes(ctx, client, url, body); err != nil {
+		_ = w.store.Book(ctx, workspaceID, rec.ID, asknotify.ChannelWebhook, asknotify.AttemptResult{
+			Attempts: attempts, LastAttemptAt: now, LastError: err.Error(), NextAttemptAt: now.Add(asknotify.NextBackoff(attempts)),
+		})
+		return
+	}
+	// 2xx is the webhook's ack — delivered AND acked in one booking.
+	_ = w.store.Book(ctx, workspaceID, rec.ID, asknotify.ChannelWebhook, asknotify.AttemptResult{
+		Attempts: attempts, LastAttemptAt: now, Delivered: true, DeliveredAt: now, Acked: true,
+	})
+}
+
+// postWebhookJSON POSTs one JSON payload; non-2xx is an error (the
+// owner's endpoint acked with a failure).
+func postWebhookJSON(ctx context.Context, client *http.Client, url string, payload any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return postWebhookJSONBytes(ctx, client, url, body)
+}
+
+func postWebhookJSONBytes(ctx context.Context, client *http.Client, url string, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("bad endpoint")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// digestArm sends the per-workspace "waiting on you" summary. Strict
+// once-per-state-change: fires only when (a) some pending record has
+// never been digest-delivered (a NEW ask), or (b) the digest shape —
+// pending IDs + board Waiting[] rows — changed since the last SENT
+// digest. Never per snapshot.
+func (w *askNotifyWorker) digestArm(ctx context.Context, workspaces []string, owners map[string]string, now time.Time) {
+	w.mu.Lock()
+	due := now.Sub(w.lastDigest) >= w.digest
+	w.mu.Unlock()
+	if !due {
+		return
+	}
+	for _, ws := range workspaces {
+		w.digestWorkspace(ctx, ws, owners, now)
+	}
+	w.mu.Lock()
+	w.lastDigest = now
+	w.mu.Unlock()
+}
+
+func (w *askNotifyWorker) digestWorkspace(ctx context.Context, workspaceID string, owners map[string]string, now time.Time) {
+	records, err := w.store.ListPending(ctx, workspaceID)
+	if err != nil {
+		return
+	}
+	var undelivered []asknotify.Record
+	for _, rec := range records {
+		ch := rec.Channels[asknotify.ChannelDigest]
+		if ch == nil || !ch.Delivered {
+			undelivered = append(undelivered, rec)
+		}
+	}
+	var waitingLines []string
+	if w.waiting != nil {
+		if h, err := w.waiting.BoardHealthInWorkspace(ctx, workspaceID); err == nil && h != nil {
+			for _, wt := range h.Waiting {
+				line := fmt.Sprintf("%s (%s) — waiting on %s", wt.ShortID, wt.Title, wt.WaitOn)
+				if wt.WaitReason != "" {
+					line += ": " + wt.WaitReason
+				}
+				waitingLines = append(waitingLines, line)
+			}
+		}
+	}
+	if len(undelivered) == 0 && len(waitingLines) == 0 {
+		return
+	}
+	// The state-change gate: the ask side carries its own strict-once
+	// state (the record's digest-delivered flag — a NEW ask always
+	// fires, a failed send retries because the record stays
+	// undelivered); the WAITING side dedups on its own shape (new
+	// board rows fire, an unchanged board never re-fires — the zombie
+	// re-presentation class, never per snapshot). The shape therefore
+	// fingerprints ONLY the waiting lines: folding the ask IDs in
+	// would make every post-delivery pass compare against a shape that
+	// no longer matches (the delivered asks left it) and re-fire
+	// forever.
+	shape := waitingShape(waitingLines)
+	if len(undelivered) == 0 {
+		changed, err := w.store.DigestChanged(ctx, workspaceID, shape)
+		if err != nil || !changed {
+			return
+		}
+	}
+	owner := owners[workspaceID]
+	if owner == "" || w.cfg == nil {
+		return
+	}
+	var lines []string
+	for _, rec := range undelivered {
+		age := now.Sub(rec.CreatedAt).Round(time.Minute)
+		lines = append(lines, fmt.Sprintf("[%s] %s — asked %s ago", rec.Kind, digestSummary(rec), age))
+	}
+	lines = append(lines, waitingLines...)
+
+	// The digest is a RENDERING of the outbox — every transport that
+	// can carry it is attempted; the record's digest channel is booked
+	// by the outcome (delivered on any success, the failure observable
+	// otherwise). No transport at all ⇒ the pass is a no-op and the
+	// channel stays un-attempted (never loud: an unconfigured channel
+	// claims no delivery).
+	webhookURL := w.cfg.WebhookURL(ctx, owner)
+	emailWanted := w.cfg.DigestEmail(ctx, owner) && w.emailer != nil && w.emailOn
+	if webhookURL == "" && !emailWanted {
+		return
+	}
+	var sendErrs []string
+	sent := false
+	if emailWanted {
+		if email := w.userEmail(ctx, owner); email != "" {
+			if err := w.emailer.SendAskDigest(ctx, email, workspaceID, lines); err != nil {
+				sendErrs = append(sendErrs, "email: "+err.Error())
+			} else {
+				sent = true
+			}
+		}
+	}
+	if webhookURL != "" {
+		if err := postWebhookJSON(ctx, &http.Client{Timeout: askWebhookTimeout}, webhookURL, map[string]any{
+			"type":         "ask_digest",
+			"workspace_id": workspaceID,
+			"asks":         lines,
+		}); err != nil {
+			sendErrs = append(sendErrs, "webhook: "+err.Error())
+		} else {
+			sent = true
+		}
+	}
+	if !sent {
+		if len(undelivered) > 0 {
+			// The attempt is observable (the digest channel's ledger):
+			// attempts=1 per state (the digest's retry cadence is the
+			// pass clock; a stuck failure reads here and escalates at
+			// TTL).
+			_ = w.store.Book(ctx, workspaceID, undelivered[0].ID, asknotify.ChannelDigest, asknotify.AttemptResult{
+				Attempts: 1, LastAttemptAt: now, LastError: strings.Join(sendErrs, "; "), Delivered: false,
+			})
+			w.logger.Warn("asknotify: digest send failed", "workspace", workspaceID, "errors", strings.Join(sendErrs, "; "))
+		}
+		return
+	}
+	for _, rec := range undelivered {
+		_ = w.store.Book(ctx, workspaceID, rec.ID, asknotify.ChannelDigest, asknotify.AttemptResult{
+			Attempts: 1, LastAttemptAt: now, Delivered: true, DeliveredAt: now, Acked: true,
+		})
+	}
+	_ = w.store.MarkDigestSent(ctx, workspaceID, shape)
+}
+
+func digestSummary(rec asknotify.Record) string {
+	if rec.Summary != "" {
+		return rec.Summary
+	}
+	return rec.ID
+}
+
+// waitingShape fingerprints the board's waiting rows (the digest's
+// state-change marker; the ask side's marker is each record's own
+// digest-delivered state).
+func waitingShape(waiting []string) string {
+	var b strings.Builder
+	for _, l := range waiting {
+		fmt.Fprintf(&b, "w:%s;", l)
+	}
+	return b.String()
+}
+
+func (w *askNotifyWorker) userEmail(ctx context.Context, userID string) string {
+	if w.userDB == nil {
+		return ""
+	}
+	u, err := w.userDB.GetUser(ctx, userID)
+	if err != nil || u == nil {
+		return ""
+	}
+	return u.Email
+}

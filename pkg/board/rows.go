@@ -405,6 +405,14 @@ type Health struct {
 	// a degraded verdict). Nil (no presence store wired) ⇒ the line
 	// is absent, never zero-valued.
 	PresenceChannel *HealthPresenceChannel `json:"presence_channel,omitempty"`
+	// AskOutbox is the ask-notification outbox line (#2152): the
+	// durable-notification ledger for asks raised by the perimeter's
+	// workers — pending counts with ages, and the LOUD expirations
+	// (undeliverable past TTL, never a silent drop). The line makes
+	// the outbox's failure direction readable on the same panel a
+	// human already reads. Nil (no source wired) ⇒ the line is
+	// absent, never zero-valued.
+	AskOutbox *HealthAskOutbox `json:"ask_outbox,omitempty"`
 }
 
 // HealthEventChannel is the event_channel health line. Degraded is
@@ -661,6 +669,51 @@ func (p PressureSample) Summary() string {
 		return ""
 	}
 	return "backpressure: " + strings.Join(parts, ", ")
+}
+
+// AskOutboxFacts is the app-side source's answer for ONE workspace:
+// the ask-notification outbox's counts (#2152). The board package is
+// import-clean of api/internal (the store lives there), so the source
+// closure adapts the store's stats onto this board-local shape.
+type AskOutboxFacts struct {
+	// Pending is the count of non-terminal notification records (asks
+	// awaiting the human).
+	Pending int
+	// Oldest is the mint time of the oldest pending record (zero =
+	// none pending — renders honest-null, never a fabricated age).
+	Oldest time.Time
+	// Expired / LoudExpired count TTL expirations inside the record
+	// retention window; LoudExpired are the undeliverable class (the
+	// escalation events — never a silent drop).
+	Expired     int
+	LoudExpired int
+}
+
+// HealthAskOutbox is the ask_outbox health line (#2152): the
+// notification ledger's failure direction made readable. One row per
+// workspace the perimeter's live claims live in; Degraded is true
+// exactly when some row carries loud expirations — the undelivered
+// asks that already escalated. Nil source ⇒ the line is absent
+// (back-compat for every existing health consumer).
+type HealthAskOutbox struct {
+	Workspaces []HealthAskOutboxWorkspace `json:"workspaces"`
+	// Pending is the total across rows.
+	Pending int `json:"pending"`
+	// LoudExpired is the total undeliverable-past-TTL count; nonzero
+	// implies Degraded.
+	LoudExpired int  `json:"loud_expired"`
+	Degraded    bool `json:"degraded"`
+}
+
+// HealthAskOutboxWorkspace is one workspace's outbox row.
+type HealthAskOutboxWorkspace struct {
+	WorkspaceID string `json:"workspace_id"`
+	Pending     int    `json:"pending"`
+	// OldestAgeSeconds is nil (JSON null) exactly when no record is
+	// pending — the event_channel line's honest-null convention.
+	OldestAgeSeconds *float64 `json:"oldest_age_seconds"`
+	Expired          int      `json:"expired"`
+	LoudExpired      int      `json:"loud_expired"`
 }
 
 // Worker directives (#1747 pause-must-pause): the engine→session

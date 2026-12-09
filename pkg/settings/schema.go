@@ -237,6 +237,13 @@ func UserSettings() []SettingDef {
 		// Notifications
 		{Key: "notifyOnSessionComplete", Tier: 3, Type: TypeBool, Default: true, Category: "Notifications", Label: "Session Complete", Description: "Notify when session completes"},
 		{Key: "notifyOnWorkspaceReady", Tier: 3, Type: TypeBool, Default: true, Category: "Notifications", Label: "Workspace Ready", Description: "Notify when workspace is ready"},
+		// #2152 (ask-notification outbox): the out-of-band ask channels.
+		// The webhook is the owner-configured endpoint every ask is POSTed
+		// to (retry/backoff, 2xx acks); the digest toggle opts the
+		// waiting-asks summary email in or out (active only when the
+		// instance has a real email provider).
+		{Key: "notifyAskWebhookURL", Tier: 3, Type: TypeString, Default: "", Pattern: `^https?://[^\s]+$|^$`, Category: "Notifications", Label: "Ask Webhook URL", Description: "HTTPS endpoint that receives your workers' questions and permission asks (POST, JSON, retried with backoff until acknowledged)"},
+		{Key: "notifyAskDigest", Tier: 3, Type: TypeBool, Default: true, Category: "Notifications", Label: "Ask Digest Email", Description: "Periodic summary email of unanswered worker asks (requires instance email delivery)"},
 	}
 }
 
