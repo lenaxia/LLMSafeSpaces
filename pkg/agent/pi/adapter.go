@@ -417,6 +417,13 @@ func (a *Adapter) deliver(ctx context.Context, c SessionClient, text string, opt
 		cmd = cmdPrompt(text, "followUp", nil)
 		wantCmd = false
 	}
+	if opts.DedupKey != "" {
+		// #2257 (design 0076 §7.1): the send's client dedup key rides the
+		// command — the bridge admission's idempotency belt for retried
+		// sends (a retry that lands after a successful turn no-ops at the
+		// agentd, never creates a sibling).
+		cmd["dedupeKey"] = opts.DedupKey
+	}
 	data, err := call(ctx, c, cmd)
 	if err != nil {
 		return "", err

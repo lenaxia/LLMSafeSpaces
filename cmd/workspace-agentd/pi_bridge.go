@@ -115,6 +115,11 @@ type piBridge struct {
 	hub        *eventHub
 	password   string
 	srv        *http.Server
+	// dedupe is the #2257 session-message admission ledger: per
+	// session recent-key LRU, consulted ONLY on commands carrying the
+	// optional dedupeKey field (pi_bridge_dedupe.go).
+	dedupe map[string]*bridgeDedupeLedger
+	mu     sync.Mutex
 }
 
 // newPiBridge constructs the bridge and installs the aggregator tap
@@ -128,6 +133,7 @@ func newPiBridge(sup *piSupervisor, password string) *piBridge {
 		sessionDir: sup.cfg.SessionDir,
 		hub:        newEventHub(),
 		password:   password,
+		dedupe:     map[string]*bridgeDedupeLedger{},
 	}
 	sup.agg.setEventTap(func(sessionID string, raw []byte) {
 		if sessionID != "" {
@@ -291,11 +297,28 @@ func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, i
 // the envelope's data member, every command decoded as
 // success:false, and every pi session create failed with
 // "unknown error").
+//
+// ONE declared inspection exception (#2257, design 0076 §7.1): the
+// optional top-level "dedupeKey" string — the session-message
+// admission's client dedup key. A command whose key this session has
+// already admitted no-ops: 200 with the synthetic "handled"
+// disposition envelope (a complete envelope — the incident's other
+// half), the child never sees it. Commands without the field take
+// the verbatim path byte-identically.
 func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id string) {
 	var cmd map[string]any
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&cmd); err != nil {
 		http.Error(w, `{"error":"command body must be one JSON object"}`, http.StatusBadRequest)
 		return
+	}
+	if key := bridgeDedupeKeyOf(cmd); key != "" {
+		if !b.dedupeLedgerFor(id).admit(key) {
+			pkgOpsMetrics.RecordMessageDedupeNoop(workspaceIDFromEnv())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(dedupeNoopResponse(commandTypeOf(cmd)))
+			return
+		}
 	}
 	handle, err := b.sup.policy.Attach(r.Context(), id)
 	if err != nil {

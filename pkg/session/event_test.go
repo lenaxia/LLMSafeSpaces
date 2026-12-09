@@ -120,4 +120,8 @@ func TestSendOptsAndAdmission(t *testing.T) {
 	roundTrip(t, SendOpts{Model: &ModelRef{ID: "gpt-5"}, Admission: AdmissionSteer})
 	roundTrip(t, SendOpts{Admission: AdmissionQueue})
 	roundTrip(t, SendOpts{}) // default/immediate send: admission zero-value omits
+	// #2257 (design 0076 §7.1): the send's CLIENT DEDUP KEY — optional
+	// and additive; a set key round-trips, an unset key omits (callers
+	// that omit it keep today's wire byte-identically).
+	roundTrip(t, SendOpts{DedupKey: "evt-0193-wake"})
 }

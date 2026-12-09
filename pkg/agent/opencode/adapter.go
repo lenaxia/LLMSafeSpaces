@@ -356,6 +356,12 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 		// per-prompt override on opencode 1.18.10.
 		body["model"] = wire
 	}
+	if opts.DedupKey != "" {
+		// #2257 (design 0076 §7.1): the send's client dedup key rides
+		// the V1 body — additive, ignored by callers that omit it. The
+		// admission boundary's idempotency belt for retried sends.
+		body["dedupKey"] = opts.DedupKey
+	}
 	resp, err := a.doPost(ctx, c, "/session/"+sessionID+"/message", body)
 	if err != nil {
 		return nil, err

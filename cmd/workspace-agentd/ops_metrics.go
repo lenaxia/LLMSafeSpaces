@@ -76,13 +76,16 @@ type opsMetrics struct {
 	// admissions never tick it. Three on one session inside 10 minutes
 	// is a wedge suspect.
 	admissionFailures *prometheus.CounterVec
-	// wedgeSuspects counts #2045 wedge-suspect declarations (per session
-	// per 10-minute window, from either detector: the admission canary's
-	// 3-strike ring or the turn-resume supervisor's repeated-failure
-	// escalation). Growth with suppressed restarts every ~30 minutes
-	// means a wedge that SURVIVES restarts — the operator note in
-	// README-LLM's runbook.
+	// wedgeSuspects counts #2045 wedge-suspect declarations (per
+	// session per 10-minute window, from either detector: the
+	// admission canary's 3-strike ring or the turn-resume
+	// supervisor's repeated-failure escalation).
 	wedgeSuspects *prometheus.CounterVec
+	// messageDedupeNoops counts #2257 boundary-key no-ops: a prompt
+	// carrying an already-admitted dedupe key answered by the
+	// admission WITHOUT reaching the child (the retry-landing class —
+	// each tick is one would-have-been duplicate delivery prevented).
+	messageDedupeNoops *prometheus.CounterVec
 }
 
 // pkgOpsMetrics is the package-level singleton. Tests create their own
@@ -184,6 +187,10 @@ func newOpsMetrics() *opsMetrics {
 		wedgeSuspects: promauto.NewCounterVec(prometheus.CounterOpts{
 			Name: "agentd_session_wedge_suspects_total",
 			Help: "Prompt-path wedge-suspect declarations (#2045): ≥3 admission failures on one session in 10 minutes (the canary ring) or a repeated admission-timeout resume failure (turn-resume R4); deduped per session per window",
+		}, []string{"workspace_id"}),
+		messageDedupeNoops: promauto.NewCounterVec(prometheus.CounterOpts{
+			Name: "agentd_message_dedupe_noops_total",
+			Help: "Session-message dedup no-ops (#2257, design 0076 §7.1): a re-admitted client dedup key answered 200 without enqueueing — a retried send landing after a successful turn, no-oping instead of creating a sibling",
 		}, []string{"workspace_id"}),
 	}
 }
@@ -386,4 +393,15 @@ func (m *opsMetrics) UpdateFromTracker(workspaceID string, tracker *sessionStatu
 	busy, tokens := tracker.snapshot()
 	m.SetActiveSessions(workspaceID, busy)
 	m.SetContextTokens(workspaceID, tokens)
+}
+
+// RecordMessageDedupeNoop counts one #2257 boundary-key no-op: a
+// re-admitted client dedup key answered 200 without enqueueing (the
+// retry-landing class — one would-have-been duplicate delivery
+// prevented).
+func (m *opsMetrics) RecordMessageDedupeNoop(workspaceID string) {
+	if workspaceID == "" {
+		workspaceID = "unknown"
+	}
+	m.messageDedupeNoops.WithLabelValues(workspaceID).Inc()
 }
