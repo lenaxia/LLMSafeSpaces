@@ -100,3 +100,5 @@ crd-doc-gen
 
 # Standby/scratch working artifacts (the r7/r13 add-all class — never ship)
 .scratch/
+spec/tla/states/
+spec/tla/mutations/
