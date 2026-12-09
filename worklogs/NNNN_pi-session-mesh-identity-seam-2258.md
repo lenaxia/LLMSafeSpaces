@@ -3,7 +3,8 @@
 **Date:** 2026-12-09
 **Task:** tsk-symbolic-trinket-kicks (issue #2258)
 **Branch:** `board-sub/identity-seam` (from `origin/main` @ 4bcd7ee6d)
-**Status:** Complete — full agentd + api suites run, born-red demonstrated against the pre-fix tree
+**Status:** Complete — full agentd + api suites run, born-red demonstrated against the pre-fix tree.
+**Evidence gist:** https://paste.thekao.cloud/mike/2624127c831141bb8122c1d25fdffeb5
 
 ---
 
