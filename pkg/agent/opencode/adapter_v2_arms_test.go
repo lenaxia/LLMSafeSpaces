@@ -76,6 +76,16 @@ func newV2WireFake(t *testing.T, gen2x bool) *v2WireFake {
 	f := &v2WireFake{
 		gen2x: gen2x,
 		respond: map[string]func(w http.ResponseWriter, body string){
+			// The MCP-status routes the #1312 create wait polls (the
+			// wait moved from the service's raw create onto the seam):
+			// all-connected on both generations, so the wait settles in
+			// one poll and the wire pins below see exactly one GET.
+			"GET /mcp": func(w http.ResponseWriter, _ string) {
+				writeJSON(w, http.StatusOK, `{"llmsafespaces":{"status":"connected"}}`)
+			},
+			"GET /api/mcp": func(w http.ResponseWriter, _ string) {
+				writeJSON(w, http.StatusOK, `{"location":{"directory":"/ws"},"data":[{"name":"llmsafespaces","status":{"status":"connected"}}]}`)
+			},
 			"POST /api/session": func(w http.ResponseWriter, _ string) {
 				writeJSON(w, http.StatusOK, `{"data":{"id":"ses_v2","title":"t2","time":{"created":1700000000000,"updated":1700000001000,"busy":1700000002000,"idle":1700000001500},"cost":0.5,"tokens":{"input":10,"output":20}}}`)
 			},
@@ -194,12 +204,22 @@ func adapterAt(t *testing.T, f *v2WireFake) *Adapter {
 // (generation.go — the /api/info body read).
 var probeRecord = wireRecord{http.MethodGet, "/api/info", ""}
 
+// mcpWaitRecordV1/mcpWaitRecordV2 are the #1312 MCP-startup wait's
+// single poll on the create path (the wait moved from the service's
+// raw create onto the seam — all-connected fakes settle in one GET).
+var (
+	mcpWaitRecordV1 = wireRecord{http.MethodGet, "/mcp", ""}
+	mcpWaitRecordV2 = wireRecord{http.MethodGet, "/api/mcp", ""}
+)
+
 // --- The five verbs' V2 wire shapes (2.x pods) --------------------
 
 // TestAdapterV2Arms_CreateSession pins the create arm: POST /api/session
 // (never the deleted V1 POST /session), the port's body shape, and the
 // row → session.Session mapping (status from the execution markers,
 // started/completed from created/idle, cost from the row's accounting).
+// The #1312 MCP-startup wait rides first (GET /api/mcp — the wait's
+// 2.x status route, moved from the service's raw create onto the seam).
 func TestAdapterV2Arms_CreateSession(t *testing.T) {
 	f := newV2WireFake(t, true)
 	a := adapterAt(t, f)
@@ -208,8 +228,9 @@ func TestAdapterV2Arms_CreateSession(t *testing.T) {
 	require.NotNil(t, s)
 	assert.Equal(t, []wireRecord{
 		probeRecord,
+		mcpWaitRecordV2,
 		{http.MethodPost, "/api/session", `{"title":"t2"}`},
-	}, f.wire(), "the create arm's exact wire")
+	}, f.wire(), "the create arm's exact wire (probe + the moved MCP wait + the create)")
 	assert.Equal(t, "ses_v2", s.ID)
 	assert.Equal(t, "ws-1", s.WorkspaceID)
 	assert.Equal(t, "t2", s.Title)
@@ -382,6 +403,13 @@ func TestAdapterV2Arms_Send(t *testing.T) {
 // and byte shape — NOTHING added by the 2.x arms. (This pin is run
 // unchanged on the pre-dispatch tree for the story's identity
 // evidence: same assertions, same result.)
+//
+// The raw-create seam story (#2255 lane, story 3) added ONE V1 record
+// to the create sequence: the #1312 MCP-startup wait's single GET
+// /mcp poll — moved here from the service's raw create, where the
+// same poll ran before the same POST. The PLATFORM wire (what the
+// 1.x pod sees from the session-create flow) is unchanged by the
+// move; this pin's create rows now document the seam's honest wire.
 func TestAdapterV1Path_ByteIdentical(t *testing.T) {
 	f := newV2WireFake(t, false)
 	a := adapterAt(t, f)
@@ -393,6 +421,7 @@ func TestAdapterV1Path_ByteIdentical(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []wireRecord{
 			probeRecord,
+			mcpWaitRecordV1,
 			{http.MethodPost, "/session", `{"title":"t1"}`},
 		}, f.wire()[before:])
 	})
@@ -403,6 +432,7 @@ func TestAdapterV1Path_ByteIdentical(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []wireRecord{
 			probeRecord,
+			mcpWaitRecordV1,
 			{http.MethodPost, "/session", `{}`},
 		}, f.wire()[before:])
 	})

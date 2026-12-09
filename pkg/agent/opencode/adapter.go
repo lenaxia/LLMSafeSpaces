@@ -153,6 +153,14 @@ func (a *Adapter) CreateSession(ctx context.Context, userID, workspaceID, title 
 	if err != nil {
 		return nil, err
 	}
+	// #1312 MCP startup race: the wait that rode the service's raw
+	// create path now rides the seam (the raw-create story, #2255
+	// lane) — bounded, best-effort, generation-correct route (see
+	// adapter_mcpwait.go). A miss logs and proceeds: a degraded
+	// session beats a hung one.
+	if werr := a.waitForMCPServers(ctx, c); werr != nil {
+		a.warnMCPNotReady(workspaceID, werr)
+	}
 	// Generation dispatch (the 0.44.34 port lane, story 2): a 2.x pod
 	// deleted the V1 route group — POST /session answers 405 there (the
 	// incident's session_create_failed). The V2 arm (adapter_v2.go)

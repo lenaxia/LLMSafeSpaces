@@ -121,7 +121,7 @@ func newPhraseE2ERouter(t *testing.T) (*gin.Engine, *phraseE2EDB, *kmocks.MockWo
 	v1i.On("Workspaces", "default").Return(wsI)
 
 	db := &phraseE2EDB{rows: map[string]*types.WorkspaceMetadata{}, byPhr: map[string]string{}}
-	svc, err := workspace.New(log, k8s, db, cache, met, &workspace.Config{Namespace: "default", OpencodePort: 4096})
+	svc, err := workspace.New(log, k8s, db, cache, met, &workspace.Config{Namespace: "default"})
 	require.NoError(t, err)
 
 	r := gin.New()

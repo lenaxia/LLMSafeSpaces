@@ -183,7 +183,7 @@ func TestPodBootstrap_RelayCondition_RealServiceWritesCondition(t *testing.T) {
 	k8s.On("Clientset").Return(k8sfake.NewSimpleClientset())
 	wsSvc, err := workspace.New(log, k8s, &imocks.MockDatabaseService{},
 		&imocks.MockCacheService{}, &imocks.MockMetricsService{},
-		&workspace.Config{Namespace: "default", OpencodePort: 4096})
+		&workspace.Config{Namespace: "default"})
 	require.NoError(t, err)
 
 	wsIface.On("Get", mock.Anything, "ws-cond", mock.Anything).

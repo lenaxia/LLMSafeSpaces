@@ -52,10 +52,11 @@ package opencode
 // bounded body read per resolution, generation.go), so the fake-2.x
 // run drives the REAL dispatch. The fake mode never changes the
 // merge-time predicate: a 2.x bump still cannot merge until the
-// Dockerfile pin itself arms the gate for everyone. It deliberately
-// does NOT arm the structural arm below — that arm's remaining hit
-// (the raw V1 create in api/internal/services) is the NEXT story's
-// seam, and its predicate stays the pin alone.
+// Dockerfile pin itself arms the gate for everyone. Since the
+// raw-create seam story landed (the service's raw V1 create moved
+// behind the Adapter), the STRUCTURAL arm drills under fake-2.x too —
+// the scan that flagged api/internal/services is exercised early,
+// and its green-at-fake-2x is the lane's seam proof.
 
 import (
 	"context"
@@ -151,6 +152,11 @@ func newFake2xServer(t *testing.T) *fake2xServer {
 		switch {
 		case p == "/api/info" && r.Method == http.MethodGet:
 			serveJSON(w, http.StatusOK, `{"version":"2.4.5","pid":421}`)
+		case p == "/api/mcp" && r.Method == http.MethodGet:
+			// The MCP-status route the create path's #1312 wait polls
+			// (the wait moved from the service's raw create onto the
+			// seam): all-connected, so the wait settles in one poll.
+			serveJSON(w, http.StatusOK, `{"location":{"directory":"/ws"},"data":[{"name":"llmsafespaces","status":{"status":"connected"}}]}`)
 		case p == "/api/session" && r.Method == http.MethodPost:
 			serveJSON(w, http.StatusOK, `{"data":{"id":"`+gateSessionID+`","title":"","time":{"created":1700000000,"updated":1700000000}}}`)
 		case p == "/api/session" && r.Method == http.MethodGet:
@@ -300,16 +306,24 @@ var seamDirs = map[string]bool{
 // api/internal/services/workspace/workspace_service.go
 // "http://%s:%d/session" is the canonical hit.
 //
-// The predicate here is the Dockerfile pin ALONE — the fake-2.x mode
-// (pinGateFake2x) deliberately does not arm this arm: its remaining
-// hit, the raw create in api/internal/services, is the port lane's
-// NEXT story (the raw-create seam), and arming it before that seam
-// lands would be red on the lane's own sequencing. The pin advance
-// (the final story) is what arms it for the merge.
+// The predicate is the Dockerfile pin (the merge-time verdict), and
+// — since the raw-create seam story landed the service's create
+// behind the Adapter — ALSO the fake-2x drill
+// (OPENCODE_PIN_GATE_FAKE_2X=1): the scan that reproduced the
+// incident's blind spot (the port's LEG 1 literal scan never covered
+// api/internal/services; this walk covers the WHOLE tree, the seam
+// packages excepted) is exercised before the pin advances. Born-red
+// on the pre-seam tree: the drill flags exactly workspace_service.go's
+// raw POST /session and the /mcp MCP-wait poll; green once both moved
+// behind the seam. The pin advance (the final story) arms it for the
+// merge.
 func TestRuntimePinCannotOutrunRawServiceWire(t *testing.T) {
-	if pinnedOpencodeMajor(t) < 2 {
+	if pinnedOpencodeMajor(t) < 2 && !pinGateFake2x() {
 		t.Log("opencode runtime pin is 1.x — raw V1 pod URLs are the live wire; the structural gate is disarmed")
 		return
+	}
+	if pinnedOpencodeMajor(t) < 2 {
+		t.Log("fake-2.x mode: drilling the structural scan (no raw V1 pod URL outside the seam) while the Dockerfile pin is 1.x; the pin value stays the merge-time predicate")
 	}
 	root := filepath.Clean("../../..")
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
