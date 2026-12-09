@@ -27,7 +27,7 @@ Ruled out with code-path proof: the frontend (`useChatStream.ts:79-106` — one 
 
 `piAdmitter.Admit` (`sessionstate_pi_wiring.go:399-437`) deduplicates via a text-scan oracle (`piNewestUserEntryForText`, `:454-468`) over the persisted transcript. Two blindness windows:
 
-- **Queued prompts are invisible**: pi persists a queued `followUp` message only when it RUNS (`pkg/agent/pi/adapter.go:339-342`). While a turn is in flight, the oracle cannot see prompts the ladder already queued.
+- **Queued prompts are invisible**: pi persists a queued `followUp` message only when it RUNS (`pkg/agent/pi/adapter.go:326-330` — the SendAsync doc contract: "queued messages persist only on delivery"). While a turn is in flight, the oracle cannot see prompts the ladder already queued.
 - **The oracle's own read fails on long turns**: `GetHistory` rides the loopback transport's 120 s-capped HTTP client (`pkg/agent/pi/seamclient.go:166-171`), and pi queues RPC responses behind in-flight agent work — a >120 s turn turns the oracle's read into a transport error, and the contract is fail-open (`:465-468`: "Unverifiable reads return `""` — the caller fails open to the prompt").
 
 Each ladder attempt inside either window queues another prompt; the Admit ctx (3 min, `ledger.go:919-922`) expiring mid-long-turn cycles the ladder. When the long turn settles, pi's queue drains one prompt per turn — the observed 2–5 ms-after-answer cadence. The final ack-loss: whichever attempt's `Send` completes marks the row `ADMITTED→PROMOTED` — the surplus prompts carry no ack anywhere, so the sweep, the terminus, and the park-guard all see a healthy delivery.
