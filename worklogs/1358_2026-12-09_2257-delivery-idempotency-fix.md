@@ -1,0 +1,52 @@
+# Worklog: #2257 fix — delivery retries no-op at the pi admitter seam (keyed dedup marker + fail-closed oracle)
+
+**Date:** 2026-12-09
+**Story:** tsk-slick-vignette-rockets (project message-delivery-idempotency, epic "Message-delivery idempotency — #2257's redelivery loop")
+**Branch:** `delivery-idempotency/fix` stacked from `delivery-idempotency/diagnose` (worktree `/workspace/lls-idempotency` per the parallel-lane directive)
+**Status:** Complete — the retry no-ops at the enqueue/agentd boundary; born-red pin mutation-verified; PR open against main
+**Evidence gist:** https://paste.thekao.cloud/mike/558077f288e744308c14284ec193a961
+
+---
+
+## Objective
+
+The fix, at the seam the diagnosis story (worklog 1357) named: a delivery retry that arrives after the message's turn completed successfully must NO-OP — a stable message id checked at the enqueue/agentd boundary, so a redelivery cannot mint a sibling message record. The #2257 behavior contract: send → ack → (ack lost) → retry → the retry sees the message already delivered-and-answered → dropped, logged once, never re-enqueued. Mandatory: a born-red pin, mutation-verified (remove the dedup check → the sibling-record incident reproduces at test scale). Also the armed-not-executed restart marker's handling — addressed or explicitly ruled out with evidence.
+
+## The seam (from the diagnosis)
+
+`cmd/workspace-agentd/sessionstate_pi_wiring.go`:
+
+- `:403` — the pi arm discarded the ledger's stable per-entry dedup key (`_ = messageID`): the keyed-dedupe thread starts here.
+- `:454-468` — the oracle: a text-scan over the persisted transcript, blind to queued prompts, and FAIL-OPEN on its own unverifiable read (the 120 s-capped `get_entries` against a mid-limbo child errors → the pre-check returned "" → the ladder's re-drive prompted a second turn for a message pi had already delivered-and-answered).
+- `pkg/agent/pi/adapter.go:406-431` — the mint site (every prompt mints a fresh entry id; pi has no keyed upsert).
+
+## The fix
+
+1. **The keyed marker (`pkg/agent/pi/deliverykey.go`, new):** pi has no keyed upsert and no client-chosen id on the wire, so the ledger's stable per-entry key (`harnessMessageID(entryID)` — `"msg_"+entryID`, immutable across every attempt of the entry's ladders) rides the only keyed channel pi persists: the prompt TEXT. `WithDeliveryKey` appends `[lls-delivery-id: msg_<entry>]` as one trailing line; the oracle scans the transcript for that exact line — a redelivery of the SAME entry resolves onto its own prior write no matter what text it carries, how old the write is, or how many same-text entries other deliveries left around it (the #2257 mint window). Distinct entries carry distinct keys: one entry's marker never matches another's.
+2. **The admitter (the seam, `sessionstate_pi_wiring.go`):** `Admit` now threads `messageID` into `pi.WithDeliveryKey` (the `_ = messageID` discard is gone), and the oracle (`piResolveAdmittedEntry`) runs the keyed scan FIRST — unwindowed (any hit is this row's own prior landing). The dedup-drop is logged ONCE per resolved redelivery (`sessionstate: pi admit dedup — redelivery dropped (already delivered-and-answered)`, with the session, the stable key, and the ORIGINAL entry's durable id) and the admission returns that id — the row resolves ADMITTED on the original entry: at-least-once delivery, at-most-once prompting.
+3. **Fail-closed (`errPiAdmitUnverifiable`):** a `GetHistory` error that is NOT a gone session is UNVERIFIABLE, and unverifiable fails CLOSED — the admission hands the attempt back to the retry ladder instead of prompting blind (the pre-fix contract failed open here; every re-drive inside the blind window minted another prompt). A gone session (`agent.ErrSessionNotFound`) stays a definitive absence (a first admission into a session pi has not created must still prompt). The legacy windowed text-scan remains as pass 2 (pre-marker writes of an upgraded pod, and the crash-window discipline).
+4. **The cross-layer rule (`pkg/agent/pi/sessionfile.go` `verifyScan`):** the API-side verifier's file scan strips exactly one trailing marker line before its exact-match — an agentd-delivered (marker-carrying) entry must read as the BARE delivery text's delivery, never as absence (absence re-arms the outbox and re-sends: the duplicate class one layer up).
+5. **The fake's read-failure arm (`pi_fake_test.go`):** the `.entriesfail` knob — while the file holds a positive count, `get_entries` answers the failed envelope and decrements: a test arms exactly N blind reads (the layer the diagnosis identified — the oracle's own read failing), and the (N+1)th read recovers.
+
+## The born-red pin (mutation-verified)
+
+`cmd/workspace-agentd/admission_redelivery_2257_test.go` — `TestPiRedeliveryAfterAnsweredTurnNoOps`, the incident's chain at test scale against the production wiring (the authority, the ledger ladder, the terminus re-arm shape): one Deliver (the send) → the wedged per-session script (no events — the settle-wait blocks, the collapsed 600 ms admitter budget expires: the ack never lands on the row) → the turn is answered in the transcript (the fixture's answer-side truth) → the read-failure arm blinds the first ladder (8 blind reads: attempts 2-5, the store-evidence read + the oracle's scan each) → attempt-1's row FAILs → the re-drive (the same entry, attempt+1, a fresh row — the outbox terminus's re-arm shape), armed with the read-failure window, then the read recovers. Assertions: the transcript gains ZERO new user records (exactly one — the send's own), one prompt command at the child total, exactly ONE dedup-drop logged (carrying `msg_entry-2257a` and the ORIGINAL entry id `fp1` — the keyed marker's correlation), and the re-driven row resolves ADMITTED on the original entry.
+
+**Mutation (the dedup check removed — the keyed scan in `piResolveAdmittedEntry` disabled):** the re-drive re-prompts per ladder attempt → `expected: 1, actual: 5` at the sibling-mint assertion — five sibling user records, the live #2257 incident (one send, ten redeliveries, each a fresh message record) reproduced at test scale. Restore is green. (One pin iteration on the way: the settle window — one ladder-cycle's worth of time before the invariant assertions — so the mutation's siblings are all inside the asserted window and the RED line is the sibling count itself, not a downstream row-resolution timeout.)
+
+## Suites + lint (this branch, /workspace/lls-idempotency)
+
+- `go test ./pkg/agent/pi/...` — ok.
+- `go test ./api/internal/handlers/...` — ok (the VerifyDelivery consumers' suite).
+- `go test ./cmd/workspace-agentd/ -count=1 -timeout 1800s` — 8 failures, ALL pre-existing environmental (the spawn-env/supervisor tests read this sandbox's live env): identical set on the clean base with the changes stashed (the evidence gist §3). Minus those, WITH the change: `ok 463.000s`.
+- `gofmt -l` clean; `go vet` clean; `golangci-lint run` (CI's pinned v2.13.1) — 0 issues.
+
+## The armed-not-executed restart marker — explicitly ruled out (with evidence)
+
+The diagnosis (worklog 1357 §4) ruled the `env_secrets_changed` marker trigger context, not mechanism: the loop recurred at 06:19–06:23 under `oom`/`health_watchdog` markers, and reproduced under control with ONLY a long busy turn — no secrets event anywhere in the repro chain. Code-path evidence on this branch: the restart-reason marker is a supervisor-side, boot-time-consumed attribution diagnostic — written at decision time (`managed_process.go:297` crash, `oom_detection.go:94` oom, `healthz_cache.go:546/580` watchdog, `admission_watch.go:358` prompt-path wedge, `secrets.go` via `classifySecretRestartReason`), read and DELETED one-shot at the next agentd process boot (`restart_reason.go` `logRestartReason`), stale-dated past 10 min (`restartReasonStaleThreshold` — logged Debug with an attribution caveat; `restart_reason.go:106-120` documents the known limitation). The sessionstate delivery/admission path never reads it — the only marker the delivery path knows is the new keyed delivery-id line. The "armed-but-not-executed" state is a one-boot diagnostic limbo (a stale log line at worst), not a state any delivery can be poisoned by: no mixed-generation message state is reachable through it, so there is nothing to fix in the marker for #2257. The mixed-generation state in the incident was the long-turn backlog's symptom, cured by the same seam — the fail-closed + keyed dedup stop the re-drive storm that kept the session busy past the deferred restart's window.
+
+## Artifacts
+
+- PR against main, `Closes #2257`: branch `delivery-idempotency/fix`
+- Evidence gist: https://paste.thekao.cloud/mike/558077f288e744308c14284ec193a961
+- Diagnosis (the seam's source): worklog 1357; issue comment https://github.com/lenaxia/LLMSafeSpaces/issues/2257#issuecomment-7543210069
