@@ -50,3 +50,20 @@ The diagnosis (worklog 1357 §4) ruled the `env_secrets_changed` marker trigger 
 - PR against main, `Closes #2257`: branch `delivery-idempotency/fix`
 - Evidence gist: https://paste.thekao.cloud/mike/558077f288e744308c14284ec193a961
 - Diagnosis (the seam's source): worklog 1357; issue comment https://github.com/lenaxia/LLMSafeSpaces/issues/2257#issuecomment-7543210069
+
+## Review round 1 (PR #2260) — CHANGES_REQUESTED, one finding, fixed
+
+The AI reviewer's verdict on the first head (a236126b5): the core fix sound, the mutation red-check independently reproduced locally (`expected: 1, actual: 5`, the claimed signature), the diagnosis citations validated — one finding (`robustness`, rule:4):
+
+**The finding:** the keyed delivery marker rides unparsed into the session-list title fallback. `firstUserText()` (pkg/agent/pi/sessionfile.go) renders the first user entry's `textContent()` verbatim, the only marker-strip site in the codebase was `verifyScan` (the equality oracle), and the API creates every session untitled — so every untitled pi session's list title would render the internal `[lls-delivery-id: msg_<entry>]` line until a user renames. The title is an unintended consumer the cross-layer contract's surface enumeration missed.
+
+**The fix (born-red, the same discipline as the primary pin):**
+
+1. Pin first — `TestFirstUserTextStripsDeliveryKey` (pkg/agent/pi/sessionfile_test.go) against the pre-fix head: RED, `title fallback text: "remember the number 42\n\n[lls-delivery-id: msg_1732cafe…]" want the bare delivery text` — the finding reproduced at test scale.
+2. The strip — `firstUserText` now calls `stripDeliveryKeyLine` before the rune-safe truncation. The strip is the TITLE path ONLY and is documented in code at the site: `translateEntries`/`GetHistory` keep the marker byte-intact (the admitter's keyed oracle scans that text — stripping there would reopen #2257's duplicate class), and `verifyScan` keeps its own strip at its equality site. The pin's second assertion holds the cross-layer rule in place: the transcript translation of the same scanned file must still carry the marker byte-intact.
+3. GREEN — the pin passes; `go test ./pkg/agent/pi/` ok (0.340s), `go test ./pkg/agent/` ok, and the primary #2257 redelivery pin `TestPiRedeliveryAfterAnsweredTurnNoOps` re-run ok (11.91s — the oracle's channel is untouched). `gofmt`/`go vet` clean; `golangci-lint run` (CI's pinned v2.13.1) — 0 issues.
+
+**CI triage on the round-1 run (two red jobs, neither from this change):**
+
+- `Origin plugin freeze pin` — the runner received a shutdown signal mid-run (exit 143, killed at 10:05:27), and the SAME job fails on main's own latest merge run (48229748352, the #2256 merge, head 41c5d97): the known opencode-pin flake (#2255's rollback subject). This change touches no opencode surface.
+- `Test (-short, with coverage)` — one test, `Test1732_ReArmSparesIdleWorkspaces_D1BHolds` (api/internal/handlers). In the SAME CI run, the full race-detector suite passed that package (`ok … api/internal/handlers 239.823s`), and the test passes locally on this head (0.37s, `--- PASS`). A timing flake of the D1-B boundary pin, not a regression.

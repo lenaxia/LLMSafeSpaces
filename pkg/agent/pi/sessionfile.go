@@ -125,6 +125,14 @@ func parseISO(s string) time.Time {
 // branch (the title fallback — mirrors what pi's own /resume listing
 // shows when no session_info name is set). Truncation is rune-safe:
 // multi-byte first messages must not yield malformed-UTF-8 titles.
+// #2257 review r1: the title is a DISPLAY surface — the keyed
+// delivery marker line (deliverykey.go) is stripped here so an
+// untitled session's list title shows the bare delivery text, never
+// the internal [lls-delivery-id: …] line. This strip is the title
+// path ONLY: translateEntries/GetHistory keep the marker byte-intact
+// (the admitter's keyed dedup oracle scans it — stripping there would
+// reopen #2257's duplicate class), and verifyScan strips at its own
+// text-equality site.
 func (s *sessionFileSummary) firstUserText() string {
 	byID := make(map[string]*piEntry, len(s.Entries))
 	for i := range s.Entries {
@@ -132,7 +140,7 @@ func (s *sessionFileSummary) firstUserText() string {
 	}
 	for _, e := range activeBranch(byID, s.LeafID) {
 		if e.Message != nil && e.Message.Role == "user" {
-			return truncateRunes(e.Message.textContent(), 80)
+			return truncateRunes(stripDeliveryKeyLine(e.Message.textContent()), 80)
 		}
 	}
 	return ""
