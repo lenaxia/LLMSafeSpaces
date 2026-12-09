@@ -40,7 +40,7 @@ and metrics answered the empty reserved envelope, status omitted the legacy-scru
 
 ### `cmd/workspace-agentd/pi_supervisor.go`
 
-The entry gains the opencode arm's boot construction verbatim (`supervise_opencode.go:98-103`): `uploadApplyEngineFromEnv()` + the §4.3 boot `scrubDestination(0)` + the §4.4 `startDestinationSweeper` (10 min TTL, one engine instance shared by sweeper and control server — r1 finding 6's rule), placed after `verifyPiOverlayAtBoot` (the position opencode gives it after its boot-layers step); the ctrl construction now calls `newPiControlSocketServer` (construction error = exit 1, fail-loud); the US-72.6 scrub wiring sits before the socket like the opencode arm's.
+The entry gains the opencode arm's boot construction verbatim (`supervise_opencode.go:98-103`): `uploadApplyEngineFromEnv()` + the §4.3 boot `scrubDestination(0)` + the §4.4 `startDestinationSweeper` (10 min TTL, one engine instance shared by sweeper and control server — r1 finding 6's rule), placed after `verifyPiOverlayAtBoot` (the position opencode gives it after its boot-layers step); the ctrl construction now calls `newPiControlSocketServer` (construction error = exit 1, fail-loud); the US-72.6 scrub wiring (`legacyScrubBootWiring` + `supervisorLegacyScrub.Store`) lands AFTER `go ctrl.serve()` starts — unlike the opencode arm's pre-socket store — which is functionally benign: a status poll in the microsecond window omits `legacy_scrub` and decodes as the designed no-evidence, and later polls carry the report (r1 docs-truth finding, corrected in place).
 
 ### `cmd/workspace-agentd/pi_rpc.go`
 
@@ -97,12 +97,19 @@ Every dispatched method × both harness constructions: `hello`/`status`/`refresh
 - 6 × the runner-env family (`TestPiChildCmd_ParentWinsOnDeltaConflict`, `TestPiRefreshEnv_{AppliesDeltaToChildEnv,EmptyDeltaIsRevocation,FailureKeepsLastGoodAndDegrades,PasswordKeyExcludedFromDerivedRev}`, `TestPiSupervisor_SetSpawnEnvStores`): THIS session's sandbox carries the coding agent's own `GH_TOKEN` in its process env, and parent-wins (r1) correctly keeps the parent value, so the delta-pinning assertions see the runner's token — 5 of the 6 pass under `env -u GH_TOKEN`; the 6th pins an env-derived rev hash and fails byte-identically on the base either way. CI runners (no `GH_TOKEN` in the test env) pass these — they passed in the #2245 lane's runs.
 - 2 × the documented `TestSupervisePiSubprocess` sandbox-signal failures (60s timeouts — the known-environmental class every worklog since #2165 records).
 
-Zero new failures; zero changed assertions (no existing test file modified — `git status` attests: only `pi_rpc.go`, `pi_supervisor.go`, `CHANGELOG.md`, `COORDINATE.md`, this worklog modified; the three new files added).
+Zero new failures; zero changed assertions (no existing test file modified — at the first commit's head, `git status` attested: only `pi_rpc.go`, `pi_supervisor.go`, `CHANGELOG.md`, `COORDINATE.md`, this worklog modified; the three new files added). The r1 follow-up commit edits two existing production files (`control_socket.go`, `supervise_opencode.go`) and extends the two new-test files; the full agentd package re-ran on it with the same residual set (see the r1 section below).
 
 ## Other gates
 
 - `gofmt -l` clean; `go vet ./cmd/workspace-agentd/` clean; `make fmt-check` green. (`make imports-check` fails in THIS sandbox only at its `go install goimports` step — read-only GOBIN; not file-related.)
 - `-race` green: the gate + all three new pins + the full `TestUploadApply*` / `TestControlSocket_*` families in one battery (`go test -race -run 'TestControlSocketHarnessParityGate|TestControlSocketParityEngineFieldsWired|TestSupervisorEntriesWireProductionControlServers|TestPiControlSocket|TestPiScriptExecEnv|TestUploadApply|TestControlSocket_'` → ok, 28.1s).
+
+## Review round (r1) — both advisories, addressed
+
+The PR review (approved, 2026-12-09) carried two advisory findings; both are addressed in the follow-up commit on this branch:
+
+1. **docs-truth (worklog:43)** — the worklog claimed the US-72.6 scrub wiring "sits before the socket like the opencode arm's"; the code stores it after `go ctrl.serve()` (the opencode arm stores before socket construction). Functionally benign (a status poll in the microsecond window omits `legacy_scrub`, which decodes as the designed no-evidence). Corrected the sentence in place, as the review prescribed for a not-yet-merged worklog.
+2. **style (control_socket.go:316)** — `hello` hardcoded `"supervisor": "supervise-opencode"`, so a pi pod's control socket introduced itself as the opencode supervisor — the same one-harness-lie shape this PR closes. Fixed capability-typed (the `vitalsProvider`/`crashReporter` idiom): the `supervisorNamer` optional interface, implemented by both production procs (`managedProcAdapter` → "supervise-opencode", `piSupervisorProc` → "supervise-pi"); non-implementing stubs/older binaries keep the pre-capability wire answer (mixed-fleet semantics). The gate's method drive now also holds hello's `supervisor` field to each arm's own name, and `TestPiControlSocketHelloNamesSupervisor` pins "supervise-pi". Born-red re-verified for this arm too: deleting `piSupervisorProc.SupervisorName` fails the gate with `supervise-pi's hello self-identifies as "supervise-opencode"`; restored → green. (The upload-wiring mutation was re-verified in the same session: delete → the exact three reds; restore → green.)
 
 ## Adversarial self-review
 
@@ -115,8 +122,10 @@ Zero new failures; zero changed assertions (no existing test file modified — `
 ## Files
 
 - `cmd/workspace-agentd/pi_control_socket.go` (NEW) — the pi arm's production construction
-- `cmd/workspace-agentd/pi_supervisor.go` — the entry wiring (upload engine boot + scrub/sweeper, the constructor call, the US-72.6 scrub)
+- `cmd/workspace-agentd/pi_supervisor.go` — the entry wiring (upload engine boot + scrub/sweeper, the constructor call, the US-72.6 scrub) + `SupervisorName` (r1: "supervise-pi")
 - `cmd/workspace-agentd/pi_rpc.go` — `piChildParentEnv` extraction (behavior-identical)
-- `cmd/workspace-agentd/control_socket_parity_gate_test.go` (NEW) — the gate (3 layers)
-- `cmd/workspace-agentd/pi_control_socket_test.go` (NEW) — the #2261 pins
+- `cmd/workspace-agentd/control_socket.go` — r1: the `supervisorNamer` capability + hello's honest self-identification
+- `cmd/workspace-agentd/supervise_opencode.go` — r1: `managedProcAdapter.SupervisorName` ("supervise-opencode", the wire value unchanged)
+- `cmd/workspace-agentd/control_socket_parity_gate_test.go` (NEW) — the gate (3 layers + r1's hello-name arm)
+- `cmd/workspace-agentd/pi_control_socket_test.go` (NEW) — the #2261 pins + r1's hello-name pin
 - `CHANGELOG.md`, `COORDINATE.md`, this worklog

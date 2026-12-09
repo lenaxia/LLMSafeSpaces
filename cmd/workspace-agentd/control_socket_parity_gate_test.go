@@ -347,6 +347,18 @@ func TestControlSocketHarnessParityGate(t *testing.T) {
 				t.Logf("parity gate: %s/%q answered (typed error %s: %s)", arm.harness, method, resp.Error.Code, resp.Error.Message)
 				continue
 			}
+			// hello's self-identification is a parity surface too
+			// (#2261 review round): the answer must name the SERVING
+			// harness arm, never another harness's name — the
+			// pre-capability hardcode answered "supervise-opencode" on
+			// pi pods, the same one-harness lie this gate exists to make
+			// unlandable.
+			if method == "hello" && resp.Result != nil {
+				if name, _ := resp.Result["supervisor"].(string); name != arm.harness {
+					t.Errorf("parity gate: %s's hello self-identifies as %q — hello must name the serving harness (the supervisorNamer capability; the #2261 class: a parity surface that lies)", arm.harness, name)
+					continue
+				}
+			}
 			if resp.Result == nil {
 				// The omitempty-empty shape: controlResponse omits an EMPTY
 				// result map, and a legitimately-empty snapshot (harness_status

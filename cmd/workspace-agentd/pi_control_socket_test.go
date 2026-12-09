@@ -65,6 +65,30 @@ func TestPiControlSocketUploadApplyRoundTrip(t *testing.T) {
 	}
 }
 
+// TestPiControlSocketHelloNamesSupervisor pins the supervisorNamer
+// capability on the pi arm (#2261 review round, the style finding):
+// hello's self-identification must name the SERVING harness — a pi
+// pod's control socket says "supervise-pi", not the pre-#2261
+// hardcoded opencode name (the one-harness lie the parity gate now
+// holds structurally: see the hello arm check in the gate's method
+// drive).
+func TestPiControlSocketHelloNamesSupervisor(t *testing.T) {
+	sup := &piSupervisor{agg: newPiStateAggregator(), cfg: piSpawnConfig{AgentDir: t.TempDir()}}
+	srv, err := newPiControlSocketServer("127.0.0.1:0", sup, uploadApplyEngineFromEnv())
+	require.NoError(t, err)
+	go srv.serve()
+	defer func() { _ = srv.close() }()
+
+	c := newControlClient(srv.ln.Addr().String())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	hello, err := c.Hello(ctx)
+	if err != nil {
+		t.Fatalf("pi hello: %v", err)
+	}
+	require.Equal(t, "supervise-pi", hello.Supervisor, "hello must name the serving harness arm")
+}
+
 // TestPiScriptExecEnv_MirrorsChildParentBlock pins the script-exec
 // engine's child env on the pi arm (#1878: script children run with
 // the SAME environment construction the pi session children run —

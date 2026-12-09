@@ -126,6 +126,23 @@ type crashReporter interface {
 	CrashRestartReport() crashRestartReport
 }
 
+// supervisorNamer is the OPTIONAL capability behind hello's
+// self-identification: the supervised proc names the supervisor arm
+// that serves the socket ("supervise-opencode" / "supervise-pi") —
+// #2261's review round, the style finding: hello hardcoded the
+// opencode name, so a pi pod's control socket introduced itself as
+// the opencode supervisor, the exact one-harness lie the parity gate
+// exists to make unlandable. Capability-typed (vitalsProvider/
+// crashReporter precedent) so older test fakes keep compiling and
+// keep the pre-capability wire answer — the mixed-fleet semantics of
+// an older supervisor binary; every PRODUCTION proc implements it,
+// and the parity gate holds hello to each arm's own name.
+type supervisorNamer interface {
+	// SupervisorName is the serving supervisor's subcommand name
+	// (hello's "supervisor" field).
+	SupervisorName() string
+}
+
 type controlSocketServer struct {
 	ln   net.Listener
 	proc supervisedProcIface
@@ -311,9 +328,17 @@ func (s *controlSocketServer) handleConn(conn net.Conn) {
 
 func (s *controlSocketServer) hello(id *int64) controlResponse {
 	pid, state, _, _ := s.proc.State()
+	// #2261 review: the name comes from the proc's capability when
+	// the arm implements it (both production arms do); the fallback is
+	// the pre-capability wire contract, so a non-implementing stub or
+	// an older supervisor binary decodes exactly as it always did.
+	name := "supervise-opencode"
+	if n, ok := s.proc.(supervisorNamer); ok {
+		name = n.SupervisorName()
+	}
 	return controlResponse{V: controlProtocolVersion, ID: idOr(id),
 		Result: map[string]any{
-			"supervisor":  "supervise-opencode",
+			"supervisor":  name,
 			"pid":         pid,
 			"child_state": state,
 		}}

@@ -466,6 +466,12 @@ func (sup *piSupervisor) HarnessStatus() harnessStatusSnapshot {
 // delivery.
 type piSupervisorProc struct{ sup *piSupervisor }
 
+// SupervisorName names the serving arm (hello's self-identification,
+// the supervisorNamer capability): this proc is supervise-pi's, so a
+// pi pod's control socket introduces itself as the pi supervisor —
+// not the opencode default the pre-#2261 wire hardcoded.
+func (p *piSupervisorProc) SupervisorName() string { return "supervise-pi" }
+
 func (p *piSupervisorProc) State() (pid int, state string, restarts int, lastRestartAt time.Time) {
 	// Multi-child supervisor: no single child pid to report. State is
 	// the supervisor loop itself (serving until shutdown); per-child
