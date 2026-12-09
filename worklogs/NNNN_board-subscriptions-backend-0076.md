@@ -113,3 +113,26 @@ a fresh claim re-ran the full gate set on the SAME tree (`83b15213d`, clean, syn
   addendum's transcript appended to it.
 
 No code changes this session — the verification-only re-claim.
+
+## Re-claim re-verification addendum III (fourth session, claim b395e8bd)
+
+The in_review claim lapsed again; the fresh claim re-ran the full gate set on the SAME tree
+(`6fbbfaa9e`, clean, synced with `origin/board-sub/backend`, anchors re-confirmed) before
+returning the story to in_review:
+
+- `go build ./...` clean; `go vet ./...` clean; `gofmt -l` empty; `go run ./cmd/repolint` —
+  all checks passed.
+- `go test ./api/internal/app/` — **ok, 48.8s** (full suite; `TestBoardBusPublisher_StageChangedHonesty`
+  PASS; the untouched-anchor check re-verified by empty `git diff` vs the identity-seam base
+  on `board_bus.go`/`board_bus_test.go`/`pkg/board/events.go`).
+- `go test ./api/internal/services/boardsubwake/ ./pkg/session/ ./pkg/board/ ./pkg/agent/...` — all ok.
+- `go test ./cmd/workspace-agentd/ -run 'TestPiBridge|TestSession'` — ok.
+- The §11 pin set isolated (`TestBoardSubscriptionMatcher_*` + `TestBoardWakeWorker_*`) —
+  13/13 PASS.
+- **Born-red re-proven live (fourth time)**: worker patched `boardWakeSendDedupKeys = false`
+  → `TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake/restart_the_worker_mid-record…`
+  FAILS (`expected: 1, actual: 2` — the session sees 2 messages, the naive at-least-once
+  shape); restored (`= true`) → 13/13 PASS; tree byte-identical after restore (`git status` clean).
+- Evidence gist re-confirmed live (HTTP 200).
+
+No code changes this session — the verification-only re-claim.
