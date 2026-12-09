@@ -168,6 +168,16 @@ TypeOK == /\ pending \subseteq Event
           /\ delivered \subseteq Event
           /\ nextId \in Nat
 
+\* The frontend's view always matches the payload of the HIGHEST-id
+\* consumed event. A redelivered low-id event re-applying (the
+\* pre-#2257 shape) would revert the view to a stale value - caught
+\* here. The guard makes it structurally impossible in the fixed model.
+FeConsistent == consumedIds = {} \/
+    \E e \in delivered :
+        /\ e.id \in consumedIds
+        /\ \A f \in delivered : f.id \in consumedIds => f.id \leq e.id
+        /\ feBusy = e.busy
+
 -----------------------------------------------------------------------------
 
 (************************ LIVENESS ******************************************)
