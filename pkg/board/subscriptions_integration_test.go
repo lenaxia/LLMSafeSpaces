@@ -1,0 +1,318 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//go:build integration
+
+package board_test
+
+// subscriptions_integration_test.go — design 0076 §4/§5's REGISTRY pins
+// against a real Postgres (the BoardSuite harness): the admission
+// guards (terminal refusal, closed vocabulary, cap, idempotent
+// upsert), the matcher's consult (ONE indexed statement resolving the
+// direct entity's edges AND the parent epic's), the terminal/delete
+// edge drops, the drain predicate, and the lazy sweep.
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/lenaxia/llmsafespaces/pkg/board"
+)
+
+func (s *BoardSuite) subStore() *board.SubscriptionStore {
+	return board.NewSubscriptionStore(s.pool)
+}
+
+func (s *BoardSuite) TestSubscriptions_SubscribeGuardsAndIdempotence() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	t1 := s.seedTask(e, "story one", nil, true)
+
+	// A live story admits; a re-subscribe updates the events set and
+	// returns the SAME row (the upsert).
+	row, err := st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-alpha",
+		Events: []string{"stage_changed"},
+	})
+	s.Require().NoError(err)
+	s.Equal(t1.ID, row.EntityID)
+	s.Equal("ses-alpha", row.Subscriber)
+	s.Equal([]string{"stage_changed"}, row.Events)
+
+	row2, err := st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "task", EntityID: t1.ShortID, Subscriber: "ses-alpha",
+		Events: []string{"done"},
+	})
+	s.Require().NoError(err)
+	s.Equal(row.ID, row2.ID, "re-subscribe is an upsert on (entity, subscriber)")
+	s.Equal([]string{"done"}, row2.Events, "the events set updates")
+
+	// Short-id admission resolves canonically.
+	row3, err := st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "task", EntityID: t1.ShortID, Subscriber: "ses-beta", Events: nil,
+	})
+	s.Require().NoError(err)
+	s.Equal(t1.ID, row3.EntityID)
+	s.Empty(row3.Events, "nil events = the all-events default (stored empty)")
+
+	// Unknown ids refuse loudly (the #1663 near-miss machinery).
+	_, err = st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "task", EntityID: "tsk-nonexistent-phrase", Subscriber: "ses-x"})
+	s.Require().Error(err)
+	var nf *board.NotFoundError
+	s.Require().ErrorAs(err, &nf, "an unresolvable entity is the 404 class")
+
+	// The closed vocabulary refuses unknown event names.
+	_, err = st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-x",
+		Events: []string{"drained"}}) // drained is an EPIC event
+	s.Require().Error(err)
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardInput, guard.Code)
+
+	// Unknown kinds refuse.
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "tag", EntityID: t1.ID, Subscriber: "ses-x"})
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardSubscriptionKind, guard.Code)
+}
+
+func (s *BoardSuite) TestSubscriptions_TerminalEntityRefuses() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	done := s.seedTask(e, "done story", nil, true)
+	s.seedStage(done, board.StageDone)
+
+	_, err := st.Subscribe(ctx, board.SubscribeInput{EntityKind: "task", EntityID: done.ID, Subscriber: "ses-alpha"})
+	s.Require().Error(err)
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardEntityTerminal, guard.Code, "a done story has nothing left to watch")
+
+	// Epic completed and project archived refuse with the terminal reason.
+	_, err = s.pool.Exec(ctx, `UPDATE epics SET status='completed' WHERE id=$1`, e.ID)
+	s.Require().NoError(err)
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-alpha"})
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardEntityTerminal, guard.Code)
+}
+
+func (s *BoardSuite) TestSubscriptions_TheCap() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	t1 := s.seedTask(e, "capped story", nil, true)
+	for i := 0; i < 32; i++ {
+		_, err := st.Subscribe(ctx, board.SubscribeInput{
+			EntityKind: "task", EntityID: t1.ID, Subscriber: fmt.Sprintf("ses-%02d", i)})
+		s.Require().NoError(err)
+	}
+	_, err := st.Subscribe(ctx, board.SubscribeInput{EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-overflow"})
+	s.Require().Error(err)
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardSubscriptionCap, guard.Code, "≤ 32 subscribers per entity")
+
+	// An EXISTING subscriber re-subscribes past the cap (upsert, not a new edge).
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-00"})
+	s.Require().NoError(err)
+}
+
+func (s *BoardSuite) TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	t1 := s.seedTask(e, "watched story", nil, true)
+	t2 := s.seedTask(e, "unwatched sibling", nil, true)
+
+	_, err := st.Subscribe(ctx, board.SubscribeInput{EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-story"})
+	s.Require().NoError(err)
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-epic"})
+	s.Require().NoError(err)
+
+	// ONE consult for a task event resolves BOTH the task's edges and
+	// the parent epic's (the derived flips fire to epic watchers).
+	edges, err := st.EdgesForEntity(ctx, t1.ID, "")
+	s.Require().NoError(err)
+	s.Len(edges, 2)
+	kinds := map[string]string{}
+	for _, edge := range edges {
+		kinds[edge.Subscriber] = edge.EntityKind
+	}
+	s.Equal("task", kinds["ses-story"])
+	s.Equal("epic", kinds["ses-epic"])
+
+	// The unwatched sibling consults its epic's edges too (the flip
+	// triggers evaluate on ANY story's events).
+	edges, err = st.EdgesForEntity(ctx, t2.ID, "")
+	s.Require().NoError(err)
+	s.Len(edges, 1)
+	s.Equal("epic", edges[0].EntityKind)
+
+	// The epicHint path (delete_task: the row is gone post-commit) —
+	// the snapshot's epic resolves without the tasks read.
+
+	_, err = st.DeleteEntityEdges(ctx, t1.ID)
+	s.Require().NoError(err)
+	edges, err = st.EdgesForEntity(ctx, t1.ID, e.ID)
+	s.Require().NoError(err)
+	s.Len(edges, 1, "the task's edges are gone; the epic's resolve via the hint")
+
+	// No subscriber of ANY kind: zero edges, one indexed miss.
+	_, err = st.DeleteEntityEdges(ctx, e.ID)
+	s.Require().NoError(err)
+	edges, err = st.EdgesForEntity(ctx, t1.ID, "")
+	s.Require().NoError(err)
+	s.Empty(edges)
+}
+
+func (s *BoardSuite) TestSubscriptions_EpicFlipStateDrainPredicate() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	story := s.seedTask(e, "story", nil, true)
+	s.seedWrapupTask(e) // the engine-shaped wrap-up row (born in_review)
+
+	// Not drained: a non-done story exists (kind='story' only — the
+	// wrap-up row never counts, the design's §5 predicate).
+	state, err := st.EpicFlipState(ctx, e.ID)
+	s.Require().NoError(err)
+	s.False(state.Drained)
+	s.Equal("active", state.Status)
+
+	// story → done, wrap-up row stays in_review: DRAINED (the
+	// wrapup row is excluded from the predicate).
+	s.seedStage(story, board.StageDone)
+	state, err = st.EpicFlipState(ctx, e.ID)
+	s.Require().NoError(err)
+	s.True(state.Drained, "no non-done kind='story' task remains — the epic is drained")
+
+	// The project status read.
+	status, err := st.ProjectStatusOf(ctx, p.ID)
+	s.Require().NoError(err)
+	s.Equal("active", status)
+}
+
+func (s *BoardSuite) TestSubscriptions_UnsubscribeAndSubscriberSweep() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	t1 := s.seedTask(e, "story", nil, true)
+
+	_, err := st.Subscribe(ctx, board.SubscribeInput{EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-alpha"})
+	s.Require().NoError(err)
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-alpha"})
+	s.Require().NoError(err)
+
+	// Unsubscribe is idempotent (short id and uuid both address).
+	removed, err := st.Unsubscribe(ctx, "task", t1.ShortID, "ses-alpha")
+	s.Require().NoError(err)
+	s.True(removed)
+	removed, err = st.Unsubscribe(ctx, "task", t1.ShortID, "ses-alpha")
+	s.Require().NoError(err)
+	s.False(removed, "the absent edge is a no-op success")
+
+	// The dead-subscriber drop takes EVERY edge.
+	n, err := st.DeleteSubscriberEdges(ctx, "ses-alpha")
+	s.Require().NoError(err)
+	s.Equal(int64(1), n)
+	edges, err := st.EdgesForEntity(ctx, e.ID, "")
+	s.Require().NoError(err)
+	s.Empty(edges)
+}
+
+func (s *BoardSuite) TestSubscriptions_LazySweepDropsOrphansAndArchived() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	live := s.seedTask(e, "live story", nil, true)
+	dead := s.seedTask(e, "deleted story", nil, true)
+	done := s.seedTask(e, "done story", nil, true)
+	s.seedStage(done, board.StageDone)
+
+	_, err := st.Subscribe(ctx, board.SubscribeInput{EntityKind: "task", EntityID: live.ID, Subscriber: "ses-live"})
+	s.Require().NoError(err)
+	// The terminal-ENTITY guard refuses subscribing to a done story —
+	// so the done-task edge (the state whose terminal-event delete was
+	// missed: the sweep's reason to exist) is inserted directly, as is
+	// the deleted-task edge's row.
+	s.seedEdgeDirect(dead.ID, "ses-dead")
+	s.seedEdgeDirect(done.ID, "ses-done")
+
+	// Entity deletion: the row goes, the sweep drops its edge.
+	_, err = s.pool.Exec(ctx, `DELETE FROM tasks WHERE id=$1`, dead.ID)
+	s.Require().NoError(err)
+
+	// Project archive: EVERY edge under the project drops (archived
+	// projects stop ALL wakes).
+	archivedWs := s.seedWorkspace()
+	archivedP := s.seedProject(archivedWs, 2)
+	archivedE := s.seedEpic(archivedP, "active")
+	archivedT := s.seedTask(archivedE, "frozen story", nil, true)
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "task", EntityID: archivedT.ID, Subscriber: "ses-frozen"})
+	s.Require().NoError(err)
+	_, err = s.pool.Exec(ctx, `UPDATE projects SET status='archived' WHERE id=$1`, archivedP.ID)
+	s.Require().NoError(err)
+
+	n, err := st.SweepOrphanEdges(ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(3), n, "the deleted row's edge, the done task's edge, and the archived project's edge")
+
+	// The live story's edge survives.
+	edges, err := st.EdgesForEntity(ctx, live.ID, "")
+	s.Require().NoError(err)
+	s.Len(edges, 1)
+}
+
+// seedEdgeDirect inserts one registry row without the admission guards
+// (the sweep's input states: an edge on an entity that terminalized or
+// vanished between the event and the sweep — exactly the litter the
+// lazy sweep exists to converge).
+func (s *BoardSuite) seedEdgeDirect(entityID, subscriber string) {
+	_, err := s.pool.Exec(context.Background(), `
+		INSERT INTO board_subscriptions (project_id, entity_kind, entity_id, subscriber, events)
+		SELECT t.project_id, 'task', t.id, $2, '{}' FROM tasks t WHERE t.id = $1`,
+		entityID, subscriber)
+	s.Require().NoError(err)
+}
+
+// seedStage force-sets a task's stage (the suite's direct-write shape —
+// these pins are about the REGISTRY, not the stage machine).
+func (s *BoardSuite) seedStage(t *board.Task, stage string) {
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE tasks SET stage=$2 WHERE id=$1`, t.ID, stage)
+	s.Require().NoError(err)
+}
+
+// seedWrapupTask inserts an engine-shaped wrap-up row (kind='wrapup',
+// born in_review — wrapup.go's mint column set) — the drain
+// predicate's exclusion class.
+func (s *BoardSuite) seedWrapupTask(e *board.Epic) *board.Task {
+	ctx := context.Background()
+	id := uuid.NewString()
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO tasks (id, project_id, epic_id, short_id, title, description,
+		                   stage, kind, project_name, epic_name, tags, acceptance_criteria)
+		VALUES ($1, $2, $3, $4, $5, '', 'in_review', 'wrapup', $6, $7, '{wrapup}', '[]')`,
+		id, e.ProjectID, e.ID, "tsk-w"+id[:7], "wrap-up "+e.Title, e.ProjectName, e.Title)
+	s.Require().NoError(err)
+	return &board.Task{ID: id, ProjectID: e.ProjectID, EpicID: e.ID, Stage: "in_review", Kind: "wrapup"}
+}
