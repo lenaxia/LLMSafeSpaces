@@ -30,127 +30,25 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
-// Machine-readable degrade reason codes (design 0057 I10/I13): plumbed
-// supervisor → control socket → sidecar healthz → CRD status. A silent
-// degrade is a review-failing defect.
-const (
-	spawnEnvReasonUnavailable  = "spawn_env_unavailable"
-	spawnEnvReasonUnauthorized = "spawn_env_unauthorized"
-	spawnEnvReasonNoCredential = "spawn_env_no_credential"
-	spawnEnvReasonBadResponse  = "spawn_env_bad_response"
-)
+// The reason codes, bounded-wait budgets, pull address, credential,
+// and the derived-rev helper moved to pkg/agentd/delivery (design 0075
+// §4.1); the one-line forwards in delivery_shims.go keep every
+// package-level name the pin families reference. What stays in this
+// file is the sidecar-side endpoint and the concrete supervisor-side
+// client the pins construct and mutate directly.
 
-// Bounded-wait defaults: the sidecar's healthy response time is single-
-// digit milliseconds; the bound only absorbs sidecar restarts, the
-// mux-bind race at first boot, and momentary unavailability. The worst
-// case per spawn is bound+attempt (2.5s: a final attempt may start just
-// inside the deadline and run its full attempt timeout) — only when the
-// sidecar is down.
-const (
-	spawnEnvPullBound         = 2 * time.Second
-	spawnEnvPullAttempt       = 500 * time.Millisecond
-	spawnEnvPullRetryGap      = 150 * time.Millisecond
-	spawnEnvPullURLPath       = "/v1/spawn-env"
-	spawnEnvPullAddrEnvVar    = "LLMSAFESPACES_SPAWN_ENV_PULL_ADDR"
-	spawnEnvPullBoundEnvVar   = "LLMSAFESPACES_SPAWN_ENV_PULL_BOUND"
-	spawnEnvPullAttemptEnvVar = "LLMSAFESPACES_SPAWN_ENV_PULL_ATTEMPT"
-	supervisorCredentialEnv   = "OPENCODE_SERVER_PASSWORD"
-)
-
-// spawnPullBudgets resolves the bounded-wait budgets both spawn pullers
-// (env + files — the vars govern the pair; both share this struct's
-// machinery) run with. Production keeps the consts above — the
-// sidecar's healthy response is single-digit milliseconds on loopback.
-// The env overrides are the exec-level test seam (same pattern as
-// spawnEnvPullAddr): the re-exec'd supervisor harness runs on contended
-// CI runners where a multi-MiB staged-manifest read can outgrow the
-// in-pod budgets. Guarantee: unparsable, zero, or negative values fail
-// OPEN to the defaults — a typo cannot change the budget silently. A
-// valid-but-small value DOES narrow (no floor/ceiling); on a real pod
-// nothing sets these vars, so unset behavior is byte-identical
-// production behavior.
-func spawnPullBudgets() (bound, attempt time.Duration) {
-	bound, attempt = spawnEnvPullBound, spawnEnvPullAttempt
-	if v := os.Getenv(spawnEnvPullBoundEnvVar); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			bound = d
-		}
-	}
-	if v := os.Getenv(spawnEnvPullAttemptEnvVar); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			attempt = d
-		}
-	}
-	return bound, attempt
-}
-
-// spawnEnvResponse is the /v1/spawn-env wire shape: the current
-// secrets-env delta plus the sidecar's revision over it. The supervisor
-// derives spawned_rev from the delta IT applied — never from this Rev
-// field (terminal verification, design 0057 I4).
-type spawnEnvResponse struct {
-	Env map[string]string `json:"env"`
-	Rev string            `json:"rev"`
-}
-
-// spawnDeltaRev derives the terminal content revision of a spawn delta:
-// hex SHA-256 over the canonical serialization (sorted `k=v` lines joined
-// by `\n`). Map iteration order, timestamps, and replica identity never
-// affect it (design 0057 I6). US-70.2: when the materialized batch
-// carried a delivery revision this hash becomes the final component of
-// the anchored rev ("<seq>:<manifestHash>:<contentHash>") — the
-// self-computed terminal-verification layer over the server's
-// revision identity.
-func spawnDeltaRev(delta map[string]string) string {
-	keys := make([]string, 0, len(delta))
-	for k := range delta {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	for i, k := range keys {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(k)
-		b.WriteByte('=')
-		b.WriteString(delta[k])
-	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:])
-}
-
-// spawnEnvPullAddr is the sidecar user-mux address the supervisor pulls
-// from. Production keeps the fixed in-pod 4097; the env override is the
-// exec-level test seam (same pattern as LLMSAFESPACES_CONTROL_SOCKET_ADDR).
-func spawnEnvPullAddr() string {
-	if a := os.Getenv(spawnEnvPullAddrEnvVar); a != "" {
-		return a
-	}
-	return fmt.Sprintf("127.0.0.1:%d", agentd.AgentdPort)
-}
-
-// supervisorSpawnCredential resolves the pull credential from the
-// supervisor's own container env. Empty is not fatal — it degrades
-// loudly with spawn_env_no_credential (the controller guarantees the
-// wiring; absence is a bug state that must surface, not block spawn).
-func supervisorSpawnCredential() string {
-	return os.Getenv(supervisorCredentialEnv)
-}
+// The user-mux path both the endpoint below and the client's
+// constructor use.
+const spawnEnvPullURLPath = "/v1/spawn-env"
 
 // spawnEnvHandler serves GET /v1/spawn-env on the user mux (4097): the
 // current materialized secrets-env delta and its revision. Auth is the
@@ -197,7 +95,11 @@ func servedEnvRevAnchor(secretsEnvPath string) string {
 
 // spawnEnvPuller is the supervisor-side client. All fields are mutable
 // within the package so tests can shrink the bound; production uses
-// newSpawnEnvPuller's defaults.
+// newSpawnEnvPuller's defaults. The bounded-wait pull logic and the
+// reason-code taxonomy are this type's own (the env/files pair shares
+// one client type, two constructors); the §D1 address/credential and
+// the budget resolution live in pkg/agentd/delivery, forwarded one-line
+// by the shims and the PullBounded/PullFilesBounded method forwards.
 type spawnEnvPuller struct {
 	url      string
 	username string

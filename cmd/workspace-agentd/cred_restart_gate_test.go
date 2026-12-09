@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,29 @@ func (f *fakeCredentialPuller) pullBounded(_ context.Context) (spawnEnvResponse,
 		return spawnEnvResponse{}, "pull_failed", f.err
 	}
 	return f.res, "", nil
+}
+
+// seqCredentialPuller steps a fixed timeline of pull results (design
+// 0075 §4.3/§5.6 adaptation): the gate's peek state — the anchor and
+// the degrade latch — is the CORE's now, so a gate case's "seeded"
+// state is established through real preSpawn passes over the timeline's
+// earlier steps; the LAST step is sticky and is what the gate's own
+// live peek pulls. This is the post-core construction for the
+// field-seeded shapes the pins used before the adapter's duplicated
+// state was deleted (servedEnvRevAnchor/degradedReason).
+type seqCredentialPuller struct {
+	mu    sync.Mutex
+	steps []*fakeCredentialPuller
+}
+
+func (s *seqCredentialPuller) pullBounded(ctx context.Context) (spawnEnvResponse, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.steps[0]
+	if len(s.steps) > 1 {
+		s.steps = s.steps[1:]
+	}
+	return cur.pullBounded(ctx)
 }
 
 // newGateTestProcess builds a managedProcess whose child terminates
@@ -67,9 +91,12 @@ func TestCredentialReloadGate_SuppressesSameRev(t *testing.T) {
 		Rev: "12:abc:deadbeef",
 	}}
 	a := &managedProcAdapter{p: p, puller: puller, pullCtx: context.Background()}
-	a.pullMu.Lock()
-	a.servedEnvRevAnchor = "12:abc" // child spawned with seq 12, hash abc
-	a.pullMu.Unlock()
+	// (design 0075 §4.3 adaptation, intent-preserving) "the child spawned
+	// with seq 12, hash abc" is established by a real preSpawn pass — the
+	// core's anchor over the fake's served rev "12:abc:deadbeef" — where
+	// the pre-core pin seeded a.servedEnvRevAnchor directly (the field is
+	// deleted with the adapter's duplicated state).
+	a.preSpawn()
 
 	_, _, before, _ := a.State()
 	suppressedBefore := testutil.ToFloat64(restartsSuppressedFor(t, "credential_reload"))
@@ -103,9 +130,10 @@ func TestSocketRestart_SuppressionRoundTrip(t *testing.T) {
 	p := newGateTestProcess(t)
 	puller := &fakeCredentialPuller{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}
 	a := &managedProcAdapter{p: p, puller: puller, pullCtx: context.Background()}
-	a.pullMu.Lock()
-	a.servedEnvRevAnchor = "12:abc"
-	a.pullMu.Unlock()
+	// (design 0075 §4.3 adaptation, intent-preserving) same as the gate
+	// pin above: the anchor is established by a real preSpawn pass over
+	// the fake's served rev, not a seeded field.
+	a.preSpawn()
 
 	addr := "127.0.0.1:" + strconv.Itoa(freeTCPPort(t))
 	srv, err := newSupervisorControlServer(addr, a, nil)
@@ -186,11 +214,18 @@ func TestSocketReload_SlowRestartStillCounted(t *testing.T) {
 	requireFakeReachable(t, port, 2*time.Second)
 
 	// New rev vs anchor → the gate fails open and the restart fires.
-	puller := &fakeCredentialPuller{res: spawnEnvResponse{Rev: "99:zzz:hash"}}
+	// (design 0075 §4.3 adaptation, intent-preserving) The "spawned at
+	// 12:abc" state is established by a real preSpawn pass (the core's
+	// anchor), and the timeline's sticky step then serves the NEW rev to
+	// the gate's own live pull — the exact production shape the seeded
+	// anchor + mismatched-puller pair modeled before the duplicated
+	// state was deleted.
+	puller := &seqCredentialPuller{steps: []*fakeCredentialPuller{
+		{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}, // preSpawn: anchor 12:abc
+		{res: spawnEnvResponse{Rev: "99:zzz:hash"}},     // the gate's pull: the new rev
+	}}
 	a := &managedProcAdapter{p: p, puller: puller, pullCtx: context.Background()}
-	a.pullMu.Lock()
-	a.servedEnvRevAnchor = "12:abc"
-	a.pullMu.Unlock()
+	a.preSpawn()
 
 	addr := "127.0.0.1:" + strconv.Itoa(freeTCPPort(t))
 	srv, err := newSupervisorControlServer(addr, a, nil)
@@ -245,26 +280,43 @@ func metricWorkspaceID() string {
 func TestCredentialReloadGate_FailsOpen(t *testing.T) {
 	withTestLogger(t)
 
+	// (design 0075 §4.3 adaptation, intent-preserving) The gate's peek
+	// state — anchor + degrade — is the CORE's now: each doubtful shape's
+	// "seeded" state is established through real preSpawn passes over the
+	// timeline's earlier steps (prePulls), and the sticky last step is
+	// what the gate's own live pull sees. The five doubtful shapes and
+	// the assertion are unchanged from the field-seeded matrix.
 	cases := []struct {
 		name     string
-		puller   *fakeCredentialPuller
-		anchor   string
-		degraded string
+		steps    []*fakeCredentialPuller
+		prePulls int
 	}{
-		{"new served rev restarts", &fakeCredentialPuller{res: spawnEnvResponse{Rev: "13:abc:ffff"}}, "12:abc", ""},
-		{"pull error restarts", &fakeCredentialPuller{err: errors.New("mux down")}, "12:abc", ""},
-		{"degraded spawn restarts", &fakeCredentialPuller{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}, "12:abc", "spawn_pull_timeout"},
-		{"unanchorable rev restarts", &fakeCredentialPuller{res: spawnEnvResponse{Rev: "bare-content-hash"}}, "", ""},
-		{"no anchor yet restarts", &fakeCredentialPuller{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}, "", ""},
+		{"new served rev restarts", []*fakeCredentialPuller{
+			{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}, // preSpawn: anchor 12:abc
+			{res: spawnEnvResponse{Rev: "13:abc:ffff"}},     // the gate: the new rev
+		}, 1},
+		{"pull error restarts", []*fakeCredentialPuller{
+			{err: errors.New("mux down")},
+		}, 0},
+		{"degraded spawn restarts", []*fakeCredentialPuller{
+			{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}, // preSpawn 1: anchor 12:abc
+			{err: errors.New("mux down")},                   // preSpawn 2: degrade latched, anchor kept
+			{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}, // the gate: clean pull, anchor MATCHES — only the degrade trips it
+		}, 2},
+		{"unanchorable rev restarts", []*fakeCredentialPuller{
+			{res: spawnEnvResponse{Rev: "bare-content-hash"}},
+		}, 0},
+		{"no anchor yet restarts", []*fakeCredentialPuller{
+			{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}},
+		}, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newGateTestProcess(t)
-			a := &managedProcAdapter{p: p, puller: tc.puller, pullCtx: context.Background()}
-			a.pullMu.Lock()
-			a.servedEnvRevAnchor = tc.anchor
-			a.degradedReason = tc.degraded
-			a.pullMu.Unlock()
+			a := &managedProcAdapter{p: p, puller: &seqCredentialPuller{steps: tc.steps}, pullCtx: context.Background()}
+			for i := 0; i < tc.prePulls; i++ {
+				a.preSpawn()
+			}
 
 			restarted, _ := a.Restart("credential_reload", 1)
 			require.True(t, restarted, "doubtful cases must fail open and restart")
@@ -280,9 +332,10 @@ func TestCredentialReloadGate_OtherReasonsUngated(t *testing.T) {
 	p := newGateTestProcess(t)
 	puller := &fakeCredentialPuller{res: spawnEnvResponse{Rev: "12:abc:deadbeef"}}
 	a := &managedProcAdapter{p: p, puller: puller, pullCtx: context.Background()}
-	a.pullMu.Lock()
-	a.servedEnvRevAnchor = "12:abc"
-	a.pullMu.Unlock()
+	// (design 0075 §4.3 adaptation, intent-preserving) The matching
+	// anchor is established by a real preSpawn pass — the rev matches,
+	// and manual restarts still fire (only credential_reload is gated).
+	a.preSpawn()
 
 	restarted, _ := a.Restart("manual", 1)
 	require.True(t, restarted, "non-credential reasons must never be gated")

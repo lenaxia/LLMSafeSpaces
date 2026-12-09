@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/delivery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -287,10 +288,18 @@ func TestFilesRev_AnchoredWhenServedRevAnchored(t *testing.T) {
 
 	p := newSpawnFilesPuller(hostOf(t, srv), "pw")
 	p.bound, p.attempt, p.retryGap = fastTiming()
+	// (design 0075 §4.3 adaptation, intent-preserving) The adapter's
+	// files family has no fields anymore — the pin wires the core
+	// directly with the SAME puller/applier pair newSupervisorProcess
+	// composes in production (files family + uid-owned applier); the
+	// pre-core pin seeded the adapter's filesPuller/delivery fields
+	// (deleted with the duplicated state). Assertions unchanged.
 	a := &managedProcAdapter{
-		filesPuller: p,
-		pullCtx:     context.Background(),
-		delivery:    fileDelivery{roots: []string{dir}, ledgerPath: filepath.Join(dir, "ledger.json"), sshDir: dir},
+		deliveryCore: delivery.New(delivery.Config{
+			FilesPuller: p,
+			Delivery:    fileDelivery{roots: []string{dir}, ledgerPath: filepath.Join(dir, "ledger.json"), sshDir: dir},
+			PullCtx:     context.Background(),
+		}),
 	}
 
 	a.preSpawn()

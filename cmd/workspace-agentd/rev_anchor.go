@@ -27,7 +27,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 
 	sec "github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
@@ -79,27 +78,12 @@ func removeRevAnchor(path string) {
 	}
 }
 
-// anchoredSpawnRev composes the served/supervisor rev: when anchor (a
-// "<seq>:<manifestHash>" string) is present the rev gains it as a
-// prefix; the content hash stays terminal (design 0057 I4 — it is
-// always computed over what is actually present, never taken from the
-// anchor).
-func anchoredSpawnRev(anchor, contentHash string) string {
-	if anchor == "" {
-		return contentHash
-	}
-	return anchor + ":" + contentHash
-}
-
-// anchoredPrefix splits a served rev into its anchored prefix. A bare
-// content hash (no anchor) yields "".
-func anchoredPrefix(servedRev string) string {
-	parts := strings.Split(servedRev, ":")
-	if len(parts) != 3 {
-		return ""
-	}
-	return parts[0] + ":" + parts[1]
-}
+// The derived-rev helpers (anchoredSpawnRev, anchoredPrefix) moved to
+// pkg/agentd/delivery (design 0075 §4.1); the one-line forwards in
+// delivery_shims.go keep the package-level names the pin families
+// reference. What stays in this file is the pod-side anchor FILE
+// machinery (single implementation, sidecar-owned — not part of the
+// extraction).
 
 // anchorFromSeqHash renders the anchor string from its parts (inverse
 // of the split, kept next to it for symmetry).
