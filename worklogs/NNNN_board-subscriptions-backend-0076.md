@@ -62,3 +62,25 @@ The `ask_notify_worker` shape: 30s pass over `DiscoverBoardWorkspaces`; per work
 - The opencode leg of the last mile carries `dedupKey` on the V1 wire (additive; opencode ignores unknown fields) — the enforced no-op lives where we own the admission (the pi bridge). The residual opencode window (worker dies between POST and ack) is covered by the outbox re-ack + the §6 prose belt, per the design's §7.2 belt posture.
 
 Evidence gist: https://paste.thekao.cloud/mike/28c4b35c68724f63a7cb4931ec0a0ed5
+
+## Re-claim re-verification addendum (fresh claim, second session)
+
+The claim lapsed between sessions; a fresh claim re-ran the gates on the SAME tree
+(`696f04d54`, unchanged, clean working tree) before the in_review move:
+
+- `go build ./...` — clean. `go vet ./...` — clean. `gofmt -l` — empty.
+- `go run ./cmd/repolint` — all checks passed.
+- `go test ./api/internal/app/` — **ok, 49.35s** (the full suite: every existing board-bus/liveness pin,
+  `TestBoardBusPublisher_StageChangedHonesty` PASS, all §11 pins PASS).
+- `go test ./api/internal/services/boardsubwake/ ./pkg/session/ ./pkg/board/ ./pkg/agent/...` — all ok.
+- `go test ./cmd/workspace-agentd/ -run 'TestPiBridge|TestSession'` — ok (the dedupe ledger pins green;
+  the env-dependent `TestPiRefreshEnv_*`/`TestPiSupervisor_*`/`TestPiChildCmd_*` class is pre-existing
+  on the base branch and not run here — docker/Postgres are absent in this session's sandbox,
+  so the `-tags integration ./pkg/board/` run was NOT re-executed; it stands on the first
+  session's recorded run against scratch Postgres 16, unchanged tree since).
+- **Born-red re-proven live**: worker patched `boardWakeSendDedupKeys = false` (the naive
+  at-least-once shape) → `DuplicateEventNoSecondWake/restart_the_worker_mid-record…` **FAILS**
+  (the session sees 2 messages); restored → the full `TestBoardSubscriptionMatcher*` set PASSES.
+  Tree restored byte-identical (`git status` clean).
+
+The addendum is in the evidence gist's tail (same URL).
