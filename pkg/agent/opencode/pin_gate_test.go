@@ -40,6 +40,23 @@ package opencode
 //     deprecated);
 //   - V1 GET routes → 200 text/html (the SPA catch-all trap).
 
+// The gate's arm predicate is the pin value in the Dockerfile. While
+// that pin is 1.x the gate is DISARMED (PR #2256's design — the V1
+// wire is the live platform contract). To exercise the 2.x arms
+// BEFORE the pin advances (the port lane's story sequencing — the
+// Adapter-arms story must prove its arms green, the pin re-advance is
+// the FINAL story's move), the behavioral test also arms under
+// OPENCODE_PIN_GATE_FAKE_2X=1: the five arms run against the fake 2.x
+// server exactly as they will under the advanced pin — the Adapter
+// resolves through the same generation probe (GET /api/info, one
+// bounded body read per resolution, generation.go), so the fake-2.x
+// run drives the REAL dispatch. The fake mode never changes the
+// merge-time predicate: a 2.x bump still cannot merge until the
+// Dockerfile pin itself arms the gate for everyone. It deliberately
+// does NOT arm the structural arm below — that arm's remaining hit
+// (the raw V1 create in api/internal/services) is the NEXT story's
+// seam, and its predicate stays the pin alone.
+
 import (
 	"context"
 	"io"
@@ -84,6 +101,24 @@ func pinnedOpencodeMajor(t *testing.T) int {
 		t.Fatalf("parse runtime pin major %q: %v", m[1], err)
 	}
 	return major
+}
+
+// pinGateFake2xEnv is the fake-2.x mode switch (see the file doc):
+// OPENCODE_PIN_GATE_FAKE_2X=1 arms the five behavioral arms against
+// the fake 2.x server while the Dockerfile pin is still 1.x — the
+// lane's story-2 exercise. The pin value stays the authoritative
+// merge-time predicate; this is a local, opt-in drill of the exact
+// same arms.
+const pinGateFake2xEnv = "OPENCODE_PIN_GATE_FAKE_2X"
+
+// pinGateFake2x reports whether the gate is being drilled in fake-2.x
+// mode (the env var above, truthy values "1"/"true"/"yes").
+func pinGateFake2x() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(pinGateFake2xEnv))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
 }
 
 // fake2xServer is a minimal opencode 2.x HttpApi: the /api/* routes the
@@ -155,16 +190,32 @@ func newFake2xServer(t *testing.T) *fake2xServer {
 
 // TestRuntimePinCannotOutrunAPIConsumers — the behavioral arm. See the
 // file doc. Born-red on the 0.44.34 tree (pin 2.4.5, Adapter V1-only):
-// every arm below failed exactly as production did.
+// every arm below failed exactly as production did. Drills in
+// fake-2.x mode under OPENCODE_PIN_GATE_FAKE_2X=1 (pin 1.x): the arms
+// are the same five, the server is the same fake, the Adapter's
+// dispatch is the same real resolve probe.
 func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
-	if pinnedOpencodeMajor(t) < 2 {
+	if pinnedOpencodeMajor(t) < 2 && !pinGateFake2x() {
 		t.Log("opencode runtime pin is 1.x — the V1 wire is the live platform contract; the 2.x consumer gate is disarmed")
 		return
+	}
+	if pinnedOpencodeMajor(t) < 2 {
+		t.Log("fake-2.x mode: drilling the five 2.x arms against the fake 2.x server while the Dockerfile pin is 1.x (the port lane's story-2 exercise); the pin value stays the merge-time predicate")
 	}
 
 	srv := newFake2xServer(t)
 	a := newTestAdapter(t, srv.Server)
 	ctx := context.Background()
+
+	// requireV2Route asserts one verb's request slice dialed the 2.x
+	// route and never the V1 route — the wire-level half of each arm.
+	// The generation probe (GET /api/info) is resolution traffic and
+	// rides along; the V1 route would be the incident's own shape.
+	requireV2Route := func(t *testing.T, v2, v1 string) {
+		t.Helper()
+		require.Contains(t, srv.requests, v2, "the verb must ride its V2 arm (%s)", v2)
+		require.NotContains(t, srv.requests, v1, "the verb dialed the V1 route %s — the route group deleted in 2.x (POST 405s, GETs hit the HTML catch-all), the 0.44.34 incident shape", v1)
+	}
 
 	// Arm 1 — the reported incident: NEW chats. The raw 405 (or the
 	// Adapter's V1 POST) is the exact `session_create_failed (opencode
@@ -175,6 +226,7 @@ func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
 			"0.44.34 incident shape: session create against a 2.x server hit the deleted V1 route (internal_error: session_create_failed, opencode returned 405)")
 		require.NotNil(t, s)
 		require.NotEmpty(t, s.ID)
+		requireV2Route(t, "POST /api/session", "POST /session")
 	})
 
 	// Arm 2 — OLD chats: the by-ID resolve. On 0.44.34 the V1 GET
@@ -186,24 +238,28 @@ func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
 			"the by-ID resolve must not read the HTML catch-all as a failure (the old-chat half of the incident)")
 		require.NotNil(t, s)
 		require.Equal(t, gateSessionID, s.ID)
+		requireV2Route(t, "GET /api/session/"+gateSessionID, "GET /session/"+gateSessionID)
 	})
 
 	t.Run("ListSessions", func(t *testing.T) {
 		list, err := a.ListSessions(ctx, "u-1", "ws-gate")
 		require.NoError(t, err, "the sidebar list must not parse the HTML catch-all")
 		require.NotEmpty(t, list)
+		requireV2Route(t, "GET /api/session", "GET /session")
 	})
 
 	t.Run("GetHistoryPage", func(t *testing.T) {
 		msgs, err := a.GetHistoryPage(ctx, "u-1", "ws-gate", gateSessionID, 50)
 		require.NoError(t, err, "history must read the 2.x message store")
 		require.NotEmpty(t, msgs)
+		requireV2Route(t, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
 	})
 
 	t.Run("Send", func(t *testing.T) {
 		msg, err := a.Send(ctx, "u-1", "ws-gate", gateSessionID, "hello", session.SendOpts{})
 		require.NoError(t, err, "synchronous send must not hit the deleted V1 message route")
 		require.NotNil(t, msg)
+		requireV2Route(t, "POST /api/session/"+gateSessionID+"/prompt", "POST /session/"+gateSessionID+"/message")
 	})
 }
 
@@ -243,6 +299,13 @@ var seamDirs = map[string]bool{
 // packages. The 0.44.34 literal
 // api/internal/services/workspace/workspace_service.go
 // "http://%s:%d/session" is the canonical hit.
+//
+// The predicate here is the Dockerfile pin ALONE — the fake-2.x mode
+// (pinGateFake2x) deliberately does not arm this arm: its remaining
+// hit, the raw create in api/internal/services, is the port lane's
+// NEXT story (the raw-create seam), and arming it before that seam
+// lands would be red on the lane's own sequencing. The pin advance
+// (the final story) is what arms it for the merge.
 func TestRuntimePinCannotOutrunRawServiceWire(t *testing.T) {
 	if pinnedOpencodeMajor(t) < 2 {
 		t.Log("opencode runtime pin is 1.x — raw V1 pod URLs are the live wire; the structural gate is disarmed")
