@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"go.uber.org/zap"
@@ -86,13 +87,85 @@ const (
 	RestartReasonPromptPathWedge = "prompt_path_wedge"
 )
 
+// The armed-restart deadline (the liveness fix for the 05:14 armed-
+// but-not-executed marker class; spec/tla/SessionPropagation.tla,
+// ArmedResolves): when the restart controller arms (the session-aware
+// decision defers), it sets a bounded TTL alongside the flag; the
+// supervisor's sweep enforces it — EXECUTE the restart (the
+// conservative default) or CLEAR the arm (the operator's policy).
+// SILENT persistence is not an option: the typed outcome rides this
+// marker (the restart class's own reason stays the marker's reason;
+// the deadline record is additive).
+const (
+	// RestartDeadlinePolicyExecute is the conservative default: at the
+	// deadline the armed restart fires (interrupt-first, via the force
+	// path) — the restart the operator armed happens.
+	RestartDeadlinePolicyExecute = "execute"
+	// RestartDeadlinePolicyClear is the operator's alternative: at the
+	// deadline the arm retires WITHOUT restarting, its typed reason on
+	// the marker — loud, never silent.
+	RestartDeadlinePolicyClear = "clear"
+)
+
+// The deadline outcome vocabulary — the typed reasons. Empty ("") is
+// the live arm (the 05:14 on-disk shape: armed, outcome pending).
+const (
+	// RestartDeadlineOutcomeExecuted: the arm resolved before the
+	// deadline — the idle window fired it, or the stall force path.
+	RestartDeadlineOutcomeExecuted = "executed"
+	// RestartDeadlineOutcomeExecutedOnDeadline: the sweep's execute leg
+	// fired at the deadline (the conservative default).
+	RestartDeadlineOutcomeExecutedOnDeadline = "executed_on_deadline"
+	// RestartDeadlineOutcomeClearedOnDeadline: the sweep's clear leg
+	// retired the arm at the deadline with this typed reason.
+	RestartDeadlineOutcomeClearedOnDeadline = "cleared_on_deadline"
+)
+
+// The TTL knob: configurable, bounded. The env is seconds; every
+// configuration — absent, garbage, zero, negative, or out of range —
+// lands inside [minRestartArmTTL, maxRestartArmTTL]: no operator knob
+// can reintroduce the unbounded arm (that is the liveness hole the
+// deadline closes). The default (24h) sits far beyond #1342's longest
+// legitimate progressing turn (the 2026-09-11 incident's 30+ minute
+// bash commands) — the deadline is a liveness backstop, not a
+// turn-length policy; operators tighten it per workload.
+const (
+	restartArmTTLEnv = "LLMSAFESPACES_RESTART_ARM_TTL_SECONDS"
+
+	defaultRestartArmTTL = 24 * time.Hour
+	minRestartArmTTL     = 1 * time.Minute
+	maxRestartArmTTL     = 24 * time.Hour
+)
+
+// restartDeadlinePolicyEnv selects the deadline's outcome policy.
+const restartDeadlinePolicyEnv = "LLMSAFESPACES_RESTART_DEADLINE_POLICY"
+
 // restartReason is the on-disk JSON shape of the restart-reason marker.
 // The shape is exactly {reason, timestamp, secretNames} per the US-44.7
-// spec. SecretNames is omitted from the file when empty.
+// spec. SecretNames is omitted from the file when empty. Deadline is
+// the additive armed-restart deadline record (the liveness fix): set
+// at ARM time, resolved at outcome time; omitted entirely for
+// immediate-restart classes (crash, oom, watchdog) that never arm —
+// the old marker shape is byte-identical for them.
 type restartReason struct {
-	Reason      string   `json:"reason"`
-	Timestamp   string   `json:"timestamp"`
-	SecretNames []string `json:"secretNames,omitempty"`
+	Reason      string           `json:"reason"`
+	Timestamp   string           `json:"timestamp"`
+	SecretNames []string         `json:"secretNames,omitempty"`
+	Deadline    *restartDeadline `json:"deadline,omitempty"`
+}
+
+// restartDeadline is the marker's deadline record: the typed reason
+// that rides the restart marker. ArmedAt/TtlSeconds/Policy are the arm
+// (set alongside the flag); Outcome/OutcomeAt are the resolution —
+// empty while the arm is live. Timestamps are RFC3339 (the marker's
+// house shape); an unparseable ArmedAt reads as expired (the safe
+// fallback — never misattribute a resolved restart to a live arm).
+type restartDeadline struct {
+	ArmedAt    string `json:"armedAt"`
+	TtlSeconds int    `json:"ttlSeconds"`
+	Policy     string `json:"policy"`
+	Outcome    string `json:"outcome,omitempty"`
+	OutcomeAt  string `json:"outcomeAt,omitempty"`
 }
 
 // writeRestartReasonMarker writes a JSON marker file recording the reason
@@ -120,12 +193,24 @@ type restartReason struct {
 // Moving the marker write to restart-completion time would lose it entirely
 // if the pod died mid-restart (the worst time to lose attribution), so
 // decision-time is the safer choice.
+//
+// The DEFERRED (armed) half of that limitation is now closed by the
+// deadline record: the armed marker carries its outcome, and the boot
+// reader (logRestartReason) enforces the born-red contract — an arm that
+// never resolved past its TTL is LOUD, never the misattributed
+// "opencode restarted" line (see armRestartDeadline/
+// resolveRestartDeadlineOutcome).
 func writeRestartReasonMarker(path, reason string, secretNames []string) error {
-	marker := restartReason{
+	return writeRestartMarkerFile(path, restartReason{
 		Reason:      reason,
 		Timestamp:   time.Now().UTC().Format(time.RFC3339),
 		SecretNames: secretNames,
-	}
+	})
+}
+
+// writeRestartMarkerFile writes the full marker shape (reason + the
+// optional deadline record) with the cross-uid fallback discipline.
+func writeRestartMarkerFile(path string, marker restartReason) error {
 	data, err := json.Marshal(marker)
 	if err != nil {
 		return fmt.Errorf("marshal restart-reason marker: %w", err)
@@ -244,6 +329,114 @@ func readRestartReasonMarker(path string, core zapcore.Core) (restartReason, boo
 	return r, true
 }
 
+// restartArmTTLFromEnv resolves the armed-restart TTL: configurable,
+// bounded. Unset → the default; garbage/zero/negative → the default
+// (a one-line Warn — a misconfigured knob is persistent state, arms are
+// rare); the value is clamped into [minRestartArmTTL, maxRestartArmTTL].
+// No return value can be zero or unbounded: the arm is born bounded.
+func restartArmTTLFromEnv() time.Duration {
+	v := os.Getenv(restartArmTTLEnv)
+	if v == "" {
+		return defaultRestartArmTTL
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		log.Warn("restart arm TTL: invalid LLMSAFESPACES_RESTART_ARM_TTL_SECONDS, using the default",
+			zap.String("value", v),
+			zap.Duration("default", defaultRestartArmTTL))
+		return defaultRestartArmTTL
+	}
+	d := time.Duration(secs) * time.Second
+	switch {
+	case d < minRestartArmTTL:
+		log.Warn("restart arm TTL: below the floor, clamped",
+			zap.Duration("requested", d), zap.Duration("clamped", minRestartArmTTL))
+		return minRestartArmTTL
+	case d > maxRestartArmTTL:
+		log.Warn("restart arm TTL: above the ceiling, clamped (the bound — no configured forever)",
+			zap.Duration("requested", d), zap.Duration("clamped", maxRestartArmTTL))
+		return maxRestartArmTTL
+	default:
+		return d
+	}
+}
+
+// restartDeadlinePolicyFromEnv resolves the deadline's outcome policy:
+// "execute" (the conservative default) or "clear" (the operator's
+// choice). Anything else — including "silent" — refuses to the default:
+// SILENT is not an option the operator can configure.
+func restartDeadlinePolicyFromEnv() string {
+	switch v := os.Getenv(restartDeadlinePolicyEnv); v {
+	case RestartDeadlinePolicyClear:
+		return RestartDeadlinePolicyClear
+	case "", RestartDeadlinePolicyExecute:
+		return RestartDeadlinePolicyExecute
+	default:
+		log.Warn("restart deadline policy: invalid LLMSAFESPACES_RESTART_DEADLINE_POLICY, using the conservative default",
+			zap.String("value", v),
+			zap.String("default", RestartDeadlinePolicyExecute))
+		return RestartDeadlinePolicyExecute
+	}
+}
+
+// armRestartDeadline stamps the arm on the newest restart-reason marker:
+// the deadline record is set ALONGSIDE the flag (the model's Arm action
+// — the arm is born bounded). It rides the marker the restart class
+// wrote at ITS decision site; the class's reason is preserved. Fails
+// loudly when there is no marker to ride (a future call site that
+// forgot its decision-time write) — never invents a reason, never gates
+// the restart: the marker is observability.
+func armRestartDeadline(path string, ttl time.Duration, policy string) error {
+	resolved := path
+	if newest, ok := newestRestartMarker(restartMarkerCandidates(path)); ok {
+		resolved = newest
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return fmt.Errorf("no restart-reason marker to arm at %s: %w", resolved, err)
+	}
+	var m restartReason
+	if err := json.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("arm restart deadline: corrupt marker at %s: %w", resolved, err)
+	}
+	m.Deadline = &restartDeadline{
+		ArmedAt:    time.Now().UTC().Format(time.RFC3339),
+		TtlSeconds: int(ttl / time.Second),
+		Policy:     policy,
+	}
+	return writeRestartMarkerFile(path, m)
+}
+
+// resolveRestartDeadlineOutcome stamps the arm's resolution — the typed
+// reason riding the marker (never silent). Write-once: an already-stamped
+// outcome is preserved (the truthful attribution of the FIRST
+// resolution). A marker without a deadline record (crash/oom/watchdog —
+// the immediate-restart classes) is untouched; a missing marker is a
+// no-op (the enforcement's log is the loud channel then).
+func resolveRestartDeadlineOutcome(path, outcome string) error {
+	resolved := path
+	if newest, ok := newestRestartMarker(restartMarkerCandidates(path)); ok {
+		resolved = newest
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("resolve restart deadline: read %s: %w", resolved, err)
+	}
+	var m restartReason
+	if err := json.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("resolve restart deadline: corrupt marker at %s: %w", resolved, err)
+	}
+	if m.Deadline == nil || m.Deadline.Outcome != "" {
+		return nil
+	}
+	m.Deadline.Outcome = outcome
+	m.Deadline.OutcomeAt = time.Now().UTC().Format(time.RFC3339)
+	return writeRestartMarkerFile(path, m)
+}
+
 // logRestartReason is the boot-time reader: read the marker left by the
 // previous run, log the reason, then delete the file (one-shot — the
 // reason is consumed on first boot). A missing marker is a silent no-op.
@@ -259,6 +452,14 @@ func readRestartReasonMarker(path string, core zapcore.Core) (restartReason, boo
 // a node drain days after a crash) and logged at Debug with an attribution
 // caveat instead of Info, so stale markers do not pollute the Info stream
 // with misleading attribution.
+//
+// The born-red contract (the armed-restart deadline): a marker whose arm
+// never resolved PAST its TTL is the 05:14 shape — the restart never
+// executed, and the pre-fix reader misattributed it ("opencode
+// restarted", or Debug-stale silence). This reader is the deadline's
+// cross-boot sweep: it WARNs the typed reason instead. An arm that died
+// with the process BEFORE its deadline keeps today's behavior (the M3
+// trade-off stands pre-deadline).
 //
 // The core parameter is injected so tests can assert on emitted fields.
 func logRestartReason(markerPath string, core zapcore.Core) {
@@ -280,12 +481,41 @@ func logRestartReason(markerPath string, core zapcore.Core) {
 		_ = os.Remove(resolved)
 	}()
 
+	// The armed-restart deadline's cross-boot sweep: an arm that never
+	// resolved, past its TTL, is LOUD — never the misattributed
+	// "opencode restarted" line, never Debug-stale silence.
+	if r.Deadline != nil && r.Deadline.Outcome == "" {
+		if armedAt, err := time.Parse(time.RFC3339, r.Deadline.ArmedAt); err != nil ||
+			time.Since(armedAt) > time.Duration(r.Deadline.TtlSeconds)*time.Second {
+			zap.New(core).Warn("armed restart never executed: the deadline passed without the restart firing (the armed-not-executed marker class)",
+				zap.String("reason", r.Reason),
+				zap.String("armedAt", r.Deadline.ArmedAt),
+				zap.Int("ttlSeconds", r.Deadline.TtlSeconds),
+				zap.String("policy", r.Deadline.Policy),
+				zap.String("deadline", "expired"),
+				zap.Strings("secretNames", r.SecretNames),
+				zap.String("timestamp", r.Timestamp))
+			return
+		}
+	}
+
+	// Freshness for a resolved arm keys off the OUTCOME (the restart's
+	// execution time), not the arm time: an arm that rode a maintenance
+	// window for hours and executed minutes before the pod died is a
+	// FRESH attribution — the arm age is not the restart age.
+	freshnessTS := r.Timestamp
+	if r.Deadline != nil && r.Deadline.OutcomeAt != "" {
+		if _, err := time.Parse(time.RFC3339, r.Deadline.OutcomeAt); err == nil {
+			freshnessTS = r.Deadline.OutcomeAt
+		}
+	}
+
 	logger := zap.New(core).With(
 		zap.String("reason", r.Reason),
 		zap.Strings("secretNames", r.SecretNames),
 		zap.String("timestamp", r.Timestamp),
 	)
-	if isStaleRestartReason(r.Timestamp) {
+	if isStaleRestartReason(freshnessTS) {
 		logger.Debug("stale restart-reason marker from previous run (may be unrelated to this boot)")
 		return
 	}

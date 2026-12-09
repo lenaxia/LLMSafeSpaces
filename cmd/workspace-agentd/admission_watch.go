@@ -397,6 +397,9 @@ func wedgeRestartFunc(
 			Lister:       lister,
 			Interrupter:  interrupter,
 			BgWg:         bgWg,
+			// The armed restart's deadline rides the wedge class's
+			// decision-site marker (writeWedgeMarker, above).
+			DeadlineMarkerPath: markerPathFromEnv(),
 		})
 	}
 }

@@ -160,6 +160,16 @@ var (
 		Help:      "How long a deferred restart waited before applying/forcing/canceling (#1576 steer datum: the stalls deferral causes)",
 		Buckets:   []float64{1, 5, 15, 30, 60, 300, 900, 1800, 3600},
 	})
+	// restartDeadlineEnforcements counts the supervisor sweep's deadline
+	// fires (the armed-restart liveness fix): policy × outcome — both legs
+	// (execute = the conservative default, clear = the operator's choice)
+	// are loud by construction; this is the alerting surface for HOW OFTEN
+	// the liveness backstop had to close the maintenance window.
+	restartDeadlineEnforcements = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "llmsafespaces",
+		Name:      "agentd_restart_deadline_enforcements_total",
+		Help:      "Armed-restart deadline enforcements by the supervisor sweep, by policy and outcome (execute|clear × executed_on_deadline|cleared_on_deadline)",
+	}, []string{"policy", "outcome"})
 )
 
 type restartDecisionConfig struct {
@@ -167,7 +177,8 @@ type restartDecisionConfig struct {
 	// StallBound: busy sessions with no harness activity newer than
 	// this are stalled; the force path fires only when NO busy session
 	// is progressing (#1342: defer is unbounded while any session
-	// streams — the 40-min build rule).
+	// streams — the 40-min build rule) — bounded now by ArmTTL: the
+	// deadline closes the liveness hole (the armed-forever arm).
 	StallBound time.Duration
 	// GraceWindow bounds the wait between the force path's interrupts
 	// and the restart (S12: terminal part state before death).
@@ -184,6 +195,27 @@ type restartDecisionConfig struct {
 	// BgWg tracks the deferred goroutine for clean shutdown (H1c). May
 	// be nil (tests only).
 	BgWg *sync.WaitGroup
+	// ArmTTL is the armed-restart deadline — the liveness fix for the
+	// 05:14 armed-but-not-executed marker class (spec/tla/
+	// SessionPropagation.tla, ArmedResolves). The deferral (the ARM) is
+	// bounded by it: when the deadline passes, the sweep enforces —
+	// EXECUTE the restart (the conservative default) or CLEAR the arm
+	// (the operator's policy), never silent persistence. <= 0 resolves
+	// to the env knob (LLMSAFESPACES_RESTART_ARM_TTL_SECONDS), clamped
+	// into [minRestartArmTTL, maxRestartArmTTL]: no configuration can
+	// reintroduce the unbounded arm.
+	ArmTTL time.Duration
+	// DeadlinePolicy is the deadline's outcome policy: "execute" (the
+	// conservative default) or "clear" (the operator's choice — SILENT
+	// is not an option; an invalid env refuses to execute). "" resolves
+	// to the env knob (LLMSAFESPACES_RESTART_DEADLINE_POLICY).
+	DeadlinePolicy string
+	// DeadlineMarkerPath is the restart-reason marker the arm's deadline
+	// record and its typed outcome ride (the class's decision-site
+	// marker — restart_reason.go). Empty → the deadline machinery still
+	// enforces (restart/clear + logs + metric) but stamps no marker:
+	// the marker is observability, never a gate.
+	DeadlineMarkerPath string
 }
 
 // sessionListerProbeTimeout bounds the cost of probing opencode's /session
@@ -268,13 +300,20 @@ func trackerHasBusyOrUnknown(tracker *sessionStatusTracker) bool {
 //     (design 0045 Change 4 — empty tracker = no busy signal observed via
 //     SSE, so restart immediately), restarts immediately.
 //   - If sessions are busy per the SSE tracker, defers the restart until
-//     they idle — UNBOUNDED while any busy session is progressing
-//     (harness activity fresher than StallBound; the 40-min build rule).
+//     they idle — unbounded while any busy session is progressing
+//     (harness activity fresher than StallBound; the 40-min build rule),
+//     BOUNDED by ArmTTL: the armed-restart deadline. Past the TTL the
+//     sweep enforces — EXECUTE (the conservative default, interrupt-
+//     first) or CLEAR with a typed reason (the operator's policy; env
+//     LLMSAFESPACES_RESTART_DEADLINE_POLICY). Never silent persistence:
+//     the typed outcome rides the restart-reason marker.
 //
-// The deferred goroutine:
+// The deferred goroutine (the supervisor's sweep over the armed restart):
 //
 //   - Polls every PollInterval, pruning stale entries via lister (C2a) and
-//     re-checking busy state.
+//     re-checking busy state; at each tick it checks the arm's deadline
+//     FIRST — the deadline overrides the defer (#1342's progress-keyed
+//     defer ends at the TTL).
 //   - Restarts as soon as all sessions are idle (the maintenance window).
 //   - Takes the FORCE path only when NO busy session is progressing (all
 //     stalled past StallBound): issues the Act interrupt for each busy
@@ -282,7 +321,9 @@ func trackerHasBusyOrUnknown(tracker *sessionStatusTracker) bool {
 //     state, THEN restarts (S12: a controlled death is graceful — never a
 //     kill wearing a controlled costume). The sessionstate orphan sweep is
 //     the backstop when the harness ignores the interrupt.
-//   - Selects on ctx.Done() so it is canceled at agentd shutdown (H1a).
+//   - Selects on ctx.Done() so it is canceled at agentd shutdown (H1a);
+//     the arm's marker keeps its live (unresolved) shape across the
+//     shutdown — the boot reader is the deadline's cross-boot sweep.
 //   - Is tracked by bgWg (H1c) so shutdown waits for it before proc.stop().
 func makeSessionAwareRestartDecision(
 	ctx context.Context,
@@ -301,6 +342,15 @@ func makeSessionAwareRestartDecision(
 	}
 	if cfg.GraceWindow <= 0 {
 		cfg.GraceWindow = defaultInterruptGrace
+	}
+	// The armed-restart deadline (the liveness fix): the arm is born
+	// bounded. <= 0 / "" → the env knobs (configurable, clamped — no
+	// configured forever, no silent policy).
+	if cfg.ArmTTL <= 0 {
+		cfg.ArmTTL = restartArmTTLFromEnv()
+	}
+	if cfg.DeadlinePolicy == "" {
+		cfg.DeadlinePolicy = restartDeadlinePolicyFromEnv()
 	}
 	// ctx is the agentd background lifecycle context (outlives any single HTTP
 	// request). When nil (tests, or deps.BgCtx unset), fall back to
@@ -362,6 +412,22 @@ func makeSessionAwareRestartDecision(
 
 	deferredAt := time.Now()
 	restartDeferralsFired.Inc()
+	// THE ARM (the model's Arm action): the deadline is set ALONGSIDE
+	// the flag — the arm is born bounded, and the marker records the
+	// live arm (outcome empty: the 05:14 on-disk shape, now with its TTL
+	// on it). Marker stamping is observability, never a gate: a failed
+	// write counts and the sweep still enforces.
+	if cfg.DeadlineMarkerPath != "" {
+		if err := armRestartDeadline(cfg.DeadlineMarkerPath, cfg.ArmTTL, cfg.DeadlinePolicy); err != nil {
+			log.Warn("session-aware restart: failed to stamp the arm's deadline on the restart-reason marker (the deadline still enforces)",
+				zap.String("markerPath", cfg.DeadlineMarkerPath),
+				zap.Duration("armTTL", cfg.ArmTTL),
+				zap.String("deadlinePolicy", cfg.DeadlinePolicy),
+				zap.Error(err))
+		}
+	}
+	// The arm's deadline: the sweep resolves the arm no later than here.
+	armDeadline := deferredAt.Add(cfg.ArmTTL)
 	runDeferred := func() {
 		defer deferredRestarts.Add(-1)
 		defer cfg.PendingApply.clear()
@@ -379,8 +445,23 @@ func makeSessionAwareRestartDecision(
 				if tr, ok := source.(*sessionStatusTracker); ok {
 					pruneFromLister(ctx, tr, cfg.Lister)
 				}
+				// THE SUPERVISOR'S SWEEP enforces the arm's deadline (the
+				// model's Sweep action: the clock tick and the enforcement
+				// are ONE observation — an unobserved deadline is no
+				// deadline). Past the TTL the arm resolves NOW — execute
+				// (the conservative default) or clear-with-reason (the
+				// operator's policy). Never silent persistence: the #1342
+				// progress-keyed defer ends here; a churning session can
+				// no longer hold an armed restart open forever (the
+				// interrupted-turn churn).
+				if time.Now().After(armDeadline) {
+					enforceArmDeadline(ctx, proc, source, cfg)
+					restartDeferStallSeconds.Observe(time.Since(deferredAt).Seconds())
+					return
+				}
 				if !source.anyBusyOrUnknown() {
 					log.Info("session-aware restart: all sessions now idle, applying deferred restart")
+					stampArmOutcome(cfg, RestartDeadlineOutcomeExecuted)
 					restartDeferStallSeconds.Observe(time.Since(deferredAt).Seconds())
 					proc.restart()
 					return
@@ -396,6 +477,7 @@ func makeSessionAwareRestartDecision(
 						zap.Int("stalled", len(stalled)))
 					continue
 				}
+				stampArmOutcome(cfg, RestartDeadlineOutcomeExecuted)
 				forceInterruptRestart(ctx, proc, stalled, cfg)
 				// The force leg of the stall datum (the metric's own
 				// contract: applying/forcing/canceling) — a
@@ -419,6 +501,58 @@ func makeSessionAwareRestartDecision(
 	}
 
 	return false
+}
+
+// enforceArmDeadline is the supervisor sweep's deadline enforcement (the
+// model's Sweep action, the two operator legs): the armed restart's TTL
+// passed without the idle window. Either EXECUTE the restart — the
+// conservative default: the restart the operator armed happens,
+// interrupt-first through the force path (a controlled death is graceful —
+// never a kill wearing a controlled costume) — or CLEAR the arm — the
+// operator's clear policy: the deferral retires WITHOUT restarting, its
+// typed reason on the marker. Both legs are LOUD: a Warn log + the typed
+// outcome riding the restart-reason marker + the enforcement metric.
+// SILENT is not an option.
+func enforceArmDeadline(ctx context.Context, proc restartableProcess, source deferBusySource, cfg restartDecisionConfig) {
+	outcome := RestartDeadlineOutcomeExecutedOnDeadline
+	if cfg.DeadlinePolicy == RestartDeadlinePolicyClear {
+		outcome = RestartDeadlineOutcomeClearedOnDeadline
+	}
+	restartDeadlineEnforcements.WithLabelValues(cfg.DeadlinePolicy, outcome).Inc()
+	busy := source.listBusy()
+	// Decision-time write (the house rule): the outcome must survive a
+	// pod death mid-restart — stamp it BEFORE the process tears down.
+	stampArmOutcome(cfg, outcome)
+	if cfg.DeadlinePolicy == RestartDeadlinePolicyClear {
+		log.Warn("session-aware restart: armed restart deadline expired — clearing the arm (operator policy), the restart will NOT fire; the typed reason is on the restart-reason marker",
+			zap.Strings("busySessions", busy),
+			zap.Duration("armTTL", cfg.ArmTTL),
+			zap.String("deadlinePolicy", cfg.DeadlinePolicy),
+			zap.String("outcome", outcome))
+		return
+	}
+	log.Warn("session-aware restart: armed restart deadline expired — executing the armed restart (the conservative default), interrupting busy turns first",
+		zap.Strings("busySessions", busy),
+		zap.Duration("armTTL", cfg.ArmTTL),
+		zap.String("deadlinePolicy", cfg.DeadlinePolicy),
+		zap.String("outcome", outcome))
+	forceInterruptRestart(ctx, proc, busy, cfg)
+}
+
+// stampArmOutcome resolves the arm's marker record — the typed reason
+// riding the restart marker, never silent. Observability, never a gate:
+// failures are logged and counted at the call sites, the restart
+// proceeds. No marker path configured (tests, unwired topologies) → no-op.
+func stampArmOutcome(cfg restartDecisionConfig, outcome string) {
+	if cfg.DeadlineMarkerPath == "" {
+		return
+	}
+	if err := resolveRestartDeadlineOutcome(cfg.DeadlineMarkerPath, outcome); err != nil {
+		log.Warn("session-aware restart: failed to stamp the arm's deadline outcome on the restart-reason marker",
+			zap.String("markerPath", cfg.DeadlineMarkerPath),
+			zap.String("outcome", outcome),
+			zap.Error(err))
+	}
 }
 
 // forceInterruptRestart is the #1342 force path: interrupt every busy
@@ -1397,6 +1531,9 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 			Interrupter:  deps.Interrupter,
 			PendingApply: deps.PendingApply,
 			BgWg:         deps.BgWg,
+			// The armed restart's deadline rides the credential class's
+			// decision-site marker (writeRestartReasonMarker, above).
+			DeadlineMarkerPath: markerPath,
 		})
 	}
 

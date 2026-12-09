@@ -693,10 +693,11 @@ func liveSessionsLister(deps serverDeps) sessionLister {
 // queue dies with the process while SQLite keeps toolState:"running",
 // permanently sticking the session. The restart is routed through the same
 // deferral the credential-reload path uses: restart now if no session is
-// busy, else poll until idle (unbounded while sessions progress; the
-// interrupt-first force path fires when every busy session is stalled —
-// #1342). No pending-apply surfacing: a relay restart is not a credential
-// apply.
+// busy, else poll until idle (unbounded while sessions progress — bounded
+// now by the armed-restart deadline: the sweep executes or clears the arm
+// at the TTL; the interrupt-first force path fires when every busy session
+// is stalled — #1342). No pending-apply surfacing: a relay restart is not a
+// credential apply.
 //
 // This closure is SHARED by two restart classes and carries NO class marker
 // of its own: the single-container XDG config watcher's restartNow (below,
@@ -717,6 +718,9 @@ func relayKillFunc(bgCtx context.Context, bgWg *sync.WaitGroup, proc restartable
 			Lister:       lister,
 			Interrupter:  interrupter,
 			BgWg:         bgWg,
+			// The armed restart's deadline rides the class's decision-site
+			// marker (both classes sharing this closure wrote theirs first).
+			DeadlineMarkerPath: markerPathFromEnv(),
 		}) //nolint:contextcheck // bgCtx is the agentd background lifecycle context — the deferred goroutine must outlive the relay injector and be canceled at shutdown
 	}
 }

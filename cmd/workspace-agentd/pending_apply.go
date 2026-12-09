@@ -5,8 +5,10 @@ package main
 
 // pending_apply.go — #1342 item 4: credential-apply restarts ride a
 // maintenance window. When a restart-worthy credential change lands
-// while sessions are busy, the applying restart defers (unbounded while
-// sessions progress) and THIS tracker holds the deferral for healthz →
+// while sessions are busy, the applying restart defers — bounded by the
+// armed-restart deadline while any session progresses (the supervisor
+// sweep executes or clears the arm at the TTL, never silent persistence;
+// see restart_reason.go) — and THIS tracker holds the deferral for healthz →
 // the Workspace CRD's CredentialsApplyPending condition, so the
 // operator sees why the credential has not applied yet. Cleared when
 // the restart fires or the defer is canceled.
