@@ -34,38 +34,48 @@
 # by the pinned binary itself.
 
 # Override to use a different release: --build-arg OPENCODE_VERSION=<version>
-# Pinned to 2.4.5 (Dec 2026) — the 2.x port, issue #2234. opencode 2 is a
-# ground-up rewrite of the HTTP surface: the entire V1 route group we lived
-# on (/session, /event, /question, /permission, /session/status,
-# /session/:id/message, /session/:id/summarize, /session/:id/abort,
-# /provider, /config/providers, /global/config, /auth/:id,
-# /instance/dispose) is DELETED — not deprecated — the SSE envelope moved
-# the event payload from `properties` to `data` (data-only frames: the
-# type rides the frame body, there is no `event:` field on the wire), and
-# the event taxonomy went 35 → 102 map entries (the spec's 101-type
-# filter enum plus server.connected). The pkg/agent/opencode consumer
-# port landed with the seam change; the agentd consumers (session
-# tracker, sessionstate fold, deny-bound, compact, turn resume, zombie
-# sweep) land in this PR's consumer phase — construction-time generation
-# dispatch DUAL-STACKS: the 1.18.35 wire path stays alive so this
-# digest-pinned 1.18.35 image remains a valid rollback
-# target during the transition (the supervisor sha256 pin, exit 83/84).
-# Lineage: 1.18.35 (Nov 2026) was a TERMINAL 1.x pin — the 1.x line ended
-# at v1.19.6 (2026-11-17, zero fixes after), and v1.19.5 had already
-# merged GET /provider + GET /config/providers into /api/provider +
-# /api/model (instant HTTP 499, empty body; the 2026-11-20 production
-# emergency revert, PR #2083). 1.18.16–.18 remain known-bad windows (the
-# broken v1-format session-DB migration, fixed in v1.18.19 by upstream
-# #42444) — both now irrelevant to the 2.x floor but retained for
-# rollback history. 2.4.5 is validated by local/opencode-binary-contract-v2.sh
-# (the 2.x contract script, live-validated PASS) + the CI origin-plugin
-# freeze job's 2.x legs (LEG 4/5 run first against this pin; the V1
-# freeze legs run against the frozen 1.18.35 floor).
-# v1 session volumes (the 1.18.16–.18 scar, now in 2.x form): 2.x carries
-# a first-class V1Migration plus GET/POST /api/experimental/migration/v1
-# (status: required | running | completed) — validated against a copy of
-# a real 1.18.35 session volume in the port spike before any pod rolls.
-ARG OPENCODE_VERSION=2.4.5
+# Pinned to 1.18.35 (Dec 2026) — ROLLED BACK from 2.4.5 (v0.44.34 incident,
+# 2026-12-09). The 2.4.5 pin shipped with the API-side consumer port
+# incomplete: the pod-side consumers (agentd seam, session tracker,
+# sessionstate fold, deny-bound, compact, turn resume, zombie sweep —
+# #2234/#2238) were dual-stacked, but the API-side consumers were never
+# ported — the raw session-create in
+# api/internal/services/workspace/workspace_service.go POSTed the V1
+# route (deleted in 2.x → 405 → `session_create_failed` on every new
+# chat), and the pkg/agent/opencode Adapter's V1 GETs answered the 2.x
+# web-app HTML catch-all (every old chat read as session-gone at the
+# by-ID resolve and died re-creating). The pin cannot outrun the port:
+# pkg/agent/opencode/pin_gate_test.go arms at any 2.x pin and fails
+# until the API-side surface (create, by-ID resolve, list, history,
+# sync send) passes against a 2.x server. The gate is the rollback's
+# regression test — the bump workflow's PRs run CI, so a 2.x bump
+# cannot merge until the port lands.
+# opencode 2 remains a ground-up rewrite of the HTTP surface (the V1
+# route group DELETED — /session, /event, /question, /permission,
+# /session/status, /session/:id/message, /session/:id/summarize,
+# /session/:id/abort, /provider, /config/providers, /global/config,
+# /auth/:id, /instance/dispose; the SSE envelope moved the event
+# payload from `properties` to `data`; the taxonomy went 35 → 102 map
+# entries). The 2.x port spike, spec pin, wire decoders, and the
+# agentd dual-stack seam all remain in-tree and live — the V1 arms are
+# byte-identical for this 1.18.35 pin (the construction-time
+# generation pin defaults V1 when the supervisor verifies a 1.x
+# binary), so the pod-side port is dormant, not deleted.
+# Lineage: 1.18.35 (Nov 2026) was a TERMINAL 1.x pin — the 1.x line
+# ended at v1.19.6 (2026-11-17, zero fixes after), and v1.19.5 had
+# already merged GET /provider + GET /config/providers into
+# /api/provider + /api/model (instant HTTP 499, empty body; the
+# 2026-11-20 production emergency revert, PR #2083). 1.18.16–.18
+# remain known-bad windows (the broken v1-format session-DB migration,
+# fixed in v1.18.19 by upstream #42444). 2.4.5 is validated by
+# local/opencode-binary-contract-v2.sh (the 2.x contract script,
+# live-validated PASS) + the CI origin-plugin freeze job's 2.x legs
+# (LEG 4/5 — conditionally armed at a 2.x pin; the V1 freeze legs run
+# against this 1.18.35 pin). v1 session volumes: 2.x carries a
+# first-class V1Migration plus GET/POST
+# /api/experimental/migration/v1 — validated against a copy of a real
+# 1.18.35 session volume in the port spike before any pod rolls.
+ARG OPENCODE_VERSION=1.18.35
 
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS fetch
 

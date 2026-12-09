@@ -101,6 +101,26 @@ table, and metering decode depends on. The bump → re-capture pairing is
 **enforced** by gates (pre-commit + CI fail a bump without fixture
 changes) — this section is the procedure the gates point at.
 
+## The 0.44.34 rollback (2026-12-09): pin 2.4.5 → 1.18.35, no re-capture
+
+This entry satisfies the fixture gate for the ROLLBACK (old≠new pin
+with no re-capture needed): the 1.18.35 golden set
+(`sse_events_1_18_35_live.jsonl`, `event_store_1_18_35.jsonl`, the V1
+session/history fixtures) is still pinned in-tree — the 0.44.34 bump
+ADDED the 2.4.5 fixtures (`openapi-2.4.5.json`,
+`sse_events_2_4_5_live.jsonl`, `sse_events_2_4_5_asks_live.jsonl`)
+without removing the V1 set, so rolling the pin back restores the
+matching fixtures verbatim. The 2.4.5 fixtures STAY (the port spike
+and the pin gate's forward path consume them).
+
+Why the rollback: the 0.44.34 release pinned 2.4.5 with the API-side
+consumer port incomplete — every new chat died
+`session_create_failed (opencode returned 405)` (the raw V1 create in
+the workspace service), and every old chat died at the V1 GET HTML
+catch-all. The gate `pkg/agent/opencode/pin_gate_test.go` now fails at
+any 2.x pin until the API-side port lands; a future 2.x re-bump must
+re-capture per the pre-merge section below AND pass that gate.
+
 ## Rollout coupling (release checklist)
 
 The event-system env flag lives in the supervisor's spawn seam
