@@ -215,7 +215,14 @@ func verifyScan(r io.Reader, text string, floor time.Time) (delivered, definitiv
 			var e piEntry
 			if jerr := json.Unmarshal(line, &e); jerr == nil && e.Message != nil && e.Message.Role == "user" {
 				at := e.Message.createdAt(&e)
-				if !at.Before(floor) && e.Message.textContent() == text {
+				// #2257: agentd-delivered prompts persist the delivery's
+				// bare text plus its keyed marker line (pi has no keyed
+				// upsert — deliverykey.go). The marker is stripped here so
+				// this oracle still sees that entry as the bare text's
+				// delivery — an exact-match miss would read as absence,
+				// re-arm the outbox, and re-send: the duplicate class one
+				// layer up from the one this scan exists to prevent.
+				if !at.Before(floor) && stripDeliveryKeyLine(e.Message.textContent()) == text {
 					return true, true, nil
 				}
 			}

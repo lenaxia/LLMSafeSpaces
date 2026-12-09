@@ -340,6 +340,31 @@ func piFakePersistSessionInfo(sid, name string) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
+// piFakeEntriesFailArmed ticks the per-session get_entries failure
+// knob (#2257's read-failure arm): while
+// <PI_FAKE_ENTRIES_DIR>/<sid>.entriesfail holds a positive count,
+// get_entries answers the failed envelope and the count decrements —
+// one failure per call, so a test arms exactly N blind reads and the
+// (N+1)th read recovers. Absent, zero, or non-numeric content
+// disarms the knob (the healthy surface).
+func piFakeEntriesFailArmed(sid string) bool {
+	dir := os.Getenv("PI_FAKE_ENTRIES_DIR")
+	if dir == "" {
+		return false
+	}
+	path := filepath.Join(dir, sid+".entriesfail")
+	raw := strings.TrimSpace(piFakeReadFile(path))
+	if raw == "" {
+		return false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return false
+	}
+	_ = os.WriteFile(path, []byte(strconv.Itoa(n-1)), 0o644) //nolint:gosec // test fixture dir
+	return true
+}
+
 // piFakeEntriesData renders get_entries' data payload: the per-session
 // entries file verbatim (entries + leafId), or the empty transcript
 // when absent.
@@ -460,7 +485,17 @@ func piFakeRun() int {
 		case "get_session_stats":
 			piFakeRespond(cmd.ID, cmd.Type, piFakeStatsData(sid), true, "")
 		case "get_entries":
-			piFakeRespond(cmd.ID, cmd.Type, piFakeEntriesData(sid), true, "")
+			if piFakeEntriesFailArmed(sid) {
+				// The #2257 read-failure arm (at test scale): pi queues RPC
+				// responses behind in-flight agent work, so a long turn
+				// turns the admitter oracle's get_entries into a failed
+				// envelope — the fixture answers that shape instead of the
+				// data so the oracle sees the unverifiable-read window.
+				piFakeRespond(cmd.ID, cmd.Type, nil, false,
+					"get_entries unavailable: queued behind in-flight agent work (fixture arm)")
+			} else {
+				piFakeRespond(cmd.ID, cmd.Type, piFakeEntriesData(sid), true, "")
+			}
 		case "get_available_models":
 			piFakeRespond(cmd.ID, cmd.Type, piFakeModelsData(), true, "")
 		case "set_session_name":
