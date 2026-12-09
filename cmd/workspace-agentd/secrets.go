@@ -415,10 +415,17 @@ func makeSessionAwareRestartDecision(
 	// THE ARM (the model's Arm action): the deadline is set ALONGSIDE
 	// the flag — the arm is born bounded, and the marker records the
 	// live arm (outcome empty: the 05:14 on-disk shape, now with its TTL
-	// on it). Marker stamping is observability, never a gate: a failed
-	// write counts and the sweep still enforces.
+	// on it). armKey is the arm's IDENTITY on the shared marker: each
+	// resolution stamps only its own record, so overlapping arms (the
+	// marker is a single surface; the newest decision supersedes) never
+	// cross-stamp. Marker stamping is observability, never a gate: a
+	// failed write counts and the sweep still enforces (an unstamped arm
+	// resolves with a key that matches nothing — a safe no-op).
+	armKey := ""
 	if cfg.DeadlineMarkerPath != "" {
-		if err := armRestartDeadline(cfg.DeadlineMarkerPath, cfg.ArmTTL, cfg.DeadlinePolicy); err != nil {
+		key, err := armRestartDeadline(cfg.DeadlineMarkerPath, cfg.ArmTTL, cfg.DeadlinePolicy)
+		armKey = key
+		if err != nil {
 			log.Warn("session-aware restart: failed to stamp the arm's deadline on the restart-reason marker (the deadline still enforces)",
 				zap.String("markerPath", cfg.DeadlineMarkerPath),
 				zap.Duration("armTTL", cfg.ArmTTL),
@@ -455,13 +462,13 @@ func makeSessionAwareRestartDecision(
 				// no longer hold an armed restart open forever (the
 				// interrupted-turn churn).
 				if time.Now().After(armDeadline) {
-					enforceArmDeadline(ctx, proc, source, cfg)
+					enforceArmDeadline(ctx, proc, source, cfg, armKey)
 					restartDeferStallSeconds.Observe(time.Since(deferredAt).Seconds())
 					return
 				}
 				if !source.anyBusyOrUnknown() {
 					log.Info("session-aware restart: all sessions now idle, applying deferred restart")
-					stampArmOutcome(cfg, RestartDeadlineOutcomeExecuted)
+					stampArmOutcome(cfg, armKey, RestartDeadlineOutcomeExecuted)
 					restartDeferStallSeconds.Observe(time.Since(deferredAt).Seconds())
 					proc.restart()
 					return
@@ -477,7 +484,7 @@ func makeSessionAwareRestartDecision(
 						zap.Int("stalled", len(stalled)))
 					continue
 				}
-				stampArmOutcome(cfg, RestartDeadlineOutcomeExecuted)
+				stampArmOutcome(cfg, armKey, RestartDeadlineOutcomeExecuted)
 				forceInterruptRestart(ctx, proc, stalled, cfg)
 				// The force leg of the stall datum (the metric's own
 				// contract: applying/forcing/canceling) — a
@@ -513,7 +520,7 @@ func makeSessionAwareRestartDecision(
 // typed reason on the marker. Both legs are LOUD: a Warn log + the typed
 // outcome riding the restart-reason marker + the enforcement metric.
 // SILENT is not an option.
-func enforceArmDeadline(ctx context.Context, proc restartableProcess, source deferBusySource, cfg restartDecisionConfig) {
+func enforceArmDeadline(ctx context.Context, proc restartableProcess, source deferBusySource, cfg restartDecisionConfig, armKey string) {
 	outcome := RestartDeadlineOutcomeExecutedOnDeadline
 	if cfg.DeadlinePolicy == RestartDeadlinePolicyClear {
 		outcome = RestartDeadlineOutcomeClearedOnDeadline
@@ -522,7 +529,8 @@ func enforceArmDeadline(ctx context.Context, proc restartableProcess, source def
 	busy := source.listBusy()
 	// Decision-time write (the house rule): the outcome must survive a
 	// pod death mid-restart — stamp it BEFORE the process tears down.
-	stampArmOutcome(cfg, outcome)
+	// Keyed to THIS arm: a superseded record is never stamped.
+	stampArmOutcome(cfg, armKey, outcome)
 	if cfg.DeadlinePolicy == RestartDeadlinePolicyClear {
 		log.Warn("session-aware restart: armed restart deadline expired — clearing the arm (operator policy), the restart will NOT fire; the typed reason is on the restart-reason marker",
 			zap.Strings("busySessions", busy),
@@ -543,11 +551,11 @@ func enforceArmDeadline(ctx context.Context, proc restartableProcess, source def
 // riding the restart marker, never silent. Observability, never a gate:
 // failures are logged and counted at the call sites, the restart
 // proceeds. No marker path configured (tests, unwired topologies) → no-op.
-func stampArmOutcome(cfg restartDecisionConfig, outcome string) {
+func stampArmOutcome(cfg restartDecisionConfig, armKey, outcome string) {
 	if cfg.DeadlineMarkerPath == "" {
 		return
 	}
-	if err := resolveRestartDeadlineOutcome(cfg.DeadlineMarkerPath, outcome); err != nil {
+	if err := resolveRestartDeadlineOutcome(cfg.DeadlineMarkerPath, armKey, outcome); err != nil {
 		log.Warn("session-aware restart: failed to stamp the arm's deadline outcome on the restart-reason marker",
 			zap.String("markerPath", cfg.DeadlineMarkerPath),
 			zap.String("outcome", outcome),

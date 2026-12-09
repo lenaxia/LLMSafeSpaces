@@ -51,7 +51,7 @@ poll.
 |---|---|
 | `NoBusyInversion` (safety) | the aggregator never reports idle while the child is busy — the #2223 busy-inversion shape is structurally excluded by the settle contract |
 | `PayloadImmutable` + the consumer guard (safety) | event payloads are write-once; a redelivered event applies **nothing** — the exactly-once effect (#2257, the 11× redelivery) |
-| `ArmBounded` (safety) | the arm never outlives its TTL — the deadline's safety form: `armed ⇒ armDeadline > now`, inductive over every action (a mutation that drops the sweep's enforcement violates it in 2 states) |
+| `ArmBounded` (safety) | the arm never outlives its TTL — the deadline's safety form: `armed ⇒ armDeadline > now`, inductive over every action (a mutation that drops the sweep's enforcement violates it in 3 states — Init → Arm → Sweep) |
 | `NeverSilent` (safety) | a resolved arm always leaves its typed outcome on the restart marker — `~armed ⇒ marker ≠ "armed"`; the silent clear is structurally excluded |
 | `ArmedResolves` (liveness) | an armed restart cannot persist forever — the 05:14 armed-but-not-executed marker class; holds with **no fairness on Execute** (the guarantee is the supervisor's sweep, not a hope) |
 | `QueueDrainsNewWork` (liveness) | the effectful pipeline drains; retries churn idempotently |
@@ -82,7 +82,7 @@ poll.
    restart marker. `WF(Execute)` is gone; `WF(Sweep)` (a real scheduled
    poll) carries the guarantee, and `ArmBounded`/`NeverSilent` pin it
    structurally. Mutations: dropping the sweep's enforcement violates
-   `ArmBounded` in 2 states; a clear leg without its marker stamp
+   `ArmBounded` in 3 states (Init → Arm → Sweep); a clear leg without its marker stamp
    violates `NeverSilent`. (The board story implements this at the
    session-aware restart decision: the arm/deadline/typed-reason ride
    `last-restart-reason.json`.)

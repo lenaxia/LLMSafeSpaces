@@ -382,38 +382,57 @@ func restartDeadlinePolicyFromEnv() string {
 // armRestartDeadline stamps the arm on the newest restart-reason marker:
 // the deadline record is set ALONGSIDE the flag (the model's Arm action
 // — the arm is born bounded). It rides the marker the restart class
-// wrote at ITS decision site; the class's reason is preserved. Fails
-// loudly when there is no marker to ride (a future call site that
+// wrote at ITS decision site; the class's reason is preserved.
+//
+// SUPERSEDE + KEY semantics (the shared marker is a single surface):
+// overlapping arms are reachable — the restart decision runs outside
+// applyMu (secrets.go), the wedge storm guard is a fire-rate limiter,
+// not an overlap guard — so a SECOND arm may stamp while a first is
+// live. The newest decision owns the marker (supersede); the returned
+// armedAt string is each arm's IDENTITY on it, and resolutions stamp
+// ONLY their own record (resolveRestartDeadlineOutcome) — a superseded
+// arm no-ops its marker stamp (its Warn log and metric are still loud),
+// and no arm can ever stamp another arm's live record.
+//
+// Fails loudly when there is no marker to ride (a future call site that
 // forgot its decision-time write) — never invents a reason, never gates
-// the restart: the marker is observability.
-func armRestartDeadline(path string, ttl time.Duration, policy string) error {
+// the restart: the marker is observability. Returns the key it stamped
+// (or would have stamped — on error the key matches nothing, so that
+// arm's resolutions safely no-op).
+func armRestartDeadline(path string, ttl time.Duration, policy string) (string, error) {
 	resolved := path
 	if newest, ok := newestRestartMarker(restartMarkerCandidates(path)); ok {
 		resolved = newest
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
-		return fmt.Errorf("no restart-reason marker to arm at %s: %w", resolved, err)
+		return "", fmt.Errorf("no restart-reason marker to arm at %s: %w", resolved, err)
 	}
 	var m restartReason
 	if err := json.Unmarshal(data, &m); err != nil {
-		return fmt.Errorf("arm restart deadline: corrupt marker at %s: %w", resolved, err)
+		return "", fmt.Errorf("arm restart deadline: corrupt marker at %s: %w", resolved, err)
 	}
+	// RFC3339Nano: sub-second precision makes the key unique per arm —
+	// two arms inside one second are distinct records, never one alias.
+	key := time.Now().UTC().Format(time.RFC3339Nano)
 	m.Deadline = &restartDeadline{
-		ArmedAt:    time.Now().UTC().Format(time.RFC3339),
+		ArmedAt:    key,
 		TtlSeconds: int(ttl / time.Second),
 		Policy:     policy,
 	}
-	return writeRestartMarkerFile(path, m)
+	return key, writeRestartMarkerFile(path, m)
 }
 
 // resolveRestartDeadlineOutcome stamps the arm's resolution — the typed
-// reason riding the marker (never silent). Write-once: an already-stamped
+// reason riding the marker (never silent). KEYED to the arm: only the
+// record whose ArmedAt matches the caller's arm key is stamped, so an
+// arm whose record a newer decision superseded no-ops — one arm can
+// never stamp another arm's live record. Write-once: an already-stamped
 // outcome is preserved (the truthful attribution of the FIRST
 // resolution). A marker without a deadline record (crash/oom/watchdog —
 // the immediate-restart classes) is untouched; a missing marker is a
 // no-op (the enforcement's log is the loud channel then).
-func resolveRestartDeadlineOutcome(path, outcome string) error {
+func resolveRestartDeadlineOutcome(path, armedAt, outcome string) error {
 	resolved := path
 	if newest, ok := newestRestartMarker(restartMarkerCandidates(path)); ok {
 		resolved = newest
@@ -429,11 +448,13 @@ func resolveRestartDeadlineOutcome(path, outcome string) error {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return fmt.Errorf("resolve restart deadline: corrupt marker at %s: %w", resolved, err)
 	}
-	if m.Deadline == nil || m.Deadline.Outcome != "" {
+	if m.Deadline == nil || m.Deadline.Outcome != "" || m.Deadline.ArmedAt != armedAt {
+		// Not this arm's live record: superseded or already resolved —
+		// never stamp another arm's marker.
 		return nil
 	}
 	m.Deadline.Outcome = outcome
-	m.Deadline.OutcomeAt = time.Now().UTC().Format(time.RFC3339)
+	m.Deadline.OutcomeAt = time.Now().UTC().Format(time.RFC3339Nano)
 	return writeRestartMarkerFile(path, m)
 }
 
@@ -497,6 +518,22 @@ func logRestartReason(markerPath string, core zapcore.Core) {
 				zap.String("timestamp", r.Timestamp))
 			return
 		}
+	}
+	// The clear leg fired NO restart — the boot line must never claim
+	// one ("opencode restarted" for a cleared arm is the misattribution
+	// class this fix closes). Executed arms fall through to the restart
+	// line below, truthfully.
+	if r.Deadline != nil && r.Deadline.Outcome == RestartDeadlineOutcomeClearedOnDeadline {
+		if isStaleRestartReason(r.Deadline.OutcomeAt) {
+			zap.New(core).Debug("stale restart-reason marker from previous run (may be unrelated to this boot)")
+			return
+		}
+		zap.New(core).Info("armed restart cleared at its deadline (operator policy — no restart was fired)",
+			zap.String("reason", r.Reason),
+			zap.String("outcome", r.Deadline.Outcome),
+			zap.Strings("secretNames", r.SecretNames),
+			zap.String("timestamp", r.Timestamp))
+		return
 	}
 
 	// Freshness for a resolved arm keys off the OUTCOME (the restart's

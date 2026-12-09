@@ -73,3 +73,14 @@ Wiring: the three production call sites pass `DeadlineMarkerPath` (the credentia
 - The sweep's resolution granularity is the poll cadence (`restartIdleCheckInterval`, 5s) — the enforcement lags the deadline by at most one tick.
 - The shutdown-cancel leg (ctx.Done) leaves the marker unarmed-resolved deliberately: the arm died with the process, and the cross-boot sweep (the born-red leg above) is the loud channel for exactly that case.
 - Sidecar mode: the deadline machinery runs agentd-side in both topologies (the decision + sweep live in agentd; the restart itself crosses the control socket, as today).
+
+---
+
+## Review round 1 (the PR's AI reviewer, verdict request-changes — remediated)
+
+Four findings, all remediated (commit 2 of this branch):
+
+1. **Overlapping arms cross-stamp the single-slot marker** (robustness, rule:7): a second concurrent arm (reachable — the restart decision runs outside `applyMu`; the wedge storm guard is fire-rate, not overlap) supersedes the live record, and the older arm's resolution could stamp the newer arm's LIVE record, with write-once then blocking the truthful stamp. **Fix — keyed stamps**: `armRestartDeadline` returns the arm's identity (RFC3339Nano `ArmedAt` — sub-second precision, unique per arm); `resolveRestartDeadlineOutcome` stamps ONLY the record whose `ArmedAt` matches the caller's key. Supersede semantics documented (the newest decision owns the shared marker); a superseded arm's marker stamp no-ops while its Warn log + metric stay loud. Pin: `TestMakeSessionAwareRestartDecision_TwoOverlappingArms_OutcomeStaysWithItsArm` (A clears late, B executes early; the marker keeps B's record + outcome; A never restarts) plus the unit-level foreign-key no-op case.
+2. **`cleared_on_deadline` misattributed at boot** (correctness, rule:4): the clear leg fires NO restart, but the boot reader's Info line said "opencode restarted". **Fix**: the boot reader gains the outcome-aware leg — cleared arms log "armed restart cleared at its deadline (operator policy — no restart was fired)" (stale-aware); executed arms fall through to the restart line truthfully. Pin: `TestLogRestartReason_ArmedCleared_NoFalseRestartAttribution`.
+3. **Corrupt-marker branches untested** (test-integrity, rule:0): torn-write cases added at both levels — `TestArmRestartDeadline_CorruptMarker_LoudErrorNeverWedge` (loud errors, no rewrite, no panic) and `TestMakeSessionAwareRestartDecision_CorruptMarker_StillEnforces` (the sweep still enforces at the TTL — the marker is never a gate).
+4. **README mutation-state count** (docs-truth, advisory): corrected to the measured 3 states (Init → Arm → Sweep) at both occurrences.

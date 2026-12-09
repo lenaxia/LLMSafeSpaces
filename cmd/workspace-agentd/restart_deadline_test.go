@@ -107,13 +107,15 @@ func TestArmRestartDeadline_StampsTheLiveArm(t *testing.T) {
 	require.NoError(t, writeRestartReasonMarker(path, "credential_reload", []string{"API_KEY"}))
 
 	before := time.Now()
-	require.NoError(t, armRestartDeadline(path, 30*time.Minute, RestartDeadlinePolicyExecute))
+	key, err := armRestartDeadline(path, 30*time.Minute, RestartDeadlinePolicyExecute)
+	require.NoError(t, err)
 
 	r, ok := readRestartReasonMarker(path, nil)
 	require.True(t, ok, "the armed marker must still read")
 	require.Equal(t, "credential_reload", r.Reason, "the class's reason is preserved — the deadline rides, it does not replace")
 	require.NotNil(t, r.Deadline, "the arm sets the deadline alongside the flag")
 	require.WithinDuration(t, before, parseMarkerTime(t, r.Deadline.ArmedAt), 2*time.Second)
+	require.Equal(t, key, r.Deadline.ArmedAt, "the arm's key is its identity on the marker — resolutions match on it")
 	require.Equal(t, 1800, r.Deadline.TtlSeconds)
 	require.Equal(t, RestartDeadlinePolicyExecute, r.Deadline.Policy)
 	require.Empty(t, r.Deadline.Outcome, "the arm is live: no outcome yet (the 05:14 on-disk shape)")
@@ -122,9 +124,32 @@ func TestArmRestartDeadline_StampsTheLiveArm(t *testing.T) {
 func TestArmRestartDeadline_NoMarkerToRideIsLoudNotInvented(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "last-restart-reason.json")
-	err := armRestartDeadline(path, time.Minute, RestartDeadlinePolicyExecute)
+	_, err := armRestartDeadline(path, time.Minute, RestartDeadlinePolicyExecute)
 	require.Error(t, err,
 		"the deadline rides the restart marker — with no class marker there is nothing to ride; the error is loud, never a fabricated reason")
+}
+
+// TestArmRestartDeadline_CorruptMarker_LoudErrorNeverWedge (rule 0:
+// the unhappy path): a torn/partial marker write on a full PVC must
+// surface as the returned error — never a panic, never a silent
+// invent, never a gate on the enforcement.
+func TestArmRestartDeadline_CorruptMarker_LoudErrorNeverWedge(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "last-restart-reason.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"reason":"credential_re`), 0o640)) // torn write
+
+	_, err := armRestartDeadline(path, time.Minute, RestartDeadlinePolicyExecute)
+	require.Error(t, err, "a corrupt marker is a loud error at arm time")
+	require.Contains(t, err.Error(), "corrupt marker")
+
+	// The file is left as-is (no partial rewrite), and the resolve leg
+	// on the same corrupt marker errors too — never wedges, never
+	// panics, never rewrites.
+	rerr := resolveRestartDeadlineOutcome(path, "some-key", RestartDeadlineOutcomeExecuted)
+	require.Error(t, rerr, "a corrupt marker is a loud error at resolve time")
+	require.Contains(t, rerr.Error(), "corrupt marker")
+	data, _ := os.ReadFile(path)
+	require.Equal(t, `{"reason":"credential_re`, string(data), "the corrupt marker is never rewritten")
 }
 
 func TestResolveRestartDeadlineOutcome(t *testing.T) {
@@ -132,9 +157,10 @@ func TestResolveRestartDeadlineOutcome(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "last-restart-reason.json")
 		require.NoError(t, writeRestartReasonMarker(path, "credential_reload", nil))
-		require.NoError(t, armRestartDeadline(path, time.Hour, RestartDeadlinePolicyClear))
+		key, err := armRestartDeadline(path, time.Hour, RestartDeadlinePolicyClear)
+		require.NoError(t, err)
 
-		require.NoError(t, resolveRestartDeadlineOutcome(path, RestartDeadlineOutcomeClearedOnDeadline))
+		require.NoError(t, resolveRestartDeadlineOutcome(path, key, RestartDeadlineOutcomeClearedOnDeadline))
 		r, ok := readRestartReasonMarker(path, nil)
 		require.True(t, ok)
 		require.Equal(t, RestartDeadlineOutcomeClearedOnDeadline, r.Deadline.Outcome)
@@ -142,16 +168,31 @@ func TestResolveRestartDeadlineOutcome(t *testing.T) {
 
 		// A second resolution must not rewrite the first (the marker is
 		// write-once per arm — the truthful attribution).
-		require.NoError(t, resolveRestartDeadlineOutcome(path, RestartDeadlineOutcomeExecuted))
+		require.NoError(t, resolveRestartDeadlineOutcome(path, key, RestartDeadlineOutcomeExecuted))
 		r, _ = readRestartReasonMarker(path, nil)
 		require.Equal(t, RestartDeadlineOutcomeClearedOnDeadline, r.Deadline.Outcome)
+	})
+
+	t.Run("a foreign key never stamps another arm's live record (the overlap guard)", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "last-restart-reason.json")
+		require.NoError(t, writeRestartReasonMarker(path, "credential_reload", nil))
+		_, err := armRestartDeadline(path, time.Hour, RestartDeadlinePolicyExecute)
+		require.NoError(t, err)
+
+		// A resolution keyed to a DIFFERENT arm (superseded, or racing)
+		// must not touch this live record.
+		require.NoError(t, resolveRestartDeadlineOutcome(path, "1970-01-01T00:00:00.000000001Z", RestartDeadlineOutcomeClearedOnDeadline))
+		r, ok := readRestartReasonMarker(path, nil)
+		require.True(t, ok)
+		require.Empty(t, r.Deadline.Outcome, "a foreign arm's resolution must leave the live record unstamped")
 	})
 
 	t.Run("a marker that was never armed is untouched (crash/oom shapes)", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "last-restart-reason.json")
 		require.NoError(t, writeRestartReasonMarker(path, "oom", nil))
-		require.NoError(t, resolveRestartDeadlineOutcome(path, RestartDeadlineOutcomeExecuted))
+		require.NoError(t, resolveRestartDeadlineOutcome(path, "any-key", RestartDeadlineOutcomeExecuted))
 		r, ok := readRestartReasonMarker(path, nil)
 		require.True(t, ok)
 		require.Nil(t, r.Deadline, "immediate-restart classes never arm — no deadline record may appear")
@@ -159,7 +200,7 @@ func TestResolveRestartDeadlineOutcome(t *testing.T) {
 
 	t.Run("a missing marker is a no-op (the log is the loud channel)", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, resolveRestartDeadlineOutcome(filepath.Join(dir, "last-restart-reason.json"), RestartDeadlineOutcomeExecuted))
+		require.NoError(t, resolveRestartDeadlineOutcome(filepath.Join(dir, "last-restart-reason.json"), "any-key", RestartDeadlineOutcomeExecuted))
 	})
 }
 
@@ -174,7 +215,8 @@ func TestRestartReasonMarkerJSONShape(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "deadline", "an unarmed marker carries no deadline key — the old shape is unchanged")
 
-	require.NoError(t, armRestartDeadline(path, 2*time.Hour, RestartDeadlinePolicyExecute))
+	_, err = armRestartDeadline(path, 2*time.Hour, RestartDeadlinePolicyExecute)
+	require.NoError(t, err)
 	data, err = os.ReadFile(path)
 	require.NoError(t, err)
 	var raw map[string]any
@@ -449,4 +491,135 @@ func parseMarkerTime(t *testing.T, s string) time.Time {
 	ts, err := time.Parse(time.RFC3339, s)
 	require.NoError(t, err, "marker timestamps are RFC3339")
 	return ts
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1: the overlap and clear-attribution pins
+// ---------------------------------------------------------------------------
+
+// TestMakeSessionAwareRestartDecision_TwoOverlappingArms_OutcomeStaysWithItsArm
+// pins the keyed-stamp contract end to end: two restart classes defer
+// concurrently (overlapping arms — reachable: the restart decision runs
+// outside applyMu; the wedge storm guard is fire-rate, not overlap).
+// The shared marker is a single surface: the NEWEST decision owns it,
+// and each arm's resolution stamps ONLY its own record — arm A's
+// enforcement must never stamp arm B's live record (and the write-once
+// guard must never block B's truthful stamp).
+func TestMakeSessionAwareRestartDecision_TwoOverlappingArms_OutcomeStaysWithItsArm(t *testing.T) {
+	proc := &seamProc{}
+	src := &busyForeverSource{}
+	pa := newPendingApplyTracker()
+
+	dir := t.TempDir()
+	markerPath := filepath.Join(dir, "last-restart-reason.json")
+
+	// Class A arms first (credential class marker, clear policy, the
+	// LATER deadline).
+	require.NoError(t, writeRestartReasonMarker(markerPath, "credential_reload", nil))
+	decidedA := makeSessionAwareRestartDecision(context.Background(), proc, src, restartDecisionConfig{
+		PollInterval:       5 * time.Millisecond,
+		StallBound:         restartStallBound,
+		GraceWindow:        time.Millisecond,
+		ArmTTL:             500 * time.Millisecond,
+		DeadlinePolicy:     RestartDeadlinePolicyClear,
+		DeadlineMarkerPath: markerPath,
+		PendingApply:       pa,
+	})
+	require.False(t, decidedA, "arm A armed")
+
+	// Class B arms 40ms later (wedge class marker at its decision site —
+	// the full rewrite that supersedes A's record), the EARLIER deadline
+	// and the execute policy.
+	time.Sleep(40 * time.Millisecond)
+	require.NoError(t, writeRestartReasonMarker(markerPath, "prompt_path_wedge", nil))
+	decidedB := makeSessionAwareRestartDecision(context.Background(), proc, src, restartDecisionConfig{
+		PollInterval:       5 * time.Millisecond,
+		StallBound:         restartStallBound,
+		GraceWindow:        time.Millisecond,
+		ArmTTL:             40 * time.Millisecond,
+		DeadlinePolicy:     RestartDeadlinePolicyExecute,
+		DeadlineMarkerPath: markerPath,
+		PendingApply:       pa,
+	})
+	require.False(t, decidedB, "arm B armed (overlapping)")
+
+	// B resolves first: the marker must carry B's outcome on B's record.
+	require.Eventually(t, func() bool {
+		r, ok := readRestartReasonMarker(markerPath, nil)
+		return ok && r.Deadline != nil && r.Deadline.Outcome == RestartDeadlineOutcomeExecutedOnDeadline
+	}, 3*time.Second, 5*time.Millisecond, "arm B resolves at its deadline")
+	require.Equal(t, 1, int(proc.restarts.Load()), "B executes (the conservative default); A clears (never restarts)")
+
+	bKey := func() string {
+		r, _ := readRestartReasonMarker(markerPath, nil)
+		return r.Deadline.ArmedAt
+	}()
+
+	// A resolves later: keyed to ITS (superseded) record, A's stamp must
+	// no-op — the marker keeps B's attribution, never A's.
+	time.Sleep(600 * time.Millisecond)
+	r, ok := readRestartReasonMarker(markerPath, nil)
+	require.True(t, ok)
+	require.Equal(t, "prompt_path_wedge", r.Reason, "the newest decision owns the marker")
+	require.Equal(t, bKey, r.Deadline.ArmedAt, "A's resolution never stamps B's record — the outcome stays with its arm")
+	require.Equal(t, RestartDeadlineOutcomeExecutedOnDeadline, r.Deadline.Outcome, "B's truthful stamp stands")
+	require.Equal(t, 1, int(proc.restarts.Load()), "A's clear leg fired no restart")
+	require.Nil(t, pa.snapshot(), "both arms cleared the pendingApply surface")
+}
+
+// TestLogRestartReason_ArmedCleared_NoFalseRestartAttribution pins the
+// clear leg's cross-boot truth: the clear policy fires NO restart, so
+// the boot reader must never log "opencode restarted" for a
+// cleared_on_deadline arm — the outcome-aware line names the clear.
+func TestLogRestartReason_ArmedCleared_NoFalseRestartAttribution(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "last-restart-reason.json")
+
+	armedAt := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	outcomeAt := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	marker := fmt.Sprintf(`{"reason":"credential_reload","timestamp":%q,"deadline":{"armedAt":%q,"ttlSeconds":3600,"policy":"clear","outcome":"cleared_on_deadline","outcomeAt":%q}}`,
+		armedAt, armedAt, outcomeAt)
+	require.NoError(t, os.WriteFile(path, []byte(marker), 0o640))
+
+	core, logs := observer.New(zap.DebugLevel)
+	logRestartReason(path, core)
+
+	var cleared, falseRestart bool
+	for _, e := range logs.TakeAll() {
+		if strings.Contains(e.Message, "cleared at its deadline") {
+			cleared = true
+		}
+		if e.Message == "opencode restarted" {
+			falseRestart = true
+		}
+	}
+	require.True(t, cleared, "a cleared arm logs the outcome-aware line (no restart was fired)")
+	require.False(t, falseRestart, "the clear leg never restarts — the boot reader must not claim a restart")
+}
+
+// TestMakeSessionAwareRestartDecision_CorruptMarker_StillEnforces pins
+// rule 0 end to end: a torn marker write (full PVC, partial flush) at
+// ARM time fails loudly and the deadline still enforces — the marker is
+// observability, never a gate on the sweep.
+func TestMakeSessionAwareRestartDecision_CorruptMarker_StillEnforces(t *testing.T) {
+	proc := &seamProc{}
+	src := &busyForeverSource{}
+
+	dir := t.TempDir()
+	markerPath := filepath.Join(dir, "last-restart-reason.json")
+	require.NoError(t, os.WriteFile(markerPath, []byte(`{"reason":"credential_re`), 0o640)) // torn write
+
+	decided := makeSessionAwareRestartDecision(context.Background(), proc, src, restartDecisionConfig{
+		PollInterval:       5 * time.Millisecond,
+		StallBound:         restartStallBound,
+		GraceWindow:        time.Millisecond,
+		ArmTTL:             80 * time.Millisecond,
+		DeadlinePolicy:     RestartDeadlinePolicyExecute,
+		DeadlineMarkerPath: markerPath,
+	})
+	require.False(t, decided, "the arm still defers (the marker never gates)")
+
+	require.Eventually(t, func() bool { return proc.restarts.Load() == 1 },
+		5*time.Second, 5*time.Millisecond,
+		"the sweep enforces the TTL even when the marker is corrupt")
 }
