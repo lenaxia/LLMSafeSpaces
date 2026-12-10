@@ -1966,6 +1966,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// statusz path verbatim (v3-off parity).
 			proxyHandler.SetPresenceSource(boardPresenceStore)
 			proxyHandler.SetLadderV3(cfg.Board.LadderV3)
+			// Design 0076 §4/§9: the ONE shared subscription registry — the
+			// matcher's consult, the lifecycle writer, AND the surfaced arms'
+			// store (the user REST surface + the internal automation twins;
+			// one instance so the subscribe-time latch observer rides EVERY
+			// admission, whichever surface armed the edge). Created whenever
+			// the board engine is on (the surfaces' route gating — the wake
+			// machinery below arms its extra legs on Redis).
+			boardSubRegistry := board.NewSubscriptionStore(boardPool)
 			// §4.6 SSE live feed (#1699 gap 4): committed board events
 			// fan out on the user + workspace channels as board.event.
 			// Fail-open by construction — nil publisher (no broker)
@@ -1986,9 +1994,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// matcher, exactly as they get no SSE plane.
 				if boardSubWakeStore != nil {
 					// The ONE shared registry store (the surfaces' store —
-					// one instance so the subscribe-time latch observer
-					// rides every admission).
-					boardSubRegistry := board.NewSubscriptionStore(boardPool)
+					// the hoisted instance above: the matcher wrap and the
+					// surfaced arms share it, so the subscribe-time latch
+					// observer rides every admission).
 					boardSubMatcherDB := newBoardSubMatcherDB(boardSubRegistry, boardPool)
 					boardSubLatches := newBoardFlipLatches(boardSubRedis)
 					boardSubRegistry.SetSubscribeObserver(boardSubscriptionLatchInit(boardSubMatcherDB, boardSubLatches, log))
@@ -2052,6 +2060,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// flips. Installed beside SetBoardService: construction,
 				// route registration, and the store move together.
 				podAutomationHandler.SetPresenceStore(boardPresenceStore)
+				// Design 0076 §9: the internal automation twins' registry —
+				// installed beside the board service (construction, route
+				// registration, and the store move together, the presence
+				// route's posture). The prober rides the board pool (the
+				// session_index consult is board-adjacent relational state).
+				podAutomationHandler.SetBoardSubscriptions(boardSubRegistry, boardPool)
 			}
 			// #2061/#2065 story 2: the turn-end(no-advance) consumer —
 			// the usagestream fold's second observer beside the liveness
@@ -2112,6 +2126,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// surface at /api/v1/me/projects|epics|tasks (user-level,
 			// ruling R7; worker actions stay on the internal seam).
 			boardRESTHandler = handlers.NewBoardHandler(boardSvc)
+			// Design 0076 §9: the user REST surface's registry (the same
+			// shared store the matcher and the internal twins speak — one
+			// instance, every admission rides the latch observer).
+			boardRESTHandler.SetBoardSubscriptions(boardSubRegistry, boardPool)
 			log.Info("board engine enabled (dispatch drive + reconciler; Lane 1 internal seam)",
 				"attemptsCap", engineCfg.AttemptsCap, "leaseSeconds", cfg.Board.LeaseSeconds,
 				"drrQuantum", engineCfg.DRRQuantum, "sweepSeconds", cfg.Board.SweepSeconds)

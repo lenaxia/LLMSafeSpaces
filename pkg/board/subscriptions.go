@@ -87,6 +87,10 @@ const (
 	GuardEntityTerminal   = "entity_terminal"   // subscribing to a terminalized entity
 	GuardSubscriptionCap  = "subscription_cap"  // > 32 subscribers on one entity
 	GuardSubscriptionKind = "subscription_kind" // unknown entity kind
+	// GuardSubscriberSubtask: a subtask-session subscriber refuses
+	// loudly (0071 §7 mirrored — subtasks return synchronously to their
+	// parent and never take wake-up turns).
+	GuardSubscriberSubtask = "subscriber_subtask"
 )
 
 // SubscriptionRow is one registry edge (mirrors 0071's SubscriptionRow
@@ -205,6 +209,21 @@ type subscribeEntity struct {
 	terminal string // "" when live; else the terminal reason
 }
 
+// SubscriptionScope is the SURFACED arms' admission/read perimeter
+// (design 0076 §9): the user-level REST surface (R7 — the caller's own
+// boards) or the pod's workspace (the internal automation seam). The
+// zero value is the matcher/worker posture — no perimeter, the whole
+// registry (the wake machinery is global by construction; only the
+// addressed surfaces carry a perimeter).
+type SubscriptionScope struct {
+	UserID      string // the /me surface: the acting user's boards
+	WorkspaceID string // the internal seam: the pod's workspace
+}
+
+func (sc SubscriptionScope) perimeter() bool {
+	return sc.UserID != "" || sc.WorkspaceID != ""
+}
+
 // resolveSubscribeEntity resolves the entity by kind and canonical-or-
 // short id and renders its terminal classification (§4: a story
 // done/failed, an epic completed, a project archived is terminal —
@@ -252,6 +271,59 @@ func (s *SubscriptionStore) resolveSubscribeEntity(ctx context.Context, in Subsc
 	}
 }
 
+// SubscribeEntityInfo is the resolved entity's admission facts — the
+// surfacing seam between resolution and admission: the surfaces
+// resolve the entity FIRST (its workspace scopes the subscriber's
+// session_index consult, #1816), then admit. Terminal carries §4's
+// classification ("" live).
+type SubscribeEntityInfo struct {
+	Kind        string
+	EntityID    string
+	ShortID     string
+	ProjectID   string
+	WorkspaceID string
+	Terminal    string
+}
+
+// ResolveSubscribeEntity resolves the entity by kind and canonical-or-
+// short id (the #1663 near-miss machinery → did-you-mean) and enforces
+// the scope perimeter: a foreign entity renders the SAME plain 404 a
+// miss renders — never disclosed, never suggested across the boundary
+// (the read perimeter's rule, ownerProject's posture). The zero scope
+// skips the perimeter (the matcher's global posture). Terminal carries
+// §4's classification (story done/failed, epic completed, project
+// archived — the admission re-refuses it; resolution here only reads).
+func (s *SubscriptionStore) ResolveSubscribeEntity(ctx context.Context, kind, idOrShort string, scope SubscriptionScope) (*SubscribeEntityInfo, error) {
+	ent, err := s.resolveSubscribeEntity(ctx, SubscribeInput{EntityKind: kind, EntityID: strings.TrimSpace(idOrShort)})
+	if err != nil {
+		return nil, err
+	}
+	// The entity's workspace (the subscriber consult's scope) — read
+	// with the perimeter in ONE statement.
+	q := `SELECT target_workspace_id::text FROM projects WHERE id=$1`
+	args := []any{ent.project}
+	if scope.UserID != "" {
+		q = `SELECT target_workspace_id::text FROM projects WHERE id=$1 AND user_id=$2`
+		args = append(args, scope.UserID)
+	} else if scope.WorkspaceID != "" {
+		q = `SELECT target_workspace_id::text FROM projects WHERE id=$1 AND target_workspace_id=$2`
+		args = append(args, scope.WorkspaceID)
+	}
+	var ws string
+	if err := s.pool.QueryRow(ctx, q, args...).Scan(&ws); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The entity resolves but sits OUTSIDE the perimeter — the
+			// plain 404 a miss renders, no suggestions (never disclosed).
+			return nil, &NotFoundError{Item: kind, Identifier: strings.TrimSpace(idOrShort)}
+		}
+		return nil, err
+	}
+	return &SubscribeEntityInfo{
+		Kind: kind, EntityID: ent.id, ShortID: ent.shortID,
+		ProjectID: ent.project, WorkspaceID: ws, Terminal: ent.terminal,
+	}, nil
+}
+
 // Subscribe admits (or re-admits) one edge. Guards (§4): entity exists
 // (uuid or short id, did-you-mean), entity not terminal, vocabulary
 // closed, cap ≤ 32, idempotent upsert — a re-subscribe updates the
@@ -260,19 +332,36 @@ func (s *SubscriptionStore) resolveSubscribeEntity(ctx context.Context, in Subsc
 // attests the caller; subtask sessions never take wake-up turns) —
 // they run at admission in the tools, not here.
 func (s *SubscriptionStore) Subscribe(ctx context.Context, in SubscribeInput) (*SubscriptionRow, error) {
+	ent, err := s.resolveSubscribeEntity(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return s.SubscribeEntity(ctx, in, &SubscribeEntityInfo{
+		Kind: in.EntityKind, EntityID: ent.id, ShortID: ent.shortID,
+		ProjectID: ent.project, Terminal: ent.terminal,
+	})
+}
+
+// SubscribeEntity admits one edge onto a RESOLVED entity (the §4
+// guards: terminal refusal, closed vocabulary, cap, idempotent
+// upsert) — the surfacing arms' admission leg, taking the facts
+// ResolveSubscribeEntity read so the entity resolves exactly once
+// per admission. The zero-Workspace info (the unscoped Subscribe
+// path) skips nothing: the guards are the same either way.
+func (s *SubscriptionStore) SubscribeEntity(ctx context.Context, in SubscribeInput, info *SubscribeEntityInfo) (*SubscriptionRow, error) {
 	if strings.TrimSpace(in.Subscriber) == "" {
 		return nil, &GuardError{Code: GuardInput, Detail: "subscriber session id is required"}
 	}
 	if err := ValidateSubscriptionEvents(in.EntityKind, in.Events); err != nil {
 		return nil, err
 	}
-	ent, err := s.resolveSubscribeEntity(ctx, in)
-	if err != nil {
-		return nil, err
+	if info == nil {
+		return nil, &GuardError{Code: GuardInput, Detail: "resolved entity is required"}
 	}
-	if ent.terminal != "" {
-		return nil, &GuardError{Code: GuardEntityTerminal, Detail: fmt.Sprintf("cannot subscribe: %s (%s %s)", ent.terminal, in.EntityKind, ent.shortID)}
+	if info.Terminal != "" {
+		return nil, &GuardError{Code: GuardEntityTerminal, Detail: fmt.Sprintf("cannot subscribe: %s (%s %s)", info.Terminal, in.EntityKind, info.ShortID)}
 	}
+	ent := &subscribeEntity{id: info.EntityID, project: info.ProjectID, shortID: info.ShortID}
 	// The cap counts DISTINCT subscribers (the unique key collapses
 	// re-subscribes; only a NEW subscriber can breach the cap).
 	var n int
@@ -356,6 +445,145 @@ func (s *SubscriptionStore) SubscriptionsOf(ctx context.Context, subscriber stri
 	}
 	defer rows.Close() //nolint:errcheck // read-only sweep
 	return s.scanRows(rows)
+}
+
+// SubscriptionView is one SURFACED edge: the registry row with the
+// entity's display address (short id) rendered at read — phrases
+// never stored, resolved at the addressing surface, rendered here
+// (the #1816 discipline). The subscriber phrase renders at the
+// handler (the session_index consult is workspace-scoped, which the
+// row alone does not know).
+type SubscriptionView struct {
+	SubscriptionRow
+	ShortID string `json:"short_id"`
+}
+
+// subscriptionViewSelect is the surfaced reads' projection: the row
+// plus the entity's short id resolved per kind (a LEFT JOIN per table
+// keyed on entity_kind — one statement, no per-row consults).
+const subscriptionViewSelect = `
+	SELECT s.id, s.project_id, s.entity_kind, s.entity_id, s.subscriber, s.events, s.created_at,
+	       COALESCE(t.short_id, e.short_id, p.short_id, '')
+	FROM board_subscriptions s
+	LEFT JOIN tasks t    ON s.entity_kind = 'task'    AND t.id = s.entity_id
+	LEFT JOIN epics e    ON s.entity_kind = 'epic'    AND e.id = s.entity_id
+	LEFT JOIN projects p ON s.entity_kind = 'project' AND p.id = s.entity_id`
+
+// SubscriptionsOfScoped lists one subscriber's outbound edges within
+// the scope (the surfaced list: that session's board edges), oldest
+// first, display addresses rendered.
+func (s *SubscriptionStore) SubscriptionsOfScoped(ctx context.Context, subscriber string, scope SubscriptionScope) ([]SubscriptionView, error) {
+	if strings.TrimSpace(subscriber) == "" {
+		return nil, &GuardError{Code: GuardInput, Detail: "subscriber session id is required"}
+	}
+	q := subscriptionViewSelect + " WHERE s.subscriber=$1"
+	args := []any{subscriber}
+	if scope.UserID != "" {
+		q += ` AND EXISTS (SELECT 1 FROM projects pp WHERE pp.id = s.project_id AND pp.user_id = $2)`
+		args = append(args, scope.UserID)
+	} else if scope.WorkspaceID != "" {
+		q += ` AND EXISTS (SELECT 1 FROM projects pp WHERE pp.id = s.project_id AND pp.target_workspace_id = $2)`
+		args = append(args, scope.WorkspaceID)
+	}
+	q += " ORDER BY s.created_at, s.id"
+	return s.scanViews(s.pool.Query(ctx, q, args...))
+}
+
+// SubscriptionsForUser lists EVERY edge the user's boards carry (the
+// user-level view, R7 — the /me surface's session-agnostic listing),
+// oldest first, display addresses rendered.
+func (s *SubscriptionStore) SubscriptionsForUser(ctx context.Context, userID string) ([]SubscriptionView, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, &GuardError{Code: GuardInput, Detail: "user id is required"}
+	}
+	q := subscriptionViewSelect + `
+		JOIN projects pp ON pp.id = s.project_id AND pp.user_id = $1
+		ORDER BY s.created_at, s.id`
+	return s.scanViews(s.pool.Query(ctx, q, userID))
+}
+
+func (s *SubscriptionStore) scanViews(rows pgx.Rows, qerr error) ([]SubscriptionView, error) {
+	if qerr != nil {
+		return nil, qerr
+	}
+	defer rows.Close() //nolint:errcheck // read-only sweep
+	out := []SubscriptionView{}
+	for rows.Next() {
+		var v SubscriptionView
+		if err := rows.Scan(&v.ID, &v.ProjectID, &v.EntityKind, &v.EntityID, &v.Subscriber, &v.Events, &v.CreatedAt, &v.ShortID); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+// UnsubscribeScoped removes one edge within the scope — idempotent
+// (absent or FOREIGN edge ⇒ false, never an error): a foreign entity
+// is the same absent edge the perimeter never disclosed (the read
+// rule holds on the write side — an un-subscribe probes nothing
+// across the boundary).
+func (s *SubscriptionStore) UnsubscribeScoped(ctx context.Context, entityKind, entityID, subscriber string, scope SubscriptionScope) (bool, error) {
+	resolved := strings.TrimSpace(entityID)
+	if strings.TrimSpace(subscriber) == "" {
+		return false, &GuardError{Code: GuardInput, Detail: "subscriber session id is required"}
+	}
+	if !isCanonicalUUID(resolved) {
+		info, err := s.ResolveSubscribeEntity(ctx, entityKind, resolved, scope)
+		if err != nil {
+			var nf *NotFoundError
+			if errors.As(err, &nf) {
+				return false, nil // unresolvable = already unsubscribed (idempotent miss)
+			}
+			return false, err
+		}
+		resolved = info.EntityID
+	}
+	q := `DELETE FROM board_subscriptions WHERE entity_id=$1 AND subscriber=$2`
+	args := []any{resolved, subscriber}
+	if scope.UserID != "" {
+		q += ` AND EXISTS (SELECT 1 FROM projects pp WHERE pp.id = board_subscriptions.project_id AND pp.user_id = $3)`
+		args = append(args, scope.UserID)
+	} else if scope.WorkspaceID != "" {
+		q += ` AND EXISTS (SELECT 1 FROM projects pp WHERE pp.id = board_subscriptions.project_id AND pp.target_workspace_id = $3)`
+		args = append(args, scope.WorkspaceID)
+	}
+	tag, err := s.pool.Exec(ctx, q, args...)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// DeleteSubscriptionScoped removes one edge by ROW id within the
+// scope — idempotent (absent or foreign row ⇒ false, never an error).
+func (s *SubscriptionStore) DeleteSubscriptionScoped(ctx context.Context, subID string, scope SubscriptionScope) (bool, error) {
+	if strings.TrimSpace(subID) == "" {
+		return false, &GuardError{Code: GuardInput, Detail: "subscription id is required"}
+	}
+	q := `DELETE FROM board_subscriptions WHERE id=$1`
+	args := []any{subID}
+	if scope.UserID != "" {
+		q += ` AND EXISTS (SELECT 1 FROM projects pp WHERE pp.id = board_subscriptions.project_id AND pp.user_id = $2)`
+		args = append(args, scope.UserID)
+	} else if scope.WorkspaceID != "" {
+		q += ` AND EXISTS (SELECT 1 FROM projects pp WHERE pp.id = board_subscriptions.project_id AND pp.target_workspace_id = $2)`
+		args = append(args, scope.WorkspaceID)
+	}
+	tag, err := s.pool.Exec(ctx, q, args...)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SubscribersOfEntity lists one entity's edges (the registry read the

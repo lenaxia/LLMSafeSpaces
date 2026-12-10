@@ -5959,6 +5959,118 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /me/board/subscriptions:
+    get:
+      tags: [board]
+      summary: List the caller's board-entity subscription edges
+      description: |
+        Design 0076 §9: the watch edges that wake sessions on board
+        movement. With no `sessionId`: every edge the caller's boards
+        carry (the user-level view, ruling R7). With `sessionId`: that
+        session's outbound edges (the phrase or raw id resolves via
+        the session index). Each row renders the entity's kind, short
+        id, and canonical id, the subscriber's phrase, the event set,
+        and the creation time. Advisory wakes: a lost wake-up is the
+        failure that matters — verify critical outcomes via the board
+        reads.
+      operationId: listBoardSubscriptions
+      parameters:
+        - name: sessionId
+          in: query
+          description: Optional — restrict to one session's outbound edges (its 3-word phrase or raw id); omitted = the user-level view
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Subscription edges (count + rows, oldest first)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardSubscriptionList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Unknown sessionId (with did-you-mean suggestions)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [board]
+      summary: Arm a board-entity watch edge
+      description: |
+        Design 0076 §9: subscribe a session to a story/epic/project's
+        movement — when the entity's stage or status transitions, an
+        advisory wake lands in the subscriber's thread as its next
+        turn. `entity` is the REST wire enum (task|epic|project — the
+        board's wire term for a story is task). `entityId` is the short
+        id phrase or UUID. `events` optionally narrows the wake set to
+        a per-kind closed vocabulary (default = all). `sessionId` is
+        REQUIRED — the subscriber is a session (a REST caller is a
+        human, and a human is not a wake target). Idempotent
+        re-subscribe updates the event set. Refused loudly, never
+        guessed: unknown entity (did-you-mean), a terminal entity
+        (story done/failed, epic completed, project archived), an
+        unknown or subtask session, an event outside the vocabulary,
+        or more than 32 subscribers on one entity. The matcher mints
+        wakes post-commit; delivery is at-least-once with a stable
+        event id (a repeat of an id is a redelivery — ignore it).
+      operationId: createBoardSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BoardSubscriptionCreateRequest"
+      responses:
+        "200":
+          description: The armed edge (idempotent re-subscribe returns the same row with the updated event set)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardSubscription"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /me/board/subscriptions/{subId}:
+    delete:
+      tags: [board]
+      summary: Remove one board-entity watch edge
+      description: |
+        Idempotent by design: an edge that does not exist (or belongs
+        to another user's boards) returns {"status":"not_subscribed"},
+        never an error — unsubscribing twice is a clean no-op. The
+        subscription id is the row id from the listing/subscribe
+        response.
+      operationId: deleteBoardSubscription
+      parameters:
+        - name: subId
+          in: path
+          required: true
+          description: The subscription row id (UUID, from the listing or the subscribe response)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Removal outcome (unsubscribed | not_subscribed)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [unsubscribed, not_subscribed]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   # --- Org-scope workflows & triggers (Epic 64) ---
   /orgs/{id}/workflows:
     get:
@@ -13755,6 +13867,83 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BoardEpic"
+    BoardSubscription:
+      type: object
+      description: |
+        Design 0076 §9: one watch edge — a session subscribed to a
+        story/epic/project's movement. The entity is addressed by kind
+        (the REST wire enum: task|epic|project) and rendered by short
+        id; the subscriber is a session, phrase-rendered. Wakes are
+        advisory and at-least-once, deduped on the stable event id.
+      required: [id, project_id, entity_kind, entity_id, short_id, subscriber, events, created_at]
+      properties:
+        id:
+          type: string
+          description: The subscription row id (UUID — the DELETE route's address)
+        project_id:
+          type: string
+          description: The entity's project (the edge's board scope)
+        entity_kind:
+          type: string
+          enum: [task, epic, project]
+          description: The entity kind (the REST wire enum; task is the board's wire term for story)
+        entity_id:
+          type: string
+          description: The entity's canonical UUID
+        short_id:
+          type: string
+          description: The entity's display address (tsk-… / epc-… / prj-… word-phrase form)
+        subscriber:
+          type: string
+          description: The subscribing session (its 3-word phrase when the index knows it, else the raw harness id with subscriber_deprecated)
+        subscriber_deprecated:
+          type: boolean
+          description: Present only when the subscriber rendered raw (the phrase consult ran cold)
+        events:
+          type: array
+          items:
+            type: string
+          description: The per-kind closed event filter (empty = all events for the kind)
+        created_at:
+          type: string
+          format: date-time
+    BoardSubscriptionList:
+      type: object
+      description: The listing surface's response (oldest first).
+      required: [count, subscriptions]
+      properties:
+        count:
+          type: integer
+        subscriptions:
+          type: array
+          items:
+            $ref: "#/components/schemas/BoardSubscription"
+    BoardSubscriptionCreateRequest:
+      type: object
+      description: |
+        The subscribe body. `sessionId` is the SUBSCRIBER (the session
+        the wakes land in — a phrase or raw id). `events` narrows the
+        wake set to the per-kind closed vocabulary (story/task:
+        stage_changed, done, failed; epic: paused, resumed, archived,
+        unarchived, drained, completed; project: paused, resumed,
+        archived, unarchived).
+      required: [entity, entityId, sessionId]
+      properties:
+        entity:
+          type: string
+          enum: [task, epic, project]
+          description: The entity kind (the REST wire enum — task is the board's wire term for story)
+        entityId:
+          type: string
+          description: The entity address — short id phrase (tsk-…, epc-…, prj-…) or UUID
+        events:
+          type: array
+          items:
+            type: string
+          description: Optional per-kind event filter (default = all events for the kind)
+        sessionId:
+          type: string
+          description: The subscriber — the session whose thread the wakes land in (its 3-word phrase or raw harness id)
     BoardSearchResult:
       type: object
       required: [results, suggestions]

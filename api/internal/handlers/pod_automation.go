@@ -60,6 +60,12 @@ type PodAutomationHandler struct {
 	// publisher's landing surface — BoardPresencePublish upserts through
 	// it; installed via SetPresenceStore beside the board service).
 	presence *board.PresenceStore
+	// boardSubs is design 0076 §9's subscription registry seam + the
+	// subscriber identity consult (the internal automation twins —
+	// installed via SetBoardSubscriptions beside the board service;
+	// nil = the routes register but answer 503 unwired).
+	boardSubs      boardSubscriptions
+	boardSubProber subscriberProber
 }
 
 // NewPodAutomationHandlerFromClientset is the production constructor

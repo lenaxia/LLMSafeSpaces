@@ -286,6 +286,27 @@ var boardParityMatrix = []parityRow{
 	{action: "get_project_board_config", restMethods: []string{"GetProjectBoardConfig"}, rest: liveCell,
 		externalMCP: absentCell, agent: liveCell,
 		agentTools: []string{"board_get_config"}},
+	// Design 0076 §9: the board-entity subscription surface — the
+	// unified verb pair + the extended listing (NOT three per-entity
+	// tools; the design's ruling). REST: the /me/board/subscriptions
+	// routes (POST arms an edge, GET lists, DELETE removes idempotently).
+	// External MCP: absent BY DESIGN — the subscriber identity rides the
+	// #2258 seam (the pod-side injected session; the external surface
+	// has no identity to subscribe), pinned absent like the worker rows.
+	// Agent: the agentd registry's subscription-family tools (the pair +
+	// the extended list_subscriptions) + the seam twins — the registry
+	// scan (scanAgentdForBoardTools) covers the trio by name extension
+	// (they are NOT board_-prefixed: the subscription family's naming,
+	// §2's ruling), so a tool without its row reddens here too.
+	{action: "board_subscribe", restMethods: []string{"BoardSubscribe", "SetBoardSubscriptions"}, rest: liveCell,
+		externalMCP: absentCell, agent: liveCell,
+		agentTools: []string{"subscribe_board"}},
+	{action: "board_unsubscribe", restMethods: []string{"BoardUnsubscribe"}, rest: liveCell,
+		externalMCP: absentCell, agent: liveCell,
+		agentTools: []string{"unsubscribe_board"}},
+	{action: "board_list_subscriptions", restMethods: []string{"BoardListSubscriptions"}, rest: liveCell,
+		externalMCP: absentCell, agent: liveCell,
+		agentTools: []string{"list_subscriptions"}},
 	{action: "set_project_board_config", restMethods: []string{"SetProjectBoardConfig"}, rest: liveCell,
 		externalMCP: absentCell, agent: liveCell,
 		agentTools: []string{"board_set_config"},
@@ -473,6 +494,16 @@ func boardParityRESTCall(t *testing.T, r *gin.Engine, action string) *httptest.R
 		return doBoardREST(t, r, http.MethodGet, "/api/v1/me/projects/prj-aaaa1111/config", "")
 	case "set_project_board_config":
 		return doBoardREST(t, r, http.MethodPut, "/api/v1/me/projects/prj-aaaa1111/config", `{"reviewColumn":"auto"}`)
+	case "board_subscribe":
+		// Design 0076 §9: the watch edge's representative POST — the
+		// default registry fake resolves tsk-cccc3333 (task, project p1)
+		// and the session phrase prober passes the subscriber through.
+		return doBoardREST(t, r, http.MethodPost, "/api/v1/me/board/subscriptions",
+			`{"entity":"task","entityId":"tsk-cccc3333","sessionId":"amber-falcon-naps"}`)
+	case "board_unsubscribe":
+		return doBoardREST(t, r, http.MethodDelete, "/api/v1/me/board/subscriptions/11111111-2222-3333-4444-555555555555", "")
+	case "board_list_subscriptions":
+		return doBoardREST(t, r, http.MethodGet, "/api/v1/me/board/subscriptions", "")
 	default:
 		t.Fatalf("no representative REST call for action %q — the matrix row is mis-declared", action)
 		return nil
@@ -495,11 +526,18 @@ func TestBoardParity_AgentColumn(t *testing.T) {
 	// added without a route, or a route added without a row).
 	assert.Equal(t, []string{
 		"DELETE /internal/v1/automation/board/epics/:id",
+		// Design 0076 §9: the board-subscription automation twins — the
+		// pod-identity routes the agentd MCP tools speak (the GET is the
+		// extended list_subscriptions' board consult; the entity-addressed
+		// DELETE is unsubscribe_board's one wire call).
+		"DELETE /internal/v1/automation/board/subscriptions",
+		"DELETE /internal/v1/automation/board/subscriptions/:subId",
 		"DELETE /internal/v1/automation/board/tasks/:id",
 		"DELETE /internal/v1/automation/board/tasks/:id/dependencies/:dependsOnId",
 		"GET /internal/v1/automation/board/config",
 		"GET /internal/v1/automation/board/health",
 		"GET /internal/v1/automation/board/projects/:id/tasks",
+		"GET /internal/v1/automation/board/subscriptions",
 		"GET /internal/v1/automation/board/tasks/:id",
 		"PATCH /internal/v1/automation/board/epics/:id",
 		"PATCH /internal/v1/automation/board/projects/:id",
@@ -521,6 +559,7 @@ func TestBoardParity_AgentColumn(t *testing.T) {
 		"POST /internal/v1/automation/board/projects/:id/resume",
 		"POST /internal/v1/automation/board/projects/:id/unarchive",
 		"POST /internal/v1/automation/board/resource-pressure",
+		"POST /internal/v1/automation/board/subscriptions",
 		"POST /internal/v1/automation/board/tasks/:id/dependencies",
 		"POST /internal/v1/automation/board/tasks/:id/depose",     // S5: the DEPOSED directive (salvage handoff for a lapsed claim)
 		"POST /internal/v1/automation/board/tasks/:id/move-stage", // #1832 WS2: manager-grade move (pending_input exits; open to any in-workspace session — manager-grant gate repealed, ruling 2026-10-27)
@@ -538,7 +577,7 @@ func TestBoardParity_AgentColumn(t *testing.T) {
 		"POST /internal/v1/automation/board/tasks/wrapup-verdict", // epic wrap-up review: the reviewer persona's close (engine-owned schema, token-guarded)
 		"PUT /internal/v1/automation/board/config",                // board_set_config: tier-selected REPLACE write (manager set)
 	}, seamBoardRoutes(t),
-		"agent seam route table: worker + manager (#1747) routes + resource-pressure telemetry; claim_next/task_start never route")
+		"agent seam route table: worker + manager (#1747) routes + resource-pressure telemetry + design 0076 subscription twins; claim_next/task_start never route")
 
 	// Worker actions are live: one call each (fake succeeds).
 	svc := newFakeBoardService()
@@ -661,6 +700,12 @@ func TestBoardParity_AgentRegistryColumn(t *testing.T) {
 // name sets from cmd/workspace-agentd's source: catalog names from
 // mcpTool entries (`Name: "board_…"`), dispatch names from switch case
 // clauses. Both directions feed the parity construction guarantee.
+// Design 0076 §9: the registry subscription trio (subscribe_board,
+// unsubscribe_board, list_subscriptions) joins the scan by NAME — the
+// unified surface's tools follow the subscription family's naming
+// (not the board_ prefix), but they surface board actions and the
+// construction guarantee (a tool without a matrix row reddens) must
+// cover them exactly as it covers the board_* family.
 func scanAgentdForBoardTools(t *testing.T) (catalog, dispatch map[string]bool) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "..", "cmd", "workspace-agentd")
@@ -688,8 +733,15 @@ func scanAgentdForBoardTools(t *testing.T) (catalog, dispatch map[string]bool) {
 	return catalog, dispatch
 }
 
-// quotedBoardNames returns every "board_…" string literal on the line.
+// quotedBoardNames returns every board-manager-family tool name
+// literal on the line: the board_ prefix family, plus design 0076 §9's
+// subscription trio (the unified verb pair + the extended listing).
 func quotedBoardNames(line string) []string {
+	subscriptionTools := map[string]bool{
+		"subscribe_board":    true,
+		"unsubscribe_board":  true,
+		"list_subscriptions": true,
+	}
 	var out []string
 	for i := 0; i < len(line); i++ {
 		if line[i] != '"' {
@@ -700,7 +752,7 @@ func quotedBoardNames(line string) []string {
 		if end < 0 {
 			break
 		}
-		if strings.HasPrefix(rest[:end], "board_") {
+		if strings.HasPrefix(rest[:end], "board_") || subscriptionTools[rest[:end]] {
 			out = append(out, rest[:end])
 		}
 		i += end + 1
@@ -736,6 +788,10 @@ func TestBoardParity_ExternalMCPColumn(t *testing.T) {
 		case "get_user_board_config", "set_user_board_config", "get_project_board_config", "set_project_board_config":
 			assert.Equal(t, "absent", row.externalMCP.kind,
 				"%s: #1832 config rows — the board config surface is the owner's REST/UI projection (user-scoped board-wide defaults on /me/board/config + owner-scoped per-project, all /me routes); external MCP tools are future work, pinned absent by design", row.action)
+			assert.Empty(t, row.extTools, "%s: absent cells name no tools", row.action)
+		case "board_subscribe", "board_unsubscribe", "board_list_subscriptions":
+			assert.Equal(t, "absent", row.externalMCP.kind,
+				"%s: design 0076 §9 — the subscription surface rides the #2258 caller-identity seam (the pod-side injected session); the external MCP surface has no session identity to subscribe as, pinned absent by design", row.action)
 			assert.Empty(t, row.extTools, "%s: absent cells name no tools", row.action)
 		case "validate_payload":
 			assert.Equal(t, "absent", row.externalMCP.kind,
@@ -1070,12 +1126,14 @@ func TestBoardParity_WorkerOnlyAbsentOnREST(t *testing.T) {
 // without its matrix row) reddens here or in Coverage.
 func TestBoardParity_RestRouteTable(t *testing.T) {
 	assert.Equal(t, []string{
+		"DELETE /api/v1/me/board/subscriptions/:subId",
 		"DELETE /api/v1/me/epics/:id",
 		"DELETE /api/v1/me/tasks/:id",
 		"DELETE /api/v1/me/tasks/:id/dependencies/:dependsOnId",
 		"GET /api/v1/me/board/config",
 		"GET /api/v1/me/board/health",
 		"GET /api/v1/me/board/search",
+		"GET /api/v1/me/board/subscriptions",
 		"GET /api/v1/me/epics/:id",
 		"GET /api/v1/me/projects",
 		"GET /api/v1/me/projects/:id",
@@ -1088,6 +1146,7 @@ func TestBoardParity_RestRouteTable(t *testing.T) {
 		"PATCH /api/v1/me/epics/:id",
 		"PATCH /api/v1/me/projects/:id",
 		"PATCH /api/v1/me/tasks/:id",
+		"POST /api/v1/me/board/subscriptions",
 		"POST /api/v1/me/epics/:id/ack-wrapup",
 		"POST /api/v1/me/epics/:id/activate",
 		"POST /api/v1/me/epics/:id/archive",
@@ -1115,7 +1174,7 @@ func TestBoardParity_RestRouteTable(t *testing.T) {
 		"POST /api/v1/me/tasks/bulk-start",
 		"PUT /api/v1/me/board/config",
 		"PUT /api/v1/me/projects/:id/config",
-	}, restBoardRoutes(t), "REST board route table (#1699 + #1747 rows + #1832 config rows + #1836 bulk rows; cancel eliminated; task_start stays owner-only; /me/board group now scanned)")
+	}, restBoardRoutes(t), "REST board route table (#1699 + #1747 rows + #1832 config rows + #1836 bulk rows + 0076 subscription rows; cancel eliminated; task_start stays owner-only; /me/board group now scanned)")
 }
 
 // restBoardRoutes source-scans router.go's /api/v1/me board groups and
@@ -1170,6 +1229,13 @@ var replayExceptions = map[string]string{
 	// vocabulary).
 	"set_user_board_config":    "replace-semantics config write: no requestId/event writer — idempotent by construction",
 	"set_project_board_config": "replace-semantics config write: no requestId/event writer — idempotent by construction",
+	// Design 0076 §9: the subscription registry's writes are registry
+	// upserts/deletes on the (entity, subscriber) unique key — no
+	// requestId seam, no board_events writer (§4: the edge is registry
+	// state; a replay re-subscribes the same edge and reads the same
+	// row back — idempotent by construction).
+	"board_subscribe":   "registry upsert on the unique key — no requestId/event writer — idempotent by construction",
+	"board_unsubscribe": "registry delete — no requestId/event writer — idempotent by construction (the absent edge answers not_subscribed)",
 }
 
 // boardReadActions are the non-mutating rows (no replay/audit arms).
@@ -1180,7 +1246,22 @@ func boardReadActions() map[string]bool {
 		// #1832 item 5: the verdict chain read.
 		"task_verdicts": true,
 		// #1832 item 4: the task-events timeline read.
-		"board_story_events": true}
+		"board_story_events": true,
+		// Design 0076 §9: the subscription listing — a pure read.
+		"board_list_subscriptions": true}
+}
+
+// auditExceptions names the live write rows whose writes are NOT
+// board_events writers — nothing to stamp into an audit row (the
+// actor discipline holds for every action that DOES write an event).
+var auditExceptions = map[string]string{
+	// Design 0076 §9: the subscription registry's writes are registry
+	// state transitions, not board mutations — no board_events row, no
+	// actor stamp (the §4 registry is the wake machinery's input, and
+	// the subscriber identity is attested at admission, not audited
+	// after it).
+	"board_subscribe":   "registry upsert — no board_events row to stamp",
+	"board_unsubscribe": "registry delete — no board_events row to stamp",
 }
 
 // TestBoardParity_IdempotentReplay: the clientMessageID discipline at
@@ -1230,6 +1311,9 @@ func TestBoardParity_AuditRowInputs(t *testing.T) {
 			continue
 		}
 		t.Run(row.action, func(t *testing.T) {
+			if reason, skipped := auditExceptions[row.action]; skipped {
+				t.Skipf("no board_events writer on this row: %s", reason)
+			}
 			svc := newFakeBoardManager()
 			svc.projects = []board.Project{{ID: "p1", ShortID: "prj-aaaa1111", UserID: "user-1", Status: board.ProjectActive}}
 			svc.tasks = []board.Task{{ID: "t1", ShortID: "tsk-cccc3333", ProjectID: "p1", EpicID: "e1", Stage: board.StageBacklog, Tags: []string{}}}
