@@ -76,3 +76,30 @@ The three routes + `BoardSubscription`/`BoardSubscriptionList`/`BoardSubscriptio
 - The agentd's board consult is 30s-bounded and LOUD on failure (never a silent empty section) — the merged view's missing half is diagnosable from the response alone (`board_warning`).
 
 Evidence gist: https://paste.thekao.cloud/mike/4aff752564a8430f9570b38d6492e9fe
+
+## Re-claim re-verification addendum (second session, claim 86b23e74 — the in_review re-claim)
+
+The implementer session (`crimson-mosaic-blooms`) landed `42ff0ee6d` and moved the story to
+in_review at 04:36Z; that review claim's lease lapsed at 05:21Z (the dispatch went silent —
+board_health's recent_reclaims row). The fresh claim (this session, spawned 05:22Z) re-ran
+the full gate set on the SAME tree (`42ff0ee6d`, clean, synced with `origin/board-sub/mcp`)
+before closing the review:
+
+- `go build ./...` clean; `go vet ./cmd/workspace-agentd/ ./api/internal/handlers/` clean;
+  `gofmt -l` empty; `go run ./cmd/repolint` — all checks passed.
+- `go test ./cmd/workspace-agentd/ -run 'TestSubscribeBoard|TestUnsubscribeBoard|TestListSubscriptions|TestMCPBoard|TestStrictBoardArgs|TestPiSessionMesh'` — **ok (5.5s)**: the unified-pair wire/identity/vocabulary pins, the subtask guard, the #1663 near-miss passthrough, the extended-listing merge + loud degradation, the pi-mesh identity pin, the generative parity pins.
+- `go test ./api/internal/handlers/` — **ok, 95.4s** (full suite; the 9 subscription contract pins green: arms-and-list-shows, idempotent upsert, the §4 guard battery, cap 32, idempotent DELETE, list scoping, the 503 unwired posture, the automation twins + guard parity).
+- `go test ./api/internal/app/` — **ok, 53.0s** (full suite).
+- `go test ./pkg/board/ ./pkg/agent/...` — ok (the loopback client methods' home).
+- SDK gates: `make openapi-validate` ✓ valid; `go test ./sdks/validate/` ok (spec structural
+  tests); `go test ./api/internal/server/ -run TestOpenAPIRouterContract` ok (spec↔router
+  parity both directions).
+- TS ABI stub freshness: `git diff 42ff0ee6d~1 42ff0ee6d -- frontend/src/abi pkg/abi` is EMPTY
+  (no proto change — the CI abi freshness diff is clean by construction) and the working tree
+  is clean.
+- Evidence gist re-confirmed live: `https://paste.thekao.cloud/mike/4aff752564a8430f9570b38d6492e9fe`
+  (HTTP 200, title/description match, public).
+
+No code changes this session — the verification-only re-claim. The review closes → done with
+the gist as evidence; the e2e story (`tsk-florid-flatboat-squeals`, blocked on this one) is
+the epic's last open row.
