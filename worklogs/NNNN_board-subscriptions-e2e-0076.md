@@ -58,3 +58,49 @@ Note it in the wrap-up: the e2e's one stubbed seam is the transport's pod-IP res
 - **The replay leg for "a second move enqueues nothing"**: a done story has no legal forward move, so the second move is simulated as the redelivered move event (the same stable id re-fired through the matcher's publisher) — the no-mint path the design's §7 belt actually takes (no edges + the mint dedup). A `rearm`-cycle variant was considered and skipped: rearm exits `failed`, not `done`, a different terminal arm than the charter names.
 
 Evidence gist: https://paste.thekao.cloud/mike/4f86c60ca4eb419f94a0b965981fae28
+
+## Re-claim re-verification addendum (third session, fresh claim e9838c2d)
+
+The in_review claim failed twice (failure_count 2 — the board's re-claim cadence;
+last_failure_at 2026-12-10T08:25:18Z, cooldown 08:27:18Z); the fresh claim re-ran the
+full gate battery on the SAME tree (`e36edcb11`, clean, synced with
+`origin/board-sub/e2e`, no code changes) before returning the story to in_review:
+
+- `go build ./...` clean; `go vet ./...` + `go vet -tags=integration ./...` clean;
+  `gofmt -l` empty; `go run ./cmd/repolint` — all checks passed.
+- `go test -tags=integration -count=1 ./api/internal/app/` — **ok, 72.030s** (the full
+  app suite INCLUDING the e2e; every existing board-bus/liveness/matcher pin green).
+- `go test -count=1 ./api/internal/app/` (untagged) — **ok, 52.654s**.
+- The e2e isolated: **ok, 18.97s**, green again after each born-red restore (19.15s),
+  plus the in-suite pass — ×3 flake posture held.
+- The agentd anchor families
+  (`TestPiSessionMesh|TestStrictBoardArgs|TestMCPBoard|TestPiBridge|TestBoardManagerTools`)
+  — **ok, 5.551s**.
+- `go test ./api/internal/services/boardsubwake/ ./pkg/session/ ./pkg/board/ ./pkg/agent/...`
+  — all ok.
+- The child test compiles standalone (`go test -c -tags=integration ./cmd/workspace-agentd`)
+  and no-ops without `E2E_BOARD_WAKE=1` ("no tests to run", PASS).
+- **Born-red re-proven live (M2 — #2257's exact defect)**: `boardWakeSendDedupKeys = false`
+  (the naive at-least-once shape) → `redelivered_wake_no-ops_at_the_admission` **FAILS**
+  with `expected: 1, actual: 2` (then `actual: 3` on the worker's own retry leg);
+  `done_wakes_and_removes_the_edge` FAILS downstream. Restored → green.
+- **Born-red re-proven live (M1 — the pre-#2258 seam)**: `callerSessionDerived` neutered
+  to never stamp → `pi_session_subscribes_through_the_real_MCP_surface` **FAILS** with the
+  incident's refusal VERBATIM — "no caller identity: the platform could not inject your
+  session ID — the workspace's opencode plugin is absent or outdated (degraded pod).
+  Nothing was subscribed; report the missing plugin to the platform" — and the whole flow
+  cascades red (no edge, no wake). Restored → green.
+- Tree byte-identical after both restores (`git status --porcelain` empty, `git diff` empty).
+- The environment-dependent pi-subprocess failure class
+  (`TestPiRefreshEnv_*`, `TestPiSupervisor_SetSpawnEnvStores`,
+  `TestPiChildCmd_ParentWinsOnDeltaConflict` — 6 tests) reproduced **BYTE-IDENTICALLY on
+  the parent commit `bd98384e2`** (temp worktree, same failure list): pre-existing on this
+  live-workspace-pod host (its own env — `PI_SESSION_FILE`, `WORKSPACE_ID`, … — leaks into
+  those env-assertion tests), not this story's — this story's commit is test-files-only +
+  docs (1268 insertions, 0 deletions; no production file touched).
+- Postgres for this run: the localhost:5433 instance (the testharness default DSN,
+  `llmsafespaces_test` db) — migrations current; evidence gist re-confirmed live and
+  this addendum's transcript appended to it (same URL).
+
+No code changes this session — the verification-only re-claim. The live-workspace
+verification note for the manager (above) stands unchanged.
