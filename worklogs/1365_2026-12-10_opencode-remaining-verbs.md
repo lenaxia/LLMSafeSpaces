@@ -140,8 +140,51 @@ FIXED by 517ec3c6 — main is strictly redder than this branch.
 - **Could a 1.x pod ever take a V2 arm?** The resolve probe's fail-closed discipline (generation.go) answers this for every verb at once — unchanged by this story.
 - **Does the gate still enforce the structural arm?** Yes — `TestRuntimePinCannotOutrunRawServiceWire` unchanged, green at the 2.4.5 pin.
 
+## Round 1 (the reclaim continuation — the two CI reds)
+
+The port was complete and review-approved at head 7340b05d2, but the
+full CI run (48498819093) and the first failed-jobs re-run exposed
+TWO red jobs the round-0 story could not have seen (the build-matrix
+red completed at 08:05:45Z, seconds after the prior claim lapsed at
+08:05:35Z). This round: re-verify, root-cause both, fix the one this
+branch's merge would newly surface on main, keep the other's
+reviewer-blessed disposition (§7 of the gist — the full evidence).
+
+- **Re-verified at 7340b05d2**: `go test ./pkg/agent/opencode/...`
+  (19.3s), `-race -short` (27.7s), `api/internal/handlers` (93.9s),
+  and the round-0 pair + the #2257 flake pin in cmd/workspace-agentd —
+  all green. CI run 48498819093: Lint, both Test jobs, Harness ABI,
+  Frontend, every build job, SDK contract, govulncheck, posture gate,
+  and the PR review (APPROVE) all green — exactly two reds.
+- **Red 1 — "Origin plugin freeze pin"**: pre-existing on main,
+  byte-identical (main 0392446e run 48478734197; this branch's job
+  AND its re-run; plus a local `node` repro). Root cause: 9a106cac4
+  (#2267) moved the plugin into a directory; the #1530 probe's import
+  was never updated. The real repair (host-module stub + the
+  `server()` dispatch) belongs to the #2267/#2255 follow-up lane —
+  disposition unchanged (the APPROVE explicitly accepted the honest
+  disclosure of this red on main; this diff touches neither the
+  plugin nor the probe).
+- **Red 2 — "Build Opencode (linux/amd64)", the overlay mode pin**:
+  deterministic (original + re-run fail identically — not a docker
+  flake). Root cause, proven locally: `tar -tvf` prints directory
+  entries WITH a trailing slash, and the check's awk accepted only
+  the slash-less form — the directory IS in the image (its parent and
+  its index.js both match), but the pattern could never match a
+  directory. The step's own `/plugins` check 20 lines up accepts both
+  forms; this one forgot the slash. Introduced by 9a106cac4 and never
+  run green anywhere — every run since that merge skipped the build
+  matrix (main's Test jobs are red); this branch's Test green is what
+  first ran it. **Fixed** (this round's only code change,
+  `.github/workflows/ci.yml`): the awk now accepts both forms,
+  mirroring its dmode sibling — born-red/green proof in §7 (the old
+  pattern returns empty on a tar that CONTAINS the dir; the new one
+  matches `drwxr-xr-x`, traversal-bit check still bites). This
+  branch's merge un-skips main's build matrix, so leaving this red
+  would newly redden main — a one-line, locally-proven fix instead.
+
 ## Evidence
 
 - Evidence gist (unlisted): https://paste.thekao.cloud/mike/1db67828f2e445d39ac3240bb232f7e0
-- §1 born-red on the pre-change tree (15 arms, the exact incident shapes); §2 the full-surface gate green at HEAD (25 arms + coverage + structural); §3 the wire pins per verb; §4 the full suites + the lint/vet/gofmt/golangci runs (§4b the pre-existing-failure diffs, both trees); §5 the coverage-guard mutation drill; §6 the round-0 review pair (both pins born red on the pre-fix tree, green after).
-- Branch `port/remaining-verbs` from `origin/main` (a6c0ca324), pushed to origin — head `f97ea0185` (74f8f2729 the port, 517ec3c6 the models-fake follow-through, f97ea0185 the round-0 review pair). PR #2271.
+- §1 born-red on the pre-change tree (15 arms, the exact incident shapes); §2 the full-surface gate green at HEAD (25 arms + coverage + structural); §3 the wire pins per verb; §4 the full suites + the lint/vet/gofmt/golangci runs (§4b the pre-existing-failure diffs, both trees); §5 the coverage-guard mutation drill; §6 the round-0 review pair (both pins born red on the pre-fix tree, green after); §7 the round-1 continuation (the re-verification, the two CI reds root-caused, the awk fix's born-red proof, the freeze-pin main-parity re-confirmation).
+- Branch `port/remaining-verbs` from `origin/main` (a6c0ca324) — MERGED as PR #2271 (merge 960192633, 2026-12-10 ~08:19Z; 74f8f2729 the port, 517ec3c6 the models-fake follow-through, f97ea0185 the round-0 review pair, 7340b05d2 its worklog). The round-1 awk fix rides the follow-up branch `fix/2269-overlay-pin-awk` off the merged main — the port's merge makes main's Test jobs green, which un-skips the build matrix and surfaces the overlay landmine there.

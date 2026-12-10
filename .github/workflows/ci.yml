@@ -1999,7 +1999,15 @@ jobs:
           docker export "$cid" -o /tmp/oc-fs.tar
           docker rm "$cid" >/dev/null
           dmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/" || $NF == "plugins" {print $1}' | head -1)
-          pmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/llmsafespaces-origin" {print $1}' | head -1)
+          # tar -tvf prints directory entries WITH a trailing slash
+          # ("plugins/llmsafespaces-origin/") — a slash-LESS-only pattern
+          # can never match a directory, so the check read MISSING on a
+          # present directory (first exposed 2026-12-10: the pattern's
+          # own /plugins sibling accepts both forms; this one did not —
+          # proven locally: GNU tar -tvf lists the dir as
+          # "drwxr-xr-x ... plugins/llmsafespaces-origin/"). Accept both
+          # forms exactly like the dmode check above.
+          pmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/llmsafespaces-origin/" || $NF == "plugins/llmsafespaces-origin" {print $1}' | head -1)
           fmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/llmsafespaces-origin/index.js" {print $1}' | head -1)
           echo "/plugins mode: ${dmode:-MISSING}; plugin dir mode: ${pmode:-MISSING}; plugin entry mode: ${fmode:-MISSING}"
           [ -n "$dmode" ] || { echo "::error::/plugins missing from the image"; exit 1; }
