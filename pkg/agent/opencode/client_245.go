@@ -7,13 +7,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 )
 
 // The opencode 2.x route surface (the 2.4.5 port, #2234). Every method
@@ -390,11 +393,11 @@ func (c *Client) CompactV2(ctx context.Context, sessionID string) (*InboxItemV2,
 
 // ListModelsV2 fetches the model catalog (GET /api/model — the 2.x
 // replacement for V1 GET /provider + /config/providers, the exact
-// surface 1.19.5 broke). Returns the raw JSON body: the per-model
-// limit/capabilities/cost entries are parsed by the same contract
-// parsers as the V1 catalogs (the shapes are close enough that
-// parseProviderCatalogForContract handles both; the caller-level
-// unification is the consumer port's job).
+// surface 1.19.5 broke). Returns the raw JSON body: the 2.x shape is
+// {location, data: [Model.Info]} — a DIFFERENT document than V1's
+// {connected, all} — so the 2.x arms parse it through
+// parseModelCatalogV2 / parseModelCatalogContractV2
+// (provider_catalog.go), never the V1 parsers.
 func (c *Client) ListModelsV2(ctx context.Context) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/model", nil)
 	if err != nil {
@@ -411,4 +414,225 @@ func (c *Client) ListModelsV2(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("GET /api/model returned %d: %s", resp.StatusCode, string(errBody))
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, providerCatalogReadLimit))
+}
+
+// setAuthV2 is setAuth's 2.x arm: the provider credential through the
+// 2.x credential CRUD (CreateCredentialV2 — POST /api/credential).
+// The translation preserves the V1 verb's contract: stage the
+// credential idempotently, RETRY transient failures (the same
+// retryWithBackoff posture), fail fast on definitive 4xx. A 409 (the
+// provider's entry already exists — a re-push) takes the replace
+// path: DELETE + POST again — the 2.x CRUD has no value-update route
+// (PATCH /api/credential/{id} is label-only), so delete-and-recreate
+// is the overwrite translation.
+func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error {
+	value := credentialValueV2{Type: "key", Key: p.APIKey}
+	if p.BaseURL != "" {
+		value.Metadata = map[string]string{"baseURL": p.BaseURL}
+	}
+	body, err := json.Marshal(credentialCreateV2{
+		ID:            p.Slug,
+		IntegrationID: p.Slug,
+		Label:         p.Slug,
+		Value:         value,
+		Activate:      true,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal credential payload for %s: %w", p.Slug, err)
+	}
+	return c.retryWithBackoff(ctx, 3, 1*time.Second, func(attempt int) error {
+		cerr := c.CreateCredentialV2(ctx, body)
+		if cerr == nil {
+			return nil
+		}
+		var conflict *errV2Conflict
+		if errors.As(cerr, &conflict) {
+			// The replace path: remove the stale entry, recreate with
+			// the fresh key. Both calls carry the same 4xx-fail-fast
+			// classification as the create.
+			if derr := c.DeleteCredentialV2(ctx, p.Slug); derr != nil {
+				return fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, derr)
+			}
+			if rerr := c.CreateCredentialV2(ctx, body); rerr != nil {
+				return fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, rerr)
+			}
+			return nil
+		}
+		return fmt.Errorf("POST /api/credential (attempt %d) for %s: %w", attempt, p.Slug, cerr)
+	})
+}
+
+// --- The #2269 verbs' V2 route arms (credential, config, reload) ----
+
+// credentialCreateV2 is the POST /api/credential body — the 2.x
+// replacement for V1's PUT /auth/:providerID (Credential.CreateInput,
+// openapi-2.4.5: {id?, integrationID, label?, value, activate?}).
+// The port's mapping: the provider slug keys the entry — id and
+// integrationID both carry it (a DETERMINISTIC id keeps a re-push
+// stable; integrationID is the provider the credential unlocks),
+// value is Credential.Key {type:"key", key, metadata?} (V1's
+// {type:"api", key, metadata} — same key, renamed type word, the
+// metadata carries the custom baseURL exactly as before), and
+// activate mirrors V1's last-write-wins: the pushed credential is
+// the active one for its integration.
+type credentialCreateV2 struct {
+	ID            string            `json:"id"`
+	IntegrationID string            `json:"integrationID"`
+	Label         string            `json:"label"`
+	Value         credentialValueV2 `json:"value"`
+	Activate      bool              `json:"activate"`
+}
+
+type credentialValueV2 struct {
+	Type     string            `json:"type"` // "key"
+	Key      string            `json:"key"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// errV2Conflict marks a 2.x 409 (ConflictError) so the credential
+// arm's create-or-replace translation can branch on it.
+type errV2Conflict struct {
+	op  string
+	err error
+}
+
+func (e *errV2Conflict) Error() string { return e.err.Error() }
+func (e *errV2Conflict) Unwrap() error { return e.err }
+
+// CreateCredentialV2 posts one credential (POST /api/credential, the
+// setAuth replacement). A 409 wraps errV2Conflict: the entry exists —
+// the caller (setAuthV2) decides the replace path (the 2.x CRUD has
+// no value-update route: PATCH /api/credential/{id} is label-only).
+func (c *Client) CreateCredentialV2(ctx context.Context, body []byte) error {
+	op := "POST /api/credential"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/credential", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("%s: build request: %w", op, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		err := classifyV2Error(op, resp.StatusCode, errBody)
+		if resp.StatusCode == http.StatusConflict {
+			return &errV2Conflict{op: op, err: err}
+		}
+		return err
+	}
+	return nil
+}
+
+// DeleteCredentialV2 removes one credential (DELETE
+// /api/credential/{credentialID}). A 404 is success — the idempotent
+// remove (nothing there to clear).
+func (c *Client) DeleteCredentialV2(ctx context.Context, credentialID string) error {
+	op := "DELETE /api/credential/" + credentialID
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/api/credential/"+credentialID, nil)
+	if err != nil {
+		return fmt.Errorf("%s: build request: %w", op, err)
+	}
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return classifyV2Error(op, resp.StatusCode, errBody)
+	}
+	return nil
+}
+
+// ReloadLocationV2 is DisposeInstance's 2.x arm (POST
+// /api/location/reload → 204, operationId "Reload configuration").
+// The #2269 port decision, now made: V1's instance dispose existed to
+// invalidate the instance state caches so freshly staged auth.json
+// was picked up; 2.x replaced instances with locations, and the
+// reload arm is the configuration re-read — the same job. The
+// portRoutes row carries the decision.
+func (c *Client) ReloadLocationV2(ctx context.Context) error {
+	op := "POST /api/location/reload"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/location/reload", http.NoBody)
+	if err != nil {
+		return fmt.Errorf("%s: build request: %w", op, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return classifyV2Error(op, resp.StatusCode, errBody)
+	}
+	return nil
+}
+
+// PatchConfigV2 is PatchConfig's 2.x arm (PATCH
+// /api/experimental/config — the portRoutes row for PATCH
+// /global/config; the read side is GET /api/config). The 2.x route's
+// schema (Config.Patch) is a NARROW document: {shell?, agents?:
+// {<title>: {model?: ModelShort|null}}} with additionalProperties
+// false — the V1 route's open {model: "provider/model"} map does not
+// pass verbatim. The translation this arm owns:
+//
+//	{"model": "prov/model"}  →  {"agents": {"build": {"model": "prov/model"}}}
+//	{"shell": "..."}         →  {"shell": "..."}   (a Config.Patch native key)
+//
+// The V1 `model` key set the global default model; on 2.x the default
+// model IS the build agent's model (agents.build.model, ModelShort —
+// the "providerID/modelID" string shape). Any OTHER key is a LOUD
+// refusal: the 2.x route would 400 it anyway, and silently dropping a
+// config write is the exact never-landed class this port exists to
+// end.
+func (c *Client) PatchConfigV2(ctx context.Context, config map[string]any) error {
+	patch := map[string]any{}
+	for k, v := range config {
+		switch k {
+		case "model":
+			s, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("PATCH /api/experimental/config: the model key must be a \"provider/model\" string, got %T", v)
+			}
+			patch["agents"] = map[string]any{
+				"build": map[string]any{"model": s},
+			}
+		case "shell":
+			patch["shell"] = v
+		default:
+			return fmt.Errorf("PATCH /api/experimental/config: config key %q has no 2.x mapping (Config.Patch carries only shell + agents.<title>.model) — refusing to silently drop it", k)
+		}
+	}
+	body, err := json.Marshal(patch)
+	if err != nil {
+		return fmt.Errorf("PATCH /api/experimental/config: marshal: %w", err)
+	}
+	op := "PATCH /api/experimental/config"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.baseURL+"/api/experimental/config", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("%s: build request: %w", op, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return classifyV2Error(op, resp.StatusCode, errBody)
+	}
+	return nil
 }

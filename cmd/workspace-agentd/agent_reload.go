@@ -168,7 +168,18 @@ func agentReloadHandler(log *zap.Logger, harness string, workspacePassword strin
 			fmt.Sprintf("http://localhost:%d", agentd.AgentPort),
 			workspacePassword,
 			log,
+			// #2269: the client is GENERATION-PINNED — the process latch
+			// (server_generation.go), the same wiring the credential
+			// stager carries. The pre-port construction was unpinned: a
+			// 2.x pod left the client on the V1 route set, and the dispose
+			// POST hit the deleted route group (405) while the reload
+			// route answered nothing. The latch is a memory read at
+			// construction, never a wire probe; the re-pin per call is the
+			// boot-window convergence (a late latch answer converges the
+			// next call — the atom-ic re-pin discipline).
+			opencode.WithServerGeneration(agentdServerGeneration.Load()),
 		)
+		oc.PinServerGeneration(agentdServerGeneration.Load())
 
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()

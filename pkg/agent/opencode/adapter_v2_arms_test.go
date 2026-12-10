@@ -32,6 +32,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,16 +60,19 @@ func (r wireRecord) String() string { return r.method + " " + r.uri + " " + r.bo
 // log. gen2x selects the dialect on /api/info (the probe's only
 // discriminator); route payloads are registered per test through
 // respond (keyed "METHOD /path" — the query is stripped for keying
-// but recorded in the log). Unregistered /api/* routes 404; on the
+// but recorded in the log) or respondQuery (same keying, the handler
+// receives the parsed query — the cursor-walk pins need
+// query-sensitive pages). Unregistered /api/* routes 404; on the
 // 1.x dialect the deleted-V1-group fallthrough mirrors the live 2.x
 // server (POST → 405, other verbs → the HTML catch-all) so a
 // mis-routed V1 call fails loudly, exactly as production did.
 type v2WireFake struct {
 	*httptest.Server
-	mu      sync.Mutex
-	log     []wireRecord
-	gen2x   bool
-	respond map[string]func(w http.ResponseWriter, body string)
+	mu           sync.Mutex
+	log          []wireRecord
+	gen2x        bool
+	respond      map[string]func(w http.ResponseWriter, body string)
+	respondQuery map[string]func(w http.ResponseWriter, q url.Values, body string)
 }
 
 func newV2WireFake(t *testing.T, gen2x bool) *v2WireFake {
@@ -137,6 +141,12 @@ func newV2WireFake(t *testing.T, gen2x bool) *v2WireFake {
 		f.mu.Lock()
 		f.log = append(f.log, rec)
 		f.mu.Unlock()
+		if f.respondQuery != nil {
+			if h, ok := f.respondQuery[r.Method+" "+r.URL.Path]; ok {
+				h(w, r.URL.Query(), rec.body)
+				return
+			}
+		}
 		if h, ok := f.respond[r.Method+" "+r.URL.Path]; ok {
 			h(w, rec.body)
 			return

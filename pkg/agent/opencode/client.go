@@ -176,7 +176,16 @@ func (c *Client) PushCredentials(ctx context.Context, providers []secrets.LLMPro
 // alive; the next request triggers a fresh instance load with updated auth.
 //
 // In-flight LLM calls are aborted. Sessions persist in SQLite.
+//
+// Dual-stack (#2269): on a 2.x pod the V1 route group is deleted (the
+// POST 405s); the 2.x arm rides the location reload
+// (POST /api/location/reload — ReloadLocationV2, the port decision
+// documented on the portRoutes row). The V1 body below is the
+// rollback state's wire, byte-identical.
 func (c *Client) DisposeInstance(ctx context.Context) error {
+	if c.isV2Server(ctx) {
+		return c.ReloadLocationV2(ctx)
+	}
 	url := c.baseURL + "/instance/dispose"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, http.NoBody)
 	if err != nil {
@@ -333,7 +342,17 @@ func (c *Client) retryWithBackoff(ctx context.Context, maxAttempts int, initialD
 // :providerID in the URL is the credential's slug — that is the literal
 // key in agent-config.json's provider map and what opencode persists as
 // `providerID` on session records (Epic 55).
+//
+// Dual-stack (#2269): on a 2.x pod the V1 PUT answered the web-app
+// HTML catch-all 200 — the credential "landed" without landing (the
+// issue's exact risk: "credential reload reports success without
+// landing"). The 2.x arm rides the credential CRUD
+// (POST /api/credential, setAuthV2); the V1 body below is the
+// rollback state's wire, byte-identical.
 func (c *Client) setAuth(ctx context.Context, p secrets.LLMProviderData) error {
+	if c.isV2Server(ctx) {
+		return c.setAuthV2(ctx, p)
+	}
 	payload := authPayload{
 		Type: "api",
 		Key:  p.APIKey,
@@ -435,7 +454,18 @@ func (c *Client) ListModels(ctx context.Context) ([]byte, error) {
 // package (the workspace MCP tools): raw bytes stay here, parsed
 // models cross the boundary. An unparseable body is an error; an
 // EMPTY catalog is a valid answer (no connected providers).
+//
+// Dual-stack (#2269): on a 2.x pod the V1 GET /provider answered the
+// HTML catch-all and the catalog parse failed; the 2.x arm reads GET
+// /api/model (Model.Info entries) through the 2.x contract parser.
 func (c *Client) AvailableModels(ctx context.Context) ([]session.ModelInfo, error) {
+	if c.isV2Server(ctx) {
+		raw, err := c.ListModelsV2(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return parseModelCatalogContractV2(raw)
+	}
 	raw, err := c.ListModels(ctx)
 	if err != nil {
 		return nil, err
@@ -445,7 +475,16 @@ func (c *Client) AvailableModels(ctx context.Context) ([]session.ModelInfo, erro
 
 // PatchConfig calls PATCH /global/config on opencode with the given config
 // map. Used by SetModel to change the active model.
+//
+// Dual-stack (#2269): on a 2.x pod the V1 PATCH answered the HTML
+// catch-all 200 — a silent never-landed config write. The 2.x arm
+// rides PATCH /api/experimental/config (PatchConfigV2 — the narrow
+// Config.Patch document with the model-key translation); the V1 body
+// below is the rollback state's wire, byte-identical.
 func (c *Client) PatchConfig(ctx context.Context, config map[string]any) error {
+	if c.isV2Server(ctx) {
+		return c.PatchConfigV2(ctx, config)
+	}
 	body, err := json.Marshal(config)
 	if err != nil {
 		return fmt.Errorf("marshal config patch: %w", err)

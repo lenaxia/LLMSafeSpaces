@@ -21,12 +21,27 @@ package opencode
 // answers the web-app HTML catch-all (the 0.44.34 incident's exact
 // wire shapes) — so those verbs ride the arms below. The V1 bodies in
 // adapter.go are the rollback state's wire, byte-identical (LEG 3).
+//
+// The #2269 story extended the dispatch to the FULL adapter surface:
+// the remaining verbs (rename, delete, count, the ask surface, the
+// SSE stream, the delivery oracle) ride the arms below too — every
+// wire verb in agent.Adapter now dispatches, which is what the
+// full-surface pin gate (pin_gate_test.go) enforces.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"time"
 
+	"go.uber.org/zap"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
@@ -201,4 +216,587 @@ func (a *Adapter) sendV2(ctx context.Context, c *Client, sessionID, text string,
 	}
 	msg := translateV2Message(*res.final)
 	return &msg, nil
+}
+
+// --- The #2269 verbs' generation-dispatched V2 arms ------------------
+//
+// The remaining adapter verbs (rename, delete, count, the ask surface,
+// the SSE stream, the delivery oracle) ported onto the same seam
+// discipline as story 2's five: each verb resolves the client (the ONE
+// /api/info generation probe), then takes its arm — the V1 bodies in
+// adapter.go stay byte-identical below the dispatch lines (LEG 3, the
+// rollback state). Route knowledge is the seam dialect's
+// (DialectV2 — never a hand-rolled literal); the ask-surface wire
+// shapes are ask_v2.go's (the same builders agentd's fold wiring
+// rides), so the API-side adapter and the pod-side consumer share ONE
+// shape source.
+
+// v2Get issues one GET against a 2.x route and returns the bounded
+// raw body (status-classified through classifyV2Error).
+func (a *Adapter) v2Get(ctx context.Context, c *Client, path string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: build: %w", path, err)
+	}
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, classifyV2Error("GET "+path, resp.StatusCode, errBody)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+}
+
+// v2Post issues one JSON POST against a 2.x route (the reply verbs'
+// 204-no-content posture).
+func (a *Adapter) v2Post(ctx context.Context, c *Client, path string, body map[string]any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("POST %s: marshal: %w", path, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("POST %s: build: %w", path, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("POST %s: %w", path, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return classifyV2Error("POST "+path, resp.StatusCode, errBody)
+	}
+	return nil
+}
+
+// v2Delete issues one DELETE against a 2.x route (the form-cancel
+// verb).
+func (a *Adapter) v2Delete(ctx context.Context, c *Client, path string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+path, nil)
+	if err != nil {
+		return fmt.Errorf("DELETE %s: build: %w", path, err)
+	}
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("DELETE %s: %w", path, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // best-effort drain
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return classifyV2Error("DELETE "+path, resp.StatusCode, errBody)
+	}
+	return nil
+}
+
+// renameSessionV2 is RenameSession's 2.x arm: PATCH /api/session/:id
+// with {title} → 204 (SessionRenameV2). The V1 PATCH against a 2.x pod
+// answered the web-app HTML catch-all with 200 — the silently-ignored
+// rename (#2269's silent-success class); the 2.x route is real.
+func (a *Adapter) renameSessionV2(ctx context.Context, c *Client, sessionID, title string) error {
+	return c.SessionRenameV2(ctx, sessionID, title)
+}
+
+// deleteSessionV2 is DeleteSession's 2.x arm: DELETE /api/session/:id
+// (SessionDeleteV2 — 204 on hit, the typed 404 an idempotent miss per
+// the #2176 rule, exactly the verdict the V1 arm's httpSessionError
+// produced). The V1 DELETE against a 2.x pod answered the HTML
+// catch-all 200 — a phantom success the HardDeleteSession flow then
+// treated as gone.
+func (a *Adapter) deleteSessionV2(ctx context.Context, c *Client, sessionID string) error {
+	return c.SessionDeleteV2(ctx, sessionID)
+}
+
+// countMessagesV2 is CountMessages' 2.x arm: the cursored walk over
+// GET /api/session/:id/message ({data, cursor.next} — V1's
+// X-Next-Cursor header moved into the body), raw-length decode only
+// (counting needs lengths, not shapes — the V1 walk's own discipline),
+// the same page size and ceiling as the V1 walk so the truncation
+// contract (#1481: an undercount is a floor, never ground truth) is
+// generation-neutral. Exhaustion is the CURSOR's alone (the loopback
+// twin's rule — sessionMessageCountV2): the 2.x body cursor is the
+// observable end, never a page-length heuristic.
+func (a *Adapter) countMessagesV2(ctx context.Context, c *Client, sessionID string) (int, error) {
+	total := 0
+	cursor := ""
+	for page := 0; page < countWalkMaxPages; page++ {
+		raw, next, err := c.sessionMessagesRawV2(ctx, sessionID, countWalkPageSize, cursor)
+		if err != nil {
+			return total, err
+		}
+		var pageBody struct {
+			Data []json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &pageBody); err != nil {
+			return total, fmt.Errorf("GET /api/session/%s/message (2.x count): decode page: %w", sessionID, err)
+		}
+		total += len(pageBody.Data)
+		if next == "" {
+			return total, nil
+		}
+		cursor = next
+	}
+	// The ceiling exhausted with a continuation cursor in hand: the
+	// total is a floor, not ground truth — the same #1481 posture as
+	// the V1 walk.
+	return total, fmt.Errorf("%d pages: %w", countWalkMaxPages, agent.ErrMessageCountTruncated)
+}
+
+// pendingFormV2 resolves one pending form by id from the global list
+// (GET /api/form). The RAW item is returned alongside the parsed
+// record: a list entry is a bare Form.Info object, which is exactly
+// the record FormReplyBodyV2 addresses (ask_v2.go accepts a bare
+// record) — ONE read resolves both the session scope and the field
+// keys. A missing id is an error (the ask is not pending — the V1
+// reply's 404 analog).
+func (a *Adapter) pendingFormV2(ctx context.Context, c *Client, formID string) (json.RawMessage, *ocFormInfo, error) {
+	d2 := &DialectV2{}
+	body, err := a.v2Get(ctx, c, d2.FormListPath())
+	if err != nil {
+		return nil, nil, err
+	}
+	items, perr := ParseAskListV2(body)
+	if perr != nil {
+		return nil, nil, perr
+	}
+	for _, item := range items {
+		var form ocFormInfo
+		if err := json.Unmarshal(item, &form); err != nil {
+			return nil, nil, fmt.Errorf("2.x form list: entry undecodable: %w", err)
+		}
+		if form.ID == formID {
+			return item, &form, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("form %s is not pending (GET %s)", formID, d2.FormListPath())
+}
+
+// pendingPermissionV2 resolves one pending permission request by id
+// from the global list (GET /api/permission/request): the request's
+// sessionID scopes the reply route (2.x replies are session-scoped).
+func (a *Adapter) pendingPermissionV2(ctx context.Context, c *Client, requestID string) (*agent.PermissionRequest, error) {
+	d2 := &DialectV2{}
+	body, err := a.v2Get(ctx, c, d2.PermissionListPath())
+	if err != nil {
+		return nil, err
+	}
+	items, perr := ParseAskListV2(body)
+	if perr != nil {
+		return nil, perr
+	}
+	for _, item := range items {
+		req, err := d2.ParsePermissionListItem(item)
+		if err != nil {
+			return nil, fmt.Errorf("2.x permission list: entry drift: %w", err)
+		}
+		if req != nil && req.ID == requestID {
+			return req, nil
+		}
+	}
+	return nil, fmt.Errorf("permission request %s is not pending (GET %s)", requestID, d2.PermissionListPath())
+}
+
+// inputRequestFromQuestionV2 flattens one parsed form into the
+// platform's unified InputRequest — the same flattening the V1
+// parsePendingQuestions performs (first field's question/header/
+// options; the tool reference), field names through DialectV2's
+// mapping (description→Question, title→Header).
+func inputRequestFromQuestionV2(req *agent.QuestionRequest) session.InputRequest {
+	ir := session.InputRequest{
+		ID:        req.ID,
+		SessionID: req.SessionID,
+		Kind:      session.InputQuestion,
+	}
+	if len(req.Questions) > 0 {
+		q := req.Questions[0]
+		ir.Question = q.Question
+		ir.Header = q.Header
+		ir.Multiple = q.Multiple
+		ir.Custom = q.Custom
+		for _, o := range q.Options {
+			ir.Options = append(ir.Options, session.InputOption{
+				Label:       o.Label,
+				Description: o.Description,
+			})
+		}
+	}
+	if req.Tool != nil {
+		ir.Tool = &session.ToolRef{
+			MessageID: req.Tool.MessageID,
+			CallID:    req.Tool.CallID,
+		}
+	}
+	return ir
+}
+
+// inputRequestFromPermissionV2 flattens one parsed permission request
+// into the unified InputRequest (permission←action, patterns←
+// resources, always←save — the internal names survive; the wire names
+// changed).
+func inputRequestFromPermissionV2(req *agent.PermissionRequest) session.InputRequest {
+	ir := session.InputRequest{
+		ID:         req.ID,
+		SessionID:  req.SessionID,
+		Kind:       session.InputPermission,
+		Permission: req.Permission,
+		Patterns:   req.Patterns,
+		Always:     req.Always,
+	}
+	if req.Tool != nil {
+		ir.Tool = &session.ToolRef{
+			MessageID: req.Tool.MessageID,
+			CallID:    req.Tool.CallID,
+		}
+	}
+	return ir
+}
+
+// listPendingV2 is ListPending's 2.x arm: the global pending lists —
+// GET /api/form (the question family) + GET /api/permission/request —
+// through ParseAskListV2 + DialectV2's item parsers, flattened into
+// the same unified InputRequest set the V1 arm answers. The error
+// contract is the V1 arm's own: transport/status failure (other than
+// 404) wraps ErrPendingUnavailable — the pending set is UNKNOWN,
+// never an authoritative empty (PR #852 review C1); a 404 on a list
+// route stays the documented authoritative empty.
+func (a *Adapter) listPendingV2(ctx context.Context, c *Client, workspaceID, sessionID string) ([]session.InputRequest, error) {
+	d2 := &DialectV2{}
+	var out []session.InputRequest
+
+	formBody, err := a.v2Get(ctx, c, d2.FormListPath())
+	if err != nil {
+		a.logger.Warn("adapter ListPending (2.x): GET /api/form failed",
+			zap.Error(err), zap.String("workspaceID", workspaceID), zap.String("sessionID", sessionID))
+		return nil, fmt.Errorf("%w: GET /api/form: %v", ErrPendingUnavailable, err)
+	}
+	formItems, ferr := ParseAskListV2(formBody)
+	if ferr != nil {
+		return nil, fmt.Errorf("%w: GET /api/form: %v", ErrPendingUnavailable, ferr)
+	}
+	for _, item := range formItems {
+		req, perr := d2.ParseQuestionListItem(item)
+		if perr != nil {
+			return nil, fmt.Errorf("%w: GET /api/form entry drift: %v", ErrPendingUnavailable, perr)
+		}
+		if req == nil {
+			continue
+		}
+		out = append(out, inputRequestFromQuestionV2(req))
+	}
+
+	permBody, err := a.v2Get(ctx, c, d2.PermissionListPath())
+	if err != nil {
+		a.logger.Warn("adapter ListPending (2.x): GET /api/permission/request failed",
+			zap.Error(err), zap.String("workspaceID", workspaceID), zap.String("sessionID", sessionID))
+		return nil, fmt.Errorf("%w: GET /api/permission/request: %v", ErrPendingUnavailable, err)
+	}
+	permItems, perr := ParseAskListV2(permBody)
+	if perr != nil {
+		return nil, fmt.Errorf("%w: GET /api/permission/request: %v", ErrPendingUnavailable, perr)
+	}
+	for _, item := range permItems {
+		req, derr := d2.ParsePermissionListItem(item)
+		if derr != nil {
+			return nil, fmt.Errorf("%w: GET /api/permission/request entry drift: %v", ErrPendingUnavailable, derr)
+		}
+		if req == nil {
+			continue
+		}
+		out = append(out, inputRequestFromPermissionV2(req))
+	}
+	return out, nil
+}
+
+// answerQuestionV2 is AnswerQuestion's 2.x arm: the reply route is
+// SESSION-scoped (POST /api/session/{sid}/form/{formID}/reply — V1's
+// question surface was sessionless), so the arm resolves the form
+// from the global pending list (ONE read gives both the session and
+// the field keys), flattens the answer groups (the Act regime's own
+// discipline — a silent Answers[1:] drop is data loss), builds the
+// body through FormReplyBodyV2 ({answer: {fieldKey: value}} — ask_v2
+// shared with agentd's fold wiring), and posts it.
+func (a *Adapter) answerQuestionV2(ctx context.Context, c *Client, requestID string, answers [][]string) error {
+	rawItem, form, err := a.pendingFormV2(ctx, c, requestID)
+	if err != nil {
+		return err
+	}
+	selections := make([]string, 0, len(answers))
+	for _, group := range answers {
+		selections = append(selections, group...)
+	}
+	body, berr := FormReplyBodyV2(rawItem, selections)
+	if berr != nil {
+		return berr
+	}
+	d2 := &DialectV2{}
+	return a.v2Post(ctx, c, d2.FormReplyPath(form.SessionID, form.ID), body)
+}
+
+// replyPermissionV2 is ReplyPermission's 2.x arm: resolve the request
+// from the global pending list (the reply route is session-scoped),
+// then POST /api/session/{sid}/permission/{requestID}/reply with
+// PermissionReplyBodyV2 — the `reply` key renamed `decision`, values
+// identical ("once"|"always"|"reject"), the optional message on the
+// same key (ask_v2's builder, shared with agentd).
+func (a *Adapter) replyPermissionV2(ctx context.Context, c *Client, requestID, reply, message string) error {
+	req, err := a.pendingPermissionV2(ctx, c, requestID)
+	if err != nil {
+		return err
+	}
+	d2 := &DialectV2{}
+	return a.v2Post(ctx, c, d2.PermissionReplyPath(req.SessionID, requestID), PermissionReplyBodyV2(reply, message))
+}
+
+// rejectInputV2 is RejectInput's 2.x arm, the V1 prefix discipline
+// re-based on the 2.x id vocabulary (frm_ = form, per_ = permission):
+//   - a frm_ id (or an unprefixed one, probing in the V1 order):
+//     resolve the form and DELETE it (DELETE
+//     /api/session/{sid}/form/{formID} — the cancel route, the V1
+//     question-reject's replacement);
+//   - a per_ id: resolve the request and answer it with the reject
+//     DECISION on the permission reply route;
+//   - an unprefixed id whose form probe misses falls through to the
+//     permission reply (the V1 probe order's parity).
+func (a *Adapter) rejectInputV2(ctx context.Context, c *Client, requestID string) error {
+	d2 := &DialectV2{}
+	kind := d2.KindByPrefix(requestID)
+	isQ := kind == "question"
+	isP := kind == "permission"
+	if isQ || !isP {
+		_, form, err := a.pendingFormV2(ctx, c, requestID)
+		if err == nil {
+			return a.v2Delete(ctx, c, d2.FormCancelPath(form.SessionID, form.ID))
+		}
+		// The form probe missed. For a frm_-prefixed id that IS the
+		// absence verdict (the ask is not pending); an unprefixed id
+		// keeps probing the permission surface (the V1 order).
+		if isQ {
+			return fmt.Errorf("reject input %s: %w", requestID, err)
+		}
+	}
+	req, err := a.pendingPermissionV2(ctx, c, requestID)
+	if err != nil {
+		return err
+	}
+	return a.v2Post(ctx, c, d2.PermissionReplyPath(req.SessionID, requestID), PermissionReplyBodyV2("reject", ""))
+}
+
+// streamV2 is Stream's 2.x arm: GET /api/event (the DialectV2 stream
+// path — route knowledge is the dialect's, never a hand-rolled
+// literal), the same data:-only framing and scanner bounds as the V1
+// arm, the payload envelope translated by translateSSEEventV2 (the
+// payload moved properties→data; the event taxonomy moved with it).
+// The V1 GET /event against a 2.x pod answered the web-app HTML
+// catch-all — a 200 that yields ZERO events, the silent zombie stream
+// (the incident's quietest shape).
+func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event, error) {
+	d2 := &DialectV2{}
+	url := c.baseURL + d2.EventStreamPath()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build %s request: %w", d2.EventStreamPath(), err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+
+	resp, err := c.httpClient.Do(req) //nolint:bodyclose // Body is closed by the goroutine via defer; closing here would break the stream
+	if err != nil {
+		return nil, fmt.Errorf("connect to %s: %w", d2.EventStreamPath(), err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close() //nolint:errcheck,bodyclose // error path, best-effort close
+		return nil, fmt.Errorf("%s returned %d", d2.EventStreamPath(), resp.StatusCode)
+	}
+
+	ch := make(chan session.Event, 32)
+	go func() {
+		defer resp.Body.Close() //nolint:errcheck
+		defer close(ch)
+
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			if ctx.Err() != nil {
+				return
+			}
+			line := scanner.Bytes()
+			if len(line) == 0 || line[0] != 'd' {
+				continue // skip non-data lines (event:, id:, blank)
+			}
+			data := bytes.TrimPrefix(line, []byte("data: "))
+			if len(data) == len(line) {
+				continue // not a data line
+			}
+
+			evt, ok := translateSSEEventV2(data)
+			if !ok {
+				continue
+			}
+			select {
+			case ch <- evt:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			select {
+			case ch <- session.Event{Type: session.EventError, Error: &session.Error{Message: err.Error()}}:
+			case <-ctx.Done():
+			}
+		}
+	}()
+
+	return ch, nil
+}
+
+// translateSSEEventV2 converts one 2.x SSE frame (the JSON after
+// "data: ") to a session.Event. The 2.x envelope carries the payload
+// under `data` (V1: `properties`), and the taxonomy renamed the
+// load-bearing families:
+//
+//	session.status {busy/idle}  → session.execution.started | .succeeded | .failed | .interrupted
+//	session.next.prompt.admitted/.prompted → session.inbox.enqueued / .delivered
+//	message.part.delta          → session.text.delta
+//	question.asked              → form.created (the ask family)
+//	question.replied/.rejected  → form.replied / form.cancelled
+//	permission.asked/.replied   → same names (field renames only)
+//
+// The mapping preserves the platform contract's outputs — the V1
+// translator's event set, re-derived from the 2.x taxonomy — with the
+// ask events parsed through DialectV2 (the same parsers agentd's fold
+// wiring rides). Unknown types drop silently (the V1 translator's own
+// contract).
+func translateSSEEventV2(data []byte) (session.Event, bool) {
+	var raw struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return session.Event{}, false
+	}
+	if raw.Type == "" {
+		return session.Event{}, false
+	}
+
+	evt := session.Event{
+		Type:      translateEventTypeV2(raw.Type),
+		Timestamp: time.Now().UTC(),
+	}
+	if evt.Type == "" {
+		return session.Event{}, false // unknown event type, drop
+	}
+
+	// Common fields from the data payload (V1 read them from
+	// properties; the names survive).
+	var props struct {
+		SessionID string `json:"sessionID"`
+		MessageID string `json:"messageID"`
+		PartID    string `json:"partID"`
+		Delta     string `json:"delta"`
+		Error     string `json:"error"`
+	}
+	_ = json.Unmarshal(raw.Data, &props)
+	evt.SessionID = props.SessionID
+	evt.MessageID = props.MessageID
+	evt.PartID = props.PartID
+	evt.Delta = props.Delta
+
+	// Turn lifecycle: the status derives from the event TYPE (the 2.x
+	// vocabulary moved it off the payload).
+	switch raw.Type {
+	case "session.execution.started":
+		evt.Status = session.StatusBusy
+	case "session.execution.succeeded", "session.execution.interrupted":
+		evt.Status = session.StatusIdle
+	case "session.execution.failed":
+		evt.Status = session.StatusError
+	}
+
+	// Errors: the execution failure carries the reason.
+	if props.Error != "" {
+		evt.Error = &session.Error{Message: props.Error}
+	}
+
+	// Ask events via DialectV2 (the shared parsers).
+	d2 := &DialectV2{}
+	if d2.IsQuestionAsked(raw.Type) {
+		req, err := d2.ParseQuestionRequest(raw.Type, raw.Data)
+		if err == nil && req != nil {
+			evt.Input = &session.InputRequest{
+				ID:        req.ID,
+				SessionID: req.SessionID,
+				Kind:      session.InputQuestion,
+			}
+			if len(req.Questions) > 0 {
+				q := req.Questions[0]
+				evt.Input.Question = q.Question
+				evt.Input.Header = q.Header
+				evt.Input.Multiple = q.Multiple
+				evt.Input.Custom = q.Custom
+				for _, o := range q.Options {
+					evt.Input.Options = append(evt.Input.Options, session.InputOption{
+						Label:       o.Label,
+						Description: o.Description,
+					})
+				}
+			}
+		}
+	} else if d2.IsPermissionAsked(raw.Type) {
+		req, err := d2.ParsePermissionRequest(raw.Type, raw.Data)
+		if err == nil && req != nil {
+			evt.Input = &session.InputRequest{
+				ID:         req.ID,
+				SessionID:  req.SessionID,
+				Kind:       session.InputPermission,
+				Permission: req.Permission,
+				Patterns:   req.Patterns,
+				Always:     req.Always,
+			}
+		}
+	}
+
+	return evt, true
+}
+
+// translateEventTypeV2 maps the 2.x event taxonomy onto the platform's
+// session.Event types — the V1 translator's contract outputs,
+// re-derived from the renamed families (the portEventPairs table in
+// port_regression_test.go is the load-bearing inventory this mapping
+// serves). Unknown types map to the empty string (dropped).
+func translateEventTypeV2(t string) session.EventType {
+	switch t {
+	case "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		return session.EventSessionStatus
+	case "session.usage.updated", "session.updated":
+		return session.EventSessionUpdated
+	case "session.text.delta", "message.part.delta":
+		return session.EventPartDelta
+	case "session.inbox.enqueued":
+		return session.EventMessageStart // admission = message lifecycle start (V1: session.next.prompt.admitted)
+	case "session.inbox.delivered":
+		return session.EventSessionStatus // promotion triggers a status check (V1: session.next.prompted)
+	case "session.step.started", "session.text.started":
+		return session.EventPartStart
+	case "session.step.ended", "session.step.failed", "session.text.ended":
+		return session.EventPartEnd
+	case "form.created":
+		return session.EventInputRequest
+	case "form.replied", "form.cancelled":
+		return session.EventInputResolved
+	case "permission.asked":
+		return session.EventInputRequest
+	case "permission.replied":
+		return session.EventInputResolved
+	case "session.error":
+		return session.EventError
+	default:
+		return ""
+	}
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 
@@ -111,4 +112,24 @@ func TestAgentReloadHandler_RequiresAuth(t *testing.T) {
 	agentReloadHandler(zap.NewNop(), "", "test-pw")(rec, req)
 	require.Equal(t, http.StatusUnauthorized, rec.Code, "unauthenticated agent reload must be rejected")
 	require.Equal(t, `Basic realm="agentd"`, rec.Header().Get("WWW-Authenticate"))
+}
+
+// TestAgentReloadHandler_ConstructsGenerationPinnedClient pins the
+// #2269 construction fix: the reload handler's opencode client is
+// generation-pinned from the process latch (server_generation.go) —
+// the pre-port construction was UNPINNED, so on a 2.x pod the dispose
+// rode the deleted V1 route group (POST /instance/dispose → 405) and
+// the reload route answered nothing. The latch read at construction
+// plus the per-call re-pin is the boot-window convergence discipline
+// the credential stager already carries (boot_harness.go); this pin
+// holds that wiring in place — a removal fails loudly here, not
+// silently on the next 2.x pod.
+func TestAgentReloadHandler_ConstructsGenerationPinnedClient(t *testing.T) {
+	raw, err := os.ReadFile("agent_reload.go")
+	require.NoError(t, err, "read agent_reload.go")
+	src := string(raw)
+	require.Contains(t, src, "opencode.WithServerGeneration(agentdServerGeneration.Load())",
+		"the reload handler's client must be constructed generation-pinned from the process latch")
+	require.Contains(t, src, "oc.PinServerGeneration(agentdServerGeneration.Load())",
+		"the reload handler must re-pin per call (the boot-window convergence)")
 }
