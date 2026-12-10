@@ -647,6 +647,20 @@ var pinGateClientArms = []pinGateClientArm{
 		},
 	},
 	{
+		name: "Release",
+		// The #2265 fleet lifecycle's pod-side leg: for the opencode class
+		// there is NOTHING TO STOP (one multi-session HTTP server, sessions
+		// are records — the platform archive marker already removes the
+		// session from every active surface). No-op success by contract;
+		// the gate row exists so the full-surface scan knows the verb is
+		// accounted for (a verb outside the gate is a verb a future port
+		// can silently skip — the #2269 class).
+		drive: func(t *testing.T, wc *WorkspaceClient, srv *fake2xServer) {
+			err := wc.Release(context.Background(), "u-1", "ws-gate", gateSessionID)
+			require.NoError(t, err, "the no-op release must succeed without any wire call")
+		},
+	},
+	{
 		name: "GetSessionStatuses",
 		drive: func(t *testing.T, wc *WorkspaceClient, srv *fake2xServer) {
 			m, err := wc.GetSessionStatuses(context.Background(), "u-1", "ws-gate")
