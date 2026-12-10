@@ -118,7 +118,7 @@ func bootOriginE2E1627(t *testing.T) (*opencode.Client, *[]string, *e2e1627Provi
 		t.Skip("OPENCODE_BINARY not set — this leg needs the pinned opencode binary (see the file comment)")
 	}
 
-	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin.js"))
+	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin"))
 	require.NoError(t, err)
 	_, statErr := os.Stat(pluginPath)
 	require.NoError(t, statErr)
@@ -180,7 +180,7 @@ func bootOriginE2E1627(t *testing.T) (*opencode.Client, *[]string, *e2e1627Provi
 				"headers": map[string]any{"Authorization": "Basic " + basicAuth(e2eMCPPassword)},
 			},
 		},
-		"plugin": []string{"file://" + pluginPath},
+		"plugins": []string{"file://" + pluginPath},
 	}
 	cfgJSON, err := json.MarshalIndent(cfg, "", "  ")
 	require.NoError(t, err)
@@ -192,7 +192,18 @@ func bootOriginE2E1627(t *testing.T) (*opencode.Client, *[]string, *e2e1627Provi
 	agentAddrAtomic.Store(baseURL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
 
-	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword), toolResults, provider
+	// The generation latch — the same test twin of the pod wiring's
+	// pinServerGenerationWhenKnown (#2238) as bootOriginE2E: the REAL
+	// dispatch's seam constructions read the PROCESS latch
+	// (agentdServerGeneration); the boot's /api/info probe latches the
+	// booted binary's generation for this test process (restored at
+	// cleanup so the V1-only #1722 repro never inherits it).
+	prevGen := agentdServerGeneration.Load()
+	t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
+	agentdServerGeneration.Store(srv.ResolvedGeneration())
+
+	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword,
+		opencode.WithServerGeneration(agentdServerGeneration.Load())), toolResults, provider
 }
 
 // realAgentdMCCatalogHandler is realAgentdMCCHandler with the ONE
@@ -275,7 +286,7 @@ func TestOriginE2E1627_DeleteOwnSessionRefused(t *testing.T) {
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_delete_session"
-	provider.args = `{"session_id":"` + callerID + `"}`
+	provider.args = `{"sessionId":"` + callerID + `"}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "clean me up", "", nil)
@@ -342,7 +353,7 @@ func TestOriginE2E1627_SessionArchiveReachesPlatform(t *testing.T) {
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_session_archive"
-	provider.args = `{"session_id":"` + targetID + `","archived":true}`
+	provider.args = `{"sessionId":"` + targetID + `","archived":true}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "archive the other one", "", nil)

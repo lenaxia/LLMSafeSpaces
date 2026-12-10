@@ -20,7 +20,7 @@ import (
 // session DB) keeps them for attribution (pin (a) + (b)).
 //
 // The stamp set is the plugin's exact injection
-// (runtimes/opencode/plugins/llmsafespaces-origin.js) plus the two
+// (runtimes/opencode/plugins/llmsafespaces-origin/index.js) plus the two
 // legacy spellings the accept-side strip carries
 // (board_manager_tools.go boardWireBody) — the replay-side mirror.
 

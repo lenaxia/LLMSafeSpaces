@@ -771,6 +771,27 @@ func (w *ConfigWriter) rebuildLocked() error {
 			return fmt.Errorf("agent-config writer: marshal permission: %w", err)
 		}
 		cfg["permission"] = permJSON
+
+		// The 2.x twin of the same floor (the 2.4.5 re-advance, #2255):
+		// opencode 2.x rewrote the permission config — the 1.x
+		// `permission` map (per-action pattern maps) became the `permissions`
+		// ORDERED rule array ({action, resource, effect}, last match wins,
+		// the "bash" action renamed "shell"). The V1 key above is INERT on
+		// 2.x pods (upstream's migration note); without this twin the
+		// platform's entire security floor — the credential-plane deny
+		// tier — would silently not apply at a 2.x pin. BOTH keys ship in
+		// the one artifact: each generation's harness reads its own and
+		// ignores the other (1.x tolerates unknown top-level keys — the
+		// schema pins no additionalProperties; 2.x normalizes the legacy
+		// key harmlessly). The rules render from the SAME merged map in
+		// the same sorted order, so the V1 findLast precedence and the V2
+		// last-match-wins agree by construction.
+		rules := PermissionRulesV2(extDir)
+		rulesJSON, err := json.Marshal(rules)
+		if err != nil {
+			return fmt.Errorf("agent-config writer: marshal permissions (2.x rules): %w", err)
+		}
+		cfg["permissions"] = rulesJSON
 	}
 
 	// Preserve the captured mode block verbatim — it may carry unrelated

@@ -5,6 +5,7 @@ package opencode
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -291,4 +292,70 @@ func allowReopensTierDeny(pattern string) bool {
 		}
 	}
 	return false
+}
+
+// PermissionRuleV2 is one entry of opencode 2.x's `permissions` config:
+// an ORDERED rule array ({"action","resource","effect"}) with
+// last-match-wins — the 2.x rewrite of the 1.x `permission` map (V1
+// action "bash" became "shell", the per-action pattern maps became the
+// shared rule array; upstream's own migration note: "In V2, use
+// `permissions`, `shell`, and `subagent` instead of `permission`,
+// `bash`, and `task`").
+type PermissionRuleV2 struct {
+	Action   string `json:"action"`
+	Resource string `json:"resource"`
+	Effect   string `json:"effect"`
+}
+
+// PermissionRulesV2 renders the platform permission floor for the 2.x
+// wire from the same external_directory map the V1 render emits — the
+// #2255 re-advance's tier port. Without this the floor is INERT on a
+// 2.x pod: the harness reads only the `permissions` array and ignores
+// the 1.x `permission` key (live-probed on 2.4.5 — the V1 key's rules
+// never fire; reads fall to 2.x's own default governance, shell
+// commands run ungated, and the #825/#1759 credential-plane closure
+// the floor exists for is gone).
+//
+//   - external_directory rules: the map's entries in BYTE-SORTED key
+//     order — the exact order the V1 map's findLast iteration used, so
+//     the last-match-wins precedence (the bare-key carves, the
+//     credential-name denies sorting after the root allows) carries
+//     over verbatim. Read/edit/glob paths match these (2.x keeps the
+//     external_directory action for the directory-boundary checks).
+//   - shell rules: the 1.x harness typed bash arguments against the
+//     floor's paths (the "bash-typed tripwire"); 2.x gates the shell
+//     action on the scanner-produced command string (V1's "bash"
+//     action renamed "shell"), so EVERY floor entry also renders as a
+//     shell rule whose resource is the path embedded in whole-value
+//     wildcards ("*<path>*" — any command carrying the path), in the
+//     same sorted order so the last-match-wins precedence matches the
+//     V1 findLast (a broad allow runs commands, a later deny stops
+//     them — the #1759 ordering, byte-for-byte). Includes the ALLOW
+//     entries: without them an allow-only control boot leaves the
+//     shell action ruleless and 2.x's default ask denies the command.
+//     Best-effort, the same class of string gate the 1.x tripwire
+//     was: the file-read boundary above and the credential files'
+//     own permissions remain the load-bearing boundary.
+func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
+	keys := make([]string, 0, len(extDir))
+	for k := range extDir {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	rules := make([]PermissionRuleV2, 0, 2*len(keys))
+	for _, k := range keys {
+		rules = append(rules, PermissionRuleV2{
+			Action:   "external_directory",
+			Resource: k,
+			Effect:   extDir[k],
+		})
+	}
+	for _, k := range keys {
+		rules = append(rules, PermissionRuleV2{
+			Action:   "shell",
+			Resource: "*" + k + "*",
+			Effect:   extDir[k],
+		})
+	}
+	return rules
 }

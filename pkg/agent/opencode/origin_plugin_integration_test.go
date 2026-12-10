@@ -6,7 +6,7 @@
 package opencode
 
 // The #1465 freeze pin: the origin-injection plugin
-// (runtimes/opencode/plugins/llmsafespaces-origin.js) against the REAL
+// (runtimes/opencode/plugins/llmsafespaces-origin/index.js) against the REAL
 // pinned opencode binary. A stub agentd-MCP server stands in for the
 // platform tool surface; a mock provider makes the model emit exactly
 // one llmsafespaces_send_message tool call; the harness then executes
@@ -84,6 +84,25 @@ func (s *stubAgentdMCP) handler(t *testing.T) http.HandlerFunc {
 		writeResult := func(result any) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		}
+		// writeJSONRPCError mirrors agentd's real answer for unknown
+		// methods exactly (mcp_server.go's -32601): the 2.x harness's
+		// MCP handshake opens with a `server/discover` version-
+		// negotiation probe (the 2026-07-28 discovery protocol, the
+		// mcp-method header), and the probe's response parser accepts
+		// a JSON-RPC request, response, or ERROR shape — but NOT
+		// `result: null` (the pre-fix stub answered null and the 2.x
+		// client refused the whole MCP connection: "Version negotiation
+		// probe failed", the zod union naming every rejected shape).
+		// An error response is the honest "not discovery-capable"
+		// answer: the client falls back to the classic initialize
+		// handshake (live-probed on 2.4.5).
+		writeJSONRPCError := func(id any, code int, msg string) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"error":   map[string]any{"code": code, "message": msg},
+			})
+		}
 		// JSON-RPC notifications are id-less requests (initialized,
 		// cancellation, progress): acknowledge with a bare 202 and move
 		// on — the StreamableHTTP transport accepts that.
@@ -118,7 +137,7 @@ func (s *stubAgentdMCP) handler(t *testing.T) http.HandlerFunc {
 				"content": []map[string]any{{"type": "text", "text": `{"status":"delivering"}`}},
 			})
 		default:
-			writeResult(nil)
+			writeJSONRPCError(req.ID, -32601, "Method not found: "+req.Method)
 		}
 	}
 }
@@ -263,7 +282,10 @@ func originPluginConfig(mockBaseURL, mcpURL string, pluginPath string) string {
 		},
 	}
 	if pluginPath != "" {
-		cfg["plugin"] = []string{"file://" + pluginPath}
+		// The 2.x-native plural key — the exact form injectPlatformPlugin
+		// stamps at the 2.4.5 pin (2.x also normalizes the 1.x singular
+		// key, but the test mirrors production's native form).
+		cfg["plugins"] = []string{"file://" + pluginPath}
 	}
 	out, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -283,11 +305,19 @@ func bootOriginHarness(t *testing.T, ocPort, mockPort int, withPlugin bool, arm 
 
 	pluginPath := ""
 	if withPlugin {
-		p, err := filepath.Abs(filepath.Join("..", "..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin.js"))
+		p, err := filepath.Abs(filepath.Join("..", "..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin", "index.js"))
 		require.NoError(t, err)
 		_, statErr := os.Stat(p)
 		require.NoError(t, statErr, "plugin source must exist at %s", p)
-		pluginPath = p
+		// The 2.x plugin loader takes a DIRECTORY, not a file (live-
+		// probed on 2.4.5: a file:// entry to the .js logs "configured
+		// plugin path must be a directory" and silently never loads —
+		// the exact no-op the Dockerfile's version-coupling NOTE warns
+		// about; the 1.18.x loader took the file). The entry mirrors the
+		// production spec's shape (platformPluginSpec → the plugin
+		// DIRECTORY since the 2.4.5 re-advance): index.js at its root
+		// is the loader's default entry.
+		pluginPath = filepath.Dir(p)
 	}
 
 	ocPort, mockPort = claimTwoPorts(t, ocPort, mockPort)
@@ -318,7 +348,7 @@ func bootOriginHarness(t *testing.T, ocPort, mockPort int, withPlugin bool, arm 
 		func() (string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 			defer cancel()
-			return NewLoopbackClient(srv.baseURL, "test-password").SessionCreate(ctx, "origin-pin")
+			return srv.ResolvedLoopbackClient().SessionCreate(ctx, "origin-pin")
 		},
 		func() {
 			srv.cancel()
@@ -327,7 +357,7 @@ func bootOriginHarness(t *testing.T, ocPort, mockPort int, withPlugin bool, arm 
 		})
 	require.NoError(t, err)
 
-	client := NewLoopbackClient(srv.baseURL, "test-password")
+	client := srv.ResolvedLoopbackClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	provider.mu.Lock()

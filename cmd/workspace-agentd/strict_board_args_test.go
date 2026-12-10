@@ -305,7 +305,7 @@ func TestStrictBoardArgs_CatalogStrictTransform(t *testing.T) {
 // — the silently-admitted stamp set cannot drift from the plugin that
 // writes the stamp.
 func TestStrictBoardArgs_PluginSetParity(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin.js"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin", "index.js"))
 	require.NoError(t, err)
 	block := regexp.MustCompile(`(?s)INJECTED_SESSION_TOOLS\s*=\s*new Set\(\[(.*?)\]`).FindSubmatch(src)
 	require.NotNil(t, block, "the plugin's stamp set must stay parseable")
