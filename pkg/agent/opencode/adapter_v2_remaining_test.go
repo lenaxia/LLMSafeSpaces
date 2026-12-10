@@ -206,6 +206,45 @@ func TestAdapterV2Arms_ListPending(t *testing.T) {
 	require.ErrorIs(t, err, ErrPendingUnavailable)
 }
 
+// TestAdapterV2Arms_ListPending_ListRoute404 pins the 404 half of
+// the error contract (the review's round-0 finding): a 404 on a 2.x
+// list route is the DOCUMENTED authoritative empty (pkg/agent/adapter.go's
+// ListPending contract; the V1 arm's 404 skip, adapter.go:1106-1123) —
+// NOT ErrPendingUnavailable. Route drift on a 2.x build must not flip
+// every pending poll to unknown-with-warn where a 1.x pod degrades to
+// the authoritative empty (generation-divergent pending-board
+// behavior — the exact silent-misroute class this port exists to
+// end).
+func TestAdapterV2Arms_ListPending_ListRoute404(t *testing.T) {
+	f := newV2WireFake(t, true)
+	registerAskRoutes(f)
+	// The form family's route is absent on this build: 404 with the
+	// web app's error envelope (a 2.x build without the form API).
+	f.respond["GET /api/form"] = func(w http.ResponseWriter, _ string) {
+		writeJSON(w, http.StatusNotFound, `{"_tag":"NotFoundError","message":"not found"}`)
+	}
+	a := adapterAt(t, f)
+	pending, err := a.ListPending(context.Background(), "u-1", "ws-1", "ses_v2")
+	require.NoError(t, err, "a 404 list route is the authoritative empty, never an error")
+	// The permission family still lists (the 404 is per-route).
+	require.Len(t, pending, 1)
+	assert.Equal(t, armPermissionID, pending[0].ID)
+	assert.Equal(t, []wireRecord{
+		probeRecord,
+		{http.MethodGet, "/api/form", ""},
+		{http.MethodGet, "/api/permission/request", ""},
+	}, f.wire())
+
+	// BOTH list routes 404 → the fully authoritative empty: zero
+	// InputRequests, nil error (the V1 arm's own both-404 posture).
+	f.respond["GET /api/permission/request"] = func(w http.ResponseWriter, _ string) {
+		writeJSON(w, http.StatusNotFound, `{"_tag":"NotFoundError","message":"not found"}`)
+	}
+	pending, err = a.ListPending(context.Background(), "u-1", "ws-1", "ses_v2")
+	require.NoError(t, err, "both list routes 404 is the authoritative empty, never an error")
+	assert.Empty(t, pending)
+}
+
 // TestAdapterV2Arms_AnswerQuestion pins the ask-reply arm: the form's
 // session resolved from the global list (ONE read answers both the
 // scope and the field keys), the reply posted on the SESSION-scoped
@@ -469,6 +508,66 @@ func TestClientV2Arms_StageCredentials(t *testing.T) {
 		{http.MethodPost, "/api/credential", `{"id":"repush","integrationID":"repush","label":"repush","value":{"type":"key","key":"sk-fresh","metadata":{"baseURL":"https://custom.example/v1"}},"activate":true}`},
 	},
 		f.wire())
+}
+
+// TestClientV2Arms_StageCredentials_Definitive4xFailsFast pins the
+// fail-fast half of setAuth's 2.x contract (the review's round-0
+// finding): a DEFINITIVE non-409 4xx on POST /api/credential fails
+// after ONE wire attempt — retryWithBackoff must not re-drive a
+// verdict that can never succeed (the V1 arm's nonRetryableError
+// posture, client.go:394-400; the arm's own doc claims it). The
+// replace path's definitive 4xx fails fast the same way (the
+// delete/recreate legs carry the same classification).
+func TestClientV2Arms_StageCredentials_Definitive4xFailsFast(t *testing.T) {
+	ctx := context.Background()
+	f := newV2WireFake(t, true)
+	posts := 0
+	f.respond["POST /api/credential"] = func(w http.ResponseWriter, _ string) {
+		posts++
+		writeJSON(w, http.StatusBadRequest, `{"_tag":"InvalidRequestError","message":"key rejected"}`)
+	}
+	c := resolvedClientAt(t, f)
+
+	start := time.Now()
+	err := c.StageCredentials(ctx, []secrets.LLMProviderData{
+		{Slug: "prov", Kind: "llm", APIKey: "sk-bad"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "400", "the definitive verdict's status stays diagnosable")
+	assert.Equal(t, 1, posts, "a definitive 4xx must fail fast: ONE wire post, no re-drive")
+	assert.Less(t, time.Since(start), 1500*time.Millisecond, "no backoff stall on a definitive verdict")
+	assert.Equal(t, []wireRecord{
+		probeRecord,
+		{http.MethodPost, "/api/credential", `{"id":"prov","integrationID":"prov","label":"prov","value":{"type":"key","key":"sk-bad"},"activate":true}`},
+	}, f.wire())
+
+	// The replace path's definitive leg: the create 409s (the entry
+	// exists), the DELETE answers a definitive 4xx — the ladder must
+	// stop there, not retry the whole create+replace cycle.
+	f2 := newV2WireFake(t, true)
+	createPosts, deletePosts := 0, 0
+	f2.respond["POST /api/credential"] = func(w http.ResponseWriter, body string) {
+		createPosts++
+		if strings.Contains(body, `"id":"exists"`) {
+			writeJSON(w, http.StatusConflict, `{"_tag":"ConflictError","message":"credential exists"}`)
+			return
+		}
+		writeJSON(w, http.StatusOK, `{"data":{"id":"fresh"}}`)
+	}
+	f2.respond["DELETE /api/credential/exists"] = func(w http.ResponseWriter, _ string) {
+		deletePosts++
+		writeJSON(w, http.StatusForbidden, `{"_tag":"PermissionDeniedError","message":"no"}`)
+	}
+	c2 := resolvedClientAt(t, f2)
+	start = time.Now()
+	err = c2.StageCredentials(ctx, []secrets.LLMProviderData{
+		{Slug: "exists", Kind: "llm", APIKey: "sk-fresh"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403", "the definitive replace-leg verdict stays diagnosable")
+	assert.Equal(t, 1, createPosts, "the replace ladder must not be re-driven on a definitive leg failure")
+	assert.Equal(t, 1, deletePosts, "the failing DELETE ran exactly once")
+	assert.Less(t, time.Since(start), 1500*time.Millisecond, "no backoff stall on the replace path's definitive verdict")
 }
 
 // TestClientV2Arms_PatchConfig pins PatchConfig's 2.x arm: PATCH

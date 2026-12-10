@@ -105,16 +105,57 @@ type v2ErrorBody struct {
 // maps to agent.SessionNotFoundError (the shared V1/V2 verdict,
 // #1340's unification); everything else stays a plain status error
 // with the tag in the text for diagnosability (the 2.x error bodies
-// are readable by design — the empty-499 class is gone).
+// are readable by design — the empty-499 class is gone). Every
+// verdict rides v2StatusError so arms can branch on the HTTP status
+// (the 404-authoritative-empty contract, the definitive-4xx
+// fail-fast posture) without parsing error text — the verdict's text
+// and type chain (errors.Is/As) are unchanged.
 func classifyV2Error(op string, statusCode int, body []byte) error {
 	base := fmt.Errorf("%s returned %d: %s", op, statusCode, truncateForError(string(body)))
 	var tagErr v2ErrorBody
 	if len(body) > 0 && json.Unmarshal(body, &tagErr) == nil {
 		if tagErr.Tag == "SessionNotFoundError" {
-			return &agent.SessionNotFoundError{Err: base}
+			return &v2StatusError{status: statusCode, err: &agent.SessionNotFoundError{Err: base}}
 		}
 	}
-	return base
+	return &v2StatusError{status: statusCode, err: base}
+}
+
+// v2StatusError carries the HTTP status behind a classified 2.x
+// verdict. Error and Unwrap delegate to the classified error, so the
+// caller-visible text and the typed-verdict chain (errors.Is/As on
+// agent.SessionNotFoundError, the conflict wrapper) are exactly what
+// classifyV2Error produced before the carrier existed.
+type v2StatusError struct {
+	status int
+	err    error
+}
+
+func (e *v2StatusError) Error() string { return e.err.Error() }
+func (e *v2StatusError) Unwrap() error { return e.err }
+
+// v2StatusIs reports whether err's classified 2.x verdict carries
+// exactly code (the arms' status branches: 404 authoritative-empty,
+// the definitive-4xx fail-fast). Unwrap chains (errV2Conflict, the
+// plain fmt.Errorf wraps) resolve through errors.As.
+func v2StatusIs(err error, code int) bool {
+	var se *v2StatusError
+	return errors.As(err, &se) && se.status == code
+}
+
+// v2DefinitiveStatus reports the HTTP status when err is a
+// classified 2.x verdict in the definitive (non-retryable) class —
+// a 4xx OTHER than 409 (the credential arm's own conflict signal,
+// which the replace ladder owns). 0 otherwise: transport failures,
+// 5xx answers, and 409s are retryable. The V1 arm's posture, carried
+// across generations: a definitive client error never re-drives the
+// wire.
+func v2DefinitiveStatus(err error) int {
+	var se *v2StatusError
+	if errors.As(err, &se) && se.status >= 400 && se.status < 500 && se.status != http.StatusConflict {
+		return se.status
+	}
+	return 0
 }
 
 // truncateForError bounds error-body text.
@@ -451,15 +492,31 @@ func (c *Client) setAuthV2(ctx context.Context, p secrets.LLMProviderData) error
 			// the fresh key. Both calls carry the same 4xx-fail-fast
 			// classification as the create.
 			if derr := c.DeleteCredentialV2(ctx, p.Slug); derr != nil {
-				return fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, derr)
+				return failFastV2(fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, derr), p.Slug, attempt)
 			}
 			if rerr := c.CreateCredentialV2(ctx, body); rerr != nil {
-				return fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, rerr)
+				return failFastV2(fmt.Errorf("credential replace (2.x) for %s: %w", p.Slug, rerr), p.Slug, attempt)
 			}
 			return nil
 		}
-		return fmt.Errorf("POST /api/credential (attempt %d) for %s: %w", attempt, p.Slug, cerr)
+		werr := fmt.Errorf("POST /api/credential (attempt %d) for %s: %w", attempt, p.Slug, cerr)
+		return failFastV2(werr, p.Slug, attempt)
 	})
+}
+
+// failFastV2 keeps the V1 arm's fail-fast posture across generations
+// (the review's round-0 finding): a definitive non-409 4xx verdict —
+// create or replace path — wraps nonRetryableError so
+// retryWithBackoff stops after this attempt (no backoff stall, no
+// duplicate failing POSTs). The wrapped error's own text is
+// preserved verbatim (nonRetryableError delegates to its cause);
+// retryable classes (transport, 5xx, a repeat 409) pass through
+// untouched.
+func failFastV2(err error, provider string, attempt int) error {
+	if code := v2DefinitiveStatus(err); code != 0 {
+		return &nonRetryableError{provider: provider, statusCode: code, attempt: attempt, cause: err}
+	}
+	return err
 }
 
 // --- The #2269 verbs' V2 route arms (credential, config, reload) ----

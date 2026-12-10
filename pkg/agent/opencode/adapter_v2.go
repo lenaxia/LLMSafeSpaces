@@ -465,51 +465,67 @@ func inputRequestFromPermissionV2(req *agent.PermissionRequest) session.InputReq
 // contract is the V1 arm's own: transport/status failure (other than
 // 404) wraps ErrPendingUnavailable — the pending set is UNKNOWN,
 // never an authoritative empty (PR #852 review C1); a 404 on a list
-// route stays the documented authoritative empty.
+// route stays the documented authoritative empty (pkg/agent/adapter.go's
+// ListPending contract — the V1 arm's 404 skip, carried across
+// generations so route drift degrades identically on both).
 func (a *Adapter) listPendingV2(ctx context.Context, c *Client, workspaceID, sessionID string) ([]session.InputRequest, error) {
 	d2 := &DialectV2{}
 	var out []session.InputRequest
 
 	formBody, err := a.v2Get(ctx, c, d2.FormListPath())
 	if err != nil {
-		a.logger.Warn("adapter ListPending (2.x): GET /api/form failed",
-			zap.Error(err), zap.String("workspaceID", workspaceID), zap.String("sessionID", sessionID))
-		return nil, fmt.Errorf("%w: GET /api/form: %v", ErrPendingUnavailable, err)
-	}
-	formItems, ferr := ParseAskListV2(formBody)
-	if ferr != nil {
-		return nil, fmt.Errorf("%w: GET /api/form: %v", ErrPendingUnavailable, ferr)
-	}
-	for _, item := range formItems {
-		req, perr := d2.ParseQuestionListItem(item)
-		if perr != nil {
-			return nil, fmt.Errorf("%w: GET /api/form entry drift: %v", ErrPendingUnavailable, perr)
+		if v2StatusIs(err, http.StatusNotFound) {
+			// 404 = the form family's route is not implemented on this
+			// 2.x build — the documented authoritative empty. The body
+			// is an error object and must not reach the array parser
+			// (the V1 arm's own 404 posture).
+		} else {
+			a.logger.Warn("adapter ListPending (2.x): GET /api/form failed",
+				zap.Error(err), zap.String("workspaceID", workspaceID), zap.String("sessionID", sessionID))
+			return nil, fmt.Errorf("%w: GET /api/form: %v", ErrPendingUnavailable, err)
 		}
-		if req == nil {
-			continue
+	} else {
+		formItems, ferr := ParseAskListV2(formBody)
+		if ferr != nil {
+			return nil, fmt.Errorf("%w: GET /api/form: %v", ErrPendingUnavailable, ferr)
 		}
-		out = append(out, inputRequestFromQuestionV2(req))
+		for _, item := range formItems {
+			req, perr := d2.ParseQuestionListItem(item)
+			if perr != nil {
+				return nil, fmt.Errorf("%w: GET /api/form entry drift: %v", ErrPendingUnavailable, perr)
+			}
+			if req == nil {
+				continue
+			}
+			out = append(out, inputRequestFromQuestionV2(req))
+		}
 	}
 
 	permBody, err := a.v2Get(ctx, c, d2.PermissionListPath())
 	if err != nil {
-		a.logger.Warn("adapter ListPending (2.x): GET /api/permission/request failed",
-			zap.Error(err), zap.String("workspaceID", workspaceID), zap.String("sessionID", sessionID))
-		return nil, fmt.Errorf("%w: GET /api/permission/request: %v", ErrPendingUnavailable, err)
-	}
-	permItems, perr := ParseAskListV2(permBody)
-	if perr != nil {
-		return nil, fmt.Errorf("%w: GET /api/permission/request: %v", ErrPendingUnavailable, perr)
-	}
-	for _, item := range permItems {
-		req, derr := d2.ParsePermissionListItem(item)
-		if derr != nil {
-			return nil, fmt.Errorf("%w: GET /api/permission/request entry drift: %v", ErrPendingUnavailable, derr)
+		if v2StatusIs(err, http.StatusNotFound) {
+			// 404 = the permission family's route is not implemented on
+			// this 2.x build — the authoritative empty, same as above.
+		} else {
+			a.logger.Warn("adapter ListPending (2.x): GET /api/permission/request failed",
+				zap.Error(err), zap.String("workspaceID", workspaceID), zap.String("sessionID", sessionID))
+			return nil, fmt.Errorf("%w: GET /api/permission/request: %v", ErrPendingUnavailable, err)
 		}
-		if req == nil {
-			continue
+	} else {
+		permItems, perr := ParseAskListV2(permBody)
+		if perr != nil {
+			return nil, fmt.Errorf("%w: GET /api/permission/request: %v", ErrPendingUnavailable, perr)
 		}
-		out = append(out, inputRequestFromPermissionV2(req))
+		for _, item := range permItems {
+			req, derr := d2.ParsePermissionListItem(item)
+			if derr != nil {
+				return nil, fmt.Errorf("%w: GET /api/permission/request entry drift: %v", ErrPendingUnavailable, derr)
+			}
+			if req == nil {
+				continue
+			}
+			out = append(out, inputRequestFromPermissionV2(req))
+		}
 	}
 	return out, nil
 }

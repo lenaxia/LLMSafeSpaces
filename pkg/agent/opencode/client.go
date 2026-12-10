@@ -105,11 +105,21 @@ type nonRetryableError struct {
 	provider   string
 	statusCode int
 	attempt    int
+	// cause, when set, is the underlying failure: the error text
+	// delegates to it (the 2.x arms' verdicts are their own
+	// diagnosable text — the V1 wording below never fires for them)
+	// and Unwrap exposes it for errors.Is/As chains.
+	cause error
 }
 
 func (e *nonRetryableError) Error() string {
+	if e.cause != nil {
+		return e.cause.Error()
+	}
 	return fmt.Sprintf("PUT /auth/%s (attempt %d): client error: HTTP %d", e.provider, e.attempt, e.statusCode)
 }
+
+func (e *nonRetryableError) Unwrap() error { return e.cause }
 
 // Option configures a Client at construction.
 type Option func(*Client)
