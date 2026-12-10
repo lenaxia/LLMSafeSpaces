@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -430,7 +431,12 @@ func (c *Client) sessionMessagesRawV2(ctx context.Context, sessionID string, lim
 		params = append(params, fmt.Sprintf("limit=%d", limit))
 	}
 	if cursor != "" {
-		params = append(params, "cursor="+cursor)
+		// The cursor is OPAQUE (the pinned binary's OpenAPI marks it a
+		// bare string — no charset guarantee): a token carrying +, &,
+		// %, or # must survive the round-trip verbatim or the walk
+		// follows a corrupted cursor (the V1 verify seam's own rule —
+		// never emit an unvalidated token raw into a query).
+		params = append(params, "cursor="+neturl.QueryEscape(cursor))
 	}
 	if len(params) > 0 {
 		url += "?" + strings.Join(params, "&")

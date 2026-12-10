@@ -602,21 +602,6 @@ var pinGateArms = []pinGateArm{
 		},
 	},
 	{
-		name: "Release", wire: false,
-		// The #2265 fleet lifecycle's pod-side leg: for the opencode
-		// class there is NOTHING TO STOP (one multi-session HTTP
-		// server, sessions are records — the platform archive marker
-		// already removes the session from every active surface).
-		// No-op success by contract; the row exists so the
-		// full-surface scan knows the verb is accounted for (a verb
-		// outside the gate is a verb a future port can silently skip —
-		// the #2269 class). The verb lives on the ADAPTER interface
-		// (agent.Adapter), not the seam's AgentClient — its row is
-		// here, in the adapter table, where the reflection scan
-		// looks.
-		why: "the fleet-lifecycle release is a class no-op for opencode (no per-session runtime to stop); no HTTP wire",
-	},
-	{
 		name: "ContextUsageFromEvent", wire: false,
 		why: "pure event-data translation (wire.Tokens decode over the event payload) — no HTTP wire",
 	},

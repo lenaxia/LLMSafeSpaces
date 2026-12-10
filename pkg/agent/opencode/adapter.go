@@ -793,12 +793,14 @@ func (a *Adapter) getHistoryV2Store(ctx context.Context, userID, workspaceID, se
 }
 
 // historyFromV2Store is the V2 store read on an already-resolved
-// client. The
-// endpoint returns the full list (newest-first, no paging on 1.18.15);
-// the limit is applied client-side by slicing the newest N, preserving
-// the V1 contract's "newest limit, oldest-first within the page"
-// semantics. The full fetch is acceptable: sessions are per-workspace
-// and bounded, and the fetch streams with a 64MB cap like the V1 path.
+// client. The 2.x endpoint is CURSORED ({data, cursor.next}, newest
+// first — live-probed: the route ALWAYS emits a cursor at a page
+// boundary; the EMPTY page is the observable end), so the walk pages
+// at the route's hard limit until the store exhausts; the limit is
+// then applied client-side by slicing the newest N, preserving the V1
+// contract's "newest limit, oldest-first within the page" semantics.
+// The paged read's per-page bodies stream-decode under the same 64MB
+// per-page bound the V1 path's whole-body read carried.
 // v2HistoryPageCeiling bounds the paged full-history read: 250 pages
 // × 200 = 50k messages — far beyond any real session (the V1 route
 // returned the whole list in one body; the 2.x route pages). A walk

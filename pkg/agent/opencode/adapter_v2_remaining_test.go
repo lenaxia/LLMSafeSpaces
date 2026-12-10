@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -932,4 +933,80 @@ func TestAdapterV2Arms_VerifyDelivery_Paged(t *testing.T) {
 		probeRecord,
 		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
 	}, f2.wire(), "the floor-crossing ends the walk after the first page")
+}
+
+// TestSessionMessagesRawV2_PreservesOpaqueCursor pins the cursor's
+// round-trip: the 2.x cursor is OPAQUE (the OpenAPI marks it a bare
+// string — no charset guarantee), and cursor-following is load-bearing
+// on every history/count/verify walk. A token carrying +, & or %
+// must reach the handler VERBATIM (QueryEscape on emission) or the
+// walk follows a corrupted cursor after page 1.
+func TestSessionMessagesRawV2_PreservesOpaqueCursor(t *testing.T) {
+	var gotCursor string
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, q url.Values, _ string) {
+			gotCursor = q.Get("cursor")
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m1"}],"cursor":{"next":null}}`)
+		},
+	}
+	c := NewClient(f.URL, testPassword, zap.NewNop(), WithHTTPClient(f.Client())).withServerGeneration(true)
+	const opaque = "eyJpZCI6Im1zZ19vYm8rMTIzJmlkPTQmJSM/NTYiLCJvcmRlciI6ImRlc2MifQ"
+	_, _, err := c.sessionMessagesRawV2(context.Background(), "ses_v2", 20, opaque)
+	require.NoError(t, err)
+	assert.Equal(t, opaque, gotCursor, "the opaque cursor must round-trip verbatim — an unescaped +, & or % corrupts the page-2 fetch")
+}
+
+// TestAdapterV2Arms_GetHistory_CeilingRefuses pins the paged history
+// walk's loud refusal: an always-continuing store (a non-null cursor
+// on every page) must NEVER serve a silently truncated transcript —
+// the error names the session and the ceiling.
+func TestAdapterV2Arms_GetHistory_CeilingRefuses(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_x","type":"assistant","time":{"created":9}}],"cursor":{"next":"more"}}`)
+		},
+	}
+	a := adapterAt(t, f)
+	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_v2")
+	require.Error(t, err, "the ceiling exhausted with a continuation cursor in hand must refuse, never serve a truncated page")
+	assert.Nil(t, msgs)
+	assert.Contains(t, err.Error(), "refusing to serve a silently truncated transcript")
+}
+
+// TestAdapterV2Arms_CountMessages_Ceiling pins the 2.x count walk's
+// truncation verdict: an always-continuing store ends the walk at the
+// page budget with the V1 arm's own posture (#1481 — the total is a
+// floor, never persisted as ground truth).
+func TestAdapterV2Arms_CountMessages_Ceiling(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m1"}],"cursor":{"next":"more"}}`)
+		},
+	}
+	a := adapterAt(t, f)
+	n, err := a.CountMessages(context.Background(), "u-1", "ws-1", "ses_v2")
+	require.ErrorIs(t, err, agent.ErrMessageCountTruncated, "the budget exhaustion is the #1481 floor verdict, never a silent undercount")
+	assert.Equal(t, 100, n, "one row per page across the 100-page budget — the floor the caller may keep")
+}
+
+// TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive pins the 2.x
+// delivery oracle's budget verdict: an always-continuing in-window
+// store ends INCONCLUSIVE (delivered=false, definitive=false) — never
+// a guessed absence (a false definitive would re-send and duplicate
+// the message, #987/#2275).
+func TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_x","type":"assistant","time":{"created":9}}],"cursor":{"next":"more"}}`)
+		},
+	}
+	a := adapterAt(t, f)
+	delivered, definitive, err := a.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
+	require.NoError(t, err)
+	assert.False(t, delivered)
+	assert.False(t, definitive, "budget exhaustion is inconclusive — a guessed absence re-sends and duplicates")
 }

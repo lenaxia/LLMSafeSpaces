@@ -68,3 +68,14 @@ PR → review → merge → release v0.44.38 → GitOps bump → live verificati
 ## Rebase note (post-review-queue)
 
 Rebased onto `origin/main` @ c257043bf (the in-flight lane's "Release joins both interfaces"): the conflicting client-table row is THEIRS to keep (WorkspaceClient gained the no-op Release); this branch's adapter-table row (wire=false) completes the coverage the reflection guard demands — main's CI red at c257043bf is exactly `TestPinGateCoversFullAdapterSurface`, and this branch turns it green (both tables now cover their interfaces' Release).
+
+## Review round 0 (CHANGES_REQUESTED → fixed, 2 gating + 2 advisory)
+
+- `cursor-emission-unescaped` (gating): `sessionMessagesRawV2` emitted the opaque 2.x cursor raw into the query — unvalidated emission legality, exactly root-cause-2's class, and cursor-following is now load-bearing on every walk. Fixed: `neturl.QueryEscape` at the seam + `TestSessionMessagesRawV2_PreservesOpaqueCursor` (a `+`/`&`/`%`-bearing cursor round-trips verbatim).
+- `v2-ceiling-branches-unpinned` (gating): the three ceiling-exhaustion verdicts had no regression pins (the V1 arms pin all three). Fixed: `TestAdapterV2Arms_GetHistory_CeilingRefuses` (always-cursor store → the loud refusal), `TestAdapterV2Arms_CountMessages_Ceiling` (→ `ErrorIs(ErrMessageCountTruncated)`, the 100-row floor), `TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive` (→ delivered=false, definitive=false — never a guessed absence).
+- `history-v2-stale-comment` (advisory): the pre-paging "no paging on 1.18.15 / full fetch is acceptable" header contradicted the walk beneath it. Rewritten to the cursored-store truth.
+- `app-parity-comment-stale` (advisory): app.go's wiring comment still claimed the factory "builds the same two calls" (NewAdapter → NewAdapterV1) — the exact wrap this PR removed. Updated to the shared-dispatching-adapter truth.
+
+## Rebase note 2
+
+main gained the identical adapter-table Release row (b8490cb5a, the in-flight automation lane) — this branch drops its own copy in favor of main's (same verdict, same rationale).
