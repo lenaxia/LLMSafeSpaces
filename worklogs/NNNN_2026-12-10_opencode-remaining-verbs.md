@@ -78,6 +78,57 @@ The fake 2.x server grew the full route surface the arms need (rename/delete/mod
 
 Full command output in the evidence gist.
 
+## The review round (round 0 → fixed, f97ea0185)
+
+The PR's round-0 review (CHANGES_REQUESTED against 517ec3c6) found two
+error-contract gaps in the ported arms — both validated empirically by
+the reviewer, both re-confirmed by me before fixing, both pinned
+**born-red first** (§6 of the gist: the new pins applied to the
+pre-fix tree 517ec3c6):
+
+1. **`listPendingV2` 404 (correctness, adapter_v2.go:477)** — a 404 on
+   a 2.x list route wrapped `ErrPendingUnavailable`, flipping every
+   pending poll to unknown-with-warn where the V1 arm (adapter.go's
+   404 skip) and `pkg/agent/adapter.go`'s ListPending contract preserve
+   the 404-authoritative empty. Fixed with the per-route 404 branch
+   (the family reads as the documented empty, the error body never
+   reaches the array parser, the OTHER family still lists). Pinned by
+   `TestAdapterV2Arms_ListPending_ListRoute404` — born red with the
+   reviewer's exact reproduced string
+   (`agent pending-input endpoints unavailable: GET /api/form: GET
+   /api/form returned 404`).
+2. **`setAuthV2` fail-fast (robustness, client_245.go:461)** —
+   definitive non-409 4xx verdicts were retried the full 3 attempts
+   (~3.5s stall, duplicate failing POSTs) while the arm's own comment
+   claimed the V1 fail-fast posture. Fixed: `classifyV2Error`'s
+   verdicts now ride `v2StatusError` (a status carrier whose
+   Error/Unwrap delegate — verdict text and type chains unchanged),
+   the closure wraps definitive verdicts in `nonRetryableError` via
+   `failFastV2` (the create AND the 409 replace path), and
+   `nonRetryableError` grew a delegating `cause`. Pinned by
+   `TestClientV2Arms_StageCredentials_Definitive4xFailsFast` — born
+   red: posts=3, deletes=3, 3.58s; green: one attempt, sub-second.
+
+The follow-up CI run also surfaced a flake this round fixed:
+`TestPiRedeliveryAfterAnsweredTurnNoOps` (cmd/workspace-agentd, the
+#2257 pin — not this port's code) raced the fake pi child's write
+order: the cmds-log line lands before the persisted user entry, and
+the test polled only the cmds log. The answer-append now waits for
+the entry to land (`require.Eventually`, the assertion's own
+message). The failing run (48491811283) is the only red in `go test
+./...` there — `pkg/agent/opencode` (24.755s), `filediff`, and `wire`
+were all green in it.
+
+One CI check stays red and is NOT this branch's: `Origin plugin
+freeze pin` fails with `ERR_MODULE_NOT_FOUND:
+runtimes/opencode/plugins/llmsafespaces-origin.js` **identically on
+main's own head** (run 48478734197, the 0.44.36 push — the 2.4.5 pin
+re-advance 9a106cac4 moved the plugin to the `llmsafespaces-origin/`
+directory and the probe's import was never updated). Evidence: the
+same ERR_MODULE_NOT_FOUND on main and on this branch, byte-identical;
+this branch's `Test (-short)` failure class (the models fake) is
+FIXED by 517ec3c6 — main is strictly redder than this branch.
+
 ## Adversarial self-review
 
 - **Is the full-surface gate's coverage guard honest?** The rows are checked against the interface by reflection — adding an `agent.Adapter` method without a row fails, and a row whose method vanished fails. The no-wire rows must state why (asserted). What the guard cannot see: a wire verb whose arm exists but asserts nothing — the arms all assert V2-present/V1-absent, and the per-arm log isolation keeps those assertions meaningful.
@@ -92,5 +143,5 @@ Full command output in the evidence gist.
 ## Evidence
 
 - Evidence gist (unlisted): https://paste.thekao.cloud/mike/1db67828f2e445d39ac3240bb232f7e0
-- §1 born-red on the pre-change tree (15 arms, the exact incident shapes); §2 the full-surface gate green at HEAD (25 arms + coverage + structural); §3 the wire pins per verb; §4 the full suites + the lint/vet/gofmt/golangci runs (§4b the pre-existing-failure diffs, both trees); §5 the coverage-guard mutation drill.
-- Branch `port/remaining-verbs` (74f8f2729) from `origin/main` (a6c0ca324), pushed to origin.
+- §1 born-red on the pre-change tree (15 arms, the exact incident shapes); §2 the full-surface gate green at HEAD (25 arms + coverage + structural); §3 the wire pins per verb; §4 the full suites + the lint/vet/gofmt/golangci runs (§4b the pre-existing-failure diffs, both trees); §5 the coverage-guard mutation drill; §6 the round-0 review pair (both pins born red on the pre-fix tree, green after).
+- Branch `port/remaining-verbs` from `origin/main` (a6c0ca324), pushed to origin — head `f97ea0185` (74f8f2729 the port, 517ec3c6 the models-fake follow-through, f97ea0185 the round-0 review pair). PR #2271.
