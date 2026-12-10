@@ -86,3 +86,34 @@ One load flake ruled environmental: `TestRefreshIsHealthyLoop_WatchdogFiresAfter
 - Design: `design/0076_2026-12-10_fleet-lifecycle.md`
 - New files: `pkg/board/archive.go`, `pkg/board/admission.go`, `api/internal/app/board_archive.go`, `pkg/board/fleet_lifecycle_2265_pins_test.go`
 - 33 modified: engine/board/stage/verdict-path (pkg/board), the reporter + bridge (cmd/workspace-agentd), the adapter family (pkg/agent), the app wiring + config + helm
+
+---
+
+## Addendum — the r0 review-fix round (attempt-2 reclaim, head 6c7028e39)
+
+**Context:** the review round 0 landed on head 4f0043096 (ledger round 0, CHANGES_REQUESTED — five findings, three merge-gating). The prior session died mid-fix (the uncommitted tree carried findings #2/#3/#4 half-addressed); this session reclaimed the story at 06:20, verified the in-flight fixes, strengthened the weak pin, re-ran everything, and landed the round as 6c7028e39.
+
+**The five findings, fixed one-for-one (9 files, +271/−11):**
+
+1. **helm-values-2103 (gating)** — `board.workerCap` was a dead knob: values.yaml carried it but no template rendered `LLMSAFESPACES_BOARD_WORKERCAP`. Fixed: the render (api-deployment.yaml, the sibling-knob dig pattern) + `helm/board_worker_cap_chart_test.go` (the default 8 renders; an override threads chart→env).
+2. **board-pressure-160 (gating)** — `mem_avail_bytes` could go NEGATIVE (the kernel's charge-then-reclaim window reads memory.current above memory.max): the receiver's fields are uint64, so one negative emit failed the WHOLE sample push's JSON decode — dropping the SpawnDefer verdict AND the #1747 latch for the sample TTL, the guard disarming exactly at the limit. Fixed: `boardMemoryAvailable` clamps at zero + the `boardMemorySource` seam + `TestBoardPressure_MemAvailNeverNegative`.
+3. **engine-go-46 (gating)** — the workspace cap was not race-exact across projects: the count spans every project targeting the workspace but only the ONE locked project row serialized it; two claimers on different projects both read pre-mint counts and both granted. Fixed: `workspaceFleetLock` — a workspace-scoped `pg_advisory_xact_lock`, the FIRST statement of both mint transactions (claimOnce + TaskStart; one lock order, no inversion; unrelated workspaces hash to independent keys).
+4. **reconciler-3200 (advisory)** — `SweepResult.SessionArchives` counted candidates examined, not archives performed. Fixed: `archiveSessions` returns the performed count; RC6 logs the deferred gap.
+5. **board-pressure-74 (advisory)** — `spawnFloorAbsoluteBytes`'s nil-guarded `log` parameter was dead (package-level `slog.Warn`). Fixed: `log.Warn`.
+
+**The race pin was rebuilt before it shipped (the reclaim's one substantive change):** the in-flight `TestKill_WorkspaceCapCrossProjectRace` raced 8 goroutines and PASSED with the advisory lock severed — on this loaded sandbox the goroutines never overlapped the count-then-mint window; a pin that stays green through a severing proves nothing. The rebuilt pin FORCES the window deterministically: a new fault seam `claim.pre_mint` (post-count, post-project-lock, pre-mint — the `armAtFn` concurrency-fixture pattern) parks every claimer that has counted but not minted; the SECOND arrival's release sends two claimers on different projects into the mint together (the exact overlap). Armed, the second claimer never reaches the count (blocked on the advisory lock) and the barrier times out alone — exactly one grant, fleet exactly 8. Born-red re-verified in place (sever → 2 grants / fleet 9 / 9 spawns; restore → green).
+
+**Born-red re-verification of all three gating fixes (each severed in place, armed pin re-run RED, restored, re-verified green):**
+- M2' (render): template env block removed → both chart pins RED (`expected "8", actual ""`); restored → ok.
+- M3' (clamp): raw `limit − current` restored → `TestBoardPressure_MemAvailNeverNegative` RED (the clamp message); restored → ok.
+- M2'' (advisory lock): lock no-op'd → `TestKill_WorkspaceCapCrossProjectRace` RED (grants 2, fleet 9, spawns 9); restored → ok (5.3s — the armed arm pays one 5s barrier timeout, which is itself the proof the lock held the second claimer out of the window).
+
+**Suites (this session, /workspace/lls-fleet, the isolated private PG):** the shared 5433 had been migrated to version 65 by a FOREIGN branch's suite (the board-subscriptions worktree owns migration 000065; this branch's set ends at 64) — a cloned DB stamped past its own migration set makes the app harness's down-migrate fail ("no migration found for version 65"), so both suites ran against a FRESH private database migrated up from scratch by the harness (schema exactly this branch's set):
+- `go test -tags integration -count=1 ./pkg/board/` — **ok 105.647s** (fresh DB; also ok 114.354s on the original private instance)
+- `go test -short -count=1 ./api/internal/app/` — **ok 53.996s** (fresh DB; the shared-DB failures were reproduced and ruled environmental)
+- `go test -short -count=1 -p 1 ./cmd/workspace-agentd/ ./cmd/workspace-agentd/faultmatrix/ ./cmd/workspace-agentd/sessionstate/` (GH_TOKEN/AGENTIC_ACTOR_CODER_APPID unset) — **ok 375.5s / 39.7s / 33.9s**
+- `go test -count=1 ./helm/` (helm v3.22.2 on PATH) — **ok 46.810s** (the new chart pins ran, not skipped)
+- `go test -short -count=1 ./pkg/board/ ./pkg/agent/... ./api/internal/config/ ./api/internal/server/ ./api/internal/handlers/` — **all ok** (handlers 46.7s)
+- `gofmt -l .` clean; `go vet ./...` and `go vet -tags integration ./pkg/board/` clean; `go build ./...` clean.
+
+**Artifacts (this round):** head 6c7028e39 on `fleet/implement`, pushed — CI + the PR review re-run on the new head; PR https://github.com/lenaxia/LLMSafeSpaces/pull/2268.
