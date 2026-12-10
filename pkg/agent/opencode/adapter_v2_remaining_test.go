@@ -34,7 +34,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -130,11 +132,12 @@ func TestAdapterV2Arms_DeleteSession(t *testing.T) {
 }
 
 // TestAdapterV2Arms_CountMessages pins the count walk: the cursored
-// GET /api/session/:id/message?limit=500 (the BODY cursor replaces
-// V1's X-Next-Cursor header), exhaustion = the cursor's alone (a
-// short page with a next cursor keeps walking — never a silent
-// undercount), and the raw-length decode (page of 2 + page of 1 ⇒ 3:
-// counting needs lengths, not shapes).
+// GET /api/session/:id/message?limit=200 (the route's hard limit —
+// 2.4.5 400s above 200; the BODY cursor replaces V1's X-Next-Cursor
+// header), exhaustion = the cursor's alone (a short page with a next
+// cursor keeps walking — never a silent undercount), and the
+// raw-length decode (page of 2 + page of 1 ⇒ 3: counting needs
+// lengths, not shapes).
 func TestAdapterV2Arms_CountMessages(t *testing.T) {
 	f := newV2WireFake(t, true)
 	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
@@ -152,8 +155,8 @@ func TestAdapterV2Arms_CountMessages(t *testing.T) {
 	assert.Equal(t, 3, n)
 	assert.Equal(t, []wireRecord{
 		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message?limit=500", ""},
-		{http.MethodGet, "/api/session/ses_v2/message?limit=500&cursor=c2", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c2", ""},
 	}, f.wire())
 }
 
@@ -384,9 +387,9 @@ func TestAdapterV2Arms_VerifyDelivery(t *testing.T) {
 	assert.True(t, definitive, "everything in the store predates the window — absence is proven")
 	assert.Equal(t, []wireRecord{
 		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
 		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
 	}, f.wire())
 }
 
@@ -799,4 +802,211 @@ func TestAdapterV1Path_RemainingVerbs(t *testing.T) {
 			{http.MethodGet, "/session/ses_v1/message?limit=500", ""},
 		}, f.wire()[before:])
 	})
+}
+
+// TestSessionMessagesRawV2_ClampsToRouteLimit pins the seam's wire
+// legality: the 2.x message route validates limit ≤ 200 (typed 400
+// above — the 0.44.36 evidence: the count walk's V1-era 500 page
+// 400'd on every page), so the seam clamps any larger caller limit
+// down to the maximum instead of letting route validation fail the
+// call. The fake enforces the route's own validation here — without
+// the clamp this test fails with the live 400's exact shape.
+func TestSessionMessagesRawV2_ClampsToRouteLimit(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, q url.Values, _ string) {
+			if l := q.Get("limit"); l != "" {
+				if n, err := strconv.Atoi(l); err != nil || n < 1 || n > 200 {
+					writeJSON(w, http.StatusBadRequest, `{"_tag":"InvalidRequestError","message":"Expected a value less than or equal to 200\n  at [\"limit\"]","kind":"Query"}`)
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m1"}],"cursor":{"next":null}}`)
+		},
+	}
+	c := NewClient(f.URL, testPassword, zap.NewNop(), WithHTTPClient(f.Client())).withServerGeneration(true)
+	raw, next, err := c.sessionMessagesRawV2(context.Background(), "ses_v2", 500, "")
+	require.NoError(t, err, "the seam must clamp the V1-era 500 to the route's 200 hard max — the 0.44.36 count walk 400'd every page")
+	require.NotEmpty(t, raw)
+	require.Equal(t, "", next)
+	recs := f.wire()
+	require.Len(t, recs, 1)
+	assert.Equal(t, "GET /api/session/ses_v2/message?limit=200", recs[0].method+" "+recs[0].uri,
+		"the wire carries the clamped limit, never the caller's 500")
+}
+
+// TestAdapterV2Arms_GetHistory_Paged pins the paged full-history walk:
+// the 2.x store is CURSORED, so a complete read pages at the legal
+// limit until the body cursor exhausts. The one-shot read 0.44.36
+// shipped saw only the route's first page — a big session's history
+// silently truncated to the newest page.
+func TestAdapterV2Arms_GetHistory_Paged(t *testing.T) {
+	paging := func(w http.ResponseWriter, q url.Values, _ string) {
+		switch q.Get("cursor") {
+		case "":
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m9","type":"assistant","time":{"created":9}},{"id":"m8","type":"assistant","time":{"created":8}},{"id":"m7","type":"assistant","time":{"created":7}}],"cursor":{"next":"c1"}}`)
+		case "c1":
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m6","type":"assistant","time":{"created":6}},{"id":"m5","type":"assistant","time":{"created":5}},{"id":"m4","type":"assistant","time":{"created":4}}],"cursor":{"next":"c2"}}`)
+		case "c2":
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m3","type":"assistant","time":{"created":3}},{"id":"m2","type":"assistant","time":{"created":2}},{"id":"m1","type":"assistant","time":{"created":1}}],"cursor":{"next":null}}`)
+		}
+	}
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": paging,
+	}
+	a := adapterAt(t, f)
+	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_v2")
+	require.NoError(t, err)
+	require.Len(t, msgs, 9, "the full history walks EVERY page — a one-page read silently truncates")
+	assert.Equal(t, "m1", msgs[0].ID, "chronological order after the newest-first page walk")
+	assert.Equal(t, "m9", msgs[8].ID)
+	assert.Equal(t, []wireRecord{
+		probeRecord,
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c1", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c2", ""},
+	}, f.wire(), "the walk pages at the route's hard limit until the body cursor exhausts")
+
+	// The newest-N form stops paging the moment enough rows are in
+	// hand — older pages cannot change the newest-N answer.
+	f2 := newV2WireFake(t, true)
+	f2.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": paging,
+	}
+	a2 := adapterAt(t, f2)
+	page, err := a2.GetHistoryPage(context.Background(), "u-1", "ws-1", "ses_v2", 4)
+	require.NoError(t, err)
+	require.Len(t, page, 4, "the newest 4 of the 9-row paged store")
+	assert.Equal(t, "m6", page[0].ID)
+	assert.Equal(t, "m9", page[3].ID)
+	assert.Equal(t, []wireRecord{
+		probeRecord,
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c1", ""},
+	}, f2.wire(), "two pages collect ≥ limit rows — the walk stops there (page 3 is not needed)")
+}
+
+// TestAdapterV2Arms_VerifyDelivery_Paged pins the delivery oracle's
+// paged walk: the anchor sits on the SECOND page (a delivery burst
+// pushed it past the first page — the one-shot read would have
+// falsely proven absence and re-sent), and the floor-crossing
+// shortcut ends the walk after ONE page when the whole page predates
+// the send window.
+func TestAdapterV2Arms_VerifyDelivery_Paged(t *testing.T) {
+	paging := func(w http.ResponseWriter, q url.Values, _ string) {
+		switch q.Get("cursor") {
+		case "":
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m5","type":"assistant","time":{"created":5}},{"id":"m4","type":"assistant","time":{"created":4}}],"cursor":{"next":"c1"}}`)
+		case "c1":
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_hello","type":"user","time":{"created":2},"text":"hello"},{"id":"m1","type":"assistant","time":{"created":1}}],"cursor":{"next":null}}`)
+		}
+	}
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": paging,
+	}
+	a := adapterAt(t, f)
+	// The anchor is on page 2: the walk must page to find it.
+	delivered, definitive, err := a.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
+	require.NoError(t, err)
+	assert.True(t, delivered, "the anchor on the second page must verify as delivered")
+	assert.True(t, definitive)
+	assert.Equal(t, []wireRecord{
+		probeRecord,
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200&cursor=c1", ""},
+	}, f.wire(), "the oracle pages past the first page to reach the in-window anchor")
+
+	// The whole first page predates the window: absence is proven
+	// after ONE page — the walk does not page further.
+	f2 := newV2WireFake(t, true)
+	f2.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": paging,
+	}
+	a2 := adapterAt(t, f2)
+	delivered, definitive, err = a2.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(4).Add(2*time.Minute+time.Second))
+	require.NoError(t, err)
+	assert.False(t, delivered)
+	assert.True(t, definitive, "the page's oldest row predates the window — absence is proven without paging on")
+	assert.Equal(t, []wireRecord{
+		probeRecord,
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
+	}, f2.wire(), "the floor-crossing ends the walk after the first page")
+}
+
+// TestSessionMessagesRawV2_PreservesOpaqueCursor pins the cursor's
+// round-trip: the 2.x cursor is OPAQUE (the OpenAPI marks it a bare
+// string — no charset guarantee), and cursor-following is load-bearing
+// on every history/count/verify walk. A token carrying +, & or %
+// must reach the handler VERBATIM (QueryEscape on emission) or the
+// walk follows a corrupted cursor after page 1.
+func TestSessionMessagesRawV2_PreservesOpaqueCursor(t *testing.T) {
+	var gotCursor string
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, q url.Values, _ string) {
+			gotCursor = q.Get("cursor")
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m1"}],"cursor":{"next":null}}`)
+		},
+	}
+	c := NewClient(f.URL, testPassword, zap.NewNop(), WithHTTPClient(f.Client())).withServerGeneration(true)
+	const opaque = "eyJpZCI6Im1zZ19vYm8rMTIzJmlkPTQmJSM/NTYiLCJvcmRlciI6ImRlc2MifQ"
+	_, _, err := c.sessionMessagesRawV2(context.Background(), "ses_v2", 20, opaque)
+	require.NoError(t, err)
+	assert.Equal(t, opaque, gotCursor, "the opaque cursor must round-trip verbatim — an unescaped +, & or % corrupts the page-2 fetch")
+}
+
+// TestAdapterV2Arms_GetHistory_CeilingRefuses pins the paged history
+// walk's loud refusal: an always-continuing store (a non-null cursor
+// on every page) must NEVER serve a silently truncated transcript —
+// the error names the session and the ceiling.
+func TestAdapterV2Arms_GetHistory_CeilingRefuses(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_x","type":"assistant","time":{"created":9}}],"cursor":{"next":"more"}}`)
+		},
+	}
+	a := adapterAt(t, f)
+	msgs, err := a.GetHistory(context.Background(), "u-1", "ws-1", "ses_v2")
+	require.Error(t, err, "the ceiling exhausted with a continuation cursor in hand must refuse, never serve a truncated page")
+	assert.Nil(t, msgs)
+	assert.Contains(t, err.Error(), "refusing to serve a silently truncated transcript")
+}
+
+// TestAdapterV2Arms_CountMessages_Ceiling pins the 2.x count walk's
+// truncation verdict: an always-continuing store ends the walk at the
+// page budget with the V1 arm's own posture (#1481 — the total is a
+// floor, never persisted as ground truth).
+func TestAdapterV2Arms_CountMessages_Ceiling(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m1"}],"cursor":{"next":"more"}}`)
+		},
+	}
+	a := adapterAt(t, f)
+	n, err := a.CountMessages(context.Background(), "u-1", "ws-1", "ses_v2")
+	require.ErrorIs(t, err, agent.ErrMessageCountTruncated, "the budget exhaustion is the #1481 floor verdict, never a silent undercount")
+	assert.Equal(t, 100, n, "one row per page across the 100-page budget — the floor the caller may keep")
+}
+
+// TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive pins the 2.x
+// delivery oracle's budget verdict: an always-continuing in-window
+// store ends INCONCLUSIVE (delivered=false, definitive=false) — never
+// a guessed absence (a false definitive would re-send and duplicate
+// the message, #987/#2275).
+func TestAdapterV2Arms_VerifyDelivery_BudgetInconclusive(t *testing.T) {
+	f := newV2WireFake(t, true)
+	f.respondQuery = map[string]func(w http.ResponseWriter, q url.Values, body string){
+		"GET /api/session/ses_v2/message": func(w http.ResponseWriter, _ url.Values, _ string) {
+			writeJSON(w, http.StatusOK, `{"data":[{"id":"m_x","type":"assistant","time":{"created":9}}],"cursor":{"next":"more"}}`)
+		},
+	}
+	a := adapterAt(t, f)
+	delivered, definitive, err := a.VerifyDelivery(context.Background(), "u-1", "ws-1", "ses_v2", "hello", time.UnixMilli(0))
+	require.NoError(t, err)
+	assert.False(t, delivered)
+	assert.False(t, definitive, "budget exhaustion is inconclusive — a guessed absence re-sends and duplicates")
 }

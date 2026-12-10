@@ -318,16 +318,22 @@ func (a *Adapter) deleteSessionV2(ctx context.Context, c *Client, sessionID stri
 // GET /api/session/:id/message ({data, cursor.next} — V1's
 // X-Next-Cursor header moved into the body), raw-length decode only
 // (counting needs lengths, not shapes — the V1 walk's own discipline),
-// the same page size and ceiling as the V1 walk so the truncation
+// the same message-coverage ceiling as the V1 walk so the truncation
 // contract (#1481: an undercount is a floor, never ground truth) is
-// generation-neutral. Exhaustion is the CURSOR's alone (the loopback
-// twin's rule — sessionMessageCountV2): the 2.x body cursor is the
-// observable end, never a page-length heuristic.
+// generation-neutral: the V1 walk's 40 pages × 500 = 20k messages;
+// the 2.x route validates limit ≤ 200 (0.44.36: every page 400'd),
+// so this arm pages 100 × 200 = the same 20k. (The seam clamps any
+// larger caller limit to 200 as well — loopback_v2.go.) Exhaustion
+// is the CURSOR's alone (the loopback twin's rule —
+// sessionMessageCountV2): the 2.x body cursor is the observable end,
+// never a page-length heuristic.
 func (a *Adapter) countMessagesV2(ctx context.Context, c *Client, sessionID string) (int, error) {
+	const pageSize = v2MessagePageLimitMax // 200 — the route's hard max
+	const maxPages = 100                   // 100 × 200 = the V1 walk's 20k ceiling
 	total := 0
 	cursor := ""
-	for page := 0; page < countWalkMaxPages; page++ {
-		raw, next, err := c.sessionMessagesRawV2(ctx, sessionID, countWalkPageSize, cursor)
+	for page := 0; page < maxPages; page++ {
+		raw, next, err := c.sessionMessagesRawV2(ctx, sessionID, pageSize, cursor)
 		if err != nil {
 			return total, err
 		}
@@ -338,6 +344,13 @@ func (a *Adapter) countMessagesV2(ctx context.Context, c *Client, sessionID stri
 			return total, fmt.Errorf("GET /api/session/%s/message (2.x count): decode page: %w", sessionID, err)
 		}
 		total += len(pageBody.Data)
+		// Live-probed termination semantics (loopback_v2's walk + the
+		// history walk's own comment): the 2.x route emits a non-null
+		// cursor at every page boundary — the EMPTY page is the
+		// observable end, whatever its cursor says.
+		if len(pageBody.Data) == 0 {
+			return total, nil
+		}
 		if next == "" {
 			return total, nil
 		}
@@ -346,7 +359,7 @@ func (a *Adapter) countMessagesV2(ctx context.Context, c *Client, sessionID stri
 	// The ceiling exhausted with a continuation cursor in hand: the
 	// total is a floor, not ground truth — the same #1481 posture as
 	// the V1 walk.
-	return total, fmt.Errorf("%d pages: %w", countWalkMaxPages, agent.ErrMessageCountTruncated)
+	return total, fmt.Errorf("%d pages: %w", maxPages, agent.ErrMessageCountTruncated)
 }
 
 // pendingFormV2 resolves one pending form by id from the global list

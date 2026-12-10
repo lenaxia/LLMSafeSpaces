@@ -172,7 +172,9 @@ func newFake2xServer(t *testing.T) *fake2xServer {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+		// Full request URI (path + query): the clamp pins assert the
+		// LIMIT that rides the wire, not just the route.
+		f.requests = append(f.requests, r.Method+" "+r.URL.RequestURI())
 		p := r.URL.Path
 		switch {
 		case p == "/api/info" && r.Method == http.MethodGet:
@@ -189,6 +191,16 @@ func newFake2xServer(t *testing.T) *fake2xServer {
 		case p == "/api/session/"+gateSessionID && r.Method == http.MethodGet:
 			serveJSON(w, http.StatusOK, `{"data":{"id":"`+gateSessionID+`","title":"gate","time":{"created":1700000000,"updated":1700000000}}}`)
 		case p == "/api/session/"+gateSessionID+"/message" && r.Method == http.MethodGet:
+			// The 2.x message route's limit validation, as the pinned
+			// binary answers it: limit ≤ 200 (typed 400 above — the
+			// 0.44.36 count-walk evidence: every limit=500 page 400'd).
+			// The seam must clamp, never send an over-limit page.
+			if l := r.URL.Query().Get("limit"); l != "" {
+				if n, err := strconv.Atoi(l); err != nil || n < 1 || n > 200 {
+					serveJSON(w, http.StatusBadRequest, `{"_tag":"InvalidRequestError","message":"Expected a value less than or equal to 200\n  at [\"limit\"]","kind":"Query"}`)
+					return
+				}
+			}
 			// Newest-first, the 2.x typed-union store: the terminal
 			// assistant exchange above the user anchor row.
 			serveJSON(w, http.StatusOK, `{"data":[`+
@@ -295,12 +307,27 @@ func newFake2xServer(t *testing.T) *fake2xServer {
 // The generation probe (GET /api/info) is resolution traffic and
 // rides along; the V1 route would be the incident's own shape. An
 // empty v1 means the verb has no deleted-V1 twin to forbid (the
-// route exists on both generations).
+// route exists on both generations). Route matching is QUERY-STRIPPED
+// (the arms assert routes; the limit-sensitive rows assert the query
+// explicitly — the clamp and the registry-construction count row).
 func requireV2Route(t *testing.T, srv *fake2xServer, v2, v1 string) {
 	t.Helper()
-	require.Contains(t, srv.requests, v2, "the verb must ride its V2 arm (%s)", v2)
+	stripQuery := func(s string) string {
+		if i := strings.Index(s, "?"); i >= 0 {
+			return s[:i]
+		}
+		return s
+	}
+	strip := func(in []string) []string {
+		out := make([]string, len(in))
+		for i, s := range in {
+			out[i] = stripQuery(s)
+		}
+		return out
+	}
+	require.Contains(t, strip(srv.requests), stripQuery(v2), "the verb must ride its V2 arm (%s)", v2)
 	if v1 != "" {
-		require.NotContains(t, srv.requests, v1, "the verb dialed the V1 route %s — the route group deleted in 2.x (POST 405s, GETs hit the HTML catch-all), the 0.44.34 incident shape", v1)
+		require.NotContains(t, strip(srv.requests), stripQuery(v1), "the verb dialed the V1 route %s — the route group deleted in 2.x (POST 405s, GETs hit the HTML catch-all), the 0.44.34 incident shape", v1)
 	}
 }
 
@@ -832,6 +859,82 @@ func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
 			arm.drive(t, a, srv)
 		})
 	}
+}
+
+// TestPinGateRegistryConstructionSpeaksThePinnedGeneration — #2276's
+// class fix: every behavioral arm above drives the shared Adapter
+// directly (newTestAdapter), but production never holds that value —
+// app.go registers the factory (opencode.RegisterAdapter) and the
+// HarnessRouter serves agent.NewAdapterForType's product. The 0.44.36
+// factory wrapped the base in NewAdapterV1: the arms stayed green
+// while every production history read rode the wrapper's hardwired V1
+// store into the 2.x HTML catch-all (the "can't get history" 502s —
+// issue #2276). This row drives the STORE verbs through the
+// registry-built adapter: the construction production actually serves.
+// Born-red on the 0.44.36 tree: the type assertion fails (the factory
+// returned *AdapterV1) and, drive-wise, GetHistory parses the HTML
+// catch-all.
+func TestPinGateRegistryConstructionSpeaksThePinnedGeneration(t *testing.T) {
+	if pinnedOpencodeMajor(t) < 2 && !pinGateFake2x() {
+		t.Log("opencode runtime pin is 1.x — the V1 wire is the live platform contract; the registry-construction gate is disarmed")
+		return
+	}
+	if pinnedOpencodeMajor(t) < 2 {
+		t.Log("fake-2.x mode: drilling the registry-built adapter against the fake 2.x server; the pin value stays the merge-time predicate")
+	}
+
+	srv := newFake2xServer(t)
+	hostPort := srv.URL[len("http://"):]
+	parts := strings.SplitN(hostPort, ":", 2)
+	port, err := strconv.Atoi(parts[1])
+	require.NoError(t, err)
+	pw, ip := staticResolver(parts[0], testPassword)
+
+	RegisterAdapter() // app.go's exact production call
+	t.Cleanup(func() { agent.UnregisterAdapter(agent.AgentTypeOpenCode) })
+
+	a, err := agent.NewAdapterForType(agent.AgentTypeOpenCode, agent.AdapterFactoryDeps{
+		PasswordResolver: pw,
+		PodResolver:      ip,
+		Logger:           zap.NewNop(),
+	})
+	require.NoError(t, err, "the registry must construct the opencode adapter")
+
+	// Test plumbing only: the registry factory takes no port option
+	// (production's default agentd.AgentPort is correct there); the
+	// fake listens on a random port.
+	base, ok := a.(*Adapter)
+	require.True(t, ok, "the registry must hand out the SHARED dispatching adapter — a store-hardwired wrapper (0.44.36's NewAdapterV1) is exactly the wrap-the-dispatch-away regression this row exists to catch")
+	base.port = port
+
+	ctx := context.Background()
+	srv.requests = nil
+	msgs, err := a.GetHistory(ctx, "u-1", "ws-gate", gateSessionID)
+	require.NoError(t, err, "0.44.36 incident shape: history through the registry-built adapter read the wrapper's hardwired V1 store into the 2.x HTML catch-all — every chat 502'd 'failed to fetch history'")
+	require.NotEmpty(t, msgs)
+	requireV2Route(t, srv, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
+
+	srv.requests = nil
+	page, err := a.GetHistoryPage(ctx, "u-1", "ws-gate", gateSessionID, 50)
+	require.NoError(t, err, "the session-load hot path must read the 2.x message store")
+	require.NotEmpty(t, page)
+	requireV2Route(t, srv, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
+
+	srv.requests = nil
+	n, err := a.CountMessages(ctx, "u-1", "ws-gate", gateSessionID)
+	require.NoError(t, err, "the count walk must page the 2.x store at the legal limit (0.44.36: limit=500 400'd every page)")
+	require.Equal(t, 2, n)
+	requireV2Route(t, srv, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
+	// The limit pin itself: the walk's first page rides the route's
+	// 200 hard max — the clamped shape, never the V1-era 500 (the
+	// fake validates limit ≤ 200 like the pinned binary).
+	require.Contains(t, srv.requests, "GET /api/session/"+gateSessionID+"/message?limit=200")
+
+	srv.requests = nil
+	delivered, _, err := a.VerifyDelivery(ctx, "u-1", "ws-gate", gateSessionID, "hello", time.UnixMilli(0))
+	require.NoError(t, err, "the delivery oracle must read the 2.x message store")
+	require.True(t, delivered, "the anchor user message 'hello' must verify as delivered through the registry-built adapter")
+	requireV2Route(t, srv, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
 }
 
 // quotedURLRe matches any quoted http(s):// string literal. The path

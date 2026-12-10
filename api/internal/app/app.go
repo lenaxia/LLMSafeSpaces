@@ -240,10 +240,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// S5 harness-selection plumbing: the Adapter is constructed
 	// PER-WORKSPACE from the CRD via the registry — the HarnessRouter
 	// resolves spec.harness on each call and dispatches to the
-	// harness's factory-built adapter. The default (opencode) leg is
-	// what app.go hard-constructed pre-S5 (NewAdapter → NewAdapterV1,
-	// #1314's V1 delivery split); parity is structural (the factory
-	// builds the same two calls) and the router is a pure delegator.
+	// harness's factory-built adapter. The opencode factory returns
+	// the SHARED dispatching adapter (#2276: the pre-incident wrap in
+	// NewAdapterV1 hardwired the V1 store and 502'd every 2.x pod's
+	// history) — one construction per harness type, generation
+	// resolved per pod at each resolve; the router is a pure
+	// delegator.
 	harnessRouter, err := agent.NewHarnessRouter(agent.HarnessRouterConfig{
 		Default: agent.AgentTypeOpenCode,
 		Lookup:  resolverHost.GetWorkspaceHarness,

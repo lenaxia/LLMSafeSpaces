@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -403,6 +404,17 @@ func (c *Client) sessionListRawV2(ctx context.Context) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 }
 
+// v2MessagePageLimitMax is the 2.x message route's hard limit ceiling:
+// 2.4.5 validates `limit` ≤ 200 and answers a typed 400
+// (InvalidRequestError "Expected a value less than or equal to 200")
+// above it — the 0.44.36 count-walk evidence (limit=500 → 400 on
+// every page). The seam owns wire legality: callers carry V1-era page
+// sizes (500) or caller-supplied limits (the MCP session_read tool),
+// and the seam degrades them to the legal maximum rather than letting
+// a route-validation 400 fail the call. Never raised without a live
+// probe of the pinned binary.
+const v2MessagePageLimitMax = 200
+
 // sessionMessagesRawV2: GET /api/session/{id}/message?limit&cursor →
 // the raw body (the 2.x typed-union {data, cursor} envelope) plus the
 // next cursor from the BODY (V1's X-Next-Cursor header is gone).
@@ -410,13 +422,21 @@ func (c *Client) sessionMessagesRawV2(ctx context.Context, sessionID string, lim
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, "", err
 	}
+	if limit > v2MessagePageLimitMax {
+		limit = v2MessagePageLimitMax
+	}
 	url := c.baseURL + "/api/session/" + sessionID + "/message"
 	params := make([]string, 0, 2)
 	if limit > 0 {
 		params = append(params, fmt.Sprintf("limit=%d", limit))
 	}
 	if cursor != "" {
-		params = append(params, "cursor="+cursor)
+		// The cursor is OPAQUE (the pinned binary's OpenAPI marks it a
+		// bare string — no charset guarantee): a token carrying +, &,
+		// %, or # must survive the round-trip verbatim or the walk
+		// follows a corrupted cursor (the V1 verify seam's own rule —
+		// never emit an unvalidated token raw into a query).
+		params = append(params, "cursor="+neturl.QueryEscape(cursor))
 	}
 	if len(params) > 0 {
 		url += "?" + strings.Join(params, "&")

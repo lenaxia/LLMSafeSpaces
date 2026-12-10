@@ -19,6 +19,7 @@ package opencode
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -139,11 +140,8 @@ func userTextMatches(m ocMessage, text string) bool {
 	return false
 }
 
-// verifyDeliveryV2 is the V2-store branch of VerifyDelivery (design
-// 0052). The endpoint returns the full list (no paging on 1.18.15), so
-// a single fetch is either definitive (match → delivered; list fully
-// below the window start → absent) or inconclusive on transport error
-// only — there is no partial-coverage window like the paged V1 scan.
+// verifyDeliveryV2StoreResolved is the explicit-V2-adapter entry
+// (AdapterV2's path): resolve, then the paged 2.x store walk.
 func (a *Adapter) verifyDeliveryV2StoreResolved(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (bool, bool, error) {
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
@@ -152,23 +150,45 @@ func (a *Adapter) verifyDeliveryV2StoreResolved(ctx context.Context, userID, wor
 	return a.verifyDeliveryV2Store(ctx, a.withVerifyClient(c), sessionID, text, since)
 }
 
+// verifyDeliveryV2Store is the V2-store branch of VerifyDelivery.
+// The 2.x message route is CURSORED (limit ≤ 200 + body cursor), so
+// the walk pages newest→older until a page's oldest row predates the
+// send window (absence proven), the store is exhausted (absence
+// proven), or the page budget runs out (inconclusive — never a
+// guess). Same semantics as the V1 walk below; same 20k-message
+// coverage (100 pages × 200 — the V1 walk's 40 × 500).
 func (a *Adapter) verifyDeliveryV2Store(ctx context.Context, c *Client, sessionID, text string, since time.Time) (bool, bool, error) {
-	msgs, err := c.MessagesV2(ctx, sessionID)
-	if err != nil {
-		return false, false, err
-	}
+	const pageSize = v2MessagePageLimitMax
+	const pageBudget = 100
 	floor := since.Add(-verifyClockSkew).UnixMilli()
-	for _, m := range msgs {
-		if m.Time.Created < floor {
-			// Newest-first ordering: everything past this point predates
-			// the send window — absence is proven.
-			return false, true, nil
+	cursor := ""
+	for page := 0; page < pageBudget; page++ {
+		raw, next, err := c.sessionMessagesRawV2(ctx, sessionID, pageSize, cursor)
+		if err != nil {
+			return false, false, err
 		}
-		if m.Type == "user" && m.Text == text {
-			return true, true, nil
+		var pageBody struct {
+			Data []V2Message `json:"data"`
 		}
+		if err := json.Unmarshal(raw, &pageBody); err != nil {
+			return false, false, fmt.Errorf("GET /api/session/%s/message (2.x verify): decode page: %w", sessionID, err)
+		}
+		if len(pageBody.Data) == 0 {
+			return false, true, nil // store exhausted — absence is proven
+		}
+		oldest := pageBody.Data[len(pageBody.Data)-1].Time.Created
+		for _, m := range pageBody.Data {
+			if m.Type == "user" && m.Text == text && m.Time.Created >= floor {
+				return true, true, nil
+			}
+		}
+		if oldest < floor {
+			return false, true, nil // scan passed the window start — absence is proven
+		}
+		if next == "" {
+			return false, true, nil // store exhausted — absence is proven
+		}
+		cursor = next
 	}
-	// List exhausted without crossing the floor: the window's messages
-	// are all present and none matched — absence is proven.
-	return false, true, nil
+	return false, false, nil // page budget exhausted — coverage incomplete
 }

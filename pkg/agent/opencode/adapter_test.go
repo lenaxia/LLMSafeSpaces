@@ -1496,6 +1496,14 @@ func TestGetHistory_V2StoreBranch(t *testing.T) {
 		assert.True(t, strings.HasPrefix(r.URL.Path, "/api/session/"), "V2 branch must read the V2 endpoint, got %s", r.URL.Path)
 		served = true
 		w.Header().Set("Content-Type", "application/json")
+		// Live-probed cursor semantics: the store ALWAYS emits a
+		// non-null next cursor at the page boundary — following it
+		// yields the EMPTY page (0 rows, null cursor), which is the
+		// observable end of the store.
+		if r.URL.Query().Get("cursor") != "" {
+			_, _ = w.Write([]byte(`{"data":[],"cursor":{"next":null}}`))
+			return
+		}
 		_, _ = w.Write(fixture)
 	}))
 	t.Cleanup(srv.Close)

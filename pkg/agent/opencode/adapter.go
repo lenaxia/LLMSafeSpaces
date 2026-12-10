@@ -793,21 +793,71 @@ func (a *Adapter) getHistoryV2Store(ctx context.Context, userID, workspaceID, se
 }
 
 // historyFromV2Store is the V2 store read on an already-resolved
-// client. The
-// endpoint returns the full list (newest-first, no paging on 1.18.15);
-// the limit is applied client-side by slicing the newest N, preserving
-// the V1 contract's "newest limit, oldest-first within the page"
-// semantics. The full fetch is acceptable: sessions are per-workspace
-// and bounded, and the fetch streams with a 64MB cap like the V1 path.
+// client. The 2.x endpoint is CURSORED ({data, cursor.next}, newest
+// first — live-probed: the route ALWAYS emits a cursor at a page
+// boundary; the EMPTY page is the observable end), so the walk pages
+// at the route's hard limit until the store exhausts; the limit is
+// then applied client-side by slicing the newest N, preserving the V1
+// contract's "newest limit, oldest-first within the page" semantics.
+// The paged read's per-page bodies stream-decode under the same 64MB
+// per-page bound the V1 path's whole-body read carried.
+// v2HistoryPageCeiling bounds the paged full-history read: 250 pages
+// × 200 = 50k messages — far beyond any real session (the V1 route
+// returned the whole list in one body; the 2.x route pages). A walk
+// that exhausts the ceiling with a continuation cursor in hand FAILS
+// LOUDLY — a silently truncated history page is the "can't get
+// history" class wearing a different hat.
+const v2HistoryPageCeiling = 250
+
 func (a *Adapter) historyFromV2Store(ctx context.Context, c *Client, workspaceID, sessionID string, limit int) ([]session.Message, error) {
-	raw, err := c.MessagesV2(ctx, sessionID)
-	if err != nil {
-		return nil, err
+	// Paged walk, newest-first (0.44.36's one-shot MessagesV2 read
+	// only ever saw the route's first page — a big session's history
+	// silently truncated). Pages ride the seam's legal limit; the
+	// cursor in the body is the only exhaustion signal.
+	rawMsgs := make([]V2Message, 0, 64)
+	cursor := ""
+	complete := false
+	for page := 0; page < v2HistoryPageCeiling; page++ {
+		raw, next, err := c.sessionMessagesRawV2(ctx, sessionID, v2MessagePageLimitMax, cursor)
+		if err != nil {
+			return nil, err
+		}
+		var pageBody struct {
+			Data []V2Message `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &pageBody); err != nil {
+			return nil, fmt.Errorf("GET /api/session/%s/message (2.x history): decode page: %w", sessionID, err)
+		}
+		rawMsgs = append(rawMsgs, pageBody.Data...)
+		// Live-probed termination semantics (2.4.5, ses_da344197):
+		// the route ALWAYS emits a non-null cursor at the page
+		// boundary — even when the page covered the whole store. The
+		// observable end is the EMPTY page (0 rows; its cursor is
+		// null). An empty page therefore terminates the walk whatever
+		// its cursor says.
+		if len(pageBody.Data) == 0 {
+			complete = true
+			break
+		}
+		if next == "" {
+			complete = true
+			break
+		}
+		// The page contract: GetHistoryPage(limit) needs the newest
+		// `limit` messages — once enough are in hand, older pages
+		// cannot change the answer.
+		if limit > 0 && len(rawMsgs) >= limit {
+			break
+		}
+		cursor = next
 	}
-	// raw is newest-first; reverse into chronological order.
-	msgs := make([]session.Message, 0, len(raw))
-	for i := len(raw) - 1; i >= 0; i-- {
-		msgs = append(msgs, translateV2Message(raw[i]))
+	if !complete && (limit <= 0 || len(rawMsgs) < limit) {
+		return nil, fmt.Errorf("session %s: 2.x history walk exceeded the %d-page ceiling with a continuation cursor in hand — refusing to serve a silently truncated transcript", sessionID, v2HistoryPageCeiling)
+	}
+	// rawMsgs is newest-first; reverse into chronological order.
+	msgs := make([]session.Message, 0, len(rawMsgs))
+	for i := len(rawMsgs) - 1; i >= 0; i-- {
+		msgs = append(msgs, translateV2Message(rawMsgs[i]))
 	}
 	if limit > 0 && len(msgs) > limit {
 		msgs = msgs[len(msgs)-limit:]
