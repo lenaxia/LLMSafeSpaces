@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.38] - 2026-12-10
+
+### Fixed — #2276 the 0.44.36 history incident: the registry factory's AdapterV1 wrap + the 2.x page-size/cursor seam
+
+- **The incident**: since the v0.44.36 roll, every opencode 2.4.5 pod cannot load chat history — `GET /api/v1/workspaces/{id}/sessions/{slug}/message → 502 "failed to fetch history"` (the V1 parser choking on the 2.x SPA HTML catch-all), plus the session-index count walk 400'ing on every page. NOT opencode 2.4.5: the DB migration is intact and its API serves history fine (live-verified on the reporting pod).
+- **Root cause 1 — the dispatch the port built was dead code in production**: the 2.4.5 port put the generation dispatch (resolve → `/api/info` probe → `isV2Server`) on the shared `*Adapter`, and the pin gate proved it green — but `register.go`'s factory (the one construction the HarnessRouter serves for EVERY opencode workspace) wrapped the base in `NewAdapterV1`, whose GetHistory/GetHistoryPage/VerifyDelivery overrides hardwire the V1 store. The gate never constructed through the registry chain. Chat create/list/send worked (not overridden) — the asymmetry that made this look different from the #2255 405 incident. The factory now returns the shared dispatching adapter (per-resolve generation for the mixed fleet; the V1 arm is byte-identical so 1.18.35 pins are unchanged). Third appearance of the arms-exist-but-production-routes-around-them class (#2238, #2255, #2276).
+- **Root cause 2 — illegal page sizes**: the seam passed V1-era 500-row pages (and MCP caller-supplied limits) to a route that validates `limit ≤ 200`. The seam owns wire legality now: `v2MessagePageLimitMax` clamped; the count walk pages 100 × 200 = the V1 walk's 20k ceiling (#1481 truncation contract preserved).
+- **Root cause 3 — the store is cursored and the port read one page**: live-probed: the route ALWAYS emits a non-null cursor at a page boundary; the EMPTY page is the observable end. The ported history/verify reads were one-shot calls: big sessions silently truncated to the first page; the #987 delivery oracle could falsely prove absence → duplicate re-sends. Both now walk the (QueryEscaped) cursor to the empty page, bounded, refusing to serve silently truncated transcripts.
+- **The gate class fix**: `TestPinGateRegistryConstructionSpeaksThePinnedGeneration` — the production chain (`RegisterAdapter` → `agent.NewAdapterForType`) driving the incident verbs; born-red on the 0.44.36 tree. The fake 2x server validates `limit ≤ 200` like the pinned binary.
+- **Pins**: the cursor round-trip (a `+`/`&`/`%`-bearing opaque cursor reaches the handler verbatim), the three ceiling verdicts (the loud truncation refusal, the #1481 floor, the inconclusive delivery oracle — the V1 arms' twins), the paged history/count/verify walks, and the clamp.
+- **Folded from review round 0** (2 gating + 2 advisory): QueryEscape at the seam, the three ceiling pins, the stale pre-paging history header and app.go's factory-parity comment rewritten.
+
 ## [0.44.37] - 2026-12-10
 
 ### Fixed — fleet lifecycle + upload parity + armed-restart deadline
