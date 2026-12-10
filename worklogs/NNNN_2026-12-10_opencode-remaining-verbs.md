@@ -91,6 +91,6 @@ Full command output in the evidence gist.
 
 ## Evidence
 
-- Evidence gist (unlisted): https://paste.thekao.cloud/mike/e6013b1b29844ce38aaf1ab53a95ab86
-- §1 born-red on the pre-change tree (15 arms, the exact incident shapes); §2 the full-surface gate green at HEAD (25 arms + coverage + structural); §3 the wire pins per verb; §4 the full suites (§4b the pre-existing-failure diffs, both trees); §5 the coverage-guard mutation drill; §6 lint.
+- Evidence gist (unlisted): https://paste.thekao.cloud/mike/1db67828f2e445d39ac3240bb232f7e0
+- §1 born-red on the pre-change tree (15 arms, the exact incident shapes); §2 the full-surface gate green at HEAD (25 arms + coverage + structural); §3 the wire pins per verb; §4 the full suites + the lint/vet/gofmt/golangci runs (§4b the pre-existing-failure diffs, both trees); §5 the coverage-guard mutation drill.
 - Branch `port/remaining-verbs` (74f8f2729) from `origin/main` (a6c0ca324), pushed to origin.
