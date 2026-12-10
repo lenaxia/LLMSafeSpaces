@@ -541,6 +541,17 @@ func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID stri
 	return c.Abort(ctx, sessionID)
 }
 
+// Release is the auto-archive's pod-side leg (#2265 M1, design 0076
+// §3.5) — and for the opencode class there is NOTHING TO STOP: one
+// multi-session HTTP server per workspace, sessions are records, and
+// the platform archive marker already removes the session from every
+// active surface (listings, claims, directive routes — the #1627
+// contract). No-op success by contract (never a failed archive over
+// a verb that has no work).
+func (a *Adapter) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return nil
+}
+
 // GetHistory returns the full message list, dispatched by the pod's
 // opencode generation: the V1 store on 1.x pods (the rollback state's
 // wire, unchanged), the V2 store on 2.x pods. AdapterV1/AdapterV2

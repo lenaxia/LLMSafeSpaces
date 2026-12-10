@@ -445,6 +445,7 @@ func (p *parityPiTransport) OpenSessionFile(_ context.Context, _, _, _ string) (
 	return nil, agent.ErrSessionNotFound
 }
 func (p *parityPiTransport) RemoveSessionFile(_ context.Context, _, _, _ string) error { return nil }
+func (p *parityPiTransport) Release(_ context.Context, _, _, _ string) error           { return nil }
 
 func (p *parityPiTransport) Call(_ context.Context, cmd map[string]any) (json.RawMessage, error) {
 	p.mu.Lock()

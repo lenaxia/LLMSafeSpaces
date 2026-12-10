@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
@@ -76,16 +77,22 @@ func (s *BoardSuite) TestKill_ConcurrentClaimsSingleWinner() {
 // project return empty rather than block).
 func (s *BoardSuite) TestKill_WorkerSlotsCapRace() {
 	ws := s.seedWorkspace()
-	p := s.seedProject(ws, 2) // 2 slots
+	p := s.seedProject(ws, 2) // 2 slots — now a PREFERENCE, never a wall (#2265 M2)
 	e := s.seedEpic(p, board.EpicActive)
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 12; i++ {
 		s.seedTask(e, fmt.Sprintf("t%d", i), nil, false)
 	}
-	// Fill both slots first (the pin's "full project" precondition).
+	// Fill the project's preference first (the under-slots tier sorts
+	// first — the project's configured 2 grant before any sibling's 3rd).
 	c1 := s.claimOrFail(ws)
 	c2 := s.claimOrFail(ws)
 	s.Equal(2, s.inProgressCount(p.ID))
 
+	// 6 racers: the project is OVER its worker_slots preference, but the
+	// WORKSPACE fleet (8) has room — all 6 grant (2 held + 6 = 8 = the
+	// cap; #2265: the per-project wall is gone, the workspace cap is the
+	// limit). SKIP LOCKED + the count predicate keep the race safe: no
+	// double-grant, no error, exactly 6 grants.
 	const racers = 6
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -104,9 +111,25 @@ func (s *BoardSuite) TestKill_WorkerSlotsCapRace() {
 	}
 	wg.Wait()
 
-	s.Equal(0, grants, "the surplus claimers on a full project get empty")
-	s.Equal(2, s.inProgressCount(p.ID), "in-flight never exceeds worker_slots")
-	s.Equal(2, s.spawner.count(), "no third spawn while both slots are held")
+	// The racers' individual grant counts are timing-dependent (SKIP
+	// LOCKED serializes claimers; the 2-round rollover bound can leave a
+	// racer empty-handed without an error) — the KILL invariant is the
+	// CAP: whatever raced, the workspace fleet never exceeded 8 and no
+	// claimer ever errored or double-granted (spawns == in-flight).
+	n := s.inProgressCount(p.ID)
+	s.LessOrEqual(n, 8, "the workspace fleet cap held through the race")
+	s.Equal(n, s.spawner.count(), "one spawn per granted claim, none past the cap")
+
+	// Sequential drain to the cap: the fleet converges to EXACTLY 8
+	// (every grant raced away is re-served on the next round — the
+	// rollover machinery, unchanged), then the 9th claim quietly
+	// no-grants (the #1747 quiet-gate class: never an error; the row
+	// stays ready; the sweep re-drives when a slot frees).
+	for s.inProgressCount(p.ID) < 8 {
+		s.claimOrFail(ws)
+	}
+	s.Equal(8, s.spawner.count())
+	s.expectNoCandidate(ws)
 	_ = c1
 	_ = c2
 }
@@ -478,4 +501,107 @@ func (s *BoardSuite) TestKill_WorkerDiedMidLeaseTaskReclaims() {
 	var ge *board.GuardError
 	s.Require().ErrorAs(err, &ge)
 	s.Equal(board.GuardClaimToken, ge.Code, "a stale worker fails the guard before authz")
+}
+
+// KILL-TEST (the r0 review's finding #3 — the workspace cap's
+// cross-project race): the fleet predicate counts claimed rows across
+// EVERY project targeting the workspace, but the project row lock only
+// serializes the ONE project being arbitrated — two concurrent claimers
+// locking different projects both read pre-mint counts and both grant
+// (a transient overshoot; the old per-project predicate was race-exact
+// only because its lock scope equaled its count scope). The
+// workspaceFleetLock (a workspace-scoped pg_advisory_xact_lock, first
+// statement of both mint transactions) makes the count-then-mint
+// window atomic per workspace.
+//
+// The window is FORCED, not hoped for: the claim.pre_mint failpoint
+// parks every claimer that has already read the count (and holds its
+// project's row lock) but not yet minted — the second arrival's
+// release sends two claimers on DIFFERENT projects into the mint
+// together, the exact overlap. Without the advisory lock both counted
+// 7 pre-mint and both grant (9 total); with it the second claimer
+// never reaches the count (it blocks on the lock) and the first
+// claims alone — the cap binds EXACTLY, whatever the project count.
+func (s *BoardSuite) TestKill_WorkspaceCapCrossProjectRace() {
+	ws := s.seedWorkspace()
+	p1 := s.seedProject(ws, 2)
+	e1 := s.seedEpic(p1, board.EpicActive)
+	for i := 0; i < 6; i++ {
+		s.seedTask(e1, fmt.Sprintf("race-a%d", i), nil, false)
+	}
+	p2 := s.seedProject(ws, 2)
+	e2 := s.seedEpic(p2, board.EpicActive)
+	for i := 0; i < 6; i++ {
+		s.seedTask(e2, fmt.Sprintf("race-b%d", i), nil, false)
+	}
+
+	// Fill the fleet to cap−1 (7) across BOTH projects — the DRR
+	// alternates; the mix is irrelevant, the count is workspace-wide.
+	for i := 0; i < 7; i++ {
+		s.claimOrFail(ws)
+	}
+	s.Equal(7, s.fleetCount(ws), "pre-fill: the workspace fleet at cap−1 (claimed rows across both projects)")
+
+	// The forced-overlap barrier: parked claimers wait for the second
+	// arrival (then both mint together) or the bounded timeout (the
+	// armed arm — the advisory lock holds the second claimer OUT of the
+	// window, so the first times out and proceeds alone).
+	releases := make(chan struct{})
+	var arrivals int32
+	s.fps.armAtFn("claim.pre_mint", func() error {
+		if atomic.AddInt32(&arrivals, 1) == 2 {
+			close(releases) // two claimers hold pre-mint counts: the window is open
+		}
+		select {
+		case <-releases:
+		case <-time.After(5 * time.Second):
+		}
+		return nil
+	})
+
+	// Racers arbiter DIFFERENT projects' rows concurrently (SKIP LOCKED
+	// spreads them across p1/p2 — without the advisory lock each locks
+	// its own row, each counts 7 pre-mint, each grants → 9).
+	const racers = 8
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	grants, empties := 0, 0
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := s.svc.ClaimNext(context.Background(), "racer", ws)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil && c != nil && c.Task != nil && !c.Escalated:
+				grants++
+			case err == nil, errors.Is(err, board.ErrNoCandidate):
+				empties++ // the quiet no-grant contract (capped or raced away)
+			default:
+				s.T().Errorf("unexpected claim error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	s.Require().GreaterOrEqual(s.fps.hitsFor("claim.pre_mint"), 1,
+		"the race window actually engaged (a claimer parked between count and mint) — the pin must force the overlap, not hope for it")
+	s.Equal(1, grants, "exactly one grant: the fleet was at cap−1 and the arbitration is atomic per workspace (the advisory lock closed the cross-project count-then-mint window)")
+	s.Equal(racers-1, empties, "everyone else gets a clean empty — never an error")
+	s.Equal(8, s.fleetCount(ws), "the workspace fleet is EXACTLY at the cap through the race — no transient overshoot")
+	s.Equal(8, s.spawner.count(), "one spawn per granted claim, none past the cap")
+}
+
+// fleetCount is the workspace FLEET predicate's own count (claimed rows
+// in_progress ∪ in_review carrying a token across every project
+// targeting the workspace) — the number WorkerCap bounds.
+func (s *BoardSuite) fleetCount(workspaceID string) int {
+	var n int
+	s.Require().NoError(s.pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM tasks t JOIN projects p ON p.id = t.project_id
+		WHERE p.target_workspace_id = $1::uuid
+		  AND t.stage IN ('in_progress','in_review')
+		  AND t.claim_token IS NOT NULL`, workspaceID).Scan(&n))
+	return n
 }

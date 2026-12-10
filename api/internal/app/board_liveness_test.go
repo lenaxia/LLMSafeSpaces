@@ -128,7 +128,8 @@ func (f *recordingV1Sender) Send(_ context.Context, userID, workspaceID, session
 	return &session.Message{}, nil
 }
 
-func (f *recordingV1Sender) Abort(context.Context, string, string, string) error { return nil }
+func (f *recordingV1Sender) Abort(context.Context, string, string, string) error   { return nil }
+func (f *recordingV1Sender) Release(context.Context, string, string, string) error { return nil }
 
 func (f *recordingV1Sender) count() int {
 	f.mu.Lock()

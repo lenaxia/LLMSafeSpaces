@@ -95,6 +95,18 @@ type Adapter interface {
 	// next wake (design 0049 §3 — loss of revoke is accepted).
 	Abort(ctx context.Context, userID, workspaceID, sessionID string) error
 
+	// Release stops the session's live harness process WITHOUT deleting
+	// anything (#2265 M1, design 0076 §3.5 — the auto-archive's pod-side
+	// leg: the platform marker is already archived; this verb shrinks the
+	// LIVE fleet). Turn-safety is the graceful ladder's own contract
+	// (stdin EOF first — an in-flight turn completes — then bounded
+	// grace, SIGTERM, SIGKILL); the transcript/history survives untouched
+	// and attach-on-demand re-spawns if the session is ever unarchived.
+	// The opencode class has nothing to stop (one multi-session server,
+	// sessions are records): no-op success. Idempotent: releasing an
+	// unknown/stopped session succeeds.
+	Release(ctx context.Context, userID, workspaceID, sessionID string) error
+
 	// SetSessionModel sets the session's default model. Under agents
 	// whose async-delivery endpoint strips per-prompt model overrides
 	// (opencode V2, verified 2026-08-29), this is the ONLY way a

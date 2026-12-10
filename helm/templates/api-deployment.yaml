@@ -209,6 +209,8 @@ spec:
               value: {{ dig "maxEdgesPerNode" 16 .Values.board | quote }}
             - name: LLMSAFESPACES_BOARD_MAXNODESPEREPIC
               value: {{ dig "maxNodesPerEpic" 64 .Values.board | quote }}
+            - name: LLMSAFESPACES_BOARD_WORKERCAP
+              value: {{ dig "workerCap" 8 .Values.board | quote }}
             - name: LLMSAFESPACES_KUBERNETES_PODNAME
               valueFrom:
                 fieldRef:

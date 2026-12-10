@@ -268,6 +268,10 @@ func (f *failedAdapter) Abort(context.Context, string, string, string) error {
 	return f.err
 }
 
+func (f *failedAdapter) Release(context.Context, string, string, string) error {
+	return f.err
+}
+
 func (f *failedAdapter) SetSessionModel(context.Context, string, string, string, *session.ModelRef) error {
 	return f.err
 }
@@ -374,6 +378,14 @@ func (h *HarnessRouter) SendAsync(ctx context.Context, userID, workspaceID, sess
 
 func (h *HarnessRouter) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
 	return h.adapterFor(ctx, workspaceID).Abort(ctx, userID, workspaceID, sessionID)
+}
+
+// Release routes like Abort (#2265 M1, design 0076 §3.5: "wired exactly
+// like the existing worker-directive seams — no new transport") — the
+// harness's own release semantics apply (pi: stop the child, keep the
+// transcript; opencode: no-op).
+func (h *HarnessRouter) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return h.adapterFor(ctx, workspaceID).Release(ctx, userID, workspaceID, sessionID)
 }
 
 func (h *HarnessRouter) SetSessionModel(ctx context.Context, userID, workspaceID, sessionID string, m *session.ModelRef) error {

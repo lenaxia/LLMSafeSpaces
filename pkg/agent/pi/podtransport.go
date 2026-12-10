@@ -272,6 +272,19 @@ func (t *PodTransport) RemoveSessionFile(ctx context.Context, userID, workspaceI
 	return tgt.call(ctx, t.client, http.MethodDelete, "/v1/pi/sessions/"+sessionID, nil, nil)
 }
 
+// Release stops the session's live child and keeps the persisted file
+// (#2265 M1, design 0076 §3.5): POST /v1/pi/sessions/{id}/release on the
+// pi bridge — the DELETE-shaped-but-PERSISTING sibling of
+// RemoveSessionFile (nothing unlinks; the bridge's policy.Release runs
+// the graceful stop ladder). Idempotent bridge-side.
+func (t *PodTransport) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	tgt, err := t.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return err
+	}
+	return tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/release", nil, nil)
+}
+
 // --- SessionClient ---------------------------------------------------------
 
 // bridgeSessionClient is the bridge RPC client over one resolved

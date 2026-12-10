@@ -119,7 +119,8 @@ func (a *sessionContractAdapter) GetHistoryPage(_ context.Context, _, _, _ strin
 	return contractMessages(), nil
 }
 
-func (a *sessionContractAdapter) Abort(_ context.Context, _, _, _ string) error { return nil }
+func (a *sessionContractAdapter) Abort(_ context.Context, _, _, _ string) error   { return nil }
+func (a *sessionContractAdapter) Release(_ context.Context, _, _, _ string) error { return nil }
 
 func (a *sessionContractAdapter) DeleteSession(_ context.Context, _, _, _ string) error { return nil }
 

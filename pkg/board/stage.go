@@ -223,7 +223,12 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			if err == nil {
 				var token string
 				token, err = s.personaClaimMintTx(ctx, tx, taskID, StageInReview, entryPersona.Label())
-				if err == nil {
+				// #2265 M3: token "" (nil error) is the memory guard's
+				// deferred mint — the row sits in_review UNCLAIMED (today's
+				// no-persona shape, byte-identical); the reconciler's
+				// unclaimed-in_review re-claim pass mints when admission
+				// clears. No event, no spawn nudge.
+				if err == nil && token != "" {
 					var evt Event
 					evt, err = personaClaimEventTx(ctx, tx, cur.ProjectID, taskID, StageInReview, entryPersona, "engine", cur.Attempts)
 					if err == nil {
@@ -246,6 +251,11 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
 			`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
 		if err == nil {
+			// M1 (#2265): the terminal write ends this claim — the row's
+			// session identities become archive candidates (census at
+			// fire time keeps a multi-story session alive until its LAST
+			// story closes).
+			s.collectArchiveCandidates(&postNudge, cur, ArchiveReasonDone)
 			err = s.doneCascade(ctx, tx, cur, evidenceURL, &postNudge)
 		}
 
@@ -290,10 +300,21 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// implementer_session (captured at the forward exit, preserved
 		// through the review lifecycle). A paused row still refuses the
 		// MINT (#1747: no re-entry while paused).
+		//
+		// #2265 M1 (§3.6): the bounce ends the REVIEWER's claim — its
+		// session (the row's assignee at bounce time, when distinct from
+		// the implementer the mint just re-stamped) is an archive
+		// candidate; the implementer's fresh bounce claim keeps the
+		// implementer census-alive (and in the legacy no-persona shape —
+		// assignee IS the implementer — the distinction collapses and
+		// the census simply answers "live": nothing archives).
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
 		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, bounceImplementer(cur), actor)
+		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != bounceImplementer(cur) {
+			s.collectArchiveCandidate(&postNudge, cur.ID, cur.ShortID, cur.ProjectID, cur.AssigneeSession, cur.Attempts, ArchiveReasonBounce)
+		}
 
 	case from == StageInReview && toStage == StageDone:
 		if err := s.doneGuard(cur, evidenceURL); err != nil {
@@ -302,6 +323,10 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		resulting, err = s.updateStageTx(ctx, tx, taskID, from, toStage,
 			`claim_token=NULL, lease_expires_at=NULL, claim_incremented_attempts=false, claim_persona=NULL`+reset_overlay, evidenceURL, actor)
 		if err == nil {
+			// M1: the review ENDED and the work ended — both sessions
+			// (the reviewer's assignee stamp + the captured implementer)
+			// are candidates (§3.2's in_review→done row).
+			s.collectArchiveCandidates(&postNudge, cur, ArchiveReasonDone)
 			err = s.doneCascade(ctx, tx, cur, evidenceURL, &postNudge)
 		}
 
@@ -337,7 +362,17 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if toStage == StageInProgress && cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the re-claim exit refuses until resume (backlog remains open)"}
 		}
+		// #2265 M3: the re-claim exit is a mint site — a workspace below
+		// the spawn-admission floor defers it to the BACKLOG branch (the
+		// honest degrade: the flag still clears and the row parks
+		// ready; the drive mints a fresh claim when admission clears —
+		// never a re-claim minted into exhaustion, and the deferral is
+		// logged, never silent).
+		reclaimDeferred := false
 		if toStage == StageInProgress && cur.AssigneeSession != "" {
+			reclaimDeferred = s.admissionDeferredForProject(ctx, tx, cur.ProjectID, cur.ID)
+		}
+		if toStage == StageInProgress && cur.AssigneeSession != "" && !reclaimDeferred {
 			resulting, reclaimed, postNudge, err = s.exitPendingReclaim(ctx, tx, actor, cur)
 		} else {
 			// §7: a wrap-up row un-parked to backlog ABORTS the wrap-up
@@ -362,6 +397,13 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// attempt's failure; rearm is the exit. Token+identity cleared.
 		// Typed wait clears with the terminal (migration 000060: no
 		// waiting badge on a failed row).
+		//
+		// #2265 M1: terminal for the attempt EPISODE — the candidates
+		// are captured from the PRE-UPDATE row (the arm's UPDATE clears
+		// the identity columns; the row lock read survives it) so the
+		// worker's session (and a captured implementer) drains on rearm's
+		// fresh episode.
+		s.collectArchiveCandidates(&postNudge, cur, ArchiveReasonFailed)
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='failed', stage_entered_at=now(), pending_input=false, pending_origin=NULL,
 				wait_on=NULL, wait_reason=NULL,
@@ -415,6 +457,13 @@ type nudge struct {
 	events        []Event
 	pokeProjects  []string
 	deposed       []deposedWorker // S8: claimants deposed by in-transaction writes (the done-settle's anchored reviews) — aborted post-commit
+	// archives is the M1 arm (#2265, design 0076 §3.1): sessions to
+	// archive AFTER the terminal commit — candidates captured at the
+	// write from the pre-update row, census-guarded at fire time. The
+	// archive rides THIS carrier because it is exactly the r1-C5 class
+	// of side effect: it must observe the durable terminal state,
+	// never a rolled-back one.
+	archives []sessionArchive
 }
 
 func (n nudge) fire(ctx context.Context, s *Service) {
@@ -427,6 +476,12 @@ func (n nudge) fire(ctx context.Context, s *Service) {
 	// S8: the settle's deposed reviewers first (post-commit — the
 	// claims are durably ended), then the spawn arms.
 	s.abortDeposedWorkers(ctx, n.deposed)
+	// M1 (#2265): the terminal archive batch — AFTER the settle's own
+	// deliveries (a session being aborted must not also be mid-
+	// delivery), BEFORE the spawn arms (§3.3's ordering). Census-guarded
+	// at fire time; best-effort at every layer; the RC6 sweep converges
+	// whatever this pass misses.
+	s.archiveSessions(ctx, n.archives)
 	if n.redispatch != "" {
 		s.redispatchBounce(ctx, n.taskID, n.token, n.redispatch)
 		return

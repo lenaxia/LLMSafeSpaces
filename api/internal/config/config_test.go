@@ -661,6 +661,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		GlobalClaimCap            int  `mapstructure:"globalClaimCap"`
 		MaxEdgesPerNode           int  `mapstructure:"maxEdgesPerNode"`
 		MaxNodesPerEpic           int  `mapstructure:"maxNodesPerEpic"`
+		WorkerCap                 int  `mapstructure:"workerCap"`
 		WorkerSessionCap          int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs    int  `mapstructure:"workerSessionGraceSeconds"`
 		LeaseEventbus             struct {
@@ -743,6 +744,7 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 		GlobalClaimCap            int  `mapstructure:"globalClaimCap"`
 		MaxEdgesPerNode           int  `mapstructure:"maxEdgesPerNode"`
 		MaxNodesPerEpic           int  `mapstructure:"maxNodesPerEpic"`
+		WorkerCap                 int  `mapstructure:"workerCap"`
 		WorkerSessionCap          int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs    int  `mapstructure:"workerSessionGraceSeconds"`
 		LeaseEventbus             struct {

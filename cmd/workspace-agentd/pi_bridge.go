@@ -25,6 +25,7 @@ package main
 //	DELETE /v1/pi/sessions/{id}        RemoveSessionFile (unlink + release)
 //	GET    /v1/pi/sessions/{id}/file   OpenSessionFile (raw JSONL)
 //	POST   /v1/pi/sessions/{id}/rpc    Session Call    (attach + command)
+//	POST   /v1/pi/sessions/{id}/release Release        (stop child, keep file — #2265 M1)
 //	POST   /v1/pi/control/rpc          Control Call    (ephemeral --no-session child)
 //	GET    /v1/pi/sessions/{id}/events Events          (SSE of raw records)
 //	GET    /v1/pi/status               HarnessStatus   (live session→status map, #2174)
@@ -247,6 +248,8 @@ func (b *piBridge) handleSessionRoutes(w http.ResponseWriter, r *http.Request) {
 		b.handleSessionFile(w, r, id)
 	case len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet:
 		b.handleSessionEvents(w, r, id)
+	case len(parts) == 2 && parts[1] == "release" && r.Method == http.MethodPost:
+		b.handleSessionRelease(w, r, id)
 	default:
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 	}
@@ -278,6 +281,21 @@ func (b *piBridge) handleSessionRemove(w http.ResponseWriter, r *http.Request, i
 		writeJSONBridge(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
+}
+
+// handleSessionRelease stops the session's live child and KEEPS the
+// persisted .jsonl (#2265 M1, design 0076 §3.5 — the auto-archive's
+// pod-side leg). Unlike handleSessionRemove (DELETE: unlink + release),
+// NOTHING is deleted: the transcript survives, history stays viewable
+// (the #1627 reversible contract), and attach-on-demand re-spawns the
+// child if the platform ever unarchives the session. The stop itself
+// is the rpc.md graceful ladder (stdin EOF — an in-flight turn
+// completes — then bounded grace, SIGTERM, SIGKILL), owned by the
+// per-session policy's Release. Idempotent: an unknown or already-
+// stopped session succeeds (the desired end state holds).
+func (b *piBridge) handleSessionRelease(w http.ResponseWriter, r *http.Request, id string) {
+	b.sup.policy.Release(id)
 	writeJSONBridge(w, http.StatusOK, map[string]any{"ok": true, "sessionID": id})
 }
 

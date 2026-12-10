@@ -189,6 +189,20 @@ type EngineConfig struct {
 	// GlobalClaimCap bounds concurrently in_progress tasks per instance
 	// (#1747 round 3). Default 64.
 	GlobalClaimCap int
+	// WorkerCap bounds the workspace's live worker FLEET (#2265 M2,
+	// design 0076 §4): concurrently claimed rows (in_progress +
+	// in_review carrying a claim token — reviewers are fleet members)
+	// per TARGET WORKSPACE, enforced at every claim-mint site
+	// (eligibleProjectsSQL, TaskStart's lock, the dispatch drive). The
+	// per-project worker_slots becomes a per-project PREFERENCE tier
+	// (the project-selection ORDER BY), never a wall — the cap is the
+	// real limit, whatever the project count. Never user-facing, never
+	// per-project (the hard resource-cap class, R6); over-cap is never
+	// an error at the claim path (the #1747 quiet-gate discipline: the
+	// row stays ready, the sweep re-drives, reads surface the note).
+	// Default 8; <=0 clamps to the default at use (F4: a misconfigured
+	// zero must not brick the board).
+	WorkerCap int
 	// MaxEdgesPerNode is the DAG blast-radius bound (#1747): edges per
 	// task node, both directions counted. Default 16.
 	MaxEdgesPerNode int
@@ -237,6 +251,7 @@ func DefaultEngineConfig() EngineConfig {
 		SweepInterval:           30 * time.Second,
 		UserClaimCap:            8,
 		GlobalClaimCap:          64,
+		WorkerCap:               8,
 		MaxEdgesPerNode:         16,
 		MaxNodesPerEpic:         64,
 		WrapUpConsecutiveCap:    3,
@@ -311,6 +326,23 @@ func (c EngineConfig) deadClaimGraceOrDefault() time.Duration {
 		return 5 * time.Minute
 	}
 	return c.DeadClaimGrace
+}
+
+// DefaultBoardWorkerCap is the workspace fleet cap's code default
+// (design 0076 §4.4 — the UserClaimCap twin: 8 is the per-owner
+// precedent AND the incident's own configured-and-sustained load).
+const DefaultBoardWorkerCap = 8
+
+// workerCapOrDefault renders the validated workspace fleet cap (#2265
+// M2, F4): a zero or negative cap clamps to the default at use — the
+// DeadClaimGrace posture (a misconfigured zero must not starve the
+// board; a too-low cap throttles visibly, a too-high one degrades to
+// M3 + retention — the layers are independently safe).
+func (c EngineConfig) workerCapOrDefault() int {
+	if c.WorkerCap <= 0 {
+		return DefaultBoardWorkerCap
+	}
+	return c.WorkerCap
 }
 
 // dueMarkObservationLagOrDefault renders the #2128 fresh-due-mark

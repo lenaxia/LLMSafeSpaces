@@ -68,6 +68,12 @@ type boardV1Sender interface {
 	ResolveSessionRef(ctx context.Context, workspaceID, ref string) (string, error)
 	Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error)
 	Abort(ctx context.Context, userID, workspaceID, sessionID string) error
+	// Release is the auto-archive's pod-side stop leg (#2265 M1,
+	// design 0076 §3.5): stop the session's live harness process,
+	// keep everything (the persisted transcript, the history). The
+	// #1959c discipline applies unchanged: a PHRASE-addressed target
+	// resolves to its RAW harness id before the adapter call.
+	Release(ctx context.Context, userID, workspaceID, sessionID string) error
 }
 
 // The ONLY production implementation is boardResolvingSender (asserted
@@ -137,6 +143,13 @@ func (s *boardResolvingSender) Send(ctx context.Context, userID, workspaceID, se
 // Abort interrupts over the adapter's V1 abort route (delegation).
 func (s *boardResolvingSender) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
 	return s.delegate.Abort(ctx, userID, workspaceID, sessionID)
+}
+
+// Release stops the session's live child over the adapter's release
+// route (#2265 M1 — delegation; the marker write is the archiver's
+// own first leg, this is the fleet-shrinking second).
+func (s *boardResolvingSender) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return s.delegate.Release(ctx, userID, workspaceID, sessionID)
 }
 
 // ResolveSessionRef maps a board-comms session ref to the id opencode's

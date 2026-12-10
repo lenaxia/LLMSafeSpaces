@@ -256,6 +256,12 @@ func (t *loopbackTransport) RemoveSessionFile(ctx context.Context, userID, works
 	return t.tgt.call(ctx, t.client, http.MethodDelete, "/v1/pi/sessions/"+sessionID, nil, nil)
 }
 
+// Release routes to the bridge's release endpoint (the pod-side stop
+// leg, #2265 M3 §3.5 — DELETE-shaped-but-PERSISTING: nothing unlinks).
+func (t *loopbackTransport) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return t.tgt.call(ctx, t.client, http.MethodPost, "/v1/pi/sessions/"+sessionID+"/release", nil, nil)
+}
+
 // --- SeamClient: session lifecycle ---------------------------------------
 
 // SessionCreate spawns a pinned child with a platform-minted id and

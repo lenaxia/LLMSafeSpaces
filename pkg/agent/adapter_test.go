@@ -51,7 +51,8 @@ func (f *fakeAdapter) VerifyDelivery(_ context.Context, _, _, _, _ string, _ tim
 	return false, false, nil // inconclusive: test fake without transcript verification
 }
 
-func (f *fakeAdapter) Abort(_ context.Context, _, _, _ string) error { return nil }
+func (f *fakeAdapter) Abort(_ context.Context, _, _, _ string) error   { return nil }
+func (f *fakeAdapter) Release(_ context.Context, _, _, _ string) error { return nil }
 func (f *fakeAdapter) GetHistory(_ context.Context, _, _, _ string) ([]session.Message, error) {
 	return nil, nil
 }

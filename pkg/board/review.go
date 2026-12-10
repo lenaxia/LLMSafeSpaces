@@ -168,6 +168,12 @@ func (s *Service) completeReviewTask(ctx context.Context, tx pgx.Tx, cand, subje
 		out.deposed = append(out.deposed, d)
 		out.events = append(out.events, aevt)
 	}
+	// #2265 M1 (§3.2 done-settle): the settled review row is itself a
+	// →done — its own session identities (the deposed reviewer above;
+	// any captured implementer) ride the caller's nudge as archive
+	// candidates. The settle's UPDATE retains the identity columns
+	// (RC6's scan sees them too — this is the low-latency path).
+	s.collectArchiveCandidates(n, cand, ArchiveReasonSettle)
 	if evt.ID == "" {
 		return nil, nil // replayed deterministic id: inert, nothing to publish
 	}
