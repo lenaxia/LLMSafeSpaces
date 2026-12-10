@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -103,4 +104,37 @@ func cpuRateFromUsage(curUsage int64, now time.Time, limitMicrosPerSec int64) (f
 	}
 	rate := float64(curUsage-last.usage) / 1e6 / elapsed
 	return rate / (float64(limitMicrosPerSec) / 1e6), true
+}
+
+// TestBoardPressure_MemAvailNeverNegative — #2265 M3 r0 review's
+// finding #2: the kernel's charge-then-reclaim window reads
+// memory.current ABOVE memory.max (a transient over-commit, or a
+// lowered limit); the raw limit−current difference is NEGATIVE, and
+// the receiver's PressureSample memory fields are uint64 — one
+// negative emit fails the WHOLE sample push's JSON decode (verified:
+// `json: cannot unmarshal number -536870912 … of type uint64`),
+// dropping the SpawnDefer verdict AND the #1747 pressure latch for up
+// to the sample TTL. The guard would disarm exactly at the limit —
+// the incident's scenario. The pin: the sample NEVER carries a
+// negative memory byte field, and the clamped zero still DEFERS
+// (honest reading of no headroom).
+func TestBoardPressure_MemAvailNeverNegative(t *testing.T) {
+	st := &boardPressureState{}
+	orig := boardMemorySource
+	defer func() { boardMemorySource = orig }()
+	// 4 GiB limit, 5 GiB current: the charge-then-reclaim window.
+	boardMemorySource = func() *agentd.MemoryUsage {
+		return &agentd.MemoryUsage{TotalBytes: 4 << 30, UsedBytes: 5 << 30}
+	}
+
+	sample := sampleBoardPressure(st, boardPressureDefault, 8<<30)
+
+	assert.NotNil(t, sample["mem_avail_bytes"], "the M3 fields ride the sample (memOK=true — the stub's limit is readable)")
+	assert.GreaterOrEqual(t, sample["mem_avail_bytes"].(int64), int64(0),
+		"mem_avail_bytes clamps at zero: a negative emit fails the whole push's decode on the receiver's uint64 fields — the guard must not disarm at the limit")
+	assert.Equal(t, int64(4<<30), sample["mem_limit_bytes"].(int64))
+	assert.Equal(t, int64(644245094), sample["mem_floor_bytes"].(int64),
+		"floor = min(15% × 4 GiB, 8 GiB) = 644245094 (~614 MiB)")
+	assert.True(t, sample["spawn_defer"].(bool),
+		"zero available (the clamped window) is below the floor — the verdict still defers")
 }

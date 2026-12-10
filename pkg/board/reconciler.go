@@ -3196,8 +3196,12 @@ func (s *Service) rc6TerminalArchives(ctx context.Context, cutoff time.Time) (in
 			}
 		}
 		before := len(cands)
-		s.archiveSessions(ctx, cands)
-		n += before // candidates examined (the verb's own census still decides)
+		performed := s.archiveSessions(ctx, cands)
+		n += performed // archives PERFORMED (r0 #4: verb successes, not candidates examined — the census may defer some of `before`)
+		if performed < before {
+			slog.DebugContext(ctx, "board: RC6 pass deferred some terminal candidates (census live-claims or verb failures — the next sweep re-runs them idempotently)",
+				"examined", before, "performed", performed)
+		}
 	}
 	return n, nil
 }

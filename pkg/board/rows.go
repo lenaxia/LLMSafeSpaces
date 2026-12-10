@@ -522,7 +522,7 @@ type SweepResult struct {
 	Resumes            int `json:"resumes"`              // pending-input resolutions (lease re-armed)
 	AskLoopEscalations int `json:"ask_loop_escalations"` // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
 	EpicCompletions    int `json:"epic_completions"`     // RC4 net
-	SessionArchives    int `json:"session_archives"`     // RC6: terminal rows' sessions archived post-commit (#2265 M1)
+	SessionArchives    int `json:"session_archives"`     // RC6: terminal rows' sessions ARCHIVED (verb successes, not candidates examined — the census may defer; #2265 M1)
 }
 
 // DeleteResult is the delete_task/delete_epic outcome (#1747 round 3:

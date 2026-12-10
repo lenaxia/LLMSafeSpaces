@@ -71,7 +71,7 @@ func spawnFloorAbsoluteBytes(log *slog.Logger) int64 {
 			return n
 		}
 		if log != nil {
-			slog.Warn("board: LLMSAFESPACES_AGENTD_SPAWN_FLOOR_BYTES unparseable — using the 8 GiB default",
+			log.Warn("board: LLMSAFESPACES_AGENTD_SPAWN_FLOOR_BYTES unparseable — using the 8 GiB default",
 				"value", v)
 		}
 	}
@@ -157,17 +157,29 @@ func sampleBoardPressure(st *boardPressureState, th boardPressureThresholds, abs
 // (the fleet's true cost — all children + the harness + caches; the
 // agentd's own RSS is blind to the 94 children it supervises). The
 // /proc/meminfo fallback's used figure already nets available out.
+// The difference is CLAMPED at zero (r0 review's finding #2): the
+// kernel's charge-then-reclaim window can read memory.current ABOVE
+// memory.max (a transient over-commit, or a lowered limit) — a
+// negative emit would fail the WHOLE sample push's JSON decode on the
+// receiver's uint64 fields (verified: `json: cannot unmarshal number
+// -536870912 … of type uint64`), dropping the SpawnDefer verdict AND
+// the #1747 pressure latch for up to the sample TTL — the guard
+// disarming exactly at the limit, the incident's scenario. Zero is
+// the honest reading of that window: no headroom either way.
 func boardMemoryAvailable() int64 {
-	m := getMemoryUsage()
+	m := boardMemorySource()
 	if m == nil || m.TotalBytes <= 0 {
 		return 0
 	}
-	return m.TotalBytes - m.UsedBytes
+	if avail := m.TotalBytes - m.UsedBytes; avail > 0 {
+		return avail
+	}
+	return 0
 }
 
 // boardMemoryLimit is the pod cgroup's memory.max.
 func boardMemoryLimit() int64 {
-	m := getMemoryUsage()
+	m := boardMemorySource()
 	if m == nil {
 		return 0
 	}
@@ -211,9 +223,16 @@ func hysteresis(latched bool, v, enter, exit float64) bool {
 	return v >= enter
 }
 
+// boardMemorySource is the cgroup read seam for the pressure
+// reporter's memory legs (sysmetrics.go's package-var pattern): the
+// production wiring is getMemoryUsage; tests substitute the kernel's
+// charge-then-reclaim window (memory.current transiently above
+// memory.max) — the r0 review's negative-avail shape.
+var boardMemorySource = getMemoryUsage
+
 // boardMemoryUtilizationRate is the working-set fraction of the limit.
 func boardMemoryUtilizationRate() (float64, bool) {
-	m := getMemoryUsage()
+	m := boardMemorySource()
 	if m == nil || m.TotalBytes <= 0 {
 		return 0, false
 	}

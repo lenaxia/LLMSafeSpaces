@@ -141,9 +141,12 @@ func (s *Service) sessionLiveClaims(ctx context.Context, sessionID string) (int,
 // and the bounce's re-dispatch target must be resolved before any
 // archive decision that could name it (the census keeps them apart
 // regardless — the fresh bounce claim is the implementer's live claim).
-func (s *Service) archiveSessions(ctx context.Context, cands []sessionArchive) {
+// Returns the count of archives PERFORMED (verb successes — r0's
+// finding #4: candidates examined is the caller's own knowledge; the
+// performed count is what SweepResult.SessionArchives means).
+func (s *Service) archiveSessions(ctx context.Context, cands []sessionArchive) int {
 	if len(cands) == 0 {
-		return
+		return 0
 	}
 	if s.archiver == nil {
 		// The seam is severed (the born-red pin's red arm): sessions
@@ -151,9 +154,10 @@ func (s *Service) archiveSessions(ctx context.Context, cands []sessionArchive) {
 		// this is the configured-inert shape, not a failed archive.
 		slog.DebugContext(ctx, "board: session-archive seam unwired — terminal candidates accumulate (the #1966 retainer remains the belt)",
 			"candidates", len(cands))
-		return
+		return 0
 	}
 	seen := make(map[string]bool, len(cands))
+	performed := 0
 	for _, c := range cands {
 		if c.session == "" || seen[c.session] {
 			continue
@@ -185,9 +189,12 @@ func (s *Service) archiveSessions(ctx context.Context, cands []sessionArchive) {
 		if verbErr != nil {
 			slog.WarnContext(ctx, "board: session archive verb failed — archived-but-unarchived row left for the RC6 sweep (idempotent re-run)",
 				"task_id", c.taskID, "task_short_id", c.taskShort, "session", c.session, "reason", c.reason, "err", verbErr.Error())
+		} else {
+			performed++
 		}
 		s.recordSessionArchiveEvent(ctx, c, live, archived, verbErr)
 	}
+	return performed
 }
 
 // errNoWorkspace separates the unresolvable-workspace shape (logged as

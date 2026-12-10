@@ -221,6 +221,14 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// The manual lever joins the fleet arbitration's serialization
+	// scope (r0 #3): the same workspace advisory lock as claimOnce —
+	// the cap binds exactly at both mint sites, and a manual dispatch
+	// is not a fleet bypass (#2265 M2).
+	if err := s.workspaceFleetLock(ctx, tx, p.TargetWorkspaceID); err != nil {
+		return nil, err
+	}
+
 	// Workspace fleet cap under the project row lock (the same
 	// arbitration as claim_next — a manual dispatch is not a fleet
 	// bypass; #2265 M2: the per-project slots predicate is gone, the
@@ -383,9 +391,35 @@ func engineEventID(action, taskID string, attempts int) string {
 	return "engine:" + action + ":" + taskID + ":" + itoa(attempts)
 }
 
+// fpClaimPreMint is the claim arbitration's fault seam (the kill-test
+// pattern: a fault between the fleet count and the mint, after the
+// project row lock). The r0 #3 race fixture arms a barrier here — two
+// claimers on different projects, both counts read pre-mint, both
+// released to mint together — the exact window the workspace advisory
+// lock makes atomic.
+const fpClaimPreMint = "claim.pre_mint"
+
 // claimOnce runs one claim round in its own transaction: lock project →
 // lock candidate → grant (the ONLY attempts increment) or escalate
 // (pre-increment attempts >= N withholds the grant) → DRR counters.
+// workspaceFleetLock is #2265 M2's race-exactness arm (the r0
+// review's finding #3): the fleet predicate counts claimed rows
+// across EVERY project targeting the workspace, but the project row
+// lock only serializes the ONE project being arbitrated — two
+// concurrent claimers on different projects both read pre-mint
+// counts and both grant, transiently overshooting the cap (the old
+// per-project predicate was race-exact only because its lock scope
+// equaled its count scope). The workspace-scoped advisory xact lock
+// closes the count-then-mint window: the cap binds exactly, whatever
+// the project count. Taken as the FIRST statement of the arbitration
+// transaction at both mint sites (before any row lock) — one lock
+// order, no inversion; unrelated workspaces hash to independent keys
+// and never serialize against each other.
+func (s *Service) workspaceFleetLock(ctx context.Context, tx pgx.Tx, workspaceID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, workspaceID)
+	return err
+}
+
 func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (*Claim, string, string, error) {
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
@@ -393,12 +427,31 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// The fleet arbitration's serialization scope (r0 #3): the advisory
+	// lock makes the workspace's count-then-mint window atomic across
+	// projects — see workspaceFleetLock. Claimers of OTHER workspaces
+	// proceed concurrently (independent keys).
+	if err := s.workspaceFleetLock(ctx, tx, workspaceID); err != nil {
+		return nil, "", "", err
+	}
+
 	var projectID string
 	if err := tx.QueryRow(ctx, eligibleProjectsSQL, workspaceID, s.cfg.workerCapOrDefault()).Scan(&projectID); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, "none", "", nil
 		}
 		return nil, "", "", err
+	}
+
+	// The count-then-mint window's fault seam (r0 #3's race pin): a
+	// racer armed here has already read the fleet count (and holds its
+	// project's row lock) but has not minted — the concurrency-race
+	// fixtures park TWO claimers on different projects inside this
+	// window to force the exact overlap the advisory lock closes.
+	if s.failpoint != nil {
+		if ferr := s.failpoint(fpClaimPreMint); ferr != nil {
+			return nil, "", projectID, ferr
+		}
 	}
 
 	var taskID string
