@@ -403,12 +403,26 @@ func (c *Client) sessionListRawV2(ctx context.Context) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 }
 
+// v2MessagePageLimitMax is the 2.x message route's hard limit ceiling:
+// 2.4.5 validates `limit` ≤ 200 and answers a typed 400
+// (InvalidRequestError "Expected a value less than or equal to 200")
+// above it — the 0.44.36 count-walk evidence (limit=500 → 400 on
+// every page). The seam owns wire legality: callers carry V1-era page
+// sizes (500) or caller-supplied limits (the MCP session_read tool),
+// and the seam degrades them to the legal maximum rather than letting
+// a route-validation 400 fail the call. Never raised without a live
+// probe of the pinned binary.
+const v2MessagePageLimitMax = 200
+
 // sessionMessagesRawV2: GET /api/session/{id}/message?limit&cursor →
 // the raw body (the 2.x typed-union {data, cursor} envelope) plus the
 // next cursor from the BODY (V1's X-Next-Cursor header is gone).
 func (c *Client) sessionMessagesRawV2(ctx context.Context, sessionID string, limit int, cursor string) ([]byte, string, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, "", err
+	}
+	if limit > v2MessagePageLimitMax {
+		limit = v2MessagePageLimitMax
 	}
 	url := c.baseURL + "/api/session/" + sessionID + "/message"
 	params := make([]string, 0, 2)

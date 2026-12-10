@@ -317,11 +317,13 @@ func TestAdapterV2Arms_ListSessions(t *testing.T) {
 	}, f.wire(), "the cursor walk to exhaustion")
 }
 
-// TestAdapterV2Arms_GetHistoryPage pins the history arm: GET
-// /api/session/:id/message (the V2 store), newest-first reversed into
-// the platform's oldest-first order, the limit applied to the NEWEST
-// N, and the message mapping (user text part, assistant text part
-// with part ids, model attribution).
+// TestAdapterV2Arms_GetHistoryPage pins the history arm: the paged
+// GET /api/session/:id/message?limit=200 (the 2.x store is CURSORED —
+// the walk pages at the route's legal limit until the body cursor
+// exhausts), newest-first reversed into the platform's oldest-first
+// order, the limit applied to the NEWEST N, and the message mapping
+// (user text part, assistant text part with part ids, model
+// attribution).
 func TestAdapterV2Arms_GetHistoryPage(t *testing.T) {
 	f := newV2WireFake(t, true)
 	a := adapterAt(t, f)
@@ -330,8 +332,8 @@ func TestAdapterV2Arms_GetHistoryPage(t *testing.T) {
 	require.Len(t, msgs, 2, "newest 2 of the 3-row store")
 	assert.Equal(t, []wireRecord{
 		probeRecord,
-		{http.MethodGet, "/api/session/ses_v2/message", ""},
-	}, f.wire(), "the V2 store read — no query: the 2.x endpoint returns the full list, the limit is client-side")
+		{http.MethodGet, "/api/session/ses_v2/message?limit=200", ""},
+	}, f.wire(), "the V2 store read pages at the route's hard limit; the newest-N slice is client-side")
 	// Chronological order, oldest of the newest page first.
 	assert.Equal(t, "msg_a", msgs[0].ID)
 	assert.Equal(t, session.MessageAssistant, msgs[0].Type)
