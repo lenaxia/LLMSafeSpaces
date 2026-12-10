@@ -663,13 +663,21 @@ func (s *Service) bounceClearTx(ctx context.Context, tx pgx.Tx, taskID string) (
 			claim_incremented_attempts=false,
 			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0
-		WHERE id=$1 AND NOT paused`,
+			-- the write-time re-check: this arm entered from in_review
+			-- (cur.Stage, resolved outside the transaction); a concurrent
+			-- writer that moved the row in the window (the reconciler's
+			-- persona pass, a drift re-entry) makes the write a no-op —
+			-- converged by them, never by us. Without the stage predicate
+			-- a raced bounce would land the awaiting-reclaim shape on a
+			-- row the ladder already requeued (the NoAssignee victim
+			-- shape, a double failure overlay at the next sweep).
+		WHERE id=$1 AND stage='in_review' AND NOT paused`,
 		taskID)
 	if err != nil {
 		return "", err
 	}
 	if tag.RowsAffected() == 0 {
-		return "", &GuardError{Code: GuardStage, Detail: "row is terminal — the write is a no-op (RC5)"}
+		return "", &GuardError{Code: GuardStage, Detail: "row moved or is paused — the bounce refused (server-arbitrated)"}
 	}
 	return StageInProgress, nil
 }

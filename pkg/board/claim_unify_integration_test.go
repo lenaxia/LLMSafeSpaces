@@ -7,6 +7,7 @@ package board_test
 
 import (
 	"context"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
@@ -300,4 +301,250 @@ func deref(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// bounceShape reads the awaiting-reclaim row's whole observable shape:
+// the claim columns (token, lease, holder), the preserved #1959
+// re-dispatch identity (implementer_session), and the failure ledger
+// the ladder's wall-clock path would write (failure_count,
+// last_attempt_failed, cooldown_until) — the conversion the r1
+// finding flagged would flip every one of these.
+type bounceShape struct {
+	stage             string
+	claimToken        *string
+	lease             *time.Time
+	implementer       *string
+	failureCount      int
+	lastAttemptFailed bool
+	cooldown          *time.Time
+}
+
+func (s *BoardSuite) bounceShape(taskID string) bounceShape {
+	var r bounceShape
+	err := s.pool.QueryRow(context.Background(),
+		`SELECT stage, claim_token::text, lease_expires_at, implementer_session,
+		        failure_count, last_attempt_failed, cooldown_until
+		 FROM tasks WHERE id=$1`, taskID).
+		Scan(&r.stage, &r.claimToken, &r.lease, &r.implementer, &r.failureCount, &r.lastAttemptFailed, &r.cooldown)
+	s.Require().NoError(err)
+	return r
+}
+
+// TestClaimUnify_BounceAwaitingReclaimSurvivesLadder — the r1
+// correctness pin: a bounced row (in_progress, NoClaim, the recorded
+// implementer held) is the ENGINE's — the model's Reclaim serves it —
+// and the RC1 lapse-ladder must never convert it (backlog + failure
+// overlay + implementer_session=NULL + the NoAssignee reclaim row)
+// while it waits for the sweep. Born RED without the scan's
+// awaiting-reclaim exclusion: the NULL-lease + no-assignee shape was
+// the ladder's wall-clock victim verbatim, and every sweep — not just
+// a raced one — converted the row and destroyed the #1959 identity.
+func (s *BoardSuite) TestClaimUnify_BounceAwaitingReclaimSurvivesLadder() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t1 := s.seedTask(e, "unify-ladder", nil, false)
+	s.seedBouncedRow(t1, "sess-unify-ladder", 2)
+
+	// A full reconciler pass — every phase, the default seams — leaves
+	// the bounce shape alone: no conversion, no overlay, no cooldown,
+	// no reclaim row, the identity held for the re-claim's consult.
+	_, err := s.recon.Sweep(ctx)
+	s.Require().NoError(err)
+
+	shape := s.bounceShape(t1.ID)
+	s.Require().Equal(board.StageInProgress, shape.stage, "the bounced row stays in_progress — the engine's Reclaim owns it, not the ladder")
+	s.Require().Nil(shape.claimToken, "still NoClaim — the sweep has not minted anything")
+	s.Require().Nil(shape.lease)
+	s.Require().Equal("sess-unify-ladder", deref(shape.implementer), "the #1959 re-dispatch identity survives the sweep")
+	s.Require().Zero(shape.failureCount, "no #1813 overlay — a bounce is an iteration, never an attempt")
+	s.Require().False(shape.lastAttemptFailed)
+	s.Require().Nil(shape.cooldown, "no wall-clock backoff was parked on the row")
+
+	var reclaims int
+	s.Require().NoError(s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM board_events WHERE item_id=$1 AND action='reclaim'`, t1.ID).Scan(&reclaims))
+	s.Require().Zero(reclaims, "the ladder wrote no reclaim row — only the engine's re-claim may")
+
+	// And the engine still serves it afterwards — the one claiming path,
+	// the recorded identity, the untouched ledger.
+	spawner := &windowSpawner{}
+	redispatch := &redispatchCapture{}
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithBounceRedispatcher(redispatch.Deliver),
+		board.WithTurnEvidenceSource(turnsEvidence{turns: 3}),
+		board.WithRoleDirectory(personaRoleDirectory()))
+
+	c, err := svc.ClaimNext(ctx, "w-unify-lad", ws)
+	s.Require().NoError(err)
+	s.Require().Equal(t1.ID, c.TaskID)
+	s.Require().Equal(2, s.rawTask(t1.ID).Attempts, "attempts still untouched end-to-end")
+	s.Require().Len(redispatch.to, 1)
+	s.Require().Equal("sess-unify-ladder", redispatch.to[0], "the re-dispatch reaches the identity the sweep preserved")
+}
+
+// TestClaimUnify_CappedDriveLeavesBounceForSweepAndReclaim — the
+// guard-refused drive (r1 finding 1's deterministic case): the
+// project's ONE worker slot is held by a second story's live claim,
+// so the bounce's post-commit drive is the quiet capped refusal
+// (never an error) and the row SITS in the bounce shape. A full
+// reconciler pass must leave it there — the review's conversion
+// happened exactly here — and when the cap lifts the engine's next
+// sweep re-claims it with the #1959 delivery. Born RED without the
+// scan exclusion: the sweep converted the row while the drive was
+// guard-refused, and the re-claim (and the identity) was gone for good.
+func (s *BoardSuite) TestClaimUnify_CappedDriveLeavesBounceForSweepAndReclaim() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 1) // ONE slot: the second story's claim holds it
+	e := s.seedEpic(p, board.EpicActive)
+	t1 := s.seedTask(e, "unify-capped", nil, false)
+	t2 := s.seedTask(e, "unify-capped2", nil, false)
+
+	spawner := &windowSpawner{}
+	redispatch := &redispatchCapture{}
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithBounceRedispatcher(redispatch.Deliver),
+		board.WithTurnEvidenceSource(turnsEvidence{turns: 3}),
+		board.WithRoleDirectory(personaRoleDirectory()))
+
+	c, err := svc.ClaimNext(ctx, "w-unify-capped", ws)
+	s.Require().NoError(err)
+	s.Require().Equal(t1.ID, c.TaskID)
+	implementer := c.Assignee
+	s.Require().NotEmpty(implementer)
+
+	// Forward exit: the implementer identity is captured.
+	_, err = svc.MoveStage(ctx, s.agent(implementer, c.ClaimToken), "", c.ShortID, board.StageInReview, "file:///ws/unify-capped.txt", "")
+	s.Require().NoError(err)
+
+	// The second story takes the project's only slot — the bounced
+	// row's post-commit drive will be the quiet capped refusal.
+	c2, err := svc.ClaimNext(ctx, "w-unify-capped2", ws)
+	s.Require().NoError(err)
+	s.Require().Equal(t2.ID, c2.TaskID)
+
+	out, v, err := svc.RecordVerdict(ctx, s.owner(), "", c.ShortID, board.VerdictInput{
+		Verdict:  board.VerdictFail,
+		Reviewer: "rev-unify-capped",
+		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "criterion 0: no evidence"}},
+	}, "")
+	s.Require().NoError(err)
+	s.Require().True(v.Applied)
+	s.Require().Equal(board.StageInProgress, out.Stage, "the bounce landed the enumerated stage")
+
+	shape := s.bounceShape(t1.ID)
+	s.Require().Nil(shape.claimToken, "the drive was capped — the row waits for the sweep, NoClaim")
+	s.Require().Equal(implementer, deref(shape.implementer), "the re-dispatch identity held through the refused drive")
+	s.Require().Zero(shape.failureCount)
+
+	// The full sweep (the exact window the review flagged: the drive is
+	// guard-refused, the row is unclaimed) must not convert the row.
+	_, err = s.recon.Sweep(ctx)
+	s.Require().NoError(err)
+	shape = s.bounceShape(t1.ID)
+	s.Require().Equal(board.StageInProgress, shape.stage, "the capped bounce survives the sweep")
+	s.Require().Nil(shape.claimToken)
+	s.Require().Equal(implementer, deref(shape.implementer), "the identity survives the sweep")
+	s.Require().Zero(shape.failureCount, "no overlay while the row waits on the guard")
+	s.Require().Nil(shape.cooldown)
+
+	// The cap lifts (the operator's own lever): the engine's ONE path
+	// re-claims the row — FIFO puts the older bounced row first — with
+	// the ledger untouched and the #1959 delivery to the original.
+	_, err = s.pool.Exec(ctx, `UPDATE projects SET worker_slots=2 WHERE id=$1`, p.ID)
+	s.Require().NoError(err)
+
+	c3, err := svc.ClaimNext(ctx, "w-unify-capped3", ws)
+	s.Require().NoError(err, "the freed slot serves the bounced row through the unified predicate")
+	s.Require().Equal(t1.ID, c3.TaskID)
+	row := s.rawTask(t1.ID)
+	s.Require().NotNil(row.ClaimToken)
+	s.Require().NotEqual(c.ClaimToken, *row.ClaimToken, "a fresh re-claim token")
+	s.Require().Equal(1, row.Attempts, "the bounce never cost an attempt")
+	s.Require().Equal(implementer, deref(row.Assignee), "the re-claim stamps the recorded implementer")
+	s.Require().Len(redispatch.to, 1)
+	s.Require().Equal(implementer, redispatch.to[0])
+}
+
+// TestClaimUnify_LadderStillHealsNoIdentityRows — the scan exclusion's
+// SCOPE pin: the wall-clock path still heals the no-identity shape
+// (in_progress, NoClaim, no recorded implementer — the drifted or
+// hand-edited rows the NoAssignee arm exists for). The exclusion is
+// the bounce's identity marker, not a blanket in_progress immunity.
+func (s *BoardSuite) TestClaimUnify_LadderStillHealsNoIdentityRows() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t1 := s.seedTask(e, "unify-noident", nil, false)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
+			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
+			claim_persona=NULL, claim_incremented_attempts=false, attempts=1,
+			failure_count=0, last_attempt_failed=false, cooldown_until=NULL,
+			is_blocked=false, pending_input=false, paused=false
+		WHERE id=$1`, t1.ID)
+	s.Require().NoError(err)
+
+	_, err = s.recon.Sweep(ctx)
+	s.Require().NoError(err)
+
+	shape := s.bounceShape(t1.ID)
+	s.Require().Equal(board.StageBacklog, shape.stage, "the no-identity row still heals to backlog (the wall-clock path's own contract)")
+	s.Require().Equal(1, shape.failureCount, "the #1813 overlay still counts the lapse")
+	s.Require().True(shape.lastAttemptFailed)
+	s.Require().NotNil(shape.cooldown, "the doubling backoff still parks the row")
+	s.Require().Nil(shape.implementer)
+
+	var reason string
+	s.Require().NoError(s.pool.QueryRow(ctx,
+		`SELECT payload->>'reason' FROM board_events WHERE item_id=$1 AND action='reclaim'`, t1.ID).Scan(&reason))
+	s.Require().Equal("lapse_no_assignee", reason, "the conversion is attributed, the honest wall-clock path")
+}
+
+// TestClaimUnify_PausedBounceRefuses — the bounce exit's own quiet
+// refusal (#1747: no re-entry while paused): a paused row refuses the
+// verdict's bounce arm with GuardPaused and stays in_review — the
+// claim's death never happens under a pause the engine's candidacy
+// gate also honors.
+func (s *BoardSuite) TestClaimUnify_PausedBounceRefuses() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t1 := s.seedTask(e, "unify-paused", nil, false)
+
+	spawner := &windowSpawner{}
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithRoleDirectory(personaRoleDirectory()))
+
+	c, err := svc.ClaimNext(ctx, "w-unify-paused", ws)
+	s.Require().NoError(err)
+	_, err = svc.MoveStage(ctx, s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "file:///ws/unify-paused.txt", "")
+	s.Require().NoError(err)
+
+	_, err = svc.PauseTask(ctx, s.owner(), t1.ID, "", "")
+	s.Require().NoError(err)
+
+	out, v, err := svc.RecordVerdict(ctx, s.owner(), "", c.ShortID, board.VerdictInput{
+		Verdict:  board.VerdictFail,
+		Reviewer: "rev-unify-paused",
+		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "criterion 0: no evidence"}},
+	}, "")
+	s.Require().NoError(err)
+	// The refusal is the verdict's own quiet outcome, not an error:
+	// applied=false, the transition names the guard, the row stays put.
+	s.Require().False(v.Applied, "the bounce refuses on a paused row")
+	s.Require().Equal("refused:"+board.GuardPaused, v.Transition)
+	s.Require().NotNil(out)
+
+	shape := s.bounceShape(t1.ID)
+	s.Require().Equal(board.StageInReview, shape.stage, "the paused row stays in_review — the claim never died")
+	s.Require().Nil(shape.claimToken)
+	s.Require().Equal(c.Assignee, deref(shape.implementer), "the captured identity is still held for the resume's bounce")
 }

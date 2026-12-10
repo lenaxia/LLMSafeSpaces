@@ -530,9 +530,13 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	var c Claim
 	var lease time.Time
 	var attemptsDone int
-	var assignee any // nil = the fresh-story arm's identity-minted-at-spawn shape
+	// The typed mint shape (the pre-unification bounce mint's own):
+	// nil = the fresh-story arm's identity-minted-at-spawn shape (R9);
+	// non-nil = the re-claim arm's #1959 never-token-less stamp.
+	var assignee *string
 	if fromStage == StageInProgress && implementer != "" {
-		assignee = implementer
+		impl := implementer
+		assignee = &impl
 	}
 	if err := tx.QueryRow(ctx, `
 		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),

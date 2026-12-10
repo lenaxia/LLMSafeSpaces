@@ -105,7 +105,8 @@ the implementation.
 
 ## §3 The pin families
 
-New: `pkg/board/claim_unify_integration_test.go` (5 tests) —
+New: `pkg/board/claim_unify_integration_test.go` (9 tests — 5 at r0, 4
+added in the r1 review round, see §6) —
 
 - `TestClaimUnify_EngineServesBouncedRow` — THE unification pin: the
   engine serves an in_progress unclaimed row (fresh token, attempts
@@ -173,7 +174,87 @@ EngineClaim≡Reclaim twins, and keep their own guards:
   (unit and `-tags=integration`); `go build ./...`, `go vet`, `gofmt`
   clean.
 
-## §6 Environment notes
+## §6 The r1 review round (PR #2266, CHANGES_REQUESTED — all four findings fixed)
+
+The automated PR review (run 48449484438) returned CHANGES_REQUESTED
+with four findings. All four are fixed on this branch:
+
+1. **`bounce-await-sweep-ladder-convert` (correctness)** — the r0
+   shape left the bounced row as in_progress + NoClaim + NULL lease,
+   which is exactly the RC1 lapse-ladder's NULL-lease +
+   `ReclaimReasonNoAssignee` victim shape: every sweep — not just a
+   raced one — converted the row to backlog with `failure_count+1`,
+   `last_attempt_failed`, a doubling cooldown and
+   `implementer_session=NULL` (destroying the #1959 re-dispatch
+   identity), deterministically whenever the post-commit drive was
+   guard-refused (capped/pressured/suspended). Fixed with the
+   awaiting-reclaim exclusion in the RC1 victim scan:
+   `NOT (claim_token IS NULL AND implementer_session IS NOT NULL)` —
+   the discriminator is exact (implementer_session is written by
+   exactly ONE producer, the forward exit's capture, and survives
+   exactly ONE writer, the bounce's clear; every claim mint and every
+   reclaim write nulls it, so an UNCLAIMED implementer-carrying
+   in_progress row is a bounce awaiting the engine's Reclaim and
+   nothing else). The wall-clock path keeps healing no-identity rows
+   (pinned: `TestClaimUnify_LadderStillHealsNoIdentityRows`). Two
+   write-time belts mirror the scan exclusion (the house's no-
+   lookup-then-write discipline) on the fall-through reclaim and the
+   wedge writes — each refuses the SHAPE (unclaimed AND
+   implementer-carrying), never an implementer-carrying row with a
+   LIVE claim: the RC2 closed-unmerged re-entry preserves the captured
+   implementer through its mint, and its lapsed claims keep healing
+   through the ladder (the first belt draft got this wrong and the
+   drift-re-entry kill-tests caught it — `TestKill_
+   ClosedUnmergedReentryReclaims`, `TestSuspend_RC2ReentryDoesNot
+   SpawnIntoSuspendedWorkspace`). `bounceClearTx` also gained its
+   write-time from-stage re-check (`stage='in_review'`, the
+   server-arbitrated refusal discipline — the pre-unification mint
+   carried the same weak `id AND NOT paused` guard, now the guard
+   matches the arm's entry stage and the refusal message says what it
+   refused).
+2. **`claim-unify-refusal-pins-missing` (test-integrity)** — four new
+   pins: `TestClaimUnify_BounceAwaitingReclaimSurvivesLadder` (the
+   scan exclusion — born RED without it, verified by reverting only
+   the reconciler hunk), `TestClaimUnify_
+   CappedDriveLeavesBounceForSweepAndReclaim` (the guard-refused
+   drive: the project's one slot held by a second story's live claim,
+   the post-commit drive is the quiet capped refusal, a full sweep
+   leaves the row in the bounce shape, the freed cap re-claims it —
+   born RED without the exclusion), `TestClaimUnify_
+   LadderStillHealsNoIdentityRows` (the exclusion's SCOPE: the
+   no-identity drifted shape still converts with the honest
+   `lapse_no_assignee` attribution), and `TestClaimUnify_
+   PausedBounceRefuses` (the bounce exit's own quiet refusal — the
+   verdict's `applied=false, transition=refused:task_paused` outcome,
+   the row stays in_review).
+3. **`sprintboard-tla-absent` (docs-truth)** — `spec/tla/
+   SprintBoard.tla` now rides this branch verbatim (blob
+   `b0d1232d0204fb7e54eac2a12c833653143e3121` — byte-identical to
+   the copies the spec lane's PR #2259 and the rd lane's PR #2262
+   carry, so every merge order is conflict-free). Every citation in
+   the PR body, the CHANGELOG and the code comments now resolves
+   in-tree; the module is self-contained (`EXTENDS Naturals`).
+4. **`claimonce-assignee-any` (style)** — `var assignee *string` (the
+   typed shape the pre-unification bounce mint used), nil on the
+   fresh-story arm.
+
+### r1 evidence
+
+- Born-RED proof for the two correctness pins: `git diff
+  pkg/board/reconciler.go > /tmp/r1-recon.patch && git checkout --
+  pkg/board/reconciler.go` → both pins red with exactly the review's
+  conversion ("the bounced row stays in_progress", "the capped bounce
+  survives the sweep") → patch re-applied → green.
+- Full `pkg/board` integration suite, three consecutive runs:
+  **569 pass / 2 fail — the same two pre-existing presence-phrase scan
+  failures** origin/main's CI carries (TestPin_0073_
+  FreshnessDecayToUnknown, TestPin_2151_SnapshotPhraseJoin). The r1
+  drift-re-entry regression (the over-broad first belt draft) was
+  caught by the kill/suspend suites before it ever left the tree.
+- `go build ./...`, `go vet` (with and without `-tags=integration`),
+  `gofmt` clean; `pkg/mcp` green.
+
+## §7 Environment notes
 
 - Integration suite against a throwaway PG 16.4 (`/tmp/pgdist` binaries,
   `LD_LIBRARY_PATH=/tmp/pglibs/usr/lib/x86_64-linux-gnu`, data at

@@ -571,6 +571,22 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		JOIN epics e ON e.id = t.epic_id
 		WHERE t.stage='in_progress' AND NOT t.pending_input
 		  AND (t.lease_expires_at IS NULL OR t.lease_expires_at < now())
+		  -- The unified-claim exclusion: an unclaimed in_progress row that
+		  -- still carries implementer_session is a BOUNCE awaiting the
+		  -- engine's sweep (SprintBoard.tla's Reclaim owns it, not the
+		  -- ladder). implementer_session is written by exactly ONE
+		  -- producer — the forward exit's capture (in_progress→
+		  -- in_review, implementer_session=assignee_session) — and
+		  -- survives exactly ONE writer, the bounce's clear; every claim
+		  -- mint and every reclaim write nulls it. So this shape is the
+		  -- #1959 re-dispatch input, held while the engine's one claiming
+		  -- path (or its drive backstops) serves the row; converting it
+		  -- (backlog + failure overlay + implementer_session=NULL)
+		  -- would destroy the re-dispatch identity and charge the
+		  -- verdict chain's iteration as an attempt — the model's Fail
+		  -- never does, and #1832 says a bounce is never an attempt.
+		  -- The wall-clock path keeps healing rows with NO identity.
+		  AND NOT (t.claim_token IS NULL AND t.implementer_session IS NOT NULL)
 		FOR UPDATE OF t SKIP LOCKED`,
 		s.cfg.HeartbeatLapseThreshold.Seconds(),
 		s.cfg.dueMarkObservationLagOrDefault().Seconds())
@@ -978,7 +994,12 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 					claim_incremented_attempts=false, claim_persona=NULL,
 					last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now()
-				WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, v.id)
+				-- the awaiting-reclaim belt (the fall-through arm's twin,
+				-- the same SHAPE — unclaimed AND implementer-carrying): a
+				-- raced bounce is the engine's row, never a wedge verdict;
+				-- a live claim heals here whatever its implementer column
+				WHERE id=$1 AND stage='in_progress' AND NOT pending_input
+				  AND (claim_token IS NOT NULL OR implementer_session IS NULL)`, v.id)
 			if err != nil {
 				return 0, err
 			}
@@ -1033,7 +1054,19 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				wait_on=NULL, wait_reason=NULL,
 				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
 				cooldown_until=now()+make_interval(secs=>$2::float8)
-			WHERE id=$1 AND stage='in_progress' AND (lease_expires_at IS NULL OR lease_expires_at < now())`,
+			WHERE id=$1 AND stage='in_progress' AND (lease_expires_at IS NULL OR lease_expires_at < now())
+			  -- write-time belt for the scan's awaiting-reclaim exclusion
+			  -- (the house discipline: no lookup-then-write authority — the
+			  -- FOR UPDATE locks serialize a mid-sweep bounce away, but
+			  -- the belt holds whatever a future arm bypasses): the SHAPE
+			  -- the scan excluded is unclaimed-AND-implementer-carrying —
+			  -- the belt refuses exactly that shape, never an
+			  -- implementer-carrying row with a LIVE claim (the RC2
+			  -- re-entry preserves the captured implementer through its
+			  -- mint; its lapsed claims heal here as always). A guard miss
+			  -- converges by the superseding writer (the bounce), never
+			  -- by us.
+			  AND (claim_token IS NOT NULL OR implementer_session IS NULL)`,
 			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
 		if err != nil {
 			return 0, err
