@@ -11,7 +11,14 @@
  *     at emit time.
  *   - Exactly-once effect (#2257, the 11x redelivery): the queue is
  *     at-least-once (Redeliver is unbounded); the consumer applies an
- *     event id AT MOST ONCE - the guard is structural.
+ *     event id AT MOST ONCE - the guard is structural. The gold
+ *     standard: MC_SessionPropagation_bug.cfg sets PreFixConsumer =
+ *     TRUE (the pre-fix Consume: no dedup, no acks) and FeConsistent
+ *     FAILS - the checker reproduces the incident as a counterexample;
+ *     the fixed model (PreFixConsumer = FALSE) is clean. The consumer
+ *     drains its arrival inbox FIFO (the queued-prompt seam), so a
+ *     redelivered LOW-id event re-applying reverts the projection to a
+ *     stale snapshot - the violation the bug model exhibits.
  *   - The armed restart (the 05:14 armed-but-not-executed marker): the
  *     deadline closes it. The pre-fix model needed WF(Execute) - an
  *     assumption production never provided ("nothing guarantees Execute
@@ -25,7 +32,7 @@
  *   - Queue progress: under WF, every event delivers and consumes.
  ***************************************************************************)
 
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 
 CONSTANT ArmTTLs
 \* The armed-restart deadline's configuration space: the bounded set of
@@ -36,13 +43,26 @@ CONSTANT ArmTTLs
 \* run: Arm picks its TTL nondeterministically, so every operator
 \* configuration is covered by the same proof.
 
+CONSTANT PreFixConsumer
+\* The mutation switch (the gold-standard counterexample): TRUE selects
+\* the PRE-#2257 consumer - no dedup, no acks, every arrival applies
+\* (the live incident's 11x redelivery shape). FALSE selects the fixed
+\* consumer: an arrival for an already-consumed id applies NOTHING and
+\* its no-op IS the ack that terminates the retry loop. The variant
+\* configs (MC_SessionPropagation.cfg = FALSE, MC_SessionPropagation_bug
+\* = TRUE) prove the checker catches the bug: red against the bug model,
+\* green against the fixed one.
+
 Event == [id: Nat, busy: BOOLEAN]
 
 VARIABLES childBusy,   \* the harness child's busy truth
           aggBusy,     \* the agentd aggregator cell
           nextId,      \* the event-id mint
           pending,     \* the queue: events not yet delivered
-          delivered,   \* events delivered to the consumer
+          delivered,   \* the append-only ever-delivered log
+          inbox,       \* the consumer's arrival queue, drained FIFO -
+                       \* the queued-prompt seam: arrivals apply in the
+                       \* order they landed, one per turn
           consumedIds, \* the dedup set: ids whose effect is applied
           ackedIds,    \* ids whose ACK reached the sender - the no-op
                        \* consume of a redelivery IS the ack (#2257's fix
@@ -57,9 +77,13 @@ VARIABLES childBusy,   \* the harness child's busy truth
           marker       \* the restart-reason marker's deadline record -
                        \* the typed outcome that rides it ("never silent")
 
-vars == <<childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker>>
+vars == <<childBusy, aggBusy, nextId, pending, delivered, inbox, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker>>
 
 IdsOf(S) == {e.id : e \in S}
+
+\* A copy of event e is in flight: queued in the consumer's inbox or
+\* re-queued in the outbox - the one-outstanding-retry discipline.
+InFlight(e) == e \in pending \/ \E i \in 1..Len(inbox) : inbox[i] = e
 
 \* No deadline outstanding (the sentinel; real deadlines are now+ttl >= 1).
 ArmNoDeadline == 0
@@ -80,6 +104,7 @@ Init == /\ childBusy  = FALSE
         /\ nextId     = 0
         /\ pending    = {}
         /\ delivered  = {}
+        /\ inbox      = <<>>
         /\ consumedIds = {}
         /\ ackedIds    = {}
         /\ feBusy     = FALSE
@@ -93,7 +118,7 @@ Init == /\ childBusy  = FALSE
 \* agent_start: busy stamps TRUE (idempotent re-starts keep the episode).
 AgentStart == /\ childBusy' = TRUE
               /\ aggBusy'   = TRUE
-              /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
+              /\ UNCHANGED << nextId, pending, delivered, inbox, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
 
 \* agent_end: one run closes; NOT idle - the settle contract. Pure stutter.
 AgentEnd == UNCHANGED vars
@@ -102,7 +127,7 @@ AgentEnd == UNCHANGED vars
 AgentSettled == /\ childBusy = TRUE
                 /\ childBusy' = FALSE
                 /\ aggBusy'   = FALSE
-                /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
+                /\ UNCHANGED << nextId, pending, delivered, inbox, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
 
 \* --- emission and the at-least-once queue ---------------------------------
 
@@ -110,10 +135,13 @@ AgentSettled == /\ childBusy = TRUE
 \* SNAPSHOTTED NOW (never a later consult - the #2223 shape).
 EmitTurnEnd == /\ nextId' = nextId + 1
                /\ pending' = pending \cup {[id |-> nextId + 1, busy |-> aggBusy]}
-               /\ UNCHANGED << childBusy, aggBusy, delivered, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
+               /\ UNCHANGED << childBusy, aggBusy, delivered, inbox, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
 
 \* At-least-once delivery, FIFO discipline (the outbox's order): the
-\* lowest-id pending event delivers first. Retries re-queue at their
+\* lowest-id pending event delivers first. Delivery = ARRIVAL: the
+\* event lands at the TAIL of the consumer's inbox (the queued-prompt
+\* seam - arrivals apply in the order they landed, one per turn) and
+\* joins the append-only delivered log. Retries re-queue at their
 \* original position (the id is stable) - a redelivered consumed event
 \* can jump ahead of new work exactly as the live #2257 churn did, but
 \* with finitely many lower ids, every unconsumed event eventually
@@ -121,33 +149,63 @@ EmitTurnEnd == /\ nextId' = nextId + 1
 Deliver == /\ pending # {}
            /\ LET e == CHOOSE x \in pending : \A y \in pending : x.id \leq y.id
               IN /\ delivered' = delivered \cup {e}
+                 /\ inbox'     = inbox \o <<e>>
                  /\ pending'   = pending \ {e}
                  /\ UNCHANGED << childBusy, aggBusy, nextId, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
 
 \* The #2257 shape: a LOST ACK re-queues an already-consumed event. The
-\* retry flows back through FIFO Deliver; the consumer's no-op on the
-\* consumed id ACKS it (below) - the retry loop terminates after the one
-\* lost-ack retry. Bounded per event by construction.
+\* window: an event is consumed (applied) but its ACK has not reached
+\* the sender - the apply arm does NOT ack (the ack is in flight, it
+\* may be lost; ackedIds is the sender's certainty, not the consumer's).
+\* While the window is open the sender retries, and the retry flows
+\* back through FIFO Deliver; the consumer's no-op on the consumed id
+\* ACKS it - the retry loop terminates after the one lost-ack retry
+\* (#2257's fix: the dedup no-op terminates the retries). One
+\* outstanding retry at a time per event (the ladder's sequential
+\* attempts): a copy already in flight - pending or queued in the inbox
+\* - blocks another.
 Redeliver == \E e \in delivered :
     /\ e.id \in consumedIds
     /\ e.id \notin ackedIds
+    /\ ~InFlight(e)
     /\ pending' = pending \cup {e}
-    /\ UNCHANGED << childBusy, aggBusy, nextId, delivered, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
+    /\ UNCHANGED << childBusy, aggBusy, nextId, delivered, inbox, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
 
-\* The idempotent consumer, both arms ACK:
-\*  - an UNCONSUMED event applies its snapshot to the projection, then acks;
-\*  - a CONSUMED-but-unacked event (a redelivery) applies NOTHING - the
-\*    exactly-once effect - and its no-op IS the ack that ends the retry
-\*    loop (#2257's fix: the dedup no-op terminates the retries).
-Consume == \E e \in delivered :
-    /\ e.id \notin ackedIds
-    /\ IF e.id \in consumedIds
-       THEN /\ ackedIds'  = ackedIds \cup {e.id}
-            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, feBusy, armed, now, armDeadline, marker >>
-       ELSE /\ consumedIds' = consumedIds \cup {e.id}
-            /\ ackedIds'    = ackedIds \cup {e.id}
-            /\ feBusy'      = e.busy
-            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, armed, now, armDeadline, marker >>
+\* The #2257-fixed consumer (PreFixConsumer = FALSE): drains the
+\* arrival inbox FIFO (the queued-prompt seam), both arms of the
+\* redelivery case:
+\*  - an UNCONSUMED arrival applies its snapshot to the projection; the
+\*    ack is NOT here - it is in flight, it may be lost (the window
+\*    Redeliver models);
+\*  - a CONSUMED id (a redelivery) applies NOTHING - the exactly-once
+\*    effect - and its no-op IS the ack that ends the retry loop
+\*    (#2257's fix: the dedup no-op terminates the retries).
+ConsumeFixed == /\ inbox # <<>>
+                /\ LET e == Head(inbox)
+                   IN /\ inbox' = Tail(inbox)
+                      /\ IF e.id \in consumedIds
+                         THEN /\ ackedIds'  = ackedIds \cup {e.id}
+                              /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, feBusy, armed, now, armDeadline, marker >>
+                         ELSE /\ consumedIds' = consumedIds \cup {e.id}
+                              /\ feBusy'      = e.busy
+                              /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, ackedIds, armed, now, armDeadline, marker >>
+
+\* The PRE-#2257 consumer (PreFixConsumer = TRUE, the mutation): NO
+\* dedup, NO acks. Every arrival applies - a redelivered low-id event
+\* re-applies its stale snapshot, reverting the projection (the live
+\* 11x redelivery shape), and nothing ever tells the sender to stop
+\* retrying: the window never closes, the retries are unbounded.
+ConsumePreFix == /\ inbox # <<>>
+                 /\ LET e == Head(inbox)
+                    IN /\ inbox' = Tail(inbox)
+                       /\ consumedIds' = consumedIds \cup {e.id}
+                       /\ feBusy'      = e.busy
+                       /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, ackedIds, armed, now, armDeadline, marker >>
+
+\* The variant switch: the cfg's PreFixConsumer constant selects the
+\* consumer the system ships with - one spec, both worlds, one
+\* counterexample apart.
+Consume == IF PreFixConsumer THEN ConsumePreFix ELSE ConsumeFixed
 
 \* --- the restart machinery ------------------------------------------------
 
@@ -158,7 +216,7 @@ Arm == /\ armed = FALSE
       /\ armed' = TRUE
       /\ \E ttl \in ArmTTLs : armDeadline' = now + ttl
       /\ marker' = "armed"
-      /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy, now >>
+      /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, inbox, consumedIds, ackedIds, feBusy, now >>
 
 \* The executed restart: the child generation resets (busy dies with the
 \* dead child) - and the AGGREGATOR IS LEFT STALE (it held busy=TRUE from
@@ -175,7 +233,7 @@ Execute == /\ armed = TRUE
           /\ marker'   = "executed"
           /\ childBusy' = FALSE
           /\ aggBusy'   = aggBusy
-          /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, feBusy, now >>
+          /\ UNCHANGED << nextId, pending, delivered, inbox, consumedIds, ackedIds, feBusy, now >>
 
 \* The deadline-enforcement legs - EXECUTED BY THE SWEEP ONLY, never
 \* standalone: a deadline nobody observes is no deadline (the SprintBoard
@@ -195,7 +253,7 @@ SweepEnforceClear == /\ UNCHANGED childBusy
 \* reason - atomically with the tick. Never silent: both legs stamp the
 \* marker; the arm cannot survive a sweep step past its deadline.
 Sweep == /\ now' = now + 1
-         /\ UNCHANGED << aggBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy >>
+         /\ UNCHANGED << aggBusy, nextId, pending, delivered, inbox, consumedIds, ackedIds, feBusy >>
          /\ IF armed /\ armDeadline <= now + 1
             THEN /\ armed' = FALSE
                  /\ armDeadline' = ArmNoDeadline
@@ -206,7 +264,7 @@ Sweep == /\ now' = now + 1
 \* truth (the restart-gap heal; isStreaming authoritative).
 PollReconcile == /\ aggBusy # childBusy
                  /\ aggBusy' = childBusy
-                 /\ UNCHANGED << childBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
+                 /\ UNCHANGED << childBusy, nextId, pending, delivered, inbox, consumedIds, ackedIds, feBusy, armed, now, armDeadline, marker >>
 
 Next == \/ AgentStart
         \/ AgentEnd
@@ -241,10 +299,12 @@ PayloadImmutable == \A e \in delivered : e.busy \in {TRUE, FALSE}
 
 TypeOK == /\ pending \subseteq Event
           /\ delivered \subseteq Event
+          /\ \A i \in 1..Len(inbox) : inbox[i] \in Event
           /\ nextId \in Nat
           /\ now \in Nat
           /\ armDeadline \in Nat
           /\ marker \in MarkerOutcomes
+          /\ PreFixConsumer \in {TRUE, FALSE}
 
 \* The deadline's safety form: the arm NEVER outlives its TTL. Every
 \* sweep step that crosses the deadline resolves the arm in the same
@@ -264,7 +324,14 @@ NeverSilent == ~armed => marker # "armed"
 \* The frontend's view always matches the payload of the HIGHEST-id
 \* consumed event. A redelivered low-id event re-applying (the
 \* pre-#2257 shape) would revert the view to a stale value - caught
-\* here. The guard makes it structurally impossible in the fixed model.
+\* here, as a CHECKED INVARIANT (not a constraint: a constraint would
+\* PRUNE the violating states and hide the bug; the invariant reports
+\* them - the counterexample). The fixed consumer's guard makes the
+\* violation structurally impossible: consumption drains the arrival
+\* inbox FIFO, so ids apply in arrival order, and a redelivered
+\* already-consumed id applies nothing. Against the bug model
+\* (MC_SessionPropagation_bug.cfg) this invariant FAILS - the 11x
+\* redelivery, formally reproduced before it shipped.
 FeConsistent == consumedIds = {} \/
     \E e \in delivered :
         /\ e.id \in consumedIds
