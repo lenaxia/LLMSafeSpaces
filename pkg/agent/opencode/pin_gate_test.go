@@ -654,15 +654,12 @@ var pinGateClientArms = []pinGateClientArm{
 		// session from every active surface). No-op success by contract;
 		// the gate row exists so the full-surface scan knows the verb is
 		// accounted for (a verb outside the gate is a verb a future port
-		// can silently skip — the #2269 class). The verb lives on the
-		// Adapter, not the seam's WorkspaceClient — the drive verifies
-		// the method exists on the interface (the reflection scan's
-		// counterpart) without exercising a wire call (there is none).
+		// can silently skip — the #2269 class). The verb lives on both
+		// the Adapter and the seam's WorkspaceClient (added #2273-era);
+		// the drive exercises the seam's no-op path.
 		drive: func(t *testing.T, wc *WorkspaceClient, srv *fake2xServer) {
-			// Release is adapter-side only; the seam client has no Release
-			// verb. The gate row satisfies the reflection scan (the Adapter
-			// surface is covered); the no-op semantics need no wire probe.
-			require.NotNil(t, wc, "the seam client must exist for the gate row")
+			err := wc.Release(context.Background(), "u-1", "ws-gate", gateSessionID)
+			require.NoError(t, err, "the no-op release must succeed without any wire call")
 		},
 	},
 	{

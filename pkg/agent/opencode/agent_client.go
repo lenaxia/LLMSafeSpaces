@@ -48,6 +48,12 @@ type AgentClient interface {
 	DisposeInstance(ctx context.Context, userID, workspaceID string) error
 	GetSessionStatuses(ctx context.Context, userID, workspaceID string) (map[string]string, error)
 	StageCredentials(ctx context.Context, userID, workspaceID string, providers []secrets.LLMProviderData) error
+	// Release is the #2265 fleet lifecycle's pod-side leg: a no-op
+	// for the opencode class (sessions are records — the platform
+	// archive marker already removes the session from every active
+	// surface). The gate row exists so the full-surface scan knows
+	// the verb is accounted for on BOTH interfaces.
+	Release(ctx context.Context, userID, workspaceID, sessionID string) error
 }
 
 // WorkspaceClientOption configures a WorkspaceClient at construction.
@@ -232,6 +238,20 @@ func (w *WorkspaceClient) DisposeInstance(ctx context.Context, userID, workspace
 		return err
 	}
 	return c.DisposeInstance(ctx)
+}
+
+// Release is the #2265 fleet lifecycle's pod-side leg. For the opencode
+// class there is NOTHING TO STOP (one multi-session HTTP server, sessions
+// are records — the platform archive marker already removes the session
+// from every active surface). No-op success by contract.
+func (w *WorkspaceClient) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	// Resolve validates the workspace exists (the same contract as every
+	// other seam verb); the release itself is the adapter's no-op.
+	_, err := w.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return err
+	}
+	return nil
 }
 
 func (w *WorkspaceClient) GetSessionStatuses(ctx context.Context, userID, workspaceID string) (map[string]string, error) {
