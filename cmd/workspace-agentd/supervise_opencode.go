@@ -462,6 +462,11 @@ func (a *managedProcAdapter) Restart(reason string, graceSeconds int) (bool, boo
 	return true, false
 }
 
+// SupervisorName names the serving arm (hello's self-identification,
+// the supervisorNamer capability): this adapter is supervise-
+// opencode's.
+func (a *managedProcAdapter) SupervisorName() string { return "supervise-opencode" }
+
 // State reports child pid/state/restart count for hello/status.
 func (a *managedProcAdapter) State() (pid int, state string, restarts int, lastRestartAt time.Time) {
 	p := a.p.pid()

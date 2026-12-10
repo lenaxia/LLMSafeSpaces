@@ -109,6 +109,21 @@ func runSupervisePiCommand(_ []string) int {
 	// pins are mandatory, scoping §2.3).
 	verifyPiOverlayAtBoot()
 
+	// #2261 (design 0060 §4.3/§9.2 — supervise_opencode.go:98's
+	// construction, verbatim): the uid-1000 destination scrub + the
+	// upload_apply engine, ONE instance shared by the sweeper and the
+	// control server. The engine is harness-neutral by design — env
+	// for the staging dir and the destination path — so file uploads
+	// work on pi sessions: the sidecar stages on the shared tmpfs and
+	// forwards upload_apply over the control socket exactly as on an
+	// opencode pod; before this the pi control socket answered the
+	// "upload_apply engine unwired" error (the issue's reproduction).
+	uploadEngine := uploadApplyEngineFromEnv()
+	if n := uploadEngine.scrubDestination(0); n > 0 {
+		log.Info("supervise-pi: upload destination scrub: reclaimed crashed temps", zap.Int("count", n))
+	}
+	uploadEngine.startDestinationSweeper(context.Background(), 10*time.Minute)
+
 	// #2226/#2245 (design 0075 §4.3): the delivery core's pulls ride
 	// the supervisor lifetime context — a shutdown signal cancels
 	// in-flight pull I/O, matching opencode's pullCtx (the arm's
@@ -153,14 +168,24 @@ func runSupervisePiCommand(_ []string) int {
 	// S5: the design-0051 control socket (the sidecar's poller contract)
 	// and the harness-port HTTP bridge (the S4 Transport's in-pod end).
 	// Both bind before run() so a fast sidecar poll never races a
-	// missing listener; both close on every exit path.
-	ctrl, err := newControlSocketServer(ControlSocketAddr(), &piSupervisorProc{sup: sup})
+	// missing listener; both close on every exit path. The control
+	// socket is the FULL production construction (#2261): every
+	// harness-neutral engine wired — the parity gate's pi arm.
+	ctrl, err := newPiControlSocketServer(ControlSocketAddr(), sup, uploadEngine)
 	if err != nil {
-		log.Error("supervise-pi: control socket bind failed", zap.Error(err))
+		log.Error("supervise-pi: control socket construction failed", zap.Error(err))
 		return 1
 	}
-	ctrl.harnessStatus = sup
 	go ctrl.serve()
+
+	// US-72.6 (run 36135708380, the opencode arm's two lines verbatim):
+	// this uid-1000 supervisor is the ONLY process that can see
+	// /workspace in sidecar mode — fire the one-time legacy-key scrub
+	// at boot here too. The report rides the control socket's status
+	// method to the sidecar's healthz mirror (newPiControlSocketServer
+	// wires the snapshot seam over this global).
+	legacyScrub := legacyScrubBootWiring(legacyScrubRootFromEnv())
+	supervisorLegacyScrub.Store(legacyScrub)
 
 	bridge := newPiBridge(sup, readBridgePasswordEnv())
 	harnessLn, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", agentd.AgentHarnessAddr)
@@ -440,6 +465,12 @@ func (sup *piSupervisor) HarnessStatus() harnessStatusSnapshot {
 // reason vocabulary; Restart/State stay pi policy (§5.6), not
 // delivery.
 type piSupervisorProc struct{ sup *piSupervisor }
+
+// SupervisorName names the serving arm (hello's self-identification,
+// the supervisorNamer capability): this proc is supervise-pi's, so a
+// pi pod's control socket introduces itself as the pi supervisor —
+// not the opencode default the pre-#2261 wire hardcoded.
+func (p *piSupervisorProc) SupervisorName() string { return "supervise-pi" }
 
 func (p *piSupervisorProc) State() (pid int, state string, restarts int, lastRestartAt time.Time) {
 	// Multi-child supervisor: no single child pid to report. State is
