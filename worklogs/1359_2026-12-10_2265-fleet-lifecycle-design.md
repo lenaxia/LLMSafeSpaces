@@ -4,7 +4,7 @@
 **Story:** tsk-crystal-nutmeg-thirsts (project fleet-lifecycle, epic "Fleet lifecycle management — #2265's three fixes")
 **Branch:** `fleet/design` (worktree `/workspace/lls-fleet`, from origin/main @ 2aaaebb41)
 **Status:** Complete — the design doc landed (design/0076), all three mechanisms as one architecture with the seams anchored to code; the implementation story's charter verified against those anchors
-**Evidence gist:** https://paste.thekao.cloud/mike/afd78cf72e7546a381990d6adbfdeff1 (design 0076 + this worklog; branch `fleet/design` @ e09c092fd, docs-only diff)
+**Evidence gist:** https://paste.thekao.cloud/mike/afd78cf72e7546a381990d6adbfdeff1 (design 0076 + this worklog; branch `fleet/design` — minted at `e09c092fd`, amended to `1f25c7bbf` to splice this gist link into the worklog, docs-only diff)
 
 ---
 
@@ -55,3 +55,18 @@ One control loop over one quantity — the live worker fleet of one workspace po
 
 - Every `file.go:line` citation in the doc was audited against the tree at 2aaaebb41 (the drift-prone ones fixed: the failed arm is `stage.go:361-378`, the persona mint `stage.go:216-241`, the claim mint `engine.go:289-333`, the cap comments `board.go:185-191`).
 - No builds/tests: docs-only diff (`git diff --stat` = 1 file). `gofmt`/`vet` N/A.
+
+---
+
+## Addendum (attempt 2): the review-death reclaim — 2026-12-10 01:38Z
+
+**What happened:** the first review round died mid-flight. The reviewer dispatch (a fresh persona claim on the in_review row, spawned 00:51:16, degraded persona-less — the A8 one-shot fallback, the charter's implementer-style trailer) conducted the full review — all five criteria verified, 40+ anchors spot-checked, zero drift — and its session **died at 00:59:07 while composing the final verdict report**, before any board write. The claim lapse was detected at 01:36:18 (failure ledger +1, the row's only failure entry — a session death, not a work failure), and the board re-dispatched the review claim to a fresh session (this one, `ember-toybox-dines`, holding token `c82fa4a5`).
+
+**The reclaim re-verification (this session, 01:38–01:43Z):** every load-bearing claim re-checked independently, not inherited from the dead reviewer's transcript:
+
+- The deliverable: `design/0076` read in full at `1f25c7bbf` — all three mechanisms as one loop (M1 accumulated-set bound, M2 concurrent-set bound, M3 resource-aware admission), §6 interaction table (DRR, lease ladder, event emission, spawn machinery, retention, #2124, suspension, watchdog, subscriptions, bulk), §7 failure modes, §8 born-red pins, §10 charter→anchor mapping, §12 settled open questions.
+- The gist: HTTP 200, 163 KB — the full design doc + this worklog.
+- The implementation story charter (`tsk-windy-balcony-generates`, stage backlog, blocked on this story): its eight charter sentences map onto §10's anchor rows one-for-one (verified against the board's live charter text, 01:41Z).
+- Fresh anchor spot-checks (~25, the load-bearing set): the `nudge` post-commit carrier and the failed arm's identity clearing (`stage.go:361-419`), the verdict path's post-commit fire + `pokeDrive` (`verdict.go:197-215`), `SetArchived` (`sessionindex/service.go:334-338`), `PublishSessionArchived` (`proxy_lifecycle.go:204-222`), `rejectIfArchived` (`proxy_archived.go:56-82`), the notifier prune (`session_notifier.go:1490-1493`), the retainer's Archived refusal (`board_worker_retention.go:105-110`), the pi `Release` ladder (`pi_policy.go:472-486`), `eligibleProjectsSQL`'s per-project slot predicate (`engine.go:31-48`), `DefaultBoardWorkerSlots`/`UserClaimCap`/`GlobalClaimCap` (`config.go:73`, `board.go:185-238`), `ConcurrencyCounts` (`pause.go:333-346`), the pressure gate + quiet no-grant class (`engine.go:85-97`, `388-396`), `ActivePressure`/TTL (`pause.go:291-312`), `PressureSample` (`rows.go:634-645`), the reporter's cgroup-v2 source + 0.90/0.80 hysteresis (`sysmetrics.go:17-40`, `board_pressure.go:23-38`), the drive scan (`reconciler.go:1843-1862`), the pressure endpoint (`router.go:1419`), `maxWorkspaceMemoryMi: 65536` (`helm/values.yaml:1371`). **Zero drift.**
+
+**The verdict:** criteria 0–4 marked met on the live claim; APPROVE recorded with the gist as the evidence URL — the review the first round died holding, re-derived rather than assumed.
