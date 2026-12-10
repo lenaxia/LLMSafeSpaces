@@ -21,6 +21,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,6 +200,75 @@ func TestPiSessionMesh_SubscribeSessionArmsWatchEdgeAndWakeFires(t *testing.T) {
 }
 
 // --- the supply side: the supervisor env + the mcp.json header -------
+
+// TestPiSessionMesh_SubscribeBoardArmsWatchEdge: design 0076 §9's
+// identity posture from a pi-shaped header-bearing connection — a pi
+// session calls subscribe_board through the REAL MCP surface and the
+// edge arms: the wire carries the caller's RESOLVED pi session id as
+// the subscriber (stamped by boardManagerPost, never self-declared)
+// with the story→task wire mapping, and the extended list_subscriptions
+// (the same header-derived identity) answers its board section. The
+// automation seam env points at a fake platform API — the pod SA
+// token leg the agentd speaks. Pre-#2258 this answered 'no caller
+// identity' and no edge armed.
+func TestPiSessionMesh_SubscribeBoardArmsWatchEdge(t *testing.T) {
+	_, _, fixture, _ := piAuthorityFixture(t)
+	resetCallerSessionCache()
+	t.Cleanup(resetCallerSessionCache)
+
+	subscriber := "pinmeshboardsub1"
+	piAuthSessionFile(t, fixture, subscriber)
+
+	// The automation seam env: the fake platform API the agentd's
+	// board-subscription wire leg speaks (pod SA token + workspace).
+	api := newBoardSubsAPIFixture(t)
+	setupBoardSubscriptionEnv(t, api.srv)
+
+	sub := callMCPEnvelopeWithHeader(t, "pi-auth-pin-pw", "subscribe_board",
+		map[string]any{"entity": "story", "entityId": "tsk-amber-falcon-glides"}, subscriber)
+	isErr, _ := sub["isError"].(bool)
+	require.False(t, isErr, "subscribe_board must arm from a pi session (was: 'no caller identity')")
+	var subOut map[string]any
+	blocks := envelopeTextBlocks(t, sub)
+	require.NotEmpty(t, blocks)
+	require.NoError(t, json.Unmarshal([]byte(blocks[0]), &subOut), "block: %s", blocks[0])
+	assert.Equal(t, "subscribed", subOut["status"])
+
+	// The wire: the pi session's resolved id is the subscriber, the
+	// story spelling mapped onto the wire enum, the workspace stamped.
+	hits := api.hitsOf(http.MethodPost, "/internal/v1/automation/board/subscriptions")
+	require.Len(t, hits, 1, "exactly one subscribe wire call")
+	var wire map[string]any
+	require.NoError(t, json.Unmarshal([]byte(hits[0].Body), &wire), "wire body: %s", hits[0].Body)
+	assert.Equal(t, "task", wire["entity"], "the story spelling maps to the wire enum")
+	assert.Equal(t, "tsk-amber-falcon-glides", wire["entityId"])
+	assert.Equal(t, subscriber, wire["sessionId"], "the RESOLVED pi session id is the subscriber on the wire")
+	assert.Equal(t, "ws-1", wire["workspaceID"])
+
+	// The extended listing, on the same header-derived identity: the
+	// board section answers (the merged view a pi session sees).
+	listed := callMCPEnvelopeWithHeader(t, "pi-auth-pin-pw", "list_subscriptions",
+		map[string]any{}, subscriber)
+	isErr, _ = listed["isError"].(bool)
+	require.False(t, isErr, "list_subscriptions must answer the merged view for a pi session")
+	lblocks := envelopeTextBlocks(t, listed)
+	require.NotEmpty(t, lblocks)
+	var listOut struct {
+		Board []struct {
+			Entity   string   `json:"entity"`
+			EntityID string   `json:"entity_id"`
+			Events   []string `json:"events"`
+		} `json:"board"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(lblocks[0]), &listOut), "block: %s", lblocks[0])
+	require.Len(t, listOut.Board, 1, "the board section carries the armed edge")
+	assert.Equal(t, "task", listOut.Board[0].Entity)
+	assert.Equal(t, "tsk-amber-falcon-glides", listOut.Board[0].EntityID)
+	// The ONE board consult addressed the pi subscriber on the query.
+	ghits := api.hitsOf(http.MethodGet, "/internal/v1/automation/board/subscriptions")
+	require.Len(t, ghits, 1)
+	assert.Contains(t, ghits[0].Query, "sessionId="+subscriber)
+}
 
 // lastEnvPair returns the LAST occurrence of one KEY=VALUE pair in an
 // env list (bun/Node last-wins semantics — the consumer the pi child

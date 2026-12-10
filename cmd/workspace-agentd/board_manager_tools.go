@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"go.uber.org/zap"
 )
 
@@ -409,6 +410,122 @@ func dispatchBoardManagerTool(ctx context.Context, client *opencode.Client, pass
 		}
 	}
 	return res, nil
+}
+
+// boardSubscriptionEntity maps the tool vocabulary onto the wire enum
+// (design 0076 §2): "story" (canonical, the board_*_story family's
+// term) and "task" (the REST mirror) both map to the wire kind task —
+// case-insensitive; anything else is a loud refusal naming the set.
+func boardSubscriptionEntity(name string, raw any) (string, error) {
+	s, _ := raw.(string)
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "story", board.SubEntityTask:
+		return board.SubEntityTask, nil
+	case board.SubEntityEpic:
+		return board.SubEntityEpic, nil
+	case board.SubEntityProject:
+		return board.SubEntityProject, nil
+	case "":
+		return "", fmt.Errorf("%s failed: entity is required (story|task|epic|project, case-insensitive)", name)
+	default:
+		return "", fmt.Errorf("%s failed: entity %q is not one of story|task|epic|project (case-insensitive; story and task are the same kind)", name, s)
+	}
+}
+
+// boardSubscriptionEvents extracts + locally fast-fails the per-kind
+// event vocabulary (the store's closed set — 0071's discipline: no
+// seam traffic on a bad event name) and returns the wire-ready set.
+func boardSubscriptionEvents(name, kind string, raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s failed: events must be an array of strings (the %s vocabulary: %s)",
+			name, kind, strings.Join(board.SubscriptionEventVocabulary(kind), ", "))
+	}
+	var events []string
+	for _, v := range items {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s failed: events entries must be strings (the %s vocabulary: %s)",
+				name, kind, strings.Join(board.SubscriptionEventVocabulary(kind), ", "))
+		}
+		events = append(events, s)
+	}
+	if err := board.ValidateSubscriptionEvents(kind, events); err != nil {
+		return nil, fmt.Errorf("%s failed: %s", name, err.Error())
+	}
+	return events, nil
+}
+
+// dispatchBoardSubscriptionTool routes the board-subscription verb
+// pair (design 0076 §9) — the manager dispatch family's discipline
+// (verbatim wire body, one wire call, the resolved session riding the
+// wire) with the subscription-specific identity posture: the CALLER
+// (resolved injected-only at mcpAutomation's head — never the
+// declared fallback: a wrong guess registers a wrong durable edge) is
+// the SUBSCRIBER. The story→task mapping runs before the wire; the
+// event vocabulary fast-fails locally; the subtask exclusion runs at
+// the agentd over the harness lineage (the platform's session_index
+// consult re-runs it at admission — belt and suspenders, 0071 §4.6).
+func dispatchBoardSubscriptionTool(ctx context.Context, client *opencode.Client, password, name string, body map[string]any, caller, saToken, workspaceID string) (*opencode.AutomationResponse, error) {
+	if strings.TrimSpace(caller) == "" {
+		return nil, fmt.Errorf("%s failed: no caller identity — the subscription tools require the platform-injected session (never a declared copy)", name)
+	}
+	args := boardArgs(body, "subscription")
+	// The stray-*File refusal rides every dispatch (the design 0070
+	// cutover's core guarantee — these tools are small-scalar, no
+	// payload files).
+	if _, err := resolveBoardToolFileArgs(name, args); err != nil {
+		return nil, fmt.Errorf("%s failed: %w", name, err)
+	}
+	kind, err := boardSubscriptionEntity(name, args["entity"])
+	if err != nil {
+		return nil, err
+	}
+	entityRef := boardRefArg(args, "entityId")
+	if entityRef == "" {
+		return nil, fmt.Errorf("%s failed: entityId is required (the short id phrase or UUID — the same address forms the board tools accept)", name)
+	}
+	if name == "subscribe_board" {
+		events, everr := boardSubscriptionEvents(name, kind, args["events"])
+		if everr != nil {
+			return nil, everr
+		}
+		// §4.6 subtask exclusion, the subscriber side: subtasks return
+		// synchronously to their parent and never take wake-up turns.
+		// The lineage pull folds into the 0071 notifier's facts (the
+		// belt's other half).
+		seam := seamClientWithPassword(password)
+		parents, lerr := subscriptionLineage(ctx, seam)
+		if lerr != nil {
+			return nil, fmt.Errorf("%s failed: could not verify session lineage: %w", name, lerr)
+		}
+		if parents[caller] != "" {
+			return nil, fmt.Errorf("%s failed: %w: subscriber %s is a subtask (subagents return to their parent, never take wake-up turns)",
+				name, errNotifySubtaskSide, emitID(caller))
+		}
+		// The wire body: the wire-kind spelling + the caller's arguments
+		// verbatim (identity keys stripped — the resolved session rides
+		// the wire as the platform-stamped subscriber).
+		wireArgs := maps.Clone(args)
+		wireArgs["entity"] = kind
+		if events == nil {
+			delete(wireArgs, "events")
+		} else {
+			wireArgs["events"] = events
+		}
+		wire := boardWireBody(wireArgs)
+		return client.BoardSubscribe(ctx, saToken, workspaceID, caller, wire)
+	}
+	// unsubscribe_board: the entity-addressed DELETE (one wire call —
+	// the BoardRemoveDependency shape: the addressing rides the query,
+	// the resolved subscriber rides the wire as audit + idempotence
+	// key). The platform's idempotent-miss contract answers
+	// not_subscribed for absent edges (a terminalized entity already
+	// dropped them — a clean no-op, never an error).
+	return client.BoardUnsubscribe(ctx, saToken, workspaceID, caller, kind, entityRef)
 }
 
 // boardManagerWireCall drives one manager tool's seam call — the wire

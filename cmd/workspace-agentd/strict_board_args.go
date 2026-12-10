@@ -129,6 +129,14 @@ var boardStampSetTools = map[string]bool{
 	// (audit attribution + the turn-end posture's stamp family — a
 	// wait declaration typically ends the declaring turn).
 	"board_wait": true,
+	// Design 0076 §9: the board-entity watch pair — the subscriber edge
+	// rides the #2258 seam (the choke point stamps the injected session
+	// for exactly this set on header-bearing pi connections, the plugin
+	// stamps it on opencode pods; the subscription posture is
+	// injected-only — the edge is durable, a declared fallback would
+	// register a wrong edge).
+	"subscribe_board":   true,
+	"unsubscribe_board": true,
 }
 
 // boardIdentityStampErrorText is the teaching error for an emitted

@@ -355,6 +355,13 @@ export const BOARD_GUARD_MESSAGES: Record<string, string> = {
   text_rejected: "The text failed corruption checks (degenerate repetition or raw JSON splice artifacts) — regenerate the content (long text: use a file-backed field).",
   // Claim-wait lifecycle (migration 000060): ONE active event-wait per story.
   wait_already_declared: "This story already carries an active event-wait — one per story; advance the row or clear the wait before declaring another.",
+  // Design 0076 §4: the board-entity subscription admission guards (the
+  // watch-edge surface — REST + MCP render them through the same
+  // renderBoardError path as every other board guard).
+  entity_terminal: "That entity is terminal (story done/failed, epic completed, project archived) — there is nothing left to watch.",
+  subscription_cap: "More than 32 sessions already watch that entity — the storm backstop; unsubscribe one or watch a parent epic instead.",
+  subscription_kind: "The entity kind is not one of task|epic|project (the wire enum) — the MCP tools also accept story, the story spelling.",
+  subscriber_subtask: "Subtasks return synchronously to their parent and never take wake-up turns — a manager (not a subtask) watches the entity.",
 };
 
 import boardErrorCodesGolden from "../api/boardErrorCodes.json";

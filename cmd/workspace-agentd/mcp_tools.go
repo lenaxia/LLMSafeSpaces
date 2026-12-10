@@ -2341,11 +2341,76 @@ func mcpListSubscriptions(ctx context.Context, password, targetRef, injectedSess
 			outRows[i].Events = []string{}
 		}
 	}
+	// Design 0076 §9: the EXTENDED view — the caller's board-entity
+	// edges, ONE internal-seam consult (the local session registry +
+	// the caller's board edges, merged). The consult degrades loudly
+	// (a "board" section that is empty plus a board_warning naming the
+	// seam's refusal) — the session half of the merged view still
+	// answers; the missing half is never silent.
+	boardRows, boardWarn := boardSubscriptionRowsFor(ctx, owner)
 	payload, _ := json.Marshal(map[string]any{
 		"count":         len(outRows),
 		"subscriptions": outRows,
+		"board":         boardRows,
 	})
+	if boardWarn != "" {
+		// Re-marshal with the warning (a typed map, not string surgery).
+		withWarn, _ := json.Marshal(map[string]any{
+			"count":         len(outRows),
+			"subscriptions": outRows,
+			"board":         boardRows,
+			"board_warning": boardWarn,
+		})
+		return string(withWarn), nil
+	}
 	return string(payload), nil
+}
+
+// boardSubscriptionRowsFor is the extended list_subscriptions' board
+// consult — the caller's board-entity edges over the internal
+// automation seam (pod SA token, sessionId on the query — the
+// BoardManagerListTasks wire shape). Returns the MCP board rows
+// (entity kind, the agent-facing short id, events, created_at) and a
+// warning string when the seam could not be consulted ("" = clean).
+func boardSubscriptionRowsFor(ctx context.Context, subscriber string) ([]map[string]any, string) {
+	saToken, apiURL, workspaceID, err := automationDeps()
+	if err != nil {
+		return []map[string]any{}, err.Error()
+	}
+	client := opencode.NewLoopbackClient(apiURL, "")
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := client.BoardListSubscriptions(cctx, saToken, workspaceID, subscriber)
+	if err != nil {
+		return []map[string]any{}, fmt.Sprintf("board edges unavailable: %v", err)
+	}
+	var body struct {
+		Subscriptions []struct {
+			EntityKind string   `json:"entity_kind"`
+			ShortID    string   `json:"short_id"`
+			ProjectID  string   `json:"project_id"`
+			Events     []string `json:"events"`
+			CreatedAt  string   `json:"created_at"`
+		} `json:"subscriptions"`
+	}
+	if err := json.Unmarshal([]byte(res.Body), &body); err != nil {
+		return []map[string]any{}, fmt.Sprintf("board edges unreadable (platform body did not parse): %v", err)
+	}
+	out := make([]map[string]any, 0, len(body.Subscriptions))
+	for _, row := range body.Subscriptions {
+		events := row.Events
+		if events == nil {
+			events = []string{}
+		}
+		out = append(out, map[string]any{
+			"entity":     row.EntityKind,
+			"entity_id":  row.ShortID,
+			"project_id": row.ProjectID,
+			"events":     events,
+			"created_at": row.CreatedAt,
+		})
+	}
+	return out, ""
 }
 
 // subscribeCallerToCreatedSession is create_session's §5 subscribe
@@ -2453,6 +2518,22 @@ func automationDeps() (saToken, apiURL, workspaceID string, err error) {
 // for the tool surface. Body/patch JSON is passed through verbatim —
 // the platform validates and its error text names invalid fields.
 func mcpAutomation(ctx context.Context, password, name string, body map[string]any) (string, error) {
+	// Design 0076 §9: the board-subscription verb pair resolves the
+	// CALLER identity FIRST — before any seam traffic (mcpSubscribe-
+	// Session's order: the identity refusal is the loudest diagnosis
+	// and never waits on automation deps; a wrong guess registers a
+	// wrong durable edge, so the #1849 injected-only posture runs
+	// ahead of the wire leg). The resolved caller rides the wire as
+	// the subscriber (dispatchBoardSubscriptionTool).
+	boardSubCaller := ""
+	if name == "subscribe_board" || name == "unsubscribe_board" {
+		injected, _ := body["lsp_injected_session"].(string)
+		caller, cerr := resolveSubscriptionCaller(ctx, password, injected)
+		if cerr != nil {
+			return "", cerr
+		}
+		boardSubCaller = caller
+	}
 	saToken, apiURL, workspaceID, err := automationDeps()
 	if err != nil {
 		return "", err
@@ -2592,6 +2673,13 @@ func mcpAutomation(ctx context.Context, password, name string, body map[string]a
 		"board_list", "board_health",
 		"board_get_config", "board_set_config":
 		res, err = dispatchBoardManagerTool(ctx, client, password, name, body, saToken, workspaceID)
+	case "subscribe_board", "unsubscribe_board":
+		// Design 0076 §9: the board-entity watch edges — the manager
+		// dispatch family's wire discipline (verbatim body, one wire
+		// call, the resolved session on the wire) with the subscription
+		// identity posture: the caller resolved above (injected-only) is
+		// the SUBSCRIBER, not audit attribution.
+		res, err = dispatchBoardSubscriptionTool(ctx, client, password, name, body, boardSubCaller, saToken, workspaceID)
 	default:
 		return "", fmt.Errorf("unknown automation tool: %s", name)
 	}
