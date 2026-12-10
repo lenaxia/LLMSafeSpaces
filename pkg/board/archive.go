@@ -174,10 +174,9 @@ func (s *Service) archiveSessions(ctx context.Context, cands []sessionArchive) {
 			continue
 		}
 		ws := s.projectWorkspace(ctx, c.projectID)
-		archived := true
 		var verbErr error
+		archived := false
 		if ws == "" {
-			archived = false
 			verbErr = errNoWorkspace
 		} else {
 			verbErr = s.archiver(ctx, ws, c.session, c.taskShort, c.reason)
