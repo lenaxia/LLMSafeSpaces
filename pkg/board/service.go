@@ -1428,7 +1428,11 @@ func (s *Service) GetTaskInWorkspace(ctx context.Context, workspaceID, taskID, s
 // inFlightCountsForProject feeds the #1747 concurrency caps at the
 // claim choke point: the project's owner (R7 — the per-USER cap is
 // per-board-owner), the owner's and the instance's in_progress counts,
-// and the project's target workspace (the pressure gate's key). It
+// and the project's target workspace (the pressure gate's key). The
+// counts are CLAIM-based (a live claim_token IS an in-flight worker —
+// the unified claim predicate's unclaimed in_progress rows, a bounce
+// awaiting the sweep, hold no cap space; a stage-based count would let
+// such a row eat its own cap slot and starve its own re-claim). It
 // lives in service.go, NOT engine.go/reconciler.go: the engine and
 // reconciler are ownership-agnostic by construction (§4.7 forward-compat
 // note, source-pinned by TestKill_SourceLevelOwnershipPins) — the
@@ -1439,8 +1443,8 @@ func (s *Service) inFlightCountsForProject(ctx context.Context, tx pgx.Tx, proje
 	err := tx.QueryRow(ctx, `
 		SELECT p.target_workspace_id::text,
 		  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id
-		   WHERE ti.stage='in_progress' AND pi.user_id = p.user_id),
-		  (SELECT count(*) FROM tasks WHERE stage='in_progress')
+		   WHERE ti.stage='in_progress' AND ti.claim_token IS NOT NULL AND pi.user_id = p.user_id),
+		  (SELECT count(*) FROM tasks WHERE stage='in_progress' AND claim_token IS NOT NULL)
 		FROM projects p WHERE p.id = $1`, projectID).Scan(&targetWS, &c.UserInFlight, &c.GlobalInFlight)
 	return c, targetWS, err
 }

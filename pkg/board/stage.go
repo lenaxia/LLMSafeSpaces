@@ -273,27 +273,33 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		resulting = from // the stage is unchanged; the flag rides it
 
 	case from == StageInReview && toStage == StageInProgress && !cur.PendingInput:
-		// The bounce (#1959): re-claim for the ORIGINAL IMPLEMENTER —
-		// fresh token + lease minted in the same statement, flag=false
-		// (its 429 never decrements), attempts unchanged, and
-		// assignee_session stamped with the implementer IN the mint
-		// (never a token-less in_progress row — the identity is known,
-		// not awaited from an async stamp). The re-dispatch turn is
-		// delivered to the implementer's EXISTING session post-commit
-		// (nudge.redispatch); a gone/unresponsive original (never-turned,
-		// delivery failure, or no captured identity) falls back to a
-		// fresh-implementer spawn. The pre-#1959 guard — refuse on
-		// assignee_session == "" — read the LIVE-CLAIM identity, which
-		// the reviewer lifecycle empties for the whole mint→stamp window
-		// (the live refusals: prompt reviewers verdict before their own
-		// async stamp lands); it is gone: the bounce's identity input is
-		// implementer_session (captured at the forward exit, preserved
-		// through the review lifecycle). A paused row still refuses the
-		// MINT (#1747: no re-entry while paused).
+		// The bounce (#1959, unified per the SprintBoard model's Fail
+		// action): this exit owns the STAGE MOVE and the claim's death —
+		// in_progress with NoClaim — and NOTHING else. The re-claim is
+		// the engine's one claiming path now (the unified predicate
+		// serves unclaimed backlog AND in_progress stories through the
+		// same guards: the escalation cap, the DRR quota, the concurrency
+		// caps, pressure, suspension, FIFO order), with the #1959
+		// delivery semantics riding the engine's re-claim arm: the
+		// recorded implementer (captured at the forward exit, preserved
+		// through the review lifecycle) is the re-dispatch target — a
+		// gone/unresponsive original (never-turned, delivery failure, or
+		// no captured identity) falls back to the fresh-implementer
+		// spawn, all inside redispatchBounce. The bounce-side mint —
+		// its own thinner guard set, #2245's exact class — no longer
+		// exists. A paused row still refuses (#1747: no re-entry while
+		// paused — the engine's candidacy gate would skip it anyway).
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
-		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, bounceImplementer(cur), actor)
+		resulting, err = s.bounceClearTx(ctx, tx, taskID)
+		if err == nil {
+			// The post-commit arm: drive the engine for this project
+			// (in-request; the reconciler sweep and the drive queue are
+			// the backstops) — the cleared row re-claims through the ONE
+			// path, this request's wake.
+			postNudge = nudge{engineDrive: cur.ProjectID}
+		}
 
 	case from == StageInReview && toStage == StageDone:
 		if err := s.doneGuard(cur, evidenceURL); err != nil {
@@ -415,6 +421,7 @@ type nudge struct {
 	events        []Event
 	pokeProjects  []string
 	deposed       []deposedWorker // S8: claimants deposed by in-transaction writes (the done-settle's anchored reviews) — aborted post-commit
+	engineDrive   string          // the unified-claim drive (the bounce exit): the project whose cleared row the engine re-claims post-commit
 }
 
 func (n nudge) fire(ctx context.Context, s *Service) {
@@ -427,6 +434,19 @@ func (n nudge) fire(ctx context.Context, s *Service) {
 	// S8: the settle's deposed reviewers first (post-commit — the
 	// claims are durably ended), then the spawn arms.
 	s.abortDeposedWorkers(ctx, n.deposed)
+	// The unified-claim drive (the bounce exit's ONLY arm): the claim
+	// was cleared in-transaction; the engine's one claiming path — the
+	// same guards, FIFO order, and delivery the backlog sweep rides —
+	// re-claims the row in this request's wake. A failed drive heals by
+	// the next reconciler sweep / drive-queue poke: the row is visible
+	// and claimable, never parked (the model's Reclaim — EngineClaim's
+	// structural twin — serves it).
+	if n.engineDrive != "" {
+		if _, err := s.DriveProject(ctx, n.engineDrive); err != nil {
+			slog.WarnContext(ctx, "board: post-bounce engine drive failed — the sweep re-drives (the row stays claimable)",
+				"project_id", n.engineDrive, "err", err.Error())
+		}
+	}
 	if n.redispatch != "" {
 		s.redispatchBounce(ctx, n.taskID, n.token, n.redispatch)
 		return
@@ -576,25 +596,6 @@ func (s *Service) updateStageTx(ctx context.Context, tx pgx.Tx, taskID, from, to
 	return toStage, nil
 }
 
-// bounceImplementer resolves the bounce's re-dispatch target (#1959):
-// the ORIGINAL IMPLEMENTER. implementer_session is the forward exit's
-// capture (the worker that moved the row to in_review) and survives the
-// whole review lifecycle. The fallback preserves the LEGACY no-persona
-// retain semantics for pre-migration rows (their retained
-// assignee_session IS the implementer — a live persona claim means the
-// column holds the reviewer's identity or the mint→stamp window's NULL,
-// neither of which is a legal bounce target). "" = no original known:
-// the bounce falls back to a fresh-implementer spawn.
-func bounceImplementer(cur *Task) string {
-	if cur.ImplementerSession != "" {
-		return cur.ImplementerSession
-	}
-	if cur.ClaimPersona == "" && cur.AssigneeSession != "" {
-		return cur.AssigneeSession
-	}
-	return ""
-}
-
 // resolveImplementerRef maps a PHRASE-form implementer identity to the
 // raw harness id (#1959c — the consumption-side resolution feeding both
 // raw-keyed bounce consumers; see redispatchBounce). Raw/legacy refs
@@ -639,40 +640,38 @@ func (s *Service) resolveImplementerRef(ctx context.Context, taskID, ref string)
 	return raw
 }
 
-// bounceTx mints the #1959 bounce re-claim: fresh token + lease,
-// attempts untouched (flag=false — the throttle never rolls it back),
-// claim persona cleared (the bounced claim is implementer-class), and —
-// when the original implementer is known — assignee_session stamped
-// with it IN the mint statement (the never-token-less invariant holds
-// by construction; no async stamp is awaited). The returned nudge
-// carries either the re-dispatch target (existing-session delivery
-// post-commit) or the fresh-spawn arm (no identity). implementer=""
-// mints assignee_session=NULL for the fallback's fresh worker, whose
-// guarded spawn-stamp then records the fresh identity.
-func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer string, actor Actor) (string, nudge, error) {
-	token := uuidNew()
-	var assignee *string // nil = the fresh-worker fallback's unstamped shape
-	if implementer != "" {
-		assignee = &implementer
-	}
+// bounceClearTx is the model's Fail action, the bounce exit's whole
+// write: the row moves to in_progress and the claim DIES — NoClaim,
+// the entire record (token, lease, holder identity, persona) — while
+// the captured implementer identity survives (the re-claim's #1959
+// re-dispatch input: implementer_session, the forward exit's capture)
+// and the attempt ledger is untouched (a bounce is an iteration inside
+// the verdict chain, never an attempt — the amended #1832 semantics;
+// the mint's claim_incremented_attempts=false keeps the throttle
+// rollback inert on the re-claim). It mints NOTHING and delivers
+// NOTHING: the engine's unified claim path (claimOnce — any unclaimed
+// eligible story, backlog or in_progress, one guard set) picks the row
+// up on the post-commit drive the exit's nudge fires; the reconciler
+// sweep and the drive queue are the backstops. The bounce-side mint
+// (its own thinner guard set — the exact class of bug #2245 was) is
+// unreachable by construction now: there is no second claim path to
+// miss a guard in.
+func (s *Service) bounceClearTx(ctx context.Context, tx pgx.Tx, taskID string) (string, error) {
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET stage='in_progress', stage_entered_at=now(),
-			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
-			assignee_session=$4, claim_incremented_attempts=false, claim_persona=NULL,
+			claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
+			claim_incremented_attempts=false,
 			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0
 		WHERE id=$1 AND NOT paused`,
-		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee)
+		taskID)
 	if err != nil {
-		return "", nudge{}, err
+		return "", err
 	}
 	if tag.RowsAffected() == 0 {
-		return "", nudge{}, &GuardError{Code: GuardStage, Detail: "row is terminal — the write is a no-op (RC5)"}
+		return "", &GuardError{Code: GuardStage, Detail: "row is terminal — the write is a no-op (RC5)"}
 	}
-	if implementer != "" {
-		return StageInProgress, nudge{taskID: taskID, token: token, redispatch: implementer}, nil
-	}
-	return StageInProgress, nudge{taskID: taskID, token: token, spawn: true}, nil
+	return StageInProgress, nil
 }
 
 // exitPendingReclaim is the flag-clear's re-claim branch (000050: this

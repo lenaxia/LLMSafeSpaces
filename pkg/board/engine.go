@@ -25,6 +25,16 @@ import (
 // serialize; the slot_cooldown predicate pauses throttled projects.
 // #1747: p.paused parks every task under the project (query scoping —
 // the pause lever's claim-side predicate).
+// eligibleProjectsSQL locks the first eligible project. The unified
+// claim predicate (SprintBoard.tla: EngineClaim == Reclaim — one code
+// path, one guard set, #2245's class): an UNCLAIMED eligible story is
+// ready regardless of backlog vs in_progress — a bounced row (the
+// bounce exit clears its claim and nothing else) is served by the same
+// sweep that serves backlog. Claimed in_progress rows are NOT ready
+// (the token IS the claim) and hold a worker slot; an unclaimed
+// in_progress row holds none (a slot is an in-flight CLAIM, not a
+// stage — stage-based counting would let a bounced row starve its own
+// re-claim at worker_slots=1).
 const eligibleProjectsSQL = `
 	SELECT p.id FROM projects p
 	WHERE p.status = 'active'
@@ -32,24 +42,39 @@ const eligibleProjectsSQL = `
 	  AND p.target_workspace_id = $1::uuid
 	  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
 	  AND (SELECT count(*) FROM tasks t2
-	       WHERE t2.project_id = p.id AND t2.stage = 'in_progress') < p.worker_slots
+	       WHERE t2.project_id = p.id AND t2.stage = 'in_progress'
+	         AND t2.claim_token IS NOT NULL) < p.worker_slots
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id = t3.epic_id
 	              WHERE t3.project_id = p.id AND e3.status = 'active'
 	                AND e3.deficit < e3.quantum
 	                AND t3.kind = 'story'
-	                AND t3.stage = 'backlog' AND NOT t3.is_blocked AND NOT t3.paused
-																	                AND NOT t3.pending_input
+	                AND t3.stage IN ('backlog', 'in_progress') AND t3.claim_token IS NULL
+	                AND NOT t3.is_blocked AND NOT t3.paused AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))
 	ORDER BY (SELECT min(e.vft) FROM epics e WHERE e.project_id = p.id AND e.status = 'active'
 	          AND e.deficit < e.quantum
 	          AND EXISTS (SELECT 1 FROM tasks t4 WHERE t4.epic_id = e.id
 	                      AND t4.kind = 'story'
-	                      AND t4.stage = 'backlog' AND NOT t4.is_blocked AND NOT t4.paused
-																							                      AND NOT t4.pending_input
+	                      AND t4.stage IN ('backlog', 'in_progress') AND t4.claim_token IS NULL
+	                      AND NOT t4.is_blocked AND NOT t4.paused AND NOT t4.pending_input
 	                      AND (t4.cooldown_until IS NULL OR t4.cooldown_until < now()))), p.id
 	FOR UPDATE OF p SKIP LOCKED LIMIT 1`
 
 // candidateSQL picks the ready-set winner in the locked project.
+//
+// THE UNIFIED CLAIM PREDICATE (SprintBoard.tla: EngineClaim ≡ Reclaim
+// — the model proved the two actions structurally identical, so the
+// production claiming code is ONE path): the ready set is every
+// UNCLAIMED eligible story, backlog OR in_progress. A backlog row is a
+// fresh story; an in_progress row with no claim is a bounced one (the
+// bounce exit clears the claim and lets the sweep pick it up). Both
+// get the fresh token, the SAME guards here and in claimOnce (the
+// escalation cap, the DRR quota, the concurrency caps, pressure,
+// suspension, FIFO), and the same post-commit delivery. The re-claim
+// arm's specifics ride the grant statement and its inputs: no
+// attempts increment (a bounce is an iteration, never an attempt —
+// #1832), no stage transition row (already in_progress), and the
+// recorded implementer feeds the #1959 re-dispatch consult.
 //
 // CLAIM ORDER LIVES HERE — THE ONE PLACE (#1747 final ruling): claim
 // order is deterministic FIFO (creation order) over the ready set, the
@@ -61,11 +86,12 @@ const eligibleProjectsSQL = `
 // the project unpaused. kind='story' only (§7): wrap-up rows are
 // engine-driven claims, NEVER served to worker spawns.
 const candidateSQL = `
-	SELECT t.id, t.attempts FROM tasks t
+	SELECT t.id, t.attempts, t.stage, COALESCE(t.implementer_session, '') FROM tasks t
 	JOIN epics e ON e.id = t.epic_id AND e.status = 'active'
 	WHERE t.project_id = $1::uuid
 	  AND t.kind = 'story'
-	  AND t.stage = 'backlog' AND NOT t.is_blocked AND NOT t.paused
+	  AND t.stage IN ('backlog', 'in_progress') AND t.claim_token IS NULL
+	  AND NOT t.is_blocked AND NOT t.paused
 	  AND NOT t.pending_input
 	  AND (t.cooldown_until IS NULL OR t.cooldown_until < now())
 	  AND e.deficit < e.quantum
@@ -200,13 +226,16 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Slots cap under the project row lock (the same arbitration as
-	// claim_next — a manual dispatch is not a slots bypass).
+	// claim_next — a manual dispatch is not a slots bypass). The count is
+	// claim-based, matching eligibleProjectsSQL: an unclaimed in_progress
+	// row (a bounce waiting on the sweep) holds no worker slot.
 	var locked bool
 	if err := tx.QueryRow(ctx, `
 		SELECT p.id IS NOT NULL FROM projects p
 		WHERE p.id=$1 AND p.status='active'
 		  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
-		  AND (SELECT count(*) FROM tasks t2 WHERE t2.project_id=p.id AND t2.stage='in_progress') < p.worker_slots
+		  AND (SELECT count(*) FROM tasks t2 WHERE t2.project_id=p.id AND t2.stage='in_progress'
+		     AND t2.claim_token IS NOT NULL) < p.worker_slots
 		FOR UPDATE OF p SKIP LOCKED`, p.ID).Scan(&locked); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, &GuardError{Code: GuardProjectState, Detail: "project at capacity or cooled down — no slot for a manual dispatch"}
@@ -367,7 +396,8 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 
 	var taskID string
 	var attempts int
-	if err := tx.QueryRow(ctx, candidateSQL, projectID).Scan(&taskID, &attempts); err != nil {
+	var fromStage, implementer string // the re-claim arm's inputs: a bounced row's origin and its recorded implementer
+	if err := tx.QueryRow(ctx, candidateSQL, projectID).Scan(&taskID, &attempts, &fromStage, &implementer); err != nil {
 		if err == pgx.ErrNoRows {
 			// Locked the project, no candidate: project-level emptiness.
 			return nil, "project_empty", projectID, nil
@@ -410,8 +440,13 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	// The escalation check rides the same transaction: the (N+1)th claim
 	// attempt (pre-increment attempts >= N) grants nothing — the task
 	// lands pending_input/escalated instead (§4.4). No lease, no token,
-	// no spawn; attempts stay at N.
-	if attempts >= s.cfg.AttemptsCap {
+	// no spawn; attempts stay at N. The gate arms the FRESH-STORY arm
+	// only — the model's Reclaim carries no attempts guard, and a
+	// bounce is an iteration inside the verdict chain, never an attempt
+	// (#1832): a bounced row at the cap still re-claims (its verdict
+	// chain continues), and the escalation lands on the story's next
+	// FRESH serving (a requeue/rearm through backlog → claim).
+	if fromStage == StageBacklog && attempts >= s.cfg.AttemptsCap {
 		// Salvage-prefer terminal (§5.2): before the failed terminal,
 		// consult the seam under the row lock — differing salvage facts
 		// depose-with-salvage (S5 pointer + rearm posture + backoff
@@ -476,21 +511,36 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	}
 
 	// The grant: one statement, one arbiter (D8-class). attempts has
-	// exactly ONE increment site on the claim path: here. The assignee is
-	// NULL at claim time — the fresh session's identity is minted at
-	// SPAWN (ruling R9 + design §4.4: "assignee_session is that fresh
-	// session's identity, minted at spawn"); the spawn stamps it and
-	// re-arms the lease from stamp time, so spawn latency never burns the
-	// worker's lease window (r1-C4).
+	// exactly ONE increment site on the claim path: this statement — and
+	// the increment fires only on the fresh-story (backlog) arm. The
+	// unified re-claim arm (a bounced in_progress row — the model's
+	// Reclaim) keeps attempts untouched (a bounce is an iteration inside
+	// the verdict chain, never an attempt — #1832); the
+	// claim_incremented_attempts flag rides the same CASE so the
+	// throttle rollback never decrements an attempt nobody incremented.
+	// The assignee is NULL at claim time on the fresh-story arm — the
+	// fresh session's identity is minted at SPAWN (ruling R9 + design
+	// §4.4: "assignee_session is that fresh session's identity, minted
+	// at spawn"); the spawn stamps it and re-arms the lease from stamp
+	// time, so spawn latency never burns the worker's lease window
+	// (r1-C4). The re-claim arm stamps the recorded implementer IN the
+	// mint (#1959's never-token-less shape — no async stamp is awaited;
+	// a dead original's fresh-worker fallback overwrites the stamp with
+	// its own).
 	var c Claim
 	var lease time.Time
 	var attemptsDone int
+	var assignee any // nil = the fresh-story arm's identity-minted-at-spawn shape
+	if fromStage == StageInProgress && implementer != "" {
+		assignee = implementer
+	}
 	if err := tx.QueryRow(ctx, `
 		UPDATE tasks t SET stage='in_progress', stage_entered_at=now(),
-			claim_token=gen_random_uuid(), assignee_session=NULL, implementer_session=NULL, claim_persona=NULL,
+			claim_token=gen_random_uuid(), assignee_session=$3, implementer_session=NULL, claim_persona=NULL,
 			lease_expires_at=now()+make_interval(secs=>$2::float8),
-			last_progress_at=now(), attempts=attempts+1,
-			claim_incremented_attempts=true,
+			last_progress_at=now(),
+			attempts=attempts+(CASE WHEN t.stage='backlog' THEN 1 ELSE 0 END),
+			claim_incremented_attempts=(t.stage='backlog'),
 			-- the claim mint RESETS the lease-episode slots: a prior
 			-- episode's nudge/heartbeat evidence must never inherit into
 			-- the fresh claim (the review's stale-slot finding). The
@@ -501,12 +551,15 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
 		          t.lease_expires_at, t.attempts`,
-		taskID, s.cfg.LeaseDuration.Seconds()).
+		taskID, s.cfg.LeaseDuration.Seconds(), assignee).
 		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
 		return nil, "", "", err
 	}
 	c.LeaseExpiresAt = lease
 	c.Assignee = "" // stamped at spawn
+	if assignee != nil {
+		c.Assignee = implementer // the re-claim's mint-stamped identity mirrors the row's live stamp
+	}
 
 	// DRR: unit cost per claim keeps vft globally comparable (it is simply
 	// claims served); the deficit consumes the round allowance.
@@ -515,10 +568,28 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		WHERE id = (SELECT epic_id FROM tasks WHERE id=$1)`, taskID); err != nil {
 		return nil, "", "", err
 	}
-	if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageInProgress, "", sysActor); err != nil {
-		return nil, "", "", err
+	// The stage transition row rides the fresh-story arm only: the
+	// unified re-claim arm's row is already in_progress (the bounce exit
+	// wrote the in_review→in_progress move; a self-transition row would
+	// be a lie the stage machine never enumerated).
+	if fromStage == StageBacklog {
+		if err := writeTransition(ctx, txQ{tx}, taskID, StageBacklog, StageInProgress, "", sysActor); err != nil {
+			return nil, "", "", err
+		}
 	}
-	evt, err := recordEventTx(ctx, tx, c.ProjectID, engineEventID("claim", taskID, attemptsDone), "claim",
+	// The audit row: 'claim' for the fresh-story arm; 'reclaim' for the
+	// unified predicate's in_progress arm (the model's Reclaim action —
+	// the action vocabulary the rc1 reclaim already uses). The reclaim
+	// id cannot key on attempts (the re-claim leaves attempts untouched —
+	// repeated bounces would collide and the ON CONFLICT no-op would
+	// drop the audit row), so it keys on the mint episode's nanotime —
+	// the personaClaimEventTx discipline for attempts-stable claims.
+	evtAction, evtID := "claim", engineEventID("claim", taskID, attemptsDone)
+	if fromStage == StageInProgress {
+		evtAction = "reclaim"
+		evtID = "engine:reclaim:" + taskID + ":" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	evt, err := recordEventTx(ctx, tx, c.ProjectID, evtID, evtAction,
 		"task", taskID, sysActor, map[string]any{"task_id": taskID, "worker": workerID, "attempts": attemptsDone})
 	if err != nil {
 		return nil, "", "", err
@@ -528,8 +599,18 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	}
 
 	// R9 fresh-per-task: claim-then-spawn, AFTER commit. A spawn failure
-	// never revokes the claim — the lease-lapse path heals.
-	s.spawnAfter(ctx, &c)
+	// never revokes the claim — the lease-lapse path heals. The unified
+	// re-claim arm with a recorded implementer is the #1959 bounce
+	// delivery instead of a fresh spawn: the claim rides the ORIGINAL
+	// implementer's live session (the mint stamped the identity; the
+	// never-token-less shape holds), and a gone/unresponsive original
+	// falls back to the fresh-worker spawn inside redispatchBounce's
+	// consults (turn evidence, the delivery seam).
+	if fromStage == StageInProgress && implementer != "" {
+		s.redispatchBounce(ctx, taskID, c.ClaimToken, implementer)
+	} else {
+		s.spawnAfter(ctx, &c)
+	}
 	c.Task = s.mustTask(ctx, taskID)
 	return &c, "granted", c.ProjectID, nil
 }
@@ -551,7 +632,11 @@ func (s *Service) resetDeficits(ctx context.Context, projectID *string, workspac
 
 // atQuotaCandidatesExist reports whether epics at their round quota still
 // hold claimable candidates in the caller's scope (the dispatcher-level
-// rollover precondition).
+// rollover precondition). The candidate predicate mirrors candidateSQL's
+// unified form: an unclaimed eligible story, backlog OR in_progress — a
+// bounced row waiting on the sweep must roll the DRR round exactly like a
+// backlog one (a quantum-1 fleet would otherwise park the bounce behind a
+// quota no candidate can retire).
 func (s *Service) atQuotaCandidatesExist(ctx context.Context, workspaceID string) (bool, error) {
 	var exists bool
 	err := s.q().QueryRow(ctx, `
@@ -562,7 +647,8 @@ func (s *Service) atQuotaCandidatesExist(ctx context.Context, workspaceID string
 			WHERE p.target_workspace_id = $1::uuid AND p.status='active'
 			  AND e.status='active' AND e.deficit >= e.quantum
 			  AND t.kind='story'
-			  AND t.stage='backlog' AND NOT t.is_blocked
+			  AND t.stage IN ('backlog','in_progress') AND t.claim_token IS NULL
+			  AND NOT t.is_blocked AND NOT t.paused AND NOT t.pending_input
 			  AND (t.cooldown_until IS NULL OR t.cooldown_until < now()))`, workspaceID).Scan(&exists)
 	return exists, err
 }

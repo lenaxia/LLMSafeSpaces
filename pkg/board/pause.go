@@ -340,11 +340,15 @@ type ConcurrencyState struct {
 
 func (s *Service) concurrencyFor(ctx context.Context, p *Project) ConcurrencyState {
 	var user, global int
+	// Claim-based counts (the in-flight definition the unified claim
+	// predicate carries everywhere — an unclaimed in_progress row, a
+	// bounce awaiting the sweep, holds no cap space and must not decorate
+	// reads with a phantom waiting_on concurrency note).
 	if err := s.q().QueryRow(ctx, `
 		SELECT
 		  (SELECT count(*) FROM tasks ti JOIN projects pi ON pi.id = ti.project_id
-		   WHERE ti.stage='in_progress' AND pi.user_id = $1),
-		  (SELECT count(*) FROM tasks WHERE stage='in_progress')`, p.UserID).Scan(&user, &global); err != nil {
+		   WHERE ti.stage='in_progress' AND ti.claim_token IS NOT NULL AND pi.user_id = $1),
+		  (SELECT count(*) FROM tasks WHERE stage='in_progress' AND claim_token IS NOT NULL)`, p.UserID).Scan(&user, &global); err != nil {
 		// r2 explicit-error fix: an unreadable census renders NO note (a
 		// lying waiting_on is worse than none) — logged, never silent.
 		slog.WarnContext(ctx, "board: concurrency census failed (waiting_on suppressed)",
