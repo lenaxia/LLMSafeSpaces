@@ -341,7 +341,27 @@ const personaClaimSQL = `
 // only reached for a resolved persona). The nudge the caller returns
 // fires the spawn strictly post-commit (r1-C5: a token handed out for
 // a mint that rolled back would strand a worker holding a dead claim).
+//
+// #2265 M3 (design 0076 §5.1): the mint consults the workspace's spawn
+// admission FIRST — a memory-starved pod mints no reviewer claims
+// either. Deferred ⇒ ("", nil): the caller takes today's NO-PERSONA
+// shape (the row sits in its stage unclaimed; the reconciler's
+// unclaimed-in_review re-mint pass converges when admission clears)
+// and the decision is logged here, never silent.
 func (s *Service) personaClaimMintTx(ctx context.Context, tx pgx.Tx, taskID, stage, personaName string) (string, error) {
+	// The workspace resolve rides the caller's tx (the mint's own row
+	// carries the project; one read, ownership-agnostic by construction).
+	var ws string
+	if err := tx.QueryRow(ctx, `
+		SELECT p.target_workspace_id::text FROM tasks t JOIN projects p ON p.id = t.project_id
+		WHERE t.id = $1`, taskID).Scan(&ws); err != nil {
+		return "", err
+	}
+	if deferred, reason := s.admissionDeferred(ws); deferred {
+		slog.WarnContext(ctx, "board: persona claim mint deferred — spawn admission guard (the row sits in_review unclaimed; the reconciler re-mints when admission clears)",
+			"task_id", taskID, "workspace_id", ws, "reason", reason)
+		return "", nil
+	}
 	token := uuidNew()
 	tag, err := tx.Exec(ctx, `UPDATE tasks SET `+personaClaimSQL+`
 		WHERE id=$1 AND stage=$5 AND NOT paused`, taskID, token, s.cfg.LeaseDuration.Seconds(), personaName, stage)

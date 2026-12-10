@@ -319,6 +319,7 @@ type Config struct {
 	//   LLMSAFESPACES_BOARD_SWEEPSECONDS        (default 30 — reconciler cadence)
 	//   LLMSAFESPACES_BOARD_USERCLAIMCAP        (default 8 — #1747 per-user concurrent-claim cap)
 	//   LLMSAFESPACES_BOARD_GLOBALCLAIMCAP      (default 64 — #1747 per-instance concurrent-claim cap)
+	//   LLMSAFESPACES_BOARD_WORKERCAP           (default 8 — #2265 M2 workspace fleet cap: claimed rows per target workspace; worker_slots becomes a preference)
 	//   LLMSAFESPACES_BOARD_MAXEDGESPERNODE     (default 16 — #1747 DAG blast-radius bound)
 	//   LLMSAFESPACES_BOARD_MAXNODESPEREPIC     (default 64 — #1747 DAG blast-radius bound)
 	//   LLMSAFESPACES_BOARD_WORKERSESSIONCAP    (default 50 — #1966 worker-session hard cap per workspace)
@@ -398,6 +399,14 @@ type Config struct {
 		GlobalClaimCap         int  `mapstructure:"globalClaimCap"`
 		MaxEdgesPerNode        int  `mapstructure:"maxEdgesPerNode"`
 		MaxNodesPerEpic        int  `mapstructure:"maxNodesPerEpic"`
+		// WorkerCap (#2265 M2, design 0076 §4): the WORKSPACE fleet cap —
+		// concurrently claimed rows (in_progress + in_review with a live
+		// token; reviewers are fleet members) per target workspace, the
+		// real concurrency bound at every claim-mint site. Never
+		// user-facing, never per-project (the hard resource-cap class);
+		// per-project worker_slots becomes a preference tier. <=0 clamps
+		// to the default 8 at use.
+		WorkerCap int `mapstructure:"workerCap"`
 		// #1966 worker retention: hard cap on worker sessions per
 		// workspace (oldest hard-deleted past it) and the grace floor
 		// (never delete a worker session updated more recently than
@@ -581,6 +590,10 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.failureBackoffSeconds", 60)
 	v.SetDefault("board.drrQuantum", 1)
 	v.SetDefault("board.sweepSeconds", 30)
+	// #2265 M2 (design 0076 §4.4): the workspace fleet cap — 8 (the
+	// UserClaimCap twin: the per-owner precedent AND the incident's own
+	// configured-and-sustained load).
+	v.SetDefault("board.workerCap", 8)
 
 	// Epic 57 US-57.1: KMS nested-key bindings.
 	bindKMSEnvVars(v)
@@ -1056,6 +1069,9 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_USERCLAIMCAP"); ok {
 		config.Board.UserClaimCap = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_WORKERCAP"); ok {
+		config.Board.WorkerCap = n
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_GLOBALCLAIMCAP"); ok {
 		config.Board.GlobalClaimCap = n

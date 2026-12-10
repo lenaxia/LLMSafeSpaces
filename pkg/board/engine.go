@@ -21,8 +21,17 @@ import (
 // eligibleProjectsSQL locks the least-served candidate-eligible project in
 // the caller's workspace (the p CTE, design-verbatim): the EXISTS keeps a
 // candidate-less project from winning the lock and starving others; the
-// slot count is read under the project row lock so concurrent claimers
+// workspace FLEET predicate ($2, #2265 M2 / design 0076 §4) is the real
+// concurrency bound — claimed rows (in_progress ∪ in_review carrying a
+// live token; reviewers are fleet members) across EVERY project targeting
+// the workspace, read under the project row lock so concurrent claimers
 // serialize; the slot_cooldown predicate pauses throttled projects.
+// #2265 §4.2: p.worker_slots LEFT the WHERE (it was the hard cap; that
+// role is the workspace predicate's now) and became the leading
+// PREFERENCE tier of the ORDER BY — under-slots projects sort before
+// at-or-above-slots ones, the project owner's dial still means
+// something, it just no longer builds a wall the workspace cap
+// overrides anyway. The DRR min-vft ordering stands within each tier.
 // #1747: p.paused parks every task under the project (query scoping —
 // the pause lever's claim-side predicate).
 const eligibleProjectsSQL = `
@@ -31,8 +40,11 @@ const eligibleProjectsSQL = `
 	  AND NOT p.paused
 	  AND p.target_workspace_id = $1::uuid
 	  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
-	  AND (SELECT count(*) FROM tasks t2
-	       WHERE t2.project_id = p.id AND t2.stage = 'in_progress') < p.worker_slots
+	  AND (SELECT count(*) FROM tasks tw
+	       JOIN projects pw ON pw.id = tw.project_id
+	       WHERE pw.target_workspace_id = p.target_workspace_id
+	         AND tw.stage IN ('in_progress','in_review')
+	         AND tw.claim_token IS NOT NULL) < $2
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id = t3.epic_id
 	              WHERE t3.project_id = p.id AND e3.status = 'active'
 	                AND e3.deficit < e3.quantum
@@ -40,7 +52,10 @@ const eligibleProjectsSQL = `
 	                AND t3.stage = 'backlog' AND NOT t3.is_blocked AND NOT t3.paused
 																	                AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))
-	ORDER BY (SELECT min(e.vft) FROM epics e WHERE e.project_id = p.id AND e.status = 'active'
+	ORDER BY (SELECT count(*) FROM tasks tp
+	          WHERE tp.project_id = p.id AND tp.stage IN ('in_progress','in_review')
+	            AND tp.claim_token IS NOT NULL) >= p.worker_slots,
+	         (SELECT min(e.vft) FROM epics e WHERE e.project_id = p.id AND e.status = 'active'
 	          AND e.deficit < e.quantum
 	          AND EXISTS (SELECT 1 FROM tasks t4 WHERE t4.epic_id = e.id
 	                      AND t4.kind = 'story'
@@ -86,10 +101,12 @@ func (s *Service) ClaimNext(ctx context.Context, workerID, workspaceID string) (
 		switch status {
 		case "granted", "escalated":
 			return claim, nil
-		case "capped", "pressured", "suspended":
+		case "capped", "pressured", "suspended", "memory_deferred":
 			// #1747 backpressure + the suspension freeze: the quiet
 			// gates — the row stays ready, the sweep retries; reads
-			// carry the informational note.
+			// carry the informational note. #2265 M3: memory_deferred is
+			// the memory guard's no-mint (same quiet class; the DECISION
+			// is never silent — logged at the mint site).
 			return nil, ErrNoCandidate
 		case "project_empty":
 			// Project-level rollover: the claimer locked p but the
@@ -178,9 +195,14 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	}
 	// #1747 backpressure at the choke point's manual lever: a manual
 	// dispatch over the concurrency caps is a 409 (the claim path's quiet
-	// no-grant has no manual counterpart); workspace pressure likewise.
-	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil && sample.Pressured() {
-		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace is under resource pressure (" + sample.Summary() + ") — claiming pauses until it clears"}
+	// no-grant has no manual counterpart); SPAWN ADMISSION likewise
+	// (#2265 M3: the admission-aware consult — pressure latch or memory
+	// floor — replaces the anonymous Pressured() check; the loud 409
+	// carries the guard's reason string, and the decision is logged,
+	// never silent). The task stays backlog-ready either way.
+	if deferred, reason := s.admissionDeferred(p.TargetWorkspaceID); deferred {
+		s.logAdmissionDeferral(ctx, p.TargetWorkspaceID, p.ID, t.ID, reason)
+		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace defers new claims (" + reason + ") — the task stays ready; retry when admission clears"}
 	}
 	// Suspension freeze (suspend.go): the manual lever refuses loud too
 	// — the spawn would auto-RESUME a suspended workspace through the
@@ -199,17 +221,24 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Slots cap under the project row lock (the same arbitration as
-	// claim_next — a manual dispatch is not a slots bypass).
+	// Workspace fleet cap under the project row lock (the same
+	// arbitration as claim_next — a manual dispatch is not a fleet
+	// bypass; #2265 M2: the per-project slots predicate is gone, the
+	// WORKSPACE count is the limit, worker_slots is a preference the
+	// manual lever does not consume).
 	var locked bool
 	if err := tx.QueryRow(ctx, `
 		SELECT p.id IS NOT NULL FROM projects p
 		WHERE p.id=$1 AND p.status='active'
 		  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
-		  AND (SELECT count(*) FROM tasks t2 WHERE t2.project_id=p.id AND t2.stage='in_progress') < p.worker_slots
-		FOR UPDATE OF p SKIP LOCKED`, p.ID).Scan(&locked); err != nil {
+		  AND (SELECT count(*) FROM tasks tw
+		       JOIN projects pw ON pw.id = tw.project_id
+		       WHERE pw.target_workspace_id = p.target_workspace_id
+		         AND tw.stage IN ('in_progress','in_review')
+		         AND tw.claim_token IS NOT NULL) < $2
+		FOR UPDATE OF p SKIP LOCKED`, p.ID, s.cfg.workerCapOrDefault()).Scan(&locked); err != nil {
 		if err == pgx.ErrNoRows {
-			return nil, &GuardError{Code: GuardProjectState, Detail: "project at capacity or cooled down — no slot for a manual dispatch"}
+			return nil, &GuardError{Code: GuardProjectState, Detail: "the workspace fleet is at its worker cap or the project is cooled down — no slot for a manual dispatch (the task stays ready; retry when a claim completes)"}
 		}
 		return nil, err
 	}
@@ -275,6 +304,13 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		if err := s.commitPublishing(ctx, tx, evt); err != nil {
 			return nil, err
 		}
+		// #2265 M1: the exhaustion arm's terminal write ends the
+		// episode's claims — the pre-update row's identities drain
+		// post-commit (typically none: a backlog row's identity was
+		// cleared by the reclaim that re-queued it — the collector is
+		// the belt for a surviving last implementer, same as the
+		// deposed-directive arm above).
+		s.archiveSessions(ctx, s.terminalArchiveCandidates(cur, ArchiveReasonExhausted))
 		// #1922: the escalated echo's task copy rides the same read-edge
 		// translation (assignee is NULL on this path today; uniform guard).
 		et := s.mustTask(ctx, t.ID)
@@ -358,7 +394,7 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var projectID string
-	if err := tx.QueryRow(ctx, eligibleProjectsSQL, workspaceID).Scan(&projectID); err != nil {
+	if err := tx.QueryRow(ctx, eligibleProjectsSQL, workspaceID, s.cfg.workerCapOrDefault()).Scan(&projectID); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, "none", "", nil
 		}
@@ -378,19 +414,22 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	// #1747 backpressure — the claim choke point's QUIET gates (over-cap
 	// and pressure are never errors; the row stays ready and the sweep
 	// retries; reads surface waiting_on / backpressure informational
-	// notes). (a) workspace resource pressure: agentd's last sample says
-	// the target pod is pressured — stop claiming into it until the
-	// sample clears (hysteresis reporter-side, TTL here). (b) the
-	// concurrency caps: per-owner and per-instance in_progress bounds —
-	// the counts ride inFlightCountsForProject (service.go: the engine
-	// and reconciler stay ownership-agnostic BY CONSTRUCTION, §4.7 —
-	// this file never reads the owner column).
+	// notes). (a) SPAWN ADMISSION (#2265 M3, design 0076 §5.1): the
+	// admission-aware consult — the #1747 pressure latch (pod health)
+	// OR the memory floor (SpawnDefer) — replaces the anonymous
+	// Pressured() check; a deferred verdict is a quiet no-mint that
+	// LOGS its decision (never silent), the row never moves, attempts
+	// never burn. (b) the concurrency caps: per-owner and per-instance
+	// in_progress bounds — the counts ride inFlightCountsForProject
+	// (service.go: the engine and reconciler stay ownership-agnostic BY
+	// CONSTRUCTION, §4.7 — this file never reads the owner column).
 	counts, targetWS, err := s.inFlightCountsForProject(ctx, tx, projectID)
 	if err != nil {
 		return nil, "", "", err
 	}
-	if sample := s.ActivePressure(targetWS); sample != nil && sample.Pressured() {
-		return nil, "pressured", projectID, nil
+	if deferred, reason := s.admissionDeferred(targetWS); deferred {
+		s.logAdmissionDeferral(ctx, targetWS, projectID, taskID, reason)
+		return nil, "memory_deferred", projectID, nil
 	}
 	// Suspension freeze (suspend.go): a suspended workspace grants
 	// nothing — the fresh worker's spawn would auto-RESUME the
@@ -472,6 +511,11 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		if err := s.commitPublishing(ctx, tx, evt); err != nil {
 			return nil, "", "", err
 		}
+		// #2265 M1: the exhaustion arm's post-commit drain — same as
+		// TaskStart's (the pre-update cur was locked above; the
+		// deposed-salvage arm re-pools instead, its session riding the
+		// DEPOSED directive).
+		s.archiveSessions(ctx, s.terminalArchiveCandidates(cur, ArchiveReasonExhausted))
 		return &Claim{TaskID: taskID, Escalated: true, Task: s.mustTask(ctx, taskID)}, "escalated", projectID, nil
 	}
 

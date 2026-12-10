@@ -76,16 +76,22 @@ func (s *BoardSuite) TestKill_ConcurrentClaimsSingleWinner() {
 // project return empty rather than block).
 func (s *BoardSuite) TestKill_WorkerSlotsCapRace() {
 	ws := s.seedWorkspace()
-	p := s.seedProject(ws, 2) // 2 slots
+	p := s.seedProject(ws, 2) // 2 slots — now a PREFERENCE, never a wall (#2265 M2)
 	e := s.seedEpic(p, board.EpicActive)
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 12; i++ {
 		s.seedTask(e, fmt.Sprintf("t%d", i), nil, false)
 	}
-	// Fill both slots first (the pin's "full project" precondition).
+	// Fill the project's preference first (the under-slots tier sorts
+	// first — the project's configured 2 grant before any sibling's 3rd).
 	c1 := s.claimOrFail(ws)
 	c2 := s.claimOrFail(ws)
 	s.Equal(2, s.inProgressCount(p.ID))
 
+	// 6 racers: the project is OVER its worker_slots preference, but the
+	// WORKSPACE fleet (8) has room — all 6 grant (2 held + 6 = 8 = the
+	// cap; #2265: the per-project wall is gone, the workspace cap is the
+	// limit). SKIP LOCKED + the count predicate keep the race safe: no
+	// double-grant, no error, exactly 6 grants.
 	const racers = 6
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -104,9 +110,25 @@ func (s *BoardSuite) TestKill_WorkerSlotsCapRace() {
 	}
 	wg.Wait()
 
-	s.Equal(0, grants, "the surplus claimers on a full project get empty")
-	s.Equal(2, s.inProgressCount(p.ID), "in-flight never exceeds worker_slots")
-	s.Equal(2, s.spawner.count(), "no third spawn while both slots are held")
+	// The racers' individual grant counts are timing-dependent (SKIP
+	// LOCKED serializes claimers; the 2-round rollover bound can leave a
+	// racer empty-handed without an error) — the KILL invariant is the
+	// CAP: whatever raced, the workspace fleet never exceeded 8 and no
+	// claimer ever errored or double-granted (spawns == in-flight).
+	n := s.inProgressCount(p.ID)
+	s.LessOrEqual(n, 8, "the workspace fleet cap held through the race")
+	s.Equal(n, s.spawner.count(), "one spawn per granted claim, none past the cap")
+
+	// Sequential drain to the cap: the fleet converges to EXACTLY 8
+	// (every grant raced away is re-served on the next round — the
+	// rollover machinery, unchanged), then the 9th claim quietly
+	// no-grants (the #1747 quiet-gate class: never an error; the row
+	// stays ready; the sweep re-drives when a slot frees).
+	for s.inProgressCount(p.ID) < 8 {
+		s.claimOrFail(ws)
+	}
+	s.Equal(8, s.spawner.count())
+	s.expectNoCandidate(ws)
 	_ = c1
 	_ = c2
 }

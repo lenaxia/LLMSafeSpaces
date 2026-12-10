@@ -81,6 +81,13 @@ func (f *fakeAdapter) Abort(ctx context.Context, userID, workspaceID, sessionID 
 	f.otherCalled["Abort"]++
 	return nil
 }
+
+// Release mirrors the abort fake's shape (#2265 M1): the notice
+// wrapper's pass-through must keep working for the new verb.
+func (f *fakeAdapter) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	f.otherCalled["Release"]++
+	return nil
+}
 func (f *fakeAdapter) GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {
 	f.otherCalled["GetHistory"]++
 	return nil, nil

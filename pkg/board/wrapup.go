@@ -367,13 +367,20 @@ func (s *Service) mintWrapUpTx(ctx context.Context, tx pgx.Tx, e *Epic, n *nudge
 	// The reviewer persona claim, minted in the same transaction (the
 	// stage.go entry-mint pattern; origin 'wrapup-mint' on the audit
 	// event). attempts untouched — the personaClaimSQL discipline.
+	// #2265 M3: a deferred mint ("", nil — the memory guard) leaves the
+	// wrap-up row in_review UNCLAIMED (today's no-persona shape): no
+	// reviewer event, no spawn nudge; the reconciler's unclaimed-
+	// in_review re-claim pass mints when admission clears.
 	token, err := s.personaClaimMintTx(ctx, tx, taskID, StageInReview, persona.Label())
 	if err != nil {
 		return "", err
 	}
-	claimEvt, err := personaClaimEventTx(ctx, tx, p.ID, taskID, StageInReview, persona, "wrapup-mint", 0)
-	if err != nil {
-		return "", err
+	var claimEvt Event
+	if token != "" {
+		claimEvt, err = personaClaimEventTx(ctx, tx, p.ID, taskID, StageInReview, persona, "wrapup-mint", 0)
+		if err != nil {
+			return "", err
+		}
 	}
 	sys := Actor{Kind: ActorSystem, Surface: "engine"}
 	mintEvt, err := recordEventTx(ctx, tx, p.ID,
@@ -387,11 +394,16 @@ func (s *Service) mintWrapUpTx(ctx context.Context, tx pgx.Tx, e *Epic, n *nudge
 
 	// The post-commit spawn rides the caller's nudge (r1-C5: a token
 	// handed out for a mint that rolled back would strand a worker).
+	// A deferred mint sets no spawn arm (token "") and contributes no
+	// claim event — only the wrapup_mint mint event.
 	if n != nil {
 		n.taskID = taskID
 		n.token = token
-		n.spawn = true
-		n.events = append(n.events, claimEvt, mintEvt)
+		n.spawn = token != ""
+		if token != "" {
+			n.events = append(n.events, claimEvt)
+		}
+		n.events = append(n.events, mintEvt)
 	}
 	slog.InfoContext(ctx, "board: epic wrap-up review minted",
 		"epic_id", e.ID, "task", shortID, "stories", len(stories), "wrapup_count", e.WrapUpCount)

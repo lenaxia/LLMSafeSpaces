@@ -336,7 +336,7 @@ func (s *PresenceStore) snapshotPresenceRows(ctx context.Context, workspaceID st
 	rows, err := s.pool.Query(ctx, `
 		SELECT sp.session_id, sp.workspace_id::text, sp.state, sp.state_since, sp.turn_started_at, sp.last_frame_at,
 		       sp.reaction_seq, sp.turn_seq, sp.ask_episodes, sp.harness, sp.agentd_instance, sp.published_at,
-		       si.short_id
+		       COALESCE(si.short_id, '')
 		FROM session_presence sp`+presencePhraseJoin+`
 		WHERE sp.workspace_id=$1`, workspaceID)
 	if err != nil {
@@ -518,7 +518,7 @@ func (s *PresenceStore) RowsPublishedSince(ctx context.Context, watermark time.T
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT sp.session_id, sp.workspace_id::text, sp.state, sp.state_since,
-		       sp.turn_seq, sp.published_at, sp.harness, si.short_id
+		       sp.turn_seq, sp.published_at, sp.harness, COALESCE(si.short_id, '')
 		FROM session_presence sp`+presencePhraseJoin+`
 		WHERE sp.published_at > $1
 		ORDER BY sp.published_at

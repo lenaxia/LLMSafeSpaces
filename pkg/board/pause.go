@@ -371,11 +371,48 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project) {
 		(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now())) {
 		if cs := s.concurrencyFor(ctx, p); cs.UserAtCap || cs.GlobalAtCap {
 			t.WaitingOn = "concurrency_limit"
+		} else if s.workspaceFleetAtCap(ctx, p.TargetWorkspaceID) {
+			// #2265 M2: the workspace fleet cap — the row is ready, the
+			// workspace is full (the worker_cap note's class).
+			t.WaitingOn = "worker_cap"
 		}
 	}
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
-		t.Backpressure = sample.Summary()
+		// #2265 M3: the memory guard's waiting note — the row is ready,
+		// the workspace is below the spawn-admission floor. The note
+		// carries the numbers (the same string the mint site logs).
+		note := sample.Summary()
+		if sample.SpawnDefer {
+			if note != "" {
+				note += "; "
+			}
+			note += sample.SpawnAdmissionReason()
+			if t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
+				(t.CooldownUntil == nil || t.CooldownUntil.After(time.Now())) {
+				t.WaitingOn = "memory_guard"
+			}
+		}
+		t.Backpressure = note
 	}
+}
+
+// workspaceFleetAtCap answers the M2 read-side question for one target
+// workspace: is the fleet count (claimed rows, reviewers included) at
+// the cap? A census failure answers FALSE (a lying waiting_on is worse
+// than none — the concurrencyFor posture).
+func (s *Service) workspaceFleetAtCap(ctx context.Context, workspaceID string) bool {
+	var n int
+	if err := s.q().QueryRow(ctx, `
+		SELECT count(*) FROM tasks tw
+		JOIN projects pw ON pw.id = tw.project_id
+		WHERE pw.target_workspace_id = $1::uuid
+		  AND tw.stage IN ('in_progress','in_review')
+		  AND tw.claim_token IS NOT NULL`, workspaceID).Scan(&n); err != nil {
+		slog.WarnContext(ctx, "board: workspace fleet census failed (worker_cap note suppressed)",
+			"error", err.Error())
+		return false
+	}
+	return n >= s.cfg.workerCapOrDefault()
 }
 
 // decorateEpic/decorateProject attach the backpressure note.

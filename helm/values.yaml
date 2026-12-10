@@ -2094,6 +2094,13 @@ board:
   userClaimCap: 8
   # #1747: per-instance global concurrent-claim cap.
   globalClaimCap: 64
+  # #2265 M2 (design 0076): the WORKSPACE fleet cap — concurrently
+  # claimed rows (in_progress ∪ in_review carrying a claim token;
+  # reviewers are fleet members) per target workspace, enforced at
+  # every claim-mint site. The real concurrency limit whatever the
+  # project count; per-project worker_slots becomes a per-project
+  # preference tier (project-selection order), never a wall.
+  workerCap: 8
   # #1747: DAG blast-radius bound — max dependency edges per task node.
   maxEdgesPerNode: 16
   # #1747: DAG blast-radius bound — max tasks per epic.

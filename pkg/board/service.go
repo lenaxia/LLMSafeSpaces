@@ -171,6 +171,13 @@ type Service struct {
 	// (pointer + rearm posture) instead. Nil = inert: no probe, today's
 	// terminal byte-identical (pinned).
 	salvage SalvageSource
+	// archiver executes the platform session-archive for a drained
+	// worker/reviewer session (#2265 M1, design 0076 §3.3): the app's
+	// in-process verb (session-index marker → SSE frame → pod-side
+	// release). Nil = severed/inert — today's semantics, sessions
+	// accumulate (the born-red pin's red arm; the #1966 retainer stays
+	// the belt).
+	archiver SessionArchiver
 	// nudger delivers the lease-nudge sentinel to a quiet assignee's
 	// session. Nil = no nudge ladder (expiry with no observation falls
 	// to today's wall-clock reclaim).

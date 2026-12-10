@@ -257,6 +257,20 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	res.EpicCompletions = completions
 
+	// --- RC6: terminal-archive convergence (#2265 M1) ---------------------
+	// The M1 hook's backstop: every row that became terminal since the
+	// watermark re-converges its session archive (idempotent verb,
+	// deterministic events, census-guarded — a crash between the stage
+	// commit and the hook heals here, ≤ one sweep of latency).
+	if err := s.failAt(ctx, fpRC6Pre); err != nil {
+		return res, err
+	}
+	archived, err := s.rc6TerminalArchives(ctx, cutoff)
+	if err != nil {
+		return res, err
+	}
+	res.SessionArchives = archived
+
 	// --- watermark advance ------------------------------------------------
 	if err := s.failAt(ctx, fpWatermarkPre); err != nil {
 		return res, err
@@ -540,6 +554,10 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	var pending []Event
 	var deposed []deposedWorker
+	// #2265 M1: the wedge verdict's archive candidates (fired
+	// post-commit beside the deposed aborts — after the claim is
+	// DURABLY terminal, never a rolled-back one).
+	var archives []sessionArchive
 
 	rows, err := tx.Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
@@ -1018,6 +1036,14 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 				pending = append(pending, aevt)
 				deposed = append(deposed, d)
 			}
+			// #2265 M1: terminal for the episode — the wedged session
+			// drains (census-guarded at fire time; the failed write above
+			// cleared the identity, the victim captured it under the row
+			// lock).
+			archives = append(archives, sessionArchive{
+				taskID: v.id, taskShort: v.shortID, projectID: v.project,
+				session: v.assignee, attempts: int(v.failures) + 1, reason: ArchiveReasonWedge,
+			})
 			applied++
 			continue
 		}
@@ -1111,6 +1137,10 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	// abort could cut a session whose reclaim then rolls back — an abort
 	// of a LIVE claim, the one guard this feature must never break.
 	s.abortDeposedWorkers(ctx, deposed)
+	// #2265 M1: the wedge verdicts' sessions drain next (same post-commit
+	// posture; the aborts cut the in-flight turn, the archive releases
+	// the child and the re-attachable marker).
+	s.archiveSessions(ctx, archives)
 	return applied, nil
 }
 
@@ -1811,6 +1841,16 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 			out.applied++
 			continue
 		}
+		// #2265 M3 (§5.1 — rearm's in_review re-mint is a mint site): a
+		// memory-starved pod defers the reviewer re-claim — the row sits
+		// in_review unclaimed (the §7 carve-out's own convergence path:
+		// THIS pass re-mints when admission clears, on the sweep
+		// cadence). Quiet deferral, LOUD log — never silent.
+		if deferred, reason := s.admissionDeferred(v.ws); deferred {
+			s.logAdmissionDeferral(ctx, v.ws, v.project, v.id, reason)
+			_ = tx.Rollback(ctx)
+			continue
+		}
 		token := uuidNew()
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET `+personaClaimSQL+`
@@ -1849,18 +1889,30 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 	if s.spawner == nil {
 		return 0, nil // no spawn seam installed: the drive is inert (no lease churn)
 	}
+	// #2265 M2 (§4.1): the scan's per-project slots predicate is GONE —
+	// the WORKSPACE fleet count ($1) is the drive's candidacy now
+	// (worker_slots is a preference tier inside eligibleProjectsSQL,
+	// never a wall; at-cap workspaces are not driven — the scan, not
+	// the claim attempt, is the cheap place to answer). A
+	// memory-deferred workspace is NOT filtered here: the consult at
+	// claimOnce decides and LOGS (a filtered workspace would defer
+	// silently — the guard's hard rule).
 	rows, err := s.q().Query(ctx, `
 		SELECT DISTINCT p.target_workspace_id::text FROM projects p
 		WHERE p.status='active' AND p.target_workspace_id IS NOT NULL
 		  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
-		  AND (SELECT count(*) FROM tasks t2
-		       WHERE t2.project_id=p.id AND t2.stage='in_progress') < p.worker_slots
+		  AND (SELECT count(*) FROM tasks tw
+		       JOIN projects pw ON pw.id = tw.project_id
+		       WHERE pw.target_workspace_id = p.target_workspace_id
+		         AND tw.stage IN ('in_progress','in_review')
+		         AND tw.claim_token IS NOT NULL) < $1
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id=t3.epic_id
 	              WHERE t3.project_id=p.id AND e3.status='active'
 	                AND t3.kind='story'
 	                AND t3.stage='backlog'
 	                AND NOT t3.is_blocked
-	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))`)
+	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))`,
+		s.cfg.workerCapOrDefault())
 	if err != nil {
 		return 0, err
 	}
@@ -3059,4 +3111,114 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 	// holder's generation is cut now (best-effort, the 409 remains the
 	// authority — the same belt every other reclaim arm wears).
 	s.abortDeposed(ctx, deposed)
+}
+
+// --- RC6: terminal-archive convergence (#2265 M1) ------------------------
+
+// fpRC6Pre is the phase's fault seam (the kill-test pattern: a fault
+// here aborts only this phase; the next sweep converges).
+const fpRC6Pre = "rc6.pre"
+
+// rc6TerminalArchives is the M1 backstop (design 0076 §3.4): every row
+// that became TERMINAL since the watermark converges its session
+// archive — the hook is the low-latency path, THIS is the truth. Scope:
+// the terminal events the watermark already tracks (the RC4 net's
+// action vocabulary — move_stage / review_verdict / escalate / wedge /
+// drift_done / review_complete), joined to the row's PERSISTED identity
+// columns (the done arms retain both). A failed row whose identity was
+// cleared by the terminal write recovers the worker's session from the
+// transition row's ACTOR (board_transitions carries the worker's
+// session context — the design's "audit snapshot" recovery). The verb
+// is idempotent end-to-end: SetArchived no-ops, the event ids are
+// deterministic (ON CONFLICT DO NOTHING), the census re-runs and never
+// re-archives a session that holds a live claim. Never fails the sweep
+// for a hygiene row (the spawn-fire scan's posture): a per-row failure
+// logs and the row retries next pass.
+func (s *Service) rc6TerminalArchives(ctx context.Context, cutoff time.Time) (int, error) {
+	if s.archiver == nil {
+		return 0, nil // seam unwired: the phase is inert (today's semantics)
+	}
+	rows, err := s.q().Query(ctx, `
+		SELECT DISTINCT t.id::text, COALESCE(t.short_id,''), t.project_id::text, t.attempts,
+			COALESCE(t.assignee_session,''), COALESCE(t.implementer_session,'')
+		FROM board_events e
+		JOIN tasks t ON t.id = e.item_id
+		WHERE e.created_at > $1
+		  AND e.item_kind = 'task'
+		  AND e.action IN ('move_stage','review_verdict','escalate','wedge','drift_done','review_complete')
+		  AND t.stage IN ('done','failed')`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	type termRow struct {
+		id, short, project    string
+		attempts              int
+		assignee, implementer string
+	}
+	var terms []termRow
+	for rows.Next() {
+		var r termRow
+		if err := rows.Scan(&r.id, &r.short, &r.project, &r.attempts, &r.assignee, &r.implementer); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		terms = append(terms, r)
+	}
+	rows.Close()
+
+	n := 0
+	for _, r := range terms {
+		cands := []sessionArchive{}
+		for _, session := range []string{r.assignee, r.implementer} {
+			if session == "" {
+				continue
+			}
+			cands = append(cands, sessionArchive{
+				taskID: r.id, taskShort: r.short, projectID: r.project,
+				session: session, attempts: r.attempts, reason: ArchiveReasonDone,
+			})
+		}
+		if len(cands) == 0 {
+			// Cleared identity (the failed arms): recover the worker's
+			// session from the terminal transition's actor context —
+			// the crash-window belt for the hook's in-tx capture.
+			recovered, err := s.recoverFailedSession(ctx, r.id)
+			if err != nil {
+				slog.WarnContext(ctx, "board: RC6 failed-session recovery read failed — row retries next pass",
+					"task_id", r.id, "err", err.Error())
+				continue
+			}
+			if recovered != "" {
+				cands = append(cands, sessionArchive{
+					taskID: r.id, taskShort: r.short, projectID: r.project,
+					session: recovered, attempts: r.attempts, reason: ArchiveReasonFailed,
+				})
+			}
+		}
+		before := len(cands)
+		s.archiveSessions(ctx, cands)
+		n += before // candidates examined (the verb's own census still decides)
+	}
+	return n, nil
+}
+
+// recoverFailedSession reads the newest →failed transition's ACTOR
+// session context for a row whose identity columns were cleared by the
+// terminal write (board_transitions.actor carries the acting worker's
+// session_id — writeTransition's actorViewOf). System-actor verdicts
+// (the wedge, the escalations) carry no session: those sites collect
+// their candidates in-transaction instead; the recovery answers ""
+// honestly and the row converges through the in-tx path or the #1966
+// retainer.
+func (s *Service) recoverFailedSession(ctx context.Context, taskID string) (string, error) {
+	var session string
+	err := s.q().QueryRow(ctx, `
+		SELECT COALESCE(actor->>'session_id','')
+		FROM board_transitions
+		WHERE task_id=$1 AND to_stage='failed'
+		ORDER BY id DESC LIMIT 1`, taskID).Scan(&session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return session, err
 }

@@ -1809,6 +1809,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// the pkg/agent adapter's session routes (no new
 				// transport).
 				board.WithWorkerAborter(newBoardAborter(boardScopeFor(boardPool), boardSender)),
+				// #2265 M1 (design 0076 §3.3): the terminal auto-archive —
+				// census-clean worker/reviewer sessions drain at story
+				// close (marker → SSE frame → the pod-side release leg),
+				// in-process over the same platform DB. Nil would leave
+				// today's accumulation (the born-red pin's red arm).
+				board.WithSessionArchiver(newBoardSessionArchiver(
+					boardScopeFor(boardPool), boardSender, sessionIndexSvc, proxyHandler.PublishSessionArchived)),
 				board.WithWorkerMessenger(newBoardMessenger(boardScopeFor(boardPool), boardSender)),
 				// #1959: the bounce re-dispatch seam — a fail verdict's
 				// fresh claim delivered to the ORIGINAL implementer's
@@ -2856,9 +2863,13 @@ func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 		FailureBackoff:        time.Duration(cfg.Board.FailureBackoffSeconds) * time.Second,
 		DRRQuantum:            cfg.Board.DRRQuantum,
 		SweepInterval:         time.Duration(cfg.Board.SweepSeconds) * time.Second,
-		// #1747 backpressure caps + DAG blast-radius bounds.
+		// #1747 backpressure caps + DAG blast-radius bounds +
+		// #2265 M2: the workspace fleet cap (design 0076 §4 —
+		// concurrently claimed rows per target workspace, the hard
+		// limit worker_slots never was; <=0 clamps to the engine's 8).
 		UserClaimCap:    cfg.Board.UserClaimCap,
 		GlobalClaimCap:  cfg.Board.GlobalClaimCap,
+		WorkerCap:       cfg.Board.WorkerCap,
 		MaxEdgesPerNode: cfg.Board.MaxEdgesPerNode,
 		MaxNodesPerEpic: cfg.Board.MaxNodesPerEpic,
 	}

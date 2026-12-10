@@ -30,6 +30,7 @@ type mockAdapter struct {
 	sendFn              func(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error)
 	sendAsyncFn         func(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (string, error)
 	abortFn             func(ctx context.Context, userID, workspaceID, sessionID string) error
+	releaseFn           func(ctx context.Context, userID, workspaceID, sessionID string) error
 	listPendingFn       func(ctx context.Context, userID, workspaceID, sessionID string) ([]session.InputRequest, error)
 	rejectInputFn       func(ctx context.Context, userID, workspaceID, requestID string) error
 	answerQuestionFn    func(ctx context.Context, userID, workspaceID, requestID string, answers [][]string) error
@@ -103,6 +104,17 @@ func (m *mockAdapter) Abort(ctx context.Context, uid, wid, sid string) error {
 		return m.abortFn(ctx, uid, wid, sid)
 	}
 	panic("mockAdapter.Abort not configured")
+}
+
+// Release mirrors Abort's delegation (#2265 M1's stop leg): tests that
+// assert the archive's release set releaseFn; unconfigured stays a
+// quiet no-op (nothing in this package's surface asserts the verb —
+// the app wiring pins own it).
+func (m *mockAdapter) Release(ctx context.Context, uid, wid, sid string) error {
+	if m.releaseFn != nil {
+		return m.releaseFn(ctx, uid, wid, sid)
+	}
+	return nil
 }
 func (m *mockAdapter) GetHistoryPage(ctx context.Context, uid, wid, sid string, limit int) ([]session.Message, error) {
 	// Default: delegate to the full history (callers slice); tests that

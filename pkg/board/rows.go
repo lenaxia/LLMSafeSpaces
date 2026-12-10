@@ -522,6 +522,7 @@ type SweepResult struct {
 	Resumes            int `json:"resumes"`              // pending-input resolutions (lease re-armed)
 	AskLoopEscalations int `json:"ask_loop_escalations"` // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
 	EpicCompletions    int `json:"epic_completions"`     // RC4 net
+	SessionArchives    int `json:"session_archives"`     // RC6: terminal rows' sessions archived post-commit (#2265 M1)
 }
 
 // DeleteResult is the delete_task/delete_epic outcome (#1747 round 3:
@@ -632,13 +633,28 @@ type ImportResult struct {
 // round 3: natural backpressure — the pod's agentd reports CPU/memory/
 // disk over the seam; static thresholds + hysteresis live reporter-side).
 type PressureSample struct {
-	CPU      bool      `json:"cpu"`
-	Memory   bool      `json:"memory"`
-	Disk     bool      `json:"disk"`
-	CPURate  float64   `json:"cpu_rate"`
-	MemRate  float64   `json:"mem_rate"`
-	DiskRate float64   `json:"disk_rate"`
-	At       time.Time `json:"at"`
+	CPU      bool    `json:"cpu"`
+	Memory   bool    `json:"memory"`
+	Disk     bool    `json:"disk"`
+	CPURate  float64 `json:"cpu_rate"`
+	MemRate  float64 `json:"mem_rate"`
+	DiskRate float64 `json:"disk_rate"`
+	// SpawnDefer is the memory guard's admission verdict (#2265 M3,
+	// design 0076 §5.2): reporter-computed with hysteresis — true while
+	// the pod's AVAILABLE memory is below the spawn-admission floor
+	// (min(15% × limit, 8 GiB)) and until it recovers past
+	// floor + 25% × limit. The claim-path consult defers mints while
+	// set (the row stays backlog; the drive retries — never a
+	// rejection, never an attempt burn). False/absent = admission open
+	// (silence heals: no sample, no gate).
+	SpawnDefer bool `json:"spawn_defer,omitempty"`
+	// MemAvailBytes / MemLimitBytes / MemFloorBytes are the raw numbers
+	// the deferral's Warn line and the reads' waiting note render (the
+	// guard logs its decision — never silent).
+	MemAvailBytes uint64    `json:"mem_avail_bytes,omitempty"`
+	MemLimitBytes uint64    `json:"mem_limit_bytes,omitempty"`
+	MemFloorBytes uint64    `json:"mem_floor_bytes,omitempty"`
+	At            time.Time `json:"at"`
 }
 
 // Pressured reports whether the sample trips any dimension.
@@ -661,6 +677,31 @@ func (p PressureSample) Summary() string {
 		return ""
 	}
 	return "backpressure: " + strings.Join(parts, ", ")
+}
+
+// SpawnAdmissionReason renders the memory guard's deferral reason with
+// the raw numbers (the Warn line at the mint site and the reads'
+// waiting_on=memory_guard note share it — the guard's decision is
+// always observable, never silent).
+func (p PressureSample) SpawnAdmissionReason() string {
+	if !p.SpawnDefer {
+		return ""
+	}
+	return fmt.Sprintf("memory guard: available %s below the spawn-admission floor %s (limit %s)",
+		humanBytes(p.MemAvailBytes), humanBytes(p.MemFloorBytes), humanBytes(p.MemLimitBytes))
+}
+
+// humanBytes renders a byte count at GiB/MiB/KiB scale for the guard's
+// reason strings (8 GiB reads better than 8589934592).
+func humanBytes(b uint64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.1f GiB", float64(b)/(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
+	default:
+		return fmt.Sprintf("%d KiB", b>>10)
+	}
 }
 
 // Worker directives (#1747 pause-must-pause): the engine→session

@@ -48,6 +48,7 @@ type fixtureTransport struct {
 	clock         func() time.Time         // appended-entry timestamps
 	failCommands  map[string]error         // per-command failure injection
 	disposition   string                   // override for prompt/steer/follow_up disposition
+	released      []string                 // #2265: session ids Released (stop-keep-file)
 	streamError   error                    // injected terminal stream failure
 }
 
@@ -213,6 +214,15 @@ func (ft *fixtureTransport) RemoveSessionFile(ctx context.Context, userID, works
 		return errSessionFileNotFound(sessionID)
 	}
 	return os.Remove(filepath.Join(ft.dir, name))
+}
+
+// Release models the #2265 stop leg: the pinned child (if the fixture
+// tracks one) stops, the persisted file SURVIVES (unlike
+// RemoveSessionFile) — recorded so the contract pins can assert the
+// persisted-but-stopped shape.
+func (ft *fixtureTransport) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	ft.released = append(ft.released, sessionID)
+	return nil
 }
 
 // sessionFile finds the newest persisted file for one id (the

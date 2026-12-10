@@ -393,6 +393,20 @@ func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID stri
 	return nil
 }
 
+// Release stops the session's live child WITHOUT attaching or
+// deleting (#2265 M1, design 0076 §3.5): unlike Abort (whose
+// transport.Session attach would SPAWN the child it means to stop),
+// Release routes to the bridge's release endpoint — the persisted
+// .jsonl survives, the stop is the rpc.md graceful ladder (an
+// in-flight turn completes), and attach-on-demand re-spawns if the
+// platform ever unarchives. Idempotent.
+func (a *Adapter) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	return a.transport.Release(ctx, userID, workspaceID, sessionID)
+}
+
 func (a *Adapter) requeue(ctx context.Context, c SessionClient, texts []string) {
 	for _, t := range texts {
 		if _, err := call(ctx, c, cmdFollowUp(t)); err != nil {

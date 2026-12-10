@@ -82,6 +82,14 @@ type Transport interface {
 	// removed by deleting their .jsonl files", session-format.md) and
 	// detaches any live child pinned to it.
 	RemoveSessionFile(ctx context.Context, userID, workspaceID, sessionID string) error
+
+	// Release stops the session's live child and KEEPS the persisted
+	// .jsonl (#2265 M1, design 0076 §3.5 — the auto-archive's pod-side
+	// leg: the file survives, history stays viewable, attach-on-demand
+	// re-spawns if the platform ever unarchives). The stop is the rpc.md
+	// graceful ladder (an in-flight turn completes). Idempotent: an
+	// unknown or already-stopped session succeeds.
+	Release(ctx context.Context, userID, workspaceID, sessionID string) error
 }
 
 // SessionFileMeta is one persisted session file as the dir scan sees it.
