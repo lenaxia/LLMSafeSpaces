@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.36] - 2026-12-10
+
+### Fixed — opencode 2.4.5: the complete V1→V2 wire port (#2255, the permanent 405 fix)
+
+- **The five session verbs ride V2**: CreateSession, GetSession, ListSessions, History, and Send all dispatch through the generation-pinned dual-stack seam. New chats work on 2.x pods — the 405 class is dead for the core session surface.
+- **The pin re-advanced to 2.4.5**: the pin gate's five arms armed and green. The Origin-lane 1.18.35 wedge is retired.
+- **The API generation pin**: resolveWorkspaceClient probes the workspace's opencode generation and routes to V1/V2 — no mixed-generation calls.
+- **Known gap (#2269)**: the remaining adapter verbs (delete, rename, credentials, questions, permissions, models) still ride V1 — tracked and in flight.
+
+
+
 ### Fixed — RE-ADVANCE: opencode runtime pin 1.18.35 → 2.4.5 — the #2255 API-side port complete, the pin gate armed green (#2255)
 
 - **The re-advance**: the runtime pin returns to 2.4.5 (the binary the 0.44.34 incident rolled back from). The #2255 lane closed the class the rollback gate was born to hold: the generation pin in `resolveWorkspaceClient` (construction-time dispatch, fail-closed), the Adapter's five interactive verbs onto the dual-stack arms, and the raw session-create behind the seam (`EnsureSession` delegates to the Adapter — `api/internal/services` no longer builds opencode URLs). `pkg/agent/opencode/pin_gate_test.go` — the class gate born-red at 2.4.5 on the 0.44.34 tree — is ARMED and GREEN at this pin: the five behavioral arms (create, by-ID resolve, list, history, sync send) pass against a fake 2.x server through the real dispatch, and the structural scan finds zero raw V1 pod URLs outside the seam.
