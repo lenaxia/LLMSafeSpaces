@@ -1877,7 +1877,21 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 // (§4.4 "event-driven with a sweep backstop"): for every workspace whose
 // projects hold claimable candidates and free slots, claim until the
 // arbiter says done. Bounded per sweep; the engine's own DRR/slots logic
-// terminates each workspace's loop.
+// terminates each workspace's loop. The selection predicate is the
+// UNIFIED claim predicate's mirror (the claim-unify round's discipline:
+// every ready-set probe in the tree reads the same shape): an unclaimed
+// eligible story, backlog OR in_progress — a bounced row awaiting the
+// engine's re-claim is a candidate exactly like a backlog one (the
+// backlog-only probe kept the sweep's claim-feed blind to it, stalling
+// the row whenever the post-commit drive was guard-refused and no
+// backlog sibling existed to poke the project's drive queue) — and the
+// slot count is claim-based, mirroring eligibleProjectsSQL (a live
+// token IS an in-flight worker; an unclaimed in_progress row holds no
+// slot — stage-based counting starved the bounce's own re-claim at
+// worker_slots=1). The DRR deficit stays OUT of the probe deliberately:
+// the round's rollover is ClaimNext's own arbitration (at-quota
+// candidates roll the round at claim time); the probe answers only
+// "is there work worth driving this workspace for".
 func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 	if s.spawner == nil {
 		return 0, nil // no spawn seam installed: the drive is inert (no lease churn)
@@ -1885,14 +1899,16 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 	rows, err := s.q().Query(ctx, `
 		SELECT DISTINCT p.target_workspace_id::text FROM projects p
 		WHERE p.status='active' AND p.target_workspace_id IS NOT NULL
+		  AND NOT p.paused
 		  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
 		  AND (SELECT count(*) FROM tasks t2
-		       WHERE t2.project_id=p.id AND t2.stage='in_progress') < p.worker_slots
+		       WHERE t2.project_id=p.id AND t2.stage='in_progress'
+		         AND t2.claim_token IS NOT NULL) < p.worker_slots
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id=t3.epic_id
 	              WHERE t3.project_id=p.id AND e3.status='active'
 	                AND t3.kind='story'
-	                AND t3.stage='backlog'
-	                AND NOT t3.is_blocked
+	                AND t3.stage IN ('backlog', 'in_progress') AND t3.claim_token IS NULL
+	                AND NOT t3.is_blocked AND NOT t3.paused AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))`)
 	if err != nil {
 		return 0, err

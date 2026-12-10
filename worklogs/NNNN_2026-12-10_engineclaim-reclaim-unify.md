@@ -105,7 +105,7 @@ the implementation.
 
 ## §3 The pin families
 
-New: `pkg/board/claim_unify_integration_test.go` (9 tests — 5 at r0, 4
+New: `pkg/board/claim_unify_integration_test.go` (10 tests — 5 at r0, 4 + 1 in the r3 round (§8)
 added in the r1 review round, see §6) —
 
 - `TestClaimUnify_EngineServesBouncedRow` — THE unification pin: the
@@ -307,7 +307,44 @@ Fixed (the review's own fix_cost, delivered):
   (the lapsed-claim requeue is untouched by the belt).
 - `go build`, `go vet -tags=integration`, `gofmt` clean.
 
-## §8 Environment notes
+## §8 The r3 review round (one new finding — the sweep's own claim-feed unified)
+
+The r2 re-review confirmed the depose finding and every prior finding
+FIXED, and returned one new correctness finding —
+`sweep-backstop-blind-to-bounce` (reconciler.go's `dispatchDrive`): the
+unification updated the engine's own predicates but missed the
+reconciler sweep's workspace-selection copy, which still carried (a) a
+backlog-only ready-set probe (`t3.stage='backlog'`) and (b) a
+stage-based slot count. The reviewer's probe: a spawner-backed
+reconciler, bounce shape, one Sweep → dispatched=0 at slots=1 AND at
+slots=2 (the backlog-only probe alone blinds the selection), dispatched
+only once a backlog sibling exists. In the exact states the capped pin
+names (guard-refused post-commit drives with no backlog sibling), the
+backstop the PR itself cites ("the reconciler sweep and drive queue are
+the backstops") never drove the row.
+
+Fixed: `dispatchDrive`'s selection now mirrors the unified predicate —
+`t3.stage IN ('backlog','in_progress') AND t3.claim_token IS NULL` with
+the candidate eligibility flags (unblocked, unpaused, not-flagged,
+non-cooling, active epic, story kind) and the claim-based slot count
+(`count(stage='in_progress' AND claim_token IS NOT NULL) <
+worker_slots`, mirroring `eligibleProjectsSQL`), plus `NOT p.paused`
+(the #1747 query-scoping discipline). The DRR deficit deliberately
+stays OUT of the probe: the round rollover is ClaimNext's own
+arbitration; the probe answers only "is there work worth driving this
+workspace for" (documented at the function).
+
+Pin: `TestClaimUnify_SweepBackstopReclaimsBouncedRow` — the capped
+scenario continued: the sibling's forward exit frees the slot with NO
+drive-queue poke (the service carries no queue — the sweep is the only
+backstop standing), one Sweep re-claims the bounced row with the #1959
+re-dispatch and no fresh spawn. Born RED verified by reverting only
+the dispatchDrive hunk: dispatched=0, the exact probe result.
+
+Suite: 571 pass / 2 fail — the same two pre-existing presence-phrase
+scan failures. Build/vet/gofmt clean.
+
+## §9 Environment notes
 
 - Integration suite against a throwaway PG 16.4 (`/tmp/pgdist` binaries,
   `LD_LIBRARY_PATH=/tmp/pglibs/usr/lib/x86_64-linux-gnu`, data at

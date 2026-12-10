@@ -296,6 +296,94 @@ func (s *BoardSuite) TestClaimUnify_FreshBacklogClaimUnchanged() {
 	s.Require().Equal(1, transitions, "the backlog→in_progress transition row")
 }
 
+// TestClaimUnify_SweepBackstopReclaimsBouncedRow — the r3 finding's
+// pin: the reconciler sweep's own claim-feed (dispatchDrive — the
+// backstop the PR names as the bounce's healer) drives the workspace
+// whose ONLY candidate is a bounced row. The scenario is the capped
+// pin's continuation: the post-commit drive was guard-refused (the
+// project's one slot held by a second story), the slot then frees
+// WITHOUT any drive-queue poke (the sibling's forward exit — the poke
+// rides a queue this test deliberately leaves unwired), and the ONE
+// sweep must select the workspace and re-claim the row with the #1959
+// delivery. Born RED with the pre-r3 selection: the backlog-only
+// ready-set probe never selected the workspace (dispatched=0 however
+// free the slots), and the stage-based slot count would have starved
+// the bounce's own re-claim at worker_slots=1 — the row waited
+// indefinitely for an unrelated poke.
+func (s *BoardSuite) TestClaimUnify_SweepBackstopReclaimsBouncedRow() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 1) // ONE slot
+	e := s.seedEpic(p, board.EpicActive)
+	t1 := s.seedTask(e, "unify-sweep", nil, false)
+	t2 := s.seedTask(e, "unify-sweep2", nil, false)
+
+	spawner := &windowSpawner{}
+	redispatch := &redispatchCapture{}
+	// The service WITHOUT a drive queue: no poke can heal the row —
+	// the sweep is the only backstop this pin leaves standing.
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithBounceRedispatcher(redispatch.Deliver),
+		board.WithTurnEvidenceSource(turnsEvidence{turns: 3}),
+		board.WithRoleDirectory(personaRoleDirectory()))
+
+	c, err := svc.ClaimNext(ctx, "w-unify-sweep", ws)
+	s.Require().NoError(err)
+	s.Require().Equal(t1.ID, c.TaskID)
+	implementer := c.Assignee
+	s.Require().NotEmpty(implementer)
+
+	// Forward exit, then the sibling takes the project's only slot.
+	_, err = svc.MoveStage(ctx, s.agent(implementer, c.ClaimToken), "", c.ShortID, board.StageInReview, "file:///ws/unify-sweep.txt", "")
+	s.Require().NoError(err)
+	c2, err := svc.ClaimNext(ctx, "w-unify-sweep2", ws)
+	s.Require().NoError(err)
+	s.Require().Equal(t2.ID, c2.TaskID)
+
+	// The fail verdict: the bounce clears the claim; the post-commit
+	// drive is the quiet capped refusal (the sibling holds the slot).
+	out, v, err := svc.RecordVerdict(ctx, s.owner(), "", c.ShortID, board.VerdictInput{
+		Verdict:  board.VerdictFail,
+		Reviewer: "rev-unify-sweep",
+		Findings: []board.VerdictFinding{{Severity: board.SeverityBlocker, Pointer: "criterion 0: no evidence"}},
+	}, "")
+	s.Require().NoError(err)
+	s.Require().True(v.Applied)
+	s.Require().Equal(board.StageInProgress, out.Stage)
+	shape := s.bounceShape(t1.ID)
+	s.Require().Nil(shape.claimToken, "the drive was capped — the row waits, NoClaim")
+	s.Require().Equal(implementer, deref(shape.implementer))
+
+	// The slot frees with NO poke: the sibling's forward exit (its
+	// pokeDrive finds no queue — nothing is wired on this service).
+	_, err = svc.MoveStage(ctx, s.agent(c2.Assignee, c2.ClaimToken), "", c2.ShortID, board.StageInReview, "file:///ws/unify-sweep2.txt", "")
+	s.Require().NoError(err)
+
+	// ONE sweep with the spawner-backed reconciler: the selection must
+	// see the bounced row (the unified ready-set mirror) and the claim
+	// feed must re-claim it with the #1959 delivery.
+	recon := board.NewReconciler(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithBounceRedispatcher(redispatch.Deliver),
+		board.WithTurnEvidenceSource(turnsEvidence{turns: 3}),
+		board.WithPRDriftSource(s.drift),
+		board.WithPendingInputSource(s.pending),
+		board.WithRoleDirectory(personaRoleDirectory()))
+	res, err := recon.Sweep(ctx)
+	s.Require().NoError(err)
+	s.Require().GreaterOrEqual(res.Dispatched, 1, "the sweep's claim feed drove the bounced row (born RED: the backlog-only selection never selected this workspace)")
+
+	row := s.rawTask(t1.ID)
+	s.Require().NotNil(row.ClaimToken, "the sweep's drive re-claimed the row")
+	s.Require().NotEqual(c.ClaimToken, *row.ClaimToken, "a fresh re-claim token")
+	s.Require().Equal(1, row.Attempts, "the bounce never cost an attempt")
+	s.Require().Equal(implementer, deref(row.Assignee), "the re-claim stamps the recorded implementer")
+	s.Require().Len(redispatch.to, 1)
+	s.Require().Equal(implementer, redispatch.to[0], "the #1959 re-dispatch reached the original implementer through the sweep's own drive")
+	s.Require().Len(spawner.claims, 2, "no fresh spawn — the live original was re-dispatched")
+}
+
 func deref(p *string) string {
 	if p == nil {
 		return ""
