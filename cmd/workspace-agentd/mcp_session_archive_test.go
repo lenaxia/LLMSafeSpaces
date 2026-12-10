@@ -365,7 +365,7 @@ func TestMCPDeleteSession_NoInjection_OtherTarget_Proceeds(t *testing.T) {
 // lsp_injected_session for — a typo on either side fails here (the
 // silent guard-disabling class).
 func TestOriginPlugin_InjectionTargetsMatchDispatcher(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin.js"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin", "index.js"))
 	require.NoError(t, err)
 	for _, tool := range []string{"llmsafespaces_send_message", "llmsafespaces_session_metadata", "llmsafespaces_delete_session", "llmsafespaces_session_delete_bulk"} {
 		assert.Contains(t, string(src), `"`+tool+`"`,

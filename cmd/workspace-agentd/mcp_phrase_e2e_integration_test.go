@@ -49,7 +49,7 @@ func TestOriginE2E1816_PhraseTargetedSendMessage(t *testing.T) {
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_send_message"
-	provider.args = `{"session_id":"` + e2e1816Phrase + `","message":"phrase-addressed hello"}`
+	provider.args = `{"destination":"` + e2e1816Phrase + `","message":"phrase-addressed hello"}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "send to the phrase session", "", nil)
@@ -90,7 +90,7 @@ func TestOriginE2E1816_PhraseTargetedAbort(t *testing.T) {
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_abort_session"
-	provider.args = `{"session_id":"` + e2e1816Phrase + `"}`
+	provider.args = `{"sessionId":"` + e2e1816Phrase + `"}`
 
 	// (provider: one scripted tool call per boot — this is it.)
 	provider.mu.Unlock()
@@ -123,7 +123,7 @@ func TestOriginE2E1816_DeprecatedFullIDCarriesNotice(t *testing.T) {
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_abort_session"
-	provider.args = `{"session_id":"` + targetID + `"}` // full id — deprecated form
+	provider.args = `{"sessionId":"` + targetID + `"}` // full id — deprecated form
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "abort that one by its full id", "", nil)
@@ -159,7 +159,7 @@ func TestOriginE2E1816_UnresolvablePhraseRefusesCleanly(t *testing.T) {
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_send_message"
-	provider.args = `{"session_id":"quiet-marmot-glints","message":"anyone?"}`
+	provider.args = `{"destination":"quiet-marmot-glints","message":"anyone?"}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "send to a phrase that does not exist", "", nil)
@@ -208,7 +208,7 @@ func TestOriginE2E1816_AliasMissRefusesWithDidYouMean(t *testing.T) {
 
 	provider.mu.Lock()
 	provider.tool = "llmsafespaces_send_message"
-	provider.args = `{"session_id":"gamma relay nowhere","message":"x"}`
+	provider.args = `{"destination":"gamma relay nowhere","message":"x"}`
 	provider.mu.Unlock()
 
 	_, err := client.SessionSend(ctx, callerID, "send by a near-miss title", "", nil)

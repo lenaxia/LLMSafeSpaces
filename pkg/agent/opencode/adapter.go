@@ -153,6 +153,22 @@ func (a *Adapter) CreateSession(ctx context.Context, userID, workspaceID, title 
 	if err != nil {
 		return nil, err
 	}
+	// #1312 MCP startup race: the wait that rode the service's raw
+	// create path now rides the seam (the raw-create story, #2255
+	// lane) — bounded, best-effort, generation-correct route (see
+	// adapter_mcpwait.go). A miss logs and proceeds: a degraded
+	// session beats a hung one.
+	if werr := a.waitForMCPServers(ctx, c); werr != nil {
+		a.warnMCPNotReady(workspaceID, werr)
+	}
+	// Generation dispatch (the 0.44.34 port lane, story 2): a 2.x pod
+	// deleted the V1 route group — POST /session answers 405 there (the
+	// incident's session_create_failed). The V2 arm (adapter_v2.go)
+	// rides POST /api/session; the V1 body below is the rollback
+	// state's wire, byte-identical.
+	if c.isV2Server(ctx) {
+		return a.createSessionV2(ctx, c, workspaceID, title)
+	}
 	body := map[string]any{}
 	if title != "" {
 		body["title"] = title
@@ -177,6 +193,12 @@ func (a *Adapter) GetSession(ctx context.Context, userID, workspaceID, sessionID
 	if err != nil {
 		return nil, err
 	}
+	// Generation dispatch: the V1 GET answers the 2.x web-app HTML
+	// catch-all (the incident's old-chat half — the by-ID resolve read
+	// every session as gone). The V2 arm rides GET /api/session/:id.
+	if c.isV2Server(ctx) {
+		return a.getSessionV2(ctx, c, workspaceID, sessionID)
+	}
 	resp, err := a.doGet(ctx, c, "/session/"+sessionID)
 	if err != nil {
 		return nil, err
@@ -196,6 +218,11 @@ func (a *Adapter) ListSessions(ctx context.Context, userID, workspaceID string) 
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
+	}
+	// Generation dispatch: the sidebar list must not parse the HTML
+	// catch-all — the V2 arm walks the cursored GET /api/session pages.
+	if c.isV2Server(ctx) {
+		return a.listSessionsV2(ctx, c, workspaceID)
 	}
 	resp, err := a.doGet(ctx, c, "/session")
 	if err != nil {
@@ -346,6 +373,13 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 	if err != nil {
 		return nil, err
 	}
+	// Generation dispatch: the V1 POST /session/:id/message route is
+	// deleted on 2.x (405). The V2 arm (adapter_v2.go) prompts the
+	// inbox and awaits the turn's terminal exchange — the port's
+	// synchronous-send translation.
+	if c.isV2Server(ctx) {
+		return a.sendV2(ctx, c, sessionID, text, opts)
+	}
 	body := map[string]any{
 		"parts": []map[string]any{
 			{"type": "text", "text": text},
@@ -396,16 +430,21 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 // message's model selection to the SESSION before admission, matching
 // the SPA's own UX (pick a model → session default changes).
 func (a *Adapter) SetSessionModel(ctx context.Context, userID, workspaceID, sessionID string, m *session.ModelRef) error {
-	c, err := a.resolve(ctx, userID, workspaceID)
-	if err != nil {
-		return err
-	}
+	// The no-op and rejected-ref verdicts PRECEDE the resolve: a no-op
+	// set must not touch the wire at all, and since the generation
+	// dispatch landed, resolution itself reads the pod (the ONE
+	// /api/info probe) — a no-op that resolved first would hit the
+	// agent just to decide it had nothing to say.
 	if m == nil || m.ID == "" {
 		return nil
 	}
 	mid, prov, ok := modelOverride(m)
 	if !ok {
 		return fmt.Errorf("session model for %s: unexpressible model ref", sessionID)
+	}
+	c, err := a.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return err
 	}
 	c.setCapabilitySource(func(ctx context.Context, sid string) (Capabilities, error) {
 		return a.adapterCapabilities(ctx, c, sid)
@@ -490,15 +529,34 @@ func (a *Adapter) Abort(ctx context.Context, userID, workspaceID, sessionID stri
 	return c.Abort(ctx, sessionID)
 }
 
-// GetHistory returns the full message list (V1 store — the shared
-// adapter's default). Use AdapterV1/AdapterV2 for explicit store paths.
+// GetHistory returns the full message list, dispatched by the pod's
+// opencode generation: the V1 store on 1.x pods (the rollback state's
+// wire, unchanged), the V2 store on 2.x pods. AdapterV1/AdapterV2
+// remain the EXPLICIT store choices (the #1314 delivery/store
+// invariant) — the shared default follows the resolved generation.
 func (a *Adapter) GetHistory(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {
-	return a.getHistoryV1(ctx, userID, workspaceID, sessionID, 0)
+	c, err := a.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if c.isV2Server(ctx) {
+		return a.historyFromV2Store(ctx, c, workspaceID, sessionID, 0)
+	}
+	return a.historyFromV1Store(ctx, c, workspaceID, sessionID, 0)
 }
 
-// GetHistoryPage returns the NEWEST limit messages (V1 store — default).
+// GetHistoryPage returns the NEWEST limit messages, dispatched the
+// same way (V1 store on 1.x pods — the default posture's wire,
+// unchanged; V2 store on 2.x pods).
 func (a *Adapter) GetHistoryPage(ctx context.Context, userID, workspaceID, sessionID string, limit int) ([]session.Message, error) {
-	return a.getHistoryV1(ctx, userID, workspaceID, sessionID, limit)
+	c, err := a.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if c.isV2Server(ctx) {
+		return a.historyFromV2Store(ctx, c, workspaceID, sessionID, limit)
+	}
+	return a.historyFromV1Store(ctx, c, workspaceID, sessionID, limit)
 }
 
 // countWalkPageSize/countWalkMaxPages mirror the loopback client's
@@ -569,6 +627,15 @@ func (a *Adapter) getHistoryV1(ctx context.Context, userID, workspaceID, session
 	if err != nil {
 		return nil, err
 	}
+	return a.historyFromV1Store(ctx, c, workspaceID, sessionID, limit)
+}
+
+// historyFromV1Store is the V1 store read on an already-resolved
+// client — the shared dispatch's 1.x arm and AdapterV1's explicit path
+// share this core so the wire is one code path (LEG 3: byte-identical
+// to the pre-dispatch V1 posture — same routes, same order, the ONE
+// generation probe at the resolve).
+func (a *Adapter) historyFromV1Store(ctx context.Context, c *Client, workspaceID, sessionID string, limit int) ([]session.Message, error) {
 	url := "/session/" + sessionID + "/message"
 	if limit > 0 {
 		url += "?limit=" + strconv.Itoa(limit)
@@ -684,17 +751,25 @@ func liveTurnStatus(s string) bool {
 	}
 }
 
-// getHistoryV2 serves history from the V2 store (design 0052). The
-// endpoint returns the full list (newest-first, no paging on 1.18.15);
-// the limit is applied client-side by slicing the newest N, preserving
-// the V1 contract's "newest limit, oldest-first within the page"
-// semantics. The full fetch is acceptable: sessions are per-workspace
-// and bounded, and the fetch streams with a 64MB cap like the V1 path.
+// getHistoryV2Store serves history from the V2 store (design 0052) on
+// a freshly resolved client — AdapterV2's explicit path. The shared
+// dispatch's 2.x arm shares the core (historyFromV2Store).
 func (a *Adapter) getHistoryV2Store(ctx context.Context, userID, workspaceID, sessionID string, limit int) ([]session.Message, error) {
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
+	return a.historyFromV2Store(ctx, c, workspaceID, sessionID, limit)
+}
+
+// historyFromV2Store is the V2 store read on an already-resolved
+// client. The
+// endpoint returns the full list (newest-first, no paging on 1.18.15);
+// the limit is applied client-side by slicing the newest N, preserving
+// the V1 contract's "newest limit, oldest-first within the page"
+// semantics. The full fetch is acceptable: sessions are per-workspace
+// and bounded, and the fetch streams with a 64MB cap like the V1 path.
+func (a *Adapter) historyFromV2Store(ctx context.Context, c *Client, workspaceID, sessionID string, limit int) ([]session.Message, error) {
 	raw, err := c.MessagesV2(ctx, sessionID)
 	if err != nil {
 		return nil, err

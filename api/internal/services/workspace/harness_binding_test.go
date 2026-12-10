@@ -82,7 +82,7 @@ func newHarnessFixture(t *testing.T, piEnabled bool) *ensureFixture {
 	k8s.On("LlmsafespacesV1").Return(v1i, nil)
 	v1i.On("Workspaces", "default").Return(ws)
 
-	svc, err := New(log, k8s, db, cache, met, &Config{Namespace: "default", OpencodePort: 4096})
+	svc, err := New(log, k8s, db, cache, met, &Config{Namespace: "default"})
 	require.NoError(t, err)
 
 	isvc := settings.NewInstanceService(stubSettingsStore{}, log)

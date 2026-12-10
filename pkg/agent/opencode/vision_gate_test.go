@@ -357,7 +357,10 @@ func TestGetHistory_Repair_NoImagePartsMakesNoRemoteCalls(t *testing.T) {
 	msgs, err := a.GetHistory(context.Background(), "", "ws-1", "ses_plain")
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
-	require.Equal(t, []string{"GET /session/ses_plain/message"}, f.requests)
+	// The resolution's ONE /api/info generation probe (generation.go)
+	// plus the history read — the repair itself adds NOTHING beyond
+	// those two (the scan-first discipline this test pins).
+	require.Equal(t, []string{"GET /api/info", "GET /session/ses_plain/message"}, f.requests)
 }
 
 // v2HistoryWithImage is the V2-store twin: the image rides both a file

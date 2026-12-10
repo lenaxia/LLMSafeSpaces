@@ -198,23 +198,24 @@ func (c *Client) DisposeInstance(ctx context.Context) error {
 	return nil
 }
 
-// Abort calls POST /session/:id/abort on opencode. This is the V1 abort
-// path, which is the only interrupt endpoint that exists on opencode
-// 1.18.10+. The V2 endpoint (POST /api/session/:id/interrupt) was removed
-// in 1.18.10 — the v2/ route group was deleted entirely from
-// packages/opencode/src/server/routes/instance/httpapi/groups/v2/.
-// On 1.18.10 the V2 path returns 204 from a catch-all stub but does
-// nothing (verified live: a long V1 turn keeps running after V2
-// interrupt). The V1 /abort path returns 200 and actually stops the
-// in-flight turn (verified live: session transitions to idle).
-// Abort stops a session's current turn (V1 abort — the only interrupt
-// route on pinned agents >= 1.18.10). The ONE abort method for every
-// consumer (adapter/proxy interrupt path, agentd tools); the sessionID
-// is validated before URL interpolation — this method is reachable with
-// caller-supplied IDs from the API proxy path.
+// Abort stops a session's current turn. V1 (1.18.10+): POST
+// /session/:id/abort — the only interrupt endpoint that generation
+// has (the 1.18-era "v2" group's interrupt was a no-op catch-all,
+// live-verified: a long V1 turn kept running after it; the V1
+// /abort path actually stops the in-flight turn). 2.x: POST
+// /api/session/:id/interrupt — the rewrite RESTORED the interrupt
+// surface as a real route (operationId session.interrupt, the pinned
+// openapi-2.4.5.json); the V1 route group is deleted (405). The ONE
+// abort method for every consumer (adapter/proxy interrupt path,
+// agentd tools); the sessionID is validated before URL interpolation
+// — this method is reachable with caller-supplied IDs from the API
+// proxy path.
 func (c *Client) Abort(ctx context.Context, sessionID string) error {
 	if err := validateSessionID(sessionID); err != nil {
 		return err
+	}
+	if c.isV2Server(ctx) {
+		return c.AbortV2(ctx, sessionID)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.baseURL+"/session/"+sessionID+"/abort", bytes.NewReader([]byte("{}")))

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
@@ -330,6 +331,40 @@ func (c *Client) SessionDeleteV2(ctx context.Context, sessionID string) error {
 			return nil // idempotent miss (#2176 rule)
 		}
 		return classifyV2Error(op, resp.StatusCode, errBody)
+	}
+	return nil
+}
+
+// AbortV2 interrupts a session's current turn (POST
+// /api/session/:id/interrupt — the 2.x rewrite's restored interrupt
+// surface, operationId session.interrupt; the V1 /session/:id/abort
+// route group is deleted → 405). No request body; 200 answers
+// {"interrupted":bool}. 404 keeps the V1 arm's typed not-found verdict
+// (#2190: aborting an absent session classifies for the #1663
+// near-miss clause).
+func (c *Client) AbortV2(ctx context.Context, sessionID string) error {
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	op := "POST /api/session/" + sessionID + "/interrupt (2.x)"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/session/"+sessionID+"/interrupt", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return fmt.Errorf("%s: build request: %w", op, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(agentd.AuthUsername, c.password)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		err := fmt.Errorf("%s returned %d: %s", op, resp.StatusCode, strings.TrimSpace(string(errBody)))
+		if resp.StatusCode == http.StatusNotFound {
+			return &agent.SessionNotFoundError{Err: err}
+		}
+		return err
 	}
 	return nil
 }

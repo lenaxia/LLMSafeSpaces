@@ -5,11 +5,8 @@ package workspace
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -95,9 +92,11 @@ type Service struct {
 	userSettings      UserDefaultReader
 	devPreviewPusher  DevPreviewStatePusher
 	// agentAdapter is the platform Agent Adapter (the harness router,
-	// wired via SetAgentAdapter) used by EnsureSession's pi arm — the
-	// opencode arm keeps its raw pod path. Nil = opencode-only (the
-	// pre-binding shape).
+	// wired via SetAgentAdapter) — EnsureSession's session-create seam:
+	// the router dispatches to the bound harness's adapter (pi: the
+	// pod bridge; opencode: the generation-correct create with the
+	// #1312 MCP-startup wait). Nil = unwired (the raw pod path is
+	// gone; EnsureSession fails closed without the seam).
 	agentAdapter agent.Adapter
 	config       *Config
 	// harnessCapability is the create-time CRD capability probe cache
@@ -243,8 +242,10 @@ func (s *Service) markDeleted(_ context.Context, workspaceID string) {
 
 // Config holds workspace service configuration.
 type Config struct {
-	Namespace    string
-	OpencodePort int // Port for opencode on sandbox pods. Default: 4096.
+	Namespace string
+	// OpencodePort is gone: the opencode port is the seam's fact
+	// (agentd.AgentPort, pkg/agent/opencode) — the service dials no
+	// pod (the raw-create seam story, #2255 lane).
 }
 
 var _ apiinterfaces.WorkspaceService = (*Service)(nil)
@@ -1817,36 +1818,31 @@ func (s *Service) EnsureSession(ctx context.Context, userID, workspaceID, harnes
 		// Will wait for Active below.
 	}
 
-	// Wait for workspace to reach Active with PodIP.
-	podIP, err := s.waitForWorkspaceActive(ctx, workspaceID)
-	if err != nil {
+	// Wait for the workspace to reach Active with a PodIP — the pod
+	// must exist (and the CRD carry its IP) before the adapter can
+	// resolve it; the adapter's resolve does the pod-IP + password
+	// lookup itself, at the seam.
+	if err := s.waitForWorkspaceActive(ctx, workspaceID); err != nil {
 		return nil, err
 	}
 
-	// Create the session on the workspace's bound harness. The
-	// opencode arm keeps the raw pod path (MCP-wait + POST /session,
-	// unchanged legacy behavior); the pi arm goes through the
-	// platform Agent Adapter (the harness router dispatches to the pi
-	// adapter's transport, which dials the pod's bridge).
-	var sessionID string
-	if boundHarness == string(v1.HarnessPi) {
-		if s.agentAdapter == nil {
-			return nil, apierrors.NewInternalError("pi_session_create_unavailable",
-				fmt.Errorf("workspace %s is bound to pi but the agent adapter is not wired", workspaceID))
-		}
-		ses, cerr := s.agentAdapter.CreateSession(ctx, userID, workspaceID, "")
-		if cerr != nil {
-			return nil, apierrors.NewInternalError("session_create_failed", cerr)
-		}
-		sessionID = ses.ID
-	} else {
-		// opencode (and any future harness defaulting to the raw path).
-		var cerr error
-		sessionID, cerr = s.createSessionOnWorkspace(ctx, workspaceID, podIP)
-		if cerr != nil {
-			return nil, cerr
-		}
+	// Create the session on the workspace's bound harness through the
+	// platform Agent Adapter: the harness router dispatches to the
+	// bound harness's adapter (pi: the pod bridge; opencode: the
+	// generation-correct create, with the #1312 MCP-startup wait riding
+	// the seam). The 0.44.34 incident's raw POST /session — this
+	// service's own URL construction — moved behind that call: the
+	// service no longer knows any opencode wire fact (the pin gate's
+	// structural arm: no raw V1 pod URL outside pkg/agent/opencode).
+	if s.agentAdapter == nil {
+		return nil, apierrors.NewInternalError("agent_adapter_unavailable",
+			fmt.Errorf("workspace %s is bound to %s but the agent adapter is not wired", workspaceID, boundHarness))
 	}
+	ses, cerr := s.agentAdapter.CreateSession(ctx, userID, workspaceID, "")
+	if cerr != nil {
+		return nil, apierrors.NewInternalError("session_create_failed", cerr)
+	}
+	sessionID := ses.ID
 
 	// Design 0066 §4.2: POST /sessions/new registers before returning
 	// — the mint point for the short id (idempotent seam; failure
@@ -1876,9 +1872,12 @@ func (s *Service) EnsureSession(ctx context.Context, userID, workspaceID, harnes
 	return resp, nil
 }
 
-// waitForWorkspaceActive polls the workspace CRD until it reaches Active with
-// a PodIP, or the context is canceled. Returns the pod IP.
-func (s *Service) waitForWorkspaceActive(ctx context.Context, workspaceID string) (string, error) {
+// waitForWorkspaceActive polls the workspace CRD until it reaches
+// Active with a PodIP, or the context is canceled. The PodIP is the
+// adapter-resolve precondition (the resolved client dials it); the
+// value itself stays in the CRD — the service never builds a pod URL
+// (the adapter does the resolve at the seam).
+func (s *Service) waitForWorkspaceActive(ctx context.Context, workspaceID string) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(500 * time.Millisecond)
@@ -1893,74 +1892,20 @@ func (s *Service) waitForWorkspaceActive(ctx context.Context, workspaceID string
 			return wsClient.Get(ctx, workspaceID, metav1.GetOptions{})
 		}()
 		if err != nil {
-			return "", apierrors.NewInternalError("workspace_get_failed", err)
+			return apierrors.NewInternalError("workspace_get_failed", err)
 		}
 		if crd.Status.Phase == v1.WorkspacePhaseActive && crd.Status.PodIP != "" {
-			return crd.Status.PodIP, nil
+			return nil
 		}
 		if crd.Status.Phase == v1.WorkspacePhaseFailed || crd.Status.Phase == v1.WorkspacePhaseTerminated {
-			return "", apierrors.NewInternalError("workspace_failed", fmt.Errorf("workspace %s entered %s phase", workspaceID, crd.Status.Phase))
+			return apierrors.NewInternalError("workspace_failed", fmt.Errorf("workspace %s entered %s phase", workspaceID, crd.Status.Phase))
 		}
 		select {
 		case <-ctx.Done():
-			return "", apierrors.NewInternalError("workspace_timeout", fmt.Errorf("timed out waiting for workspace %s to reach Active", workspaceID))
+			return apierrors.NewInternalError("workspace_timeout", fmt.Errorf("timed out waiting for workspace %s to reach Active", workspaceID))
 		case <-ticker.C:
 		}
 	}
-}
-
-// createSessionOnWorkspace calls opencode's POST /session on the workspace pod.
-func (s *Service) createSessionOnWorkspace(ctx context.Context, workspaceID, podIP string) (string, error) {
-	secretName := fmt.Sprintf("workspace-pw-%s", workspaceID)
-	secret, err := s.k8sClient.Clientset().CoreV1().Secrets(s.config.Namespace).Get(ctx, secretName, metav1.GetOptions{})
-	if err != nil {
-		return "", apierrors.NewInternalError("workspace_password_failed", err)
-	}
-	password := string(secret.Data["password"])
-
-	port := s.config.OpencodePort
-	if port == 0 {
-		port = 4096
-	}
-
-	// MCP startup race (#1312): opencode's MCP servers connect
-	// asynchronously after boot. If the first turn executes before
-	// they're connected, the model truthfully reports "no MCP tools" —
-	// permanently coloring the user's perception of the workspace (the
-	// registry IS dynamic and the tools appear on later turns, but the
-	// first response said they're absent). Poll /mcp until every
-	// configured server reports connected, bounded: on timeout we
-	// proceed anyway (a degraded session beats a hung one).
-	if err := s.waitForMCPServers(ctx, podIP, port, password); err != nil {
-		// Log but don't block session creation — the tools will
-		// connect eventually and later turns will have them.
-		log.Printf("[workspace %s] MCP servers not ready: %v (proceeding anyway)", workspaceID, err)
-	}
-
-	url := fmt.Sprintf("http://%s:%d/session", podIP, port)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
-	if err != nil {
-		return "", apierrors.NewInternalError("session_request_failed", err)
-	}
-	req.SetBasicAuth("opencode", password)
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", apierrors.NewInternalError("session_create_failed", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", apierrors.NewInternalError("session_create_failed", fmt.Errorf("opencode returned %d", resp.StatusCode))
-	}
-
-	var result struct {
-		ID string `json:"id"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", apierrors.NewInternalError("session_decode_failed", err)
-	}
-	return result.ID, nil
 }
 
 // ActivateWorkspace resumes a workspace, suspending the stalest active one if at cap.
@@ -2376,56 +2321,4 @@ var sessionIDContextKey = sessionIDCtxKey{}
 // ContextWithSessionID adds the session ID to context for secret injection during activation.
 func ContextWithSessionID(ctx context.Context, sessionID string) context.Context {
 	return context.WithValue(ctx, sessionIDContextKey, sessionID)
-}
-
-// waitForMCPServers polls the workspace pod's /mcp endpoint until every
-// configured server reports "connected" (the MCP startup race — the tool
-// registry is dynamic but the FIRST turn may execute before remote MCP
-// servers finish their DNS+TLS+handshake). Bounded to 10s: on timeout we
-// return the error and the caller proceeds anyway (degraded > hung).
-func (s *Service) waitForMCPServers(ctx context.Context, podIP string, port int, password string) error {
-	deadline := time.Now().Add(10 * time.Second)
-	url := fmt.Sprintf("http://%s:%d/mcp", podIP, port)
-	client := &http.Client{Timeout: 2 * time.Second}
-
-	for time.Now().Before(deadline) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return err
-		}
-		req.SetBasicAuth("opencode", password)
-
-		resp, err := client.Do(req)
-		if err != nil {
-			time.Sleep(500 * time.Millisecond)
-			continue
-		}
-		defer func() { _ = resp.Body.Close() }()
-
-		if resp.StatusCode != http.StatusOK {
-			time.Sleep(500 * time.Millisecond)
-			continue
-		}
-
-		var status map[string]struct {
-			Status string `json:"status"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
-			time.Sleep(500 * time.Millisecond)
-			continue
-		}
-
-		allConnected := len(status) > 0
-		for _, srv := range status {
-			if srv.Status != "connected" {
-				allConnected = false
-				break
-			}
-		}
-		if allConnected {
-			return nil
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	return fmt.Errorf("timeout after 10s waiting for MCP servers")
 }

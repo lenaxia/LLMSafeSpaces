@@ -1844,13 +1844,26 @@ func writeMCPErrorStatus(w http.ResponseWriter, id any, code int, msg string, st
 
 // platformPluginPath is the origin-injection plugin's in-pod path: the
 // opencode overlay image volume is mounted read-only at /opencode, and
-// the plugin ships inside it at /plugins (design 0053 §4.2, #1469) —
-// version-coupled to the pinned binary by construction.
-const platformPluginPath = "/opencode/plugins/llmsafespaces-origin.js"
+// the plugin ships inside it as a DIRECTORY at
+// /plugins/llmsafespaces-origin (design 0053 §4.2, #1469) —
+// version-coupled to the pinned binary by construction. Since the
+// 2.4.5 re-advance (#2255) the entry is the plugin DIRECTORY, not the
+// .js file: opencode 2.x's plugin loader takes directories only
+// (live-probed on 2.4.5 — a file:// entry to the .js logs "configured
+// plugin path must be a directory" and never loads, the exact
+// silent-no-op the version-coupling NOTE exists to prevent; the
+// 1.18.x loader took the file). A bare directory entry resolves its
+// parts by FILE NAME at its root — index.js is the default entry — so
+// the artifact's directory must carry the plugin as index.js.
+const platformPluginPath = "/opencode/plugins/llmsafespaces-origin"
 
-// platformPluginSpec is the config `plugin:` entry form: a file:// URL
-// imports in place from the read-only mount (no install, no user-space
-// dependence — verified against the pinned harness, #1469).
+// platformPluginSpec is the config entry form: a file:// URL to the
+// plugin directory imports in place from the read-only mount (no
+// install, no user-space dependence — verified against the pinned
+// harness, #1469; the directory form re-verified at the 2.4.5 pin by
+// the origin-plugin freeze lane, which boots the real pinned binary
+// with exactly this entry shape and asserts the injected origin on
+// the wire).
 const platformPluginSpec = "file://" + platformPluginPath
 
 // platformMCPServerName is the built-in platform MCP server's entry
@@ -1918,8 +1931,13 @@ func injectPlatformAgentConfig(password string) func(map[string]json.RawMessage)
 // injectPlatformPlugin appends the origin-injection plugin to the
 // config's plugin array, preserving user entries and deduping ours.
 func injectPlatformPlugin(cfg map[string]json.RawMessage) {
+	// The `plugins` key (PLURAL) is the 2.x-native config surface
+	// (opencode 2.x also normalizes the 1.x singular `plugin` key for
+	// user-staged entries, which the writer preserves verbatim below
+	// — the platform's OWN entry rides the native key of the pinned
+	// generation).
 	var plugins []string
-	if existing, ok := cfg["plugin"]; ok {
+	if existing, ok := cfg["plugins"]; ok {
 		_ = json.Unmarshal(existing, &plugins)
 	}
 	for _, p := range plugins {
@@ -1932,7 +1950,7 @@ func injectPlatformPlugin(cfg map[string]json.RawMessage) {
 	if err != nil {
 		return
 	}
-	cfg["plugin"] = merged
+	cfg["plugins"] = merged
 }
 
 // mcpSecretsResync implements the secrets_resync MCP tool (US-70.3

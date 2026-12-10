@@ -633,13 +633,13 @@ jobs:
       # artifact pins the runtimes/opencode/Dockerfile ARG
       # OPENCODE_VERSION — fetch the Dockerfile's version explicitly
       # so a hook-surface change on any patch bump is caught HERE, not
-      # in production. PIN_IS_2X arms the 2.x legs below: since the
-      # 0.44.34 rollback (2026-12-09) the pin is 1.18.35 and the 2.x
-      # legs are DISARMED — a required job red-by-design gates nothing
-      # (the #2238 freeze-pin-gate ruling, applied in reverse). The
-      # pin_gate_test in the test job is the code-side twin: it fails
-      # at any 2.x pin until the API-side consumer port lands, so the
-      # pin and these legs re-arm together.
+      # in production. PIN_IS_2X arms the 2.x legs below. Since the
+      # #2255 re-advance (2026-12-09) the pin is 2.4.5 and the 2.x
+      # legs are ARMED; at a 1.x pin they disarm (red-by-design gates
+      # nothing — the #2238 freeze-pin-gate ruling, applied in reverse).
+      # The pin_gate_test in the test job is the code-side twin: it
+      # fails at any 2.x pin whose API-side consumer port has lapsed, so
+      # the pin and these legs re-arm together.
       - name: Fetch the pinned opencode binary (Dockerfile pin)
         run: |
           version="$(grep -oP 'ARG OPENCODE_VERSION=\K[0-9.]+' runtimes/opencode/Dockerfile | head -1)"
@@ -661,15 +661,13 @@ jobs:
             echo "- Dockerfile pin (production): v${version} — sha $(sha256sum /tmp/opencode-pin/opencode | cut -c1-16)… (2.x legs: ${PIN_IS_2X:-unset})"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The V1 freeze legs (origin plugin, permission tiers, origin e2e,
-      # #1722) speak the V1 wire — they cannot pass against the 2.x
-      # Dockerfile pin. They run against the FROZEN LAST V1 (1.18.35,
-      # the pin main carried before the port): the mixed-fleet surface
-      # existing deployments still run. #2238 review: freeze-pin-gate —
-      # a required job red-by-design gates nothing; this fetch keeps
-      # every leg a REAL, passable gate. Retire the V1 legs together
-      # with the mixed-fleet window (see runtimes/opencode/Dockerfile).
-      - name: Fetch the frozen V1 opencode binary (1.18.35 — the V1 freeze legs)
+      # The frozen last-V1 floor (1.18.35 — the pin main carried before
+      # the port): the ONE remaining V1-wire leg's binary — the #1722
+      # abort repro below (raw V1 routes by design; no plugin in its
+      # config, so the #2251 wedge class never applied to it). Retire
+      # together with the mixed-fleet window (see
+      # runtimes/opencode/Dockerfile).
+      - name: Fetch the frozen V1 opencode binary (1.18.35 — the #1722 V1 repro leg)
         run: |
           version="1.18.35"
           mkdir -p /tmp/opencode-v1 && cd /tmp/opencode-v1
@@ -678,7 +676,7 @@ jobs:
             -o oc.tar.gz
           tar -xzf oc.tar.gz opencode
           echo "OPENCODE_V1_BINARY=/tmp/opencode-v1/opencode" >> "$GITHUB_ENV"
-          echo "- V1 freeze floor: v${version} — sha $(sha256sum /tmp/opencode-v1/opencode | cut -c1-16)…" >> "$GITHUB_STEP_SUMMARY"
+          echo "- V1 repro floor (#1722 leg only): v${version} — sha $(sha256sum /tmp/opencode-v1/opencode | cut -c1-16)…" >> "$GITHUB_STEP_SUMMARY"
 
       # --- The 2.x port legs (#2234) run FIRST against the Dockerfile
       # pin — the production floor. #2238 review: ci-2x-legs-unreachable
@@ -690,10 +688,7 @@ jobs:
       # surface end-to-end); LEG 5 is the binary-contract variant
       # (generation probe, the silent-200 trap, inbox admission, durable
       # monotonicity) via local/opencode-binary-contract-v2.sh.
-      # 0.44.34 rollback: both legs fire only at a 2.x pin — against
-      # the 1.18.35 pin the 2.x contract legs are red-by-design (the
-      # binary is not a 2.x HttpApi), and a red-by-design leg in a
-      # required job gates nothing.
+      # #2255 re-advance: the pin is 2.4.5 — both legs are ARMED.
       - name: Run the 2.x lifecycle integration (LEG 4)
         if: env.PIN_IS_2X == 'true'
         run: |
@@ -706,25 +701,40 @@ jobs:
           echo "- LEG 5 (2.x binary contract) ran against the Dockerfile-pinned binary: ${OPENCODE_BINARY}" >> "$GITHUB_STEP_SUMMARY"
           OPENCODE_BIN="${OPENCODE_BINARY}" bash local/opencode-binary-contract-v2.sh
 
-      # --- The V1 freeze legs against the frozen 1.18.35 floor ------
-      # 1500s (2026-12-08, main's #2249): the origin-plugin and E2E
-      # integration suites outgrew the 600s per-step ceiling (run
-      # 48029396227 died on the step timeout mid-suite, not a real
-      # failure). The suites spin real pinned-opencode subprocesses; CI
-      # runners are slower than local runs.
-      - name: Run the origin-plugin harness pin (freeze leg, V1 floor)
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
+      # The plugin-carrying freeze legs (origin plugin, permission
+      # tiers, origin e2e) run against the DOCKERFILE PIN — the
+      # production binary — since the #2255 re-advance: their clients
+      # resolve the server generation from the boot (the harness's
+      # ResolvedLoopbackClient — the test twin of the pod wiring's
+      # #2238 boot latch), so they speak the pin's dialect whatever it
+      # is. This retires the 1.18.x session-create wedge (#2251 —
+      # plugin configs hung POST /session on the 1.18.x release
+      # assets, content-independent, since 2026-11-20): the freeze pin
+      # no longer boots a 1.18.x binary with a plugin entry at all.
+      # 1500s (2026-12-08, main's #2249): these suites spin real
+      # pinned-opencode subprocesses; CI runners are slower than local
+      # runs.
+      # The #1722 abort repro below is the ONE remaining V1-wire leg:
+      # its repro is written against the raw V1 routes (POST /session,
+      # GET /event) by design, so it keeps the frozen last-V1 floor —
+      # the mixed-fleet surface existing deployments still run; retire
+      # it together with the mixed-fleet window (see
+      # runtimes/opencode/Dockerfile).
+      - name: Run the origin-plugin harness pin (the Dockerfile pin, generation-resolved)
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginPlugin ./pkg/agent/opencode/
 
-      - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, V1 floor)"
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
+      - name: "Run the permission-tier legs (real matcher: allow/deny/read/bash, the Dockerfile pin)"
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run 'TestPermissionTier|TestIntegrationHarness_ChildHonorsSyntheticDataHome' ./pkg/agent/opencode/
 
-      - name: Run the origin e2e (real opencode + real agentd dispatch, V1 floor)
-        run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
+      - name: Run the origin e2e (real opencode at the Dockerfile pin + real agentd dispatch, generation-latched)
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
 
       # #1722: the abort-path busy-settle repro (real opencode + real
       # abort mid-tool + the clear burst dropped at the /event boundary)
-      # rides the same V1 floor as the origin e2e above.
-      - name: Run the #1722 abort busy-settle repro (real opencode, V1 floor)
+      # is the one V1-wire freeze leg: raw V1 routes by design, so it
+      # rides the frozen 1.18.35 floor (no plugin in its config — the
+      # #2251 wedge class never applied to this leg).
+      - name: Run the #1722 abort busy-settle repro (real opencode, frozen V1 floor)
         run: OPENCODE_BINARY="${OPENCODE_V1_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestIntegration1722 ./cmd/workspace-agentd/
 
       # #1530: the falsification harness (replica of the pinned
@@ -1966,14 +1976,19 @@ jobs:
             BUILD_TIME=${{ needs.prepare.outputs.timestamp }}
 
       # #1469 follow-up (2026-09-19 live incident): assert the BUILT
-      # IMAGE's /plugins is traversable (x bit) and the plugin file is
+      # IMAGE's /plugins is traversable (x bit) and the plugin entry is
       # readable. Root cause class: BuildKit applies COPY --chmod to
-      # implicitly created parent dirs — a 644 file-copy silently made
+      # implicitly created parent dirs — a 644 copy silently made
       # /plugins untraversable for uid 1000 and the plugin's file://
       # import no-op'd (all send_message traffic degraded to
-      # self-declared origin). The --load rebuild reads the builder's
-      # local layer cache from the push build above (same builder,
-      # same job) — no re-fetch of the release tarball.
+      # self-declared origin). Since the 2.4.5 re-advance (#2255) the
+      # plugin ships as a DIRECTORY (2.x's loader takes directory
+      # entries only — index.js at its root is the default entry), so
+      # the x-bit assertions cover BOTH traversals: /plugins and the
+      # plugin's own directory (BuildKit's --chmod reaches the
+      # auto-created parents of both). The --load rebuild reads the
+      # builder's local layer cache from the push build above (same
+      # builder, same job) — no re-fetch of the release tarball.
       - name: Overlay plugin mode pin (traversable /plugins)
         if: matrix.platform == 'linux/amd64'
         run: |
@@ -1984,24 +1999,32 @@ jobs:
           docker export "$cid" -o /tmp/oc-fs.tar
           docker rm "$cid" >/dev/null
           dmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/" || $NF == "plugins" {print $1}' | head -1)
-          fmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/llmsafespaces-origin.js" {print $1}' | head -1)
-          echo "/plugins mode: ${dmode:-MISSING}; plugin mode: ${fmode:-MISSING}"
+          pmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/llmsafespaces-origin" {print $1}' | head -1)
+          fmode=$(tar -tvf /tmp/oc-fs.tar | awk '$NF == "plugins/llmsafespaces-origin/index.js" {print $1}' | head -1)
+          echo "/plugins mode: ${dmode:-MISSING}; plugin dir mode: ${pmode:-MISSING}; plugin entry mode: ${fmode:-MISSING}"
           [ -n "$dmode" ] || { echo "::error::/plugins missing from the image"; exit 1; }
-          [ -n "$fmode" ] || { echo "::error::plugin file missing from the image"; exit 1; }
+          [ -n "$pmode" ] || { echo "::error::plugin directory missing from the image (2.x loads directory entries — the 2.4.5 pin's artifact)"; exit 1; }
+          [ -n "$fmode" ] || { echo "::error::plugin entry index.js missing from the image (the loader's default entry name)"; exit 1; }
           # uid 1000 (opencode) is NOT the owner: traversal needs the
           # OTHER-execute bit. The tar mode string is 10 chars (type
           # char + 9 mode bits) — other-execute is char 10. (A glob like
           # drwx*x*x*x* is unsatisfiable; cut -c9 reads other-READ.)
-          other_x=$(printf '%s' "$dmode" | cut -c10)
-          if [ "$other_x" != "x" ]; then
-            echo "::error::/plugins mode $dmode lacks the other-execute (traversal) bit — BuildKit applied the file --chmod to the implicitly created parent dir (2026-09-19 incident); the plugin import fails silently for uid 1000"; exit 1
-          fi
+          # BOTH directories need it: /plugins (the mount traversal) and
+          # the plugin's own directory (the loader resolves index.js
+          # INSIDE it — an untraversable plugin dir is the same silent
+          # no-op class as an untraversable /plugins).
+          for dmode in "$dmode" "$pmode"; do
+            other_x=$(printf '%s' "$dmode" | cut -c10)
+            if [ "$other_x" != "x" ]; then
+              echo "::error::directory mode $dmode lacks the other-execute (traversal) bit — BuildKit applied the file --chmod to the implicitly created parent dir (2026-09-19 incident); the plugin import fails silently for uid 1000"; exit 1
+            fi
+          done
           # The file is root-owned in the image: uid-1000 readability
           # is the OTHER-READ bit — mode char 8. (A *r* glob matches
           # any r anywhere, incl. -rw------- owner-only.)
           other_r=$(printf '%s' "$fmode" | cut -c8)
           if [ "$other_r" != "r" ]; then
-            echo "::error::plugin file mode $fmode lacks the other-read bit — uid 1000 cannot read it (the silent-no-op incident class)"; exit 1
+            echo "::error::plugin entry mode $fmode lacks the other-read bit — uid 1000 cannot read it (the silent-no-op incident class)"; exit 1
           fi
 
       - name: Export binary sha256

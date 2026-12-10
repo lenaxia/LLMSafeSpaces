@@ -172,6 +172,10 @@ func TestMCPHandler_ToolsCall_ListModels_RoundTrip(t *testing.T) {
 // The plugin half of the platform config injection (#1465): the
 // origin-injection plugin rides agent-config.json, preserving
 // user-staged plugins and never duplicating itself across rebuilds.
+// Since the 2.4.5 pin (#2255) the platform entry rides the 2.x-native
+// `plugins` key and names the plugin DIRECTORY (2.x loads directory
+// entries only; the user's 1.x-singular `plugin` entries stay under
+// their own key — 2.x normalizes that key for user-staged plugins).
 func TestInjectPlatformPlugin_AppendsAndPreserves(t *testing.T) {
 	cfg := map[string]json.RawMessage{
 		"plugin": json.RawMessage(`["./user-plugin.ts"]`),
@@ -179,20 +183,25 @@ func TestInjectPlatformPlugin_AppendsAndPreserves(t *testing.T) {
 	injectPlatformAgentConfig(mcpTestPassword)(cfg)
 
 	var plugins []string
-	require.NoError(t, json.Unmarshal(cfg["plugin"], &plugins))
-	assert.Equal(t, []string{"./user-plugin.ts", "file:///opencode/plugins/llmsafespaces-origin.js"}, plugins,
-		"user plugins are preserved, the platform entry appended")
+	require.NoError(t, json.Unmarshal(cfg["plugins"], &plugins))
+	assert.Equal(t, []string{"file:///opencode/plugins/llmsafespaces-origin"}, plugins,
+		"the platform entry is stamped under the 2.x-native plural key")
+
+	var userPlugins []string
+	require.NoError(t, json.Unmarshal(cfg["plugin"], &userPlugins))
+	assert.Equal(t, []string{"./user-plugin.ts"}, userPlugins,
+		"user plugins stay under their own key, preserved verbatim")
 }
 
 func TestInjectPlatformPlugin_DedupsAcrossRebuilds(t *testing.T) {
 	cfg := map[string]json.RawMessage{
-		"plugin": json.RawMessage(`["file:///opencode/plugins/llmsafespaces-origin.js"]`),
+		"plugins": json.RawMessage(`["file:///opencode/plugins/llmsafespaces-origin"]`),
 	}
 	injectPlatformAgentConfig(mcpTestPassword)(cfg)
 
 	var plugins []string
-	require.NoError(t, json.Unmarshal(cfg["plugin"], &plugins))
-	assert.Equal(t, []string{"file:///opencode/plugins/llmsafespaces-origin.js"}, plugins,
+	require.NoError(t, json.Unmarshal(cfg["plugins"], &plugins))
+	assert.Equal(t, []string{"file:///opencode/plugins/llmsafespaces-origin"}, plugins,
 		"a rebuild must not duplicate the platform entry")
 }
 
@@ -201,8 +210,8 @@ func TestInjectPlatformPlugin_EmptyConfigCreatesArray(t *testing.T) {
 	injectPlatformAgentConfig(mcpTestPassword)(cfg)
 
 	var plugins []string
-	require.NoError(t, json.Unmarshal(cfg["plugin"], &plugins))
-	assert.Equal(t, []string{"file:///opencode/plugins/llmsafespaces-origin.js"}, plugins)
+	require.NoError(t, json.Unmarshal(cfg["plugins"], &plugins))
+	assert.Equal(t, []string{"file:///opencode/plugins/llmsafespaces-origin"}, plugins)
 }
 
 func TestInjectAgentdMCPServer_EmptyConfig(t *testing.T) {

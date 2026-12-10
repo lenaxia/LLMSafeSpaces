@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/stretchr/testify/require"
 )
 
@@ -376,3 +377,64 @@ func StartIntegrationServer(t *testing.T, port int, configJSON string) *opencode
 
 // IntegrationBaseURL returns the booted server's loopback base URL.
 func (s *opencodeServer) IntegrationBaseURL() string { return s.baseURL }
+
+// ResolvedGeneration probes the booted server's generation ONCE — the
+// /api/info body-read verdict (probeWorkspaceGeneration: 200-JSON
+// carrying a version string ⇒ 2.x; the 1.18.x HTML catch-all ⇒ 1.x).
+// This is the test twin of the pod wiring's boot latch
+// (cmd/workspace-agentd/server_generation.go, #2238): the harness has
+// ALREADY waited for health (waitForHealthy answers both
+// generations), so the probe is definitive — an unreadable answer
+// here fails the boot loudly, never a guessed dialect. Callers that
+// mirror the agentd process wiring store the verdict on the process
+// latch (agentdServerGeneration); callers that just need a seam
+// client use ResolvedLoopbackClient below.
+func (s *opencodeServer) ResolvedGeneration() bool {
+	s.t.Helper()
+	probe := NewLoopbackClient(s.baseURL, "test-password")
+	// Bounded retry across the 2.x boot window (the same verdict rule
+	// as probeWorkspaceGeneration, split by status): waitForHealthy can
+	// pass on a 503 /api/info whose body already carries the version
+	// record (it decodes the body, never the status), so a non-2xx
+	// answer here is the boot WINDOW, not a verdict — retry until the
+	// route answers definitively. A 2xx answer is definitive both ways:
+	// JSON with a version string ⇒ 2.x; the 1.x HTML catch-all ⇒ 1.x.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, probe.baseURL+"/api/info", nil) //nolint:gosec // G107 harness baseURL //nolint:gosec // G107 test-harness pattern (tag-gated)
+		require.NoError(s.t, err)
+		req.SetBasicAuth(agentd.AuthUsername, probe.password)
+		resp, err := probe.httpClient.Do(req)
+		if err == nil {
+			body, rerr := io.ReadAll(io.LimitReader(resp.Body, generationInfoReadLimit))
+			_ = resp.Body.Close()
+			if rerr == nil && resp.StatusCode/100 == 2 {
+				var info struct {
+					Version string `json:"version"`
+				}
+				if json.Unmarshal(body, &info) == nil && info.Version != "" {
+					return true
+				}
+				return false
+			}
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatal("the generation probe never answered definitively — /api/info stayed non-2xx past the health wait; an unreadable boot is a harness bug, not a mixed-fleet verdict")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// ResolvedLoopbackClient constructs the loopback seam client for THIS
+// booted server with the server generation RESOLVED from the boot —
+// the freeze-pin legs' construction since the 2.4.5 re-advance
+// (#2255): a bare NewLoopbackClient is zero-value V1 (the mixed-fleet
+// rollback posture), which 405s every stateful verb against a 2.x
+// binary — the exact 0.44.34 wire shape, reproduced in a test. The
+// probe is ONE bounded read per boot (never per call — construction-
+// time truth, the seam's own discipline). Tag-gated export: the
+// out-of-package agentd e2e legs use the same construction.
+func (s *opencodeServer) ResolvedLoopbackClient() *Client {
+	s.t.Helper()
+	return NewLoopbackClient(s.baseURL, "test-password", WithServerGeneration(s.ResolvedGeneration()))
+}

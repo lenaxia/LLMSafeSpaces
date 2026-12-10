@@ -194,8 +194,13 @@ func TestAdapter_ListSessions(t *testing.T) {
 	assert.Equal(t, session.StatusIdle, sessions[0].Status)
 	assert.Equal(t, session.StatusBusy, sessions[1].Status)
 
-	require.Len(t, srv.requests, 1)
-	assert.Equal(t, "GET /session", srv.requests[0])
+	// The resolution now reads the pod's generation first (the ONE
+	// /api/info probe, generation.go); fakeOpencode's unknown-path 404
+	// is a definitive 1.x answer, so the list call follows on the V1
+	// route exactly as before.
+	require.Len(t, srv.requests, 2)
+	assert.Equal(t, "GET /api/info", srv.requests[0], "the generation probe")
+	assert.Equal(t, "GET /session", srv.requests[1])
 }
 
 func TestAdapter_GetSession(t *testing.T) {
@@ -1477,6 +1482,17 @@ func TestGetHistory_V2StoreBranch(t *testing.T) {
 
 	var served bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/info" {
+			// The generation probe (generation.go). This fake models the
+			// 1.18.15 pod whose revived V2 store the fixture pins — its
+			// live /api/info answer is the HTML shell, so the probe's
+			// verdict is 1.x and the resolved client keeps V1 arms (the
+			// V2-store branch under test is the ADAPTER's explicit store
+			// choice, #1314 — not the seam's generation dispatch).
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><html><title>OpenCode</title></html>"))
+			return
+		}
 		assert.True(t, strings.HasPrefix(r.URL.Path, "/api/session/"), "V2 branch must read the V2 endpoint, got %s", r.URL.Path)
 		served = true
 		w.Header().Set("Content-Type", "application/json")

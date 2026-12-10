@@ -40,6 +40,24 @@ package opencode
 //     deprecated);
 //   - V1 GET routes → 200 text/html (the SPA catch-all trap).
 
+// The gate's arm predicate is the pin value in the Dockerfile. While
+// that pin is 1.x the gate is DISARMED (PR #2256's design — the V1
+// wire is the live platform contract). To exercise the 2.x arms
+// BEFORE the pin advances (the port lane's story sequencing — the
+// Adapter-arms story must prove its arms green, the pin re-advance is
+// the FINAL story's move), the behavioral test also arms under
+// OPENCODE_PIN_GATE_FAKE_2X=1: the five arms run against the fake 2.x
+// server exactly as they will under the advanced pin — the Adapter
+// resolves through the same generation probe (GET /api/info, one
+// bounded body read per resolution, generation.go), so the fake-2.x
+// run drives the REAL dispatch. The fake mode never changes the
+// merge-time predicate: a 2.x bump still cannot merge until the
+// Dockerfile pin itself arms the gate for everyone. Since the
+// raw-create seam story landed (the service's raw V1 create moved
+// behind the Adapter), the STRUCTURAL arm drills under fake-2.x too —
+// the scan that flagged api/internal/services is exercised early,
+// and its green-at-fake-2x is the lane's seam proof.
+
 import (
 	"context"
 	"io"
@@ -86,6 +104,24 @@ func pinnedOpencodeMajor(t *testing.T) int {
 	return major
 }
 
+// pinGateFake2xEnv is the fake-2.x mode switch (see the file doc):
+// OPENCODE_PIN_GATE_FAKE_2X=1 arms the five behavioral arms against
+// the fake 2.x server while the Dockerfile pin is still 1.x — the
+// lane's story-2 exercise. The pin value stays the authoritative
+// merge-time predicate; this is a local, opt-in drill of the exact
+// same arms.
+const pinGateFake2xEnv = "OPENCODE_PIN_GATE_FAKE_2X"
+
+// pinGateFake2x reports whether the gate is being drilled in fake-2.x
+// mode (the env var above, truthy values "1"/"true"/"yes").
+func pinGateFake2x() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(pinGateFake2xEnv))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
 // fake2xServer is a minimal opencode 2.x HttpApi: the /api/* routes the
 // interactive surface needs, the generation discriminator on
 // /api/info, and the deleted-V1-group behavior (POST → 405, GET → the
@@ -116,6 +152,11 @@ func newFake2xServer(t *testing.T) *fake2xServer {
 		switch {
 		case p == "/api/info" && r.Method == http.MethodGet:
 			serveJSON(w, http.StatusOK, `{"version":"2.4.5","pid":421}`)
+		case p == "/api/mcp" && r.Method == http.MethodGet:
+			// The MCP-status route the create path's #1312 wait polls
+			// (the wait moved from the service's raw create onto the
+			// seam): all-connected, so the wait settles in one poll.
+			serveJSON(w, http.StatusOK, `{"location":{"directory":"/ws"},"data":[{"name":"llmsafespaces","status":{"status":"connected"}}]}`)
 		case p == "/api/session" && r.Method == http.MethodPost:
 			serveJSON(w, http.StatusOK, `{"data":{"id":"`+gateSessionID+`","title":"","time":{"created":1700000000,"updated":1700000000}}}`)
 		case p == "/api/session" && r.Method == http.MethodGet:
@@ -155,16 +196,32 @@ func newFake2xServer(t *testing.T) *fake2xServer {
 
 // TestRuntimePinCannotOutrunAPIConsumers — the behavioral arm. See the
 // file doc. Born-red on the 0.44.34 tree (pin 2.4.5, Adapter V1-only):
-// every arm below failed exactly as production did.
+// every arm below failed exactly as production did. Drills in
+// fake-2.x mode under OPENCODE_PIN_GATE_FAKE_2X=1 (pin 1.x): the arms
+// are the same five, the server is the same fake, the Adapter's
+// dispatch is the same real resolve probe.
 func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
-	if pinnedOpencodeMajor(t) < 2 {
+	if pinnedOpencodeMajor(t) < 2 && !pinGateFake2x() {
 		t.Log("opencode runtime pin is 1.x — the V1 wire is the live platform contract; the 2.x consumer gate is disarmed")
 		return
+	}
+	if pinnedOpencodeMajor(t) < 2 {
+		t.Log("fake-2.x mode: drilling the five 2.x arms against the fake 2.x server while the Dockerfile pin is 1.x (the port lane's story-2 exercise); the pin value stays the merge-time predicate")
 	}
 
 	srv := newFake2xServer(t)
 	a := newTestAdapter(t, srv.Server)
 	ctx := context.Background()
+
+	// requireV2Route asserts one verb's request slice dialed the 2.x
+	// route and never the V1 route — the wire-level half of each arm.
+	// The generation probe (GET /api/info) is resolution traffic and
+	// rides along; the V1 route would be the incident's own shape.
+	requireV2Route := func(t *testing.T, v2, v1 string) {
+		t.Helper()
+		require.Contains(t, srv.requests, v2, "the verb must ride its V2 arm (%s)", v2)
+		require.NotContains(t, srv.requests, v1, "the verb dialed the V1 route %s — the route group deleted in 2.x (POST 405s, GETs hit the HTML catch-all), the 0.44.34 incident shape", v1)
+	}
 
 	// Arm 1 — the reported incident: NEW chats. The raw 405 (or the
 	// Adapter's V1 POST) is the exact `session_create_failed (opencode
@@ -175,6 +232,7 @@ func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
 			"0.44.34 incident shape: session create against a 2.x server hit the deleted V1 route (internal_error: session_create_failed, opencode returned 405)")
 		require.NotNil(t, s)
 		require.NotEmpty(t, s.ID)
+		requireV2Route(t, "POST /api/session", "POST /session")
 	})
 
 	// Arm 2 — OLD chats: the by-ID resolve. On 0.44.34 the V1 GET
@@ -186,24 +244,28 @@ func TestRuntimePinCannotOutrunAPIConsumers(t *testing.T) {
 			"the by-ID resolve must not read the HTML catch-all as a failure (the old-chat half of the incident)")
 		require.NotNil(t, s)
 		require.Equal(t, gateSessionID, s.ID)
+		requireV2Route(t, "GET /api/session/"+gateSessionID, "GET /session/"+gateSessionID)
 	})
 
 	t.Run("ListSessions", func(t *testing.T) {
 		list, err := a.ListSessions(ctx, "u-1", "ws-gate")
 		require.NoError(t, err, "the sidebar list must not parse the HTML catch-all")
 		require.NotEmpty(t, list)
+		requireV2Route(t, "GET /api/session", "GET /session")
 	})
 
 	t.Run("GetHistoryPage", func(t *testing.T) {
 		msgs, err := a.GetHistoryPage(ctx, "u-1", "ws-gate", gateSessionID, 50)
 		require.NoError(t, err, "history must read the 2.x message store")
 		require.NotEmpty(t, msgs)
+		requireV2Route(t, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
 	})
 
 	t.Run("Send", func(t *testing.T) {
 		msg, err := a.Send(ctx, "u-1", "ws-gate", gateSessionID, "hello", session.SendOpts{})
 		require.NoError(t, err, "synchronous send must not hit the deleted V1 message route")
 		require.NotNil(t, msg)
+		requireV2Route(t, "POST /api/session/"+gateSessionID+"/prompt", "POST /session/"+gateSessionID+"/message")
 	})
 }
 
@@ -243,10 +305,25 @@ var seamDirs = map[string]bool{
 // packages. The 0.44.34 literal
 // api/internal/services/workspace/workspace_service.go
 // "http://%s:%d/session" is the canonical hit.
+//
+// The predicate is the Dockerfile pin (the merge-time verdict), and
+// — since the raw-create seam story landed the service's create
+// behind the Adapter — ALSO the fake-2x drill
+// (OPENCODE_PIN_GATE_FAKE_2X=1): the scan that reproduced the
+// incident's blind spot (the port's LEG 1 literal scan never covered
+// api/internal/services; this walk covers the WHOLE tree, the seam
+// packages excepted) is exercised before the pin advances. Born-red
+// on the pre-seam tree: the drill flags exactly workspace_service.go's
+// raw POST /session and the /mcp MCP-wait poll; green once both moved
+// behind the seam. The pin advance (the final story) arms it for the
+// merge.
 func TestRuntimePinCannotOutrunRawServiceWire(t *testing.T) {
-	if pinnedOpencodeMajor(t) < 2 {
+	if pinnedOpencodeMajor(t) < 2 && !pinGateFake2x() {
 		t.Log("opencode runtime pin is 1.x — raw V1 pod URLs are the live wire; the structural gate is disarmed")
 		return
+	}
+	if pinnedOpencodeMajor(t) < 2 {
+		t.Log("fake-2.x mode: drilling the structural scan (no raw V1 pod URL outside the seam) while the Dockerfile pin is 1.x; the pin value stays the merge-time predicate")
 	}
 	root := filepath.Clean("../../..")
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {

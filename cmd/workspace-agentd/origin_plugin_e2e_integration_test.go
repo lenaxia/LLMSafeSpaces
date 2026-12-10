@@ -78,7 +78,12 @@ func (m *e2eMockProvider) handler(t *testing.T) http.HandlerFunc {
 		}
 		var chunk, done string
 		if first {
-			args, _ := json.Marshal(map[string]string{"session_id": target, "message": msg})
+			// The schema-advertised shape (destination+message, #1849):
+			// 2.x validates tool arguments against inputSchema BEFORE the
+			// call (live-probed on 2.4.5 — the 1.x harness passed
+			// mismatched keys through, so the legacy session_id form
+			// worked there and is rejected here).
+			args, _ := json.Marshal(map[string]string{"destination": target, "message": msg})
 			chunkB, _ := json.Marshal(map[string]any{
 				"id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 1, "model": "mockmodel",
 				"choices": []map[string]any{{
@@ -132,7 +137,7 @@ func bootOriginE2E(t *testing.T) (*opencode.Client, *[]string, *e2eMockProvider)
 		t.Skip("OPENCODE_BINARY not set — this leg needs the pinned opencode binary (see the file comment)")
 	}
 
-	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin.js"))
+	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin"))
 	require.NoError(t, err)
 	_, statErr := os.Stat(pluginPath)
 	require.NoError(t, statErr)
@@ -204,7 +209,7 @@ func bootOriginE2E(t *testing.T) (*opencode.Client, *[]string, *e2eMockProvider)
 				"headers": map[string]any{"Authorization": "Basic " + basicAuth(e2eMCPPassword)},
 			},
 		},
-		"plugin": []string{"file://" + pluginPath},
+		"plugins": []string{"file://" + pluginPath},
 	}
 	cfgJSON, err := json.MarshalIndent(cfg, "", "  ")
 	require.NoError(t, err)
@@ -221,8 +226,24 @@ func bootOriginE2E(t *testing.T) (*opencode.Client, *[]string, *e2eMockProvider)
 	agentAddrAtomic.Store(baseURL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
 
-	// StartIntegrationServer already waits for /global/health.
-	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword), toolResults, provider
+	// The generation latch — the test twin of the pod wiring's
+	// pinServerGenerationWhenKnown (#2238): the mcpHandler's seam
+	// constructions read the PROCESS latch (agentdServerGeneration),
+	// which the supervisor resolves once the harness answers. Here the
+	// resolution is the harness's own /api/info probe: the booted
+	// binary's generation latches the whole test process's seam wire
+	// (1.x floor: the mixed-fleet posture; 2.x: the /api/* routes).
+	// Restored at cleanup so same-process legs (the V1-only #1722 repro)
+	// never inherit this test's verdict.
+	prevGen := agentdServerGeneration.Load()
+	t.Cleanup(func() { agentdServerGeneration.Store(prevGen) })
+	agentdServerGeneration.Store(srv.ResolvedGeneration())
+
+	// StartIntegrationServer already waits for /global/health. The
+	// client carries the resolved generation pin (the pod wiring's
+	// WithServerGeneration-from-the-latch shape).
+	return opencode.NewLoopbackClient(baseURL, e2eMCPPassword,
+		opencode.WithServerGeneration(agentdServerGeneration.Load())), toolResults, provider
 }
 
 // TestOriginE2E_RealHarnessRealAgentd — the full production chain.
@@ -270,7 +291,18 @@ func TestOriginE2E_RealHarnessRealAgentd(t *testing.T) {
 
 	body, _, err := client.SessionMessagesRaw(ctx, targetID, 50, "")
 	require.NoError(t, err)
-	var msgs []struct {
+	// Dual-generation transcript scan: V1 answers a bare array
+	// ({info:{role}, parts:[{type,text}]}); 2.x answers the {data:[…]}
+	// envelope (user messages carry `text` directly, parts under
+	// `content` — live-probed on 2.4.5). The sentinel is a text body
+	// either way.
+	var delivered string
+	scan := func(text string) {
+		if strings.HasPrefix(text, "<!-- lsp:agent-message-v1 ") {
+			delivered = text
+		}
+	}
+	var v1 []struct {
 		Info struct {
 			Role string `json:"role"`
 		} `json:"info"`
@@ -279,15 +311,35 @@ func TestOriginE2E_RealHarnessRealAgentd(t *testing.T) {
 			Text string `json:"text"`
 		} `json:"parts"`
 	}
-	require.NoError(t, json.Unmarshal(body, &msgs))
-	var delivered string
-	for _, m := range msgs {
-		if m.Info.Role != "user" {
-			continue
+	if err := json.Unmarshal(body, &v1); err == nil {
+		for _, m := range v1 {
+			if m.Info.Role != "user" {
+				continue
+			}
+			for _, p := range m.Parts {
+				scan(p.Text)
+			}
 		}
-		for _, p := range m.Parts {
-			if p.Type == "text" && strings.HasPrefix(p.Text, "<!-- lsp:agent-message-v1 ") {
-				delivered = p.Text
+	} else {
+		var env struct {
+			Data []struct {
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(body, &env),
+			"target transcript decode: neither the V1 bare array nor the 2.x {data:[…]} envelope")
+		for _, m := range env.Data {
+			if m.Type != "user" {
+				continue
+			}
+			scan(m.Text)
+			for _, p := range m.Content {
+				scan(p.Text)
 			}
 		}
 	}
@@ -434,7 +486,16 @@ func realAgentdMCCHandler(t *testing.T, toolResults *[]string) http.Handler {
 				"content": []map[string]any{{"type": "text", "text": out}},
 			})
 		default:
-			writeMCPResult(w, req.ID, nil)
+			// Mirrors agentd's real dispatch exactly (mcp_server.go's
+			// -32601): the 2.x MCP handshake opens with a
+			// `server/discover` version-negotiation probe whose response
+			// parser accepts a request, response, or ERROR shape — but a
+			// result-less writeMCPResult(id, nil) marshals to
+			// {"jsonrpc","id"} (result omitempty) and the 2.x client
+			// refuses the whole connection. The 1.x client never probed
+			// (this arm was dead code on 1.x) — the drift surfaced only
+			// when the e2e moved to the 2.4.5 pin.
+			writeMCPError(w, req.ID, -32601, "Method not found: "+req.Method)
 		}
 	})
 }

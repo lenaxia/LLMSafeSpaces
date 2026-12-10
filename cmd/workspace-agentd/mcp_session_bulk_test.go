@@ -563,7 +563,7 @@ func TestMCPRegistry_SessionBulkToolsListed(t *testing.T) {
 // injection half) — the TestOriginPlugin_InjectionTargetsMatchDispatcher
 // discipline extended to the bulk tool.
 func TestOriginPlugin_InjectionTargetsIncludeDeleteBulk(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin.js"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin", "index.js"))
 	require.NoError(t, err)
 	assert.Contains(t, string(src), `"llmsafespaces_session_delete_bulk"`,
 		"the plugin must stamp the delete bulk — without injection the self-guard degrades to the busy fallback")

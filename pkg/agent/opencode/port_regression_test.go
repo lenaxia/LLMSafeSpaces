@@ -175,14 +175,26 @@ func portTableRoots(routes []portRoute) map[string]bool {
 // TestPortRouteMappingExhaustive — LEG 1. See the file doc.
 func TestPortRouteMappingExhaustive(t *testing.T) {
 	// --- side A: every table V1 root appears in the consuming source ---
-	// Scan the three consumers (the opencode seam, the in-pod agentd, the
-	// API proxy) for opencode V1 route literals. The paths are relative
-	// to THIS package's dir (pkg/agent/opencode) — the repo root is
-	// three levels up.
+	// Scan the declared consumer dirs (the opencode seam, the in-pod
+	// agentd, the API proxy, and the API services) for opencode V1
+	// route literals. The paths are relative to THIS package's dir
+	// (pkg/agent/opencode) — the repo root is three levels up.
+	//
+	// api/internal/services is the 0.44.34 postmortem's blind spot:
+	// the dir was a live consumer (the raw /session POST and the /mcp
+	// poll lived there) but was never in this scan — and its raw URLs
+	// were Sprintf-embedded ("http://%s:%d/session"), structurally
+	// invisible to this literal-prefixed-with-"/" scanner even when
+	// the dir IS scanned. The raw-create seam story moved both behind
+	// pkg/agent/opencode (the pin gate's structural arm guards the
+	// URL form, repo-wide); the dir stays declared here so any FUTURE
+	// literal V1 route in the services tree is table-checked like
+	// every other consumer.
 	scanDirs := []string{
 		".",
 		"../../../cmd/workspace-agentd",
 		"../../../api/internal/handlers",
+		"../../../api/internal/services",
 	}
 	foundRoots := map[string]bool{}
 	agentdRoots := map[string]bool{}

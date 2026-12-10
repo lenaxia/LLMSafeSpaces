@@ -54,9 +54,9 @@ the root cause of issue #739 (context usage silently NULL for weeks):
 | `event_store_1_18_15.jsonl` | same store surface, opencode 1.18.15 | **version-suffixed** | rows read from the local serve's `opencode.db` `event` table for the captured session |
 | `sse_events_1_19_5_live.jsonl` | same `/event` surface, opencode 1.19.5 | **unsuffixed** | local `opencode serve` (1.19.5, worklog 1295) + OpenAI-compatible mock provider driving ONE turn: bash tool-call round (echo) → text round with terminal usage chunk; same redaction (IDs → shared synthetic map across the pair, >120-char strings → 60 chars + `…[trimmed]`), single delta kept |
 | `event_store_1_19_5.jsonl` | same store surface, opencode 1.19.5 | **version-suffixed** | rows read from the same serve's `opencode.db` `event` table, ordered by insertion |
-| `sse_events_1_18_35_live.jsonl` | same `/event` surface, opencode 1.18.35 (the current pin, 2026-11-20 re-pin off the broken 1.19.5 line) | **unsuffixed** | local `opencode serve` (1.18.35) + OpenAI-compatible mock provider; same turn design and redaction as the 1.19.5 pair (bash tool round → text round; `server.heartbeat` keepalives dropped — never in fixtures); event-type multiset identical to the 1.19.5 capture |
+| `sse_events_1_18_35_live.jsonl` | same `/event` surface, opencode 1.18.35 (the pre-port pin, 2026-11-20 re-pin off the broken 1.19.5 line; the mixed-fleet rollback floor) | **unsuffixed** | local `opencode serve` (1.18.35) + OpenAI-compatible mock provider; same turn design and redaction as the 1.19.5 pair (bash tool round → text round; `server.heartbeat` keepalives dropped — never in fixtures); event-type multiset identical to the 1.19.5 capture |
 | `event_store_1_18_35.jsonl` | same store surface, opencode 1.18.35 | **version-suffixed** | rows read from the same serve's `opencode.db` `event` table, ordered by insertion |
-| `sse_events_2_4_5_live.jsonl` | the 2.x `/api/event` SSE surface (data-only frames, `durable` envelope — no `event:` field), opencode 2.4.5 (the port pin) | **2.x family** (`session.{created,updated,status,idle,step.*,text.*,tool.*,usage.updated}`, `server.connected`, `shell.created`) | local `opencode serve` (2.4.5) + mock provider; the port spike's capture (docs/migration/opencode-2.4.5-port-spike.md); same redaction (IDs → synthetic per-prefix sequences evt_/ses_/msg_/sh_…, >120-char strings → 60 chars + `…[trimmed]`) |
+| `sse_events_2_4_5_live.jsonl` | the 2.x `/api/event` SSE surface (data-only frames, `durable` envelope — no `event:` field), opencode 2.4.5 (the current pin — the 2026-12-09 #2255 re-advance; captured at the original 0.44.34 pinning) | **2.x family** (`session.{created,updated,status,idle,step.*,text.*,tool.*,usage.updated}`, `server.connected`, `shell.created`) | local `opencode serve` (2.4.5) + mock provider; the port spike's capture (docs/migration/opencode-2.4.5-port-spike.md); same redaction (IDs → synthetic per-prefix sequences evt_/ses_/msg_/sh_…, >120-char strings → 60 chars + `…[trimmed]`) |
 | `sse_events_2_4_5_asks_live.jsonl` | same 2.x surface, the ask lifecycle (question/form asks + permission replies + tool failures) | **2.x family** (adds `form.{created,replied,cancelled}`, `permission.{asked,replied}`, `session.tool.failed`) | same serve + spike, four sessions driving question/permission/bash-tool turns; same redaction |
 | `events-text-turn.txt` | `/event` SSE stream, the `session.next.*` V2 family (what the authority consumes under steer admission) | text turn: `session.next.{prompt.admitted,prompted,step.started,reasoning.started/ended,text.started/delta/ended,step.ended}` | verbatim `curl -N /event` capture on a production pod during a live steer-admitted turn (#1291); SSE `data:` lines kept verbatim; IDs mapped to synthetic sequences (consistent within a fixture), >120-char strings trimmed, non-frame lines dropped |
 | `events-tool-turn.txt` | same surface, same family | tool turn: adds `session.next.tool.{called,input.started/delta/ended,success}` | same capture method, a second turn that calls the bash tool; same redaction |
@@ -100,6 +100,28 @@ Every runtime-image opencode bump (`OPENCODE_VERSION` in
 table, and metering decode depends on. The bump → re-capture pairing is
 **enforced** by gates (pre-commit + CI fail a bump without fixture
 changes) — this section is the procedure the gates point at.
+
+## The #2255 re-advance (2026-12-09): pin 1.18.35 → 2.4.5, no re-capture
+
+This entry satisfies the fixture gate for the RE-ADVANCE (old≠new pin
+with no re-capture needed): the 2.4.5 golden set
+(`openapi-2.4.5.json`, `sse_events_2_4_5_live.jsonl`,
+`sse_events_2_4_5_asks_live.jsonl`) is already pinned in-tree from the
+port spike — the 0.44.35 rollback never deleted it (the rollback
+entry below), so re-advancing the pin restores the matching fixtures
+verbatim. The 1.18.35 pair stays (the mixed-fleet window's V1
+captures; the V1 arms and their fixtures are the byte-identical
+rollback path while any deployment still runs 1.x pods).
+
+Why the re-advance is safe: the API-side consumer port is complete
+(#2255 — the generation pin in resolveWorkspaceClient, the Adapter's
+five verbs on the dual-stack arms, the raw create behind the seam),
+and `pkg/agent/opencode/pin_gate_test.go` is ARMED at this pin — all
+five behavioral arms plus the structural no-raw-V1-wire scan pass
+against the 2.x server shape (the gate was born-red on the 0.44.34
+tree with the production error shapes; the lane's three wiring
+stories turned it green). A future bump off the 2.4.5 line (2.4.6+)
+must re-capture per the pre-merge section below AND pass that gate.
 
 ## The 0.44.34 rollback (2026-12-09): pin 2.4.5 → 1.18.35, no re-capture
 

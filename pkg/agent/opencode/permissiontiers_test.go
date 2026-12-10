@@ -90,7 +90,7 @@ func TestPermissionTier_PrecedenceModel(t *testing.T) {
 		{"/sys/fs/cgroup", "allow", "BARE cgroup dir: the wildcardless allow key (r4 finding 2 — without it the /sys deny matches the bare path)"},
 		{"/sys", "ask", "BARE /sys matches no rule (^/sys/.*$ needs the slash) — ambient; children stay denied"},
 		{"/sys/kernel/xxx", "deny", "rest of /sys stays denied"},
-		{"/opencode/plugins/llmsafespaces-origin.js", "allow", "pre-allow the ro artifact mount"},
+		{"/opencode/plugins/llmsafespaces-origin", "allow", "pre-allow the ro artifact mount (the plugin directory since the 2.4.5 pin)"},
 		{"/home/sandbox/.ssh", "deny", "credential name — MODEL verdict; live, the bare key never fires a deny and the children glob is what bites (residual 3a)"},
 		{"/home/sandbox/.ssh/id_ed25519", "deny", "child typed through the name"},
 		{"/home/sandbox/.git-credentials", "deny", "credential name"},

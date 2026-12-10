@@ -66,7 +66,7 @@ func boardStrictArgsEnabled() bool {
 
 // boardStampSetTools mirrors the origin plugin's
 // INJECTED_SESSION_TOOLS (runtimes/opencode/plugins/
-// llmsafespaces-origin.js) in its bare-name form (the plugin set
+// llmsafespaces-origin/index.js) in its bare-name form (the plugin set
 // carries the "llmsafespaces_" server prefix; the MCP layer here sees
 // bare names). A call to one of these tools arrives WITH the
 // lsp_injected_session stamp; every other tool arrives without.

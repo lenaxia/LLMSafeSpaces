@@ -31,7 +31,7 @@ import (
 )
 
 func TestMCPBoard_ManagerInjectionSupply(t *testing.T) {
-	pluginPath := filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin.js")
+	pluginPath := filepath.Join("..", "..", "runtimes", "opencode", "plugins", "llmsafespaces-origin", "index.js")
 	raw, err := os.ReadFile(pluginPath)
 	if err != nil {
 		t.Fatalf("plugin source must exist at %s: %v", pluginPath, err)

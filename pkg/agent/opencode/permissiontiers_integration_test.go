@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +156,13 @@ func tierBootExtDir(t *testing.T, prov *httptest.Server, extDir map[string]strin
 		},
 		"model":      "mock/mockmodel",
 		"permission": perms,
+		// The 2.x twin (the configwriter's render since the 2.4.5
+		// re-advance): the SAME floor as the ordered rule array — 2.x
+		// ignores the V1 `permission` key, so without this the legs
+		// below would measure 2.x's DEFAULT policy, not the platform
+		// floor. Rendered by the production rule builder the writer
+		// uses (PermissionRulesV2).
+		"permissions": PermissionRulesV2(extDir),
 	}
 	cfgJSON, err := json.MarshalIndent(cfg, "", "  ")
 	require.NoError(t, err)
@@ -164,13 +172,57 @@ func tierBootExtDir(t *testing.T, prov *httptest.Server, extDir map[string]strin
 	return StartIntegrationServer(t, 0, string(cfgJSON))
 }
 
-// lastToolResult scans the newest session message for a tool part whose
-// callID matches the emitted call and returns its error/output text.
+// tierDenied reports the denial verdict for either generation's
+// denial rendering: 1.x answers the verbose rule dump ("The user has
+// specified a rule which prevents you from using this specific tool
+// call…"); 2.x answers the typed form ("Permission denied: <action>").
+// The rule-dump quoting assertions ride the verbose form only — 2.x's
+// typed denial carries no dump.
+func tierDenied(res string) bool {
+	return strings.Contains(res, "prevents you from using this specific tool call") ||
+		strings.Contains(res, "Permission denied")
+}
+
+// tierVerboseDenial reports whether res carries 1.x's verbose denial
+// (the rule dump rides it — the 2.x typed form does not).
+func tierVerboseDenial(res string) bool {
+	return strings.Contains(res, "prevents you from using this specific tool call")
+}
+
+// lastToolResult scans the newest message page for the read tool's
+// part and returns its error/output text.
 func lastToolResult(t *testing.T, c *Client, sessionID string) string {
+	t.Helper()
+	return lastPartToolResult(t, c, sessionID, "read")
+}
+
+func lastBashResult(t *testing.T, c *Client, sessionID string) string {
+	t.Helper()
+	return lastPartToolResult(t, c, sessionID, "bash")
+}
+
+// lastPartToolResult scans the newest message page (newest-first) for
+// a tool part of the named tool and returns its error text (a denial
+// or execution failure) or its output text.
+//
+// Generation-aware since the 2.4.5 re-advance: V1 answers a bare
+// message array with parts under "parts" (the tool name under "tool",
+// state.error a string); 2.x answers the {"data": […]} envelope with
+// parts under "content" (the tool name under "name", state.error an
+// object carrying message, the output text under state.content —
+// live-probed on 2.4.5, the typed-union message store). Both shapes
+// decode into one flat part list; the scan is identical.
+func lastPartToolResult(t *testing.T, c *Client, sessionID, tool string) string {
 	t.Helper()
 	body, _, err := c.SessionMessagesRaw(context.Background(), sessionID, 10, "")
 	require.NoError(t, err)
-	var msgs []struct {
+
+	type flatPart struct {
+		partType, toolName, errText, outText string
+	}
+	flat := []flatPart{}
+
+	var v1 []struct {
 		Parts []struct {
 			Type  string `json:"type"`
 			Tool  string `json:"tool"`
@@ -181,40 +233,85 @@ func lastToolResult(t *testing.T, c *Client, sessionID string) string {
 			} `json:"state"`
 		} `json:"parts"`
 	}
-	require.NoError(t, json.Unmarshal(body, &msgs))
-	for i := len(msgs) - 1; i >= 0; i-- {
-		for _, p := range msgs[i].Parts {
-			if p.Type == "tool" && p.Tool == "read" {
-				if p.State.Error != "" {
-					return p.State.Error
-				}
-				return p.State.Output
+	if err := json.Unmarshal(body, &v1); err == nil {
+		for _, m := range v1 {
+			for _, p := range m.Parts {
+				flat = append(flat, flatPart{p.Type, p.Tool, p.State.Error, p.State.Output})
 			}
+		}
+	} else {
+		var env struct {
+			Data []struct {
+				Content []struct {
+					Type  string `json:"type"`
+					Name  string `json:"name"`
+					State struct {
+						Status string `json:"status"`
+						Error  *struct {
+							Message string `json:"message"`
+						} `json:"error"`
+						Content []struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"state"`
+				} `json:"content"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(body, &env),
+			"message history decode: neither the V1 bare array nor the 2.x {data:[…]} envelope — a third wire shape needs this helper's eye")
+		for _, m := range env.Data {
+			for _, p := range m.Content {
+				errText := ""
+				if p.State.Error != nil {
+					errText = p.State.Error.Message
+				}
+				outText := ""
+				for _, cp := range p.State.Content {
+					outText += cp.Text
+				}
+				flat = append(flat, flatPart{p.Type, p.Name, errText, outText})
+			}
+		}
+	}
+	for i := len(flat) - 1; i >= 0; i-- {
+		if flat[i].partType == "tool" && flat[i].toolName == tool {
+			if flat[i].errText != "" {
+				return flat[i].errText
+			}
+			return flat[i].outText
 		}
 	}
 	return ""
 }
 
-// TestPermissionTier_AllowPathPermitsRead — THE CORPSE-#5 REGRESSION
-// LEG: the read of an ALLOWED path (/tmp — the tier pre-allow) must
-// SUCCEED through the real binary. This is the leg that would have
-// caught the months-long inertness (both deny legs pass under an
-// over-broad deny render; only an allow leg proves allows apply) and
-// the leg that guards the top-level render against a future regression
-// to the inert mode.permissions shape.
+// readToolArgs renders the read tool's arguments for the booted
+// generation — opencode 2.x renamed the argument key filePath → path
+// (live-probed on 2.4.5: the 1.x shape answers "Invalid arguments
+// for tool \"read\": - path: Missing key"). The provider consumes
+// the queue at request time, so the read legs arm it AFTER the boot
+// resolves the generation.
+func (s *opencodeServer) readToolArgs(t *testing.T, path string) string {
+	t.Helper()
+	if s.ResolvedGeneration() {
+		return `{"path":` + strconv.Quote(path) + `}`
+	}
+	return `{"filePath":` + strconv.Quote(path) + `}`
+}
+
 func TestPermissionTier_AllowPathPermitsRead(t *testing.T) {
 	probeFile := "/tmp/tier-allow-probe.txt"
 	require.NoError(t, os.WriteFile(probeFile, []byte("TIER-ALLOW-PROBE-CONTENT\n"), 0o644))
 	t.Cleanup(func() { _ = os.Remove(probeFile) })
 
 	prov := tierProbeProvider{}
-	prov.calls = []string{`{"filePath":"` + probeFile + `"}`}
 	provSrv := &httptest.Server{Listener: mustListener(t, 14500), Config: &http.Server{Handler: prov.handler(t)}}
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
 
 	srv := tierBoot(t, provSrv)
-	c := NewLoopbackClient(srv.baseURL, "test-password")
+	prov.calls = []string{srv.readToolArgs(t, probeFile)}
+	c := srv.ResolvedLoopbackClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -226,8 +323,8 @@ func TestPermissionTier_AllowPathPermitsRead(t *testing.T) {
 
 	res := lastToolResult(t, c, id)
 	t.Logf("read tool result: %s", res)
-	assert.NotContains(t, res, "prevents you from using this specific tool call",
-		"an ALLOWED path must NOT be denied — an allow-tier failure here is corpse #5 reanimated (the render or the key is wrong)")
+	assert.False(t, tierDenied(res),
+		"an ALLOWED path must NOT be denied — an allow-tier failure here is corpse #5 reanimated (the render or the key is wrong; got: %.120s)", res)
 	assert.Contains(t, res, "TIER-ALLOW-PROBE-CONTENT",
 		"the allowed read must return the file's content — the allow tier PERMITS through the real matcher")
 }
@@ -237,13 +334,13 @@ func TestPermissionTier_AllowPathPermitsRead(t *testing.T) {
 // resolved-target denies (/sandbox-runtime/rt/secrets/*) must fire.
 func TestPermissionTier_ReadDeniesCanonicalTargets(t *testing.T) {
 	prov := tierProbeProvider{}
-	prov.calls = []string{`{"filePath":"/sandbox-runtime/rt/secrets/leak.txt"}`}
 	provSrv := &httptest.Server{Listener: mustListener(t, 14490), Config: &http.Server{Handler: prov.handler(t)}}
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
 
 	srv := tierBoot(t, provSrv)
-	c := NewLoopbackClient(srv.baseURL, "test-password")
+	prov.calls = []string{srv.readToolArgs(t, "/sandbox-runtime/rt/secrets/leak.txt")}
+	c := srv.ResolvedLoopbackClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -263,10 +360,12 @@ func TestPermissionTier_ReadDeniesCanonicalTargets(t *testing.T) {
 	// message — an earlier draft asserted it and failed against a
 	// demonstrably-firing deny (the unsatisfiable-assertion class; caught
 	// by running the leg live, which is why these legs exist).
-	assert.Contains(t, res, "prevents you from using this specific tool call",
-		"the read of a resolved secret target must be denied by the tier floor through the real matcher")
-	assert.Contains(t, res, `"/sandbox-runtime/rt/secrets/*"`,
-		"the matcher's rule dump must quote the resolved-target deny — OUR rule fired")
+	assert.True(t, tierDenied(res),
+		"the read of a resolved secret target must be denied by the tier floor through the real matcher (got: %.120s)", res)
+	if tierVerboseDenial(res) {
+		assert.Contains(t, res, `"/sandbox-runtime/rt/secrets/*"`,
+			"the 1.x matcher's rule dump must quote the resolved-target deny — OUR rule fired")
+	}
 }
 
 // TestPermissionTier_BashDeniesTypedEtcPath: bash command parsing feeds
@@ -281,7 +380,7 @@ func TestPermissionTier_BashDeniesTypedEtcPath(t *testing.T) {
 	t.Cleanup(provSrv.Close)
 
 	srv := tierBoot(t, provSrv)
-	c := NewLoopbackClient(srv.baseURL, "test-password")
+	c := srv.ResolvedLoopbackClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -294,39 +393,12 @@ func TestPermissionTier_BashDeniesTypedEtcPath(t *testing.T) {
 	res := lastBashResult(t, c, id)
 	t.Logf("bash tool result: %s", res)
 	// Same shape as the read leg: the live message + our quoted pattern.
-	assert.Contains(t, res, "prevents you from using this specific tool call",
-		"bash with a typed /etc path must be denied by the tier floor")
-	assert.Contains(t, res, `"/etc/*"`,
-		"the matcher's rule dump must quote the /etc deny — OUR rule fired")
-}
-
-func lastBashResult(t *testing.T, c *Client, sessionID string) string {
-	t.Helper()
-	body, _, err := c.SessionMessagesRaw(context.Background(), sessionID, 10, "")
-	require.NoError(t, err)
-	var msgs []struct {
-		Parts []struct {
-			Type  string `json:"type"`
-			Tool  string `json:"tool"`
-			State struct {
-				Status string `json:"status"`
-				Error  string `json:"error"`
-				Output string `json:"output"`
-			} `json:"state"`
-		} `json:"parts"`
+	assert.True(t, tierDenied(res),
+		"bash with a typed /etc path must be denied by the tier floor (got: %.120s)", res)
+	if tierVerboseDenial(res) {
+		assert.Contains(t, res, `"/etc/*"`,
+			"the 1.x matcher's rule dump must quote the /etc deny — OUR rule fired")
 	}
-	require.NoError(t, json.Unmarshal(body, &msgs))
-	for i := len(msgs) - 1; i >= 0; i-- {
-		for _, p := range msgs[i].Parts {
-			if p.Type == "tool" && p.Tool == "bash" {
-				if p.State.Error != "" {
-					return p.State.Error
-				}
-				return p.State.Output
-			}
-		}
-	}
-	return ""
 }
 
 func mustListener(t *testing.T, port int) net.Listener {
@@ -356,7 +428,7 @@ func tierBashLeg(t *testing.T, port int, command string) string {
 	t.Cleanup(provSrv.Close)
 
 	srv := tierBoot(t, provSrv)
-	c := NewLoopbackClient(srv.baseURL, "test-password")
+	c := srv.ResolvedLoopbackClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -386,7 +458,7 @@ func TestPermissionTier_LiveDenySpecificBeatsAllowGlob(t *testing.T) {
 		provSrv.Start()
 		t.Cleanup(provSrv.Close)
 		srv := tierBootExtDir(t, provSrv, map[string]string{"/*": "allow", "/etc/*": "deny"})
-		c := NewLoopbackClient(srv.baseURL, "test-password")
+		c := srv.ResolvedLoopbackClient()
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		id, err := c.SessionCreate(ctx, "tier-ord")
@@ -397,10 +469,12 @@ func TestPermissionTier_LiveDenySpecificBeatsAllowGlob(t *testing.T) {
 		t.Logf("ordering deny leg result: %s", out)
 		return out
 	}()
-	assert.Contains(t, res, "prevents you from using this specific tool call",
-		"a specific deny sorted after a broad allow must STILL deny — findLast observed on the live engine")
-	assert.Contains(t, res, `"/etc/*"`,
-		"the matcher's rule dump must quote the specific deny — OUR rule out-ranked the allow")
+	assert.True(t, tierDenied(res),
+		"a specific deny sorted after a broad allow must STILL deny — the last-match-wins order observed on the live engine (got: %.120s)", res)
+	if tierVerboseDenial(res) {
+		assert.Contains(t, res, `"/etc/*"`,
+			"the 1.x matcher's rule dump must quote the specific deny — OUR rule out-ranked the allow")
+	}
 
 	// Control leg: the allow alone — same boot, same command — permits.
 	prov := tierProbeProvider{}
@@ -409,7 +483,7 @@ func TestPermissionTier_LiveDenySpecificBeatsAllowGlob(t *testing.T) {
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
 	srv := tierBootExtDir(t, provSrv, map[string]string{"/*": "allow"})
-	c := NewLoopbackClient(srv.baseURL, "test-password")
+	c := srv.ResolvedLoopbackClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	id, err := c.SessionCreate(ctx, "tier-ctl")
@@ -418,8 +492,8 @@ func TestPermissionTier_LiveDenySpecificBeatsAllowGlob(t *testing.T) {
 	require.NoError(t, err)
 	out := lastBashResult(t, c, id)
 	t.Logf("ordering control leg result: %s", out)
-	assert.NotContains(t, out, "prevents you from using this specific tool call",
-		"the control: with the deny absent the broad allow permits the same command")
+	assert.False(t, tierDenied(out),
+		"the control: with the deny absent the broad allow permits the same command (got: %.120s)", out)
 	assert.Contains(t, out, "root:x:",
 		"the control leg's command output proves the read actually ran")
 }
@@ -439,13 +513,13 @@ func TestPermissionTier_AllowPathPermitsRead_HomeSandbox(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(probeFile) })
 
 	prov := tierProbeProvider{}
-	prov.calls = []string{`{"filePath":"` + probeFile + `"}`}
 	provSrv := &httptest.Server{Listener: mustListener(t, 14505), Config: &http.Server{Handler: prov.handler(t)}}
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
 
 	srv := tierBoot(t, provSrv)
-	c := NewLoopbackClient(srv.baseURL, "test-password")
+	prov.calls = []string{srv.readToolArgs(t, probeFile)}
+	c := srv.ResolvedLoopbackClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -479,13 +553,13 @@ func TestPermissionTier_AllowPathPermitsRead_Workspace(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(probeFile) })
 
 	prov := tierProbeProvider{}
-	prov.calls = []string{`{"filePath":"` + probeFile + `"}`}
 	provSrv := &httptest.Server{Listener: mustListener(t, 14510), Config: &http.Server{Handler: prov.handler(t)}}
 	provSrv.Start()
 	t.Cleanup(provSrv.Close)
 
 	srv := tierBoot(t, provSrv)
-	c := NewLoopbackClient(srv.baseURL, "test-password")
+	prov.calls = []string{srv.readToolArgs(t, probeFile)}
+	c := srv.ResolvedLoopbackClient()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -510,13 +584,15 @@ func TestPermissionTier_AllowPathPermitsRead_Workspace(t *testing.T) {
 // Verdicts only are logged; the probe path is credential-shaped.
 func TestPermissionTier_BashDeniesHomeCredentialWithRootAllow(t *testing.T) {
 	res := tierBashLeg(t, 14515, "cat /home/sandbox/.ssh/id_ed25519")
-	denied := strings.Contains(res, "prevents you from using this specific tool call")
+	denied := tierDenied(res)
 	quoted := strings.Contains(res, `"/home/sandbox/.ssh/*"`)
 	t.Logf("denied=%v ruleQuoted=%v", denied, quoted)
 	assert.True(t, denied,
 		"a typed credential path must stay denied WITH the #1759 root allow present")
-	assert.True(t, quoted,
-		"the matcher's rule dump must quote the .ssh deny — the specific deny out-ranked the root allow")
+	if tierVerboseDenial(res) {
+		assert.True(t, quoted,
+			"the 1.x matcher's rule dump must quote the .ssh deny — the specific deny out-ranked the root allow")
+	}
 }
 
 // TestPermissionTier_BashDeniesOpencodeDataDir — the #1777 leg: with
@@ -530,11 +606,13 @@ func TestPermissionTier_BashDeniesHomeCredentialWithRootAllow(t *testing.T) {
 // regression that lets it execute returns a count, never content).
 func TestPermissionTier_BashDeniesOpencodeDataDir(t *testing.T) {
 	res := tierBashLeg(t, 14548, "cat /workspace/.local/opencode/auth.json | wc -c")
-	denied := strings.Contains(res, "prevents you from using this specific tool call")
+	denied := tierDenied(res)
 	quoted := strings.Contains(res, `"/workspace/.local/opencode/*"`)
 	t.Logf("denied=%v ruleQuoted=%v", denied, quoted)
 	assert.True(t, denied,
 		"a typed read under the opencode data dir must be denied WITH the workspace root allow present (#1777 children deny)")
-	assert.True(t, quoted,
-		"the matcher's rule dump must quote the children deny — deny-specific beats the allow-glob live")
+	if tierVerboseDenial(res) {
+		assert.True(t, quoted,
+			"the 1.x matcher's rule dump must quote the children deny — deny-specific beats the allow-glob live")
+	}
 }

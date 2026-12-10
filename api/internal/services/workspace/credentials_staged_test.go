@@ -145,7 +145,7 @@ func newStagedCondFixture(t *testing.T) struct {
 	met := &imocks.MockMetricsService{}
 	met.On("RecordRequest", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 
-	svc, err := New(log, k8s, db, cache, met, &Config{Namespace: "default", OpencodePort: 4096})
+	svc, err := New(log, k8s, db, cache, met, &Config{Namespace: "default"})
 	require.NoError(t, err)
 
 	return struct {
@@ -256,7 +256,7 @@ func TestReportRelayBatchOutcome_ClientInitFailurePropagates(t *testing.T) {
 	k8s.On("LlmsafespacesV1").Return(nil, assert.AnError) // init fails
 
 	svc, err := New(log, k8s, &imocks.MockDatabaseService{}, &imocks.MockCacheService{},
-		&imocks.MockMetricsService{}, &Config{Namespace: "default", OpencodePort: 4096})
+		&imocks.MockMetricsService{}, &Config{Namespace: "default"})
 	require.NoError(t, err)
 
 	err = svc.ReportRelayBatchOutcome(context.Background(), "ws-1", "relay_staging_not_ready")

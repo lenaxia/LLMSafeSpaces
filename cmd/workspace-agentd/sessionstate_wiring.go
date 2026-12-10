@@ -661,9 +661,9 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 // #1817 piece 3 (r4 finding 1): the replica is populated ONLY by (a) the
 // boot pull, (b) the on-miss pull that is invoked from MCP ref resolution,
 // and (c) the agentd-MCP create_session round trip. The NORMAL frontend
-// path (POST /sessions/new → EnsureSession → createSessionOnWorkspace)
-// registers only in the API's session_index and never pushes to the pod —
-// the platform registry endpoint is pull-only. So a session created
+// path (POST /sessions/new → EnsureSession → the Agent Adapter's
+// CreateSession) registers only in the API's session_index and never
+// pushes to the pod — the platform registry endpoint is pull-only. So a session created
 // through the UI AFTER agentd boot is unknown to the replica: every
 // contract-stream frame for it emitted the harness id and the fold join
 // this PR fixes still missed (the headline symptom persisted for the
