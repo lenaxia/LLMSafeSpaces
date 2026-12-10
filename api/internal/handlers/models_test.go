@@ -117,9 +117,26 @@ func TestListModels_HappyPath(t *testing.T) {
 	}
 	providerResp := `{"connected":["anthropic"],"all":[{"id":"anthropic","models":{"claude-sonnet-4-5":{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","cost":{"input":3,"output":15}}}}]}`
 	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/provider", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(providerResp))
+		// The models flow resolves through the generation probe since
+		// the #2255 lane (resolveWorkspaceClient: the ONE bounded
+		// /api/info body-read before any verb). A 1.18.x pod answers
+		// the web-app HTML catch-all there — the probe reads the BODY,
+		// never the status — so the fake speaks the 1.x answer and then
+		// the catalog on /provider. (The pre-port fake asserted
+		// "/provider" on EVERY request; the probe's GET /api/info
+		// tripped it — the #2267 merge's red Test (-short) leg, fixed
+		// with the #2269 port's models-flow follow-through.)
+		switch r.URL.Path {
+		case "/api/info":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
+		case "/provider":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(providerResp))
+		default:
+			t.Errorf("models flow dialed an unexpected route: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	srv.Listener = listener
 	srv.Start()

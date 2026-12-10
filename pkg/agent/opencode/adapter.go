@@ -244,6 +244,12 @@ func (a *Adapter) RenameSession(ctx context.Context, userID, workspaceID, sessio
 	if err != nil {
 		return err
 	}
+	// Generation dispatch (#2269): the V1 PATCH answered the 2.x
+	// web-app HTML catch-all with 200 — a silently-ignored rename. The
+	// V2 arm rides PATCH /api/session/:id (a real rename route).
+	if c.isV2Server(ctx) {
+		return a.renameSessionV2(ctx, c, sessionID, title)
+	}
 	// PATCH, not POST: the pinned agent accepts POST /session/{id} with
 	// 200 but IGNORES the body — renames silently never landed (found
 	// 2026-09-13 via the loopback L2 leg; the SDK's sessionUpdate is
@@ -274,6 +280,12 @@ func (a *Adapter) DeleteSession(ctx context.Context, userID, workspaceID, sessio
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return err
+	}
+	// Generation dispatch (#2269): the V1 DELETE answered the 2.x HTML
+	// catch-all 200 — a phantom success. The V2 arm rides DELETE
+	// /api/session/:id (the typed-idempotent 404 preserved).
+	if c.isV2Server(ctx) {
+		return a.deleteSessionV2(ctx, c, sessionID)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/session/"+sessionID, nil)
 	if err != nil {
@@ -579,6 +591,13 @@ func (a *Adapter) CountMessages(ctx context.Context, userID, workspaceID, sessio
 	if err != nil {
 		return 0, err
 	}
+	// Generation dispatch (#2269): the V1 count walk reads the deleted
+	// V1 pagination (X-Next-Cursor header — HTML catch-all on 2.x). The
+	// V2 arm walks the cursored body envelope, same page size, same
+	// ceiling, same truncation verdict.
+	if c.isV2Server(ctx) {
+		return a.countMessagesV2(ctx, c, sessionID)
+	}
 	total := 0
 	cursor := ""
 	for page := 0; page < countWalkMaxPages; page++ {
@@ -838,6 +857,13 @@ func (a *Adapter) Stream(ctx context.Context, userID, workspaceID, sessionID str
 	if err != nil {
 		return nil, err
 	}
+	// Generation dispatch (#2269): the V1 GET /event answers the 2.x
+	// web-app HTML catch-all — a 200 that yields ZERO events, the
+	// silent zombie stream. The V2 arm subscribes GET /api/event and
+	// translates the 2.x envelope + taxonomy.
+	if c.isV2Server(ctx) {
+		return a.streamV2(ctx, c)
+	}
 
 	// Open SSE connection to /event.
 	url := fmt.Sprintf("%s/event", c.baseURL)
@@ -1058,6 +1084,15 @@ func (a *Adapter) ListPending(ctx context.Context, userID, workspaceID, sessionI
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve workspace: %v", ErrPendingUnavailable, err)
 	}
+	// Generation dispatch (#2269): the V1 /question + /permission
+	// lists answered the 2.x HTML catch-all — the pending set parsed
+	// as unknown on every poll. The V2 arm reads the 2.x global lists
+	// (/api/form + /api/permission/request) through the shared ask
+	// parsers, the SAME error contract (unknown, never a phantom
+	// empty).
+	if c.isV2Server(ctx) {
+		return a.listPendingV2(ctx, c, workspaceID, sessionID)
+	}
 	d := &Dialect{} // existing parser
 	var out []session.InputRequest
 
@@ -1224,6 +1259,13 @@ func (a *Adapter) AnswerQuestion(ctx context.Context, userID, workspaceID, reque
 	if err != nil {
 		return err
 	}
+	// Generation dispatch (#2269): the V1 reply route is deleted on
+	// 2.x (POST → 405 — the ask/answer flow hard-fails). The V2 arm
+	// resolves the form's session from the pending list and replies on
+	// the session-scoped form route.
+	if c.isV2Server(ctx) {
+		return a.answerQuestionV2(ctx, c, requestID, answers)
+	}
 	d := &Dialect{}
 	resp, err := a.doPost(ctx, c, d.QuestionReplyPath(requestID), map[string]any{"answers": answers})
 	if err != nil {
@@ -1242,6 +1284,12 @@ func (a *Adapter) ReplyPermission(ctx context.Context, userID, workspaceID, requ
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return err
+	}
+	// Generation dispatch (#2269): the V1 permission reply route is
+	// deleted on 2.x (POST → 405). The V2 arm replies on the
+	// session-scoped route with the decision-key body.
+	if c.isV2Server(ctx) {
+		return a.replyPermissionV2(ctx, c, requestID, reply, message)
 	}
 	d := &Dialect{}
 	body := map[string]any{"reply": reply}
@@ -1269,6 +1317,13 @@ func (a *Adapter) RejectInput(ctx context.Context, userID, workspaceID, requestI
 	c, err := a.resolve(ctx, userID, workspaceID)
 	if err != nil {
 		return err
+	}
+	// Generation dispatch (#2269): the V1 reject/reply routes are
+	// deleted on 2.x (POST → 405). The V2 arm re-bases the prefix
+	// discipline on the 2.x id vocabulary (frm_/per_) — form cancel by
+	// DELETE, permission reject by decision.
+	if c.isV2Server(ctx) {
+		return a.rejectInputV2(ctx, c, requestID)
 	}
 	d := &Dialect{}
 	kind := d.KindByPrefix(requestID)

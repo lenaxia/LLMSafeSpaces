@@ -55,6 +55,16 @@ import (
 func piAuthAppendAssistantEntry(t *testing.T, fixture, sid, text string) {
 	t.Helper()
 	path := filepath.Join(fixture, "entries", sid+".entries.json")
+	// The fake child appends the prompt to the cmds log BEFORE it
+	// persists the user entry (two separate writes, cmds first) — the
+	// caller's prompts-count poll can observe the cmd line while the
+	// entries write is still in flight. Wait for the entry to land
+	// (the answer must append to a persisted transcript, never race
+	// the write it annotates).
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}, 10*time.Second, 50*time.Millisecond, "the prompt must have persisted the user entry before the answer lands")
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err, "the prompt must have persisted the user entry before the answer lands")
 	var doc struct {

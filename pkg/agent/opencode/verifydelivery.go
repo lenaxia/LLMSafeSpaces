@@ -62,9 +62,22 @@ func (a *Adapter) verifyDeliveryV1StoreResolved(ctx context.Context, userID, wor
 	return a.verifyDeliveryV1Store(ctx, a.withVerifyClient(c), sessionID, text, since)
 }
 
-// VerifyDelivery checks the V1 store (the shared adapter's default).
+// VerifyDelivery — the shared adapter's dispatch (#2269): the V1
+// walk reads the deleted V1 pagination (the HTML catch-all on a 2.x
+// pod — every verification errored); the 2.x arm reads the V2 store
+// through the SAME resolved-client + verify-client discipline. The
+// V1 arm's wire below the dispatch is byte-identical to the
+// pre-port resolve-then-walk (one generation probe at the resolve).
 func (a *Adapter) VerifyDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (bool, bool, error) {
-	return a.verifyDeliveryV1StoreResolved(ctx, userID, workspaceID, sessionID, text, since)
+	c, err := a.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return false, false, err
+	}
+	vc := a.withVerifyClient(c)
+	if c.isV2Server(ctx) {
+		return a.verifyDeliveryV2Store(ctx, vc, sessionID, text, since)
+	}
+	return a.verifyDeliveryV1Store(ctx, vc, sessionID, text, since)
 }
 
 func (a *Adapter) verifyDeliveryV1Store(ctx context.Context, c *Client, sessionID, text string, since time.Time) (bool, bool, error) {
