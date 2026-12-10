@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.37] - 2026-12-10
+
+### Fixed — fleet lifecycle + upload parity + armed-restart deadline
+
+- **#2265 fleet lifecycle**: worker sessions auto-archive on story close; a global admission cap replaces per-project slots; memory-aware spawning prevents the OOM death spiral. The 94-child and 131-child incidents cannot recur.
+- **#2261 upload_apply**: pi pods wire the upload_apply engine + the control-socket harness parity gate (the fourth "unwired on pi" fix).
+- **Armed-restart deadline**: the arm-then-execute restart gets a bounded execution window (the 05:14 liveness gap the TLA model proved).
+- **#2257 follow-up**: the delivery-id marker moves from the prompt text to message metadata (issue #2273, token savings).
+
 ### Fixed — #2261 pi file uploads + the control-socket harness parity gate (the fourth "unwired on pi" gap, closed with its class)
 
 - **The gap**: file uploads to pi-harness sessions failed with `upload apply failed: upload_apply engine unwired`. The `uploadApplyEngine` (design 0060 §3.2) is harness-neutral — env for the staging dir and destination path, both sides of the sidecar tmpfs → PVC hop shared by every pod shape — but only supervise-opencode constructed and wired it (`supervise_opencode.go:98`); supervise-pi built the bare control socket, so the engine was nil. The same construction gap left `disk_recover`, `fs_audit`, and `script_exec` (all harness-neutral supervisor duties: the uid-1000 RW-PVC view, the workspace cgroup, the interpreters — the sidecar forwards all four over this socket on EVERY pod shape, `sidecar_mode.go` wires the forwarders unconditionally) answering the same "engine unwired" error on pi pods. This is the fourth instance of the one-harness-wiring class: #2226 (file secrets), #2245 (env credentials), #2258 (caller identity), #2261 (file upload + its three siblings).
