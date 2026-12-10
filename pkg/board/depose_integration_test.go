@@ -48,6 +48,71 @@ func (s *BoardSuite) salvageOnRow(taskID string) *board.SalvagePointer {
 	return &p
 }
 
+// KILL-PIN S5-r2 (the claim-unify review's r2 round): the
+// awaiting-reclaim bounce shape REFUSES depose. Depose's contract is
+// "accelerates the reclaim the sweep would perform" — on the bounce
+// shape (in_progress, NoClaim, the recorded implementer held) the
+// sweep deliberately performs nothing (the model's Reclaim owns the
+// row), so depose must refuse too: converting here would charge the
+// verdict chain's iteration as an attempt (failure_count+1,
+// last_attempt_failed, backoff cooldown) and wipe the #1959
+// re-dispatch identity — the exact harm the RC1 exclusion prevents,
+// via the one conversion lever it did not yet belt. Born RED without
+// the belt: the guards all fell through on the identity-less shape
+// and the requeue fired (the review's probe: err=nil, row → backlog,
+// failure 0→1, implementer wiped).
+func (s *BoardSuite) TestDepose_AwaitingReclaimRowKeepsBounceShape() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t1 := s.seedTask(e, "depose-bounce", nil, false)
+
+	msg := &fakeMessenger{}
+	lives := &fakeLiveness{}
+	s.svc = s.newDeposeService(msg, lives)
+
+	// The bounce's exact post-clear shape (the claim-unify family's own
+	// seeder): in_progress, NoClaim, the recorded implementer held.
+	s.seedBouncedRow(t1, "sess-depose-orig", 1)
+
+	out, err := s.svc.DeposeTask(ctx, s.agentManager(ws, "orchestrator-depose"), "", t1.ShortID, deposePtr(), "req-depose-bounce")
+	s.Require().Error(err, "the bounce shape refuses depose — the engine's sweep owns the row")
+	guard, ok := err.(*board.GuardError)
+	s.Require().True(ok)
+	s.Require().Equal(board.GuardStage, guard.Code)
+	s.Require().Nil(out)
+
+	// The shape is INTACT: nothing converted, nothing recorded.
+	shape := s.bounceShape(t1.ID)
+	s.Require().Equal(board.StageInProgress, shape.stage, "still the bounce's in_progress")
+	s.Require().Nil(shape.claimToken)
+	s.Require().Nil(shape.lease)
+	s.Require().Equal("sess-depose-orig", deref(shape.implementer), "the #1959 re-dispatch identity survives the depose attempt")
+	s.Require().Zero(shape.failureCount, "the iteration was never charged as a failure")
+	s.Require().False(shape.lastAttemptFailed)
+	s.Require().Nil(shape.cooldown, "no backoff was parked")
+	s.Require().Nil(s.salvageOnRow(t1.ID), "no pointer landed on the row")
+	s.Require().Equal(0, s.countEvents("depose"), "no depose event was written")
+	s.Require().Len(msg.calls, 0, "no DEPOSED directive was delivered")
+	s.Require().Equal(0, s.aborter.count(), "nothing was aborted")
+
+	// The refusal starves nothing: the engine's ONE claiming path
+	// still serves the row with the held identity and ledger.
+	spawner := &windowSpawner{}
+	redispatch := &redispatchCapture{}
+	sv2 := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithBounceRedispatcher(redispatch.Deliver),
+		board.WithTurnEvidenceSource(turnsEvidence{turns: 3}),
+		board.WithRoleDirectory(personaRoleDirectory()))
+	c, err := sv2.ClaimNext(ctx, "w-depose-bounce", ws)
+	s.Require().NoError(err)
+	s.Require().Equal(t1.ID, c.TaskID)
+	s.Require().Equal(1, s.rawTask(t1.ID).Attempts, "attempts untouched end-to-end")
+	s.Require().Equal("sess-depose-orig", redispatch.to[0], "the held identity is the re-dispatch target")
+}
+
 // KILL-PIN S5-a: deposing a LAPSED in_progress claim records the
 // salvage pointer on the row, requeues exactly as the reclaim would
 // (failure overlay + backoff, attempts untouched), delivers the DEPOSED

@@ -138,6 +138,23 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			if cur.PendingInput {
 				return nil, &GuardError{Code: GuardStage, Detail: "a pending_input-flagged row suspends the claim lifecycle — its exits are the pending_input transitions, not depose"}
 			}
+			// The awaiting-reclaim exclusion (the claim-unify round's
+			// discipline, depose-side): an in_progress row with NO claim
+			// that still carries the recorded implementer is a BOUNCE
+			// awaiting the engine's one claiming path — the same shape
+			// the RC1 ladder's victim scan excludes and its two conversion
+			// writes belt. Depose accelerates the reclaim the sweep would
+			// perform; on this shape the sweep deliberately performs
+			// NOTHING (the model's Reclaim owns the row), so depose must
+			// too — converting it here would charge the verdict chain's
+			// iteration as an attempt and wipe the #1959 re-dispatch
+			// identity, the exact harm the exclusion exists to prevent.
+			// (cur is read under the row lock in this transaction: this
+			// check IS the write-time guard; the SQL belt below is its
+			// future-arm twin.)
+			if cur.ClaimToken == "" && cur.ImplementerSession != "" {
+				return nil, &GuardError{Code: GuardStage, Detail: "an unclaimed in_progress row carrying the recorded implementer is a bounce awaiting the engine's re-claim — the sweep owns it, not depose"}
+			}
 			// GUARD 0 — the #2124 dead-claim escape: a provably-dead
 			// claimant (no session record) past the mint-anchored
 			// expiry+grace bound beats BOTH live guards. The grace loop
@@ -181,7 +198,12 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			// to the next claim). The dead-claim escape relaxes the
 			// lease predicate ($4): the bound already elapsed on the
 			// MINT-anchored clock, so the corpse's re-extended lease is
-			// exactly what this write breaks.
+			// exactly what this write breaks. The awaiting-reclaim belt
+			// (the Go-level guard above's twin — the house's
+			// no-lookup-then-write discipline): depose's real targets,
+			// lapsed CLAIMS, keep their claim_token and pass; the bounce
+			// shape (unclaimed AND implementer-carrying) refuses —
+			// converged by the engine's sweep.
 			tag, err := tx.Exec(ctx, `
 				UPDATE tasks SET stage='backlog', stage_entered_at=now(),
 					claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
@@ -192,6 +214,7 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 					cooldown_until=now()+make_interval(secs=>$2::float8),
 					salvage=$3
 				WHERE id=$1 AND stage='in_progress' AND NOT pending_input
+				  AND (claim_token IS NOT NULL OR implementer_session IS NULL)
 				  AND ($4::bool OR (lease_expires_at IS NULL OR lease_expires_at < now()))`,
 				cur.ID, s.cfg.failureBackoff(cur.FailureCount+1).Seconds(), ptrJSON, deadClaimEscape)
 			if err != nil {
@@ -199,9 +222,10 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			}
 			if tag.RowsAffected() == 0 {
 				// The claim went live again (a renewal committed under
-				// us) or the row moved: converged by the winner — the
-				// refusal is the safe direction.
-				return nil, &GuardError{Code: GuardClaimLive, Detail: "row moved — the claim re-armed (renewal or reclaim raced); server-arbitrated refusal"}
+				// us), the row moved, or the belt refused the
+				// awaiting-reclaim bounce shape: converged by the winner
+				// — the refusal is the safe direction.
+				return nil, &GuardError{Code: GuardClaimLive, Detail: "row moved — the claim re-armed (renewal or reclaim raced) or the bounce awaits the engine's sweep; server-arbitrated refusal"}
 			}
 			if err := writeTransition(ctx, txQ{tx}, cur.ID, StageInProgress, StageBacklog, "", actor); err != nil {
 				return nil, err

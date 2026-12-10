@@ -254,7 +254,60 @@ with four findings. All four are fixed on this branch:
 - `go build ./...`, `go vet` (with and without `-tags=integration`),
   `gofmt` clean; `pkg/mcp` green.
 
-## §7 Environment notes
+## §7 The r2 review round (one new finding — the depose lever belted)
+
+The r1 re-review (round 1 on commit f90f3a49e) confirmed all four r0
+findings FIXED and returned one NEW robustness finding —
+`depose-awaiting-reclaim-convert` — with the reviewer's own empirical
+probe: on the awaiting-reclaim bounce shape, `DeposeTask`'s guards all
+fell through (GUARD 1 needs a non-NULL lease; GUARD 2 needs an assignee;
+the #2124 dead-claim escape is false on identity-less rows) and the
+requeue write fired verbatim — `stage=backlog, failure_count 0→1,
+last_attempt_failed=true, cooldown, implementer_session=NULL` — the r0
+harm class via the ONE conversion lever the r1 fix had not belted,
+reachable exactly where the shape persists (guard-refused drives, the
+commit↔drive window).
+
+Fixed (the review's own fix_cost, delivered):
+
+- **The loud refusal** (`pkg/board/depose.go`, the in_progress arm,
+  before GUARD 0): an unclaimed in_progress row carrying the recorded
+  implementer refuses with `GuardStage` — "a bounce awaiting the
+  engine's re-claim — the sweep owns it, not depose". `cur` is read
+  under the row lock in the same transaction, so the Go-level check IS
+  the write-time guard.
+- **The SQL belt** (the requeue write's WHERE):
+  `AND (claim_token IS NOT NULL OR implementer_session IS NULL)` —
+  depose's real targets (lapsed CLAIMS) keep their claim_token and pass
+  (TestDepose_LapsedClaimRecordsSalvageAndRequeues green unchanged); the
+  bounce shape refuses — the Go guard's future-arm twin, the house's
+  no-lookup-then-write discipline.
+- **The pin** `TestDepose_AwaitingReclaimRowKeepsBounceShape`
+  (pkg/board/depose_integration_test.go): the bounce shape refuses, the
+  row stays intact (in_progress, NoClaim, implementer held, no overlay,
+  no cooldown, no salvage pointer, no depose event, no directive, no
+  abort), and the engine's one claiming path still serves the row
+  afterwards with the held identity. Born RED against the pre-fix head
+  (verified by reverting only the depose.go hunk: `DeposeTask` returned
+  nil and the pin failed exactly at the refusal assert).
+- The other conversion writes were audited for the same hole and are
+  safe by their own guards: `salvage.go`'s requeue targets
+  `stage='backlog'` only; the throttle rollback requires the live claim
+  token (stage + token guard); `reclaimFailedNudgeTx` is sentinel-keyed
+  (`nudge_id=$3`, and the bounce clears the slot); `rearm` requires
+  `stage='failed'`.
+
+### r2 evidence
+
+- Born-RED: `git diff pkg/board/depose.go > /tmp/r2-depose.patch &&
+  git checkout -- pkg/board/depose.go` → the pin red ("An error is
+  expected but got nil") → patch re-applied → green.
+- Full `pkg/board` integration suite: **570 pass / 2 fail** — the same
+  two pre-existing presence-phrase scan failures. All depose pins green
+  (the lapsed-claim requeue is untouched by the belt).
+- `go build`, `go vet -tags=integration`, `gofmt` clean.
+
+## §8 Environment notes
 
 - Integration suite against a throwaway PG 16.4 (`/tmp/pgdist` binaries,
   `LD_LIBRARY_PATH=/tmp/pglibs/usr/lib/x86_64-linux-gnu`, data at
