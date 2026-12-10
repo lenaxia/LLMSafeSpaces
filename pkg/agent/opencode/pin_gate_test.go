@@ -598,6 +598,10 @@ var pinGateArms = []pinGateArm{
 		name: "ValidateCredentials", wire: false,
 		why: "local config validation (OpenCodeAgent delegation, file-level) — no HTTP wire",
 	},
+	{
+		name: "Release", wire: false,
+		why: "the #2265 fleet lifecycle's pod-side leg: for the opencode class there is nothing to stop (one multi-session HTTP server, sessions are records — the platform archive marker already removes the session from every active surface). No-op success by contract; no HTTP wire.",
+	},
 }
 
 // pinGateClientArm is one row of the seam's CLIENT contract surface
