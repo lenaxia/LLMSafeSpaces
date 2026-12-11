@@ -4,6 +4,7 @@
 **Story:** tsk-quiet-marrow-integrity (branch `tests/message-integrity`, worktree `/workspace/lls-fleet`)
 **Status:** Reworked onto the post-#2278 base (v0.44.39) after the round-0 review — test-only diff against origin/main, six pins + the reflection guard + a 16/16 born-red matrix, PR #2280 (never self-merge).
 **Round-0 review:** https://github.com/lenaxia/LLMSafeSpaces/pull/2280 (CHANGES_REQUESTED, four findings — all remediated by the rework; see §6).
+**Round-1 re-review:** APPROVED on cdd806bc7 (all four round-0 findings verified fixed, 16/16 reproduced by the reviewer; one new docs-truth advisory — the pod-local base-failure claim — remediated in the follow-up docs commit; see §6.5).
 
 ## 0. The task, in one sentence
 
@@ -48,7 +49,8 @@ The corpus: LF/CRLF, trailing newline, NUL and control bytes, multi-byte/combini
 - The suite: `./pkg/agent/pi ./api/internal/handlers ./api/internal/services/outbox ./api/internal/services/eventbroker` — green.
 - The #2278/#2257 pins the matrix leans on: `./cmd/workspace-agentd -run 'TestPiAdmissionTextSurfacesAreBare|TestPiRedeliveryResolvesByDeliveryKeyMetadata|TestPiRedeliveryAfterAnsweredTurnNoOps'` — green (12.2s).
 - The matrix: 16/16 RED, clean revert (the script refuses a dirty tree).
-- Full `go test ./pkg/... ./api/...` — 84 packages green; two UNRELATED packages fail identically on clean origin/main in a pristine worktree (api/internal/app and api/internal/services/metering — a migration-v65 testharness state on this base, nothing this diff touches: the rework changes zero production lines and no board/metering files); golangci-lint 0 issues on the touched trees; gofmt/vet clean; gitleaks clean (the CI gate flagged the legacy arm's `const legacyKey = "msg_…"` shape — the generic-api-key rule fires on the identifier-plus-entropy shape alone, the PR #1323 precedent; renamed to `legacyMarker`, no rule change, no allow-list entry: the diff stays test-only); the suite green under `-race`.
+- Full `go test ./pkg/... ./api/...` — 84 packages green. Two packages (`api/internal/app`, `api/internal/services/metering`) fail in THIS pod's sandbox — a POD-LOCAL artifact, not a base property (corrected per the round-1 review's unreproducible-claim finding): the pod's shared test database is stamped at migration v65 by in-flight work in the operator's main checkout (ahead of origin/main — this tree's migrations top out at 000058, so the roll-down to a pristine base cannot find v65 and every testharness-using test fails at setup). The authoritative signals: CI's Test lanes on this head PASSED (both `-short` and the full race suite), and the reviewer's pristine-worktree check in a clean environment passes both packages. Same class as the charter's TestPiRefreshEnv* warning: do not chase pod-local state, trust CI.
+- golangci-lint 0 issues on the touched trees; gofmt/vet clean; gitleaks clean (the CI gate flagged the legacy arm's `const legacyKey = "msg_…"` shape — the generic-api-key rule fires on the identifier-plus-entropy shape alone, the PR #1323 precedent; renamed to `legacyMarker`, no rule change, no allow-list entry: the diff stays test-only); the suite green under `-race`.
 - cmd/workspace-agentd's known sandbox failures (the spawn-env family reading this pod's live PI_*/GH_TOKEN env, the two signal-timing tests) are pre-existing on clean origin/main — unchanged by this diff (which touches zero production files).
 
 ## 6. The round-0 findings, remediated
@@ -57,6 +59,7 @@ The corpus: LF/CRLF, trailing newline, NUL and control bytes, multi-byte/combini
 2. **integrity-corpus-trailing-hole** (test-integrity, merge-gating) — the trailing marker-grammar text is present in `integrityTexts` (both trailing shapes: `\n`-joined and the legacy `\n\n` write shape) and in `apiIntegrityTexts`/`handlerIntegrityTexts`; the claimed edge case is real and red-locked.
 3. **sessionfile-stale-strip-comment** (docs-truth, advisory) — moot by construction: the rework drops every production-file change, so the stale comment (which contradicted the shipped ruling) no longer exists in the diff; the base's own `firstUserText` comment (#2278's) states the correct no-strip rule.
 4. **mutation-matrix-timeout** (style, advisory) — every `go test` in the rewritten script carries `-timeout 300s`, and the matrix refuses to run on a dirty tree.
+5. **base-failure-claim-unreproducible** (round-1 re-review, docs-truth, advisory) — the round-1 re-review could not reproduce the "two packages fail on clean origin/main" claim in a clean environment (both pass there; migrations top out at 000058 on the base). Corrected: the failures are THIS pod's shared test-database state (stamped at migration v65 by in-flight work in the operator's main checkout, ahead of origin/main — the roll-down to a pristine base cannot find v65), a pod-local artifact of exactly the class the charter warned about — not a base property; CI's Test lanes (both PASSED) are the authoritative signal. The worklog §5 and the PR body now say so.
 
 ## 7. Honest limits
 
