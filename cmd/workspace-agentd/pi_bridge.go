@@ -329,7 +329,8 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		http.Error(w, `{"error":"command body must be one JSON object"}`, http.StatusBadRequest)
 		return
 	}
-	if key := bridgeDedupeKeyOf(cmd); key != "" {
+	key := bridgeDedupeKeyOf(cmd)
+	if key != "" {
 		if !b.dedupeLedgerFor(id).admit(key) {
 			pkgOpsMetrics.RecordMessageDedupeNoop(workspaceIDFromEnv())
 			w.Header().Set("Content-Type", "application/json")
@@ -338,13 +339,27 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 			return
 		}
 	}
+	// The admit above is provisional until the command is FORWARDED:
+	// an attach/forward failure un-admits (a failed first delivery
+	// must not poison the key for the TTL — the worker's legitimate
+	// retry re-admits and reaches the child; a LOST wake acked
+	// delivered is the exact #2257 anti-pattern). A forward that
+	// SUCCEEDED but whose response was lost client-side keeps the key
+	// (the retry then no-ops — the at-most-once-per-key contract; the
+	// child already has the message).
 	handle, err := b.sup.policy.Attach(r.Context(), id)
 	if err != nil {
+		if key != "" {
+			b.dedupeLedgerFor(id).unadmit(key)
+		}
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	resp, err := handle.CallRaw(r.Context(), cmd)
 	if err != nil {
+		if key != "" {
+			b.dedupeLedgerFor(id).unadmit(key)
+		}
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}

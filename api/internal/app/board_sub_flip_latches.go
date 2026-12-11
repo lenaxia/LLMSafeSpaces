@@ -73,6 +73,80 @@ redis.call('EXPIRE', KEYS[1], tonumber(ARGV[7]))
 return 1
 `)
 
+// casEpicScript advances one epic's latch to an OBSERVED state and
+// reports the flips THIS caller won — the atomic compare-and-set the
+// multi-replica posture needs (review round 0's robustness finding:
+// the read-modify-write Epic→mint→SetEpic shape let two replicas
+// draining near-simultaneous triggers for one drained epic both
+// observe the false latch and mint under two distinct flip ids —
+// two wakes for one drain). Redis executes the whole read-compare-
+// write as one operation, so exactly one caller ever wins a
+// false→true transition; the loser's trigger mints nothing. The
+// absent-latch leg initializes (no fire — a never-observed latch
+// cannot attest a transition, the boot/subscribe posture, applied
+// lazily).
+// KEYS[1] = the flip hash. ARGV: drained(0/1), completed(0/1),
+// status, drained field, completed field, status field, TTL seconds.
+// Returns {initialized, wonDrained, wonCompleted, priorStatus}.
+var casEpicScript = redis.NewScript(`
+local existing = redis.call('HGET', KEYS[1], ARGV[6])
+if not existing then
+  redis.call('HSET', KEYS[1], ARGV[4], ARGV[1], ARGV[5], ARGV[2], ARGV[6], ARGV[3])
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[7]))
+  return {1, 0, 0, ''}
+end
+local drained_old = redis.call('HGET', KEYS[1], ARGV[4]) or '0'
+local completed_old = redis.call('HGET', KEYS[1], ARGV[5]) or '0'
+local won_d = 0
+local won_c = 0
+if ARGV[1] == '1' and drained_old == '0' then won_d = 1 end
+if ARGV[2] == '1' and completed_old == '0' then won_c = 1 end
+redis.call('HSET', KEYS[1], ARGV[4], ARGV[1], ARGV[5], ARGV[2], ARGV[6], ARGV[3])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[7]))
+return {0, won_d, won_c, existing}
+`)
+
+// epicFlipVerdict is CASEpic's answer: whether the latch was
+// initialized (never observed — no fire), which flips THIS caller
+// won (the fire gates), and the prior status (the completed wake's
+// honest from).
+type epicFlipVerdict struct {
+	Initialized  bool
+	WonDrained   bool
+	WonCompleted bool
+	PriorStatus  string
+}
+
+// CASEpic atomically advances one epic's latch to the observed
+// state and reports the flips this caller won (see casEpicScript).
+// The write is the evaluation's committed view (drained/completed/
+// status verbatim — the re-arm semantics unchanged: a later un-drain
+// writes false and the NEXT drain's trigger fires again under its
+// own id).
+func (l *boardFlipLatches) CASEpic(ctx context.Context, workspaceID, epicID string, state epicFlipLatch) (epicFlipVerdict, error) {
+	drained, completed, status := flipEpicFields(epicID)
+	res, err := casEpicScript.Run(ctx, l.client,
+		[]string{flipKey(workspaceID)},
+		boolLatch(state.Drained), boolLatch(state.Completed), state.Status,
+		drained, completed, status,
+		int(boardSubFlipLatchTTL.Seconds())).Result()
+	if err != nil {
+		return epicFlipVerdict{}, fmt.Errorf("boardsubwake: latch cas: %w", err)
+	}
+	vals, ok := res.([]interface{})
+	if !ok || len(vals) != 4 {
+		return epicFlipVerdict{}, fmt.Errorf("boardsubwake: latch cas: unexpected reply %v", res)
+	}
+	flag := func(v interface{}) bool { n, _ := v.(int64); return n == 1 }
+	prior, _ := vals[3].(string)
+	return epicFlipVerdict{
+		Initialized:  flag(vals[0]),
+		WonDrained:   flag(vals[1]),
+		WonCompleted: flag(vals[2]),
+		PriorStatus:  prior,
+	}, nil
+}
+
 // boardFlipLatches is the latch store over the shared Redis client.
 type boardFlipLatches struct {
 	client *redis.Client

@@ -57,6 +57,7 @@ type fakeMatcherDB struct {
 	flips    []board.FlipEntity
 
 	consults        int // EdgesForEntity calls (pin d: one indexed miss)
+	flipReads       int // EpicFlipState reads (the async drainer's observation point)
 	entityDeletes   map[string]int
 	subscriberDrops map[string]int
 	sweepCalls      int
@@ -134,6 +135,7 @@ func (d *fakeMatcherDB) DiscoverWorkspaces(ctx context.Context) ([]string, error
 func (d *fakeMatcherDB) EpicFlipState(ctx context.Context, epicID string) (board.EpicFlipState, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.flipReads++
 	st, ok := d.epics[epicID]
 	if !ok {
 		return board.EpicFlipState{}, fmt.Errorf("no epic %s", epicID)
@@ -342,6 +344,25 @@ func (h *matcherHarness) requireRecordCount(t *testing.T, n int, msg string) {
 	t.Helper()
 	require.Eventually(t, func() bool { return len(h.records(t)) == n },
 		3*time.Second, 10*time.Millisecond, msg)
+}
+
+// requireFlipReadsAtLeast waits until the matcher's flip evaluations
+// have READ the epic state at least n times, returning the current
+// count — the async drainer's own observation point. A
+// recordCount==0 assert cannot order a state mutation (0 is
+// trivially true before the drainer even picked the event up); the
+// read counter can: a mutation after read n is invisible to every
+// evaluation that already ran.
+func (h *matcherHarness) requireFlipReadsAtLeast(t *testing.T, n int) int {
+	t.Helper()
+	var cur int
+	require.Eventually(t, func() bool {
+		h.db.mu.Lock()
+		defer h.db.mu.Unlock()
+		cur = h.db.flipReads
+		return cur >= n
+	}, 3*time.Second, 5*time.Millisecond, "the flip evaluation read the state")
+	return cur
 }
 
 func (h *matcherHarness) pass(t *testing.T) {
@@ -624,6 +645,10 @@ func TestBoardSubscriptionMatcher_DrainedFiresOnceOnFlip(t *testing.T) {
 	h.db.mu.Unlock()
 	h.pub(stageEvent("evt-move1", "backlog", "in_progress"))
 	h.requireRecordCount(t, 0, "not drained: no flip")
+	// ORDER: wait for evt-move1's evaluation to READ the not-drained
+	// state before mutating it (the async drainer's single-goroutine
+	// ordering makes the read the mutation's fence).
+	reads := h.requireFlipReadsAtLeast(t, 1)
 
 	// The LAST story lands done: the drain predicate flips true — the
 	// flip fires once, under its deterministic id.
@@ -640,7 +665,7 @@ func TestBoardSubscriptionMatcher_DrainedFiresOnceOnFlip(t *testing.T) {
 
 	// While latched, further events on the drained epic fire nothing.
 	h.pub(stageEvent("evt-move2", "done", "done"))
-	time.Sleep(150 * time.Millisecond)
+	reads = h.requireFlipReadsAtLeast(t, reads+1)
 	assert.Len(t, h.records(t), 1, "drained fires ONCE on the flip — not again while latched")
 
 	// A gap-filed story un-drains (the latch re-arms)…
@@ -648,7 +673,7 @@ func TestBoardSubscriptionMatcher_DrainedFiresOnceOnFlip(t *testing.T) {
 	h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "active", Drained: false}
 	h.db.mu.Unlock()
 	h.pub(stageEvent("evt-gap", "done", "backlog"))
-	time.Sleep(150 * time.Millisecond)
+	reads = h.requireFlipReadsAtLeast(t, reads+1)
 	assert.Len(t, h.records(t), 1, "the un-drain re-arm fires nothing")
 
 	// …and the re-drain fires again under the NEW trigger's id.
@@ -886,4 +911,74 @@ func TestBoardWakeWorker_RateBoundHoldsTheStorm(t *testing.T) {
 
 	// A second subscriber has its own bucket.
 	assert.True(t, limiter.allow("ses-beta"))
+}
+
+// --- review round 0: the flip latch's atomic compare-and-set --------------------
+
+func TestFlipLatch_CASFireOnceAcrossRacers(t *testing.T) {
+	h := newMatcherHarness(t)
+	latches := newBoardFlipLatches(h.client)
+	ctx := context.Background()
+
+	// A latched-not-drained epic (the subscribe-time init): the
+	// subscriber's expectation is "the NEXT transition".
+	_, err := latches.InitEpicIfAbsent(ctx, "ws-1", "epic-1", epicFlipLatch{Status: "active"})
+	require.NoError(t, err)
+
+	// Two racers — two API replicas draining near-simultaneous
+	// triggers for the same drained epic (review round 0's finding:
+	// the read-modify-write shape let both mint) — CAS the same
+	// observed state. Exactly one may win the false→true transition.
+	type casResult struct {
+		won bool
+		err error
+	}
+	results := make(chan casResult, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			v, err := latches.CASEpic(ctx, "ws-1", "epic-1", epicFlipLatch{Drained: true, Status: "active"})
+			results <- casResult{won: v.WonDrained, err: err}
+		}()
+	}
+	won := 0
+	for i := 0; i < 2; i++ {
+		r := <-results
+		require.NoError(t, r.err)
+		if r.won {
+			won++
+		}
+	}
+	assert.Exactly(t, 1, won, "exactly one racer wins the drained flip — the loser's trigger mints nothing")
+
+	// The committed view is the observed state (one write).
+	latch, present, err := latches.Epic(ctx, "ws-1", "epic-1")
+	require.NoError(t, err)
+	assert.True(t, present)
+	assert.True(t, latch.Drained)
+	assert.False(t, latch.Completed)
+
+	// A later observation of the SAME state wins nothing (the
+	// re-delivered/no-op leg).
+	v3, err := latches.CASEpic(ctx, "ws-1", "epic-1", epicFlipLatch{Drained: true, Status: "active"})
+	require.NoError(t, err)
+	assert.False(t, v3.WonDrained)
+
+	// The completed flip is its own transition (TERMINAL) with the
+	// prior latched status as the wake's honest from.
+	v4, err := latches.CASEpic(ctx, "ws-1", "epic-1", epicFlipLatch{Drained: true, Completed: true, Status: board.EpicCompleted})
+	require.NoError(t, err)
+	assert.True(t, v4.WonCompleted)
+	assert.Equal(t, "active", v4.PriorStatus)
+
+	// The absent-latch leg initializes from the observed state, no
+	// fire (the lazy boot/subscribe posture).
+	v0, err := latches.CASEpic(ctx, "ws-1", "epic-2", epicFlipLatch{Drained: true, Status: "active"})
+	require.NoError(t, err)
+	assert.True(t, v0.Initialized)
+	assert.False(t, v0.WonDrained)
+	assert.False(t, v0.WonCompleted)
+	latch2, present2, err := latches.Epic(ctx, "ws-1", "epic-2")
+	require.NoError(t, err)
+	assert.True(t, present2)
+	assert.True(t, latch2.Drained)
 }

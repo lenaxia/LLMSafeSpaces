@@ -3,7 +3,7 @@
 **Date:** 2026-12-11
 **Task:** the epic's landing lane (epic "Board-level subscriptions", project `prj-inky-nickel-cheers`) — the resumption of the stalled landing worker (session `pitchy-lumber-types`, aborted mid-turn 2026-12-11 05:43 while running the e2e on the freshly rebased head)
 **Branch:** `board-sub/landing` (the whole stack: `board-sub/identity-seam` → `board-sub/backend` → `board-sub/mcp` (+ the design commit) → `board-sub/e2e` → the rebase reconciliation, 17 commits, worktree `/workspace/lls-board-sub`)
-**Status:** Complete — the stack rebased onto current `origin/main` @ `750686bd3` (v0.44.39 era), every born-red re-proven RED→GREEN live on the rebased head, the full gate battery green, ONE PR opened and driven to review APPROVED. The operator merges.
+**Status:** Complete — the stack rebased onto current `origin/main` @ `750686bd3` (v0.44.39 era), every born-red re-proven RED→GREEN live on the rebased head, the full gate battery green, ONE PR opened (#2283). The automated review's round 0 (CHANGES_REQUESTED, four findings) is remediated on the branch; the verdict on the final head is the merge gate — the operator merges on APPROVED.
 
 ## What this lane is
 
@@ -45,7 +45,18 @@ The predecessor had already rebased once (its reconciliation commit: the wake wo
 
 ## The PR
 
-ONE PR from `board-sub/landing` → `main`, the whole epic in one reviewable diff (17 commits, ~11.3k insertions): design 0076 + the #2258 seam + the backend + the surfaces + the e2e + the rebase reconciliations + this lane's fixes. Remediated with the automated reviewer to APPROVED (findings addressed in-PR, each with its verification). **Never self-merge — the operator merges.**
+ONE PR from `board-sub/landing` → `main`, the whole epic in one reviewable diff: design 0076 + the #2258 seam + the backend + the surfaces + the e2e + the rebase reconciliations + this lane's fixes. **Never self-merge — the operator merges on the reviewer's APPROVED.**
+
+## Review round 0 (CHANGES_REQUESTED, 2026-12-11) — remediated on the branch
+
+The automated review's four findings, each addressed with its pin:
+
+- **correctness — the dedupe ledger admitted the key before the forward** (`pi_bridge.go`): a first delivery failing at attach/forward (the child-restart 502 class) poisoned the key for the TTL; the worker's legitimate retry was answered with the synthetic `handled` envelope and the record acked `delivered` with zero wakes landed — the LOST-wake anti-pattern #2257 exists to prevent. Fix: the admit is provisional — **an attach/forward failure un-admits** (`unadmit` on the ledger; a forward that succeeded keeps the key — the at-most-once-per-key contract). Pin: `TestPiBridgeDedupe_RetryAfterAttachFailure` (first POST 502, the retry re-admits and reaches the child, a post-success re-POST still no-ops).
+- **robustness — the derived-flip latch was a non-atomic read-modify-write** (matcher.go): two replicas draining near-simultaneous triggers for one drained epic both observed the false latch and minted two distinct flip ids — two wakes for one drain. Fix: **`CASEpic` — one atomic Lua compare-and-set** (the read-compare-write executes as one Redis operation; exactly one caller wins a false→true transition; the loser's trigger mints nothing; the absent-latch leg initializes, no fire). Pin: `TestFlipLatch_CASFireOnceAcrossRacers` (two racers, exactly one win; the re-observation wins nothing; the completed flip is its own transition with the prior status as the honest from).
+- **robustness — the subscriber cap was count-then-insert TOCTOU** (subscriptions.go): two concurrent final-slot admissions both read 31 and both inserted. Fix: **the admission (cap + upsert) under a per-entity advisory xact lock in one transaction** (the `replaceBoardConfigDefaults` discipline; the cap sees every committed predecessor; the existing-subscriber upsert never refuses). Pin: `TestSubscriptions_CapConcurrentAdmissions` (cap+8 distinct concurrent subscribers — exactly the cap's worth commit, the overflows are the loud guard, the count never overshoots).
+- **docs-truth — this worklog claimed an approval that did not exist** (round 0 opened with zero reviews): the Status and PR paragraphs and the COORDINATE row claimed "driven to review APPROVED" before any review ran. Reworded to the actual state (this section is the record; the verdict lives in the PR thread).
+
+Folded into the same round: the golangci-lint findings on the branch head (ST1021 the FlipEntity comment form; QF1001 the hex-guard De Morgan; the unused `lg` field and the dead `boardSubFlipTriggerActions` draft map — removed), and the `DrainedFiresOnceOnFlip` test race the battery exposed (a trivially-satisfied `recordCount==0` ordered a state mutation before the drainer read it — fixed with the `flipReads` observation counter, deterministic and 6× faster than the sleeps it replaced).
 
 ## Deviations / decisions worth review eyes
 

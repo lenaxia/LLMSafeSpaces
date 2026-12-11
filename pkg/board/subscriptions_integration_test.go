@@ -15,6 +15,7 @@ package board_test
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -315,4 +316,63 @@ func (s *BoardSuite) seedWrapupTask(e *board.Epic) *board.Task {
 		id, e.ProjectID, e.ID, "tsk-w"+id[:7], "wrap-up "+e.Title, e.ProjectName, e.Title)
 	s.Require().NoError(err)
 	return &board.Task{ID: id, ProjectID: e.ProjectID, EpicID: e.ID, Stage: "in_review", Kind: "wrapup"}
+}
+
+// --- review round 0: the cap's atomic admission ----------------------------------
+
+// TestSubscriptions_CapConcurrentAdmissions pins the advisory-lock
+// admission: subscriptionCap+8 DISTINCT subscribers race for the
+// entity's slots from concurrent goroutines (the two-replica shape —
+// the count-then-insert TOCTOU let both final-slot admissions land).
+// The lock serializes admissions per entity: exactly the cap's worth
+// of edges commit, every overflow is the loud cap guard, and the
+// final count never overshoots the storm backstop.
+func (s *BoardSuite) TestSubscriptions_CapConcurrentAdmissions() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+
+	const racers = 40 // subscriptionCap (32) + 8 overflows
+	type outcome struct {
+		err error
+	}
+	outcomes := make(chan outcome, racers)
+	var wg sync.WaitGroup
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := st.Subscribe(ctx, board.SubscribeInput{
+				EntityKind: "epic", EntityID: e.ID, Subscriber: fmt.Sprintf("ses-race-%02d", i)})
+			outcomes <- outcome{err: err}
+		}(i)
+	}
+	wg.Wait()
+	close(outcomes)
+
+	admitted, refused := 0, 0
+	for o := range outcomes {
+		if o.err == nil {
+			admitted++
+			continue
+		}
+		var guard *board.GuardError
+		s.Require().ErrorAs(o.err, &guard, "every refusal is the cap guard, never a raw error")
+		s.Equal(board.GuardSubscriptionCap, guard.Code)
+		refused++
+	}
+	s.Equal(32, admitted, "exactly the cap's worth of edges commit")
+	s.Equal(racers-32, refused, "every overflow is refused loudly")
+	s.Equal(32, s.subscriptionRowCount(e.ID), "the storm backstop never overshoots under concurrency")
+}
+
+// subscriptionRowCount counts one entity's committed edges (the cap
+// pin's read-back).
+func (s *BoardSuite) subscriptionRowCount(entityID string) int {
+	var n int
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM board_subscriptions WHERE entity_id=$1`, entityID).Scan(&n))
+	return n
 }

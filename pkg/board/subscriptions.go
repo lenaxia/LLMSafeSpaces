@@ -362,16 +362,37 @@ func (s *SubscriptionStore) SubscribeEntity(ctx context.Context, in SubscribeInp
 		return nil, &GuardError{Code: GuardEntityTerminal, Detail: fmt.Sprintf("cannot subscribe: %s (%s %s)", info.Terminal, in.EntityKind, info.ShortID)}
 	}
 	ent := &subscribeEntity{id: info.EntityID, project: info.ProjectID, shortID: info.ShortID}
+	events := in.Events
+	if events == nil {
+		events = []string{}
+	}
+	// The admission (cap + upsert) runs under a per-entity advisory
+	// xact lock in ONE transaction: the count-then-insert is TOCTOU
+	// under concurrent admissions — two replicas' final-slot
+	// subscribers can both read n=31 and both insert (the unique key
+	// bounds identity only), overshooting the storm backstop. The
+	// lock serializes admissions per entity so the cap sees every
+	// committed predecessor; an EXISTING subscriber re-subscribing at
+	// or over the cap stays the idempotent upsert (never a refusal).
+	// Same discipline as replaceBoardConfigDefaults' per-scope lock.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "board_subscriptions:"+ent.id); err != nil {
+		return nil, err
+	}
 	// The cap counts DISTINCT subscribers (the unique key collapses
 	// re-subscribes; only a NEW subscriber can breach the cap).
 	var n int
-	if err := s.pool.QueryRow(ctx,
+	if err := tx.QueryRow(ctx,
 		`SELECT count(*) FROM board_subscriptions WHERE entity_id=$1`, ent.id).Scan(&n); err != nil {
 		return nil, err
 	}
 	if n >= subscriptionCap {
 		var existing bool
-		if err := s.pool.QueryRow(ctx,
+		if err := tx.QueryRow(ctx,
 			`SELECT EXISTS(SELECT 1 FROM board_subscriptions WHERE entity_id=$1 AND subscriber=$2)`,
 			ent.id, in.Subscriber).Scan(&existing); err != nil {
 			return nil, err
@@ -380,17 +401,16 @@ func (s *SubscriptionStore) SubscribeEntity(ctx context.Context, in SubscribeInp
 			return nil, &GuardError{Code: GuardSubscriptionCap, Detail: fmt.Sprintf("entity %s already has %d subscribers (cap %d)", ent.shortID, n, subscriptionCap)}
 		}
 	}
-	events := in.Events
-	if events == nil {
-		events = []string{}
-	}
-	row, err := s.scanRow(s.pool.QueryRow(ctx, `
+	row, err := s.scanRow(tx.QueryRow(ctx, `
 		INSERT INTO board_subscriptions (project_id, entity_kind, entity_id, subscriber, events)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (entity_id, subscriber) DO UPDATE SET events = EXCLUDED.events
 		RETURNING id, project_id, entity_kind, entity_id, subscriber, events, created_at`,
 		ent.project, in.EntityKind, ent.id, in.Subscriber, events))
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	if s.onSubscribe != nil {
@@ -690,11 +710,11 @@ func (s *SubscriptionStore) SweepOrphanEdges(ctx context.Context) (int64, error)
 	return tag.RowsAffected(), nil
 }
 
-// DistinctFlipEntities lists the distinct epic and project entity ids
-// carrying edges — the boot latch reconciliation's perimeter (the
-// matcher initializes missing flip latches for exactly these). The
-// WORKSPACE (the latch key's scope) resolves through the entity's
-// project's target workspace; a NULL target discovers nothing.
+// FlipEntity is one distinct epic or project entity id carrying
+// edges — the boot latch reconciliation's perimeter (the matcher
+// initializes missing flip latches for exactly these). The WORKSPACE
+// (the latch key's scope) resolves through the entity's project's
+// target workspace; a NULL target discovers nothing.
 type FlipEntity struct {
 	Kind        string // 'epic' | 'project'
 	EntityID    string
@@ -824,7 +844,7 @@ func isCanonicalUUID(ref string) bool {
 				return false
 			}
 		default:
-			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 				return false
 			}
 		}

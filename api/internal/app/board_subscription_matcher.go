@@ -401,25 +401,6 @@ var boardSubCanonicalFrom = map[string]string{
 	"unarchive_project": board.ProjectArchived,
 }
 
-// boardSubFlipTriggerActions are the task/epic-row actions that can
-// move an epic's derived state (§5b): structural events on the epic's
-// stories (a stage move toward terminal, a delete of a non-done
-// story, a rearm un-draining, a creation gap-filling) plus the
-// wrap-up verdict and the epic lifecycle rows (the activation recheck
-// completes; wrap_up gap stories un-drain).
-var boardSubFlipTriggerActions = map[string]bool{
-	"move_stage":     true,
-	"delete_task":    true,
-	"rearm":          true,
-	"create_task":    true,
-	"wrapup_verdict": true,
-	"epic_pause":     true,
-	"epic_activate":  true,
-	"epic_archive":   true,
-	"epic_unarchive": true,
-	"import_plan":    true,
-}
-
 // classifyBoardEvent renders one committed row's classification. What
 // never wakes (entity creation on its own surface, dependency edges,
 // criteria flags, wrap-up row mints, stamps, every other action) is
@@ -805,27 +786,31 @@ func (m *boardSubscriptionMatcher) evaluateFlips(ctx context.Context, evt board.
 			"eventID", evt.ID, "epic", epicID, "error", err.Error())
 		return
 	}
-	latch, present, err := m.latches.Epic(ctx, scope.workspaceID, epicID)
+	// ONE atomic compare-and-set advances the latch to the observed
+	// state and reports the flips THIS caller won (the multi-replica
+	// posture: two API replicas draining near-simultaneous triggers
+	// for the same epic — the read-modify-write shape could let both
+	// mint under distinct flip ids; the CAS winner is the only minter).
+	verdict, err := m.latches.CASEpic(ctx, scope.workspaceID, epicID, epicFlipLatch{
+		Drained:   state.Drained,
+		Completed: state.Status == board.EpicCompleted,
+		Status:    state.Status,
+	})
 	if err != nil {
 		boardSubHandleFailures.Add(1)
-		m.logger.Warn("board sub matcher: latch read failed — this event's flips are dropped",
+		m.logger.Warn("board sub matcher: latch cas failed — this event's flips are dropped",
 			"eventID", evt.ID, "epic", epicID, "error", err.Error())
 		return
 	}
-	if !present {
-		// Never observed: initialize from the CURRENT state, no fire
-		// (a latch that was never observed cannot attest a transition —
-		// the boot/subscribe posture, applied lazily).
-		latch = epicFlipLatch{Drained: state.Drained, Completed: state.Status == board.EpicCompleted, Status: state.Status}
-		if err := m.latches.SetEpic(ctx, scope.workspaceID, epicID, latch); err != nil {
-			m.logger.Warn("board sub matcher: latch init failed", "epic", epicID, "error", err.Error())
-		}
+	if verdict.Initialized {
+		// Never observed: the CAS initialized from the CURRENT state,
+		// no fire (a latch that was never observed cannot attest a
+		// transition — the boot/subscribe posture, applied lazily).
 		return
 	}
 
-	fired := false
-	// epic drained — fire on the false→true flip only.
-	if state.Drained && !latch.Drained {
+	// epic drained — fire on the false→true flip THIS caller won only.
+	if verdict.WonDrained {
 		m.mintAll(ctx, scope, evt, epicEdges, wakeMintInput{
 			eventID:  flipEventID(evt.ID, "epic_drained"),
 			event:    board.SubEventDrained,
@@ -836,24 +821,21 @@ func (m *boardSubscriptionMatcher) evaluateFlips(ctx context.Context, evt board.
 			actor:    actor,
 		})
 		boardSubFlipFired.Add(1)
-		fired = true
 	}
-	latch.Drained = state.Drained // re-arm on un-drain (the gap-file path)
 
 	// epic completed — TERMINAL: mint, then delete the epic's edges.
-	if state.Status == board.EpicCompleted && !latch.Completed {
+	if verdict.WonCompleted {
 		m.mintAll(ctx, scope, evt, epicEdges, wakeMintInput{
 			eventID:  flipEventID(evt.ID, "epic_completed"),
 			event:    board.SubEventCompleted,
 			kind:     board.SubEntityEpic,
 			entityID: epicID,
 			shortID:  m.shortIDFor(ctx, board.SubEntityEpic, epicID),
-			from:     latch.Status,
+			from:     verdict.PriorStatus,
 			to:       board.SubEventCompleted,
 			actor:    actor,
 		})
 		boardSubFlipFired.Add(1)
-		fired = true
 		if n, err := m.db.DeleteEntityEdges(ctx, epicID); err != nil {
 			boardSubHandleFailures.Add(1)
 			m.logger.Warn("board sub matcher: completed-flip edge delete failed",
@@ -862,15 +844,6 @@ func (m *boardSubscriptionMatcher) evaluateFlips(ctx context.Context, evt board.
 			boardSubTerminalSwept.Add(n)
 		}
 	}
-	latch.Completed = state.Status == board.EpicCompleted // re-arm on re-open (completed→active)
-
-	// The status latch follows the epic's observed status (the next
-	// lifecycle wake's honest from).
-	latch.Status = state.Status
-	if err := m.latches.SetEpic(ctx, scope.workspaceID, epicID, latch); err != nil {
-		m.logger.Warn("board sub matcher: latch write failed", "epic", epicID, "error", err.Error())
-	}
-	_ = fired
 }
 
 // flipEventID renders the derived flip's deterministic id (§5b): the

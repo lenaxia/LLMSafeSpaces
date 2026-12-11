@@ -455,7 +455,6 @@ type bswE2E struct {
 	worker   *boardWakeWorker
 	sender   *boardResolvingSender
 	v1leg    *v1Spy
-	lg       *recordingLogger
 	api      *httptest.Server
 	child    *bswChild
 

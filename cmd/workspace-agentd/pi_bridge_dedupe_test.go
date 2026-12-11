@@ -12,11 +12,13 @@ package main
 // one field).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,4 +151,129 @@ func TestPiBridgeDedupe_NoopResponseShape(t *testing.T) {
 	assert.Equal(t, "", bridgeDedupeKeyOf(map[string]any{"type": "prompt"}))
 	assert.Equal(t, "", bridgeDedupeKeyOf(map[string]any{"type": "prompt", "dedupeKey": 42}))
 	assert.Equal(t, "", bridgeDedupeKeyOf(nil))
+}
+
+// --- review round 0: the failed-forward retry (the at-least-once leg) ------------
+
+// stubHandleCallRaw is the child-side stub: CallRaw counts the
+// commands that actually reached "the child" and answers one fixed
+// real envelope.
+type stubHandleCallRaw struct {
+	mu       sync.Mutex
+	calls    int
+	envelope []byte
+}
+
+func (h *stubHandleCallRaw) Call(_ context.Context, _ map[string]any) ([]byte, error) {
+	return h.envelope, nil
+}
+
+func (h *stubHandleCallRaw) CallRaw(_ context.Context, _ map[string]any) ([]byte, error) {
+	h.mu.Lock()
+	h.calls++
+	h.mu.Unlock()
+	return h.envelope, nil
+}
+
+func (h *stubHandleCallRaw) Generation() uint64 { return 1 }
+func (h *stubHandleCallRaw) Restarts() int      { return 0 }
+
+// stubPolicyFailFirstAttach fails the FIRST Attach per session (the
+// child-restart window — the retryable 502 class the worker books)
+// and hands out the inner handle afterwards.
+type stubPolicyFailFirstAttach struct {
+	seen   map[string]bool
+	handle piSessionHandle
+}
+
+func (p *stubPolicyFailFirstAttach) Attach(_ context.Context, id string) (piSessionHandle, error) {
+	if p.seen == nil {
+		p.seen = map[string]bool{}
+	}
+	if !p.seen[id] {
+		p.seen[id] = true
+		return nil, fmt.Errorf("pi per-session policy: session %q supervisor exited", id)
+	}
+	return p.handle, nil
+}
+
+func (p *stubPolicyFailFirstAttach) Release(string)                   {}
+func (p *stubPolicyFailFirstAttach) Snapshot() harnessStatusSnapshot  { return harnessStatusSnapshot{} }
+func (p *stubPolicyFailFirstAttach) ReconcileDir()                    {}
+func (p *stubPolicyFailFirstAttach) HealthPoll(_ context.Context)     {}
+func (p *stubPolicyFailFirstAttach) Shutdown(_ context.Context) error { return nil }
+
+// TestPiBridgeDedupe_RetryAfterAttachFailure pins the review round 0
+// correctness finding: an admission whose command never reached the
+// child (attach 502 — the pod-restart window) must NOT poison the
+// key. The worker's legitimate retry re-admits and reaches the child
+// (a LOST wake acked delivered is the #2257 anti-pattern); a retry
+// after a SUCCESSFUL delivery still no-ops (the at-most-once-per-key
+// contract, unchanged).
+func TestPiBridgeDedupe_RetryAfterAttachFailure(t *testing.T) {
+	withTestLogger(t)
+	handle := &stubHandleCallRaw{envelope: []byte(
+		`{"type":"response","command":"prompt","success":true,"data":{"disposition":"accepted","stub":true}}`)}
+	sup := &piSupervisor{
+		log:       zap.NewNop(),
+		policy:    &stubPolicyFailFirstAttach{handle: handle},
+		agg:       newPiStateAggregator(),
+		cfg:       piSpawnConfig{},
+		pollEvery: time.Hour,
+	}
+	b := newPiBridge(sup, "test-bridge-pw")
+	handler := b.handler()
+	sid := "retryafter502"
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/pi/sessions/"+sid+"/rpc", strings.NewReader(body))
+		req.SetBasicAuth(agentd.AuthUsername, "test-bridge-pw")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// FIRST delivery: the attach fails (the child is restarting) — a
+	// 502, and the child was never reached.
+	first := post(`{"type":"prompt","message":"wake one","dedupeKey":"evt-r"}`)
+	require.Equal(t, http.StatusBadGateway, first.Code, "the failed forward answers 502 (the retryable class)")
+
+	// The RETRY (the worker's at-least-once leg, the SAME key): it
+	// must reach the child — never the synthetic handled no-op — and
+	// answer with the child's REAL envelope.
+	second := post(`{"type":"prompt","message":"wake one","dedupeKey":"evt-r"}`)
+	require.Equal(t, http.StatusOK, second.Code, "the retry re-admits after the failed forward")
+	var env struct {
+		Type    string `json:"type"`
+		Command string `json:"command"`
+		Success bool   `json:"success"`
+		Data    struct {
+			Disposition string `json:"disposition"`
+			Stub        bool   `json:"stub"`
+			Deduped     bool   `json:"deduped"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(second.Body.Bytes(), &env))
+	assert.True(t, env.Success)
+	assert.Equal(t, "accepted", env.Data.Disposition, "the child's REAL envelope, not the synthetic handled one")
+	assert.True(t, env.Data.Stub, "the child's own marker crossed verbatim")
+	assert.False(t, env.Data.Deduped)
+	handle.mu.Lock()
+	calls := handle.calls
+	handle.mu.Unlock()
+	assert.Equal(t, 1, calls, "exactly one command reached the child")
+
+	// After the SUCCESSFUL delivery the no-op contract is unchanged:
+	// a third POST of the same key answers the synthetic handled
+	// envelope and the child is not reached again.
+	third := post(`{"type":"prompt","message":"wake one (again)","dedupeKey":"evt-r"}`)
+	require.Equal(t, http.StatusOK, third.Code)
+	require.NoError(t, json.Unmarshal(third.Body.Bytes(), &env))
+	assert.True(t, env.Success)
+	assert.Equal(t, "handled", env.Data.Disposition)
+	assert.True(t, env.Data.Deduped)
+	handle.mu.Lock()
+	calls = handle.calls
+	handle.mu.Unlock()
+	assert.Equal(t, 1, calls, "the child is never reached twice for one key")
 }

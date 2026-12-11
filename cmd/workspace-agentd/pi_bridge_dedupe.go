@@ -94,6 +94,27 @@ func (l *bridgeDedupeLedger) admit(key string) bool {
 	return true
 }
 
+// unadmit removes a key whose command never reached the child
+// (attach/forward failure): a FAILED first delivery must not poison
+// the key for the ledger's TTL — the worker's legitimate retry
+// (at-least-once, the retryable 502 class it books) re-admits and
+// re-forwards instead of being swallowed by the synthetic handled
+// envelope while the record acks delivered with zero wakes landed
+// (the exact LOST-wake anti-pattern #2257's architecture exists to
+// prevent — a lost wake is never the cost of at-most-once-per-key).
+// The re-admission refreshes recency under a fresh TTL stamp.
+func (l *bridgeDedupeLedger) unadmit(key string) {
+	if key == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if el, ok := l.keys[key]; ok {
+		l.lru.Remove(el)
+		delete(l.keys, key)
+	}
+}
+
 // bridgeDedupeKeyOf extracts the command's optional client dedup key
 // ("" when absent — the pass-through shape). The ONLY field the
 // admission inspects.
