@@ -1,4 +1,4 @@
-# pi compact call budget: the synchronous summarization turn vs the probe-sized deadline
+# Worklog: pi compact call budget — the synchronous summarization turn vs the probe-sized deadline
 
 - **Date:** 2026-12-11
 - **Scope:** `pkg/agent/pi` (seam arm), `cmd/workspace-agentd` (child RPC machinery, pi fake fixture)
