@@ -90,6 +90,10 @@ type piProcessPolicy interface {
 	// children (get_state/get_session_stats corroboration + wedge
 	// restart).
 	HealthPoll(ctx context.Context)
+	// ReapIdle runs one idle-child reap pass (pi_reap.go — the
+	// idle-child attach leak fix): releases children no active turn
+	// needs. Returns the count released.
+	ReapIdle(now time.Time) int
 	// Shutdown terminates every child via the rpc.md ladder.
 	Shutdown(ctx context.Context) error
 }
@@ -117,6 +121,17 @@ type supervisedPiChild struct {
 	upCh             chan struct{}
 	doneCh           chan struct{}
 	started          bool
+	// attachedAt stamps the moment this supervised child entered the
+	// policy's map (pi_reap.go: the never-prompted grace measures from
+	// here — a crash-respawn does NOT reset it, so a crash-looping
+	// never-prompted child still drains at grace).
+	attachedAt time.Time
+	// lastCommandAt stamps the last command that arrived through the
+	// HANDLE (the bridge's rpc path — supervisedPiChild.Call/CallRaw).
+	// The supervisor's own health polls deliberately bypass the handle
+	// (child.Call direct) so they never refresh it: the stamp is the
+	// prompt-race guard for the reap sweep, never a liveness source.
+	lastCommandAt time.Time
 }
 
 func newSupervisedPiChild(cfg piSpawnConfig, log *zap.Logger, agg *piStateAggregator, sessionOf func() string) *supervisedPiChild {
@@ -279,6 +294,7 @@ func (s *supervisedPiChild) waitLive() bool {
 
 // Call issues a command against the current generation's child.
 func (s *supervisedPiChild) Call(ctx context.Context, command map[string]any) ([]byte, error) {
+	s.noteExternalCommand()
 	child := s.currentChild()
 	if child == nil {
 		return nil, errors.New("pi child not running")
@@ -289,11 +305,38 @@ func (s *supervisedPiChild) Call(ctx context.Context, command map[string]any) ([
 // CallRaw issues a command and returns the child's verbatim response
 // record (the bridge's dumb-pipe contract — see piSessionHandle).
 func (s *supervisedPiChild) CallRaw(ctx context.Context, command map[string]any) ([]byte, error) {
+	s.noteExternalCommand()
 	child := s.currentChild()
 	if child == nil {
 		return nil, errors.New("pi child not running")
 	}
 	return child.CallRaw(ctx, command)
+}
+
+// noteExternalCommand stamps the reap sweep's prompt-race guard: a
+// command that arrived through the handle marks the child spoken-for
+// (pi_reap.go). Called at command ENTRY so an in-flight prompt guards
+// the child even before its first transcript write.
+func (s *supervisedPiChild) noteExternalCommand() {
+	s.mu.Lock()
+	s.lastCommandAt = time.Now()
+	s.mu.Unlock()
+}
+
+// attachTime snapshots the child's map-entry moment (the
+// never-prompted grace's clock).
+func (s *supervisedPiChild) attachTime() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attachedAt
+}
+
+// lastCommandTime snapshots the last handle-command moment (the
+// prompt-race guard's clock).
+func (s *supervisedPiChild) lastCommandTime() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastCommandAt
 }
 
 // Generation reports the current generation epoch.
@@ -429,6 +472,11 @@ type processPerSessionPolicy struct {
 	// remembered tracks released sessions (last-known idle state stays
 	// renderable until the session file disappears).
 	remembered map[string]bool
+	// reap is the idle-child sweep's configuration (pi_reap.go). The
+	// zero value is UNARMED — direct constructions (the pin families)
+	// keep today's semantics; newPiSupervisorFromEnv arms it from the
+	// environment.
+	reap reapConfig
 }
 
 func newProcessPerSessionPolicy(base piSpawnConfig, log *zap.Logger, agg *piStateAggregator) *processPerSessionPolicy {
@@ -440,6 +488,26 @@ func newProcessPerSessionPolicy(base piSpawnConfig, log *zap.Logger, agg *piStat
 		children:   make(map[string]*supervisedPiChild),
 		remembered: make(map[string]bool),
 	}
+}
+
+// childIDs snapshots the attached sessions' ids (the storm pin's
+// survivor-set assertion).
+func (p *processPerSessionPolicy) childIDs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]string, 0, len(p.children))
+	for id := range p.children {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// childCount reports the attached-session count (the fleet size —
+// the reap pins' observable).
+func (p *processPerSessionPolicy) childCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.children)
 }
 
 // Attach returns (spawning if needed) the session's supervised child.
@@ -458,6 +526,7 @@ func (p *processPerSessionPolicy) Attach(_ context.Context, sessionID string) (p
 		cfg.SessionID = sessionID
 		cfg.Ephemeral = false
 		s = newSupervisedPiChild(cfg, p.log, p.agg, func() string { return sessionID })
+		s.attachedAt = time.Now()
 		p.children[sessionID] = s
 		s.start()
 	}

@@ -399,6 +399,11 @@ func (b *piBridge) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"harness":        "pi",
 		"sessions":       sessions,
 		"sessionsActive": snap.SessionsActive,
+		// The child fleet line (pi_reap.go): live children vs the
+		// declared budget — the operator's fleet-size truth on the same
+		// surface the API status checker already reads.
+		"childrenLive": snap.ChildrenLive,
+		"childCap":     snap.ChildCap,
 	})
 }
 
@@ -443,7 +448,13 @@ func (b *piBridge) handleSessionFile(w http.ResponseWriter, r *http.Request, id 
 // attached proactively would hold one ~79 MiB child per persisted
 // session row just to receive records that only exist mid-turn.
 // API-side consumers (the podtransport path) keep the attaching
-// default unchanged.
+// default unchanged — the default attach is BOUNDED by the idle-child
+// reap sweep (pi_reap.go): a child this subscribe spawns that no
+// active turn needs is released after the never-prompted grace, and
+// the archived-set release (pi_fleet_release.go) retires archived
+// sessions' children while this stream stays open for reads (the
+// #1627 reversible contract: the hub fans out from the aggregator,
+// which needs no child).
 func (b *piBridge) handleSessionEvents(w http.ResponseWriter, r *http.Request, id string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {

@@ -333,6 +333,37 @@ func (a *piStateAggregator) SetLive(sessionID string, live bool) {
 	a.cellLocked(sessionID).live = live
 }
 
+// busySessions snapshots which sessions are mid-turn (pi_reap.go's
+// never-touch set: the settle contract's busy truth — an in-flight
+// turn is never reaped).
+func (a *piStateAggregator) busySessions() map[string]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	busy := make(map[string]bool, len(a.sessions))
+	for id, s := range a.sessions {
+		if s.busy {
+			busy[id] = true
+		}
+	}
+	return busy
+}
+
+// liveChildren counts the sessions with a live child attached (the
+// fleet size — SetLive's truth, the process count the incident
+// measured; distinct from the aggregator's session-row count, which
+// includes persisted-but-unattached rows).
+func (a *piStateAggregator) liveChildren() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, s := range a.sessions {
+		if s.live {
+			n++
+		}
+	}
+	return n
+}
+
 // GenerationStart applies the #1632 generation contract at a child
 // respawn: the fresh process cannot be mid-turn, so any busy episode
 // the dead generation left behind is void — busy/busySince/runsEnded
@@ -381,6 +412,17 @@ type harnessStatusSnapshot struct {
 	// the same reason the opencode path sets it 0 — a sum over
 	// heterogeneous sessions is not meaningful).
 	Context *agentd.ContextUsage `json:"context,omitempty"`
+	// ChildrenLive is the live `pi --mode rpc` child count — the
+	// fleet size the idle reap bounds (pi_reap.go; the incident's 53
+	// vs 6-active shape). Distinct from len(Sessions): the snapshot
+	// also renders persisted-but-unattached session rows.
+	ChildrenLive int `json:"childrenLive,omitempty"`
+	// ChildCap is the declared child fleet budget
+	// (LLMSAFESPACES_PI_CHILD_CAP; 0 = no budget declared). The
+	// count-vs-cap line lands in statusz/healthz so the memory
+	// guard's admission decisions are debuggable against the fleet
+	// that drives them.
+	ChildCap int `json:"childCap,omitempty"`
 }
 
 // Snapshot renders the parity fields at one instant. Deterministic

@@ -68,7 +68,6 @@ const (
 	// the attach driver; the knob stays for cluster bring-up and the
 	// exec-level suite).
 	envPiAttachOnBoot = "LLMSAFESPACES_PI_ATTACH_ON_BOOT"
-
 	// piSessionDirDefault sits on the workspace PVC (scoping §5.3) so
 	// sessions survive container restart; the supervisor creates it.
 	piSessionDirDefault = "/workspace/pi-sessions"
@@ -255,6 +254,12 @@ type piSupervisor struct {
 	// HarnessStatus into statusz's AgentVersion (the RC-A fleet-
 	// currency field; empty = unreported).
 	agentVersion string
+	// childCap is the declared child fleet budget
+	// (LLMSAFESPACES_PI_CHILD_CAP, pi_reap.go) — surfaced through
+	// HarnessStatus's ChildCap for the statusz/healthz count-vs-cap
+	// line. Observability only: the reap sweep's TTLs are the
+	// enforcement.
+	childCap int
 
 	// deliveryCore owns the delivery state machine (design 0075 §4.3,
 	// the #2252 embedding): the #2226/#2245 twins' pull+apply chains,
@@ -325,6 +330,9 @@ func newPiSupervisorFromEnv(ctx context.Context, log *zap.Logger) (*piSupervisor
 	agg := newPiStateAggregator()
 	pollEvery := piEnvDuration(log, envPiPollInterval, piDefaultPollInterval)
 	grace := piEnvDuration(log, envPiShutdownGrace, piDefaultShutdownGrace)
+	// The idle-child reap sweep (pi_reap.go — the idle-child attach
+	// leak fix): resolved here, armed on the per-session policy below.
+	reaping := reapConfigFromEnv(log, os.Getenv)
 	sup := &piSupervisor{
 		log:           log.With(zap.String("component", "pi_supervisor")),
 		agg:           agg,
@@ -333,6 +341,7 @@ func newPiSupervisorFromEnv(ctx context.Context, log *zap.Logger) (*piSupervisor
 		pollTimeout:   pollEvery,
 		shutdownGrace: grace,
 		agentVersion:  probePiVersion(ctx, bin, log),
+		childCap:      reaping.childCap,
 		pullCtx:       ctx,
 	}
 	// Design 0075 §4.3 — the delivery-core embedding (the #2252
@@ -380,7 +389,12 @@ func newPiSupervisorFromEnv(ctx context.Context, log *zap.Logger) (*piSupervisor
 	var policy piProcessPolicy
 	switch policyName {
 	case piPolicyPerSession:
-		policy = newProcessPerSessionPolicy(sup.cfg, log, agg)
+		perSession := newProcessPerSessionPolicy(sup.cfg, log, agg)
+		// pi_reap.go: arm the idle-child sweep (the env's defaults arm
+		// it; a direct construction without this assignment stays
+		// unarmed — today's semantics).
+		perSession.reap = reaping
+		policy = perSession
 	case piPolicySingle:
 		policy = newSingleProcessPolicy(sup.cfg, log, agg)
 	default:
@@ -444,6 +458,12 @@ func probePiVersion(ctx context.Context, bin string, log *zap.Logger) string {
 func (sup *piSupervisor) HarnessStatus() harnessStatusSnapshot {
 	snap := sup.agg.Snapshot(time.Now())
 	snap.AgentVersion = sup.agentVersion
+	// The child fleet line (pi_reap.go): live children vs the declared
+	// budget — statusz/healthz render the count, the memory guard's
+	// admission signal becomes debuggable against the fleet that
+	// drives it.
+	snap.ChildrenLive = sup.agg.liveChildren()
+	snap.ChildCap = sup.childCap
 	return snap
 }
 
@@ -644,11 +664,19 @@ func (sup *piSupervisor) shutdown(ctx context.Context, grace time.Duration, sigC
 }
 
 // healthPass is one #1632-semantics pass: reconcile the session-dir
-// truth into the aggregator, then poll every live child. Restart is
-// reserved for mechanical wedge (stdin not draining); busy-age is
-// surfaced, never executed upon.
+// truth into the aggregator, run the idle-child reap sweep (pi_reap.go
+// — the idle-child attach leak fix: children no active turn needs are
+// released; the transcript survives, re-attach is on demand), then
+// poll every live child. Restart is reserved for mechanical wedge
+// (stdin not draining); busy-age is surfaced, never executed upon.
 func (sup *piSupervisor) healthPass(ctx context.Context) {
 	sup.policy.ReconcileDir()
+	if released := sup.policy.ReapIdle(time.Now()); released > 0 {
+		sup.log.Info("supervise-pi: idle-child reap pass",
+			zap.Int("released", released),
+			zap.Int("children_live", sup.agg.liveChildren()),
+			zap.Int("child_cap", sup.childCap))
+	}
 	pollCtx, cancel := context.WithTimeout(ctx, sup.pollEvery+sup.pollTimeout)
 	defer cancel()
 	sup.policy.HealthPoll(pollCtx)

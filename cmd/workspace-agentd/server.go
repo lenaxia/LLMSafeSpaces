@@ -1029,5 +1029,23 @@ func healthzRoute(deps serverDeps) http.HandlerFunc {
 			warnPath = modelWarnPathFromEnv()
 		}
 	}
-	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps))
+	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps), piChildFleetSnapshotFor(deps))
+}
+
+// piChildFleetSnapshotFor renders the healthz child-fleet line from
+// the harness-status store's cached snapshot (pi pods only — the pi
+// branch wires deps.harnessStatus; opencode pods serve nil, the
+// honest no-evidence shape). No I/O: the store holds the last control-
+// socket poll (US-22.1).
+func piChildFleetSnapshotFor(deps serverDeps) func() *agentd.PiChildFleet {
+	if deps.harnessStatus == nil {
+		return nil
+	}
+	return func() *agentd.PiChildFleet {
+		snap, ok := deps.harnessStatus.snapshot()
+		if !ok {
+			return nil
+		}
+		return &agentd.PiChildFleet{Live: snap.ChildrenLive, Cap: snap.ChildCap}
+	}
 }
