@@ -10,8 +10,13 @@
  *     inversion (#2223) cannot occur: emission snapshots the aggregator
  *     at emit time.
  *   - Exactly-once effect (#2257, the 11x redelivery): the queue is
- *     at-least-once (Redeliver is unbounded); the consumer applies an
- *     event id AT MOST ONCE - the guard is structural.
+ *     at-least-once (Redeliver is unbounded, LoseAck is the premise);
+ *     the consumer applies an event id AT MOST ONCE - the guard is
+ *     structural.
+ *   - The replay order (#2275): the consumer applies the delivered
+ *     stream in FIFO id order - a stale low-id event can never apply
+ *     after a higher-id one (the projection is monotone in the id
+ *     order; FeConsistent is CHECKED, not pruned).
  *   - The armed restart (the 05:14 armed-but-not-executed marker): WF
  *     over Execute makes a persistently-armed state a liveness violation.
  *   - Queue progress: under WF, every event delivers and consumes.
@@ -30,10 +35,15 @@ VARIABLES childBusy,   \* the harness child's busy truth
           ackedIds,    \* ids whose ACK reached the sender - the no-op
                        \* consume of a redelivery IS the ack (#2257's fix
                        \* semantics: the retry loop TERMINATES)
+          lostIds,     \* ids whose ack was lost ONCE already - the bound
+                       \* that makes the retry terminate: each event's
+                       \* ack may be lost at most one time, after which
+                       \* the no-op-as-ack sticks (the README's "one
+                       \* lost-ack retry" semantics, now structural)
           feBusy,      \* the frontend's view (the applied projection)
           armed        \* the restart-armed flag
 
-vars == <<childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed>>
+vars == <<childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed>>
 
 IdsOf(S) == {e.id : e \in S}
 
@@ -46,6 +56,7 @@ Init == /\ childBusy  = FALSE
         /\ delivered  = {}
         /\ consumedIds = {}
         /\ ackedIds    = {}
+        /\ lostIds     = {}
         /\ feBusy     = FALSE
         /\ armed      = FALSE
 
@@ -54,7 +65,7 @@ Init == /\ childBusy  = FALSE
 \* agent_start: busy stamps TRUE (idempotent re-starts keep the episode).
 AgentStart == /\ childBusy' = TRUE
               /\ aggBusy'   = TRUE
-              /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed >>
+              /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* agent_end: one run closes; NOT idle - the settle contract. Pure stutter.
 AgentEnd == UNCHANGED vars
@@ -63,7 +74,7 @@ AgentEnd == UNCHANGED vars
 AgentSettled == /\ childBusy = TRUE
                 /\ childBusy' = FALSE
                 /\ aggBusy'   = FALSE
-                /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed >>
+                /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* --- emission and the at-least-once queue ---------------------------------
 
@@ -71,50 +82,76 @@ AgentSettled == /\ childBusy = TRUE
 \* SNAPSHOTTED NOW (never a later consult - the #2223 shape).
 EmitTurnEnd == /\ nextId' = nextId + 1
                /\ pending' = pending \cup {[id |-> nextId + 1, busy |-> aggBusy]}
-               /\ UNCHANGED << childBusy, aggBusy, delivered, consumedIds, ackedIds, feBusy, armed >>
+               /\ UNCHANGED << childBusy, aggBusy, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* At-least-once delivery, FIFO discipline (the outbox's order): the
 \* lowest-id pending event delivers first. Retries re-queue at their
 \* original position (the id is stable) - a redelivered consumed event
 \* can jump ahead of new work exactly as the live #2257 churn did, but
-\* with finitely many lower ids, every unconsumed event eventually
-\* becomes the head and delivers: no starvation under WF(Deliver).
+\* the loss is bounded once per id (lostIds), so after the one retry the
+\* ack sticks and every unconsumed event eventually becomes the head:
+\* no starvation under WF(Deliver) - the retry-starvation lasso of the
+\* UNBOUNDED-loss model is exactly what the bound eliminates.
 Deliver == /\ pending # {}
            /\ LET e == CHOOSE x \in pending : \A y \in pending : x.id \leq y.id
               IN /\ delivered' = delivered \cup {e}
                  /\ pending'   = pending \ {e}
-                 /\ UNCHANGED << childBusy, aggBusy, nextId, consumedIds, ackedIds, feBusy, armed >>
+                 /\ UNCHANGED << childBusy, aggBusy, nextId, consumedIds, ackedIds, lostIds, feBusy, armed >>
+
+\* The #2257 premise, bounded: an ACK can be LOST in transit - the id
+\* leaves ackedIds while the effect stays applied - but at most ONCE per
+\* id (lostIds). Unbounded loss reproduces the retry-starvation lasso
+\* (a lost ack every round starves all later work under FIFO delivery,
+\* even with the no-op-as-ack fix - WF(Deliver) is satisfied by the
+\* retry's own deliveries); the one-loss bound is the environment
+\* assumption under which the queue-drains liveness claim is made.
+\* Without this transition at all, Redeliver and the no-op-as-ack arm
+\* of Consume are dead code (the coverage 0:0 finding).
+LoseAck == \E e \in delivered :
+    /\ e.id \in ackedIds
+    /\ e.id \notin lostIds
+    /\ ackedIds' = ackedIds \ {e.id}
+    /\ lostIds'  = lostIds \cup {e.id}
+    /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, feBusy, armed >>
 
 \* The #2257 shape: a LOST ACK re-queues an already-consumed event. The
 \* retry flows back through FIFO Deliver; the consumer's no-op on the
 \* consumed id ACKS it (below) - the retry loop terminates after the one
-\* lost-ack retry. Bounded per event by construction.
+\* lost-ack retry (bounded per event by the lostIds bound above).
 Redeliver == \E e \in delivered :
     /\ e.id \in consumedIds
     /\ e.id \notin ackedIds
     /\ pending' = pending \cup {e}
-    /\ UNCHANGED << childBusy, aggBusy, nextId, delivered, consumedIds, ackedIds, feBusy, armed >>
+    /\ UNCHANGED << childBusy, aggBusy, nextId, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
-\* The idempotent consumer, both arms ACK:
+\* The idempotent consumer, both arms ACK, in the delivery's FIFO
+\* order: the consumer applies the delivered stream in order (the
+\* replay-ordering contract - #2275's TestSSEReplayOrdering class),
+\* so the lowest-id unacked event is always next. A low-id event can
+\* never apply after a higher-id one - the projection is monotone in
+\* the id order, which is exactly what FeConsistent pins (checked as
+\* an INVARIANT, not pruned as a constraint).
 \*  - an UNCONSUMED event applies its snapshot to the projection, then acks;
-\*  - a CONSUMED-but-unacked event (a redelivery) applies NOTHING - the
-\*    exactly-once effect - and its no-op IS the ack that ends the retry
-\*    loop (#2257's fix: the dedup no-op terminates the retries).
-Consume == \E e \in delivered :
-    /\ e.id \notin ackedIds
-    /\ IF e.id \in consumedIds
-       THEN /\ ackedIds'  = ackedIds \cup {e.id}
-            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, feBusy, armed >>
-       ELSE /\ consumedIds' = consumedIds \cup {e.id}
-            /\ ackedIds'    = ackedIds \cup {e.id}
-            /\ feBusy'      = e.busy
-            /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, armed >>
+\*  - a CONSUMED-but-unacked event (a redelivery after LoseAck) applies
+\*    NOTHING - the exactly-once effect - and its no-op IS the ack that
+\*    ends the retry loop (#2257's fix: the dedup no-op terminates the
+\*    retries).
+Consume == LET unacked == {f \in delivered : f.id \notin ackedIds}
+           IN /\ unacked # {}
+              /\ LET e == CHOOSE x \in unacked : \A y \in unacked : x.id \leq y.id
+                 IN IF e.id \in consumedIds
+                    THEN /\ ackedIds'  = ackedIds \cup {e.id}
+                         /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, lostIds, feBusy, armed >>
+                    ELSE /\ consumedIds' = consumedIds \cup {e.id}
+                         /\ ackedIds'    = ackedIds \cup {e.id}
+                         /\ feBusy'      = e.busy
+                         /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, lostIds, armed >>
 
 \* --- the restart machinery ------------------------------------------------
 
 Arm == /\ armed = FALSE
       /\ armed' = TRUE
-      /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy >>
+      /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy >>
 
 \* The executed restart: the child generation resets (busy dies with the
 \* dead child) - and the AGGREGATOR IS LEFT STALE (it held busy=TRUE from
@@ -126,13 +163,13 @@ Execute == /\ armed = TRUE
           /\ armed'    = FALSE
           /\ childBusy' = FALSE
           /\ aggBusy'   = aggBusy
-          /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, feBusy >>
+          /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy >>
 
 \* The corroboration poll: the aggregator reconciles to the child's live
 \* truth (the restart-gap heal; isStreaming authoritative).
 PollReconcile == /\ aggBusy # childBusy
                  /\ aggBusy' = childBusy
-                 /\ UNCHANGED << childBusy, nextId, pending, delivered, consumedIds, ackedIds, feBusy, armed >>
+                 /\ UNCHANGED << childBusy, nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 Next == \/ AgentStart
         \/ AgentEnd
@@ -140,6 +177,7 @@ Next == \/ AgentStart
         \/ EmitTurnEnd
         \/ Deliver
         \/ Redeliver
+        \/ LoseAck
         \/ Consume
         \/ Arm
         \/ Execute
@@ -169,9 +207,14 @@ TypeOK == /\ pending \subseteq Event
           /\ nextId \in Nat
 
 \* The frontend's view always matches the payload of the HIGHEST-id
-\* consumed event. A redelivered low-id event re-applying (the
-\* pre-#2257 shape) would revert the view to a stale value - caught
-\* here. The guard makes it structurally impossible in the fixed model.
+\* consumed event. A stale low-id event applying after a higher-id one
+\* (the pre-#2257 revert, or an out-of-order consumer - the round-3
+\* finding: e1 busy=FALSE and e2 busy=TRUE delivered FIFO, consumed in
+\* reverse, feBusy reverting TRUE->FALSE) reverts the view to a stale
+\* value - caught here. This is CHECKED AS AN INVARIANT (a CONSTRAINT
+\* would silently prune violating states instead of failing - the
+\* feconsistent-masked finding); the FIFO order of Consume is the guard
+\* that makes it hold.
 FeConsistent == consumedIds = {} \/
     \E e \in delivered :
         /\ e.id \in consumedIds
@@ -196,8 +239,9 @@ ArmedResolves == [](armed => <>NotArmedState)
 
 \* The pipeline never wedges ON NEW WORK: infinitely often, no UNCONSUMED
 \* event sits in the queue. (Total queue emptiness is NOT a property of
-\* this system: unbounded idempotent retries legitimately keep it
-\* churning forever - the live #2257 shape. The EFFECTFUL backlog -
+\* this system: idempotent retries legitimately keep it churning - the
+\* live #2257 shape - but the ack-loss bound (lostIds) makes each event's
+\* retry terminate, so the churn is finite and the EFFECTFUL backlog -
 \* unconsumed events - drains under WF(Deliver) and WF(Consume); retried
 \* consumed events ride along and no-op at the consumer, at any
 \* multiplicity, by the consumed-id guard.)

@@ -6,7 +6,7 @@ Formal models of the platform's two core distributed mechanisms, written and
 | Model | States | Verified |
 |---|---|---|
 | `SprintBoard.tla` | 1,422 distinct | 6 safety invariants |
-| `SessionPropagation.tla` | 68 distinct | 4 safety invariants + 2 liveness properties |
+| `SessionPropagation.tla` | 1,002 distinct | 5 safety invariants + 2 liveness properties |
 
 Run them:
 
@@ -47,10 +47,11 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
 |---|---|
 | `NoBusyInversion` (safety) | the aggregator never reports idle while the child is busy — the #2223 busy-inversion shape is structurally excluded by the settle contract |
 | `PayloadImmutable` + the consumer guard (safety) | event payloads are write-once; a redelivered event applies **nothing** — the exactly-once effect (#2257, the 11× redelivery) |
+| `FeConsistent` (safety) | the projection always matches the **highest-id consumed** event's payload — a stale low-id event applying after a higher-id one (the out-of-order consumer, or the pre-#2257 re-apply) reverts the frontend view; checked as an INVARIANT, never a CONSTRAINT (a constraint silently prunes the violating states — the `feconsistent-masked` review finding) |
 | `ArmedResolves` (liveness) | an armed restart cannot persist forever — the 05:14 armed-but-not-executed marker class |
 | `QueueDrainsNewWork` (liveness) | the effectful pipeline drains; retries churn idempotently |
 
-### The two findings the checker forced out
+### The three findings the checker forced out
 
 1. **The retry-starvation theorem (the model proved it before the fix):**
    with an unbounded lost-ack retry and no ack-termination, a redelivered
@@ -59,14 +60,29 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
    encoded: **the consumer's dedup no-op IS the ack** — the retry loop
    terminates after the one lost-ack retry, and the queue drains.
    (#2257's board story implements exactly this at the delivery seam.)
+   The unbounded-loss lasso survives the no-op-as-ack fix — WF(Deliver)
+   is satisfied by the retry's own deliveries — so the `lostIds` bound
+   (one ack loss per id) is the load-bearing environment assumption;
+   removing it is mutation `MutC`, caught by `QueueDrainsNewWork`.
 
 2. **The sweep observation:** lease lapse must be observed by the periodic
    sweep for `LeaseSanity` to hold — matching the supervisor's poll-based
    ladder, not an instantaneous drop.
 
+3. **The masked invariant (round-3 review finding):** `FeConsistent` wired
+   as a TLC CONSTRAINT never fails — it silently prunes the violating
+   states instead of reporting them. Checked as a real INVARIANT, it
+   caught the model's own out-of-order `Consume`: e1 busy=FALSE and e2
+   busy=TRUE delivered FIFO, consumed in reverse, `feBusy` reverting
+   TRUE→FALSE. The guard: `Consume` applies the delivered stream in FIFO
+   id order (the replay-ordering contract — #2275's
+   `TestSSEReplayOrdering` class). Mutation `MutA` (unordered consume)
+   and `MutB` (the pre-#2257 re-apply) are both caught by `FeConsistent`.
+
 ## Scope notes
 
-- Small bounded models (the `CONSTRAINT` in each `.cfg`); the shapes are the
+- Small bounded models (the `CONSTRAINT` in each `.cfg` bounds the state
+  space; the ack loss is bounded once per id by `lostIds`); the shapes are the
   production ones, the bounds keep TLC's exploration complete.
 - `SessionPropagation` models one session/child; the aggregator and poll are
   per-session cells in production, composable.
