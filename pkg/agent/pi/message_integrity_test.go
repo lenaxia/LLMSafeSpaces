@@ -214,8 +214,8 @@ func TestMessageRoundTrip(t *testing.T) {
 	// (provenance died with the old design), so the platform renders
 	// the record it actually holds.
 	const legacyBare = "a pre-#2273 delivery's text"
-	const legacyKey = "msg_legacy_pre_2273_row"
-	legacyText := legacyBare + "\n\n[lls-delivery-id: " + legacyKey + "]"
+	const legacyMarker = "msg_legacy_pre_2273_row"
+	legacyText := legacyBare + "\n\n[lls-delivery-id: " + legacyMarker + "]"
 	t.Run("legacy-marker-carrying-record", func(t *testing.T) {
 		a, ft := newFixtureAdapter(t)
 		ft.appendEntry(fixtureSessionID, map[string]any{
@@ -227,7 +227,7 @@ func TestMessageRoundTrip(t *testing.T) {
 		// The raw record keeps the marker (the store is the store —
 		// the serve boundary must not rewrite history either).
 		raw := readFixtureFile(t, ft, fixtureSessionID)
-		if !strings.Contains(raw, "[lls-delivery-id: "+legacyKey+"]") {
+		if !strings.Contains(raw, "[lls-delivery-id: "+legacyMarker+"]") {
 			t.Fatalf("the legacy record must stay byte-intact in storage: %q", raw)
 		}
 		// ...and every user-visible surface serves EXACTLY that text —
