@@ -463,9 +463,19 @@ func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 		h.pub(stageEvent("evt-1", "in_progress", "in_review"))
 		h.requireRecordCount(t, 1, "the wake minted")
 
-		// Pass 1: the POST lands, the ack books.
+		// Pass 1: the POST lands, the ack books. Wait for BOTH: the
+		// send observed AND the record's delivered status — the ack is
+		// the delivery goroutine's last store, and a reset racing it
+		// gets overwritten (delivered without a second POST — the
+		// race-detector run's observed red).
 		h.pass(t)
-		require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 1 }, 3*time.Second, 10*time.Millisecond)
+		require.Eventually(t, func() bool {
+			if h.sender.inboxCount("ses-alpha") != 1 {
+				return false
+			}
+			recs := h.records(t)
+			return len(recs) == 1 && recs[0].Status == boardsubwake.StatusDelivered
+		}, 3*time.Second, 10*time.Millisecond, "pass 1 delivered and acked")
 
 		// Simulate the worker dying between the successful POST and the
 		// ack: the durable record returns to its pre-ack pending shape
@@ -503,7 +513,16 @@ func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 		h.pub(stageEvent("evt-1", "in_progress", "in_review"))
 		h.requireRecordCount(t, 1, "the wake minted")
 		h.pass(t)
-		require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 1 }, 3*time.Second, 10*time.Millisecond)
+		// Same combined wait as the first leg: the ack must land before
+		// the reset (a racing late ack would overwrite it and the
+		// double-delivery leg would never run).
+		require.Eventually(t, func() bool {
+			if h.sender.inboxCount("ses-alpha") != 1 {
+				return false
+			}
+			recs := h.records(t)
+			return len(recs) == 1 && recs[0].Status == boardsubwake.StatusDelivered
+		}, 3*time.Second, 10*time.Millisecond, "pass 1 delivered and acked")
 
 		resetToPendingPreAttempt(t, h, "ses-alpha:evt-1")
 		// Same repeated-pass ordering as the first leg (the goroutine's
