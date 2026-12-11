@@ -575,6 +575,33 @@ func (ft *fixtureTransport) replayScript(session string) {
 	}
 }
 
+// killStream simulates the child dying MID-STREAM (the #2222 mid-turn
+// kill class): every live subscriber of the session receives one
+// terminal error record — the process-death shape pi's event stream
+// takes when the main container dies while a run is streaming — then
+// the stream closes. The integrity suite's killed-turn pins drive
+// this after partial run events (message_start/message_update, no
+// message_end) to assert the translated stream terminates CLEANLY.
+func (ft *fixtureTransport) killStream(session string, err error) {
+	ft.mu.Lock()
+	subs := append([]*fixtureSub(nil), ft.subs[session]...)
+	ft.mu.Unlock()
+	for _, sub := range subs {
+		ft.mu.Lock()
+		if sub.closed {
+			ft.mu.Unlock()
+			continue
+		}
+		select {
+		case sub.ch <- EventRecord{Err: err}:
+		default:
+		}
+		sub.closed = true
+		close(sub.ch)
+		ft.mu.Unlock()
+	}
+}
+
 func (ft *fixtureTransport) broadcast(session string, raw []byte) {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
