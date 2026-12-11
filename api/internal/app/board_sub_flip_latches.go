@@ -184,21 +184,6 @@ func (l *boardFlipLatches) Epic(ctx context.Context, workspaceID, epicID string)
 	return latch, true, nil
 }
 
-// SetEpic writes the latch triple verbatim (the evaluation's committed
-// view; refreshes the key TTL).
-func (l *boardFlipLatches) SetEpic(ctx context.Context, workspaceID, epicID string, latch epicFlipLatch) error {
-	drained, completed, status := flipEpicFields(epicID)
-	fields := map[string]any{
-		drained:   boolLatch(latch.Drained),
-		completed: boolLatch(latch.Completed),
-		status:    latch.Status,
-	}
-	if err := l.client.HSet(ctx, flipKey(workspaceID), fields).Err(); err != nil {
-		return fmt.Errorf("boardsubwake: latch write: %w", err)
-	}
-	return l.client.Expire(ctx, flipKey(workspaceID), boardSubFlipLatchTTL).Err()
-}
-
 // InitEpicIfAbsent initializes the latch triple only where absent
 // (boot/subscribe reconciliation — never clobbers a live latch).
 // Reports whether it initialized.

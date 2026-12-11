@@ -407,6 +407,51 @@ func NextBackoff(attempts int) time.Duration {
 	return d
 }
 
+// leaseKey renders the cross-replica attempt lease key for one
+// record. The DASH form (boardsubwake-lease:…) stays outside the
+// outbox's boardsubwake:* key family — the flip-latch store's
+// discipline (a lease key must never surface in the outbox's own
+// scans).
+func leaseKey(workspaceID, recKey string) string {
+	return fmt.Sprintf("boardsubwake-lease:%s:%s", workspaceID, recKey)
+}
+
+// ClaimAttempt takes one record's cross-replica attempt lease (SET NX
+// EX): true = this caller owns the record's next POST, false = another
+// replica's worker holds it (skip this pass — never POST beside it).
+// Design §7 sanctions multi-replica double-attempts, but the loser's
+// POST would be refused at the session-message admission with the
+// synthetic handled envelope while the winner is still mid-forward —
+// and the loser maps that to SUCCESS and acks the record delivered,
+// so a subsequent failure of the winner's own forward loses the wake
+// with a delivered ack (the review-round-1 robustness finding: the
+// exact lost-wake class round 0's un-admit leg exists to prevent,
+// reached through a different door). The lease closes that door: one
+// POSTer per record at a time, process-agnostic. The TTL bounds a
+// crashed holder (a live holder releases on every booked outcome —
+// a failed attempt's backoff window, not the lease, governs the
+// retry).
+func (s *Service) ClaimAttempt(ctx context.Context, workspaceID, recKey string, ttl time.Duration) (bool, error) {
+	if workspaceID == "" || recKey == "" {
+		return false, fmt.Errorf("%w: empty workspace or record key", ErrInvalid)
+	}
+	ok, err := s.client.SetNX(ctx, leaseKey(workspaceID, recKey), "1", ttl).Result()
+	if err != nil {
+		return false, fmt.Errorf("boardsubwake: attempt lease: %w", err)
+	}
+	return ok, nil
+}
+
+// ReleaseAttempt drops the attempt lease (best-effort, bounded): the
+// attempt's outcome is booked — success is terminal, failure's
+// backoff owns the retry — so no holder outlives its attempt.
+func (s *Service) ReleaseAttempt(ctx context.Context, workspaceID, recKey string) {
+	if workspaceID == "" || recKey == "" {
+		return
+	}
+	_ = s.client.Del(ctx, leaseKey(workspaceID, recKey)).Err()
+}
+
 // ExpireDue terminalizes pending records past the TTL and returns
 // them (the LOUD class — the worker WARNs and ticks expvar for every
 // one; advisory wakes take no email escalation). The status flip is

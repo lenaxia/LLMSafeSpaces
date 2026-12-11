@@ -59,6 +59,14 @@ import (
 // bounded pass).
 const boardWakeInterval = 30 * time.Second
 
+// boardWakeAttemptLeaseTTL bounds one record's cross-replica attempt
+// lease: the delivery budget (the attempt's own bound) plus slack for
+// the resolve and the outcome booking. A crashed holder's lease
+// lapses and the next pass retries; every BOOKED outcome releases
+// the lease immediately (the backoff window, not the TTL, governs
+// the retry).
+var boardWakeAttemptLeaseTTL = boardV1DeliveryBudget + time.Minute
+
 // boardWakeSendDedupKeys is the #2257 boundary-key wiring knob: the
 // wake POST carries the stable event id as the send's client dedup
 // key. The born-red pin flips it OFF to drive the naive at-least-once
@@ -262,6 +270,25 @@ func (w *boardWakeWorker) deliveryArm(ctx context.Context, workspaceID string, n
 			boardWakeRateLimited.Add(1) // the 60/h storm bound (§8 rule 4): skip, do not burn an attempt
 			continue
 		}
+		// The cross-replica attempt lease (review round 1): design §7
+		// sanctions double-attempts, but the loser's POST would be
+		// refused at the admission with the synthetic handled envelope
+		// (mapped to SUCCESS end-to-end) and ack the record delivered
+		// while the winner is still mid-forward — a winner forward
+		// that then fails un-admits, but the record is terminal: the
+		// wake is LOST with a delivered ack. The lease makes one
+		// replica own each record's attempt; a booked outcome releases
+		// it (the backoff window governs the retry), a crashed holder's
+		// lease lapses by TTL.
+		claimed, err := w.store.ClaimAttempt(ctx, workspaceID, rec.Key, boardWakeAttemptLeaseTTL)
+		if err != nil {
+			w.logger.Warn("board wake: attempt lease claim failed — record deferred this pass",
+				"workspace", workspaceID, "record", rec.Key, "error", err.Error())
+			continue
+		}
+		if !claimed {
+			continue // another replica's worker holds this record's attempt lease
+		}
 		w.spawnDelivery(ctx, workspaceID, rec)
 	}
 }
@@ -274,6 +301,9 @@ func (w *boardWakeWorker) spawnDelivery(ctx context.Context, workspaceID string,
 	w.mu.Lock()
 	if w.inflight[rec.Key] {
 		w.mu.Unlock()
+		// Unreachable from deliveryArm (it checks inFlight first), but
+		// a claimed lease must never leak on an early return.
+		w.releaseAttemptLease(workspaceID, rec.Key)
 		return
 	}
 	w.inflight[rec.Key] = true
@@ -283,11 +313,24 @@ func (w *boardWakeWorker) spawnDelivery(ctx context.Context, workspaceID string,
 			w.mu.Lock()
 			delete(w.inflight, rec.Key)
 			w.mu.Unlock()
+			// Every BOOKED outcome (ack, attempt booking, dead drop)
+			// happens inside deliver before this defer runs — the lease
+			// never outlives the attempt it gated.
+			w.releaseAttemptLease(workspaceID, rec.Key)
 		}()
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), boardV1DeliveryBudget)
 		defer cancel()
 		w.deliver(dctx, workspaceID, rec)
 	}()
+}
+
+// releaseAttemptLease drops one record's attempt lease (best-effort,
+// bounded — a leaked lease costs one TTL of retry latency, never
+// correctness).
+func (w *boardWakeWorker) releaseAttemptLease(workspaceID, recKey string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	w.store.ReleaseAttempt(ctx, workspaceID, recKey)
 }
 
 func (w *boardWakeWorker) inFlight(recKey string) bool {

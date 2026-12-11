@@ -3,7 +3,7 @@
 **Date:** 2026-12-11
 **Task:** the epic's landing lane (epic "Board-level subscriptions", project `prj-inky-nickel-cheers`) — the resumption of the stalled landing worker (session `pitchy-lumber-types`, aborted mid-turn 2026-12-11 05:43 while running the e2e on the freshly rebased head)
 **Branch:** `board-sub/landing` (the whole stack: `board-sub/identity-seam` → `board-sub/backend` → `board-sub/mcp` (+ the design commit) → `board-sub/e2e` → the rebase reconciliation, 17 commits, worktree `/workspace/lls-board-sub`)
-**Status:** Complete — the stack rebased onto current `origin/main` @ `750686bd3` (v0.44.39 era), every born-red re-proven RED→GREEN live on the rebased head, the full gate battery green, ONE PR opened (#2283). The automated review's round 0 (CHANGES_REQUESTED, four findings) is remediated on the branch; the verdict on the final head is the merge gate — the operator merges on APPROVED.
+**Status:** Complete — the stack rebased onto current `origin/main` (v0.44.39 era), every born-red re-proven RED→GREEN live on the rebased head, the full gate battery green, ONE PR opened (#2283). The automated review's round 0 (four findings) and round 1 (one robustness + two style) are remediated on the branch; the verdict on the final head is the merge gate — the operator merges on APPROVED.
 
 ## What this lane is
 
@@ -64,3 +64,13 @@ Folded into the same round: the golangci-lint findings on the branch head (ST102
 - **The fixture time-bomb fix rides the landing** — it is a test-only change to a file this stack introduced (never on main), so it lands in the PR rather than as a follow-up; the failure shape and the one-line fix are recorded above.
 - **No COORDINATE/worklog renumber** — the `NNNN_` sentinels ride the PR (repolint assigns numbers at merge, the `chore(repolint)` train).
 - The board story id for this lane is not recorded in the tree (the board tools were unreachable this session); the lane is identified by its branch, its epic, and the predecessor session it resumed.
+
+## Review round 1 (CHANGES_REQUESTED, 2026-12-11) — remediated on the branch
+
+Round 1 re-traced and verified every round-0 fix, then gated on one residual robustness gap in the same subsystem plus two advisory style items:
+
+- **robustness — the lost-wake window on the double-attempt path**: design §7 sanctions multi-replica double-attempts, and the worker's delivery arm had no cross-replica lease — the loser's POST was refused at the admission (the synthetic `handled` envelope, mapped to SUCCESS end-to-end) and acked the record `delivered` while the winner was still mid-forward; if that forward then failed (the child-restart 502 class), the record was terminal and the wake was silently lost with a delivered ack. Fix: the outbox gained a **cross-replica attempt lease** (`ClaimAttempt`/`ReleaseAttempt` — `SET NX EX`, dash-prefixed `boardsubwake-lease:` outside the outbox's scan family, the flip-latch key's discipline): one replica's worker owns a record's POST while the lease holds; every booked outcome releases immediately (the backoff window governs the retry); a crashed holder's lease lapses with the TTL (the delivery budget + slack). Pin (born-red, mutation-verified): `TestBoardWakeWorker_AttemptLeaseSerializesReplicas` — the neutered lease lets B's no-op POST land and ack the record early while A parks mid-forward (RED); restored, B never posts, A's failure books and releases, B's retry delivers EXACTLY ONE wake (GREEN).
+- **style — the CHANGELOG's round-0 entry floated without a version parent** (my insertion landed it above `[0.44.39]`): the whole `[Unreleased]` section is hoisted to the top of the file (its pre-rebase position) with the round entries inside — the release train cuts notes from `[Unreleased]`, an orphan would have vanished from them.
+- **style — `SetEpic` was dead production code** after the CAS migration (tests seeded with it): removed; the one seeding test uses `InitEpicIfAbsent` (equivalent — the latch was absent).
+
+Verification on the round-1 head: build/vet (both tag sets)/gofmt/repolint clean; the full app suite tagged incl. the two-process e2e **ok 71.8s**; the boardsubwake suite ok; the worker/matcher/flip families 6× green.

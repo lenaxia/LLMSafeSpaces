@@ -808,7 +808,8 @@ func TestBoardSubscriptionMatcher_EpicLifecycleWakeRendersFrom(t *testing.T) {
 
 	// The latched from (the last-observed status): active.
 	latches := newBoardFlipLatches(h.client)
-	require.NoError(t, latches.SetEpic(context.Background(), "ws-1", "epic-1", epicFlipLatch{Status: "active"}))
+	_, err := latches.InitEpicIfAbsent(context.Background(), "ws-1", "epic-1", epicFlipLatch{Status: "active"})
+	require.NoError(t, err)
 
 	evt := board.Event{
 		ID: "evt-pause", ProjectID: "prj-1", ItemKind: "epic", ItemID: "epic-1",
@@ -981,4 +982,117 @@ func TestFlipLatch_CASFireOnceAcrossRacers(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, present2)
 	assert.True(t, latch2.Drained)
+}
+
+// --- review round 1: the cross-replica attempt lease ------------------------------
+
+// gatedWakeSender parks the FIRST Send until its gate closes (the
+// winner's mid-forward window), then passes every later Send through
+// to the inner sender. calls counts every Send; parked signals the
+// park (the in-flight window is open).
+type gatedWakeSender struct {
+	inner  *wakeFakeSender
+	gate   chan struct{}
+	parked chan struct{}
+	mu     sync.Mutex
+	calls  int
+	first  bool
+}
+
+func (g *gatedWakeSender) ResolveSessionRef(ctx context.Context, workspaceID, ref string) (string, error) {
+	return g.inner.ResolveSessionRef(ctx, workspaceID, ref)
+}
+
+func (g *gatedWakeSender) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
+	g.mu.Lock()
+	g.calls++
+	first := !g.first
+	g.first = true
+	g.mu.Unlock()
+	if first {
+		g.parked <- struct{}{}
+		<-g.gate
+	}
+	return g.inner.Send(ctx, userID, workspaceID, sessionID, text, opts)
+}
+
+func (g *gatedWakeSender) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return g.inner.Abort(ctx, userID, workspaceID, sessionID)
+}
+
+func (g *gatedWakeSender) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return g.inner.Release(ctx, userID, workspaceID, sessionID)
+}
+
+func (g *gatedWakeSender) callsCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.calls
+}
+
+func TestBoardWakeWorker_AttemptLeaseSerializesReplicas(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-alpha", nil)
+	h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+	h.requireRecordCount(t, 1, "the wake minted")
+
+	// TWO replicas' workers over the SAME outbox and ONE gated sender:
+	// worker A's first POST parks mid-forward (the exact window the
+	// round-1 finding describes — the winner in flight, the loser's
+	// pass due).
+	gate := make(chan struct{})
+	parked := make(chan struct{}, 1)
+	gated := &gatedWakeSender{inner: h.sender, gate: gate, parked: parked}
+	workerA := newBoardWakeWorker(boardWakeWorkerDeps{Store: h.outbox, DB: h.db, Sender: gated, Logger: h.lg})
+	workerB := newBoardWakeWorker(boardWakeWorkerDeps{Store: h.outbox, DB: h.db, Sender: gated, Logger: h.lg})
+	require.NotNil(t, workerA)
+	require.NotNil(t, workerB)
+
+	workerA.pass(context.Background())
+	<-parked // A's POST is mid-forward
+
+	// B's pass while A's POST is in flight: the attempt lease holds —
+	// B must NOT post. (The pre-lease shape: B no-ops at the
+	// admission, maps handled to SUCCESS, and acks the record
+	// delivered while A is still mid-forward — if A then fails, the
+	// wake is lost with a delivered ack.)
+	workerB.pass(context.Background())
+	// The absence assertion must give B's goroutine its window: the
+	// pre-lease shape would land B's no-op POST within milliseconds.
+	require.Never(t, func() bool { return gated.callsCount() > 1 },
+		250*time.Millisecond, 5*time.Millisecond, "the lease serialized the replicas — B never posted while A's POST was in flight")
+	assert.Equal(t, 1, gated.callsCount())
+	recs := h.records(t)
+	require.Len(t, recs, 1)
+	assert.Equal(t, boardsubwake.StatusPending, recs[0].Status, "no early ack while the winner is mid-forward")
+
+	// A's forward FAILS (the child-restart 502 class): the attempt
+	// books, the lease releases, the record stays pending — the retry
+	// is the worker's own, never a lost wake.
+	h.sender.mu.Lock()
+	h.sender.failNext["ses-alpha"] = &agent.HTTPStatusError{Op: "POST /session/ses-alpha/message", Status: 503, Body: "unavailable"}
+	h.sender.mu.Unlock()
+	close(gate)
+	require.Eventually(t, func() bool {
+		recs := h.records(t)
+		return len(recs) == 1 && recs[0].Channel != nil && recs[0].Channel.Attempts == 1
+	}, 3*time.Second, 10*time.Millisecond, "the failed attempt booked (ambiguous — the bounded wait)")
+
+	// Force the record due (the backoff window compressed away) and
+	// let B deliver: the lease is free, B claims and lands the wake.
+	require.NoError(t, h.outbox.Book(context.Background(), "ws-1", recs[0].Key, boardsubwake.AttemptResult{
+		Attempts:      1,
+		LastAttemptAt: time.Now().UTC().Add(-time.Minute),
+		NextAttemptAt: time.Now().UTC().Add(-time.Minute),
+	}))
+	// Repeated passes until the lease is observed free and B delivers
+	// (A's deferred release lands asynchronously after its booking).
+	require.Eventually(t, func() bool {
+		workerB.pass(context.Background())
+		recs := h.records(t)
+		return len(recs) == 1 && recs[0].Status == boardsubwake.StatusDelivered
+	}, 3*time.Second, 50*time.Millisecond, "the retry delivered")
+
+	assert.Equal(t, 2, gated.callsCount(), "two POSTs total: the failed attempt + the successful retry")
+	assert.Equal(t, 1, h.sender.inboxCount("ses-alpha"), "EXACTLY ONE wake landed")
 }
