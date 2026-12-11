@@ -206,6 +206,7 @@ func (p *stubPolicyFailFirstAttach) Release(string)                   {}
 func (p *stubPolicyFailFirstAttach) Snapshot() harnessStatusSnapshot  { return harnessStatusSnapshot{} }
 func (p *stubPolicyFailFirstAttach) ReconcileDir()                    {}
 func (p *stubPolicyFailFirstAttach) HealthPoll(_ context.Context)     {}
+func (p *stubPolicyFailFirstAttach) ReapIdle(_ time.Time) int         { return 0 }
 func (p *stubPolicyFailFirstAttach) Shutdown(_ context.Context) error { return nil }
 
 // TestPiBridgeDedupe_RetryAfterAttachFailure pins the review round 0
