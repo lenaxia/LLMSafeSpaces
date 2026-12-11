@@ -130,6 +130,7 @@ The count-vs-cap line lands on healthz (`healthzHandler`'s new `piChildFleetSnap
 ## Artifacts
 
 - Branch `fleet/idle-child-reap` (from origin/main @ 750686bd3), pushed — commit 0f1bff9d2 (the mechanism) + this docs commit
+- PR: https://github.com/lenaxia/LLMSafeSpaces/pull/2284
 - Evidence gist: https://paste.thekao.cloud/mike/bdf38fe3610f49c3ad92da33b02e179e
 - New files: `cmd/workspace-agentd/{pi_reap.go, pi_reap_test.go, pi_fleet_release.go, pi_fleet_release_test.go}`
 - Modified (15): pi_policy.go, pi_state.go, pi_supervisor.go, pi_bridge.go, healthz.go, server.go, sidecar_mode.go, harness_driver.go, pkg/agentd/types.go + the six healthz-handler test call-site files (the new snapshot arg)
