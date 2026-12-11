@@ -472,12 +472,17 @@ func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 		// (the last-mile window, §7.1). The next pass RE-POSTS (at-least-
 		// once); the boundary key must make the landing a no-op.
 		resetToPendingPreAttempt(t, h, "ses-alpha:evt-1")
-		h.pass(t)
-
+		// Repeated passes: the first delivery's goroutine clears its
+		// in-flight mark and releases its attempt lease AFTER the send
+		// lands — a single immediate pass can hit that window and skip
+		// (the CI coverage runner's observed red). The loop is the
+		// deterministic ordering: a pass that finds the record claimed
+		// elsewhere defers to the next tick.
 		require.Eventually(t, func() bool {
+			h.pass(t)
 			recs := h.records(t)
 			return len(recs) == 1 && recs[0].Status == boardsubwake.StatusDelivered
-		}, 3*time.Second, 10*time.Millisecond, "the re-POST re-acks the record")
+		}, 3*time.Second, 50*time.Millisecond, "the re-POST re-acks the record")
 		assert.Equal(t, 1, h.sender.inboxCount("ses-alpha"),
 			"the re-admitted key no-ops: the session sees exactly ONE message (the boundary key, #2257)")
 		assert.Equal(t, 2, h.sender.postCount(), "the retry DID re-POST (at-least-once) — the admission no-oped it")
@@ -501,8 +506,12 @@ func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 		require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 1 }, 3*time.Second, 10*time.Millisecond)
 
 		resetToPendingPreAttempt(t, h, "ses-alpha:evt-1")
-		h.pass(t)
-		require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 2 }, 3*time.Second, 10*time.Millisecond,
+		// Same repeated-pass ordering as the first leg (the goroutine's
+		// in-flight/lease window).
+		require.Eventually(t, func() bool {
+			h.pass(t)
+			return h.sender.inboxCount("ses-alpha") == 2
+		}, 3*time.Second, 50*time.Millisecond,
 			"WITHOUT the boundary key the mid-record restart double-delivers — the naive at-least-once shape the pin exists to catch")
 	})
 }
@@ -674,6 +683,15 @@ func TestBoardSubscriptionMatcher_DrainedFiresOnceOnFlip(t *testing.T) {
 	h.db.mu.Unlock()
 	h.pub(stageEvent("evt-gap", "done", "backlog"))
 	h.requireFlipReadsAtLeast(t, reads+1)
+	// ORDER, second half: the read counter observes the evaluation's
+	// START; its CAS (the latch write) lands after. A mutation racing
+	// that window lets the NEXT evaluation see the stale true latch and
+	// skip its own win — wait for the RE-ARMED latch itself (drained
+	// false) before flipping the state.
+	require.Eventually(t, func() bool {
+		latch, present, err := latches.Epic(context.Background(), "ws-1", "epic-1")
+		return err == nil && present && !latch.Drained
+	}, 3*time.Second, 5*time.Millisecond, "the un-drain re-arm committed to the latch")
 	assert.Len(t, h.records(t), 1, "the un-drain re-arm fires nothing")
 
 	// …and the re-drain fires again under the NEW trigger's id.

@@ -43,6 +43,11 @@ func TestPiBridgeDedupe_ReAdmissionNoOps(t *testing.T) {
 	}
 	b := newPiBridge(sup, "test-bridge-pw")
 	handler := b.handler()
+	// The spawned fake-pi child outlives the assertions (it writes its
+	// transcript entries asynchronously): shut it down before t.TempDir's
+	// cleanup, or the RemoveAll races the child's writes (the CI
+	// coverage runner's observed "directory not empty" red).
+	t.Cleanup(func() { _ = sup.policy.Shutdown(context.Background()) })
 
 	sid := "dedupetest1"
 	createReq := httptest.NewRequest(http.MethodPost, "/v1/pi/sessions/"+sid, strings.NewReader("{}"))

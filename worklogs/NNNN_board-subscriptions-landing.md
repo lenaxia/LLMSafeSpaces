@@ -3,7 +3,7 @@
 **Date:** 2026-12-11
 **Task:** the epic's landing lane (epic "Board-level subscriptions", project `prj-inky-nickel-cheers`) — the resumption of the stalled landing worker (session `pitchy-lumber-types`, aborted mid-turn 2026-12-11 05:43 while running the e2e on the freshly rebased head)
 **Branch:** `board-sub/landing` (the whole stack: `board-sub/identity-seam` → `board-sub/backend` → `board-sub/mcp` (+ the design commit) → `board-sub/e2e` → the rebase reconciliation, 17 commits, worktree `/workspace/lls-board-sub`)
-**Status:** Complete — the stack rebased onto current `origin/main` (v0.44.39 era), every born-red re-proven RED→GREEN live on the rebased head, the full gate battery green, ONE PR opened (#2283). The automated review's round 0 (four findings) and round 1 (one robustness + two style) are remediated on the branch; the verdict on the final head is the merge gate — the operator merges on APPROVED.
+**Status:** Complete — the stack rebased onto current `origin/main` (v0.44.39 era), every born-red re-proven RED→GREEN live on the rebased head, the full gate battery green, ONE PR opened (#2283). The automated review's rounds 0–1 are remediated (APPROVED carried on two successive heads); the CI-stability round (the first CI exposure of the stacked branches' test suites — they had never run in CI) hardened the three latent races; the verdict on the final head is the merge gate — the operator merges on APPROVED.
 
 ## What this lane is
 
@@ -74,3 +74,13 @@ Round 1 re-traced and verified every round-0 fix, then gated on one residual rob
 - **style — `SetEpic` was dead production code** after the CAS migration (tests seeded with it): removed; the one seeding test uses `InitEpicIfAbsent` (equivalent — the latch was absent).
 
 Verification on the round-1 head: build/vet (both tag sets)/gofmt/repolint clean; the full app suite tagged incl. the two-process e2e **ok 71.8s**; the boardsubwake suite ok; the worker/matcher/flip families 6× green.
+
+## The CI-stability round (post-approval; the stacked branches' first CI exposure)
+
+This PR is the first CI run of every test the stacked lanes wrote — the lanes landed as branches with no PRs of their own. Three latent races surfaced (all CI-runner-timing, none reproducible on the local warm cache at first):
+
+- **`DuplicateEventNoSecondWake`** (both subtests): the test resets the record to its pre-ack pending shape and re-passes IMMEDIATELY after observing the first send land — but the delivery goroutine clears its in-flight mark (and, post-round-1, releases its attempt lease) AFTER the send: a single immediate pass hits that window, skips, and the retry never POSTs (red on CI's coverage runner: `expected: 2, actual: 1` and the born-red control's timeout). Fix: the second pass loops inside the Eventually (a pass that finds the record claimed elsewhere defers to the next tick — the deterministic ordering).
+- **`DrainedFiresOnceOnFlip`** (the re-drain leg): the flip-read counter observes the evaluation's START; the re-arm CAS commits after it — a state mutation racing that window lets the next evaluation see the stale `true` latch and skip its own win (1-in-~12 locally, `Condition never satisfied` on the re-drain). Fix: the leg waits for the RE-ARMED latch itself (`drained: false` visible) before flipping the state; 100/100 stress-green.
+- **`ReAdmissionNoOps`** (agentd): the fake-pi child outlives the assertions and keeps writing transcript entries into the fixture dir — `t.TempDir`'s RemoveAll races it on the slow runner (`directory not empty`). Fix: `t.Cleanup(sup.policy.Shutdown)` stops the child before the cleanup.
+
+All three are test-only changes; no production code moved in this round. Full untagged app suite 6× green post-fix (52–53s each), the drained pin 100/100, the dedupe family 3×, the tagged app suite incl. the e2e ok 72.1s, the agentd families ok 5.6s, repolint green.
