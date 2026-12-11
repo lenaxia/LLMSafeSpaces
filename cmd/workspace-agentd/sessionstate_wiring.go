@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -584,7 +585,7 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		PlatformDir:  platformDirFromEnv(),
 		Parser:       &opencode.ABITranslator{},
 		Store:        opencodeStoreReader{client: client, gen: askGen},
-		Admitter:     opencodeAdmitter{password: password},
+		Admitter:     opencodeAdmitter{password: password, client: client, gen: askGen},
 		Actor:        actor,
 		Capabilities: bootCapabilityReport(client, supportedActions),
 		// US-69.12 stall wake (I6 wake-only recovery): a store refresh is
@@ -816,8 +817,20 @@ func withDiskNotice(text string) string {
 // ran on queue-mode admission racing opencode restarts. Steer is what
 // the TUI uses; the contract goldens (client_v2_contract_test) pin its
 // prompt.admitted/prompted events.
+//
+// Generation dispatch (the 2026-12-11 delivery incident): the V1 arm
+// below is byte-identical to the pre-port wire; on a 2.x server the
+// admission rides the 2.x inbox prompt — the flat body {text, delivery,
+// id} whose client-supplied id IS the entry-derived dedupe key (spike
+// §8: the inbox is idempotent by id; live-verified 2026-12-11 on the
+// 2.4.5 pod: same-id re-POST returns the existing exchange, no second
+// user message — the V1 keyed-upsert semantics preserved). gen/client
+// are the store reader's twin: the shared construction pin, never a
+// per-call probe; nil gen (bare test constructions) serves the V1 arm.
 type opencodeAdmitter struct {
 	password string
+	client   *OpenCodeClient
+	gen      *ocAskGeneration
 }
 
 // post issues one Basic-auth JSON POST against the pod's opencode
@@ -893,6 +906,17 @@ func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text,
 	// message's store ID, and upserts on collision (G1-verified live on
 	// 1.18.15: same-ID re-POST returns the existing exchange, no second
 	// user message). Idempotency belongs at the write.
+	// 2.x arm (the 2026-12-11 delivery incident): on a 2.x server the
+	// V1 message route is DELETED (405) — every admission failed with
+	// "admission exhausted retries" while the 2.x prompt route answered.
+	// The 2.x arm carries the SAME keyed idempotence (the inbox's
+	// client-supplied id, upsert on collision — live-verified) and the
+	// #1313 MCP-tools concern is a 1.18.15 measurement: on 2.x the
+	// session runner is the only send surface (the TUI's own), MCP
+	// connected (live-verified via /api/mcp).
+	if o.gen != nil && o.gen.v2(ctx) {
+		return o.admitV2(ctx, sessionID, messageID, text)
+	}
 	body := map[string]any{
 		"messageID": messageID,
 		"parts":     []map[string]any{{"type": "text", "text": text}},
@@ -930,6 +954,62 @@ func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text,
 	return out.Info.ID, nil
 }
 
+// admitV2 is the admission's 2.x arm (the 2026-12-11 delivery incident):
+// POST the 2.x inbox prompt (DialectV2's route, the resumeTurnV2 wire)
+// with the FLAT body {text, delivery:"queue", id} — the
+// entry-derived messageID IS the inbox id, so the keyed upsert the V1
+// arm's messageID field provided is preserved (spike §8: the inbox is
+// idempotent by id — same-id re-POST returns the existing exchange, no
+// second user message; live-verified on the 2.4.5 pod 2026-12-11).
+// Queue delivery is the V1 message POST's admit-and-schedule semantics
+// (spike §9.3, ResumeTurn's own ruling): a prompt fired while a turn
+// runs lands queued at the boundary, never steering the running turn.
+// The returned id (the user message's store ID) is what the ledger's
+// promotion correlation and MessagePresence evidence read.
+func (o opencodeAdmitter) admitV2(ctx context.Context, sessionID, messageID, text string) (string, error) {
+	body := map[string]any{
+		"text":     text,
+		"delivery": "queue",
+		"id":       messageID,
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	url := getAgentAddr() + (&opencode.DialectV2{}).SessionPromptPath(sessionID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(agentd.AuthUsername, o.password)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if classified := classifyAdmission(sessionID, err); classified != nil {
+			return "", classified
+		}
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("admit: POST /api/session/%s/prompt returned %d: %s",
+			sessionID, resp.StatusCode, string(errBody))
+	}
+	var envelope struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &envelope); err != nil {
+		return "", fmt.Errorf("admit: decode 2.x prompt response: %w", err)
+	}
+	if envelope.Data.ID == "" {
+		return "", fmt.Errorf("admit: 2.x prompt response carried no id")
+	}
+	return envelope.Data.ID, nil
+}
+
 // newSessionInterrupter builds the #1342 force-path interrupt: the Act
 // interrupt verb through the opencode actor seam (V1 abort — the only
 // interrupt route on pinned versions ≥ 1.18.10, regression-pinned by
@@ -937,13 +1017,24 @@ func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text,
 // nothing about opencode wire shapes (Rule 12). I7 by construction:
 // the abort mutates turn state only, never ledger/entry state.
 func newSessionInterrupter(password string) sessionInterrupter {
-	actor := opencodeActor{password: password}
+	// #2285 review r2: construct the seam client PER CALL, inside the
+	// closure (the seamV2() discipline, sessionstate_wiring.go's own
+	// note: "Constructed per call so the generation latch converges
+	// (the boot-window value is never frozen here)"). The construction
+	// sites (main.go:374, sidecar_mode.go:228) run during the boot
+	// window — BEFORE the opencode child answers /api/info — so a
+	// client captured at closure-construction time is built with
+	// WithServerGeneration(false): the unresolved V1 verdict is pinned
+	// v2ServerKnown for the process lifetime and Client.Abort keeps
+	// POSTing the deleted V1 abort route (405, probed) even after the
+	// latch resolves to 2.x. Per call, the fresh construction re-reads
+	// the latch and converges with it. The #1342 force-path interrupt
+	// (the session-aware restart's force leg, the relay kill, the
+	// wedge restart) gains the 2.x interrupt route on every 2.4.5 pod.
+	// I7 by construction: the interrupt mutates turn state only,
+	// never ledger/entry state.
 	return func(ctx context.Context, sessionID string) error {
-		_, err := actor.Act(ctx, sessionID, &abiv1.ActionRequest{
-			SessionId: sessionID,
-			Action:    &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{}},
-		})
-		return err
+		return seamClientWithPassword(password).Abort(ctx, sessionID)
 	}
 }
 
@@ -1067,6 +1158,16 @@ type opencodeActor struct {
 func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.ActionRequest) (*abiv1.ActionResult, error) {
 	switch a := req.GetAction().(type) {
 	case *abiv1.ActionRequest_Interrupt:
+		// 2.x: the V1 abort route is DELETED (the incident's 405 class) —
+		// the seam's Abort is the ported, pinned dispatch (interrupt on
+		// 2.x, abort on 1.x). Constructed per call so the generation
+		// latch converges (the boot-window value is never frozen here).
+		if o.gen != nil && o.gen.v2(ctx) {
+			if err := o.seamV2().Abort(ctx, sessionID); err != nil {
+				return nil, seamErrToConnect(err)
+			}
+			return &abiv1.ActionResult{Result: &abiv1.ActionResult_Interrupt{Interrupt: &abiv1.InterruptResult{}}}, nil
+		}
 		// V1 abort: the only interrupt route on pinned versions ≥ 1.18.10
 		// (V2 interrupt was removed upstream — e2e regression-pinned).
 		// I7: non-destructive by construction — this aborts the harness
@@ -1214,6 +1315,22 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		return &abiv1.ActionResult{Result: &abiv1.ActionResult_Compact{Compact: &abiv1.CompactResult{}}}, nil
 
 	case *abiv1.ActionRequest_CreateSession:
+		// 2.x arm: the V1 POST /session route is deleted (405) — the
+		// seam's SessionCreateV2 (validated shape, the ported verb).
+		// The created row comes back id-first; the ABI session is the
+		// thin shape (id + requested title + idle) — the full row rides
+		// the session list.
+		if o.gen != nil && o.gen.v2(ctx) {
+			title := a.CreateSession.GetTitle()
+			sid, err := o.seamV2().SessionCreate(ctx, title)
+			if err != nil {
+				return nil, seamErrToConnect(err)
+			}
+			s := &session.Session{ID: sid, WorkspaceID: "", Title: title, Status: session.StatusIdle}
+			return &abiv1.ActionResult{Result: &abiv1.ActionResult_CreateSession{
+				CreateSession: &abiv1.CreateSessionResult{Session: sessionToABI(s)},
+			}}, nil
+		}
 		// #1372: the adapter path's own create wire — POST /session with
 		// the optional title (empty object when absent). The response
 		// round-trips through the SAME exported translator the adapter
@@ -1235,12 +1352,42 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		}}, nil
 
 	case *abiv1.ActionRequest_Send:
+		sa := a.Send
+		// 2.x arm (the 2026-12-11 delivery incident): the V1 message
+		// route is deleted (405) — the sync-send translation is the
+		// ported seam contract (prompt + the bounded await of the turn's
+		// terminal exchange, loopback_v2.go). The result is the FLAT 2.x
+		// translation (id + text + model): the full part stream lives on
+		// the SSE plane either generation.
+		if o.gen != nil && o.gen.v2(ctx) {
+			// The model selector obeys the SAME expressibility discipline
+			// as the V1 arm's MessageModelOverrideWire (the API-side
+			// extractPromptModel contract: "a bad selector should degrade
+			// to default-model routing, not reject the user's message"):
+			// expressible → providerID/modelID (the 2.x session-model
+			// route's string form); unexpressible shapes (bare flat ids,
+			// empty tails — the shapes SplitModelRef rejects before any
+			// wire call) → "" → the session default applies, exactly as
+			// the V1 arm omits the field. The prior raw derivation
+			// (m.GetId(), provider+"/"+id) 502'd the whole send on the
+			// shapes V1 silently degraded (review r1).
+			model := ""
+			if wire, ok := opencode.MessageModelOverrideWire(modelRefFromABI(sa.GetModel())); ok {
+				model = wire["providerID"] + "/" + wire["modelID"]
+			}
+			res, err := o.seamV2().SessionSend(ctx, sessionID, withDiskNotice(sa.GetText()), model, nil)
+			if err != nil {
+				return nil, seamErrToConnect(err)
+			}
+			return &abiv1.ActionResult{Result: &abiv1.ActionResult_Send{
+				Send: &abiv1.SendResult{Message: sendResultToABI(res, sessionID)},
+			}}, nil
+		}
 		// #1372: the synchronous send wire — the adapter's V1 message
 		// route, parts + the per-prompt model OBJECT form (the shared
 		// MessageModelOverrideWire seam; the differ enrichment stays
 		// dead in production on both paths — WithFileDiffProducer has
 		// zero production callers).
-		sa := a.Send
 		body := map[string]any{
 			"parts": []map[string]any{{"type": "text", "text": withDiskNotice(sa.GetText())}},
 		}
@@ -1260,6 +1407,17 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		}}, nil
 
 	case *abiv1.ActionRequest_DeleteSession:
+		// 2.x arm: the V1 DELETE /session/:id route is deleted — the
+		// seam's SessionDeleteV2 (204 on hit; the typed 404 an
+		// idempotent miss per the #2176 rule).
+		if o.gen != nil && o.gen.v2(ctx) {
+			if err := o.seamV2().SessionDelete(ctx, sessionID); err != nil {
+				return nil, seamErrToConnect(err)
+			}
+			return &abiv1.ActionResult{Result: &abiv1.ActionResult_DeleteSession{
+				DeleteSession: &abiv1.DeleteSessionResult{},
+			}}, nil
+		}
 		if _, _, err := o.do(ctx, http.MethodDelete, "/session/"+sessionID, nil, nil); err != nil {
 			return nil, err
 		}
@@ -1268,6 +1426,16 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		}}, nil
 
 	case *abiv1.ActionRequest_RenameSession:
+		// 2.x arm: the V1 PATCH /session/:id route is deleted — the
+		// seam's SessionRenameV2 (PATCH /api/session/:id {title} → 204).
+		if o.gen != nil && o.gen.v2(ctx) {
+			if err := o.seamV2().SessionRename(ctx, sessionID, a.RenameSession.GetTitle()); err != nil {
+				return nil, seamErrToConnect(err)
+			}
+			return &abiv1.ActionResult{Result: &abiv1.ActionResult_RenameSession{
+				RenameSession: &abiv1.RenameSessionResult{},
+			}}, nil
+		}
 		// PATCH, not POST: the pinned agent accepts POST /session/{id}
 		// with 200 but IGNORES the body (the adapter comment's
 		// silent-rename finding, 2026-09-13).
@@ -1383,6 +1551,50 @@ func (o opencodeActor) answerQuestionV2(ctx context.Context, sessionID string, a
 func (o opencodeActor) post(ctx context.Context, path string, body any, out any) (int, error) {
 	code, _, err := o.do(ctx, http.MethodPost, path, body, out)
 	return code, err
+}
+
+// seamV2 routes one action's V2 arm through the ONE harness-selection
+// point (seam_client.go — the mcp_seam_selection pin's rule: no call
+// site constructs a harness client itself): the port's verbs
+// (send/create/rename/delete/abort) with their own pinned dispatch.
+// Per-call construction — the process generation latch is read fresh,
+// so the boot window never freezes a V1 verdict here.
+func (o opencodeActor) seamV2() agent.SeamClient {
+	return seamClientWithPassword(o.password)
+}
+
+// seamErrToConnect maps the seam client's error family onto the Act
+// op's connect codes — the typed not-found verdict surfaces NotFound
+// (the V1 arms' status mapping), everything else Internal with the
+// seam's own error text (it already carries route + status + body).
+func seamErrToConnect(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, agent.ErrSessionNotFound) {
+		return connect.NewError(connect.CodeNotFound, err)
+	}
+	return connect.NewError(connect.CodeInternal, err)
+}
+
+// sendResultToABI renders the seam SendResult (the 2.x sync-send's
+// flat translation) as the ABI message: id + text + model. The part
+// stream, cost, and time ride the session's SSE plane either
+// generation — this is the response envelope, not the transcript.
+func sendResultToABI(res *agent.SendResult, sessionID string) *abiv1.Message {
+	if res == nil {
+		return nil
+	}
+	m := &abiv1.Message{
+		Id:        res.MessageID,
+		SessionId: sessionID,
+		Type:      abiv1.MessageType_MESSAGE_TYPE_ASSISTANT,
+		Text:      res.Text,
+	}
+	if res.ModelID != "" {
+		m.Model = &abiv1.ModelRef{Id: res.ModelID}
+	}
+	return m
 }
 
 // do is the action transport: one Basic-auth JSON request, expect 2xx. A
