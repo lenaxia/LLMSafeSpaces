@@ -1017,13 +1017,22 @@ func (o opencodeAdmitter) admitV2(ctx context.Context, sessionID, messageID, tex
 // nothing about opencode wire shapes (Rule 12). I7 by construction:
 // the abort mutates turn state only, never ledger/entry state.
 func newSessionInterrupter(password string) sessionInterrupter {
-	actor := opencodeActor{password: password}
+	// #2285 review r1: route through the ONE selection point — the
+	// seam client's generation-dispatched Abort (2.x: POST
+	// /api/session/:id/interrupt, the restored surface; 1.x: the
+	// pinned V1 abort). The previous hand-rolled opencodeActor carried
+	// a NIL generation latch, so its Act(Interrupt) always took the V1
+	// arm — a deleted 405 route on every 2.x pod, silently inert (the
+	// fifth arms-exist-but-production-routes-around site): the
+	// force-path interrupt consumed by the session-aware restart's
+	// force leg, the relay kill, and the wedge restart all logged the
+	// 405 and proceeded ungracefully. The restart path still learns
+	// nothing about opencode wire shapes (Rule 12) — the seam owns the
+	// dispatch. I7 by construction: the interrupt mutates turn state
+	// only, never ledger/entry state.
+	seam := seamClientWithPassword(password)
 	return func(ctx context.Context, sessionID string) error {
-		_, err := actor.Act(ctx, sessionID, &abiv1.ActionRequest{
-			SessionId: sessionID,
-			Action:    &abiv1.ActionRequest_Interrupt{Interrupt: &abiv1.InterruptAction{}},
-		})
-		return err
+		return seam.Abort(ctx, sessionID)
 	}
 }
 
@@ -1349,12 +1358,20 @@ func (o opencodeActor) Act(ctx context.Context, sessionID string, req *abiv1.Act
 		// translation (id + text + model): the full part stream lives on
 		// the SSE plane either generation.
 		if o.gen != nil && o.gen.v2(ctx) {
+			// The model selector obeys the SAME expressibility discipline
+			// as the V1 arm's MessageModelOverrideWire (the API-side
+			// extractPromptModel contract: "a bad selector should degrade
+			// to default-model routing, not reject the user's message"):
+			// expressible → providerID/modelID (the 2.x session-model
+			// route's string form); unexpressible shapes (bare flat ids,
+			// empty tails — the shapes SplitModelRef rejects before any
+			// wire call) → "" → the session default applies, exactly as
+			// the V1 arm omits the field. The prior raw derivation
+			// (m.GetId(), provider+"/"+id) 502'd the whole send on the
+			// shapes V1 silently degraded (review r1).
 			model := ""
-			if m := sa.GetModel(); m != nil {
-				model = m.GetId()
-				if m.GetProvider() != "" {
-					model = m.GetProvider() + "/" + m.GetId()
-				}
+			if wire, ok := opencode.MessageModelOverrideWire(modelRefFromABI(sa.GetModel())); ok {
+				model = wire["providerID"] + "/" + wire["modelID"]
 			}
 			res, err := o.seamV2().SessionSend(ctx, sessionID, withDiskNotice(sa.GetText()), model, nil)
 			if err != nil {

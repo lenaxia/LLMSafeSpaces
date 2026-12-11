@@ -364,3 +364,80 @@ func TestOpencodeActor_V2Pins(t *testing.T) {
 		require.Equal(t, []string{sid}, f.recorded("deleted"))
 	})
 }
+
+// TestOpencodeActor_V2Send_UnexpressibleModelDegrades pins the 2.x Send
+// arm's model-selector discipline (review r1): the selector obeys the
+// SAME expressibility rules as the V1 arm's MessageModelOverrideWire.
+// Expressible (provider+model) → the 2.x session-model route fires with
+// the derived ref; unexpressible (a bare flat modelID with no provider
+// — the exact shape the pre-fix raw derivation turned into a
+// SplitModelRef failure that 502'd the whole send, where V1 silently
+// degraded) → "" → NO model route call, the session default applies,
+// and the prompt still lands (the API-side extractPromptModel contract:
+// "a bad selector should degrade to default-model routing, not reject
+// the user's message").
+func TestOpencodeActor_V2Send_UnexpressibleModelDegrades(t *testing.T) {
+	f := newFake2xAgent(t)
+	_, gen := resolve2xGen(t)
+	actor := opencodeActor{password: fake2xPassword, gen: gen}
+	ctx := context.Background()
+
+	t.Run("bare modelID degrades to the session default", func(t *testing.T) {
+		const sid = "ses_fake2x_bare"
+		res, err := actor.Act(ctx, sid, &abiv1.ActionRequest{
+			SessionId: sid,
+			Action: &abiv1.ActionRequest_Send{Send: &abiv1.SendAction{
+				Text:  "hello bare",
+				Model: &abiv1.ModelRef{Id: "glm-bare"}, // no provider: unexpressible
+			}},
+		})
+		require.NoError(t, err, "an unexpressible selector must degrade to default-model routing, never reject the send")
+		require.NotEmpty(t, res.GetSend().GetMessage().GetId(), "the prompt landed and the turn was awaited")
+		f.mu.Lock()
+		_, modelCalled := f.models[sid]
+		f.mu.Unlock()
+		require.False(t, modelCalled,
+			"an unexpressible model selector makes NO model-route call — the session default applies (the V1 arm's omit-the-field discipline)")
+	})
+
+	t.Run("expressible selector still selects", func(t *testing.T) {
+		const sid = "ses_fake2x_ref"
+		res, err := actor.Act(ctx, sid, &abiv1.ActionRequest{
+			SessionId: sid,
+			Action: &abiv1.ActionRequest_Send{Send: &abiv1.SendAction{
+				Text:  "hello ref",
+				Model: &abiv1.ModelRef{Id: "glm-5.3", Provider: "thekaocloud"},
+			}},
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, res.GetSend().GetMessage().GetId())
+		f.mu.Lock()
+		modelBody, modelCalled := f.models[sid]
+		f.mu.Unlock()
+		require.True(t, modelCalled, "an expressible selector sets the session model before the send")
+		require.Contains(t, modelBody, "glm-5.3")
+		require.Contains(t, modelBody, "thekaocloud")
+	})
+}
+
+// TestSessionInterrupter_2xPodInterrupts pins the #1342 force-path
+// interrupt's generation dispatch (review r1): newSessionInterrupter
+// must route through the seam client's Abort (2.x: POST
+// /api/session/:id/interrupt; 1.x: the pinned V1 abort) — the hand-
+// rolled actor carried a NIL generation latch, so its Act(Interrupt)
+// ALWAYS took the deleted V1 abort route (405, silently inert) on
+// every 2.x pod. The interrupter's consumers are the session-aware
+// restart's force leg, the relay kill, and the wedge restart: on 2.x
+// pods the graceful abort-before-restart was structurally dead.
+func TestSessionInterrupter_2xPodInterrupts(t *testing.T) {
+	f := newFake2xAgent(t)
+	_, gen := resolve2xGen(t)
+	_ = gen // the latch is stored for the seam client's construction path
+	interrupt := newSessionInterrupter(fake2xPassword)
+	const sid = "ses_fake2x_intr"
+
+	err := interrupt(context.Background(), sid)
+	require.NoError(t, err, "the force-path interrupt must reach the 2.x interrupt route (the V1 abort route 405s — the pre-fix silent failure)")
+	require.Equal(t, []string{sid}, f.recorded("interrupted"),
+		"the 2.x interrupt route fired for the session")
+}
