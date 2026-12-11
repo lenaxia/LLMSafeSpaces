@@ -37,19 +37,20 @@ const fixtureSessionID = "aaaabbbb-cccc-dddd-eeee-ffff00001111"
 
 // fixtureTransport implements Transport over a session dir on disk.
 type fixtureTransport struct {
-	t             *testing.T
-	dir           string // the session dir (files named <ts>_<id>.jsonl)
-	mu            sync.Mutex
-	calls         []fixtureCall            // every command issued, in order
-	subs          map[string][]*fixtureSub // per-session live subscribers
-	down          bool                     // "pi is down": all RPC surfaces fail
-	drainResponse []string                 // texts clear_queue returns (queued input)
-	eventsScript  []byte                   // raw records replayed per subscription
-	clock         func() time.Time         // appended-entry timestamps
-	failCommands  map[string]error         // per-command failure injection
-	disposition   string                   // override for prompt/steer/follow_up disposition
-	released      []string                 // #2265: session ids Released (stop-keep-file)
-	streamError   error                    // injected terminal stream failure
+	t               *testing.T
+	dir             string // the session dir (files named <ts>_<id>.jsonl)
+	mu              sync.Mutex
+	calls           []fixtureCall            // every command issued, in order
+	subs            map[string][]*fixtureSub // per-session live subscribers
+	down            bool                     // "pi is down": all RPC surfaces fail
+	drainResponse   []string                 // texts clear_queue returns (queued input)
+	eventsScript    []byte                   // raw records replayed per subscription
+	clock           func() time.Time         // appended-entry timestamps
+	failCommands    map[string]error         // per-command failure injection
+	verdictCommands map[string]string        // per-command success:false verdict text (pi's refusal vocabulary)
+	disposition     string                   // override for prompt/steer/follow_up disposition
+	released        []string                 // #2265: session ids Released (stop-keep-file)
+	streamError     error                    // injected terminal stream failure
 }
 
 type fixtureSub struct {
@@ -259,12 +260,16 @@ func (fc *fixtureClient) Call(ctx context.Context, command map[string]any) (json
 	fc.ft.record(fc.session, name, command)
 	fc.ft.mu.Lock()
 	fail := fc.ft.failCommands[name]
+	verdict := fc.ft.verdictCommands[name]
 	fc.ft.mu.Unlock()
 	if bare, ok := fail.(errBareSuccess); ok {
 		return json.RawMessage(`{"type":"response","command":"` + bare.command + `","success":true}`), nil
 	}
 	if fail != nil {
 		return nil, fail
+	}
+	if verdict != "" {
+		return verdictEnvelope(name, verdict), nil
 	}
 	switch name {
 	case "get_state":
@@ -338,6 +343,30 @@ func (ft *fixtureTransport) armBareSuccess(command string) {
 type errBareSuccess struct{ command string }
 
 func (e errBareSuccess) Error() string { return "bare success" }
+
+// armVerdict makes one command answer pi's success:false verdict
+// envelope with the given error text (rpc-commands.md's refusal
+// vocabulary — "Already compacted" and family): the wire shape call()
+// decodes into the piCallError family, not a transport failure.
+func (ft *fixtureTransport) armVerdict(command, message string) {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if ft.verdictCommands == nil {
+		ft.verdictCommands = map[string]string{}
+	}
+	ft.verdictCommands[command] = message
+}
+
+// verdictEnvelope renders one success:false response envelope.
+func verdictEnvelope(command, message string) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{
+		"type":    "response",
+		"command": command,
+		"success": false,
+		"error":   message,
+	})
+	return raw
+}
 
 // armDisposition overrides the delivery disposition.
 func (ft *fixtureTransport) armDisposition(d string) {

@@ -232,6 +232,16 @@ func cmdGetAvailableModels() map[string]any {
 // compaction contract passes none; pi's default instructions apply).
 func cmdCompact() map[string]any { return map[string]any{"type": "compact"} }
 
+// CompactCallBudget is the wire-side budget for one compact RPC: the
+// response envelope is a FULL LLM summarization turn (measured 57s
+// live on a full-context session, 2026-12-11 — pi finished while the
+// platform's 30s probe-sized default had already failed the call), so
+// compact is the one command exempt from the probe-class budgets.
+// 10 minutes matches the boundary watcher's bound for the same
+// operation (cmd/workspace-agentd compact_pi_boundary.go); the
+// caller's context stays the tighter boundary whenever it carries one.
+const CompactCallBudget = 10 * time.Minute
+
 // piImage is pi's ImageContent (message-types.md) — the Send attachment
 // path's wire shape.
 type piImage struct {
@@ -307,6 +317,25 @@ func isSessionGoneMessage(msg string) bool {
 	return strings.Contains(m, "session not found") ||
 		strings.Contains(m, "no such session") ||
 		strings.Contains(m, "session file not found")
+}
+
+// isBenignCompactVerdict recognizes pi's compact refusals that mean
+// the compaction postcondition ALREADY holds — "Already compacted"
+// (a retry after a completed compaction; the 2026-12-11 incident's
+// second act 502'd on exactly this verdict) and "Nothing to compact
+// (session too small)" (below pi's floor). The seam's
+// SessionSummarize maps this family to success; every other verdict
+// ("No model selected" and unknowns) stays an error. Substring +
+// case-insensitive, the isSessionGoneMessage posture: verdict text is
+// stringly on the wire, never a typed field.
+func isBenignCompactVerdict(err error) bool {
+	pe, ok := err.(*piCallError)
+	if !ok || pe.command != "compact" {
+		return false
+	}
+	m := strings.ToLower(pe.message)
+	return strings.Contains(m, "already compacted") ||
+		strings.Contains(m, "nothing to compact")
 }
 
 // decodeInto decodes a response's data into dst (tolerating absent data).

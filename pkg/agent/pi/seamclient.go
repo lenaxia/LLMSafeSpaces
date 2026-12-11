@@ -159,6 +159,7 @@ func NewLoopbackTransport(baseURL, password string) Transport {
 type loopbackTransport struct {
 	tgt          target
 	client       *http.Client
+	slowClient   *http.Client
 	streamClient *http.Client
 }
 
@@ -168,6 +169,12 @@ func newLoopbackTransport(baseURL, password string) *loopbackTransport {
 		tgt: target{baseURL: baseURL, password: password},
 		client: &http.Client{
 			Timeout: 120 * time.Second,
+		},
+		slowClient: &http.Client{
+			// The compact budget (the summarization-turn command): the
+			// one RPC whose envelope is a full LLM turn — the
+			// 2026-12-11 incident class. See bridgeSessionClient.slow.
+			Timeout: CompactCallBudget,
 		},
 		streamClient: &http.Client{
 			// No Timeout: SSE subscriptions live as long as the
@@ -182,6 +189,7 @@ var _ Transport = (*loopbackTransport)(nil)
 func (t *loopbackTransport) sessionClient(sessionID string) *bridgeSessionClient {
 	return &bridgeSessionClient{
 		doer:      t.client,
+		slow:      t.slowClient,
 		streamer:  t.streamClient,
 		tgt:       t.tgt,
 		sessionID: sessionID,
@@ -501,9 +509,13 @@ func (c *SeamBridgeClient) SessionCompactionCapable() bool { return true }
 // pi's compact takes no model, and a set_model+compact dance would
 // move the WHOLE session onto the override model and keep it there —
 // a persistent side effect the caller never asked for. pi's own
-// success:false verdicts ("Already compacted", "Nothing to compact
-// (session too small)", "No model selected") surface through the
-// call()'s piCallError family.
+// success:false verdicts surface through the call()'s piCallError
+// family, with ONE mapped class: the benign verdicts ("Already
+// compacted", "Nothing to compact (session too small)") mean the
+// compaction postcondition already holds — they answer success so a
+// retry after a completed compaction succeeds (the 2026-12-11
+// incident's second act: the retry 502'd on "Already compacted").
+// "No model selected" and every unknown verdict stay errors.
 func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, providerID, modelID string) error {
 	if providerID != "" || modelID != "" {
 		return fmt.Errorf("pi: compaction always uses the session's current model — a summarizing-model override is not a pi concept; omit model")
@@ -515,8 +527,13 @@ func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, prov
 	if err != nil {
 		return err
 	}
-	_, err = call(ctx, sc, cmdCompact())
-	return err
+	if _, err = call(ctx, sc, cmdCompact()); err != nil {
+		if isBenignCompactVerdict(err) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // --- SeamClient: workflow executor (#2176) --------------------------------

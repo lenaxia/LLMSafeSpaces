@@ -47,6 +47,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 )
 
 // piCallTimeout is the default per-command deadline used by Call when
@@ -54,7 +56,28 @@ import (
 // abort/get_state only after in-flight work settles (rpc-commands.md
 // "abort ... wait for the session to become idle before responding"),
 // so a busy session legitimately takes seconds to answer state probes.
-const piCallTimeout = 30 * time.Second
+// A var (not const) so the budget pins can tighten it — the
+// piStdinWriteTimeout precedent (production never mutates it).
+var piCallTimeout = 30 * time.Second
+
+// piCompactCallTimeout is compact's no-deadline default: the ONE
+// command whose response envelope is a full LLM summarization turn
+// (measured 57s live on a full-context session, 2026-12-11 — the
+// probe-sized default failed the call at 30s while pi finished the
+// compaction three seconds later). The seam's shared
+// pi.CompactCallBudget (10 minutes — the boundary watcher's own bound
+// for the same operation). A var for the same test-tightening reason.
+var piCompactCallTimeout = pi.CompactCallBudget
+
+// piDefaultCallBudget picks the no-deadline default for one command:
+// compact runs on the compaction budget; everything else (state
+// probes, fast-verdict verbs) keeps the probe-class default.
+func piDefaultCallBudget(command map[string]any) time.Duration {
+	if t, _ := command["type"].(string); t == "compact" {
+		return piCompactCallTimeout
+	}
+	return piCallTimeout
+}
 
 // piStdinWriteTimeout bounds one serialized stdin write. A full pipe
 // that does not drain within this window means the child stopped
@@ -455,7 +478,7 @@ func (c *piChild) CallRaw(ctx context.Context, command map[string]any) (json.Raw
 func (c *piChild) call(ctx context.Context, command map[string]any, raw bool) (json.RawMessage, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, piCallTimeout)
+		ctx, cancel = context.WithTimeout(ctx, piDefaultCallBudget(command))
 		defer cancel()
 	}
 	c.mu.Lock()

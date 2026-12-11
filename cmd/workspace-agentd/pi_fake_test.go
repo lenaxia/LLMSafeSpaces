@@ -45,6 +45,14 @@ package main
 //	PI_FAKE_TRAP_TERM=1        ignore SIGTERM too (SIGKILL ladder)
 //	PI_FAKE_SUICIDE_ON_PROMPT  emit agent_start then exit(9) mid-turn
 //	PI_FAKE_HUGE_ON_BOOT       emit one >64 KiB agent_end record first
+//	PI_FAKE_DELAY_CMD=<type>   hold that command's answer open for
+//	                            PI_FAKE_DELAY_MS milliseconds (the
+//	                            synchronous-work window — the call-budget
+//	                            pins' knob; real compact answers only
+//	                            after the summarization turn)
+//	PI_FAKE_COMPACT_VERDICT=<text> compact answers success:false with
+//	                            that error text (pi's refusal vocabulary —
+//	                            "Already compacted" and family)
 
 import (
 	"bufio"
@@ -459,6 +467,17 @@ func piFakeRun() int {
 		} else {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds", cmd.Type)
 		}
+		// PI_FAKE_DELAY_CMD + PI_FAKE_DELAY_MS: hold ONE command type's
+		// answer open (the synchronous-work window — the call-budget
+		// pins' knob; real compact answers only after the summarization
+		// turn, measured 57s live on 2026-12-11).
+		if os.Getenv("PI_FAKE_DELAY_CMD") == cmd.Type {
+			if d := os.Getenv("PI_FAKE_DELAY_MS"); d != "" {
+				if ms, err := strconv.Atoi(d); err == nil && ms > 0 {
+					time.Sleep(time.Duration(ms) * time.Millisecond)
+				}
+			}
+		}
 		switch cmd.Type {
 		case "prompt":
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"disposition": "started"}, true, "")
@@ -504,6 +523,14 @@ func piFakeRun() int {
 			piFakePersistSessionInfo(sid, cmd.Name)
 			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"ok": true}, true, "")
 		case "compact":
+			// PI_FAKE_COMPACT_VERDICT answers pi's success:false refusal
+			// vocabulary instead ("Already compacted", "Nothing to
+			// compact (session too small)", "No model selected") — the
+			// benign-verdict pins' wire shape.
+			if v := os.Getenv("PI_FAKE_COMPACT_VERDICT"); v != "" {
+				piFakeRespond(cmd.ID, cmd.Type, nil, false, v)
+				break
+			}
 			// Real-pi shape (rpc-commands.md #compact, pinned v1.5.2):
 			// compaction_start {reason:"manual"} + compaction_end
 			// {result} stream first, then the response envelope carries
