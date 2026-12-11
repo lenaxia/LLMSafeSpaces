@@ -1756,24 +1756,37 @@ jobs:
           set -euo pipefail
           cd sdks/typescript
           if ! ACCESS=$(npm access ls-packages --json 2>&1); then
-            echo "$ACCESS"
-            echo "::error::npm auth preflight FAILED — NPM_TOKEN is missing, expired, or revoked (#1918)."
-            echo "::error::Fix: npmjs.com → Access Tokens → generate a Read-and-write token for the @llmsafespaces scope (or classic Automation) → update the repo-level NPM_TOKEN secret → re-run this job."
-            exit 1
+            if printf '%s' "$ACCESS" | grep -q "not a valid access command"; then
+              # The npm-10 runner regression (observed 2026-12-11: v0.44.39's
+              # preflight passed on Dec 10; the node-20 image's bundled npm
+              # then stopped registering `access ls-packages`): the COMMAND
+              # shape is unavailable, not the token. Skip the preflight with
+              # a warning — the publish PUT itself fails loudly (E401/E403)
+              # on a dead token, so the fail-fast posture survives; only the
+              # scope/permission pre-proof is lost on this npm shape.
+              echo "::warning::npm access ls-packages is unavailable on this runner's npm — skipping the auth preflight (the publish itself fails loudly on a dead token)."
+              echo "$ACCESS"
+            else
+              echo "$ACCESS"
+              echo "::error::npm auth preflight FAILED — NPM_TOKEN is missing, expired, or revoked (#1918)."
+              echo "::error::Fix: npmjs.com → Access Tokens → generate a Read-and-write token for the @llmsafespaces scope (or classic Automation) → update the repo-level NPM_TOKEN secret → re-run this job."
+              exit 1
+            fi
+          else
+            PERM=$(printf '%s' "$ACCESS" | jq -r '."@llmsafespaces/sdk" // "missing"')
+            if [ -z "$PERM" ] || [ "$PERM" = "missing" ]; then
+              echo "$ACCESS"
+              echo "::error::NPM_TOKEN cannot see @llmsafespaces/sdk — mis-scoped (#1918)."
+              echo "::error::Fix: regenerate the token with Read-and-write access to the @llmsafespaces scope (or the whole account), update the repo-level NPM_TOKEN secret, re-run this job."
+              exit 1
+            fi
+            if [ "$PERM" != "read-write" ]; then
+              echo "::error::NPM_TOKEN has '$PERM' access to @llmsafespaces/sdk — publish needs read-write (#1918)."
+              echo "::error::Fix: regenerate the token as Read-and-write, update the repo-level NPM_TOKEN secret, re-run this job."
+              exit 1
+            fi
+            echo "npm auth preflight OK: @llmsafespaces/sdk access is read-write."
           fi
-          PERM=$(printf '%s' "$ACCESS" | jq -r '."@llmsafespaces/sdk" // "missing"')
-          if [ -z "$PERM" ] || [ "$PERM" = "missing" ]; then
-            echo "$ACCESS"
-            echo "::error::NPM_TOKEN cannot see @llmsafespaces/sdk — mis-scoped (#1918)."
-            echo "::error::Fix: regenerate the token with Read-and-write access to the @llmsafespaces scope (or the whole account), update the repo-level NPM_TOKEN secret, re-run this job."
-            exit 1
-          fi
-          if [ "$PERM" != "read-write" ]; then
-            echo "::error::NPM_TOKEN has '$PERM' access to @llmsafespaces/sdk — publish needs read-write (#1918)."
-            echo "::error::Fix: regenerate the token as Read-and-write, update the repo-level NPM_TOKEN secret, re-run this job."
-            exit 1
-          fi
-          echo "npm auth preflight OK: @llmsafespaces/sdk access is read-write."
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Publish to npm
