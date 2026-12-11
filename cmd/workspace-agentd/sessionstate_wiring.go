@@ -1017,22 +1017,24 @@ func (o opencodeAdmitter) admitV2(ctx context.Context, sessionID, messageID, tex
 // nothing about opencode wire shapes (Rule 12). I7 by construction:
 // the abort mutates turn state only, never ledger/entry state.
 func newSessionInterrupter(password string) sessionInterrupter {
-	// #2285 review r1: route through the ONE selection point — the
-	// seam client's generation-dispatched Abort (2.x: POST
-	// /api/session/:id/interrupt, the restored surface; 1.x: the
-	// pinned V1 abort). The previous hand-rolled opencodeActor carried
-	// a NIL generation latch, so its Act(Interrupt) always took the V1
-	// arm — a deleted 405 route on every 2.x pod, silently inert (the
-	// fifth arms-exist-but-production-routes-around site): the
-	// force-path interrupt consumed by the session-aware restart's
-	// force leg, the relay kill, and the wedge restart all logged the
-	// 405 and proceeded ungracefully. The restart path still learns
-	// nothing about opencode wire shapes (Rule 12) — the seam owns the
-	// dispatch. I7 by construction: the interrupt mutates turn state
-	// only, never ledger/entry state.
-	seam := seamClientWithPassword(password)
+	// #2285 review r2: construct the seam client PER CALL, inside the
+	// closure (the seamV2() discipline, sessionstate_wiring.go's own
+	// note: "Constructed per call so the generation latch converges
+	// (the boot-window value is never frozen here)"). The construction
+	// sites (main.go:374, sidecar_mode.go:228) run during the boot
+	// window — BEFORE the opencode child answers /api/info — so a
+	// client captured at closure-construction time is built with
+	// WithServerGeneration(false): the unresolved V1 verdict is pinned
+	// v2ServerKnown for the process lifetime and Client.Abort keeps
+	// POSTing the deleted V1 abort route (405, probed) even after the
+	// latch resolves to 2.x. Per call, the fresh construction re-reads
+	// the latch and converges with it. The #1342 force-path interrupt
+	// (the session-aware restart's force leg, the relay kill, the
+	// wedge restart) gains the 2.x interrupt route on every 2.4.5 pod.
+	// I7 by construction: the interrupt mutates turn state only,
+	// never ledger/entry state.
 	return func(ctx context.Context, sessionID string) error {
-		return seam.Abort(ctx, sessionID)
+		return seamClientWithPassword(password).Abort(ctx, sessionID)
 	}
 }
 
