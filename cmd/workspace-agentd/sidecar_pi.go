@@ -67,7 +67,7 @@ func sidecarPiAgentDir() string {
 func ensureBootPiConfig(agentDir, adminPromptPath, password string) *pi.ConfigWriter {
 	var opts []pi.ConfigWriterOption
 	if entry, ok := platformAgentMCPServerEntry(password); ok {
-		opts = append(opts, pi.WithPlatformMCPEntry(entry))
+		opts = append(opts, pi.WithPlatformMCPEntry(piPlatformEntryWithCallerIdentity(entry)))
 	}
 	opts = append(opts, pi.WithAdminPromptPath(adminPromptPath))
 	w := pi.NewConfigWriter(agentDir, opts...)

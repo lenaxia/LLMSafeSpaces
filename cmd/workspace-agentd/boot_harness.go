@@ -208,7 +208,7 @@ func newPiMaterializeChain(cfg materializeConfig, getenv func(string) string, st
 	}
 	var opts []pi.ConfigWriterOption
 	if entry, ok := platformAgentMCPServerEntry(pw); ok {
-		opts = append(opts, pi.WithPlatformMCPEntry(entry))
+		opts = append(opts, pi.WithPlatformMCPEntry(piPlatformEntryWithCallerIdentity(entry)))
 	}
 	opts = append(opts, pi.WithAdminPromptPath(effectiveAdminPromptPath()))
 	w := pi.NewConfigWriter(sidecarPiAgentDir(), opts...)

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — #2258 pi sessions gain the session mesh: the caller-identity header (the origin plugin's pi parity)
+
+- **The gap**: `send_message` and `subscribe_session` refused from pi-harness sessions with "no origin / no caller identity (degraded pod)" — the identity injection rode the opencode origin plugin, which pi pods structurally cannot run. Pi sessions could create and inspect peer sessions but never message them or watch them: the session mesh was opencode-only.
+- **The parity channel**: pi exports `PI_SESSION_ID` for the session it runs (its own documented env), and pi's MCP client expands `${…}` env tokens in `mcp.json` header values at request time. The sidecar's pi boot wiring now pins `X-LLS-Injected-Session: ${PI_SESSION_ID}` on the platform MCP entry (both pi construction sites; the shared `platformAgentMCPServerEntry` stays untouched — opencode's channel remains the plugin).
+- **The receiving end**: the MCP choke point stamps the header onto the stamp-set tools' arguments as `lsp_injected_session` with the plugin's own discipline — unconditional overwrite (the platform namespace is harness-attested; a model-supplied copy can never survive, #1849 verbatim), stamp set only (the plugin's own tool set, `boardStampSetTools` lockstep), injected before the strict-args lane exactly like the plugin's arrival-time stamp. No header / blank header / non-pi client: byte-identical behavior (the degraded-pod refusals stay pinned).
+- **Pins**: send_message delivers with the header's origin (`origin_mode:injected`); the model-supplied stamp is overwritten; absent header still refuses; subscribe_session registers the watch edge; non-stamp-set tools never gain the key; the entry render carries the expansion token verbatim (a templating writer would break the channel silently).
 ## [0.44.38] - 2026-12-10
 
 ### Fixed — #2276 the 0.44.36 history incident: the registry factory's AdapterV1 wrap + the 2.x page-size/cursor seam

@@ -1103,6 +1103,11 @@ func mcpHandler(password string) http.HandlerFunc {
 			toolName, aliasNotice := boardStoryToolCanonical(params.Name)
 			toolArgs, legacyKeyNote := normalizeBoardStoryArgs(toolName, params.Arguments)
 			storyNote := boardStoryDeprecationNote(aliasNotice, legacyKeyNote)
+			// #2258 (pi parity): stamp the pi harness's ${PI_SESSION_ID}
+			// header onto the stamp-set tools' args BEFORE the strict
+			// check — the platform's own stamp, admitted exactly like
+			// the opencode plugin's arrival-time stamp (mcp_pi_identity.go).
+			toolArgs = injectPiCallerSession(r, params.Name, toolArgs)
 			// #2030c strict board args (AGENTD_STRICT_BOARD_ARGS=1,
 			// default OFF): unknown argument fields and emitted identity
 			// stamps on board tools reject LOUDLY, before dispatch —

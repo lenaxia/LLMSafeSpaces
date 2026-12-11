@@ -232,3 +232,38 @@ func TestWithPlatformMCPEntry_EveryRenderStamp(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(dir, "mcp.json"))
 	})
 }
+
+// TestPlatformMCPEntryIdentityHeader_RendersVerbatim pins #2258's
+// mcp.json side: the caller-identity header's ${PI_SESSION_ID} token
+// is pi's OWN env-expansion syntax, resolved per pi child at request
+// time — the writer must render it VERBATIM (a writer that ever
+// templates, escapes, or substitutes ${...} values would break the
+// pi parity channel silently).
+func TestPlatformMCPEntryIdentityHeader_RendersVerbatim(t *testing.T) {
+	entry := agent.MCPServerEntry{
+		Name:      "llmsafespaces",
+		Transport: "http",
+		URL:       "http://127.0.0.1:4097/v1/mcp",
+		Headers: map[string]string{
+			"Authorization":          "Basic cHc6cHc=",
+			"X-LLS-Injected-Session": "${PI_SESSION_ID}",
+		},
+	}
+	w, dir := newTestWriter(t)
+	w.platformMCP = entry
+	_, err := w.Apply(agent.AgentConfigInput{})
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
+	require.NoError(t, err)
+	var doc struct {
+		MCPServers map[string]struct {
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	require.Contains(t, doc.MCPServers, "llmsafespaces")
+	assert.Equal(t, "${PI_SESSION_ID}",
+		doc.MCPServers["llmsafespaces"].Headers["X-LLS-Injected-Session"],
+		"the expansion token rides verbatim — pi resolves it against the child's own env")
+	assert.Equal(t, "Basic cHc6cHc=", doc.MCPServers["llmsafespaces"].Headers["Authorization"])
+}
