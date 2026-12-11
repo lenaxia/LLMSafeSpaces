@@ -3,7 +3,7 @@
 **Date:** 2026-12-11
 **Story:** tsk-heavy-igloo-speeds (project pi-fleet-memory, epic "The idle-child attach leak — bound the pi child fleet by subscription truth")
 **Branch:** `fleet/idle-child-reap` from `origin/main` @ 750686bd3 (worktree `/workspace/lls-fleet-mem`)
-**Status:** Complete — the two shrink legs (the idle reap sweep + the archive-wired release) + the fleet observability line, 12 pins (6 born-red via four in-place mutation runs, 6 guard/negative/wiring pins), full agentd suite matching the pristine base exactly, gofmt/vet clean
+**Status:** Complete — the two shrink legs (the idle reap sweep + the archive-wired release) + the fleet observability line, 12 pins (6 born-red via four in-place mutation runs, 6 guard/negative/wiring pins), full agentd suite matching the pristine base exactly, gofmt/vet clean. **Review round 1 landed** (the resumption below): the automated PR review's one merge-gating finding — the sweep's mid-pass race — remediated with the pre-release guard re-read + the born-red pin `TestIdleReap_MidPassCommandNotReaped`, plus two pre-existing -race hygiene folds in this PR's own new tests; every gate re-run.
 **Evidence gist:** https://paste.thekao.cloud/mike/bdf38fe3610f49c3ad92da33b02e179e (this worklog + the pin/mutation/suite evidence; branch `fleet/idle-child-reap`)
 **Resumed session:** the prior implementer (misty-verdict-covers) died mid-turn at 05:43 — a casualty of the incident this story fixes: three worker sessions died at 871M available while the attached-children count ran 54→155 and the fix sat half-landed in the worktree (its last command, the post-mutation `gofmt -w`, aborted mid-run). This session (07:24Z) reclaimed the story, verified the in-flight tree (code + pins + born-red mutations already complete), finished the interrupted gofmt, re-ran the pin families on the rebased head, executed a full-suite A/B against a pristine base worktree, and landed the docs/PR.
 
@@ -126,6 +126,27 @@ The count-vs-cap line lands on healthz (`healthzHandler`'s new `piChildFleetSnap
 - **Full-set-every-pass for the release loop** beats diff-tracking: the bridge release is idempotent, so no state machine exists to desync — a failed tick self-heals on the next, and the boot storm converges without boot-order assumptions.
 - **The child cap is observability-only**: enforcement-by-kill would race live turns; the memory guard's admission gate stays the mint-side control, and the reap TTLs are the retire-side control — the cap makes both debuggable (the count-vs-cap line the operator lacked while watching 54→155).
 - **#1627 preserved on every path**: release is the graceful ladder, never an unlink; the stream stays open from the aggregator; re-attach is one rpc call away.
+
+## Review round 1 (the resumption — the automated PR review's one merge-gating finding)
+
+The PR review landed after the first turn's push (commit `806176d54`), one **robustness** finding at `pi_reap.go:199`: `ReapIdle` snapshots the candidate set + `lastCommandAt` ONCE at pass start, takes the busy map once, then releases candidates sequentially with BLOCKING releases (the 10s graceful ladder) — a prompt or turn start arriving mid-pass for a not-yet-evaluated candidate is invisible to both guards, so the sweep can reap a child that was just commanded or just went busy. The window grows with fleet size (each release can hold ~15s; the 155-child storm drain is the incident-scale case).
+
+**The fix — the pre-release guard re-read (`reapSpokenFor`):** every guard is re-read IMMEDIATELY before the release decision, under the policy lock, against the same child entry —
+
+- **identity**: `reapCandidate` now carries the snapshotted `*supervisedPiChild`; the re-read verifies the map still holds THIS object (a mid-pass release+attach replaced the entry — the snapshot's clocks describe the OLD child, the new entry gets its own pass; a mid-pass release removed it — Release is not re-driven on stale evidence);
+- **busy**: the aggregator's settle-contract truth, one cell read under the policy lock — the new `piStateAggregator.busySession(id)` single-cell accessor (the pass-start `busySessions()` map stays the cheap pre-filter);
+- **lastCommand**: fresh `lastCommandTime()` — a command through the handle mid-pass stamps the child spoken-for before its first transcript write (the prompt-race guard, re-read; a stamp newer than the pass's `now` reads as a negative age — still spoken-for).
+
+The race window shrinks from pass-duration to the µs between the re-read and `Release`'s own lock acquisition. Two supporting changes: the drain order is now **deterministic** (`slices.SortFunc` by session id — map iteration is random; the storm drain's release log stays diffable pass to pass), and the pass-start snapshot fields are documented as PRE-FILTERS (they still short-circuit the transcript `os.Stat` for obviously-active children; no lock is held across I/O).
+
+**The pin — `TestIdleReap_MidPassCommandNotReaped` (born red, verified):** the first candidate's release blocks (its fake child lingers on stdin EOF — the new `PI_FAKE_EOF_DELAY_MS` fixture knob), and while the pass is parked in that release the later candidate is commanded through its handle mid-pass; the fresh guard re-read holds it. Born red exactly as the review predicted: pre-fix, `actual: 2` — the snapshot-only guards reaped the just-commanded child; green after the fix (the survivor stays counted AND still callable through its handle).
+
+**Two pre-existing -race hygiene folds** (both reproduced on the round-1 head via `git stash` — not caused by the reap fix, but this PR's own new code, and the re-run gates must be green under `-race`):
+
+1. `TestArchivedReleaseLoop_TicksAndReleases` never joined its loop goroutine: it could sit inside `releaseArchivedSetOnce` (reading the package hook) past the test's lifetime, racing the NEXT test's `setArchivedReleaseHook` write — the detector's cross-test finding, reproduced on the round-1 head. Fold: the test now cancels and joins the loop (no production change; the hook's write-once-at-construction discipline is untouched).
+2. `TestReconnectStormDoesNotReattachArchivedAndNeverPrompted` under `-race`: **5/5 red on the round-1 head** — the active transcripts' freshness margin (idle 800ms) could not absorb the archived-set pass's two BLOCKING graceful-ladder teardowns plus the 450ms drain window under the race detector's slowdown. Fold: idle 800ms → 3s (the grace<idle relationship the 15m/5m production defaults hold is preserved; every assertion's mechanism unchanged).
+
+**Gates re-run (this round):** `-race -count=1` battery over the reap/fleet-release/storm/wiring families — 3/3 **ok** (~19.5s each); full `go test ./cmd/workspace-agentd/ -count=1 -timeout 20m` — FAIL with **exactly the documented 8 residuals** (6 runner-env GH_TOKEN family — 5 pass under `env -u GH_TOKEN`, the 6th reproduced identically on the stashed round-1 head — + the 2 known `TestSupervisePiSubprocess` sandbox-signal failures), zero new failures, zero one-offs; `./pkg/agentd/...` + `./pkg/agent/pi/...` all ok; `gofmt -l` + `go vet` clean.
 
 ## Artifacts
 
