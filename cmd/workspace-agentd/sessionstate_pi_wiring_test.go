@@ -554,7 +554,10 @@ func TestPiLedgerBootReplayRestoresInFlight(t *testing.T) {
 	// promptly; authority B replays with the production budget.
 	piAdmitterTimeoutBudget = 750 * time.Millisecond
 	t.Cleanup(func() { piAdmitterTimeoutBudget = 0 })
-	seamA := newPiAuthoritySeam("pi-auth-pin-pw", nil)
+	// The seam is constructed with the same platform dir the env
+	// pins (the delivery-metadata ledger shares the authority's
+	// durable plane — production's newPiAuthoritySeam call shape).
+	seamA := newPiAuthoritySeam("pi-auth-pin-pw", nil, platformDirFromEnv())
 	authorityA, _ := newPiStateAuthority(seamA, "pi-auth-pin-pw", "pin-control-pw")
 	piAdmitterTimeoutBudget = 0
 	require.NotNil(t, authorityA)
@@ -574,7 +577,7 @@ func TestPiLedgerBootReplayRestoresInFlight(t *testing.T) {
 	piFakeWriteFile(filepath.Join(fixture, "script"), "_default.script",
 		`{"type":"agent_start"}`+"\n"+`{"type":"agent_settled"}`+"\n")
 	piAuthEntriesFor(t, fixture, sid, "Hi", "replayed reply")
-	seamB := newPiAuthoritySeam("pi-auth-pin-pw", nil)
+	seamB := newPiAuthoritySeam("pi-auth-pin-pw", nil, platformDirFromEnv())
 	authorityB, _ := newPiStateAuthority(seamB, "pi-auth-pin-pw", "pin-control-pw")
 	require.NotNil(t, authorityB)
 	t.Cleanup(func() { _ = authorityB.Close() })
@@ -710,7 +713,7 @@ func TestPiAuthorityDegradedGateTyped503(t *testing.T) {
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
 	t.Setenv("LLMSAFESPACES_PLATFORM_DIR", filepath.Join(t.TempDir(), "platform"))
 
-	seam := newPiAuthoritySeam("pi-auth-pin-pw", nil)
+	seam := newPiAuthoritySeam("pi-auth-pin-pw", nil, platformDirFromEnv())
 	authority, health := newPiStateAuthority(seam, "pi-auth-pin-pw", "pin-control-pw")
 	require.NotNil(t, authority)
 	t.Cleanup(func() { _ = authority.Close() })
@@ -831,7 +834,7 @@ func TestPiPresenceFoldSourceIsAuthority(t *testing.T) {
 	piAuthSessionFile(t, fixture, sid)
 	piAuthEntriesFor(t, fixture, sid, "Hi", "presence reply")
 
-	seam := newPiAuthoritySeam("pi-auth-pin-pw", nil)
+	seam := newPiAuthoritySeam("pi-auth-pin-pw", nil, platformDirFromEnv())
 	authority, _ := newPiStateAuthority(seam, "pi-auth-pin-pw", "pin-control-pw")
 	require.NotNil(t, authority)
 	t.Cleanup(func() { _ = authority.Close() })

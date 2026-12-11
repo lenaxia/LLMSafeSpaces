@@ -6,8 +6,9 @@ package pi
 // sessionfile_test.go — the persisted-JSONL layer's pins: file-name id
 // parsing (ids may contain '_', timestamps never do), the streaming
 // scan over the RECORDED artifact, verify-scan floors, CRLF framing
-// tolerance, the active-branch cycle guard, and the #2257 title-path
-// marker strip (display-only — the transcript keeps the marker).
+// tolerance, the active-branch cycle guard, and the #2273 no-strip
+// ruling's title pin (the title renders the user's own text — see
+// delivery_metadata_2273_test.go).
 
 import (
 	"os"
@@ -134,44 +135,6 @@ func TestVerifyScan_FloorsAndMultiBlockText(t *testing.T) {
 
 func int64String(v int64) string {
 	return strconv.FormatInt(v, 10)
-}
-
-func TestFirstUserTextStripsDeliveryKey(t *testing.T) {
-	// #2257 review round 1: agentd-delivered prompts persist their
-	// keyed delivery marker (deliverykey.go) byte-intact, and the
-	// session-list title fallback (adapter.go ListSessions → title() →
-	// firstUserText) renders the first user entry verbatim — so every
-	// untitled pi session's title showed the internal
-	// [lls-delivery-id: msg_…] line. The title is a DISPLAY surface:
-	// it must show the bare delivery text. The strip lives in the
-	// title path ONLY — the transcript translation (which the
-	// admitter's keyed oracle scans, sessionstate_pi_wiring.go) keeps
-	// the marker byte-intact, pinned by the second assertion.
-	bare := "remember the number 42"
-	marked := WithDeliveryKey(bare, "msg_1732cafe0000000000000000")
-	content := strings.Join([]string{
-		`{"type":"session","version":3,"id":"s1","timestamp":"2026-12-09T10:00:00.000Z","cwd":"/w"}`,
-		`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-09T10:00:02.000Z","message":{"role":"user","content":` + strconv.Quote(marked) + `,"timestamp":100}}`,
-		`{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-09T10:00:03.000Z","message":{"role":"assistant","content":"the number is 42","timestamp":101}}`,
-	}, "\n")
-	sum, err := scanSessionFile(strings.NewReader(content))
-	if err != nil {
-		t.Fatalf("scan: %v", err)
-	}
-	if got := sum.firstUserText(); got != bare {
-		t.Fatalf("title fallback text: %q want the bare delivery text %q (marker line stripped)", got, bare)
-	}
-	if got := sum.title(); got != bare {
-		t.Fatalf("title: %q want the bare delivery text %q", got, bare)
-	}
-	// The transcript surface must keep the marker byte-intact: the
-	// admitter's keyed dedup oracle scans GetHistory's text, and
-	// verifyScan strips at its own equality site — stripping here
-	// would reopen #2257's duplicate class.
-	msgs := sum.transcriptMessages()
-	if len(msgs) < 1 || msgs[0].Text != marked {
-		t.Fatalf("transcript must keep the marker byte-intact: got %+v", msgs)
-	}
 }
 
 func TestActiveBranch_CycleGuard(t *testing.T) {

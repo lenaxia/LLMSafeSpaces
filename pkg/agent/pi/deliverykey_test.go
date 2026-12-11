@@ -4,98 +4,141 @@
 package pi
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// deliverykey_test.go — the #2257 keyed-dedupe marker's contract: the
-// render/append/strip round-trip, and the cross-layer rule that
-// VerifyDelivery's file scan sees a marker-annotated (agentd-delivered)
-// persisted user entry as the bare delivery text's DELIVERY — an exact
-// miss would read as absence, re-arm the outbox, and re-send.
+// deliverykey_test.go — the #2273 delivery-metadata mechanism's
+// pins: the record round-trip (the key rides the entry's FIELDS,
+// never any message text), newest-wins re-binding, the defensive
+// scan, the degraded shapes (nil ledger, unresolvable dir), and the
+// session-id path-safety guard.
 
-func TestDeliveryKeyLineRoundTrip(t *testing.T) {
-	if got := DeliveryKeyLine(""); got != "" {
-		t.Fatalf("empty id: %q", got)
-	}
-	want := "[lls-delivery-id: msg_entry-2257a]"
-	if got := DeliveryKeyLine("msg_entry-2257a"); got != want {
-		t.Fatalf("line: %q", got)
-	}
-	// Append + strip round-trips the original text.
-	for _, base := range []string{"Hi", "multi\nline\ntext", "trailing\n"} {
-		annotated := WithDeliveryKey(base, "msg_x")
-		if annotated == base {
-			t.Fatalf("append must change the text: %q", base)
-		}
-		if got := stripDeliveryKeyLine(annotated); got != base {
-			t.Fatalf("round-trip: %q -> %q -> %q", base, annotated, got)
-		}
-	}
-	// A second append of the SAME key is a no-op (never doubled).
-	once := WithDeliveryKey("Hi", "msg_x")
-	if twice := WithDeliveryKey(once, "msg_x"); twice != once {
-		t.Fatalf("double append: %q", twice)
-	}
-	// An empty id appends nothing.
-	if got := WithDeliveryKey("Hi", ""); got != "Hi" {
-		t.Fatalf("empty key append: %q", got)
-	}
-	// A text with no marker, or a marker quoted mid-text (not the
-	// trailing line), passes through byte-intact.
-	midQuote := "user says [lls-delivery-id: msg_other] mid text"
-	if got := stripDeliveryKeyLine(midQuote); got != midQuote {
-		t.Fatalf("mid-text marker must pass through: %q", got)
-	}
-	if got := stripDeliveryKeyLine("plain"); got != "plain" {
-		t.Fatalf("plain text must pass through: %q", got)
-	}
-	// Distinct entries carry distinct keys: one entry's marker never
-	// matches another's line.
-	if WithDeliveryKey("Hi", "msg_a") == WithDeliveryKey("Hi", "msg_b") {
-		t.Fatalf("keys must differ per entry")
-	}
-}
-
-func TestVerifyScanSeesMarkerAnnotatedEntryAsDelivered(t *testing.T) {
+func TestDeliveryLedgerRecordLookupRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	l := NewDeliveryLedger(dir)
 	at := time.UnixMilli(1794554401000).UTC()
-	iso := at.Format("2006-01-02T15:04:05.000Z")
-	// The persisted shape an agentd admission writes: the delivery's
-	// bare text plus its keyed marker line (WithDeliveryKey).
-	persisted := WithDeliveryKey("hello world", "msg_entry-2257a")
-	file := "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"" + iso + "\",\"cwd\":\"/\"}\n" +
-		"{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"" + iso + "\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":" + quoteJSON(persisted) + "}],\"timestamp\":" + int64String(at.UnixMilli()) + "}}\n"
 
-	// The BARE delivery text must verify as delivered — the marker is
-	// not a mismatch.
-	delivered, definitive, err := verifyScan(strings.NewReader(file), "hello world", at.Add(-time.Minute))
-	if err != nil || !delivered || !definitive {
-		t.Fatalf("marker-annotated entry must match the bare text: (%v,%v,%v)", delivered, definitive, err)
+	// Absent: a miss, never an error.
+	if rec, ok := l.Lookup("pin2273", "msg_entry-a"); ok {
+		t.Fatalf("absent key must miss: %+v", rec)
 	}
-	// A different text still reads as definitive absence (the expected
-	// text is always the ledger's BARE delivery text — never the
-	// annotated form; the strip is one-directional by design).
-	delivered, definitive, err = verifyScan(strings.NewReader(file), "hello", at.Add(-time.Minute))
-	if err != nil || delivered || !definitive {
-		t.Fatalf("wrong text must be absent: (%v,%v,%v)", delivered, definitive, err)
+	// Record + lookup round-trips the three fields — the key, the
+	// bare text that admission prompted, the admission's start.
+	if err := l.Record("pin2273", "msg_entry-a", "hello world", at); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	rec, ok := l.Lookup("pin2273", "msg_entry-a")
+	if !ok {
+		t.Fatalf("recorded key must hit")
+	}
+	if rec.DeliveryKey != "msg_entry-a" || rec.Text != "hello world" || !rec.At.Equal(at) {
+		t.Fatalf("round-trip: %+v", rec)
+	}
+	// The record's text carries the user's bare text — no marker line
+	// is ever embedded in it (the channel #2273 closed).
+	if strings.Contains(rec.Text, "lls-delivery-id") {
+		t.Fatalf("the record's text must never carry a marker: %q", rec.Text)
+	}
+	// Other keys miss (the scan is keyed, not textual).
+	if _, ok := l.Lookup("pin2273", "msg_entry-b"); ok {
+		t.Fatalf("a different key must miss")
+	}
+	// Other sessions miss (one file per session).
+	if _, ok := l.Lookup("pinother", "msg_entry-a"); ok {
+		t.Fatalf("a different session must miss")
+	}
+	// Newest-wins: a re-record of the same key re-binds it (the
+	// re-drive that legitimately re-prompted — the prior record's
+	// own admission never landed).
+	at2 := at.Add(time.Minute)
+	if err := l.Record("pin2273", "msg_entry-a", "hello world", at2); err != nil {
+		t.Fatalf("re-record: %v", err)
+	}
+	if rec, ok := l.Lookup("pin2273", "msg_entry-a"); !ok || !rec.At.Equal(at2) {
+		t.Fatalf("newest record must win: %+v ok=%v", rec, ok)
 	}
 }
 
-func quoteJSON(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"', '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case '\n':
-			b.WriteString("\\n")
-		default:
-			b.WriteRune(r)
+func TestDeliveryLedgerDefensiveScan(t *testing.T) {
+	dir := t.TempDir()
+	l := NewDeliveryLedger(dir)
+	if err := l.Record("pin2273", "msg_good", "text", time.UnixMilli(1794554401000).UTC()); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	p := filepath.Join(dir, "pi-delivery", "pin2273.jsonl")
+	// A torn append (a crash mid-write) and an unknown-shape line sit
+	// around the good record: the scan skips them, never errors.
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // test fixture file
+	if err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if _, err := f.WriteString(`{"deliveryKey":"msg_torn","te` + "\n" +
+		`{"unknown":"shape"}` + "\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = f.Close()
+	if rec, ok := l.Lookup("pin2273", "msg_good"); !ok || rec.Text != "text" {
+		t.Fatalf("the good record must survive the defensive scan: %+v ok=%v", rec, ok)
+	}
+	if _, ok := l.Lookup("pin2273", "msg_torn"); ok {
+		t.Fatalf("a torn record must miss, never hit")
+	}
+}
+
+func TestDeliveryLedgerDegradedShapes(t *testing.T) {
+	// nil ledger (the ""-dir construction): every op is a silent
+	// no-op — the metadata arm degrades, never blocks an admission.
+	var l *DeliveryLedger
+	if err := l.Record("s", "k", "t", time.Now()); err != nil {
+		t.Fatalf("nil record: %v", err)
+	}
+	if _, ok := l.Lookup("s", "k"); ok {
+		t.Fatalf("nil lookup must miss")
+	}
+	l.Forget("s") // no-op, no panic
+
+	// An unresolvable dir (a platform dir whose parent is a regular
+	// file — MkdirAll cannot create it): the write fails (the caller
+	// logs), the read stays a miss, the forget a no-op — the store
+	// never turns into an admission error.
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatalf("plant blocker: %v", err)
+	}
+	l2 := NewDeliveryLedger(filepath.Join(blocker, "sub"))
+	if err := l2.Record("s", "k", "t", time.Now()); err == nil {
+		t.Logf("record on an odd dir succeeded (tolerated)")
+	}
+	if _, ok := l2.Lookup("s", "k"); ok {
+		t.Fatalf("an unwritten key must miss")
+	}
+	l2.Forget("s")
+}
+
+func TestDeliveryLedgerSessionIDPathSafety(t *testing.T) {
+	dir := t.TempDir()
+	l := NewDeliveryLedger(dir)
+	// The session id becomes a file name: path-unsafe ids are
+	// rejected (the Transport id guard's posture — traversal never
+	// reaches the filesystem).
+	for _, bad := range []string{"", "../escape", "a/b", `a\b`} {
+		if err := l.Record(bad, "k", "t", time.Now()); err == nil {
+			t.Fatalf("path-unsafe session id %q must be refused", bad)
+		}
+		if _, ok := l.Lookup(bad, "k"); ok {
+			t.Fatalf("path-unsafe session id %q must never hit", bad)
 		}
 	}
-	b.WriteByte('"')
-	return b.String()
+	// Charset-legal ids round-trip (dots are excluded by the
+	// platform surface — path-safe on every transport).
+	if err := l.Record("safe-id_1", "k", "t", time.Now()); err != nil {
+		t.Fatalf("safe id: %v", err)
+	}
+	if _, ok := l.Lookup("safe-id_1", "k"); !ok {
+		t.Fatalf("safe id must hit")
+	}
 }

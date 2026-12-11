@@ -166,7 +166,8 @@ func TestPiRedeliveryAfterAnsweredTurnNoOps(t *testing.T) {
 		"# wedged: no events — the #2257 lost-ack window\n")
 
 	// 1. THE SEND: one Deliver, attempt 1. The prompt lands and pi
-	// persists the user entry (with the keyed marker line).
+	// persists the user entry (the delivery's bare text — #2273: no
+	// keyed marker line, the body is never mutated).
 	code, state := piAuthDeliver(t, base, pw, sid, entry, 1)
 	require.Equal(t, 200, code)
 	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
@@ -220,8 +221,8 @@ func TestPiRedeliveryAfterAnsweredTurnNoOps(t *testing.T) {
 		"#2257: the transcript must gain ZERO new user records from the retry (exactly one — the send's own)")
 
 	// 7. At-least-once delivery holds: the re-driven row resolves
-	// ADMITTED — on the ORIGINAL entry's durable id (the keyed
-	// marker's correlation), not a sibling's.
+	// ADMITTED — on the ORIGINAL entry's durable id (the entry-keyed
+	// window scan's correlation), not a sibling's.
 	require.Eventually(t, func() bool {
 		_, st := piAuthLedgerStatus(t, base, pw, entry, 2)
 		return st == "LEDGER_STATE_ADMITTED" || st == "LEDGER_STATE_PROMOTED" || st == "LEDGER_STATE_TURN_ENDED"
@@ -229,7 +230,7 @@ func TestPiRedeliveryAfterAnsweredTurnNoOps(t *testing.T) {
 
 	// 8. Exactly ONE dedup-drop logged — the retry's resolution, once,
 	// carrying the stable key and the ORIGINAL entry's durable id (the
-	// keyed marker's correlation, never a sibling's).
+	// entry-keyed window scan's correlation, never a sibling's).
 	drops := logs.FilterMessage("sessionstate: pi admit dedup — redelivery dropped (already delivered-and-answered)").All()
 	require.Len(t, drops, 1,
 		"#2257: the redelivery must be dropped and logged exactly once (got %d)", len(drops))
