@@ -349,12 +349,17 @@ func transcriptOf(t *testing.T, dir, sid string) string {
 // the race (the archived-set pass + the never-prompted grace), the
 // active set survives, and every stream stays open.
 func TestReconnectStormDoesNotReattachArchivedAndNeverPrompted(t *testing.T) {
-	// The sweep arms with the tiny TTLs (grace 300ms, idle 800ms): the
+	// The sweep arms with the tiny TTLs (grace 300ms, idle 3s): the
 	// storm's never-prompted fleet drains within the grace while the
 	// active transcripts (re-prompted mid-storm) stay inside the idle
 	// TTL — the same relationship the 15m/5m production defaults hold.
+	// The idle margin must absorb the archived-set pass's BLOCKING
+	// releases (the graceful ladder, two teardowns) PLUS the 450ms
+	// drain window between the prompts and the reap — under -race the
+	// teardowns alone can exceed the old 800ms margin (the pre-fix
+	// head's 5/5-red -race family, folded with the #2284 review round).
 	f := newFleetReleaseFixture(t, reapConfig{
-		idleTTL:          800 * time.Millisecond,
+		idleTTL:          3 * time.Second,
 		neverPromptedTTL: 300 * time.Millisecond,
 		childCap:         16,
 	})
@@ -438,13 +443,29 @@ func TestArchivedReleaseLoop_TicksAndReleases(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	go runArchivedReleaseLoop(ctx, zap.NewNop())
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		runArchivedReleaseLoop(ctx, zap.NewNop())
+	}()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for f.policy.childCount() != 0 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	require.Equal(t, 0, f.policy.childCount(), "the loop's tick releases the archived child without any external driver")
+
+	// Join the loop before the test ends: an unjoined goroutine can sit
+	// inside releaseArchivedSetOnce (reading the package hook) past
+	// this test's lifetime, racing the NEXT test's
+	// setArchivedReleaseHook write — the -race cross-test finding on
+	// the round-1 head, folded with the #2284 reap mid-pass fix.
+	cancel()
+	select {
+	case <-loopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the release loop did not exit on ctx end")
+	}
 }
 
 // TestArchivedReleaseHookNil_Inert — no hook installed (the opencode

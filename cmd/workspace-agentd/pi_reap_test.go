@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,11 +41,11 @@ type reapFixture struct {
 	dir    string
 }
 
-func newReapFixture(t *testing.T, reap reapConfig) *reapFixture {
+func newReapFixture(t *testing.T, reap reapConfig, extraEnv ...string) *reapFixture {
 	t.Helper()
 	withTestLogger(t)
 	fixture := t.TempDir()
-	cfg := piFakeBaseConfig(t, fixture)
+	cfg := piFakeBaseConfig(t, fixture, extraEnv...)
 	cfg.SessionDir = filepath.Join(fixture, "persist")
 	agg := newPiStateAggregator()
 	policy := newProcessPerSessionPolicy(cfg, zap.NewNop(), agg)
@@ -182,6 +183,63 @@ func TestIdleReap_FreshCommandGuard(t *testing.T) {
 	time.Sleep(2200 * time.Millisecond)
 	require.Equal(t, 1, f.policy.ReapIdle(time.Now()), "past the full idle TTL the commanded-but-idle child releases")
 	require.Equal(t, 0, f.policy.childCount())
+}
+
+// TestIdleReap_MidPassCommandNotReaped — the #2284 review's mid-pass
+// race pin: the sweep's releases are BLOCKING, so a candidate
+// commanded DURING the pass — after the snapshot, before its own
+// release decision — must still be held. The fixture: the FIRST
+// candidate's release blocks (its fake child lingers on stdin EOF,
+// PI_FAKE_EOF_DELAY_MS), and while the sweep is parked in that
+// release the LATER candidate is commanded through its handle; the
+// fresh per-candidate guard re-read holds the later child. Born red
+// against the snapshot-only guards: the pass-start lastCommandAt was
+// zero, so the pre-fix sweep reaped the just-commanded child.
+func TestIdleReap_MidPassCommandNotReaped(t *testing.T) {
+	// The slow-to-exit child: on stdin EOF the fake lingers eofDelay
+	// before its clean exit, so the first candidate's release BLOCKS
+	// the pass inside the ladder's grace window.
+	const eofDelayMS = 1500
+	f := newReapFixture(t, reapConfig{
+		idleTTL:          2 * time.Second,
+		neverPromptedTTL: 50 * time.Millisecond,
+	}, "PI_FAKE_EOF_DELAY_MS="+strconv.Itoa(eofDelayMS))
+
+	// Sorted drain order (the sweep's deterministic sequence): the
+	// blocking candidate evaluates FIRST, the later candidate second.
+	const blocker = "reap_mid_first"
+	const survivor = "reap_mid_second"
+	attachWait(t, f.policy, blocker)
+	h := attachWait(t, f.policy, survivor)
+	time.Sleep(100 * time.Millisecond) // past the never-prompted grace: both are reap targets
+	require.Equal(t, 2, f.policy.childCount(), "fixture sanity: two reap-target candidates at pass start")
+
+	// The pass runs in the background; it parks in blocker's release
+	// (Release deletes the map entry, then blocks in the ladder).
+	passDone := make(chan int, 1)
+	go func() { passDone <- f.policy.ReapIdle(time.Now()) }()
+
+	// Mid-pass signal: blocker is gone from the map while its blocking
+	// stop still holds the pass (survivor not yet evaluated).
+	require.Eventually(t, func() bool { return f.policy.childCount() == 1 },
+		5*time.Second, 2*time.Millisecond, "the pass is parked in the first candidate's blocking release")
+
+	// THE RACE: command the later candidate through its handle while
+	// the pass is parked — after the snapshot, before its decision.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := h.Call(ctx, map[string]any{"type": "get_state"})
+	require.NoError(t, err, "the mid-pass command reaches the still-attached child")
+
+	// The pass drains blocker's ladder and reaches survivor's release
+	// decision: the fresh guard re-read sees the mid-pass command and
+	// holds the child (pre-fix: the zero snapshot stamp reaps it).
+	require.Equal(t, 1, <-passDone, "only the blocking first candidate released")
+	require.Equal(t, 1, f.policy.childCount(), "the mid-pass-commanded candidate survives the pass (the fresh guard re-read)")
+	// The survivor is not merely counted — it is still live through
+	// its handle (the #1627 attach-on-demand contract, untouched).
+	_, err = h.Call(ctx, map[string]any{"type": "get_state"})
+	require.NoError(t, err, "the survivor remains live through its handle")
 }
 
 // TestIdleReap_UnarmedZeroConfigKeepsSemantics — the direct-construction

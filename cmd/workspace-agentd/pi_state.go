@@ -348,6 +348,18 @@ func (a *piStateAggregator) busySessions() map[string]bool {
 	return busy
 }
 
+// busySession reports ONE session's mid-turn truth (pi_reap.go's
+// per-candidate pre-release re-read: the busySessions map is a
+// pass-start snapshot that ages across a large fleet's blocking
+// releases — the release decision re-reads the single cell
+// instead, under the policy lock).
+func (a *piStateAggregator) busySession(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.sessions[sessionID]
+	return ok && s.busy
+}
+
 // liveChildren counts the sessions with a live child attached (the
 // fleet size — SetLive's truth, the process count the incident
 // measured; distinct from the aggregator's session-row count, which

@@ -40,6 +40,19 @@ package main
 //     measured from its attach time against the (shorter) grace
 //     window.
 //
+// THE MID-PASS GUARD: every guard above is checked TWICE per
+// candidate — once at pass start (the snapshot: cheap pre-filters,
+// no lock held across the transcript stat) and once more IMMEDIATELY
+// before the release decision (reapSpokenFor: fresh lastCommandTime
+// + busy + entry identity, read under the policy lock). The second
+// read exists because the releases are BLOCKING: the graceful ladder
+// can hold ~15s per child, so a fleet-sized pass (the 155-child
+// storm drain) spans minutes between the first candidate's snapshot
+// and the last candidate's decision — a prompt or a turn start that
+// lands mid-pass for a not-yet-evaluated candidate is invisible to
+// pass-start truth. The re-read shrinks that race window from
+// pass-duration to µs.
+//
 // Release is the policy's existing leg: the rpc.md graceful ladder
 // (stdin EOF first — an in-flight turn completes — then bounded grace,
 // SIGTERM, SIGKILL), the transcript survives untouched, and
@@ -52,6 +65,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -157,9 +171,17 @@ func piIntKnob(v string) (int, bool) {
 }
 
 // reapCandidate is one child the sweep evaluated this pass (a stable
-// copy: the pass never holds the policy mutex across I/O).
+// copy: the pass never holds the policy mutex across I/O — the
+// pass-start fields below are PRE-FILTERS, and every release
+// decision re-reads the guard truth against the same child entry
+// immediately before releasing, reapSpokenFor).
 type reapCandidate struct {
-	id            string
+	id string
+	// child is the snapshotted map entry: the pre-release re-read
+	// verifies the map still holds THIS object — a mid-pass
+	// release+attach replaced the entry, the snapshot's clocks
+	// describe the OLD child, and the new entry gets its own pass.
+	child         *supervisedPiChild
 	attachedAt    time.Time
 	lastCommandAt time.Time
 }
@@ -178,6 +200,7 @@ func (p *processPerSessionPolicy) ReapIdle(now time.Time) int {
 	for id, s := range p.children {
 		cands = append(cands, reapCandidate{
 			id:            id,
+			child:         s,
 			attachedAt:    s.attachTime(),
 			lastCommandAt: s.lastCommandTime(),
 		})
@@ -186,6 +209,13 @@ func (p *processPerSessionPolicy) ReapIdle(now time.Time) int {
 	if len(cands) == 0 {
 		return 0
 	}
+	// Deterministic drain order (map iteration is random): the sweep's
+	// sequence is stable pass to pass — the storm drain's release log
+	// stays diffable, and the mid-pass pin rides a known first
+	// candidate (piScanSessionDir's sorted-ids discipline).
+	slices.SortFunc(cands, func(a, b reapCandidate) int {
+		return strings.Compare(a.id, b.id)
+	})
 	busy := p.agg.busySessions()
 	released := 0
 	for _, c := range cands {
@@ -205,6 +235,12 @@ func (p *processPerSessionPolicy) ReapIdle(now time.Time) int {
 				if now.Sub(info.ModTime()) <= p.reap.idleTTL {
 					continue // the transcript was written recently: turn activity
 				}
+				// The pre-release re-read: the busy/command evidence above
+				// is pass-start truth, and the pass's own releases have had
+				// time to stale it (reapSpokenFor — the mid-pass guard).
+				if p.reapSpokenFor(c, now) {
+					continue
+				}
 				// Stale transcript AND not busy AND not commanded: idle.
 				p.Release(c.id)
 				released++
@@ -221,6 +257,10 @@ func (p *processPerSessionPolicy) ReapIdle(now time.Time) int {
 		if now.Sub(c.attachedAt) < p.reap.neverPromptedTTL {
 			continue
 		}
+		// The pre-release re-read (same as the stale-transcript arm).
+		if p.reapSpokenFor(c, now) {
+			continue
+		}
 		p.Release(c.id)
 		released++
 		p.log.Info("pi idle-child reap: released never-prompted child (no transcript; re-attach on demand)",
@@ -229,6 +269,63 @@ func (p *processPerSessionPolicy) ReapIdle(now time.Time) int {
 			zap.Time("attached_at", c.attachedAt))
 	}
 	return released
+}
+
+// reapSpokenFor is the pre-release guard re-read — the mid-pass race
+// the #2284 review pinned: the candidate snapshot and the busy map
+// are PASS-START truth, but the sweep's releases are BLOCKING (the
+// graceful ladder: stdin EOF → the 10s grace → SIGTERM → SIGKILL —
+// ~15s per child; a 155-child storm drain is minutes of wall clock
+// between the first candidate's snapshot and the last candidate's
+// release decision). A prompt or a turn start that lands mid-pass
+// for a not-yet-evaluated candidate is invisible to both snapshot
+// guards, so every guard is re-read IMMEDIATELY before the release
+// decision, under the policy lock, against the same child entry:
+//
+//   - identity — the map still holds the snapshotted child: a
+//     mid-pass release+attach replaced the entry, and the snapshot's
+//     clocks describe the OLD child (the new entry gets its own
+//     pass); a mid-pass release removed it — someone else already
+//     shrunk the fleet, and Release is not re-driven on stale
+//     evidence;
+//   - busy — the aggregator's settle-contract truth, one cell read
+//     under the policy lock (a turn that started mid-pass is never
+//     reaped);
+//   - lastCommand — fresh lastCommandTime(): a command through the
+//     handle mid-pass stamps the child spoken-for before its first
+//     transcript write (the prompt-race guard, re-read — a stamp
+//     NEWER than the pass's now reads as a negative age, still
+//     spoken-for).
+//
+// The re-read shrinks the race window from pass-duration to the µs
+// between this check and Release's own lock acquisition. Returns
+// true when the child is spoken-for — skip this pass; the next pass
+// re-evaluates from fresh evidence.
+func (p *processPerSessionPolicy) reapSpokenFor(c reapCandidate, now time.Time) bool {
+	p.mu.Lock()
+	s, attached := p.children[c.id]
+	same := attached && s == c.child
+	var lastCommand time.Time
+	if same {
+		lastCommand = s.lastCommandTime()
+	}
+	// busySession takes the aggregator's leaf mutex under the policy
+	// lock — one-way ordering (nothing on the aggregator's paths takes
+	// the policy's), the p.mu → s.mu order Attach already holds.
+	busy := p.agg.busySession(c.id)
+	p.mu.Unlock()
+	if !same {
+		p.log.Debug("pi idle-child reap: candidate left the map mid-pass (snapshot stale; next pass re-evaluates)",
+			zap.String("session", c.id))
+		return true
+	}
+	if busy || (!lastCommand.IsZero() && now.Sub(lastCommand) < p.reap.idleTTL) {
+		p.log.Debug("pi idle-child reap: candidate spoken-for mid-pass (fresh guard re-read held it)",
+			zap.String("session", c.id),
+			zap.Bool("busy", busy))
+		return true
+	}
+	return false
 }
 
 // ReapIdle on the single-process policy is a no-op: the singleton is
