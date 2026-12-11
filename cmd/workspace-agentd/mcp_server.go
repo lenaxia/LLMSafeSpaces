@@ -397,6 +397,37 @@ func boardManagerTools() []mcpTool {
 			Description: "Validate one board payload FILE locally before submitting it — zero wire calls, purely advisory: the platform stays the authority, and for import_plan the existing dryRun checks GRAPH semantics (cycles, caps) while this checks the file's SHAPE. The canonical workflow for board_create_story/board_create_epic/board_update_story/board_update_epic/board_import_plan/board_set_config: write the JSON payload with the write tool under /exchange, DIRECTLY — the payload exchange dir (the only tree both you and the platform can write; relative paths resolve against it; NO subdirectories: nested files cannot auto-delete and are refused) → board_validate_file → submit the tool call with bodyFile/patchFile/planFile/configFile (a payload file under /exchange auto-deletes on success). Checks, in order: file discipline (regular file, 256 KiB cap, UTF-8); strict JSON (single document, duplicate keys refused, object top level); placement (file params and routing/control keys do not belong INSIDE the file); the op's compiled schema (admitted fields derived from the platform request DTOs — unknown fields, required fields, types, shapes, caps, with JSON instance paths like tasks[2].acceptanceCriteria[0].text); #1849 atomic-create (non-empty description AND >=1 criterion); the placeholder-class token scan on titles/descriptions/criteria; plan-key uniqueness; exactly-one-of epic|epicId for import_plan. Findings carry {path, rule, severity error|warning, problem, fix, expected, actual}; warnings never block (e.g. acceptanceCriteria in an update patch REPLACES the full criteria set). The SAME findings refuse the CRUD call at submit time if you skip this step. This tool never deletes the file.",
 			InputSchema: json.RawMessage(`{"properties":{"op":{"description":"The payload kind the file will be submitted as","enum":["create_task","create_epic","update_task_patch","update_epic_patch","import_plan","set_config"],"type":"string"},"file":{"description":"Workspace file path holding the JSON payload (relative paths resolve against /exchange — the payload exchange dir; write payload files DIRECTLY there, NO subdirectories)","type":"string"}},"required":["op","file"],"type":"object"}`),
 		},
+		{
+			// Design 0076 §9: the board-entity watch edge — ONE verb pair,
+			// entity-typed (not three per-entity tools; the design's
+			// ruling: the grammar, registry, lifecycle, and delivery are
+			// shared across the three kinds).
+			Name:        "subscribe_board",
+			Annotations: annot(false, false, true),
+			Description: "Watch a board ENTITY — a story, epic, or project — and be woken when it moves: the push primitive polling board_list / board_health cannot replace. When the entity's stage or status transitions, a short advisory wake lands in YOUR thread as your next turn, so a manager that delegated a story learns the worker moved it without polling, and an orchestrator waiting on an epic's drain hears the flip. The entity is addressed by entity + entityId (its short id phrase — tsk-amber-falcon-glides / epc-… / prj-… — or UUID; a near-miss id refuses with a did-you-mean, never a guess). entity accepts \"story\" (canonical, the board_*_story family's term), \"task\" (the wire spelling — same kind), \"epic\", \"project\", case-insensitive; anything else is a loud refusal. events optionally narrows what wakes you — the per-kind closed vocabulary: story {stage_changed, done, failed} (done/failed are refinements: a terminal transition wakes edges listing either), epic {paused, resumed, archived, unarchived, drained, completed}, project {paused, resumed, archived, unarchived}; default = all. YOU are the subscriber — the platform injects your session identity; you never supply it. Re-subscribing is idempotent and updates the event set. Refused loudly, never guessed: an unknown entity (with a did-you-mean), a TERMINAL entity (story done/failed, epic completed, project archived — nothing left to watch), a subtask-session caller (subtasks return synchronously to their parent and never take wake-up turns — use the task tool for work whose result you need), an event outside the vocabulary, more than 32 subscribers on one entity, or a missing caller identity (degraded pod). Semantics stated plainly: the wake is ADVISORY and at-least-once — duplicates are possible after a restart, and every wake carries its stable event id (a repeat of the id is a redelivery — ignore it); a lost wake-up is the failure that matters, so verify critical outcomes via board_list / board_read; the wake lands queued if you are mid-turn (the queue-wait is the wake); no reply is required unless you want to act. Your own writes never wake you (actor self-suppression), and a terminal transition wakes you once then drops the edge automatically. Manage the set with unsubscribe_board and list_subscriptions (its board section).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"entity":   map[string]any{"type": "string", "enum": []string{"story", "task", "epic", "project"}, "description": "The entity kind to watch — story and task are the same kind (story is canonical, task is the wire spelling), case-insensitive"},
+					"entityId": map[string]any{"type": "string", "description": "The entity to watch — its short id phrase (tsk-…/epc-…/prj-…) or UUID; a near-miss refuses with a did-you-mean"},
+					"events":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional: which events wake you (per-kind closed vocabulary — story: stage_changed|done|failed; epic: paused|resumed|archived|unarchived|drained|completed; project: paused|resumed|archived|unarchived). Default: all. Anything else is a loud refusal"},
+				},
+				"required": []string{"entity", "entityId"},
+			},
+		},
+		{
+			Name:        "unsubscribe_board",
+			Annotations: annot(false, false, true),
+			Description: "Stop watching a board entity (the reverse of subscribe_board): removes YOUR watch edge on it — no further movement wakes land in your thread. Takes the same entity + entityId address form subscribe_board takes. Idempotent by design: an edge that does not exist returns {\"status\":\"not_subscribed\"}, never an error — unsubscribing twice, or from an entity you never watched (or one that already terminalized and auto-dropped your edge), is a clean no-op. You are identified by the platform-injected session identity; you can only remove your own edge.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"entity":   map[string]any{"type": "string", "enum": []string{"story", "task", "epic", "project"}, "description": "The entity kind — same address form subscribe_board takes (story and task are the same kind), case-insensitive"},
+					"entityId": map[string]any{"type": "string", "description": "The entity to stop watching — same address forms subscribe_board accepts"},
+				},
+				"required": []string{"entity", "entityId"},
+			},
+		},
 	}
 }
 
@@ -629,7 +660,7 @@ func mcpToolCatalog() []mcpTool {
 		{
 			Name:        "list_subscriptions",
 			Annotations: annot(true, false, false),
-			Description: "List subscription (watch) edges — the only introspection path for the subscription registry. With no arguments: YOUR outbound watches (the sessions whose turn-completions will wake you, with their event sets). With sessionId: that session's outbound watches instead. Each row names the watched session by its 3-word phrase. Pair with subscribe_session / unsubscribe_session to manage the set.",
+			Description: "List subscription (watch) edges — the only introspection path for the subscription registry, BOTH families. With no arguments: YOUR outbound watches — the response's subscriptions section carries the session watches (the sessions whose turn-completions will wake you, with their event sets, each named by its 3-word phrase) and the board section carries the entity watches armed with subscribe_board (each row: the entity kind, its short id, the event set, the creation time — the stories/epics/projects whose movement will wake you). With sessionId: that session's merged view instead. Pair with subscribe_session / unsubscribe_session and subscribe_board / unsubscribe_board to manage the set.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1123,6 +1154,17 @@ func mcpHandler(password string) http.HandlerFunc {
 				writeMCPResult(w, req.ID, res)
 				return
 			}
+			// #2258: the harness-neutral caller-identity seam — derive the
+			// calling session from the connection (X-LLS-Caller-Session)
+			// and stamp it into the args exactly where the opencode origin
+			// plugin's lsp_injected_session lands: AFTER argument-shape
+			// validation (strict mode), BEFORE dispatch — the board advance
+			// ledger's choke-point stamp and every identity consumer
+			// (send_message's origin, subscribe_session's caller, the board
+			// tools' audit attribution) see it exactly as they see the
+			// plugin's. No header on the wire (the opencode leg) leaves the
+			// args byte-identical to today.
+			injectCallerSession(r.Context(), password, r.Header.Get(mcpCallerSessionHeader), params.Name, toolArgs)
 			result, err := callMCPTool(r.Context(), password, toolName, toolArgs)
 			if err != nil {
 				res := map[string]any{
@@ -1391,7 +1433,14 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		"board_import_plan",
 		"board_record_verdict",        // #1947: the spawned reviewer persona's verdict channel
 		"board_record_wrapup_verdict", // the wrap-up reviewer persona's close (engine-owned schema, token-guarded)
-		"board_ack_epic_wrapup":       // the wrap-up recursion cap's human ack (manager verb)
+		"board_ack_epic_wrapup",       // the wrap-up recursion cap's human ack (manager verb)
+		// Design 0076 §9: the board-entity watch edge's verb pair — the
+		// same automation seam (pod SA token, the manager dispatch
+		// family's wire discipline), with the subscription-specific
+		// identity posture resolved INSIDE mcpAutomation before the
+		// seam leg (injected-only, #1849 — the durable-edge rule).
+		"subscribe_board",
+		"unsubscribe_board":
 		// #1701: the board worker tools ride the same automation seam
 		// (pod SA token, verbatim passthrough, platform-validated).
 		// #1747: the manager set joins them — open to any in-workspace

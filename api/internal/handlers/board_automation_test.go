@@ -151,6 +151,18 @@ func newBoardAutomationRouter(t *testing.T, svc *fakeBoardService) *gin.Engine {
 // newBoardAutomationRouterWithManager mounts the FULL seam (worker +
 // manager routes) with independent fakes for the two projections.
 func newBoardAutomationRouterWithManager(t *testing.T, svc *fakeBoardService, mgr *fakeBoardManager) *gin.Engine {
+	// Design 0076 §9: the subscription twins ride the default registry
+	// fake (resolves tsk-cccc3333 + the session prober passes phrases
+	// through); the subscription pins drive their own configured fake
+	// through newBoardAutomationRouterWithSubs.
+	return newBoardAutomationRouterWithSubs(t, svc, mgr, defaultBoardSubsFixture(), defaultSubscriberProber())
+}
+
+// newBoardAutomationRouterWithSubs is the automation seam fixture with
+// the design 0076 §9 subscription twins wired to a CONFIGURED registry
+// fake (the REST subscription pins' twin arm — same guards, same
+// rendering, the pod perimeter instead of the owner perimeter).
+func newBoardAutomationRouterWithSubs(t *testing.T, svc *fakeBoardService, mgr *fakeBoardManager, subs boardSubscriptions, prober subscriberProber) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	h := &PodAutomationHandler{
@@ -160,6 +172,8 @@ func newBoardAutomationRouterWithManager(t *testing.T, svc *fakeBoardService, mg
 		board:             svc,
 		boardEngine:       board.EngineConfig{ThrottleBackoff: 5 * time.Minute},
 		boardMgr:          mgr,
+		boardSubs:         subs,
+		boardSubProber:    prober,
 	}
 	r := gin.New()
 	b := r.Group("/internal/v1/automation/board")
@@ -203,6 +217,13 @@ func newBoardAutomationRouterWithManager(t *testing.T, svc *fakeBoardService, mg
 	b.POST("/tasks/:id/dependencies", h.BoardAddDependency)
 	b.DELETE("/tasks/:id/dependencies/:dependsOnId", h.BoardRemoveDependency)
 	b.POST("/resource-pressure", h.BoardResourcePressure)
+	// Design 0076 §9: the board-subscription automation twins — the
+	// pod-identity routes the agentd MCP tools speak (registered under
+	// HasBoard beside the manager set in router.go).
+	b.POST("/subscriptions", h.BoardSubscribe)
+	b.GET("/subscriptions", h.BoardListSubscriptions)
+	b.DELETE("/subscriptions", h.BoardUnsubscribeByEntity)
+	b.DELETE("/subscriptions/:subId", h.BoardUnsubscribeByID)
 	return r
 }
 

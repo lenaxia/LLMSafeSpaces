@@ -1301,6 +1301,52 @@ func (c *Client) BoardManagerHealth(ctx context.Context, saToken, workspaceID, s
 		"/internal/v1/automation/board/health?"+q.Encode(), saToken, nil)
 }
 
+// BoardSubscribe is subscribe_board (design 0076 §9): arm one
+// board-entity watch edge. The caller's RESOLVED session id is the
+// subscriber — stamped onto the wire body (boardManagerPost's
+// resolver discipline); {entity (wire kind), entityId, events?} ride
+// verbatim; the platform's §4 guards own admission (entity exists,
+// not terminal, closed vocabulary, cap 32, idempotent upsert).
+func (c *Client) BoardSubscribe(ctx context.Context, saToken, workspaceID, sessionID string, body json.RawMessage) (*AutomationResponse, error) {
+	return c.boardManagerPost(ctx, saToken, workspaceID, sessionID,
+		"/internal/v1/automation/board/subscriptions", body)
+}
+
+// BoardUnsubscribe is unsubscribe_board's wire leg (design 0076 §9):
+// the entity-addressed DELETE — the wire kind + entity ref + the
+// resolved subscriber ride the QUERY (the BoardRemoveDependency
+// shape, one wire call); idempotent (the platform's absent-edge arm
+// answers {"status":"not_subscribed"}).
+func (c *Client) BoardUnsubscribe(ctx context.Context, saToken, workspaceID, sessionID, entity, entityID string) (*AutomationResponse, error) {
+	if err := validateBoardRef(entityID); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Set("workspaceID", workspaceID)
+	if sessionID != "" {
+		q.Set("sessionId", sessionID)
+	}
+	q.Set("entity", entity)
+	q.Set("entityId", entityID)
+	return c.automationCall(ctx, http.MethodDelete,
+		"/internal/v1/automation/board/subscriptions?"+q.Encode(), saToken, nil)
+}
+
+// BoardListSubscriptions is the extended list_subscriptions' board
+// consult (design 0076 §9): the caller's resolved session id rides
+// the query (the BoardManagerListTasks wire shape) — one bounded
+// consult, the agentd merges its local session registry with the
+// response's board edges.
+func (c *Client) BoardListSubscriptions(ctx context.Context, saToken, workspaceID, sessionID string) (*AutomationResponse, error) {
+	q := url.Values{}
+	q.Set("workspaceID", workspaceID)
+	if sessionID != "" {
+		q.Set("sessionId", sessionID)
+	}
+	return c.automationCall(ctx, http.MethodGet,
+		"/internal/v1/automation/board/subscriptions?"+q.Encode(), saToken, nil)
+}
+
 // BoardGetConfig is board_get_config: the source-annotated config
 // view at either tier — no projectId (the user tier's board-wide
 // defaults) or one project's merged view. A READ, open to any

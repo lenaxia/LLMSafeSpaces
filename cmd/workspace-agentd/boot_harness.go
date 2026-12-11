@@ -666,6 +666,18 @@ func configLandedReport(writer agent.AgentConfigWriter, harness string) *agentd.
 // (#847: an enabled-but-unauthenticated entry would 401 every
 // JSON-RPC call — a missing credential stamps a DISABLED opencode
 // entry and NO pi entry, never an enabled one).
+//
+// #2258: the pi entry carries the connection-scoped caller-identity
+// header — "${LLMSAFESPACES_CALLER_SESSION}" — which pi expands from
+// the spawning child's env (the supervisor seeds each per-session
+// child with its session id, piChildCmd) onto EVERY JSON-RPC request
+// of that child's MCP connection; agentd's dispatch choke point
+// (mcp_server.go's tools/call arm) derives the calling session from
+// it and stamps lsp_injected_session into the tool args — the same
+// seam the opencode origin plugin feeds, with no plugin on the pi
+// leg. The opencode entry (injectPlatformAgentConfig) deliberately
+// carries NO such header: its identity path stays the plugin's,
+// byte-identical.
 func platformAgentMCPServerEntry(password string) (agent.MCPServerEntry, bool) {
 	entry := agent.MCPServerEntry{
 		Name:      platformMCPServerName,
@@ -676,7 +688,8 @@ func platformAgentMCPServerEntry(password string) (agent.MCPServerEntry, bool) {
 		return entry, false
 	}
 	entry.Headers = map[string]string{
-		"Authorization": "Basic " + basicAuth(password),
+		"Authorization":        "Basic " + basicAuth(password),
+		mcpCallerSessionHeader: "${" + piCallerSessionEnv + "}",
 	}
 	return entry, true
 }

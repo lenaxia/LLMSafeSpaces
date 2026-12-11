@@ -52,6 +52,14 @@ var guardConstValues = map[string]string{
 	"GuardClaimLive":        board.GuardClaimLive,    // S5: a live healthy claim refuses deposition
 	"GuardTextRejected":     board.GuardTextRejected, // #1837 P1b corruption class
 	"GuardWaitDeclared":     board.GuardWaitDeclared, // claim-wait lifecycle: ONE active event-wait per story
+	// Design 0076 §4: the subscription registry's admission guards —
+	// the surfaced arms render them through the same
+	// renderBoardError path (REST + the seam twins), so the frontend
+	// learns them with every other board guard code.
+	"GuardEntityTerminal":    board.GuardEntityTerminal,    // terminal entity: nothing left to watch
+	"GuardSubscriptionCap":   board.GuardSubscriptionCap,   // > 32 subscribers on one entity
+	"GuardSubscriptionKind":  board.GuardSubscriptionKind,  // unknown entity kind
+	"GuardSubscriberSubtask": board.GuardSubscriberSubtask, // subtask sessions never take wake-up turns (0071 §7)
 }
 
 // codeExpr matches the Code field of a GuardError{...} or

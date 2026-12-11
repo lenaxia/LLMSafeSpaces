@@ -1422,6 +1422,17 @@ func registerInternalAutomationRoutes(router *gin.Engine, cfg RouterConfig) {
 		// Registered beside the board service: the store is installed by
 		// the same wiring.
 		b.POST("/presence", h.BoardPresencePublish)
+		// Design 0076 §9: the board-subscription automation twins — the
+		// pod-identity routes the agentd MCP tools speak (SA token + the
+		// sessionId query param, the BoardManagerListTasks wire shape):
+		// POST/GET on the collection, the entity-addressed DELETE (the
+		// MCP unsubscribe_board leg's one wire call — entity + entityId
+		// ride the query, the BoardRemoveDependency shape) and the
+		// row-id twin of the user surface's DELETE.
+		b.POST("/subscriptions", h.BoardSubscribe)
+		b.GET("/subscriptions", h.BoardListSubscriptions)
+		b.DELETE("/subscriptions", h.BoardUnsubscribeByEntity)
+		b.DELETE("/subscriptions/:subId", h.BoardUnsubscribeByID)
 	}
 }
 
@@ -2446,6 +2457,14 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		// the acting user's boards) — the /me surface, no admin gate.
 		bb.GET("/config", b.GetUserBoardConfig)
 		bb.PUT("/config", b.SetUserBoardConfig)
+		// Design 0076 §9: the board-entity subscription surface —
+		// entity-agnostic routes on the board-wide family (POST arms an
+		// edge for a named session, GET lists the caller's edges — the
+		// user-level view by default, that session's with ?sessionId —
+		// DELETE removes by row id, idempotently).
+		bb.POST("/subscriptions", b.BoardSubscribe)
+		bb.GET("/subscriptions", b.BoardListSubscriptions)
+		bb.DELETE("/subscriptions/:subId", b.BoardUnsubscribe)
 
 		e := router.Group("/api/v1/me/epics")
 		e.Use(services.GetAuth().AuthMiddleware())

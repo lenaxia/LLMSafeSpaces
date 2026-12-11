@@ -113,6 +113,12 @@ type boardManager interface {
 // BoardHandler renders the owner's board over REST (user-level, R7).
 type BoardHandler struct {
 	board boardManager
+	// boardSubs is design 0076 §9's subscription registry seam + the
+	// subscriber identity consult (installed via SetBoardSubscriptions;
+	// nil = the routes register but answer 503 unwired — construction
+	// and route registration move together in app.go).
+	boardSubs      boardSubscriptions
+	boardSubProber subscriberProber
 }
 
 // NewBoardHandler constructs the REST projection adapter. The seam is

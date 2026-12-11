@@ -655,9 +655,22 @@ func (f *fakeBoardManager) RemoveDependency(_ context.Context, actor board.Actor
 // does: the /api/v1/me group with a userID-stamping AuthMiddleware
 // stand-in (the context key contract the real middleware sets).
 func newBoardRESTRouter(t *testing.T, svc *fakeBoardManager) *gin.Engine {
+	// Design 0076 §9: the subscription routes ride the default registry
+	// fake (the parity matrix's allow arm resolves tsk-cccc3333; the
+	// dedicated subscription pins drive their own configured fake
+	// through newBoardRESTRouterWithSubs).
+	return newBoardRESTRouterWithSubs(t, svc, defaultBoardSubsFixture(), defaultSubscriberProber())
+}
+
+// newBoardRESTRouterWithSubs is the REST projection fixture with the
+// design 0076 §9 subscription routes wired to a CONFIGURED registry
+// fake (board_subscriptions_rest_test.go's pins).
+func newBoardRESTRouterWithSubs(t *testing.T, svc *fakeBoardManager, subs boardSubscriptions, prober subscriberProber) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	h := NewBoardHandler(svc)
+	h.boardSubs = subs
+	h.boardSubProber = prober
 	r := gin.New()
 	g := r.Group("/api/v1/me")
 	g.Use(func(c *gin.Context) {
@@ -689,6 +702,12 @@ func newBoardRESTRouter(t *testing.T, svc *fakeBoardManager) *gin.Engine {
 	// pins, not middleware pins).
 	bb.GET("/config", h.GetUserBoardConfig)
 	bb.PUT("/config", h.SetUserBoardConfig)
+	// Design 0076 §9: the board-entity subscription surface (the
+	// board-wide family — mounted in router.go under the same /me/board
+	// group; the registry fake replaces the store).
+	bb.POST("/subscriptions", h.BoardSubscribe)
+	bb.GET("/subscriptions", h.BoardListSubscriptions)
+	bb.DELETE("/subscriptions/:subId", h.BoardUnsubscribe)
 	e := g.Group("/epics")
 	e.GET("/:id", h.GetEpic)
 	e.PATCH("/:id", h.UpdateEpic)

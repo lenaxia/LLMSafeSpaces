@@ -22,4 +22,12 @@ const (
 type SendOpts struct {
 	Model     *ModelRef `json:"model,omitempty"`
 	Admission Admission `json:"admission,omitempty"`
+	// DedupKey is the send's CLIENT DEDUP KEY (#2257's remediation,
+	// design 0076 §7.1): a stable message id checked at the
+	// enqueue/agentd admission boundary — a retry that lands after a
+	// successful turn no-ops (returns 200, enqueues nothing), never
+	// creates a sibling. Optional and additive: callers that omit it
+	// keep today's semantics byte-identically (the general
+	// user-message path is #2257's own story; board wakes ride this).
+	DedupKey string `json:"dedupKey,omitempty"`
 }

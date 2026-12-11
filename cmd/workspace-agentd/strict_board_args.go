@@ -72,6 +72,12 @@ func boardStrictArgsEnabled() bool {
 // lsp_injected_session stamp; every other tool arrives without.
 // Kept in lockstep by TestStrictBoardArgs_PluginSetParity, which
 // parses the plugin file and refuses drift in either direction.
+// TWO consumers now key on it, both platform-side: strict mode's
+// stamp-set admission (below) and the #2258 caller-identity choke
+// point (mcp_caller_identity.go) — which stamps lsp_injected_session
+// into exactly this tool set on header-bearing (pi) connections, the
+// same set the plugin stamps on opencode pods, so the two injection
+// legs can never drift apart.
 var boardStampSetTools = map[string]bool{
 	"send_message":            true,
 	"session_metadata":        true,
@@ -123,6 +129,14 @@ var boardStampSetTools = map[string]bool{
 	// (audit attribution + the turn-end posture's stamp family — a
 	// wait declaration typically ends the declaring turn).
 	"board_wait": true,
+	// Design 0076 §9: the board-entity watch pair — the subscriber edge
+	// rides the #2258 seam (the choke point stamps the injected session
+	// for exactly this set on header-bearing pi connections, the plugin
+	// stamps it on opencode pods; the subscription posture is
+	// injected-only — the edge is durable, a declared fallback would
+	// register a wrong edge).
+	"subscribe_board":   true,
+	"unsubscribe_board": true,
 }
 
 // boardIdentityStampErrorText is the teaching error for an emitted

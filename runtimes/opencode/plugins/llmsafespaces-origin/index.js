@@ -115,6 +115,8 @@ const INJECTED_SESSION_TOOLS = new Set([
   "llmsafespaces_board_list",
   "llmsafespaces_board_health",
   "llmsafespaces_board_validate_file",
+  "llmsafespaces_subscribe_board",
+  "llmsafespaces_unsubscribe_board",
 ])
 
 /** injectSession stamps the platform namespace key onto the mutable
