@@ -43,7 +43,11 @@ func sampleRecord(subscriber, eventID string) Record {
 		ProjectID:     "prj-1",
 		OwnerUserID:   "user-1",
 		Status:        StatusPending,
-		CreatedAt:     time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC),
+		// Relative to the test clock: the fixture's "fresh" record must
+		// stay inside the 24h TTL window forever (a fixed date is a time
+		// bomb — the record went stale once real time passed it, reddening
+		// TestExpireDue on every later run).
+		CreatedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
 
