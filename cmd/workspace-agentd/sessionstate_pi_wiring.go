@@ -486,14 +486,14 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 	}
 	msg, err := a.seam.adapter.Send(ctx, "", "", sessionID, base, opts)
 	if err != nil {
-		// The prompt was issued — pi persists the user entry at run
-		// start even though the settle-wait never returned (the
-		// lost-ack window: ctx expiry mid-turn, the #2257 incident
-		// shape). Record the keyed metadata NOW (write-only — the
-		// re-drive's oracle resolves this entry by its key: the
-		// record's own text and admission-start, against the
-		// transcript the oracle itself reads). A record that cannot
-		// be written degrades to the windowed text scan (pass 2).
+		// Send failed — but the record is written EITHER WAY (the
+		// uniform discipline: a record is evidence the admission RAN,
+		// never proof a prompt was issued or landed — the oracle
+		// resolves landings against the transcript; when the failure
+		// was pre-issue (dial/auth/model-resolution, no prompt ever
+		// existed) there is no landing and the re-drive re-prompts,
+		// correct). A record that cannot be written degrades to the
+		// windowed text scan (pass 2).
 		a.recordDeliveryMetadata(sessionID, messageID, base, started)
 		return "", err
 	}

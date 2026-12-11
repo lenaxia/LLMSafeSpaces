@@ -40,6 +40,7 @@ import (
 	"testing"
 	"time"
 
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/stretchr/testify/require"
 )
 
@@ -268,4 +269,51 @@ func TestPiRedeliveryResolvesByDeliveryKeyMetadata(t *testing.T) {
 	require.NoError(t, rerr)
 	require.Equal(t, "", resolved,
 		"a keyed record whose landing is absent must read as absence (the re-drive prompts)")
+}
+
+// TestPiDeleteSessionForgetsDeliveryLedger pins the DeleteSession arm's
+// #2273 metadata cleanup (the review's test-integrity finding: the
+// Forget call was unpinned at every level — deleting it went silent and
+// every deleted pi session would leave its pi-delivery/<sid>.jsonl on
+// the platform PVC forever, unbounded dead-weight growth). One delivery
+// through the production wiring writes the keyed record; the pi actor's
+// DeleteSession must then remove BOTH the session and its metadata
+// file, and the keyed Lookup must miss.
+func TestPiDeleteSessionForgetsDeliveryLedger(t *testing.T) {
+	authority, seam, fixture, _ := piAuthorityFixture(t)
+	base := piAuthServe(t, authority, nil)
+
+	sid := "pin2273del"
+	entry := "entry-2273del"
+	pw := "pi-auth-pin-pw"
+	piAuthSessionFile(t, fixture, sid)
+
+	// 1. One delivery settles and admits — the keyed metadata record
+	// lands on the platform dir's pi-delivery/<sid>.jsonl.
+	code, state := piAuthDeliver(t, base, pw, sid, entry, 1)
+	require.Equal(t, 200, code)
+	require.Equal(t, "LEDGER_STATE_LEDGERED", state)
+	require.Eventually(t, func() bool {
+		_, st := piAuthLedgerStatus(t, base, pw, entry, 1)
+		return st == "LEDGER_STATE_ADMITTED" || st == "LEDGER_STATE_PROMOTED" || st == "LEDGER_STATE_TURN_ENDED"
+	}, 30*time.Second, 200*time.Millisecond, "the settled admission must resolve the row")
+	rec, ok := seam.deliveries.Lookup(sid, "msg_"+entry)
+	require.True(t, ok, "the admission must have written the keyed delivery-metadata record")
+	require.NotEmpty(t, rec.Text)
+	ledgerPath := filepath.Join(fixture, "platform", "pi-delivery", sid+".jsonl")
+	require.FileExists(t, ledgerPath, "the record's durable file (the same platform dir the WAL rides)")
+
+	// 2. THE DELETE: the pi actor's DeleteSession arm forgets the
+	// session's delivery metadata with the session. Mutations red:
+	// deleting the Forget call leaves the file (assert below); making
+	// Forget corrupt other sessions' files fails the Lookup pins of
+	// the OTHER tests here.
+	actor := piActor{seam: seam}
+	_, err := actor.Act(context.Background(), sid, &abiv1.ActionRequest{Action: &abiv1.ActionRequest_DeleteSession{}})
+	require.NoError(t, err, "the pi actor's DeleteSession arm must succeed")
+
+	require.NoFileExists(t, ledgerPath,
+		"#2273: the deleted session's delivery-metadata records go with it — not unbounded dead weight on the PVC")
+	_, ok = seam.deliveries.Lookup(sid, "msg_"+entry)
+	require.False(t, ok, "the keyed record is gone from the ledger's view after the delete")
 }

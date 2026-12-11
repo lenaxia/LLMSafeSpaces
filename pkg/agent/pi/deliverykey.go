@@ -34,8 +34,12 @@ package pi
 //     chat body);
 //   - the DeliveryLedger below: one durable JSONL per session, ONE
 //     APPEND PER ADMISSION, no read on the admission path (the
-//     record is written when a prompt for this key has been issued,
-//     with the delivery's bare text and the admission's start —
+//     record is written after the admission's Send returned — either
+//     way, including pre-issue failures (dial/auth/model-resolution
+//     errors) where no prompt ever existed — with the delivery's bare
+//     text and the admission's start. A record alone NEVER proves a
+//     landing (or even that a prompt was issued); only the oracle's
+//     transcript resolution does. —
 //     entry's fields on the JSONL record, never parts[].text).
 //
 // The oracle (sessionstate_pi_wiring.go piResolveAdmittedEntry)
@@ -117,11 +121,13 @@ func (l *DeliveryLedger) path(sessionID string) (string, error) {
 }
 
 // Record appends one admission's metadata: deliveryKey (the ledger's
-// stable per-entry key), text (the BARE text that admission
-// prompted), at (that admission's start). One append + fsync per
-// admission — the WAL discipline (I9: the write is durable before
-// the caller proceeds) — on a file that did not exist before (the
-// session's first admission).
+// stable per-entry key), text (the BARE text the admission carries),
+// at (that admission's start). Written after Send returned — either
+// way: the record never asserts a landing (or even a successful
+// prompt); the oracle's transcript read is the only proof of either.
+// One append + fsync per admission — the WAL discipline (I9: the
+// write is durable before the caller proceeds) — on a file that did
+// not exist before (the session's first admission).
 func (l *DeliveryLedger) Record(sessionID, deliveryKey, text string, at time.Time) error {
 	if l == nil || l.dir == "" || deliveryKey == "" {
 		return nil // the degraded shape: inert, never an admission error
