@@ -480,7 +480,7 @@ func piTurnResumeStubRig(t *testing.T, stub *piTurnResumeStub, clockStart time.T
 	old := agentAddrAtomic.Load().(string)
 	agentAddrAtomic.Store(srv.URL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
-	seam := newPiAuthoritySeam("pi-resume-pw", nil)
+	seam := newPiAuthoritySeam("pi-resume-pw", nil, platformDirFromEnv())
 	clock := &fakeTurnClock{t: clockStart}
 	sup := newPiTurnResumeSupervisor(seam, "pi-resume-pw")
 	sup.now = clock.Now
@@ -629,7 +629,7 @@ func TestPiTurnResumeBootDeadlineHandsOffToCadence(t *testing.T) {
 	old := agentAddrAtomic.Load().(string)
 	agentAddrAtomic.Store(srv.URL)
 	t.Cleanup(func() { agentAddrAtomic.Store(old) })
-	seam := newPiAuthoritySeam("pi-resume-pw", nil)
+	seam := newPiAuthoritySeam("pi-resume-pw", nil, platformDirFromEnv())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

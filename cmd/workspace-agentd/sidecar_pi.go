@@ -251,8 +251,10 @@ func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *s
 	// One seam over the bridge; the authority's own machinery carries
 	// the WAL ledger, (entryID, attempt) dedupe, boot replay, the
 	// durable seq cursor, and per-session single-flight — the opencode
-	// leg's discipline, inherited.
-	piSeam := newPiAuthoritySeam(password, piBusy)
+	// leg's discipline, inherited. The seam's delivery-metadata ledger
+	// writes under the same platform/ PVC dir (the #2273 keyed-dedupe
+	// channel — deliverykey.go).
+	piSeam := newPiAuthoritySeam(password, piBusy, platformDirFromEnv())
 	// The event pump is constructed BEFORE the authority: the
 	// admitter's bootstrap seam (the first-turn feed arm — the pump's
 	// ensureSubscribed + the emission phrase warm) must be set on the
