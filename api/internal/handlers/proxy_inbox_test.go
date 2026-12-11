@@ -122,12 +122,17 @@ func TestInbox_InputRequested_AutoApproveDoesNotRecord(t *testing.T) {
 	assert.Empty(t, got, "auto-approved permissions never surface; they must not be recorded")
 }
 
-func TestInbox_InputResolved_KeepsRecordPending(t *testing.T) {
-	// INPUT_RESOLVED means "the live ask is gone" — answered, timed out,
-	// dropped, or lease-resolved (#1310). Only the reply routes know the
-	// user actually answered. Resolution alone must never clear the
-	// record: the walk-away scenario depends on a timed-out ask STILL
-	// re-presenting as whileAway.
+func TestInbox_InputResolved_TerminalizesRecord(t *testing.T) {
+	// #2155 (superseding #1310's keep-pending pin): the harness-side
+	// resolution event terminalizes the inbox record. The keep-pending
+	// semantics let every deny-bounded ask, resolve-by-absence, and
+	// agentd-side Act answer leave a PENDING record that re-presented as
+	// whileAway zombies for the full 24h TTL — the live-reported (?)
+	// indicator on sessions with nothing pending (the D4 state-truth
+	// finding: two records surviving on every snapshot flight). The
+	// bridge event carries no answer-kind distinction, so terminalize as
+	// answered — the resolution is the harness's authoritative "this
+	// ask's lifecycle ended".
 	h, in, _, _ := newInboxBackend(t)
 	(&usageBridge{h: h}).InputRequested("ws-1", inboxAbiQuestion("que_1", "ses_1"))
 
@@ -135,7 +140,7 @@ func TestInbox_InputResolved_KeepsRecordPending(t *testing.T) {
 
 	got, err := in.List(context.Background(), "ws-1", "ses_1")
 	require.NoError(t, err)
-	assert.Len(t, got, 1, "resolution event alone must keep the record pending")
+	assert.Empty(t, got, "a resolved ask terminalizes its inbox record (the #2155 zombie class)")
 }
 
 func TestInbox_EmitPending_UnionLiveAndInbox(t *testing.T) {
