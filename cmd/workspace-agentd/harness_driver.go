@@ -228,6 +228,12 @@ func piStatuszResponse(snap harnessStatusSnapshot, ok bool, startedAt time.Time,
 		Context:             snap.Context,
 		UptimeSeconds:       int(time.Since(startedAt).Seconds()),
 	}
+	// The child fleet line (pi_reap.go — the idle-child attach leak
+	// fix): live children vs the declared budget. Served whenever the
+	// snapshot crossed (ok), Cap 0 = no budget declared.
+	if ok {
+		resp.PiChildren = &agentd.PiChildFleet{Live: snap.ChildrenLive, Cap: snap.ChildCap}
+	}
 	// The observed-provider truth (see the doc comment): the distinct
 	// providers across the snapshot's sessions; empty-snapshot pods
 	// fall back to the configured default (the first provider of the

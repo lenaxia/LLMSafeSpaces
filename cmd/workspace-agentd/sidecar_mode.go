@@ -258,6 +258,15 @@ func runSidecarCommand(_ []string) int {
 		if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
 			startPiTurnResumeSupervisor(bgCtx, &bgWg, piSeam, password)
 		}
+		// The release-on-archive wiring (pi_fleet_release.go — the
+		// idle-child attach leak fix): the archived set's arrival at
+		// THIS pod releases the matching pod-side children over the
+		// seam's loopback transport (the bridge's #2265 M1 release
+		// endpoint, previously uncalled on the user/agent archive
+		// path). Idempotent every pass; opencode pods install no hook
+		// (the loop stays unwired there).
+		setArchivedReleaseHook(installPiArchivedRelease(piSeam))
+		go runArchivedReleaseLoop(bgCtx, log)
 	} else {
 		// Epic 69 US-69.2: the sidecar runs the session-state authority too —
 		// same machinery, boot reseed only (the sidecar is not opencode's

@@ -71,7 +71,14 @@ import (
 // restart's attribution, the current health-failure run, and the
 // suppression count. Cached state only — a restart record is
 // observability and must NEVER flip Healthy (US-22.1).
-func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot func() *agentd.SpawnEnvHealth, pendingApplySnapshot func() *agentd.PendingApplyHealth, relaySnapshot func() *agentd.RelayHealth, legacyScrubSnapshot func() *agentd.LegacyScrubHealth, supervisorSnapshot func() *agentd.SupervisorStatus) http.HandlerFunc {
+//
+// piChildFleetSnapshot (the idle-child attach leak fix, pi_reap.go),
+// when non-nil, supplies the pi pod's live-child count vs its declared
+// budget (cached from the harness-status store's last poll — the
+// US-22.1 no-I/O contract holds; nil on opencode pods and before the
+// first poll). Observability only: never affects Healthy — a fleet
+// over budget is a reap/admission question, never a liveness one.
+func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot func() *agentd.SpawnEnvHealth, pendingApplySnapshot func() *agentd.PendingApplyHealth, relaySnapshot func() *agentd.RelayHealth, legacyScrubSnapshot func() *agentd.LegacyScrubHealth, supervisorSnapshot func() *agentd.SupervisorStatus, piChildFleetSnapshot func() *agentd.PiChildFleet) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		warnings := modelResolutionWarnings(modelWarnPath)
 		var spawnEnv *agentd.SpawnEnvHealth
@@ -100,6 +107,10 @@ func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot 
 		if supervisorSnapshot != nil {
 			supervisor = supervisorSnapshot()
 		}
+		var piChildren *agentd.PiChildFleet
+		if piChildFleetSnapshot != nil {
+			piChildren = piChildFleetSnapshot()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(agentd.HealthzResponse{
 			Healthy:       true,
@@ -113,6 +124,7 @@ func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot 
 			Relay:         relay,
 			LegacyScrub:   legacyScrub,
 			Supervisor:    supervisor,
+			PiChildren:    piChildren,
 			Warnings:      warnings,
 		})
 	}

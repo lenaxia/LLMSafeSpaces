@@ -34,7 +34,7 @@ func TestHealthzHandler_SupervisorSlice(t *testing.T) {
 		LastError:           "context deadline exceeded",
 	})
 
-	handler := healthzHandler(time.Now(), "", nil, nil, nil, nil, supervisorSnapshotFunc(log, cache))
+	handler := healthzHandler(time.Now(), "", nil, nil, nil, nil, supervisorSnapshotFunc(log, cache), nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/healthz", nil))
 
@@ -53,7 +53,7 @@ func TestHealthzHandler_SupervisorSlice(t *testing.T) {
 }
 
 func TestHealthzHandler_SupervisorSliceOmittedWhenUnwired(t *testing.T) {
-	handler := healthzHandler(time.Now(), "", nil, nil, nil, nil, nil)
+	handler := healthzHandler(time.Now(), "", nil, nil, nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/healthz", nil))
 

@@ -207,6 +207,12 @@ type HealthzResponse struct {
 	// restarts (pre-#1760 mixed fleet) — no evidence is not a restart.
 	// Observability only: never affects Healthy.
 	Supervisor *SupervisorStatus `json:"supervisor,omitempty"`
+	// PiChildren is the pi pod's live-child count vs its declared
+	// budget (pi_reap.go; nil on opencode pods and before the first
+	// harness-status poll — no evidence is not a fleet). Cached state
+	// only (the store's last poll — US-22.1's no-I/O contract holds).
+	// Observability only: never affects Healthy.
+	PiChildren *PiChildFleet `json:"piChildren,omitempty"`
 }
 
 // LegacyScrubHealth is the US-72.6 scrub slice of HealthzResponse: the
@@ -431,6 +437,21 @@ type ContextUsage struct {
 	TotalTokens int64 `json:"total_tokens"`
 }
 
+// PiChildFleet is the pi pod's supervised-child fleet line (the
+// idle-child attach leak fix, #2265's follow-up): the live `pi --mode
+// rpc` child count vs the pod's declared fleet budget. The line rides
+// statusz and healthz so an operator can see the fleet size the
+// memory guard's admission decisions react to — the incident's
+// debuggability gap (53 children vs ~6 active sessions was a manual
+// `ps` discovery). Cap 0 = no budget declared (unset env); the count
+// is the supervisor's live-process truth (SetLive), not the session-
+// row count statusz also renders (which includes persisted-but-
+// unattached rows).
+type PiChildFleet struct {
+	Live int `json:"live"`
+	Cap  int `json:"cap"`
+}
+
 // StatuszResponse is the response for GET /v1/statusz.
 type StatuszResponse struct {
 	Healthy             bool          `json:"healthy"`
@@ -532,6 +553,13 @@ type StatuszResponse struct {
 	// block is additive — readers treat absent as unknown, and the
 	// e2e treats absent as a hard failure, never a skip).
 	SeamRouting *SeamRoutingReport `json:"seam_routing,omitempty"`
+	// PiChildren (the idle-child attach leak fix, #2265's follow-up):
+	// the pi pod's live-child count vs its declared fleet budget
+	// (LLMSAFESPACES_PI_CHILD_CAP). Nil on opencode pods — the field is
+	// the pi harness's own. The count-vs-cap line makes the memory
+	// guard's admission signal debuggable: the operator sees the fleet
+	// that drives the pressure, not just the pressure.
+	PiChildren *PiChildFleet `json:"pi_children,omitempty"`
 }
 
 // SeamRoutingReport is the statusz rendering of the epic #2164 seam

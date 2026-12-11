@@ -42,6 +42,10 @@ package main
 //
 //	PI_FAKE_STOP_READ_AFTER=N  stop reading stdin after N commands (wedge)
 //	PI_FAKE_IGNORE_EOF=1       survive stdin EOF (SIGTERM ladder)
+//	PI_FAKE_EOF_DELAY_MS=N     on stdin EOF linger N ms before the clean
+//	                            exit — the slow-to-exit child (the
+//	                            mid-pass reap pin's blocking release;
+//	                            IGNORE_EOF outranks it)
 //	PI_FAKE_TRAP_TERM=1        ignore SIGTERM too (SIGKILL ladder)
 //	PI_FAKE_SUICIDE_ON_PROMPT  emit agent_start then exit(9) mid-turn
 //	PI_FAKE_HUGE_ON_BOOT       emit one >64 KiB agent_end record first
@@ -442,6 +446,15 @@ func piFakeRun() int {
 			// process alive so the signal ladder is exercised.
 			if os.Getenv("PI_FAKE_IGNORE_EOF") == "1" {
 				piFakeBlockForever()
+			}
+			// PI_FAKE_EOF_DELAY_MS: linger on EOF before the clean exit —
+			// the slow-to-exit child. The reap sweep parks in the
+			// ladder's grace while a later candidate is commanded
+			// mid-pass (the #2284 review pin's posture).
+			if v := os.Getenv("PI_FAKE_EOF_DELAY_MS"); v != "" {
+				if ms, derr := strconv.Atoi(v); derr == nil && ms > 0 {
+					time.Sleep(time.Duration(ms) * time.Millisecond)
+				}
 			}
 			return 0
 		}
