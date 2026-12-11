@@ -5,7 +5,7 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.39] - 2026-12-11
 
 ### Fixed — #2273 the delivery key rides message metadata, not the prompt text (the #2257 marker's token cost, UX leak, and optimistic-match break)
 
@@ -13,7 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The fix**: the prompt pi receives (and persists verbatim as the user entry, replays into model context, and serves back in history) is the delivery's BARE text, byte-exact. The key rides the delivery plane instead — the admitter's `messageID` parameter (a separate field ALONGSIDE the text, the opencode leg's wire-id shape) plus a new durable `DeliveryLedger` (`pkg/agent/pi/deliverykey.go`): one JSONL per session under the platform/ PVC dir, ONE WRITE-ONLY APPEND per admission (`{deliveryKey, text, at}` — the JSONL entry's fields, never `parts[].text`; no wire read is added to the admission path).
 - **The oracle** (`piResolveAdmittedEntry`): pass 1 is now the keyed metadata scan — a re-drive finds its key's record, then resolves its own prior landing as the FIRST user entry carrying the record's text at/after the record's admission-start (unwindowed, collision-free: a later same-text landing is another delivery's). Pass 2 (the windowed text scan, now bare-to-bare) remains the fallback: a record that could not be written, a pre-#2273 write, an agentd death between prompt and record. The #2257 fail-closed read posture is untouched, and the session-delete actor forgets the session's records.
 - **The strip logic is gone** (`WithDeliveryKey`, `DeliveryKeyLine`, `stripDeliveryKeyLine` removed; `verifyScan` and the title fallback compare/render the user's text directly): nothing writes markers, so nothing strips them — and nothing may invent a strip: a user who literally types a marker-lookalike line keeps it, delivered, served, and titled verbatim (the pre-fix strips ate exactly that text and misread the delivery as absence — re-arm, re-send).
-- **Pins** (born-red, mutation-verified): `TestPiAdmissionTextSurfacesAreBare` (the prompt, the persisted entry, and the served transcript are the bare text byte-exact + the metadata record exists and resolves), `TestPiRedeliveryResolvesByDeliveryKeyMetadata` (the keyed exact correlation vs the newest same-text sibling; mutation A — pass 1 disabled — goes red `fp1 ≠ fp2`), `TestPiRedeliveryAfterAnsweredTurnNoOps` (#2257's no-op contract; mutation B — the whole oracle disabled — reproduces the sibling mint `expected: 1, actual: 5`), `TestUserTextIsNeverStripped` (the no-strip rule at every read surface), and the `DeliveryLedger` mechanism pins (round-trip, newest-wins, defensive scan, degraded shapes, path-safety).
+- **Pins** (born-red, mutation-verified): `TestPiAdmissionTextSurfacesAreBare` (the prompt, the persisted entry, and the served transcript are the bare text byte-exact + the metadata record exists and resolves), `TestPiRedeliveryResolvesByDeliveryKeyMetadata` (the keyed exact correlation vs the newest same-text sibling; mutation A — pass 1 disabled — goes red `fp1 ≠ fp2`), `TestPiRedeliveryAfterAnsweredTurnNoOps` (#2257's no-op contract; mutation B — the whole oracle disabled — reproduces the sibling mint `expected: 1, actual: 5`), `TestUserTextIsNeverStripped` (the no-strip rule at every read surface), and the `DeliveryLedger` mechanism pins (round-trip, newest-wins, defensive scan, degraded shapes, path-safety). Review round 1 folded: the DeleteSession-forget pin (`TestPiDeleteSessionForgetsDeliveryLedger`, mutation-verified RED) and the honest record-invariant comments.
+
+### Fixed — the #1530 probe follows the plugin's 2.4.5 directory move (the freeze-pin CI lane green on main again)
+
+- The opencode 2.4.5 re-advance (#2255) moved the origin plugin from the single file `llmsafespaces-origin.js` to the plugin DIRECTORY `llmsafespaces-origin/index.js` and rewrote it as a dual-generation artifact — but the #1530 arg-mutation falsification probe still imported the old path: the freeze-pin CI lane was red on EVERY main run since (module-not-found). The probe now supplies the host-provided `@opencode/plugin` via a registered resolve hook (the host's loader interception, replicated under plain node) and exercises BOTH generation arms — the V2 pinned arm (`ctx.tool.hook`, the one-mutable-event shape) and the V1 rollback floor (`server()`'s 1.x hooks) — with every leg (A1–A4) on both arms and startup shape guards (exactly one V2 hook, a callable V1 arm).
+
+### Added — the TLA+ models of the sprint-board engine and session-state propagation (TLC-verified)
+
+- `spec/tla/` — two formal models with complete state-space verification: `SprintBoard.tla` (claims/leases/verdicts/escalation/rearm/deps/cooldowns, 6 safety invariants over 1,520 states) and `SessionPropagation.tla` (the settle contract, at-least-once delivery, the idempotent consumer, the restart machinery, 5 safety invariants + 2 liveness properties over 1,002 states). Every invariant maps to a live-incident class; four mutations verified load-bearing (unordered consume, pre-#2257 re-apply, unbounded ack loss, the #2223 later-consult).
+
+### Fixed — #2155 the inbox zombie
+
+- Harness-side ask resolutions terminalize the inbox record — the whileAway zombies (24h) are gone.
 
 ## [0.44.38] - 2026-12-10
 
