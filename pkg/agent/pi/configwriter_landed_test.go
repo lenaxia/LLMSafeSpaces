@@ -232,3 +232,39 @@ func TestWithPlatformMCPEntry_EveryRenderStamp(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(dir, "mcp.json"))
 	})
 }
+
+// TestPlatformMCPEntryTimeout_Renders pins the platform entry's
+// long-verb timeout: the platform MCP verbs are either fast or
+// legitimately long (compact's synchronous summarization turn — the
+// #2282 CompactCallBudget is 10m at the wire ends; call_with_model
+// drives real LLM turns). The MCP client's default is 60s; without
+// the entry's `timeout`, every long-but-healthy verb times out at the
+// CALLER while the server-side budget keeps running (live-verified
+// 2026-12-11: a compact landed server-side at ~60s in — the caller
+// had already timed out). The render must carry 660 (seconds).
+func TestPlatformMCPEntryTimeout_Renders(t *testing.T) {
+	entry := agent.MCPServerEntry{
+		Name:      "llmsafespaces",
+		Transport: "http",
+		URL:       "http://127.0.0.1:4097/v1/mcp",
+		TimeoutMs: 660_000,
+		Headers:   map[string]string{"Authorization": "Basic cHc6cHc="},
+	}
+	w, dir := newTestWriter(t)
+	w.platformMCP = entry
+	_, err := w.Apply(agent.AgentConfigInput{})
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
+	require.NoError(t, err)
+	var doc struct {
+		MCPServers map[string]struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+			Timeout int               `json:"timeout"`
+		} `json:"mcpServers"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	require.Contains(t, doc.MCPServers, "llmsafespaces")
+	assert.Equal(t, 660, doc.MCPServers["llmsafespaces"].Timeout,
+		"the platform entry's timeout is 660s — the compact budget + margin; without it long verbs time out at the 60s MCP default")
+}

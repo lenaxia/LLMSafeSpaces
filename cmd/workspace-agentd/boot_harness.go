@@ -683,6 +683,17 @@ func platformAgentMCPServerEntry(password string) (agent.MCPServerEntry, bool) {
 		Name:      platformMCPServerName,
 		Transport: "http",
 		URL:       fmt.Sprintf("http://127.0.0.1:%d/v1/mcp", agentd.AgentdPort),
+		// The platform verbs are either fast or legitimately long: the
+		// compact verb runs a full synchronous summarization turn (the
+		// #2282 CompactCallBudget is 10m at the wire ends) and
+		// call_with_model drives a real LLM turn (minutes on big
+		// prompts). The MCP client default is 60s — without this, every
+		// long-but-healthy verb times out at the CALLER while the
+		// server-side budget keeps running (live-verified 2026-12-11: a
+		// compact landed server-side at ~60s in, the caller had already
+		// timed out). 660s = the compact budget + margin; the fast verbs
+		// are unaffected (a timeout is a ceiling, not a wait).
+		TimeoutMs: 660_000,
 	}
 	if password == "" {
 		return entry, false
