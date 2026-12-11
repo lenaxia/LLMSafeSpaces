@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.40] - 2026-12-11
+
 
 ### Added — the message-integrity class guard (the regression suite for every bug where server-side code mutates user-visible message content)
 
