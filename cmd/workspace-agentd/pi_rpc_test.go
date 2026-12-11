@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 )
 
 // fakePiChild is one launched fake child plus a race-safe event
@@ -275,4 +277,30 @@ func TestPiScanSessionDirUnderscoreIdsAndNewestWins(t *testing.T) {
 	none, err := piScanSessionDir(filepath.Join(dir, "absent"))
 	require.NoError(t, err)
 	require.Empty(t, none)
+}
+
+// TestPiDefaultCallBudget_CommandAware pins the no-deadline default's
+// command awareness: compact — the one command whose response envelope
+// is a full LLM summarization turn — runs on the compaction budget;
+// every other command (state probes, fast-verdict verbs) keeps the
+// probe-class default (the 2026-12-11 incident: a 57s live compaction
+// died at the 30s probe default while pi finished the work).
+func TestPiDefaultCallBudget_CommandAware(t *testing.T) {
+	require.Equal(t, piCallTimeout, piDefaultCallBudget(map[string]any{"type": "get_state"}),
+		"state probes keep the probe-class default")
+	require.Equal(t, piCallTimeout, piDefaultCallBudget(map[string]any{"type": "set_session_name"}),
+		"fast-verdict verbs keep the probe-class default")
+	require.Equal(t, piCallTimeout, piDefaultCallBudget(map[string]any{}),
+		"an unknown or untyped command keeps the probe-class default")
+	require.Equal(t, piCompactCallTimeout, piDefaultCallBudget(map[string]any{"type": "compact"}),
+		"compact runs on the compaction budget — its envelope arrives only after the summarization turn")
+}
+
+// TestPiCallBudgets_ProductionValues pins the shipped budgets: the
+// probe default stays 30s, the compaction budget is the seam's shared
+// pi.CompactCallBudget (the same 10-minute bound the boundary watcher
+// already documents for this operation).
+func TestPiCallBudgets_ProductionValues(t *testing.T) {
+	require.Equal(t, 30*time.Second, piCallTimeout)
+	require.Equal(t, pi.CompactCallBudget, piCompactCallTimeout)
 }

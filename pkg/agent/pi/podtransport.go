@@ -40,6 +40,11 @@ type PodTransport struct {
 	pw     func(ctx context.Context, workspaceID string) (string, error)
 	ip     agent.WorkspacePodResolver
 	client *http.Client
+	// slowClient carries the compact RPC (the summarization-turn
+	// command): the compact-budget doer, not the bounded 120s client —
+	// the 2026-12-11 incident class (a 57s live compaction truncated
+	// mid-turn). See bridgeSessionClient.slow.
+	slowClient *http.Client
 	// streamClient carries the SSE subscriptions (Events). It has NO
 	// client-wide Timeout: a live event stream is unbounded by design
 	// — the shared 120s client would kill every stream mid-turn at
@@ -67,6 +72,9 @@ func NewPodTransport(
 		pw:     pw,
 		ip:     ip,
 		client: &http.Client{Timeout: 120 * time.Second},
+		slowClient: &http.Client{
+			Timeout: CompactCallBudget,
+		},
 		streamClient: &http.Client{
 			// No Timeout: governed per-request by the caller's context.
 			Transport: &http.Transport{
@@ -185,6 +193,7 @@ func (t *PodTransport) Session(ctx context.Context, userID, workspaceID, session
 func (t *PodTransport) sessionClient(tgt target, sessionID string) *bridgeSessionClient {
 	return &bridgeSessionClient{
 		doer:      t.client,
+		slow:      t.slowClient,
 		streamer:  t.streamClient,
 		tgt:       tgt,
 		sessionID: sessionID,
@@ -289,11 +298,16 @@ func (t *PodTransport) Release(ctx context.Context, userID, workspaceID, session
 
 // bridgeSessionClient is the bridge RPC client over one resolved
 // target. doer carries the bounded-timeout calls; streamer carries
-// the SSE subscriptions (no client-wide Timeout — see PodTransport).
-// Shared by PodTransport (API-server side) and the loopback
-// transport (in-pod seam client side): one wire implementation.
+// the SSE subscriptions (no client-wide Timeout — see PodTransport);
+// slow carries compact (the one command whose response envelope is a
+// full LLM summarization turn — the 2026-12-11 incident class: the
+// 120s-class doer and the probe-sized child default both truncated a
+// 57s live compaction). Shared by PodTransport (API-server side) and
+// the loopback transport (in-pod seam client side): one wire
+// implementation.
 type bridgeSessionClient struct {
 	doer      *http.Client
+	slow      *http.Client
 	streamer  *http.Client
 	tgt       target
 	sessionID string
@@ -315,7 +329,14 @@ func (c *bridgeSessionClient) Call(ctx context.Context, command map[string]any) 
 	}
 	req.SetBasicAuth(agentd.AuthUsername, c.tgt.password)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.doer.Do(req)
+	// The compact turn rides the compact-budget doer (nil-inert: a
+	// construction without one keeps the bounded doer — the seam's
+	// documented unknown posture); every other command stays bounded.
+	doer := c.doer
+	if t, _ := command["type"].(string); t == "compact" && c.slow != nil {
+		doer = c.slow
+	}
+	resp, err := doer.Do(req)
 	if err != nil {
 		return nil, err
 	}

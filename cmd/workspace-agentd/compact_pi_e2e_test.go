@@ -376,3 +376,97 @@ func TestMCPCompact_PiHarness_FreshProbeVetoesStaleSnapshotIdle(t *testing.T) {
 		5*time.Second, 100*time.Millisecond, "the registry slot frees once the boundary compaction fired")
 	_ = srv
 }
+
+// withPiCallBudgets tightens both child-side RPC budgets for one test
+// (restoring the production values after): the piStdinWriteTimeout
+// precedent — vars so the budget pins run at test scale instead of the
+// production 30s/10m windows.
+func withPiCallBudgets(t *testing.T, fast, compact time.Duration) {
+	t.Helper()
+	oldFast, oldCompact := piCallTimeout, piCompactCallTimeout
+	piCallTimeout, piCompactCallTimeout = fast, compact
+	t.Cleanup(func() {
+		piCallTimeout, piCompactCallTimeout = oldFast, oldCompact
+	})
+}
+
+// TestMCPCompact_PiHarness_SlowCompactionSurvivesTheCall pins the
+// 2026-12-11 live incident's mechanism at test scale: pi's compact
+// response envelope arrives only after the summarization LLM turn
+// completes (57s measured live on a full-context session), so the
+// child-side default RPC budget — sized for state probes — killed the
+// call at 30s while pi finished the compaction three seconds later.
+// The compact command must run on the compaction-sized budget: a
+// response slower than the fast budget (400ms here vs the tightened
+// 80ms probe budget) still answers "compacted".
+func TestMCPCompact_PiHarness_SlowCompactionSurvivesTheCall(t *testing.T) {
+	srv, fixture := piSeamFixture(t, "PI_FAKE_DELAY_CMD=compact", "PI_FAKE_DELAY_MS=400")
+	piSeamWriteSessionFile(t, fixture, "pinslowcompact", "Pin Slow Compact", "hello from slow pin", "the slow pin reply")
+	withPiCallBudgets(t, 80*time.Millisecond, 3*time.Second)
+
+	out, err := mcpCompact(context.Background(), "seam-pin-pw", "pinslowcompact", "")
+	require.NoError(t, err,
+		"a compaction slower than the probe budget must survive — the compact envelope is a full LLM turn, not a state probe (live: 57s vs the 30s default)")
+	require.Contains(t, out, `"status":"compacted"`,
+		"the synchronous verdict answers after the summarization completes")
+	require.Equal(t, 1, piFakeCompactCount(fixture, "pinslowcompact"),
+		"exactly one compact command reached the child")
+	_ = srv
+}
+
+// TestMCPCompact_PiHarness_FastCommandsKeepProbeBudget pins the
+// contrast arm: only compact is promoted. A fast-verdict command
+// (set_session_name — the rename surface's verb) whose answer is
+// slower than the tightened probe budget still fails AT that budget;
+// the probe-class default is unchanged for every non-compact command.
+func TestMCPCompact_PiHarness_FastCommandsKeepProbeBudget(t *testing.T) {
+	srv, fixture := piSeamFixture(t, "PI_FAKE_DELAY_CMD=set_session_name", "PI_FAKE_DELAY_MS=400")
+	piSeamWriteSessionFile(t, fixture, "pinfastbudget", "Pin Fast Budget", "hello from fast pin", "the fast pin reply")
+	withPiCallBudgets(t, 80*time.Millisecond, 3*time.Second)
+
+	err := seamClientWithPassword("seam-pin-pw").SessionRename(context.Background(), "pinfastbudget", "Renamed Too Slow")
+	require.Error(t, err,
+		"a slow non-compact answer still fails at the probe budget — the promotion is compact-only")
+	require.Contains(t, err.Error(), "deadline exceeded",
+		"the failure is the child-side probe budget (the same verdict class the live incident's compact carried pre-fix)")
+	_ = srv
+	_ = fixture
+}
+
+// TestMCPCompact_PiHarness_BenignVerdictsAnswerCompacted pins the
+// incident's second act: after the (silently) completed compaction, a
+// retry gets pi's success:false "Already compacted" — which must
+// answer the goal-state verdict ("compacted"), never the 502-class
+// error the pre-fix seam surfaced. Same for "Nothing to compact
+// (session too small)".
+func TestMCPCompact_PiHarness_BenignVerdictsAnswerCompacted(t *testing.T) {
+	for _, verdict := range []string{"Already compacted", "Nothing to compact (session too small)"} {
+		t.Run(verdict, func(t *testing.T) {
+			srv, fixture := piSeamFixture(t, "PI_FAKE_COMPACT_VERDICT="+verdict)
+			piSeamWriteSessionFile(t, fixture, "pinbenign", "Pin Benign Compact", "hello from benign pin", "the benign pin reply")
+
+			out, err := mcpCompact(context.Background(), "seam-pin-pw", "pinbenign", "")
+			require.NoError(t, err,
+				"pi's %q verdict means the compaction postcondition already holds — a retry must succeed, not 502", verdict)
+			require.Contains(t, out, `"status":"compacted"`,
+				"the goal-state verdict is the answer (the session IS compacted)")
+			require.Equal(t, 1, piFakeCompactCount(fixture, "pinbenign"),
+				"the compact command reached the child — the verdict is pi's answer")
+			_ = srv
+		})
+	}
+}
+
+// TestMCPCompact_PiHarness_NoModelSelectedStaysError pins the
+// refusal family that stays a failure: "No model selected" names a
+// real defect (no current model to summarize with) — the caller must
+// see it.
+func TestMCPCompact_PiHarness_NoModelSelectedStaysError(t *testing.T) {
+	srv, fixture := piSeamFixture(t, "PI_FAKE_COMPACT_VERDICT=No model selected")
+	piSeamWriteSessionFile(t, fixture, "pinnomodel", "Pin No Model", "hello from no-model pin", "the no-model pin reply")
+
+	_, err := mcpCompact(context.Background(), "seam-pin-pw", "pinnomodel", "")
+	require.Error(t, err, "an actionable refusal stays an error")
+	require.Contains(t, err.Error(), "No model selected", "pi's own text surfaces verbatim")
+	_ = srv
+}

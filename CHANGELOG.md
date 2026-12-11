@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — pi manual compaction failed at the probe-sized deadline while pi finished the work
+
+- **The incident** (2026-12-11, live): `/compact` on a pi workspace returned `502 internal: pi call "compact": context deadline exceeded` after ~54s — while pi's compaction completed 3 seconds later (transcript record + `MESSAGE_TYPE_COMPACTION` event). pi's compact RPC is synchronous: the response envelope arrives only after the summarization LLM turn (57s measured on a full-context session), but the call path truncated it at the 30s `piCallTimeout` default (sized for state probes; HTTP client deadlines never cross the bridge wire, so the child default always applied). A retry would ALSO have failed: pi's `success:false "Already compacted"` verdict surfaced as a 502 instead of the goal-state success.
+- **The fix**: one shared wire-side budget — `pi.CompactCallBudget` (10 minutes, the boundary watcher's own bound for the same operation) — applied at both ends: the child's no-deadline default is command-aware (`compact` → the compaction budget, everything else keeps the 30s probe default), and the shared bridge session client routes compact onto a compact-budget doer in both transports (the #1372 full-LLM-turn ruling, one command wide; the caller's context stays the tighter boundary). pi's benign compact verdicts ("Already compacted", "Nothing to compact (session too small)") now map to success at the seam — every pi compact caller (idle arm, boundary watcher fire, MCP tool) inherits it; "No model selected" and unknown verdicts stay errors.
+- **Pins**: the slow-compaction survival pin at test scale (the incident's exact mechanism under tightened budgets), the compact-only promotion contrast, the slow-doer routing + both production constructions, the benign/actionable verdict families at the seam AND e2e layers, and the budget mapping's production values.
+
 ## [0.44.38] - 2026-12-10
 
 ### Fixed — #2276 the 0.44.36 history incident: the registry factory's AdapterV1 wrap + the 2.x page-size/cursor seam
