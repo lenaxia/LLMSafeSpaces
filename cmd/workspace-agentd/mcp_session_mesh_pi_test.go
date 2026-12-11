@@ -329,6 +329,8 @@ func TestPiChildCmd_CallerSessionEnv(t *testing.T) {
 func TestPlatformMCPPentry_CallerSessionHeader(t *testing.T) {
 	entry, ok := platformAgentMCPServerEntry("pinmesh-pw")
 	require.True(t, ok, "a password-bearing pod pins the entry")
+	require.Equal(t, 660_000, entry.TimeoutMs,
+		"the entry carries the long-verb ceiling (compact's 10m budget + margin) — delete it and every long verb times out at the caller's 60s default (the production field, not a test literal)")
 	require.Equal(t, "${"+piCallerSessionEnv+"}", entry.Headers[mcpCallerSessionHeader],
 		"the header rides pi's env expansion (resolved per child at connect time)")
 	require.Equal(t, "Basic "+basicAuth("pinmesh-pw"), entry.Headers["Authorization"],

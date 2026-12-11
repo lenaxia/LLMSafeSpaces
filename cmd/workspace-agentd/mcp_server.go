@@ -1945,6 +1945,15 @@ func injectPlatformAgentConfig(password string) func(map[string]json.RawMessage)
 		mcpEntry := map[string]any{
 			"type": "remote",
 			"url":  fmt.Sprintf("http://127.0.0.1:%d/v1/mcp", agentd.AgentdPort),
+			// The long-verb ceiling, the opencode arm (int-ms; the default
+			// is 5000 — 5 SECONDS — Epic-53 MATERIALIZE-CONTRACT.md:58):
+			// compact's synchronous summarization turn runs the #2282
+			// CompactCallBudget (10m) server-side and call_with_model
+			// drives real LLM turns; a 5s caller ceiling times out every
+			// healthy long verb (the review r1 finding — the exact shape
+			// this fix exists for, live on the second harness). 660s in
+			// the ms shape, matching the pi entry's TimeoutMs.
+			"timeout": 660000,
 		}
 		if password != "" {
 			mcpEntry["enabled"] = true

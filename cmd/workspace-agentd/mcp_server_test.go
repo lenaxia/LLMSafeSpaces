@@ -236,6 +236,13 @@ func TestInjectAgentdMCPServer_EmptyConfig(t *testing.T) {
 	headers := entry["headers"].(map[string]any)
 	assert.Equal(t, "Basic "+basicAuth(mcpTestPassword), headers["Authorization"],
 		"entry must carry the Basic credential — /v1/mcp rejects unauthenticated JSON-RPC (#847)")
+	// The long-verb ceiling, opencode arm (int-ms; the default is
+	// 5000 — 5 SECONDS): compact runs the #2282 10m budget
+	// server-side and call_with_model drives real LLM turns — a 5s
+	// caller ceiling times out every healthy long verb. The render
+	// must carry 660_000 ms.
+	assert.Equal(t, float64(660_000), entry["timeout"],
+		"the opencode entry carries the 660s long-verb ceiling (int-ms) — compact/call_with_model no longer die at the 5s default")
 }
 
 func TestInjectAgentdMCPServer_ExistingMCP(t *testing.T) {
