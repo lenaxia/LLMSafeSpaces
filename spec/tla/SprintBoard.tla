@@ -104,28 +104,32 @@ Approve(s, w) == /\ stage[s] = "in_review"
                  /\ claim' = [claim EXCEPT ![s] = NoClaim]
                  /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken >>
 
-\* Fail: findings embedded, bounce to a fresh implementer; at the cap the
-\* failure terminus + cooldown take over (the escalation).
-\* in_progress with NO claim (the bounce target) needs a re-claim path:
-\* the engine re-claims bounced stories just like backlog ones. This is
-\* the FAIL-bounce exit: the implementer failed, the story returns to
-\* A bounced story is only re-claimable if its dependencies still hold.
-BlockedReclaim(s) == ~Blocked(s)
-
-\* in_progress with no claim, and the next EngineClaim picks it up.
+\* The re-claim: a bounced story (in_progress, claim dropped by Fail's
+\* ELSE arm) re-enters the pool through the engine, gated by the same
+\* predicates a backlog claim checks (dependencies still done, cooldown
+\* passed) - and the re-claim CONSUMES AN ATTEMPT, same as the first
+\* claim: attempts is the claim counter that drives Fail's cap arm.
+\* Without the increment the escalation ladder is dead: attempts stays
+\* at 1, Fail never escalates, "failed" is unreachable, Rearm 0:0
+\* (the round-6 review finding, measured).
 Reclaim(s, w) == /\ stage[s] = "in_progress"
                /\ IsNoClaim(claim[s])
-               /\ BlockedReclaim(s)
+               /\ ~Blocked(s)
                /\ cooldown[s] \leq now
                /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
                                                  token  |-> nextToken + 1,
                                                  role   |-> "implementer",
                                                  expiry |-> now + LeaseTime]]
+               /\ attempts' = [attempts EXCEPT ![s] = @ + 1]
                /\ nextToken' = nextToken + 1
-               /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now >>
+               /\ UNCHANGED << stage, cooldown, crit, evidence, now >>
 
-\* A bounced story is only re-claimable if its dependencies still hold.
-
+\* Fail: findings embedded, bounce to a fresh implementer; at the cap
+\* (attempts, the CLAIM counter - EngineClaim and Reclaim each consume
+\* one) the failure terminus + cooldown take over (the escalation
+\* ladder). The bounced row (in_progress, NoClaim) re-enters the pool
+\* through Reclaim above, exactly as a backlog row enters through
+\* EngineClaim.
 Fail(s, w) == /\ stage[s] = "in_review"
               /\ ~IsNoClaim(claim[s])
               /\ claim[s].holder = w
@@ -139,23 +143,26 @@ Fail(s, w) == /\ stage[s] = "in_review"
                       /\ claim' = [claim EXCEPT ![s] = NoClaim]
                       /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken >>
 
-\* The rearm: failed -> backlog, attempts reset (the fresh-judgment ledger).
+\* The rearm: failed -> backlog once the cooldown set at the failure
+\* terminus has passed (the cooldown is LOAD-BEARING: Fail writes it,
+\* Rearm honors it, Tick advances the clock past it), attempts reset
+\* (the fresh-judgment ledger).
 Rearm(s) == /\ stage[s] = "failed"
+            /\ cooldown[s] \leq now
             /\ stage'    = [stage EXCEPT ![s] = "backlog"]
             /\ attempts' = [attempts EXCEPT ![s] = 0]
             /\ cooldown' = [cooldown EXCEPT ![s] = 0]
             /\ UNCHANGED << claim, crit, evidence, now, nextToken >>
 
-\* Lease lapse: the claim drops at expiry; the row keeps its stage and
-\* re-enters the pool (the wedge remedy's visibility).
-LeaseLapse(s) == /\ ~IsNoClaim(claim[s])
-                /\ claim[s].expiry < now
-                /\ claim' = [claim EXCEPT ![s] = NoClaim]
-                /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now, nextToken >>
-
 \* The clock tick IS the lease-ladder sweep: every claim whose expiry has
 \* passed is cleared atomically (the supervisor's periodic poll semantics -
 \* a lapsed claim never survives past the sweep that observes it).
+\* (Historical note: an explicit LeaseLapse action was removed - it
+\* fired 0:0 in every profile because the Tick sweep is ATOMIC and
+\* strictly stronger: the state "a lapsed claim observable" never
+\* survives past the Tick that advances the clock. The README's
+\* finding #2 records the design: the clock tick IS the lease-ladder
+\* sweep, not an adjunct to it.)
 Tick == /\ now' = now + 1
         /\ claim' = [s \in Story |-> IF ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
                                     THEN NoClaim ELSE claim[s]]
@@ -171,8 +178,7 @@ Next == \/ EngineClaim
                                          \/ Reclaim(s, w)
         \/ \E s \in Story, c \in Criterion, w \in Worker :
                CheckCriterion(s, c, w)
-        \/ \E s \in Story : \/ LeaseLapse(s)
-                           \/ Rearm(s)
+        \/ \E s \in Story : Rearm(s)
         \/ Tick
 
 -----------------------------------------------------------------------------

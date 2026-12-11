@@ -31,6 +31,10 @@ VARIABLES childBusy,   \* the harness child's busy truth
           nextId,      \* the event-id mint
           pending,     \* the queue: events not yet delivered
           delivered,   \* events delivered to the consumer
+          emitted,     \* HISTORY: every event record ever minted - the
+                       \* write-once ledger PayloadImmutable checks the
+                       \* queue against (the payload minted at emit is
+                       \* the payload that rides, never a later consult)
           consumedIds, \* the dedup set: ids whose effect is applied
           ackedIds,    \* ids whose ACK reached the sender - the no-op
                        \* consume of a redelivery IS the ack (#2257's fix
@@ -43,7 +47,7 @@ VARIABLES childBusy,   \* the harness child's busy truth
           feBusy,      \* the frontend's view (the applied projection)
           armed        \* the restart-armed flag
 
-vars == <<childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed>>
+vars == <<childBusy, aggBusy, nextId, pending, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy, armed>>
 
 IdsOf(S) == {e.id : e \in S}
 
@@ -54,6 +58,7 @@ Init == /\ childBusy  = FALSE
         /\ nextId     = 0
         /\ pending    = {}
         /\ delivered  = {}
+        /\ emitted    = {}
         /\ consumedIds = {}
         /\ ackedIds    = {}
         /\ lostIds     = {}
@@ -65,7 +70,7 @@ Init == /\ childBusy  = FALSE
 \* agent_start: busy stamps TRUE (idempotent re-starts keep the episode).
 AgentStart == /\ childBusy' = TRUE
               /\ aggBusy'   = TRUE
-              /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
+              /\ UNCHANGED << nextId, pending, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* agent_end: one run closes; NOT idle - the settle contract. Pure stutter.
 AgentEnd == UNCHANGED vars
@@ -74,14 +79,18 @@ AgentEnd == UNCHANGED vars
 AgentSettled == /\ childBusy = TRUE
                 /\ childBusy' = FALSE
                 /\ aggBusy'   = FALSE
-                /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
+                /\ UNCHANGED << nextId, pending, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* --- emission and the at-least-once queue ---------------------------------
 
 \* The turn-end emission: the event's payload is the aggregator's busy
-\* SNAPSHOTTED NOW (never a later consult - the #2223 shape).
+\* SNAPSHOTTED NOW (never a later consult - the #2223 shape). The
+\* minted record enters BOTH the queue and the emitted history in the
+\* same step - byte-identical - so PayloadImmutable can check every
+\* queued/delivered copy against the mint.
 EmitTurnEnd == /\ nextId' = nextId + 1
                /\ pending' = pending \cup {[id |-> nextId + 1, busy |-> aggBusy]}
+               /\ emitted'  = emitted  \cup {[id |-> nextId + 1, busy |-> aggBusy]}
                /\ UNCHANGED << childBusy, aggBusy, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* At-least-once delivery, FIFO discipline (the outbox's order): the
@@ -96,7 +105,7 @@ Deliver == /\ pending # {}
            /\ LET e == CHOOSE x \in pending : \A y \in pending : x.id \leq y.id
               IN /\ delivered' = delivered \cup {e}
                  /\ pending'   = pending \ {e}
-                 /\ UNCHANGED << childBusy, aggBusy, nextId, consumedIds, ackedIds, lostIds, feBusy, armed >>
+                 /\ UNCHANGED << childBusy, aggBusy, nextId, emitted, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* The #2257 premise, bounded: an ACK can be LOST in transit - the id
 \* leaves ackedIds while the effect stays applied - but at most ONCE per
@@ -112,7 +121,7 @@ LoseAck == \E e \in delivered :
     /\ e.id \notin lostIds
     /\ ackedIds' = ackedIds \ {e.id}
     /\ lostIds'  = lostIds \cup {e.id}
-    /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, feBusy, armed >>
+    /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, emitted, consumedIds, feBusy, armed >>
 
 \* The #2257 shape: a LOST ACK re-queues an already-consumed event. The
 \* retry flows back through FIFO Deliver; the consumer's no-op on the
@@ -122,7 +131,7 @@ Redeliver == \E e \in delivered :
     /\ e.id \in consumedIds
     /\ e.id \notin ackedIds
     /\ pending' = pending \cup {e}
-    /\ UNCHANGED << childBusy, aggBusy, nextId, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
+    /\ UNCHANGED << childBusy, aggBusy, nextId, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 \* The idempotent consumer, both arms ACK, in the delivery's FIFO
 \* order: the consumer applies the delivered stream in order (the
@@ -141,17 +150,17 @@ Consume == LET unacked == {f \in delivered : f.id \notin ackedIds}
               /\ LET e == CHOOSE x \in unacked : \A y \in unacked : x.id \leq y.id
                  IN IF e.id \in consumedIds
                     THEN /\ ackedIds'  = ackedIds \cup {e.id}
-                         /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, lostIds, feBusy, armed >>
+                         /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, emitted, consumedIds, lostIds, feBusy, armed >>
                     ELSE /\ consumedIds' = consumedIds \cup {e.id}
                          /\ ackedIds'    = ackedIds \cup {e.id}
                          /\ feBusy'      = e.busy
-                         /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, lostIds, armed >>
+                         /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, emitted, lostIds, armed >>
 
 \* --- the restart machinery ------------------------------------------------
 
 Arm == /\ armed = FALSE
       /\ armed' = TRUE
-      /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy >>
+      /\ UNCHANGED << childBusy, aggBusy, nextId, pending, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy >>
 
 \* The executed restart: the child generation resets (busy dies with the
 \* dead child) - and the AGGREGATOR IS LEFT STALE (it held busy=TRUE from
@@ -163,13 +172,13 @@ Execute == /\ armed = TRUE
           /\ armed'    = FALSE
           /\ childBusy' = FALSE
           /\ aggBusy'   = aggBusy
-          /\ UNCHANGED << nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy >>
+          /\ UNCHANGED << nextId, pending, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy >>
 
 \* The corroboration poll: the aggregator reconciles to the child's live
 \* truth (the restart-gap heal; isStreaming authoritative).
 PollReconcile == /\ aggBusy # childBusy
                  /\ aggBusy' = childBusy
-                 /\ UNCHANGED << childBusy, nextId, pending, delivered, consumedIds, ackedIds, lostIds, feBusy, armed >>
+                 /\ UNCHANGED << childBusy, nextId, pending, delivered, emitted, consumedIds, ackedIds, lostIds, feBusy, armed >>
 
 Next == \/ AgentStart
         \/ AgentEnd
@@ -199,11 +208,17 @@ NoBusyInversion == aggBusy = FALSE => childBusy = FALSE
 \* a redelivered event has no enabled application, at any multiplicity.
 QueueSanity == consumedIds \subseteq IdsOf(delivered)
 
-\* Event payloads are immutable after emission (write-once at emit).
-PayloadImmutable == \A e \in delivered : e.busy \in {TRUE, FALSE}
+\* Event payloads are immutable after emission: every record in the
+\* queue or the delivery log is byte-identical to the record the mint
+\* wrote at emit (the emitted history). A Deliver/Redeliver/Consume
+\* rewrite that re-derives the payload from the CURRENT aggregator -
+\* the #2223 later-consult shape - mints a record the history never
+\* saw, and this FAILS (falsifiable: mutation MutD below).
+PayloadImmutable == (pending \cup delivered) \subseteq emitted
 
 TypeOK == /\ pending \subseteq Event
           /\ delivered \subseteq Event
+          /\ emitted \subseteq Event
           /\ nextId \in Nat
 
 \* The frontend's view always matches the payload of the HIGHEST-id

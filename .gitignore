@@ -102,3 +102,4 @@ crd-doc-gen
 .scratch/
 spec/tla/states/
 spec/tla/mutations/
+spec/tla/tla2tools.jar

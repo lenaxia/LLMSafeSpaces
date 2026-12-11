@@ -5,7 +5,7 @@ Formal models of the platform's two core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 1,422 distinct | 6 safety invariants |
+| `SprintBoard.tla` | 1,520 distinct | 6 safety invariants |
 | `SessionPropagation.tla` | 1,002 distinct | 5 safety invariants + 2 liveness properties |
 
 Run them:
@@ -16,7 +16,8 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropaga
 ```
 
 (TLC 1.8.0; both configs bound the state space via `StateConstraint` —
-`now < 6` / `nextId < 3` — for finite complete checking.)
+SprintBoard `now < 4 /\ nextToken < 8`, SessionPropagation `nextId < 3` —
+for finite complete checking.)
 
 ## SprintBoard.tla — the orchestration engine
 
@@ -25,7 +26,13 @@ in_review → done`, with `failed` as the attempts-exhaustion terminus),
 claim-then-spawn with FIFO ready-set selection, claim tokens with leases and
 heartbeats, the reviewer verdicts (approve requires ALL criteria + evidence —
 the Done guard; fail bounces or escalates), rearm, dependency edges, and
-cooldowns.
+cooldowns. The escalation ladder is LIVE and measured: attempts counts
+CLAIMS (EngineClaim and Reclaim each consume one), Fail's cap arm fires
+(104 firings over 1,520 states), `"failed"` is reachable, `Rearm` fires
+(15:48), and the cooldown is load-bearing (Fail writes it, Rearm honors
+it, Tick advances the clock past it). Every action fires — the one
+delete was the redundant `LeaseLapse` (0:0 in every profile: the Tick
+sweep is atomic and strictly stronger).
 
 | Invariant | The production property it pins |
 |---|---|
@@ -46,12 +53,13 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
 | Property | The incident class it pins |
 |---|---|
 | `NoBusyInversion` (safety) | the aggregator never reports idle while the child is busy — the #2223 busy-inversion shape is structurally excluded by the settle contract |
-| `PayloadImmutable` + the consumer guard (safety) | event payloads are write-once; a redelivered event applies **nothing** — the exactly-once effect (#2257, the 11× redelivery) |
+| `PayloadImmutable` (safety) | every queued/delivered record is byte-identical to the record the mint wrote at emit (the `emitted` history) — a delivery that re-derives the payload from the CURRENT aggregator (the #2223 later-consult) mints a record the history never saw and FAILS; mutation `MutD` is the pin |
+| the consumer guard (safety) | a redelivered event applies **nothing** — the exactly-once effect (#2257, the 11× redelivery); the `ackedIds`/`consumedIds` guards, pinned by mutations `MutB`/`MutC` |
 | `FeConsistent` (safety) | the projection always matches the **highest-id consumed** event's payload — a stale low-id event applying after a higher-id one (the out-of-order consumer, or the pre-#2257 re-apply) reverts the frontend view; checked as an INVARIANT, never a CONSTRAINT (a constraint silently prunes the violating states — the `feconsistent-masked` review finding) |
 | `ArmedResolves` (liveness) | an armed restart cannot persist forever — the 05:14 armed-but-not-executed marker class |
 | `QueueDrainsNewWork` (liveness) | the effectful pipeline drains; retries churn idempotently |
 
-### The three findings the checker forced out
+### The four findings the checker forced out
 
 1. **The retry-starvation theorem (the model proved it before the fix):**
    with an unbounded lost-ack retry and no ack-termination, a redelivered
@@ -78,6 +86,15 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
    id order (the replay-ordering contract — #2275's
    `TestSSEReplayOrdering` class). Mutation `MutA` (unordered consume)
    and `MutB` (the pre-#2257 re-apply) are both caught by `FeConsistent`.
+
+4. **The dead escalation ladder (round-6 review finding):** `Reclaim`
+   originally listed `attempts` UNCHANGED — attempts stayed at 1, the
+   Fail-escalate arm never evaluated, `"failed"` was unreachable, `Rearm`
+   fired 0:0, and the cooldown was write-only. The fix: `Reclaim`
+   consumes an attempt (attempts is the CLAIM counter), Fail's cap arm
+   escalates at `MaxAttempts`, and `Rearm` honors the cooldown. The
+   round-6 coverage profile pins the ladder live: Reclaim 144:144, Fail
+   104:504, Rearm 15:48, over 1,520 distinct states.
 
 ## Scope notes
 
