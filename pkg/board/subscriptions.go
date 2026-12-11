@@ -220,10 +220,6 @@ type SubscriptionScope struct {
 	WorkspaceID string // the internal seam: the pod's workspace
 }
 
-func (sc SubscriptionScope) perimeter() bool {
-	return sc.UserID != "" || sc.WorkspaceID != ""
-}
-
 // resolveSubscribeEntity resolves the entity by kind and canonical-or-
 // short id and renders its terminal classification (§4: a story
 // done/failed, an epic completed, a project archived is terminal —

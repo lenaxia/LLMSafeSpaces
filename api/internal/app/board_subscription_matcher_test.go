@@ -673,7 +673,7 @@ func TestBoardSubscriptionMatcher_DrainedFiresOnceOnFlip(t *testing.T) {
 	h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "active", Drained: false}
 	h.db.mu.Unlock()
 	h.pub(stageEvent("evt-gap", "done", "backlog"))
-	reads = h.requireFlipReadsAtLeast(t, reads+1)
+	h.requireFlipReadsAtLeast(t, reads+1)
 	assert.Len(t, h.records(t), 1, "the un-drain re-arm fires nothing")
 
 	// …and the re-drain fires again under the NEW trigger's id.

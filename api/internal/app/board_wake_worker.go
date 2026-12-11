@@ -303,7 +303,7 @@ func (w *boardWakeWorker) spawnDelivery(ctx context.Context, workspaceID string,
 		w.mu.Unlock()
 		// Unreachable from deliveryArm (it checks inFlight first), but
 		// a claimed lease must never leak on an early return.
-		w.releaseAttemptLease(workspaceID, rec.Key)
+		w.releaseAttemptLease(ctx, workspaceID, rec.Key)
 		return
 	}
 	w.inflight[rec.Key] = true
@@ -316,7 +316,7 @@ func (w *boardWakeWorker) spawnDelivery(ctx context.Context, workspaceID string,
 			// Every BOOKED outcome (ack, attempt booking, dead drop)
 			// happens inside deliver before this defer runs — the lease
 			// never outlives the attempt it gated.
-			w.releaseAttemptLease(workspaceID, rec.Key)
+			w.releaseAttemptLease(ctx, workspaceID, rec.Key)
 		}()
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), boardV1DeliveryBudget)
 		defer cancel()
@@ -327,8 +327,10 @@ func (w *boardWakeWorker) spawnDelivery(ctx context.Context, workspaceID string,
 // releaseAttemptLease drops one record's attempt lease (best-effort,
 // bounded — a leaked lease costs one TTL of retry latency, never
 // correctness).
-func (w *boardWakeWorker) releaseAttemptLease(workspaceID, recKey string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (w *boardWakeWorker) releaseAttemptLease(ctx context.Context, workspaceID, recKey string) {
+	// Detached from the pass's cancellation (the goroutine outlives
+	// it) — WithoutCancel keeps the values chain, the bound is local.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	w.store.ReleaseAttempt(ctx, workspaceID, recKey)
 }
