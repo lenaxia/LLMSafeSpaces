@@ -266,6 +266,13 @@ func (s *wakeFakeSender) Abort(ctx context.Context, userID, workspaceID, session
 	return nil
 }
 
+// Release satisfies the #2265-era boardV1Sender surface (the
+// auto-archive's pod-side stop leg); the wake worker never calls it —
+// the fake is a no-op.
+func (s *wakeFakeSender) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return nil
+}
+
 func (s *wakeFakeSender) inboxCount(session string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
