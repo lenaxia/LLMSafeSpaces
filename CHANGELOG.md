@@ -5,7 +5,20 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.43] - 2026-12-12
+
+### Fixed — the runaway fire-storm: workflow-run failures never auto-disabled the trigger (the P1 from the 2026-12-12 automation live exercise) (#2296)
+
+- `Reconciler.failRun` incremented the trigger's consecutive-failure counter but never checked `autoDisableAfter` and never called `DisableTrigger` — the #1454 consolidation (`accountTriggerFailure`) covered the routine-fire and webhook-receiver paths but missed this fifth site, so a cron trigger wired to a persistently-failing workflow fired forever (live-reproduced: 4 consecutive failures at `autoDisableAfter: 2`, still enabled, still minting failing runs each minute). The fix routes `failRun` through the extended #1454 primitive (a package-level `triggerFailureAccounter` seam both engine interfaces satisfy structurally — no sixth inline copy); `ReconcilerStore` gains `DisableTrigger`. The #1834 pre-disable-residue defense in `executeRun` (cancel with `trigger_disabled`) is now reachable.
+- Pins (born-red, class-level): a table over EVERY `failRun` error class (node_failed with script_failed/script_output_invalid detail, transport, workspace_unavailable, validation_error) — each row red on main, green after; the reset pin (fail/succeed/fail stays armed); and the storm pin on the production wiring (Scheduler mint + Reconciler through one store: 3 ticks, 3 failing runs, the breaker trips, the pre-disable residue run cancels with `trigger_disabled`).
+
+### Fixed — workflow-target fires never reached a terminal status in the audit (#2298)
+
+- For workflow-target fires (cron or webhook → run_workflow) the fire row stayed `fired` forever whether the run succeeded or failed — the failure was invisible in `trigger_fires` (only `workflow_runs` and the counter carried it), while routine fires have a full terminal vocabulary. `failRun` and the success path now write the terminal fire status through `UpdateTriggerFireResult` (failed + the typed run error in actionResult; delivered on success), exactly-once (node retries and re-drives do not double-write), and `CancelRun` mirrors the user cancel onto the fire row. The `trigger_fires` MCP description and the automation docs match the new vocabulary.
+
+### Tests — the verified-behavior matrix pinned + coverage-lane determinism (#2300, #2293)
+
+- The 2026-12-12 exhaustive live exercise of the automation surface (~95 behaviors) is now pinned by table-driven walks per class: the 13 spec-validation codes, strict-schema JSON-pointer violations, condition semantics (missing-key→otherwise, multi-case first-match), agent placeholder rules, node-language script handlers, the http-node output contract + dead-host failure, the 409 single-active-run pin, the wiring guard for both source types, mapped-input validation at create and patch, the 5-case gate-script fail-closed matrix, the receiver matrix (signature forms, bidirectional skew, rotation invalidation, both idempotency modes), and the input-mode resolution e2e (+1061/-0). The archived-subscription coverage-lane flake is also fixed (its async outcomes awaited).
 
 ### Fixed — the trigger UPDATE path's rename collisions answer the descriptive 409 (item 1b parity: create-side 409, workflow update arm)
 
