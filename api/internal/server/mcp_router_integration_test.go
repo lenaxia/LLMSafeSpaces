@@ -188,6 +188,14 @@ func (s *fakeWorkflowStore) UpdateWorkflowRunStatus(_ context.Context, runID, st
 	return nil
 }
 
+// UpdateTriggerFireResult satisfies the handler seam's fire-mirror verb
+// (tsk-suave-corridor-loses, review round 0 — CancelRun mirrors the user
+// cancel onto the fire row). These router tests do not exercise it; the
+// mirror's behavior is pinned in api/internal/handlers/workflows_test.go.
+func (s *fakeWorkflowStore) UpdateTriggerFireResult(_ context.Context, _ string, _ json.RawMessage, _ string) error {
+	return nil
+}
+
 func (s *fakeWorkflowStore) ListWorkflowRuns(_ context.Context, workflowID string, _, _ int) ([]*wf.WorkflowRunRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
