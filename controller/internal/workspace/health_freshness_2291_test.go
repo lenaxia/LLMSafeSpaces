@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/lenaxia/llmsafespaces/controller/internal/metrics"
@@ -345,12 +346,63 @@ func TestRestartAgentPod_ClearsStatuszConsecutiveFailuresGauge(t *testing.T) {
 	ws := makeWorkspace("ws-2291-restart", "default", v1.WorkspacePhaseActive)
 	ws.Status.PodName = podName("ws-2291-restart", string(ws.UID))
 	ws.Status.PodIP = "10.0.0.5"
+	ws.Status.StatuszConsecutiveFailures = 2
 	r := reconcilerFor(t, ws)
 
 	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues("ws-2291-restart", "").Set(2)
 
 	r.restartAgentPod(context.Background(), ws)
 
+	assert.Zero(t, ws.Status.StatuszConsecutiveFailures,
+		"the counter restarts at zero with the series — the first post-release failure re-arms a fresh series at 1, never stale_count+1 (the ConsecutiveHealthFailures parity)")
 	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-restart", ""),
 		"the pod restart must have DELETED the series — the rebuilt pod's first successful poll re-arms it")
+}
+
+func TestEnterRecovery_ClearsStatuszConsecutiveFailuresGauge(t *testing.T) {
+	// enterRecovery is the single funnel for every failure class's
+	// Active exit (crashloop, infra, image pull, OOM) — the failed pod
+	// is dead or dying, so its frozen-mirror alert dies with it and the
+	// CRD counter restarts at zero: a workspace cycling recovery (pod
+	// dead, backoff window in Creating with no poll possible) must not
+	// carry the previous pod's stale signal through the no-pod window.
+	ws := makeWorkspace("ws-2291-recov", "default", v1.WorkspacePhaseActive)
+	ws.Status.StatuszConsecutiveFailures = 3
+	r := reconcilerFor(t, ws)
+
+	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues("ws-2291-recov", "").Set(3)
+
+	_, err := r.enterRecovery(context.Background(), ws, FailureClassProcess)
+	require.NoError(t, err)
+
+	assert.Equal(t, v1.WorkspacePhaseCreating, ws.Status.Phase)
+	assert.Zero(t, ws.Status.StatuszConsecutiveFailures,
+		"the old failure run is meaningless after the pod death — the counter restarts at zero with the series")
+	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-recov", ""),
+		"enterRecovery must have DELETED the series — a workspace cycling recovery never pages on a previous pod's stale poll-failure run")
+}
+
+func TestHandleFailed_NoPod_ClearsStatuszConsecutiveFailuresGauge(t *testing.T) {
+	// The Failed-phase self-heal branch with no pod: no poll is
+	// possible, so the frozen-mirror alert must not stay armed through
+	// the Failed→Creating window, and the counter must not re-arm the
+	// deleted series at stale_count+1 on the rebuilt pod's first failure.
+	ws := makeWorkspace("ws-2291-failed", "default", v1.WorkspacePhaseFailed)
+	ws.Status.StatuszConsecutiveFailures = 2
+	r := reconcilerFor(t, ws)
+
+	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues("ws-2291-failed", "").Set(2)
+
+	_, err := r.Reconcile(context.Background(), reqFor("ws-2291-failed", "default"))
+	require.NoError(t, err)
+
+	updated := &v1.Workspace{}
+	require.NoError(t, r.Get(context.Background(),
+		types.NamespacedName{Name: "ws-2291-failed", Namespace: "default"}, updated))
+	assert.Equal(t, v1.WorkspacePhaseCreating, updated.Status.Phase,
+		"sanity: the no-pod self-heal branch must have run")
+	assert.Zero(t, updated.Status.StatuszConsecutiveFailures,
+		"the persisted counter must have restarted at zero with the released series")
+	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-failed", ""),
+		"the no-pod self-heal must have DELETED the series — an alert keyed on the frozen-mirror gauge can never converge otherwise")
 }

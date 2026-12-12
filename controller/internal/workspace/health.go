@@ -745,16 +745,24 @@ func (r *WorkspaceReconciler) recordStatuszPollSuccess(ws *v1.Workspace) {
 // series: the series dies with the pod, exactly the RC-A r1 convention
 // clearAgentdSkewGauge establishes ("the runbook's 'gauge drops to 0'
 // convergence has to be achievable"). Called on every indefinite
-// no-pod exit — handleTerminating (deleted), handleSuspending
-// (suspended), restartAgentPod, and handleFailed's self-heal branches.
-// Without it a workspace deleted (or suspended) while its polls were
-// failing holds a nonzero "nonzero means the disk mirror is frozen"
-// gauge forever and an alert keyed on it can never converge for that
-// workspace. The failure-count COUNTER is deliberately not deleted
-// (cumulative history, same policy as every other per-workspace
-// counter); the alert reads the gauge only.
+// no-pod exit — handleTerminating (deleted), handleSuspending /
+// suspendFromPreActive (suspended), restartAgentPod, handleActive's
+// pod-gone / recovery-restart branches, reconcileAgentdDelivery's pod
+// roll, enterRecovery (the single funnel for every failure class's
+// Active exit), and handleFailed's no-pod self-heal branches. Without
+// it a workspace deleted (or suspended) while its polls were failing
+// holds a nonzero "nonzero means the disk mirror is frozen" gauge
+// forever and an alert keyed on it can never converge for that
+// workspace. The CRD counter resets with the series — the release
+// means "the old failure run is meaningless" — so the first
+// post-release poll failure re-arms a fresh series at 1, never
+// stale_count+1 for a run the rebuilt pod never saw (the parity with
+// restartAgentPod's ConsecutiveHealthFailures reset). The cumulative
+// failure COUNTER metric keeps its history (same policy as every
+// other per-workspace counter); the alert reads the gauge only.
 func (r *WorkspaceReconciler) clearStatuszPollGauge(ws *v1.Workspace) {
 	metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues(ws.Name, ws.Labels["user-id"])
+	ws.Status.StatuszConsecutiveFailures = 0
 }
 
 // ptrQuantity is a small helper that parses a Kubernetes quantity

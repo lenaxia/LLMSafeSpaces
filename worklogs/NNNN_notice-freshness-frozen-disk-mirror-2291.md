@@ -135,6 +135,39 @@ generator exists):
 The round-0 CI note (govulncheck failing on x/net 0.62.0 / go1.26.11
 stdlib CVEs in untouched code) is unchanged and out of scope.
 
+## Review round 2 (CHANGES_REQUESTED) — remediation
+
+Round 1 verified three of four findings fixed and raised one residual
+robustness finding (`statusz-gauge-leak-recovery`): the release surface
+stopped short of the RC-A convention's own named sites, and the release
+didn't reset the CRD counter.
+
+- `enterRecovery` (recovery_policy.go — the single funnel for every
+  failure class's Active exit) and `handleFailed`'s two no-pod self-heal
+  branches (recovery.go — gen-bump→Pending and no-pod→Creating) now call
+  `clearStatuszPollGauge` beside their `clearAgentdSkewGauge` calls, so a
+  workspace cycling recovery (backoff window in Creating, no poll
+  possible) or self-healing out of Failed no longer carries the stale
+  frozen-mirror gauge through the no-pod window.
+- `clearStatuszPollGauge` now ALSO resets
+  `ws.Status.StatuszConsecutiveFailures` (single point, so every release
+  site gets it): the release means "the old failure run is meaningless",
+  so the first post-release poll failure re-arms a fresh series at 1,
+  never `stale_count+1` for a run the rebuilt pod never saw — the exact
+  parity `restartAgentPod` already has for `ConsecutiveHealthFailures`.
+  The helper's comment was rewritten to enumerate the actually-covered
+  sites (round 1 caught it claiming handleFailed coverage the code
+  didn't deliver) and to document the counter-reset semantics.
+- New pins: `TestEnterRecovery_ClearsStatuszConsecutiveFailuresGauge`
+  and `TestHandleFailed_NoPod_ClearsStatuszConsecutiveFailuresGauge`
+  (series deleted AND persisted counter back to zero);
+  `TestRestartAgentPod_ClearsStatuszConsecutiveFailuresGauge` extended
+  with the counter-reset assertion.
+
+Reruns: `go build ./...` ok, `gofmt -l` clean, `go vet` clean,
+`go test ./controller/internal/workspace/ -count=1` — ok (68s); the
+v1 / systemnotices / metrics packages — ok.
+
 ## Blockers
 
 None.
