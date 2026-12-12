@@ -64,6 +64,12 @@ type ReconcilerStore interface {
 	UpdateTriggerFireResult(ctx context.Context, fireID string, result json.RawMessage, status string) error
 	IncrementTriggerFailures(ctx context.Context, triggerID string) (int, error)
 	ResetTriggerFailures(ctx context.Context, triggerID string) error
+	// DisableTrigger is the run-failure auto-disable's disarm verb
+	// (the 2026-12-12 fire-storm fix): failRun's accounting routes
+	// through the shared accountTriggerFailure primitive, which trips
+	// it at the trigger's autoDisableAfter threshold. Satisfied by the
+	// same store verb the scheduler seam already carries.
+	DisableTrigger(ctx context.Context, triggerID string) error
 	GetWorkflowPolicy(ctx context.Context, workflowID string) (onMissing, ownerType, ownerID string, err error)
 	UpdateRunWorkspace(ctx context.Context, runID, workspaceID string) error
 	// RecordSessionOrigin/DeleteSessionOrigin are the #1915 origin-mark
@@ -689,8 +695,32 @@ func (r *Reconciler) failRun(ctx context.Context, logger Logger, run *wf.Workflo
 	ec := errorCode
 	_ = r.Store.UpdateWorkflowRunStatus(ctx, run.ID, types.RunStatusFailed, &ec, errMsg, nil)
 	if run.TriggerID != nil && *run.TriggerID != "" {
-		n, _ := r.Store.IncrementTriggerFailures(ctx, *run.TriggerID)
-		logger.Info("incremented trigger failures", "triggerId", *run.TriggerID, "count", n)
+		// The 2026-12-12 fire-storm fix (REPORT.md Bug 1): run failures
+		// must drive the SAME increment+disarm-at-threshold semantics as
+		// every other failure site — the #1454 consolidation missed this
+		// one, so consecutiveFailures climbed while the trigger stayed
+		// enabled and kept minting a failing run every fire, and the
+		// #1834 residue gate in executeRun could never arm. The threshold
+		// rides the trigger row, so resolve it first; a row that cannot
+		// be read (transient store error, trigger deleted mid-storm)
+		// degrades to the increment-only leg — the breaker needs the
+		// row's threshold, and in the real store an increment on a gone
+		// row is a zero-row no-op, so that class's accounting is
+		// unchanged from the pre-fix shape.
+		trigger, terr := r.Store.GetTriggerByID(ctx, *run.TriggerID)
+		if terr != nil || trigger == nil {
+			logger.Error(terr, "workflow: failed to load trigger for run-failure accounting", "runId", run.ID, "triggerId", *run.TriggerID)
+			n, _ := r.Store.IncrementTriggerFailures(ctx, *run.TriggerID)
+			logger.Info("incremented trigger failures", "triggerId", *run.TriggerID, "count", n)
+			return
+		}
+		n, tripped := accountTriggerFailure(ctx, r.Store, trigger)
+		if tripped {
+			logger.Info("auto-disabled trigger after consecutive run failures",
+				"triggerId", trigger.ID, "count", n, "threshold", trigger.AutoDisableAfter, "runId", run.ID)
+		} else {
+			logger.Info("incremented trigger failures", "triggerId", trigger.ID, "count", n)
+		}
 	}
 }
 
@@ -1342,16 +1372,43 @@ func (s *Scheduler) indexPreservedSession(ctx context.Context, logger Logger, wo
 	s.SessionIndex.RecordMessage(workspaceID, sessionID, "", time.Now().UTC())
 }
 
+// triggerFailureAccounter is the minimal store seam the ONE
+// failure-accounting primitive needs: the increment and the
+// disarm-at-threshold verb. Both the Scheduler's and the Reconciler's
+// store interfaces satisfy it structurally, so every caller shares the
+// primitive without widening either seam.
+type triggerFailureAccounter interface {
+	IncrementTriggerFailures(ctx context.Context, triggerID string) (int, error)
+	DisableTrigger(ctx context.Context, triggerID string) error
+}
+
 // accountTriggerFailure is the single failure-accounting primitive for
-// routine fires: one failed fire increments once, and a trigger at its
-// auto-disable threshold is disarmed. The four inline copies this
-// replaced had already drifted twice (#1440's silent zombie, #1441's
-// accounting) — #1454 consolidated them so the next change happens in
-// one place.
-func (s *Scheduler) accountTriggerFailure(ctx context.Context, trigger *wf.TriggerRow) {
-	if n, _ := s.Store.IncrementTriggerFailures(ctx, trigger.ID); n >= trigger.AutoDisableAfter {
-		_ = s.Store.DisableTrigger(ctx, trigger.ID)
+// trigger-owned executions: one failed execution increments the
+// consecutive count once, and a trigger at its auto-disable threshold
+// is disarmed. The four inline copies the #1454 consolidation replaced
+// had already drifted twice (#1440's silent zombie, #1441's accounting);
+// the consolidation itself then missed Reconciler.failRun — the fifth
+// site — which ran increment-only for run failures, so a failing
+// workflow behind a trigger fired forever (the 2026-12-12 live
+// fire-storm, REPORT.md Bug 1) and the #1834 residue gate could never
+// arm. Both engine halves now route through THIS primitive: the next
+// semantics change happens in one place, never a sixth divergent copy.
+// Returns the new consecutive count and whether the breaker tripped
+// (for the callers' structured logs).
+func accountTriggerFailure(ctx context.Context, store triggerFailureAccounter, trigger *wf.TriggerRow) (count int, tripped bool) {
+	n, _ := store.IncrementTriggerFailures(ctx, trigger.ID)
+	if n >= trigger.AutoDisableAfter {
+		_ = store.DisableTrigger(ctx, trigger.ID)
+		return n, true
 	}
+	return n, false
+}
+
+// accountTriggerFailure keeps the Scheduler's historical call shape
+// (its ~ten fire-path sites read as one verb); the body is the shared
+// primitive above.
+func (s *Scheduler) accountTriggerFailure(ctx context.Context, trigger *wf.TriggerRow) {
+	_, _ = accountTriggerFailure(ctx, s.Store, trigger)
 }
 
 // routineTargetWorkspace returns the routine's execution target. A

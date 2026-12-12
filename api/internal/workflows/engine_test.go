@@ -43,6 +43,10 @@ type mockStore struct {
 	// triggers serves the #1834 reconciler disabled-trigger gate's
 	// GetTriggerByID; nil map = no trigger row found (ErrNotFound).
 	triggers map[string]*wf.TriggerRow
+	// disabled counts DisableTrigger calls per trigger (the run-failure
+	// auto-disable pins: the breaker's exactly-once arm) — the row's
+	// Enabled flip itself lands on the triggers map's row, store parity.
+	disabled map[string]int
 	// runErrCodes/runErrMsgs capture UpdateWorkflowRunStatus's error
 	// envelope so the #1834 pin can assert the named cancel reason.
 	runErrCodes map[string]string
