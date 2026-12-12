@@ -70,6 +70,17 @@ shared `mockTriggerStore` keeps its insert-anything shape (one additive field:
 - CI carries the rest (full race suite, coverage, lint, review lane); govulncheck
   GO-2026-7052 stays the known fleet-wide red — never chased.
 
+## Review round 0 (folded)
+
+The repo's review lane APPROVED with one advisory (docs-truth): the PR body's
+claim that "the spec documents `default` errors for the operation" was false —
+the spec carries zero `default:` keys, and both trigger update verbs documented
+only 200/400/401(/403)/404 while both create verbs document their 409 with the
+`Conflict` ref. Folded spec-only: `"409": $ref Conflict` added to `updateTrigger`
+and `updateOrgTrigger` (sdks/openapi.yaml), so generated SDK clients model the
+update-path 409 the same way the create-path twin models it; the PR body's false
+claim replaced with the actual state. No code change rode the fold.
+
 ## Boundary
 
 - Collision semantics stay case-sensitive and name-only (the constraint has no slug
