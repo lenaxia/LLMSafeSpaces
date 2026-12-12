@@ -33,12 +33,12 @@ import (
 )
 
 type fakeWorkspaceRefresher struct {
-	called  bool
-	userID  string
-	wsID    string
-	res     *types.RefreshWorkspaceResult
-	err     error
-	calls   int
+	called bool
+	userID string
+	wsID   string
+	res    *types.RefreshWorkspaceResult
+	err    error
+	calls  int
 }
 
 func (f *fakeWorkspaceRefresher) RefreshWorkspaceCompute(_ context.Context, userID, workspaceID string) (*types.RefreshWorkspaceResult, error) {
