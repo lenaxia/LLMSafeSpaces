@@ -531,6 +531,22 @@ func mcpToolCatalog() []mcpTool {
 			},
 		},
 		{
+			// tsk-rugged-porcupine-seizes: the self-scoped refresh. The
+			// description is the loud self-termination contract the story
+			// pins: the agent must die KNOWING the plan (receipt, grace,
+			// resume), never discover it by surprise.
+			Name:        "refresh_workspace",
+			Annotations: annot(false, true, true),
+			Description: "Refresh (re-create) THIS workspace's pod — the compute node your own process runs on — to recover from a state you cannot fix in place (a wedged harness, a degraded runtime, a leak the process cannot shed). THIS TERMINATES YOUR PROCESS: after a ~45s grace the platform bumps this workspace's restart generation (the refresh-compute path — in-flight turns are cut by design, #1505 force semantics) and the pod is deleted and re-created against the same PVC (~15-20s): your files persist, your session resumes on your next message, and #2222's turn-resume re-drives an interrupted turn. The tool result returns IMMEDIATELY (the receipt arrives BEFORE the fire) so you can finish your thought and commit first; your reason is recorded in the restart marker and surfaces in the post-restart resume nudge. reason is REQUIRED (at least 16 characters — no accidental refreshes: say WHY). Idempotent: a second call before this pod dies returns the original receipt — one restart is armed, never two. This tool is structurally self-scoped: it takes NO workspace/session/target argument (attempts to pass one are refused — the pod's own platform identity is the only scope), so a pod can only ever refresh itself. Not for: anything you can fix without dying (secrets_resync, agent reload), renaming the workspace (rename_workspace), or another workspace's problems (yours are the only ones reachable).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"reason": map[string]any{"type": "string", "description": "Why this pod needs a clean re-creation (required, at least 16 characters; recorded in the restart marker and shown in the post-restart resume nudge — write it for the you that wakes up next)"},
+				},
+				"required": []string{"reason"},
+			},
+		},
+		{
 			Name:        "list_models",
 			Annotations: annot(true, false, false),
 			Description: "List the models usable in this workspace — one entry per model of every CONNECTED provider, as provider/model references ready for call_with_model's model argument (bare model names are NOT valid; the qualified provider/model form is — the entries themselves are the examples). Each entry carries contextWindow/maxOutput and a tri-state vision field: vision:true / vision:false when the catalog knows, ABSENT when unknown (never guess from absence). Use it BEFORE call_with_model when the valid names are unknown, AFTER any call_with_model failure naming an unknown provider or model — the failures quote this tool by name — and to find a vision-capable model for image calls. Read-only catalog query (the workspace's provider list); no LLM call is made. Not for: switching the session's own model (the user does that).",
@@ -1328,6 +1344,17 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		// arguments (mirrors secrets_resync's no-identity-input rule).
 		name, _ := args["name"].(string)
 		return mcpRenameWorkspace(ctx, name)
+	case "refresh_workspace":
+		// The self-scope refusal runs BEFORE the implementation, and
+		// UNCONDITIONALLY (not behind the board strict-args flag): the
+		// story's core constraint is structural — no argument through
+		// which another workspace could even be addressed. Workspace
+		// identity comes from pod env exactly like rename_workspace.
+		if rerr := refuseWorkspaceAddressingArgs(name, args); rerr != nil {
+			return "", rerr
+		}
+		reason, _ := args["reason"].(string)
+		return mcpRefreshWorkspace(ctx, reason)
 	case "list_models":
 		return mcpListModels(ctx, password)
 	case "call_with_model":

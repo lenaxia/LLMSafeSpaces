@@ -84,15 +84,34 @@ const (
 	// socket's closed reason enum (control_socket.go); the restart
 	// log's reason additionally carries the offending session id(s).
 	RestartReasonPromptPathWedge = "prompt_path_wedge"
+
+	// RestartReasonAgentRefresh (tsk-rugged-porcupine-seizes) is
+	// recorded when the workspace's OWN agent requests a pod refresh
+	// through the refresh_workspace MCP tool: the pod is re-created
+	// against the same PVC (the refresh-compute path) so the whole
+	// stack — opencode included — comes back fresh. The agent's
+	// free-text reason (the tool's required ≥16-char argument) rides
+	// the marker's AgentReason field; the post-restart resume nudge
+	// (tsk-rich-quadrant-sweeps) composes its wake text from this
+	// member. Unlike the other members this one is written for a POD
+	// death, not an in-pod opencode restart — the markers still ride
+	// the same family (the PVC twin under the platform dir survives
+	// the recreation; see writeAgentRefreshRestartMarkers).
+	RestartReasonAgentRefresh = "agent_refresh"
 )
 
 // restartReason is the on-disk JSON shape of the restart-reason marker.
 // The shape is exactly {reason, timestamp, secretNames} per the US-44.7
-// spec. SecretNames is omitted from the file when empty.
+// spec. SecretNames is omitted from the file when empty. AgentReason
+// (tsk-rugged-porcupine-seizes) is the refresh_workspace tool's
+// agent-supplied free text — present only on agent_refresh markers,
+// omitted everywhere else, so the legacy shape is byte-identical for
+// every other writer.
 type restartReason struct {
 	Reason      string   `json:"reason"`
 	Timestamp   string   `json:"timestamp"`
 	SecretNames []string `json:"secretNames,omitempty"`
+	AgentReason string   `json:"agentReason,omitempty"`
 }
 
 // writeRestartReasonMarker writes a JSON marker file recording the reason
@@ -121,12 +140,18 @@ type restartReason struct {
 // if the pod died mid-restart (the worst time to lose attribution), so
 // decision-time is the safer choice.
 func writeRestartReasonMarker(path, reason string, secretNames []string) error {
-	marker := restartReason{
+	return writeRestartReasonMarkerValue(path, restartReason{
 		Reason:      reason,
 		Timestamp:   time.Now().UTC().Format(time.RFC3339),
 		SecretNames: secretNames,
-	}
-	data, err := json.Marshal(marker)
+	})
+}
+
+// writeRestartReasonMarkerValue writes one fully-formed marker value
+// (the family's single on-disk writer — every caller funnels here so
+// the cross-uid fallback and mode discipline live in one place).
+func writeRestartReasonMarkerValue(path string, m restartReason) error {
+	data, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("marshal restart-reason marker: %w", err)
 	}

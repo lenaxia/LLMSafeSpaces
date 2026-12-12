@@ -66,6 +66,12 @@ type PodAutomationHandler struct {
 	// nil = the routes register but answer 503 unwired).
 	boardSubs      boardSubscriptions
 	boardSubProber subscriberProber
+	// refresher is the workspace self-refresh delegation surface
+	// (pod_automation_workspace_refresh.go — the agentd refresh_
+	// workspace tool's fire target; installed via SetWorkspace-
+	// Refresher; nil = the route registers but answers 503 unwired,
+	// the boardSubs posture).
+	refresher podWorkspaceRefresher
 }
 
 // NewPodAutomationHandlerFromClientset is the production constructor

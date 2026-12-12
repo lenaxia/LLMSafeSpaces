@@ -1620,6 +1620,18 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			k8sClient.Clientset(), dbSvc, userTriggersHandler, userWorkflowsHandler, cfg.Kubernetes.Namespace,
 		)
 		podAutomationHandler.SetLogger(log)
+		// The workspace self-refresh delegation (the agentd refresh_
+		// workspace tool's fire target): the concrete Service when the
+		// wiring holds, FAIL-CLOSED otherwise (the rename path's posture —
+		// the route must never silently vanish, and a broken wiring must
+		// be a loud 500, not a silent no-op).
+		if wsSvc, ok := svc.Workspace.(*workspace.Service); ok {
+			podAutomationHandler.SetWorkspaceRefresher(wsSvc)
+		} else {
+			log.Error("automation wiring: workspace service is not the concrete type; installing fail-closed refresher",
+				errors.New("svc.Workspace type assertion failed"))
+			podAutomationHandler.SetWorkspaceRefresher(handlers.FailClosedRefresher{})
+		}
 	}
 
 	// Task Board engine (design 0067, #1698 Lane 1): schema-backed in

@@ -1043,6 +1043,24 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 		}
 	})
 
+	t.Run("refresh_workspace guidance", func(t *testing.T) {
+		d, ok := descs["refresh_workspace"]
+		require.True(t, ok, "refresh_workspace in tools/list")
+		for _, want := range []string{
+			"TERMINATES YOUR PROCESS",              // loud self-termination semantics — the story's mandate
+			"~45s grace",                           // the bounded grace before the fire
+			"same PVC",                             // files survive the pod recreation
+			"~15-20s",                              // the rebuild duration the receipt promises
+			"turn-resume",                          // #2222: an interrupted turn is re-driven
+			"at least 16 characters",               // the reason floor
+			"NO workspace/session/target argument", // structural self-scope
+			"only ever refresh itself",             // pod-identity scoping
+			"returns the original receipt",         // idempotence-in-grace
+		} {
+			assert.Contains(t, d, want)
+		}
+	})
+
 	t.Run("call_with_model guidance", func(t *testing.T) {
 		d, ok := descs["call_with_model"]
 		require.True(t, ok, "call_with_model in tools/list")

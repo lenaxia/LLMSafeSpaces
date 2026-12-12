@@ -3,9 +3,10 @@ package main
 // mcp_tools.go — the workspace self-management MCP tools served on
 // /v1/mcp. Every opencode interaction goes through the contained wire
 // seam (pkg/agent/opencode loopback methods) — this file holds NO
-// opencode wire knowledge (Rule 12: one seam, no scatter). The two
-// platform-facing paths are the SA-token internal API (rename_workspace)
-// and pure local computation (get_datetime).
+// opencode wire knowledge (Rule 12: one seam, no scatter). The three
+// platform-facing paths are the SA-token internal API (rename_workspace),
+// the SA-token internal automation surface (refresh_workspace — see
+// refresh_workspace.go), and pure local computation (get_datetime).
 
 import (
 	"bytes"

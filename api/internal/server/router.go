@@ -1362,6 +1362,16 @@ func registerInternalAutomationRoutes(router *gin.Engine, cfg RouterConfig) {
 	w.POST("/:id/runs", h.WorkflowRun)
 	w.GET("/:id/runs", h.WorkflowRuns)
 
+	// Workspace self-refresh (tsk-rugged-porcupine-seizes): the
+	// agentd refresh_workspace MCP tool's fire target — the pod-side
+	// trigger of the #1505 refresh-compute force path (Restart-
+	// Generation++ → controller rebuilds the pod, PVC retained). Same
+	// SA-token TokenReview surface as the board directives and the
+	// trigger/workflow CRUD above; the pod's own workspace is the only
+	// addressable one (resolve() checks the SA principal against the
+	// body's workspaceID, 403 on any mismatch).
+	router.POST("/internal/v1/automation/workspace/refresh", h.WorkspaceRefresh)
+
 	// Board seam (design 0067 §4.3c, amended by #1747): the worker's
 	// board_heartbeat / board_report_throttle / board_move_stage /
 	// board_read speak these routes with the pod SA token — AND, since
