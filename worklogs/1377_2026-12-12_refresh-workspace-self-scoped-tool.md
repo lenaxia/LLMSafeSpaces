@@ -3,7 +3,7 @@
 - **Date:** 2026-12-12
 - **Story:** tsk-rugged-porcupine-seizes (project prj-crimson-radar-endures, epic "Workspace lifecycle resilience")
 - **Scope:** `cmd/workspace-agentd` (the tool, the armed-cycle state, the marker planes) + `api/internal` (one internal automation route delegating to the existing service path)
-- **Status:** implemented; all pins green and mutation-verified born-red; suites green (the two known-unrelated failure classes excepted); PR iterating with the AI reviewer
+- **Status:** DONE — PR #2289 AI review APPROVED (round 1, head df57eccf3; round 0's four findings remediated with pins, reviewer-verified). All pins green and mutation-verified born-red; suites green (the two known-unrelated failure classes excepted). Awaiting the operator's merge
 
 - **Design gist:** https://paste.thekao.cloud/mike/c715378bc4494edabc27cf7c002320ee (the charter shape + the two recorded decisions + the pin matrix)
 ## The charter (what the story demanded, and where each demand landed)

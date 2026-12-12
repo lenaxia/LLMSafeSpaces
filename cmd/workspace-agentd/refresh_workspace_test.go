@@ -316,6 +316,11 @@ func TestMCPRefreshWorkspace_MarkerCarriesTypedReason(t *testing.T) {
 			"the agent-supplied reason rides the marker (path %s)", path)
 		assert.NotEmpty(t, m.Timestamp)
 	}
+
+	// The fire lands within the test (grace 150ms): the goroutine
+	// completes, nothing dials a closed server, nothing outlives the
+	// test (the round-0 F3 hygiene class, closed at both ends).
+	require.Eventually(t, func() bool { return api.count() == 1 }, 3*time.Second, 20*time.Millisecond)
 }
 
 // --- the reason floor -------------------------------------------------------
