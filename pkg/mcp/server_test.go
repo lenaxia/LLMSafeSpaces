@@ -1150,6 +1150,19 @@ func TestWorkflowToolSpecDescriptions_TeachDialects(t *testing.T) {
 	assert.Contains(t, string(b), "or YAML text", "update spec_yaml teaches YAML")
 }
 
+// Ledger item 7d: the create tool's spec_yaml description must tell the
+// truth about storage — YAML is validated and stored VERBATIM, never
+// converted to canonical JSON. The pre-sweep description claimed a
+// conversion that does not happen (the 2026-12-12 exercise stored YAML
+// and re-read it verbatim).
+func TestWorkflowCreateTool_Ledger7d_YAMLStorageIsVerbatim(t *testing.T) {
+	b, err := json.Marshal(workflowCreateTool.InputSchema)
+	require.NoError(t, err)
+	schema := string(b)
+	assert.Contains(t, schema, "verbatim", "the description must state verbatim storage")
+	assert.NotContains(t, schema, "converted", "the description must not claim a YAML-to-JSON conversion")
+}
+
 // --- 0059: trigger input mapping args (flat-arg passthrough) -----------------
 
 func TestTriggerTools_InputMappingArgsPassThrough(t *testing.T) {

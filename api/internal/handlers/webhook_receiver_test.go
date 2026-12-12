@@ -117,7 +117,10 @@ func setupWebhookRouter(t *testing.T, store webhookReceiverStore, decrypt webhoo
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	h := NewWebhookReceiverHandler(store, decrypt, 1<<20)
-	r.POST("/api/v1/hooks/:webhookId", h.HandleWebhook)
+	// Ledger item 6: the hook URL is POST-only — the route registers for
+	// every method and the handler answers 405 Method Not Allowed for
+	// non-POST (mirrors the production registration).
+	r.Any("/api/v1/hooks/:webhookId", h.HandleWebhook)
 	return r
 }
 

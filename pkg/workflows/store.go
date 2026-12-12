@@ -33,6 +33,19 @@ var ErrNotFound = errors.New("workflow: not found")
 // Handlers map this to 409 "already running".
 var ErrConcurrentRun = errors.New("workflow: a run is already in flight for this workflow")
 
+// ConcurrentRunError is ErrConcurrentRun with the in-flight run's id
+// attached (ledger item 5, the 2026-12-12 error-message sweep): the 409 a
+// concurrent workflow_run gets names the ACTIVE run so a caller can poll
+// it directly instead of guessing. Minted best-effort — a store that
+// cannot resolve the active run returns the bare sentinel and handlers
+// keep the terse shape. errors.Is(err, ErrConcurrentRun) keeps working
+// through Unwrap.
+type ConcurrentRunError struct{ ActiveRunID string }
+
+func (e *ConcurrentRunError) Error() string { return ErrConcurrentRun.Error() }
+
+func (e *ConcurrentRunError) Unwrap() error { return ErrConcurrentRun }
+
 // ErrDedupConflict is returned by RecordWebhookDelivery when the
 // (webhook_id, dedup_key) UNIQUE constraint rejects a duplicate delivery.
 // Handlers map this to 200 "duplicate" (idempotent re-delivery).

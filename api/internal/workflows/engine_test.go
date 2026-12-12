@@ -32,10 +32,14 @@ import (
 // --- Mock types ---
 
 type mockStore struct {
-	mu            sync.Mutex
-	claimed       []*wf.WorkflowRunRow
-	statuses      map[string]string
-	nodeRuns      []*wf.WorkflowNodeRunRow
+	mu       sync.Mutex
+	claimed  []*wf.WorkflowRunRow
+	statuses map[string]string
+	nodeRuns []*wf.WorkflowNodeRunRow
+	// nodeErrCodes records UpdateNodeRunStatus's per-node error code
+	// (keyed by node run id) — the ledger item 4 pin: the http-node
+	// remap must change the STORED code, not just the run detail.
+	nodeErrCodes  map[string]string
 	triggerFail   map[string]int
 	runUpdates    map[string]int
 	wfPolicies    map[string]string
@@ -168,7 +172,15 @@ func (m *mockStore) CreateNodeRun(_ context.Context, row *wf.WorkflowNodeRunRow)
 	return nil
 }
 
-func (m *mockStore) UpdateNodeRunStatus(_ context.Context, _, _ string, _ json.RawMessage, _ *string, _ *string, _ json.RawMessage) error {
+func (m *mockStore) UpdateNodeRunStatus(_ context.Context, nodeRunID, _ string, _ json.RawMessage, _ *string, errorCode *string, _ json.RawMessage) error {
+	if errorCode != nil {
+		m.mu.Lock()
+		if m.nodeErrCodes == nil {
+			m.nodeErrCodes = make(map[string]string)
+		}
+		m.nodeErrCodes[nodeRunID] = *errorCode
+		m.mu.Unlock()
+	}
 	return nil
 }
 
