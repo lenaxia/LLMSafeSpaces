@@ -58,6 +58,12 @@ type InMemoryStore struct {
 	priorPhase   map[string]string
 	priorPhaseMu sync.RWMutex
 
+	// lastObservedUptime: workspace ID -> the agentd boot-epoch memory
+	// (tsk-sober-column-masks). See the Store interface doc — the
+	// convergence pass's flip detector.
+	lastObservedUptime   map[string]int
+	lastObservedUptimeMu sync.RWMutex
+
 	// parentBackfilled: workspace ID -> backfill marker.
 	parentBackfilled   map[string]struct{}
 	parentBackfilledMu sync.RWMutex
@@ -77,12 +83,13 @@ type InMemoryStore struct {
 // returned store is safe for concurrent use.
 func NewInMemoryStore() *InMemoryStore {
 	return &InMemoryStore{
-		activeSess:       make(map[string]map[string]time.Time),
-		deletedSessions:  make(map[string]struct{}),
-		pwCache:          make(map[string]string),
-		wsConfig:         make(map[string]Config),
-		priorPhase:       make(map[string]string),
-		parentBackfilled: make(map[string]struct{}),
+		activeSess:         make(map[string]map[string]time.Time),
+		deletedSessions:    make(map[string]struct{}),
+		pwCache:            make(map[string]string),
+		wsConfig:           make(map[string]Config),
+		priorPhase:         make(map[string]string),
+		parentBackfilled:   make(map[string]struct{}),
+		lastObservedUptime: make(map[string]int),
 	}
 }
 
@@ -282,6 +289,26 @@ func (s *InMemoryStore) InvalidateWorkspaceConfig(ctx context.Context, workspace
 	s.wsConfigMu.Lock()
 	defer s.wsConfigMu.Unlock()
 	delete(s.wsConfig, workspaceID)
+}
+
+// --- Agentd boot-epoch memory (tsk-sober-column-masks) ---
+
+// GetLastObservedUptime reads the workspace's boot-epoch memory. See
+// the Store interface doc for the flip-detection contract.
+func (s *InMemoryStore) GetLastObservedUptime(ctx context.Context, workspaceID string) (int, bool) {
+	s.lastObservedUptimeMu.RLock()
+	defer s.lastObservedUptimeMu.RUnlock()
+	uptime, ok := s.lastObservedUptime[workspaceID]
+	return uptime, ok
+}
+
+// SetLastObservedUptime records an epoch observation (no TTL in
+// memory — the map lives with the store, which lives with the
+// process; the Redis twin carries the bounded-decay TTL).
+func (s *InMemoryStore) SetLastObservedUptime(ctx context.Context, workspaceID string, uptimeSeconds int) {
+	s.lastObservedUptimeMu.Lock()
+	defer s.lastObservedUptimeMu.Unlock()
+	s.lastObservedUptime[workspaceID] = uptimeSeconds
 }
 
 // --- Prior phase tracking ---

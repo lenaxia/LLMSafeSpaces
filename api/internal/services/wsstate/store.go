@@ -164,6 +164,32 @@ type Store interface {
 	// InvalidateWorkspaceConfig clears the cached config.
 	InvalidateWorkspaceConfig(ctx context.Context, workspaceID string)
 
+	// --- Agentd boot-epoch memory (tsk-sober-column-masks) ---
+
+	// GetLastObservedUptime returns the workspace's last-observed
+	// agentd UptimeSeconds — the boot-epoch memory the API's
+	// convergence pass compares against (a same-process uptime is
+	// monotone, so a decrease beyond a small jitter floor proves a NEW
+	// agentd process: the pod restarted). Store-backed so the memory
+	// SURVIVES an API-replica restart — the epoch a fresh replica
+	// reads is the one the pre-restart replica recorded (a replica
+	// restarting across a workspace-pod OOM must still observe the
+	// flip). ok=false means no prior observation: the caller treats it
+	// as a baseline, never as evidence of anything.
+	// A store read failure also returns ok=false (never worse: no
+	// flip is detected, the pass no-ops, the next observation retries).
+	GetLastObservedUptime(ctx context.Context, workspaceID string) (int, bool)
+
+	// SetLastObservedUptime records an epoch observation. Implementations
+	// bound the entry (Redis: a 24h TTL — comfortably longer than the
+	// 30-minute busy-entry TTL it serves, and longer than any realistic
+	// observation gap; the only consumer re-derives safely on expiry, so
+	// a stale baseline degrades to a re-baseline, never to a wrong flip).
+	// Callers observe ONLY on authoritative reports (healthy +
+	// sessions_ok): a guarded report must not consume a flip it cannot
+	// act on.
+	SetLastObservedUptime(ctx context.Context, workspaceID string, uptimeSeconds int)
+
 	// --- Prior phase tracking (formerly priorPhase) ---
 
 	// GetPriorPhase returns the workspace's last-observed phase, if any.

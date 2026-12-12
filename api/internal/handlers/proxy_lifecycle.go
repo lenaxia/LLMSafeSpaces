@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -77,7 +78,7 @@ func (h *ProxyHandler) Start() error {
 		h.phaseSource = watcher
 		// #902 semantics live on in the state reconciler: gates that die
 		// (pod churn) heal on its tick; usage-gate Open is idempotent.
-		go h.stateReconciler(stateReconcileInterval)
+		go h.stateReconciler(stateReconcileIntervalFromEnv())
 
 		// D3 (#907): the outbox delivery worker — detached from any
 		// request context; survives client disconnects (the incident's
@@ -106,6 +107,28 @@ func (h *ProxyHandler) Start() error {
 // stateReconcileInterval is the state reconciler's tick (gate arming,
 // D6 sweep, statusz self-heal). Var for tests.
 var stateReconcileInterval = 60 * time.Second
+
+// stateReconcileIntervalEnvVar makes the convergence tick
+// deploy-configurable (tsk-sober-column-masks scope 2: the periodic
+// sync's interval, default 60s). A Go duration string; parse failure
+// or a sub-second value falls back to the default — a mis-set knob
+// must never turn the pass into a hot loop.
+const stateReconcileIntervalEnvVar = "LSS_STATE_RECONCILE_INTERVAL"
+
+// stateReconcileIntervalFromEnv resolves the reconciler tick: the env
+// override when it parses to ≥ 1s, else the package default (the
+// tests' overridable var).
+func stateReconcileIntervalFromEnv() time.Duration {
+	raw := os.Getenv(stateReconcileIntervalEnvVar)
+	if raw == "" {
+		return stateReconcileInterval
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < time.Second {
+		return stateReconcileInterval
+	}
+	return d
+}
 
 func (h *ProxyHandler) Stop() error {
 	h.stopOnce.Do(func() {

@@ -576,3 +576,30 @@ func TestInMemoryStore_BusySince_ClearRemovesAll(t *testing.T) {
 	assert.Empty(t, s.GetActiveSessionBusySince(context.Background(), "ws-1"),
 		"clearing the active set must clear every anchor")
 }
+
+// --- Agentd boot-epoch memory (tsk-sober-column-masks) ---
+
+// TestInMemoryStore_BootEpochMemory: the epoch round-trips, an
+// unobserved workspace baselines (ok=false), and a later observation
+// overwrites (the flip-detection input is always the LATEST).
+func TestInMemoryStore_BootEpochMemory(t *testing.T) {
+	s := NewInMemoryStore()
+	ctx := context.Background()
+
+	_, ok := s.GetLastObservedUptime(ctx, "ws-1")
+	assert.False(t, ok, "an unobserved workspace has no baseline")
+
+	s.SetLastObservedUptime(ctx, "ws-1", 7200)
+	got, ok := s.GetLastObservedUptime(ctx, "ws-1")
+	require.True(t, ok)
+	assert.Equal(t, 7200, got)
+
+	s.SetLastObservedUptime(ctx, "ws-1", 30)
+	got, ok = s.GetLastObservedUptime(ctx, "ws-1")
+	require.True(t, ok)
+	assert.Equal(t, 30, got, "the latest observation wins")
+
+	// Per-workspace isolation.
+	_, ok = s.GetLastObservedUptime(ctx, "ws-2")
+	assert.False(t, ok)
+}

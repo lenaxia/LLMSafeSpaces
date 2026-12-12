@@ -202,6 +202,13 @@ func (h *ProxyHandler) resolveRootSessionID(workspaceID, sessionID string) strin
 // per the agent_died convention (bare snake_case event type, map
 // payload — pinned cross-lane ruling).
 func (h *ProxyHandler) onAgentRestart(workspace *v1.Workspace) {
+	// The boot-epoch converge trigger (tsk-sober-column-masks): the
+	// supervisor just told us agentd restarted — pull statusz NOW and
+	// run the convergence pass in the same breath (the epoch comparison
+	// inside the pass is the truth; this only pulls the observation
+	// forward from the reconciler tick). Runs before the broker guard
+	// so a broker-less replica still converges.
+	h.triggerBootConverge(workspace)
 	if h.userBroker == nil {
 		return
 	}
@@ -309,6 +316,11 @@ func (h *ProxyHandler) reconcileSessionState(workspaceID, podIP, password string
 		h.logger.Warn("reconcileSessionState: failed to decode statusz", "workspaceID", workspaceID, "error", err)
 		return
 	}
+	// reportAt stamps when THIS report's truth was observed — the
+	// periodic report-age arm's comparison clock (healAbsentActive
+	// Sessions). Captured at decode completion, not fetch start, so a
+	// slow body cannot flatter the report's freshness.
+	reportAt := time.Now()
 
 	reported := make(map[string]bool, len(statusz.Sessions))
 	for _, sess := range statusz.Sessions {
@@ -326,12 +338,28 @@ func (h *ProxyHandler) reconcileSessionState(workspaceID, podIP, password string
 		}
 	}
 
+	// The boot-epoch reconcile (tsk-sober-column-masks, scope 1): an
+	// AUTHORITATIVE report is an epoch OBSERVATION — if agentd's process
+	// boot flipped since the last authoritative one (a decrease in a
+	// monotone uptime), the convergence pass runs NOW, in the same
+	// breath, against this live report. The owner's reset-on-restart:
+	// no residual busy between the flip and the next pass. The
+	// authoritative gate is load-bearing: a guarded report (unhealthy
+	// pod, failed session listing) must NOT consume the flip — the
+	// epoch comparison stays against the last AUTHORITATIVE uptime, so
+	// the flip remains pending for the next good report (the
+	// guarded-flip-consumes-epoch review finding).
+	authoritative := statusz.Healthy && (statusz.SessionsOK == nil || *statusz.SessionsOK)
+	if authoritative && h.observePodBootEpoch(ctx, workspaceID, statusz.UptimeSeconds) {
+		h.convergeOnBootEpoch(ctx, workspaceID, statusz, reported)
+	}
+
 	// The phantom-busy heal: entries ABSENT from the report are the
 	// dead-turn class (see the function doc). healAbsentActiveSessions
 	// owns the guards — an unhealthy pod or a non-authoritative session
 	// list must read as "unknown", never as an empty truth that clears
 	// live turns.
-	h.healAbsentActiveSessions(ctx, workspaceID, statusz, reported)
+	h.healAbsentActiveSessions(ctx, workspaceID, statusz, reported, reportAt)
 }
 
 // phantomHealAttachGrace is the bounded window that protects a
@@ -364,7 +392,20 @@ var phantomHealAttachGrace = 10 * time.Minute
 // running on it). Entries with no recorded anchor (the pre-migration
 // window: the Redis set predates the parallel busy hash) are KEPT —
 // the pre-fix behavior, never worse.
-func (h *ProxyHandler) healAbsentActiveSessions(ctx context.Context, workspaceID string, statusz agentd.StatuszResponse, reported map[string]bool) {
+//
+// The periodic report-age arm (tsk-sober-column-masks, scope 2): an
+// anchor ON the current boot (post-boot) that has aged past the
+// attach grace relative to THIS report's observation time also
+// clears — the settle-lost phantom class (the turn was admitted on
+// this boot, the settle event never reached the API, and the pod's
+// live cell set does not carry the session). Pre-boot anchors inside
+// the boot-window grace are EXCLUDED from the arm (the pinned #2288
+// posture — only a PROVEN epoch flip may clear those, via the boot
+// pass); the arm is what bounds a stalled event pipeline's residue to
+// one interval of staleness instead of forever. A live turn never
+// trips the arm: its process is present in the report (kept), and
+// every re-admission re-stamps the anchor fresh.
+func (h *ProxyHandler) healAbsentActiveSessions(ctx context.Context, workspaceID string, statusz agentd.StatuszResponse, reported map[string]bool, reportAt time.Time) {
 	if !statusz.Healthy {
 		return
 	}
@@ -385,6 +426,9 @@ func (h *ProxyHandler) healAbsentActiveSessions(ctx context.Context, workspaceID
 	// enters the comparison, so pod-side skew is irrelevant).
 	podBoot := time.Now().Add(-time.Duration(statusz.UptimeSeconds) * time.Second)
 	cutoff := podBoot.Add(-phantomHealAttachGrace)
+	// The report-age arm's clock: an anchor at or before this read has
+	// been absent from every report for the whole grace window.
+	reportCutoff := reportAt.Add(-phantomHealAttachGrace)
 	for sid, since := range stamps {
 		if reported[sid] {
 			continue // the pod knows it — the present-but-idle pass owns it
@@ -393,8 +437,16 @@ func (h *ProxyHandler) healAbsentActiveSessions(ctx context.Context, workspaceID
 			continue // no anchor recorded: unknown, keep (never worse)
 		}
 		if since.After(cutoff) {
-			// Boot-window-fresh: a live episode (or one whose evidence is
-			// not yet old enough). Keep.
+			// Boot-window-fresh (pre-boot anchor inside the grace) OR a
+			// post-boot episode. Only the POST-boot arm applies here, and
+			// only once the episode's evidence has aged past the grace
+			// against this report: the settle-lost phantom. A young
+			// post-boot anchor is the attach gap — held.
+			if since.After(podBoot) && !since.After(reportCutoff) {
+				h.clearStaleActiveSession(ctx, workspaceID, sid, fmt.Sprintf(
+					"session is absent from the pod's statusz (healthy, session list ok); its busy anchor %s predates the report by the attach grace (settle-lost phantom)",
+					since.UTC().Format(time.RFC3339)))
+			}
 			continue
 		}
 		h.clearStaleActiveSession(ctx, workspaceID, sid, fmt.Sprintf(
