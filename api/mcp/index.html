@@ -1870,6 +1870,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#fire-statuses-the-trigger_fires-audit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fire statuses (the trigger_fires audit)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-inline-gate-script-1812" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2600,6 +2611,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#fire-statuses-the-trigger_fires-audit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fire statuses (the trigger_fires audit)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-inline-gate-script-1812" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3050,6 +3072,9 @@
 </tbody>
 </table>
 <p><code>source_type</code> is <code>cron</code> (with <code>source_config</code> JSON <code>{"expr","tz"}</code>) or <code>webhook</code> (with <code>{}</code>).</p>
+<h4 id="fire-statuses-the-trigger_fires-audit">Fire statuses (the <code>trigger_fires</code> audit)<a class="headerlink" href="#fire-statuses-the-trigger_fires-audit" title="Permanent link">&para;</a></h4>
+<p>A fire row's <code>status</code> is the audit vocabulary: <code>fired</code> (minted, awaiting its outcome — the only non-terminal status), then a terminal one — <code>delivered</code>, <code>failed</code>, <code>skipped</code>, <code>validation_error</code> (a workflow-mode fire whose resolved run input failed the workflow's <code>inputSchema</code>; the typed violations sit in <code>actionResult</code>), <code>rate_limited</code>, <code>auto_disabled</code>.</p>
+<p>A <strong>workflow-target fire</strong> (<code>actionType: "run_workflow"</code>) tracks its run to the terminal: a failed run ends the fire <code>failed</code> with the run's typed error (<code>{"code": &lt;error_code&gt;, "error": &lt;message&gt;}</code> — the run row's own error envelope) in <code>actionResult</code>; a succeeded run ends it <code>delivered</code> (the routine vocabulary, uniform across both target shapes); a canceled run — its trigger disabled before execution, or a user cancel through the runs cancel API — ends it <code>skipped</code> with the reason in <code>result</code>. The terminal transition writes <strong>exactly once</strong> — node retries, run re-drives, and replica races cannot rewrite it; the first terminal outcome stands, so a <code>failed</code> fire stays <code>failed</code> even if a re-driven run later succeeds. Routine fires carry the final agent outcome in <code>result</code>; workflow fires leave <code>result</code> empty — the run's output lives on the run row (<code>workflow_runs</code> is the output's audit).</p>
 <h4 id="the-inline-gate-script-1812">The inline gate script (#1812)<a class="headerlink" href="#the-inline-gate-script-1812" title="Permanent link">&para;</a></h4>
 <p>A routine trigger may carry <code>script</code> — an <strong>inline executable script</strong>, never a path pointer (the path form is the separate, legacy <code>script_path</code> pre-script). The shape matches a workflow script node:</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p">{</span><span class="nt">"language"</span><span class="p">:</span><span class="w"> </span><span class="s2">"python"</span><span class="w"> </span><span class="err">|</span><span class="w"> </span><span class="s2">"node"</span><span class="p">,</span><span class="w"> </span><span class="nt">"handler"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;inline source&gt;"</span><span class="p">}</span>
@@ -3482,7 +3507,7 @@ ready set and creation order serves it.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 4, 2026 07:38:16 UTC"><span class="timeago" datetime="2026-12-04T07:38:16+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 4, 2026 07:38:16 UTC">2026-12-04</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 12, 2026 12:55:26 UTC"><span class="timeago" datetime="2026-12-12T12:55:26+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 12, 2026 12:55:26 UTC">2026-12-12</span>
   </span>
 
     
