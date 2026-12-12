@@ -1,0 +1,116 @@
+# Worklog 1380 — orphaned-workflow webhook delivery: descriptive 410 + the failed fire row (tsk-thematic-verdict-wiggles)
+
+**Worker**: adis-orphan-fixes (platform session sober-steeple-seizes)
+**Worktree**: /workspace/lls-adis-3 — branch `adis/orphan-delivery` (from origin/main @ ea8accab6)
+**Story**: tsk-thematic-verdict-wiggles — "P2: delivery to a trigger whose workflow was deleted fails with a misclassified 500 and leaves no audit row"
+**Evidence pack**: /workspace/automation-exercise/ERROR-MESSAGES.md item 2, REPORT.md §C bug 3 (2026-12-12 live exercise)
+
+## Root cause (verified in code, live-reproduced by the exercise)
+
+`triggers.workflow_id` is FK `ON DELETE SET NULL` (api/migrations/000020_trigger_routine_fields.up.sql:21).
+Deleting a workflow a webhook trigger still references therefore silently converts the
+workflow-mode trigger into a TARGETLESS ROUTINE row by delivery time:
+
+- `workflow_id` → NULL (the FK cleared it),
+- `workspace_id` was never set (create refuses `workflowId`+`workspaceId` together; the
+  pod-automation seam stamps only routine triggers),
+- no routine payload (script is refused for workflow targets; the prompt belongs to the
+  routine leg).
+
+The receiver's fire section then falls into the routine branch, whose guard
+`trigger.WorkspaceID == nil || *trigger.WorkspaceID == ""` answers
+
+```json
+500 {"error":"routine trigger missing workspaceId"}
+```
+
+— a message that misclassifies a workflow-mode trigger as a routine — and returns
+BEFORE any fire row is minted, so `trigger_fires` shows no trace of the failed delivery.
+The receiver's workflow-branch `GetWorkflow` error arm (the "loud missing-workflow path")
+is unreachable for this class precisely because the FK already nulled the reference; it
+answered the same bare `500 {"error":"target workflow not found"}` with no audit row for
+the residue/race shape.
+
+The scheduler and drain paths already mint failed `trigger_has_no_target` fire rows for
+exactly this state (api/internal/workflows/engine.go:964 and :1645, hint naming the FK):
+the webhook receiver was the only blind door.
+
+## The fix (api/internal/handlers/webhook_receiver.go)
+
+Two arms share one exit, `rejectOrphanedWorkflowDelivery`:
+
+1. **The FK-nulled orphan** (workflow_id NULL, workspace_id NULL, no routine payload —
+   `triggerCarriesRoutinePayload` is the classifier): the live-repro shape. The id is
+   unrecoverable at delivery time (the FK cleared the trigger reference; the run cascade
+   removed the history), so the message and the fire row name the missing target class.
+2. **The dangling reference** (workflow_id survives, the store lookup misses — store
+   lag/residue): the exact target is named, `target workflow <id> no longer exists`.
+
+Both mint the fire row first — `status=failed`, terminal at mint,
+`actionResult={"reason":"target_workflow_missing","workflowId":…(when known),"hint":…}`,
+`action_type` mirroring the trigger's shape at fire time (`routine` for the targetless
+row — the #1440 cron guard's vocabulary; `run_workflow` while the reference survives) —
+then answer **410 Gone** (`{"error":"target workflow [id] no longer exists; delete or
+retarget the trigger"}`).
+
+- **Why 410, not 404**: the workflow existed and was deliberately deleted; "Gone" is the
+  precise permanent semantic, 404 would read never-existed, and the receiver's own 404s
+  mean hook-not-found. A 4xx also tells GitHub-style senders to stop (no retry storm).
+- **The genuinely-routine targetless case** (a payload-bearing routine trigger whose
+  workspace went missing — workspace_id is FK SET NULL too) keeps its own clear error,
+  `500 {"error":"routine trigger missing workspaceId"}`, byte-identical: the
+  misclassification ran exactly the other way, so the routine error stays routine.
+- **Non-NotFound `GetWorkflow` errors** stay the platform's problem, not the fire's
+  (#1473): `500 {"error":"failed to resolve target workflow"}`, no audit row, no
+  accounting — the same ErrNotFound/infra split the scheduler's fireWorkflowTarget
+  applies to the same lookup.
+- **Stay armed (the recorded decision)**: no `IncrementTriggerFailures`, no
+  `DisableTrigger` on this class — the deletion is a platform-state problem, not the
+  trigger's health; failures stay visible in the audit, and the 410 already stops
+  senders. The cron-sourced twin still accounts toward auto-disable (#1440: a cron has
+  no external sender to stop — the circuit IS the stop); a deliberate per-source
+  asymmetry.
+
+## Tests (born-red at the branch tip, green with the fix)
+
+`api/internal/handlers/webhook_receiver_orphan_test.go`:
+
+- `TestWebhookReceiver_OrphanedWorkflowTarget` — the class-level table: the FK-nulled
+  orphan (the live-repro shape) and the dangling-reference miss. Red on main for both
+  rows (orphan: `500 {"error":"routine trigger missing workspaceId"}`, zero fire rows;
+  dangling: `500 {"error":"target workflow not found"}`, zero fire rows) — the exact
+  live-repro signature. Pins: 410, message naming the missing target, the failed fire
+  row with the typed reason (+ the id when the reference survives), CompletedAt set, no
+  minted run, and the stay-armed posture (failure count 0, never disabled).
+- `TestWebhookReceiver_RoutineMissingWorkspace_KeepsOwnError` — the contrast class:
+  500 + its own message, NOT the workflow message, no fire row (unchanged behavior).
+- `TestWebhookReceiver_OrphanedTriggerWithPayloadStaysRoutine` — guards the classifier
+  seam from the other side (a script-bearing targetless row stays routine).
+- `TestWebhookReceiver_OrphanedWorkflowTriggerMessageShape` — the exact wire vocabulary.
+
+Existing receiver suite untouched and green (valid-signature delivery, disabled-trigger
+absorption + the auth-ordering pin, concurrent-run, body-mode mapping/validation/
+auto-disable, envelope-static merge, non-JSON fallback, invalid-schema failed fire).
+
+## Gates
+
+- `go test ./api/internal/handlers/... ./api/internal/workflows/...` green (112.5s /
+  87.6s); full `go test ./api/...` green.
+- `make fmt-check` clean.
+- Blast radius: exactly `api/internal/handlers/webhook_receiver.go` (+ its new test
+  file, CHANGELOG, worklog, COORDINATE row). No engine/store/schema changes — the
+  cron/drain paths already handle the targetless state; only the receiver door was
+  blind.
+
+## Reported-not-fixed (adjacent, out of scope)
+
+- The FK SET NULL design itself means the trigger keeps no record of WHICH workflow it
+  lost (the audit hint names the class, not the id; the run cascade removed the
+  history). Surfacing dangling targets in `trigger_list` (the ledger's suggestion) is
+  the natural follow-up — not in this story's scope.
+- The genuinely-routine targetless delivery (workspace deleted under a routine trigger)
+  still has no fire row — its own audit gap, deliberately untouched here (the story
+  scopes the routine case to "keeps its own clear error").
+- The disabled-trigger absorption (6b) runs before target resolution: a disabled
+  orphaned trigger answers 202/skip rather than 410 — correct per the #1834
+  absorption discipline; noted so the asymmetry is a documented choice.
