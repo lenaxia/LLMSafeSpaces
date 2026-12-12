@@ -262,8 +262,26 @@ func (h *ProxyHandler) publishQueueEvent(workspaceID, sessionID, event, messageI
 // ses_13076538bffeYtLrhoZ2ccRM1E and ses_130c14344ffeVF52UQ6QGPmB0P stuck
 // after pod OOMKill).
 //
-// Under Epic 63 V2, this also wakes idle sessions with pending
-// queue-delivered input that stranded during a pod restart.
+// (The old "wakes idle sessions with pending queue-delivered input
+// stranded during a pod restart" duty — Epic 63 V2 — moved to the
+// agentd-side wake+alert in outbox_terminus.go; this function's only
+// remaining duty is the truth reconcile.)
+//
+// The ABSENT-entry pass (the phantom-busy heal,
+// tsk-viridian-magnet-snorts): the loop above only ever examined
+// sessions the pod REPORTS — so a dead-turn session the pod does not
+// know was invisible to the healer forever. On pi pods, statusz's
+// session list is the harness-status snapshot (the attached children's
+// aggregator): a session whose turn died with the pod (OOM kill / mid-
+// turn restart — the settle event never reaches the API) and whose
+// child never re-attaches is ABSENT from the report, keeps its
+// activeSess entry, and latches the user's busy badge indefinitely —
+// the 2026-12-11 live incident's ≥6 hand-healed sessions. The heal
+// clears those entries when the evidence is complete: pod healthy,
+// session list authoritative, and the entry's busy-episode anchor
+// (the admission stamp the wsstate store records) PREDATES the current
+// pod boot beyond the attach grace — a turn whose busy flip predates
+// the pod's boot cannot be running on it.
 func (h *ProxyHandler) reconcileSessionState(workspaceID, podIP, password string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -292,7 +310,9 @@ func (h *ProxyHandler) reconcileSessionState(workspaceID, podIP, password string
 		return
 	}
 
+	reported := make(map[string]bool, len(statusz.Sessions))
 	for _, sess := range statusz.Sessions {
+		reported[sess.ID] = true
 		if sess.Status != "idle" {
 			continue
 		}
@@ -301,26 +321,108 @@ func (h *ProxyHandler) reconcileSessionState(workspaceID, podIP, password string
 		// local map says active. This is the OOM/SIGTERM case — clean up
 		// regardless of whether there are queued messages.
 		if h.isSessionActive(ctx, workspaceID, sess.ID) {
-			h.logger.Info("reconcileSessionState: clearing stale activeSess entry",
-				"workspaceID", workspaceID, "sessionID", sess.ID,
-				"reason", "session is idle in opencode but marked active locally")
-			h.removeActiveSession(ctx, workspaceID, sess.ID)
-			// Publish session.status=idle so connected clients update their UI.
-			// Without this, browsers showing the session keep their busy
-			// indicator until the next page reload. #786: the user-stream
-			// copy reaches tabs outside the workspace view (the provider's
-			// stuck-busy clear). #1817 piece 3: phrase-key the clear so it
-			// matches the phrase-keyed busy flip (the idle half of the
-			// stuck-busy).
-			if h.userBroker != nil {
-				evt := apitypes.WorkspaceSSEEvent{
-					Type:      "session.status",
-					SessionID: sess.ID,
-					Status:    "idle",
-				}
-				h.translateSessionIDToPhrase(ctx, workspaceID, &evt)
-				h.publishWorkspaceAndUserEvent(workspaceID, evt)
-			}
+			h.clearStaleActiveSession(ctx, workspaceID, sess.ID,
+				"session is idle in the pod's statusz but marked active locally")
 		}
 	}
+
+	// The phantom-busy heal: entries ABSENT from the report are the
+	// dead-turn class (see the function doc). healAbsentActiveSessions
+	// owns the guards — an unhealthy pod or a non-authoritative session
+	// list must read as "unknown", never as an empty truth that clears
+	// live turns.
+	h.healAbsentActiveSessions(ctx, workspaceID, statusz, reported)
+}
+
+// phantomHealAttachGrace is the bounded window that protects a
+// legitimately-live turn from the absent-entry heal (the boot/attach
+// gap). The heal's condition is "the entry's busy anchor predates the
+// current pod boot beyond this grace"; an entry stamped within the
+// window before boot is KEPT. Three failure shapes the window absorbs:
+//
+//   - the boot/attach ordering gap: an outbox-accepted message whose
+//     delivery is still spawning the child (statusz cannot know the
+//     session yet) while the entry carries an old anchor from the
+//     pre-boot episode — the residual race of re-admitting into an
+//     uncleared phantom, bounded by the 60s reconciler tick;
+//   - cross-replica clock skew on the anchor stamp (the stamp is one
+//     API replica's wall clock; the boot age is another replica's);
+//   - UptimeSeconds' coarse truncation at pod boot.
+//
+// 10 minutes sits between the reconciler tick (60s) and the D6
+// hung-alert window (15m): long enough that a re-attaching fleet is
+// settled, short enough that the phantom clears within ~11 minutes
+// instead of forever. Var for the born-red pins.
+var phantomHealAttachGrace = 10 * time.Minute
+
+// healAbsentActiveSessions clears the workspace's activeSess entries
+// that the pod's statusz report does not carry. No-op unless ALL of:
+// the pod reports healthy, the session list is authoritative
+// (sessions_ok — a failed listing is a measurement gap, not an empty
+// set), and the entry's busy anchor predates the pod's current boot
+// beyond the attach grace (a busy flip older than the pod cannot be
+// running on it). Entries with no recorded anchor (the pre-migration
+// window: the Redis set predates the parallel busy hash) are KEPT —
+// the pre-fix behavior, never worse.
+func (h *ProxyHandler) healAbsentActiveSessions(ctx context.Context, workspaceID string, statusz agentd.StatuszResponse, reported map[string]bool) {
+	if !statusz.Healthy {
+		return
+	}
+	// #1848 r0 finding 4, the same posture the busy-snapshot flight
+	// holds: a 200 whose session listing FAILED is not an authoritative
+	// empty set. Absent (older pods) reads ok — never worse than the
+	// pre-signal behavior.
+	if statusz.SessionsOK != nil && !*statusz.SessionsOK {
+		return
+	}
+	stamps := h.activeSessionBusySince(ctx, workspaceID)
+	if len(stamps) == 0 {
+		return
+	}
+	// A turn whose busy flip predates the pod's boot cannot be running
+	// on it: podBoot is the API's wall-clock reconstruction of the
+	// pod's start (now - UptimeSeconds; the pod's own clock never
+	// enters the comparison, so pod-side skew is irrelevant).
+	podBoot := time.Now().Add(-time.Duration(statusz.UptimeSeconds) * time.Second)
+	cutoff := podBoot.Add(-phantomHealAttachGrace)
+	for sid, since := range stamps {
+		if reported[sid] {
+			continue // the pod knows it — the present-but-idle pass owns it
+		}
+		if since.IsZero() {
+			continue // no anchor recorded: unknown, keep (never worse)
+		}
+		if since.After(cutoff) {
+			// Boot-window-fresh: a live episode (or one whose evidence is
+			// not yet old enough). Keep.
+			continue
+		}
+		h.clearStaleActiveSession(ctx, workspaceID, sid, fmt.Sprintf(
+			"session is absent from the pod's statusz (healthy, session list ok) and its busy anchor %s predates the pod boot %s beyond the attach grace",
+			since.UTC().Format(time.RFC3339), podBoot.UTC().Format(time.RFC3339)))
+	}
+}
+
+// clearStaleActiveSession is the ONE clear discipline shared by the
+// reconcile's two passes (present-but-idle and absent-phantom): drop
+// the activeSess entry and publish session.status=idle so connected
+// clients drop their busy indicator — without it, a browser showing
+// the session keeps the badge until the next page reload. #786: the
+// user-stream copy reaches tabs outside the workspace view (the
+// provider's clear). #1817 piece 3: phrase-key the clear so it matches
+// the phrase-keyed busy flip (the idle half of the pair).
+func (h *ProxyHandler) clearStaleActiveSession(ctx context.Context, workspaceID, sessionID, reason string) {
+	h.logger.Info("reconcileSessionState: clearing stale activeSess entry",
+		"workspaceID", workspaceID, "sessionID", sessionID, "reason", reason)
+	h.removeActiveSession(ctx, workspaceID, sessionID)
+	if h.userBroker == nil {
+		return
+	}
+	evt := apitypes.WorkspaceSSEEvent{
+		Type:      "session.status",
+		SessionID: sessionID,
+		Status:    "idle",
+	}
+	h.translateSessionIDToPhrase(ctx, workspaceID, &evt)
+	h.publishWorkspaceAndUserEvent(workspaceID, evt)
 }

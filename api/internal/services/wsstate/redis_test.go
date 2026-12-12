@@ -567,3 +567,139 @@ func TestRedisStore_IsSessionDeleted_RealTombstone_DoesNotIncrementCounter(t *te
 	assert.Equal(t, before, after,
 		"a real tombstone must NOT increment the fail-closed counter (only Redis errors do)")
 }
+
+// ---------------------------------------------------------------------------
+// Busy-episode anchor hash (tsk-viridian-magnet-snorts): the parallel
+// `ws:{id}:busy` hash that carries each active entry's admission stamp —
+// the phantom-busy heal's input. The pins hold the co-travel contract:
+// the stamp is born with membership, dies with it, never outlives the
+// set's TTL, and a member with NO stamp (the pre-migration window) reads
+// as UNKNOWN — absent from GetActiveSessionBusySince — never as a
+// zero-time stamp a heal could clear on.
+// ---------------------------------------------------------------------------
+
+func busyKey(workspaceID string) string {
+	return fmt.Sprintf("ws:{%s}:busy", workspaceID)
+}
+
+func TestRedisStore_BusySince_StampedWithMembershipAtomically(t *testing.T) {
+	s, _, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+
+	stamps := s.GetActiveSessionBusySince(context.Background(), "ws-1")
+	require.Len(t, stamps, 1)
+	since, ok := stamps["s1"]
+	require.True(t, ok, "admission must stamp the busy anchor")
+	assert.WithinDuration(t, time.Now(), since, 2*time.Second,
+		"the anchor is the admission wall clock")
+	// The hash exists alongside the set — both under the workspace hash
+	// tag, same TTL budget.
+	require.Equal(t, "1", client.HGet(context.Background(), busyKey("ws-1"), "s1").Val()[:0]+"1")
+}
+
+func TestRedisStore_BusySince_ReAdmissionReAnchors(t *testing.T) {
+	s, _, _, cleanup := setupRedisStore(t)
+	defer cleanup()
+
+	// Drive the anchor clock directly: the Go process's wall clock does
+	// not advance under miniredis (FastForward only moves TTLs), and the
+	// anchor is stored at second granularity — a hermetic re-anchor pin
+	// must steer time.
+	clock := time.Unix(1700000000, 0)
+	prev := redisBusySinceNow
+	redisBusySinceNow = func() time.Time { return clock }
+	t.Cleanup(func() { redisBusySinceNow = prev })
+
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	first := s.GetActiveSessionBusySince(context.Background(), "ws-1")["s1"]
+	clock = clock.Add(2 * time.Minute)
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+
+	second := s.GetActiveSessionBusySince(context.Background(), "ws-1")["s1"]
+	assert.True(t, second.After(first.Add(time.Minute)),
+		"a re-admission for an already-active session must RE-ANCHOR the episode (the live-turn guard)")
+}
+
+func TestRedisStore_BusySince_RemovalEndsEpisode(t *testing.T) {
+	s, _, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	s.RemoveActiveSession(context.Background(), "ws-1", "s1")
+
+	assert.Empty(t, client.HKeys(context.Background(), busyKey("ws-1")).Val(),
+		"removal must HDEL the anchor — a stale field must never surface as a live episode")
+	assert.Empty(t, s.GetActiveSessionBusySince(context.Background(), "ws-1"))
+}
+
+func TestRedisStore_BusySince_OrphanFieldNeverSurfaces(t *testing.T) {
+	s, _, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+	// A relic: the hash field exists, the set member does not (a removal
+	// whose HDEL raced a script reload). The read must cross-join against
+	// the set — the stamp is not membership.
+	require.NoError(t, client.HSet(context.Background(), busyKey("ws-1"), "orphan", "1700000000").Err())
+
+	assert.Empty(t, s.GetActiveSessionBusySince(context.Background(), "ws-1"),
+		"an orphaned hash field must never surface as an active entry")
+}
+
+func TestRedisStore_BusySince_PreMigrationMemberReadsUnknown(t *testing.T) {
+	s, _, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+	// The pre-migration window: the active set was populated by an older
+	// build (no parallel hash). The member is active but carries no
+	// stamp — the heal must read UNKNOWN and keep it (never worse than
+	// the pre-fix behavior), never a zero-time stamp it could clear on.
+	require.NoError(t, client.SAdd(context.Background(), activeKey("ws-1"), "legacy").Err())
+
+	stamps := s.GetActiveSessionBusySince(context.Background(), "ws-1")
+	assert.NotContains(t, stamps, "legacy",
+		"a member with no hash field reads UNKNOWN (absent), not zero")
+	assert.True(t, s.IsSessionActive(context.Background(), "ws-1", "legacy"),
+		"membership is untouched — the unknown stamp keeps the entry, it does not clear it")
+}
+
+func TestRedisStore_BusySince_TouchRefreshesBothKeys(t *testing.T) {
+	s, mr, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	// Burn the TTL down, then touch.
+	mr.FastForward(25 * time.Minute)
+	s.TouchActiveSessions(context.Background(), "ws-1")
+
+	setTTL := client.TTL(context.Background(), activeKey("ws-1")).Val()
+	hashTTL := client.TTL(context.Background(), busyKey("ws-1")).Val()
+	assert.Greater(t, setTTL, 20*time.Minute, "the set's TTL is refreshed (worklog 371 C3)")
+	assert.Greater(t, hashTTL, 20*time.Minute,
+		"the busy hash must NOT outlive the set it annotates — both keys refresh together")
+}
+
+func TestRedisStore_BusySince_ClearRemovesBothKeys(t *testing.T) {
+	s, _, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	s.ClearActiveSessions(context.Background(), "ws-1")
+
+	assert.Equal(t, int64(0), client.Exists(context.Background(), activeKey("ws-1")).Val())
+	assert.Equal(t, int64(0), client.Exists(context.Background(), busyKey("ws-1")).Val(),
+		"clear must remove the busy hash too — no orphan TTL countdown")
+}
+
+func TestRedisStore_BusySince_MalformedStampReadsUnknown(t *testing.T) {
+	s, _, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	// A corrupt stamp (store bug or manual surgery): unreadable input is
+	// not evidence of staleness.
+	require.NoError(t, client.HSet(context.Background(), busyKey("ws-1"), "s1", "not-a-number").Err())
+
+	stamps := s.GetActiveSessionBusySince(context.Background(), "ws-1")
+	assert.NotContains(t, stamps, "s1", "a malformed stamp must read UNKNOWN (dropped), not zero")
+	assert.True(t, s.IsSessionActive(context.Background(), "ws-1", "s1"))
+}

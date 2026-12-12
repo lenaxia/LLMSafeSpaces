@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -69,22 +70,38 @@ const DefaultReconcileMissesTTL = 15 * time.Minute
 // indivisible command in Redis, so the SISMEMBER+SCARD+SADD sequence
 // is race-free.
 //
+// The busy-episode anchor (tsk-viridian-magnet-snorts) rides the same
+// script so membership and stamp stay one fact: KEYS[2] is the parallel
+// busy hash (`ws:{workspace_id}:busy`, field = sessionID, value =
+// unix seconds). ADMISSION stamps unconditionally (HSET, not HSETNX): a
+// message for an already-active session re-anchors the episode at that
+// admission — a live turn keeps proving itself live — while an entry
+// that never admits again keeps its original flip stamp and stays
+// eligible for the phantom-busy heal. Both keys carry the same TTL in
+// the same script, so the hash cannot outlive the set.
+//
 // Returns 1 if added OR already present (idempotent); 0 if blocked by
 // the maxSessions limit.
 var checkAndAddScript = redis.NewScript(`
 -- KEYS[1] = "ws:{workspace_id}:active"
+-- KEYS[2] = "ws:{workspace_id}:busy"
 -- ARGV[1] = sessionID
 -- ARGV[2] = maxSessions
 -- ARGV[3] = ttlSeconds
+-- ARGV[4] = busySinceUnixSeconds
 -- Returns: 1 if added/already-present, 0 if rejected by limit
 
 local key = KEYS[1]
+local busyKey = KEYS[2]
 local sessionID = ARGV[1]
 local maxSessions = tonumber(ARGV[2])
 local ttlSeconds = tonumber(ARGV[3])
+local busySince = ARGV[4]
 
 if redis.call('SISMEMBER', key, sessionID) == 1 then
     redis.call('EXPIRE', key, ttlSeconds)
+    redis.call('HSET', busyKey, sessionID, busySince)
+    redis.call('EXPIRE', busyKey, ttlSeconds)
     return 1
 end
 
@@ -94,7 +111,9 @@ if count >= maxSessions then
 end
 
 redis.call('SADD', key, sessionID)
+redis.call('HSET', busyKey, sessionID, busySince)
 redis.call('EXPIRE', key, ttlSeconds)
+redis.call('EXPIRE', busyKey, ttlSeconds)
 return 1
 `)
 
@@ -243,7 +262,26 @@ func activeSessKey(workspaceID string) string {
 	return fmt.Sprintf("ws:{%s}:active", workspaceID)
 }
 
+// busySessKey returns the canonical Redis key for the workspace's
+// busy-episode anchor hash (field = sessionID, value = the admission
+// stamp in unix seconds). Same hash tag as activeSessKey so the two
+// keys shard together and one script can touch both atomically.
+// Parallel rather than folded into the set: Redis sets carry no
+// per-member value, and converting the active set to a zset would put
+// WRONGTYPE errors on every op for the 30-minute TTL window after a
+// rolling deploy (old set keys still live) — a NEW key name is
+// invisible to old replicas and self-cleans on first write.
+func busySessKey(workspaceID string) string {
+	return fmt.Sprintf("ws:{%s}:busy", workspaceID)
+}
+
 // --- Active session tracking (Redis-backed) ---
+
+// redisBusySinceNow is the anchor stamp's clock — a package var so the
+// hermetic re-anchor pin can steer time (the Go process's wall clock
+// does not advance for miniredis's FastForward, and the anchor is
+// stored at second granularity). Production always uses time.Now.
+var redisBusySinceNow = time.Now
 
 // CheckAndAddActiveSession atomically adds sessionID to the workspace's
 // active set if there's room. Fail-open: if Redis is unreachable,
@@ -254,8 +292,9 @@ func (s *RedisStore) CheckAndAddActiveSession(ctx context.Context, workspaceID, 
 	start := time.Now()
 
 	res, err := checkAndAddScript.Run(ctx, s.client,
-		[]string{activeSessKey(workspaceID)},
-		sessionID, maxSessions, int(s.activeSessTTL.Seconds())).Result()
+		[]string{activeSessKey(workspaceID), busySessKey(workspaceID)},
+		sessionID, maxSessions, int(s.activeSessTTL.Seconds()),
+		redisBusySinceNow().Unix()).Result()
 	if err != nil {
 		s.recordError(op)
 		s.observeOp(op, "error", start)
@@ -310,7 +349,7 @@ func (s *RedisStore) RemoveActiveSession(ctx context.Context, workspaceID, sessi
 	key := activeSessKey(workspaceID)
 
 	res, err := removeActiveScript.Run(ctx, s.client,
-		[]string{key}, sessionID).Result()
+		[]string{key, busySessKey(workspaceID)}, sessionID).Result()
 	if err != nil && err != redis.Nil {
 		s.recordError(op)
 		s.observeOp(op, "error", start)
@@ -335,11 +374,14 @@ func (s *RedisStore) RemoveActiveSession(ctx context.Context, workspaceID, sessi
 // if the set is now empty. Returns the remaining size (0 if key deleted).
 var removeActiveScript = redis.NewScript(`
 -- KEYS[1] = "ws:{workspace_id}:active"
+-- KEYS[2] = "ws:{workspace_id}:busy"
 -- ARGV[1] = sessionID
 local key = KEYS[1]
 redis.call('SREM', key, ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
 if redis.call('SCARD', key) == 0 then
     redis.call('DEL', key)
+    redis.call('DEL', KEYS[2])
     return 0
 end
 return redis.call('SCARD', key)
@@ -394,13 +436,68 @@ func (s *RedisStore) GetActiveSessions(ctx context.Context, workspaceID string) 
 	return members
 }
 
+// GetActiveSessionBusySince returns the busy-episode anchor stamps for
+// the workspace's active set (the phantom-busy heal's input — see the
+// Store interface doc). A member of the active set with NO hash field
+// (pre-migration window: the set was populated by an older build before
+// the parallel hash existed) is deliberately ABSENT from the result: the
+// caller reads "no stamp" as UNKNOWN and keeps the entry — never worse
+// than the pre-fix behavior. Returns nil on Redis error (same reading).
+func (s *RedisStore) GetActiveSessionBusySince(ctx context.Context, workspaceID string) map[string]time.Time {
+	const op = "get_active_session_busy_since"
+	start := time.Now()
+	// The cross-join with the active SET is deliberate: the parallel
+	// hash is the stamp authority but the set is the membership
+	// authority, and an orphaned field (a removal whose HDEL raced a
+	// script reload) must never surface as an active entry. Reading
+	// set-then-hash makes every interleaving the conservative one: a
+	// member added between the two reads is absent from the map — read
+	// as UNKNOWN, kept — never wrongly cleared.
+	members, err := s.client.SMembers(ctx, activeSessKey(workspaceID)).Result()
+	if err != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return nil
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	stamps, err := s.client.HGetAll(ctx, busySessKey(workspaceID)).Result()
+	if err != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		return nil
+	}
+	s.observeOp(op, "ok", start)
+	memberSet := make(map[string]bool, len(members))
+	for _, sid := range members {
+		memberSet[sid] = true
+	}
+	out := make(map[string]time.Time, len(stamps))
+	for sid, raw := range stamps {
+		if !memberSet[sid] {
+			continue
+		}
+		secs, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil || secs <= 0 {
+			// A malformed stamp is a store bug, not evidence of
+			// staleness: drop it (the caller keeps the entry — the
+			// conservative direction for every unreadable input in
+			// this chain).
+			continue
+		}
+		out[sid] = time.Unix(secs, 0).UTC()
+	}
+	return out
+}
+
 // ClearActiveSessions deletes the workspace's entire active set,
 // removing the Redis key entirely so no orphan TTL countdown lingers.
 // Also cleans up the Prometheus gauge label to bound cardinality.
 func (s *RedisStore) ClearActiveSessions(ctx context.Context, workspaceID string) {
 	const op = "clear_active_sessions"
 	start := time.Now()
-	if err := s.client.Del(ctx, activeSessKey(workspaceID)).Err(); err != nil && err != redis.Nil {
+	if err := s.client.Del(ctx, activeSessKey(workspaceID), busySessKey(workspaceID)).Err(); err != nil && err != redis.Nil {
 		s.recordError(op)
 		s.observeOp(op, "error", start)
 		if s.logger != nil {
@@ -426,14 +523,21 @@ func (s *RedisStore) ClearActiveSessions(ctx context.Context, workspaceID string
 func (s *RedisStore) TouchActiveSessions(ctx context.Context, workspaceID string) {
 	const op = "touch_active_sessions"
 	start := time.Now()
-	if err := s.client.Expire(ctx, activeSessKey(workspaceID), s.activeSessTTL).Err(); err != nil {
-		s.recordError(op)
-		s.observeOp(op, "error", start)
-		if s.logger != nil {
-			s.logger.Warn("wsstate: Redis TouchActiveSessions failed",
-				"error", err, "workspace_id", workspaceID)
+	// BOTH keys carry the TTL refresh: the busy hash must not outlive
+	// the set it annotates — an orphaned stamp field is garbage a later
+	// read would have to distrust. Fail-soft per key: the first Expire's
+	// failure does not skip the second (a partial refresh beats none;
+	// both retry on the next SSE event).
+	for _, key := range []string{activeSessKey(workspaceID), busySessKey(workspaceID)} {
+		if err := s.client.Expire(ctx, key, s.activeSessTTL).Err(); err != nil {
+			s.recordError(op)
+			s.observeOp(op, "error", start)
+			if s.logger != nil {
+				s.logger.Warn("wsstate: Redis TouchActiveSessions failed",
+					"error", err, "workspace_id", workspaceID)
+			}
+			continue
 		}
-		return
 	}
 	s.observeOp(op, "ok", start)
 }
