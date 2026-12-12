@@ -274,6 +274,28 @@ func isTransientStoreErr(err error) bool {
 	return errors.As(err, &netErr)
 }
 
+// isTriggerNameCollision reports whether a trigger-create store error
+// is the Postgres unique violation on the trigger's owner-scoped name
+// (triggers_owner_name_uniq UNIQUE (owner_type, owner_id, name),
+// SQLSTATE 23505) — the collision class the workflow create path
+// already answers with its descriptive 409. The verdict is classified
+// FROM the store error itself: the insert already carries it, so no
+// pre-check read is added. pgx surfaces the constraint as a
+// *pgconn.PgError; any wrapped or legacy shape exposing SQLState()
+// classifies the same way (the imagefactory isUniqueViolation
+// precedent, which tolerates both driver shapes). Sibling classifier:
+// pkg/workflows/store.go's isUniqueViolation (the same 23505 read,
+// store-internal for its typed run/dedup errors).
+// tsk-mossy-toolbar-recants — the 2026-12-12 live exercise's
+// opaque-500 finding (REPORT.md §Bugs 2 / ERROR-MESSAGES.md item 1).
+func isTriggerNameCollision(err error) bool {
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) {
+		return pgErr.SQLState() == "23505"
+	}
+	return false
+}
+
 // clientClosedRequest classifies a store error as client-driven: the
 // error is the request context's cancellation AND the context is
 // actually done (a store wrapping ctx.Canceled for other reasons stays
@@ -764,6 +786,17 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 	}
 
 	if err := h.store.CreateTrigger(c.Request.Context(), row); err != nil {
+		// Duplicate-name create answers the workflow handler's 409
+		// vocabulary (tsk-mossy-toolbar-recants): the owner-scoped
+		// unique constraint (triggers_owner_name_uniq) surfaces in the
+		// store error's SQLSTATE 23505 — classified above, no pre-check
+		// read. Pre-fix every create shape (cron/webhook ×
+		// routine/workflow-target) fell through to the opaque
+		// 500 "failed to create trigger".
+		if isTriggerNameCollision(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "a trigger with this name or slug already exists"})
+			return
+		}
 		h.respondStoreFault(c, err, "failed to create trigger", "create", "triggerId", triggerID, "ownerType", ownerType, "ownerId", ownerID)
 		return
 	}
