@@ -224,7 +224,20 @@ Three findings, all remediated on this branch:
    change.
 
 The reviewer's CI note: the govulncheck red is pre-existing on main
-(not diff-related) — no dependency bump folded into this PR.
+(not diff-related) — no dependency bump folded into this PR; the
+board already carries the lane-green story
+(`tsk-tinted-wasabi-drills`, the Go 1.26.11 → 1.26.12 bump).
+
+Post-review fold (criterion 4, the CRD divergence pin):
+`TestCheckAgentHealth_DropsSessionsAbsentFromNewReport`
+(controller/internal/workspace/health_enrichment_test.go) — the
+phantom-drop pin: a session the pod's new report no longer carries
+(the post-restart dead-turn shape) is DROPPED from `Status.Sessions`
+on the next successful poll, and `ActiveSessions` follows the report.
+That is the CRD leg's no-phantom property (lagging but never sticky) —
+the divergence pin my audit's verdict rests on, alongside the existing
+`_Unhealthy_DoesNotPopulateSessions` (the honest hold) and
+`_EmptySessions_ClearsStatus` (the wholesale clear).
 
 ---
 
