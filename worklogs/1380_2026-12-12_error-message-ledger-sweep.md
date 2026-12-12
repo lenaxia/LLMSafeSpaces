@@ -87,15 +87,17 @@ unchanged), green by design before and after.
 
 ## Review round 0 (the two findings, both folded)
 
-- **test-integrity (rule:14)**: the store-side enrichment had zero automated
-  execution — the handler pins mock the store, ci.yml's test job runs no PG.
-  Fixed two ways: `TestCreateWorkflowRun_ConcurrentRunErrorAttach` +
+- **test-integrity (rule:14)**: the store-side enrichment had zero
+  automated execution per round 0's claim — the handler pins mock the
+  store, and ci.yml's test job runs no PG. Fixed by
+  `TestCreateWorkflowRun_ConcurrentRunErrorAttach` +
   `TestInFlightRunID_StatusSet` in the PG-gated suite (errors.As the typed
-  error, ActiveRunID equality, the queued/running/terminal vocabulary), AND
-  a new secrets-integration lane step runs `-tags=integration
-  ./pkg/workflows/...` against the migrated schema — the lane's path filter
-  already includes `^pkg/workflows/`. Verified locally against a real PG 16
-  (pgdist in /tmp): the whole suite is green, ~5s, race-enabled ~6s.
+  error, ActiveRunID equality, the queued/running/terminal vocabulary).
+  Round 1 corrected the premise: the secrets-integration lane's
+  pre-existing Epic 64 step ("Run -tags=integration tests for
+  pkg/workflows") already executed this package in CI — a step this PR
+  briefly duplicated and then dropped (review round 1, style rule:2).
+  The new tests alone close round 0; no workflow change was needed.
 - **style (rule:9)**: this worklog.
 
 ## Gates
