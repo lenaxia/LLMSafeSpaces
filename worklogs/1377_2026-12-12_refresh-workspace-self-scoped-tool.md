@@ -5,6 +5,7 @@
 - **Scope:** `cmd/workspace-agentd` (the tool, the armed-cycle state, the marker planes) + `api/internal` (one internal automation route delegating to the existing service path)
 - **Status:** implemented; all pins green and mutation-verified born-red; suites green (the two known-unrelated failure classes excepted); PR iterating with the AI reviewer
 
+- **Design gist:** https://paste.thekao.cloud/mike/c715378bc4494edabc27cf7c002320ee (the charter shape + the two recorded decisions + the pin matrix)
 ## The charter (what the story demanded, and where each demand landed)
 
 | Story demand | Where it lives |
