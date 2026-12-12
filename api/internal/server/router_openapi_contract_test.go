@@ -363,6 +363,12 @@ var implOnlyAllowlist = map[route]bool{
 	{method: "DELETE", path: "/internal/v1/automation/workflows/:id"}:            true,
 	{method: "POST", path: "/internal/v1/automation/workflows/:id/runs"}:         true,
 	{method: "GET", path: "/internal/v1/automation/workflows/:id/runs"}:          true,
+	// POST /internal/v1/automation/workspace/refresh — K8s projected SA
+	// token (TokenReview), the same pod-identity channel as the board
+	// directives above. The agentd refresh_workspace MCP tool is the only
+	// caller; resolve() pins the request to the SA principal's own
+	// workspace, so another workspace is unaddressable through it.
+	{method: "POST", path: "/internal/v1/automation/workspace/refresh"}: true,
 	// POST /internal/image-factory/builds/:id/callback — constant-time
 	// per-build callback token; the builder is the only caller.
 	{method: "POST", path: "/internal/image-factory/builds/:id/callback"}: true,
