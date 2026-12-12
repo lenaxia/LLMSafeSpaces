@@ -1,4 +1,4 @@
-# Worklog 1382 — the verified-behavior matrix: tests for every class the 2026-12-12 live exercise checked (tsk-superb-rosemary-dines)
+# Worklog NNNN — the verified-behavior matrix: tests for every class the 2026-12-12 live exercise checked (tsk-superb-rosemary-dines)
 
 **Worker**: the matrix story's claim worker (platform session, claim b8f2f7c9…)
 **Worktree**: /workspace/lls-adis-6 — branch `adis/matrix-tests` (from origin/main @ cc20af636, after all four dependency stories merged)
