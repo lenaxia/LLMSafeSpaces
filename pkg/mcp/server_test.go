@@ -1159,8 +1159,9 @@ func TestWorkflowCreateTool_Ledger7d_YAMLStorageIsVerbatim(t *testing.T) {
 	b, err := json.Marshal(workflowCreateTool.InputSchema)
 	require.NoError(t, err)
 	schema := string(b)
-	assert.Contains(t, schema, "verbatim", "the description must state verbatim storage")
-	assert.NotContains(t, schema, "converted", "the description must not claim a YAML-to-JSON conversion")
+	assert.Contains(t, schema, "stored VERBATIM", "the description must state verbatim storage")
+	assert.NotContains(t, schema, "converted server-side", "the description must not claim a server-side conversion")
+	assert.NotContains(t, schema, "canonical", "the description must not claim canonical-JSON normalization")
 }
 
 // --- 0059: trigger input mapping args (flat-arg passthrough) -----------------

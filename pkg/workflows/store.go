@@ -614,6 +614,13 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, row *WorkflowRunRow) erro
 		nullableStrPtr(row.TriggerID), nullableStrPtr(row.TriggerFireID), row.WorkspaceID,
 		row.StartedAt, row.FinishedAt, row.CreatedAt, row.UpdatedAt)
 	if isUniqueViolation(err) {
+		// Ledger item 5 (2026-12-12 sweep): attach the in-flight run's
+		// id so the handler's 409 can name the run to poll. Best-effort —
+		// a lookup failure degrades to the bare sentinel (the 409's
+		// error code contract is older than this enrichment).
+		if id, lerr := s.InFlightRunID(ctx, row.WorkflowID); lerr == nil && id != "" {
+			return &ConcurrentRunError{ActiveRunID: id}
+		}
 		return ErrConcurrentRun
 	}
 	return err
@@ -663,6 +670,25 @@ func (s *Store) CreateWorkflowRunWithFire(ctx context.Context, fire *TriggerFire
 		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
+}
+
+// InFlightRunID resolves the workflow's current queued-or-running run —
+// the single-in-flight constraint guarantees at most one. Empty when
+// none exists; the error is the caller's to degrade on (never masks the
+// concurrent-run 409).
+func (s *Store) InFlightRunID(ctx context.Context, workflowID string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		SELECT id FROM workflow_runs
+		WHERE workflow_id = $1 AND status IN ('queued','running')
+		ORDER BY created_at DESC LIMIT 1`, workflowID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("in-flight run lookup: %w", err)
+	}
+	return id, nil
 }
 
 // ClaimQueuedRuns selects up to limit queued runs and atomically marks them

@@ -30,9 +30,12 @@ func (e ValidationError) Error() string {
 // ValidateSpec validates a workflow DAG spec and applies defaults merging.
 // It mutates the spec in place (defaults applied to nodes that omit maxAttempts/timeout)
 // ONLY when validation passes without structural errors (dangling edges, duplicate IDs,
-// cycles). Non-structural errors (unreachable nodes, missing branch edges) do NOT
+// cycles). Non-structural errors (missing branch edges) do NOT
 // prevent defaults merging — the spec is still mutated. Callers should discard the
 // spec if any errors are returned.
+// (The unreachable-node check was removed — ledger item 7a: after the
+// dangling-edge and cycle gates, every node is provably reachable from
+// a start; see the step-6 note in the body.)
 // predecessorSchemas maps node ID → that node's outputSchema (JSON Schema bytes),
 // used for expr-lang type-checking condition expressions against the upstream node's
 // output shape. nil/empty schemas skip type-checking for that predecessor.
@@ -99,14 +102,15 @@ func ValidateSpec(spec *Spec, predecessorSchemas map[string]json.RawMessage, def
 		errs = append(errs, ValidationError{Code: "multiple_starts", Detail: fmt.Sprintf("multiple start nodes (no incoming edges): %s", strings.Join(ids, ", "))})
 	}
 
-	// 6. Check for unreachable nodes.
-	reachable := bfsReachable(spec, starts)
-	for i := range spec.Nodes {
-		n := &spec.Nodes[i]
-		if !reachable[n.ID] {
-			errs = append(errs, ValidationError{Code: "unreachable_node", NodeID: n.ID, Detail: "node is not reachable from any start node"})
-		}
-	}
+	// 6. (removed) Unreachable-node check — ledger item 7a, the
+	// 2026-12-12 sweep: the check could NEVER fire. After the
+	// dangling-edge gate (step 3, early return) and the cycle gate
+	// (step 4, early return), every node's backward chain of incoming
+	// edges must terminate at an in-degree-0 node — i.e. a start — so
+	// every node is reachable from SOME start (finite graph + no
+	// cycles). A node with no incoming edge is itself a start and trips
+	// multiple_starts first. The dead code (and bfsReachable) was
+	// removed; do not re-add it without breaking one of those gates.
 
 	// 7. Condition node branch-coverage check.
 	for i := range spec.Nodes {
@@ -318,33 +322,6 @@ func findStartNodes(spec *Spec) []string {
 	}
 	return starts
 }
-
-func bfsReachable(spec *Spec, starts []string) map[string]bool {
-	adj := make(map[string][]string)
-	for _, e := range spec.Edges {
-		adj[e.Source] = append(adj[e.Source], e.Target)
-	}
-	reachable := make(map[string]bool, len(spec.Nodes))
-	queue := make([]string, 0, len(starts))
-	for _, s := range starts {
-		if !reachable[s] {
-			reachable[s] = true
-			queue = append(queue, s)
-		}
-	}
-	for len(queue) > 0 {
-		node := queue[0]
-		queue = queue[1:]
-		for _, neighbor := range adj[node] {
-			if !reachable[neighbor] {
-				reachable[neighbor] = true
-				queue = append(queue, neighbor)
-			}
-		}
-	}
-	return reachable
-}
-
 func applyDefaults(spec *Spec, defaults DefaultsBlock) {
 	for i := range spec.Nodes {
 		n := &spec.Nodes[i]

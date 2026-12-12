@@ -2535,8 +2535,11 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 	}
 
 	// Webhook receiver — public route, no JWT (signature IS the credential).
+	// Ledger item 6 (2026-12-12 sweep): registered for every method — the
+	// handler's method guard answers non-POST with 405 (a POST-only
+	// registration made every other method fall through to gin's 404).
 	if cfg.WebhookReceiverHandler != nil {
-		router.POST("/api/v1/hooks/:webhookId", cfg.WebhookReceiverHandler.HandleWebhook)
+		router.Any("/api/v1/hooks/:webhookId", cfg.WebhookReceiverHandler.HandleWebhook)
 	}
 }
 

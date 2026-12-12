@@ -23,12 +23,14 @@ import (
 func TestWebhookReceiver_Ledger6_NonPostIsMethodNotAllowed(t *testing.T) {
 	store := newMockWebhookReceiverStore()
 	// A KNOWN hook row: the 405 must fire before any store work — the
-	// method is wrong regardless of whether the id resolves.
+	// method is wrong regardless of whether the id resolves. The trigger
+	// row backs the control leg's POST (past the signature gate).
 	store.webhooks["hook-1"] = &wf.WebhookRow{
 		ID: "hook-1", TriggerID: "trig-1",
 		SecretCipher: []byte("encrypted"), KeyVersion: 1,
 		IdempotencyMode: "disabled",
 	}
+	store.triggers["trig-1"] = &wf.TriggerRow{ID: "trig-1", Enabled: true}
 	r := setupWebhookRouter(t, store, &mockDecryptor{secret: "test-secret"})
 
 	methods := []string{"GET", "PUT", "DELETE", "PATCH", "OPTIONS"}

@@ -709,8 +709,18 @@ func (h *WorkflowsHandler) runWorkflow(c *gin.Context, ownerType, ownerID, workf
 
 	if err := h.store.CreateWorkflowRun(c.Request.Context(), run); err != nil {
 		if errors.Is(err, wf.ErrConcurrentRun) {
+			// Ledger item 5 (2026-12-12 sweep): keep the already_running
+			// code and name the in-flight run so a polling caller can watch
+			// it directly instead of guessing. A store that cannot resolve
+			// the active run degrades to the bare code shape.
 			c.Header("Retry-After", "30")
-			c.JSON(http.StatusConflict, gin.H{"error": "already_running"})
+			body := gin.H{"error": "already_running"}
+			var cre *wf.ConcurrentRunError
+			if errors.As(err, &cre) && cre.ActiveRunID != "" {
+				body["runId"] = cre.ActiveRunID
+				body["hint"] = "wait for the active run to finish or poll workflow_runs"
+			}
+			c.JSON(http.StatusConflict, body)
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create run"})

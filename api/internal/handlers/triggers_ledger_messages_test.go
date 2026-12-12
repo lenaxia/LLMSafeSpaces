@@ -170,10 +170,6 @@ func TestTriggerCreate_Ledger2_BodyInputFromMessage(t *testing.T) {
 			name: "webhook source with routine target",
 			body: `{"name":"b","sourceType":"webhook","sourceConfig":{},"workspaceId":"ws-1","inputFrom":"body"}`,
 		},
-		{
-			name: "webhook source with no target at all",
-			body: `{"name":"c","sourceType":"webhook","sourceConfig":{},"inputFrom":"body"}`,
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,6 +181,19 @@ func TestTriggerCreate_Ledger2_BodyInputFromMessage(t *testing.T) {
 				"body mode is webhook-only AND workflow-target-only — one message must name both requirements")
 		})
 	}
+
+	// A body-mode create with no target at all is answered by the
+	// target-required gate (which runs first) — pinned so the ordering
+	// is deliberate, not accidental.
+	t.Run("webhook source with no target at all", func(t *testing.T) {
+		w := doTriggerRawRequest(t, r, "POST", "/api/v1/me/triggers",
+			`{"name":"c","sourceType":"webhook","sourceConfig":{},"inputFrom":"body"}`)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		var body map[string]string
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		assert.Equal(t, "either workflowId or workspaceId is required", body["error"])
+		assert.False(t, ginInternalsLeak(w.Body.String()))
+	})
 
 	// Control: the legal wiring (webhook source + workflow target) still
 	// passes the mapping gate.
