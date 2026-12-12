@@ -59,6 +59,15 @@ type mockStore struct {
 	// (the #1834 audit-mirror assertion).
 	fireStatuses map[string]string
 	fireResults  map[string]json.RawMessage
+	// fireActions captures UpdateTriggerFireAction writes — the typed
+	// run-error mirror (tsk-suave-corridor-loses): failRun lands the
+	// {code, error} envelope in the fire's action_result.
+	// fireActionWrites/fireResultWrites count EFFECTIVE writes only — a
+	// store-guard no-op counts nothing — the exactly-once discriminator
+	// for node retries and run re-drives.
+	fireActions      map[string]json.RawMessage
+	fireActionWrites map[string]int
+	fireResultWrites map[string]int
 	// sessionOrigins/originWrites/originDeletes mirror the scheduler
 	// mock's #1882/#1901 origin recording on the reconciler side
 	// (#1915: the DAG legs' kind=carrier marks are only observable in
@@ -75,16 +84,19 @@ type mockStore struct {
 
 func newMockStore() *mockStore {
 	return &mockStore{
-		statuses:      make(map[string]string),
-		triggerFail:   make(map[string]int),
-		runUpdates:    make(map[string]int),
-		wfPolicies:    make(map[string]string),
-		runWorkspaces: make(map[string]string),
-		triggers:      make(map[string]*wf.TriggerRow),
-		runErrCodes:   make(map[string]string),
-		runErrMsgs:    make(map[string]string),
-		fireStatuses:  make(map[string]string),
-		fireResults:   make(map[string]json.RawMessage),
+		statuses:         make(map[string]string),
+		triggerFail:      make(map[string]int),
+		runUpdates:       make(map[string]int),
+		wfPolicies:       make(map[string]string),
+		runWorkspaces:    make(map[string]string),
+		triggers:         make(map[string]*wf.TriggerRow),
+		runErrCodes:      make(map[string]string),
+		runErrMsgs:       make(map[string]string),
+		fireStatuses:     make(map[string]string),
+		fireResults:      make(map[string]json.RawMessage),
+		fireActions:      make(map[string]json.RawMessage),
+		fireActionWrites: make(map[string]int),
+		fireResultWrites: make(map[string]int),
 	}
 }
 
@@ -162,8 +174,32 @@ func (m *mockStore) GetTriggerByID(_ context.Context, triggerID string) (*wf.Tri
 func (m *mockStore) UpdateTriggerFireResult(_ context.Context, fireID string, result json.RawMessage, status string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Store parity (pkg/workflows store.go UpdateTriggerFireResult):
+	// terminal fire statuses are STICKY — a fire that already went
+	// terminal refuses further writes, so node retries and run
+	// re-drives can neither duplicate nor clobber the terminal
+	// transition (the first terminal outcome stands, silently).
+	if cur, ok := m.fireStatuses[fireID]; ok && types.TerminalTriggerFireStatus(cur) {
+		return nil
+	}
 	m.fireStatuses[fireID] = status
 	m.fireResults[fireID] = result
+	m.fireResultWrites[fireID]++
+	return nil
+}
+
+// UpdateTriggerFireAction mirrors the store's action verb with the same
+// terminal-sticky guard: the fire's action payload is part of its
+// terminal state, so a post-terminal write (a re-driven run's second
+// failRun) no-ops instead of rewriting the recorded error.
+func (m *mockStore) UpdateTriggerFireAction(_ context.Context, fireID string, actionResult json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cur, ok := m.fireStatuses[fireID]; ok && types.TerminalTriggerFireStatus(cur) {
+		return nil
+	}
+	m.fireActions[fireID] = actionResult
+	m.fireActionWrites[fireID]++
 	return nil
 }
 

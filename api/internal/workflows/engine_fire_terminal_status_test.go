@@ -1,0 +1,352 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package workflows
+
+// engine_fire_terminal_status_test.go — the workflow-target fire
+// terminal-status pins (born-red on main; tsk-suave-corridor-loses,
+// REPORT.md §C bug 4).
+//
+// Live-observed 2026-12-12: for workflow-target fires (cron or webhook →
+// run_workflow) the fire row stayed at status "fired" forever — whether
+// the run succeeded OR failed. The run's outcome was visible only in
+// workflow_runs (and the trigger's consecutiveFailures counter); the
+// fire-status transition hooks existed on the engine's store seam
+// (UpdateTriggerFireResult) — run failure just never called them with a
+// terminal status. Routine fires had the full terminal vocabulary
+// (delivered/skipped/failed); workflow fires had none.
+//
+// The pins, in the story's order:
+//
+//  1. TABLE: fire status after run success (delivered), after run
+//     failure per error class (failed + the typed error — code +
+//     message — in actionResult), after trigger-disabled cancel
+//     (skipped — the #1834 residue gate's path, kept as-is).
+//  2. EXACTLY-ONCE: a run with node retries, and a re-driven run,
+//     update the SAME fire row once — no duplicate terminal write, no
+//     clobber of the first terminal outcome by a re-drive that lands a
+//     different one (the run row itself may flip; the fire row may not).
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lenaxia/llmsafespaces/pkg/types"
+	wf "github.com/lenaxia/llmsafespaces/pkg/workflows"
+)
+
+// --- 1. the table: every run outcome drives the fire's terminal status ---
+
+type fireStatusRow struct {
+	name string
+	// wantStatus is the fire row's terminal status for the outcome.
+	wantStatus string
+	// wantRunStatus is the run row's own terminal status — the fire
+	// mirror must never launder it (the accounting discipline's parity).
+	wantRunStatus string
+	// wantCode/wantDetail pin the typed run error in the fire's
+	// actionResult: {code, error} — byte-shaped like the run's own error
+	// envelope, per the workflow-fire convention (create-time failures
+	// already carry their payloads there: schema_mismatch violations,
+	// the workflow-not-found error).
+	wantCode   string
+	wantDetail string
+	// wantResult pins the RESULT column (the #1834 cancel mirror writes
+	// its reason there; failure/success rows carry no result payload).
+	wantResult string
+	// triggerLive=false drives the #1834 residue gate (a run minted
+	// before its trigger's disable).
+	triggerLive bool
+	spec        json.RawMessage
+	wire        func(store *mockStore, agentd *mockAgentd) *Reconciler
+}
+
+func TestReconciler_RunOutcomeDrivesFireTerminalStatus(t *testing.T) {
+	const trigID = "trig-firestatus"
+	rows := []fireStatusRow{
+		{
+			name: "run failure: node_failed with script_failed detail",
+			spec: linearSpec(), wantStatus: "failed", wantRunStatus: types.RunStatusFailed,
+			wantCode: types.RunErrorCodeNodeFailed, wantDetail: types.RunErrorCodeScriptFailed,
+			triggerLive: true,
+			wire: func(store *mockStore, agentd *mockAgentd) *Reconciler {
+				agentd.errCodes["start"] = types.RunErrorCodeScriptFailed
+				agentd.errDetails["start"] = "opencode returned 500"
+				return &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			},
+		},
+		{
+			name: "run failure: node_failed with script_output_invalid detail",
+			spec: linearSpec(), wantStatus: "failed", wantRunStatus: types.RunStatusFailed,
+			wantCode: types.RunErrorCodeNodeFailed, wantDetail: types.RunErrorCodeScriptOutputInvalid,
+			triggerLive: true,
+			wire: func(store *mockStore, agentd *mockAgentd) *Reconciler {
+				agentd.errCodes["start"] = types.RunErrorCodeScriptOutputInvalid
+				agentd.errDetails["start"] = "handler returned non-object JSON: \"boom\""
+				return &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			},
+		},
+		{
+			name: "run failure: node_failed transport error",
+			spec: linearSpec(), wantStatus: "failed", wantRunStatus: types.RunStatusFailed,
+			wantCode: types.RunErrorCodeNodeFailed, wantDetail: "connection refused",
+			triggerLive: true,
+			wire: func(store *mockStore, agentd *mockAgentd) *Reconciler {
+				agentd.errors["start"] = fmt.Errorf("connection refused")
+				return &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			},
+		},
+		{
+			name: "run failure: workspace_unavailable",
+			spec: linearSpec(), wantStatus: "failed", wantRunStatus: types.RunStatusFailed,
+			wantCode: types.RunErrorCodeWorkspaceUnavailable, wantDetail: "workspace activation failed",
+			triggerLive: true,
+			wire: func(store *mockStore, agentd *mockAgentd) *Reconciler {
+				return &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{fail: true}, Logger: noopLogger{}}
+			},
+		},
+		{
+			name: "run failure: validation_error (spec snapshot does not parse)",
+			spec: json.RawMessage(`{"nodes":[`), wantStatus: "failed", wantRunStatus: types.RunStatusFailed,
+			wantCode: types.RunErrorCodeValidationError, wantDetail: "cannot parse spec",
+			triggerLive: true,
+			wire: func(store *mockStore, agentd *mockAgentd) *Reconciler {
+				return &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			},
+		},
+		{
+			name: "run success: delivered (the routine vocabulary's success status)",
+			spec: linearSpec(), wantStatus: "delivered", wantRunStatus: types.RunStatusSucceeded,
+			triggerLive: true,
+			wire: func(store *mockStore, agentd *mockAgentd) *Reconciler {
+				agentd.outputs["start"] = json.RawMessage(`{"x":1}`)
+				agentd.outputs["end"] = json.RawMessage(`{"result":"done"}`)
+				return &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			},
+		},
+		{
+			name: "trigger-disabled cancel: skipped (the #1834 residue gate, kept)",
+			spec: linearSpec(), wantStatus: "skipped", wantRunStatus: types.RunStatusCanceled,
+			wantResult:  "trigger_disabled",
+			triggerLive: false,
+			wire: func(store *mockStore, agentd *mockAgentd) *Reconciler {
+				return &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+			},
+		},
+	}
+
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			store := newMockStore()
+			store.triggers[trigID] = &wf.TriggerRow{ID: trigID, Enabled: row.triggerLive, AutoDisableAfter: 100}
+			agentd := newMockAgentd()
+			rec := row.wire(store, agentd)
+			rec.canceledRuns = make(map[string]struct{})
+
+			// The mint shape both fire paths produce (scheduler cron +
+			// webhook receiver): a queued run whose TriggerFireID links
+			// it to its fire row (CreateWorkflowRunWithFire's linkage).
+			fireID := fmt.Sprintf("fire-status-%d", i)
+			run := store.addRun("run-firestatus", "wf-1", "ws-1", row.spec, json.RawMessage(`{}`), trigID)
+			run.TriggerFireID = &fireID
+
+			runEngine(t, rec, store)
+
+			if got := store.fireStatuses[fireID]; got != row.wantStatus {
+				t.Fatalf("fire status: got %q, want %q — the fire row must reach a terminal status when its run does", got, row.wantStatus)
+			}
+			if got := store.statuses["run-firestatus"]; got != row.wantRunStatus {
+				t.Fatalf("run status: got %q, want %q — the fire mirror must never launder the run's own outcome", got, row.wantRunStatus)
+			}
+			if row.wantCode == "" {
+				if got := store.fireActions[fireID]; got != nil {
+					t.Fatalf("a %s fire carries no action payload, got %s", row.wantStatus, got)
+				}
+			} else {
+				var action struct {
+					Code  string `json:"code"`
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(store.fireActions[fireID], &action); err != nil {
+					t.Fatalf("actionResult must be the typed run error {code, error}, got raw %s (%v)", store.fireActions[fireID], err)
+				}
+				if action.Code != row.wantCode {
+					t.Fatalf("actionResult.code: got %q, want %q", action.Code, row.wantCode)
+				}
+				if !strings.Contains(action.Error, row.wantDetail) {
+					t.Fatalf("actionResult.error must carry the run's classified detail %q, got %q", row.wantDetail, action.Error)
+				}
+				// The typed error lives in actionResult (the workflow-fire
+				// convention); the result column stays untouched — the
+				// failed-fire audit shape matches create-time failures.
+				if got := store.fireResults[fireID]; got != nil {
+					t.Fatalf("a failed fire's result column must stay empty (the typed error is the actionResult mirror), got %s", got)
+				}
+			}
+			if row.wantResult != "" {
+				if got := string(store.fireResults[fireID]); !strings.Contains(got, row.wantResult) {
+					t.Fatalf("fire result must carry %q, got %s", row.wantResult, got)
+				}
+			}
+		})
+	}
+}
+
+// --- 2. exactly-once: node retries and run re-drives write once ---
+
+// A run whose node retries its way to failure (the whole attempt ladder)
+// writes the fire's terminal transition ONCE — failRun is a per-RUN
+// outcome, not a per-attempt one.
+func TestReconciler_FireTerminal_NodeRetries_WriteOnce(t *testing.T) {
+	const trigID = "trig-retry-once"
+	store := newMockStore()
+	store.triggers[trigID] = &wf.TriggerRow{ID: trigID, Enabled: true, AutoDisableAfter: 100}
+	agentd := newMockAgentd()
+	agentd.errors["start"] = fmt.Errorf("script boom")
+	rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+	rec.canceledRuns = make(map[string]struct{})
+
+	spec := json.RawMessage(`{"nodes":[{"id":"start","type":"script","data":{"language":"python","handler":"x"},"maxAttempts":3}],"edges":[]}`)
+	fireID := "fire-retry-once"
+	run := store.addRun("run-retry-once", "wf-1", "ws-1", spec, json.RawMessage(`{}`), trigID)
+	run.TriggerFireID = &fireID
+
+	runEngine(t, rec, store)
+
+	if got := len(agentd.callNodeIDs()); got != 3 {
+		t.Fatalf("the node must exhaust its 3 attempts, got %d dispatches", got)
+	}
+	if got := store.fireResultWrites[fireID]; got != 1 {
+		t.Fatalf("node retries must not multiply the fire's terminal write, got %d", got)
+	}
+	if got := store.fireActionWrites[fireID]; got != 1 {
+		t.Fatalf("node retries must not multiply the fire's action write, got %d", got)
+	}
+	if got := store.fireStatuses[fireID]; got != "failed" {
+		t.Fatalf("the retried-then-failed run's fire must be failed, got %q", got)
+	}
+}
+
+// A re-driven run (the same run row claimed and executed twice — the
+// crash-recovery/requeue/replica-race shape) updates the SAME fire row
+// once: the second drive's writes no-op (the terminal status and its
+// action payload are the FIRST drive's), and no second fire row exists.
+func TestReconciler_FireTerminal_ReDrivenRun_NoDoubleWrite(t *testing.T) {
+	const trigID = "trig-redrive"
+	spec := json.RawMessage(`{"nodes":[{"id":"start","type":"script","data":{"language":"python","handler":"x"}}],"edges":[]}`)
+
+	redrive := func(t *testing.T, secondDriveSucceeds bool) {
+		t.Helper()
+		store := newMockStore()
+		store.triggers[trigID] = &wf.TriggerRow{ID: trigID, Enabled: true, AutoDisableAfter: 100}
+		agentd := newMockAgentd()
+		agentd.errors["start"] = fmt.Errorf("first-drive failure")
+		rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+		rec.canceledRuns = make(map[string]struct{})
+
+		fireID := "fire-redrive"
+		run := store.addRun("run-redrive", "wf-1", "ws-1", spec, json.RawMessage(`{}`), trigID)
+		run.TriggerFireID = &fireID
+
+		// Drive 1: the run fails — the fire goes terminal (failed) with
+		// the typed error.
+		runEngine(t, rec, store)
+		if got := store.fireStatuses[fireID]; got != "failed" {
+			t.Fatalf("drive 1: fire must be failed, got %q", got)
+		}
+		firstAction := string(store.fireActions[fireID])
+
+		// The re-drive: the run row is claimed again.
+		if secondDriveSucceeds {
+			delete(agentd.errors, "start")
+			agentd.outputs["start"] = json.RawMessage(`{"ok":true}`)
+		}
+		store.mu.Lock()
+		store.claimed = append(store.claimed, run)
+		store.mu.Unlock()
+		runEngine(t, rec, store)
+
+		// The run row reflects the LATEST attempt (its own semantics);
+		// the fire row does not — the first terminal outcome stands.
+		wantRun := types.RunStatusFailed
+		if secondDriveSucceeds {
+			wantRun = types.RunStatusSucceeded
+		}
+		if got := store.statuses["run-redrive"]; got != wantRun {
+			t.Fatalf("re-drive: run status got %q, want %q", got, wantRun)
+		}
+		if got := store.fireStatuses[fireID]; got != "failed" {
+			t.Fatalf("a re-driven run must not flip the fire's terminal status, got %q (clobbered)", got)
+		}
+		if got := store.fireResultWrites[fireID]; got != 1 {
+			t.Fatalf("the re-drive must not write the fire's terminal transition again, got %d effective writes", got)
+		}
+		if got := store.fireActionWrites[fireID]; got != 1 {
+			t.Fatalf("the re-drive must not rewrite the fire's action payload, got %d effective writes", got)
+		}
+		if got := string(store.fireActions[fireID]); got != firstAction || !strings.Contains(got, "first-drive failure") {
+			t.Fatalf("the fire's action payload must stay the first drive's typed error, got %s", got)
+		}
+	}
+
+	t.Run("same outcome: second failure no-ops", func(t *testing.T) { redrive(t, false) })
+	t.Run("different outcome: success must not clobber failed", func(t *testing.T) { redrive(t, true) })
+}
+
+// The scheduler mint side stays honest: a workflow-target fire is minted
+// "fired" (non-terminal) and linked to its run — the reconciler's mirror
+// is the only writer of its terminal status. The storm store's wiring
+// (one store behind both halves) proves the link end to end.
+func TestReconciler_FireTerminal_StormWiring_RunFailureFailsTheFire(t *testing.T) {
+	const trigID = "trig-storm-fire"
+	store := newStormStore()
+	due := time.Now().UTC().Add(-2 * time.Second)
+	store.triggers[trigID] = &wf.TriggerRow{
+		ID: trigID, OwnerType: "user", OwnerID: "u1",
+		Enabled: true, SourceType: types.TriggerSourceCron,
+		SourceConfig:     json.RawMessage(`{"expr":"* * * * *","tz":"UTC"}`),
+		WorkflowID:       strPtr("wf-storm-fire"),
+		AutoDisableAfter: 100, NextFireAt: &due,
+	}
+	store.workflows["wf-storm-fire"] = &wf.WorkflowRow{
+		ID: "wf-storm-fire", OwnerType: "user", OwnerID: "u1",
+		SpecJSON: linearSpec(), TargetWorkspaceID: strPtr("ws-storm-fire"),
+	}
+	agentd := newMockAgentd()
+	agentd.errors["start"] = fmt.Errorf("script boom")
+	sched := &Scheduler{Store: store, Activator: &mockActivator{}, AgentdClient: agentd, Logger: noopLogger{}, TickInterval: 30 * time.Second}
+	rec := &Reconciler{Store: store, AgentdClient: agentd, Activator: &mockActivator{}, Logger: noopLogger{}}
+	rec.canceledRuns = make(map[string]struct{})
+
+	sched.tick(context.Background(), noopLogger{}, 10)
+	if got := len(store.fires); got != 1 {
+		t.Fatalf("the armed trigger must mint one fire, got %d", got)
+	}
+	minted := store.fires[0]
+	if minted.Status != "fired" {
+		t.Fatalf("a minted workflow fire starts non-terminal, got %q", minted.Status)
+	}
+
+	runEngine(t, rec, store.mockStore)
+
+	if got := store.fireStatuses[minted.ID]; got != "failed" {
+		t.Fatalf("the failed run's minted fire must end failed, got %q", got)
+	}
+	if got := len(store.fires); got != 1 {
+		t.Fatalf("the run's failure must UPDATE the minted fire row, never mint another, got %d", got)
+	}
+	var action struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(store.fireActions[minted.ID], &action); err != nil {
+		t.Fatalf("the failed fire's actionResult must be the typed run error, got raw %s (%v)", store.fireActions[minted.ID], err)
+	}
+	if action.Code != types.RunErrorCodeNodeFailed {
+		t.Fatalf("actionResult.code: got %q, want node_failed", action.Code)
+	}
+}

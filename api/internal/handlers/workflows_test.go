@@ -30,13 +30,26 @@ type mockWorkflowStore struct {
 	runStatuses  map[string]string
 	getRunErr    error
 	updateRunErr error
+	// runs lets a test pin the FULL run row GetWorkflowRun returns —
+	// the cancel mirror needs a queued run carrying its TriggerFireID
+	// (the mint shape CreateWorkflowRunWithFire links).
+	runs map[string]*wf.WorkflowRunRow
+	// fireStatuses/fireResults capture UpdateTriggerFireResult writes —
+	// the cancel mirror's fire leg (tsk-suave-corridor-loses). The
+	// sticky-terminal guard is mirrored for store parity: a fire that
+	// already went terminal refuses further writes (exactly-once).
+	fireStatuses map[string]string
+	fireResults  map[string]json.RawMessage
 }
 
 func newMockWorkflowStore() *mockWorkflowStore {
 	return &mockWorkflowStore{
-		workflows:   make(map[string]*wf.WorkflowRow),
-		statuses:    make(map[string]string),
-		runStatuses: make(map[string]string),
+		workflows:    make(map[string]*wf.WorkflowRow),
+		statuses:     make(map[string]string),
+		runStatuses:  make(map[string]string),
+		runs:         make(map[string]*wf.WorkflowRunRow),
+		fireStatuses: make(map[string]string),
+		fireResults:  make(map[string]json.RawMessage),
 	}
 }
 
@@ -140,6 +153,9 @@ func (m *mockWorkflowStore) GetWorkflowRun(_ context.Context, runID string) (*wf
 	if m.getRunErr != nil {
 		return nil, m.getRunErr
 	}
+	if row, ok := m.runs[runID]; ok {
+		return row, nil
+	}
 	status := "queued"
 	if s, ok := m.runStatuses[runID]; ok {
 		status = s
@@ -152,6 +168,19 @@ func (m *mockWorkflowStore) UpdateWorkflowRunStatus(_ context.Context, runID, st
 		return m.updateRunErr
 	}
 	m.statuses[runID] = status
+	return nil
+}
+
+// UpdateTriggerFireResult mirrors the store's fire-mirror verb with its
+// sticky-terminal guard (store parity, tsk-suave-corridor-loses): a fire
+// that already carries a terminal status refuses the write — the cancel
+// mirror cannot clobber a fire the engine already terminaled.
+func (m *mockWorkflowStore) UpdateTriggerFireResult(_ context.Context, fireID string, result json.RawMessage, status string) error {
+	if cur, ok := m.fireStatuses[fireID]; ok && types.TerminalTriggerFireStatus(cur) {
+		return nil
+	}
+	m.fireStatuses[fireID] = status
+	m.fireResults[fireID] = result
 	return nil
 }
 
@@ -517,6 +546,66 @@ func TestWorkflowCancelRun_StoreError(t *testing.T) {
 
 	w := doWFRequest(t, r, "POST", "/api/v1/me/runs/run-1/cancel", nil)
 	assert.Equal(t, 500, w.Code)
+}
+
+// tsk-suave-corridor-loses, review round 0: a user-canceled run's fire
+// row must reach a terminal status too. The queued-run shape never
+// reaches the reconciler's mirror legs (a canceled run is never claimed
+// — ClaimQueuedRuns claims queued runs; the routine drain sweeps
+// routine fires only), so CancelRun itself mirrors the outcome: the
+// fire ends skipped with the canceled_by_user reason in result — the
+// #1834 disabled-cancel shape. A fire that already went terminal
+// (the engine failed the run mid-flight) keeps its status (the
+// store's sticky guard — the first terminal outcome stands).
+func TestWorkflowCancelRun_MirrorsTriggerFireTerminal(t *testing.T) {
+	quota := &mockQuotaChecker{values: map[string]int{}}
+	fireID := "fire-cancel-1"
+	triggerID := "trig-cancel-1"
+
+	t.Run("queued trigger-minted run: the fire ends skipped with the reason", func(t *testing.T) {
+		store := newMockWorkflowStore()
+		store.runs["run-c1"] = &wf.WorkflowRunRow{
+			ID: "run-c1", Status: types.RunStatusQueued,
+			TriggerID: &triggerID, TriggerFireID: &fireID,
+		}
+		r := setupWorkflowRouter(t, store, quota)
+
+		w := doWFRequest(t, r, "POST", "/api/v1/me/runs/run-c1/cancel", nil)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, types.RunStatusCanceled, store.statuses["run-c1"])
+		assert.Equal(t, types.TriggerFireSkipped, store.fireStatuses[fireID],
+			"a user-canceled run's fire must reach terminal status — the stuck-fire audit state the story eliminates")
+		assert.Contains(t, string(store.fireResults[fireID]), "canceled_by_user")
+	})
+
+	t.Run("fire already terminal: the sticky guard keeps its status", func(t *testing.T) {
+		store := newMockWorkflowStore()
+		store.runs["run-c2"] = &wf.WorkflowRunRow{
+			ID: "run-c2", Status: types.RunStatusQueued,
+			TriggerID: &triggerID, TriggerFireID: &fireID,
+		}
+		// The engine already failed this run's fire mid-flight; the run
+		// row was re-queued (a crash-recovery shape) and is now canceled.
+		store.fireStatuses[fireID] = types.TriggerFireFailed
+		store.fireResults[fireID] = json.RawMessage(`{"code":"node_failed","error":"boom"}`)
+		r := setupWorkflowRouter(t, store, quota)
+
+		w := doWFRequest(t, r, "POST", "/api/v1/me/runs/run-c2/cancel", nil)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, types.TriggerFireFailed, store.fireStatuses[fireID],
+			"the cancel mirror must not clobber the first terminal outcome")
+		assert.Contains(t, string(store.fireResults[fireID]), "node_failed")
+	})
+
+	t.Run("manual run (no fire): no fire write attempted", func(t *testing.T) {
+		store := newMockWorkflowStore()
+		store.runs["run-c3"] = &wf.WorkflowRunRow{ID: "run-c3", Status: types.RunStatusQueued}
+		r := setupWorkflowRouter(t, store, quota)
+
+		w := doWFRequest(t, r, "POST", "/api/v1/me/runs/run-c3/cancel", nil)
+		assert.Equal(t, 200, w.Code)
+		assert.Empty(t, store.fireStatuses)
+	})
 }
 
 func TestSlugify(t *testing.T) {

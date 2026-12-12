@@ -70,6 +70,14 @@ type ReconcilerStore interface {
 	// disarmed. Satisfied by the same store verb the drain uses.
 	GetTriggerByID(ctx context.Context, triggerID string) (*wf.TriggerRow, error)
 	UpdateTriggerFireResult(ctx context.Context, fireID string, result json.RawMessage, status string) error
+	// UpdateTriggerFireAction is the run-outcome fire mirror's payload
+	// verb (tsk-suave-corridor-loses, REPORT.md §C bug 4): failRun lands
+	// the typed run error (code + message) in the fire's action_result —
+	// the workflow-fire convention for audit payloads (create-time
+	// failures already carry theirs there) — just before the terminal
+	// status write. Satisfied by the same store verb the scheduler seam
+	// carries; both verbs share the terminal-sticky exactly-once guard.
+	UpdateTriggerFireAction(ctx context.Context, fireID string, actionResult json.RawMessage) error
 	IncrementTriggerFailures(ctx context.Context, triggerID string) (int, error)
 	ResetTriggerFailures(ctx context.Context, triggerID string) error
 	// DisableTrigger is the run-failure auto-disable's disarm verb
@@ -557,6 +565,16 @@ func (r *Reconciler) executeRun(ctx context.Context, logger Logger, run *wf.Work
 	if err := r.Store.UpdateWorkflowRunStatus(ctx, run.ID, types.RunStatusSucceeded, nil, nil, currentInput); err != nil {
 		logger.Error(err, "failed to mark run succeeded", "runId", run.ID)
 	}
+	// The fire-status mirror's success leg (tsk-suave-corridor-loses):
+	// a succeeded run's fire ends at delivered — the routine
+	// vocabulary's success status, so trigger_fires reads uniformly
+	// across both target shapes. No result payload: the run's output
+	// lives on the run row (workflow_runs is the output's audit). The
+	// store's terminal-sticky guard keeps the transition exactly-once
+	// — a re-driven run cannot flip a failed fire to delivered.
+	if run.TriggerFireID != nil && *run.TriggerFireID != "" {
+		_ = r.Store.UpdateTriggerFireResult(ctx, *run.TriggerFireID, nil, types.TriggerFireDelivered)
+	}
 	if run.TriggerID != nil && *run.TriggerID != "" {
 		_ = r.Store.ResetTriggerFailures(ctx, *run.TriggerID)
 	}
@@ -713,6 +731,23 @@ func (r *Reconciler) failRun(ctx context.Context, logger Logger, run *wf.Workflo
 	errMsg, _ := json.Marshal(map[string]string{"error": detail, "code": errorCode})
 	ec := errorCode
 	_ = r.Store.UpdateWorkflowRunStatus(ctx, run.ID, types.RunStatusFailed, &ec, errMsg, nil)
+	// The fire-status mirror (tsk-suave-corridor-loses, REPORT.md §C
+	// bug 4): a workflow-target fire's audit row must reach a TERMINAL
+	// status when its run does — pre-fix the row stayed "fired" forever
+	// (the failure visible only in workflow_runs and the counter). The
+	// typed error (code + message, the run's own error envelope)
+	// lands in actionResult — the workflow-fire convention, where
+	// create-time failures already carry their payloads — and the
+	// status flips to failed. Exactly-once: the store's terminal-sticky
+	// guard makes node retries and run re-drives no-ops (the first
+	// terminal outcome stands), so this write can never double-write
+	// or clobber. Best-effort, like every fire-mirror leg.
+	if run.TriggerFireID != nil && *run.TriggerFireID != "" {
+		if aerr := r.Store.UpdateTriggerFireAction(ctx, *run.TriggerFireID, errMsg); aerr != nil {
+			logger.Error(aerr, "workflow: failed to mirror run failure onto fire row", "runId", run.ID, "fireId", *run.TriggerFireID)
+		}
+		_ = r.Store.UpdateTriggerFireResult(ctx, *run.TriggerFireID, nil, types.TriggerFireFailed)
+	}
 	if run.TriggerID != nil && *run.TriggerID != "" {
 		// The 2026-12-12 fire-storm fix (REPORT.md Bug 1): run failures
 		// must drive the SAME increment+disarm-at-threshold semantics as

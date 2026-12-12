@@ -45,6 +45,15 @@ type workflowStore interface {
 	ListNodeRuns(ctx context.Context, workflowRunID string) ([]*wf.WorkflowNodeRunRow, error)
 	ListWorkflowRunsByWorkspace(ctx context.Context, workspaceID string) ([]*wf.WorkflowRunRow, error)
 	ListSessionOrigins(ctx context.Context, workspaceID string) ([]*wf.SessionOriginRow, error)
+	// UpdateTriggerFireResult is the run-outcome fire mirror's verb on the
+	// handler side too (tsk-suave-corridor-loses, review round 0):
+	// CancelRun lands the fire's terminal status for a user-canceled run
+	// — a queued trigger-minted run is never claimed by the reconciler
+	// (ClaimQueuedRuns claims queued runs; the cancel removes it from
+	// that path), so without this write its fire row would stay "fired"
+	// forever while the run row reads canceled. Satisfied by the same
+	// store verb the engine seams carry (terminal-sticky, exactly-once).
+	UpdateTriggerFireResult(ctx context.Context, fireID string, result json.RawMessage, status string) error
 }
 
 // workflowQuotaChecker reads instance settings for quota enforcement.
@@ -780,6 +789,26 @@ func (h *WorkflowsHandler) CancelRun(c *gin.Context) {
 	if err := h.store.UpdateWorkflowRunStatus(c.Request.Context(), runID, types.RunStatusCanceled, &ec, nil, nil); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to cancel run"})
 		return
+	}
+	// The fire-status mirror's cancel leg (tsk-suave-corridor-loses,
+	// review round 0): the run's fire row must reach a terminal status
+	// here too — the queued-run shape never reaches the reconciler's
+	// mirror legs (a canceled run is never claimed; the routine drain
+	// sweeps routine fires only), so without this write the fire stays
+	// "fired" forever while the run reads canceled — the exact
+	// stuck-fire audit state the story eliminates. Skipped (absorbing,
+	// not failing — no auto-disable accounting for a user decision),
+	// the reason in result — the #1834 disabled-cancel shape. Best-effort
+	// (every fire-mirror leg is): the run is already canceled — a mirror
+	// write failure must not misreport it. A fire that already went
+	// terminal (the engine failed the run mid-flight) is guarded sticky
+	// by the store and keeps its status.
+	if run.TriggerFireID != nil && *run.TriggerFireID != "" {
+		reason, _ := json.Marshal(map[string]string{
+			"reason": "canceled_by_user",
+			"hint":   "canceled via the runs cancel API while the run was non-terminal",
+		})
+		_ = h.store.UpdateTriggerFireResult(c.Request.Context(), *run.TriggerFireID, reason, types.TriggerFireSkipped)
 	}
 	c.JSON(http.StatusOK, gin.H{"canceled": true})
 }

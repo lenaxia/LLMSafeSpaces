@@ -813,8 +813,17 @@ func (s *Store) UpdateRunWorkspace(ctx context.Context, runID, workspaceID strin
 	return err
 }
 
-// UpdateTriggerFireResult sets the result + final status on a trigger fire row.
-// Used by the routine executor after agent execution completes.
+// UpdateTriggerFireResult sets the result + final status on a trigger fire
+// row. Used by the routine executor after agent execution completes, and by
+// the reconciler's run-outcome mirror for workflow-target fires (failed on
+// run failure, delivered on run success — tsk-suave-corridor-loses).
+//
+// The terminal transition is EXACTLY-ONCE: the WHERE clause skips rows
+// already carrying a terminal status (the set TerminalTriggerFireStatus
+// enumerates; the only non-terminal status is "fired"), so node retries,
+// run re-drives, or a replica race can neither write the terminal
+// transition twice nor clobber a fire that already went terminal. The
+// no-op is silent by design: the first terminal outcome stands.
 func (s *Store) UpdateTriggerFireResult(ctx context.Context, fireID string, result json.RawMessage, status string) error {
 	hasResult := result != nil
 	_, err := s.pool.Exec(ctx, `
@@ -824,6 +833,7 @@ func (s *Store) UpdateTriggerFireResult(ctx context.Context, fireID string, resu
 		    result_captured_at = CASE WHEN $3::boolean THEN now() ELSE result_captured_at END,
 		    completed_at = COALESCE(completed_at, now())
 		WHERE id = $1
+		  AND status NOT IN ('delivered', 'failed', 'validation_error', 'rate_limited', 'skipped', 'auto_disabled')
 	`, fireID, status, hasResult, nullableJSON(result))
 	return err
 }
@@ -832,12 +842,20 @@ func (s *Store) UpdateTriggerFireResult(ctx context.Context, fireID string, resu
 // trigger fire row (#1812): the gate outcome — {gate:{proceed, vars}} or
 // the fail-closed error — lands in action_result BEFORE the agent leg,
 // so every script-gated fire is self-explaining in the audit regardless
-// of what the leg then does to result/status.
+// of what the leg then does to result/status. The reconciler's
+// run-failure mirror writes the typed run error the same way
+// (tsk-suave-corridor-loses).
+//
+// The same terminal-sticky guard as UpdateTriggerFireResult applies: a
+// row already carrying a terminal status refuses the write — the fire's
+// action payload is part of its terminal state, so a re-driven run
+// cannot rewrite the recorded error.
 func (s *Store) UpdateTriggerFireAction(ctx context.Context, fireID string, actionResult json.RawMessage) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE trigger_fires
 		SET action_result = $2
 		WHERE id = $1
+		  AND status NOT IN ('delivered', 'failed', 'validation_error', 'rate_limited', 'skipped', 'auto_disabled')
 	`, fireID, nullableJSON(actionResult))
 	return err
 }
