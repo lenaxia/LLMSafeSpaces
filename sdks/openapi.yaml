@@ -6442,6 +6442,96 @@ paths:
           $ref: "#/components/responses/NotFound"
   # --- Webhook receiver (Epic 64, public — HMAC signature is the credential) ---
   /hooks/{webhookId}:
+    get:
+      tags: [triggers]
+      summary: Method guard — the hook URL is POST-only (405)
+      description: |
+        Ledger item 6 (the 2026-12-12 error-message sweep): the receiver
+        registers the hook URL for every method and answers non-POST
+        with 405 Method Not Allowed — gin's default for an unregistered
+        method was a 404 "404 page not found", which told a debugging
+        sender nothing about the contract.
+      operationId: hookMethodGuardGet
+      parameters:
+        - $ref: "#/components/parameters/WebhookId"
+      responses:
+        "405":
+          $ref: "#/components/responses/HookMethodNotAllowed"
+    put:
+      tags: [triggers]
+      summary: Method guard — the hook URL is POST-only (405)
+      description: |
+        Ledger item 6 (the 2026-12-12 error-message sweep): the receiver
+        registers the hook URL for every method and answers non-POST
+        with 405 Method Not Allowed — gin's default for an unregistered
+        method was a 404 "404 page not found", which told a debugging
+        sender nothing about the contract.
+      operationId: hookMethodGuardPut
+      parameters:
+        - $ref: "#/components/parameters/WebhookId"
+      responses:
+        "405":
+          $ref: "#/components/responses/HookMethodNotAllowed"
+    patch:
+      tags: [triggers]
+      summary: Method guard — the hook URL is POST-only (405)
+      description: |
+        Ledger item 6 (the 2026-12-12 error-message sweep): the receiver
+        registers the hook URL for every method and answers non-POST
+        with 405 Method Not Allowed — gin's default for an unregistered
+        method was a 404 "404 page not found", which told a debugging
+        sender nothing about the contract.
+      operationId: hookMethodGuardPatch
+      parameters:
+        - $ref: "#/components/parameters/WebhookId"
+      responses:
+        "405":
+          $ref: "#/components/responses/HookMethodNotAllowed"
+    delete:
+      tags: [triggers]
+      summary: Method guard — the hook URL is POST-only (405)
+      description: |
+        Ledger item 6 (the 2026-12-12 error-message sweep): the receiver
+        registers the hook URL for every method and answers non-POST
+        with 405 Method Not Allowed — gin's default for an unregistered
+        method was a 404 "404 page not found", which told a debugging
+        sender nothing about the contract.
+      operationId: hookMethodGuardDelete
+      parameters:
+        - $ref: "#/components/parameters/WebhookId"
+      responses:
+        "405":
+          $ref: "#/components/responses/HookMethodNotAllowed"
+    head:
+      tags: [triggers]
+      summary: Method guard — the hook URL is POST-only (405)
+      description: |
+        Ledger item 6 (the 2026-12-12 error-message sweep): the receiver
+        registers the hook URL for every method and answers non-POST
+        with 405 Method Not Allowed — gin's default for an unregistered
+        method was a 404 "404 page not found", which told a debugging
+        sender nothing about the contract.
+      operationId: hookMethodGuardHead
+      parameters:
+        - $ref: "#/components/parameters/WebhookId"
+      responses:
+        "405":
+          $ref: "#/components/responses/HookMethodNotAllowed"
+    options:
+      tags: [triggers]
+      summary: Method guard — the hook URL is POST-only (405)
+      description: |
+        Ledger item 6 (the 2026-12-12 error-message sweep): the receiver
+        registers the hook URL for every method and answers non-POST
+        with 405 Method Not Allowed — gin's default for an unregistered
+        method was a 404 "404 page not found", which told a debugging
+        sender nothing about the contract.
+      operationId: hookMethodGuardOptions
+      parameters:
+        - $ref: "#/components/parameters/WebhookId"
+      responses:
+        "405":
+          $ref: "#/components/responses/HookMethodNotAllowed"
     post:
       tags: [triggers]
       summary: Webhook receiver for webhook-source triggers
@@ -10029,6 +10119,13 @@ paths:
           $ref: "#/components/responses/Unauthorized"
 components:
   parameters:
+    WebhookId:
+      name: webhookId
+      in: path
+      required: true
+      description: The TRIGGER id (the URL every creator is handed)
+      schema:
+        type: string
     WorkspaceId:
       name: id
       in: path
@@ -10157,6 +10254,23 @@ components:
         pattern: "^(tsk-([0-9a-z]{8}|[a-z]+-[a-z]+-[a-z]+(-([2-9]|[1-9][0-9]+))?)|[0-9a-fA-F-]{36})$"
         example: tsk-crimson-finch-blooms
   responses:
+    HookMethodNotAllowed:
+      description: |
+        Method Not Allowed — the hook URL is POST-only (ledger item 6,
+        the 2026-12-12 error-message sweep). The receiver answers every
+        non-POST with 405 and an Allow header so a debugging sender
+        learns the contract instead of a bare 404.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: method not allowed
+              hint:
+                type: string
+                example: POST a signed webhook delivery to this URL (X-Hub-Signature-256)
     BadRequest:
       description: Invalid request
       content:

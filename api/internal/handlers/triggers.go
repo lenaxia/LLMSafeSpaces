@@ -530,24 +530,7 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 		c.JSON(http.StatusBadRequest, bindingErrorResponse(err, &req))
 		return
 	}
-
-	// Ledger item 1: the required-field checks live here (the DTO
-	// carries no binding tags) so every failure names the field in the
-	// platform voice, the same class as "invalid trigger name" below.
-	if req.Name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "trigger name is required"})
-		return
-	}
-	if len(req.SourceConfig) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "sourceConfig is required"})
-		return
-	}
-	if !types.ValidWorkflowName(req.Name) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid trigger name"})
-		return
-	}
-	if !types.ValidTriggerSourceType(req.SourceType) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid source type"})
+	if !h.validateTriggerCreateFields(c, &req) {
 		return
 	}
 
@@ -981,6 +964,32 @@ func (h *TriggersHandler) validateUpdateMapping(c *gin.Context, ownerType, owner
 		mergedInput = req.Input
 	}
 	return h.validateTriggerInputMapping(c, ownerType, ownerID, existing.SourceType, mergedWorkflowID, mergedInputFrom, mergedInput)
+}
+
+// validateTriggerCreateFields is ledger item 1's field-validation arm,
+// extracted from create() to stay under the gocyclo ceiling: the DTO
+// carries no binding tags, so the required-field checks live here —
+// every failure names the field in the platform voice ("trigger name
+// is required"), never gin/validator internals. Writes the failure
+// response itself; returns true when the request passes.
+func (h *TriggersHandler) validateTriggerCreateFields(c *gin.Context, req *types.CreateTriggerRequest) bool {
+	if req.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "trigger name is required"})
+		return false
+	}
+	if len(req.SourceConfig) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sourceConfig is required"})
+		return false
+	}
+	if !types.ValidWorkflowName(req.Name) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid trigger name"})
+		return false
+	}
+	if !types.ValidTriggerSourceType(req.SourceType) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid source type"})
+		return false
+	}
+	return true
 }
 
 func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID string) {

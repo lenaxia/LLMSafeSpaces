@@ -1326,7 +1326,11 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 	t.Run("workflow_create guidance", func(t *testing.T) {
 		d, ok := descs["workflow_create"]
 		require.True(t, ok, "workflow_create in tools/list")
-		assert.Contains(t, d, "passed through to the platform verbatim")
+		// Ledger item 7d (2026-12-12 sweep): the description states verbatim
+		// storage — the old "converts YAML to the canonical JSON spec" claim
+		// was false (the platform stores YAML verbatim).
+		assert.Contains(t, d, "stored VERBATIM - validated but never normalized")
+		assert.NotContains(t, d, "converts YAML")
 		assert.Contains(t, d, "or YAML text", "#1418: both dialects taught") // schema-decoupled contract
 		assert.Contains(t, d, "workflow_list")                               // where shapes are learned
 		// #1415 drift pins — the description once invented a node

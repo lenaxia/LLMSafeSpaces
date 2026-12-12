@@ -44,7 +44,7 @@ func ginInternalsLeak(body string) bool {
 
 // doTriggerRawRequest posts an exact raw string body (the tables carry
 // literal JSON — malformed shapes included — which doTriggerRequest's
-// map marshalling cannot express).
+// map marshaling cannot express).
 func doTriggerRawRequest(t *testing.T, r *gin.Engine, method, path, raw string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewReader([]byte(raw)))
