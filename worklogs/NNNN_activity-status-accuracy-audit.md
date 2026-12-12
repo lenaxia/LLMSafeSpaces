@@ -272,4 +272,29 @@ the divergence pin my audit's verdict rests on, alongside the existing
 - api/internal/services/wsstate/redis.go — the parallel busy hash, script co-travel, the clock seam
 - api/internal/handlers/proxy_reconcile_state_test.go — the heal pins
 - api/internal/services/wsstate/inmemory_test.go, redis_test.go — the anchor pins
+- controller/internal/workspace/health_enrichment_test.go — the CRD-leg phantom-drop pin
 - CHANGELOG.md, worklogs/NNNN_*.md (this file)
+
+---
+
+## Final state (append-only, the close-out record)
+
+- **Review: APPROVED on the final head (`c60a870fa`), zero open
+  findings** — the round-0 remediation verified by the reviewer's own
+  re-run ("All three prior findings verified fixed on this head"),
+  and its own full-diff pass found nothing new.
+- **CI: every lane green except `govulncheck`** — the pre-existing
+  `GO-2026-7052` in `golang.org/x/net@v0.62.0` / the Go 1.26.11
+  stdlib set, confirmed by the reviewer as "pre-existing, not
+  diff-related" on both rounds; the board already carries the lane's
+  fix story (`tsk-tinted-wasabi-drills`, the 1.26.11→1.26.12 bump).
+  One `Test (-short)` flake (`TestIdleReap_DropsFleetToActiveSet`,
+  cmd/workspace-agentd — a package this diff cannot reach,
+  `go list -deps` verified) re-ran GREEN.
+- **Board:** `tsk-savvy-sequoia-invokes` 5/5 criteria met with the
+  verdict + evidence on the row; `tsk-viridian-magnet-snorts` 4/4 met
+  with the PR link (its stage-close rides the engine's claim — the
+  stage machine has no backlog→done edge; the row's evidence is
+  complete). Follow-ups filed: `tsk-insular-pheasant-prosper` (the
+  read contract), `tsk-rested-chevron-waits` (the dead-child busy
+  cell + marker attribution drift).
