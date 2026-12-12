@@ -209,8 +209,8 @@ func TestValidTriggerFireStatus(t *testing.T) {
 func TestValidRunErrorCode(t *testing.T) {
 	codes := []string{
 		RunErrorCodeNodeFailed, RunErrorCodeWorkspaceUnavailable, RunErrorCodeCanceled,
-		RunErrorCodeTimedOut, RunErrorCodeValidationError, RunErrorCodeSchemaMismatch,
-		RunErrorCodeOutputOversize, RunErrorCodeAgentNotFound, RunErrorCodeSessionNotFound,
+		RunErrorCodeValidationError, RunErrorCodeSchemaMismatch,
+		RunErrorCodeAgentNotFound, RunErrorCodeSessionNotFound,
 		RunErrorCodeSecretNotFound, RunErrorCodeScriptFailed, RunErrorCodeScriptOutputInvalid,
 		RunErrorCodeAPIRestart,
 	}

@@ -2535,8 +2535,16 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 	}
 
 	// Webhook receiver — public route, no JWT (signature IS the credential).
+	// Ledger item 6 (2026-12-12 sweep): registered for every OpenAPI path
+	// method — the handler's method guard answers non-POST with 405 (a
+	// POST-only registration made every other method fall through to gin's
+	// 404). CONNECT/TRACE stay unrouted (not OpenAPI path-item methods —
+	// the router-contract test enforces the documented set exactly).
 	if cfg.WebhookReceiverHandler != nil {
-		router.POST("/api/v1/hooks/:webhookId", cfg.WebhookReceiverHandler.HandleWebhook)
+		for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut,
+			http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
+			router.Handle(m, "/api/v1/hooks/:webhookId", cfg.WebhookReceiverHandler.HandleWebhook)
+		}
 	}
 }
 

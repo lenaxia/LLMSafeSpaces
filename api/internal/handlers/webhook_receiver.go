@@ -95,6 +95,21 @@ const (
 
 // HandleWebhook is the public POST /api/v1/hooks/:webhookId endpoint.
 func (h *WebhookReceiverHandler) HandleWebhook(c *gin.Context) {
+	// Ledger item 6 (2026-12-12 sweep): the hook URL is POST-only. The
+	// route registers for every method (router.Any) and this guard
+	// answers non-POST with 405 Method Not Allowed — gin's default for
+	// an unregistered method was a 404 "404 page not found", which told
+	// a debugging sender nothing about the contract. Checked BEFORE any
+	// store access: a method error never costs a database round-trip.
+	if c.Request.Method != http.MethodPost {
+		c.Header("Allow", http.MethodPost)
+		c.JSON(http.StatusMethodNotAllowed, gin.H{
+			"error": "method not allowed",
+			"hint":  "POST a signed webhook delivery to this URL (X-Hub-Signature-256)",
+		})
+		return
+	}
+
 	webhookID := c.Param("webhookId")
 
 	// The path param is the TRIGGER id (the URL every creator is handed).

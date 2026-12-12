@@ -78,6 +78,32 @@ const creatingWorkspaceCtxKey = "creatingWorkspaceID"
 // automation seam and the REST update surface so the two cannot drift.
 const errTriggerTargetCreateOnly = `targetWorkspaceId is create-only: routine retargeting stays scoped to this workspace — delete and recreate the trigger`
 
+// errTriggerSourceImmutable is the update-path rejection for sourceType
+// patches (ledger item 3, the 2026-12-12 sweep): UpdateTriggerRequest has
+// no field for it, so the decoder silently DROPPED the patch and answered
+// 200 with nothing applied — the exact silent-ignore class the ledger
+// flags (an error absence). Mirrors errTriggerTargetCreateOnly's shape:
+// name the field, say why it cannot move, give the remedy.
+const errTriggerSourceImmutable = `sourceType is create-only: a trigger's fire source (cron/webhook) defines its identity — delete and recreate the trigger`
+
+// hasImmutableSourceKey reports whether a trigger UPDATE body carries
+// the immutable sourceType key in any spelling the seam folds (case
+// variants + the snake alias) — the same raw-body probe shape
+// hasCreateOnlyTargetKey uses, for the same reason: the decoder would
+// otherwise swallow the key and the update would answer 200 unchanged.
+func hasImmutableSourceKey(raw []byte) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return false
+	}
+	for k := range fields {
+		if strings.EqualFold(k, "sourceType") || k == "source_type" {
+			return true
+		}
+	}
+	return false
+}
+
 // hasCreateOnlyTargetKey reports whether a trigger UPDATE body carries
 // the create-only targetWorkspaceId key in any spelling the seam folds
 // (case variants + the snake alias). The REST update surface rejects
@@ -498,16 +524,13 @@ func (h *TriggersHandler) list(c *gin.Context, ownerType, ownerID string) {
 func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 	var req types.CreateTriggerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		// Ledger item 1: binding failures answer a platform message —
+		// malformed JSON never leaks encoding/json internals or struct
+		// paths to the API consumer.
+		c.JSON(http.StatusBadRequest, bindingErrorResponse(err, &req))
 		return
 	}
-
-	if !types.ValidWorkflowName(req.Name) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid trigger name"})
-		return
-	}
-	if !types.ValidTriggerSourceType(req.SourceType) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid source type"})
+	if !h.validateTriggerCreateFields(c, &req) {
 		return
 	}
 
@@ -943,6 +966,32 @@ func (h *TriggersHandler) validateUpdateMapping(c *gin.Context, ownerType, owner
 	return h.validateTriggerInputMapping(c, ownerType, ownerID, existing.SourceType, mergedWorkflowID, mergedInputFrom, mergedInput)
 }
 
+// validateTriggerCreateFields is ledger item 1's field-validation arm,
+// extracted from create() to stay under the gocyclo ceiling: the DTO
+// carries no binding tags, so the required-field checks live here —
+// every failure names the field in the platform voice ("trigger name
+// is required"), never gin/validator internals. Writes the failure
+// response itself; returns true when the request passes.
+func (h *TriggersHandler) validateTriggerCreateFields(c *gin.Context, req *types.CreateTriggerRequest) bool {
+	if req.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "trigger name is required"})
+		return false
+	}
+	if len(req.SourceConfig) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sourceConfig is required"})
+		return false
+	}
+	if !types.ValidWorkflowName(req.Name) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid trigger name"})
+		return false
+	}
+	if !types.ValidTriggerSourceType(req.SourceType) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid source type"})
+		return false
+	}
+	return true
+}
+
 func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID string) {
 	// #1729 r1: peek the raw body for the create-only target key BEFORE
 	// the bind consumes it — UpdateTriggerRequest has no field for it,
@@ -959,9 +1008,18 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 		c.JSON(http.StatusBadRequest, gin.H{"error": errTriggerTargetCreateOnly})
 		return
 	}
+	// Ledger item 3: reject sourceType patches instead of silently
+	// ignoring them (the docs already call the field immutable — the API
+	// now enforces the same contract targetWorkspaceId enforces).
+	if hasImmutableSourceKey(raw) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errTriggerSourceImmutable})
+		return
+	}
 	var req types.UpdateTriggerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		// Ledger item 1: same platform-voice rule on the update path —
+		// no encoding/json internals, no struct paths.
+		c.JSON(http.StatusBadRequest, bindingErrorResponse(err, &req))
 		return
 	}
 
@@ -1191,10 +1249,13 @@ func (h *TriggersHandler) del(c *gin.Context, ownerType, ownerID, triggerID stri
 //
 //	V1  input mapping (static input, or inputFrom beyond the envelope
 //	    default) requires a workflow target — routine triggers keep the
-//	    envelope-fed {{.input}} prompt contract.
-//	V2  inputFrom "body" requires a webhook source (cron envelopes carry
-//	    no body key).
-//	V3  an opted-in wiring must be able to reach its schema: a missing
+//	    envelope-fed {{.input}} prompt contract. Body-mode wiring never
+//	    reaches V1: V2 answers it first with the combined
+//	    webhook+workflow-target message (ledger item 2).
+//	V2  inputFrom "body" requires a webhook trigger wired to a workflow
+//	    (cron envelopes carry no body key; a routine prompt consumes the
+//	    envelope, not a body document).
+//	V3  an opted-in wiring must be able to reach its schema — a missing
 //	    target workflow cannot be validated (distinct from #1412's
 //	    fire-time ghost — still loud only for legacy rows never
 //	    re-touched after this check; every create and every
@@ -1230,14 +1291,18 @@ func (h *TriggersHandler) validateTriggerInputMapping(c *gin.Context, ownerType,
 	}
 	optedIn := staticPresent || inputFrom != types.TriggerInputFromEnvelope
 
+	// V2 (ledger item 2, ordered BEFORE V1): body mode is webhook-only
+	// AND workflow-target-only — one message naming both requirements,
+	// so a cron+body or webhook-routine+body create no longer answers
+	// V1's generic "input mapping requires a workflow target" (which
+	// never says what is actually wrong with body mode).
+	if inputFrom == types.TriggerInputFromBody && (sourceType != types.TriggerSourceWebhook || workflowID == "") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": `inputFrom "body" requires a webhook trigger with a workflow target (workflowId); it is not valid for cron sources or routine targets`})
+		return false
+	}
 	// V1.
 	if optedIn && workflowID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "input mapping requires a workflow target"})
-		return false
-	}
-	// V2.
-	if inputFrom == types.TriggerInputFromBody && sourceType != types.TriggerSourceWebhook {
-		c.JSON(http.StatusBadRequest, gin.H{"error": `inputFrom "body" requires a webhook source`})
 		return false
 	}
 	if workflowID == "" {

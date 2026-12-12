@@ -33,6 +33,19 @@ var ErrNotFound = errors.New("workflow: not found")
 // Handlers map this to 409 "already running".
 var ErrConcurrentRun = errors.New("workflow: a run is already in flight for this workflow")
 
+// ConcurrentRunError is ErrConcurrentRun with the in-flight run's id
+// attached (ledger item 5, the 2026-12-12 error-message sweep): the 409 a
+// concurrent workflow_run gets names the ACTIVE run so a caller can poll
+// it directly instead of guessing. Minted best-effort — a store that
+// cannot resolve the active run returns the bare sentinel and handlers
+// keep the terse shape. errors.Is(err, ErrConcurrentRun) keeps working
+// through Unwrap.
+type ConcurrentRunError struct{ ActiveRunID string }
+
+func (e *ConcurrentRunError) Error() string { return ErrConcurrentRun.Error() }
+
+func (e *ConcurrentRunError) Unwrap() error { return ErrConcurrentRun }
+
 // ErrDedupConflict is returned by RecordWebhookDelivery when the
 // (webhook_id, dedup_key) UNIQUE constraint rejects a duplicate delivery.
 // Handlers map this to 200 "duplicate" (idempotent re-delivery).
@@ -601,6 +614,13 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, row *WorkflowRunRow) erro
 		nullableStrPtr(row.TriggerID), nullableStrPtr(row.TriggerFireID), row.WorkspaceID,
 		row.StartedAt, row.FinishedAt, row.CreatedAt, row.UpdatedAt)
 	if isUniqueViolation(err) {
+		// Ledger item 5 (2026-12-12 sweep): attach the in-flight run's
+		// id so the handler's 409 can name the run to poll. Best-effort —
+		// a lookup failure degrades to the bare sentinel (the 409's
+		// error code contract is older than this enrichment).
+		if id, lerr := s.InFlightRunID(ctx, row.WorkflowID); lerr == nil && id != "" {
+			return &ConcurrentRunError{ActiveRunID: id}
+		}
 		return ErrConcurrentRun
 	}
 	return err
@@ -650,6 +670,25 @@ func (s *Store) CreateWorkflowRunWithFire(ctx context.Context, fire *TriggerFire
 		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
+}
+
+// InFlightRunID resolves the workflow's current queued-or-running run —
+// the single-in-flight constraint guarantees at most one. Empty when
+// none exists; the error is the caller's to degrade on (never masks the
+// concurrent-run 409).
+func (s *Store) InFlightRunID(ctx context.Context, workflowID string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		SELECT id FROM workflow_runs
+		WHERE workflow_id = $1 AND status IN ('queued','running')
+		ORDER BY created_at DESC LIMIT 1`, workflowID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("in-flight run lookup: %w", err)
+	}
+	return id, nil
 }
 
 // ClaimQueuedRuns selects up to limit queued runs and atomically marks them

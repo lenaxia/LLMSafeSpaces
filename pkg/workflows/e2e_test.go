@@ -98,12 +98,13 @@ func TestE2E_TypeValidationCompleteness(t *testing.T) {
 		}
 	}
 
-	// Every error code should be valid.
+	// Every error code should be valid. (timed_out/output_oversize removed
+	// — ledger 7b: no emitting path; see workflows_ledger_deadcodes_test.go.)
 	for _, c := range []string{
 		types.RunErrorCodeNodeFailed, types.RunErrorCodeWorkspaceUnavailable,
-		types.RunErrorCodeCanceled, types.RunErrorCodeTimedOut,
+		types.RunErrorCodeCanceled,
 		types.RunErrorCodeValidationError, types.RunErrorCodeSchemaMismatch,
-		types.RunErrorCodeOutputOversize, types.RunErrorCodeAgentNotFound,
+		types.RunErrorCodeAgentNotFound,
 		types.RunErrorCodeSessionNotFound, types.RunErrorCodeSecretNotFound,
 		types.RunErrorCodeScriptFailed, types.RunErrorCodeScriptOutputInvalid,
 		types.RunErrorCodeAPIRestart,

@@ -903,7 +903,8 @@ func seedWorkflowWithSchema(t *testing.T, store *mockTriggerStore, id, schema st
 }
 
 // V1: input mapping is DAG-mode only — routine triggers keep the
-// envelope-fed {{.input}} prompt contract.
+// envelope-fed {{.input}} prompt contract. (Body-mode wiring is answered
+// by V2's combined message before V1 can misclassify it — ledger item 2.)
 func TestTriggerInputMapping_V1_RequiresWorkflowTarget(t *testing.T) {
 	store := newMockTriggerStore()
 	r := setupTriggerRouter(t, store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
@@ -914,7 +915,9 @@ func TestTriggerInputMapping_V1_RequiresWorkflowTarget(t *testing.T) {
 		"inputFrom": "body",
 	})
 	require.Equal(t, 400, w.Code)
-	assert.Contains(t, w.Body.String(), "input mapping requires a workflow target")
+	// Ledger item 2 (2026-12-12 sweep): body-mode wiring answers the
+	// combined webhook+workflow-target message — V2 runs before V1.
+	assert.Contains(t, w.Body.String(), `requires a webhook trigger with a workflow target (workflowId); it is not valid for cron sources or routine targets`)
 
 	w = doTriggerRequest(t, r, "POST", "/api/v1/me/triggers", map[string]any{
 		"name": "routine-static", "sourceType": "cron",
@@ -926,8 +929,9 @@ func TestTriggerInputMapping_V1_RequiresWorkflowTarget(t *testing.T) {
 	assert.Empty(t, store.triggers, "rejected wiring must not be stored")
 }
 
-// V2: inputFrom body requires a webhook source (cron envelopes carry no
-// body key).
+// V2: inputFrom body requires a webhook trigger wired to a workflow
+// (cron envelopes carry no body key; ledger item 2: the message names
+// BOTH requirements).
 func TestTriggerInputMapping_V2_BodyRequiresWebhook(t *testing.T) {
 	store := newMockTriggerStore()
 	r := setupTriggerRouter(t, store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
@@ -938,7 +942,7 @@ func TestTriggerInputMapping_V2_BodyRequiresWebhook(t *testing.T) {
 		"inputFrom": "body",
 	})
 	require.Equal(t, 400, w.Code)
-	assert.Contains(t, w.Body.String(), "requires a webhook source")
+	assert.Contains(t, w.Body.String(), `requires a webhook trigger with a workflow target (workflowId); it is not valid for cron sources or routine targets`)
 }
 
 // V3: an opted-in wiring must be able to reach its schema — a missing
@@ -1191,7 +1195,8 @@ func TestTriggerInputMapping_V7_BodyOnCronUpdateRejected(t *testing.T) {
 		"inputFrom": "body",
 	})
 	require.Equal(t, 400, w.Code)
-	assert.Contains(t, w.Body.String(), "requires a webhook source")
+	// Ledger item 2: the combined webhook+workflow-target message.
+	assert.Contains(t, w.Body.String(), `requires a webhook trigger with a workflow target (workflowId); it is not valid for cron sources or routine targets`)
 }
 
 // Response contract: inputFrom is always reported (envelope default) and

@@ -39,6 +39,14 @@ import (
 
 // --- Shared types ---
 
+// ledgerHTTPRequestFailedCode is the node-run error code for http-node
+// failures (ledger item 4, the 2026-12-12 sweep): http nodes execute
+// through the scriptwrap runtime, so agentd reports them with the
+// runtime's generic script_failed — the remap at the run surface keeps
+// error-code-keyed alerting from bucketing http failures with script
+// failures. The underlying error text is preserved verbatim.
+const ledgerHTTPRequestFailedCode = "http_request_failed"
+
 type Logger interface {
 	Info(msg string, keysAndValues ...any)
 	Error(err error, msg string, keysAndValues ...any)
@@ -608,10 +616,21 @@ func (r *Reconciler) executeNode(ctx context.Context, logger Logger, run *wf.Wor
 			_ = r.Store.UpdateNodeRunStatus(ctx, nodeRunID, types.NodeRunStatusFailed, nil, nil, &ec, errMsg)
 			lastErr = err
 		} else if resp.ErrorCode != "" {
-			errMsg, _ := json.Marshal(map[string]string{"error": resp.Detail, "code": resp.ErrorCode})
+			// Ledger item 4 (2026-12-12 sweep): http nodes dispatch through
+			// the scriptwrap envelope, so agentd reports their failures with
+			// the runtime's generic script_failed code — anything keyed on
+			// node error codes bucketed http failures with script failures.
+			// The remap is node-type-aware and preserves the underlying
+			// error text verbatim; agentd's raw code still drives the
+			// transient-retry classification above (script_failed wrapping
+			// an opencode 500/502/503 stays retryable either way).
 			ec := resp.ErrorCode
+			if node.Type == types.NodeTypeHTTP && ec == types.RunErrorCodeScriptFailed {
+				ec = ledgerHTTPRequestFailedCode
+			}
+			errMsg, _ := json.Marshal(map[string]string{"error": resp.Detail, "code": ec})
 			_ = r.Store.UpdateNodeRunStatus(ctx, nodeRunID, types.NodeRunStatusFailed, nil, nil, &ec, errMsg)
-			lastErr = fmt.Errorf("%s: %s", resp.ErrorCode, resp.Detail)
+			lastErr = fmt.Errorf("%s: %s", ec, resp.Detail)
 		} else {
 			var branchPtr *string
 			if resp.Branch != "" {

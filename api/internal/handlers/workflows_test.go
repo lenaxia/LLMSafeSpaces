@@ -25,6 +25,7 @@ type mockWorkflowStore struct {
 	lastCreated  *wf.WorkflowRow
 	lastRun      *wf.WorkflowRunRow
 	createErr    error
+	createRunErr error
 	statuses     map[string]string
 	runStatuses  map[string]string
 	getRunErr    error
@@ -127,6 +128,9 @@ func (m *mockWorkflowStore) CountWorkflowsByOwner(_ context.Context, ownerType, 
 }
 
 func (m *mockWorkflowStore) CreateWorkflowRun(_ context.Context, row *wf.WorkflowRunRow) error {
+	if m.createRunErr != nil {
+		return m.createRunErr
+	}
 	m.lastRun = row
 	m.workflows[row.ID] = &wf.WorkflowRow{ID: row.ID}
 	return nil
@@ -264,6 +268,10 @@ func setupWorkflowRouter(t *testing.T, store workflowStore, quota workflowQuotaC
 	runs.Use(func(c *gin.Context) { c.Set("userID", "test-user"); c.Next() })
 	runs.GET("/:runId", h.GetRun)
 	runs.POST("/:runId/cancel", h.CancelRun)
+
+	wfRuns := r.Group("/api/v1/me/workflows")
+	wfRuns.Use(func(c *gin.Context) { c.Set("userID", "test-user"); c.Next() })
+	wfRuns.POST("/:id/runs", h.UserRunWorkflow)
 	return r
 }
 

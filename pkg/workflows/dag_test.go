@@ -94,7 +94,12 @@ func TestValidateSpec_DanglingEdgeTarget(t *testing.T) {
 	}
 }
 
-func TestValidateSpec_UnreachableNode(t *testing.T) {
+// The historical "unreachable-node" case, corrected (ledger item 7a):
+// a node with no incoming edge IS a start, so this shape trips
+// multiple_starts — the removed unreachable_node check could never
+// fire (every node is provably reachable after the cycle gate). The
+// exact error set is pinned so the vocabulary stays honest.
+func TestValidateSpec_OrphanNodeIsMultipleStarts(t *testing.T) {
 	spec := simpleSpec(
 		[]SpecNode{
 			{ID: "start", Type: "script", Data: mustJSON(t, `{"language":"python","handler":"x"}`)},
@@ -102,8 +107,14 @@ func TestValidateSpec_UnreachableNode(t *testing.T) {
 		},
 	)
 	errs := ValidateSpec(spec, nil, DefaultsBlock{})
-	if len(errs) == 0 {
-		t.Fatal("expected unreachable-node error")
+	if len(errs) != 1 {
+		t.Fatalf("expected exactly one error, got %v", errs)
+	}
+	if errs[0].Code != "multiple_starts" {
+		t.Fatalf("expected multiple_starts, got %v", errs[0])
+	}
+	if !strings.Contains(errs[0].Detail, "orphan") || !strings.Contains(errs[0].Detail, "start") {
+		t.Fatalf("multiple_starts must name both starts, got %q", errs[0].Detail)
 	}
 }
 

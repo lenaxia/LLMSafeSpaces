@@ -160,14 +160,18 @@ const (
 
 // RunErrorCode is the machine-readable failure categorization on workflow_runs
 // (and workflow_node_runs.error_code). Bounded by the migration's CHECK constraint.
+// (RunErrorCodeTimedOut and RunErrorCodeOutputOversize were REMOVED — ledger
+// item 7b, the 2026-12-12 sweep: neither had an emitting path. Node timeouts
+// surface as node_failed with agentd's per-node timeout detail; script outputs
+// are uncapped by design. The DB CHECK constraint keeps the historical values
+// storable — a deliberate superset, since tightening it churns production
+// tables for zero semantic gain.)
 const (
 	RunErrorCodeNodeFailed           = "node_failed"
 	RunErrorCodeWorkspaceUnavailable = "workspace_unavailable"
 	RunErrorCodeCanceled             = "canceled"
-	RunErrorCodeTimedOut             = "timed_out"
 	RunErrorCodeValidationError      = "validation_error"
 	RunErrorCodeSchemaMismatch       = "schema_mismatch"
-	RunErrorCodeOutputOversize       = "output_oversize"
 	RunErrorCodeAgentNotFound        = "agent_not_found"
 	RunErrorCodeSessionNotFound      = "session_not_found"
 	RunErrorCodeSecretNotFound       = "secret_not_found"
@@ -331,13 +335,15 @@ func ValidTriggerFireStatus(s string) bool {
 	return false
 }
 
-// ValidRunErrorCode reports whether c is a member of the bounded error_code set
-// (enforced by the workflow_runs.error_code CHECK constraint in migration 000016).
+// ValidRunErrorCode reports whether c is a member of the platform's minting
+// vocabulary for workflow_runs.error_code. The DB CHECK constraint (migration
+// 000016) is a historical superset — timed_out and output_oversize remain
+// storable but are never minted (ledger 7b: no emitting path).
 func ValidRunErrorCode(c string) bool {
 	switch c {
 	case RunErrorCodeNodeFailed, RunErrorCodeWorkspaceUnavailable, RunErrorCodeCanceled,
-		RunErrorCodeTimedOut, RunErrorCodeValidationError, RunErrorCodeSchemaMismatch,
-		RunErrorCodeOutputOversize, RunErrorCodeAgentNotFound, RunErrorCodeSessionNotFound,
+		RunErrorCodeValidationError, RunErrorCodeSchemaMismatch,
+		RunErrorCodeAgentNotFound, RunErrorCodeSessionNotFound,
 		RunErrorCodeSecretNotFound, RunErrorCodeScriptFailed, RunErrorCodeScriptOutputInvalid,
 		RunErrorCodeAPIRestart:
 		return true
@@ -440,11 +446,15 @@ type TriggerResponse struct {
 // For webhook sources, an accompanying webhooks row (with secret_cipher) is created.
 // If workflow_id is set → fires a DAG. Otherwise → routine (agent turn in workspace).
 type CreateTriggerRequest struct {
-	Name         string          `json:"name" binding:"required"`
+	// Ledger item 1 (2026-12-12 sweep): no binding tags — the handler
+	// validates name/sourceType/sourceConfig itself so the responses are
+	// platform messages ("trigger name is required"), never gin
+	// validator internals (`Key: 'CreateTriggerRequest.Name' ...`).
+	Name         string          `json:"name"`
 	Description  string          `json:"description,omitempty"`
 	Enabled      *bool           `json:"enabled,omitempty"`
-	SourceType   string          `json:"sourceType" binding:"required"`
-	SourceConfig json.RawMessage `json:"sourceConfig" binding:"required"`
+	SourceType   string          `json:"sourceType"`
+	SourceConfig json.RawMessage `json:"sourceConfig"`
 	WorkspaceID  string          `json:"workspaceId,omitempty"`
 	WorkflowID   string          `json:"workflowId,omitempty"`
 	// TargetWorkspaceId (#1729) names ANOTHER workspace the routine

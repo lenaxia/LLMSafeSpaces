@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -117,7 +118,13 @@ func setupWebhookRouter(t *testing.T, store webhookReceiverStore, decrypt webhoo
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	h := NewWebhookReceiverHandler(store, decrypt, 1<<20)
-	r.POST("/api/v1/hooks/:webhookId", h.HandleWebhook)
+	// Ledger item 6: the hook URL is POST-only — the route registers the
+	// OpenAPI path-method set and the handler answers 405 for non-POST
+	// (mirrors the production registration).
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
+		r.Handle(m, "/api/v1/hooks/:webhookId", h.HandleWebhook)
+	}
 	return r
 }
 
