@@ -338,13 +338,19 @@ func (h *ProxyHandler) reconcileSessionState(workspaceID, podIP, password string
 		}
 	}
 
-	// The boot-epoch reconcile (tsk-sober-column-masks, scope 1): this
-	// report is an epoch OBSERVATION — if agentd's process boot flipped
-	// since the last one (a decrease in a monotone uptime), the
-	// convergence pass runs NOW, in the same breath, against this live
-	// report. The owner's reset-on-restart: no residual busy between the
-	// flip and the next pass.
-	if h.observePodBootEpoch(workspaceID, statusz.UptimeSeconds) {
+	// The boot-epoch reconcile (tsk-sober-column-masks, scope 1): an
+	// AUTHORITATIVE report is an epoch OBSERVATION — if agentd's process
+	// boot flipped since the last authoritative one (a decrease in a
+	// monotone uptime), the convergence pass runs NOW, in the same
+	// breath, against this live report. The owner's reset-on-restart:
+	// no residual busy between the flip and the next pass. The
+	// authoritative gate is load-bearing: a guarded report (unhealthy
+	// pod, failed session listing) must NOT consume the flip — the
+	// epoch comparison stays against the last AUTHORITATIVE uptime, so
+	// the flip remains pending for the next good report (the
+	// guarded-flip-consumes-epoch review finding).
+	authoritative := statusz.Healthy && (statusz.SessionsOK == nil || *statusz.SessionsOK)
+	if authoritative && h.observePodBootEpoch(ctx, workspaceID, statusz.UptimeSeconds) {
 		h.convergeOnBootEpoch(ctx, workspaceID, statusz, reported)
 	}
 

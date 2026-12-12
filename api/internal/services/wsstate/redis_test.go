@@ -717,3 +717,42 @@ func TestRedisStore_BusySince_MalformedStampReadsUnknown(t *testing.T) {
 	assert.NotContains(t, stamps, "s1", "a malformed stamp must read UNKNOWN (dropped), not zero")
 	assert.True(t, s.IsSessionActive(context.Background(), "ws-1", "s1"))
 }
+
+// --- Agentd boot-epoch memory (tsk-sober-column-masks) ---
+
+// TestRedisStore_BootEpochMemory: the epoch round-trips through Redis,
+// a missing key baselines (ok=false — the TTL expired or first
+// observation), the write carries the 24h TTL, and an unparsable value
+// degrades to a baseline read (never worse), never an error-shaped
+// flip.
+func TestRedisStore_BootEpochMemory(t *testing.T) {
+	store, mr, client, cleanup := setupRedisStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	_, ok := store.GetLastObservedUptime(ctx, "ws-1")
+	assert.False(t, ok, "a missing key is a baseline, not a flip")
+
+	store.SetLastObservedUptime(ctx, "ws-1", 7200)
+	got, ok := store.GetLastObservedUptime(ctx, "ws-1")
+	require.True(t, ok)
+	assert.Equal(t, 7200, got)
+
+	ttl := mr.TTL(bootEpochKey("ws-1"))
+	assert.True(t, ttl > 0, "the epoch key must carry a TTL (bounded decay for dead workspaces)")
+	assert.LessOrEqual(t, int64(ttl), int64(DefaultBootEpochTTL))
+
+	// The cross-replica shape: a SECOND store over the SAME Redis (a
+	// fresh API replica pointing at the shared backing) reads the
+	// pre-restart epoch.
+	replicaB := NewRedisStore(client, testActiveSessTTL)
+	got2, ok := replicaB.GetLastObservedUptime(ctx, "ws-1")
+	require.True(t, ok)
+	assert.Equal(t, 7200, got2, "the epoch must survive a replica restart (shared Redis)")
+
+	// Unparsable value: baseline, never a spurious flip.
+	require.NoError(t, mr.Set(bootEpochKey("ws-1"), "not-a-number"))
+	got3, ok := store.GetLastObservedUptime(ctx, "ws-1")
+	assert.False(t, ok, "an unparsable epoch reads as no baseline")
+	assert.Equal(t, 0, got3)
+}

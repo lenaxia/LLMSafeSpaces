@@ -52,6 +52,16 @@ const DefaultConfigTTL = 5 * time.Minute
 // long enough to survive API replica restarts and watch reconnects.
 const DefaultPriorPhaseTTL = 24 * time.Hour
 
+// DefaultBootEpochTTL is the TTL for the agentd boot-epoch memory
+// (tsk-sober-column-masks). 24 hours — the same survival class as
+// prior-phase tracking (the memory must outlive API-replica restarts
+// and watch reconnects), and comfortably longer than the 30-minute
+// busy-entry TTL it serves: any busy entry whose flip the epoch must
+// still detect lives far inside the window. On expiry the only
+// consumer re-baselines — a stale baseline degrades to a re-baseline,
+// never to a wrong flip.
+const DefaultBootEpochTTL = 24 * time.Hour
+
 // DefaultBackfilledTTL is the TTL for the parent-backfill marker. 24
 // hours — backfill is idempotent, so re-running after TTL expiry is safe.
 const DefaultBackfilledTTL = 24 * time.Hour
@@ -147,6 +157,10 @@ type RedisStore struct {
 	// priorPhaseTTL is the TTL for prior-phase tracking.
 	priorPhaseTTL time.Duration
 
+	// bootEpochTTL is the TTL for the agentd boot-epoch memory
+	// (tsk-sober-column-masks) — see DefaultBootEpochTTL.
+	bootEpochTTL time.Duration
+
 	// backfilledTTL is the TTL for the parent-backfill marker.
 	backfilledTTL time.Duration
 
@@ -182,6 +196,7 @@ func NewRedisStoreWithLogger(client *redis.Client, activeSessTTL time.Duration, 
 		passwordTTL:         DefaultPasswordTTL,
 		configTTL:           DefaultConfigTTL,
 		priorPhaseTTL:       DefaultPriorPhaseTTL,
+		bootEpochTTL:        DefaultBootEpochTTL,
 		backfilledTTL:       DefaultBackfilledTTL,
 		logger:              logger,
 		opDuration:          pkgOpDuration,
@@ -857,6 +872,15 @@ func priorPhaseCacheKey(workspaceID string) string {
 	return fmt.Sprintf("ws:{%s}:phase", workspaceID)
 }
 
+// bootEpochKey returns the canonical Redis key for the workspace's
+// agentd boot-epoch memory: the last-observed UptimeSeconds. Same
+// hash tag as the active/busy keys so the workspace's keys shard
+// together. Value: the uptime in whole seconds; read side parses and
+// treats anything unparsable as "no baseline" (never worse).
+func bootEpochKey(workspaceID string) string {
+	return fmt.Sprintf("ws:{%s}:boote", workspaceID)
+}
+
 func (s *RedisStore) GetPriorPhase(ctx context.Context, workspaceID string) (string, bool) {
 	const op = "get_prior_phase"
 	start := time.Now()
@@ -907,6 +931,62 @@ func (s *RedisStore) DeletePriorPhase(ctx context.Context, workspaceID string) {
 	if err := s.client.Del(ctx, priorPhaseCacheKey(workspaceID)).Err(); err != nil && err != redis.Nil {
 		s.recordError(op)
 		s.observeOp(op, "error", start)
+		return
+	}
+	s.observeOp(op, "ok", start)
+}
+
+// --- Agentd boot-epoch memory (Redis-backed, tsk-sober-column-masks) ---
+
+// GetLastObservedUptime reads the workspace's boot-epoch memory. A
+// missing key (first observation, or the 24h TTL expired) returns
+// (0, false) — the caller baselines. A read error or an unparsable
+// value also returns (0, false) with a warn: never worse than no
+// memory (no flip is detected, the pass no-ops, the next observation
+// retries against whatever the store still holds).
+func (s *RedisStore) GetLastObservedUptime(ctx context.Context, workspaceID string) (int, bool) {
+	const op = "get_boot_epoch"
+	start := time.Now()
+	val, err := s.client.Get(ctx, bootEpochKey(workspaceID)).Result()
+	if err != nil {
+		if err != redis.Nil {
+			s.recordError(op)
+			s.observeOp(op, "error", start)
+			if s.logger != nil {
+				s.logger.Warn("wsstate: Redis GetLastObservedUptime failed — reading no baseline",
+					"error", err, "workspace_id", workspaceID)
+			}
+		}
+		return 0, false
+	}
+	uptime, parseErr := strconv.Atoi(val)
+	if parseErr != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		if s.logger != nil {
+			s.logger.Warn("wsstate: boot-epoch value unparsable — reading no baseline",
+				"value", val, "workspace_id", workspaceID)
+		}
+		return 0, false
+	}
+	s.observeOp(op, "ok", start)
+	return uptime, true
+}
+
+// SetLastObservedUptime records an epoch observation (24h TTL — see
+// DefaultBootEpochTTL). A write failure is fail-soft: the previous
+// epoch stays, so the next observation still compares against the
+// last successfully recorded one (a late flip, never a lost one).
+func (s *RedisStore) SetLastObservedUptime(ctx context.Context, workspaceID string, uptimeSeconds int) {
+	const op = "set_boot_epoch"
+	start := time.Now()
+	if err := s.client.Set(ctx, bootEpochKey(workspaceID), uptimeSeconds, s.bootEpochTTL).Err(); err != nil {
+		s.recordError(op)
+		s.observeOp(op, "error", start)
+		if s.logger != nil {
+			s.logger.Warn("wsstate: Redis SetLastObservedUptime failed",
+				"error", err, "workspace_id", workspaceID)
+		}
 		return
 	}
 	s.observeOp(op, "ok", start)

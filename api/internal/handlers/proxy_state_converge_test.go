@@ -46,6 +46,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 )
 
@@ -259,21 +260,124 @@ func TestBootEpochConverge_GuardedReportNoOps(t *testing.T) {
 // observation is the baseline, never a flip.
 func TestObservePodBootEpoch(t *testing.T) {
 	h := newConvergeTestHarness(t, oldBootStatusz)
+	ctx := context.Background()
 
-	assert.False(t, h.handler.observePodBootEpoch("ws-1", 7200),
+	assert.False(t, h.handler.observePodBootEpoch(ctx, "ws-1", 7200),
 		"the first observation is the baseline, not a flip")
-	assert.False(t, h.handler.observePodBootEpoch("ws-1", 7260),
+	assert.False(t, h.handler.observePodBootEpoch(ctx, "ws-1", 7260),
 		"a grown uptime is the same boot")
-	assert.False(t, h.handler.observePodBootEpoch("ws-1", 7259),
+	assert.False(t, h.handler.observePodBootEpoch(ctx, "ws-1", 7259),
 		"truncation-level jitter (1s) is not a restart")
-	assert.True(t, h.handler.observePodBootEpoch("ws-1", 30),
+	assert.True(t, h.handler.observePodBootEpoch(ctx, "ws-1", 30),
 		"an uptime decrease beyond the jitter is a new agentd process (the epoch flipped)")
-	assert.False(t, h.handler.observePodBootEpoch("ws-1", 90),
+	assert.False(t, h.handler.observePodBootEpoch(ctx, "ws-1", 90),
 		"the new boot's growing uptime is the same (new) boot")
 
 	// Per-workspace isolation: another workspace's baseline is its own.
-	assert.False(t, h.handler.observePodBootEpoch("ws-2", 10), "ws-2 baseline")
-	assert.True(t, h.handler.observePodBootEpoch("ws-2", 5), "ws-2 flip")
+	assert.False(t, h.handler.observePodBootEpoch(ctx, "ws-2", 10), "ws-2 baseline")
+	assert.True(t, h.handler.observePodBootEpoch(ctx, "ws-2", 5), "ws-2 flip")
+}
+
+// TestBootEpochConverge_GuardedReportDoesNotConsumeFlip (round-1
+// review finding `guarded-flip-consumes-epoch`, the reviewer's exact
+// repro): a guarded report at the flip (unhealthy or
+// non-authoritative listing) must NOT consume the epoch — the flip
+// stays pending, and the next AUTHORITATIVE report on the same new
+// boot still converges. Pre-fix: the guarded observation stored the
+// new uptime, so the healthy follow-up saw a monotone increase and the
+// OOM-class entry latched.
+func TestBootEpochConverge_GuardedReportDoesNotConsumeFlip(t *testing.T) {
+	for name, guardedBody := range map[string]string{
+		"unhealthy-pod":   `{"healthy":false,"sessions_ok":true,"uptime_seconds":30,"sessions":[]}`,
+		"sessions-not-ok": `{"healthy":true,"sessions_ok":false,"uptime_seconds":30,"sessions":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newConvergeTestHarness(t, oldBootStatusz)
+			ctx := context.Background()
+
+			h.handler.SetActiveSessionsForTest("ws-1", []string{"ses-oom"})
+			h.handler.SetActiveSessionBusySinceForTest("ws-1", "ses-oom", time.Now().Add(-5*time.Minute))
+			h.handler.reconcileSessionState("ws-1", h.host, "test-pw") // baseline on the old boot
+
+			// The pod dies; the first post-restart report is GUARDED —
+			// unknown truth, no convergence, and no flip consumption.
+			h.sz.set(guardedBody)
+			h.handler.reconcileSessionState("ws-1", h.host, "test-pw")
+			assert.True(t, h.handler.isSessionActive(ctx, "ws-1", "ses-oom"),
+				"a guarded report must clear nothing")
+
+			// The next report on the SAME new boot is authoritative —
+			// the flip must still fire here.
+			h.sz.set(`{"healthy":true,"ready":true,"sessions_ok":true,"uptime_seconds":60,"sessions":[]}`)
+			h.handler.reconcileSessionState("ws-1", h.host, "test-pw")
+			assert.False(t, h.handler.isSessionActive(ctx, "ws-1", "ses-oom"),
+				"a guarded report must not consume the epoch — the flip stays pending for the first authoritative report")
+		})
+	}
+}
+
+// TestBootEpochConverge_EpochSurvivesReplicaRestart (round-1 review
+// finding `missed-flip-claim-false`): the boot-epoch memory is
+// STORE-backed, so an API replica that comes up AFTER a workspace pod
+// OOM still observes the flip — the pre-restart replica's observation
+// is the baseline the fresh replica compares against. Two handlers,
+// one shared store: replica A baselines the old boot; the pod dies;
+// replica B (a cold process) observes the new boot and converges.
+// Pre-fix (per-replica memory): replica B baselined on the new boot,
+// the in-grace pre-boot anchor had no convergence path, and the entry
+// latched until the busy hash's own TTL.
+func TestBootEpochConverge_EpochSurvivesReplicaRestart(t *testing.T) {
+	sz := &switchableStatusz{body: oldBootStatusz}
+	srv := httptest.NewServer(http.HandlerFunc(sz.serve))
+	t.Cleanup(srv.Close)
+	srvAddr := srv.Listener.Addr().String()
+	host, _, err := net.SplitHostPort(srvAddr)
+	require.NoError(t, err)
+
+	newHandler := func() *ProxyHandler {
+		httpClient := &http.Client{
+			Transport: &routingTransport{eventHost: srvAddr, promptHost: srvAddr},
+			Timeout:   5 * time.Second,
+		}
+		k8sMock := newMockK8sWithWorkspace(t, "ws-1", host)
+		handler, err := NewProxyHandler(k8sMock, &testLogger{}, "default", httpClient, newLenientMockAdapter())
+		require.NoError(t, err)
+		return handler
+	}
+
+	// ONE shared store across both handlers — the Redis-backed shape
+	// (in-memory stands in for the shared store a single-replica test
+	// can hold onto across handler instances).
+	store := wsstate.NewInMemoryStore()
+	replicaA := newHandler()
+	replicaA.SetStateStore(store)
+	replicaA.SetCachedPasswordForTest("ws-1", "test-pw")
+	replicaA.userBroker = eventbroker.NewUserEventBroker()
+
+	ctx := context.Background()
+	replicaA.SetActiveSessionsForTest("ws-1", []string{"ses-oom"})
+	replicaA.SetActiveSessionBusySinceForTest("ws-1", "ses-oom", time.Now().Add(-5*time.Minute))
+	replicaA.reconcileSessionState("ws-1", host, "test-pw") // replica A baselines the OLD boot
+	require.True(t, replicaA.isSessionActive(ctx, "ws-1", "ses-oom"))
+
+	// The pod OOM-dies; replica A goes down with it (its in-process
+	// memory, had the epoch lived there, dies too).
+	sz.set(`{"healthy":true,"ready":true,"sessions_ok":true,"uptime_seconds":30,"sessions":[]}`)
+
+	// Replica B: a cold process sharing the store — the first
+	// observation must still see the flip (the store carries the old
+	// epoch) and converge.
+	replicaB := newHandler()
+	replicaB.SetStateStore(store)
+	replicaB.SetCachedPasswordForTest("ws-1", "test-pw")
+	replicaB.userBroker = eventbroker.NewUserEventBroker()
+	t.Cleanup(stubUsageStream())
+	replicaB.reconcileSessionState("ws-1", host, "test-pw")
+
+	assert.False(t, replicaB.isSessionActive(ctx, "ws-1", "ses-oom"),
+		"a fresh replica must observe the flip from the STORE's epoch — the memory survives the API restart")
+	assert.False(t, replicaA.isSessionActive(ctx, "ws-1", "ses-oom"),
+		"the shared store means the clear is visible to every replica")
 }
 
 // TestPeriodicSync_SettleLostPhantomClearsOnReportAge (scope 2,

@@ -17,17 +17,19 @@ package handlers
 // cutoff). Two passes close the residue:
 //
 //   - BOOT/RECONNECT RECONCILE (observePodBootEpoch + the
-//     convergeOnBootEpoch pass): every statusz report the reconciler
-//     processes is compared against the per-replica memory of the
-//     workspace's agentd boot epoch (UptimeSeconds — the same epoch
+//     convergeOnBootEpoch pass): every AUTHORITATIVE statusz report the
+//     reconciler processes is compared against the workspace's
+//     recorded agentd boot epoch (UptimeSeconds — the same epoch
 //     healAbsentActiveSessions compares against; a same-process uptime
 //     is monotone, so a decrease beyond the jitter floor is a NEW
-//     process). On the flip, an immediate convergence pass runs for
-//     that workspace: entries whose anchor predates the NEW boot are
-//     re-derived from the LIVE report — busy only if the session's
-//     process is present in the current statusz cell set, otherwise
-//     cleared through the ONE clear discipline
-//     (clearStaleActiveSession: remove + session.status=idle
+//     process). The memory is wsstate-backed (Redis in production), so
+//     it survives an API-replica restart — a replica coming up after a
+//     workspace-pod OOM still observes the flip. On the flip, an
+//     immediate convergence pass runs for that workspace: entries whose
+//     anchor predates the NEW boot are re-derived from the LIVE report
+//     — busy only if the session's process is present in the current
+//     statusz cell set, otherwise cleared through the ONE clear
+//     discipline (clearStaleActiveSession: remove + session.status=idle
 //     publication). The watcher's agent-restart callback
 //     (onAgentRestart) triggers the same fetch IMMEDIATELY when the
 //     controller mirrors a supervisor-detected restart — the push leg;
@@ -85,31 +87,41 @@ var bootConvergeGrace = 2 * time.Minute
 // fetches can land in adjacent seconds. 2 is conservative for both.
 const bootEpochJitterSeconds = 2
 
-// observePodBootEpoch records the workspace's agentd boot epoch from a
-// statusz report and reports whether the report proves a NEW boot (the
-// epoch flipped): true exactly when the observed UptimeSeconds
-// decreased beyond the jitter floor versus the last observation. The
-// FIRST observation is the baseline (an API replica's restart must not
-// read its own cold memory as a pod flip).
+// observePodBootEpoch records the workspace's agentd boot epoch from an
+// AUTHORITATIVE statusz report and reports whether the report proves a
+// NEW boot (the epoch flipped): true exactly when the observed
+// UptimeSeconds decreased beyond the jitter floor versus the last
+// recorded observation. The FIRST observation (no recorded epoch) is
+// the baseline — a fresh memory must not read its own cold start as a
+// pod flip.
 //
-// Missed flips are not lost correctness: a flip the observation window
-// cannot see (e.g. this replica was down across a restart whose new
-// process is now older than the remembered one) still converges
-// through the regular heal once the anchor passes its fixed
-// boot-relative cutoff, and through the report-age arm for post-boot
-// anchors. Per-replica by design: each replica observes the flip
-// independently and its pass is idempotent (clearing a cleared entry
-// no-ops; the double idle publication is transition-keyed downstream).
-// Concurrent observations of the same flip may both report true —
-// benign, same idempotence.
-func (h *ProxyHandler) observePodBootEpoch(workspaceID string, uptimeSeconds int) bool {
-	prev, had := h.bootEpochs.Load(workspaceID)
-	h.bootEpochs.Store(workspaceID, uptimeSeconds)
+// The memory is STORE-BACKED (wsstate), not per-replica, so it SURVIVES
+// an API-replica restart: a replica that comes up after a workspace
+// pod OOM reads the PRE-RESTART replica's epoch and still observes the
+// flip — the missed-flip class that would otherwise latch an in-grace
+// pre-boot anchor with no convergence path (the flip is the only
+// evidence strong enough to clear inside the #2288 boot-window grace).
+// The residual is bounded and honest: no recorded epoch AT ALL (the
+// 24h TTL expired, or the first observation of a workspace's life)
+// baselines, and an in-grace pre-boot anchor then converges only
+// through the busy hash's own 30-minute TTL — never worse than the
+// pre-fix behavior, never unbounded.
+//
+// Callers observe ONLY on authoritative reports (healthy + sessions_ok):
+// a guarded report neither consumes the flip nor runs the pass — the
+// flip stays pending for the next authoritative observation (the
+// epoch comparison is against the last AUTHORITATIVE uptime, which a
+// guarded report leaves untouched). Concurrent observations of the
+// same flip may both report true — benign: the pass is idempotent
+// (clearing a cleared entry no-ops; the double idle publication is
+// transition-keyed downstream).
+func (h *ProxyHandler) observePodBootEpoch(ctx context.Context, workspaceID string, uptimeSeconds int) bool {
+	prev, had := h.state().GetLastObservedUptime(ctx, workspaceID)
+	h.state().SetLastObservedUptime(ctx, workspaceID, uptimeSeconds)
 	if !had {
 		return false
 	}
-	prevUptime, _ := prev.(int)
-	return uptimeSeconds < prevUptime-bootEpochJitterSeconds
+	return uptimeSeconds < prev-bootEpochJitterSeconds
 }
 
 // convergeOnBootEpoch is the immediate convergence pass for a PROVEN
