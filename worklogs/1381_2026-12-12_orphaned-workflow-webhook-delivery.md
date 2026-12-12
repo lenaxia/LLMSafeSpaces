@@ -206,3 +206,19 @@ fixtures rode the pre-gate shape incidentally:
 429`) — a network failure in a lane this Go-only diff cannot reach;
 expected to pass on the re-run. govulncheck GO-2026-7052 is the known
 environmental red on every run (the queued Go/x-net bump story).
+
+### Round-1 Lint remediation
+
+The Lint lane reddened twice on the remediation head:
+1. worklog-number uniqueness — the merged #2297's ledger sweep had taken 1380;
+   this worklog renumbered to 1381.
+2. gocyclo (the repo ceiling is 65; main's create/update sat at exactly 65):
+   the round-1 gates pushed both to 69. Extracted per the repo's own
+   precedent ("Extracted from update() — the function exceeded the repo's
+   gocyclo ceiling", validateUpdateScriptConflict):
+   - create: `validateCreateRoutinePayloadRules` — the #1812 script gate +
+     the round-1 payload gate, moved verbatim into one helper;
+   - update: `needsStoredRow` — the fetch-row decision (sourceConfig/enabled/
+     target/memory-capture/script/payload terms) extracted verbatim.
+   Post-extraction: create 64, update 62. Behavior identical (the gates and
+   the fetch condition moved, not changed).

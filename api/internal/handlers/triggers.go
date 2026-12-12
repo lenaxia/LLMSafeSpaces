@@ -533,27 +533,7 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 	if !h.validateTriggerCreateFields(c, &req) {
 		return
 	}
-
-	// #1812: the inline gate script is routine-only — it gates and
-	// templates a PROMPT leg, and its handler needs the routine's
-	// workspace sandbox to run in. A workflow target has no prompt and
-	// carries its own gating nodes (script/condition) in the DAG.
-	if req.Script.Present() && req.WorkflowID != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "script requires a routine target — a workflow-mode trigger's DAG carries its own script/condition nodes; drop script or use workspaceId"})
-		return
-	}
-	// tsk-thematic-verdict-wiggles (round 1, review finding
-	// orphan-dead-payload-misclassified): the routine PAYLOAD fields are
-	// routine-only too, enforced here so the webhook receiver's
-	// orphan-vs-routine classification premise holds — a workflow-mode
-	// trigger never carries prompt/agent/scriptPath (the create/update
-	// API previously stored them unconditionally for workflow targets,
-	// and after the workflow_id FK (migration 000020) SET NULL'd the
-	// reference, such an orphan-with-payload row was indistinguishable
-	// from a genuine routine missing its workspace). Same rule shape as
-	// the #1812 gate above: name the fields, say why, give the remedy.
-	if req.WorkflowID != "" && (req.Prompt != "" || req.Agent != "" || req.ScriptPath != "") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "prompt/agent/scriptPath require a routine target — a workflow-mode trigger's DAG carries its own nodes and never runs the routine leg; drop them or use workspaceId"})
+	if !h.validateCreateRoutinePayloadRules(c, &req) {
 		return
 	}
 	if req.Script != nil && !req.Script.Present() {
@@ -923,6 +903,21 @@ func (h *TriggersHandler) validateUpdateScriptConflict(c *gin.Context, existing 
 	return true
 }
 
+// needsStoredRow reports whether the update path must fetch the stored
+// row before patching: schedule recompute and the re-enable slot fix
+// (sourceConfig/enabled), the targetless guard and target retargeting
+// (touchesTarget), the #1467 memory-capture cross-constraint, the #1812
+// script gate, and the round-1 routine-payload conflict gate
+// (tsk-thematic-verdict-wiggles — a payload patch needs the merged view).
+// Extracted from update() verbatim (the function exceeded the repo's
+// gocyclo ceiling when the payload gate's fetch term joined the chain —
+// the validateUpdateScriptConflict extraction precedent).
+func needsStoredRow(req *types.UpdateTriggerRequest, touchesTarget, touchesMemoryCapture bool, scriptKeyPresent bool) bool {
+	return req.SourceConfig != nil || req.Enabled != nil || touchesTarget ||
+		touchesMemoryCapture || scriptKeyPresent ||
+		req.Prompt != nil || req.Agent != nil || req.ScriptPath != nil
+}
+
 // validateUpdateRoutinePayloadConflict enforces the create-side
 // routine-payload gate (tsk-thematic-verdict-wiggles round 1) on the
 // POST-PATCH MERGED view: a patch that would leave prompt/agent/
@@ -1028,6 +1023,39 @@ func (h *TriggersHandler) validateUpdateMapping(c *gin.Context, ownerType, owner
 // every failure names the field in the platform voice ("trigger name
 // is required"), never gin/validator internals. Writes the failure
 // response itself; returns true when the request passes.
+// validateCreateRoutinePayloadRules carries the two routine-payload gates
+// on a workflow target, extracted from create() verbatim (the function
+// exceeded the repo's gocyclo ceiling when the round-1 payload gate joined
+// the #1812 script gate — same extraction precedent as
+// validateUpdateScriptConflict).
+//
+// #1812: the inline gate script is routine-only — it gates and templates
+// a PROMPT leg, and its handler needs the routine's workspace sandbox to
+// run in. A workflow target has no prompt and carries its own gating
+// nodes (script/condition) in the DAG.
+//
+// tsk-thematic-verdict-wiggles (round 1, review finding
+// orphan-dead-payload-misclassified): the routine PAYLOAD fields are
+// routine-only too, enforced at the boundary so the webhook receiver's
+// orphan-vs-routine classification premise holds — a workflow-mode
+// trigger never carries prompt/agent/scriptPath (the create/update API
+// previously stored them unconditionally for workflow targets, and after
+// the workflow_id FK (migration 000020) SET NULL'd the reference, such an
+// orphan-with-payload row was indistinguishable from a genuine routine
+// missing its workspace). Same rule shape as the script gate: name the
+// fields, say why, give the remedy.
+func (h *TriggersHandler) validateCreateRoutinePayloadRules(c *gin.Context, req *types.CreateTriggerRequest) bool {
+	if req.Script.Present() && req.WorkflowID != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "script requires a routine target — a workflow-mode trigger's DAG carries its own script/condition nodes; drop script or use workspaceId"})
+		return false
+	}
+	if req.WorkflowID != "" && (req.Prompt != "" || req.Agent != "" || req.ScriptPath != "") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "prompt/agent/scriptPath require a routine target — a workflow-mode trigger's DAG carries its own nodes and never runs the routine leg; drop them or use workspaceId"})
+		return false
+	}
+	return true
+}
+
 func (h *TriggersHandler) validateTriggerCreateFields(c *gin.Context, req *types.CreateTriggerRequest) bool {
 	if req.Name == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "trigger name is required"})
@@ -1139,14 +1167,13 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 	// tsk-thematic-verdict-wiggles (round 1): a payload patch needs the
 	// stored row for the merged-view conflict gate below (payload onto a
 	// workflow target, in either direction).
-	touchesRoutinePayload := req.Prompt != nil || req.Agent != nil || req.ScriptPath != nil
 	// #1467: the last_result ⇒ full cross-constraint below needs the
 	// stored row whenever a patch could flip one side without the other.
 	touchesMemoryCapture := req.MemoryMode != nil || req.CaptureMode != nil
 	targetlessAfterPatch := false
 	var existing *wf.TriggerRow
 	now := time.Now().UTC()
-	if req.SourceConfig != nil || req.Enabled != nil || touchesTarget || touchesMemoryCapture || scriptKeyPresent || touchesRoutinePayload {
+	if needsStoredRow(&req, touchesTarget, touchesMemoryCapture, scriptKeyPresent) {
 		var err error
 		existing, err = h.fetchTrigger(c, ownerType, ownerID, triggerID)
 		if err != nil {
