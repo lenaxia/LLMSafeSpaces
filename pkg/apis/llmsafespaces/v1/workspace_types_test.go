@@ -161,7 +161,7 @@ func TestWorkspaceStatus_DeepCopyInto_OwnsDiskUsedAt(t *testing.T) {
 
 	// Mutate the copy THROUGH the pointer: the original must not move.
 	*copy.Status.DiskUsedAt = metav1.Time{Time: time.Now().Add(-25 * time.Minute)}
-	assert.True(t, ws.Status.DiskUsedAt.Time.After(copy.Status.DiskUsedAt.Time),
+	assert.True(t, ws.Status.DiskUsedAt.After(copy.Status.DiskUsedAt.Time),
 		"DeepCopy must give the copy its own DiskUsedAt value — a shared pointer aliases the informer cache")
 }
 

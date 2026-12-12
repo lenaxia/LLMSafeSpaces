@@ -194,6 +194,29 @@ Reruns: `go build ./...` ok, `gofmt -l` clean, `go vet` clean,
 `go test ./controller/internal/workspace/ -count=1` — ok (68s); the
 v1 / systemnotices / metrics / types packages — ok.
 
+## CI lint round 4 (Lint check red on the approved head) — remediation
+
+Round 3 approved, but the head's CI **Lint** job (golangci-lint v2.13.1)
+was red: staticcheck **QF1008** on the r1 deepcopy pin —
+`ws.Status.DiskUsedAt.Time.After(...)` selects `After` through the
+embedded `time.Time` field. `metav1.Time` shadows `Before`/`Equal`
+(with pointer receivers) but NOT `After`, so the promoted
+`DiskUsedAt.After(...)` form is equivalent and is what staticcheck
+requires. The earlier local gates (gofmt/vet) cannot see QF1008 —
+golangci-lint was not installed in this pod, which is exactly how it
+slipped through; the CI run is the first thing that saw it.
+
+- One-line fix in `workspace_types_test.go`: the receiver's embedded
+  `Time` selector comes off (the argument's `.Time` stays — a field
+  access converting `*metav1.Time` → `time.Time`, not flagged).
+- golangci-lint v2.13.1 (the exact CI version) installed locally
+  (GOBIN=/tmp/gobin): `golangci-lint run --timeout=5m` — **0 issues**.
+
+Reruns: the pin passes verbosely; `go test
+./pkg/apis/llmsafespaces/v1/ -count=1` — ok; `go test
+./controller/internal/workspace/ -count=1` — ok (68s); `gofmt -l`
+clean, `go vet` clean; `./bin/repolint` — all checks passed.
+
 ## Blockers
 
 None.
@@ -211,7 +234,10 @@ None.
   green on CI per the charter.
 - `go test ./... -count=1` in `sdks/go` — ok. `gofmt -l .` clean.
   `./bin/repolint` (incl. CRD flux-mirror sync) — all checks passed.
-  golangci-lint is not installed in this pod; frontend `tsc --noEmit` could
+  golangci-lint v2.13.1 (the exact CI version, GOBIN=/tmp/gobin) —
+  `golangci-lint run --timeout=5m` **0 issues** (round 4: installed
+  locally after the CI Lint failure caught QF1008); frontend
+  `tsc --noEmit` could
   not run (no node_modules) — the TS change is an optional-field-only addition
   to `frontend/src/api/types.ts`.
 
@@ -269,3 +295,5 @@ review-round pins listed above pass verbosely.
   `agentd_update_policy.go` (gauge-release call sites),
   `health_freshness_2291_test.go` (three release pins),
   `sdks/openapi.yaml` + `sdks/typescript/src/types.ts` (`diskUsedAt`).
+- Review r4 (CI lint): `pkg/apis/llmsafespaces/v1/workspace_types_test.go`
+  (QF1008 — the promoted `After` form on the deepcopy pin's receiver).
