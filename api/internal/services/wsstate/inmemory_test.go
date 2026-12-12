@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -513,4 +514,65 @@ func TestInMemoryStore_ReconcileMisses(t *testing.T) {
 	if got := s.GetReconcileMisses(ctx, "ws-1"); got != nil {
 		t.Fatalf("InvalidateAll must clear counters, got %v", got)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Busy-episode anchor stamps (tsk-viridian-magnet-snorts): the active
+// entry's value IS the admission stamp — the input the phantom-busy
+// heal reads to decide whether an absent-from-statusz entry can be a
+// live turn on the CURRENT pod boot.
+// ---------------------------------------------------------------------------
+
+func TestInMemoryStore_BusySince_StampedAtAdmission(t *testing.T) {
+	s := NewInMemoryStore()
+	before := time.Now()
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	after := time.Now()
+
+	stamps := s.GetActiveSessionBusySince(context.Background(), "ws-1")
+	require.Len(t, stamps, 1)
+	since, ok := stamps["s1"]
+	require.True(t, ok, "the admission must stamp the busy-episode anchor")
+	assert.False(t, since.Before(before), "stamp must not predate the admission")
+	assert.False(t, since.After(after), "stamp must not postdate the admission")
+}
+
+func TestInMemoryStore_BusySince_ReAdmissionReAnchors(t *testing.T) {
+	s := NewInMemoryStore()
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	first := s.GetActiveSessionBusySince(context.Background(), "ws-1")["s1"]
+
+	// A steering message for an already-active session re-anchors the
+	// episode: a live turn keeps proving itself live (a pre-boot-stale
+	// anchor must never outlive a demonstrably-live episode).
+	time.Sleep(2 * time.Millisecond)
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	second := s.GetActiveSessionBusySince(context.Background(), "ws-1")["s1"]
+	assert.True(t, second.After(first),
+		"re-admission must re-anchor the busy episode (the phantom heal's live-episode guard)")
+}
+
+func TestInMemoryStore_BusySince_RemovalEndsEpisode(t *testing.T) {
+	s := NewInMemoryStore()
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s2", 5))
+
+	s.RemoveActiveSession(context.Background(), "ws-1", "s1")
+	stamps := s.GetActiveSessionBusySince(context.Background(), "ws-1")
+	assert.NotContains(t, stamps, "s1",
+		"removing the active entry must drop its anchor (a later re-add is a NEW episode)")
+	assert.Contains(t, stamps, "s2")
+
+	// A re-add after removal is a NEW episode with a fresh anchor.
+	time.Sleep(2 * time.Millisecond)
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	require.Contains(t, s.GetActiveSessionBusySince(context.Background(), "ws-1"), "s1")
+}
+
+func TestInMemoryStore_BusySince_ClearRemovesAll(t *testing.T) {
+	s := NewInMemoryStore()
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "s1", 5))
+	s.ClearActiveSessions(context.Background(), "ws-1")
+	assert.Empty(t, s.GetActiveSessionBusySince(context.Background(), "ws-1"),
+		"clearing the active set must clear every anchor")
 }

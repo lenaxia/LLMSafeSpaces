@@ -58,7 +58,31 @@ type Store interface {
 	// limit by one). The InMemoryStore implements this with a mutex;
 	// a future Redis implementation will use a Lua script for the
 	// same atomicity guarantee.
+	//
+	// The add is also the busy-episode ANCHOR: the store records a
+	// wall-clock admission stamp for the session (see
+	// GetActiveSessionBusySince). An admission for a session already
+	// present RE-STAMPS the anchor (the episode is demonstrably live:
+	// a steering message mid-turn must never look pre-boot-stale to
+	// the phantom-busy heal), while RemoveActiveSession ends the
+	// episode and drops the stamp with it.
 	CheckAndAddActiveSession(ctx context.Context, workspaceID, sessionID string, maxSessions int) bool
+
+	// GetActiveSessionBusySince returns the busy-episode anchor stamps
+	// for the workspace's active set: sessionID -> the wall clock of the
+	// last admission (the API's "when did we decide this session was
+	// mid-turn"). The phantom-busy heal (tsk-viridian-magnet-snorts)
+	// reads it to decide whether an entry ABSENT from the pod's statusz
+	// report can be a live turn on the CURRENT pod boot: a busy flip
+	// that predates the pod's boot cannot be running on it.
+	//
+	// Staleness discipline: a session present in the active set but
+	// ABSENT from the returned map has NO recorded stamp (the
+	// pre-migration window, or a partial store failure). Callers must
+	// treat a missing stamp as UNKNOWN and KEEP the entry (never worse
+	// than the pre-fix behavior), never as a zero-time stamp eligible
+	// for the clear.
+	GetActiveSessionBusySince(ctx context.Context, workspaceID string) map[string]time.Time
 
 	// RemoveActiveSession removes sessionID from the workspace's active
 	// set. No-op if not present. Cleans up the per-workspace map entry

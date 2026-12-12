@@ -111,6 +111,14 @@ func (h *ProxyHandler) activeSessionCount(ctx context.Context, workspaceID strin
 	return h.state().ActiveSessionCount(ctx, workspaceID)
 }
 
+// activeSessionBusySince reads the active set's busy-episode anchor
+// stamps — the phantom-busy heal's input (the reconcile's
+// absent-entry pass, proxy_events.go). See the Store interface doc
+// for the unknown-stamp discipline.
+func (h *ProxyHandler) activeSessionBusySince(ctx context.Context, workspaceID string) map[string]time.Time {
+	return h.state().GetActiveSessionBusySince(ctx, workspaceID)
+}
+
 func (h *ProxyHandler) acquireConnection(workspaceID string) bool {
 	h.connMu.Lock()
 	defer h.connMu.Unlock()
@@ -267,6 +275,18 @@ func (h *ProxyHandler) SetActiveSessionsForTest(workspaceID string, sessionIDs [
 	h.state().ClearActiveSessions(ctx, workspaceID)
 	for _, sid := range sessionIDs {
 		h.state().CheckAndAddActiveSession(ctx, workspaceID, sid, len(sessionIDs)+1)
+	}
+}
+
+// SetActiveSessionBusySinceForTest backdates one active entry's
+// busy-episode anchor (the phantom-busy heal's input) so a pin can
+// construct a pre-boot episode without sleeping. InMemoryStore only
+// (the Redis anchor rides the same Lua script that writes membership);
+// a no-op against any other store — pins that need it must construct
+// their handler without a Redis client, which every reconcile pin does.
+func (h *ProxyHandler) SetActiveSessionBusySinceForTest(workspaceID, sessionID string, since time.Time) {
+	if mem, ok := h.state().(*wsstate.InMemoryStore); ok {
+		mem.SetActiveSessionBusySinceForTest(workspaceID, sessionID, since)
 	}
 }
 

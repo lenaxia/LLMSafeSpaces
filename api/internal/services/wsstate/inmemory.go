@@ -30,8 +30,12 @@ const deletedSessionsEvictBatch = 250
 // (e.g. active-session check) does not block unrelated operations (e.g.
 // password cache reads).
 type InMemoryStore struct {
-	// activeSess: workspace ID -> set of active session IDs.
-	activeSess   map[string]map[string]bool
+	// activeSess: workspace ID -> session ID -> the busy-episode
+	// anchor stamp (the wall clock of the last admission — the value
+	// is ALSO the membership bit: an entry exists iff the session is
+	// active). map[string]bool's "value is membership" shape is
+	// preserved with a richer value.
+	activeSess   map[string]map[string]time.Time
 	activeSessMu sync.RWMutex
 
 	// deletedSessions: "workspaceID/sessionID" -> tombstone. Keyed as a
@@ -73,7 +77,7 @@ type InMemoryStore struct {
 // returned store is safe for concurrent use.
 func NewInMemoryStore() *InMemoryStore {
 	return &InMemoryStore{
-		activeSess:       make(map[string]map[string]bool),
+		activeSess:       make(map[string]map[string]time.Time),
 		deletedSessions:  make(map[string]struct{}),
 		pwCache:          make(map[string]string),
 		wsConfig:         make(map[string]Config),
@@ -89,10 +93,14 @@ func (s *InMemoryStore) CheckAndAddActiveSession(ctx context.Context, workspaceI
 	defer s.activeSessMu.Unlock()
 
 	if s.activeSess[workspaceID] == nil {
-		s.activeSess[workspaceID] = make(map[string]bool)
+		s.activeSess[workspaceID] = make(map[string]time.Time)
 	}
 
-	if s.activeSess[workspaceID][sessionID] {
+	// Present: admission succeeds AND re-stamps the busy-episode
+	// anchor (the episode is live — the phantom-busy heal must never
+	// reap a session the user just steered).
+	if _, ok := s.activeSess[workspaceID][sessionID]; ok {
+		s.activeSess[workspaceID][sessionID] = time.Now()
 		return true
 	}
 
@@ -100,7 +108,7 @@ func (s *InMemoryStore) CheckAndAddActiveSession(ctx context.Context, workspaceI
 		return false
 	}
 
-	s.activeSess[workspaceID][sessionID] = true
+	s.activeSess[workspaceID][sessionID] = time.Now()
 	return true
 }
 
@@ -120,11 +128,8 @@ func (s *InMemoryStore) RemoveActiveSession(ctx context.Context, workspaceID, se
 func (s *InMemoryStore) IsSessionActive(ctx context.Context, workspaceID, sessionID string) bool {
 	s.activeSessMu.RLock()
 	defer s.activeSessMu.RUnlock()
-	sessions, ok := s.activeSess[workspaceID]
-	if !ok {
-		return false
-	}
-	return sessions[sessionID]
+	_, ok := s.activeSess[workspaceID][sessionID]
+	return ok
 }
 
 func (s *InMemoryStore) ActiveSessionCount(ctx context.Context, workspaceID string) int {
@@ -145,6 +150,42 @@ func (s *InMemoryStore) GetActiveSessions(ctx context.Context, workspaceID strin
 		result = append(result, sid)
 	}
 	return result
+}
+
+// GetActiveSessionBusySince returns every active entry's busy-episode
+// anchor stamp. The map is complete by construction here (the entry
+// and its stamp are one map cell), so the Redis path's "absent from
+// the map = unknown stamp" degrade cannot arise in-memory.
+func (s *InMemoryStore) GetActiveSessionBusySince(ctx context.Context, workspaceID string) map[string]time.Time {
+	s.activeSessMu.RLock()
+	defer s.activeSessMu.RUnlock()
+	sessions := s.activeSess[workspaceID]
+	if len(sessions) == 0 {
+		return nil
+	}
+	result := make(map[string]time.Time, len(sessions))
+	for sid, since := range sessions {
+		result[sid] = since
+	}
+	return result
+}
+
+// SetActiveSessionBusySinceForTest backdates one active entry's
+// busy-episode anchor — the phantom-busy heal pins construct a
+// pre-boot episode without sleeping. No-op when the session is not
+// active (a stamp without membership is not a state the production
+// paths can produce). Test-only: production anchors are written by
+// CheckAndAddActiveSession.
+func (s *InMemoryStore) SetActiveSessionBusySinceForTest(workspaceID, sessionID string, since time.Time) {
+	s.activeSessMu.Lock()
+	defer s.activeSessMu.Unlock()
+	if s.activeSess[workspaceID] == nil {
+		return
+	}
+	if _, active := s.activeSess[workspaceID][sessionID]; !active {
+		return
+	}
+	s.activeSess[workspaceID][sessionID] = since
 }
 
 func (s *InMemoryStore) ClearActiveSessions(ctx context.Context, workspaceID string) {

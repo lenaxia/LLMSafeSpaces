@@ -369,3 +369,43 @@ func TestCheckAgentHealth_PiPodNotReady_DegradedWithoutProviderWording(t *testin
 	}
 	assert.True(t, found, "AgentHealthy condition must be set")
 }
+
+// TestCheckAgentHealth_DropsSessionsAbsentFromNewReport (the accuracy
+// audit's CRD-leg pin, tsk-savvy-sequoia-invokes): the deep-status poll
+// REPLACES Status.Sessions — a session the pod's report no longer
+// carries (the post-restart shape: a dead-turn session whose child
+// never re-attaches is ABSENT from statusz) vanishes from the CRD on
+// the next successful poll. This is what keeps the CRD leg free of the
+// phantom-busy class the API's activeSess ledger had: the projection is
+// lagging (≤ the deep-status cadence) but never STICKY. The empty-report
+// case above pins the wholesale clear; this pins the per-session drop.
+func TestCheckAgentHealth_DropsSessionsAbsentFromNewReport(t *testing.T) {
+	r, ws, server := setupHealthTest(t, agentd.StatuszResponse{
+		Healthy: true, Ready: true, Connected: []string{"opencode"},
+		ProvidersConfigured: 1, AgentVersion: "1.0.0", UptimeSeconds: 3600,
+		Sessions: []agentd.SessionInfo{
+			{ID: "ses_live", Title: "survivor", Status: "busy"},
+		},
+		SessionsActive: 1,
+	})
+	defer server.Close()
+
+	// The pre-restart projection: two sessions, one of which the new
+	// pod's report no longer carries (its turn died with the old pod).
+	ws.Status.Sessions = []v1.AgentSessionStatus{
+		{ID: "ses_live", Title: "survivor", Status: "busy"},
+		{ID: "ses_dead_turn", Title: "phantom", Status: "busy"},
+	}
+	ws.Status.ActiveSessions = 2
+
+	r.enrichAgentStatus(context.Background(), ws, 60*time.Second)
+
+	ids := make([]string, 0, len(ws.Status.Sessions))
+	for _, s := range ws.Status.Sessions {
+		ids = append(ids, s.ID)
+	}
+	assert.Equal(t, []string{"ses_live"}, ids,
+		"a session absent from the pod's statusz must be dropped from Status.Sessions — the CRD projection never goes sticky")
+	assert.Equal(t, int32(1), ws.Status.ActiveSessions,
+		"ActiveSessions follows the report, not the stale projection")
+}
