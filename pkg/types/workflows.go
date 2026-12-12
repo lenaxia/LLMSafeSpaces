@@ -335,6 +335,25 @@ func ValidTriggerFireStatus(s string) bool {
 	return false
 }
 
+// TerminalTriggerFireStatus reports whether s is a TERMINAL trigger-fire
+// status — one a fire row must never leave once it carries it. The only
+// non-terminal status is TriggerFireFired (a fire minted, awaiting its
+// outcome). The store's fire-mirror verbs (UpdateTriggerFireResult /
+// UpdateTriggerFireAction) skip rows already carrying a terminal status —
+// the exactly-once guard behind the workflow-target fire terminal
+// transition (tsk-suave-corridor-loses, REPORT.md §C bug 4): node retries,
+// run re-drives, or a replica race can neither write the terminal
+// transition twice nor clobber the first terminal outcome, and the
+// no-op is silent by design (the first terminal stands).
+func TerminalTriggerFireStatus(s string) bool {
+	switch s {
+	case TriggerFireDelivered, TriggerFireFailed, TriggerFireValidationError,
+		TriggerFireRateLimited, TriggerFireSkipped, TriggerFireAutoDisabled:
+		return true
+	}
+	return false
+}
+
 // ValidRunErrorCode reports whether c is a member of the platform's minting
 // vocabulary for workflow_runs.error_code. The DB CHECK constraint (migration
 // 000016) is a historical superset — timed_out and output_oversize remain

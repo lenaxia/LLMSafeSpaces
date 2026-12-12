@@ -1452,6 +1452,53 @@ func (s *StoreIntegrationSuite) TestWorkflowDeleteNullsTriggerTarget() {
 	assert.Nil(s.T(), got.WorkflowID, "workflow_id is SET NULL — the targetless row the scheduler must fail loudly on")
 }
 
+// tsk-suave-corridor-loses (REPORT.md §C bug 4): the fire's terminal
+// transition is exactly-once at the STORE level — a row that already
+// carries a terminal status refuses further UpdateTriggerFireResult AND
+// UpdateTriggerFireAction writes, so node retries, run re-drives, or a
+// replica race can neither duplicate the transition nor clobber the
+// first terminal outcome (a re-driven run that succeeds must not flip a
+// failed fire to delivered, and must not rewrite its recorded error).
+func (s *StoreIntegrationSuite) TestTriggerFireTerminalSticky() {
+	ctx := context.Background()
+	now := time.Now()
+
+	trigID := uuid.New().String()
+	require.NoError(s.T(), s.store.CreateTrigger(ctx, &TriggerRow{
+		ID: trigID, OwnerType: "user", OwnerID: "u1",
+		Name: "terminal-sticky", Enabled: true, SourceType: "cron",
+		SourceConfig:     json.RawMessage(`{"expr":"0 2 * * *","tz":"UTC"}`),
+		AutoDisableAfter: 10, NextFireAt: &now,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	fireID := uuid.New().String()
+	require.NoError(s.T(), s.store.CreateTriggerFire(ctx, &TriggerFireRow{
+		ID: fireID, TriggerID: trigID, SourceType: "cron",
+		ActionType: "run_workflow", Status: "fired", FiredAt: now,
+	}))
+
+	// The first terminal transition: the run-failure mirror's shape —
+	// the typed error in action_result, failed status, no result.
+	firstErr := json.RawMessage(`{"code":"node_failed","error":"node start failed: script boom"}`)
+	require.NoError(s.T(), s.store.UpdateTriggerFireAction(ctx, fireID, firstErr))
+	require.NoError(s.T(), s.store.UpdateTriggerFireResult(ctx, fireID, nil, "failed"))
+
+	// The re-drive's writes: a DIFFERENT outcome (delivered) and a
+	// rewritten action payload — both must no-op silently.
+	require.NoError(s.T(), s.store.UpdateTriggerFireResult(ctx, fireID,
+		json.RawMessage(`{"ok":true}`), "delivered"))
+	require.NoError(s.T(), s.store.UpdateTriggerFireAction(ctx, fireID,
+		json.RawMessage(`{"code":"workspace_unavailable","error":"late re-drive"}`)))
+
+	fires, err := s.store.ListTriggerFires(ctx, trigID, 10, 0)
+	require.NoError(s.T(), err)
+	require.Len(s.T(), fires, 1)
+	assert.Equal(s.T(), "failed", fires[0].Status, "the first terminal outcome stands")
+	assert.JSONEq(s.T(), string(firstErr), string(fires[0].ActionResult), "the recorded typed error must not be rewritten")
+	assert.Nil(s.T(), fires[0].Result, "the re-drive's delivered result must not land")
+	require.NotNil(s.T(), fires[0].CompletedAt, "the terminal write stamps completed_at")
+}
+
 // #1441/#1446: the result column round-trips — a failure cause written
 // by UpdateTriggerFireResult is selected back non-NULL by ListTriggerFires.
 func (s *StoreIntegrationSuite) TestTriggerFireResultRoundTrip() {

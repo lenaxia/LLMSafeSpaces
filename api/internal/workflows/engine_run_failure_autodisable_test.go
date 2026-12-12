@@ -322,9 +322,10 @@ func (s *stormStore) CreateTriggerFire(_ context.Context, row *wf.TriggerFireRow
 	return nil
 }
 
-func (s *stormStore) UpdateTriggerFireAction(_ context.Context, _ string, _ json.RawMessage) error {
-	return nil
-}
+// UpdateTriggerFireAction is inherited from the embedded mockStore (its
+// capture + terminal-sticky guard): the fire-mirror verbs are one seam
+// now — the storm wiring's run failures land their typed errors on the
+// minted fire rows like production.
 
 func (s *stormStore) nodeRunsCount() int {
 	s.mu.Lock()

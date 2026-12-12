@@ -1312,6 +1312,16 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 			"actionResult",                         // where the typed violations live
 			"schema_mismatch",                      // the actionResult code
 			"locations only, never payload values", // the §3.5 sanitization contract
+			// tsk-suave-corridor-loses — a workflow-target fire tracks its
+			// run to a terminal status (REPORT.md §C bug 4: pre-fix the
+			// fire row stayed "fired" forever, the failure visible only in
+			// workflow_runs).
+			"run_workflow",                   // the workflow-target shape the guidance names
+			"tracks it to a terminal status", // the run-outcome mirror
+			"code + message",                 // the typed run error actionResult carries
+			"`delivered`",                    // a succeeded run's fire status (routine parity)
+			"exactly once",                   // the no-double-write contract
+			"first terminal outcome stands",  // re-drives never clobber
 			// #1812 — the gate outcome is diagnosable here.
 			"`skipped` fire",                 // closed-gate status vocabulary
 			"{gate: {proceed: false, vars}}", // closed-gate payload shape
