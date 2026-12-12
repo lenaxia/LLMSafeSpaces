@@ -232,6 +232,7 @@ func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
 	// Receipt-then-fire: the goroutine waits the grace BEFORE building
 	// any request — the receipt below is already in the caller's hands
 	// when the restart request leaves the pod (the ordering pin).
+	//nolint:contextcheck // the fire must OUTLIVE the tool call's context by design: the request context dies the moment the receipt returns, and the fire leaves ~45s later — threading it would cancel the restart before it fired (the newStateAuthority Background precedent, stated in reverse)
 	go armWorkspaceRefreshFire(saToken, apiURL, workspaceID, reason, grace, deadline)
 
 	return string(encoded), nil

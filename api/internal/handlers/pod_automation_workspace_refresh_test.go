@@ -39,7 +39,6 @@ type fakeWorkspaceRefresher struct {
 	res     *types.RefreshWorkspaceResult
 	err     error
 	calls   int
-	reasons []string
 }
 
 func (f *fakeWorkspaceRefresher) RefreshWorkspaceCompute(_ context.Context, userID, workspaceID string) (*types.RefreshWorkspaceResult, error) {
