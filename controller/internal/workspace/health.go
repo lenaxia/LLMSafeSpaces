@@ -432,6 +432,9 @@ func (r *WorkspaceReconciler) restartAgentPod(ctx context.Context, ws *v1.Worksp
 	// RC-A review r1: the skew gauge series dies with the pod — the
 	// rebuilt pod's first comparable scrape re-arms it.
 	r.clearAgentdSkewGauge(ws)
+	// #2291: the poll-failure gauge dies with the pod too —
+	// its mirror-frozen alert must not outlive the workspace's pod.
+	r.clearStatuszPollGauge(ws)
 	ws.Status.Phase = v1.WorkspacePhaseCreating
 	ws.Status.PodIP = ""
 	ws.Status.Endpoint = ""
@@ -537,10 +540,25 @@ func (r *WorkspaceReconciler) enrichAgentStatus(ctx context.Context, ws *v1.Work
 
 	status, err := r.fetchAgentStatusz(ctx, deepStatusHTTPClient, ws)
 	if err != nil {
-		// Deep-status failure is informational only. Log at debug level.
-		log.FromContext(ctx).V(1).Info("deep-status poll failed (informational only)", "error", err.Error())
+		// #2291: a failed deep-status poll is still informational only
+		// (never a restart), but it is no longer SILENT — the disk mirror
+		// is frozen at its last value and every consumer of it (the
+		// disk-pressure notice injector) is now reading a dead number.
+		// Record the failure so the staleness is diagnosable: the
+		// consecutive-failure counter, the StatuszPollFailed condition
+		// (naming the error and the age of the last good read), and the
+		// poll-failure metrics. DiskUsedBytes/DiskTotalBytes are left
+		// untouched — the mirror keeps its last value; only its
+		// freshness stamp (DiskUsedAt) stops advancing.
+		r.recordStatuszPollFailure(ctx, ws, err)
 		return
 	}
+
+	// The poll itself completed (reachable + authenticated): clear the
+	// consecutive-failure signal. The UNHEALTHY-agent path below still
+	// returns before mirroring, so DiskUsedAt may freeze there — but that
+	// freeze is the fail-safe posture (untrusted data), not auth drift.
+	r.recordStatuszPollSuccess(ws)
 
 	if !status.Healthy {
 		// Agent reports unhealthy via deep-status. Don't populate metadata
@@ -597,6 +615,13 @@ func (r *WorkspaceReconciler) enrichAgentStatus(ctx context.Context, ws *v1.Work
 	if status.Disk != nil {
 		ws.Status.DiskUsedBytes = status.Disk.UsedBytes
 		ws.Status.DiskTotalBytes = status.Disk.TotalBytes
+		// #2291: stamp the freshness of the mirror on EVERY successful
+		// read. The injector's max-age bound keys on this: a reading older
+		// than the bound fails-safe to NO notice. Without the stamp a poll
+		// that stops completing left the CRD's numbers looking live
+		// forever while they were frozen at the last successful value.
+		now := metav1.Now()
+		ws.Status.DiskUsedAt = &now
 		byteSecs := float64(status.Disk.UsedBytes) * elapsedSecs
 		metrics.WorkspaceDiskUsedBytesSecondsTotal.WithLabelValues(ws.Name, userID).Add(byteSecs)
 		metrics.UserDiskBytesSecondsTotal.WithLabelValues(userID).Add(byteSecs)
@@ -664,6 +689,92 @@ func (r *WorkspaceReconciler) enrichAgentStatus(ctx context.Context, ws *v1.Work
 	// regex-parsing the AgentHealthy message.
 	r.setCondition(ws, v1.WorkspaceConditionProviderReady, "True",
 		v1.ReasonProvidersReady, fmt.Sprintf("connected=%v", status.Connected))
+}
+
+// recordStatuszPollFailure (#2291) makes a failed /v1/statusz poll
+// observable. Before this, a poll that stopped completing (the #2291
+// class: the pod restarted at 22:15, the admin-token bearer 401s on
+// every scrape) was a single V(1) debug line while the CRD's disk
+// mirror kept its LAST value forever — a frozen 92% reading that
+// nagged on every user message while the real filesystem sat at 50%.
+// Now: the consecutive-failure counter advances, the
+// StatuszPollFailed condition arms (naming the count, the error, and
+// the age of the last good read), the failure metrics record, and the
+// log moves to Info so the drift is visible without debug logging.
+// The mirror itself is deliberately untouched — DiskUsedBytes keeps
+// its last value and DiskUsedAt stops advancing; the notice injector's
+// max-age bound is what turns that freeze into silence.
+func (r *WorkspaceReconciler) recordStatuszPollFailure(ctx context.Context, ws *v1.Workspace, pollErr error) {
+	userID := ws.Labels["user-id"]
+	ws.Status.StatuszConsecutiveFailures++
+	metrics.WorkspaceStatuszPollFailuresTotal.WithLabelValues(ws.Name, userID).Inc()
+	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues(ws.Name, userID).
+		Set(float64(ws.Status.StatuszConsecutiveFailures))
+
+	msg := fmt.Sprintf("statusz poll failed %d consecutive time(s): %s",
+		ws.Status.StatuszConsecutiveFailures, pollErr.Error())
+	if ws.Status.DiskUsedAt != nil {
+		msg += fmt.Sprintf("; disk mirror frozen since %s (age %s)",
+			ws.Status.DiskUsedAt.UTC().Format(time.RFC3339),
+			time.Since(ws.Status.DiskUsedAt.Time).Round(time.Second))
+	} else {
+		msg += "; disk mirror never populated"
+	}
+	r.setCondition(ws, v1.WorkspaceConditionStatuszPollFailed, "True",
+		v1.ReasonStatuszPollFailed, msg)
+	log.FromContext(ctx).Info("deep-status poll failed (informational only; disk mirror frozen at last value)",
+		"consecutive_failures", ws.Status.StatuszConsecutiveFailures,
+		"error", pollErr.Error())
+}
+
+// recordStatuszPollSuccess resets the poll-failure signal after a
+// completed statusz read. The condition's removal (not a False flip)
+// matches removeCondition's usage elsewhere — an absent condition is
+// the steady state, mirroring DiskPressure/MemoryPressure's
+// auto-clear shape. The counter==0 early return is safe because a
+// release (clearStatuszPollGauge) also removes the condition: if the
+// counter is 0, either no failure run ever armed it, or the release
+// that zeroed the counter retired the condition with it (r3 — the
+// release retires the whole old run, so this path must never be the
+// only remover).
+func (r *WorkspaceReconciler) recordStatuszPollSuccess(ws *v1.Workspace) {
+	if ws.Status.StatuszConsecutiveFailures == 0 {
+		return
+	}
+	ws.Status.StatuszConsecutiveFailures = 0
+	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues(ws.Name, ws.Labels["user-id"]).Set(0)
+	removeCondition(ws, v1.WorkspaceConditionStatuszPollFailed)
+}
+
+// clearStatuszPollGauge releases the #2291 consecutive-failure gauge
+// series: the series dies with the pod, exactly the RC-A r1 convention
+// clearAgentdSkewGauge establishes ("the runbook's 'gauge drops to 0'
+// convergence has to be achievable"). Called on every indefinite
+// no-pod exit — handleTerminating (deleted), handleSuspending /
+// suspendFromPreActive (suspended), restartAgentPod, handleActive's
+// pod-gone / recovery-restart branches, reconcileAgentdDelivery's pod
+// roll, enterRecovery (the single funnel for every failure class's
+// Active exit), and handleFailed's no-pod self-heal branches. Without
+// it a workspace deleted (or suspended) while its polls were failing
+// holds a nonzero "nonzero means the disk mirror is frozen" gauge
+// forever and an alert keyed on it can never converge for that
+// workspace. The release retires the WHOLE old run — gauge, counter,
+// AND condition: the counter resets ("the old failure run is
+// meaningless", so the first post-release poll failure re-arms a
+// fresh series at 1, never stale_count+1 — the parity with
+// restartAgentPod's ConsecutiveHealthFailures reset) and the
+// StatuszPollFailed condition is removed with it, because this
+// release is also a remover: recordStatuszPollSuccess early-returns
+// on a zeroed counter, so leaving the condition armed here would let
+// a stale True "poll failed N consecutive time(s)… frozen since"
+// linger on a workspace that rebuilt healthy (r3 — the
+// non-convergence class this PR exists to fix). The cumulative
+// failure COUNTER metric keeps its history (same policy as every
+// other per-workspace counter); the alert reads the gauge only.
+func (r *WorkspaceReconciler) clearStatuszPollGauge(ws *v1.Workspace) {
+	metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues(ws.Name, ws.Labels["user-id"])
+	ws.Status.StatuszConsecutiveFailures = 0
+	removeCondition(ws, v1.WorkspaceConditionStatuszPollFailed)
 }
 
 // ptrQuantity is a small helper that parses a Kubernetes quantity

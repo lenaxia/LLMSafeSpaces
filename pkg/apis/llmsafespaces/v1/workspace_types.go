@@ -424,6 +424,14 @@ const (
 	WorkspaceConditionProviderReady      WorkspaceConditionType = "ProviderReady"
 	WorkspaceConditionDiskPressure       WorkspaceConditionType = "DiskPressure"
 	WorkspaceConditionMemoryPressure     WorkspaceConditionType = "MemoryPressure"
+	// WorkspaceConditionStatuszPollFailed (#2291) is True while the
+	// controller's /v1/statusz deep-status poll is failing consecutively
+	// (auth drift, transport loss). It is informational — it never
+	// restarts the pod and never flips AgentHealthy — its job is to make
+	// the frozen-disk-mirror class observable: the condition's message
+	// names the consecutive-failure count, the last error, and the age
+	// of the last successful read.
+	WorkspaceConditionStatuszPollFailed WorkspaceConditionType = "StatuszPollFailed"
 	// WorkspaceConditionAgentdVerified reports the integrity state of the
 	// image-volume-delivered workspace-agentd binary (#863). Only set when
 	// agentd overlay delivery is enabled; absent in legacy baked-in mode.
@@ -566,7 +574,10 @@ const (
 	ReasonProvidersReady        = "ProvidersReady"
 	ReasonProvidersNotConnected = "ProvidersNotConnected"
 	ReasonDiskPressure          = "DiskPressure"
-	ReasonMemoryPressure        = "MemoryPressure"
+	// ReasonStatuszPollFailed (#2291) is the StatuszPollFailed
+	// condition's reason while consecutive polls fail.
+	ReasonStatuszPollFailed = "StatuszPollFailed"
+	ReasonMemoryPressure    = "MemoryPressure"
 	// #863 agentd overlay delivery: entrypoint sha256 verification outcomes.
 	ReasonAgentdVerificationFailed = "AgentdVerificationFailed"
 	ReasonAgentdOverlayMissing     = "AgentdOverlayMissing"
@@ -795,11 +806,34 @@ type WorkspaceStatus struct {
 	LastActivityAt *metav1.Time `json:"lastActivityAt,omitempty"`
 
 	// Agent-reported fields (populated from agentd /v1/statusz scrape) — controller-owned:
-	Sessions         []AgentSessionStatus `json:"sessions,omitempty"`
-	DiskUsedBytes    int64                `json:"diskUsedBytes,omitempty"`
-	DiskTotalBytes   int64                `json:"diskTotalBytes,omitempty"`
-	MemoryUsedBytes  int64                `json:"memoryUsedBytes,omitempty"`
-	MemoryTotalBytes int64                `json:"memoryTotalBytes,omitempty"`
+	Sessions      []AgentSessionStatus `json:"sessions,omitempty"`
+	DiskUsedBytes int64                `json:"diskUsedBytes,omitempty"`
+	// DiskTotalBytes is the PVC capacity as reported by the agent on the
+	// successful poll that produced DiskUsedBytes (stamped explicitly so
+	// the pair is self-describing on the wire).
+	DiskTotalBytes int64 `json:"diskTotalBytes,omitempty"`
+	// DiskUsedAt (#2291) is the freshness stamp of the disk mirror: the
+	// time of the LAST SUCCESSFUL /v1/statusz read that produced
+	// DiskUsedBytes/DiskTotalBytes. The controller stamps it on every
+	// successful read and — critically — leaves it alone when the poll
+	// fails, so a poll that stops completing (the #2291 class: a pod
+	// restart whose admin-token drift 401s every scrape) shows up as a
+	// mirror whose stamp stops advancing while DiskUsedBytes stays
+	// frozen. Consumers of the mirror (the disk-pressure notice
+	// injector) bound the reading by age: an older-than-max-age reading
+	// fails-safe to NO notice, the same posture as a not-yet-scraped
+	// workspace. A stale mirror must never nag.
+	DiskUsedAt *metav1.Time `json:"diskUsedAt,omitempty"`
+	// StatuszConsecutiveFailures (#2291) counts consecutive failed
+	// /v1/statusz polls (transport errors and all-bearer-rejected 401s).
+	// Reset to 0 on the next successful poll. Paired with the
+	// StatuszPollFailed condition and the workspace_statusz poll-failure
+	// metrics it makes auth drift diagnosable instead of silent: the
+	// disk mirror freezing was previously indistinguishable from a quiet
+	// workspace.
+	StatuszConsecutiveFailures int32 `json:"statuszConsecutiveFailures,omitempty"`
+	MemoryUsedBytes            int64 `json:"memoryUsedBytes,omitempty"`
+	MemoryTotalBytes           int64 `json:"memoryTotalBytes,omitempty"`
 	// CpuUsageMicros is cumulative CPU microseconds from cgroup v2 cpu.stat.
 	// Stored so enrichAgentStatus can compute delta on the next poll.
 	CpuUsageMicros       int64 `json:"cpuUsageMicros,omitempty"`

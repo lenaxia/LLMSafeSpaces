@@ -32,6 +32,11 @@ func (r *WorkspaceReconciler) handleFailed(ctx context.Context, workspace *v1.Wo
 		// RC-A review r1: no pod alive → the skew series dies with it
 		// (the rebuilt pod's first comparable scrape re-arms it).
 		r.clearAgentdSkewGauge(workspace)
+		// #2291: no pod alive → the poll-failure gauge dies with it too —
+		// a workspace parked in Pending (e.g. harness-unbound, waiting
+		// indefinitely) must not hold the frozen-mirror alert through
+		// that window.
+		r.clearStatuszPollGauge(workspace)
 		workspace.Status.Phase = v1.WorkspacePhasePending
 		workspace.Status.Message = ""
 		workspace.Status.FailureReason = v1.FailureReasonNone
@@ -71,6 +76,8 @@ func (r *WorkspaceReconciler) handleFailed(ctx context.Context, workspace *v1.Wo
 		r.cleanupFailedWorkspaceSecrets(ctx, workspace)
 		// RC-A review r1: no pod alive → the skew series dies with it.
 		r.clearAgentdSkewGauge(workspace)
+		// #2291: no pod alive → the poll-failure gauge dies with it too.
+		r.clearStatuszPollGauge(workspace)
 		workspace.Status.Phase = v1.WorkspacePhaseCreating
 		workspace.Status.PodIP = ""
 		workspace.Status.Endpoint = ""

@@ -100,6 +100,9 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 		// RC-A r2: the scraped pod is gone — its skew verdict goes with
 		// it (the recreated pod's first comparable scrape re-arms it).
 		r.clearAgentdSkewGauge(workspace)
+		// #2291: the poll-failure gauge dies with the pod too —
+		// its mirror-frozen alert must not outlive the workspace's pod.
+		r.clearStatuszPollGauge(workspace)
 		workspace.Status.Phase = v1.WorkspacePhaseCreating
 		workspace.Status.PodIP = ""
 		workspace.Status.Endpoint = ""
@@ -132,6 +135,9 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 			// RC-A r2: dies with the pod (re-armed by the replacement's
 			// first comparable scrape).
 			r.clearAgentdSkewGauge(workspace)
+			// #2291: the poll-failure gauge dies with the pod too —
+			// its mirror-frozen alert must not outlive the workspace's pod.
+			r.clearStatuszPollGauge(workspace)
 			workspace.Status.Phase = v1.WorkspacePhaseCreating
 			workspace.Status.PodIP = ""
 			workspace.Status.Endpoint = ""
@@ -219,6 +225,9 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 		// RC-A r2: dies with the pod (re-armed by the replacement's
 		// first comparable scrape).
 		r.clearAgentdSkewGauge(workspace)
+		// #2291: the poll-failure gauge dies with the pod too —
+		// its mirror-frozen alert must not outlive the workspace's pod.
+		r.clearStatuszPollGauge(workspace)
 		workspace.Status.Phase = v1.WorkspacePhaseCreating
 		workspace.Status.PodIP = ""
 		workspace.Status.Endpoint = ""

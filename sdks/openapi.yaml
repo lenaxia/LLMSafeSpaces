@@ -10714,6 +10714,16 @@ components:
         diskTotalBytes:
           type: integer
           format: int64
+        diskUsedAt:
+          type: string
+          format: date-time
+          description: >
+            #2291: the freshness stamp of the disk pair above — the time
+            of the controller's last successful /v1/statusz read. The
+            controller only mirrors on successful polls, so a stamp that
+            stops advancing while the numbers sit still means the poll is
+            failing (auth drift) and the mirror is frozen; clients render
+            "stale" instead of a confidently-wrong percentage.
     FsAuditRequest:
       type: object
       description: |
