@@ -490,13 +490,18 @@ func TestPodAutomation_TriggerUpdateWorkflowTargetGating(t *testing.T) {
 		`{"workflowId":"wf-nope"}`)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 
-	// Retarget to THIS workspace's workflow: allowed, stored.
+	// Retarget to THIS workspace's workflow: allowed, stored. The
+	// tsk-thematic-verdict-wiggles round-1 boundary: a payload-bearing
+	// routine migrates to a workflow target by CLEARING the payload in
+	// the same patch (a retarget that keeps the prompt 400s — pinned in
+	// triggers_workflow_target_payload_test.go).
 	w = doAutomation(t, r, "PUT", "/internal/v1/automation/triggers/"+id+"?workspaceID=ws-1", "tok",
-		`{"workflowId":"wf-ok"}`)
+		`{"workflowId":"wf-ok","prompt":""}`)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	row := trigStore.triggers[id]
 	require.NotNil(t, row.WorkflowID)
 	assert.Equal(t, "wf-ok", *row.WorkflowID)
+	assert.Equal(t, "", row.Prompt, "the migration clears the routine payload")
 
 	// Clearing the DAG target lands the routine HERE.
 	w = doAutomation(t, r, "PUT", "/internal/v1/automation/triggers/"+id+"?workspaceID=ws-1", "tok",

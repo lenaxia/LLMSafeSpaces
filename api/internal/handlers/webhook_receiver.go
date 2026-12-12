@@ -272,7 +272,19 @@ func (h *WebhookReceiverHandler) HandleWebhook(c *gin.Context) {
 		workflowID := *trigger.WorkflowID
 		wfRow, err := h.store.GetWorkflow(c.Request.Context(), trigger.OwnerType, trigger.OwnerID, workflowID)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "target workflow not found"})
+			// A genuine missing/deleted workflow is a permanent
+			// sender-side condition (tsk-thematic-verdict-wiggles): a
+			// descriptive 410 naming the target + the failed fire row the
+			// audit needs — never the bare 500 that left trigger_fires
+			// blind to the breakage. A NON-NotFound error is the
+			// platform's problem, not the fire's (#1473 discipline): 500,
+			// no audit row, no accounting — the same split the scheduler's
+			// fireWorkflowTarget applies to this lookup.
+			if errors.Is(err, wf.ErrNotFound) {
+				h.rejectOrphanedWorkflowDelivery(c, trigger, workflowID, envelopeJSON, now)
+				return
+			}
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resolve target workflow"})
 			return
 		}
 
@@ -360,7 +372,28 @@ func (h *WebhookReceiverHandler) HandleWebhook(c *gin.Context) {
 	// asynchronously via the scheduler's routine path. For webhook triggers,
 	// we create the fire row and return immediately — the scheduler processes it.
 	if trigger.WorkspaceID == nil || *trigger.WorkspaceID == "" {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "routine trigger missing workspaceId"})
+		// The targetless split (tsk-thematic-verdict-wiggles): a row with
+		// NO routine payload was never a routine trigger — it is a
+		// workflow-mode trigger whose workflow was deleted. The FK
+		// (triggers.workflow_id, migration 000020) is ON DELETE SET NULL,
+		// so by delivery time workflow_id is already NULL and the loud
+		// missing-workflow branch above is unreachable for this class:
+		// the delete silently routed the delivery here, where the
+		// pre-fix code answered with this branch's routine 500 — the
+		// exact misclassification the 2026-12-12 live exercise caught —
+		// and minted no fire row. The create/update boundary now refuses
+		// prompt/agent/scriptPath on workflow targets (round 1), so a
+		// payload-LESS targetless row is soundly the orphaned-workflow
+		// class. A row that still CARRIES a payload is the ambiguous
+		// class — a genuine routine trigger whose workspace went missing,
+		// or a LEGACY pre-gate orphan whose dead prompt survives — and the
+		// row itself cannot tell them apart; it takes the union exit
+		// below (the engine's own #1440 discipline for this exact row).
+		if !triggerCarriesRoutinePayload(trigger) {
+			h.rejectOrphanedWorkflowDelivery(c, trigger, "", envelopeJSON, now)
+			return
+		}
+		h.rejectTargetlessTriggerDelivery(c, trigger, envelopeJSON, now)
 		return
 	}
 
@@ -379,6 +412,98 @@ func (h *WebhookReceiverHandler) HandleWebhook(c *gin.Context) {
 }
 
 // --- helpers ---
+
+// rejectOrphanedWorkflowDelivery answers a delivery whose trigger lost
+// its workflow target (tsk-thematic-verdict-wiggles), minting the failed
+// fire row the audit trail needs. Two shapes share this exit:
+//
+//   - the FK-nulled orphan (workflowID == ""): the workflow was deleted
+//     and ON DELETE SET NULL cleared the reference — the id is
+//     unrecoverable at delivery time (the run cascade already removed the
+//     history), so the row and message name the missing target class;
+//   - a dangling reference (workflowID != ""): the store cannot resolve
+//     an id the trigger still carries (store lag/residue) — the exact
+//     target is named.
+//
+// The answer is 410 Gone: the workflow existed and was deliberately
+// deleted, a permanent condition the sender cannot fix by retrying (404
+// would read never-existed and collide with the receiver's own
+// hook-not-found). The trigger stays ARMED — the recorded decision: the
+// deletion is a platform-state problem, not the trigger's health (the
+// platform-problem-not-the-fire discipline, #1473), the failures stay
+// visible in trigger_fires, and the 410 already tells the sender to stop,
+// so the auto-disable circuit is never fed by this class. The fire row's
+// action_type mirrors the trigger's shape at fire time (scheduler parity:
+// "routine" for the targetless row — the #1440 cron guard's shape —
+// "run_workflow" while the reference survives).
+func (h *WebhookReceiverHandler) rejectOrphanedWorkflowDelivery(c *gin.Context, trigger *wf.TriggerRow, workflowID string, envelopeJSON json.RawMessage, now time.Time) {
+	payload := map[string]string{
+		"reason": "target_workflow_missing",
+		"hint":   "the workflow this trigger targeted was deleted; delete or retarget the trigger",
+	}
+	msg := "target workflow no longer exists; delete or retarget the trigger"
+	actionType := "routine"
+	if workflowID != "" {
+		payload["workflowId"] = workflowID
+		payload["hint"] = "the workflow this trigger references no longer resolves; delete or retarget the trigger"
+		msg = "target workflow " + workflowID + " no longer exists; delete or retarget the trigger"
+		actionType = "run_workflow"
+	}
+	result, _ := json.Marshal(payload)
+	completed := now
+	_ = h.store.CreateTriggerFire(c.Request.Context(), &wf.TriggerFireRow{
+		ID: uuid.New().String(), TriggerID: trigger.ID, SourceType: "webhook",
+		InputEnvelope: envelopeJSON, ActionType: actionType,
+		ActionResult: result, Status: "failed", FiredAt: now, CompletedAt: &completed,
+	})
+	c.JSON(http.StatusGone, gin.H{"error": msg})
+}
+
+// triggerCarriesRoutinePayload reports whether a targetless trigger row
+// still carries routine-target fields. The create/update boundary refuses
+// prompt/agent/scriptPath on workflow targets (round 1 of
+// tsk-thematic-verdict-wiggles), so a row with NEITHER target and NO
+// routine payload is soundly a workflow-mode trigger whose workflow was
+// deleted — the FK cleared workflow_id while workspace_id was never set
+// (create refuses workflowId+workspaceId together). A row that still
+// carries a payload is the AMBIGUOUS targetless class: either a genuine
+// routine trigger whose workspace went missing, or a LEGACY pre-gate
+// workflow-mode trigger whose (never-executed) payload survives — the
+// row cannot tell them apart, and the caller takes the union exit.
+func triggerCarriesRoutinePayload(trigger *wf.TriggerRow) bool {
+	return trigger.Prompt != "" || trigger.Agent != "" ||
+		trigger.ScriptPath != "" || trigger.ScriptHandler != ""
+}
+
+// rejectTargetlessTriggerDelivery answers a delivery to a PAYLOAD-BEARING
+// targetless trigger — the ambiguous class the row cannot self-classify:
+// a genuine routine trigger whose workspace was deleted (its workspace_id
+// FK is ON DELETE SET NULL too), or a legacy pre-gate workflow-mode
+// trigger whose dead prompt survived the workflow deletion (round-1
+// review finding orphan-dead-payload-misclassified). It mirrors the
+// engine's own discipline for this exact row (#1440 / #1473 gap 1 —
+// fireRoutineTarget and the drain twin mint the same reason and hint for
+// targetless triggers): a failed fire row carrying the engine's typed
+// reason and two-possibility hint, and 410 Gone — a target that no longer
+// exists is a permanent sender-side condition no retry can fix. The
+// trigger stays ARMED (the recorded decision, same rationale as the
+// orphaned-workflow class: the deleted target is platform state, the 410
+// already tells senders to stop, the failures stay visible in
+// trigger_fires — no failure accounting feeds the auto-disable circuit
+// on the webhook path).
+func (h *WebhookReceiverHandler) rejectTargetlessTriggerDelivery(c *gin.Context, trigger *wf.TriggerRow, envelopeJSON json.RawMessage, now time.Time) {
+	result, _ := json.Marshal(map[string]string{
+		"reason": "trigger_has_no_target",
+		"hint":   "workflow deleted (FK set null) or routine missing workspace_id",
+	})
+	completed := now
+	_ = h.store.CreateTriggerFire(c.Request.Context(), &wf.TriggerFireRow{
+		ID: uuid.New().String(), TriggerID: trigger.ID, SourceType: "webhook",
+		InputEnvelope: envelopeJSON, ActionType: "routine",
+		ActionResult: result, Status: "failed", FiredAt: now, CompletedAt: &completed,
+	})
+	c.JSON(http.StatusGone, gin.H{"error": "trigger has no target — the workflow it referenced was deleted or its workspace is gone; delete or retarget the trigger"})
+}
 
 func verifyHMAC(body, secret []byte, signatureHeader string) bool {
 	const prefix = "sha256="
