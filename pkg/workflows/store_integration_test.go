@@ -11,6 +11,7 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -994,6 +995,111 @@ func (s *StoreIntegrationSuite) TestCreateWorkflowRunWithFire() {
 	require.NoError(s.T(), err)
 	assert.Len(s.T(), fires, 1, "rejected fire should NOT have written an orphan row")
 	assert.Equal(s.T(), fireID, fires[0].ID)
+}
+
+// TestCreateWorkflowRun_ConcurrentRunErrorAttach pins ledger item 5's
+// store-side enrichment (the 2026-12-12 error-message sweep) against the
+// real single-in-flight index: the manual-run insert path attaches the
+// in-flight run's id to the concurrent-run error (the 409's runId), and
+// InFlightRunID resolves exactly the queued/running shape. Without this
+// pin the SQL is a string literal — a drift would compile clean and
+// silently degrade every concurrent-run 409 to the bare
+// {"error":"already_running"} shape.
+func (s *StoreIntegrationSuite) TestCreateWorkflowRun_ConcurrentRunErrorAttach() {
+	ctx := context.Background()
+	wfID := uuid.New().String()
+	wsID := s.newWorkspaceID()
+	now := time.Now()
+	require.NoError(s.T(), s.store.CreateWorkflow(ctx, &WorkflowRow{
+		ID: wfID, OwnerType: "user", OwnerID: "u1",
+		Name: "wf-ledger5", Slug: "wf-ledger5", SpecYAML: "x", SpecJSON: json.RawMessage(`{}`),
+		Status: "active", TargetWorkspaceID: &wsID, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	// No runs at all: the lookup answers empty and a create succeeds.
+	id, err := s.store.InFlightRunID(ctx, wfID)
+	require.NoError(s.T(), err)
+	assert.Empty(s.T(), id, "no runs → no in-flight run")
+
+	run1 := &WorkflowRunRow{
+		ID: uuid.New().String(), WorkflowID: wfID, WorkspaceID: wsID,
+		SpecSnapshot: json.RawMessage(`{}`), Status: "queued",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(s.T(), s.store.CreateWorkflowRun(ctx, run1))
+
+	// In-flight resolution: the queued run is the active run.
+	id, err = s.store.InFlightRunID(ctx, wfID)
+	require.NoError(s.T(), err)
+	assert.Equal(s.T(), run1.ID, id, "the queued run is the in-flight run")
+
+	// A second manual run hits the single-in-flight index: the typed
+	// error carries the ACTIVE run's id, and errors.Is keeps the bare
+	// sentinel contract (the 409's error code).
+	run2 := &WorkflowRunRow{
+		ID: uuid.New().String(), WorkflowID: wfID, WorkspaceID: wsID,
+		SpecSnapshot: json.RawMessage(`{}`), Status: "queued",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	err = s.store.CreateWorkflowRun(ctx, run2)
+	require.Error(s.T(), err)
+	assert.ErrorIs(s.T(), err, ErrConcurrentRun, "the compatibility contract predates the enrichment")
+	var cre *ConcurrentRunError
+	require.True(s.T(), errors.As(err, &cre), "the unique violation must attach the typed error (ledger item 5)")
+	assert.Equal(s.T(), run1.ID, cre.ActiveRunID, "the 409 must name the in-flight run, not the rejected one")
+
+	// Terminal rows are not in-flight: the lookup answers empty and a
+	// fresh create goes through (the run that blocked is gone).
+	require.NoError(s.T(), s.store.UpdateWorkflowRunStatus(ctx, run1.ID, "succeeded", nil, nil, nil))
+	id, err = s.store.InFlightRunID(ctx, wfID)
+	require.NoError(s.T(), err)
+	assert.Empty(s.T(), id, "a succeeded run is not in-flight")
+	require.NoError(s.T(), s.store.CreateWorkflowRun(ctx, run2))
+}
+
+// TestInFlightRunID_StatusSet is the status-vocabulary table for the
+// in-flight lookup: queued and running resolve; every terminal status
+// does not. Each arm seeds its row on a FRESH workflow — the
+// single-in-flight index would reject a second queued/running row on
+// the same workflow (which is exactly the constraint under test).
+func (s *StoreIntegrationSuite) TestInFlightRunID_StatusSet() {
+	ctx := context.Background()
+	now := time.Now()
+	wsID := s.newWorkspaceID()
+	for _, tc := range []struct {
+		status   string
+		inflight bool
+	}{
+		{status: "queued", inflight: true},
+		{status: "running", inflight: true},
+		{status: "succeeded"},
+		{status: "failed"},
+		{status: "canceled"},
+	} {
+		wfID := uuid.New().String()
+		require.NoError(s.T(), s.store.CreateWorkflow(ctx, &WorkflowRow{
+			ID: wfID, OwnerType: "user", OwnerID: "u1",
+			Name: "wf-l5-" + tc.status, Slug: "wf-l5-" + tc.status,
+			SpecYAML: "x", SpecJSON: json.RawMessage(`{}`),
+			Status: "active", CreatedAt: now, UpdatedAt: now,
+		}))
+		runID := uuid.New().String()
+		// Seed via SQL: the store's CreateWorkflowRun only inserts queued
+		// rows (and the single-in-flight index blocks a second one), so
+		// each arm seeds its row directly with the status under test.
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO workflow_runs (id, workflow_id, workspace_id, spec_snapshot, status, created_at, updated_at)
+			VALUES ($1, $2, $3, '{}'::jsonb, $4, $5, $6)`, runID, wfID, wsID, tc.status, now, now)
+		s.Require().NoError(err)
+
+		got, err := s.store.InFlightRunID(ctx, wfID)
+		s.Require().NoError(err)
+		if tc.inflight {
+			s.Assert().Equal(runID, got, "a %s run is the in-flight run", tc.status)
+		} else {
+			s.Assert().Empty(got, "a %s run must not resolve as in-flight", tc.status)
+		}
+	}
 }
 
 func (s *StoreIntegrationSuite) TestGetLastRoutineResult() {
