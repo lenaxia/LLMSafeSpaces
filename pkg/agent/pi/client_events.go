@@ -150,10 +150,21 @@ type streamTranslator struct {
 	kinds map[int]string
 	// toolParts maps toolCallId → the part id minted at toolcall_start.
 	toolParts map[string]string
+	// toolInputs maps toolCallId → the call's arguments as last seen
+	// (the toolcall block's end, or any execution event that carried
+	// them). pi's tool_execution_end does NOT repeat the args (the
+	// event contract: callId/toolName/result/isError/durationMs —
+	// extensions.md's tool_execution_* table) — but the part.end
+	// snapshots it mints are FULL part replacements in the live render:
+	// without this memo, the execution-end snapshot wipes the input the
+	// toolcall stream had established, and the frontend's live tool pane
+	// shows the output with NO command (the #2287 report: bash calls
+	// rendering output-only mid-turn).
+	toolInputs map[string]json.RawMessage
 }
 
 func newStreamTranslator() *streamTranslator {
-	return &streamTranslator{kinds: map[int]string{}, toolParts: map[string]string{}}
+	return &streamTranslator{kinds: map[int]string{}, toolParts: map[string]string{}, toolInputs: map[string]json.RawMessage{}}
 }
 
 func (tr *streamTranslator) beginMessage() string {
@@ -251,6 +262,19 @@ func (tr *streamTranslator) assistantUpdate(ev piEvent, sessionID string, now ti
 			name = orDefault(ame.ToolCall.Name, name)
 			callID = ame.ToolCall.ID
 		}
+		// Memoize the call's arguments: the execution-lifecycle events
+		// that follow mint full-replacement part snapshots, and pi's
+		// tool_execution_end does not repeat the args — the memo keeps
+		// the command visible through the execution end (#2287).
+		if callID != "" && len(input) > 0 {
+			tr.toolInputs[callID] = input
+		}
+		// The arguments are authoritative at call end — memo them for
+		// the execution events that follow (they mint full replacement
+		// snapshots; pi's execution_end carries no args).
+		if callID != "" {
+			tr.toolInputs[callID] = input
+		}
 		return []session.Event{base(session.EventPartEnd, func(e *session.Event) {
 			e.Part = &session.Part{Type: session.PartTool, ID: e.PartID, Tool: &session.ToolPart{
 				CallID: callID, Name: name, Input: input,
@@ -286,7 +310,19 @@ func (tr *streamTranslator) toolExecution(ev piEvent, sessionID string, now time
 		pid = "call-" + ev.ToolCallID
 		tr.toolParts[ev.ToolCallID] = pid
 	}
-	tool := &session.ToolPart{CallID: ev.ToolCallID, Name: ev.ToolName, Input: ev.Args}
+	// The input: the event's own args when present (pi's execution_start
+	// and update carry them), otherwise the memoized arguments from the
+	// toolcall stream. pi's tool_execution_end does NOT repeat the args
+	// — without the fallback its full-replacement snapshot would wipe
+	// the command from the live tool pane (#2287: bash calls rendering
+	// output-only).
+	input := ev.Args
+	if len(input) == 0 {
+		input = tr.toolInputs[ev.ToolCallID]
+	} else if ev.ToolCallID != "" {
+		tr.toolInputs[ev.ToolCallID] = input
+	}
+	tool := &session.ToolPart{CallID: ev.ToolCallID, Name: ev.ToolName, Input: input}
 	mk := func() session.Event {
 		return session.Event{Type: session.EventPartEnd, Timestamp: now, SessionID: sessionID,
 			MessageID: tr.currentMsgID, PartID: pid,
