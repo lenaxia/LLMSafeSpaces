@@ -24,6 +24,8 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -154,6 +156,45 @@ func TestTriggerCreate_NameCollision_CaseVariantSucceeds(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, "a trigger with this name or slug already exists", resp["error"])
 }
+
+// TestIsTriggerNameCollision unit-tests the classification with
+// synthetic constraint-violation errors: the verdict must come from
+// the store error's SQLSTATE (23505 unique violation), reachable
+// through wraps and the legacy driver shape — never from a pre-check
+// read (none exists).
+func TestIsTriggerNameCollision(t *testing.T) {
+	pg := func(code string) error {
+		return &pgconn.PgError{Code: code, Message: "synthetic pg error"}
+	}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"unique violation 23505", pg("23505"), true},
+		{"unique violation wrapped by a store seam", fmt.Errorf("insert trigger: %w", pg("23505")), true},
+		{"legacy driver shape exposing SQLState", &fakeSQLStateError{code: "23505"}, true},
+		{"foreign-key violation 23503", pg("23503"), false},
+		{"check violation 23514", pg("23514"), false},
+		{"syntax error 42601", pg("42601"), false},
+		{"generic error", errors.New("something"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isTriggerNameCollision(tt.err))
+		})
+	}
+}
+
+// fakeSQLStateError models the non-*pgconn.PgError shape the classifier
+// also accepts (any error exposing SQLState() — the same legacy-driver
+// tolerance the imagefactory's isUniqueViolation documents).
+type fakeSQLStateError struct{ code string }
+
+func (e *fakeSQLStateError) SQLState() string { return e.code }
+
+func (e *fakeSQLStateError) Error() string { return "synthetic legacy-driver error " + e.code }
 
 // TestWorkflowCreate_DuplicateName409_Unchanged pins the workflow-side
 // 409 (previously unpinned) so the trigger side adopting the same
