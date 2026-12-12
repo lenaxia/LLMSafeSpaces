@@ -432,6 +432,9 @@ func (r *WorkspaceReconciler) restartAgentPod(ctx context.Context, ws *v1.Worksp
 	// RC-A review r1: the skew gauge series dies with the pod — the
 	// rebuilt pod's first comparable scrape re-arms it.
 	r.clearAgentdSkewGauge(ws)
+	// #2291: the poll-failure gauge dies with the pod too —
+	// its mirror-frozen alert must not outlive the workspace's pod.
+	r.clearStatuszPollGauge(ws)
 	ws.Status.Phase = v1.WorkspacePhaseCreating
 	ws.Status.PodIP = ""
 	ws.Status.Endpoint = ""
@@ -736,6 +739,22 @@ func (r *WorkspaceReconciler) recordStatuszPollSuccess(ws *v1.Workspace) {
 	ws.Status.StatuszConsecutiveFailures = 0
 	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues(ws.Name, ws.Labels["user-id"]).Set(0)
 	removeCondition(ws, v1.WorkspaceConditionStatuszPollFailed)
+}
+
+// clearStatuszPollGauge releases the #2291 consecutive-failure gauge
+// series: the series dies with the pod, exactly the RC-A r1 convention
+// clearAgentdSkewGauge establishes ("the runbook's 'gauge drops to 0'
+// convergence has to be achievable"). Called on every indefinite
+// no-pod exit — handleTerminating (deleted), handleSuspending
+// (suspended), restartAgentPod, and handleFailed's self-heal branches.
+// Without it a workspace deleted (or suspended) while its polls were
+// failing holds a nonzero "nonzero means the disk mirror is frozen"
+// gauge forever and an alert keyed on it can never converge for that
+// workspace. The failure-count COUNTER is deliberately not deleted
+// (cumulative history, same policy as every other per-workspace
+// counter); the alert reads the gauge only.
+func (r *WorkspaceReconciler) clearStatuszPollGauge(ws *v1.Workspace) {
+	metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues(ws.Name, ws.Labels["user-id"])
 }
 
 // ptrQuantity is a small helper that parses a Kubernetes quantity

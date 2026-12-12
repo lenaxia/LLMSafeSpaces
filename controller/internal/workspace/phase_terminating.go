@@ -33,6 +33,10 @@ func (r *WorkspaceReconciler) handleTerminating(ctx context.Context, workspace *
 	// LLMSafeSpacesAgentdVersionSkew alert open forever (the runbook's
 	// "gauge drops to 0" convergence has to be achievable).
 	r.clearAgentdSkewGauge(workspace)
+	// #2291: same rule for the statusz poll-failure gauge — a workspace
+	// deleted while its polls were failing must not hold the
+	// frozen-disk-mirror alert open forever.
+	r.clearStatuszPollGauge(workspace)
 
 	// Delete PVC — best-effort (#772). The PVC carries a controller owner
 	// reference to the Workspace (SetControllerReference in handlePending),

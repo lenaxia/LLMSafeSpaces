@@ -295,3 +295,62 @@ func conditionOfType2291(ws *v1.Workspace, condType v1.WorkspaceConditionType) *
 func isNotice(text string) bool {
 	return strings.HasPrefix(text, "System notice:")
 }
+
+// --- review r1: the alerting gauge must be releasable ---
+//
+// The consecutive-failure gauge is "nonzero means the disk mirror is
+// frozen" — an alert reads it. A workspace deleted (or suspended)
+// while its polls were failing must not hold that alert open forever:
+// the series dies with the pod, the same RC-A r1 convergence rule
+// clearAgentdSkewGauge established.
+
+func TestHandleTerminating_ClearsStatuszConsecutiveFailuresGauge(t *testing.T) {
+	ws := wsForTerminate("ws-2291-term")
+	pwSecret := makePasswordSecret("ws-2291-term", "default")
+	r := reconcilerFor(t, ws, pwSecret)
+
+	// The workspace died while its polls were failing: the frozen-mirror
+	// alert is armed.
+	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues("ws-2291-term", "").Set(3)
+
+	_, err := r.Reconcile(context.Background(), reqFor("ws-2291-term", "default"))
+	require.NoError(t, err)
+
+	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-term", ""),
+		"termination must have DELETED the series — an alert keyed on the frozen-mirror gauge can never converge for a deleted workspace otherwise (the RC-A r1 convergence rule)")
+}
+
+func TestHandleSuspending_ClearsStatuszConsecutiveFailuresGauge(t *testing.T) {
+	// A suspended workspace has no pod to poll: the failure signal is
+	// meaningless while suspended and must not hold the alert.
+	ws := makeWorkspace("ws-2291-susp", "default", v1.WorkspacePhaseSuspending)
+	ws.Finalizers = []string{WorkspaceFinalizer}
+	ws.Status.PVCName = "workspace-ws-2291-susp"
+	pwSecret := makePasswordSecret("ws-2291-susp", "default")
+	r := reconcilerFor(t, ws, pwSecret)
+
+	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues("ws-2291-susp", "").Set(2)
+
+	_, err := r.Reconcile(context.Background(), reqFor("ws-2291-susp", "default"))
+	require.NoError(t, err)
+
+	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-susp", ""),
+		"suspension must have DELETED the series — the rebuilt pod's first successful poll re-arms it")
+}
+
+func TestRestartAgentPod_ClearsStatuszConsecutiveFailuresGauge(t *testing.T) {
+	// A restarted pod gets a fresh statusz bearer path — the old failure
+	// run is meaningless and must not keep the frozen-mirror alert armed
+	// while the rebuilt pod's first successful poll re-arms it.
+	ws := makeWorkspace("ws-2291-restart", "default", v1.WorkspacePhaseActive)
+	ws.Status.PodName = podName("ws-2291-restart", string(ws.UID))
+	ws.Status.PodIP = "10.0.0.5"
+	r := reconcilerFor(t, ws)
+
+	metrics.WorkspaceStatuszConsecutiveFailures.WithLabelValues("ws-2291-restart", "").Set(2)
+
+	r.restartAgentPod(context.Background(), ws)
+
+	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-restart", ""),
+		"the pod restart must have DELETED the series — the rebuilt pod's first successful poll re-arms it")
+}

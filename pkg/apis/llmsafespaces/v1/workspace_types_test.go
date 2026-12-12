@@ -6,6 +6,9 @@ package v1
 import (
 	"encoding/json"
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -133,6 +136,33 @@ func TestResourceRequirements_InWorkspaceSpec(t *testing.T) {
 	}
 	assert.Equal(t, "2000m", spec.Resources.CPU)
 	assert.Equal(t, "4Gi", spec.Resources.Memory)
+}
+
+func TestWorkspaceStatus_DeepCopyInto_OwnsDiskUsedAt(t *testing.T) {
+	// #2291 (review r1): DiskUsedAt is a *metav1.Time, so the generated
+	// DeepCopyInto must emit a pointer guard — a shallow *out = *in
+	// share would alias the timestamp across every informer-cache Get /
+	// fake-client copy, and a future through-pointer mutation (the
+	// freshness tests themselves do *ws.Status.DiskUsedAt = ...) would
+	// corrupt the cache. Pin: the copy owns its stamp.
+	ws := &Workspace{
+		Status: WorkspaceStatus{
+			Phase:          WorkspacePhaseActive,
+			DiskUsedBytes:  92,
+			DiskTotalBytes: 100,
+			DiskUsedAt:     &metav1.Time{Time: time.Now()},
+		},
+	}
+
+	copy := ws.DeepCopy()
+	require.NotNil(t, copy.Status.DiskUsedAt)
+	assert.True(t, ws.Status.DiskUsedAt.Equal(copy.Status.DiskUsedAt),
+		"the copy carries the same stamp value")
+
+	// Mutate the copy THROUGH the pointer: the original must not move.
+	*copy.Status.DiskUsedAt = metav1.Time{Time: time.Now().Add(-25 * time.Minute)}
+	assert.True(t, ws.Status.DiskUsedAt.Time.After(copy.Status.DiskUsedAt.Time),
+		"DeepCopy must give the copy its own DiskUsedAt value — a shared pointer aliases the informer cache")
 }
 
 func TestWorkspaceDeepCopy_NewFields(t *testing.T) {
