@@ -35,6 +35,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -98,30 +99,24 @@ var refreshState struct {
 	pending *pendingRefresh
 }
 
-// refreshWorkspaceGrace resolves the grace window. A negative or
-// unparsable override falls back to the default (a bad knob must never
-// shorten the ordering guarantee by accident); zero is honored (the
-// ordering still holds — the receipt is composed and returned before
-// the fire goroutine can send).
+// refreshWorkspaceGrace resolves the grace window. Anything but a
+// strict positive integer of milliseconds falls back to the default:
+// unparsable, PARTIALLY parsable ("1e3", "0x10", "800ms" — Sscanf
+// would silently accept all three, shrinking the grace to ~0 and
+// voiding the receipt-before-fire ordering pin), zero-or-negative, or
+// empty — a bad knob must never shorten the ordering guarantee by
+// accident. The knob exists for tests and binary probes (smallest
+// legitimate value in use: 100ms).
 func refreshWorkspaceGrace() time.Duration {
 	raw := strings.TrimSpace(os.Getenv(refreshGraceEnv))
 	if raw == "" {
 		return refreshGraceDefault
 	}
-	ms, err := parseDurationMillis(raw)
-	if err != nil || ms < 0 {
+	ms, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || ms <= 0 {
 		return refreshGraceDefault
 	}
 	return time.Duration(ms) * time.Millisecond
-}
-
-// parseDurationMillis parses a non-negative integer of milliseconds.
-func parseDurationMillis(raw string) (int64, error) {
-	var ms int64
-	if _, err := fmt.Sscanf(raw, "%d", &ms); err != nil {
-		return 0, err
-	}
-	return ms, nil
 }
 
 // writeAgentRefreshRestartMarkers lands the typed refresh reason on
@@ -205,14 +200,6 @@ func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
 	grace := refreshWorkspaceGrace()
 	deadline := time.Now().Add(grace)
 
-	// The restart marker at DECISION time (the family's M3 ruling: a
-	// marker written at completion time is lost exactly when it is
-	// needed most). Best-effort: a degraded PVC must not veto the one
-	// recovery action a degraded pod has — failures log loudly and the
-	// refresh proceeds (the receipt's resume text still tells the next
-	// boot what happened).
-	writeAgentRefreshRestartMarkers(reason)
-
 	encoded, err := buildRefreshReceipt(workspaceID, reason, grace, deadline)
 	if err != nil {
 		return "", err
@@ -226,6 +213,19 @@ func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
 		refreshState.mu.Unlock()
 		return original, nil
 	}
+	// The restart marker at DECISION time, ONCE per armed cycle (the
+	// family's M3 ruling: a marker written at completion time is lost
+	// exactly when it is needed most). It lives BELOW the pending
+	// check so a replay rewrites NOTHING — the original marker bytes
+	// stand. It runs inside the critical section deliberately: arm+
+	// marker become one atomic cycle (a concurrent replay observes
+	// either no cycle or the fully-armed one — never a half). The
+	// writes are two small files on an uncontended lock (one cycle per
+	// pod). Best-effort: a degraded PVC must not veto the one
+	// recovery action a degraded pod has — failures log loudly and the
+	// refresh proceeds (the receipt's resume text still tells the next
+	// boot what happened).
+	writeAgentRefreshRestartMarkers(reason)
 	refreshState.pending = &pendingRefresh{receipt: string(encoded), deadline: deadline}
 	refreshState.mu.Unlock()
 

@@ -245,19 +245,35 @@ func TestMCPRefreshWorkspace_IdempotentReplayInGrace(t *testing.T) {
 	api := &refreshFakeAPI{}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
-	setupRefreshWorkspaceEnv(t, srv.URL)
+	markerDir, _ := setupRefreshWorkspaceEnv(t, srv.URL)
 	t.Setenv("LLMSAFESPACES_REFRESH_WORKSPACE_GRACE_MS", "600")
 
 	first, err := callMCPTool(context.Background(), mcpTestPassword, "refresh_workspace",
 		map[string]any{"reason": refreshTestReason})
 	require.NoError(t, err)
+	markerPath := filepath.Join(markerDir, "last-restart-reason.json")
+	markerBefore, err := os.ReadFile(markerPath)
+	require.NoError(t, err)
+	before, err := os.Stat(markerPath)
+	require.NoError(t, err)
 
 	// A replay inside the grace window: the ORIGINAL receipt, byte for
-	// byte — never a second arm.
+	// byte — never a second arm, never a marker rewrite.
 	second, err := callMCPTool(context.Background(), mcpTestPassword, "refresh_workspace",
 		map[string]any{"reason": refreshTestReason})
 	require.NoError(t, err)
 	assert.Equal(t, first, second, "the replay returns the original receipt verbatim")
+	markerAfter, err := os.ReadFile(markerPath)
+	require.NoError(t, err)
+	assert.Equal(t, string(markerBefore), string(markerAfter),
+		"the replay rewrites NOTHING — the original marker bytes stand (one cycle, one marker)")
+	// The rewrite detector: bytes can be same-second identical while a
+	// rewrite still churned the file — mtime is the honest witness
+	// (a re-write produces a new mtime even with identical content).
+	after, err := os.Stat(markerPath)
+	require.NoError(t, err)
+	assert.Equal(t, before.ModTime(), after.ModTime(),
+		"the replay must not even touch the marker — the write happens once per armed cycle, at arm time")
 
 	// And after the window: still ONE request, one generation bump
 	// total — the replay never queued a second fire.
@@ -273,6 +289,11 @@ func TestMCPRefreshWorkspace_MarkerCarriesTypedReason(t *testing.T) {
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
 	markerDir, platformDir := setupRefreshWorkspaceEnv(t, srv.URL)
+	// Sibling-pin discipline: a short grace so the armed fire lands
+	// and clears WITHIN the test — a default-45s goroutine outlives
+	// it and later dials the closed server (port reuse corrupts
+	// sibling pins' exact-count assertions).
+	t.Setenv("LLMSAFESPACES_REFRESH_WORKSPACE_GRACE_MS", "150")
 
 	_, err := callMCPTool(context.Background(), mcpTestPassword, "refresh_workspace",
 		map[string]any{"reason": refreshTestReason})
@@ -369,4 +390,19 @@ func TestRefreshWorkspaceGraceEnv(t *testing.T) {
 
 	t.Setenv("LLMSAFESPACES_REFRESH_WORKSPACE_GRACE_MS", "garbage")
 	assert.Equal(t, 45*time.Second, refreshWorkspaceGrace())
+
+	// The strict-parse guard (review r0): Sscanf's %d silently accepted
+	// partial parses ("1e3"→1ms, "0x10"→0ms, "800ms"→800) — a malformed
+	// knob could void the ordering guarantee. ParseInt rejects every
+	// shape but a bare base-10 integer; non-positive values fall back
+	// too (zero would fire at goroutine-start, racing the receipt's
+	// return — the ordering pin is the contract, not an accident of
+	// scheduling).
+	for _, bad := range []string{"1e3", "0x10", "800ms", "0", "-0", "1.5", "45s", "12,3"} {
+		t.Run("bad:"+bad, func(t *testing.T) {
+			t.Setenv("LLMSAFESPACES_REFRESH_WORKSPACE_GRACE_MS", bad)
+			assert.Equal(t, 45*time.Second, refreshWorkspaceGrace(),
+				"a malformed or non-positive knob must fall back to the default")
+		})
+	}
 }

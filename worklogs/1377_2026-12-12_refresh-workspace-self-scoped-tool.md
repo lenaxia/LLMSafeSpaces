@@ -62,6 +62,15 @@ The catalog-shape and catalog-existence pins are compile-stage red on the pre-fi
 - **gosec G704 (URL join)?** Both request constructions carry the `rename_workspace` precedent's nolint rationale (controller-set origin).
 - **funlen?** `mcpRefreshWorkspace` split to 53 lines (receipt composition and the fire goroutine extracted) — under the 60-line gate.
 
+## Review round 0 (CHANGES_REQUESTED) → remediated
+
+The round-0 review validated the core ("the structural claims verify end-to-end"; the govulncheck CI red is stdlib-version staleness in untouched files — pre-existing noise, failing identically on merged PRs #2283/#2284/#2286) and filed four findings, all remediated on the follow-up head:
+
+1. **The grace knob's partial parses** (`fmt.Sscanf("%d")` accepts "1e3"→1ms, "0x10"→0ms, "800ms"→800 — a malformed env could silently void the ordering guarantee): `parseDurationMillis` now uses strict `strconv.ParseInt` (trailing junk → default), non-positive values fall back to the default (a zero grace would let the fire race the receipt's own delivery), and `TestRefreshWorkspaceGraceEnv` grew the exact bad-value subtests the reviewer verified ("1e3", "0x10", "800ms", "0", "-0", "1.5", "45s", "12,3").
+2. **The app wiring had no guard** (deleting the SetWorkspaceRefresher block compiles green and leaves the route 503 in production): NEW `TestPodAutomationHandler_RefresherWired` (the construction+wiring pair, the LoggerWired precedent) + `TestPodAutomationRefresherWiredInAppSource` (the fsaudit source-scan mechanics — the block, the service delegation, and the FailClosedRefresher fallback must all exist in app.go).
+3. **The marker pin leaked a 45s fire goroutine** (a stray POST to a closed fake could flake sibling tests via port reuse): the marker test sets the 150ms grace override like its siblings.
+4. **The replay branch's "no marker rewrite" comment was untrue** (the write ran before the pending check — every replay restamped both planes): the write moved BELOW the pending check, inside the critical section (arm+marker = one atomic cycle); the replay pin now asserts marker bytes AND mtime unchanged (mtime is the honest rewrite detector — same-second rewrites are byte-identical). Mutation-verified: the pre-lock write shape (the round-0 bug) reddens the pin; the fixed shape is green.
+
 ## Follow-ups recorded, NOT fixed here
 
 - The resume-nudge story (tsk-rich-quadrant-sweeps) reads the PVC twin — its text should compose `agent_refresh` + `agentReason` when it lands (the story already says the marker is the shared source).
