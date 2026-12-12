@@ -6,6 +6,7 @@ package wsstate
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -595,8 +596,14 @@ func TestRedisStore_BusySince_StampedWithMembershipAtomically(t *testing.T) {
 	assert.WithinDuration(t, time.Now(), since, 2*time.Second,
 		"the anchor is the admission wall clock")
 	// The hash exists alongside the set — both under the workspace hash
-	// tag, same TTL budget.
-	require.Equal(t, "1", client.HGet(context.Background(), busyKey("ws-1"), "s1").Val()[:0]+"1")
+	// tag, same TTL budget — and the STORED value is the anchor the read
+	// returned (round 0 review: the old `Val()[:0]+"1"` shape was a
+	// tautology; this asserts the persisted field against the decoded
+	// stamp, so a dropped or corrupted HSET fails here).
+	stored, err := client.HGet(context.Background(), busyKey("ws-1"), "s1").Result()
+	require.NoError(t, err, "the busy hash field must exist alongside the set member")
+	assert.Equal(t, strconv.FormatInt(since.Unix(), 10), stored,
+		"the persisted anchor must be the unix-seconds stamp the read decodes")
 }
 
 func TestRedisStore_BusySince_ReAdmissionReAnchors(t *testing.T) {
@@ -637,13 +644,20 @@ func TestRedisStore_BusySince_RemovalEndsEpisode(t *testing.T) {
 func TestRedisStore_BusySince_OrphanFieldNeverSurfaces(t *testing.T) {
 	s, _, client, cleanup := setupRedisStore(t)
 	defer cleanup()
-	// A relic: the hash field exists, the set member does not (a removal
-	// whose HDEL raced a script reload). The read must cross-join against
-	// the set — the stamp is not membership.
+	// The rolling-deploy orphan shape (round 0 review: the empty-set
+	// variant never reached the cross-join): a REAL member is active and
+	// stamped, and a RELIC field exists whose set member does not (a
+	// removal whose HDEL raced a script reload). The read must cross-join
+	// against the set — the stamp is not membership — keeping the real
+	// member and dropping the orphan.
+	require.True(t, s.CheckAndAddActiveSession(context.Background(), "ws-1", "real", 5))
 	require.NoError(t, client.HSet(context.Background(), busyKey("ws-1"), "orphan", "1700000000").Err())
 
-	assert.Empty(t, s.GetActiveSessionBusySince(context.Background(), "ws-1"),
+	stamps := s.GetActiveSessionBusySince(context.Background(), "ws-1")
+	assert.NotContains(t, stamps, "orphan",
 		"an orphaned hash field must never surface as an active entry")
+	assert.Contains(t, stamps, "real",
+		"the cross-join must keep the real member's stamp — the orphan filter is not an empty read")
 }
 
 func TestRedisStore_BusySince_PreMigrationMemberReadsUnknown(t *testing.T) {

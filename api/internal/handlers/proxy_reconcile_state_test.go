@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/eventbroker"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 )
 
 // Session-state reconciliation tests (statusz-driven) — moved out of the
@@ -348,4 +349,76 @@ func TestReconcileSessionState_UnreachableStatuszNoOps(t *testing.T) {
 
 	assert.True(t, handler.isSessionActive(context.Background(), "ws-1", "ses-x"),
 		"an unreachable statusz must no-op (no clear-on-failure)")
+}
+
+// zeroStampStore delegates to the in-memory store but reads ONE
+// session's anchor as the zero time — the shape no production store
+// read path emits today (InMemory always stamps; Redis drops unknown
+// fields), but the heal's guard defends against exactly it: a future
+// store surfacing an unstamped entry must read UNKNOWN and keep it,
+// never treat the zero value as a clearable pre-boot epoch.
+type zeroStampStore struct {
+	*wsstate.InMemoryStore
+	zeroFor string
+}
+
+func (s *zeroStampStore) GetActiveSessionBusySince(ctx context.Context, workspaceID string) map[string]time.Time {
+	m := s.InMemoryStore.GetActiveSessionBusySince(ctx, workspaceID)
+	if m == nil {
+		return m
+	}
+	if _, ok := m[s.zeroFor]; ok {
+		cp := make(map[string]time.Time, len(m))
+		for k, v := range m {
+			cp[k] = v
+		}
+		cp[s.zeroFor] = time.Time{}
+		return cp
+	}
+	return m
+}
+
+// TestReconcileSessionState_UnknownAnchorKept: an entry absent from a
+// healthy, authoritative report whose anchor reads UNKNOWN (the zero
+// time) is KEPT — "never worse than the pre-fix behavior" is the
+// guard's contract, and the round-0 review found it unpinned.
+func TestReconcileSessionState_UnknownAnchorKept(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/statusz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"healthy":true,"sessions_ok":true,"uptime_seconds":3600,"sessions":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	srvAddr := srv.Listener.Addr().String()
+	httpClient := &http.Client{
+		Transport: &routingTransport{eventHost: srvAddr, promptHost: srvAddr},
+		Timeout:   5 * time.Second,
+	}
+	k8sMock := newMockK8sWithWorkspace(t, "ws-1", srvAddr)
+	handler, err := NewProxyHandler(k8sMock, &testLogger{}, "default", httpClient, newLenientMockAdapter())
+	require.NoError(t, err)
+	handler.SetCachedPasswordForTest("ws-1", "test-pw")
+	handler.SetActiveSessionsForTest("ws-1", []string{"ses-unknown"})
+	handler.SetActiveSessionBusySinceForTest("ws-1", "ses-unknown", time.Now().Add(-3*time.Hour))
+
+	// Swap in the zero-reading store: membership intact, anchor UNKNOWN.
+	handler.SetStateStore(&zeroStampStore{
+		InMemoryStore: wsstate.NewInMemoryStore(),
+		zeroFor:       "ses-unknown",
+	})
+	handler.SetActiveSessionsForTest("ws-1", []string{"ses-unknown"})
+
+	handler.userBroker = eventbroker.NewUserEventBroker()
+	t.Cleanup(stubUsageStream())
+
+	host, _, err := net.SplitHostPort(srvAddr)
+	require.NoError(t, err)
+	handler.reconcileSessionState("ws-1", host, "test-pw")
+
+	assert.True(t, handler.isSessionActive(context.Background(), "ws-1", "ses-unknown"),
+		"an UNKNOWN anchor (zero time) must be KEPT — unknown is never evidence of staleness")
 }

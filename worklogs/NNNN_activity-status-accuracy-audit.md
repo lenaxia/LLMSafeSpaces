@@ -72,8 +72,10 @@ predates boot + healthy + authoritative → cleared + the idle event
 published; mixed with a reported-busy session that must survive),
 `_BootWindowFreshKept` (an anchor 5 min BEFORE the boot — inside the
 grace — and one post-boot are both KEPT), `_UnhealthyPodNoOps`,
-`_SessionListNotAuthoritativeNoOps`, `_StatuszUnavailableNoOps`,
-`_UnknownAnchorKept` (zero stamp = unknown, kept). Store-level pins:
+`_SessionListNotAuthoritativeNoOps`, `_UnreachableStatuszNoOps`,
+`_UnknownAnchorKept` (a zero stamp via the `zeroStampStore` stub — the
+guard no production read path emits today, pinned so it cannot be
+silently deleted; added in the round-0 review remediation). Store-level pins:
 `TestInMemoryStore_BusySince_*` (stamp at admission, re-admission
 re-anchors, removal ends the episode, clear removes all) and
 `TestRedisStore_BusySince_*` (stamp+membership in one script, re-anchor
@@ -191,6 +193,38 @@ incident is ACTIVE on this pod right now; 0df85a12's turn went quiet at
 None for this story. `tsk-rich-quadrant-sweeps` (the resume nudge) is
 now unblocked; its source-of-truth decision must account for the
 pi-rows-are-diagnostic finding (filed as a follow-up).
+
+---
+
+## Review round 0 remediation (PR #2288, reviewer: github-actions)
+
+Three findings, all remediated on this branch:
+
+1. **test-integrity (merge-gating)** — the atomic-stamp pin's
+   hash-exists assertion was a tautology (`Val()[:0]+"1"` can never
+   fail). Fixed: the persisted field is now asserted against the
+   DECODED stamp (`strconv.FormatInt(since.Unix(), 10)`), so a dropped
+   or corrupted HSET fails the pin.
+2. **test-integrity (merge-gating)** — the orphan-field pin left the
+   active set empty, so the SMembers×HGetAll cross-join never executed
+   (the `len(members)==0` early return fired first) — the claimed
+   mechanism was unexercised and the realistic rolling-deploy orphan
+   (a NON-empty set) unpinned. Fixed: the pin seeds a real member
+   alongside the orphan and asserts the real member's stamp survives
+   while the orphan is dropped.
+3. **docs-truth (advisory)** — the worklog/PR body cited
+   `TestReconcileSessionState_StatuszUnavailableNoOps` (the actual name
+   is `_UnreachableStatuszNoOps`) and promised an `_UnknownAnchorKept`
+   pin that did not exist (the handler's `since.IsZero()` guard was
+   unreachable from both store read paths and unpinned). Fixed: names
+   corrected AND the pin added for real — `zeroStampStore` (a
+   delegating stub over the InMemory store that reads one entry's
+   anchor as the zero time) drives the handler-level guard, so the
+   unknown-keep contract cannot be silently deleted by a future store
+   change.
+
+The reviewer's CI note: the govulncheck red is pre-existing on main
+(not diff-related) — no dependency bump folded into this PR.
 
 ---
 
