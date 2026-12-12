@@ -86,8 +86,8 @@ func (f *reapFixture) writeTranscript(t *testing.T, sid string, staleFor time.Du
 // is released (the sweep is bounded, never eager).
 func TestIdleReap_DropsFleetToActiveSet(t *testing.T) {
 	f := newReapFixture(t, reapConfig{
-		idleTTL:          800 * time.Millisecond,
-		neverPromptedTTL: 300 * time.Millisecond,
+		idleTTL:          1200 * time.Millisecond,
+		neverPromptedTTL: 500 * time.Millisecond,
 		childCap:         16,
 	})
 
@@ -96,9 +96,11 @@ func TestIdleReap_DropsFleetToActiveSet(t *testing.T) {
 	const never2 = "reap_never2"
 	const stale = "reap_stale1"
 
-	// The stale-transcript session: persisted 400ms ago (inside the idle
-	// TTL now — it goes idle as the clock advances), attached now.
-	f.writeTranscript(t, stale, 400*time.Millisecond)
+	// The stale-transcript session: persisted 700ms ago (past the
+	// never-prompted grace by construction at the synthetic pass time;
+	// inside the idle TTL at the pre-TTL check — it goes idle as the
+	// clock advances), attached now.
+	f.writeTranscript(t, stale, 700*time.Millisecond)
 	for _, sid := range []string{active, never1, never2, stale} {
 		attachWait(t, f.policy, sid)
 	}
@@ -113,11 +115,24 @@ func TestIdleReap_DropsFleetToActiveSet(t *testing.T) {
 	require.Equal(t, 0, f.policy.ReapIdle(time.Now()), "no release before the TTL/grace")
 	require.Equal(t, 4, f.policy.childCount())
 
-	// After the grace (never-prompted) and past the stale transcript's
+	// AFTER the grace (never-prompted) and past the stale transcript's
 	// now-too-old mtime: the three idle children release; the active one
 	// (fresh transcript, fresh command) survives.
-	time.Sleep(600 * time.Millisecond)
-	require.Equal(t, 3, f.policy.ReapIdle(time.Now()), "the three idle children release (2 never-prompted + 1 stale transcript)")
+	//
+	// CLOCK-DETERMINISTIC (the observed coverage-lane flake, run
+	// 48909302701: `time.Sleep(600ms)` + ReapIdle(time.Now()) left the
+	// active child's survival hostage to sleep overshoot — a 200ms
+	// drift past the 800ms TTL reaped it — exactly what a slow,\t// coverage-instrumented runner produces). The pass time is now
+	// anchored to the ACTIVE CHILD'S OWN lastCommandAt and advanced
+	// synthetically: 700ms past the stamp, inside the 1200ms idle TTL
+	// by 500ms regardless of wall-clock drift, and every idle stamp is
+	// BEFORE the anchor so their ages at the pass time exceed their
+	// TTLs by ≥200ms by construction. No sleep, no drift window.
+	sc, ok := h.(*supervisedPiChild)
+	require.True(t, ok, "the per-session policy's handle is the supervised child (the stamp owner)")
+	anchor := sc.lastCommandTime()
+	require.False(t, anchor.IsZero(), "the handle stamped the prompt's command time")
+	require.Equal(t, 3, f.policy.ReapIdle(anchor.Add(700*time.Millisecond)), "the three idle children release (2 never-prompted + 1 stale transcript)")
 	require.Equal(t, 1, f.policy.childCount(), "the fleet drops to the active set (charter pin #1)")
 	require.Equal(t, 1, f.sup.HarnessStatus().ChildrenLive, "the live-child count (the observability truth) is the active set")
 
