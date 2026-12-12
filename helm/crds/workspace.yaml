@@ -429,6 +429,14 @@ spec:
                   type: integer
                   format: int64
                   description: "Total bytes available on the workspace PVC, reported by agentd."
+                diskUsedAt:
+                  type: string
+                  format: date-time
+                  description: "Freshness stamp of the disk pair above: the time of the controller's last successful /v1/statusz read (#2291). The controller only mirrors on successful polls, so a stamp that stops advancing while the numbers sit still means the poll is failing (auth drift) and the mirror is frozen; consumers bound the reading by age."
+                statuszConsecutiveFailures:
+                  type: integer
+                  format: int32
+                  description: "Consecutive failed /v1/statusz polls (#2291); reset to 0 on the next completed poll. Paired with the StatuszPollFailed condition it makes poll staleness diagnosable."
                 memoryUsedBytes:
                   type: integer
                   format: int64

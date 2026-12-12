@@ -279,15 +279,19 @@ type WorkspaceStatus struct {
 	// restart count. Nil when no restart evidence is present for the
 	// workspace (never restarted this boot, a runtime that does not
 	// report it, or the state was cleared on an unreachable pod).
-	Supervisor       *SupervisorStatus   `json:"supervisor,omitempty"`
-	Sessions         []SessionStatusItem `json:"sessions,omitempty"`
-	ImageTag         string              `json:"imageTag,omitempty"`
-	DiskUsedBytes    int64               `json:"diskUsedBytes,omitempty"`
-	DiskTotalBytes   int64               `json:"diskTotalBytes,omitempty"`
-	MemoryUsedBytes  int64               `json:"memoryUsedBytes,omitempty"`
-	MemoryTotalBytes int64               `json:"memoryTotalBytes,omitempty"`
-	ContextUsed      int64               `json:"contextUsed"`
-	ContextTotal     int64               `json:"contextTotal"`
+	Supervisor     *SupervisorStatus   `json:"supervisor,omitempty"`
+	Sessions       []SessionStatusItem `json:"sessions,omitempty"`
+	ImageTag       string              `json:"imageTag,omitempty"`
+	DiskUsedBytes  int64               `json:"diskUsedBytes,omitempty"`
+	DiskTotalBytes int64               `json:"diskTotalBytes,omitempty"`
+	// DiskUsedAt (#2291): the successful-poll timestamp of the disk pair
+	// above. Nil = never scraped; old + unchanged numbers = the
+	// controller's statusz poll is failing and the mirror is frozen.
+	DiskUsedAt       *time.Time `json:"diskUsedAt,omitempty"`
+	MemoryUsedBytes  int64      `json:"memoryUsedBytes,omitempty"`
+	MemoryTotalBytes int64      `json:"memoryTotalBytes,omitempty"`
+	ContextUsed      int64      `json:"contextUsed"`
+	ContextTotal     int64      `json:"contextTotal"`
 }
 
 // SupervisorStatus is the supervisor health-watchdog's restart slice of

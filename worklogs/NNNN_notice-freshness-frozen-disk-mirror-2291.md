@@ -1,0 +1,151 @@
+# NNNN — The frozen disk mirror: freshness-stamp the CRD so a dead statusz poll can never nag forever (#2291)
+
+Task `tsk-lacy-stockade-mows` (epic `epc-slick-mosaic-remembers`, project
+`restart-resilience`). Issue #2291: the in-workspace disk notice fired the
+identical **92%** reading four-plus consecutive times over ~an hour while the
+actual filesystem went 97% → 51% and **stayed** there (11.5 GB reclaimed).
+
+## Root cause
+
+The notice injector (`pkg/agent/systemnotices`, `Wrap` at the Adapter seam,
+injected on EVERY Send when ratio ≥ 0.90) reads the **Workspace CRD's
+`Status.DiskUsedBytes`** — the value the controller mirrors from agentd's
+`/v1/statusz` **only on successful polls**
+(`controller/internal/workspace/health.go`, `enrichAgentStatus`). When the poll
+stops completing (this pod restarted 22:15; the controller's
+`workspace-pw-<id>/admin-token` bearer presumably 401s on every scrape), the
+CRD keeps its LAST value indefinitely. The mirror froze at 92% while the live
+filesystem dropped to 51% after a cleanup, and every subsequent user message
+carried the stale warning. The injector had **no freshness signal** and no way
+to know the reading was dead — and the controller's poll failure was a single
+`V(1)` debug log line, so the auth drift was silent on both ends.
+
+## The fix (three parts, as chartered)
+
+1. **Freshness on the CRD** — `Status.DiskUsedAt` (`pkg/apis/.../workspace_types.go`),
+   the successful-poll timestamp, stamped on every successful statusz read in
+   the controller's disk-mirror branch. `DiskTotalBytes` was already an explicit
+   field (stamped alongside since before this change). Surfaced through the API
+   status read (`workspace_service.go` → `pkg/types.WorkspaceStatus.diskUsedAt`),
+   the Go SDK type, and the frontend TS type, so a client can render *stale*
+   instead of a confidently-wrong percentage.
+2. **The injector refuses stale readings** — `WorkspaceDiskUsage.DiskUsage`
+   now returns `observedAt` alongside the pair, and `withNotice` bounds the
+   reading by age: older than the max-age bound (default **10 minutes**, env
+   `DISK_NOTICE_MAX_AGE`, malformed/zero/negative falls back to the default) →
+   **NO notice**, fail-safe — the same posture as a not-yet-scraped workspace
+   (`total <= 0`). The zero Time (never scraped) also reads as stale. The
+   wiring-layer source (`api/internal/app/app.go`, `crdDiskUsage`) reads the
+   stamp off the CRD.
+3. **The controller surfaces poll staleness** — a failed poll now increments
+   `Status.StatuszConsecutiveFailures`, arms the `StatuszPollFailed` condition
+   (True, reason `StatuszPollFailed`, message naming the consecutive count,
+   the error, and the age of the last good disk read), bumps
+   `llmsafespaces_workspace_statusz_poll_failures_total` (counter) and
+   `llmsafespaces_workspace_statusz_consecutive_failures` (gauge), and logs at
+   **Info** instead of `V(1)`. A completed poll resets the counter, clears the
+   condition, zeroes the gauge. Never restarts the pod and never touches
+   `AgentHealthy` — deep-status failure stays informational, it is merely no
+   longer *silent*. The mirror itself is deliberately left frozen (the numbers
+   keep their last value); only the stamp stops advancing, and that freeze is
+   the observable signal.
+
+Also: `phase_terminating.go` clears `DiskUsedAt` and the failure counter with
+the rest of the disk mirror (a zero stamp reads as stale — a re-created
+workspace can never inherit a "fresh" reading), and both CRD yamls
+(`helm/crds/workspace.yaml` + the `deploy/flux/crds/` mirror, synced via
+repolint) carry the two new status fields.
+
+## Key decisions
+
+- **Staleness bound `>= maxAge`, not `>`** — the charter's pin reads "10+
+  minutes old → no notice"; `>=` makes exactly-10m stale, matching the wording.
+- **Fail-safe = silence** (not a "stale data" notice): the notice exists to
+  tell the user to free space; a dead reading gives the agent nothing truthful
+  to say. Silence is also the established posture for unscraped workspaces.
+- **A completed-but-unhealthy poll resets the failure counter** (it reached the
+  pod and authenticated) but still does not stamp `DiskUsedAt` — the unhealthy
+  path never mirrors (data may be corrupt), so its freeze is the fail-safe
+  posture, not auth drift.
+- **The condition auto-clears by removal** (absent = steady state), matching
+  the `DiskPressure`/`MemoryPressure` shape, rather than flipping to False.
+- **Scope held at the injector**: the uploads disk gate and the proxy's
+  critical-level check (`api/internal/handlers/uploads.go`,
+  `proxy_handlers.go`) also read the CRD mirror but are separate consumers —
+  the charter names the injector. Noted as follow-up candidates below.
+- The interface extension (`observedAt` return value) is NOT an adapter verb —
+  the charter's pin gate expected exactly that.
+
+## Pins (born-red)
+
+- `pkg/agent/systemnotices/systemnotices_test.go` — stale-at-**0.97** (15m
+  old) → NO notice (the charter's exact pin); fresh-at-**0.91** → warning;
+  zero-observed (never scraped) → NO notice; the exact-max-age boundary →
+  stale; `usageIsStale` unit pins; `envDurationOr` fallback pins.
+- `controller/internal/workspace/health_freshness_2291_test.go` — the stamp
+  lands and ADVANCES on the next successful read; the 401 poll freezes the
+  mirror (bytes/total/stamp all unchanged) while the counter, condition
+  (message names "1 consecutive" + "401"), and metrics record; the consecutive
+  count climbs; recovery resets; and the **live class end-to-end**
+  (`TestEnrichAgentStatus_StaleFrozenMirror_NoticeGoesSilent`): a fixture whose
+  poll fails keeps a frozen `DiskUsedBytes` (92, ratio 0.92) but the real
+  `systemnotices.Wrap` injector goes silent on every subsequent message once
+  the stamp crosses the bound — with the fresh arm still warning as the
+  control. Mutation-verified: disabling `usageIsStale` flips the e2e pin red.
+
+## Blockers
+
+None.
+
+## Tests Run
+
+- `go test ./pkg/agent/systemnotices/ ./controller/internal/metrics/ ./pkg/apis/llmsafespaces/v1/ ./pkg/types/ -count=1` — ok.
+- `go test ./controller/internal/workspace/ -count=1` — ok (68s).
+- `go test ./api/... -count=1` — ok.
+- `go test ./... -count=1` — 108 packages ok; the only failures are
+  `cmd/workspace-agentd`'s `TestPiRefreshEnv*` / `TestPiSupervisor_*` /
+  `TestPiChildCmd_*` / `TestSupervisePiSubprocess*` — the **known-unrelated**
+  pod-env class (GH_TOKEN parent-env collision; sandbox), verified failing
+  identically on the pristine checkout with none of this branch's changes, and
+  green on CI per the charter.
+- `go test ./... -count=1` in `sdks/go` — ok. `gofmt -l .` clean.
+  `./bin/repolint` (incl. CRD flux-mirror sync) — all checks passed.
+  golangci-lint is not installed in this pod; frontend `tsc --noEmit` could
+  not run (no node_modules) — the TS change is an optional-field-only addition
+  to `frontend/src/api/types.ts`.
+
+## Next Steps
+
+- The operator merges; the CRD schema (two new status fields) rides the
+  release-train CRD gate.
+- For the CURRENT freeze on the incident workspace: the notice stops on its
+  own once the controller runs the new code (a forced reconcile re-stamps or
+  the bound trips); check the controller logs for statusz 401s on that pod —
+  the admin-token drift (pod restart at 22:15 is the candidate event) deserves
+  its own follow-up.
+- Follow-up candidates (out of this story's scope): the uploads disk gate and
+  the proxy's critical-level check still read the CRD mirror without a
+  freshness bound; consider routing them through the same bounded source.
+
+## Files Modified
+
+- `pkg/apis/llmsafespaces/v1/workspace_types.go` — `DiskUsedAt`,
+  `StatuszConsecutiveFailures`, `WorkspaceConditionStatuszPollFailed`,
+  `ReasonStatuszPollFailed`.
+- `controller/internal/workspace/health.go` — stamp on success;
+  `recordStatuszPollFailure` / `recordStatuszPollSuccess`.
+- `controller/internal/workspace/phase_terminating.go` — clear the stamp and
+  counter on terminate.
+- `controller/internal/metrics/metrics.go` — the two poll-failure metrics.
+- `pkg/agent/systemnotices/systemnotices.go` — `observedAt` on the interface,
+  the max-age bound (`usageIsStale`, `envDurationOr`, `DISK_NOTICE_MAX_AGE`).
+- `api/internal/app/app.go` — `crdDiskUsage` returns the stamp.
+- `api/internal/services/workspace/workspace_service.go` — surface
+  `diskUsedAt`.
+- `pkg/types/workspace.go`, `sdks/go/types.go`, `frontend/src/api/types.ts` —
+  `diskUsedAt` on the status DTOs.
+- `helm/crds/workspace.yaml`, `deploy/flux/crds/workspace.yaml` — the two new
+  status fields.
+- `pkg/agent/systemnotices/systemnotices_test.go` — the injector pins.
+- `controller/internal/workspace/health_freshness_2291_test.go` — the
+  controller + end-to-end pins (new file).

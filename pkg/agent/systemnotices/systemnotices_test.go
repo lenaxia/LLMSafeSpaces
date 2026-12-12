@@ -115,16 +115,18 @@ func (f *fakeAdapter) Capabilities() []session.Capability {
 
 var _ agent.Adapter = (*fakeAdapter)(nil)
 
-// fakeUsage serves fixed disk numbers.
+// fakeUsage serves fixed disk numbers plus the observation stamp the
+// injector bounds by age (#2291).
 type fakeUsage struct {
 	used, total int64
+	observedAt  time.Time
 	err         error
 	calls       int
 }
 
-func (f *fakeUsage) DiskUsage(_ context.Context, _ string) (int64, int64, error) {
+func (f *fakeUsage) DiskUsage(_ context.Context, _ string) (int64, int64, time.Time, error) {
 	f.calls++
-	return f.used, f.total, f.err
+	return f.used, f.total, f.observedAt, f.err
 }
 
 var _ WorkspaceDiskUsage = (*fakeUsage)(nil)
@@ -155,11 +157,15 @@ func TestLevelForRatio(t *testing.T) {
 	assert.Equal(t, LevelCritical, LevelForRatio(1.0))
 }
 
+// freshReading is an observation stamp inside the freshness bound —
+// the default posture of every pre-#2291 test (a live mirror).
+func freshReading() time.Time { return time.Now().Add(-1 * time.Minute) }
+
 // --- decorator ---
 
 func TestWrap_Send_PrependsNoticeAtWarning(t *testing.T) {
 	inner := newFakeAdapter()
-	usage := &fakeUsage{used: 91, total: 100}
+	usage := &fakeUsage{used: 91, total: 100, observedAt: freshReading()}
 	decorated := Wrap(inner, usage)
 
 	model := &session.ModelRef{ID: "glm-5.3", Provider: "thekaocloud"}
@@ -175,7 +181,7 @@ func TestWrap_Send_PrependsNoticeAtWarning(t *testing.T) {
 
 func TestWrap_SendAsync_PrependsNoticeAtCritical(t *testing.T) {
 	inner := newFakeAdapter()
-	usage := &fakeUsage{used: 96, total: 100}
+	usage := &fakeUsage{used: 96, total: 100, observedAt: freshReading()}
 	decorated := Wrap(inner, usage)
 
 	_, err := decorated.SendAsync(context.Background(), "u1", "ws-1", "ses_1", "hello", session.SendOpts{})
@@ -213,6 +219,99 @@ func TestWrap_ZeroTotal_FailOpen(t *testing.T) {
 	assert.Equal(t, "hello", inner.sendText, "unknown total (not-yet-scraped workspace) must not trip the notice")
 }
 
+// --- #2291: the stale-mirror refusal (born-red pins) ---
+//
+// The controller mirrors DiskUsedBytes/DiskTotalBytes from agentd's
+// /v1/statusz ONLY on successful polls. When the poll stops completing
+// (the #2291 incident: the pod restarted, the admin-token bearer 401s
+// on every scrape), the CRD keeps its LAST value indefinitely — a
+// frozen 92% reading while the live filesystem sat at 51%, natted on
+// every user message. The injector now bounds the reading by age: a
+// stale mirror fails-safe to NO notice, exactly the posture a
+// not-yet-scraped workspace has always had.
+
+// The pin from the charter: a reading 10+ minutes old at ratio 0.97
+// (well past critical) must NOT inject — the mirror is dead, the
+// number describes a filesystem the user is no longer looking at.
+func TestWrap_StaleReading_NoInjectionEvenAtCritical(t *testing.T) {
+	inner := newFakeAdapter()
+	// 11 minutes old: one minute past the default 10m bound.
+	usage := &fakeUsage{used: 97, total: 100, observedAt: time.Now().Add(-11 * time.Minute)}
+	decorated := Wrap(inner, usage)
+
+	_, err := decorated.Send(context.Background(), "u1", "ws-1", "ses_1", "hello", session.SendOpts{})
+	require.NoError(t, err)
+	assert.Equal(t, "hello", inner.sendText,
+		"a stale (10+ min) reading must never nag — fail-safe to NO notice")
+	assert.Equal(t, 1, usage.calls, "the reading must still be consulted")
+}
+
+// The pin from the charter: a FRESH reading at ratio 0.91 (just over
+// the warning threshold) still injects — the bound silences dead
+// mirrors, not live ones.
+func TestWrap_FreshReading_StillWarns(t *testing.T) {
+	inner := newFakeAdapter()
+	usage := &fakeUsage{used: 91, total: 100, observedAt: freshReading()}
+	decorated := Wrap(inner, usage)
+
+	_, err := decorated.Send(context.Background(), "u1", "ws-1", "ses_1", "hello", session.SendOpts{})
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(inner.sendText, "System notice:"),
+		"a fresh reading at 0.91 must still warn")
+	assert.Contains(t, inner.sendText, "hello")
+}
+
+// The boundary: at exactly the max age the reading is already dead.
+// "10+ minutes old" includes 10.
+func TestWrap_MaxAgeBoundary_IsStale(t *testing.T) {
+	inner := newFakeAdapter()
+	usage := &fakeUsage{used: 97, total: 100, observedAt: time.Now().Add(-usageMaxAge)}
+	decorated := Wrap(inner, usage)
+
+	_, err := decorated.Send(context.Background(), "u1", "ws-1", "ses_1", "hello", session.SendOpts{})
+	require.NoError(t, err)
+	assert.Equal(t, "hello", inner.sendText,
+		"a reading exactly at the max-age bound counts as stale")
+}
+
+// A zero observation stamp (never scraped) is stale — the same
+// fail-safe class as TestWrap_ZeroTotal_FailOpen, made explicit for
+// the new interface contract.
+func TestWrap_NeverScraped_NoInjection(t *testing.T) {
+	inner := newFakeAdapter()
+	usage := &fakeUsage{used: 97, total: 100, observedAt: time.Time{}}
+	decorated := Wrap(inner, usage)
+
+	_, err := decorated.Send(context.Background(), "u1", "ws-1", "ses_1", "hello", session.SendOpts{})
+	require.NoError(t, err)
+	assert.Equal(t, "hello", inner.sendText,
+		"a zero stamp (never scraped) must not trip the notice")
+}
+
+func TestUsageIsStale_Bound(t *testing.T) {
+	assert.True(t, usageIsStale(time.Time{}), "zero time is stale")
+	assert.True(t, usageIsStale(time.Now().Add(-usageMaxAge)), "exactly the bound is stale")
+	assert.True(t, usageIsStale(time.Now().Add(-usageMaxAge-time.Second)), "past the bound is stale")
+	assert.False(t, usageIsStale(time.Now().Add(-usageMaxAge+time.Second)), "inside the bound is fresh")
+}
+
+// The env override is a positive-duration parse; junk and
+// non-positive values fall back to the default so the bound can
+// never be accidentally disabled.
+func TestEnvDurationOr(t *testing.T) {
+	t.Setenv("DISK_NOTICE_MAX_AGE", "90s")
+	assert.Equal(t, 90*time.Second, envDurationOr("DISK_NOTICE_MAX_AGE", defaultUsageMaxAge))
+
+	t.Setenv("DISK_NOTICE_MAX_AGE", "junk")
+	assert.Equal(t, defaultUsageMaxAge, envDurationOr("DISK_NOTICE_MAX_AGE", defaultUsageMaxAge))
+
+	t.Setenv("DISK_NOTICE_MAX_AGE", "-5m")
+	assert.Equal(t, defaultUsageMaxAge, envDurationOr("DISK_NOTICE_MAX_AGE", defaultUsageMaxAge))
+
+	t.Setenv("DISK_NOTICE_MAX_AGE", "0")
+	assert.Equal(t, defaultUsageMaxAge, envDurationOr("DISK_NOTICE_MAX_AGE", defaultUsageMaxAge))
+}
+
 func TestWrap_NilUsage_Disabled(t *testing.T) {
 	inner := newFakeAdapter()
 	decorated := Wrap(inner, nil)
@@ -227,7 +326,7 @@ func TestWrap_NilUsage_Disabled(t *testing.T) {
 // never touches the usage source.
 func TestWrap_NonMessageMethods_Untouched(t *testing.T) {
 	inner := newFakeAdapter()
-	usage := &fakeUsage{used: 99, total: 100}
+	usage := &fakeUsage{used: 99, total: 100, observedAt: freshReading()}
 	decorated := Wrap(inner, usage)
 	ctx := context.Background()
 

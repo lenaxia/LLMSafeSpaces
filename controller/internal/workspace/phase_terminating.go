@@ -99,6 +99,11 @@ func (r *WorkspaceReconciler) handleTerminating(ctx context.Context, workspace *
 	workspace.Status.ActiveSessions = 0
 	workspace.Status.DiskUsedBytes = 0
 	workspace.Status.DiskTotalBytes = 0
+	// #2291: the terminating pod's mirror is gone — clear the stamp
+	// too, so a re-created workspace can never inherit a "fresh"
+	// reading (a zero stamp reads as stale, which is the fail-safe).
+	workspace.Status.DiskUsedAt = nil
+	workspace.Status.StatuszConsecutiveFailures = 0
 	if err := r.Status().Update(ctx, workspace); err != nil {
 		recordStatusUpdateConflictOnError("handleTerminating_clear_status", err)
 		return ctrl.Result{}, err
