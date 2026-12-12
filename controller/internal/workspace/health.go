@@ -731,7 +731,12 @@ func (r *WorkspaceReconciler) recordStatuszPollFailure(ctx context.Context, ws *
 // completed statusz read. The condition's removal (not a False flip)
 // matches removeCondition's usage elsewhere — an absent condition is
 // the steady state, mirroring DiskPressure/MemoryPressure's
-// auto-clear shape.
+// auto-clear shape. The counter==0 early return is safe because a
+// release (clearStatuszPollGauge) also removes the condition: if the
+// counter is 0, either no failure run ever armed it, or the release
+// that zeroed the counter retired the condition with it (r3 — the
+// release retires the whole old run, so this path must never be the
+// only remover).
 func (r *WorkspaceReconciler) recordStatuszPollSuccess(ws *v1.Workspace) {
 	if ws.Status.StatuszConsecutiveFailures == 0 {
 		return
@@ -753,16 +758,23 @@ func (r *WorkspaceReconciler) recordStatuszPollSuccess(ws *v1.Workspace) {
 // it a workspace deleted (or suspended) while its polls were failing
 // holds a nonzero "nonzero means the disk mirror is frozen" gauge
 // forever and an alert keyed on it can never converge for that
-// workspace. The CRD counter resets with the series — the release
-// means "the old failure run is meaningless" — so the first
-// post-release poll failure re-arms a fresh series at 1, never
-// stale_count+1 for a run the rebuilt pod never saw (the parity with
-// restartAgentPod's ConsecutiveHealthFailures reset). The cumulative
+// workspace. The release retires the WHOLE old run — gauge, counter,
+// AND condition: the counter resets ("the old failure run is
+// meaningless", so the first post-release poll failure re-arms a
+// fresh series at 1, never stale_count+1 — the parity with
+// restartAgentPod's ConsecutiveHealthFailures reset) and the
+// StatuszPollFailed condition is removed with it, because this
+// release is also a remover: recordStatuszPollSuccess early-returns
+// on a zeroed counter, so leaving the condition armed here would let
+// a stale True "poll failed N consecutive time(s)… frozen since"
+// linger on a workspace that rebuilt healthy (r3 — the
+// non-convergence class this PR exists to fix). The cumulative
 // failure COUNTER metric keeps its history (same policy as every
 // other per-workspace counter); the alert reads the gauge only.
 func (r *WorkspaceReconciler) clearStatuszPollGauge(ws *v1.Workspace) {
 	metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues(ws.Name, ws.Labels["user-id"])
 	ws.Status.StatuszConsecutiveFailures = 0
+	removeCondition(ws, v1.WorkspaceConditionStatuszPollFailed)
 }
 
 // ptrQuantity is a small helper that parses a Kubernetes quantity

@@ -168,6 +168,32 @@ Reruns: `go build ./...` ok, `gofmt -l` clean, `go vet` clean,
 `go test ./controller/internal/workspace/ -count=1` — ok (68s); the
 v1 / systemnotices / metrics packages — ok.
 
+## Review round 3 (CHANGES_REQUESTED) — remediation
+
+Round 2 verified the r1 finding fixed but caught a regression my own
+r2 counter reset introduced (`statusz-condition-linger-after-release`):
+with the counter zeroed at release, `recordStatuszPollSuccess`'s
+counter==0 early return meant the ONLY remover of the
+`StatuszPollFailed` condition never ran — a workspace with a failing
+poll run that rebuilt healthy would carry the stale `True` condition
+("poll failed N consecutive time(s)… frozen since") forever.
+
+- `clearStatuszPollGauge` now folds in
+  `removeCondition(ws, v1.WorkspaceConditionStatuszPollFailed)` — the
+  release retires the whole old run: gauge, counter, AND condition.
+  `recordStatuszPollSuccess`'s early return is now safe (if the counter
+  is 0, either no run ever armed the condition, or the release that
+  zeroed the counter retired it); its comment documents the two-remover
+  invariant.
+- New pin: `TestRestartAgentPod_ReleaseRetiresStatuszPollFailedCondition`
+  — arms the condition via a real `recordStatuszPollFailure`, releases
+  via `restartAgentPod`, asserts the condition is absent after the
+  release AND after the next successful poll (plus the counter at 0).
+
+Reruns: `go build ./...` ok, `gofmt -l` clean, `go vet` clean,
+`go test ./controller/internal/workspace/ -count=1` — ok (68s); the
+v1 / systemnotices / metrics / types packages — ok.
+
 ## Blockers
 
 None.

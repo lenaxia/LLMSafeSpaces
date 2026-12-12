@@ -6,6 +6,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -405,4 +406,42 @@ func TestHandleFailed_NoPod_ClearsStatuszConsecutiveFailuresGauge(t *testing.T) 
 		"the persisted counter must have restarted at zero with the released series")
 	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-failed", ""),
 		"the no-pod self-heal must have DELETED the series — an alert keyed on the frozen-mirror gauge can never converge otherwise")
+}
+
+func TestRestartAgentPod_ReleaseRetiresStatuszPollFailedCondition(t *testing.T) {
+	// r3: the release retires the whole old run — gauge, counter, AND
+	// condition. With the counter zeroed at release but the condition
+	// left armed, recordStatuszPollSuccess's counter==0 early return
+	// means the stale True condition ("poll failed N consecutive
+	// time(s)… frozen since …") never comes off — a workspace that had
+	// a failing poll run and then rebuilt healthy would carry a
+	// confidently-wrong frozen-mirror signal forever.
+	ws := makeWorkspace("ws-2291-cond", "default", v1.WorkspacePhaseActive)
+	ws.Status.PodName = podName("ws-2291-cond", string(ws.UID))
+	ws.Status.PodIP = "10.0.0.6"
+	ws.Status.DiskUsedAt = &metav1.Time{Time: time.Now().Add(-20 * time.Minute)}
+	r := reconcilerFor(t, ws)
+
+	// Arm the failure signal the way production does: a failed poll.
+	r.recordStatuszPollFailure(context.Background(), ws,
+		fmt.Errorf("statusz: 401 Unauthorized"))
+	require.NotNil(t, conditionOfType2291(ws, v1.WorkspaceConditionStatuszPollFailed),
+		"sanity: the failed poll must have armed the condition")
+	require.Equal(t, int32(1), ws.Status.StatuszConsecutiveFailures)
+
+	// The release: the pod dies and the controller restarts it.
+	r.restartAgentPod(context.Background(), ws)
+
+	assert.Nil(t, conditionOfType2291(ws, v1.WorkspaceConditionStatuszPollFailed),
+		"the release must retire the condition with the gauge and counter — the rebuilt pod's first successful poll re-arms a fresh signal, and it must not page on the old run")
+	assert.Zero(t, ws.Status.StatuszConsecutiveFailures)
+	assert.False(t, metrics.WorkspaceStatuszConsecutiveFailures.DeleteLabelValues("ws-2291-cond", ""),
+		"the release must have DELETED the series")
+
+	// The next successful poll must keep it retired — the early-return
+	// path is safe only because the release was a remover too.
+	r.recordStatuszPollSuccess(ws)
+	assert.Nil(t, conditionOfType2291(ws, v1.WorkspaceConditionStatuszPollFailed),
+		"a completed poll after the release must not resurrect the stale condition")
+	assert.Zero(t, ws.Status.StatuszConsecutiveFailures)
 }
