@@ -300,11 +300,13 @@ func isTransientStoreErr(err error) bool {
 	return errors.As(err, &netErr)
 }
 
-// isTriggerNameCollision reports whether a trigger-create store error
-// is the Postgres unique violation on the trigger's owner-scoped name
-// (triggers_owner_name_uniq UNIQUE (owner_type, owner_id, name),
-// SQLSTATE 23505) — the collision class the workflow create path
-// already answers with its descriptive 409. The verdict is classified
+// isTriggerNameCollision reports whether a trigger create/update store
+// error is the Postgres unique violation on the trigger's owner-scoped
+// name (triggers_owner_name_uniq UNIQUE (owner_type, owner_id, name),
+// SQLSTATE 23505) — the collision class the workflow handler's create
+// and update arms answer with their descriptive 409s (trigger parity:
+// create since PR #2294, update since item 1b of
+// tsk-fallow-pamphlet-pearls). The verdict is classified
 // FROM the store error itself: the insert already carries it, so no
 // pre-check read is added. pgx surfaces the constraint as a
 // *pgconn.PgError; any wrapped or legacy shape exposing SQLState()
@@ -1318,6 +1320,19 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 	if err != nil {
 		if errors.Is(err, wf.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "trigger not found"})
+			return
+		}
+		// Item 1b (tsk-fallow-pamphlet-pearls, scope addition from the
+		// dup-create-409 predecessor, /exchange/handoff-dup-create-409.md):
+		// a rename onto an owner-scoped name another trigger holds answers
+		// the same 409 vocabulary the create path (and the workflow
+		// handler's update arm, workflows.go) already answer — the
+		// SQLSTATE-23505 violation surfaces through updateTriggerRow's
+		// transient-retry wrapper verbatim (the retry never fires on a
+		// constraint violation). Pre-fix this arm fell through to the
+		// opaque 500 "failed to update trigger".
+		if isTriggerNameCollision(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "a trigger with this name or slug already exists"})
 			return
 		}
 		h.respondStoreFault(c, err, "failed to update trigger", "update", "triggerId", triggerID, "ownerType", ownerType, "ownerId", ownerID)
