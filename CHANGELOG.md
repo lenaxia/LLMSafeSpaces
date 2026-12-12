@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.42] - 2026-12-12
+
 ### Fixed — the phantom-busy class: sessions whose turns died with the pod stayed busy forever (the absent-from-statusz half of the stuck-busy heal)
 
 - **The bug (live-verified 2026-12-11, incident class):** `reconcileSessionState` only ever examined sessions the pod's statusz REPORTS — a session whose turn died with the pod (OOM kill / mid-turn restart; the settle event never reaches the API) and whose child never re-attaches is ABSENT from the report (on pi pods the session list is the aggregator's cell set — sessions with a spawned child), so the healer never saw it: the API's activeSess entry persisted **forever** (the 30-minute Redis TTL refreshes on SSE activity — and the phantom's whole symptom is a connected viewer watching a latched badge), the `session.status=idle` event never fired, and the user's only escape was a manual send per session or a force-recycle (#1505's perpetually-busy workaround). The #892 D2 / "D2-half" fix covered present-but-idle; this closes the absent half.
