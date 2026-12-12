@@ -542,6 +542,20 @@ func (h *TriggersHandler) create(c *gin.Context, ownerType, ownerID string) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "script requires a routine target — a workflow-mode trigger's DAG carries its own script/condition nodes; drop script or use workspaceId"})
 		return
 	}
+	// tsk-thematic-verdict-wiggles (round 1, review finding
+	// orphan-dead-payload-misclassified): the routine PAYLOAD fields are
+	// routine-only too, enforced here so the webhook receiver's
+	// orphan-vs-routine classification premise holds — a workflow-mode
+	// trigger never carries prompt/agent/scriptPath (the create/update
+	// API previously stored them unconditionally for workflow targets,
+	// and after the workflow_id FK (migration 000020) SET NULL'd the
+	// reference, such an orphan-with-payload row was indistinguishable
+	// from a genuine routine missing its workspace). Same rule shape as
+	// the #1812 gate above: name the fields, say why, give the remedy.
+	if req.WorkflowID != "" && (req.Prompt != "" || req.Agent != "" || req.ScriptPath != "") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "prompt/agent/scriptPath require a routine target — a workflow-mode trigger's DAG carries its own nodes and never runs the routine leg; drop them or use workspaceId"})
+		return
+	}
 	if req.Script != nil && !req.Script.Present() {
 		c.JSON(http.StatusBadRequest, gin.H{"error": `script object carries neither "language" nor "handler" (unknown keys are ignored by the decoder — check for misspellings); omit script entirely for a prompt-only trigger or provide both fields`})
 		return
@@ -909,6 +923,48 @@ func (h *TriggersHandler) validateUpdateScriptConflict(c *gin.Context, existing 
 	return true
 }
 
+// validateUpdateRoutinePayloadConflict enforces the create-side
+// routine-payload gate (tsk-thematic-verdict-wiggles round 1) on the
+// POST-PATCH MERGED view: a patch that would leave prompt/agent/
+// scriptPath on a workflow-targeted trigger 400s, in either direction —
+// payload onto a DAG target, or retargeting a payload-bearing routine to
+// a DAG. A patch that CLEARS the payload on a workflow target passes
+// (the legacy orphan-with-payload repair path). The gate fires ONLY when
+// the patch itself touches the payload or the workflow target: an
+// unrelated patch on a legacy orphan-with-payload row never re-validates
+// stored state (the #1442/#1467 discipline — the zombie population stays
+// editable for mitigation: disable, rename). The
+// validateUpdateScriptConflict analog, extracted for the same gocyclo
+// reason.
+func (h *TriggersHandler) validateUpdateRoutinePayloadConflict(c *gin.Context, existing *wf.TriggerRow, req *types.UpdateTriggerRequest, mergedWorkflowID string) bool {
+	if mergedWorkflowID == "" {
+		return true
+	}
+	if req.Prompt == nil && req.Agent == nil && req.ScriptPath == nil && req.WorkflowID == nil {
+		// The patch touches neither the payload nor the target — stored
+		// state is never re-validated by unrelated patches.
+		return true
+	}
+	mergedPrompt, mergedAgent, mergedScriptPath := "", "", ""
+	if existing != nil {
+		mergedPrompt, mergedAgent, mergedScriptPath = existing.Prompt, existing.Agent, existing.ScriptPath
+	}
+	if req.Prompt != nil {
+		mergedPrompt = *req.Prompt
+	}
+	if req.Agent != nil {
+		mergedAgent = *req.Agent
+	}
+	if req.ScriptPath != nil {
+		mergedScriptPath = *req.ScriptPath
+	}
+	if mergedPrompt == "" && mergedAgent == "" && mergedScriptPath == "" {
+		return true
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": "prompt/agent/scriptPath require a routine target — a workflow-mode trigger's DAG carries its own nodes and never runs the routine leg; clear them (empty string) or drop the workflowId patch"})
+	return false
+}
+
 // validateUpdateTargets carries the #1442 targetless guard and the
 // #1519/#1522 parent-id audit on the UPDATE view. Extracted verbatim
 // from update() — the function exceeded the repo's gocyclo ceiling.
@@ -1080,13 +1136,17 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 	// (V7 needs the post-patch merged view).
 	touchesMapping := req.WorkflowID != nil || req.InputFrom != nil || req.Input != nil
 	touchesTarget := touchesMapping || req.WorkspaceID != nil
+	// tsk-thematic-verdict-wiggles (round 1): a payload patch needs the
+	// stored row for the merged-view conflict gate below (payload onto a
+	// workflow target, in either direction).
+	touchesRoutinePayload := req.Prompt != nil || req.Agent != nil || req.ScriptPath != nil
 	// #1467: the last_result ⇒ full cross-constraint below needs the
 	// stored row whenever a patch could flip one side without the other.
 	touchesMemoryCapture := req.MemoryMode != nil || req.CaptureMode != nil
 	targetlessAfterPatch := false
 	var existing *wf.TriggerRow
 	now := time.Now().UTC()
-	if req.SourceConfig != nil || req.Enabled != nil || touchesTarget || touchesMemoryCapture || scriptKeyPresent {
+	if req.SourceConfig != nil || req.Enabled != nil || touchesTarget || touchesMemoryCapture || scriptKeyPresent || touchesRoutinePayload {
 		var err error
 		existing, err = h.fetchTrigger(c, ownerType, ownerID, triggerID)
 		if err != nil {
@@ -1177,6 +1237,19 @@ func (h *TriggersHandler) update(c *gin.Context, ownerType, ownerID, triggerID s
 	// scripting onto a DAG target, or retargeting a scripted routine to
 	// a DAG.
 	if !h.validateUpdateScriptConflict(c, existing, scriptPatch, scriptKeyPresent, mergedWorkflowID) {
+		return
+	}
+	// tsk-thematic-verdict-wiggles (round 1, review finding
+	// orphan-dead-payload-misclassified): the create-side routine-payload
+	// gate, enforced on the POST-PATCH MERGED view — a patch that would
+	// leave prompt/agent/scriptPath on a workflow-targeted trigger 400s,
+	// in either direction (payload onto a DAG target, or retargeting a
+	// payload-bearing routine to a DAG). A payload CLEARING patch on a
+	// workflow target is the legacy repair path and passes; an UNRELATED
+	// patch (enable flip, rename) on a legacy orphan-with-payload row
+	// never re-validates stored state — the #1442/#1467 discipline (the
+	// zombie population stays editable for mitigation).
+	if !h.validateUpdateRoutinePayloadConflict(c, existing, &req, mergedWorkflowID) {
 		return
 	}
 

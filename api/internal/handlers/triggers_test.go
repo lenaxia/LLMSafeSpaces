@@ -1308,10 +1308,14 @@ func TestTriggerUpdate_TargetPresenceGuard(t *testing.T) {
 		store := newMockTriggerStore()
 		store.workflows["wf-1"] = &wf.WorkflowRow{ID: "wf-1", OwnerType: "user", OwnerID: "test-user"}
 		r := setupTriggerRouter(t, store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
+		// tsk-thematic-verdict-wiggles round 1: the fixture's "prompt":
+		// "x" rode the pre-gate API shape the boundary now refuses (a
+		// workflow target never carries routine payload); the guard this
+		// test pins is the target-presence rule, not the payload.
 		w := doTriggerRequest(t, r, "POST", "/api/v1/me/triggers", map[string]any{
 			"name": "dag", "sourceType": "cron",
 			"sourceConfig": map[string]any{"expr": "0 3 1 * *", "tz": "UTC"},
-			"workflowId":   "wf-1", "prompt": "x",
+			"workflowId":   "wf-1",
 		})
 		require.Equal(t, 201, w.Code, "body: %s", w.Body.String())
 		var created map[string]any
@@ -1373,11 +1377,16 @@ func TestTriggerUpdate_TargetPresenceGuard(t *testing.T) {
 		store.workflows["wf-9"] = &wf.WorkflowRow{
 			ID: "wf-9", OwnerType: types.WorkflowOwnerUser, OwnerID: "test-user",
 		}
-		w = doTriggerRequest(t, r, "PUT", "/api/v1/me/triggers/"+id, map[string]any{"workspaceId": "", "workflowId": "wf-9"})
+		// tsk-thematic-verdict-wiggles round 1: the routine→DAG swap
+		// migrates by CLEARING the payload in the same patch (a swap
+		// that keeps the prompt 400s on the boundary gate — pinned in
+		// triggers_workflow_target_payload_test.go).
+		w = doTriggerRequest(t, r, "PUT", "/api/v1/me/triggers/"+id, map[string]any{"workspaceId": "", "workflowId": "wf-9", "prompt": ""})
 		require.Equal(t, 200, w.Code, "body: %s", w.Body.String())
 		row := store.triggers[id]
 		require.NotNil(t, row.WorkflowID)
 		assert.Nil(t, row.WorkspaceID)
+		assert.Equal(t, "", row.Prompt, "the migration clears the routine payload")
 	})
 }
 
@@ -1648,12 +1657,20 @@ func TestTriggerUpdate_MemoryCaptureCrossConstraint_NotFound(t *testing.T) {
 func TestTriggerUpdate_WorkflowTargetContract(t *testing.T) {
 	seedWS := "ws-1"
 
+	// tsk-thematic-verdict-wiggles (round 1): the seed rows carry NO
+	// routine payload — the create/update boundary now refuses
+	// prompt/agent/scriptPath on workflow targets (the receiver's
+	// orphan-vs-routine premise, enforced), so a payload-bearing
+	// retarget 400s on the payload gate BEFORE the existence checks this
+	// contract pins. The payload-conflict direction is pinned in
+	// triggers_workflow_target_payload_test.go; these rows keep this
+	// test's own contract (the #1519 workflow-existence checks).
 	seedRow := func(id string, workflowID *string) *wf.TriggerRow {
 		row := &wf.TriggerRow{
 			ID: id, OwnerType: types.WorkflowOwnerUser, OwnerID: "test-user",
 			Name: "c-" + id, Enabled: true, SourceType: types.TriggerSourceCron,
 			SourceConfig: json.RawMessage(`{"expr":"0 3 1 * *","tz":"UTC"}`),
-			Prompt:       "p", CaptureMode: types.CaptureFull,
+			CaptureMode:  types.CaptureFull,
 		}
 		if workflowID != nil {
 			row.WorkflowID = workflowID
@@ -1743,7 +1760,7 @@ func TestTriggerUpdate_WorkflowTargetContract(t *testing.T) {
 			ID: "t-org", OwnerType: types.WorkflowOwnerOrg, OwnerID: "org-7",
 			Name: "org-asym", Enabled: true, SourceType: types.TriggerSourceCron,
 			SourceConfig: json.RawMessage(`{"expr":"0 3 1 * *","tz":"UTC"}`),
-			WorkspaceID:  &seedWS, Prompt: "p", CaptureMode: types.CaptureFull,
+			WorkspaceID:  &seedWS, CaptureMode: types.CaptureFull,
 		}
 		r := setupTriggerRouter(t, store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
 		h := NewOrgTriggersHandler(store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
@@ -1762,18 +1779,25 @@ func TestTriggerUpdate_WorkflowTargetContract(t *testing.T) {
 	})
 
 	t.Run("non-mapping patch on stored ghost stays editable", func(t *testing.T) {
-		// #1442 round-2 parity: a prompt rename on a stored-ghost row
+		// #1442 round-2 parity: a non-mapping patch on a stored-ghost row
 		// does NOT trigger the existence check (touchesMapping false) —
-		// the incident population stays editable for repairs.
+		// the incident population stays editable for repairs. The
+		// tsk-thematic-verdict-wiggles round-1 boundary gates retire the
+		// original prompt-RENAME vehicle (a payload patch on a workflow
+		// target now 400s — pinned in triggers_workflow_target_payload_test.go):
+		// the repair this population needs is CLEARING the dead payload,
+		// and that patch stays open — pinned here on the ghost row itself.
 		store := newMockTriggerStore()
 		store.triggers["t-ghost2"] = seedRow("t-ghost2", wsPtr("wf-ghost2"))
+		store.triggers["t-ghost2"].Prompt = "legacy dead payload" // the pre-gate incident shape
 		// wf-ghost2 is NOT in the mock store.
 		r := setupTriggerRouter(t, store, &mockQuotaChecker{values: map[string]int{}}, &mockEncryptor{})
 
 		w := doTriggerRequest(t, r, "PUT", "/api/v1/me/triggers/t-ghost2",
-			map[string]any{"prompt": "renamed"})
+			map[string]any{"prompt": ""})
 		require.Equal(t, 200, w.Code, "body: %s", w.Body.String())
-		assert.Equal(t, "renamed", store.triggers["t-ghost2"].Prompt)
+		assert.Equal(t, "", store.triggers["t-ghost2"].Prompt,
+			"the repair path clears the dead payload on the ghost row")
 	})
 }
 
@@ -1831,11 +1855,15 @@ func TestTriggerCreate_ExistingWorkspace_Passes(t *testing.T) {
 // the FK as an opaque 500 ("failed to update trigger"); the post-patch
 // merged view now answers the contract 400.
 func TestTriggerUpdate_NonexistentWorkflow_Named400(t *testing.T) {
+	// tsk-thematic-verdict-wiggles round 1: the payload gate sits before
+	// the existence arm (the #1812 analog placement), so this fixture
+	// carries no routine payload — a payload-bearing retarget learns the
+	// payload rule first (pinned in triggers_workflow_target_payload_test.go).
 	store := newMockTriggerStore()
 	store.triggers["t1"] = &wf.TriggerRow{ID: "t1", OwnerType: "user", OwnerID: "test-user",
 		Name: "routine", SourceType: "cron", Enabled: true,
 		SourceConfig: json.RawMessage(`{"expr":"0 3 1 * *","tz":"UTC"}`),
-		WorkspaceID:  strPtr("00000000-0000-4000-8000-000000000001"), Prompt: "x"}
+		WorkspaceID:  strPtr("00000000-0000-4000-8000-000000000001")}
 	r := setupTriggerRouterWithExistencer(t, store, &fakeWorkspaceExistencer{
 		exists: map[string]bool{"00000000-0000-4000-8000-000000000001": true},
 	})
@@ -1870,11 +1898,13 @@ func TestTriggerUpdate_NonexistentWorkspace_Named400(t *testing.T) {
 // oracle, matching create). STORED cross-owner targets are deliberately
 // NOT re-validated (legacy rows stay patchable for #1440 mitigation).
 func TestTriggerUpdate_CrossOwnerWorkflow_Named400(t *testing.T) {
+	// Same round-1 note as TestTriggerUpdate_NonexistentWorkflow_Named400:
+	// payload-less fixture so the existence arm answers.
 	store := newMockTriggerStore()
 	store.triggers["t1"] = &wf.TriggerRow{ID: "t1", OwnerType: "user", OwnerID: "test-user",
 		Name: "routine", SourceType: "cron", Enabled: true,
 		SourceConfig: json.RawMessage(`{"expr":"0 3 1 * *","tz":"UTC"}`),
-		WorkspaceID:  strPtr("00000000-0000-4000-8000-000000000001"), Prompt: "x"}
+		WorkspaceID:  strPtr("00000000-0000-4000-8000-000000000001")}
 	// The workflow EXISTS — owned by someone else (the owner-scoped mock
 	// returns ErrNotFound for it, exactly as the real store does).
 	store.workflows["wf-foreign"] = &wf.WorkflowRow{ID: "wf-foreign", OwnerType: "user", OwnerID: "someone-else"}

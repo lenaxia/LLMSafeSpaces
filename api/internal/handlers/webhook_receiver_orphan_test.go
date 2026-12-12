@@ -127,26 +127,31 @@ func TestWebhookReceiver_OrphanedWorkflowTarget(t *testing.T) {
 	}
 }
 
-// TestWebhookReceiver_RoutineMissingWorkspace_KeepsOwnError pins the
-// contrast class: a GENUINELY routine trigger (routine payload present)
-// whose workspace went missing keeps its own clear, correctly-classified
-// error — message distinct from the workflow case, so the two targetless
-// classes never share a message again.
-func TestWebhookReceiver_RoutineMissingWorkspace_KeepsOwnError(t *testing.T) {
+// TestWebhookReceiver_OrphanWithDeadPrompt_ReviewRound1 is the
+// round-1 review finding's pin (finding orphan-dead-payload-misclassified,
+// probe-verified on the round-0 head): a workflow-mode trigger created
+// WITH a prompt — API-permitted pre-gate, stored unconditionally at
+// triggers.go create/update — becomes an orphan-with-payload after the FK
+// SET NULLs workflow_id, and its delivery must NOT fall back to the
+// misclassified routine 500 with zero fire rows (the exact defect class
+// this PR eliminates). The create/update boundary gates now refuse the
+// shape going forward; this pin guards the legacy rows the receiver still
+// serves: 410 + the failed fire row.
+func TestWebhookReceiver_OrphanWithDeadPrompt_ReviewRound1(t *testing.T) {
 	store := newMockWebhookReceiverStore()
 	secret := "s"
 	store.webhooks["hook-1"] = &wf.WebhookRow{
 		ID: "hook-1", TriggerID: "t1",
 		SecretCipher: []byte("enc"), IdempotencyMode: types.WebhookIdempotencyDisabled,
 	}
-	// A routine trigger: workspace deleted (workspace_id FK is ON DELETE
-	// SET NULL too) but the routine payload survives — the payload is the
-	// signal that separates this class from the orphaned-workflow trigger.
+	// The probe's post-deletion row: workflow deleted (FK SET NULL —
+	// workflow_id gone), workspace never set (workflow-mode), and the
+	// dead prompt the pre-gate create API stored and never executed.
 	store.triggers["t1"] = &wf.TriggerRow{
 		ID: "t1", OwnerType: "user", OwnerID: "u1",
 		Enabled: true, SourceType: types.TriggerSourceWebhook,
 		WorkflowID: nil, WorkspaceID: nil,
-		Prompt: "summarize the delivery body",
+		Prompt: "never executed — the DAG carries its own nodes",
 	}
 
 	r := setupWebhookRouter(t, store, &mockDecryptor{secret: secret})
@@ -157,47 +162,106 @@ func TestWebhookReceiver_RoutineMissingWorkspace_KeepsOwnError(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	assert.Equal(t, http.StatusInternalServerError, w.Code,
-		"the routine case keeps its own classification — a server-side target gap, not a sender condition")
-	assert.Contains(t, w.Body.String(), "routine trigger missing workspaceId",
-		"the routine case keeps its own clear message")
-	assert.NotContains(t, w.Body.String(), "target workflow",
-		"distinct from the orphaned-workflow message — the two targetless classes never share a message")
-	assert.Empty(t, store.recordedFires,
-		"the routine case keeps its own behavior: the HTTP error is the signal, no fire row (unchanged by the orphan fix)")
+	require.NotEqual(t, http.StatusInternalServerError, w.Code,
+		"the round-0 defect: the orphan-with-payload delivery fell into the routine branch and 500'd")
+	assert.Equal(t, http.StatusGone, w.Code,
+		"an orphan-with-payload is the ambiguous targetless class — a permanent 410, never the routine 500")
+	assert.NotContains(t, w.Body.String(), "routine trigger missing workspaceId",
+		"the misclassified routine message is gone for this shape")
+	require.Len(t, store.recordedFires, 1,
+		"the failed fire row exists — the round-0 head minted ZERO rows for this probe")
+	fire := store.recordedFires[0]
+	assert.Equal(t, "failed", fire.Status)
+	assert.Contains(t, string(fire.ActionResult), "trigger_has_no_target",
+		"the engine's own typed reason for the targetless row")
+	assert.Empty(t, store.recordedRuns)
+	assert.Equal(t, 0, store.triggerFail["t1"], "stay armed: no failure accounting")
+	assert.False(t, store.disabled["t1"], "stay armed: never auto-disabled")
 }
 
-// TestWebhookReceiver_OrphanedTriggerWithPayloadStaysRoutine guards the
-// classification seam from the other side: a targetless trigger that
-// still carries routine payload fields is classified routine (its own
-// error), even when the payload is unusual — the orphan classification
-// requires the row to carry NO routine target at all.
-func TestWebhookReceiver_OrphanedTriggerWithPayloadStaysRoutine(t *testing.T) {
-	store := newMockWebhookReceiverStore()
-	secret := "s"
-	store.webhooks["hook-1"] = &wf.WebhookRow{
-		ID: "hook-1", TriggerID: "t1",
-		SecretCipher: []byte("enc"), IdempotencyMode: types.WebhookIdempotencyDisabled,
+// TestWebhookReceiver_TargetlessWithPayload_UnionClass pins the
+// payload-bearing targetless row — the AMBIGUOUS class the row cannot
+// self-classify: a genuine routine trigger whose workspace was deleted
+// (its workspace_id FK is ON DELETE SET NULL too), or a legacy pre-gate
+// orphan whose dead prompt survived the workflow deletion. Both take the
+// union exit: 410 with the honest message, the failed fire row carrying
+// the engine's own #1440 vocabulary for exactly this row, distinct from
+// the workflow-class message — never the round-0 routine 500, never
+// silence in the audit.
+func TestWebhookReceiver_TargetlessWithPayload_UnionClass(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload func(row *wf.TriggerRow)
+	}{
+		{
+			name:    "prompt-bearing — genuine routine (workspace deleted) or legacy orphan (round-1 probe shape)",
+			payload: func(row *wf.TriggerRow) { row.Prompt = "summarize the delivery body" },
+		},
+		{
+			name:    "script-path-bearing routine",
+			payload: func(row *wf.TriggerRow) { row.ScriptPath = "/bin/notify" },
+		},
+		{
+			name:    "agent-bearing routine",
+			payload: func(row *wf.TriggerRow) { row.Agent = "default" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMockWebhookReceiverStore()
+			secret := "s"
+			store.webhooks["hook-1"] = &wf.WebhookRow{
+				ID: "hook-1", TriggerID: "t1",
+				SecretCipher: []byte("enc"), IdempotencyMode: types.WebhookIdempotencyDisabled,
+			}
+			store.triggers["t1"] = &wf.TriggerRow{
+				ID: "t1", OwnerType: "user", OwnerID: "u1",
+				Enabled: true, SourceType: types.TriggerSourceWebhook,
+				WorkflowID: nil, WorkspaceID: nil,
+			}
+			tc.payload(store.triggers["t1"])
+
+			r := setupWebhookRouter(t, store, &mockDecryptor{secret: secret})
+
+			body := `{"event":"push"}`
+			req := httptest.NewRequest("POST", "/api/v1/hooks/t1", bytes.NewBufferString(body))
+			req.Header.Set("X-Hub-Signature-256", makeHMAC([]byte(body), []byte(secret)))
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			assert.Equal(t, http.StatusGone, w.Code,
+				"the ambiguous targetless row is a permanent condition — 410, not the round-0 routine 500")
+			var resp map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal(t,
+				"trigger has no target — the workflow it referenced was deleted or its workspace is gone; delete or retarget the trigger",
+				resp["error"], "the honest union message (the row cannot tell which target died)")
+			assert.NotContains(t, w.Body.String(), "target workflow no longer exists",
+				"distinct from the workflow-class message — the two targetless classes never share a message")
+			assert.NotContains(t, w.Body.String(), "routine trigger missing workspaceId",
+				"the retired misclassified message never returns for a targetless row")
+
+			require.Len(t, store.recordedFires, 1,
+				"exactly one failed fire row — the audit trail the round-0 head never minted")
+			fire := store.recordedFires[0]
+			assert.Equal(t, "failed", fire.Status)
+			assert.Equal(t, "webhook", fire.SourceType)
+			assert.Equal(t, "routine", fire.ActionType, "the targetless row's shape — the #1440 cron guard's vocabulary")
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(fire.ActionResult, &result))
+			assert.Equal(t, "trigger_has_no_target", result["reason"],
+				"the engine's typed reason for this exact row (audit parity with the cron/drain paths)")
+			assert.Equal(t, "workflow deleted (FK set null) or routine missing workspace_id", result["hint"],
+				"the engine's hint verbatim — one vocabulary across every fire door")
+			assert.NotNil(t, fire.CompletedAt, "terminal at mint")
+			assert.Empty(t, store.recordedRuns, "no run can be minted without a target")
+
+			// Stay armed — the same recorded decision as the orphaned-workflow
+			// class: the deleted target is platform state, the 410 already
+			// stops senders, the failures stay visible in the audit.
+			assert.Equal(t, 0, store.triggerFail["t1"], "stay armed: no failure accounting")
+			assert.False(t, store.disabled["t1"], "stay armed: never auto-disabled")
+		})
 	}
-	store.triggers["t1"] = &wf.TriggerRow{
-		ID: "t1", OwnerType: "user", OwnerID: "u1",
-		Enabled: true, SourceType: types.TriggerSourceWebhook,
-		WorkflowID: nil, WorkspaceID: nil,
-		ScriptPath: "/bin/notify", // routine script target — workspace gone
-	}
-
-	r := setupWebhookRouter(t, store, &mockDecryptor{secret: secret})
-
-	body := `{}`
-	req := httptest.NewRequest("POST", "/api/v1/hooks/t1", bytes.NewBufferString(body))
-	req.Header.Set("X-Hub-Signature-256", makeHMAC([]byte(body), []byte(secret)))
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-	assert.Contains(t, w.Body.String(), "routine trigger missing workspaceId",
-		"a script-bearing targetless row is the routine class — its own error, never the workflow 410")
-	assert.NotContains(t, w.Body.String(), "no longer exists")
 }
 
 // TestWebhookReceiver_OrphanedWorkflowTriggerMessageShape pins the exact

@@ -114,3 +114,95 @@ auto-disable, envelope-static merge, non-JSON fallback, invalid-schema failed fi
 - The disabled-trigger absorption (6b) runs before target resolution: a disabled
   orphaned trigger answers 202/skip rather than 410 — correct per the #1834
   absorption discipline; noted so the asymmetry is a documented choice.
+
+## Round 1 — review remediation (finding orphan-dead-payload-misclassified)
+
+The round-0 review (head b8502eaf, verdict CHANGES_REQUESTED) probe-verified a
+false premise in the orphan-vs-routine classifier: create/update stored
+`prompt`/`agent`/`scriptPath` on workflow targets unconditionally (only the
+inline #1812 `script` object was refused), so a workflow-mode trigger created
+with a prompt became an **orphan-with-payload** after the FK SET NULL'd
+workflow_id — and its delivery fell into the routine branch: the same
+misclassified 500 and zero fire rows, for an API-permitted shape.
+
+### The remediation (the reviewer's prescription)
+
+1. **Create gate** (triggers.go, beside the #1812 script gate):
+   `workflowId` + any of prompt/agent/scriptPath → 400
+   `prompt/agent/scriptPath require a routine target — a workflow-mode
+   trigger's DAG carries its own nodes and never runs the routine leg; drop
+   them or use workspaceId`.
+2. **Update gate** (`validateUpdateRoutinePayloadConflict`, the
+   `validateUpdateScriptConflict` analog, on the POST-PATCH MERGED view):
+   a patch that would leave the payload on a workflow target 400s in either
+   direction — payload onto a DAG target, or retargeting a payload-bearing
+   routine to a DAG (the message carries the update-path remedy: clear them
+   or drop the workflowId patch). The gate fires ONLY on patches that touch
+   the payload or the workflow target — an unrelated patch (enable flip,
+   rename) on a legacy orphan-with-payload row never re-validates stored
+   state (the #1442/#1467 stay-editable discipline; pinned in
+   `TestTriggerUpdate_StoredTargetNotRevalidated`'s legacy-zombie fixture,
+   which now doubles as the discipline's pin for this class). The
+   payload-CLEARING patch is the repair path; retarget+clear in one patch
+   migrates a payload-bearing routine to a DAG.
+3. **Receiver: the ambiguous class** (`rejectTargetlessTriggerDelivery`):
+   a payload-BEARING targetless row cannot self-classify (genuine routine
+   missing workspace — its workspace_id FK is ON DELETE SET NULL too — or a
+   legacy pre-gate orphan whose dead prompt survived). It takes the union
+   exit: 410 with the honest message (`trigger has no target — the workflow
+   it referenced was deleted or its workspace is gone; delete or retarget
+   the trigger`) and the failed fire row carrying the ENGINE's own
+   vocabulary for exactly that row (`reason: trigger_has_no_target`, hint
+   `workflow deleted (FK set null) or routine missing workspace_id` —
+   #1440/#1473 audit parity). Stay armed (same decision, same rationale).
+   The retired arm: the pre-fix 500 `routine trigger missing workspaceId`
+   no longer exists on the receiver — every targetless row answers 410 and
+   mints its audit row (the genuine-routine case moves from an un-audited
+   500 to the audited union 410; pinned distinct from the workflow-class
+   message).
+
+### Round-1 pins
+
+- `TestWebhookReceiver_OrphanWithDeadPrompt_ReviewRound1` — the finding's
+  probe shape: 410 + failed fire row, never the routine 500, never zero rows.
+- `TestWebhookReceiver_TargetlessWithPayload_UnionClass` — prompt/scriptPath/
+  agent variants: the union message, the engine-vocabulary fire row,
+  distinctness from the workflow class, stay-armed, no run.
+- `TestTriggerCreate_WorkflowTargetRefusesRoutinePayload` — create gate
+  (prompt/agent/scriptPath alone and combined) + the two happy paths
+  (workflow target without payload; routine target with payload) proven
+  not over-blocked.
+- `TestTriggerUpdate_WorkflowTargetPayloadConflict` (+ `_Message`) — update
+  gate both directions, the clear-payload repair path, the unrelated-patch
+  exemption, the routine-target payload patch unaffected.
+
+### Pre-existing fixture adjustments (contracts unchanged, commented in place)
+
+The boundary gates change real API behavior, and four pre-existing test
+fixtures rode the pre-gate shape incidentally:
+- `TestTriggerUpdate_WorkflowTargetContract` — seed rows drop the incidental
+  `Prompt: "p"` (this test pins the #1519 workflow-existence arms); the
+  de-opt subtest's prompt-rename vehicle on a ghost row becomes the
+  prompt-CLEARING repair (its #1442 intent — non-mapping patches on stored
+  ghosts stay editable — is preserved and the repair path gained a pin).
+- `TestTriggerUpdate_TargetPresenceGuard` — the DAG fixture drops its
+  incidental prompt; the workspace→workflow swap subtest migrates by
+  retarget+clear in one patch (the swap contract it pins is untouched).
+- `TestTriggerUpdate_NonexistentWorkflow_Named400` /
+  `TestTriggerUpdate_CrossOwnerWorkflow_Named400` — the payload gate sits
+  before the existence arm (the #1812 analog placement), so the retarget
+  fixtures drop their incidental prompt; the pinned contracts (the named
+  400s) are unchanged.
+- `TestPodAutomation_TriggerUpdateWorkflowTargetGating` — the final retarget
+  step migrates by retarget+clear (the automation-surface gating contract
+  is unchanged; the migration path gained a live pin through the seam).
+
+### Gates
+
+`go test ./api/internal/handlers/... ./api/internal/workflows/...` green;
+`make fmt-check` clean. The SDK Contract Tests red on round-0's head
+(run 48945467787) was a runner-side Maven Central HTTP 429
+(`Could not transfer artifact ... maven-resources-plugin ... HTTP Status:
+429`) — a network failure in a lane this Go-only diff cannot reach;
+expected to pass on the re-run. govulncheck GO-2026-7052 is the known
+environmental red on every run (the queued Go/x-net bump story).
