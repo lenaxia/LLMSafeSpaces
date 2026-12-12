@@ -293,8 +293,15 @@ func TestArchivedSessionSSESubscriptionHoldsNoChild(t *testing.T) {
 
 	f.createSession(t, sid)
 	f.promptSession(t, sid) // the session was used: the transcript exists
-	live, _ := f.fleetStatus(t)
-	require.Equal(t, 1, live, "fixture sanity: the session holds a live child")
+	// The fixture sanity check AWAITS the child's visibility: the prompt's
+	// attach completes before the response, but the status surface's
+	// liveness fold crosses the goroutine boundary — under a slow,
+	// coverage-instrumented runner the snapshot can lag the prompt's
+	// return (the observed coverage-lane flake class, #2290's sibling).
+	require.Eventually(t, func() bool {
+		live, _ := f.fleetStatus(t)
+		return live == 1
+	}, 5*time.Second, 10*time.Millisecond, "fixture sanity: the session holds a live child")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -306,9 +313,18 @@ func TestArchivedSessionSSESubscriptionHoldsNoChild(t *testing.T) {
 	f.platform.set(sid)
 	require.Equal(t, 1, releaseArchivedSetOnce(ctx, zap.NewNop()), "the archived-set pass hands the id to the hook")
 
-	require.Equal(t, 0, f.policy.childCount(), "the archived session's subscription holds NO child (the charter's pin)")
-	live, _ = f.fleetStatus(t)
-	require.Equal(t, 0, live, "the bridge status reports the released fleet")
+	// The release's outcome is AWAITED, not assumed: the hook's chain is
+	// synchronous in the fast path, but every layer (the loopback
+	// transport's POST, the bridge handler, the policy's map delete, the
+	// status fold) is a boundary a slow runner can lag — the charter pin
+	// is the END state, not a racing instant (the #2290 flake class).
+	require.Eventually(t, func() bool {
+		return f.policy.childCount() == 0
+	}, 5*time.Second, 10*time.Millisecond, "the archived session's subscription holds NO child (the charter's pin)")
+	require.Eventually(t, func() bool {
+		live, _ := f.fleetStatus(t)
+		return live == 0
+	}, 5*time.Second, 10*time.Millisecond, "the bridge status reports the released fleet")
 
 	// The stream stays OPEN for reads: an event published through the
 	// aggregator's tap fans out to the held subscription with no child
