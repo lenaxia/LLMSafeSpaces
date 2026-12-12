@@ -70,6 +70,13 @@ type ProxyHandler struct {
 	connCount map[string]int
 	connMu    sync.RWMutex
 
+	// bootEpochs is the per-replica boot-epoch memory the convergence
+	// pass reads (proxy_state_converge.go): workspaceID -> the last
+	// observed agentd UptimeSeconds. Bounded by the workspaces ever
+	// observed (~bytes each); a same-process uptime is monotone, so a
+	// decrease beyond the jitter floor is a new agentd process.
+	bootEpochs sync.Map
+
 	activityTracker *activity.ActivityTracker
 	watcher         *workspace.Watcher
 	// phaseSource is how the SSE watch reconciler (#902) enumerates
