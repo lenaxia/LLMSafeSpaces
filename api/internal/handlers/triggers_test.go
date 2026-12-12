@@ -25,6 +25,7 @@ type mockTriggerStore struct {
 	workflows map[string]*wf.WorkflowRow
 	fires     []*wf.TriggerFireRow
 	createErr error
+	updateErr error
 }
 
 func newMockTriggerStore() *mockTriggerStore {
@@ -62,6 +63,9 @@ func (m *mockTriggerStore) GetTrigger(_ context.Context, ownerType, ownerID, tri
 }
 
 func (m *mockTriggerStore) UpdateTrigger(_ context.Context, ownerType, ownerID, triggerID string, upd *wf.TriggerUpdate) (*wf.TriggerRow, error) {
+	if m.updateErr != nil {
+		return nil, m.updateErr
+	}
 	r, ok := m.triggers[triggerID]
 	if !ok || r.OwnerType != ownerType || r.OwnerID != ownerID {
 		return nil, wf.ErrNotFound
