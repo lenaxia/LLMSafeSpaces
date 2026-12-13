@@ -142,25 +142,37 @@ func (s *BoardSuite) TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents() {
 	s.Require().NoError(err)
 	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-epic"})
 	s.Require().NoError(err)
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "project", EntityID: p.ID, Subscriber: "ses-project"})
+	s.Require().NoError(err)
 
-	// ONE consult for a task event resolves BOTH the task's edges and
-	// the parent epic's (the derived flips fire to epic watchers).
+	// ONE consult for a task event resolves the task's edges, the
+	// parent epic's AND the containing project's (the derived flips
+	// fire to epic watchers; the story vocabulary propagates
+	// hierarchically to the containing epic's AND project's
+	// subscribers — 2026-12-13's fan-out).
 	edges, err := st.EdgesForEntity(ctx, t1.ID, "")
 	s.Require().NoError(err)
-	s.Len(edges, 2)
+	s.Len(edges, 3)
 	kinds := map[string]string{}
 	for _, edge := range edges {
 		kinds[edge.Subscriber] = edge.EntityKind
 	}
 	s.Equal("task", kinds["ses-story"])
 	s.Equal("epic", kinds["ses-epic"])
+	s.Equal("project", kinds["ses-project"])
 
-	// The unwatched sibling consults its epic's edges too (the flip
-	// triggers evaluate on ANY story's events).
+	// The unwatched sibling consults its epic's AND its project's edges
+	// too (the flip triggers evaluate on ANY story's events; the story
+	// vocabulary propagates for ANY story's events).
 	edges, err = st.EdgesForEntity(ctx, t2.ID, "")
 	s.Require().NoError(err)
-	s.Len(edges, 1)
-	s.Equal("epic", edges[0].EntityKind)
+	s.Len(edges, 2)
+	kinds2 := map[string]string{}
+	for _, edge := range edges {
+		kinds2[edge.Subscriber] = edge.EntityKind
+	}
+	s.Equal("epic", kinds2["ses-epic"])
+	s.Equal("project", kinds2["ses-project"])
 
 	// The epicHint path (delete_task: the row is gone post-commit) —
 	// the snapshot's epic resolves without the tasks read.
@@ -169,10 +181,15 @@ func (s *BoardSuite) TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents() {
 	s.Require().NoError(err)
 	edges, err = st.EdgesForEntity(ctx, t1.ID, e.ID)
 	s.Require().NoError(err)
-	s.Len(edges, 1, "the task's edges are gone; the epic's resolve via the hint")
+	s.Len(edges, 2, "the task's edges are gone; the epic's resolve via the hint (the project arm needs the gone task row — deletion wakes nobody)")
+	for _, edge := range edges {
+		s.NotEqual("project", edge.EntityKind, "the deleted task's project arm does not fire (the row is gone)")
+	}
 
 	// No subscriber of ANY kind: zero edges, one indexed miss.
 	_, err = st.DeleteEntityEdges(ctx, e.ID)
+	s.Require().NoError(err)
+	_, err = st.DeleteEntityEdges(ctx, p.ID)
 	s.Require().NoError(err)
 	edges, err = st.EdgesForEntity(ctx, t1.ID, "")
 	s.Require().NoError(err)
