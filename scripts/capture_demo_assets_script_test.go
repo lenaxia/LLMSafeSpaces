@@ -92,12 +92,17 @@ func TestCaptureDemoAssetsScript_ContractFragments(t *testing.T) {
 		{`DEMO_CAPTURE=1`, "the spec must run in human-paced capture mode"},
 		{`DEMO_STILLS_DIR="${ASSETS_DIR}"`, "the spec's stills must land in the assets dir"},
 		{`BASE_URL="${BASE_URL}"`, "BASE_URL must be passed through to the capture config (its no-webServer contract)"},
+		{`VIDEO_IN="${VIDEO_IN:-}"`, "the re-encode knob must exist (an existing recording, no capture run)"},
 		{`rm -rf "${CAPTURE_OUT_DIR}"`, "the capture output dir must be cleaned so video discovery is deterministic"},
-		// The blank-lead trim: uniform-frame detection, the leading-run
-		// guard, and the die on an all-blank recording.
+		// The blank-lead trim: uniform-frame detection, the all-blank die
+		// (BEFORE the trim decision — the guard order is the contract),
+		// and the min-content leading-run guard (the 61s-cold-lead shape
+		// the trim exists for).
 		{`negate,blackframe=amount=${BLANK_AMOUNT}:threshold=${BLANK_THRESHOLD}`, "the trim must detect uniform frames (the dev-server cold-start lead)"},
-		{`exit !(last < total / 2)`, "the trim must only fire on a LEADING uniform run, never mid-recording"},
-		{`die "the recording has no content frames`, "an all-blank recording must die loudly, not convert to a blank GIF"},
+		{`MIN_CONTENT_SECONDS=15`, "the trim must leave the demo's minimum content behind (the long-cold-lead shape)"},
+		{`die "the recording has no content frames`, "an all-blank recording must die loudly, never convert to a blank GIF"},
+		{`'BEGIN { exit !(last >= total - 0.5) }'`, "the all-blank check must fire on a uniform run that reaches the recording's end"},
+		{`'BEGIN { exit !(total - last >= min) }'`, "the trim decision must guard on the trailing CONTENT run, not on half the recording (a 61s cold lead over 22s of content is the trim's own worst case)"},
 		// The two-pass palette conversion (the ffmpeg idiom).
 		{`palettegen=stats_mode=diff`, "pass 1 must derive the moving-pixel palette"},
 		{`paletteuse=dither=bayer:bayer_scale=4`, "pass 2 must map frames onto the palette with bayer dither"},
@@ -320,6 +325,95 @@ func TestCaptureDemoAssetsScript_BASEURLNeverStartsDevStack(t *testing.T) {
 	assert.Contains(t, combined, "BASE_URL", "the failure must name the BASE_URL knob")
 	assert.NotContains(t, combined, "Phase 1/4",
 		"a dead BASE_URL must die at phase 0 — before npm ci or any dev-server work")
+}
+
+// TestCaptureDemoAssetsScript_AllBlankRecordingDies is the behavioral
+// pin of the all-blank die (review round 1, finding 1): a recording
+// whose uniform run reaches the end never painted — the script must
+// die in Phase 3, BEFORE the conversion, so a blank capture can never
+// ship a blank GIF that passes every Phase-4 budget gate. The fixture
+// is an ffmpeg-generated uniform source (no capture run needed).
+func TestCaptureDemoAssetsScript_AllBlankRecordingDies(t *testing.T) {
+	for _, cmd := range []string{"bash", "ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(cmd); err != nil {
+			t.Skipf("%s not on PATH", cmd)
+		}
+	}
+	_, thisFile, _, _ := runtime.Caller(0)
+	script := filepath.Join(filepath.Dir(thisFile), captureScript)
+	dir := t.TempDir()
+	video := filepath.Join(dir, "blank.webm")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	//nolint:gosec // fixed output path in a test temp dir, constant argv
+	if out, err := exec.CommandContext(ctx, "ffmpeg", "-y", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=white:size=320x200:rate=5:duration=3",
+		"-c:v", "libvpx", video).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v: %s", err, out)
+	}
+
+	//nolint:gosec // fixed script path beside this test, constant argv
+	cmd := exec.CommandContext(ctx, "bash", script)
+	cmd.Env = append(os.Environ(),
+		"VIDEO_IN="+video, "ASSETS_DIR="+dir) // keep the repo's docs/assets untouched
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "an all-blank recording must fail the script (got output: %s)", out)
+	assert.Contains(t, string(out), "no content frames",
+		"the failure must be the all-blank die, not a downstream budget gate")
+	assert.Contains(t, string(out), "never painted", "the die must say what went wrong")
+	// The die must fire BEFORE the conversion: no GIF may exist.
+	assert.NoFileExists(t, filepath.Join(dir, "demo.gif"),
+		"the all-blank die must precede the GIF conversion — a blank GIF must never be written")
+}
+
+// TestCaptureDemoAssetsScript_LongBlankLeadTrims is the behavioral
+// pin of the min-content guard (review round 1, finding 2): the
+// documented worst case is a ~61s cold-compile lead over ~22s of
+// content — 2/3 of the recording. A half-of-video guard rejects
+// exactly that shape; the trim must fire on the trailing CONTENT run
+// instead. The fixture (20s uniform + 16s of test pattern) reproduces
+// the shape; the trimmed GIF then fails the 18s duration floor, which
+// is the loud Phase-4 verdict for a short-content recording.
+func TestCaptureDemoAssetsScript_LongBlankLeadTrims(t *testing.T) {
+	for _, cmd := range []string{"bash", "ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(cmd); err != nil {
+			t.Skipf("%s not on PATH", cmd)
+		}
+	}
+	_, thisFile, _, _ := runtime.Caller(0)
+	script := filepath.Join(filepath.Dir(thisFile), captureScript)
+	dir := t.TempDir()
+	video := filepath.Join(dir, "longlead.webm")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	// smptebars (flat, stationary bars): content that is NOT uniform
+	// per-frame (blackframe will not flag it) yet cheap for the GIF
+	// palette — testsrc2's noise would blow the 8MB gate before the
+	// duration floor this test pins. GIF_FPS/GIF_WIDTH are narrowed the
+	// same way (the knobs exist for exactly this).
+	//nolint:gosec // fixed output path in a test temp dir, constant argv
+	if out, err := exec.CommandContext(ctx, "ffmpeg", "-y", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=white:size=320x200:rate=5:duration=20",
+		"-f", "lavfi", "-i", "smptebars=size=320x200:rate=5:duration=16",
+		"-filter_complex", "[0:v][1:v]concat=n=2:v=1",
+		"-c:v", "libvpx", video).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v: %s", err, out)
+	}
+
+	//nolint:gosec // fixed script path beside this test, constant argv
+	cmd := exec.CommandContext(ctx, "bash", script)
+	cmd.Env = append(os.Environ(),
+		"VIDEO_IN="+video, "ASSETS_DIR="+dir, // keep the repo's docs/assets untouched
+		"GIF_FPS=6", "GIF_WIDTH=640")
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "the 16s-content recording must fail the duration floor (got output: %s)", out)
+	combined := string(out)
+	assert.Regexp(t, `trimming the blank cold-start lead: starting at (19|20)\.`,
+		combined, "the trim MUST fire on the long-lead shape (the trailing-content guard, not half-of-video)")
+	assert.Contains(t, combined, "under the 18s floor",
+		"the short-content recording gets the loud Phase-4 duration verdict")
 }
 
 // TestCaptureDemoAssetsScript_NoAmbientTokenUse pins the script against

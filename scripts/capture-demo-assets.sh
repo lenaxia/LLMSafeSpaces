@@ -41,6 +41,13 @@
 #   GIF_FPS       - GIF frame rate (default 12)
 #   GIF_WIDTH     - GIF width cap (default 1280; the recording is
 #                   1280x800, so this is a safeguard, not a rescale)
+#   VIDEO_IN      - re-encode an EXISTING Playwright recording
+#                   (path to a video.webm) instead of capturing: skips
+#                   the prerequisites/dependency/capture phases and
+#                   the stills verification (the stills come from a
+#                   capture run). This is the iteration knob —
+#                   re-deriving the GIF from a recording while tuning
+#                   GIF_FPS/GIF_WIDTH, without a 4-minute re-capture.
 #
 # Outputs (in ASSETS_DIR, default docs/assets/):
 #   demo.gif          the 20-30s loop: chat exchange → suspend → resume
@@ -68,6 +75,7 @@ CAPTURE_PORT="${CAPTURE_PORT:-5199}"
 ASSETS_DIR="${ASSETS_DIR:-${REPO_ROOT}/docs/assets}"
 GIF_FPS="${GIF_FPS:-12}"
 GIF_WIDTH="${GIF_WIDTH:-1280}"
+VIDEO_IN="${VIDEO_IN:-}"
 
 # The output contract: docs/assets/demo.gif + the three stills.
 GIF_OUT="${ASSETS_DIR}/demo.gif"
@@ -96,6 +104,14 @@ MAX_GIF_SECONDS=35
 BLANK_AMOUNT=98
 BLANK_THRESHOLD=32
 
+# A trim may only fire when the leading uniform run leaves at least
+# this much content behind (the spec's deterministic pacing gives
+# ~22-26s of actions; the observed worst-case cold-compile lead is 61s
+# over ~22s of content). Deliberately below MIN_GIF_SECONDS: a run
+# that leaves 15-17s is still a LEADING run (trim it), and the Phase-4
+# duration floor — not the trim decision — gives the final verdict.
+MIN_CONTENT_SECONDS=15
+
 RED="${CI:+}"; BOLD=""; CYAN=""; GREEN=""; YELLOW=""; RESET=""
 if [ -t 1 ] || [ -n "${CI:-}" ]; then
     BOLD=$'\033[1m'; CYAN=$'\033[36m'; GREEN=$'\033[32m'
@@ -110,64 +126,80 @@ die()  { printf '%s ✗%s %s\n' "${RED}${BOLD}" "${RESET}" "$*" >&2; exit 1; }
 # -----------------------------------------------------------------------------
 # Phase 0 — prerequisites
 # -----------------------------------------------------------------------------
-log "Phase 0/4 — prerequisite checks"
-for cmd in node npm npx ffmpeg ffprobe curl; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        die "prerequisite '${cmd}' not found in PATH — the capture needs it"
-    fi
-done
-ok "node $(node --version), ffmpeg $(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}')"
-
-mkdir -p "${ASSETS_DIR}"
-
-if [ -n "${BASE_URL}" ]; then
-    log "BASE_URL set — capturing the already-running deployment at ${BASE_URL}"
-    log "  (no dev stack is started; playwright.capture.config.ts attaches to the origin)"
-    if ! curl -fsS --max-time 10 -o /dev/null "${BASE_URL}"; then
-        die "BASE_URL (${BASE_URL}) is not reachable — start the deployment first, or unset BASE_URL to let this script start the dev stack"
-    fi
-    ok "BASE_URL reachable"
+if [ -n "${VIDEO_IN}" ]; then
+    log "VIDEO_IN set — re-encoding the existing recording ${VIDEO_IN} (no capture run; the stills are not re-verified — they come from a capture)"
+    for cmd in ffmpeg ffprobe; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            die "prerequisite '${cmd}' not found in PATH — the re-encode needs it"
+        fi
+    done
+    [ -f "${VIDEO_IN}" ] || die "VIDEO_IN (${VIDEO_IN}) is not a file — pass the path to a Playwright recording (video.webm)"
+    mkdir -p "${ASSETS_DIR}"
 else
-    log "BASE_URL unset — this script starts the dev stack (Vite dev server on :${CAPTURE_PORT})"
+    log "Phase 0/4 — prerequisite checks"
+    for cmd in node npm npx ffmpeg ffprobe curl; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            die "prerequisite '${cmd}' not found in PATH — the capture needs it"
+        fi
+    done
+    ok "node $(node --version), ffmpeg $(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}')"
+
+    mkdir -p "${ASSETS_DIR}"
+
+    if [ -n "${BASE_URL}" ]; then
+        log "BASE_URL set — capturing the already-running deployment at ${BASE_URL}"
+        log "  (no dev stack is started; playwright.capture.config.ts attaches to the origin)"
+        if ! curl -fsS --max-time 10 -o /dev/null "${BASE_URL}"; then
+            die "BASE_URL (${BASE_URL}) is not reachable — start the deployment first, or unset BASE_URL to let this script start the dev stack"
+        fi
+        ok "BASE_URL reachable"
+    else
+        log "BASE_URL unset — this script starts the dev stack (Vite dev server on :${CAPTURE_PORT})"
+    fi
 fi
 
 # -----------------------------------------------------------------------------
-# Phase 1 — frontend dependencies
+# Phase 1 — frontend dependencies (capture mode only; VIDEO_IN
+# re-encodes an existing recording and needs none of this)
 # -----------------------------------------------------------------------------
-log "Phase 1/4 — frontend dependencies"
-if [ ! -d "${FRONTEND_DIR}/node_modules" ]; then
-    log "  frontend/node_modules absent — npm ci (first run; the capture needs Playwright)"
-    (cd "${FRONTEND_DIR}" && npm ci) || die "npm ci failed — the capture cannot run without frontend dependencies"
-else
-    log "  frontend/node_modules present — skipping npm ci"
+if [ -z "${VIDEO_IN}" ]; then
+    log "Phase 1/4 — frontend dependencies"
+    if [ ! -d "${FRONTEND_DIR}/node_modules" ]; then
+        log "  frontend/node_modules absent — npm ci (first run; the capture needs Playwright)"
+        (cd "${FRONTEND_DIR}" && npm ci) || die "npm ci failed — the capture cannot run without frontend dependencies"
+    else
+        log "  frontend/node_modules present — skipping npm ci"
+    fi
+
+    # Playwright's browser: a no-op when the cache already holds the
+    # pinned chromium (the same install CI's e2e lanes run).
+    (cd "${FRONTEND_DIR}" && npx playwright install chromium) \
+        || die "playwright browser install failed — 'npx playwright install chromium' (run from frontend/) is required"
 fi
 
-# Playwright's browser: a no-op when the cache already holds the
-# pinned chromium (the same install CI's e2e lanes run).
-(cd "${FRONTEND_DIR}" && npx playwright install chromium) \
-    || die "playwright browser install failed — 'npx playwright install chromium' (run from frontend/) is required"
-
 # -----------------------------------------------------------------------------
-# Phase 2 — the capture run
+# Phase 2 — the capture run (capture mode only)
 # -----------------------------------------------------------------------------
-log "Phase 2/4 — the capture (demo-capture.spec.ts at human pace, video on)"
-rm -rf "${CAPTURE_OUT_DIR}"
+if [ -z "${VIDEO_IN}" ]; then
+    log "Phase 2/4 — the capture (demo-capture.spec.ts at human pace, video on)"
+    rm -rf "${CAPTURE_OUT_DIR}"
 
-# DEMO_CAPTURE=1 switches the spec to human-paced typing + the stills;
-# DEMO_STILLS_DIR is where the spec writes them; BASE_URL (when set)
-# is honored by playwright.capture.config.ts (no webServer — the run
-# attaches to the deployment). CAPTURE_PORT only matters without
-# BASE_URL (the dev server's port).
-(
-    cd "${FRONTEND_DIR}" \
-    && DEMO_CAPTURE=1 \
-       DEMO_STILLS_DIR="${ASSETS_DIR}" \
-       CAPTURE_PORT="${CAPTURE_PORT}" \
-       BASE_URL="${BASE_URL}" \
-       npx playwright test -c playwright.capture.config.ts
-) || die "the Playwright capture run failed — see the output above (the spec is frontend/tests/e2e/demo-capture.spec.ts)"
+    # DEMO_CAPTURE=1 switches the spec to human-paced typing + the stills;
+    # DEMO_STILLS_DIR is where the spec writes them; BASE_URL (when set)
+    # is honored by playwright.capture.config.ts (no webServer — the run
+    # attaches to the deployment). CAPTURE_PORT only matters without
+    # BASE_URL (the dev server's port).
+    (
+        cd "${FRONTEND_DIR}" \
+        && DEMO_CAPTURE=1 \
+           DEMO_STILLS_DIR="${ASSETS_DIR}" \
+           CAPTURE_PORT="${CAPTURE_PORT}" \
+           BASE_URL="${BASE_URL}" \
+           npx playwright test -c playwright.capture.config.ts
+    ) || die "the Playwright capture run failed — see the output above (the spec is frontend/tests/e2e/demo-capture.spec.ts)"
 
-ok "capture run passed"
+    ok "capture run passed"
+fi
 
 # -----------------------------------------------------------------------------
 # Phase 3 — video → GIF (trim the blank lead, two-pass palette)
@@ -176,9 +208,14 @@ log "Phase 3/4 — video → GIF (palette-based two-pass)"
 
 # Playwright writes the video into a per-test directory under the
 # outputDir; the dir was cleaned before the run, so the newest (only)
-# video.webm is this run's recording.
-VIDEO="$(find "${CAPTURE_OUT_DIR}" -name 'video.webm' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)"
-[ -n "${VIDEO}" ] && [ -f "${VIDEO}" ] || die "no video.webm under ${CAPTURE_OUT_DIR} — the capture did not record (video: 'on' is playwright.capture.config.ts's contract)"
+# video.webm is this run's recording. VIDEO_IN short-circuits all of
+# that: the given recording is re-encoded as-is.
+if [ -n "${VIDEO_IN}" ]; then
+    VIDEO="${VIDEO_IN}"
+else
+    VIDEO="$(find "${CAPTURE_OUT_DIR}" -name 'video.webm' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)"
+    [ -n "${VIDEO}" ] && [ -f "${VIDEO}" ] || die "no video.webm under ${CAPTURE_OUT_DIR} — the capture did not record (video: 'on' is playwright.capture.config.ts's contract)"
+fi
 log "  recorded: ${VIDEO}"
 
 # The blank-lead trim. The dev server compiles on first load: the video
@@ -197,26 +234,28 @@ START=0
 UNIFORM_COUNT="$(wc -l < "${UNIFORM_LOG}")"
 if [ "${UNIFORM_COUNT}" -gt 0 ]; then
     LAST_UNIFORM_T="$(tail -1 "${UNIFORM_LOG}" | grep -o 't:[0-9.]*' | cut -d: -f2)"
-    # Frames are flagged only while the LEADING run is uniform (content
-    # never re-uniforms mid-demo: text on background fails the 98%
-    # test). Guard anyway: only trim when the last uniform frame is in
-    # the leading half of the recording.
+    # ALL-BLANK FIRST (the order is the contract): a recording whose
+    # uniform run reaches the end never painted — die loudly, never
+    # convert a blank GIF that would pass every Phase-4 budget gate.
     if awk -v last="${LAST_UNIFORM_T}" -v total="${TOTAL_SECONDS}" \
-        'BEGIN { exit !(last < total / 2) }'; then
+        'BEGIN { exit !(last >= total - 0.5) }'; then
+        die "the recording has no content frames (uniform to ${LAST_UNIFORM_T}s of ${TOTAL_SECONDS}s) — the capture never painted the app"
+    fi
+    # Trim when a LEADING uniform run leaves the demo's minimum content
+    # behind. The documented worst case is a ~61s cold-compile lead over
+    # ~22s of content (2/3 of the recording — a half-of-video guard
+    # would reject exactly the shape the trim exists for); late uniform
+    # frames (content first) never leave min-content and are left alone.
+    if awk -v last="${LAST_UNIFORM_T}" -v total="${TOTAL_SECONDS}" -v min="${MIN_CONTENT_SECONDS}" \
+        'BEGIN { exit !(total - last >= min) }'; then
         START="${LAST_UNIFORM_T}"
         log "  trimming the blank cold-start lead: starting at ${START}s (${UNIFORM_COUNT} uniform frames)"
     else
-        warn "uniform frames span past half the recording — not trimming (unexpected; inspect the video)"
+        warn "uniform frames leave only $(awk -v total="${TOTAL_SECONDS}" -v last="${LAST_UNIFORM_T}" 'BEGIN { printf "%.1f", total - last }')s of content (< ${MIN_CONTENT_SECONDS}s) — not trimming; the Phase-4 duration gate arbitrates"
         START=0
     fi
 else
     log "  no uniform lead detected (warm start) — no trim"
-fi
-
-# Every frame uniform = a blank recording (the capture never painted).
-CONTENT_SECONDS="$(awk -v total="${TOTAL_SECONDS}" -v start="${START}" 'BEGIN { printf "%.2f", total - start }')"
-if awk -v c="${CONTENT_SECONDS}" 'BEGIN { exit !(c < 1) }'; then
-    die "the recording has no content frames (${CONTENT_SECONDS}s after trim) — the capture never painted the app"
 fi
 
 # Two-pass palette conversion (the ffmpeg idiom): pass 1 derives an
@@ -240,10 +279,14 @@ rm -f "${PALETTE}"
 log "Phase 4/4 — verifying the output contract"
 
 [ -s "${GIF_OUT}" ] || die "demo.gif was not written (${GIF_OUT})"
-for still in "${STILL_CHAT}" "${STILL_SUSPENDED}" "${STILL_RESUMED}"; do
-    [ -s "${still}" ] || die "still $(basename "${still}") was not written (${still}) — DEMO_STILLS_DIR is the spec's stills contract"
-done
-ok "demo.gif + 3 stills present in ${ASSETS_DIR}"
+if [ -z "${VIDEO_IN}" ]; then
+    for still in "${STILL_CHAT}" "${STILL_SUSPENDED}" "${STILL_RESUMED}"; do
+        [ -s "${still}" ] || die "still $(basename "${still}") was not written (${still}) — DEMO_STILLS_DIR is the spec's stills contract"
+    done
+    ok "demo.gif + 3 stills present in ${ASSETS_DIR}"
+else
+    ok "demo.gif present in ${ASSETS_DIR} (VIDEO_IN re-encode: the stills are not re-verified)"
+fi
 
 GIF_BYTES="$(stat -c '%s' "${GIF_OUT}")"
 GIF_SECONDS="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "${GIF_OUT}")"
