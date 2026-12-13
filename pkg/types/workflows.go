@@ -459,6 +459,14 @@ type TriggerResponse struct {
 	// responses — legacy rows read as "envelope" via the column default.
 	InputFrom string          `json:"inputFrom"`
 	Input     json.RawMessage `json:"input,omitempty"`
+	// WorkflowDeleted flags the PR #2295 dangling class: a workflow-mode
+	// trigger whose target workflow was deleted (the FK ON DELETE SET
+	// NULL cleared workflow_id, so the row is targetless with no routine
+	// payload — the sound classification). Computed at READ time from the
+	// row shape, never stored; absent (not false) on every healthy row and
+	// on the payload-bearing targetless union arm, which cannot
+	// self-classify and is never flagged.
+	WorkflowDeleted bool `json:"workflowDeleted,omitempty"`
 }
 
 // CreateTriggerRequest is the body for POST .../triggers.

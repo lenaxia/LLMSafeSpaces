@@ -900,6 +900,14 @@ export interface TriggerResponse {
   sourceConfig: unknown;
   workspaceId?: string;
   workflowId?: string;
+  /**
+   * Read-time dangling-target signal (absent unless true): the target
+   * workflow of this workflow-mode trigger was deleted — the workflowId
+   * reference was cleared by the delete, so the entry shows no target
+   * and no routine payload. It looks normal, but every fire fails with
+   * 410; delete or retarget it.
+   */
+  workflowDeleted?: boolean;
   prompt?: string;
   agent?: string;
   /** Inline gate script — see {@link TriggerScript}. Absent = none. */

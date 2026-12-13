@@ -1558,6 +1558,14 @@ func (h *TriggersHandler) logRotateWebhookSecret(c *gin.Context, ownerType, owne
 
 // --- helpers ---
 
+// triggerRowToResponse projects a stored row onto the wire shape. The
+// workflowDeleted flag is computed HERE, at read time, from the row's
+// own shape — the recorded decision (read-time, not a delete-time
+// record): the FK ON DELETE SET NULL already IS the delete-time record
+// (the NULLed workflow_id), so the projection can derive the state
+// with zero extra reads and it is always current — no migration, no
+// cached flag to drift, no join (a set workflow_id is FK-anchored to a
+// live row and never needs re-resolution).
 func triggerRowToResponse(r *wf.TriggerRow) types.TriggerResponse {
 	resp := types.TriggerResponse{
 		ID: r.ID, OwnerType: r.OwnerType, Name: r.Name, Description: r.Description,
@@ -1587,7 +1595,32 @@ func triggerRowToResponse(r *wf.TriggerRow) types.TriggerResponse {
 	// in-memory rows normalize the same way).
 	resp.InputFrom = wf.NormalizeTriggerInputFrom(r.InputFrom)
 	resp.Input = r.Input
+	// The dangling-workflow signal (PR #2295 follow-up): a targetless
+	// row with no routine payload is soundly a workflow-mode trigger
+	// whose workflow was deleted.
+	if triggerWorkflowDeleted(r) {
+		resp.WorkflowDeleted = true
+	}
 	return resp
+}
+
+// triggerWorkflowDeleted classifies the PR #2295 orphaned-workflow
+// shape on the READ path — the same sound classification the receiver
+// applies at delivery time: workflow_id NULL (the FK ON DELETE SET NULL
+// cleared it — the only post-gate way a workflow-mode row loses its
+// target), workspace_id NULL (create refuses workflowId+workspaceId
+// together, so a workflow-mode row never carried one), and NO routine
+// payload (the boundary gates refuse prompt/agent/scriptPath/
+// scriptHandler on workflow targets, so post-gate rows cannot carry
+// both shapes). A payload-bearing targetless row is the AMBIGUOUS
+// union arm (genuine routine whose workspace went missing, or legacy
+// pre-gate orphan-with-prompt) and is deliberately NOT flagged — the
+// signal is specific to the workflow-target-lost shape (pinned by the
+// union-arm contrast test). Healthy rows — a surviving workflow_id or
+// a workspace_id — are never flagged.
+func triggerWorkflowDeleted(r *wf.TriggerRow) bool {
+	return r.WorkflowID == nil && r.WorkspaceID == nil &&
+		!triggerCarriesRoutinePayload(r)
 }
 
 // generateWebhookSecret produces a random 32-byte HMAC key with a whsec_ prefix.

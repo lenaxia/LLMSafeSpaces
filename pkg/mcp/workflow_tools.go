@@ -64,7 +64,13 @@ var workflowCancelTool = mcp.NewTool("workflow_cancel",
 )
 
 var triggerListTool = mcp.NewTool("trigger_list",
-	mcp.WithDescription("List triggers owned by the authenticated user"),
+	mcp.WithDescription("List triggers owned by the authenticated user. Entries may carry "+
+		"workflowDeleted: true — a workflow-mode trigger whose target workflow was deleted "+
+		"(the workflowId reference was cleared by the delete, so the entry shows no target "+
+		"and no routine payload). It looks like a normal trigger, but every fire of it fails "+
+		"with 410 — detect the flag and delete or retarget the trigger (trigger_update with "+
+		"workflowId, or trigger_delete). The flag is absent on healthy entries and on "+
+		"payload-bearing targetless entries (that ambiguous class is not workflow-deleted)."),
 )
 
 var triggerCreateTool = mcp.NewTool("trigger_create",

@@ -12354,6 +12354,9 @@ components:
           type: string
         workflowId:
           type: string
+        workflowDeleted:
+          type: boolean
+          description: "Read-time dangling-target signal (absent unless true): this workflow-mode trigger's target workflow was deleted — the workflowId reference was cleared by the delete (FK ON DELETE SET NULL), so the entry shows no target and no routine payload. It looks like a normal trigger, but every fire fails with 410; delete or retarget it. Absent on healthy entries and on payload-bearing targetless entries (that ambiguous class is not workflow-deleted)."
         inputFrom:
           type: string
           enum: [envelope, body, mapped]

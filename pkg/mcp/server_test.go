@@ -1252,4 +1252,14 @@ func TestTriggerTools_InputMappingArgsPassThrough(t *testing.T) {
 	assert.Contains(t, string(b), "script")
 	assert.Contains(t, triggerUpdateTool.Description, "patchable")
 	assert.Contains(t, triggerUpdateTool.Description, "gate script")
+	// tsk-fragrant-elephant-puzzles: trigger_list's description documents
+	// the workflowDeleted field — the dangling-workflow signal an agent
+	// must be able to discover from the tool text alone (the catalog
+	// drift-pins will require it; grep the mcp tool text). A bare
+	// "List triggers owned by..." cannot carry the contract.
+	assert.Contains(t, triggerListTool.Description, "workflowDeleted", "the dangling-workflow signal is named")
+	assert.Contains(t, triggerListTool.Description, "target workflow was deleted", "the cause is stated")
+	assert.Contains(t, triggerListTool.Description, "410", "the delivery-time failure the flag predicts is stated")
+	assert.Contains(t, triggerListTool.Description, "delete or retarget", "the remediation is stated")
+	assert.Contains(t, triggerListTool.Description, "ambiguous", "the union-arm class the flag deliberately does NOT cover is stated")
 }
