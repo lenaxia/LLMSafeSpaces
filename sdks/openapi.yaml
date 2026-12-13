@@ -13763,6 +13763,16 @@ components:
         backpressure:
           type: string
           description: 'Informational — e.g. "backpressure: disk 92%" (#1747)'
+        creator_model_ref:
+          type: string
+          description: |
+            The R1 creator snapshot (design 0077 §2.3): captured ONCE at
+            project create from the creating session's current model via
+            the SessionModelReader seam — the ONE writer is CreateProject,
+            the value never drifts after create, and it is NEVER a caller
+            input. Absent on REST-era/REST-shaped projects (no caller
+            session to snapshot). The QUALIFIED "provider/model"
+            persisted-selection string, bare flat when unqualified.
         tags:
           type: array
           items:
@@ -13816,6 +13826,13 @@ components:
           type: array
           items:
             type: string
+        model:
+          type: string
+          description: |
+            The epic's OWN model override (design 0077 §2.4 — the chain's
+            second level, the stored model_ref column). Absent when unset;
+            the RESOLVED model + source ride the resolution lane's
+            read-edge decoration, never this stored field.
         created_at:
           type: string
           format: date-time
@@ -13955,6 +13972,13 @@ components:
               Free-form. One reserved form: a `pr:N` tag (see
               BoardPrAnchor) is the PR-drift anchor the reconciler's RC2
               pass consumes — explicit tag ONLY (owner ruling OR4).
+        model:
+          type: string
+          description: |
+            The story's OWN model override (design 0077 §2.4 — the chain's
+            first level, the stored model_ref column). Absent when unset;
+            the RESOLVED model + source ride the resolution lane's
+            read-edge decoration, never this stored field.
         acceptance_criteria:
           type: array
           example:
