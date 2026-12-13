@@ -600,11 +600,20 @@ func (s *Service) CreateProject(ctx context.Context, actor Actor, in ProjectInpu
 	// nil seam, an unreadable session — stores NULL: the honest-absence
 	// posture, never a fabricated ref. The snapshot is NEVER an input:
 	// ProjectInput carries no creator field and the reader's answer
-	// outranks any payload.
-	var creatorModelRef any
+	// outranks any payload. The reader's answer is user-configurable
+	// harness naming, so it rides the SAME stored-text guard as every
+	// other model ref (validateModelRefText — the cap discipline, all
+	// five write sites): a violation stores NULL, never a raw over-cap
+	// or whitespace-shaped string into the unbounded text column — and
+	// never refuses the create (the snapshot is best-effort context;
+	// the honest-absence posture covers a malformed answer too).
+	var creatorModelRef *string
 	if actor.SessionID != "" && actor.WorkspaceID != "" && s.sessionModelReader != nil {
 		if m := s.sessionModelReader(ctx, actor.WorkspaceID, actor.SessionID); m != nil && m.ID != "" {
-			creatorModelRef = m.String()
+			ref := m.String()
+			if validateModelRefText("creator_model_ref", ref) == nil {
+				creatorModelRef = &ref
+			}
 		}
 	}
 
@@ -979,10 +988,12 @@ func (s *Service) CreateEpic(ctx context.Context, actor Actor, projectID, shortI
 			return nil, err
 		}
 		// The epic's OWN model override at create (design 0077 §2.4):
-		// a set value stores verbatim; nil and "" store NULL.
-		var epicModelRef any
+		// a set value stores verbatim; nil and "" store NULL — the
+		// typed pointer binds NULL correctly (the in.WrapUpReview
+		// *bool discipline).
+		var epicModelRef *string
 		if in.Model != nil && *in.Model != "" {
-			epicModelRef = *in.Model
+			epicModelRef = in.Model
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO epics (id, project_id, short_id, title, outcome, status, project_name, tags, model_ref, quantum, wrap_up_review)
@@ -1335,10 +1346,11 @@ func (s *Service) CreateTask(ctx context.Context, actor Actor, epicID, shortIDOr
 		}
 		// The story's OWN model override at create (design 0077 §2.4):
 		// a set value stores verbatim; nil and "" (the no-override
-		// shapes) store NULL — COALESCE-free, NULL is a legal value.
-		var taskModelRef any
+		// shapes) store NULL — the typed pointer binds NULL correctly,
+		// COALESCE-free.
+		var taskModelRef *string
 		if in.Model != nil && *in.Model != "" {
-			taskModelRef = *in.Model
+			taskModelRef = in.Model
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO tasks (id, project_id, epic_id, short_id, title, description,

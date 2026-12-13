@@ -23,6 +23,7 @@ package board_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
@@ -232,6 +233,31 @@ func (s *BoardSuite) TestCreateProjectCapturesCreatorModel() {
 	raw = s.rawCreatorModelRef(p2.ID)
 	s.Require().NotNil(raw)
 	s.Equal("glm-5.3-flash", *raw, "a bare flat model stores bare — the catalog may be unreachable at capture")
+
+	// The capture-site guard (review round 2, major 1): the reader's
+	// answer is user-configurable harness naming, so it rides the SAME
+	// stored-text guard as every other model ref — an over-cap or
+	// whitespace-shaped answer stores NULL (the honest-absence posture;
+	// the snapshot is best-effort context, never a create blocker,
+	// never a raw malformed string into the unbounded text column).
+	over := strings.Repeat("m", board.ModelRefMax+1)
+	bad := board.NewService(s.pool, s.cfg, board.WithSessionModelReader(
+		func(ctx context.Context, workspaceID, sessionID string) *board.ModelRef {
+			return &board.ModelRef{ID: over, Provider: "thekaocloud"}
+		}))
+	p3, err := bad.CreateProject(ctx, creatorModelActor("sess-creator", ws),
+		board.ProjectInput{Name: "snapshot over-cap", TargetWorkspaceID: ws}, "")
+	s.Require().NoError(err, "a malformed CAPTURED ref never blocks the create")
+	s.Nil(s.rawCreatorModelRef(p3.ID), "an over-cap reader answer stores NULL, never a raw over-cap string")
+
+	whitespace := board.NewService(s.pool, s.cfg, board.WithSessionModelReader(
+		func(ctx context.Context, workspaceID, sessionID string) *board.ModelRef {
+			return &board.ModelRef{ID: " glm-5.3-flash "}
+		}))
+	p4, err := whitespace.CreateProject(ctx, creatorModelActor("sess-creator", ws),
+		board.ProjectInput{Name: "snapshot whitespace", TargetWorkspaceID: ws}, "")
+	s.Require().NoError(err)
+	s.Nil(s.rawCreatorModelRef(p4.ID), "a whitespace-shaped reader answer stores NULL")
 }
 
 // TestCreateProjectSnapshotNullShapes (§9 pin 3's null arms): every
