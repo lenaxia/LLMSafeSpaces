@@ -83,6 +83,25 @@ model_resolve_integration_test.go:299: Not equal: expected "thekaocloud/glm-5.3"
   the unrelated feat/2309-adoption run 49163683933; all later canaries in the same run passed).
   No code change; expected green on the fresh canaries of the post-fix run.
 
+## Review round 2 (the triggered round — verdict APPROVED at e2d654074, one style finding addressed)
+
+- The /review lever landed the round this time: pr-review run 49173782204 fired at 22:39:27Z and
+  posted the AI review at 22:52:53Z — verdict APPROVED at head e2d654074, coverage over every
+  touched file. The round-1 remediation record above is the diff the round reviewed.
+- **Style (`rule:4`, board_models_source.go:49)** — the `log *zap.Logger` field on
+  `boardModelsCatalogSource` was wired (`log: log.ZapLogger()` at the app.go seam) but never read
+  by the concrete. Addressed verbatim: the field, its assignment, and the now-unused zap import
+  deleted; `gofmt -l` clean, `go vet ./api/internal/app/` clean, `go build ./...` clean,
+  `go test ./api/internal/app/ ./pkg/board/` green (the app package's 57s pass includes the
+  board-models pins).
+- **Round-1's minor (MCP canary EOF) recurred on the fresh run 49173782013**: the SAME
+  `tools/list: no error: EOF reading response` assertion, third occurrence of the identical
+  signature (twice on unrelated branches — feat/2309-adoption 49163683933, and this branch's
+  49165255641 which the round-1 reviewer classified infra-flaky). 26/27 assertions pass,
+  including the auth-neg/cred/input-neg suites against the same server; the branch's diff touches
+  no MCP transport (pkg/board core + the app seam + the payload schema). Failed-job re-run
+  dispatched (attempt 2) per the reviewer's own "expected green on the post-fix re-run".
+
 ## Not in this PR (per design 0077 §8/§11 — the other lanes)
 
 Spawn/claim application (the application lane consumes ResolveTaskModel/claimModelFor; engine.go's attach, board_spawner.go's spec key, board_worker_comms.go's switcher, rows.go's Claim.Model fields, the SessionModelRef adapter arm); MCP payload schemas + REST DTOs + TS SDK + docs parity (the surfaces lane); the PersonaConfig guard pin + end-to-end pins + CHANGELOG (the acceptance lane).
