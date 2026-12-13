@@ -74,7 +74,7 @@ type Provider429Policy struct {
 	BackoffCap time.Duration
 	// Sleep waits out one interval. Injectable for tests (a fake clock
 	// makes 300s waits instantaneous); nil = the real, ctx-aware wait
-	// (a cancelled send aborts its retry, never outlives it).
+	// (a canceled send aborts its retry, never outlives it).
 	Sleep func(ctx context.Context, d time.Duration) error
 }
 
@@ -95,7 +95,7 @@ func Default429Policy() *Provider429Policy {
 	return p
 }
 
-// sleepCtx waits d or until ctx is done (a cancelled send must not
+// sleepCtx waits d or until ctx is done (a canceled send must not
 // keep sleeping — the wait is part of the in-flight turn's context).
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
@@ -353,7 +353,7 @@ func ExhaustedText(verbatim string, attempts int) string {
 //     attempt's result untouched — fail fast, no loop;
 //   - exhaustion annotates the failed turn's error with the
 //     attempts-made count (the verbatim error rides first);
-//   - a cancelled context aborts the wait and returns the context
+//   - a canceled context aborts the wait and returns the context
 //     error — the retry never outlives its send.
 func SendWith429Retry(
 	ctx context.Context,

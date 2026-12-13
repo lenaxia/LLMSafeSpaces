@@ -372,7 +372,7 @@ func TestSendWith429Retry_DisabledLever(t *testing.T) {
 	}
 }
 
-// TestSendWith429Retry_ContextCancelledDuringWait: a cancelled send
+// TestSendWith429Retry_ContextCancelledDuringWait: a canceled send
 // aborts the wait — the retry never outlives its in-flight turn.
 func TestSendWith429Retry_ContextCancelledDuringWait(t *testing.T) {
 	const verbatim = `429 "No deployments available for selected model, Try again in 300 seconds"`
