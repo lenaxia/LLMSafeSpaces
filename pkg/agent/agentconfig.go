@@ -46,6 +46,11 @@
 
 package agent
 
+import (
+	"fmt"
+	"strings"
+)
+
 // AgentConfigWriter is the seam between platform code and the
 // agent-specific config writer. The interface is the ONLY surface
 // platform code holds after construction; it does not import or
@@ -136,6 +141,42 @@ type ModelSourceState struct {
 	// the source does not resolve against the rendered providers).
 	// Empty when Routed is true.
 	Reason string
+	// UnresolvedModel is the model source id when one is PRESENT but
+	// does not resolve against the rendered provider set ("" when the
+	// source routes, is absent, or the not-routed state has no id —
+	// e.g. the boot chain's model leg never landed). The typed input
+	// the spawn pre-flight gate (tsk-cloven-loggia-thirsts) reads so a
+	// set-but-unresolvable source refuses spawns by data, never by
+	// matching Reason prose.
+	UnresolvedModel string
+}
+
+// UnresolvedModelError is the typed RENDER error both harness writers
+// return when a model source claimed for the render does not resolve
+// against the rendered provider catalog (tsk-cloven-loggia-thirsts,
+// the 2026-12-13 incident: an unresolvable workspace model used to be
+// silently omitted from the harness config, every spawned worker fell
+// back to the harness default, and the degradation was invisible at
+// every layer). The error names the unresolvable id AND the available
+// provider/model set — the operator fixes the selection without a
+// config archaeology dig. Callers classify with errors.As.
+type UnresolvedModelError struct {
+	// Model is the unresolvable model source id ("providerID/modelID"
+	// or the flat claim).
+	Model string
+	// Available is the rendered catalog at resolution failure — one
+	// entry per rendered provider, sorted: "provider/model" for each
+	// claimed model, "provider/*" for a provider whose model list is
+	// undeclared (first-party — catalog-sourced, config-unverifiable).
+	Available []string
+}
+
+func (e *UnresolvedModelError) Error() string {
+	if len(e.Available) == 0 {
+		return fmt.Sprintf("model %q does not resolve against the rendered provider catalog (no providers rendered — the selection cannot be served this render)", e.Model)
+	}
+	return fmt.Sprintf("model %q does not resolve against the rendered provider catalog (available: %s)",
+		e.Model, strings.Join(e.Available, ", "))
 }
 
 // ModelSourceReporter is the OPTIONAL observability surface an

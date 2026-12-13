@@ -367,10 +367,16 @@ func (c *piMaterializeChain) ApplyWorkspaceModel(secretsPath string) {
 // applyFallbackModel applies the formatter's embedded provider-Default
 // when no workspace default exists — the outcome twin of the opencode
 // arm, where the embedded model rides FlushProviders' verbatim bytes.
+// No embedded default either: nothing is being substituted, so any
+// model-resolution marker from an earlier boot is stale and must be
+// removed (a cleared selection must not keep refusing spawns — the
+// marker is the spawn gate's input, applyWorkspaceConfig parity).
 func (c *piMaterializeChain) applyFallbackModel() {
 	if c.embeddedModel != "" {
 		c.applyModel(c.embeddedModel)
+		return
 	}
+	_ = os.Remove(piModelWarnPathFromEnv())
 }
 
 func (c *piMaterializeChain) applyModel(model string) {
@@ -379,11 +385,23 @@ func (c *piMaterializeChain) applyModel(model string) {
 		Model: &sel,
 	}); err != nil {
 		// Degrade loudly, keep boot (applyWorkspaceConfig's writes were
-		// best-effort): the next resync re-applies.
+		// best-effort): the next resync re-applies. The writer REFUSED
+		// the selection (tsk-cloven-loggia-thirsts: an unresolvable claim
+		// is a render error — agent.UnresolvedModelError naming the id
+		// and the catalog); the boot records the failed selection in the
+		// model-resolution marker so healthz relays it into the
+		// AgentHealthy condition and the spawn pre-flight gate refuses
+		// worker sessions until it heals — the pre-fix silent path (omit
+		// + healthy-looking apply + harness-default fallback) is gone.
 		if log != nil {
-			log.Warn("materialize: pi model apply failed", zap.String("model", model), zap.Error(err))
+			log.Warn("materialize: pi model apply failed — the selection does not resolve against the rendered catalog; the harness default would take over", zap.String("model", model), zap.Error(err))
 		}
+		writeModelResolutionWarning(piModelWarnPathFromEnv(), model)
+		return
 	}
+	// A landed selection clears any marker a previous failed apply left
+	// (stale-marker hygiene, applyWorkspaceConfig parity).
+	_ = os.Remove(piModelWarnPathFromEnv())
 }
 
 // --- runtime writer construction ------------------------------------------

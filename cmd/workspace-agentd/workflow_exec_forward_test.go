@@ -48,7 +48,7 @@ def handler(input):
 	req := httptest.NewRequest(http.MethodPost, "/v1/workflow/node/execute", strings.NewReader(body))
 	req.SetBasicAuth("opencode", mcpTestPassword)
 	w := httptest.NewRecorder()
-	workflowExecuteHandlerForward(fwd, mcpTestPassword)(w, req)
+	workflowExecuteHandlerForward(fwd, nil, mcpTestPassword)(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("handler status %d: %s", w.Code, w.Body.String())
@@ -85,7 +85,7 @@ func TestWorkflowExecute_ScriptForwardMapsFailureLoudly(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/workflow/node/execute", strings.NewReader(body))
 	req.SetBasicAuth("opencode", mcpTestPassword)
 	w := httptest.NewRecorder()
-	workflowExecuteHandlerForward(fwd, mcpTestPassword)(w, req)
+	workflowExecuteHandlerForward(fwd, nil, mcpTestPassword)(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("error codes ride HTTP 200, got %d: %s", w.Code, w.Body.String())
@@ -121,7 +121,7 @@ func TestWorkflowExecute_ScriptForwardTransportFailureLoud(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/workflow/node/execute", strings.NewReader(body))
 	req.SetBasicAuth("opencode", mcpTestPassword)
 	w := httptest.NewRecorder()
-	workflowExecuteHandlerForward(fwd, mcpTestPassword)(w, req)
+	workflowExecuteHandlerForward(fwd, nil, mcpTestPassword)(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("error codes ride HTTP 200, got %d: %s", w.Code, w.Body.String())
@@ -166,7 +166,7 @@ func TestWorkflowExecute_ScriptForwardTimeoutMaps504(t *testing.T) {
 	defer cancel()
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
-	workflowExecuteHandlerForward(fwd, mcpTestPassword)(w, req)
+	workflowExecuteHandlerForward(fwd, nil, mcpTestPassword)(w, req)
 
 	if w.Code != http.StatusGatewayTimeout {
 		t.Fatalf("timeout must map to 504, got %d: %s", w.Code, w.Body.String())

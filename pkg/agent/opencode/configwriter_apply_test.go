@@ -134,8 +134,16 @@ func TestApply_ModelOnly_RendersModel(t *testing.T) {
 	path := filepath.Join(dir, "agent-config.json")
 	w := newTestWriter(t, path)
 
+	// The model claim must resolve against the rendered provider set
+	// (tsk-cloven-loggia-thirsts): stage the first-party provider whose
+	// existence the resolution stands on.
 	model := agent.ModelSelection("openai/gpt-4o")
-	restart, err := w.Apply(agent.AgentConfigInput{Model: &model})
+	restart, err := w.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{Providers: []agent.ProviderEntry{
+			{ID: "openai", APIKey: "sk-test"},
+		}},
+		Model: &model,
+	})
 	require.NoError(t, err)
 	assert.True(t, restart)
 

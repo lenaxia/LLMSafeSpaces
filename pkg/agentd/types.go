@@ -121,6 +121,19 @@ const (
 	// persona'd spawn degrades to a persona-less re-dispatch instead
 	// of spawning a silently role-less worker.
 	ErrorCodeAgentNotFound = "agent_not_found"
+	// ErrorCodeModelUnresolved is the model pre-flight rejection
+	// (tsk-cloven-loggia-thirsts, the 2026-12-13 incident): the pod's
+	// model leg does not route — a configured model selection failed
+	// to resolve against the harness catalog the config writer
+	// rendered (or failed to land at the last materialize, per the
+	// model-resolution marker) — so the spawned session would fall
+	// back to the harness default and run model-blind on it. Rides the
+	// 200 workflow-execute error envelope so the board spawner can
+	// branch on it: the spawn is REFUSED with a typed story wait_reason
+	// (never a born-doomed session). No degrade arm — a model problem
+	// is not persona-shaped. Checked BEFORE the session create (a
+	// config-time refusal, ~an in-memory probe + one small file read).
+	ErrorCodeModelUnresolved = "model_unresolved"
 )
 
 // OverlayMountPath is the agentd image-volume mount inside workspace

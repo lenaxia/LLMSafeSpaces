@@ -125,15 +125,19 @@ var registry = newNodeExecRegistry()
 // design). extraAuth carries additional ACCEPTED credentials (the
 // agentdPassword in sidecar mode; D6.1 mixed-generation window).
 func workflowExecuteHandler(workspacePassword string, extraAuth ...string) http.HandlerFunc {
-	return workflowExecuteHandlerForward(nil, workspacePassword, extraAuth...)
+	return workflowExecuteHandlerForward(nil, nil, workspacePassword, extraAuth...)
 }
 
 // workflowExecuteHandlerForward is workflowExecuteHandler with the #1878
 // script forwarder: in sidecar mode (fwd != nil) script nodes execute in
 // the WORKSPACE container via the control socket; nil runs them
 // in-process (single-container mode — the mux is already in the
-// workspace container there).
-func workflowExecuteHandlerForward(fwd scriptExecForwarder, workspacePassword string, extraAuth ...string) http.HandlerFunc {
+// workspace container there). modelGate is the spawn-side model
+// pre-flight (model_preflight.go): nil = inert (tests, legacy callers);
+// production wires the writer+marker probe, and an agent-node dispatch
+// on a pod whose model leg does not route is refused
+// agentd.ErrorCodeModelUnresolved BEFORE the session create.
+func workflowExecuteHandlerForward(fwd scriptExecForwarder, modelGate func() string, workspacePassword string, extraAuth ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !checkBasicAuthAny(r, append([]string{workspacePassword}, extraAuth...)...) {
 			rejectUnauthorized(w)
@@ -180,7 +184,7 @@ func workflowExecuteHandlerForward(fwd scriptExecForwarder, workspacePassword st
 		case "condition":
 			execConditionNode(ctx, w, &req)
 		case "agent":
-			execAgentNode(ctx, workspacePassword, w, &req)
+			execAgentNode(ctx, workspacePassword, modelGate, w, &req)
 		default:
 			writeWorkflowError(w, http.StatusBadRequest, "invalid_node_type", fmt.Sprintf("unsupported node type: %s", req.NodeType))
 		}
@@ -508,7 +512,7 @@ func renderTemplateValue(v any) string {
 // body is not constrained to any whitelist vocabulary.
 var templateRefPattern = regexp.MustCompile(`\{\{\.([^{}\n]+?)\}\}`)
 
-func execAgentNode(ctx context.Context, password string, w http.ResponseWriter, req *workflowExecuteRequest) {
+func execAgentNode(ctx context.Context, password string, modelGate func() string, w http.ResponseWriter, req *workflowExecuteRequest) {
 	var data wf.AgentNodeData
 	if err := json.Unmarshal(req.Spec, &data); err != nil {
 		writeWorkflowError(w, http.StatusBadRequest, "invalid_node_data", fmt.Sprintf("cannot parse agent spec: %v", err))
@@ -520,6 +524,30 @@ func execAgentNode(ctx context.Context, password string, w http.ResponseWriter, 
 		var input map[string]any
 		_ = json.Unmarshal(req.Input, &input)
 		prompt = renderTemplateRefs(prompt, input)
+	}
+
+	// Model pre-flight (tsk-cloven-loggia-thirsts, the 2026-12-13
+	// incident — FIRST in the pre-mint gates, ahead of the A8 registry
+	// probe: a config-time refusal is cheaper than a harness round-trip
+	// and deeper than an identity mismatch — a pod whose model leg does
+	// not route dooms EVERY dispatch). A configured model selection that
+	// failed to resolve against the harness catalog the config writer
+	// rendered (or failed to land at the last materialize, per the
+	// model-resolution marker) would otherwise mint a session that runs
+	// model-blind on the harness default — the born-doomed worker the
+	// incident burned hours of attempt churn on. Refuse with
+	// error_code model_unresolved in the 200 envelope; the board
+	// spawner branches on it and refuses the spawn with a typed story
+	// wait_reason. No session is created (nothing to leak or tear
+	// down). A failed/unwired gate never refuses (unknown is never a
+	// refusal — the safe direction for the writer-less test harness).
+	if modelGate != nil {
+		if detail := modelGate(); detail != "" {
+			slog.WarnContext(ctx, "workflow: agent node refused — the pod's model leg does not route (model pre-flight)",
+				"nodeId", req.NodeID, "workflowId", req.WorkflowID, "runId", req.RunID, "detail", detail)
+			writeWorkflowError(w, http.StatusOK, agentd.ErrorCodeModelUnresolved, detail)
+			return
+		}
 	}
 
 	// A8 pre-validation (NODE-EXECUTE-CONTRACT §A8, validated probe on

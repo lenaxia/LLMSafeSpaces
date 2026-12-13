@@ -12,6 +12,8 @@ package pi
 // the source that cannot resolve against this render's providers.
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,15 +51,23 @@ func TestModelSourceRouted_NoModelSource(t *testing.T) {
 }
 
 func TestModelSourceRouted_UnresolvableAgainstProviderSet(t *testing.T) {
-	w, _ := newTestWriter(t)
-	m := agent.ModelSelection("nope/nope-small")
+	// The unresolvable state is reachable from an INHERITED (disk-seeded)
+	// source — a claimed unresolvable selection fails the render outright
+	// (tsk-cloven-loggia-thirsts), so the state pin rides the
+	// batch-atomicity carve-out shape: settings.json carries a selection a
+	// rotated provider set no longer serves.
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"defaultProvider":"nope","defaultModel":"nope-small"}`), 0o640))
+	w := NewConfigWriter(dir)
 	_, err := w.Apply(agent.AgentConfigInput{
 		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
-		Model:     &m,
 	})
-	require.NoError(t, err)
+	require.NoError(t, err, "an inherited unresolvable source must not wedge the provider batch")
 
 	state := w.ModelSourceRouted()
 	assert.False(t, state.Routed)
 	assert.Contains(t, state.Reason, "nope/nope-small")
+	assert.Equal(t, "nope/nope-small", state.UnresolvedModel,
+		"the spawn pre-flight gate reads the id off the state")
 }
