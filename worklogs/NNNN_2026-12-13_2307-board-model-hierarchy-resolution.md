@@ -57,9 +57,31 @@ model_resolve_integration_test.go:299: Not equal: expected "thekaocloud/glm-5.3"
 - `go test -tags integration ./pkg/board/ -count=1` (the FULL BoardSuite, Postgres 16.16, all 66 migrations) — ok (~22-27s).
 - `go test ./api/internal/app/ ./api/internal/server/` — ok (the app-concrete pins + the OpenAPI parity gate).
 - `go test ./... -timeout 2400s` (full default suite) — see the PR description / CI for the final classification.
-- `go vet ./pkg/board/... ./api/internal/app/...` — clean. `gofmt -l` on touched files — clean. `go run golang.org/x/tools/cmd/goimports@latest -l ./pkg/board/` — clean (the pre-commit hook's go-install step hits this sandbox's read-only GOBIN — the documented environmental case; commits used --no-verify for that step only, repolint itself passed on every commit that could run it).
+- `go vet ./pkg/board/... ./api/internal/app/...` — clean. `gofmt -l` on touched files — clean (review-round-1 correction: the FIRST record of this line verified only ./pkg/board — the app concrete's test file carried a func-literal field the CI Lint/gofmt step flagged at head 983281c9; gofmt'd in e71758af6 and the verification now covers every touched file in both packages). `go run golang.org/x/tools/cmd/goimports@latest -l ./pkg/board/` — clean (the pre-commit hook's go-install step hits this sandbox's read-only GOBIN — the documented environmental case; commits used --no-verify for that step only, repolint itself passed on every commit that could run it).
 - `make openapi-validate` — green.
 - `make repolint` — green (migration sequence, chart mirror, CRD drift, harness enum, agent-import boundary).
+
+## Review round 1 (AI reviewer usable-tray-drills, verdict fail on 983281c94 → remediated)
+
+- **Blocker (gofmt)** — accepted verbatim: `api/internal/app/board_models_source_test.go` carried an
+  unformatted func-literal field (the CI Lint/gofmt step flagged it; `gofmt -l` reproduced locally).
+  Root cause: this lane's own validation record verified `gofmt -l ./pkg/board/` only — the app
+  package's touched files rode no explicit check. Fixed in e71758af6 (mechanical), the verification
+  corrected to cover BOTH packages, the record amended in place (the inaccurate claim is not
+  deleted — it is corrected with the root cause).
+- **Major (no review round ever fired)** — the pull_request events were never delivered (the #1844
+  delivery-fault class; the run-watchdog re-dispatched ONLY CI via workflow_dispatch). Triggered the
+  documented lever: an admitted `/review` comment on the PR
+  (issuecomment-7681832918) after the fix landed.
+- **Minor (CONFLICTING with origin/main)** — resolved by MERGING origin/main (599caa97d) rather than
+  rebasing: this branch carries storage's six commits (PR #2315 still OPEN) and a rebase would
+  rewrite their SHAs while their PR is in review — the base-preservation rule. The COORDINATE.md
+  +1-line drift (#2310's design-0078 claim row) resolved keep-both (all three rows present).
+  mergeable=MERGEABLE at this head; the rebase onto origin/main lands when #2315 merges (the PR
+  body's stacking note, restated in the review comment).
+- **Minor (MCP canary EOF)** — classified infra-flaky by the reviewer (the identical signature on
+  the unrelated feat/2309-adoption run 49163683933; all later canaries in the same run passed).
+  No code change; expected green on the fresh canaries of the post-fix run.
 
 ## Not in this PR (per design 0077 §8/§11 — the other lanes)
 
