@@ -83,3 +83,64 @@ stdlib, every symbol trace in files this diff does not touch (`proxy_usagestream
 failure on sibling PR branches (`fix/board-subscription-hierarchy`,
 `fix/provider-error-turn-surfacing`). A dependency-bump lane (x/net v0.64.0), not a
 finding on this diff — left to renovate/the dependency lane, out of scope here.
+
+## Charter refinement folded — the pre-flight validates against the HARNESS IMAGE's catalog (orchestrator design-review, 2026-12-13)
+
+The orchestrator's design-review refinement (folded into the charter mid-flight): the
+spawner pre-flight must validate the model id against the catalog of the HARNESS IMAGE
+being spawned, not the last successful render — an image bump that drops a model must
+fail the pre-flight, not false-green against stale state; a render-vs-image disagreement
+is itself surfaced loudly.
+
+**Why the render alone false-greens.** The writer's rendered provider set is the catalog
+as of ITS render. A harness image bump (pod recreation), a credential that stopped
+resolving, or a config the harness failed to load all leave the render "resolving" while
+the image serves something else — exactly the false-green the incident class forbids, one
+layer up. The image's LIVE catalog is the truth about what the pod can actually serve.
+
+**The implementation** (leg (c) of the pre-flight, riding the ONE seam selection point):
+- The probe: `seamClientWithPassword(password).AvailableModels(ctx)` — the same
+  harness-keyed seam the A8 registry probe uses; the opencode arm answers GET /provider
+  (dual-stack 2.x /api/model, the production-proven parsers), the pi arm answers
+  get_available_models over the bridge control surface. Connected-credential filtered on
+  both arms — the catalog is what the image can ACTUALLY serve, its embedded catalog plus
+  the rendered providers it loaded.
+- The refusal: `agentd.ErrorCodeModelNotInImageCatalog` ("model_not_in_image_catalog") —
+  the resolved id is served by the render but NOT by the image. The detail names the
+  disagreement (the refinement's "surfaced loudly"): whether the PROVIDER survives at all
+  ("provider %q is served but does not list the model — the image's embedded catalog or a
+  dropped credential removed it") or was dropped with the bump ("provider %q is not in
+  the image catalog either — an image bump likely dropped it"), plus the served-provider
+  count.
+- The mirrored disagreement: on the config-time refusals (legs a/b), a successful probe
+  ENRICHES the refusal — if the image DOES serve the id, the detail names it
+  ("DISAGREEMENT: the harness image's catalog DOES serve this id — the rendered config is
+  stale (re-materialize/resync heals)"); if not, it says so ("the harness image's catalog
+  does not serve this id either — an image bump may have dropped it"). The disagreement
+  is named on both sides, never silently resolved one way or the other.
+- Probe failure posture: the A8 agent_list_failed twin — `model_catalog_failed` fails the
+  node loudly (an unvalidatable dispatch is not a validatable-in-practice one) when the
+  routed id NEEDS validation; on the config-time refusals the probe is best-effort and a
+  failure is noted, the refusal standing on config evidence.
+- Cost control: the probe runs only when a model id is actually in play, TTL-cached at
+  60s (the model-handler cache cadence) keyed on password, and INVALIDATED at the writer
+  Apply sites (credential resync in applySecretsBatch, relay injection in
+  relay_injector.go) so a resync that drops a provider is visible to the very next spawn.
+  A pod recreation is a new agentd process — an image bump starts cold by construction.
+- The board spawner maps the refusal FAMILY (agentd.IsModelRefusalCode: model_unresolved
+  + model_not_in_image_catalog) to the typed SpawnRefusedError — the story wait_reason
+  carries the code + the disagreement detail verbatim; no board-layer changes needed.
+
+**Pins added:**
+- `TestModelPreflightGate_ImageCatalogDroppedModel` — the core scenario, both variants:
+  provider survives/model dropped, and the image-bump signature (provider dropped
+  entirely) — each refusal naming the disagreement.
+- `TestModelPreflightGate_ImageCatalogAgrees` — the pass arm (render ∩ image agree →
+  dispatch proceeds; no false refusal either direction).
+- `TestModelPreflightGate_ImageDisagreementSurfacedOnStaleRender` — the mirrored shape:
+  config refuses + image serves → the stale-render disagreement named in the detail.
+- `TestModelPreflightGate_CatalogProbeFailureFailsLoud` — model_catalog_failed.
+- `TestModelPreflightGate_CatalogProbeCachedAndInvalidated` — the TTL cache + the
+  invalidation cadence (one probe per window; re-probe on invalidate).
+- `TestBoardSpawner_ModelNotInImageCatalogRefuses` — the image-catalog refusal rides the
+  same typed spawner path.

@@ -89,6 +89,35 @@ func TestBoardSpawner_ModelRefusalBeforePersonaDegrade(t *testing.T) {
 	require.Len(t, exe.reqs, 1, "the persona-less degrade must NOT run past a model refusal")
 }
 
+// TestBoardSpawner_ModelNotInImageCatalogRefuses — the refinement's
+// image-catalog refusal rides the SAME typed path: the harness image's
+// live catalog does not serve the resolved id (an image bump dropped
+// it — the last render is stale), the pod names the disagreement, and
+// the spawner refuses with the typed error (no session, no degrade).
+func TestBoardSpawner_ModelNotInImageCatalogRefuses(t *testing.T) {
+	c := &board.Claim{
+		TaskID: "4d5e6f70-8a9b-4c0d-8e1f-2a3b4c5d6e7f", Stage: board.StageInProgress,
+		ProjectID:   "e2fa7e6a-6216-406f-9ff6-45ef337fb155",
+		WorkspaceID: "ws-image", ClaimToken: "tok-image",
+		ShortID: "tsk-image-refusal",
+		Task:    &board.Task{Description: "probe charter"},
+	}
+	exe := &a8StubDispatcher{resps: []*apiwf.NodeExecResponse{
+		{ErrorCode: agentd.ErrorCodeModelNotInImageCatalog,
+			Detail: `model "acme/acme-large" resolves against the rendered provider config but is NOT served by the harness image's live catalog`},
+	}}
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.11"}, exe, nil, nil)
+
+	id, err := spawner(context.Background(), c)
+	require.Empty(t, id)
+	require.Error(t, err)
+	var refused *board.SpawnRefusedError
+	require.True(t, errors.As(err, &refused), "typed refusal, got %T: %v", err, err)
+	assert.Equal(t, agentd.ErrorCodeModelNotInImageCatalog, refused.Code)
+	assert.Contains(t, refused.Detail, "NOT served by the harness image's live catalog")
+	require.Len(t, exe.reqs, 1, "no degrade/retry dispatch — an image-catalog refusal is terminal for the episode")
+}
+
 // TestBoardSpawner_SessionlessOtherCodesStillFailPlain — the refusal
 // classification is the model code ONLY: any other session-less error
 // code keeps the plain spawn-failure contract (never a typed refusal).
