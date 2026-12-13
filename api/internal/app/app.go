@@ -2531,16 +2531,23 @@ type crdDiskUsage struct {
 
 var _ systemnotices.WorkspaceDiskUsage = (*crdDiskUsage)(nil)
 
-func (c *crdDiskUsage) DiskUsage(ctx context.Context, workspaceID string) (int64, int64, error) {
+func (c *crdDiskUsage) DiskUsage(ctx context.Context, workspaceID string) (int64, int64, time.Time, error) {
 	v1Client, err := c.k8s.LlmsafespacesV1()
 	if err != nil {
-		return 0, 0, fmt.Errorf("disk usage: llmsafespaces client: %w", err)
+		return 0, 0, time.Time{}, fmt.Errorf("disk usage: llmsafespaces client: %w", err)
 	}
 	ws, err := v1Client.Workspaces(c.namespace).Get(ctx, workspaceID, metav1.GetOptions{})
 	if err != nil {
-		return 0, 0, fmt.Errorf("disk usage: get workspace %s: %w", workspaceID, err)
+		return 0, 0, time.Time{}, fmt.Errorf("disk usage: get workspace %s: %w", workspaceID, err)
 	}
-	return ws.Status.DiskUsedBytes, ws.Status.DiskTotalBytes, nil
+	// #2291: DiskUsedAt is the successful-poll timestamp of the mirror.
+	// A zero value (never scraped) reads as stale and suppresses the
+	// notice — fail-safe, same as a read error.
+	var observedAt time.Time
+	if ws.Status.DiskUsedAt != nil {
+		observedAt = ws.Status.DiskUsedAt.Time
+	}
+	return ws.Status.DiskUsedBytes, ws.Status.DiskTotalBytes, observedAt, nil
 }
 
 func (a *App) Shutdown() error {

@@ -33,6 +33,10 @@ func (r *WorkspaceReconciler) handleTerminating(ctx context.Context, workspace *
 	// LLMSafeSpacesAgentdVersionSkew alert open forever (the runbook's
 	// "gauge drops to 0" convergence has to be achievable).
 	r.clearAgentdSkewGauge(workspace)
+	// #2291: same rule for the statusz poll-failure gauge — a workspace
+	// deleted while its polls were failing must not hold the
+	// frozen-disk-mirror alert open forever.
+	r.clearStatuszPollGauge(workspace)
 
 	// Delete PVC — best-effort (#772). The PVC carries a controller owner
 	// reference to the Workspace (SetControllerReference in handlePending),
@@ -99,6 +103,11 @@ func (r *WorkspaceReconciler) handleTerminating(ctx context.Context, workspace *
 	workspace.Status.ActiveSessions = 0
 	workspace.Status.DiskUsedBytes = 0
 	workspace.Status.DiskTotalBytes = 0
+	// #2291: the terminating pod's mirror is gone — clear the stamp
+	// too, so a re-created workspace can never inherit a "fresh"
+	// reading (a zero stamp reads as stale, which is the fail-safe).
+	workspace.Status.DiskUsedAt = nil
+	workspace.Status.StatuszConsecutiveFailures = 0
 	if err := r.Status().Update(ctx, workspace); err != nil {
 		recordStatusUpdateConflictOnError("handleTerminating_clear_status", err)
 		return ctrl.Result{}, err

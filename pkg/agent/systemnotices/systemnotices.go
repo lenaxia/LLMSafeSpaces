@@ -19,6 +19,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
@@ -39,6 +40,18 @@ const (
 	defaultCriticalThreshold = 0.95
 )
 
+// defaultUsageMaxAge is the freshness bound on the CRD's disk mirror
+// (#2291). The controller mirrors DiskUsedBytes/DiskTotalBytes from
+// agentd /v1/statusz ONLY on successful polls — a poll that stops
+// completing (the #2291 class: a pod restart whose admin-token drift
+// 401s every scrape) leaves the mirror frozen at its last value
+// indefinitely, and the injector previously had no way to know the
+// reading was dead. The mirror carries DiskUsedAt, the successful-poll
+// timestamp; a reading older than this bound fails-safe to NO notice —
+// the same posture as a not-yet-scraped workspace. A stale mirror must
+// never nag.
+const defaultUsageMaxAge = 10 * time.Minute
+
 // warningThreshold / criticalThreshold are the usage ratios (used/total)
 // at which the notice is injected, overridable via environment
 // (DISK_WARNING_THRESHOLD / DISK_CRITICAL_THRESHOLD). Values outside
@@ -52,6 +65,7 @@ const (
 var (
 	warningThreshold  = envFloatOr("DISK_WARNING_THRESHOLD", defaultWarningThreshold)
 	criticalThreshold = envFloatOr("DISK_CRITICAL_THRESHOLD", defaultCriticalThreshold)
+	usageMaxAge       = envDurationOr("DISK_NOTICE_MAX_AGE", defaultUsageMaxAge)
 )
 
 func init() {
@@ -75,6 +89,18 @@ func envFloatOr(key string, def float64) float64 {
 	if v := os.Getenv(key); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f < 1 {
 			return f
+		}
+	}
+	return def
+}
+
+// envDurationOr reads a positive duration (Go syntax, e.g. "5m").
+// Malformed, zero, or negative values fall back to def so the
+// freshness bound can never be disabled by a bad env value.
+func envDurationOr(key string, def time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
 		}
 	}
 	return def
@@ -143,8 +169,15 @@ func Notice(level Level, ratio float64) string {
 // the wiring layer over the Workspace CRD status (the same data the
 // controller mirrors from agentd /v1/statusz and the frontend renders)
 // — no new telemetry.
+//
+// observedAt is the successful-poll timestamp of the reading (the
+// CRD's DiskUsedAt; the zero Time when the workspace has never been
+// scraped). The injector bounds the reading by age: one older than the
+// max-age bound (default 10m) is treated as dead and never trips the
+// notice (#2291) — the controller only mirrors on successful polls,
+// so an old stamp means the poll is failing and the number is frozen.
 type WorkspaceDiskUsage interface {
-	DiskUsage(ctx context.Context, workspaceID string) (usedBytes, totalBytes int64, err error)
+	DiskUsage(ctx context.Context, workspaceID string) (usedBytes, totalBytes int64, observedAt time.Time, err error)
 }
 
 // Wrap returns an agent.Adapter that prepends the disk-pressure system
@@ -172,14 +205,21 @@ func (n *noticingAdapter) SendAsync(ctx context.Context, userID, workspaceID, se
 
 // withNotice prepends the notice when the workspace is at/above the
 // warning threshold. Fail-open by construction: a usage read error, an
-// unknown total, a below-threshold ratio, or a nil usage source all
-// return the text unchanged.
+// unknown total, a below-threshold ratio, a STALE reading (older than
+// the max-age bound, #2291), or a nil usage source all return the text
+// unchanged.
 func (n *noticingAdapter) withNotice(ctx context.Context, workspaceID, text string) string {
 	if n.usage == nil {
 		return text
 	}
-	used, total, err := n.usage.DiskUsage(ctx, workspaceID)
+	used, total, observedAt, err := n.usage.DiskUsage(ctx, workspaceID)
 	if err != nil || total <= 0 {
+		return text
+	}
+	if usageIsStale(observedAt) {
+		// #2291: the mirror is frozen (the controller's statusz poll is
+		// failing). Failing-safe to silence — the same posture as a
+		// not-yet-scraped workspace. A dead reading must never nag.
 		return text
 	}
 	level := LevelForRatio(Ratio(used, total))
@@ -188,4 +228,16 @@ func (n *noticingAdapter) withNotice(ctx context.Context, workspaceID, text stri
 		return text
 	}
 	return notice + "\n\n" + text
+}
+
+// usageIsStale reports whether a disk reading is older than the
+// max-age bound (default 10m, env DISK_NOTICE_MAX_AGE). The zero Time
+// (never scraped) counts as stale. Fail-safe: stale suppresses the
+// notice — the reading cannot be trusted to describe the filesystem
+// the user is actually looking at.
+func usageIsStale(observedAt time.Time) bool {
+	if observedAt.IsZero() {
+		return true
+	}
+	return time.Since(observedAt) >= usageMaxAge
 }

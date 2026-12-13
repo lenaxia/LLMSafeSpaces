@@ -736,6 +736,10 @@ func (in *WorkspaceStatus) DeepCopyInto(out *WorkspaceStatus) {
 		*out = make([]AgentSessionStatus, len(*in))
 		copy(*out, *in)
 	}
+	if in.DiskUsedAt != nil {
+		in, out := &in.DiskUsedAt, &out.DiskUsedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.SecretsDelivery != nil {
 		in, out := &in.SecretsDelivery, &out.SecretsDelivery
 		*out = new(SecretsDeliveryStatus)

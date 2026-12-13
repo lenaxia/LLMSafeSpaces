@@ -178,6 +178,11 @@ func (r *WorkspaceReconciler) enterRecovery(ctx context.Context, ws *v1.Workspac
 	// the only thing that can re-arm the gauge, so a workspace cycling
 	// recovery never pages on a previous pod's verdict.
 	r.clearAgentdSkewGauge(ws)
+	// #2291: the poll-failure gauge dies with the pod too — a workspace
+	// cycling recovery (pod dead, backoff window in Creating, no poll
+	// possible) must not carry the previous pod's frozen-mirror alert
+	// through the no-pod window.
+	r.clearStatuszPollGauge(ws)
 
 	logger.Info("Recovery initiated",
 		"class", class, "failures", ws.Status.ConsecutiveFailures,

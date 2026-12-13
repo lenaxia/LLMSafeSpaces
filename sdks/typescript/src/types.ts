@@ -103,6 +103,11 @@ export interface WorkspaceStatusResult {
   sessions?: { id: string; title?: string; status: string }[];
   diskUsedBytes?: number;
   diskTotalBytes?: number;
+  /** #2291: the successful-poll timestamp of the disk pair above (nil = never
+   * scraped). An old stamp with unchanged numbers means the controller's
+   * statusz poll is failing and the mirror is frozen — render "stale", not a
+   * confidently-wrong percentage. */
+  diskUsedAt?: string;
 }
 
 /**

@@ -132,22 +132,30 @@ type WorkspaceListItem struct {
 
 // WorkspaceStatusResult carries the status fields read from the Workspace CRD.
 type WorkspaceStatusResult struct {
-	Phase            string                     `json:"phase"`
-	PVCName          string                     `json:"pvcName,omitempty"`
-	ActiveSessions   int                        `json:"activeSessions"`
-	LastActivityAt   *time.Time                 `json:"lastActivityAt,omitempty"`
-	Message          string                     `json:"message,omitempty"`
-	Conditions       []WorkspaceConditionResult `json:"conditions,omitempty"`
-	CredentialState  CredentialStateResult      `json:"credentialState"`
-	AgentHealth      AgentHealthResult          `json:"agentHealth"`
-	Sessions         []SessionStatusItem        `json:"sessions,omitempty"`
-	ImageTag         string                     `json:"imageTag,omitempty"`
-	DiskUsedBytes    int64                      `json:"diskUsedBytes,omitempty"`
-	DiskTotalBytes   int64                      `json:"diskTotalBytes,omitempty"`
-	MemoryUsedBytes  int64                      `json:"memoryUsedBytes,omitempty"`
-	MemoryTotalBytes int64                      `json:"memoryTotalBytes,omitempty"`
-	ContextUsed      int64                      `json:"contextUsed"`
-	ContextTotal     int64                      `json:"contextTotal"`
+	Phase           string                     `json:"phase"`
+	PVCName         string                     `json:"pvcName,omitempty"`
+	ActiveSessions  int                        `json:"activeSessions"`
+	LastActivityAt  *time.Time                 `json:"lastActivityAt,omitempty"`
+	Message         string                     `json:"message,omitempty"`
+	Conditions      []WorkspaceConditionResult `json:"conditions,omitempty"`
+	CredentialState CredentialStateResult      `json:"credentialState"`
+	AgentHealth     AgentHealthResult          `json:"agentHealth"`
+	Sessions        []SessionStatusItem        `json:"sessions,omitempty"`
+	ImageTag        string                     `json:"imageTag,omitempty"`
+	DiskUsedBytes   int64                      `json:"diskUsedBytes,omitempty"`
+	DiskTotalBytes  int64                      `json:"diskTotalBytes,omitempty"`
+	// DiskUsedAt (#2291) is the freshness stamp of the disk pair above:
+	// the time of the controller's last SUCCESSFUL /v1/statusz read.
+	// Nil when the workspace has never been scraped. An old stamp while
+	// the numbers sit still means the controller's poll is failing
+	// (auth drift) and the mirror is frozen — the API surfaces it so
+	// clients can render "stale" instead of a confidently-wrong
+	// percentage.
+	DiskUsedAt       *time.Time `json:"diskUsedAt,omitempty"`
+	MemoryUsedBytes  int64      `json:"memoryUsedBytes,omitempty"`
+	MemoryTotalBytes int64      `json:"memoryTotalBytes,omitempty"`
+	ContextUsed      int64      `json:"contextUsed"`
+	ContextTotal     int64      `json:"contextTotal"`
 	// AgentdEffectiveDigest / AgentdPendingDigest (#1746): the agentd
 	// overlay digest the current pod runs vs. the desired digest not yet
 	// applied. Pending set + effective different = "agentd X pending —

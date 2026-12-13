@@ -1327,6 +1327,12 @@ func (s *Service) GetWorkspaceStatus(ctx context.Context, userID, workspaceID st
 	}
 	result.DiskUsedBytes = crd.Status.DiskUsedBytes
 	result.DiskTotalBytes = crd.Status.DiskTotalBytes
+	// #2291: the mirror's freshness stamp — clients render a stale
+	// reading as stale instead of a confidently-wrong percentage.
+	if crd.Status.DiskUsedAt != nil {
+		t := crd.Status.DiskUsedAt.Time
+		result.DiskUsedAt = &t
+	}
 	result.MemoryUsedBytes = crd.Status.MemoryUsedBytes
 	result.MemoryTotalBytes = crd.Status.MemoryTotalBytes
 	result.ContextUsed = crd.Status.ContextUsed

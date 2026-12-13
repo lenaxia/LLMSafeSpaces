@@ -174,6 +174,9 @@ func (r *WorkspaceReconciler) reconcileAgentdDelivery(ctx context.Context, ws *v
 	// goes with it; the rolled pod converges to the desired digest and
 	// its first comparable scrape re-arms the gauge at the new verdict.
 	r.clearAgentdSkewGauge(ws)
+	// #2291: the poll-failure gauge dies with the pod too —
+	// its mirror-frozen alert must not outlive the workspace's pod.
+	r.clearStatuszPollGauge(ws)
 	ws.Status.Phase = v1.WorkspacePhaseCreating
 	ws.Status.PodIP = ""
 	ws.Status.Endpoint = ""

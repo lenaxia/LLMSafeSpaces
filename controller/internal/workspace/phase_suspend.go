@@ -46,6 +46,9 @@ func (r *WorkspaceReconciler) suspendFromPreActive(ctx context.Context, workspac
 	// restart-generation, arch drift), and suspended from there parks
 	// Suspended indefinitely — the old pod's verdict must not linger.
 	r.clearAgentdSkewGauge(workspace)
+	// #2291: the poll-failure gauge dies with the pod too —
+	// its mirror-frozen alert must not outlive the workspace's pod.
+	r.clearStatuszPollGauge(workspace)
 
 	// US-24.8 F22 parity: suspend clears recovery state for a fresh start
 	// on resume — including the derived RecoveryExhausted condition
@@ -113,6 +116,9 @@ func (r *WorkspaceReconciler) handleSuspending(ctx context.Context, workspace *v
 	// resume (converges by construction), so its stale verdict is
 	// meaningless while suspended and must not hold the alert.
 	r.clearAgentdSkewGauge(workspace)
+	// #2291: the poll-failure gauge dies with the pod too —
+	// its mirror-frozen alert must not outlive the workspace's pod.
+	r.clearStatuszPollGauge(workspace)
 
 	// US-24.8 F22: suspend clears recovery state for a fresh start on
 	// resume — including the derived RecoveryExhausted condition (#760).

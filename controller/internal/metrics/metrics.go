@@ -213,6 +213,19 @@ var (
 		prometheus.GaugeOpts{Name: "llmsafespaces_workspace_disk_used_bytes", Help: "Current disk bytes used (gauge for alerting)"},
 		[]string{"workspace_id", "user_id"},
 	)
+	// #2291 statusz poll-failure observability: a deep-status poll that
+	// stops completing (auth drift after a pod restart) previously froze
+	// the disk mirror silently. The counter is the lifetime failure count;
+	// the gauge is the current consecutive run (0 while healthy) — the
+	// alerting-friendly form of "the disk reading is stale".
+	WorkspaceStatuszPollFailuresTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{Name: "llmsafespaces_workspace_statusz_poll_failures_total", Help: "Total failed /v1/statusz deep-status polls per workspace"},
+		[]string{"workspace_id", "user_id"},
+	)
+	WorkspaceStatuszConsecutiveFailures = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{Name: "llmsafespaces_workspace_statusz_consecutive_failures", Help: "Current consecutive failed /v1/statusz deep-status polls (0 while healthy; nonzero means the disk mirror is frozen)"},
+		[]string{"workspace_id", "user_id"},
+	)
 	WorkspaceMemoryUsedBytesSecondsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{Name: "llmsafespaces_workspace_memory_used_bytes_seconds_total", Help: "Cumulative (memory_used_bytes x elapsed_seconds) per workspace"},
 		[]string{"workspace_id", "user_id"},
@@ -307,6 +320,7 @@ func AllCollectors() []prometheus.Collector {
 		ReconciliationDurationSeconds, ReconciliationErrorsTotal,
 		WorkspaceActiveSecondsTotal, WorkspaceCPUMillisecondsTotal,
 		WorkspaceStorageBytes, WorkspaceDiskUsedBytesSecondsTotal, WorkspaceDiskUsedBytes,
+		WorkspaceStatuszPollFailuresTotal, WorkspaceStatuszConsecutiveFailures,
 		WorkspaceMemoryUsedBytesSecondsTotal, WorkspaceMemoryUsedBytes,
 		UserActiveSecondsTotal, UserCPUMillisecondsTotal,
 		UserDiskBytesSecondsTotal, UserMemoryBytesSecondsTotal,
