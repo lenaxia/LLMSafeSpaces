@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-13
 **Session:** tsk-regal-rodeo-pricks (branch `fix/provider-429-graceful-retry`, off origin/main @ 0d575da0d)
-**Status:** Complete (PR in review — never self-merge)
+**Status:** Complete — PR #2314 in review (https://github.com/lenaxia/LLMSafeSpaces/pull/2314) — never self-merge
 
 ---
 
