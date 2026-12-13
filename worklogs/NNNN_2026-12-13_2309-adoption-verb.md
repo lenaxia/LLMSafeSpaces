@@ -113,7 +113,7 @@
 - `go test ./pkg/mcp/`: **ok 8.7s** (incl. the registration-count pin 70→71).
 - `go test ./cmd/workspace-agentd/ -run 'TestMCPBoardTools|TestStrictBoardArgs|TestMCPCatalog|TestMCPSchema|TestBoardManager|TestMCPCallerIdentity'`: **ok**; `TestIntegrationBoardManagerE2E` **PASS** over real PG (the full MCP → wire → API → engine path with the adopt route).
 - `make openapi-validate`: **clean**.
-- Frontend: `npm run typecheck` clean; `BoardPage.adopt.test.tsx` **4/4**; full vitest run recorded below when the background run completes.
+- Frontend: `npm run typecheck` clean; `BoardPage.adopt.test.tsx` **4/4**; full vitest run: **248 files / 2842 tests passed, exit 0** (365.8s).
 - Scan pin post-implementation: **ok** (writer perimeter = CreateProject + AdoptProject only).
 
 ## Environment notes
