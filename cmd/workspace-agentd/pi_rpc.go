@@ -86,6 +86,39 @@ func piDefaultCallBudget(command map[string]any) time.Duration {
 // waiting the production window.
 var piStdinWriteTimeout = 15 * time.Second
 
+// piResponseLostError marks a command whose bytes were WRITTEN to the
+// child's stdin but whose response never arrived in time (the ctx
+// deadline or the caller's cancel landing after the write): the child
+// already holds the command and will process it — the acceptance is
+// real, only its ACK is unknown. The 2026-12-13 duplicate-delivery
+// incident's loss window: the bridge's #2257 key admission treated
+// this class as "never reached the child" (un-admitting the key so
+// every retry re-prompted), while pi's readLoop backlog meant the
+// prompt was queued all along — one send minted six transcript
+// entries. The bridge now RETAINS the key for exactly this class
+// (pi_bridge.go) so a retry no-ops instead of duplicating; every
+// never-written class (encode failure, write failure, child exit)
+// still un-admits.
+type piResponseLostError struct {
+	command string
+	cause   error
+}
+
+func (e *piResponseLostError) Error() string {
+	return fmt.Sprintf("pi call %q: %v", e.command, e.cause)
+}
+
+// Unwrap keeps the deadline/cancel classifications working
+// (errors.Is(err, context.DeadlineExceeded) and friends).
+func (e *piResponseLostError) Unwrap() error { return e.cause }
+
+// isPiResponseLost reports whether err (possibly wrapped) is the
+// written-but-unacknowledged class.
+func isPiResponseLost(err error) bool {
+	var lost *piResponseLostError
+	return errors.As(err, &lost)
+}
+
 // piRecord is the minimal decode of ONE stdout record: the envelope
 // every family shares (type, id) plus the response family's fields.
 // Session events are carried as raw JSON; the event pump (pi_state.go)
@@ -550,7 +583,13 @@ func (c *piChild) call(ctx context.Context, command map[string]any, raw bool) (j
 		}
 		return resp.record.Data, nil
 	case <-ctx.Done():
-		return nil, fmt.Errorf("pi call %q: %w", respCommand(command), ctx.Err())
+		// The write above SUCCEEDED — the child holds the command and
+		// will answer (pi queues RPC responses behind in-flight agent
+		// work, so a busy turn legitimately outlives the caller's
+		// budget). Typed so the bridge can keep the dedupe key admitted
+		// (the at-most-once-per-key contract) instead of un-admitting
+		// into the 2026-12-13 duplicate class.
+		return nil, &piResponseLostError{command: respCommand(command), cause: ctx.Err()}
 	case <-c.exited:
 		return nil, fmt.Errorf("pi call %q: child exited", respCommand(command))
 	}

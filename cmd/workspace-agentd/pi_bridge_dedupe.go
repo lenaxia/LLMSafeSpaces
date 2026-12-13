@@ -39,6 +39,19 @@ const (
 	bridgeDedupeTTL = 24 * time.Hour
 )
 
+// bridgeDedupeState is one session's ledger plus the child
+// GENERATION it is scoped to (the 2026-12-13 fix): a queued prompt
+// can only land while the generation that received it lives, so a
+// retained key is valid exactly that long — a crash/respawn, an
+// idle-child release, or any other generation bump RESETS the
+// session's ledger and a re-drive re-prompts (at-least-once: a
+// prompt that died queued with its child is never silently
+// swallowed by a stale key, the LOST-message anti-pattern).
+type bridgeDedupeState struct {
+	ledger     *bridgeDedupeLedger
+	generation uint64
+}
+
 // bridgeDedupeLedger is the per-session recent-key LRU.
 type bridgeDedupeLedger struct {
 	mu   sync.Mutex
@@ -159,17 +172,21 @@ func commandTypeOf(cmd map[string]any) string {
 	return "?"
 }
 
-// dedupeLedgerFor returns (initializing on first use) one session's
-// ledger. The map is unbounded in KEYS only by session count — the
-// per-session LRU is the bound that matters, and the session set is
-// the pod's own.
-func (b *piBridge) dedupeLedgerFor(sessionID string) *bridgeDedupeLedger {
+// dedupeLedgerFor returns (initializing on first use, RESETTING on a
+// generation change) one session's ledger. The map is unbounded in
+// KEYS only by session count — the per-session LRU is the bound that
+// matters, and the session set is the pod's own. The generation
+// scope is the 2026-12-13 fix's loss guard: the ledger's retained
+// keys are evidence the CURRENT generation's child holds the queued
+// prompts they key; a new generation never inherited them, so its
+// first request starts a fresh ledger and a re-drive re-prompts.
+func (b *piBridge) dedupeLedgerFor(sessionID string, generation uint64) *bridgeDedupeLedger {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l, ok := b.dedupe[sessionID]
-	if !ok {
-		l = newBridgeDedupeLedger()
-		b.dedupe[sessionID] = l
+	st, ok := b.dedupe[sessionID]
+	if !ok || st.generation != generation {
+		st = &bridgeDedupeState{ledger: newBridgeDedupeLedger(), generation: generation}
+		b.dedupe[sessionID] = st
 	}
-	return l
+	return st.ledger
 }
