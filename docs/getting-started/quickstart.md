@@ -2,6 +2,36 @@
 
 Get LLMSafeSpaces running on a local [`kind`](https://kind.sigs.k8s.io/) cluster in ~10 minutes. You'll register a user, create a workspace, bind an LLM credential, and drive an agent session end-to-end.
 
+## The one-command demo
+
+The fastest path is the demo — it bootstraps a kind cluster with the web UI enabled, runs a workspace end-to-end (one real chat exchange, then a suspend/resume), and ends at a browser URL:
+
+```bash
+make demo
+```
+
+What you'll see, in order:
+
+1. prerequisite checks (`docker`, `kind`, `kubectl`, `helm`)
+2. the idempotent bootstrap ([`local/bootstrap.sh`](https://github.com/lenaxia/LLMSafeSpaces/blob/main/local/bootstrap.sh)) — cluster, images, Postgres/Redis, the chart — **with the frontend enabled** via a values override
+3. the e2e smoke ([`local/test.sh`](https://github.com/lenaxia/LLMSafeSpaces/blob/main/local/test.sh)): a demo workspace and one real chat exchange
+4. **the persistence moment** — the workspace is suspended (pod deleted, storage kept) and resumed, and the session history from before the suspend is still there
+5. the browser URL (a `kubectl port-forward` of the frontend the install exposes) and the teardown command
+
+The chat exchange and the persistence moment need an LLM gateway — export the credentials first, or those two legs are skipped loudly (everything else still runs):
+
+```bash
+LLM_BASE_URL=https://your-llm-gateway/v1 LLM_API_KEY=sk-... LLM_MODEL=... make demo
+```
+
+Every phase is idempotent — re-running `make demo` converges instead of rebuilding from scratch. When you're done:
+
+```bash
+make demo-teardown   # stops the demo's port-forwards, removes the kind cluster
+```
+
+The rest of this page walks the same journey by hand, with the API surface exposed at each step. If `make demo` is all you wanted, the [Concepts](concepts.md) page picks up from here.
+
 ## Prerequisites
 
 | Tool | Version | Why |
@@ -40,10 +70,11 @@ $ kubectl get pods -n llmsafespaces
 NAME                                READY   STATUS    RESTARTS   AGE
 llmsafespaces-api-xxx               1/1     Running   0          2m
 llmsafespaces-controller-xxx        1/1     Running   0          2m
-llmsafespaces-frontend-xxx          1/1     Running   0          2m
 postgres-xxx                        1/1     Running   0          2m
 redis-xxx                           1/1     Running   0          2m
 ```
+
+Plain `bootstrap.sh` deploys the control plane only — the frontend pod appears when the frontend is enabled (the `make demo` path does this via a values override; see [the chart's frontend values](https://github.com/lenaxia/LLMSafeSpaces/blob/main/helm/values.yaml)).
 
 ## 2. Port-forward the API
 

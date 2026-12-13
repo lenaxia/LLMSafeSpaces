@@ -54,6 +54,17 @@ API_IMAGE="llmsafespaces/api:${IMAGE_TAG}"
 CONTROLLER_IMAGE="llmsafespaces/controller:${IMAGE_TAG}"
 RUNTIME_IMAGE="llmsafespaces/runtime-base:${IMAGE_TAG}"
 
+# Extra helm args appended verbatim to the Phase 6 install (space-
+# separated full flags, e.g. HELM_EXTRA_ARGS="--set frontend.enabled=true
+# --set frontend.image.tag=dev"). local/demo.sh uses this to enable the
+# frontend on the SAME install — no second helm invocation, so re-runs
+# never flip values back to chart defaults mid-demo. Values passed here
+# must be passed on EVERY run: helm upgrade without --reuse-values resets
+# unspecified values to chart defaults, and bootstrap deliberately does
+# not use --reuse-values (stale-value drift is the failure mode it
+# avoids). Tokens must not contain spaces.
+HELM_EXTRA_ARGS="${HELM_EXTRA_ARGS:-}"
+
 # -----------------------------------------------------------------------------
 # Phase 1: prerequisites
 # -----------------------------------------------------------------------------
@@ -143,6 +154,31 @@ fi
 # -----------------------------------------------------------------------------
 if [[ "${SKIP_BUILD:-0}" == "1" ]]; then
     warn "SKIP_BUILD=1 — re-using existing images"
+    # Phase 6 --sets the digest-pinned delivery refs (design 0053 §4.5 —
+    # the pins are mandatory) and helm upgrade resets any value not
+    # passed, so a skip cannot simply drop them. The build branch derives
+    # them from the pushed artifacts; skipped, carry them forward from
+    # the release's own values so the re-install keeps the pins the
+    # previous install set. A cluster with no release yet (first run)
+    # dies loudly — never an unpinned install.
+    RELEASE_VALUES=$(helm --kube-context "kind-${CLUSTER_NAME}" get values "${RELEASE_NAME}" -n "${NS}" -o json 2>/dev/null || true)
+    if [ -z "${RELEASE_VALUES}" ] || [ "${RELEASE_VALUES}" = "{}" ]; then
+        die "SKIP_BUILD=1 needs an existing release to carry the delivery pins from — re-run without SKIP_BUILD"
+    fi
+    delivery_pin() { # <deliveryKey> <field> — from the release's values
+        printf '%s' "${RELEASE_VALUES}" | python3 -c 'import json,sys
+print(json.load(sys.stdin).get("controller", {}).get(sys.argv[1], {}).get(sys.argv[2], ""))' "$1" "$2"
+    }
+    AGENTD_REF=$(delivery_pin agentdDelivery image)
+    AGENTD_BINARY_SHA=$(delivery_pin agentdDelivery binarySHA256Amd64)
+    OPENCODE_REF=$(delivery_pin opencodeDelivery image)
+    OPENCODE_BINARY_SHA=$(delivery_pin opencodeDelivery binarySHA256Amd64)
+    PI_REF=$(delivery_pin piDelivery image)
+    PI_BINARY_SHA=$(delivery_pin piDelivery binarySHA256Amd64)
+    for _pin in "${AGENTD_REF}" "${AGENTD_BINARY_SHA}" "${OPENCODE_REF}" \
+                "${OPENCODE_BINARY_SHA}" "${PI_REF}" "${PI_BINARY_SHA}"; do
+        [ -n "${_pin}" ] || die "release values carry no delivery pin — re-run without SKIP_BUILD"
+    done
 else
     log "Phase 3/6 — build images (api, controller, runtime-base)"
     cd "${REPO_ROOT}"
@@ -311,6 +347,7 @@ helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install "${RELEASE_NAME}" \
     --set "controller.piDelivery.image=${PI_REF}" \
     --set "controller.piDelivery.binarySHA256Amd64=${PI_BINARY_SHA}" \
     --set "controller.piDelivery.binarySHA256Arm64=${PI_BINARY_SHA}" \
+    ${HELM_EXTRA_ARGS:+${HELM_EXTRA_ARGS}} \
     --wait --timeout 5m
 
 log "  waiting for API rollout"

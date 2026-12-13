@@ -20,6 +20,7 @@ BINARY_UNIX=$(BINARY_NAME)_unix
         gitleaks govulncheck trivy-fs trivy-config security-scan \
         migration-roundtrip migration-fk-cascade migration-idempotent migration-data-cleanup migration-safety migration-safety-docker \
         test-full cover-floor mutation \
+        demo demo-teardown \
         release-tag release-verify-changelog
 
 # Codegen tool pins — codegen must be reproducible, unlike lint tools.
@@ -229,6 +230,28 @@ helm-deploy:
 	  exit 1; \
 	}
 	@echo "== helm-deploy: done =="
+
+# ---------------------------------------------------------------------------
+# Local demo (issue #2305)
+# ---------------------------------------------------------------------------
+# demo: the one-command story — bootstrap a kind cluster with the web
+# frontend enabled (a values override on the bootstrap install; chart
+# defaults untouched), run the e2e smoke (demo workspace + one real chat
+# exchange), surface the suspend → resume → session-history-persists
+# moment, then print the working browser URL (port-forward of the
+# frontend Service). Idempotent: re-runs converge. See local/demo.sh.
+#
+# The chat + persistence legs need an LLM gateway:
+#   LLM_BASE_URL=https://... LLM_API_KEY=... LLM_MODEL=... make demo
+# Without them those legs are skipped loudly (bootstrap + URL still run).
+demo:
+	bash local/demo.sh
+
+# demo-teardown: stop the demo's port-forwards, then remove the kind
+# cluster (local/teardown.sh does the cluster half).
+demo-teardown:
+	bash local/demo.sh --stop-forwards
+	bash local/teardown.sh
 
 # ---------------------------------------------------------------------------
 # OpenAPI validation
