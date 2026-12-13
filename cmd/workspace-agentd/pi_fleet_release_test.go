@@ -240,18 +240,45 @@ func (f *fleetReleaseFixture) subscribeEvents(t *testing.T, ctx context.Context,
 	return s
 }
 
-// awaitData asserts one data line arrives within the bound (the stream
-// is open and delivering — the #1627 read contract).
-func (s *sseStream) awaitData(t *testing.T, within time.Duration) string {
+// postReleaseProbe is the stream-delivery pin's probe record: a REAL
+// event type (the title fold) whose raw line the prompt's script NEVER
+// emits. Awaiting a DISTINCT record is what makes the pin sharp: the
+// prompt's own scripted stdout records (agent_start, then the
+// byte-identical agent_settled) can still be in flight through the
+// child's stdout readLoop when the probe is published — under a
+// coverage-instrumented, CPU-starved runner (the release lane's shape)
+// those frames land on the held stream AHEAD of the probe. Awaiting
+// the probe itself, not "a frame", pins the post-release fan-out.
+const postReleaseProbe = `{"type":"session_info_changed","name":"post-release probe"}`
+
+// awaitFrame asserts the stream DELIVERS the expected data frame within
+// the bound — the pin's END state, not the identity of whichever frame
+// lands first. The held stream legitimately carries EVERY hub event for
+// the session, including the prompt's scripted records still in flight
+// (the fake emits the RPC response envelope BEFORE the script lines, so
+// the readLoop unblocks the RPC long before it reads the lines that
+// follow — the v0.44.43 coverage-lane flake: the first queued frame was
+// the lagging agent_start). In-flight frames are consumed on the way;
+// what must hold is that the expected frame ARRIVES on the open stream.
+func (s *sseStream) awaitFrame(t *testing.T, want string, within time.Duration, msg string) {
 	t.Helper()
-	select {
-	case line, ok := <-s.lines:
-		require.True(t, ok, "the stream must stay open")
-		require.True(t, strings.HasPrefix(line, "data: "), "a data frame, got %q", line)
-		return line
-	case <-time.After(within):
-		t.Fatal("no data frame within the bound — the stream is closed or wedged")
-		return ""
+	deadline := time.Now().Add(within)
+	var seen []string
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("%s: no %q frame within %v (frames seen: %v)", msg, want, within, seen)
+		}
+		select {
+		case line, ok := <-s.lines:
+			require.True(t, ok, "%s: the stream must stay open", msg)
+			if line == want {
+				return
+			}
+			seen = append(seen, line)
+		case <-time.After(remaining):
+			t.Fatalf("%s: no %q frame within %v (frames seen: %v)", msg, want, within, seen)
+		}
 	}
 }
 
@@ -328,12 +355,26 @@ func TestArchivedSessionSSESubscriptionHoldsNoChild(t *testing.T) {
 
 	// The stream stays OPEN for reads: an event published through the
 	// aggregator's tap fans out to the held subscription with no child
-	// alive (the hub needs no child — #1627).
-	f.agg.ApplyEvent(sid, &piRecord{Type: "agent_settled"}, []byte(`{"type":"agent_settled"}`), time.Now())
-	require.Equal(t, "data: "+`{"type":"agent_settled"}`, stream.awaitData(t, 5*time.Second),
+	// alive (the hub needs no child — #1627). The delivery is AWAITED,
+	// and through a DISTINCT probe record: the prompt's scripted
+	// agent_start/agent_settled ride the same tap behind the RPC's
+	// response envelope (the readLoop's lag — the residual unawaited
+	// outcome #2293 missed, the v0.44.43 coverage-lane flake), so they
+	// can be queued on the held stream AHEAD of this probe. The pin is
+	// the END state: the post-release probe is DELIVERED.
+	f.agg.ApplyEvent(sid, &piRecord{Type: "session_info_changed"}, []byte(postReleaseProbe), time.Now())
+	stream.awaitFrame(t, "data: "+postReleaseProbe, 5*time.Second,
 		"the stream delivers with no child — open for reads, the #1627 contract")
 
 	// The transcript survives every path: the file endpoint answers.
+	// Its existence is AWAITED first: the fake writes the transcript
+	// AFTER emitting the RPC response envelope, so the prompt's return
+	// does not imply the persist landed — the same child-boundary lag
+	// class the stream frames above pin (the eventual-lane hardening).
+	require.Eventually(t, func() bool {
+		_, ok := transcriptName(f.dir, sid)
+		return ok
+	}, 5*time.Second, 10*time.Millisecond, "the prompt's transcript persist lands (the file outcome crosses the child boundary)")
 	require.FileExists(t, filepath.Join(f.dir, transcriptOf(t, f.dir, sid)), "the transcript survives the release (never destructive)")
 	rec := f.bridgeRequest(t, http.MethodGet, "/v1/pi/sessions/"+sid+"/file", "")
 	require.Equal(t, http.StatusOK, rec.Code, "the raw transcript read works with no child")
@@ -346,15 +387,27 @@ func TestArchivedSessionSSESubscriptionHoldsNoChild(t *testing.T) {
 // transcriptOf finds the session's persisted file name in the dir.
 func transcriptOf(t *testing.T, dir, sid string) string {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	for _, e := range entries {
-		if strings.Contains(e.Name(), sid) && strings.HasSuffix(e.Name(), ".jsonl") {
-			return e.Name()
-		}
+	if name, ok := transcriptName(dir, sid); ok {
+		return name
 	}
 	t.Fatalf("no transcript for %s under %s", sid, dir)
 	return ""
+}
+
+// transcriptName is transcriptOf's non-fatal shape (the existence
+// await's condition: a ReadDir failure or a persist still in flight is
+// just "not yet", never a test abort from inside the polling func).
+func transcriptName(dir, sid string) (string, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), sid) && strings.HasSuffix(e.Name(), ".jsonl") {
+			return e.Name(), true
+		}
+	}
+	return "", false
 }
 
 // TestReconnectStormDoesNotReattachArchivedAndNeverPrompted — the
@@ -432,10 +485,14 @@ func TestReconnectStormDoesNotReattachArchivedAndNeverPrompted(t *testing.T) {
 	require.ElementsMatch(t, []string{active1, active2}, ids)
 
 	// Every storm stream stays open (reads survive; the hub needs no
-	// child) — one probe through the tap for each released class.
+	// child) — one probe through the tap for each released class. The
+	// probes await their DISTINCT record: the storm's active sessions
+	// were prompted mid-storm, so their scripted records ride the same
+	// readLoop lag — the awaitFrame shape keeps this pin immune to the
+	// same class if a probed session is ever prompted too.
 	for _, sid := range []string{archivedFresh, never1} {
-		f.agg.ApplyEvent(sid, &piRecord{Type: "agent_settled"}, []byte(`{"type":"agent_settled"}`), time.Now())
-		require.Equal(t, "data: "+`{"type":"agent_settled"}`, streams[sid].awaitData(t, 5*time.Second),
+		f.agg.ApplyEvent(sid, &piRecord{Type: "session_info_changed"}, []byte(postReleaseProbe), time.Now())
+		streams[sid].awaitFrame(t, "data: "+postReleaseProbe, 5*time.Second,
 			fmt.Sprintf("the %s storm stream stays open for reads after the release (#1627)", sid))
 	}
 
