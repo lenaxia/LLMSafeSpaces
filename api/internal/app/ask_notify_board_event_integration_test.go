@@ -25,11 +25,6 @@ import (
 // for: the board row a human scans names the worker whose question
 // never reached anyone.
 
-func askNotifyTestPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	return testharness.New(t).Pool()
-}
-
 // askNotifyTestStore returns the asknotify store on the harness's
 // Redis (one harness per test — pool and store share it).
 func askNotifyTestStore(t *testing.T) (*pgxpool.Pool, *asknotify.Service) {

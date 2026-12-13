@@ -911,6 +911,82 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /workspaces/{id}/notifications:
+    get:
+      tags: [sessions]
+      summary: List ask-notification outbox records (#2152)
+      description: >
+        The ask-notification outbox's observability surface: every
+        notification record inside the retention window (24h TTL),
+        each carrying its per-channel delivery ledger (attempts,
+        last error, next retry, delivered/acked state) for the
+        browser, webhook, and digest channels. A record is minted per
+        surfaced ask (question or permission) and terminalizes when
+        every channel carries an ack (browser ack via the ack route)
+        or the ask resolves; undeliverable records expire loudly
+        (escalation), never silently.
+      operationId: listAskNotifications
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Notification records with delivery ledgers (may be empty)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notifications]
+                properties:
+                  notifications:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AskNotificationRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /workspaces/{id}/notifications/{askID}/ack:
+    post:
+      tags: [sessions]
+      summary: Acknowledge a rendered ask notification (browser channel)
+      description: >
+        The browser channel's delivery ack: the tab that rendered an
+        ask (native notification or in-app pill) confirms the human
+        saw it. When every channel carries an ack the record
+        terminalizes as acked and ages out quietly; a record that
+        never gets any ack escalates loudly at TTL. Idempotent — a
+        re-ack on an already-terminal record is a no-op (the page-load
+        dedup is client-side only; the server-side Ack is a no-op on
+        terminal records).
+      operationId: ackAskNotification
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - name: askID
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The ask's input-request id (the record's key).
+      responses:
+        "200":
+          description: Ack booked (cleared=true when the record terminalized)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [acked]
+                properties:
+                  acked:
+                    type: boolean
+                  cleared:
+                    type: boolean
+                    description: true when every channel carries an ack (the record terminalized).
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /workspaces/{id}/sessions/new:
     post:
       tags: [sessions]
@@ -11191,6 +11267,77 @@ components:
             ABSENT means not archived — the field is omitempty on the
             wire for backward compatibility.
 
+    AskNotificationRecord:
+      type: object
+      description: |
+        One ask-notification outbox record (#2152): the durable
+        delivery guarantee for a surfaced ask (question or permission
+        request). Minted once per ask (deduped by ask id across all
+        statuses — a resolved ask never re-mints), terminalized when
+        every channel carries an ack or the ask resolves, expired
+        loudly when undeliverable past the 24h TTL.
+      required: [id, sessionID, kind, status, recordedAt, channels]
+      properties:
+        id:
+          type: string
+          description: The ask's input-request id (the record's dedup key).
+        sessionID:
+          type: string
+        kind:
+          type: string
+          enum: [question, permission]
+        summary:
+          type: string
+          description: One-line human summary (the notification body / digest line).
+        status:
+          type: string
+          enum: [pending, resolved, acked, expired]
+        recordedNs:
+          type: string
+          description: Creation time in nanoseconds (string for cjson precision).
+        recordedAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: string
+          format: date-time
+        expiredAt:
+          type: string
+          format: date-time
+        escalated:
+          type: boolean
+          description: The loud-expiry write happened (once per record).
+        loud:
+          type: boolean
+          description: Expiry classification — some channel never delivered or
+            the browser leg was never acked (the never-silently-dropped class).
+        channels:
+          type: object
+          description: Per-channel delivery ledger, keyed by channel name
+            (browser, webhook, digest). Absent key = never attempted.
+          additionalProperties:
+            $ref: "#/components/schemas/AskNotificationChannelState"
+    AskNotificationChannelState:
+      type: object
+      required: [attempts]
+      properties:
+        attempts:
+          type: integer
+        delivered:
+          type: boolean
+        deliveredAt:
+          type: string
+          format: date-time
+        acked:
+          type: boolean
+        lastAttemptAt:
+          type: string
+          format: date-time
+        nextAttemptAt:
+          type: string
+          format: date-time
+        lastError:
+          type: string
     SessionAlert:
       type: object
       required: [id, workspaceId, sessionId, alert, oldestBusySeconds, createdAt]
