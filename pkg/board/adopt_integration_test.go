@@ -58,8 +58,8 @@ func (s *BoardSuite) seedForeignUserAndWorkspace() (string, string) {
 	uid := "foreign-user-" + uuid.NewString()[:8]
 	_, err := s.pool.Exec(context.Background(), `
 		INSERT INTO users (id, username, email, password_hash, active, role)
-		VALUES ($1, $1, 'board-adopt-foreign@example.com', 'hash', true, 'user')
-		ON CONFLICT (id) DO NOTHING`, uid)
+		VALUES ($1::text, $1::text, $2::text, 'hash', true, 'user')
+		ON CONFLICT (id) DO NOTHING`, uid, uid+"@board-adopt-foreign.test")
 	s.Require().NoError(err, "foreign users row must exist (FK target)")
 	ws := uuid.New().String()
 	_, err = s.pool.Exec(context.Background(),
@@ -165,8 +165,9 @@ func (s *BoardSuite) TestAdopt_OrphanRebindsAndServes() {
 		`INSERT INTO board_project_config_overrides (project_id, key, value) VALUES ($1, 'reviewColumn', '"in-review"'::jsonb)
 		 ON CONFLICT (project_id, key) DO UPDATE SET value=EXCLUDED.value`, p.ID)
 	s.Require().NoError(err)
-	s.Require().NoError(s.pool.Exec(context.Background(),
-		`UPDATE tasks SET cooldown_until=now()+interval '1 hour' WHERE id=$1`, story.ID))
+	_, err = s.pool.Exec(context.Background(),
+		`UPDATE tasks SET cooldown_until=now()+interval '1 hour' WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
 	var cooldownBefore time.Time
 	s.Require().NoError(s.pool.QueryRow(context.Background(),
 		`SELECT cooldown_until FROM tasks WHERE id=$1`, story.ID).Scan(&cooldownBefore))
@@ -204,6 +205,14 @@ func (s *BoardSuite) TestAdopt_OrphanRebindsAndServes() {
 	s.Require().NoError(err)
 	s.Equal(wsDest, replayed.TargetWorkspaceID)
 	s.Equal(1, s.countEvents("adopt_project"), "a replayed request_id mints no second event")
+
+	// The cooldown carried — it THROTTLES: the story is not claimable
+	// until it clears (the mid-backoff orphan keeps its backoff in the
+	// adopting workspace, exactly the design's intent). Clear it to let
+	// the claim leg run.
+	_, err = s.pool.Exec(context.Background(),
+		`UPDATE tasks SET cooldown_until=NULL WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
 
 	// The engine proof (eligibleProjectsSQL evidence): the adopted
 	// project's backlog story is claimable in the ADOPTING workspace,
@@ -260,7 +269,7 @@ func (s *BoardSuite) TestAdopt_ForeignDestinationRefused() {
 	p := s.seedProject(wsSource, 4)
 	s.deleteWorkspaceRow(wsSource)
 
-	foreignUID, wsB := s.seedForeignUserAndWorkspace()
+	_, wsB := s.seedForeignUserAndWorkspace()
 	ownDeleted := s.seedWorkspaceFor(testUser)
 	s.deleteWorkspaceRow(ownDeleted)
 	nonexistent := uuid.NewString()
@@ -288,10 +297,11 @@ func (s *BoardSuite) TestAdopt_NoTargetWorkspaceRefused() {
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 4)
 	dest := s.seedWorkspace()
-	s.Require().NoError(s.pool.Exec(context.Background(),
-		`UPDATE projects SET target_workspace_id=NULL WHERE id=$1`, p.ID))
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE projects SET target_workspace_id=NULL WHERE id=$1`, p.ID)
+	s.Require().NoError(err)
 
-	_, err := s.svc.AdoptProject(context.Background(), s.owner(), p.ID, dest, "")
+	_, err = s.svc.AdoptProject(context.Background(), s.owner(), p.ID, dest, "")
 	s.Require().Error(err)
 	var ge *board.GuardError
 	require.ErrorAs(s.T(), err, &ge)
@@ -317,6 +327,7 @@ func (s *BoardSuite) TestAdopt_UnexpiredClaimRefused() {
 	svc := board.NewService(s.pool, cfg, board.WithWorkerSpawner(s.spawner.Spawn))
 	c := s.claimWith(svc, wsSource)
 	s.Equal(story.ID, c.TaskID)
+	s.deleteWorkspaceRow(wsSource) // the orphan state; the LIVE claim is the guard under test
 
 	_, err := svc.AdoptProject(context.Background(), s.owner(), p.ID, wsDest, "")
 	s.Require().Error(err)
@@ -354,10 +365,12 @@ func (s *BoardSuite) TestAdopt_ExpiredClaimForceCleared() {
 	s.Require().Positive(attemptsBefore, "the claim incremented attempts (the engine's one increment site)")
 
 	// Prove the claim dead: the source pod is gone, the lease lapses.
-	s.Require().NoError(s.pool.Exec(context.Background(),
-		`UPDATE tasks SET lease_expires_at=now()-interval '1 second' WHERE id=$1`, story.ID))
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE tasks SET lease_expires_at=now()-interval '1 second' WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
+	s.deleteWorkspaceRow(wsSource) // the orphan state; the EXPIRED claim is what must clear
 
-	_, err := s.svc.AdoptProject(context.Background(), s.owner(), p.ID, wsDest, "adopt-req-expired")
+	_, err = s.svc.AdoptProject(context.Background(), s.owner(), p.ID, wsDest, "adopt-req-expired")
 	s.Require().NoError(err, "an expired claim does not block adoption — it is force-cleared")
 
 	row := s.reloadTask(story.ID)
@@ -461,13 +474,14 @@ func (s *BoardSuite) TestAdopt_TxFailureLeavesNoPartialState() {
 	story := s.seedTask(e, "mid-claim", nil, false)
 	c := s.claimWith(s.svc, wsSource)
 	s.Equal(story.ID, c.TaskID)
-	s.Require().NoError(s.pool.Exec(context.Background(),
-		`UPDATE tasks SET lease_expires_at=now()-interval '1 second' WHERE id=$1`, story.ID))
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE tasks SET lease_expires_at=now()-interval '1 second' WHERE id=$1`, story.ID)
+	s.Require().NoError(err)
 
 	s.fps.armAt("adopt_project.effect", fmt.Errorf("injected crash at adopt_project.effect"))
 	defer s.fps.disarm("adopt_project.effect")
 
-	_, err := s.svc.AdoptProject(context.Background(), s.owner(), p.ID, wsDest, "")
+	_, err = s.svc.AdoptProject(context.Background(), s.owner(), p.ID, wsDest, "")
 	s.Require().Error(err, "the failpoint must fail the adoption transaction")
 
 	s.Equal(wsSource, s.projectTarget(p.ID), "the rebind never landed")
