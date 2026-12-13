@@ -1259,7 +1259,16 @@ func TestTriggerTools_InputMappingArgsPassThrough(t *testing.T) {
 	// "List triggers owned by..." cannot carry the contract.
 	assert.Contains(t, triggerListTool.Description, "workflowDeleted", "the dangling-workflow signal is named")
 	assert.Contains(t, triggerListTool.Description, "target workflow was deleted", "the cause is stated")
-	assert.Contains(t, triggerListTool.Description, "410", "the delivery-time failure the flag predicts is stated")
+	// Review round 1 (finding fire-410-cron-claim, docs-truth): the flag
+	// covers orphans of ALL source types, and only the WEBHOOK receiver
+	// answers 410 — a cron/schedule-source orphan mints a failed
+	// trigger_has_no_target fire row (engine.go #1440/#1473). The tool
+	// text must keep the per-source failure vocabulary, never the
+	// flattened "every fire fails with 410".
+	assert.Contains(t, triggerListTool.Description, "every fire fails", "the delivery-time failure the flag predicts is stated")
+	assert.Contains(t, triggerListTool.Description, "410 Gone", "the webhook-receiver failure is stated")
+	assert.Contains(t, triggerListTool.Description, "trigger_has_no_target", "the cron/schedule fire-row failure is stated")
+	assert.NotContains(t, triggerListTool.Description, "fails with 410", "410 is the webhook arm only — the cron arm fails as a fire row, not an HTTP status")
 	assert.Contains(t, triggerListTool.Description, "delete or retarget", "the remediation is stated")
 	assert.Contains(t, triggerListTool.Description, "ambiguous", "the union-arm class the flag deliberately does NOT cover is stated")
 }

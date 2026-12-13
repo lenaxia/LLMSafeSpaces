@@ -904,8 +904,9 @@ export interface TriggerResponse {
    * Read-time dangling-target signal (absent unless true): the target
    * workflow of this workflow-mode trigger was deleted — the workflowId
    * reference was cleared by the delete, so the entry shows no target
-   * and no routine payload. It looks normal, but every fire fails with
-   * 410; delete or retarget it.
+   * and no routine payload. It looks normal, but every fire fails — a
+   * webhook delivery answers 410 Gone, a cron/schedule fire mints a
+   * failed trigger_has_no_target fire row; delete or retarget it.
    */
   workflowDeleted?: boolean;
   prompt?: string;

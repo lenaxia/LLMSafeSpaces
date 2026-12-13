@@ -90,6 +90,20 @@ the state, not just the list reader.
 
 - `go test ./api/internal/handlers/ ./pkg/mcp/ ./pkg/types/ ./pkg/workflows/` — green.
 - `make fmt-check` — clean; `golangci-lint` (v2.13.1, the CI pin) on the touched
-  packages — 0 issues.
+  packages — 0 issues; the full-repo run — 0 issues.
 - The existing trigger suites (create/update/list/get/delete, the #2295 receiver
   orphan suite) are untouched and green — the projection change is additive.
+
+## Round 1 — review remediation (finding fire-410-cron-claim, docs-truth, advisory)
+
+The AI reviewer approved round 0 with one advisory: the new doc text said "every
+fire of it fails with 410", but the flag covers orphans of ALL source types and
+410 exists only on the WEBHOOK receiver path — a cron/schedule-source orphan
+fires through the engine and mints a failed `trigger_has_no_target` fire row
+(engine.go #1440 / #1473), no 410 anywhere. Remediated by rewording the four
+doc surfaces (pkg/mcp/workflow_tools.go, docs/api/mcp.md, sdks/openapi.yaml,
+sdks/typescript/src/client.ts) to the per-source vocabulary — "every fire fails:
+a webhook delivery answers 410 Gone, a cron/schedule fire mints a failed
+`trigger_has_no_target` fire row" — and extending the drift pin
+(`assert.NotContains ... "fails with 410"` + the `trigger_has_no_target`
+assertion) so the flattening cannot regress.
