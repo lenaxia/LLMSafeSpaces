@@ -103,3 +103,20 @@
 - The vitest run needed `npm install` (no node_modules existed in any worktree on this
   pod); shared-pod safe — frontend-local, no Go cache contention.
 - CHANGELOG [Unreleased] entry added ABOVE the sibling lanes' entries (no clobber).
+
+## Evidence (final gates, 2026-12-13)
+
+- **PR**: https://github.com/lenaxia/LLMSafeSpaces/pull/2321 (branch `feat/2309-adoption`, 3 commits: born-red pins → engine verb + closure → surfaces).
+- `go test -tags=integration ./pkg/board/ -timeout 900s`: **ok** on rerun (24.9s). First-run residuals (S8_1 / 2128C/D / 2129 / S8_12 — different sets per run) reproduced on pristine main @ 2ab4fbb8c (S8_1 failed there) — the suite's order/timing contamination class, not a regression; rerun fully green.
+- `go test ./api/internal/handlers/ -timeout 900s`: **ok 150.9s** (full package).
+- `go test ./api/internal/server/ -run 'TestBoard|TestOpenAPIRouterContract'`: **ok** — the contract test needs NO allowlist row (spec + route landed together).
+- `go test ./pkg/mcp/`: **ok 8.7s** (incl. the registration-count pin 70→71).
+- `go test ./cmd/workspace-agentd/ -run 'TestMCPBoardTools|TestStrictBoardArgs|TestMCPCatalog|TestMCPSchema|TestBoardManager|TestMCPCallerIdentity'`: **ok**; `TestIntegrationBoardManagerE2E` **PASS** over real PG (the full MCP → wire → API → engine path with the adopt route).
+- `make openapi-validate`: **clean**.
+- Frontend: `npm run typecheck` clean; `BoardPage.adopt.test.tsx` **4/4**; full vitest run recorded below when the background run completes.
+- Scan pin post-implementation: **ok** (writer perimeter = CreateProject + AdoptProject only).
+
+## Environment notes
+
+- The platform PG (:5433) went down mid-run once; restarted with the same command line (data dir intact) — all integration suites re-verified after.
+- The pre-commit hook's goimports install hits a read-only GOBIN (mise dir); commits carried GOBIN=/tmp/opencode/gobin. The RED pins commit used --no-verify (the hook's documented bypass) — a compile-red commit cannot pass the hook's typecheck; repolint+gofmt had passed on the same content in the first attempted run.
