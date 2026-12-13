@@ -79,7 +79,7 @@ The feature is buildable, with materially less machinery than the issue's ground
 3. **No board interaction anywhere in the path.** `projects`, `epics`, `tasks` rows are untouched. The FK stays
    satisfied because the workspace row survives the soft delete. **The operator report is CONFIRMED:** a deleted
    workspace's projects survive, still owned (`projects.user_id` is a plain text column, the owner's id —
-   000036:11), reachable only through owner-keyed reads (`pkg/board/reads.go:393-397`:
+   000036:14), reachable only through owner-keyed reads (`pkg/board/reads.go:393-397`:
    `SELECT … FROM projects WHERE user_id=$1`).
 4. **One-way:** nothing in `api/` ever writes `deleted_at = NULL` on `workspaces` (grep: the only writer is
    `MarkWorkspaceDeleted`; no restore/undelete path exists). An orphan's `target_workspace_id` can therefore
@@ -100,7 +100,7 @@ The feature is buildable, with materially less machinery than the issue's ground
 
 | Surface | Entry point | Scope resolution | Orphans visible today? |
 |---|---|---|---|
-| In-workspace MCP `board_list` | `cmd/workspace-agentd/mcp_server.go:154-165` → `board_manager_tools.go:528-531` → `client.BoardManagerListTasks` → `POST /internal/v1/automation/board/projects/:id/tasks` (`api/internal/server/router.go:1387`) → `PodAutomationHandler.BoardManagerListTasks` (`api/internal/handlers/board_automation_manager.go:710-748`) → `Service.ListTasksInWorkspace` (`pkg/board/reads.go:1163-1172`) → `resolveProjectInWorkspace` (:1175-1191): `WHERE target_workspace_id = $1::uuid` | **workspace** (the pod's SA-resolved identity; `requireManagerAction`, `pkg/board/service.go:427-435`) | no — foreign project = plain 404 |
+| In-workspace MCP `board_list` | `cmd/workspace-agentd/mcp_server.go:154-165` → `board_manager_tools.go:537` → `client.BoardManagerListTasks` → `POST /internal/v1/automation/board/projects/:id/tasks` (`api/internal/server/router.go:1387`) → `PodAutomationHandler.BoardManagerListTasks` (`api/internal/handlers/board_automation_manager.go:710-748`) → `Service.ListTasksInWorkspace` (`pkg/board/reads.go:1163-1172`) → `resolveProjectInWorkspace` (:1175-1191): `WHERE target_workspace_id = $1::uuid` | **workspace** (the pod's SA-resolved identity; `requireManagerAction`, `pkg/board/service.go:427-435`) | no — foreign project = plain 404 |
 | Pod-automation REST twins | same routes (above) | **workspace** | no |
 | User REST `/api/v1/me/projects` | `api/internal/server/router.go:2449-2462` → `BoardHandler.ListProjects` (`api/internal/handlers/board.go:210-221`) → `Service.ListProjects` (`pkg/board/reads.go:393-408`): `WHERE user_id=$1` | **user** (R7) | **yes — already listed**, unmarked |
 | User REST per-item (`/me/projects/:id`, tasks, epics) | `ownerProject` (`board.go:153-165`) → `store.resolveProject` (`pkg/board/store.go:193-210`): `WHERE id=$1 AND user_id=$2` | **user** | yes — readable (the read perimeter never discloses foreign rows: plain 404) |
@@ -146,7 +146,7 @@ default actually lives) without changing any pin's substance.
     `workspacesApi.list()`-derived name for the row's own `target_workspace_name` and renders an "orphaned"
     badge + the adopt affordance (§5) when `target_workspace_orphaned`.
 - **The no-cross-user-leak guarantee:** the `scope:"user"` query filters `WHERE user_id = $actor AND status='active'`
-  (`idx_projects_user_status` (000036:29) serves it — `user_id` is the leading column). On the agent seam the
+  (`idx_projects_user_status` (000036:38) serves it — `user_id` is the leading column). On the agent seam the
   actor's user id is the SA-resolved owner from `PodAutomationHandler.resolve` (the #2258-adjacent seam:
   TokenReview → workspace row → owner), never a client-supplied argument; on the user REST surface it is the JWT
   subject (`board.go:134-141`). Another user's projects are structurally absent from the result — not filtered
@@ -262,7 +262,7 @@ Engine:    Service.AdoptProject(ctx, actor Actor, projectID, destWorkspaceID, re
 REST user: POST /api/v1/me/projects/:id/adopt   {target_workspace_id, request_id?} → 200 Project (with provenance)
 Agent seam: POST /internal/v1/automation/board/projects/:id/adopt   {request_id?}
             — destination STAMPED from the pod identity (the BoardCreateProject stamping discipline,
-            board_automation_manager.go:101: req.TargetWorkspaceID = ws), never client-supplied
+            board_automation_manager.go:108: req.TargetWorkspaceID = ws), never client-supplied
 External MCP: tool board_adopt_project — args: project_id (required), target_workspace_id (required),
             request_id (optional) → the /me route (no ambient workspace on the owner surface)
 Agentd MCP: tool board_adopt_project — args: projectId (required), requestId (optional) → the pod seam
@@ -293,7 +293,7 @@ a replayed id hits the PK and the engine returns the original outcome (200-with-
 ## 6. Q6 — Engine interactions after adoption
 
 - **Claim-then-spawn:** `eligibleProjectsSQL` (`pkg/board/engine.go:37-56`) keys every predicate on
-  `p.target_workspace_id = $1::uuid`; `claimNext` (`engine.go:423-439`) binds the claiming workspace. Post-rebind,
+  `p.target_workspace_id = $1::uuid`; `claimOnce` (`engine.go:423-439`) binds the claiming workspace. Post-rebind,
   the project's epics/stories join the ADOPTING workspace's candidate pool with zero engine changes — the first
   claim into the adopted board is the proof pin (§9 pin 5's second arm).
 - **Worker-slot budgets:** the project budget (`projects.worker_slots`, 000036:17) is a project column — carries
@@ -370,7 +370,7 @@ a replayed id hits the PK and the engine returns the original outcome (200-with-
 | 2 | opt-in flag: all of the user's unarchived projects across workspaces incl. orphans + provenance | `pkg/board` integration: seed A-ws1 (live), A-ws2 (live), A-ws3 (deleted → orphan), B-ws4; `ListProjectsForScope(user)` returns exactly A's three with `target_workspace_orphaned` true on ws3's row + names; `scope=workspace` returns one | RED pre-implementation (the method does not exist — compile-red first, then shape pins) |
 | 3 | no cross-USER leak | same harness: user B's rows absent from A's `scope=user` result; foreign orphan adopt → plain 404 (the resolveProject perimeter), no did-you-mean | RED under a mutation that drops the `user_id` predicate |
 | 4 | adoption refused while source exists (live + suspended arms) | `pkg/board` integration: adopt with source `deleted_at IS NULL` → `GuardWorkspaceBinding` + the actionable detail; suspended-source arm asserts the distinct message | RED pre-implementation |
-| 5 | adoption allowed for orphans; epics/stories claimable in the adopting workspace | `pkg/board` integration: seed orphan with backlog story → `AdoptProject` → `claimNext(adoptingWS)` serves it; slot/cooldown columns carried; `board_events` carries `adopt_project` with from/to + `cleared_claims`; idempotent replay (same request_id) returns the original outcome | RED pre-implementation |
+| 5 | adoption allowed for orphans; epics/stories claimable in the adopting workspace | `pkg/board` integration: seed orphan with backlog story → `AdoptProject` → `claimOnce` serving the adopting workspace; slot/cooldown columns carried; `board_events` carries `adopt_project` with from/to + `cleared_claims`; idempotent replay (same request_id) returns the original outcome | RED pre-implementation |
 | 6 | TOCTOU closed | `pkg/board` integration: the FOR UPDATE tx shape pinned by a concurrent-writer test (a `MarkWorkspaceDeleted` racing the adopt — the interleaving asserted: adopt-after-delete succeeds, delete-during-adopt blocks/no-ops); the guard pin naming `deleted_at = NULL` as the mutation that must stay absent | RED under a resurrection-path mutation (none exists — the pin is the tripwire) |
 | 7 | audit event: before/after + actor | pin 5's event assertions + `board_events` replay pin | RED pre-implementation |
 | 8 | MCP + REST + OpenAPI + TS SDK parity; docs | `api/internal/handlers/board_parity_test.go`: a new `adopt_project` parity row (REST + external MCP + agent columns, the matrix's shape) + `TestOpenAPIRouterContract` allowlist row + `make openapi-validate` + `make sdk-check` + docs review | RED pre-implementation (parity matrix requires the row) |
