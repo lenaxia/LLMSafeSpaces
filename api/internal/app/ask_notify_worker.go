@@ -688,6 +688,12 @@ func (w *askNotifyWorker) digestArm(ctx context.Context, workspaces []string, ow
 func (w *askNotifyWorker) digestWorkspace(ctx context.Context, workspaceID string, owners map[string]string, now time.Time) {
 	records, err := w.store.ListPending(ctx, workspaceID)
 	if err != nil {
+		// The round-3 residual: every other arm in this file warns its
+		// equivalent store failure (the pass scan, the expiry read, the
+		// webhook list) — a dead store must not read as a silently-dead
+		// digest channel. The pass is skipped this round; the next pass
+		// retries.
+		w.logger.Warn("asknotify: digest list failed", "workspace", workspaceID, "error", err.Error())
 		return
 	}
 	var undelivered []asknotify.Record
@@ -725,8 +731,15 @@ func (w *askNotifyWorker) digestWorkspace(ctx context.Context, workspaceID strin
 	shape := waitingShape(waitingLines)
 	if len(undelivered) == 0 {
 		changed, err := w.store.DigestChanged(ctx, workspaceID, shape)
-		if err != nil || !changed {
+		if err != nil {
+			// The state read failed — indistinguishable from "unchanged"
+			// to the flow below, but NOT to the operator: warned, never
+			// swallowed (a failed read must not read as a settled board).
+			w.logger.Warn("asknotify: digest state read failed", "workspace", workspaceID, "error", err.Error())
 			return
+		}
+		if !changed {
+			return // unchanged waiting shape: not a failure, just no state change
 		}
 	}
 	owner := owners[workspaceID]
@@ -810,7 +823,13 @@ func (w *askNotifyWorker) digestWorkspace(ctx context.Context, workspaceID strin
 			Attempts: 1, LastAttemptAt: now, Delivered: true, DeliveredAt: now, Acked: true,
 		})
 	}
-	_ = w.store.MarkDigestSent(ctx, workspaceID, shape)
+	if err := w.store.MarkDigestSent(ctx, workspaceID, shape); err != nil {
+		// The digest WAS sent; the marker was not recorded. Observable
+		// (the next pass may re-fire the digest — at-least-once, the
+		// outbox's contract), never silent.
+		w.logger.Warn("asknotify: digest state write failed (the digest re-fires next pass)",
+			"workspace", workspaceID, "error", err.Error())
+	}
 }
 
 func digestSummary(rec asknotify.Record) string {

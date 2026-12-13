@@ -595,3 +595,37 @@ func TestAskNotifyWorker_DigestWebhookInternalURLRefused(t *testing.T) {
 	assert.True(t, dg.Delivered, "delivered by the email leg")
 	assert.GreaterOrEqual(t, lg.warnsContaining("SSRF guard"), 1, "the skipped leg is loud")
 }
+
+// The digest store-failure pin (the #2152 review round-3 robustness
+// finding, born red): the digest arm swallowed its store errors —
+// ListPending failed on a bare return, DigestChanged on a silent
+// return, MarkDigestSent discarded — while every other arm in the
+// file warns its equivalent store failure, so a Redis outage disabled
+// the digest channel with zero observability: a silently-dead
+// channel. A dead store must be loud.
+func TestAskNotifyWorker_DigestStoreFailureWarns(t *testing.T) {
+	store, mr := newWorkerStore(t)
+	ctx := context.Background()
+
+	// A pending ask exists: the digest has work to consider, so the
+	// failure is the store read, not an empty pass.
+	_, err := store.Mint(ctx, "ws-1", mintedRecord("que_1", time.Minute))
+	require.NoError(t, err)
+
+	lg := &recordingLogger{}
+	w := newAskNotifyWorker(askNotifyWorkerDeps{
+		Store:  store,
+		Cfg:    fakeOwnerConfig{digest: true},
+		Owners: fakeOwners{"ws-1": "user-1"},
+		Logger: lg,
+	})
+
+	// The store dies (a Redis outage shape): the digest pass's first
+	// store read fails.
+	mr.Close()
+
+	w.digestArm(ctx, []string{"ws-1"}, map[string]string{"ws-1": "user-1"}, time.Now().UTC())
+
+	assert.GreaterOrEqual(t, lg.warnsContaining("digest list failed"), 1,
+		"a dead store is loud — the digest channel never fails silently")
+}
