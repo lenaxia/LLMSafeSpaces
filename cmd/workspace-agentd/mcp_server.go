@@ -171,10 +171,14 @@ func boardManagerTools() []mcpTool {
 		{
 			// #2309 (design 0078 §2): the project listing with the closed
 			// scope enum — the agent seam's twin of the external MCP
-			// board_list_projects, converging the vocabularies.
+			// board_list_projects, converging the vocabularies. The leak
+			// mechanism is PER ARM (r0 review, docs-truth): the default
+			// workspace arm closes via the pod-resolved binding (no
+			// foreign workspace is spellable), the user arm via the
+			// user_id predicate at the query.
 			Name:        "board_list_projects",
 			Annotations: annot(true, false, false),
-			Description: "List board projects — the orchestrator's project overview. Default (scope=workspace) lists THIS workspace's unarchived projects; scope=user lists ALL the caller's unarchived projects across every workspace, including ORPHANED ones (target workspace deleted) — each row carries target_workspace_name + target_workspace_orphaned provenance. The listing never leaks another user's projects (user_id-filtered at the query).",
+			Description: "List board projects — the orchestrator's project overview. Default (scope=workspace) lists THIS workspace's unarchived projects (the pod-resolved binding closes it — a foreign workspace is unaddressable); scope=user lists ALL the caller's unarchived projects across every workspace, including ORPHANED ones (target workspace deleted) — each row carries target_workspace_name + target_workspace_orphaned provenance. The user arm is user_id-filtered at the query, so the listing never leaks another user's projects; the workspace arm's caller can never spell a foreign workspace (the SA resolver stamps the pod's own).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"scope": map[string]any{"type": "string", "enum": []string{"workspace", "user"}, "description": "default workspace"},
 			}},

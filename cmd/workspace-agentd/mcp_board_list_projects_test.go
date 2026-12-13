@@ -98,7 +98,10 @@ func TestBoardListProjects_CatalogShape(t *testing.T) {
 	assert.False(t, *tl.Annotations.DestructiveHint)
 
 	// The declaration discipline: both arms, the orphan visibility, the
-	// provenance columns, and the leak guarantee named.
+	// provenance columns, and the leak guarantee — with the mechanism
+	// stated PER ARM (r0 review, docs-truth): the user arm is
+	// user_id-filtered at the query; the default workspace arm closes
+	// via the pod-resolved binding.
 	for _, want := range []string{
 		"scope=workspace",
 		"scope=user",
@@ -106,6 +109,8 @@ func TestBoardListProjects_CatalogShape(t *testing.T) {
 		"target_workspace_name",
 		"target_workspace_orphaned",
 		"never leaks another user's projects",
+		"user arm is user_id-filtered at the query",
+		"pod-resolved binding closes it",
 	} {
 		assert.Contains(t, tl.Description, want, "description must state: %s", want)
 	}

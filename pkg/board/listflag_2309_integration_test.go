@@ -155,6 +155,34 @@ func (s *BoardSuite) TestPin2309_ScopeRefusal() {
 	s.Require().Equal("scope must be workspace or user", guard.Detail)
 }
 
+// TestPin2309_WorkspaceArmRequiresWorkspaceActor — the r0 review's
+// test-integrity finding: the empty-WorkspaceID guard arm
+// (reads.go, ListProjectsForScope's workspace arm) ships pinned. An
+// empty binding would otherwise reach the query as an unparseable
+// $1::uuid (a pgx 500-class error) — the guard renders it the clean
+// GuardInput refusal instead.
+func (s *BoardSuite) TestPin2309_WorkspaceArmRequiresWorkspaceActor() {
+	actor := board.Actor{Kind: board.ActorUser, UserID: testUser, Surface: board.SurfaceAgentManager, WorkspaceID: ""}
+	_, err := s.svc.ListProjectsForScope(context.Background(), actor, "workspace")
+	s.Require().Error(err, "an empty workspace binding refuses")
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard)
+	s.Require().Equal(board.GuardInput, guard.Code)
+}
+
+// TestPin2309_UserArmRequiresUserActor — the r0 review's other guard
+// arm: an empty UserID on the user arm refuses (a silent empty-user_id
+// query would list nothing today but stays a loud refusal at the
+// engine — the never-widen discipline).
+func (s *BoardSuite) TestPin2309_UserArmRequiresUserActor() {
+	actor := board.Actor{Kind: board.ActorUser, UserID: "", Surface: board.SurfaceREST}
+	_, err := s.svc.ListProjectsForScope(context.Background(), actor, "user")
+	s.Require().Error(err, "an empty user binding refuses")
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard)
+	s.Require().Equal(board.GuardInput, guard.Code)
+}
+
 // TestPin2309_DefaultArmShapeAndListProjectsUnchanged — PIN 1 (default
 // byte-identical): the DEFAULT workspace arm's response shape (project
 // fields + rows, created_at order, active-only) AND the untouched
