@@ -357,6 +357,14 @@ func translateAssistantMessage(entry *piEntry, msg *piAgentMessage, results map[
 	case "aborted":
 		m.Error = &session.Error{Code: "aborted", Message: "assistant turn aborted"}
 	}
+	// Turn-failure contract (2026-12-13 provider-exhaustion incident):
+	// a zero-part assistant message is a FAILED turn, never a clean
+	// completed-empty one. pi records the provider error verbatim on
+	// stopReason=error entries (mapped above); the silent shape — zero
+	// content blocks, clean stop (empty completions from an exhausted
+	// gateway) — repairs here with the harness-agnostic classifier, the
+	// entry's own errorMessage carried verbatim when pi recorded one.
+	m = session.AttachTurnFailure(m, msg.ErrorMessage)
 	return m
 }
 
