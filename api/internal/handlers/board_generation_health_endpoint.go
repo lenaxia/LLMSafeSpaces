@@ -55,7 +55,7 @@ func (h *PodAutomationHandler) BoardGenerationUnhealthy(c *gin.Context) {
 	if !bindBoardBody(c, raw, &req) {
 		return
 	}
-	parked, err := h.generation.RecordGenerationUnhealthy(c.Request.Context(), workspaceID, req)
+	outcome, err := h.generation.RecordGenerationUnhealthy(c.Request.Context(), workspaceID, req)
 	if err != nil {
 		if errors.Is(err, board.ErrGenerationWireDrift) {
 			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_input", "error": err.Error()})
@@ -64,5 +64,5 @@ func (h *PodAutomationHandler) BoardGenerationUnhealthy(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "store_failure", "error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"parked": parked, "workspaceId": workspaceID})
+	c.JSON(http.StatusOK, gin.H{"parked": outcome.Acted, "class": outcome.Class, "policy": outcome.Policy, "workspaceId": workspaceID})
 }
