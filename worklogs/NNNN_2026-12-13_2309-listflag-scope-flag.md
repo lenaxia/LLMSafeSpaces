@@ -50,6 +50,12 @@ Three pin files, all verified RED against the untouched tree:
 
 ---
 
+## Review round 0 (PR #2322, automated adversarial reviewer — CHANGES_REQUESTED, remediated)
+
+- **test-integrity (rule:0)** — the changed-behaviour defensive branches shipped untested. Remediated: `TestPin2309_WorkspaceArmRequiresWorkspaceActor` / `TestPin2309_UserArmRequiresUserActor` (the empty-binding arms refuse `GuardInput` — an empty binding would otherwise reach the query as an unparseable `$1::uuid`, a 500-class pgx error) and `pkg/board/decorate_provenance_2309_internal_test.go` — the in-package fallback pin (decorateProject is unexported AND unreachable through the public API: every projectColumns read pre-derives via the JOIN, so the fallback fires only on hand-built rows): underived live → name+false; underived soft-deleted → name renders + orphaned=true; hard-missing uuid → the ErrNoRows arm renders orphaned=true; absent-target and already-derived rows skip (the underived signature is the ONLY trigger — an overwrite would clobber JOIN-answered rows). All green on the lane DB.
+- **docs-truth (issue:5)** — the catalog description named user_id-filtering as the leak mechanism for the WHOLE listing; the default workspace arm filters by the pod-resolved target_workspace_id (no user_id predicate). Remediated: the description states the mechanism PER ARM (the workspace arm closes via the pod-resolved binding — a foreign workspace is unspellable; the user arm is user_id-filtered at the query), guarantee sentence retained; `TestBoardListProjects_CatalogShape` pins the per-arm phrases.
+- The reviewer's independent verification matched this worklog's gates (CI green on the diff's unit lanes; the red govulncheck job traces to pre-existing dependency vulns in untouched files; the PG lane + the user_id mutation check reproduced locally).
+
 ## Testing
 
 - **Born-red evidence:** all three pin files RED pre-implementation (compile-red on `ListProjectsForScope`/DTO fields; the handler pins 404-red; the agentd catalog/dispatch pins red on the absent tool), then GREEN post-implementation. Mutation self-checks (above) prove the leak and shape pins bite exactly.
