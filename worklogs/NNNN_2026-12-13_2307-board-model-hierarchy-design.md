@@ -86,6 +86,24 @@ plus concrete charter patches for every implementation story on the epic.
   pin locations, and the mandatory worktree discipline propagated per the orchestrator's
   directive). See Next Steps for the lane keys.
 
+### Owner directive fold (2026-12-13, orchestrator directive #2)
+
+- Design 0077 gained §11.1 ("Ops posture until the key lands"): before ANY of this lands,
+  board-spawned workers take their model from the platform agent role (the in_progress role
+  spawns glm-5.3); the owner may flip the platform agent roles (in_progress/reviewer/wrapup)
+  to glm-5.3-flash platform-side for role-level coverage before the feature lands. This
+  project (prj-heavy-jockey-verifies) predates the feature, so its creator_model_ref is NULL —
+  the explicit project-level set is REQUIRED once the key lands.
+- The acceptance story (tsk-feral-myriad-feels) charter folded the live verification: after
+  the project model key lands, SET prj-heavy-jockey-verifies's model to
+  'thekaocloud/glm-5.3-flash' via board_set_config tier=project and verify a spawned/claiming
+  worker actually runs it (R4 application at project level; evidence — session id + model —
+  in the lane's worklog), with the owner's criterion wording carried verbatim. NOTE: the
+  formal acceptanceCriteria row could NOT be added from this session — the #1946 guard
+  refuses criteria replaces from a board-spawned worker session (self-certification class);
+  the criterion rides the description as a MUST-HOLD line, and the criteria-row addition is
+  flagged for the orchestrator's manager route.
+
 ### PR review round 1 (the automated AI reviewer, verdict CHANGES_REQUESTED → remediated)
 
 - Four `docs-truth` findings, all one class: symbols cited that do not exist —

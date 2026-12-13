@@ -670,6 +670,23 @@ storage's merged PR or builds both in one lane if the orchestrator serializes th
 story charters state the rebase step); no lane ever self-merges (the orchestrator/operator
 merges); rebase + re-push on bitrot, never force-push. Worklogs use the `NNNN_` sentinel.
 
+### 11.1 Ops posture until the key lands (owner directive 2026-12-13)
+
+Today's reality, before ANY of this lands: board-spawned workers take their model from the
+**platform agent role** the claim dispatches as (the in_progress stage persona's role spawns
+glm-5.3 platform-side; roles are not editable via the MCP surface). Two levers, in order:
+
+1. **Role-level (available NOW, platform-side):** the owner may flip the platform agent roles
+   (in_progress / reviewer / wrapup) to `thekaocloud/glm-5.3-flash` for role-level coverage
+   before the feature lands — a platform-side operation, outside this epic's code.
+2. **Project-level (the durable lever this epic builds):** once the project model config key
+   lands, `board_set_config {tier: project, projectId: prj-heavy-jockey-verifies, model:
+   "thekaocloud/glm-5.3-flash"}` sets THIS project's default; spawn/claim application (§5)
+   then runs workers on glm-5.3-flash per R4. NOTE: `prj-heavy-jockey-verifies` predates the
+   feature, so its `creator_model_ref` is NULL (the §1.1 REST-era posture — no snapshot was
+   captured) — the explicit project-level set is REQUIRED for this project; the pins story
+   (tsk-feral-myriad-feels) owns the set + the live verification as an acceptance criterion.
+
 ---
 
 ## 12. Out of scope (recorded so nobody re-litigates)
