@@ -107,6 +107,27 @@ plus concrete charter patches for every implementation story on the epic.
   finding, unreachable from a docs-only diff (all build/test jobs skipped by the docs-only
   detector); flagged on the PR for the operator rather than bumping a dep in a design lane.
 
+### PR review round 2 (verdict CHANGES_REQUESTED → one finding, remediated + one self-caught)
+
+- Round 1's re-review verified ALL four round-0 fixes landed clean, and raised ONE new
+  docs-truth finding: §7.2's MCP bullet cited a `BoardTaskBody` mirror that does not exist —
+  the task-body mirror of `boardTaskRequest` is `BoardStoryBody` (`pkg/mcp/client.go:1188`,
+  used at `board_tools.go:827`/:904). Fixed (one-word rename) + a DRIVE-BY recorded for the
+  surfaces lane: the stale coupl comment at `cmd/workspace-agentd/board_payload_schema.go:22`
+  names the same phantom `BoardTaskBody` — that file is the surfaces lane's; the design's §7.2
+  now instructs the comment fix when the lane touches the file. The surfaces charter re-patched
+  with both.
+- Self-caught in the same pass (the class the reviewer's round-1 trace confirmed but did not
+  flag — `GetSnapshot` exists, its payload doesn't carry a model): §1.4/§2.3/§5.2 cited
+  `abiclient.GetSnapshot → Session.Model` for the comparison/creator-snapshot reads, but
+  `SessionSnapshot` (`abi.pb.go:515`) holds status/busy facts only — NO model. Fixed at all
+  three sites to the harness-agnostic `agent.Adapter.GetSession` (the HarnessRouter's
+  per-workspace dispatch — the same read the REST GetSession route uses, proxy_handlers.go:694;
+  pi folds Session.Model from the sessionfile's latest model_change, the #2227 note;
+  opencode reads the harness session row). The application charter re-patched with the same
+  fix. The SWITCH still rides `Act(SwitchModel)` over the abiclient — only the model READ
+  moved.
+
 
 ---
 
