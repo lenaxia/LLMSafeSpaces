@@ -38,3 +38,48 @@
 ## Handoff
 
 Branch `fix/spawn-model-fail-loud`, PR opened against main. Never self-merge — hand off at APPROVED per the board contract.
+
+## Round 0 — review remediation (pi-bootstamp-clears-failedclaim-marker, verdict request-changes)
+
+The AI reviewer's round-0 verdict on PR #2312 found one correctness gap that defeated the
+contract for the pi arm's fresh-pod shape — and it was a REAL bug, reproduced by the
+reviewer before reporting:
+
+**The gap.** The materialize chain's `applyModel` error path writes the model-resolution
+marker for a REFUSED workspace-model claim — and then agentd's boot stamp
+(`ensureBootPiConfig`, a NEW pi writer lifetime over the same agent dir, empty Apply, no
+model source anywhere) runs AFTER it. The stamp's render hit `writeModelResolutionMarker`'s
+`w.model == ""` branch, which treated "writer has no model source" as evidence the failed
+selection healed, and ERASED the marker the materialize chain had just written. Both spawn
+gate legs then passed (no `UnresolvedModel` to name, no marker to read), healthz read
+healthy, and the board minted model-blind worker sessions on the harness default — the
+incident's exact config-time shape, reachable on any pi pod whose workspace default fails
+to resolve at a fresh materialize (provider rotation + pod restart, or a relay-model
+default with a boot-time relay skip).
+
+**The fix (the reviewer's prescribed shape).** `writeModelResolutionMarker`'s no-source
+branch now removes the marker ONLY on an explicit clear claim this lifetime
+(`Apply(Model: "")` → the new `modelCleared` flag; snapshot/restore-carried like its
+siblings). Every other no-source state (a fresh writer lifetime, a failed-and-rolled-back
+claim) KEEPS the marker: absence of a source is not evidence of heal — the marker IS the
+record of the failed selection. The deliberate removals stay where they belong: the
+materialize chain (`applyModel` success, `applyFallbackModel` when nothing is substituted)
+and a render that RESOLVES the selection. The inherited-source carve-out and the opencode
+arm were verified unaffected (the reviewer's own analysis).
+
+**Pins added (both reviewer-prescribed):**
+- `pkg/agent/pi`: `TestBootStamp_PreservesFailedClaimMarker` — the two-lifetime pin:
+  refused claim + marker → a NEW writer's empty Apply keeps the marker (and reports the
+  honest no-source state); a RESOLVING claim in the same lifetime clears it (the heal).
+- `cmd/workspace-agentd`: `TestModelPreflightGate_PostBootStampSequence` — the full
+  sequence at the gate: refused claim → marker → boot stamp → the marker SURVIVES the
+  stamp → the gate still refuses (marker leg, the id named) → the handler-level dispatch
+  refuses `model_unresolved` with no session minted.
+
+**CI triage (verified, not assumed):** the only red job after round 0's lint fixes was
+govulncheck — GO-2026-7052/7051/7049 in `golang.org/x/net@v0.62.0` and the go1.26.11
+stdlib, every symbol trace in files this diff does not touch (`proxy_usagestream.go`,
+`proxy_contract_stream.go`, `dev_preview.go`, `workflows/engine.go`) and the identical
+failure on sibling PR branches (`fix/board-subscription-hierarchy`,
+`fix/provider-error-turn-surfacing`). A dependency-bump lane (x/net v0.64.0), not a
+finding on this diff — left to renovate/the dependency lane, out of scope here.

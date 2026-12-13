@@ -14,6 +14,7 @@ package main
 // model-resolution warning marker.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	opencode "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
@@ -179,3 +181,68 @@ func TestModelPreflightGate_PiAgentDirMarker(t *testing.T) {
 // compile-time: the gate builder consumes the deps shape this package
 // wires (the same writer statusz's models leg reads).
 var _ = agent.ModelSourceReporter(nil)
+
+// TestModelPreflightGate_PostBootStampSequence — the review-round-0
+// two-lifetime sequence, end to end at the gate: the materialize chain
+// refuses the workspace-model claim (the pi writer's typed render
+// error) and records the marker; the agentd boot stamp (a NEW pi writer
+// lifetime over the same agent dir, empty Apply) runs after — its
+// render must not erase the marker — and the gate must STILL refuse
+// dispatches on the marker leg. Pre-guard, the boot stamp un-wrote the
+// marker and the gate passed: healthz read healthy and the board minted
+// model-blind workers (the incident shape, fresh-pod arm).
+func TestModelPreflightGate_PostBootStampSequence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("LLMSAFESPACES_PI_AGENT_DIR", dir)
+	t.Setenv(agentd.EnvAgentdHarness, "pi")
+	markerPath := filepath.Join(dir, filepath.Base(agentd.ModelResolutionWarningPath))
+
+	// Lifetime 1 — the materialize chain: the claim is refused (typed)
+	// and the boot chain records the failed selection.
+	w1 := pi.NewConfigWriter(dir)
+	_, err := w1.Apply(agent.AgentConfigInput{Model: modelSelectionPtr("ghost-provider/ghost-model")})
+	require.Error(t, err, "the claim fails loud at the writer")
+	require.NoError(t, os.WriteFile(markerPath,
+		[]byte(`{"defaultModel":"ghost-provider/ghost-model"}`), 0o640))
+
+	// The boot chain's own gate (mid-materialize) refuses on the marker.
+	require.Contains(t, modelPreflightGate(serverDeps{})(), "ghost-provider/ghost-model")
+
+	// Lifetime 2 — the boot stamp: fresh writer, empty Apply.
+	w2 := pi.NewConfigWriter(dir)
+	_, err = w2.Apply(agent.AgentConfigInput{})
+	require.NoError(t, err, "the stamp renders (no wedge — the batch-atomicity carve-out shape)")
+
+	// The marker SURVIVED the stamp; the gate still refuses.
+	data, readErr := os.ReadFile(markerPath)
+	require.NoError(t, readErr, "the boot stamp must not erase the failed-claim marker")
+	require.Contains(t, string(data), "ghost-provider/ghost-model")
+	gate := modelPreflightGate(serverDeps{agentConfigWriter: w2})
+	detail := gate()
+	require.NotEmpty(t, detail, "the gate refuses after the boot stamp — the marker leg carries the signal")
+	require.Contains(t, detail, "ghost-provider/ghost-model")
+
+	// And the DISPATCH refuses: the handler-level shape (the 200
+	// envelope's model_unresolved, no session minted) — the board
+	// spawner's branch point.
+	h := newDedupeHarness(t)
+	pointAgentAddrAt(t, h.srv.URL)
+	w := dispatchSpecThroughGate(t, gate, "board-worker",
+		`{"prompt":"work the charter","session":"new"}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	var env struct {
+		ErrorCode string `json:"errorCode"`
+		Detail    string `json:"detail"`
+		SessionID string `json:"sessionId"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+	require.Equal(t, agentd.ErrorCodeModelUnresolved, env.ErrorCode)
+	require.Contains(t, env.Detail, "ghost-provider/ghost-model")
+	require.Empty(t, env.SessionID, "no born-doomed session — the gate fires before the create")
+	require.Equal(t, 0, h.created(), "no session may be created for a refused dispatch")
+}
+
+func modelSelectionPtr(s string) *agent.ModelSelection {
+	sel := agent.ModelSelection(s)
+	return &sel
+}

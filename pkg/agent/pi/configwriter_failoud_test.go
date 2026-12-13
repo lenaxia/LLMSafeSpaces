@@ -268,3 +268,64 @@ func modelSelectionPtr(s string) *agent.ModelSelection {
 	sel := agent.ModelSelection(s)
 	return &sel
 }
+
+// TestBootStamp_PreservesFailedClaimMarker — the two-lifetime pin
+// (review round 0, pi-bootstamp-clears-failedclaim-marker): the
+// materialize chain's applyModel error path writes the model-resolution
+// marker for a REFUSED workspace-model claim, and agentd's boot stamp
+// (ensureBootPiConfig — a NEW writer lifetime over the same dir, empty
+// Apply, no model source anywhere) runs AFTER it. The stamp's render
+// must NOT treat "writer has no model source" as evidence the failed
+// selection healed: the marker IS the record of the failed selection —
+// healthz reads it into the AgentHealthy condition and the spawn
+// pre-flight's marker leg refuses worker sessions on it. Erasing it
+// here would restore the incident's silent fallback for every fresh-pod
+// failed claim. The marker clears on the HEAL (a render that RESOLVES
+// the selection) or an explicit clear — never on mere absence.
+func TestBootStamp_PreservesFailedClaimMarker(t *testing.T) {
+	dir := t.TempDir()
+	markerPath := filepath.Join(dir, modelResolutionWarningFile)
+
+	// Lifetime 1 — the materialize chain: the workspace default's claim
+	// is refused (typed render error), and the boot chain records the
+	// failed selection in the marker (boot_harness.go applyModel's
+	// error path → writeModelResolutionWarning).
+	w1 := NewConfigWriter(dir, WithModelResolutionWarningPath(markerPath))
+	_, err := w1.Apply(agent.AgentConfigInput{Model: modelSelectionPtr("ghost-provider/ghost-model")})
+	require.Error(t, err, "the claim fails loud (the fail-loud contract)")
+	var typed *agent.UnresolvedModelError
+	require.True(t, errors.As(err, &typed))
+	require.NoError(t, os.WriteFile(markerPath,
+		[]byte(`{"defaultModel":"ghost-provider/ghost-model"}`), 0o640))
+
+	// Lifetime 2 — the agentd boot stamp: a fresh writer over the same
+	// dir, empty Apply, no model source anywhere.
+	w2 := NewConfigWriter(dir, WithModelResolutionWarningPath(markerPath))
+	_, err = w2.Apply(agent.AgentConfigInput{})
+	require.NoError(t, err)
+
+	marker, readErr := os.ReadFile(markerPath)
+	require.NoError(t, readErr, "the boot stamp's empty render must NOT erase the failed-claim marker")
+	var payload struct {
+		DefaultModel string `json:"defaultModel"`
+	}
+	require.NoError(t, json.Unmarshal(marker, &payload))
+	assert.Equal(t, "ghost-provider/ghost-model", payload.DefaultModel)
+
+	// The gate's writer leg stays silent (no source), the marker leg
+	// carries the signal: ModelSourceRouted reports the honest
+	// no-model-source state the spawn pre-flight pairs with the marker.
+	state := w2.ModelSourceRouted()
+	assert.False(t, state.Routed)
+	assert.Empty(t, state.UnresolvedModel,
+		"no source in this lifetime — the marker names the failed selection")
+
+	// The heal clears it: a RESOLVING claim in the same lifetime
+	// removes the marker (never on mere absence, always on resolve).
+	_, err = w2.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
+		Model:     modelSelectionPtr("acme/acme-large"),
+	})
+	require.NoError(t, err)
+	assert.NoFileExists(t, markerPath, "a resolving render heals the marker away")
+}

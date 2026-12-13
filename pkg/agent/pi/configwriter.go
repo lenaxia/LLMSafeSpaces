@@ -274,6 +274,12 @@ type ConfigWriter struct {
 	// render treats it as the batch-atomicity
 	// carve-out (omit + marker, never a render
 	// error); an Apply(Model) claim clears it
+	modelCleared bool // this lifetime's Apply carried an
+	// explicit EMPTY Model selection (a clear) — the one no-source
+	// state that is evidence the failed selection no longer applies
+	// (the model-resolution marker's removal precondition; absence of
+	// a source alone is NOT evidence of heal — the review round 0
+	// pi-bootstamp finding).
 	relay       *agent.RelayState // nil = no relay; URL "" = block present but unparseable (HasRelay sentinel)
 	mcpServers  []agent.MCPServerEntry
 	adminPrompt string
@@ -364,6 +370,13 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 		// no-silent-fallback contract: claims verify against the render,
 		// inherited sources do not — see the package comment).
 		w.modelFromDisk = false
+		// An empty selection is an explicit CLEAR — the one no-source
+		// state that is evidence the failed selection no longer applies
+		// (the model-resolution marker may be removed). Any other
+		// no-source state (a fresh writer lifetime, a failed-and-
+		// rolled-back claim) is NOT evidence of heal: the marker survives
+		// it (writeModelResolutionMarker).
+		w.modelCleared = w.model == ""
 		restart = true
 	}
 
@@ -417,6 +430,7 @@ type writerSnapshot struct {
 	providers     []providerEntry
 	model         string
 	modelFromDisk bool
+	modelCleared  bool
 	relay         *agent.RelayState
 	mcpServers    []agent.MCPServerEntry
 	mcpRaw        map[string]json.RawMessage
@@ -429,6 +443,7 @@ func (w *ConfigWriter) snapshotLocked() writerSnapshot {
 		providers:     w.providers,
 		model:         w.model,
 		modelFromDisk: w.modelFromDisk,
+		modelCleared:  w.modelCleared,
 		relay:         w.relay,
 		mcpServers:    w.mcpServers,
 		mcpRaw:        w.mcpRaw,
@@ -441,6 +456,7 @@ func (w *ConfigWriter) restoreLocked(s writerSnapshot) {
 	w.providers = s.providers
 	w.model = s.model
 	w.modelFromDisk = s.modelFromDisk
+	w.modelCleared = s.modelCleared
 	w.relay = s.relay
 	w.mcpServers = s.mcpServers
 	w.mcpRaw = s.mcpRaw
@@ -1324,7 +1340,24 @@ func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) e
 		return nil
 	}
 	if w.model == "" {
-		return removeIfExists(path)
+		// No model source: the marker is removed ONLY on an explicit
+		// clear claim this lifetime — the one no-source state that is
+		// evidence the failed selection no longer applies. Any other
+		// no-source state is NOT evidence of heal: absence of a source is
+		// not evidence the failed selection healed — the marker IS the
+		// record of the failed selection. Erasing it here would make the
+		// fresh-pod failed-claim shape read healthy at healthz and pass
+		// the spawn pre-flight's marker leg: the materialize chain's
+		// applyModel error path writes the marker for a refused workspace
+		// default, and the boot stamp's NEW writer lifetime (empty Apply,
+		// no model source anywhere) must not un-write it (review round 0,
+		// pi-bootstamp-clears-failedclaim-marker). The materialize chain
+		// owns the deliberate removals (applyModel success, and
+		// applyFallbackModel when nothing is substituted).
+		if w.modelCleared {
+			return removeIfExists(path)
+		}
+		return nil
 	}
 	if _, _, ok := w.resolveModelLocked(providerSet); ok {
 		return removeIfExists(path)
