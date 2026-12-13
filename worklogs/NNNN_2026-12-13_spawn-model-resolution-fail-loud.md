@@ -144,3 +144,17 @@ layer up. The image's LIVE catalog is the truth about what the pod can actually 
   invalidation cadence (one probe per window; re-probe on invalidate).
 - `TestBoardSpawner_ModelNotInImageCatalogRefuses` — the image-catalog refusal rides the
   same typed spawner path.
+
+## Round 2 — the refinement head APPROVED (review verified the fold)
+
+The design-review refinement landed as commit 4f7f9e4a6 (leg (c): the image-catalog
+validation + the disagreement surfacing + the probe cache/invalidation cadence + the
+spawner family mapping + six new pins; see the refinement section above). The push's
+synchronize events initially did not flow (no workflows fired — the known dispatch-outage
+class); the origin/main sync merge that landed under the lane (60bc50862 — the
+keep-both COORDINATE.md union with the #2307 design lane's row, the documented
+"main merged under the lane" fold) re-fired every workflow, and the AI review round 2
+on the refinement head returned **verdict: approve** — explicitly verifying the round-0
+finding still fixed on this head, with no new findings. CI main suite + secrets
+integration + posture gate run on the merge head; govulncheck stays the verified
+pre-existing dep exposure. Handoff stands at APPROVED — never self-merge.
