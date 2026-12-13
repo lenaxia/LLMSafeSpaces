@@ -795,8 +795,11 @@ const heartbeatFutureTolerance = 2 * time.Minute
 //
 // The PERIODIC self-report semantics are DEAD: a heartbeat on a row
 // carrying NO live nudge never extends the lease — there is no standing
-// renewal discipline anywhere (liveness is platform-observed through
-// the AssigneeLivenessSource; the reconciler renews on movement). The
+// renewal discipline anywhere (liveness is platform-observed: the v3
+// presence consult under the ladder, and the observed-active deferral
+// for diagnostic-class rows — a session streaming/tool-calling is
+// ALIVE however quietly it heartbeats; the reconciler holds such
+// claims, it never asks them to keep a cadence). The
 // call still validates the claim (409 claim_token arbitration,
 // unchanged) and records the arrival (last_heartbeat_at, server clock)
 // — the ordinal input the wedge predicate reads: a heartbeat arriving

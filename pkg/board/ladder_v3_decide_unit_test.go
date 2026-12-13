@@ -255,26 +255,52 @@ func TestV3Decide_Row10_DeadPresenceIsDeadEvidence(t *testing.T) {
 	}
 }
 
-// §3.4 (red-team F3): pi rows are diagnostic-class — R3/R4 authority
-// NEVER applies; a pi row is the no-evidence floor (nudge →
-// heartbeat-or-wedge), exactly today's NilLiveness posture.
-func TestV3Decide_PiRowsNeverCarryAuthority(t *testing.T) {
-	pi := mkV3Row(PresenceStateMidTurn, time.Minute, time.Minute, 10*time.Minute, 5)
-	pi.Harness = PresenceHarnessPi
-	pi.Authority = false
-	d := decideV3(mkV3Facts(mkV3Victim(), pi), false)
-	if d.kind != v3DecideNudge {
-		t.Fatalf("a pi mid_turn row is the no-evidence floor (nudge), never a deferral, got %+v", d)
-	}
-	// And the floor's wedge: a live sentinel + no heartbeat on a pi row
-	// takes the heartbeat floor's verdict (today's shape).
+// §3.4 (red-team F3, as amended by the 2026-12-12 incident fix):
+// pi rows are diagnostic-class — ORDINAL and negative authority
+// NEVER applies to them: no R3 reaction evidence (a pi row whose
+// reaction_seq moved past a live anchor never renews through the
+// reaction rung), no dead-evidence reclaim, no due-mark, no R4
+// deferral sources (mid_turn/stale_mid_turn/suspended_ask stay
+// opencode-scoped). The ONE authority the class earned — the fresh
+// mid_turn attestation as ACTIVITY evidence (source observed_active,
+// the incident arm) — is pinned in
+// ladder_v3_observed_active_unit_test.go; the pre-fix posture this
+// pin carried (a pi mid_turn row as the no-evidence floor, wedge on
+// a live sentinel) is EXACTLY the 2026-12-12 failure mode (two
+// `failed` termini on ALIVE streaming workers) and is superseded.
+func TestV3Decide_PiRowsNeverCarryOrdinalAuthority(t *testing.T) {
+	// An IDLE pi row with a live sentinel whose reaction_seq MOVED
+	// past the anchor: no R3 renewal (the reaction rung filters on
+	// Authority) — the floor's quiet arms decide.
 	v := mkV3Victim()
 	v.nudgeID = "n1"
 	anchor := int64(7)
 	v.nudgeReactionSeq = &anchor
-	d = decideV3(mkV3Facts(v, pi), false)
+	idleMoved := mkV3Row(PresenceStateIdle, time.Minute, time.Minute, 0, 9)
+	idleMoved.Harness = PresenceHarnessPi
+	idleMoved.Authority = false
+	d := decideV3(mkV3Facts(v, idleMoved), false)
 	if d.kind != v3DecideWedge {
-		t.Fatalf("a pi row at the floor wedges by the heartbeat floor's rule (no authority ordinal), got %+v", d)
+		t.Fatalf("a pi row's reaction_seq never answers the ordinal (R3 filters on Authority) — the floor wedges, got %+v", d)
+	}
+	// A pi DEAD row never mints the dead-evidence reclaim (the fast
+	// path stays authority-scoped): the quiet arms decide.
+	pidead := mkV3Row(PresenceStateDead, time.Minute, time.Minute, 0, 0)
+	pidead.Harness = PresenceHarnessPi
+	pidead.Authority = false
+	d = decideV3(mkV3Facts(mkV3Victim(), pidead), false)
+	if d.kind != v3DecideNudge {
+		t.Fatalf("a pi dead row never takes the dead-evidence fast reclaim — the quiet arms decide, got %+v", d)
+	}
+	// A fresh suspended_ask pi row never defers with the R4 source
+	// (suspended_ask stays opencode-scoped): it is observed-active's
+	// mid_turn-only shape or the floor — here the floor.
+	piAsk := mkV3Row(PresenceStateSuspendedAsk, time.Minute, time.Minute, 10*time.Minute, 5)
+	piAsk.Harness = PresenceHarnessPi
+	piAsk.Authority = false
+	d = decideV3(mkV3Facts(mkV3Victim(), piAsk), false)
+	if d.kind != v3DecideNudge {
+		t.Fatalf("a pi suspended_ask row never defers via the R4 source (opencode-scoped) — the floor, got %+v", d)
 	}
 }
 

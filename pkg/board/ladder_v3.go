@@ -27,7 +27,10 @@ package board
 // (#2044, widened), the reaction rung (R3, re-sourced to the store
 // ordinal with the F4 rule: a tool-answered sentinel never converts
 // to a wedge verdict — it routes to the stuck_turn escalation), the
-// dead-evidence reclaim, then the quiet arms (nudge with the
+// dead-evidence reclaim, the platform-observed-active deferral for
+// diagnostic-class rows (the 2026-12-12 incident fix — a fresh pi
+// mid_turn attestation holds the claim; activity evidence, not
+// heartbeat cadence), then the quiet arms (nudge with the
 // stamp-time ordinal anchor / wedge / wall-clock).
 //
 // THE ADVANCE CLOCK (§1 R2 / the #2043 re-key): last_advance_at keys
@@ -58,6 +61,15 @@ const (
 	RenewSourceMidTurn      = "mid_turn"       // R4: a fresh mid_turn deferral
 	RenewSourceSuspendedAsk = "suspended_ask"  // R4: a fresh suspended_ask deferral
 	RenewSourceStaleMidTurn = "stale_mid_turn" // the unknown-with-last-mid_turn freeze (§3.3)
+
+	// RenewSourceObservedActive — the 2026-12-12 incident's arm: a
+	// DIAGNOSTIC-class (pi) row whose fresh mid_turn state attests the
+	// session is streaming/tool-calling right now. The one authority
+	// the class earns without promotion (§3.4 stands for everything
+	// ordinal and negative): the mid-activity ATTESTATION holds the
+	// claim — activity evidence, a different channel from heartbeat
+	// cadence, bounded by the row's own freshness and the ceiling.
+	RenewSourceObservedActive = "observed_active"
 )
 
 // Escalation wait-reason composers (the dress names its class, the
@@ -584,6 +596,55 @@ func decideV3(f v3Facts, atCap bool) v3Decision {
 		// count (the #2044 widening: a strike is a strike, whatever
 		// channel answered).
 		return v3Decision{kind: v3DecideRenew, source: RenewSourceReaction}
+	}
+	// THE PLATFORM-OBSERVED-ACTIVE DEFERRAL (the 2026-12-12 incident:
+	// tsk-fallow-pamphlet-pearls / tsk-sober-column-masks both reached
+	// the failed terminus while their workers were alive, attached, and
+	// streaming — both later landed APPROVED, merged PRs): a
+	// diagnostic-class (pi) row whose FRESH mid_turn state attests the
+	// session is streaming/tool-calling RIGHT NOW is ALIVE on the
+	// platform's own observation — the same observation the docs'
+	// liveness contract names ("a session streaming or tool-calling for
+	// an hour never trips"). Activity evidence is a DIFFERENT channel
+	// from heartbeat cadence, and the two must not be confused: a pi
+	// worker deep in a multi-hour review-remediation or coding turn
+	// sees board messages only at TURN BOUNDARIES, so it cannot answer
+	// a sentinel mid-turn — the pre-fix graph read that unanswerable
+	// silence through the no-evidence floor (nudge, then the wedge
+	// verdict the row's own ordinals could never answer, §3.4) and
+	// landed the failure terminus on demonstrably working workers.
+	// The nudge→wedge ladder fires on NO activity, not on NO
+	// heartbeat: this arm holds the claim while the attestation holds.
+	//
+	// The evidence is the ROW, held to the read model's own honesty
+	// bounds — both legs are structurally un-latchable: the 5m
+	// freshness decay (a publisher that stops re-publishing decays
+	// mid_turn to unknown: a measurement gap is never activity, and a
+	// reaped pi session simply stops being published — the true-wedge
+	// class keeps today's ladder verbatim), and the MidTurnCeiling (a
+	// turn older than the bound is the owner question, stuck_turn —
+	// never a silent hold, never a silent kill, the same bound the
+	// authority R4 arm rides). §3.4's scoping stands everywhere else:
+	// pi rows never answer R3 ordinals, never drive due-marks, never
+	// mint the dead-evidence reclaim — this arm is the class's ONE
+	// earned consult, and its source is named in every audit row
+	// (observed_active: a reviewer can point at the seam). Placed
+	// AFTER the R1 response channel so a worker that CAN answer keeps
+	// today's response UX verbatim — the deferral is the hold for the
+	// workers that cannot.
+	if f.row != nil && !f.row.Authority && f.row.EffectiveState == PresenceStateMidTurn {
+		// The ceiling (the owner question bound): a nil anchor defers
+		// (the ceiling is a bound, not a gate — validatePresenceRow
+		// requires the anchor for mid_turn rows, so the nil leg is the
+		// defensive shape, same as the authority arm).
+		if f.row.TurnStartedAt != nil && f.now.Sub(*f.row.TurnStartedAt) > f.ceiling {
+			return v3Decision{
+				kind:   v3DecideEscalate,
+				origin: PendingOriginStuckTurn,
+				reason: composeCeilingWaitReason(f.now.Sub(*f.row.TurnStartedAt), f.ceiling),
+			}
+		}
+		return v3Decision{kind: v3DecideDefer, source: RenewSourceObservedActive}
 	}
 	// No row / non-authority: the no-evidence floor (§3.6) — the
 	// heartbeat floor exactly as today (deliver-a-message + call-a-tool
