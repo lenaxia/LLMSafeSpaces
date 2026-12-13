@@ -13,11 +13,20 @@ package app
 //     CONFLICT no-op), the session-alerts row + SSE workspace.alert
 //     (the D6 surface), and the ask_outbox health line (wired beside
 //     this worker). One escalation per record (the expiry flip is
-//     atomic; the run-watchdog's dedup shape).
+//     atomic; the run-watchdog's dedup shape). The board-event leg's
+//     failure direction is Warned + counted (expvar) — a dropped
+//     audit row is never silent, and the record is terminal after
+//     the flip so nothing retries it (the review round-1 robustness
+//     finding).
 //   - WEBHOOK: the owner-configured endpoint (user setting
 //     notifyAskWebhookURL) is POSTed one JSON payload per pending
 //     record, retried with asknotify's backoff until delivered, acked
-//     (HTTP 2xx), or the TTL clock escalates.
+//     (HTTP 2xx), or the TTL clock escalates. The URL is guarded at
+//     settings-WRITE time AND per pass at delivery time (the review
+//     round-1 SSRF finding): an internal destination (loopback /
+//     link-local / RFC-1918 / cluster-internal, literal or via
+//     hostname resolution) is refused — no HTTP attempt, no ledger
+//     booking, a Warn + a counter.
 //   - DIGEST: every digest interval, a per-workspace "waiting on you"
 //     summary (pending asks + the board's Waiting[] rows) sent via
 //     email (provider-configured) and/or the webhook. Strict
@@ -40,8 +49,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"expvar"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +63,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/asknotify"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -67,6 +80,64 @@ const askNotifyDigestInterval = 10 * time.Minute
 
 // askWebhookTimeout bounds one webhook POST.
 const askWebhookTimeout = 5 * time.Second
+
+// The worker's "never silent" counters (/debug/vars, the
+// presence-watchdog pattern): the loud-expiry board-event leg's
+// failure direction (a dropped escalation audit row would otherwise
+// vanish — the record is terminal after the expiry flip, so nothing
+// retries it) and the SSRF guard's refusal direction (a misaimed
+// webhook URL would otherwise read as a silently-dead channel).
+var (
+	askNotifyEscalationBoardFailures expvar.Int
+	askNotifyWebhookRefused          expvar.Int
+)
+
+func init() {
+	expvar.Publish("asknotify_escalation_board_event_failures_total", &askNotifyEscalationBoardFailures)
+	expvar.Publish("asknotify_webhook_refused_total", &askNotifyWebhookRefused)
+}
+
+// askWebhookLookup resolves a webhook hostname for the per-pass
+// destination check (var so the rebinding posture is pinnable without
+// network in tests).
+var askWebhookLookup = func(ctx context.Context, host string) ([]string, error) {
+	return net.DefaultResolver.LookupHost(ctx, host)
+}
+
+// askWebhookGuardDefault is the per-pass destination check (the
+// #2152 review's SSRF finding): the static rules first (scheme,
+// internal IP literals, loopback/cluster names — shared with the
+// settings-write guard, one source of truth), then hostname
+// resolution — a name that ANSWERS on an internal address is
+// refused too (a public-at-write-time name can be repointed later;
+// the pass-level check is re-read every pass). A DNS failure is not
+// a refusal: the POST will fail naturally and book its attempt.
+func askWebhookGuardDefault(ctx context.Context, raw string) error {
+	if raw == "" {
+		return nil // the channel-off state: nothing to guard
+	}
+	if err := settings.ValidateAskWebhookURL(raw); err != nil {
+		return err
+	}
+	u, err := url.ParseRequestURI(raw)
+	if err != nil {
+		return fmt.Errorf("not a valid URL")
+	}
+	host := u.Hostname()
+	if host == "" || net.ParseIP(host) != nil {
+		return nil // literal: the static guard already judged it
+	}
+	addrs, err := askWebhookLookup(ctx, host)
+	if err != nil {
+		return nil // unresolvable is not internal — the POST fails loudly on its own
+	}
+	for _, addr := range addrs {
+		if ip := net.ParseIP(addr); ip != nil && settings.IsInternalIP(ip) {
+			return fmt.Errorf("hostname %q resolves to a private/internal address (%s): SSRF not allowed", host, addr)
+		}
+	}
+	return nil
+}
 
 // askNotifyEscalator is the escalation leg's seam (app-wired: the
 // ProxyHandler's SSE alert + session-alerts row). One call per LOUD
@@ -118,9 +189,15 @@ type askNotifyWorker struct {
 	// phraseFor resolves a harness session id to its board phrase (the
 	// tasks.assignee_session key space); nil = harness ids only.
 	phraseFor func(workspaceID, sessionID string) string
-	interval  time.Duration
-	digest    time.Duration
-	logger    interface {
+	// webhookGuard is the per-pass destination check (the SSRF
+	// finding's delivery-time leg — the setting is re-read every
+	// pass, so the guard is too); nil-guard at construction → the
+	// default (static + resolution). Test-injectable seam (the
+	// retry-mechanics pins run against a local server).
+	webhookGuard func(ctx context.Context, rawURL string) error
+	interval     time.Duration
+	digest       time.Duration
+	logger       interface {
 		Warn(msg string, args ...any)
 		Info(msg string, args ...any)
 	}
@@ -146,39 +223,41 @@ type askNotifyWorkerDeps struct {
 	Owners    askNotifyDB
 	UserDB    askNotifyUserDB
 	PhraseFor func(workspaceID, sessionID string) string
-	Logger    interface {
+	// WebhookGuard overrides the per-pass destination check (the
+	// delivery-mechanics pins inject a permissive stand-in; the
+	// destination policy itself is pinned by the refused-target
+	// tests).
+	WebhookGuard func(ctx context.Context, rawURL string) error
+	Logger       interface {
 		Warn(msg string, args ...any)
 		Info(msg string, args ...any)
 	}
 }
 
 func newAskNotifyWorker(d askNotifyWorkerDeps) *askNotifyWorker {
-	interval := askNotifyInterval
-	if interval <= 0 {
-		interval = 30 * time.Second
-	}
-	digest := askNotifyDigestInterval
-	if digest <= 0 {
-		digest = 10 * time.Minute
-	}
 	lg := d.Logger
 	if lg == nil {
 		lg = noopAskNotifyLogger{}
 	}
+	guard := d.WebhookGuard
+	if guard == nil {
+		guard = askWebhookGuardDefault
+	}
 	return &askNotifyWorker{
-		store:     d.Store,
-		pool:      d.Pool,
-		esc:       d.Esc,
-		cfg:       d.Cfg,
-		waiting:   d.Waiting,
-		emailer:   d.Emailer,
-		emailOn:   d.EmailOn,
-		owners:    d.Owners,
-		userDB:    d.UserDB,
-		phraseFor: d.PhraseFor,
-		interval:  interval,
-		digest:    digest,
-		logger:    lg,
+		store:        d.Store,
+		pool:         d.Pool,
+		esc:          d.Esc,
+		cfg:          d.Cfg,
+		waiting:      d.Waiting,
+		emailer:      d.Emailer,
+		emailOn:      d.EmailOn,
+		owners:       d.Owners,
+		userDB:       d.UserDB,
+		phraseFor:    d.PhraseFor,
+		webhookGuard: guard,
+		interval:     askNotifyInterval,
+		digest:       askNotifyDigestInterval,
+		logger:       lg,
 	}
 }
 
@@ -236,13 +315,23 @@ func (w *askNotifyWorker) expiryArm(ctx context.Context, workspaceID string, now
 		if !rec.Loud {
 			continue // delivered+acked: quiet aging (the inbox convention)
 		}
-		w.escalateBoardEvent(ctx, workspaceID, rec.Record)
+		// The board-event leg's outcome rides the escalation log line —
+		// the previously-unconditional "loud escalation" Warn now names
+		// whether the board row landed (its failure is also
+		// independently Warned + counted by
+		// warnEscalationBoardEvent: never a silent drop).
+		boardErr := w.escalateBoardEvent(ctx, workspaceID, rec.Record)
+		boardLeg := "written"
+		if boardErr != nil {
+			boardLeg = "failed: " + boardErr.Error()
+		}
 		if w.esc != nil {
 			w.esc.PublishAskNotifyEscalation(workspaceID, rec.Record)
 		}
 		w.logger.Warn("asknotify: ask expired undeliverable (loud escalation)",
 			"workspace", workspaceID, "session", rec.SessionID, "ask", rec.ID,
-			"kind", rec.Kind, "age", now.Sub(rec.CreatedAt).Round(time.Second).String())
+			"kind", rec.Kind, "age", now.Sub(rec.CreatedAt).Round(time.Second).String(),
+			"board_event", boardLeg)
 	}
 }
 
@@ -252,9 +341,18 @@ func (w *askNotifyWorker) expiryArm(ctx context.Context, workspaceID string, now
 // is the PHRASE; the ask carries the harness id — resolve, then match).
 // Deterministic event id keyed on the ask: one row per record per
 // expiry (the run-watchdog's FaultMarker discipline).
-func (w *askNotifyWorker) escalateBoardEvent(ctx context.Context, workspaceID string, rec asknotify.Record) {
+//
+// The #2152 review's robustness finding: this leg previously
+// swallowed every failure on bare returns — the board-event surface
+// could silently drop while expiryArm logged "loud escalation"
+// unconditionally, and nothing retries a terminal record. Every
+// failure path now Warns, ticks the
+// asknotify_escalation_board_event_failures_total counter, and
+// returns the error so the expiry log names the leg's outcome (the
+// presence-watchdog's warn+expvar pattern — never a silent drop).
+func (w *askNotifyWorker) escalateBoardEvent(ctx context.Context, workspaceID string, rec asknotify.Record) error {
 	if w.pool == nil || rec.SessionID == "" {
-		return
+		return nil // no claim seam wired: nothing to write, not a failure
 	}
 	// session_index is not reachable here without a cycle; the tasks
 	// table's assignee is the phrase — match BOTH id spaces the
@@ -270,8 +368,8 @@ func (w *askNotifyWorker) escalateBoardEvent(ctx context.Context, workspaceID st
 		WHERE p.target_workspace_id = $1::uuid
 		  AND t.assignee_session = ANY($2)`, workspaceID, []string{rec.SessionID, phrase})
 	if err != nil {
-		w.logger.Warn("asknotify: escalation task lookup failed", "workspace", workspaceID, "error", err.Error())
-		return
+		w.warnEscalationBoardEvent(workspaceID, rec, "task lookup", err)
+		return fmt.Errorf("board-event escalation: task lookup: %w", err)
 	}
 	defer rows.Close()
 	type task struct{ id, project string }
@@ -279,18 +377,20 @@ func (w *askNotifyWorker) escalateBoardEvent(ctx context.Context, workspaceID st
 	for rows.Next() {
 		var t task
 		if err := rows.Scan(&t.id, &t.project); err != nil {
-			return
+			w.warnEscalationBoardEvent(workspaceID, rec, "task-row scan", err)
+			return fmt.Errorf("board-event escalation: task-row scan: %w", err)
 		}
 		tasks = append(tasks, t)
 	}
 	if len(tasks) == 0 {
-		return
+		return nil // the ask's session claims no task: no board row (the SSE/alert leg still fires)
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].id < tasks[j].id })
 	t := tasks[0]
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
-		return
+		w.warnEscalationBoardEvent(workspaceID, rec, "begin tx", err)
+		return fmt.Errorf("board-event escalation: begin tx: %w", err)
 	}
 	evtID := fmt.Sprintf("asknotify:expire:%s", rec.ID)
 	if err := recordBoardWatchdogEvent(ctx, tx, t.project, evtID, "notify_undeliverable", t.id, map[string]any{
@@ -303,11 +403,25 @@ func (w *askNotifyWorker) escalateBoardEvent(ctx context.Context, workspaceID st
 		"channels":   channelLedger(rec.Channels),
 	}); err != nil {
 		_ = tx.Rollback(ctx)
-		return
+		w.warnEscalationBoardEvent(workspaceID, rec, "insert row", err)
+		return fmt.Errorf("board-event escalation: insert row: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return
+		w.warnEscalationBoardEvent(workspaceID, rec, "commit", err)
+		return fmt.Errorf("board-event escalation: commit: %w", err)
 	}
+	return nil
+}
+
+// warnEscalationBoardEvent is the board-event leg's failure surface —
+// the aggregate-warn + expvar tick (the presence-watchdog pattern):
+// the Warn names the record that lost its board row (an operator can
+// find the task by ask id), the counter keeps the drop countable on
+// /debug/vars.
+func (w *askNotifyWorker) warnEscalationBoardEvent(workspaceID string, rec asknotify.Record, leg string, err error) {
+	askNotifyEscalationBoardFailures.Add(1)
+	w.logger.Warn("asknotify: loud escalation DROPPED its board-event leg (the audit row is never retried — the record is terminal)",
+		"workspace", workspaceID, "ask", rec.ID, "session", rec.SessionID, "leg", leg, "error", err.Error())
 }
 
 func channelLedger(channels map[string]*asknotify.ChannelState) map[string]any {
@@ -347,7 +461,22 @@ func (w *askNotifyWorker) webhookArm(ctx context.Context, workspaceID string, ow
 		return
 	}
 	url := w.cfg.WebhookURL(ctx, owner)
-	if url == "" || !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+	if url == "" {
+		return
+	}
+	// The per-pass destination guard (the SSRF finding's enforcement
+	// point: the setting is re-read every pass, so the guard runs on
+	// every pass — a URL that slipped an older write-time check, or a
+	// name repointed at the internal network since, is refused HERE).
+	// Refusal = no HTTP attempt and no ledger booking (an invalid
+	// channel claims no delivery — the TTL clock escalates loudly if
+	// the record is otherwise undeliverable) + a Warn + the
+	// webhook-refused counter, so a misaimed URL never reads as a
+	// silently-dead channel.
+	if err := w.webhookGuard(ctx, url); err != nil {
+		askNotifyWebhookRefused.Add(1)
+		w.logger.Warn("asknotify: webhook refused — internal destination not allowed (SSRF guard)",
+			"workspace", workspaceID, "error", err.Error())
 		return
 	}
 	records, err := w.store.ListPending(ctx, workspaceID)
@@ -504,6 +633,18 @@ func (w *askNotifyWorker) digestWorkspace(ctx context.Context, workspaceID strin
 	// channel stays un-attempted (never loud: an unconfigured channel
 	// claims no delivery).
 	webhookURL := w.cfg.WebhookURL(ctx, owner)
+	if webhookURL != "" {
+		// The digest's webhook leg rides the same per-pass destination
+		// guard (the SSRF finding named both POST sites): refused → the
+		// webhook leg is skipped for this digest (the email leg still
+		// carries it), no attempt booked against the webhook.
+		if err := w.webhookGuard(ctx, webhookURL); err != nil {
+			askNotifyWebhookRefused.Add(1)
+			w.logger.Warn("asknotify: digest webhook refused — internal destination not allowed (SSRF guard)",
+				"workspace", workspaceID, "error", err.Error())
+			webhookURL = ""
+		}
+	}
 	emailWanted := w.cfg.DigestEmail(ctx, owner) && w.emailer != nil && w.emailOn
 	if webhookURL == "" && !emailWanted {
 		return

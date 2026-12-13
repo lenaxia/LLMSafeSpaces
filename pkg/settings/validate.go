@@ -41,6 +41,18 @@ func Validate(def SettingDef, value any) error {
 				return fmt.Errorf("key %q: value %q does not match pattern %q", def.Key, s, def.Pattern)
 			}
 		}
+		// #2152's SSRF finding: the ask-notify webhook URL is POSTed
+		// from the API pod, so an internal destination is refused at
+		// WRITE time too — the schema pattern above only checks shape
+		// (^https?://), it cannot see address ranges. The static guard
+		// here (offline: literal IPs, loopback aliases, cluster names);
+		// the delivery worker re-validates per pass and resolves
+		// hostnames (the setting is re-read every pass).
+		if def.Key == "notifyAskWebhookURL" && s != "" {
+			if err := ValidateAskWebhookURL(s); err != nil {
+				return fmt.Errorf("key %q: %w", def.Key, err)
+			}
+		}
 		if def.RejectMutableTags {
 			if err := validateImageRefPinned(s); err != nil {
 				return fmt.Errorf("key %q: %w", def.Key, err)

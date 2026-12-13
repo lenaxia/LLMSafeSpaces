@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -13,11 +14,13 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/services/asknotify"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/settings"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
@@ -127,9 +130,15 @@ func TestAskNotifyWorker_WebhookRetryLeg(t *testing.T) {
 	asknotify.BackoffBase = time.Millisecond
 	t.Cleanup(func() { asknotify.BackoffBase = time.Minute })
 
+	// The permissive guard stand-in: this pin exercises the RETRY
+	// mechanics (backoff window, ledger, 2xx-ack) against a local test
+	// server — the destination policy itself (127.0.0.1 refused by the
+	// default guard) is pinned separately in
+	// TestAskNotifyWorker_WebhookInternalURLBlocked.
 	w := newAskNotifyWorker(askNotifyWorkerDeps{
 		Store: store, Cfg: fakeOwnerConfig{webhook: srv.URL},
-		Owners: fakeOwners{"ws-1": "user-1"},
+		Owners:       fakeOwners{"ws-1": "user-1"},
+		WebhookGuard: func(context.Context, string) error { return nil },
 	})
 
 	now := time.Now().UTC()
@@ -276,4 +285,202 @@ func TestAskNotifyWorker_DigestFailureBooksAttempt(t *testing.T) {
 	require.NotNil(t, dg, "the failed digest books its channel ledger")
 	assert.False(t, dg.Delivered)
 	assert.NotEmpty(t, dg.LastError, "the digest failure is observable")
+}
+
+// The SSRF pin (the #2152 review round-1 security finding, born red):
+// a webhook URL aimed at the internal network — the local test
+// server's 127.0.0.1 literal is exactly that — is refused at the
+// per-pass delivery point: NO HTTP attempt, NO ledger booking (an
+// invalid channel claims no delivery), the refusal Warned (a misaimed
+// URL never reads as a silently-dead channel) and counted. The API
+// pod must not become a tenant-aimable probe or status-code oracle
+// for RFC1918/link-local/loopback/cluster internals.
+func TestAskNotifyWorker_WebhookInternalURLBlocked(t *testing.T) {
+	store, _ := newWorkerStore(t)
+	ctx := context.Background()
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := store.Mint(ctx, "ws-1", mintedRecord("per_1", 0))
+	require.NoError(t, err)
+
+	lg := &recordingLogger{}
+	before := askNotifyWebhookRefused.Value()
+	// Default guard (no seam injection): srv.URL is http://127.0.0.1:…
+	// — a loopback literal.
+	w := newAskNotifyWorker(askNotifyWorkerDeps{
+		Store: store, Cfg: fakeOwnerConfig{webhook: srv.URL},
+		Owners: fakeOwners{"ws-1": "user-1"},
+		Logger: lg,
+	})
+
+	w.webhookArm(ctx, "ws-1", map[string]string{"ws-1": "user-1"}, time.Now().UTC())
+
+	assert.Zero(t, hits, "no HTTP attempt against an internal destination")
+	got, _ := store.List(ctx, "ws-1")
+	ch := got[0].Channels[asknotify.ChannelWebhook]
+	assert.Nil(t, ch, "no ledger booking: the refused channel claims no delivery")
+	assert.Equal(t, int64(1), askNotifyWebhookRefused.Value()-before, "the refusal is countable")
+	assert.GreaterOrEqual(t, lg.warnsContaining("SSRF guard"), 1, "the refusal is loud, never a silently-dead channel")
+}
+
+// The destination-policy table (the guard's own contract — the same
+// rules the settings-write path enforces): every internal shape is
+// refused — loopback literals and the localhost alias, RFC1918,
+// link-local (the 169.254.169.254 metadata oracle), IPv6 loopback /
+// link-local / ULA, shared carrier space, unspecified, and the
+// cluster-internal name spaces — while a public destination passes
+// and a name that RESOLVES onto an internal address is refused too
+// (the rebinding posture; the static shape alone cannot see it).
+func TestAskNotifyWorker_WebhookInternalTargetsBlocked(t *testing.T) {
+	ctx := context.Background()
+	internal := []string{
+		"http://127.0.0.1:9090/hook",         // loopback literal
+		"http://localhost/hook",              // loopback alias
+		"http://svc.localhost/hook",          // *.localhost
+		"http://10.0.0.5/hook",               // RFC1918
+		"http://172.16.0.9/hook",             // RFC1918
+		"http://172.31.255.255/hook",         // RFC1918 upper edge
+		"http://192.168.1.13/hook",           // RFC1918
+		"http://169.254.169.254/latest/meta", // link-local: the cloud-metadata oracle
+		"http://100.64.0.7/hook",             // carrier-NAT shared space
+		"http://0.0.0.0/hook",                // unspecified (dials loopback on Linux)
+		"http://[::1]/hook",                  // IPv6 loopback
+		"http://[fe80::1]/hook",              // IPv6 link-local
+		"http://[fc00::9]/hook",              // IPv6 ULA
+		"http://[::ffff:10.0.0.5]/hook",      // IPv4-mapped IPv6 RFC1918
+		"http://kubernetes.default.svc/hook", // in-cluster DNS
+		"http://kubernetes.default/hook",     // apiserver short name
+		"http://api.internal/hook",           // .internal convention (metadata services)
+		"http://printer.local/hook",          // mDNS
+		"http://db.prod.svc.cluster.local/hook",
+		"ftp://10.0.0.5/hook",       // scheme restriction
+		"gopher://example.com/hook", // scheme restriction
+	}
+	for _, url := range internal {
+		t.Run("refused/"+url, func(t *testing.T) {
+			require.Error(t, askWebhookGuardDefault(ctx, url), "internal destination must be refused")
+			require.Error(t, settings.ValidateAskWebhookURL(url), "the write-time guard refuses the same shapes")
+		})
+	}
+	allowed := []string{
+		"",                                   // channel off
+		"https://example.com/hook",           // public name (DNS-independent pass)
+		"http://93.184.216.34/hook",          // public literal
+		"https://hooks.example.net:8443/ask", // public name + port
+	}
+	for _, url := range allowed {
+		t.Run("allowed/"+url, func(t *testing.T) {
+			require.NoError(t, askWebhookGuardDefault(ctx, url))
+			require.NoError(t, settings.ValidateAskWebhookURL(url))
+		})
+	}
+
+	// The resolution leg: a public-SHAPED name that ANSWERS on an
+	// internal address is refused (DNS repointing / split-horizon);
+	// an unresolvable name is not a refusal (the POST fails loudly on
+	// its own and books the attempt).
+	saved := askWebhookLookup
+	t.Cleanup(func() { askWebhookLookup = saved })
+	askWebhookLookup = func(context.Context, string) ([]string, error) {
+		return []string{"93.184.216.34", "10.0.0.9"}, nil
+	}
+	require.Error(t, askWebhookGuardDefault(ctx, "https://rebind.example.com/hook"),
+		"a name resolving onto an internal address is refused")
+	askWebhookLookup = func(context.Context, string) ([]string, error) {
+		return nil, fmt.Errorf("no such host")
+	}
+	require.NoError(t, askWebhookGuardDefault(ctx, "https://unresolvable.example.com/hook"),
+		"DNS failure is not a refusal")
+	askWebhookLookup = func(context.Context, string) ([]string, error) {
+		return []string{"93.184.216.34"}, nil
+	}
+	require.NoError(t, askWebhookGuardDefault(ctx, "https://public.example.com/hook"))
+}
+
+// The escalation-failure pin (the #2152 review round-1 robustness
+// finding, born red): the loud expiry's board-event leg previously
+// swallowed every failure on bare returns — the audit row silently
+// dropped while expiryArm logged "loud escalation" unconditionally,
+// and a terminal record is never retried. A dead pool must surface:
+// the failure Warned by name, the drop counted on /debug/vars, the
+// escalation log line carrying the leg's outcome — while the OTHER
+// escalation surfaces (SSE/session-alerts via the escalator seam)
+// still fire.
+func TestAskNotifyWorker_EscalateBoardEventFailureObservable(t *testing.T) {
+	store, _ := newWorkerStore(t)
+	ctx := context.Background()
+
+	// A pool pointed at a dead address: the task lookup fails on
+	// connect — exactly the leg the bare return used to swallow.
+	pool, err := pgxpool.New(ctx, "postgres://nobody:nopass@127.0.0.1:1/none?sslmode=disable")
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	_, err = store.Mint(ctx, "ws-1", mintedRecord("per_1", asknotify.TTL+time.Minute))
+	require.NoError(t, err)
+
+	esc := &fakeEscalator{}
+	lg := &recordingLogger{}
+	w := newAskNotifyWorker(askNotifyWorkerDeps{Store: store, Esc: esc, Pool: pool, Logger: lg})
+	before := askNotifyEscalationBoardFailures.Value()
+
+	w.expiryArm(ctx, "ws-1", time.Now().UTC())
+
+	assert.Equal(t, int64(1), askNotifyEscalationBoardFailures.Value()-before,
+		"the dropped board-event row is countable, never silent")
+	assert.GreaterOrEqual(t, lg.warnsContaining("DROPPED its board-event leg"), 1,
+		"the failure is Warned by name (record + leg + cause)")
+	assert.GreaterOrEqual(t, lg.warnsContaining("loud escalation"), 1,
+		"the escalation log line still fires")
+	assert.GreaterOrEqual(t, lg.warnsContaining("failed: board-event escalation"), 1,
+		"the escalation log names the board-event leg's outcome (never unconditionally 'written')")
+	require.Len(t, esc.calls, 1,
+		"the SSE/session-alerts escalation surfaces still fire — a failed leg degrades, never drops the escalation")
+}
+
+// The digest's webhook leg rides the same per-pass destination guard
+// (the review named both POST sites): an internal webhook URL is
+// skipped — no HTTP attempt — while the email leg still carries the
+// digest and books the records delivered.
+func TestAskNotifyWorker_DigestWebhookInternalURLRefused(t *testing.T) {
+	store, _ := newWorkerStore(t)
+	ctx := context.Background()
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := store.Mint(ctx, "ws-1", mintedRecord("que_1", time.Minute))
+	require.NoError(t, err)
+
+	em := &fakeEmailer{}
+	lg := &recordingLogger{}
+	// Default guard; the webhook is the local server's 127.0.0.1 URL
+	// plus the digest email leg — only the email may carry it.
+	w := newAskNotifyWorker(askNotifyWorkerDeps{
+		Store:   store,
+		Cfg:     fakeOwnerConfig{webhook: srv.URL, digest: true},
+		Owners:  fakeOwners{"ws-1": "user-1"},
+		Emailer: em, EmailOn: true,
+		UserDB: fakeUserDB{email: "owner@example.com"},
+		Logger: lg,
+	})
+	w.digestArm(ctx, []string{"ws-1"}, map[string]string{"ws-1": "user-1"}, time.Now().UTC())
+
+	assert.Zero(t, hits, "no digest POST against an internal destination")
+	require.Len(t, em.sends, 1, "the email leg still carries the digest")
+	got, _ := store.List(ctx, "ws-1")
+	dg := got[0].Channels[asknotify.ChannelDigest]
+	require.NotNil(t, dg, "the digest books its ledger")
+	assert.True(t, dg.Delivered, "delivered by the email leg")
+	assert.GreaterOrEqual(t, lg.warnsContaining("SSRF guard"), 1, "the skipped leg is loud")
 }
