@@ -1900,6 +1900,32 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// by the service AND the reconciler (spawnOpts feeds
 				// both).
 				board.WithRoleDirectory(newBoardRoleDirectory(pgOrgStore)),
+				// The #2307 model hierarchy (design 0077 §4): the
+				// board's workspace-catalog seam — the write belt's
+				// set-time validation and the stale stamp's consult.
+				// The SAME ModelClient selection point the models
+				// handler uses (the harness-dispatching routing
+				// client; a pi pod's catalog rides the pi arm, an
+				// opencode pod's the opencode arm); the userID is the
+				// WORKSPACE'S OWNER (never an acting worker — a
+				// delegated manager's set-config sees the owner's
+				// catalog). Nil-inert is not an option here: a
+				// deployment without the seam must REFUSE
+				// model-bearing writes (the role-blind posture), so
+				// the concrete is always installed.
+				board.WithModelCatalogSource(&boardModelsCatalogSource{
+					client: newHarnessModelsClient(
+						resolverHost.GetWorkspaceHarness,
+						resolverHost.GetPassword,
+						newSecretsPodIPResolver(
+							&k8sWorkspaceGetterAdapter{client: k8sClient, namespace: cfg.Kubernetes.Namespace},
+							dbSvc, log,
+						),
+						log,
+					),
+					ownerOf: boardWorkspaceOwner(boardPool),
+					log:     log.ZapLogger(),
+				}),
 			}
 			// S6 (design 0072): when the board eventbus is armed the
 			// §4.6 SSE projection is BUS-FIRST — one
