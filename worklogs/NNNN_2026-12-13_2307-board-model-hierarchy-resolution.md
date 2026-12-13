@@ -102,6 +102,55 @@ model_resolve_integration_test.go:299: Not equal: expected "thekaocloud/glm-5.3"
   no MCP transport (pkg/board core + the app seam + the payload schema). Failed-job re-run
   dispatched (attempt 2) per the reviewer's own "expected green on the post-fix re-run".
 
+## Review round 3 (the secrets-lane red — the BoardSuite's residual poisoning the app pins' migration replay)
+
+- **The red (run 49177441178, secrets-integration, head 915047d63)** — the lane that had never run
+  on this branch before (pull_request delivery gap, the #1844 class) failed its LAST step:
+  `TestPin_2118_*` (4 tests, api/internal/app) died in the testharness at
+  `migration failed: check constraint "board_project_config_overrides_key_check" ... violated by
+  some row` (000049's up), then `Dirty database version 49` for the rest. Not govulncheck-class
+  noise, not flaky: deterministic, and reproduced byte-for-byte locally (below).
+- **Root cause (three facts composing)** — (1) the lane's psql bootstrap applies migrations with
+  plain psql, which never creates golang-migrate's `schema_migrations`, so the app testharness's
+  `MigrateUp` ("a no-op if already migrated") sees version 0 and REPLAYS 1..N over the live DB —
+  the migrations are idempotent (the apply-twice CI lane), so the replay is safe on dataless
+  tables; (2) this lane runs `./pkg/board/...` and the app pins against ONE Postgres, and testify
+  runs suite methods ALPHABETICALLY, so the alphabetically-last BoardSuite test's rows survive the
+  suite (`SetupTest` truncates only BEFORE each test; no TearDownSuite existed) — at this head the
+  last method is `TestWriteBeltStoresQualified`, which stores a project-tier `model` config row
+  via `SetProjectBoardConfig`; (3) 000049's replay re-adds the pre-000066 project CHECK
+  vocabulary ({reviewColumn, autoAssignReviewer, stagePersonas}) — the residual
+  `key='model'` row violates it, migrate marks the DB dirty at 49, every subsequent harness
+  consumer dies. Storage's green run 49151201681 at abb3cc4ec is consistent: its alphabetically
+  last method wrote no late-key config rows; MY lane's belt pins introduced the first
+  replay-unsafe residual. The hazard is not hypothetical-ordering: any suite order change or new
+  late-key test re-arms it.
+- **Born-red repro (local, TEST_DATABASE_URL on a dedicated `llmsafespaces_test_res` Postgres
+  16 @ localhost:5433)** — fresh DB + the lane's exact psql bootstrap (70 tables, no
+  `schema_migrations`) → `git stash` of the fix → `go test -tags=integration -race ./pkg/board/`
+  green (24.7s) with residual `board_project_config_overrides` = exactly one `key='model'` row →
+  `go test -tags=integration -race -run 'TestPin_2118' ./api/internal/app/` → the SAME four
+  failures with the SAME error signatures as run 49177441178 (000049 violation, dirty 49).
+- **The fix** — `TearDownSuite` on `BoardSuite` (pkg/board/harness_test.go): truncates the same
+  board-table list `SetupTest` does AFTER the suite's last test — order-independent, so ANY
+  suite method (this lane's, storage's, future lanes') can be the alphabetical last without
+  leaking replay-unsafe rows. It generalizes to the suite level the truncate-after contract
+  `TestWrapUpReviewerForProject`'s `t.Cleanup(cleanup)` already honors for its own rows (the
+  non-suite integration tests were proven replay-safe by storage's green run — they all clean
+  up or leave no config rows).
+- **Green arm** — stash popped → suite re-run green (24.7s), residual overrides AND defaults
+  both 0 → `TestPin_2118` re-run: `ok github.com/lenaxia/llmsafespaces/api/internal/app 2.2s`
+  (the harness replayed 1..66 from scratch over the clean residual — the idempotent-migration
+  contract holds). `gofmt -l` clean on pkg/board/ + api/internal/app/ (the round-1 blocker's
+  gate, re-checked on THIS fix), `go vet -tags=integration ./pkg/board/` clean,
+  `go build ./pkg/board/` clean, `go test -short ./pkg/board/` green, app
+  TestBoardModelsCatalogSource green.
+- **Process debt recorded honestly** — my first repro run omitted TEST_DATABASE_URL and fell
+  back to the shared `llmsafespaces_test` (the harness default DSN), leaving the same residual
+  `model` row in the SHARED database; cleaned to the fixed-suite end-state (board tables
+  truncated) after the repro, and every later local run pinned its own suffixed DB. Local suite
+  runs MUST set TEST_DATABASE_URL on this shared pod.
+
 ## Not in this PR (per design 0077 §8/§11 — the other lanes)
 
 Spawn/claim application (the application lane consumes ResolveTaskModel/claimModelFor; engine.go's attach, board_spawner.go's spec key, board_worker_comms.go's switcher, rows.go's Claim.Model fields, the SessionModelRef adapter arm); MCP payload schemas + REST DTOs + TS SDK + docs parity (the surfaces lane); the PersonaConfig guard pin + end-to-end pins + CHANGELOG (the acceptance lane).
