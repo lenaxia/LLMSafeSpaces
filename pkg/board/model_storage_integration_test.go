@@ -79,9 +79,12 @@ func (s *BoardSuite) TestTaskModelRefRoundTrip() {
 	p := s.seedProject(ws, 2)
 	e := s.seedEpic(p, board.EpicActive)
 
-	// Set at create.
+	// Set at create (Description + criteria are the #1849 seed contract
+	// — create-only; patches pass empty).
 	t, err := s.svc.CreateTask(ctx, s.owner(), e.ID, "",
-		board.TaskInput{Title: "modeled story", Model: strVal("thekaocloud/glm-5.3-flash")}, "")
+		board.TaskInput{Title: "modeled story", Description: "seeded charter",
+			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}},
+			Model:              strVal("thekaocloud/glm-5.3-flash")}, "")
 	s.Require().NoError(err)
 	s.Equal("thekaocloud/glm-5.3-flash", t.Model, "the create echo renders the stored override")
 	raw := s.rawTaskModelRef(t.ID)
@@ -113,7 +116,8 @@ func (s *BoardSuite) TestTaskModelRefRoundTrip() {
 
 	// Fresh create with no model: the column stays NULL.
 	t2, err := s.svc.CreateTask(ctx, s.owner(), e.ID, "",
-		board.TaskInput{Title: "plain story"}, "")
+		board.TaskInput{Title: "plain story", Description: "seeded charter",
+			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "c1"}}}, "")
 	s.Require().NoError(err)
 	s.Nil(s.rawTaskModelRef(t2.ID), "an absent create key stores NULL")
 }
@@ -172,11 +176,22 @@ func (s *BoardSuite) TestTaskModelRefTextGuard() {
 	}
 
 	_, err := s.svc.CreateTask(ctx, s.owner(), e.ID, "",
-		board.TaskInput{Title: "bad model", Model: strVal("   ")}, "")
+		board.TaskInput{Title: "bad model", Description: "the charter for the guard pin",
+			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "the model ref pins hold"}},
+			Model:              strVal("   ")}, "")
 	s.Require().Error(err, "a whitespace-only model ref refuses at create")
-	_, err = s.svc.UpdateTask(ctx, s.owner(), e.ID, "",
+	// The over-cap pin rides a REAL task row: the stored-text guard
+	// (validateModelRefText) is what refuses — not a resolveTask miss.
+	g, err := s.svc.CreateTask(ctx, s.owner(), e.ID, "",
+		board.TaskInput{Title: "guarded story", Description: "the charter for the over-cap pin",
+			AcceptanceCriteria: []board.AcceptanceCriterion{{Text: "the over-cap ref refuses"}}}, "")
+	s.Require().NoError(err)
+	_, err = s.svc.UpdateTask(ctx, s.owner(), g.ID, "",
 		board.TaskInput{Model: strVal(string(over))}, "")
 	s.Require().Error(err, "an over-cap model ref refuses at update")
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard, "the refusal is the input guard, not a lookup miss")
+	s.Equal(board.GuardInput, guard.Code)
 	_, err = s.svc.CreateEpic(ctx, s.owner(), p.ID, "",
 		board.EpicInput{Title: "bad epic model", Model: strVal("   ")}, "")
 	s.Require().Error(err, "a whitespace-only epic model ref refuses at create")
