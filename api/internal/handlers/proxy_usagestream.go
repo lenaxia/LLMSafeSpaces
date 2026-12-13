@@ -292,6 +292,11 @@ func (b *usageBridge) InputRequested(workspaceID string, req *abiv1.InputRequest
 	// #1313: every surfaced ask is recorded in the inbox — the live ask
 	// stays just the doorbell; the record survives its death.
 	b.h.recordInboxAsk(context.Background(), workspaceID, req)
+	// #2152: every surfaced ask ALSO mints its durable notification
+	// record — the outbox leg this issue exists for. Deduped by ask ID:
+	// snapshot re-presents re-mint as no-ops. The browser channel's
+	// delivery is this very SSE publish (seeded delivered at mint).
+	b.h.notifyMintAsk(context.Background(), workspaceID, req)
 	root := req.GetRootSessionId()
 	if root == "" {
 		root = b.h.resolveRootSessionID(workspaceID, req.GetSessionId())
@@ -327,10 +332,14 @@ func (b *usageBridge) InputResolved(workspaceID, sessionID, inputID string) {
 // prompt). A harness-keyed frame (legacy) has an empty internal and still
 // translates normally.
 func (b *usageBridge) InputResolvedWithInternal(workspaceID, sessionID, internalID, inputID string) {
-	// #2155: the harness-side resolution paths (deny bound, turn-end
-	// cleanup, agentd-side Act answer) land here as their ONLY inbox
-	// touchpoint — terminalize the record BEFORE the publish leg (the
-	// inbox clear must not depend on the user broker being present).
+	// #2155 (wired by #2152 as its first dependency): the harness-side
+	// resolution paths (deny bound, turn-end cleanup, agentd-side Act
+	// answer) land here as their ONLY inbox touchpoint — terminalize the
+	// record BEFORE the publish leg (the inbox clear must not depend on
+	// the user broker being present) AND clear the ask-notification
+	// record (#2152: a resolved ask never re-notifies, or the outbox
+	// lies). Idempotent — both stores no-op on absent and
+	// already-terminal records, so this racing the API edge is safe.
 	b.h.terminalizeAskOnBridgeResolution(context.Background(), workspaceID, sessionID, internalID, inputID)
 	if b.h.userBroker == nil {
 		return

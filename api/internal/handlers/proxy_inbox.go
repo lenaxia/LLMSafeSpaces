@@ -66,11 +66,11 @@ func nowUTC() time.Time { return time.Now().UTC() }
 // (legacy frames). Resolve BOTH keys — each is a no-op on an absent
 // record, and a missed key is exactly the zombie this issue ends.
 func (h *ProxyHandler) terminalizeAskOnBridgeResolution(ctx context.Context, workspaceID, wireSessionID, internalSessionID, askID string) {
-	if h.inbox == nil || workspaceID == "" || askID == "" {
+	if workspaceID == "" || askID == "" {
 		return
 	}
 	for _, ses := range []string{internalSessionID, wireSessionID} {
-		if ses == "" {
+		if h.inbox == nil || ses == "" {
 			continue
 		}
 		if err := h.inbox.Resolve(ctx, workspaceID, ses, askID, inbox.StatusAnswered); err != nil {
@@ -78,6 +78,11 @@ func (h *ProxyHandler) terminalizeAskOnBridgeResolution(ctx context.Context, wor
 				"error", err, "workspace", workspaceID, "ask", askID)
 		}
 	}
+	// #2152 (wired as the amendment's first dependency): clear the
+	// ask-notification record too — a resolved ask never re-notifies,
+	// or the outbox lies. Idempotent both directions: the store-level
+	// terminal flips no-op on absent and already-terminal records.
+	h.notifyAskResolved(ctx, workspaceID, askID)
 }
 
 // recordInboxAskFromSession is the snapshot-path sibling of
@@ -160,6 +165,10 @@ func (h *ProxyHandler) emitInboxOnlyRecords(ctx context.Context, workspaceID str
 		if liveIDs[rec.ID] {
 			continue
 		}
+		// #2152: the whileAway re-present is the notification outbox's
+		// browser-leg re-delivery — re-mint (a no-op when the live mint
+		// landed; the recovering write when it did not).
+		h.notifyMintAskFromRecord(ctx, workspaceID, rec)
 		root := rec.SessionID
 		if h.sessionParents != nil {
 			root = h.sessionParents.resolveRoot(ctx, workspaceID, rec.SessionID)
@@ -334,6 +343,12 @@ func (h *ProxyHandler) publishInputResolved(c *gin.Context, workspaceID, session
 	if h.userBroker == nil || workspaceID == "" || requestID == "" {
 		return
 	}
+	// #2152: every API-originated resolution funnels through this seam
+	// (live replies, late answers, dismiss, typed actions) — clear the
+	// notification record here so a resolved ask is never re-notified
+	// on any channel. Fire-and-forget: the bridge leg (#2155 wiring in
+	// InputResolvedWithInternal) is the idempotent backstop.
+	h.notifyAskResolved(context.Background(), workspaceID, requestID)
 	resolvedType := "agent.question.resolved"
 	if kind == inbox.KindPermission {
 		resolvedType = "agent.permission.resolved"

@@ -30,6 +30,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/server"
 	"github.com/lenaxia/llmsafespaces/api/internal/services"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/agentpush"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/asknotify"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/auth"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/boardsubwake"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/cache"
@@ -308,6 +309,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// wake worker wire inside the board block below.
 	var boardSubWakeStore *boardsubwake.Service
 	var boardSubRedis *redis.Client
+	// #2152 (the ask-notification outbox): declared before the cache
+	// block that constructs it (Redis-side, the inbox's construction);
+	// the delivery worker wires after the board block.
+	var askNotifyStore *asknotify.Service
 
 	if cacheSvc, ok := svc.Cache.(*cache.Service); ok {
 		if v2Delivery {
@@ -348,6 +353,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		// block, which needs the pool + the V1 sender).
 		boardSubWakeStore = boardsubwake.New(cacheSvc.GetClient())
 		boardSubRedis = cacheSvc.GetClient()
+		// #2152 (the ask-notification outbox): the durable record every
+		// ask mints — delivered at-least-once per channel by the
+		// ask-notify worker (wired after the board block), acked by the
+		// browser leg, cleared on resolution, expired loudly.
+		askNotifyStore = asknotify.New(cacheSvc.GetClient())
+		proxyHandler.SetAskNotifyStore(askNotifyStore)
 		if v2Delivery {
 			// Design 0052: admission-scale delivery windows. The V1
 			// sync send blocks turn-to-completion (hence 10-minute
@@ -496,6 +507,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var boardReconciler *board.Reconciler            // started in Run
 	var boardPresenceWatchdog *boardPresenceWatchdog // design 0073 lane 1 — started in Run
 	var boardRESTHandler *handlers.BoardHandler      // #1699: REST projection (nil = engine off → routes unregistered)
+	var boardEngineSvc *board.Service                // #2152: the ask-notify worker's waiting-lines seam (nil = board off)
 	var dekCacheClient *redis.Client                 // closed on Shutdown
 	{
 		// US-50.2: construct per-purpose RootKeyProviders before the earliest
@@ -2107,6 +2119,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// DEGRADED on the surface a human actually reads; one
 			// session's fold no longer clears another claim's signal.
 			boardSvc.SetTurnEndFoldSource(boardTurnEnds.lastFoldFor)
+			// #2152: the ask_outbox health line's source — the store's
+			// per-workspace stats (pending counts with ages + the LOUD
+			// expirations) rendered on the same health panel the fold
+			// and presence lines ride.
+			if askNotifyStore != nil {
+				boardSvc.SetAskOutboxSource(askNotifyHealthSource(askNotifyStore))
+			}
+			boardEngineSvc = boardSvc
 			boardFrameObserver := chainFrameObservers(boardLivenessHub.ObserveFrame, boardTurnEnds.ObserveFrame)
 			proxyHandler.SetFrameObserver(boardFrameObserver)
 			// #2118 — the claim-scoped UNGATED turn-end lane: the
@@ -2146,6 +2166,32 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				"attemptsCap", engineCfg.AttemptsCap, "leaseSeconds", cfg.Board.LeaseSeconds,
 				"drrQuantum", engineCfg.DRRQuantum, "sweepSeconds", cfg.Board.SweepSeconds)
 		}
+	}
+
+	// #2152 (the ask-notification outbox): the delivery worker —
+	// webhook attempts with backoff, the periodic digest (email +
+	// webhook; strict once-per-state-change), and the LOUD TTL
+	// escalation (board event on the ask's task when board-linked,
+	// session-alerts row + SSE workspace.alert always). Runs whenever
+	// the store exists (Redis wired); the board seams degrade to nil
+	// when the engine is off (waiting lines absent, no board-event
+	// escalation — the alert surfaces still fire).
+	if askNotifyStore != nil {
+		askNotifyWorker := newAskNotifyWorker(askNotifyWorkerDeps{
+			Store:     askNotifyStore,
+			Pool:      boardPool,
+			Esc:       proxyHandler,
+			Cfg:       &askNotifyUserConfig{svc: userSettings},
+			Waiting:   boardEngineSvc,
+			Emailer:   emailService,
+			EmailOn:   emailService != nil && emailService.ProviderName() != "noop",
+			Owners:    dbSvc,
+			UserDB:    dbSvc,
+			PhraseFor: sessionIndexSvc.ResolveShortID,
+			Logger:    log,
+		})
+		go askNotifyWorker.Run(ctx)
+		log.Info("ask-notification outbox delivery worker started (#2152)")
 	}
 
 	// Pod-identity session archive/delete (agentd #1627 MCP tools).

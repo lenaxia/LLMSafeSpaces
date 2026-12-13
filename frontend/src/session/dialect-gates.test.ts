@@ -32,9 +32,14 @@ function walk(dir: string): string[] {
 
 // Files whose old-dialect consumption is intentionally retained (user
 // stream / provider surface, retired by US-69.11).
+// #2152 note: lib/askNotifications.ts is the provider surface's
+// sibling — SessionActivityProvider routes the user stream's
+// agent.question/agent.permission events into it (the notification
+// outbox's browser leg); the same Epic-28 exception covers it.
 const PROVIDER_EXCEPTIONS = new Set([
   join(SRC, "providers", "SessionActivityProvider.tsx"),
   join(SRC, "hooks", "useUserEventStream.ts"),
+  join(SRC, "lib", "askNotifications.ts"),
 ]);
 
 function sourceFiles(): string[] {
