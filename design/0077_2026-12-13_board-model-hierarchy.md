@@ -151,9 +151,10 @@ workspace per list call, TTL-cached.
   session, `board_worker_comms.go:413` `newBoardRedispatcher`) and the pending_input resume
   (the same suspended worker's re-armed claim). Both arms apply the story's resolved model to
   the session BEFORE delivering the re-entry message: resolve → compare against the session's
-  CURRENT model (the harness-agnostic `agent.Adapter.GetSession` →
-  `session.Session.Model` — NOTE: abiclient's `GetSnapshot` does NOT carry a model;
-  `SessionSnapshot` holds status/busy facts only, `abi.pb.go:515`) →
+  CURRENT model (the harness-agnostic dedicated MODEL read — `agent.Adapter.SessionModelRef`;
+  see §2.3: opencode's 2.x ROW read deliberately leaves `Session.Model` nil, so the row read
+  is NOT this seam's source — a generation-conditional field would deaden the no-op test
+  exactly where the fleet is heading) →
   differing ⇒ `SwitchModelAction` over the API→agentd `Act` seam
   (`abiv1.ActionRequest_SwitchModel`; the wire the REST route at `proxy_actions.go:33`
   forwards) → same ⇒ a tested NO-OP (no action call). A switch FAILURE fails the re-entry
@@ -272,13 +273,16 @@ Capture rule: `actor.SessionID != "" && actor.WorkspaceID != "" && reader != nil
 `creator_model_ref = qualified( reader(...) )` (a session whose model is a BARE flat id
 stores flat — the catalog may be unreachable at capture; qualification then happens at
 resolution, §3). Everything else ⇒ NULL. The reader's app concrete (§5.2 has its sibling):
-the harness-agnostic `agent.Adapter.GetSession` (the HarnessRouter's
-per-workspace dispatch — the SAME read the REST GetSession route uses, `proxy_handlers.go:694`)
-→ `*session.Session.Model` →
+the harness-agnostic dedicated MODEL read — a new `agent.Adapter.SessionModelRef(ctx, userID,
+workspaceID, sessionID) (*session.ModelRef, error)` arm (the HarnessRouter's per-workspace
+dispatch; the opencode arm is `Client.SessionModelRef`, `pkg/agent/opencode/loopback.go:765` —
+the read that resolves the model on BOTH generations via its own `isV2Server` dispatch; the
+2.x ROW read deliberately leaves `Session.Model` nil, `sessionFromInfoV2`'s anti-fabrication
+posture, which is exactly why the row read must not be this seam's source; the pi arm is the
+sessionfile fold its GetSession already carries, `pkg/agent/pi/adapter.go:140` — the #2227
+note) → `*session.ModelRef` →
 `board.ModelRef` (a field-copy of the `{ID, Provider}` pair — the same shape
-`modelRefFromABI` carries, `proxy_sessions_act.go:118`; pi folds Session.Model from the
-sessionfile's latest model_change, `pkg/agent/pi/adapter.go:140` — the #2227 note; opencode
-reads the harness session row; both adapters serve the model on GetSession/ListSessions).
+`modelRefFromABI` carries, `proxy_sessions_act.go:118`).
 
 `ProjectInput` gains NO creator field — the snapshot is never an input.
 
@@ -466,7 +470,7 @@ the reconciler's pending-input resolution resume — `pendingCoupling`, `reconci
 
 ```go
 // boardModelSwitcher — installed by app.go next to newBoardRedispatcher:
-// resolve story model → compare (agent.Adapter.GetSession → session.Session.Model) → differing:
+// resolve story model → compare (agent.Adapter.SessionModelRef — the dedicated model read) → differing:
 // Act(SwitchModel{model{provider,id}}) → then deliver. same: no Act call.
 // failure: error up (the caller falls back to the fresh-worker spawn arm).
 type boardModelSwitcher interface {
@@ -483,11 +487,14 @@ its local twin is `usageAuthTransport`; the canary's is `basicAuthTransport`,
 discipline); `baseURL, pw` resolved via the same `agentdEndpoint` the proxy routes use — NOTE:
 there is no `NewAbiClient(baseURL, pw)` symbol on this seam; that helper is the canary
 package's own (`canary/client.go:18`) —
-`agent.Adapter.GetSession` (the HarnessRouter dispatch — the model read; `SessionSnapshot`
-carries no model) for the comparison, `Act(&abiv1.ActionRequest{Action: &abiv1.ActionRequest_SwitchModel{…}})`
+`agent.Adapter.SessionModelRef` (the new dedicated model-read arm, §2.3 — the HarnessRouter
+dispatch; the row reads carry NO model on opencode 2.x by design and `SessionSnapshot` carries
+none at all) for the comparison, `Act(&abiv1.ActionRequest{Action: &abiv1.ActionRequest_SwitchModel{…}})`
 for the switch (the exact wire `proxy_actions.go` forwards; `providerID`-key shaping happens
 agentd-side in the actor — the API never shapes opencode's wire). The no-op path is pinned
-(`actReqs` stays empty on same-model, the canary fake's pattern).
+(`actReqs` stays empty on same-model, the canary fake's pattern). A nil comparison read (the
+session genuinely carries no model, or the read fails cold) treats a resolved story model as
+DIFFERING — the switch fires, the story's model wins; never a silent mismatch.
 
 ### 5.3 Reviewer + wrap-up sessions
 
@@ -660,7 +667,7 @@ commit to, build in, or branch from it):
 |---|---|---|---|
 | Storage (`tsk-spurious-zinc-triumphs`) | `/workspace/wt-2307-storage` | `feat/2307-storage` | `api/migrations/000066_board_model_refs.{up,down}.sql` + `helm/migrations/` mirror; `pkg/board/{rows.go,store.go,service.go (INSERT/UPDATE sites + CreateProject capture),config.go (key + user-tier refusal),model.go (NEW — ModelRef type, SessionModelReader seam only),model_storage_integration_test.go,config_integration_test.go (extend)}` |
 | Resolution (`tsk-spurious-snorkel-indicates`) | `/workspace/wt-2307-resolution` | `feat/2307-resolution` | `pkg/board/{model.go (chain + parse/qualify + ModelCatalogSource + TTL cache + validateModelRef + decorateModelStale),reads.go (decorate pass),model_resolve_unit_test.go,model_validation_unit_test.go,model_stale_unit_test.go,model_resolve_integration_test.go,reads_model_integration_test.go (shared-name, lane-coordinated)}; api/internal/app (the ModelCatalogSource concrete, `board_models_source.go` NEW) |
-| Application (`tsk-meek-elephant-notices`) | `/workspace/wt-2307-application` | `feat/2307-application` | `pkg/board/{rows.go (Claim fields — coordinated with storage lane's commit),engine.go (claimModelFor attach),model.go (claimModelFor)}; pkg/workflows/spec.go (AgentNodeData.Model); cmd/workspace-agentd/{workflow_execute.go (apply step),seam_client.go (BOTH SessionSetModel arms — opencode + pi, the #2176 one selection point; the pi arm calls pkg/agent/pi's cmdSetModel wire),workflow_agent_node_model_test.go,workflow_agent_node_model_pi_test.go}; api/internal/app/{board_spawner.go (spec key),board_worker_comms.go (switcher),board_worker_comms_model_test.go,board_spawner_model_test.go,app.go (wiring)}` |
+| Application (`tsk-meek-elephant-notices`) | `/workspace/wt-2307-application` | `feat/2307-application` | `pkg/board/{rows.go (Claim fields — coordinated with storage lane's commit),engine.go (claimModelFor attach),model.go (claimModelFor)}; pkg/workflows/spec.go (AgentNodeData.Model); pkg/agent/{adapter.go (the SessionModelRef interface arm, §2.3),harnessrouter.go (its dispatch),opencode/loopback.go (the arm — wraps the EXISTING Client.SessionModelRef:765),pi/adapter.go (the arm — the sessionfile fold)}; cmd/workspace-agentd/{workflow_execute.go (apply step),seam_client.go (BOTH SessionSetModel arms — opencode + pi, the #2176 one selection point; the pi arm calls pkg/agent/pi's cmdSetModel wire),workflow_agent_node_model_test.go,workflow_agent_node_model_pi_test.go}; api/internal/app/{board_spawner.go (spec key),board_worker_comms.go (switcher),board_worker_comms_model_test.go,board_spawner_model_test.go,app.go (wiring: the switcher install + the WithSessionModelReader concrete — the Adapter.SessionModelRef wrap, design §2.3)}` |
 | Surfaces (`tsk-claret-spangle-leaves`) | `/workspace/wt-2307-surfaces` | `feat/2307-surfaces` | `cmd/workspace-agentd/board_payload_schema.go`; `pkg/mcp/{client.go,board_tools.go}`; `api/internal/handlers/{board.go (DTOs),board_parity_test.go}`; `sdks/openapi.yaml`; `sdks/typescript/src/{types.ts,client.ts}` + `client.test.ts`; `docs/api/mcp.md` |
 | Acceptance (`tsk-feral-myriad-feels`) | `/workspace/wt-2307-acceptance` | `test/2307-acceptance` | `pkg/board/persona_config_model_guard_test.go` (NEW); the end-to-end integration pins (cross-package files COORDINATE.md-claimed per file); `CHANGELOG.md` ([Unreleased] #2307 block); docs disambiguation; `api/internal/handlers/board_automation_test.go` REST/null + smuggle pins |
 

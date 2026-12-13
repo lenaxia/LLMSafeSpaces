@@ -144,7 +144,29 @@ plus concrete charter patches for every implementation story on the epic.
   pi folds Session.Model from the sessionfile's latest model_change, the #2227 note;
   opencode reads the harness session row). The application charter re-patched with the same
   fix. The SWITCH still rides `Act(SwitchModel)` over the abiclient — only the model READ
-  moved.
+  moved. (Round 3 below supersedes the read's final form — the GetSession step was the
+  halfway point; the 2.x row-read finding moved it to a dedicated SessionModelRef arm.)
+
+### PR review round 3 (verdict CHANGES_REQUESTED → one finding, remediated)
+
+- Round 2's re-review (on head a4f3e9cbc; the d5d2ef678-head review run itself FAILED at
+  'Verify review submitted' — a review-infra flake, no review posted) verified ALL prior
+  fixes clean and raised ONE new, substantive docs-truth finding: §2.3's blanket claim
+  'both adapters serve the model on GetSession/ListSessions' is contradicted by the
+  opencode adapter's own 2.x arm — `sessionFromInfoV2` deliberately leaves `Session.Model`
+  nil on 2.x ROW reads (the anti-fabrication posture: a row read must not fabricate a
+  model), so on an opencode 2.x pod the creator-snapshot reader would silently store NULL
+  for a session that HAS a model (R1 dead) and §5.2's comparison would read nil ⇒ every
+  re-entry resolves 'differing' (the same-model no-op never fires).
+- Fixed by pinning the MODEL READ to a dedicated per-session surface — a new
+  `agent.Adapter.SessionModelRef(ctx, userID, workspaceID, sessionID)` arm: the opencode
+  arm IS `Client.SessionModelRef` (`pkg/agent/opencode/loopback.go:765` — the read that
+  resolves the model on BOTH generations via its own `isV2Server` dispatch, the exact
+  purpose-built source); the pi arm is the sessionfile fold. Row reads (opencode 2.x nil by
+  design) and `SessionSnapshot` (no model at all) are explicitly NOT this seam's source.
+  §1.4/§2.3/§5.2 all corrected; §5.2 also pins the nil-comparison rule (a nil read with a
+  resolved story model ⇒ the switch fires; the story's model wins, never a silent
+  mismatch). The application charter re-patched to match (r3).
 
 
 ---
