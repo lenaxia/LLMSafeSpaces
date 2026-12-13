@@ -558,6 +558,16 @@ func (p *piSupervisorProc) RefreshFiles() (filesRev string, filesReason string) 
 	return p.sup.coreOrInit().OnResync()
 }
 
+// QuarantineForeignFile is the control-socket agent_config_quarantine
+// body on a pi pod (the 2026-12-13 incident's cross-uid escalation):
+// THIS uid-1000 process renames the foreign file blocking one of the
+// sidecar writer's /pi-agent config paths into .agentd-quarantine/
+// and reports the destination — the writer side never gains
+// foreign-file rights; the two uids cooperate instead of deadlocking.
+func (p *piSupervisorProc) QuarantineForeignFile(path string) (string, error) {
+	return quarantineForeignFile(path)
+}
+
 // piEnvDefault reads env with a default; empty means the default.
 func piEnvDefault(name, def string) string {
 	if v := os.Getenv(name); v != "" {

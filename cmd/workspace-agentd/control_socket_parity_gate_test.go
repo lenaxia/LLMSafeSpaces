@@ -115,6 +115,12 @@ var gateSafeParams = map[string]map[string]any{
 	"script_exec":    {},
 	"fs_audit":       {"root": "parity-gate-nonexistent-root"},
 	"harness_status": {},
+	// agent_config_quarantine (2026-12-13): a nonexistent path is the
+	// safe drive — the supervisor answers with the typed lstat refusal
+	// (an ANSWER: the method ran; nothing is quarantined), the same
+	// safe-params discipline as fs_audit's nonexistent root. The
+	// cross-uid contract itself is pinned in the quarantine tests.
+	"agent_config_quarantine": {"path": "parity-gate-nonexistent-root/settings.json"},
 }
 
 // gateDispatchMethods extracts the control protocol's method set from

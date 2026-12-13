@@ -674,6 +674,34 @@ type SecretsDeliveryStatus struct {
 	DegradedReason string `json:"degradedReason,omitempty"`
 	FilesRev       string `json:"filesRev,omitempty"`
 	RelayRevision  string `json:"relayRevision,omitempty"`
+	// ConfigConflicts (2026-12-13 incident) mirrors agentd's typed
+	// agent-config per-file conflicts: a foreign-owned or hostile file
+	// at one of the harness's config paths (the shared sticky-bit
+	// agent dir) that the platform's writer could not replace — each
+	// entry naming the file, the harness read coordinate (the ORIGINAL
+	// path of the foreign file), the reason class, and where the
+	// uid-1000 quarantine escalation moved the user's file. Empty
+	// means no conflict (converged); the warning line rides the
+	// AgentHealthy condition message alongside.
+	ConfigConflicts []AgentConfigDeliveryConflict `json:"configConflicts,omitempty"`
+}
+
+// AgentConfigDeliveryConflict is one typed agent-config conflict
+// mirrored from agentd's healthz (agentd.AgentConfigConflict — the
+// controller-side wire twin).
+type AgentConfigDeliveryConflict struct {
+	// File is the managed config file name (e.g. "settings.json").
+	File string `json:"file"`
+	// Path is the absolute harness read coordinate the conflict was
+	// detected at — the ORIGINAL location of the foreign file.
+	Path string `json:"path"`
+	// Reason is the closed reason class: cross_uid_unreplaceable |
+	// write_failed.
+	Reason string `json:"reason"`
+	// QuarantinedTo names where the uid-1000 escalation moved the
+	// foreign file (the user's bytes are preserved there); empty while
+	// the conflict is unresolved.
+	QuarantinedTo string `json:"quarantinedTo,omitempty"`
 }
 
 // AgentSupervisorStatus (#1760) mirrors agentd's supervisor slice from

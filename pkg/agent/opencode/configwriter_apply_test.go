@@ -473,7 +473,19 @@ func TestApply_WriteFailure_ReturnsErrorNoRestart(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.False(t, restart, "failed Apply must not signal restart")
-	assert.Contains(t, err.Error(), "rebuild", "error must be wrapped with rebuild context")
+	// 2026-12-13 fail-soft doctrine: the refused write is the TYPED
+	// per-entry conflict (errors.Is ErrConfigEntryConflict — the
+	// batch caller's partial-failure branch), carrying the entry name
+	// and the cross-uid/unwritable class instead of a raw rename
+	// error. The message pin keeps the rebuild-context requirement as
+	// the typed surface: the error must name the entry and the class.
+	assert.ErrorIs(t, err, agent.ErrConfigEntryConflict,
+		"a refused write must ride out as the typed per-entry conflict")
+	assert.Contains(t, err.Error(), "agent-config.json", "error must name the conflicted entry")
+	assert.Contains(t, err.Error(), string(agent.ConfigConflictCrossUID), "error must carry the conflict class")
+	var conflictErr *agent.ConfigApplyError
+	assert.ErrorAs(t, err, &conflictErr)
+	assert.NotEmpty(t, w.ConfigApplyConflicts(), "the refused write must be surfaced, never silent")
 }
 
 // TestApply_ProviderEntries_ByteParityWithFormatter pins #2193's

@@ -1,0 +1,216 @@
+# Worklog 1390 — harness-agnostic agent-config apply: symlink delivery, per-file fail-soft, cross-uid quarantine escalation (tsk-leisure-railroad-sings)
+
+**Worker**: pi agent (task tsk-leisure-railroad-sings, claim e5f2dc7b-57cd-467f-ae8e-56e3ec893535)
+**Worktree**: /workspace/wt-agentcfg-apply — branch `fix/agent-config-cross-uid-apply` (from origin/main @ 0d575da0d)
+**Story**: tsk-leisure-railroad-sings — the 2026-12-13 orchestrator-incident: the secrets-batch apply on a pi workspace failed for ~1h in a retry loop (`pi config writer Apply: render: remove /pi-agent/settings.json: operation not permitted`, secrets.go:1270, resync_secrets.go:184/250).
+
+## Root cause (verified in code)
+
+`/pi-agent` is an emptyDir (Memory) mounted RW in BOTH containers: the sidecar
+(uid 2000, the `AgentConfigWriter`'s process) and the workspace container (uid 1000,
+the supervisor + the pi children + the user). Kubelet's tmpfs emptyDir mounts come up
+world-writable + sticky-bit: **POSIX sticky rules grant unlink/rename of an entry only
+to the file owner or the dir owner**. A uid-1000-owned `settings.json` (hand-written
+during model triage) was therefore un-replaceable by the uid-2000 sidecar writer —
+every `removeIfExists`/`os.Rename` over it failed EPERM.
+
+The writer's render was **batch-atomic**: `renderLocked` returned on the FIRST
+per-entry error, `Apply` rolled the sources back, and the batch pipeline 500'd
+(`agent-config apply: ...`). One poisoned file starved every other entry — the App
+credential key rotation (auth.json) could not materialize while the settings.json
+conflict persisted — and the level-triggered resync loop burned an hour with nothing
+but a raw EPERM string anywhere. Contrast the opencode leg: `/agentd-config` is
+sidecar-RW / workspace-RO ("integrity by mount", US-4b) — contention is structurally
+impossible there. The pi leg's flat shared dir was the asymmetry.
+
+## The fix — three layers, one harness-agnostic mechanism
+
+### Layer 1: symlink delivery (`pkg/agent/configdelivery` Store + farm arming)
+
+The platform never writes into a directory the harness user can write. The render
+target MOVES to a **sidecar-owned target dir** (`LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR`,
+wired by the controller on the pi sidecar to `/sandbox-runtime/agent-config/pi`,
+created 0750 — the uid-2000 writer owns it, the pod's shared gid 1000 traverses and
+reads, nobody else writes). The harness config paths (`/pi-agent/{models,auth,mcp,settings}.json`,
+`APPEND_SYSTEM.md`, the model-resolution marker) become **symlinks to the targets**,
+established ONCE at boot (`Ensure` — the sidecar is a native sidecar/init container and
+its boot phase runs before the muxes serve, so the #857 stamp-before-read ordering rides
+the startup probe) and re-checked per batch apply. **Apply itself writes ONLY the
+targets** — never unlinks, renames, or creates inside the user-writable harness dir —
+so cross-uid unlink contention is structurally impossible. `fileRemove` removes the
+target and leaves the link (readers see ENOENT — absence is the delete).
+
+Boot migration: a pre-existing REAL file at a link path (old flat-layout residue, or a
+hostile/hand-written file) is **quarantined + replaced, loudly** — construction order
+preserves the user's content contribution: `NewConfigWriter`'s `loadExisting` reads the
+real files BEFORE the ensure quarantines them, so a hand-written settings.json's
+non-platform keys survive into the first render.
+
+The opencode leg keeps its mount-integrity shape in production (no farm env set), but
+the SAME mechanism (`opencode.WithConfigStore`) exists and is exercised by the class
+pins — one discipline for any harness; the seam (`AgentConfigWriter.Apply`) is
+unchanged, only the render target moves.
+
+### Layer 2: per-file fail-soft with typed, surfaced conflicts
+
+Batch-level atomicity was the wrong granularity. `renderLocked` now applies EVERY
+writable entry; a refused/failed entry folds into a typed `agent.ConfigFileConflict`
+(closed reason set: `cross_uid_unreplaceable` | `write_failed`) on the store's ledger;
+`Apply` returns `*agent.ConfigApplyError` (`errors.Is` → `agent.ErrConfigEntryConflict`)
+with restartRequired still truthful for what landed, and the sources are NOT rolled
+back on that class (the level-triggered retry must re-render the same intent or the
+entry can never converge). The batch pipeline treats the typed error exactly like the
+materializer's `ErrPartialFailure`: the other entries' state holds, the response
+carries the structured `conflicts` array, the rev anchor stays unset (the retry
+converges the conflicted entry — with the escalation available, one retry is the
+usual convergence). Silence is pinned red:
+
+- **healthz**: a warning line per conflict (`agent-config conflict: settings.json at
+  /pi-agent/settings.json (cross_uid_unreplaceable) — foreign file quarantined to …`)
+  + the structured `configConflicts` field; the controller relays the warning lines
+  into the AgentHealthy condition message the user sees.
+- **CRD**: `Workspace.status.secretsDelivery.configConflicts[]` (file, path — the
+  ORIGINAL location of the foreign file —, reason, quarantinedTo), mirrored from the
+  healthz scrape alongside the existing SecretsDelivery fields; cleared on
+  unreachable-pod like every evidence-bearing field there.
+
+### Layer 3: cross-uid quarantine escalation
+
+On a typed cross-uid conflict the store NEVER self-serves a rename it is not
+POSIX-entitled to: it escalates via `agent.ForeignEntryQuarantiner` to the **uid-1000
+supervisor side** — the control socket's new `agent_config_quarantine` method (served
+by BOTH supervisor arms: `managedProcAdapter`/`piSupervisorProc` →
+`quarantineForeignFile`, a same-dir atomic rename into `.agentd-quarantine/`,
+ownership and mode preserved, nanosecond-stamped collision-safe name) in sidecar mode;
+the same function in-process in single-container mode (agentd IS the uid-1000 side
+there). The two uids cooperate instead of deadlocking: the writer never gains
+foreign-file rights, the supervisor does the rename, the conflict record surfaces the
+pair (original path + quarantine destination), and the entry retry lands the
+platform-owned file. At sidecar boot the supervisor is not up yet (the main container
+starts after the sidecar answers healthz) — the escalation fails, the conflict is
+recorded, and the batch pipeline's ensure-before-Apply retries it once the socket
+answers. The direct-rename-first attempt covers the writer's own residue (old-layout
+files written by the same uid) and any EPERM/EACCES refusal falls through to the
+escalation (the same-uid test process lands here too — that is what makes the
+contract unit-testable).
+
+## Files
+
+- `pkg/agent/agentconfig.go` — the seam's new surfaces: `ConfigFileConflict` +
+  reason consts, `ErrConfigEntryConflict`/`ConfigApplyError`, optional interfaces
+  `ConfigConflictReporter` + `ConfigDeliveryEnsurer`, the `ForeignEntryQuarantiner`
+  seam type. `Apply`'s contract is unchanged.
+- `pkg/agent/configdelivery/` (NEW) — the Store: farm ensure (link per managed name,
+  foreign-entry quarantine with escalation), target writes with the per-entry conflict
+  discipline (typed conflict → quarantine → one retry), flat mode (no target dir — the
+  single-container/mixed-fleet shape with layers 2+3 as defense in depth), the typed
+  conflict ledger (ensure-origin records persist until re-derived; apply-origin records
+  clear when the entry re-lands), the shared `AtomicWrite`.
+- `pkg/agent/pi/configwriter.go` — `WithConfigStore`; every path routes through the
+  store (write = target, read = harness path through the link); per-entry fail-soft in
+  `renderLocked` (conflicted receipts mark the manifest → the landed-where-read check
+  reports not-landed); `ConfigApplyConflicts`/`EnsureConfigDelivery`; no source
+  rollback on the typed-conflict class.
+- `pkg/agent/opencode/configwriter.go` — the same integration for its one entry
+  (`agent-config.json`); rollback kept for the single-entry shape; the local
+  `atomicRenameWrite` replaced by the shared `configdelivery.AtomicWrite`.
+- `cmd/workspace-agentd/agent_config_delivery.go` (NEW) — the env knob
+  (`LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR`), the escalator resolution (control-socket
+  client in sidecar mode; in-process otherwise), the armed constructors
+  (`newPiConfigWriter`/`newOpenCodeConfigWriter` — construct, ensure, log loudly),
+  `conflictSummary`.
+- `cmd/workspace-agentd/config_quarantine.go` (NEW) — the uid-1000 supervisor side's
+  `quarantineForeignFile`; wired on both supervisor arms (supervise_opencode.go,
+  pi_supervisor.go).
+- `cmd/workspace-agentd/control_socket.go`/`control_client.go` — the
+  `agent_config_quarantine` method (capability-typed like vitalsProvider — older
+  fakes/mixed-fleet binaries answer method_unknown) + `QuarantineAgentConfig` client.
+- `cmd/workspace-agentd/secrets.go` — the pipeline: ensure-before-Apply (re-tries
+  boot-time conflicts now that the supervisor is up), the typed-conflict branch
+  (continue: land, stage, restart; no anchor), `applySecretsOutcome.conflicts`.
+- `cmd/workspace-agentd/resync_secrets.go` — the response carries the typed conflicts
+  (loud 500 like the materialize-partial precedent, + the structured array).
+- `cmd/workspace-agentd/healthz.go`/`server.go` — the conflict snapshot
+  (`agentConfigConflictSnapshotFor` off the runtime writer, the
+  `agentd.AgentConfigConflict` wire type) + one warning line per conflict.
+- `pkg/agentd/types.go` — `AgentConfigConflict` + `HealthzResponse.ConfigConflicts`.
+- `pkg/apis/llmsafespaces/v1/workspace_types.go` + zz_generated.deepcopy.go + both CRD
+  yamls (helm + deploy/flux, identical) — `SecretsDeliveryStatus.ConfigConflicts[]` /
+  `AgentConfigDeliveryConflict`, schema + deepcopy, bound from birth (the repolint
+  crd-drift class).
+- `controller/internal/workspace/health.go` — the mirror (any evidence-bearing branch
+  + a conflicts-only branch, so a conflict surfaces even when spawn-env/relay evidence
+  is absent); unreachable-pod clears it with the rest of SecretsDelivery.
+- `controller/internal/workspace/agentd_sidecar.go` — the pi sidecar env arming
+  (`LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR=/sandbox-runtime/agent-config/pi`).
+
+## Test evidence
+
+Class-level pins, parametrized across BOTH harness writers
+(`pkg/agent/agentconfig_crossuid_pin_test.go`):
+
+1. `TestCrossUID_ApplyNeverTouchesUserWritableHarnessDir` — the harness dir chmod
+   0555 (the sticky-bit refusal stand-in; root-skipped per the repo convention) and
+   Apply still lands — born-red on the flat writers (their writes live in the harness
+   dir). Harness entries are exactly the farm links.
+2. `TestCrossUID_HostileFileAtLinkPath_QuarantinedAndPlatformFileLands` — the
+   escalation is CALLED with the original path, the user's bytes survive at the
+   quarantine destination, the typed record carries both ends, and the next pass lands
+   the link + the platform render — born-red pre-fix (no escalation, no quarantine, no
+   link).
+3. `TestCrossUID_ForeignFileNeverBlocksOtherEntries_LoudConflict` — the App-key
+   starvation shape: settings.json conflicted, auth.json/models.json land; the conflict
+   is surfaced on the reporter with the original path; convergence once the escalation
+   becomes available.
+
+Store unit pins (`pkg/agent/configdelivery/configdelivery_test.go`): farm creation
+(0750 + links + idempotence), own-residue direct quarantine, hijacked-symlink
+replacement, escalation-denied-then-converges, farm target writes under a conflicted
+link, flat-mode quarantine-then-retry, flat-mode typed conflict without escalation,
+fileRemove removes the target not the link.
+
+Pipeline/surface pins (`cmd/workspace-agentd/agentconfig_crossuid_batch_test.go`):
+`TestCrossUIBatch_AppKeyStarvation` [pi, opencode] — a conflicted entry is a loud
+partial 500 with the structured conflicts array while the env-secret entry delivers
+and (pi) the App key lands in auth.json; `TestCrossUIBatch_HealthzWarningAndField`
+[pi, opencode] — the warning line + the configConflicts field off the real handler
+route; the control-socket quarantine round-trip (both procs, the mixed-fleet
+method_unknown) + the supervisor-side `quarantineForeignFile` (regular file, symlink
+as link, preserved bytes, collision-safe).
+
+Controller pins: `health_config_conflict_test.go` (the CRD mirror, the
+conflict-only branch, the no-conflict cleanliness, unreachable-pod clears) and
+`agent_config_target_env_test.go` (the pi sidecar env arms the farm; the opencode
+sidecar does not).
+
+Existing pins updated to the new doctrine (documented in-place): pi's
+`TestApply_FailedStagedMCPApply_RollbackKeepsLeaveAloneContract` (the staged Apply's
+other entries now LAND — the incident's demand; the leave-alone contract keeps its
+real guard), opencode's `TestApply_WriteFailure_ReturnsErrorNoRestart` (the refused
+write is the TYPED conflict, not a raw rename error). Empirical born-red evidence
+(the throwaway pre-fix probe, deleted after capture): on pre-fix code the refused
+settings.json fails the WHOLE render and auth.json NEVER LANDS — the starvation
+verbatim; the class pins are born-red at the interface level (the surfaces they
+demand did not exist).
+
+## Test results (this worktree, uid 1000 sandbox)
+
+- `go build ./...` green; `make fmt-check` green; `go vet` green on touched packages.
+- `pkg/agent/...`, `pkg/agentd/...`, `pkg/apis/...`, `controller/internal/workspace/`,
+  `cmd/workspace-agentd/`: all green EXCEPT the pre-existing sandbox classes, verified
+  identical on pristine main (git-stash runs): `TestPiRefreshEnv_*`,
+  `TestPiSupervisor_SetSpawnEnvStores`, `TestPiChildCmd_ParentWinsOnDeltaConflict`
+  (ambient-env pollution — the sandbox's real GH_TOKEN shadows the tests' env
+  assertions), `TestSupervisePiSubprocess_*` (subprocess signal handling in the
+  sandboxed TTY-less environment).
+- `api/internal/app/`: green in isolation on this branch; the board-timeline pins
+  (`TestPin_2100_...`, `TestPin_2118_...`, `TestIntegration_AskNotify_...`) flake
+  2-3/8 under repetition in this sandbox — **verified the same flake rate on pristine
+  main (2/8 base runs failed with identical messages: "no rows in result set" /
+  "board: task … not found")** — pre-existing DB-timing flakiness, untouched by this
+  diff (nothing in api/ was modified).
+
+## Hand-off
+
+PR (this branch) iterating with the AI reviewer; never self-merged — the orchestrator
+(session surging-lavender-feels) receives the adjudication packet.

@@ -70,7 +70,7 @@ func ensureBootPiConfig(agentDir, adminPromptPath, password string) *pi.ConfigWr
 		opts = append(opts, pi.WithPlatformMCPEntry(entry))
 	}
 	opts = append(opts, pi.WithAdminPromptPath(adminPromptPath))
-	w := pi.NewConfigWriter(agentDir, opts...)
+	w := newPiConfigWriter(agentDir, opts...)
 	if _, err := w.Apply(agent.AgentConfigInput{}); err != nil {
 		if log != nil {
 			log.Warn("boot pi-config normalize failed; config may lack platform blocks until the next write",

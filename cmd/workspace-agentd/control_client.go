@@ -319,6 +319,28 @@ func (c *controlClient) RefreshFiles(ctx context.Context) (*RefreshFilesResult, 
 	return out, nil
 }
 
+// QuarantineAgentConfig invokes the agent_config_quarantine method —
+// the 2026-12-13 incident's cross-uid escalation: the uid-1000
+// supervisor side moves the foreign-owned file blocking one of the
+// AgentConfigWriter's config paths into the harness dir's
+// .agentd-quarantine/ subtree, answering with the destination (the
+// conflict record surfaces both the original path and where the
+// user's file now lives). The method_unknown error class is the
+// mixed-fleet semantics of a pre-capability supervisor binary: the
+// caller records the typed conflict, surfaces it, and retries the
+// next pass — never silently swallows it.
+func (c *controlClient) QuarantineAgentConfig(ctx context.Context, path string) (string, error) {
+	res, err := c.call(ctx, "agent_config_quarantine", map[string]any{"path": path})
+	if err != nil {
+		return "", err
+	}
+	dest, _ := res["quarantinedTo"].(string)
+	if dest == "" {
+		return "", fmt.Errorf("agent_config_quarantine: supervisor answered without a quarantine destination")
+	}
+	return dest, nil
+}
+
 // UploadApply invokes the design-0060 upload_apply method: the
 // supervisor streams the staged object onto the PVC. A closed-enum
 // supervisor error returns *uploadApplyError; transport errors wrap

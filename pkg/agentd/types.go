@@ -266,6 +266,19 @@ type HealthzResponse struct {
 	// only (the store's last poll — US-22.1's no-I/O contract holds).
 	// Observability only: never affects Healthy.
 	PiChildren *PiChildFleet `json:"piChildren,omitempty"`
+	// ConfigConflicts (2026-12-13 incident) is the agent-config
+	// per-file conflict set off the runtime AgentConfigWriter (the
+	// typed ConfigConflictReporter surface): a foreign-owned or
+	// hostile file at one of the harness's config paths — recorded
+	// with the original path, the reason class, and the quarantine
+	// destination when the uid-1000 escalation moved the foreign
+	// file. Nil when the writer reports no conflicts (no farm armed,
+	// or every entry landed). Every conflict ALSO renders a Warnings
+	// line; the controller mirrors the set into the Workspace's
+	// SecretsDelivery surface. Observability only: never affects
+	// Healthy (the remedy is the escalation + the level-triggered
+	// retry, never a liveness kill).
+	ConfigConflicts []AgentConfigConflict `json:"configConflicts,omitempty"`
 }
 
 // LegacyScrubHealth is the US-72.6 scrub slice of HealthzResponse: the
@@ -503,6 +516,23 @@ type ContextUsage struct {
 type PiChildFleet struct {
 	Live int `json:"live"`
 	Cap  int `json:"cap"`
+}
+
+// AgentConfigConflict is the healthz mirror of one typed agent-config
+// per-file conflict (agent.ConfigFileConflict — the 2026-12-13
+// orchestrator-incident surface): a foreign-owned or hostile file at
+// one of the harness's config paths, the reason class
+// (cross_uid_unreplaceable | write_failed), and the quarantine
+// destination when the uid-1000 escalation moved the foreign file
+// (the record then names where the user's file lives; Path names the
+// original). The controller mirrors the set into the Workspace
+// CRD's secretsDelivery.configConflicts.
+type AgentConfigConflict struct {
+	File          string `json:"file"`
+	Path          string `json:"path"`
+	Reason        string `json:"reason"`
+	QuarantinedTo string `json:"quarantinedTo,omitempty"`
+	Detail        string `json:"detail,omitempty"`
 }
 
 // StatuszResponse is the response for GET /v1/statusz.
