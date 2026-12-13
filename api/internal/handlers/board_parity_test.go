@@ -147,7 +147,7 @@ var boardParityMatrix = []parityRow{
 		agentTools: []string{"board_project_resume"}},
 	{action: "board_read", restMethods: []string{"ListProjects", "GetProject", "ListProjectTasks", "ListProjectEpics", "BoardSearch", "BoardHealth", "GetEpic", "GetTask"}, rest: liveCell,
 		externalMCP: liveCell, extTools: []string{"board_list_projects", "board_get", "board_read", "board_health"}, agent: liveCell,
-		agentTools: []string{"board_read", "board_list", "board_health"}}, // agent item form (GetTaskInWorkspace) + #1837 P2a: board_list (per-project stage/claim projection + ready set) and board_health (workspace health) on the agent manager surface; search remains a manager-surface read (REST/external)
+		agentTools: []string{"board_read", "board_list", "board_health", "board_list_projects"}}, // agent item form (GetTaskInWorkspace) + #1837 P2a: board_list (per-project stage/claim projection + ready set) and board_health (workspace health) on the agent manager surface; #2309 (design 0078 §2): board_list_projects joins the agent manager reads — the scope-listing flag (default workspace arm, opt-in user arm with the orphan provenance); search remains a manager-surface read (REST/external)
 	{action: "record_verdict", restMethods: []string{"RecordTaskVerdict"}, rest: liveCell,
 		externalMCP: liveCell, extTools: []string{"board_record_verdict"},
 		agent: liveCell, agentTools: []string{"board_record_verdict"}}, // #1832 item 5: reviewers are manager surfaces — the verdict core is forge-agnostic, adapters map INTO it. #1947: the SPAWNED reviewer persona (the stage-persona claim-then-spawn) is a worker session — its verdict rides the agent seam, claim-token-guarded (the in_review row's live token)
@@ -536,6 +536,7 @@ func TestBoardParity_AgentColumn(t *testing.T) {
 		"DELETE /internal/v1/automation/board/tasks/:id/dependencies/:dependsOnId",
 		"GET /internal/v1/automation/board/config",
 		"GET /internal/v1/automation/board/health",
+		"GET /internal/v1/automation/board/projects",
 		"GET /internal/v1/automation/board/projects/:id/tasks",
 		"GET /internal/v1/automation/board/subscriptions",
 		"GET /internal/v1/automation/board/tasks/:id",

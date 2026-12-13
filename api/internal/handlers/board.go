@@ -36,6 +36,12 @@ import (
 // for handler testability.
 type boardManager interface {
 	ListProjects(ctx context.Context, userID string) ([]board.Project, error)
+	// ListProjectsForScope is the #2309 listing flag (design 0078 §2):
+	// the closed scope enum — "workspace" (the agent seam's default
+	// arm) or "user" (all the actor's unarchived projects across every
+	// workspace, including orphans). The actor is the SA-resolved owner;
+	// the engine refuses any other scope value.
+	ListProjectsForScope(ctx context.Context, actor board.Actor, scope string) ([]board.Project, error)
 	GetProject(ctx context.Context, projectID, shortIDOrID string) (*board.Project, error)
 	CreateProject(ctx context.Context, actor board.Actor, in board.ProjectInput, requestID string) (*board.Project, error)
 	UpdateProject(ctx context.Context, actor board.Actor, projectID, shortIDOrID string, in board.ProjectInput, requestID string) (*board.Project, error)

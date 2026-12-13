@@ -145,14 +145,33 @@ func scanTask(row pgx.Row) (*Task, error) {
 	return &t, nil
 }
 
-const projectColumns = `id, short_id, user_id, name, target_workspace_id::text, worker_slots,
-	slot_cooldown_until, tags, status, paused, created_at, updated_at`
+// projectColumns is the project read projection. The last two columns
+// are the #2309 provenance derivation (design 0078 §2), computed AT THE
+// READ EDGE — never stored, never denormalized: every query carrying
+// this projection also carries projectFrom (the workspaces LEFT JOIN),
+// so target_workspace_name renders coalesce(w.name,”) and
+// target_workspace_orphaned is w.id IS NULL OR w.deleted_at IS NOT NULL.
+// The workspace row survives soft-delete (workspaces.deleted_at), so an
+// orphaned board still renders its name; empty only if the row were
+// hard-missing, which the FK and CreateProject's existence check make
+// impossible.
+const projectColumns = `p.id, p.short_id, p.user_id, p.name, p.target_workspace_id::text, p.worker_slots,
+	p.slot_cooldown_until, p.tags, p.status, p.paused,
+	coalesce(w.name, '') AS target_workspace_name,
+	(w.id IS NULL OR w.deleted_at IS NOT NULL) AS target_workspace_orphaned,
+	p.created_at, p.updated_at`
+
+// projectFrom is the FROM clause every projectColumns query carries —
+// the LEFT JOIN half of the read-edge provenance derivation.
+const projectFrom = `FROM projects p LEFT JOIN workspaces w ON w.id = p.target_workspace_id`
 
 func scanProject(row pgx.Row) (*Project, error) {
 	var p Project
 	var ws *string
 	err := row.Scan(&p.ID, &p.ShortID, &p.UserID, &p.Name, &ws, &p.WorkerSlots,
-		&p.SlotCooldownUntil, &p.Tags, &p.Status, &p.Paused, &p.CreatedAt, &p.UpdatedAt)
+		&p.SlotCooldownUntil, &p.Tags, &p.Status, &p.Paused,
+		&p.TargetWorkspaceName, &p.TargetWorkspaceOrphaned,
+		&p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -194,15 +213,15 @@ func (st *Store) resolveProject(ctx context.Context, q Queryer, userID, idOrShor
 	var row pgx.Row
 	if isUUID(idOrShort) {
 		if userID != "" {
-			row = q.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects WHERE id=$1 AND user_id=$2`, idOrShort, userID)
+			row = q.QueryRow(ctx, `SELECT `+projectColumns+` `+projectFrom+` WHERE p.id=$1 AND p.user_id=$2`, idOrShort, userID)
 		} else {
-			row = q.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects WHERE id=$1`, idOrShort)
+			row = q.QueryRow(ctx, `SELECT `+projectColumns+` `+projectFrom+` WHERE p.id=$1`, idOrShort)
 		}
 	} else {
 		if userID != "" {
-			row = q.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects WHERE lower(short_id)=lower($1) AND user_id=$2`, idOrShort, userID)
+			row = q.QueryRow(ctx, `SELECT `+projectColumns+` `+projectFrom+` WHERE lower(p.short_id)=lower($1) AND p.user_id=$2`, idOrShort, userID)
 		} else {
-			row = q.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects WHERE lower(short_id)=lower($1)`, idOrShort)
+			row = q.QueryRow(ctx, `SELECT `+projectColumns+` `+projectFrom+` WHERE lower(p.short_id)=lower($1)`, idOrShort)
 		}
 	}
 	p, err := scanProject(row)

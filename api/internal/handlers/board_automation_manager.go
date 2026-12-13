@@ -748,6 +748,41 @@ func (h *PodAutomationHandler) BoardManagerListTasks(c *gin.Context) {
 	})
 }
 
+// BoardManagerListProjects is board_list_projects (design 0078 §2): the
+// agent seam's project listing with the closed scope enum. Default
+// (scope=workspace) lists THIS workspace's unarchived projects; scope=user
+// lists ALL the SA-resolved owner's unarchived projects across every
+// workspace, including ORPHANED ones (target workspace deleted) — each row
+// carries the read-edge provenance columns (target_workspace_name +
+// target_workspace_orphaned). The actor is the SA-resolved owner via
+// resolveManager — never a client-supplied user id (the listing never
+// leaks another user's projects: user_id-filtered at the query). The
+// scope query param is validated like BoardManagerListTasks' stage/failed
+// params; the engine refuses again at its own edge.
+func (h *PodAutomationHandler) BoardManagerListProjects(c *gin.Context) {
+	_, ws, owner, session, ok := h.resolveManager(c)
+	if !ok {
+		return
+	}
+	scope := c.Query("scope")
+	if scope == "" {
+		scope = "workspace" // the default arm
+	}
+	if scope != "workspace" && scope != "user" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be workspace or user", "code": board.GuardInput})
+		return
+	}
+	projects, err := h.boardMgr.ListProjectsForScope(c.Request.Context(), h.managerActor(owner, ws, session), scope)
+	if err != nil {
+		renderBoardError(c, err)
+		return
+	}
+	if projects == nil {
+		projects = []board.Project{}
+	}
+	c.JSON(http.StatusOK, gin.H{"projects": projects, "count": len(projects), "scope": scope})
+}
+
 // BoardManagerHealth is board_health: the workspace's board health
 // snapshot (active leases with expiry, cooldowns, pending origins,
 // reclaims, per-project slots). Workspace-scoped; open to any

@@ -123,6 +123,7 @@ var boardStampSetTools = map[string]bool{
 	"board_record_verdict":  true,
 	"board_import_plan":     true,
 	"board_list":            true,
+	"board_list_projects":   true, // #2309 (design 0078 §2): the scope-listing flag joins the manager reads' stamp set
 	"board_health":          true,
 	"board_validate_file":   true,
 	// Claim-wait lifecycle: board_wait joined the plugin's stamp set

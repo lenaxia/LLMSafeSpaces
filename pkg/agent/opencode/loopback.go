@@ -1289,6 +1289,25 @@ func (c *Client) BoardManagerListTasks(ctx context.Context, saToken, workspaceID
 		"/internal/v1/automation/board/projects/"+projectID+"/tasks?"+q.Encode(), saToken, nil)
 }
 
+// BoardManagerListProjects is board_list_projects (#2309, design 0078
+// §2): the agent seam's project listing — the closed scope enum rides
+// the query (the caller's resolved arm; the dispatch stamps "workspace"
+// for the default arm when the tool arg is absent). Identity rides the
+// query (a body-less GET) as audit attribution — the
+// BoardManagerListTasks wire shape.
+func (c *Client) BoardManagerListProjects(ctx context.Context, saToken, workspaceID, sessionID, scope string) (*AutomationResponse, error) {
+	q := url.Values{}
+	q.Set("workspaceID", workspaceID)
+	if sessionID != "" {
+		q.Set("sessionId", sessionID)
+	}
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	return c.automationCall(ctx, http.MethodGet,
+		"/internal/v1/automation/board/projects?"+q.Encode(), saToken, nil)
+}
+
 // BoardManagerHealth is board_health (#1837 P2a): the workspace's
 // board health snapshot, manager-gated.
 func (c *Client) BoardManagerHealth(ctx context.Context, saToken, workspaceID, sessionID string) (*AutomationResponse, error) {

@@ -39,9 +39,21 @@ type Project struct {
 	// target workspace pod is under resource pressure (#1747 round 3:
 	// "backpressure: disk 92%" — the engine stops claiming into the
 	// workspace; the row says why).
-	Backpressure string    `json:"backpressure,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Backpressure string `json:"backpressure,omitempty"`
+	// TargetWorkspaceName / TargetWorkspaceOrphaned are the #2309
+	// provenance columns (design 0078 §2), DERIVED AT THE READ EDGE —
+	// never stored: every projectColumns read LEFT JOINs workspaces on
+	// the target id, so the name renders `coalesce(w.name,'')` and the
+	// orphan marker is `w.id IS NULL OR w.deleted_at IS NOT NULL`. The
+	// workspace row survives soft-delete (workspaces.deleted_at), so an
+	// orphaned board still renders its name — empty only if the row were
+	// hard-missing, which the FK and CreateProject's existence check make
+	// impossible. Additive + omitempty: every Project-serializing surface
+	// inherits them, unset rows render byte-identically.
+	TargetWorkspaceName     string    `json:"target_workspace_name,omitempty"`
+	TargetWorkspaceOrphaned bool      `json:"target_workspace_orphaned,omitempty"`
+	CreatedAt               time.Time `json:"created_at"`
+	UpdatedAt               time.Time `json:"updated_at"`
 }
 
 // Epic is the DB row shape for epics, including the DRR fairness state

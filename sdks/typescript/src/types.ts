@@ -555,6 +555,12 @@ export interface BoardProject {
   user_id: string;
   name: string;
   target_workspace_id?: string;
+  /** #2309 (design 0078 §2): read-edge provenance — the target
+   * workspace's name (renders even for orphans: the workspace row
+   * survives soft-delete). */
+  target_workspace_name?: string;
+  /** True when the target workspace row is deleted (orphaned board). */
+  target_workspace_orphaned?: boolean;
   worker_slots: number;
   slot_cooldown_until?: string | null;
   tags: string[];

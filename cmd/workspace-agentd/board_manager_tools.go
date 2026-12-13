@@ -536,6 +536,17 @@ func boardManagerWireCall(ctx context.Context, client *opencode.Client, name, sa
 	case "board_list":
 		return client.BoardManagerListTasks(ctx, saToken, workspaceID, sessionID,
 			boardRefArg(args, "projectId"), boardRefArg(args, "stage"), boardRefArg(args, "failed"))
+	case "board_list_projects":
+		// #2309 (design 0078 §2): the scope-listing flag — the scope arm
+		// rides the query explicitly (the default arm stamps
+		// scope=workspace when the arg is absent — the wire never carries
+		// an implicit arm; the platform validates the enum at its edge
+		// too).
+		scope, _ := args["scope"].(string)
+		if scope == "" {
+			scope = "workspace"
+		}
+		return client.BoardManagerListProjects(ctx, saToken, workspaceID, sessionID, scope)
 	case "board_health":
 		return client.BoardManagerHealth(ctx, saToken, workspaceID, sessionID)
 	case "board_get_config":

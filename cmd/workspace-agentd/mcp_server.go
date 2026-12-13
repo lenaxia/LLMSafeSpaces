@@ -169,6 +169,17 @@ func boardManagerTools() []mcpTool {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
+			// #2309 (design 0078 §2): the project listing with the closed
+			// scope enum — the agent seam's twin of the external MCP
+			// board_list_projects, converging the vocabularies.
+			Name:        "board_list_projects",
+			Annotations: annot(true, false, false),
+			Description: "List board projects — the orchestrator's project overview. Default (scope=workspace) lists THIS workspace's unarchived projects; scope=user lists ALL the caller's unarchived projects across every workspace, including ORPHANED ones (target workspace deleted) — each row carries target_workspace_name + target_workspace_orphaned provenance. The listing never leaks another user's projects (user_id-filtered at the query).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"scope": map[string]any{"type": "string", "enum": []string{"workspace", "user"}, "description": "default workspace"},
+			}},
+		},
+		{
 			Name:        "board_get_config",
 			Annotations: annot(true, false, false),
 			Description: "Read the Sprint Board's configuration — the effective merged view with SOURCE annotations (per key: code_default | user_default | project_override) and per-stage persona provenance (project_override | user_default | default_reviewer | none_explicit | none, the persona included). Personas are ROLE REFERENCES ONLY (owner ruling 2026-10-29): each stagePersonas entry renders as {stage: role-ref} — the bare id/slug of the referenced platform agent role (the spawned worker's model/tools/system-prompt come from it; the platform seeds a built-in reviewer role carrying the default reviewer's verdict-channel charter as its system prompt, PLUS built-in stage-persona pairs selectable without authoring custom roles: implementer-coding/reviewer-coding, implementer-data-analysis/reviewer-data-analysis, implementer-writing/reviewer-writing — the \"implementer:\" names mean in_progress, the \"reviewer:\" names mean in_review, intent only, never enforced). The wrapUpReviewer key (epic wrap-up review) is the wrap-up reviewer's role reference on both tiers — a bare role id/slug validated at set time like stagePersonas, defaulting to the seeded wrapup-reviewer platform role (the holistic aggregate-diff judgment charter as its system prompt); NO per-epic reviewer override exists (the epic's own wrapUpReview flag is the only per-epic control). No projectId → the user tier (board-wide defaults: reviewColumn, autoAssignReviewer, defaultWorkerSlots, stagePersonas, wrapUpReviewer); a projectId → that project's view (its raw override map plus the merged row). The same truth the board UI's config panels render. READ: open to any in-workspace session (the #1747 §5 manager-grant repeal); no claim token, no gate.",
@@ -1445,7 +1456,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		"trigger_rotate_webhook_secret",
 		"workflow_list", "workflow_create", "workflow_update", "workflow_delete", "workflow_run", "workflow_runs",
 		"board_read", "board_heartbeat", "board_report_throttle", "board_move_stage", "board_wait",
-		"board_list", "board_health",
+		"board_list", "board_health", "board_list_projects",
 		"board_get_config", "board_set_config",
 		"board_create_project", "board_update_project",
 		"board_project_archive", "board_project_unarchive", "board_project_pause", "board_project_resume",
