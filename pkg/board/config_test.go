@@ -426,11 +426,32 @@ func TestBoardConfigOverrideRowsModelRoundTrip(t *testing.T) {
 // and needs the project ROW, which this pure view does not carry).
 func TestBuildBoardConfigViewModelSource(t *testing.T) {
 	p := &BoardConfigOverride{Model: strPtr("thekaocloud/glm-5.3-flash")}
-	view := buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, p)
+	view := buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, p, "")
 	assert.Equal(t, ConfigSourceProjectOverride, view.Sources[ConfigKeyModel])
 
-	view = buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, &BoardConfigOverride{})
-	assert.Equal(t, ConfigSourceCodeDefault, view.Sources[ConfigKeyModel])
+	// §7.3: unset at the override with NO creator snapshot ⇒ the key is
+	// ABSENT from the sources map (honest absence — no level feeds the
+	// project default; never a fabricated generic floor).
+	view = buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, &BoardConfigOverride{}, "")
+	_, listed := view.Sources[ConfigKeyModel]
+	assert.False(t, listed, "no override + no snapshot ⇒ the model key is not listed")
+	assert.Nil(t, view.Effective.Model)
+
+	// §7.3: unset override + a captured snapshot ⇒ creator_snapshot
+	// renders (the truthful answer to "where does the project default
+	// come from") and the effective row carries the snapshot.
+	view = buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, &BoardConfigOverride{}, "thekaocloud/glm-5.3-flash")
+	assert.Equal(t, ConfigSourceCreatorSnapshot, view.Sources[ConfigKeyModel])
+	require.NotNil(t, view.Effective.Model)
+	assert.Equal(t, "thekaocloud/glm-5.3-flash", *view.Effective.Model,
+		"the effective row's model is the resolved PROJECT default (override or snapshot)")
+
+	// The user tier NEVER lists the key (it refuses the key — the
+	// defaultWorkerSlots asymmetry), snapshot or not.
+	view = buildBoardConfigView("user", "", nil, nil, "thekaocloud/glm-5.3-flash")
+	_, listed = view.Sources[ConfigKeyModel]
+	assert.False(t, listed, "the user tier never lists the model key")
+	assert.Nil(t, view.Effective.Model)
 }
 
 // TestSetUserBoardConfigRefusesModel pins the defaultWorkerSlots mirror

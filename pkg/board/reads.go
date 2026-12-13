@@ -30,7 +30,7 @@ func (s *Service) GetTask(ctx context.Context, taskID, shortIDOrID string) (*Tas
 	if err != nil {
 		return nil, err
 	}
-	s.decorateTask(ctx, t, nil)
+	s.decorateTask(ctx, t, nil, nil)
 	s.translateTaskReads(ctx, t)
 	// RC-C S2: badge honesty rides the same read edge — busy is
 	// re-derived per read under the lease TTL (busy.go).
@@ -70,10 +70,15 @@ func (s *Service) ListTasks(ctx context.Context, projectID string, stage, failed
 	defer rows.Close()
 	// r2 N+1 fix: the project (and its cap census context) resolves ONCE
 	// per list call — every row shares the same waiting_on/backpressure
-	// decoration inputs.
+	// decoration inputs. The #2307 model render rides the same
+	// discipline: one shared modelBatch carries the project decode and
+	// the per-DISTINCT-epic reads for the whole list (§3's load
+	// discipline — one catalog consult per workspace per call via the
+	// TTL cache).
 	var proj *Project
 	var out []Task
 	var scanned []*Task
+	var modelBatchShared *modelBatch
 	for rows.Next() {
 		t, err := scanTask(rowScan{rows})
 		if err != nil {
@@ -101,8 +106,9 @@ func (s *Service) ListTasks(ctx context.Context, projectID string, stage, failed
 					"projectID", t.ProjectID, "error", perr.Error())
 			}
 			proj = p
+			modelBatchShared = s.modelBatchFor(p)
 		}
-		s.decorateTask(ctx, t, proj)
+		s.decorateTask(ctx, t, proj, modelBatchShared)
 		out = append(out, *t)
 	}
 	return out, nil
@@ -514,6 +520,16 @@ func (s *Service) ListEpics(ctx context.Context, projectID string) ([]Epic, erro
 			ptrs[i] = &out[i]
 		}
 		s.decorateWrapUpTaskIDs(ctx, ptrs...)
+		// The #2307 epic model render (§7.1): one project read + one
+		// config decode per list, then the per-epic chain walk (the §3
+		// load discipline — the r2 N+1 fix's pattern).
+		if p, perr := s.store.resolveProject(ctx, s.q(), "", projectID); perr == nil {
+			b := s.modelBatchFor(p)
+			b.decodeProject(ctx, s)
+			for i := range out {
+				out[i].ResolvedModel = s.resolveEpicModelBatched(ctx, &out[i], b)
+			}
+		}
 	}
 	return out, nil
 }

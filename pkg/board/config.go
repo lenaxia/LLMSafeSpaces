@@ -295,6 +295,12 @@ const (
 	ConfigSourceCodeDefault     = "code_default"
 	ConfigSourceUserDefault     = "user_default"
 	ConfigSourceProjectOverride = "project_override"
+	// ConfigSourceCreatorSnapshot is the §7.3 source value rendered ONLY
+	// for the model key on the project tier: the key is unset, so the
+	// project's model default is the R1 creator snapshot (a ROW fact,
+	// not a config default — the truthful answer to "where does the
+	// project default come from").
+	ConfigSourceCreatorSnapshot = "creator_snapshot"
 )
 
 // BoardPersonaView is one persona-eligible stage's rendered provenance
@@ -928,7 +934,16 @@ func (s *Service) decodeProjectOverrides(ctx context.Context, projectID string) 
 // RAW override maps (either may be nil): effective row, per-key
 // sources, per-stage persona provenance. Pure — the service seam only
 // loads the maps, so the annotation logic is pinnable without a DB.
-func buildBoardConfigView(scope, projectID string, u, p *BoardConfigOverride) BoardConfigView {
+// creatorModelRef is the project row's R1 snapshot (the project tier's
+// caller passes it; the user tier passes "") — the §7.3 model-key
+// rendering: sources["model"] ∈ project_override (key set) |
+// creator_snapshot (key unset, snapshot captured — the truthful answer
+// to "where does the project default come from"); NEITHER ⇒ the key is
+// absent from sources (honest absence — no level feeds it, the harness
+// default applies). The user tier NEVER lists the key (the user tier
+// refuses it — the defaultWorkerSlots asymmetry). The effective row's
+// model = the resolved PROJECT default (override or snapshot).
+func buildBoardConfigView(scope, projectID string, u, p *BoardConfigOverride, creatorModelRef string) BoardConfigView {
 	eff := MergeBoardConfig(MergeBoardConfig(DefaultBoardConfig(), u), p)
 	has := func(o *BoardConfigOverride, key string) bool {
 		if o == nil {
@@ -952,6 +967,21 @@ func buildBoardConfigView(scope, projectID string, u, p *BoardConfigOverride) Bo
 	}
 	sources := make(map[string]string, len(BoardConfigKeys()))
 	for _, key := range BoardConfigKeys() {
+		if key == ConfigKeyModel {
+			// The §7.3 special case — the model key has no code default
+			// and no user tier: its source is the project override or the
+			// creator snapshot, never the generic arms. Scope-guarded
+			// below (the user tier never lists it).
+			if scope == "project" {
+				switch {
+				case has(p, key):
+					sources[key] = ConfigSourceProjectOverride
+				case creatorModelRef != "":
+					sources[key] = ConfigSourceCreatorSnapshot
+				}
+			}
+			continue
+		}
 		switch {
 		case has(p, key):
 			sources[key] = ConfigSourceProjectOverride
@@ -960,6 +990,13 @@ func buildBoardConfigView(scope, projectID string, u, p *BoardConfigOverride) Bo
 		default:
 			sources[key] = ConfigSourceCodeDefault
 		}
+	}
+	// The effective row's model = the resolved PROJECT default
+	// (override or snapshot — one read answers "what model will this
+	// project's workers run on"). The user tier never carries one.
+	if scope == "project" && eff.Model == nil && creatorModelRef != "" {
+		snapshot := creatorModelRef
+		eff.Model = &snapshot
 	}
 	personas := make(map[string]BoardPersonaView, len(personaEligibleStages))
 	for stage := range personaEligibleStages {
@@ -1009,7 +1046,7 @@ func (s *Service) GetBoardConfigView(ctx context.Context, actor Actor, projectID
 		return nil, err
 	}
 	if pick(projectID, shortIDOrID) == "" {
-		view := buildBoardConfigView("user", "", u, nil)
+		view := buildBoardConfigView("user", "", u, nil, "")
 		return &view, nil
 	}
 	p, err := s.store.resolveProject(ctx, s.q(), actor.UserID, pick(projectID, shortIDOrID))
@@ -1027,7 +1064,7 @@ func (s *Service) GetBoardConfigView(ctx context.Context, actor Actor, projectID
 	if err != nil {
 		return nil, err
 	}
-	view := buildBoardConfigView("project", p.ID, u, ov)
+	view := buildBoardConfigView("project", p.ID, u, ov, p.CreatorModelRef)
 	return &view, nil
 }
 
@@ -1091,6 +1128,18 @@ func (s *Service) SetProjectBoardConfig(ctx context.Context, actor Actor, projec
 	}
 	if err := s.validatePersonaRoleRefs(ctx, p.UserID, in); err != nil {
 		return nil, err
+	}
+	// The §4 belt for the model key (design 0077 §4): the catalog-facing
+	// validation rides BEFORE the replace write — an unresolvable ref
+	// refuses the WHOLE config set (the other keys in the payload land
+	// nothing), a bare hit stores QUALIFIED, an unreadable catalog
+	// lands the value verbatim (optimistic persist).
+	if in != nil && in.Model != nil && *in.Model != "" {
+		qualified, verr := s.validateModelRef(ctx, p.TargetWorkspaceID, *in.Model)
+		if verr != nil {
+			return nil, verr
+		}
+		in.Model = &qualified
 	}
 	// defaultWorkerSlots is a USER-level key (it feeds CreateProject's
 	// fallback): a project's slots are fixed at create, so a per-project

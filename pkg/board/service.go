@@ -231,6 +231,18 @@ type Service struct {
 	// semantics byte-identical); the app wires the concrete adapter
 	// read beside the harness router.
 	sessionModelReader SessionModelReader
+	// modelCatalogSrc resolves a workspace's model catalog — the
+	// write-time validation belt's and the stale stamp's seam (design
+	// 0077 §4/§6). Nil = role-blind: model-bearing writes refuse (this
+	// deployment can never validate a ref) and the stale stamp stays
+	// unstamped (the honest unknown).
+	modelCatalogSrc ModelCatalogSource
+	// modelCatalog guards the 60s-TTL per-workspace catalog cache (the
+	// models handler's modelCacheTTL precedent): one consult per
+	// workspace per TTL window — a list's decoration costs at most one
+	// consult per workspace per call.
+	modelCatalogMu sync.Mutex
+	modelCatalog   map[string]cachedCatalog
 	// pressureMu guards the last resource-pressure sample per workspace
 	// (#1747 round 3): agentd pushes over the seam; the claim choke
 	// point skips pressured workspaces; reads surface the note.
@@ -951,11 +963,20 @@ func (s *Service) CreateEpic(ctx context.Context, actor Actor, projectID, shortI
 	}
 	// The epic's OWN model override (design 0077 §2.4): the stored text
 	// guard rides the same discipline as the config key. "" is the
-	// CLEAR value at the tri-state, never a stored text.
+	// CLEAR value at the tri-state, never a stored text. The §4 belt
+	// rides BEFORE any write: the catalog-facing validation (nil seam
+	// ⇒ refuse; readable miss ⇒ refuse with did-you-mean; bare hit ⇒
+	// store QUALIFIED; unreadable ⇒ optimistic verbatim). The whole
+	// write refuses — nothing partial lands.
 	if in.Model != nil && *in.Model != "" {
 		if err := validateModelRefText("model", *in.Model); err != nil {
 			return nil, err
 		}
+		qualified, verr := s.validateModelRef(ctx, p.TargetWorkspaceID, *in.Model)
+		if verr != nil {
+			return nil, verr
+		}
+		in.Model = &qualified
 	}
 	// #1948 r2: the project arm covers this seam too — a draft epic
 	// minted into an archived project sits outside the claimable set
@@ -1042,11 +1063,17 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	}
 	// The epic's OWN model override (design 0077 §2.4): the stored text
 	// guard, then the tri-state arm on the UPDATE (nil untouched, ""
-	// clears, a value sets).
+	// clears, a value sets). The §4 belt rides BEFORE any write (the
+	// whole update refuses — nothing partial lands).
 	if in.Model != nil && *in.Model != "" {
 		if err := validateModelRefText("model", *in.Model); err != nil {
 			return nil, err
 		}
+		qualified, verr := s.validateModelRef(ctx, p.TargetWorkspaceID, *in.Model)
+		if verr != nil {
+			return nil, verr
+		}
+		in.Model = &qualified
 	}
 	title := in.Title
 	if title == "" {
@@ -1287,11 +1314,19 @@ func (s *Service) CreateTask(ctx context.Context, actor Actor, epicID, shortIDOr
 	}
 	// The story's OWN model override (design 0077 §2.4): the stored
 	// text guard rides the same discipline as the config key. "" is the
-	// CLEAR value at the tri-state, never a stored text.
+	// CLEAR value at the tri-state, never a stored text. The §4 belt
+	// rides BEFORE any write: the catalog-facing validation (the whole
+	// create refuses — nothing partial lands; a bare hit stores
+	// QUALIFIED).
 	if in.Model != nil && *in.Model != "" {
 		if err := validateModelRefText("model", *in.Model); err != nil {
 			return nil, err
 		}
+		qualified, verr := s.validateModelRef(ctx, p.TargetWorkspaceID, *in.Model)
+		if verr != nil {
+			return nil, verr
+		}
+		in.Model = &qualified
 	}
 	// #1849 items 1+6: the atomic-create seed contract — a charter,
 	// criteria, and no placeholder-class tokens (UPDATE is exempt:
@@ -1420,13 +1455,18 @@ func (s *Service) UpdateTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	}
 	// The story's OWN model override (design 0077 §2.4): the stored
 	// text guard rides the same discipline as the config key (the
-	// ModelRefMax cap; qualified-or-flat admitted — catalog
-	// qualification is the resolution lane's belt). "" is the CLEAR
-	// value, never a stored text.
+	// ModelRefMax cap; qualified-or-flat admitted). "" is the CLEAR
+	// value, never a stored text. The §4 belt rides BEFORE any write
+	// (the whole update refuses — nothing partial lands).
 	if in.Model != nil && *in.Model != "" {
 		if err := validateModelRefText("model", *in.Model); err != nil {
 			return nil, err
 		}
+		qualified, verr := s.validateModelRef(ctx, p.TargetWorkspaceID, *in.Model)
+		if verr != nil {
+			return nil, verr
+		}
+		in.Model = &qualified
 	}
 	title, desc := t.Title, t.Description
 	if in.Title != "" {
@@ -1721,7 +1761,7 @@ func (s *Service) GetTaskInWorkspace(ctx context.Context, workspaceID, taskID, s
 	if err != nil {
 		return nil, err
 	}
-	s.decorateTask(ctx, t, nil)
+	s.decorateTask(ctx, t, nil, nil)
 	// #1922: the worker's board_read rides the same phrase translation
 	// as every other public read.
 	s.translateTaskReads(ctx, t)

@@ -105,6 +105,11 @@ type Epic struct {
 	// renders absent). The RESOLVED model + source ride the resolution
 	// lane's read-edge decoration, never this stored field.
 	Model string `json:"model,omitempty"`
+	// ResolvedModel is the DERIVED read-edge render (design 0077 §2.4,
+	// §7.1 — the resolution lane's): the epic's chain walk with source
+	// epic | project | creator (an epic's walk never consults a task
+	// level). Never stored, never denormalized (R2).
+	ResolvedModel *ResolvedModel `json:"resolvedModel,omitempty"`
 	// Backpressure (derived, informational — see Project.Backpressure).
 	Backpressure string `json:"backpressure,omitempty"`
 	// Derived progress (never stored, ruling R2): Done over ALL tasks
@@ -154,7 +159,21 @@ type Task struct {
 	// level, design 0077 §2.4 — the stored model_ref column; empty
 	// renders absent). The RESOLVED model + source ride the resolution
 	// lane's read-edge decoration, never this stored field.
-	Model              string                `json:"model,omitempty"`
+	Model string `json:"model,omitempty"`
+	// ResolvedModel is the DERIVED read-edge render (design 0077 §2.4,
+	// §7.1 — the resolution lane's): the effective chain walk
+	// {model, source}, present when ANY level carries a value, absent
+	// when the whole chain is empty (honest absence — the harness
+	// default applies). Never stored, never denormalized (R2) —
+	// re-derived at every read.
+	ResolvedModel *ResolvedModel `json:"resolvedModel,omitempty"`
+	// ModelStale is the DERIVED read-edge advisory (design 0077 §6):
+	// the resolved ref misses the workspace's readable, TTL-cached
+	// model catalog (provider removed / credential dropped). The
+	// honest-unknown arms never stamp (no resolved ref, unreadable
+	// catalog); never stored, never gates behavior — observability
+	// only (the archived_set_stale class).
+	ModelStale         bool                  `json:"model_stale,omitempty"`
 	AcceptanceCriteria []AcceptanceCriterion `json:"acceptance_criteria"`
 	IsBlocked          bool                  `json:"is_blocked"`
 	BlockedBy          []string              `json:"blocked_by,omitempty"` // derived: non-done dependency short IDs

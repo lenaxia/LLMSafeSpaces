@@ -113,7 +113,7 @@ func TestBoardConfigView_RendersBuiltinRoleRefsCleanly(t *testing.T) {
 		"in_progress": {RoleID: "implementer-coding"},
 		"in_review":   {RoleID: "reviewer-coding"},
 	}
-	view := buildBoardConfigView("user", "", &BoardConfigOverride{StagePersonas: &sp}, nil)
+	view := buildBoardConfigView("user", "", &BoardConfigOverride{StagePersonas: &sp}, nil, "")
 	assert.Equal(t, ConfigSourceUserDefault, view.Sources[ConfigKeyStagePersonas])
 	ip := view.Personas[StageInProgress]
 	require.NotNil(t, ip.Persona)
@@ -133,7 +133,7 @@ func TestBoardConfigView_RendersBuiltinRoleRefsCleanly(t *testing.T) {
 	pov := BoardConfigOverride{StagePersonas: &map[string]PersonaConfig{
 		"in_progress": {RoleID: "implementer-data-analysis"},
 	}}
-	view = buildBoardConfigView("project", "prj-1", &BoardConfigOverride{StagePersonas: &sp}, &pov)
+	view = buildBoardConfigView("project", "prj-1", &BoardConfigOverride{StagePersonas: &sp}, &pov, "")
 	assert.Equal(t, PersonaSourceProjectOverride, view.Personas[StageInProgress].Source)
 	assert.Equal(t, "implementer-data-analysis", view.Personas[StageInProgress].Persona.RoleID)
 	assert.Equal(t, PersonaSourceNoneExplicit, view.Personas[StageInReview].Source,
@@ -141,7 +141,7 @@ func TestBoardConfigView_RendersBuiltinRoleRefsCleanly(t *testing.T) {
 
 	// The FRESH tier: byte-identical default posture, the six changed
 	// nothing (the default reviewer composition is not one of them).
-	fresh := buildBoardConfigView("user", "", nil, nil)
+	fresh := buildBoardConfigView("user", "", nil, nil, "")
 	dr := fresh.Personas[StageInReview]
 	assert.Equal(t, PersonaSourceDefaultReviewer, dr.Source)
 	require.NotNil(t, dr.Persona)

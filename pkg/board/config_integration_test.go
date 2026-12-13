@@ -744,13 +744,14 @@ func (s *BoardSuite) TestProjectModelKeyRoundTrip() {
 	s.Require().NoError(err)
 	s.Equal(board.ReviewColumnManual, pc.Effective.ReviewColumn, "the sibling key re-lands")
 	s.Nil(pc.Effective.Model, "an absent key on a replace-write stops overriding")
-	s.Equal(board.ConfigSourceCodeDefault,
-		func() board.BoardConfigView {
-			v, err := s.svc.GetBoardConfigView(ctx, s.owner(), p.ID, "")
-			s.Require().NoError(err)
-			return *v
-		}().Sources[board.ConfigKeyModel],
-		"the reverted model key annotates its generic floor source")
+	// §7.3: with the key reverted and NO creator snapshot on the row,
+	// the truthful answer is ABSENCE — no level feeds the project's
+	// model default (the harness default applies), so the key is not
+	// listed at all (never a fabricated generic floor).
+	revertedView, err := s.svc.GetBoardConfigView(ctx, s.owner(), p.ID, "")
+	s.Require().NoError(err)
+	_, listed := revertedView.Sources[board.ConfigKeyModel]
+	s.False(listed, "the reverted model key (no snapshot) is ABSENT from the sources map — honest absence, never a generic floor")
 
 	// Malformed value refuses at the typed belt (whitespace-only).
 	_, err = s.svc.SetProjectBoardConfig(ctx, s.owner(), p.ID, "",

@@ -21,12 +21,20 @@ func strp(s string) *string { return &s }
 func boolp(b bool) *bool    { return &b }
 
 func TestBuildBoardConfigView_UserTier(t *testing.T) {
-	view := buildBoardConfigView("user", "", nil, nil)
+	view := buildBoardConfigView("user", "", nil, nil, "")
 	require.Equal(t, "user", view.Scope)
 	assert.Empty(t, view.ProjectID)
 	// Nothing stored anywhere: every key renders its code-default
-	// source, and the effective row IS the code defaults.
+	// source, and the effective row IS the code defaults. The model
+	// key is the §7.3 exception — the user tier NEVER lists it (it
+	// refuses the key; a user-tier model has no level in the chain to
+	// feed).
 	for _, key := range BoardConfigKeys() {
+		if key == ConfigKeyModel {
+			_, listed := view.Sources[key]
+			assert.False(t, listed, "the user tier never lists the model key")
+			continue
+		}
 		assert.Equal(t, ConfigSourceCodeDefault, view.Sources[key], key)
 	}
 	assert.Equal(t, DefaultBoardConfig(), view.Effective)
@@ -46,7 +54,7 @@ func TestBuildBoardConfigView_UserTierStoredMap(t *testing.T) {
 		AutoAssignReviewer: boolp(false),
 		StagePersonas:      &map[string]PersonaConfig{StageInReview: {RoleID: "auditor"}},
 	}
-	view := buildBoardConfigView("user", "", u, nil)
+	view := buildBoardConfigView("user", "", u, nil, "")
 	assert.Equal(t, ConfigSourceUserDefault, view.Sources[ConfigKeyReviewColumn])
 	assert.Equal(t, ConfigSourceUserDefault, view.Sources[ConfigKeyAutoAssignReviewer])
 	assert.Equal(t, ConfigSourceCodeDefault, view.Sources[ConfigKeyDefaultWorkerSlots], "never stored → code default")
@@ -73,7 +81,7 @@ func TestBuildBoardConfigView_ProjectTierPrecedence(t *testing.T) {
 			StageInProgress: {RoleID: "builder"},
 		},
 	}
-	view := buildBoardConfigView("project", "proj-1", u, p)
+	view := buildBoardConfigView("project", "proj-1", u, p, "")
 	require.Equal(t, "project", view.Scope)
 	assert.Equal(t, "proj-1", view.ProjectID)
 	// Per-key precedence: the project's reviewColumn wins, the user's
@@ -99,7 +107,7 @@ func TestBuildBoardConfigView_ProjectTierPrecedence(t *testing.T) {
 func TestBuildBoardConfigView_EmptyProjectOptOut(t *testing.T) {
 	u := &BoardConfigOverride{StagePersonas: &map[string]PersonaConfig{StageInReview: {RoleID: "auditor"}}}
 	p := &BoardConfigOverride{StagePersonas: &map[string]PersonaConfig{}}
-	view := buildBoardConfigView("project", "proj-1", u, p)
+	view := buildBoardConfigView("project", "proj-1", u, p, "")
 	assert.Equal(t, ConfigSourceProjectOverride, view.Sources[ConfigKeyStagePersonas], "{} is an EXPLICIT override")
 	// {} suppresses even the inherited persona: none_explicit, never a
 	// fallthrough to the user tier.
@@ -112,7 +120,7 @@ func TestBuildBoardConfigView_CompositionDeadUnderUserMap(t *testing.T) {
 	// exists without in_review: the composition arm is dead — the map
 	// owns the stages (the none_explicit semantics, one tier up).
 	u := &BoardConfigOverride{StagePersonas: &map[string]PersonaConfig{StageInProgress: {RoleID: "builder"}}}
-	view := buildBoardConfigView("project", "proj-1", u, nil)
+	view := buildBoardConfigView("project", "proj-1", u, nil, "")
 	assert.Equal(t, PersonaSourceNoneExplicit, view.Personas[StageInReview].Source)
 	assert.Nil(t, view.Personas[StageInReview].Persona)
 }

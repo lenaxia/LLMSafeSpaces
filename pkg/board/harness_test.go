@@ -329,6 +329,17 @@ func (s *BoardSuite) SetupTest() {
 		// persona role references through the two-role fixture
 		// vocabulary (the seeded reviewer + one org role).
 		board.WithRoleDirectory(personaRoleDirectory()),
+		// The #2307 write belt (design 0077 §4): the suite's default
+		// service rides the OPTIMISTIC arm — a deliberately-unreadable
+		// catalog source lands model-bearing writes VERBATIM (the
+		// PUT /model precedent: never a 400 against a catalog we could
+		// not read), so the storage-lane round-trip pins keep their
+		// byte-identical stored values. Pins that need a READABLE
+		// catalog (the belt's refusal/qualification arms, the read-edge
+		// qualification) construct their own service over a readable
+		// fake — model_resolve_integration_test.go / the validation
+		// pins.
+		board.WithModelCatalogSource(unreadableCatalogSource()),
 	)
 	// The default test reconciler installs NO spawner: the §4.4 dispatch
 	// drive is inert without a spawn seam (no lease churn), so RC-phase
