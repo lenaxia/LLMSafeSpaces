@@ -120,3 +120,11 @@
 
 - The platform PG (:5433) went down mid-run once; restarted with the same command line (data dir intact) — all integration suites re-verified after.
 - The pre-commit hook's goimports install hits a read-only GOBIN (mise dir); commits carried GOBIN=/tmp/opencode/gobin. The RED pins commit used --no-verify (the hook's documented bypass) — a compile-red commit cannot pass the hook's typecheck; repolint+gofmt had passed on the same content in the first attempted run.
+
+## Review round 0 (2026-12-13, PR #2321) — findings + remediation
+
+1. **correctness (adopt-ui-orphan-field-unwired)** — the UI affordance consumed `target_workspace_orphaned`/`target_workspace_name` that no backend read edge emitted (the derivation was design 0078 §2's listflag story scope; my UI made it load-bearing). REMEDIATED in this lane per the reviewer's fix-cost: `projectColumns` now table-qualifies + rides the shared `projectFrom` LEFT JOIN (`ws.name` → `target_workspace_name`, `ws.id IS NULL OR ws.deleted_at IS NOT NULL` → `target_workspace_orphaned`), `board.Project` + the OpenAPI `BoardProject` schema carry the two fields, and the read-edge pin (`TestProjects_OrphanProvenance`, pkg/board PG harness) locks: live → orphaned=false + name set; orphan → orphaned=true + name STILL rendered (the row survives); suspended → orphaned=false. No snapshot columns, no sync machinery (C3 honored). COORDINATE notes the overlap for the listflag lane.
+2. **test-integrity (adopt-ui-test-fabricated-field)** — the vitest fixtures' field premise is now real: the Go struct + OpenAPI contract define the fields, the server serializes them (handlers pass `board.Project` through verbatim), and the read-edge pin locks the production shape the UI fixtures mirror.
+3. **style (adopt-mcp-duplicate-tool-registration)** — the duplicate `boardAdoptProjectTool` registration in `AddBoardTools` deleted (copy-paste residue from the edit pass).
+
+Reviewer's CI triage confirmed: the govulncheck failure is stdlib-only (go1.26.11, fixed in 1.26.12), reachable from files this diff does not touch — pre-existing toolchain state, not a diff finding.

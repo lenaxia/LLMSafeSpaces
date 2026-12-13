@@ -1629,7 +1629,6 @@ func AddBoardTools(srv *server.MCPServer, h *handlers) {
 		server.ServerTool{Tool: boardEpicArchiveTool, Handler: h.boardEpicArchive},
 		server.ServerTool{Tool: boardEpicUnarchiveTool, Handler: h.boardEpicUnarchive},
 		server.ServerTool{Tool: boardAdoptProjectTool, Handler: h.boardAdoptProject},
-		server.ServerTool{Tool: boardAdoptProjectTool, Handler: h.boardAdoptProject},
 		server.ServerTool{Tool: boardProjectArchiveTool, Handler: h.boardProjectArchive},
 		server.ServerTool{Tool: boardProjectUnarchiveTool, Handler: h.boardProjectUnarchive},
 		server.ServerTool{Tool: boardProjectPauseTool, Handler: h.boardProjectPause},
