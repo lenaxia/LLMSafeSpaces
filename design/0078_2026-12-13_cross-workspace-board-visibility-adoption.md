@@ -100,7 +100,7 @@ The feature is buildable, with materially less machinery than the issue's ground
 
 | Surface | Entry point | Scope resolution | Orphans visible today? |
 |---|---|---|---|
-| In-workspace MCP `board_list` | `cmd/workspace-agentd/mcp_server.go:154-165` → `board_manager_tools.go:537` → `client.BoardManagerListTasks` → `POST /internal/v1/automation/board/projects/:id/tasks` (`api/internal/server/router.go:1387`) → `PodAutomationHandler.BoardManagerListTasks` (`api/internal/handlers/board_automation_manager.go:710-748`) → `Service.ListTasksInWorkspace` (`pkg/board/reads.go:1163-1172`) → `resolveProjectInWorkspace` (:1175-1191): `WHERE target_workspace_id = $1::uuid` | **workspace** (the pod's SA-resolved identity; `requireManagerAction`, `pkg/board/service.go:427-435`) | no — foreign project = plain 404 |
+| In-workspace MCP `board_list` | `cmd/workspace-agentd/mcp_server.go:154-165` → `board_manager_tools.go:537` → `client.BoardManagerListTasks` → `GET /internal/v1/automation/board/projects/:id/tasks` (`api/internal/server/router.go:1387`) → `PodAutomationHandler.BoardManagerListTasks` (`api/internal/handlers/board_automation_manager.go:710-748`) → `Service.ListTasksInWorkspace` (`pkg/board/reads.go:1163-1172`) → `resolveProjectInWorkspace` (:1175-1191): `WHERE target_workspace_id = $1::uuid` | **workspace** (the pod's SA-resolved identity; `requireManagerAction`, `pkg/board/service.go:427-435`) | no — foreign project = plain 404 |
 | Pod-automation REST twins | same routes (above) | **workspace** | no |
 | User REST `/api/v1/me/projects` | `api/internal/server/router.go:2449-2462` → `BoardHandler.ListProjects` (`api/internal/handlers/board.go:210-221`) → `Service.ListProjects` (`pkg/board/reads.go:393-408`): `WHERE user_id=$1` | **user** (R7) | **yes — already listed**, unmarked |
 | User REST per-item (`/me/projects/:id`, tasks, epics) | `ownerProject` (`board.go:153-165`) → `store.resolveProject` (`pkg/board/store.go:193-210`): `WHERE id=$1 AND user_id=$2` | **user** | yes — readable (the read perimeter never discloses foreign rows: plain 404) |
@@ -120,7 +120,7 @@ default actually lives) without changing any pin's substance.
   one tool answer two incompatible row shapes. The external MCP surface already carries the name
   `board_list_projects` (`pkg/mcp/board_tools.go:76`) — the agent seam gains the same verb, making the two MCP
   surfaces' vocabularies converge instead of diverging.
-- **`scope` is a closed enum string**, not a boolean — house style (`board_get_config`'s `tier: user|project`,
+- **`scope` is a closed enum string**, not a boolean — house style (`board_set_config`'s `tier: user|project`,
   `board_wait`'s `waitOn: user|event`, the `stage`/`failed` enums on `board_list`): booleans have no room to grow
   and read badly at the call site. `"workspace"` (default) = the caller's workspace's unarchived projects;
   `"user"` = ALL the caller's unarchived projects across workspaces.
