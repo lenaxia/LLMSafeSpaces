@@ -570,3 +570,70 @@ func (s *BoardSuite) TestKill_1747_DepOnPausedStaysBlocking() {
 	s.finishClaim(cc)
 	s.False(s.reloadTask(dep.ID).IsBlocked, "done unblocks (the ONLY unblock)")
 }
+
+// KILL-TEST 1747-o (design 0078 §4, the C1 closure — born-red): the
+// #1747 amendment closes the user-surface retarget loophole. A
+// project's target workspace is bound structurally; NO surface may
+// retarget it — with exactly ONE exception: adoption (orphan-only).
+// Pre-amendment, the REST surface could retarget a LIVE project to any
+// owned workspace with no deleted_at filter — the loophole this pin
+// documents the death of.
+func (s *BoardSuite) TestKill_1747_UserSurfaceRetargetClosed() {
+	ws := s.seedWorkspace()
+	other := s.seedWorkspace()
+	deleted := s.seedWorkspace()
+	p := s.seedProject(ws, 4)
+	s.deleteWorkspaceRow(deleted)
+
+	// The user surface retargets NO MORE — live destination refused.
+	_, err := s.svc.UpdateProject(context.Background(), s.owner(), p.ID, "",
+		board.ProjectInput{Name: "renamed", TargetWorkspaceID: other}, "")
+	s.Require().Error(err)
+	var ge *board.GuardError
+	require.ErrorAs(s.T(), err, &ge)
+	s.Equal(board.GuardWorkspaceBinding, ge.Code)
+	s.Contains(ge.Detail, "adoption", "the refusal points at the ONE legal path")
+	s.Contains(ge.Detail, "ruling #1747 amended 2026-12-13", "the amended ruling is cited")
+
+	// …and a DELETED destination was the loophole's worst arm (a
+	// retarget INTO an orphan workspace minted new orphans) — refused
+	// too, same guard.
+	_, err = s.svc.UpdateProject(context.Background(), s.owner(), p.ID, "",
+		board.ProjectInput{Name: "renamed", TargetWorkspaceID: deleted}, "")
+	s.Require().Error(err)
+	var ge2 *board.GuardError
+	require.ErrorAs(s.T(), err, &ge2)
+	s.Equal(board.GuardWorkspaceBinding, ge2.Code)
+
+	// The refused retarget never rebinds.
+	s.Equal(ws, s.projectTarget(p.ID), "board_update_project never retargets again")
+
+	// Rename/tags/slots keep working — only the retarget is closed.
+	up, err := s.svc.UpdateProject(context.Background(), s.owner(), p.ID, "",
+		board.ProjectInput{Name: "renamed", TargetWorkspaceID: ws, WorkerSlots: 9}, "")
+	s.Require().NoError(err, "a same-workspace update is not a retarget")
+	s.Equal("renamed", up.Name)
+	s.Equal(9, up.WorkerSlots)
+	s.Equal(ws, s.projectTarget(p.ID))
+
+	// The agent surface keeps its refusal (unchanged by the amendment).
+	_, err = s.svc.UpdateProject(context.Background(), s.agentFor(ws), p.ID, "",
+		board.ProjectInput{Name: "agent", TargetWorkspaceID: other}, "")
+	s.Require().Error(err)
+	var ge3 *board.GuardError
+	require.ErrorAs(s.T(), err, &ge3)
+	s.Equal(board.GuardWorkspaceBinding, ge3.Code)
+
+	// The ONE legal path: adoption (orphan-only) rebinds; then
+	// board_update_project still refuses retargeting away from it.
+	s.deleteWorkspaceRow(ws)
+	_, err = s.svc.AdoptProject(context.Background(), s.owner(), p.ID, other, "")
+	s.Require().NoError(err, "adoption is the single legal retarget path")
+	s.Equal(other, s.projectTarget(p.ID))
+	_, err = s.svc.UpdateProject(context.Background(), s.owner(), p.ID, "",
+		board.ProjectInput{Name: "again", TargetWorkspaceID: ws}, "")
+	s.Require().Error(err)
+	var ge4 *board.GuardError
+	require.ErrorAs(s.T(), err, &ge4)
+	s.Equal(board.GuardWorkspaceBinding, ge4.Code, "post-adoption the closure still holds")
+}
