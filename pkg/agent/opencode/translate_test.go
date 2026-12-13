@@ -824,11 +824,7 @@ func TestTranslateV2Message_AssistantContent(t *testing.T) {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}{{Type: "text", Text: "hi\n"}, {Type: "text", Text: "Command exited with code 0."}}
-	toolState.Time = &struct {
-		Created   int64 `json:"created"`
-		Ran       int64 `json:"ran,omitempty"`
-		Completed int64 `json:"completed,omitempty"`
-	}{Created: 1787880245342, Ran: 1787880245353, Completed: 1787880245428}
+	toolState.Time = &V2PartTime{Created: 1787880245342, Ran: 1787880245353, Completed: 1787880245428}
 	m.Content = []V2ContentPart{
 		{Type: "text", ID: "text-0", Text: "checking"},
 		{Type: "tool", ID: "call_7", Name: "bash", State: toolState},

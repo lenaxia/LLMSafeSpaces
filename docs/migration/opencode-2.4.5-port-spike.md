@@ -140,6 +140,17 @@ call is **auto-repaired**: the tool result embeds a `<tool-repair>` text part
 ("There is no bash tool, so this ran as shell"). Harness tooling that names
 `bash` degrades to repaired-but-working; the port should emit `shell`.
 
+**Tool input keys (2026-12-13 addendum, the session-view degradation root
+cause):** the file tools' path key renamed `filePath` → `path` — `write`
+carries `{path, content}`, `edit` carries `{path, oldString, newString}`
+(live-verified on the 2.4.5 rig; golden pin
+`pkg/agent/opencode/testdata/history_2_4_5_store_tool.json`). Renderers
+keying file-content rendering on `filePath` (the session view's write branch)
+fall into the path-only rendering: tool name + output show, the file content
+never does — the `[Tool: write] Output: …` degradation (issue #730 family).
+The store tool part's `time` anchor is PART-level (sibling of `state`,
+{created, ran, completed}), never inside `state`.
+
 ## 5. Ask surfaces (deny bound + pendingCoupling input)
 
 **Permission** (`GET /api/session/{sid}/permission`, global

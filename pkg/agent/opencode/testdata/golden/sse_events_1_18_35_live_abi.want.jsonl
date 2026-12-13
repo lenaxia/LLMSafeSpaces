@@ -61,11 +61,11 @@
 {"ok":false}
 {"mid":"","ok":true,"pid":"","sid":"ses0000000000000000000001","status":3,"type":1}
 {"mid":"msg0000000000000000000002","ok":true,"part":{"dataLen":141,"id":"prt0000000000000000000002","kind":"opencode.part.step-start","type":5},"pid":"","sid":"ses0000000000000000000001","type":7}
-{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","name":"bash","status":1,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
-{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","name":"bash","status":2,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
-{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","name":"bash","status":2,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
-{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","name":"bash","status":2,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
-{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","name":"bash","status":3,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
+{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","inputLen":2,"name":"bash","outputLen":0,"status":1,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
+{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","inputLen":38,"name":"bash","outputLen":0,"status":2,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
+{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","inputLen":38,"name":"bash","outputLen":0,"status":2,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
+{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","inputLen":38,"name":"bash","outputLen":0,"status":2,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
+{"mid":"msg0000000000000000000002","ok":true,"part":{"id":"prt0000000000000000000003","inputLen":38,"name":"bash","outputLen":22,"status":3,"type":3},"pid":"","sid":"ses0000000000000000000001","type":7}
 {"mid":"msg0000000000000000000002","ok":true,"part":{"dataLen":278,"id":"prt0000000000000000000004","kind":"opencode.part.step-finish","type":5},"pid":"","sid":"ses0000000000000000000001","type":7}
 {"message":{"cost":{"cr":0,"in":84,"out":9,"rea":0},"hasCost":true,"hasModel":false,"id":"msg0000000000000000000002","type":2},"mid":"","ok":true,"pid":"","sid":"ses0000000000000000000001","type":4}
 {"message":{"cost":{"cr":0,"in":84,"out":9,"rea":0},"hasCost":true,"hasModel":false,"id":"msg0000000000000000000002","type":2},"mid":"","ok":true,"pid":"","sid":"ses0000000000000000000001","type":4}

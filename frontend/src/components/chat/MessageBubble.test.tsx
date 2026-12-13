@@ -3,6 +3,8 @@ import { screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { render } from "../../test/utils";
 import { MessageBubble, extractMessageText } from "./MessageBubble";
+import { transformHistory } from "../../api/messages";
+import fixtures245 from "../../api/history-2-4-5-tool-parts.fixture.json";
 import type { Message } from "../../api/types";
 
 const FIXED_NOW = new Date("2024-06-15T12:00:00Z").getTime();
@@ -262,5 +264,103 @@ describe("MessageBubble", () => {
       const { container } = render(<MessageBubble message={msg} modelName="GPT-4o" />);
       expect(container.querySelectorAll("[data-testid='message-model']")).toHaveLength(0);
     });
+  });
+});
+
+// --- opencode 2.4.5 pin: the tool-input copy line (issue #730 family,
+// tsk-cozy-wolfhound-rushes) ---
+//
+// Owner report 2026-12-13 (two independent 2.4.5 sessions): copying a
+// write tool's transcript yielded only the degraded fallback line —
+// "[Tool: write] / Output: Wrote file successfully: …" — the tool NAME
+// and OUTPUT with the INPUT (the file content being written, long
+// under the file-only payload discipline) entirely missing. The copy
+// line must carry the input for tool parts that have one.
+describe("extractMessageText — tool input (2.4.5 write)", () => {
+  const fileContent = '{\n  "plan": "cozy-wolfhound",\n  "step": 1\n}\n';
+
+  it("includes the write tool's file content when input is present", () => {
+    const text = extractMessageText([{
+      type: "tool_use",
+      text: "write",
+      input: { path: "/exchange/plan-2307.json", content: fileContent },
+      toolOutput: "Wrote file successfully: /exchange/plan-2307.json",
+      toolState: "completed",
+    }]);
+    expect(text).toContain("[Tool: write]");
+    expect(text).toContain("Input:");
+    expect(text).toContain(fileContent);
+    expect(text).toContain("Output: Wrote file successfully: /exchange/plan-2307.json");
+  });
+
+  it("includes the file content for the legacy filePath key too (regression guard)", () => {
+    const text = extractMessageText([{
+      type: "tool_use",
+      text: "write",
+      input: { filePath: "/w/plan.json", content: "legacy payload" },
+    }]);
+    expect(text).toContain("Input:");
+    expect(text).toContain("legacy payload");
+  });
+
+  it("carries a compact JSON input line for non-file tools", () => {
+    const text = extractMessageText([{
+      type: "tool_use",
+      text: "bash",
+      input: { command: "ls -la" },
+      toolOutput: "result",
+    }]);
+    expect(text).toContain("Input:");
+    expect(text).toContain("ls -la");
+    expect(text).toContain("Output: result");
+  });
+
+  it("keeps inputless tool parts unchanged — no Input line appears", () => {
+    expect(extractMessageText([{
+      type: "tool_use",
+      text: "bash",
+      toolOutput: "result",
+    }])).toBe("[Tool: bash]\nOutput: result");
+  });
+
+  it("caps very long file content in the copy line", () => {
+    const long = "x".repeat(5000);
+    const text = extractMessageText([{
+      type: "tool_use",
+      text: "write",
+      input: { path: "/w/big.txt", content: long },
+    }]);
+    expect(text).toContain("Input:");
+    expect(text.length).toBeLessThan(2000);
+    expect(text).toContain("…");
+  });
+});
+
+// The full chain: the 2.4.5 golden contract history (served API JSON)
+// → transformHistory → the rendered bubble. The write tool's file
+// content must be VISIBLE in the session view (not only in the copy
+// text) — the pre-fix rendering collapsed the input entirely.
+describe("session view — 2.4.5 golden history renders the write's file content", () => {
+  it("shows the file content in the transcript and in the copy text", async () => {
+    const messages = transformHistory(fixtures245.messages);
+    render(<MessageBubble message={messages.find((m) => m.role === "assistant")!} />);
+    // The tool pane mounts its content lazily on first open. The
+    // write-content <pre> is matched directly (multi-line payloads
+    // defeat the default text normalizer's whitespace collapsing).
+    await userEvent.click(screen.getByText(/✓ write/));
+    const fileContent = '{\n  "plan": "cozy-wolfhound",\n  "step": 1\n}\n';
+    expect(
+      screen.getByText((_, el) => el?.tagName === "PRE" && el?.textContent === fileContent),
+    ).toBeInTheDocument();
+
+    const copyButton = screen.getByRole("button", { name: "Copy message" });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    await userEvent.click(copyButton);
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const copied = writeText.mock.calls[0]![0] as string;
+    expect(copied).toContain("Input:");
+    expect(copied).toContain('"plan": "cozy-wolfhound"');
+    expect(copied).toContain("Output: Wrote file successfully: /exchange/plan-2307.json");
   });
 });

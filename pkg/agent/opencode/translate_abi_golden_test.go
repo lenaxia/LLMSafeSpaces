@@ -106,6 +106,13 @@ func goldenSummary(evt *abiv1.Event, ok bool, err error) map[string]any {
 		case abiv1.PartType_PART_TYPE_TOOL:
 			pm["name"] = p.GetTool().GetName()
 			pm["status"] = int32(p.GetTool().GetState().GetStatus())
+			// #730 class guard (2026-12-13): the tool input/output BYTES
+			// are pinned too — a wire drift that empties a tool part's
+			// input (the 2.4.5 session-view degradation class) must
+			// redden the golden diff, not survive as a nameless
+			// name+status-only summary.
+			pm["inputLen"] = len(p.GetTool().GetInput())
+			pm["outputLen"] = len(p.GetTool().GetOutput())
 		case abiv1.PartType_PART_TYPE_FILE_CHANGE:
 			pm["path"] = p.GetFileChange().GetPath()
 		}

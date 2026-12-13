@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { transformHistory } from "./messages";
 import { messagesApi } from "./messages";
+import fixtures245 from "./history-2-4-5-tool-parts.fixture.json";
 
 describe("transformHistory", () => {
   it("extracts createdAt from contract message (ISO string)", () => {
@@ -352,5 +353,50 @@ describe("transformHistory file notices", () => {
     ];
     const result = transformHistory(raw);
     expect(result).toHaveLength(0);
+  });
+});
+
+// --- opencode 2.4.5 pin: the golden contract history (issue #730 family,
+// tsk-cozy-wolfhound-rushes) ---
+//
+// The 2.4.5 binary renamed the file tools' input key: write carries
+// {"path", "content"} where 1.x carried {"filePath", "content"}. The
+// golden fixture (history-2-4-5-tool-parts.fixture.json) is the served
+// contract JSON for a real 2.4.5 write round (source fixture:
+// pkg/agent/opencode/testdata/history_2_4_5_store_tool.json, live
+// capture). These tests pin the translation path: the tool input —
+// the written file's content — must survive transformHistory intact,
+// because the session view renders the file content FROM it.
+describe("transformHistory — 2.4.5 tool parts (golden fixture)", () => {
+  it("carries the write tool's input (the file content) through the translation", () => {
+    const result = transformHistory(fixtures245.messages);
+    expect(result).toHaveLength(2);
+
+    const assistant = result.find((m) => m.role === "assistant")!;
+    const toolPart = assistant.parts.find((p) => p.type === "tool_use")!;
+    expect(toolPart.text).toBe("write");
+    expect(toolPart.toolState).toBe("completed");
+    expect(toolPart.toolOutput).toBe("Wrote file successfully: /exchange/plan-2307.json");
+    expect(toolPart.toolStartedAt).toBe("2026-12-13T07:22:32.426Z");
+    // THE PIN: the input — the file being written — rides the part.
+    // This is what the degraded rendering lost (name + output only).
+    expect(toolPart.input).toEqual({
+      path: "/exchange/plan-2307.json",
+      content: '{\n  "plan": "cozy-wolfhound",\n  "step": 1\n}\n',
+    });
+  });
+
+  it("keeps the user message and assistant text", () => {
+    const result = transformHistory(fixtures245.messages);
+    const user = result.find((m) => m.role === "user")!;
+    expect(user.parts[0]!.text).toBe("write the plan file");
+    const assistant = result.find((m) => m.role === "assistant")!;
+    expect(assistant.parts.some((p) => p.type === "text" && p.text === "Writing the plan file now.")).toBe(true);
+  });
+
+  it("preserves the tool callId — the reconnect boundary gate keys on it", () => {
+    const result = transformHistory(fixtures245.messages);
+    const toolPart = result.flatMap((m) => m.parts).find((p) => p.type === "tool_use")!;
+    expect(toolPart.toolCallId).toBe("call_01a26e48206876cc8588aeef9ecdcaa5");
   });
 });
