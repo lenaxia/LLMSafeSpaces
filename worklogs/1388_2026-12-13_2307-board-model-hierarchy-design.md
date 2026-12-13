@@ -269,6 +269,6 @@ the pre-commit hooks run on this lane's commits (docs + worklog + COORDINATE.md 
 ## Files Modified
 
 - `design/0077_2026-12-13_board-model-hierarchy.md` (NEW — this session's deliverable)
-- `worklogs/NNNN_2026-12-13_2307-board-model-hierarchy-design.md` (NEW — this worklog)
+- `worklogs/1388_2026-12-13_2307-board-model-hierarchy-design.md` (NEW — this worklog)
 - `COORDINATE.md` (claim row for this lane)
 - (Story charters patched via board_update_story — outside the repo, on the Sprint Board)
