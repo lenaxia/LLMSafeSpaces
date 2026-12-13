@@ -51,6 +51,12 @@ type fixtureTransport struct {
 	disposition     string                   // override for prompt/steer/follow_up disposition
 	released        []string                 // #2265: session ids Released (stop-keep-file)
 	streamError     error                    // injected terminal stream failure
+	// assistantReply (test-only script, the provider-429 pins): when
+	// armed, called per prompt delivery with the 1-based prompt count;
+	// a non-nil return REPLACES the default assistant entry (the
+	// scripted 429-failure shape), nil keeps the recorded success.
+	assistantReply func(n int) map[string]any
+	promptCount    int
 }
 
 type fixtureSub struct {
@@ -465,16 +471,27 @@ func (fc *fixtureClient) deliver(command map[string]any, name string) (json.RawM
 	})
 	fc.ft.replayScript(fc.session)
 	then := fc.ft.now()
+	reply := map[string]any{
+		"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "persisted reply"}},
+		"api": "openai-completions", "provider": "fixture", "model": "fixture-model",
+		"usage": map[string]any{"input": 111, "output": 7, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 118,
+			"cost": map[string]any{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+		"stopReason": "stop", "timestamp": then.UnixMilli(),
+	}
+	fc.ft.mu.Lock()
+	hook := fc.ft.assistantReply
+	fc.ft.promptCount++
+	n := fc.ft.promptCount
+	fc.ft.mu.Unlock()
+	if hook != nil {
+		if scripted := hook(n); scripted != nil {
+			reply = scripted
+		}
+	}
 	fc.ft.appendEntry(fc.session, map[string]any{
 		"type": "message", "id": ftNewID(fc.ft), "parentId": nil,
 		"timestamp": then.Format("2006-01-02T15:04:05.000Z"),
-		"message": map[string]any{
-			"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "persisted reply"}},
-			"api": "openai-completions", "provider": "fixture", "model": "fixture-model",
-			"usage": map[string]any{"input": 111, "output": 7, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 118,
-				"cost": map[string]any{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
-			"stopReason": "stop", "timestamp": then.UnixMilli(),
-		},
+		"message":   reply,
 	})
 	return okEnvelope(name, map[string]any{"disposition": disp}), nil
 }

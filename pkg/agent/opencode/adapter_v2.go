@@ -203,19 +203,36 @@ func (a *Adapter) sendV2(ctx context.Context, c *Client, sessionID, text string,
 	if opts.Admission == session.AdmissionSteer {
 		delivery = V2DeliverySteer
 	}
-	inbox, err := c.promptV2Flat(ctx, sessionID, text, delivery)
-	if err != nil {
-		return nil, err
+	// attempt performs ONE full request — the identical prompt + await
+	// sequence, re-issued verbatim on a retryable provider 429 (the
+	// provider call happens inside opencode; the bridge's only honest
+	// retry is the same prompt again). The model set above is session
+	// state, not the request — it stays outside the attempt loop.
+	attempt := func() (*session.Message, error) {
+		inbox, err := c.promptV2Flat(ctx, sessionID, text, delivery)
+		if err != nil {
+			return nil, err
+		}
+		res, err := c.awaitTurnEndV2(ctx, sessionID, inbox.ID)
+		if err != nil {
+			return nil, err
+		}
+		if res.final == nil {
+			return nil, fmt.Errorf("session %s: turn ended without assistant output (outcome %s)", sessionID, res.idleOutcome)
+		}
+		msg := translateV2Message(*res.final)
+		return &msg, nil
 	}
-	res, err := c.awaitTurnEndV2(ctx, sessionID, inbox.ID)
-	if err != nil {
-		return nil, err
+	// The provider-429 first line of defense (2026-12-13 incident):
+	// retryable 429s wait their instructed interval (bounded backoff
+	// otherwise) and re-issue the SAME request, up to the policy bound;
+	// quota 429s fail fast; exhaustion returns the structured failed
+	// turn with the last verbatim error + attempts made. Steer/queue
+	// admissions keep their single-attempt semantics byte-identically.
+	if opts.Admission != "" {
+		return attempt()
 	}
-	if res.final == nil {
-		return nil, fmt.Errorf("session %s: turn ended without assistant output (outcome %s)", sessionID, res.idleOutcome)
-	}
-	msg := translateV2Message(*res.final)
-	return &msg, nil
+	return agent.SendWith429Retry(ctx, a.policy429, sessionID, a.notice429, attempt)
 }
 
 // --- The #2269 verbs' generation-dispatched V2 arms ------------------

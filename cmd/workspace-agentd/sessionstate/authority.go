@@ -1331,6 +1331,46 @@ func (a *Authority) IngestForTest(evt *abiv1.Event) {
 	a.mu.Unlock()
 }
 
+// PublishNotice publishes ONE platform-authored notice part into the
+// session's live projection + fanout — the provider-429 retry
+// visibility (2026-12-13 incident, tsk-regal-rodeo-pricks): the
+// bridge's bounded-retry wait must be visible and intentional on the
+// session surface, never a silent hang. The wiring (both harness
+// legs) hands this method to the adapters'/admitter's notice sink, so
+// every wait "provider rate-limited — retrying in 300s (attempt 2/5)"
+// lands as a live part frame.
+//
+// The event rides EVENT_TYPE_PART_END with the COMPLETE part — the one
+// fold that upserts a part WITHOUT fabricating harness state: PART_START
+// marks busy (synthetic busy is forbidden — the busy truth is
+// harness-attested), the harness boundary (applyHarnessEventLocked)
+// never applies to platform-authored events (the anti-#2040
+// emission-site rule: no synthetic turn-end emission), and no presence
+// ordinals feed from it (the reaction fold counts TOOL parts only).
+// Applied via applyLocked: seq-assigned, projected, fanned out — one
+// live frame. Never persisted to the harness store: the notice is a
+// live-episode signal; the failed attempt's durable record is the
+// translation surfaces' failed turn (the sibling story's contract).
+// Dropped during the boot buffering window (best-effort live
+// telemetry — never disturbs the reseed's seq ordering).
+func (a *Authority) PublishNotice(sessionID string, part *abiv1.Part) {
+	if a == nil || part == nil || part.GetId() == "" || sessionID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.buffering {
+		return
+	}
+	a.applyLocked(&abiv1.Event{
+		Type:      abiv1.EventType_EVENT_TYPE_PART_END,
+		Timestamp: timestamppb.Now(),
+		SessionId: sessionID,
+		PartId:    part.GetId(),
+		Part:      part,
+	})
+}
+
 const streamBuffer = 256
 
 // SetStallDeadlineForTest shrinks the promotion-stall deadline (the
