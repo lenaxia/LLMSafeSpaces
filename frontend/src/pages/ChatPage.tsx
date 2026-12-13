@@ -43,7 +43,7 @@ import type { Message, SessionListItem, WorkspaceStreamEvent, WorkspaceAlertEven
 import { QuestionPrompt } from "../components/chat/QuestionPrompt";
 import { PermissionPrompt } from "../components/chat/PermissionPrompt";
 import { useIsMobile } from "../hooks/useMediaQuery";
-import { useClearPendingUnread, useClearSessionBusy, useAddPendingQuestion, useAddPendingPermission, useRemovePendingAction, useDropPendingAction, usePendingQuestionsForSession, usePendingPermissionsForSession, useClearSessionPendingPrompts, useIsSessionBusy, useIsSessionDeleted, useWhileAwayStalenessSweep } from "../providers/SessionActivityProvider";
+import { useClearPendingUnread, useClearSessionBusy, useConfirmSessionBusy, useAddPendingQuestion, useAddPendingPermission, useRemovePendingAction, useDropPendingAction, usePendingQuestionsForSession, usePendingPermissionsForSession, useClearSessionPendingPrompts, useIsSessionBusy, useIsSessionDeleted, useWhileAwayStalenessSweep } from "../providers/SessionActivityProvider";
 
 type StreamPart = { type: "text" | "thinking" | "tool" | "file_notice"; text: string; partID?: string; toolState?: string; toolError?: string; toolStartedAt?: string; toolCallID?: string; toolInput?: unknown; toolOutput?: string; messageID?: string };
 
@@ -520,6 +520,14 @@ export function ChatPage() {
   // clears even when the user stream's idle frame was lost.
   const clearSessionBusy = useClearSessionBusy();
 
+  // The BUSY half of that bridge (the session-view resume fix): live
+  // contract-stream evidence for the viewed session re-latches the
+  // provider's busy entry — a mid-turn presence-flight commit whose
+  // authority answer is stale removes the entry (transitions-only
+  // deltas never re-latch it), and the view (badge + streamed parts)
+  // went dead until turn end.
+  const confirmSessionBusy = useConfirmSessionBusy();
+
   // Real-time context_used from session.next.step.ended SSE events.
   // The ref map is updated synchronously on each event; setContextVersion triggers
   // a re-render so contextUsedForDisplay reads the new ref value.
@@ -767,7 +775,18 @@ export function ChatPage() {
   // fold publish (events flip statuses between snapshots too).
   useEffect(() => {
     foldSessionsRef.current = contractStream.sessions;
-  }, [contractStream]);
+    // The session-view resume fix (contract BUSY bridge, fold leg): a
+    // fold publish naming the viewed session BUSY is live evidence the
+    // turn runs — re-latch the provider's entry. This is the
+    // mount/return/reconnect leg: the snapshot-first reconnect
+    // re-delivers the fold to every returning viewer, so the badge
+    // heals on arrival even if it died while the viewer was away.
+    // (The delta leg below covers the pure-streaming stretches between
+    // publishes.) The provider half-lease-throttles the write.
+    if (workspaceId && sessionId && contractStream.sessions.get(sessionId)?.status === SessionStatus.BUSY) {
+      confirmSessionBusy(workspaceId, sessionId);
+    }
+  }, [contractStream, workspaceId, sessionId, confirmSessionBusy]);
 
   // I12 prompt sync (pod-wide fold): the fold's pendingInputs are the
   // projection-authoritative standing prompts — seeded from the snapshot
@@ -873,6 +892,13 @@ export function ChatPage() {
   // After abort we reconcile history and surface an "interrupted" banner.
   const pendingPromptCount = pendingQuestions.length + pendingPermissions.length;
   const foldViewedSession = sessionId ? contractStream.sessions.get(sessionId) : undefined;
+  // The session-view resume fix (view gate leg): the fold is the pod's
+  // live projection of the viewed session — BUSY there means the turn
+  // runs on the very stream delivering the deltas. The display gate
+  // must honor it even when the provider's leased busy entry was
+  // removed by a stale authority answer (the dead-view incident:
+  // indicator gone + streamed parts hidden until turn end).
+  const foldSaysViewedBusy = foldViewedSession?.status === SessionStatus.BUSY;
   useEffect(() => {
     const stuckToolPresent = (() => {
       const h = history ?? lastHistoryRef.current;
@@ -1054,12 +1080,19 @@ export function ChatPage() {
         if (evt.messageId && knownUserMessageIds.current.has(evt.messageId)) return;
         const part = evt.part;
         if (!part) return;
+        // The session-view resume fix (contract BUSY bridge, delta leg):
+        // parts streaming for the viewed session are live evidence the
+        // turn runs — re-latch the provider's busy entry (half-lease
+        // throttled there). Covers the pure-streaming stretches between
+        // fold publishes; the fold-publish effect covers the rest.
+        if (workspaceId && sessionId) confirmSessionBusy(workspaceId, sessionId);
         const bubble = partToStreamPart(part, evt.messageId || undefined);
         if (bubble) upsertStreamPart(bubble);
         return;
       }
       case EventType.PART_DELTA: {
         if (evt.messageId && knownUserMessageIds.current.has(evt.messageId)) return;
+        if (workspaceId && sessionId) confirmSessionBusy(workspaceId, sessionId);
         if (evt.partId) appendStreamDelta(evt.partId, evt.delta, evt.messageId || undefined);
         return;
       }
@@ -1079,7 +1112,7 @@ export function ChatPage() {
       default:
         return;
     }
-  }, [workspaceId, sessionId, queryClient, notifySessionIdle, reconcileOnIdle, reconcileLandedUserMessage, queue, clearSessionPendingPrompts, clearStreamTimedOut, clearSessionBusy, upsertStreamPart, appendStreamDelta]);
+  }, [workspaceId, sessionId, queryClient, notifySessionIdle, reconcileOnIdle, reconcileLandedUserMessage, queue, clearSessionPendingPrompts, clearStreamTimedOut, clearSessionBusy, confirmSessionBusy, upsertStreamPart, appendStreamDelta]);
 
   // Platform events only: the workspace stream's session-state dialect is
   // deleted (hard cutover); workspace.phase/alert, queue.update, and
@@ -1181,10 +1214,7 @@ export function ChatPage() {
 
     setSseStreamParts([]);
     knownUserMessageIds.current.clear();
-    // A send is active use — drop the abort anchor outright (review round 5
-    // recommendation). If stuck evidence genuinely re-establishes later, it
-    // re-anchors and re-dwells from scratch; no zero-dwell carryover.
-    abortDwellStartRef.current = null;
+    // The abort-anchor reset lives in handleSend (both send paths reach it).
     const userMsg: Message = {
       id: `local-${++idCounterRef.current}`,
       role: "user",
@@ -1228,6 +1258,14 @@ export function ChatPage() {
   const phaseLabel = status?.phase ? status.phase.toLowerCase() : "loading";
 
   const handleSend = (text: string, files: string[]) => {
+    // A send is active use — drop the abort anchor outright (review round 5
+    // recommendation). Applied on BOTH paths (direct and queued): with the
+    // contract-fold gate below, a send during a fold-BUSY dwell enqueues
+    // (the healthy busy-session path) — the queued send is still active
+    // user engagement, and the stuck-session abort must not fire under it.
+    // If stuck evidence genuinely re-establishes later, it re-anchors and
+    // re-dwells from scratch; no zero-dwell carryover.
+    abortDwellStartRef.current = null;
     // If busy OR there are still messages waiting in the queue, hold the
     // new message in the queue too. Without the queue-length check, a
     // direct send races ahead of the drain goroutine when the session
@@ -1246,7 +1284,7 @@ export function ChatPage() {
     // message; a direct send in that window can still race. Closing it
     // requires a server-side check in SendPromptAsync — out of scope for
     // this fix.
-    if (isSessionBusy || streaming || queue.queuedMessages.some((m) => m.status === "pending")) {
+    if (isSessionBusy || streaming || foldSaysViewedBusy || queue.queuedMessages.some((m) => m.status === "pending")) {
       queue.enqueue(text, files);
       composerAttachments.clearAttached();
       return;
@@ -1547,7 +1585,7 @@ export function ChatPage() {
         <div className="flex-1 min-h-0">
           <ChatView
             messages={allMessages}
-            streaming={streaming}
+            streaming={streaming || foldSaysViewedBusy}
             streamParts={sseStreamParts}
             disabled={!workspaceId || !sessionId || isSuspended}
             sessionId={sessionId ?? undefined}

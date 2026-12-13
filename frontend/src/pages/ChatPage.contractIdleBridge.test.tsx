@@ -188,14 +188,25 @@ function deliverUserStreamBusy() {
 
 /** The contract stream delivers SESSION_STATUS IDLE for sess-1 (the
  * frame that demonstrably reaches ChatPage and drives the end-of-turn
- * history reconcile). */
+ * history reconcile). Mirrors the real fold's applySequenced: the row
+ * flips to IDLE and the state identity moves (the fold-sync and the
+ * contract-fold gate read the hook's return). */
 function deliverContractIdle() {
   const evt = create(EventSchema, {
     sessionId: "sess-1",
     type: EventType.SESSION_STATUS,
     status: SessionStatus.IDLE,
   } as Parameters<typeof create>[1]);
-  act(() => { capturedContractOptions?.onEvent(evt, 1n); });
+  act(() => {
+    capturedContractOptions?.onEvent(evt, 1n);
+    contractState = {
+      seq: 2n,
+      sessions: new Map([
+        [ "sess-1", create(SessionSnapshotSchema, { sessionId: "sess-1", status: SessionStatus.IDLE } as Parameters<typeof create>[1]) ],
+      ]),
+    };
+    capturedContractOptions?.onSnapshot?.({ seq: contractState.seq, sessions: contractState.sessions });
+  });
 }
 
 function getRenderedMessages(): Array<{ id: string; role: string; parts: Array<{ type: string; text?: string }> }> {
@@ -224,8 +235,12 @@ describe("Contract-stream SESSION_STATUS IDLE must clear the busy badge (bridge 
     await waitFor(() => expect(capturedContractOptions).not.toBeNull());
     await waitFor(() => expect(screen.getByTestId("chat-view")).toBeInTheDocument());
 
-    // Baseline: not busy.
-    expect(screen.getByTestId("busy-probe").textContent).toBe("no");
+    // Baseline: the fold seeds the turn MID-FLIGHT (BUSY row) — the
+    // contract-confirm leg (session-view resume fix) latches the badge
+    // at mount. The pod's projection is authority for the viewed
+    // session's view; the user-stream busy frame below is the same
+    // latch's live transition evidence.
+    expect(screen.getByTestId("busy-probe").textContent).toBe("yes");
 
     // The turn starts (user stream busy frame) — badge latches.
     deliverUserStreamBusy();

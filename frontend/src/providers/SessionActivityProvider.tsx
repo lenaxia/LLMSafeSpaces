@@ -108,6 +108,18 @@ interface SessionActivityContextValue {
   // user stream clears even when that stream's idle frame was lost
   // (broker drop / reconnect gap).
   clearSessionBusy: (workspaceId: string, sessionId: string) => void;
+  // The BUSY half of that bridge (the session-view resume fix): live
+  // contract-stream evidence (the fold's BUSY row / streaming PART_*
+  // events for the viewed session) re-latches the busy entry. Since
+  // #2151 lane 4b the map is a 30s lease refreshed only by user-stream
+  // evidence, and a presence-flight commit whose authority answer is
+  // stale/degraded removes a mid-turn entry that no transition delta
+  // ever re-latches (the watcher emits on transitions only) — the
+  // session view (badge + streamed parts) went dead until turn end.
+  // The authority still governs between confirms: the confirm carries
+  // no user-stream ordering id, so the next flight commit stays
+  // authoritative over it (the D10 discipline is untouched).
+  confirmSessionBusy: (workspaceId: string, sessionId: string) => void;
   isSessionPendingAction: (sessionId: string) => boolean;
   pendingActionSessionIds: Set<string>;
   // #786: sessions interrupted by a force-stop — the "was interrupted"
@@ -1985,6 +1997,60 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
     dropHungWorkspace(workspaceId);
   }, [queryClient, dropHungWorkspace]);
 
+  // The contract-stream BUSY bridge — see the context type comment.
+  // Half-lease throttled: live evidence re-arms the lease once per
+  // window per session, never per delta (the provider render cost of a
+  // per-delta write would double the streaming re-render cadence the
+  // FC-6 audit flags).
+  const confirmSessionBusy = useCallback((workspaceId: string, sessionId: string) => {
+    if (!workspaceId || !sessionId) return;
+    const now = Date.now();
+    setBusySessions((prev) => {
+      const existing = prev.get(sessionId);
+      if (existing && existing.workspaceId === workspaceId && now - existing.confirmedAt < BUSY_LEASE_MS / 2) {
+        return prev;
+      }
+      const next = new Map(prev);
+      next.set(sessionId, {
+        workspaceId,
+        confirmedAt: now,
+        // No contract-stream ordering id exists in the user-stream id
+        // space: keep the entry's existing broker watermark (a
+        // delta-confirmed entry stays fresher-than-cursor), or the
+        // REST-overlay convention (0 — governed by the next snapshot)
+        // for a fresh latch. Either way the authority governs between
+        // confirms.
+        confirmEventId: existing?.confirmEventId ?? 0,
+        internalId: existing?.internalId,
+      });
+      return next;
+    });
+    // Fresh live evidence supersedes the wipe's memory and hands the
+    // recheck cadence to the lease — same parity as the busy delta.
+    wipedBusyRef.current.get(workspaceId)?.delete(sessionId);
+    // #786: a running turn un-aborts — the interrupted marker dies with
+    // the session's next activity.
+    setAbortedSessions((prev) => {
+      if (!prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sessionId);
+      return next;
+    });
+    // Mirror the busy delta path's cache flip so the sidebar row reads
+    // active until the next refetch (a flight commit's idle mirror may
+    // have just flipped it — the live evidence puts it back).
+    const sessionsKey = ["sessions", workspaceId];
+    const existingCache = queryClient.getQueryData(sessionsKey);
+    if (existingCache) {
+      queryClient.setQueryData(sessionsKey, (old: unknown) => {
+        if (!Array.isArray(old)) return old;
+        return old.map((s: Record<string, unknown>) =>
+          s.id === sessionId ? { ...s, status: "active" } : s
+        );
+      });
+    }
+  }, [queryClient]);
+
   const addPendingAction = useCallback((workspaceId: string, sessionId: string, requestId: string) => {
     // #1365: a tombstoned ask stays cleared — a racing flight's staged
     // event or a whileAway re-presentation must not resurrect it.
@@ -2196,7 +2262,7 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
 
   return (
     <SessionActivityContext.Provider
-      value={{ isSessionBusy, isSessionUnread, workspaceBusyCount, hungWorkspaces, clearPendingUnread, clearSessionBusy, isSessionPendingAction, isSessionAborted, isSessionDeleted, pendingActionSessionIds, addPendingAction, removePendingAction, dropPendingAction, clearWorkspacePendingActions, addPendingQuestion, addPendingPermission, pendingQuestionsForSession, pendingPermissionsForSession, clearSessionPendingPrompts, workspaceInputSnapshot }}
+      value={{ isSessionBusy, isSessionUnread, workspaceBusyCount, hungWorkspaces, clearPendingUnread, clearSessionBusy, confirmSessionBusy, isSessionPendingAction, isSessionAborted, isSessionDeleted, pendingActionSessionIds, addPendingAction, removePendingAction, dropPendingAction, clearWorkspacePendingActions, addPendingQuestion, addPendingPermission, pendingQuestionsForSession, pendingPermissionsForSession, clearSessionPendingPrompts, workspaceInputSnapshot }}
     >
       {children}
     </SessionActivityContext.Provider>
@@ -2251,6 +2317,12 @@ export function useClearSessionBusy(): (workspaceId: string, sessionId: string) 
   const ctx = useContext(SessionActivityContext);
   if (!ctx) return () => {};
   return ctx.clearSessionBusy;
+}
+
+export function useConfirmSessionBusy(): (workspaceId: string, sessionId: string) => void {
+  const ctx = useContext(SessionActivityContext);
+  if (!ctx) return () => {};
+  return ctx.confirmSessionBusy;
 }
 
 export function useIsSessionPendingAction(sessionId: string): boolean {
