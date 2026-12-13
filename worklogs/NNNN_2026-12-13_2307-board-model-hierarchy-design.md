@@ -86,6 +86,28 @@ plus concrete charter patches for every implementation story on the epic.
   pin locations, and the mandatory worktree discipline propagated per the orchestrator's
   directive). See Next Steps for the lane keys.
 
+### PR review round 1 (the automated AI reviewer, verdict CHANGES_REQUESTED → remediated)
+
+- Four `docs-truth` findings, all one class: symbols cited that do not exist —
+  `NewAbiClient(baseURL, pw)` (§5.2; the real seam shape is `abiclient.New(httpClient, baseURL)`
+  with a local Basic-auth RoundTripper twin — the `newUsageStreamClient` pattern), `boardTaskPatch`'s
+  "anonymous family" (§7.2; the real DTO is the shared named `boardTaskRequest`, board.go:618,
+  bound at :638/:732), `cmd/workspace-agentd/seamclient.go` (§11; the real seam is `seam_client.go`,
+  both arms, and `pkg/agent/seamclient.go` is a different package's seam), and `pkg/engine`
+  (§9 row 17; the board engine is `pkg/board`). All four fixed in the doc, plus one self-caught
+  sibling: §5.2's `pending_exit_manager` reference → the real resume site is `pendingCoupling`
+  (reconciler.go:1984), and §5.2's transport naming pinned precisely (usageAuthTransport vs the
+  canary's basicAuthTransport — one local twin per consumer).
+- The reviewer's summary: the DDL matches the 000056 CHECK lineage, 000066 is genuinely the next
+  free number, ~30 anchors traced to the cited lines, all four findings one-line corrections.
+- The same wrong references had propagated into three story charters (storage: service.go:1029 →
+  config.go:1029; application: the NewAbiClient + resume-site cites; surfaces: boardTaskPatch) —
+  re-patched those charters with the corrected symbols so no lane builds against a phantom.
+- govulncheck RED on the PR is GO-2026-7052 (golang.org/x/net@v0.62.0) — a main-level dependency
+  finding, unreachable from a docs-only diff (all build/test jobs skipped by the docs-only
+  detector); flagged on the PR for the operator rather than bumping a dep in a design lane.
+
+
 ---
 
 ## Key Decisions

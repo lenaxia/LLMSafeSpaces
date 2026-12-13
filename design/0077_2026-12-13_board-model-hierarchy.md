@@ -455,7 +455,7 @@ The chain, end to end (every file named; nothing else moves):
 ### 5.2 Claim re-entry — the bounce re-dispatch and pending_input resume
 
 `board_worker_comms.go`'s re-dispatch seam (and the resume arm's equivalent in
-`pending_exit_manager`/`stage.go`'s resume write) grows a model pre-step:
+the reconciler's pending-input resolution resume — `pendingCoupling`, `reconciler.go:1984`, the lease re-arm on the SAME held session) grows a model pre-step:
 
 ```go
 // boardModelSwitcher — installed by app.go next to newBoardRedispatcher:
@@ -467,7 +467,15 @@ type boardModelSwitcher interface {
 }
 ```
 
-The app concrete: abiclient (`NewAbiClient(baseURL, pw)` over `agentdEndpoint`) —
+The app concrete: the reference `abiclient.New` over a §D1 Basic-auth transport —
+`abiclient.New(httpClient, baseURL)` where `httpClient` carries a small local
+`http.RoundTripper` setting `agentd.AuthUsername` + the pod password (the
+`newUsageStreamClient` pattern, `api/internal/handlers/proxy_usagestream.go:488`–`497` —
+its local twin is `usageAuthTransport`; the canary's is `basicAuthTransport`,
+`api/internal/services/canary/client.go:26`; each consumer carries its own twin, the §D1
+discipline); `baseURL, pw` resolved via the same `agentdEndpoint` the proxy routes use — NOTE:
+there is no `NewAbiClient(baseURL, pw)` symbol on this seam; that helper is the canary
+package's own (`canary/client.go:18`) —
 `GetSnapshot` for the comparison, `Act(&abiv1.ActionRequest{Action: &abiv1.ActionRequest_SwitchModel{…}})`
 for the switch (the exact wire `proxy_actions.go` forwards; `providerID`-key shaping happens
 agentd-side in the actor — the API never shapes opencode's wire). The no-op path is pinned
@@ -529,8 +537,9 @@ that needs it reads the story; documented in the mcp.md row).
 ### 7.2 REST + OpenAPI + TS SDK
 
 - REST: the board handlers' read models ARE the board types (JSON passthrough) — the fields
-  land by construction. The WRITE DTOs (`api/internal/handlers/board.go`: `boardTaskPatch`'s
-  anonymous family, `boardEpicRequest`, the project-create body) gain `model *string`
+  land by construction. The WRITE DTOs (`api/internal/handlers/board.go`: the shared named
+  `boardTaskRequest` (:618, bound at create `:638` and update `:732`), `boardEpicRequest`
+  (:471), the project-create bodies) gain `model *string`
   (bind → `TaskInput.Model`/`EpicInput.Model`); `BoardCreateProject`'s bodies gain NOTHING
   (the snapshot is not an input, §2.3).
 - OpenAPI (`sdks/openapi.yaml`): `BoardTask` gains `model`/`resolvedModel`
@@ -611,7 +620,7 @@ not-yet-implemented behavior first — commit or worklog evidence per the repo's
 | 14 | REST + MCP + SDK parity drift | `api/internal/handlers/board_parity_test.go` (grid row), `make openapi-validate`, `sdks/typescript` tests | parity grid row for the new fields; `client.test.ts` round-trip pin; `make repolint` green |
 | 15 | Persona isolation (the guard pin) | `pkg/board/persona_config_model_guard_test.go` | `TestPersonaConfigStaysRoleOnly` — reflection walk over `PersonaConfig` (and its JSON codec round-trip): the field set stays exactly `{RoleID}`; ANY model-shaped field (name contains "model", case-insensitive) FAILS. Born-red by construction (the mutation: add a field to a local copy shape… the pin walks the REAL type — a model field added later reddens it) |
 | 16 | Spawn-bounded trap (never settings.json) | `cmd/workspace-agentd/workflow_agent_node_model_test.go` | `TestBoardModelApplication_NeverPatchConfig` — a failing-if-called fake `PatchConfig` on the seam; the spawn + re-dispatch paths run against it |
-| 17 | Reviewer sessions per ruling | `pkg/engine` spawn-path pin in `api/internal/app/board_spawner_model_test.go` | `TestReviewerClaimCarriesStoryModel` — an in_review persona claim's spec carries the SAME resolved model (§5.3) |
+| 17 | Reviewer sessions per ruling | `pkg/board` spawn-path pin (the board engine lives in `pkg/board`, never a `pkg/engine`) — landed in `api/internal/app/board_spawner_model_test.go` | `TestReviewerClaimCarriesStoryModel` — an in_review persona claim's spec carries the SAME resolved model (§5.3) |
 | 18 | Docs disambiguation (heartbeat naming) | lane 5's docs pass | `docs/api/mcp.md` + `design/0077` §0 note: #2306's wake heartbeat ≠ the lease system's `RenewSourceHeartbeat` (`heartbeat_response`) — one sentence each, cross-linked |
 
 Every pin's file is owned by exactly one lane (§11); born-red evidence (the RED run at the
@@ -640,7 +649,7 @@ commit to, build in, or branch from it):
 |---|---|---|---|
 | Storage (`tsk-spurious-zinc-triumphs`) | `/workspace/wt-2307-storage` | `feat/2307-storage` | `api/migrations/000066_board_model_refs.{up,down}.sql` + `helm/migrations/` mirror; `pkg/board/{rows.go,store.go,service.go (INSERT/UPDATE sites + CreateProject capture),config.go (key + user-tier refusal),model.go (NEW — ModelRef type, SessionModelReader seam only),model_storage_integration_test.go,config_integration_test.go (extend)}` |
 | Resolution (`tsk-spurious-snorkel-indicates`) | `/workspace/wt-2307-resolution` | `feat/2307-resolution` | `pkg/board/{model.go (chain + parse/qualify + ModelCatalogSource + TTL cache + validateModelRef + decorateModelStale),reads.go (decorate pass),model_resolve_unit_test.go,model_validation_unit_test.go,model_stale_unit_test.go,model_resolve_integration_test.go,reads_model_integration_test.go (shared-name, lane-coordinated)}; api/internal/app (the ModelCatalogSource concrete, `board_models_source.go` NEW) |
-| Application (`tsk-meek-elephant-notices`) | `/workspace/wt-2307-application` | `feat/2307-application` | `pkg/board/{rows.go (Claim fields — coordinated with storage lane's commit),engine.go (claimModelFor attach),model.go (claimModelFor)}; pkg/workflows/spec.go (AgentNodeData.Model); cmd/workspace-agentd/{workflow_execute.go (apply step),seam_client.go (SessionSetModel arm),seamclient.go (pi arm),workflow_agent_node_model_test.go,workflow_agent_node_model_pi_test.go}; api/internal/app/{board_spawner.go (spec key),board_worker_comms.go (switcher),board_worker_comms_model_test.go,board_spawner_model_test.go,app.go (wiring)}` |
+| Application (`tsk-meek-elephant-notices`) | `/workspace/wt-2307-application` | `feat/2307-application` | `pkg/board/{rows.go (Claim fields — coordinated with storage lane's commit),engine.go (claimModelFor attach),model.go (claimModelFor)}; pkg/workflows/spec.go (AgentNodeData.Model); cmd/workspace-agentd/{workflow_execute.go (apply step),seam_client.go (BOTH SessionSetModel arms — opencode + pi, the #2176 one selection point; the pi arm calls pkg/agent/pi's cmdSetModel wire),workflow_agent_node_model_test.go,workflow_agent_node_model_pi_test.go}; api/internal/app/{board_spawner.go (spec key),board_worker_comms.go (switcher),board_worker_comms_model_test.go,board_spawner_model_test.go,app.go (wiring)}` |
 | Surfaces (`tsk-claret-spangle-leaves`) | `/workspace/wt-2307-surfaces` | `feat/2307-surfaces` | `cmd/workspace-agentd/board_payload_schema.go`; `pkg/mcp/{client.go,board_tools.go}`; `api/internal/handlers/{board.go (DTOs),board_parity_test.go}`; `sdks/openapi.yaml`; `sdks/typescript/src/{types.ts,client.ts}` + `client.test.ts`; `docs/api/mcp.md` |
 | Acceptance (`tsk-feral-myriad-feels`) | `/workspace/wt-2307-acceptance` | `test/2307-acceptance` | `pkg/board/persona_config_model_guard_test.go` (NEW); the end-to-end integration pins (cross-package files COORDINATE.md-claimed per file); `CHANGELOG.md` ([Unreleased] #2307 block); docs disambiguation; `api/internal/handlers/board_automation_test.go` REST/null + smuggle pins |
 
