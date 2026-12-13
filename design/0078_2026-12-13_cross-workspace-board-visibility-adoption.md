@@ -47,7 +47,7 @@ The feature is buildable, with materially less machinery than the issue's ground
   **expired** ones in the adoption transaction (provably dead: the source pod is gone, the claim cannot renew —
   clear without failure-marking, attempts preserved).
 - **C3 — provenance is derived, never denormalized.** `target_workspace_name` and the orphan marker render at the
-  read edge (the `decorateProject` backpressure precedent, `pkg/board/rows.go:44-48`); no snapshot columns, no
+  read edge (the `decorateProject` backpressure precedent, `pkg/board/pause.go:432`); no snapshot columns, no
   sync machinery, always current.
 - **C4 — the adoption guard is transactional with row locks.** `SELECT … FOR UPDATE` on the project row and the
   source workspace row inside the adoption transaction makes the deleted-check and the rebind atomic against the
@@ -352,7 +352,7 @@ a replayed id hits the PK and the engine returns the original outcome (200-with-
 
 | Surface | Change | Pin |
 |---|---|---|
-| agentd MCP | `board_list_projects` (new; `scope` enum) + `board_adopt_project` (new) — registry `cmd/workspace-agentd/mcp_server.go` (boardManagerTools + the name allowlist ~:1443-1470), dispatch `cmd/workspace-agentd/board_manager_tools.go:528-570`, strict-args `cmd/workspace-agentd/strict_board_args.go:125` | dispatch + strict-args tests (the mcp_server_test.go family) |
+| agentd MCP | `board_list_projects` (new; `scope` enum) + `board_adopt_project` (new) — registry `cmd/workspace-agentd/mcp_server.go` (boardManagerTools + the name allowlist ~:1443-1470), dispatch `cmd/workspace-agentd/board_manager_tools.go:534-629`, strict-args `cmd/workspace-agentd/strict_board_args.go:125` | dispatch + strict-args tests (the mcp_server_test.go family) |
 | pod-automation REST | `GET …/board/projects?scope=user|workspace` (the listing twin) + `POST …/board/projects/:id/adopt` — `api/internal/server/router.go:1381-1450` + `board_automation_manager.go` | handlers seam tests (`board_automation_test.go` family) |
 | User REST | `POST /api/v1/me/projects/:id/adopt` + additive `Project` fields — `router.go:2449-2462` + `board.go` | handlers tests + OpenAPI contract |
 | External MCP | `board_adopt_project` tool; `board_list_projects` args unchanged (already user-scoped), response gains provenance fields — `pkg/mcp/board_tools.go` | `pkg/mcp/board_tools_test.go` |
