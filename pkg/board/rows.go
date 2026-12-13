@@ -400,6 +400,12 @@ type Health struct {
 	// — with its facts {short_id, wait_on, wait_reason, since}, beside
 	// active_leases (the same health projection pass).
 	Waiting []HealthWait `json:"waiting"`
+	// DefaultModel is the workspace model health probe's line (2026-12-13
+	// incident): the control-plane synthetic generation verdict for the
+	// workspace default model — the spawn surface's health without
+	// hand-probing. Nil (no source wired) ⇒ the line is absent, never
+	// zero-valued (the EventChannel/PresenceChannel posture).
+	DefaultModel *HealthDefaultModel `json:"default_model,omitempty"`
 	// EventChannel is the turn-end event channel's heartbeat line
 	// (#2100 design §1.3): the fold channel's age compared against
 	// claims-active — the surface that makes a dead fold leg read

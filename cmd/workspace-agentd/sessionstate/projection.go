@@ -117,8 +117,8 @@ type sessionRecord struct {
 	// (applyHarnessEventLocked → the breaker hook). The fold's own
 	// events only (synthetic/store-derived never count — the #2133
 	// emission-site rule's class).
-	turnParts     int
-	turnLastError string
+	turnParts        int
+	turnLastError    string
 	presenceRederive bool
 	// reactionSeq is the per-session monotonic count of TOOL-part events
 	// (#2130's reaction class) — incremented ONLY at the harness-event

@@ -471,6 +471,23 @@ type Config struct {
 		} `mapstructure:"llmExplainer"`
 	} `mapstructure:"imageFactory"`
 
+	// ModelProbe holds the workspace model health probe's config (the
+	// 2026-12-13 provider-exhaustion incident's spawn-surface line):
+	// a control-plane synthetic generation — ONE-token completion of
+	// the workspace default model — surfaced in board_health
+	// (default_model {id, status, last_probe}). Default OFF: the prober
+	// constructs only when enabled, and the health line is absent then
+	// (never a fabricated verdict).
+	ModelProbe struct {
+		Enabled      bool   `mapstructure:"enabled"`
+		BaseURL      string `mapstructure:"baseUrl"`
+		APIKey       string `mapstructure:"apiKey"`
+		Model        string `mapstructure:"model"` // "" = resolve from the workspaces' default_model
+		IntervalSecs int    `mapstructure:"intervalSecs"`
+		TimeoutSecs  int    `mapstructure:"timeoutSecs"`
+		MaxModels    int    `mapstructure:"maxModels"`
+	} `mapstructure:"modelProbe"`
+
 	// Terminal holds the WebSocket terminal proxy's security config.
 	//
 	// AllowedOrigins governs the gorilla/websocket Upgrader's CheckOrigin:
@@ -557,6 +574,19 @@ func Load(path string) (*Config, error) {
 	_ = v.BindEnv("kubernetes.inCluster", "LLMSAFESPACES_KUBERNETES_INCLUSTER")
 	_ = v.BindEnv("kubernetes.configPath", "LLMSAFESPACES_KUBERNETES_CONFIGPATH")
 	_ = v.BindEnv("server.inferenceRelayURL", "LLMSAFESPACES_SERVER_INFERENCERELAYURL")
+	_ = v.BindEnv("modelProbe.enabled", "LLMSAFESPACES_MODELPROBE_ENABLED")
+	_ = v.BindEnv("modelProbe.baseUrl", "LLMSAFESPACES_MODELPROBE_BASEURL")
+	_ = v.BindEnv("modelProbe.apiKey", "LLMSAFESPACES_MODELPROBE_APIKEY")
+	_ = v.BindEnv("modelProbe.model", "LLMSAFESPACES_MODELPROBE_MODEL")
+	_ = v.BindEnv("modelProbe.intervalSecs", "LLMSAFESPACES_MODELPROBE_INTERVALSECS")
+	_ = v.BindEnv("modelProbe.timeoutSecs", "LLMSAFESPACES_MODELPROBE_TIMEOUTSECS")
+	_ = v.BindEnv("modelProbe.maxModels", "LLMSAFESPACES_MODELPROBE_MAXMODELS")
+	_ = v.BindEnv("modelProbe.baseUrl", "LLMSAFESPACES_MODELPROBE_BASEURL")
+	_ = v.BindEnv("modelProbe.apiKey", "LLMSAFESPACES_MODELPROBE_APIKEY")
+	_ = v.BindEnv("modelProbe.model", "LLMSAFESPACES_MODELPROBE_MODEL")
+	_ = v.BindEnv("modelProbe.intervalSecs", "LLMSAFESPACES_MODELPROBE_INTERVALSECONDS")
+	_ = v.BindEnv("modelProbe.timeoutSecs", "LLMSAFESPACES_MODELPROBE_TIMEOUTSECONDS")
+	_ = v.BindEnv("modelProbe.maxModels", "LLMSAFESPACES_MODELPROBE_MAXMODELS")
 	// Epic 72 / US-72.4: relay-only batch emission flag (same chart flag
 	// the controller consumes).
 	_ = v.BindEnv("relayOnlyKeyDelivery.enabled", "LLMSAFESPACES_RELAYONLYKEYDELIVERY_ENABLED")

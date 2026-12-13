@@ -99,6 +99,7 @@ type App struct {
 	wfScheduler           *apiwf.Scheduler           // Epic 64: cron trigger scheduler
 	boardReconciler       *board.Reconciler          // #1698: task-board convergence sweep (Lane 1: dark-runs with zero projects)
 	boardPresenceWatchdog *boardPresenceWatchdog     // design 0073 lane 1: the presence publisher's health arm (channel-down + ceiling)
+	boardModelProbe       *boardModelProbe           // 2026-12-13 incident: the workspace model health probe (default_model line)
 	boardPool             *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
 	canarySvc             *canary.Service            // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
 	invitationsHandler    *handlers.InvitationsHandler
@@ -506,6 +507,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var boardPool *pgxpool.Pool                      // closed on Shutdown (board engine)
 	var boardReconciler *board.Reconciler            // started in Run
 	var boardPresenceWatchdog *boardPresenceWatchdog // design 0073 lane 1 — started in Run
+	var boardModelProbeInst *boardModelProbe         // the workspace model health probe — started in Run
 	var boardRESTHandler *handlers.BoardHandler      // #1699: REST projection (nil = engine off → routes unregistered)
 	var boardEngineSvc *board.Service                // #2152: the ask-notify worker's waiting-lines seam (nil = board off)
 	var dekCacheClient *redis.Client                 // closed on Shutdown
@@ -1935,7 +1937,21 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// poke the queue; this consumer drives the affected project
 			// immediately. The reconciler sweep is the backstop.
 			boardDriveCh := make(chan string, 256)
-			boardSvc := board.NewService(boardPool, engineCfg, append(spawnOpts, board.WithDriveQueue(boardDriveCh))...)
+			// The workspace model health probe (2026-12-13 incident):
+			// the control-plane synthetic generation verdict surfaced in
+			// board_health's default_model line. Constructed only when
+			// enabled (config gate — default OFF, no surprise outbound
+			// calls); the source is nil otherwise and the line is absent.
+			var boardModelProbeSrc *boardModelProbe
+			if cfg.ModelProbe.Enabled {
+				boardModelProbeSrc = newBoardModelProbe(boardPool, cfg.ModelProbe)
+				boardModelProbeInst = boardModelProbeSrc
+			}
+			healthOpts := []board.Option{}
+			if boardModelProbeSrc != nil {
+				healthOpts = append(healthOpts, board.WithModelProbeSource(boardModelProbeSrc))
+			}
+			boardSvc := board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
 			go func() {
 				for {
 					select {
@@ -2343,6 +2359,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		wfScheduler:           wfScheduler,
 		boardReconciler:       boardReconciler,
 		boardPresenceWatchdog: boardPresenceWatchdog,
+		boardModelProbe:       boardModelProbeInst,
 		boardPool:             boardPool,
 		canarySvc:             canarySvc,
 		invitationsHandler:    invitationsHandler,
@@ -2459,6 +2476,15 @@ func (a *App) Run() error {
 	if a.boardPresenceWatchdog != nil {
 		go a.boardPresenceWatchdog.Run(a.ctx)
 		a.logger.Info("board presence watchdog started")
+	}
+
+	// The workspace model health probe (2026-12-13 incident): the
+	// default_model line's prober loop. One instance; the verdict is
+	// cached for the health reads (never a completion call inside a
+	// board read).
+	if a.boardModelProbe != nil {
+		go a.boardModelProbe.Start(a.ctx)
+		a.logger.Info("board model probe started")
 	}
 
 	// Design 0073 lane 4b (issue #2151 Option 5, the delta leg): the

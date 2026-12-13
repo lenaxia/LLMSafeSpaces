@@ -30,7 +30,7 @@ func piZeroPartEntry(id, stopReason, errorMessage string) piEntry {
 		Timestamp: ts.Format(time.RFC3339Nano),
 		Message: &piAgentMessage{
 			Role:       "assistant",
-			Content: json.RawMessage("[]"),
+			Content:    json.RawMessage("[]"),
 			Model:      "glm-5.3-flash",
 			Provider:   "fixture",
 			StopReason: stopReason,
@@ -117,7 +117,7 @@ func TestTranslateAssistant_ToolCallTurn_NotZeroPart(t *testing.T) {
 		ID: "t3",
 		Message: &piAgentMessage{
 			Role:       "assistant",
-			Content: json.RawMessage(`[{"type":"toolCall","id":"c1","name":"bash","arguments":{}}]`),
+			Content:    json.RawMessage(`[{"type":"toolCall","id":"c1","name":"bash","arguments":{}}]`),
 			StopReason: "toolUse",
 		},
 	}
@@ -138,7 +138,7 @@ func TestTranslateEntries_ZeroPartTailSurfacesFailure(t *testing.T) {
 	user := piEntry{
 		ID: "u1",
 		Message: &piAgentMessage{
-			Role:       "user",
+			Role:    "user",
 			Content: json.RawMessage(`[{"type":"text","text":"nudge"}]`),
 		},
 	}
