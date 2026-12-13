@@ -1,0 +1,155 @@
+# Worklog: #2307 board model hierarchy — design & scoping
+
+**Date:** 2026-12-13
+**Session:** Design story `tsk-junior-sequoia-thirsts` (epic "Board model hierarchy —
+project/epic/story model refs (#2307)", project `prj-heavy-jockey-verifies`) — the
+prelim/scoping pass: confirm/amend rulings R1–R5, land the design doc, patch the five
+implementation stories' charters. No production code changes (doc + story patches only).
+**Status:** In Progress
+
+---
+
+## Objective
+
+Turn issue #2307's requirement (model selection for board work configurable at project and
+epic levels with per-story override, harness-agnostic, defaulting to the creating session's
+model) into an implementable spec: a design doc in `design/` covering storage schema,
+resolution chain, write validation, application points per harness, read rendering,
+REST/OpenAPI/TS SDK parity, migrations, and a test plan mapping every born-red acceptance pin;
+plus concrete charter patches for every implementation story on the epic.
+
+---
+
+## Work Completed
+
+### Grounding (the mandatory reads + the code walk)
+
+- Read README-LLM.md's discipline sections (Rule 0 TDD, 0b git identity, branch/PR workflow,
+  worklog requirements, multi-agent workflow), COORDINATE.md's active-claims table, and
+  issue #2307 + #2306 in full.
+- Set the worktree discipline per the orchestrator's directive FIRST:
+  `git -C /workspace/llmsafespaces fetch origin && git worktree add -b feat/2307-design
+  /workspace/wt-2307-design origin/main` (base `0d575da0d`). All reads/edits/commits moved
+  into the worktree; the shared clone was never modified (reads only, same commit).
+- Walked every grounding anchor the issue names and verified them at `0d575da0d`:
+  `pkg/board/config.go` (the key-shaped project config + RoleDirectory pattern +
+  defaultWorkerSlots user-tier refusal — the exact mirror for a project-only `model` key),
+  `rows.go`/`store.go` (task/epic/project column + scan shapes), `engine.go` (claimOnce →
+  spawnAfter → spawnSync → spawner; the persona attach pattern claim.Model copies),
+  `board_spawner.go` (spec["agent"] dispatch shape), `workflow_execute.go` execAgentNode
+  (the board-worker early-return arm the model application must precede), `spec.go`
+  AgentNodeData, `board_worker_comms.go` (the #1959 bounce re-dispatch seam — the
+  existing-session claim surface), `proxy_actions.go`/`proxy_sessions_act.go` (the
+  API→agentd Act/SwitchModel wire + modelRefFromABI), `sessionstate_wiring.go` opencodeActor
+  SwitchModel (providerID key), `pkg/agent/pi/{adapter.go,transport.go,modelsclient.go,
+  sessionfile.go}` (set_model, ErrModelPushSpawnBounded, the session ledger's model()),
+  `models_handler.go` (the PUT /model optimistic-persist + catalog-degraded precedent,
+  resolveCatalogModel, modelCacheTTL), `board_automation_manager.go` (managerActor carries
+  SessionID/WorkspaceID — the #2258 seam the creator snapshot rides), `abiclient`
+  (GetSnapshot/Act), migrations 000042/000049/000056/000065 (config-key CHECK relaxation
+  conventions; next free number 000066), `board_payload_schema.go`, `pkg/mcp/client.go`
+  DTO mirrors, OpenAPI BoardTask schema, TS SDK types.
+
+### Design doc
+
+- Landed `design/0077_2026-12-13_board-model-hierarchy.md` (next free number after 0076;
+  design-doc numbering is manual — repolint gates worklog sentinels and migration/mirror
+  sync, not design numbers).
+- §1 rules on every recommendation: R1 CONFIRMED + the REST-created-null refinement;
+  R2 CONFIRMED (pure read-time chain, no denormalization); R3 CONFIRMED + two refinements
+  (catalog-read-conditional validation with optimistic persist on unreadable catalogs — the
+  models-handler precedent; the stale marker as a read-edge stamp via a 60s-TTL catalog
+  cache — the archived_set_stale class); R4 CONFIRMED + the claim-surface amendment (the
+  existing-session surface is the bounce re-dispatch + pending_input resume arms, not a user
+  claim verb) + the reviewer ruling (story's resolved model applies; wrap-up rows inherit
+  epic → project → creator); R5 CONFIRMED. §1.6 rules the #2306 shared-helper question:
+  shared {value, source} contract, local chains (rationale in the doc).
+- §2 storage: migration 000066 DDL (tasks/epics model_ref, projects creator_model_ref, the
+  board_project_config_overrides key CHECK + 'model' — project tier only, the user table
+  untouched); row-shape and wire fields; the SessionModelReader seam (WithSessionModelReader,
+  RoleDirectory pattern).
+- §3–§6: the pure resolveModelRef chain (ModelRef/ResolvedModel types, source vocabulary),
+  the ModelCatalogSource validation seam + did-you-mean + flat-id qualification, application
+  points (spec["model"] + AgentNodeData.Model + the seam SessionSetModel arm per harness;
+  the re-entry boardModelSwitcher; reviewer parity), the stale fallback + observability
+  (never PatchConfig — the guard pin).
+- §7 read rendering + parity (task/epic/project wire fields, board_get_config's
+  creator_snapshot source value, OpenAPI/TS SDK/MCP/docs parity points).
+- §8 lane ordering; §9 the 18-row test plan mapping every born-red acceptance pin to a
+  concrete file + pin name; §10 the PersonaConfig purity guard; §11 the per-lane worktree
+  file-ownership map; §12 out-of-scope.
+
+### Story patches
+
+- Patched all five implementation stories on the epic via board_update_story
+  (charter-level: the design-doc pointer, the lane's exact file paths / DDL / signatures /
+  pin locations, and the mandatory worktree discipline propagated per the orchestrator's
+  directive). See Next Steps for the lane keys.
+
+---
+
+## Key Decisions
+
+- **`model` is a project-tier-only config key** (refused at the user tier) — the exact
+  defaultWorkerSlots asymmetry mirrored: the chain has no user level, so a user-tier key
+  would render "effective" values the engine never honors.
+- **The creator snapshot is captured in the board service** (Actor.SessionID +
+  WithSessionModelReader seam), never a payload key — REST-created projects store NULL
+  (honest absence; the dispatch then carries no model key = today's behavior).
+- **Optimistic persist when the catalog is unreadable at SET time** (the PUT /model
+  precedent) — a 400 against a catalog we could not read is the documented anti-pattern;
+  the spawn-time stale check is the net.
+- **Stale marker = read-edge stamp** (never stored), spawn/claim = the fallback authority
+  (no model key on dispatch = the workspace default). A model_apply_failed spawn does NOT
+  retry model-less (unlike the A8 persona degrade) — a model fallback is a silent contract
+  break; the contrast is pinned.
+- **Claim-switch failure falls back to the fresh-worker spawn arm** (the bounce's existing
+  fallback) — the story's model is the contract; a silent mismatch is what R4 exists to kill.
+- **Reviewers run on the story's resolved model** (issue default confirmed; wrap-up rows
+  inherit epic → project → creator — no special case).
+- Deviations from the issue's recommendations are stated in the doc's §1 with rationale
+  (REST-null arm, claim-surface amendment, catalog-conditional validation, #2306 helper
+  deferral).
+
+---
+
+## Blockers
+
+None. (The reviewer iteration on the PR is in flight — see Next Steps.)
+
+---
+
+## Tests Run
+
+None — this is the docs-only design lane (no production code changes by charter). The design
+doc's §9 IS the test plan; the implementation lanes execute it born-red. `make repolint` +
+the pre-commit hooks run on this lane's commits (docs + worklog + COORDINATE.md only).
+
+---
+
+## Next Steps
+
+1. Iterate the design PR with the automated AI reviewer to APPROVED (never self-merge — the
+   orchestrator/operator merges).
+2. The implementation lanes (each in its own worktree off origin/main, per the propagated
+   discipline in their patched charters):
+   - `tsk-spurious-zinc-triumphs` — storage: `/workspace/wt-2307-storage`,
+     `feat/2307-storage`.
+   - `tsk-spurious-snorkel-indicates` — resolution/validation:
+     `/workspace/wt-2307-resolution`, `feat/2307-resolution`.
+   - `tsk-meek-elephant-notices` — application: `/workspace/wt-2307-application`,
+     `feat/2307-application`.
+   - `tsk-claret-spangle-leaves` — surfaces (MCP/REST/OpenAPI/SDK):
+     `/workspace/wt-2307-surfaces`, `feat/2307-surfaces`.
+   - `tsk-feral-myriad-feels` — acceptance pins + docs + guard: `/workspace/wt-2307-acceptance`,
+     `test/2307-acceptance`.
+3. After merge: `git worktree remove /workspace/wt-2307-design` (worktrees are disposable).
+
+---
+
+## Files Modified
+
+- `design/0077_2026-12-13_board-model-hierarchy.md` (NEW — this session's deliverable)
+- `worklogs/NNNN_2026-12-13_2307-board-model-hierarchy-design.md` (NEW — this worklog)
+- `COORDINATE.md` (claim row for this lane)
+- (Story charters patched via board_update_story — outside the repo, on the Sprint Board)
