@@ -88,6 +88,21 @@ BoardSuite including the seven new pins; `go test -tags integration ./api/intern
 - `make repolint` — all checks passed (migration sequence, mirror, CRD drift, worklog numbering).
 - gofmt / goimports on touched files — clean.
 
+## Review round 2 (AI reviewer, CHANGES_REQUESTED on 5f9726c64 → fixed in 6d3b5a5fb)
+
+- **Major (capture-site cap discipline)** — accepted: the SessionModelReader's answer is
+  user-configurable harness naming; the capture site now rides the SAME
+  `validateModelRefText` guard as every other model-ref write (all five sites), storing
+  NULL on violation — the honest-absence posture, never a create blocker. Pinned: over-cap
+  + whitespace reader arms in `TestCreateProjectCapturesCreatorModel`.
+- **Minor (typed nullable binds)** — accepted: `creatorModelRef` / `epicModelRef` /
+  `taskModelRef` were untyped `any`; now `*string` locals binding NULL correctly (the
+  `in.WrapUpReview *bool` discipline) at service.go's three create sites.
+- **CI classification (reviewer-confirmed)**: govulncheck fails on pristine main
+  (pre-existing, not this PR); the kind/CRD-skew job died in SETUP on a GitHub 403
+  rate-limit (infra flake, checks never ran). A fresh full run started on the fix head.
+- Re-pushed (no force-push); PR re-entering review.
+
 ## Not in this PR (per design 0077 §8/§11 — the other lanes)
 
 Resolution chain + catalog validation + read-edge decoration (resolution lane); claim/spawn
