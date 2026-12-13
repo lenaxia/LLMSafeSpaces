@@ -26,6 +26,12 @@ package board
 // authority-class (R3/R4); harness='pi' rows are diagnostic-class —
 // every consult surface here exposes the class and the derived
 // authority flag so consumers never need to remember the filter.
+// The ONE consult that reads diagnostic rows as evidence without
+// promoting the class: decideV3's observed-active deferral (the
+// 2026-12-12 incident fix) — a FRESH pi mid_turn attestation holds a
+// claimed lease (activity evidence, never ordinals, never due-marks,
+// never the dead-evidence reclaim); everything else filters on
+// Authority exactly as designed.
 
 import (
 	"context"
@@ -165,7 +171,9 @@ type PresenceRow struct {
 	EffectiveState string
 	// Authority reports whether this row's class may carry R3/R4
 	// authority (harness='opencode' — the §3.4 scoping; pi rows are
-	// diagnostic only, consults filter on this flag).
+	// diagnostic only, consults filter on this flag — the one
+	// exception is the observed-active deferral, which keys on the
+	// class deliberately: ladder_v3.go's incident arm).
 	Authority bool
 }
 
