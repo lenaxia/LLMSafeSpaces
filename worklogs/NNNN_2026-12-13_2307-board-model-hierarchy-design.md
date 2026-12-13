@@ -162,11 +162,25 @@ plus concrete charter patches for every implementation story on the epic.
   `agent.Adapter.SessionModelRef(ctx, userID, workspaceID, sessionID)` arm: the opencode
   arm IS `Client.SessionModelRef` (`pkg/agent/opencode/loopback.go:765` — the read that
   resolves the model on BOTH generations via its own `isV2Server` dispatch, the exact
-  purpose-built source); the pi arm is the sessionfile fold. Row reads (opencode 2.x nil by
-  design) and `SessionSnapshot` (no model at all) are explicitly NOT this seam's source.
+  purpose-built source); the pi arm is the live `get_state` fold (round 4 below refined
+  the attribution). Row reads (opencode 2.x nil by design) and `SessionSnapshot` (no model
+  at all) are explicitly NOT this seam's source.
   §1.4/§2.3/§5.2 all corrected; §5.2 also pins the nil-comparison rule (a nil read with a
   resolved story model ⇒ the switch fires; the story's model wins, never a silent
   mismatch). The application charter re-patched to match (r3).
+
+### PR review round 4 (verdict CHANGES_REQUESTED → one one-phrase fix, remediated)
+
+- Round 3's re-review (head 36034bcdd) verified ALL six prior findings fixed and raised one
+  new docs-truth finding in my own r3 rewrite: §2.3 attributed the pi model fold to
+  GetSession's source wrongly — pi's `GetSession` folds the model from the LIVE `get_state`
+  RPC (`sessionFromState`, adapter.go:757–762), while the sessionfile fold (`adapter.go:140`,
+  the #2227 note) belongs to **ListSessions** (the zero-attach, works-while-pi-is-down
+  source). The two have different availability contracts. Fixed: §2.3 (and §11's application
+  row) now pin the pi arm of the dedicated model read to the `get_state` fold — the LIVE
+  current-model read; the sessionfile fold is explicitly NOT this seam's source (a pi-down
+  read is an ERROR surfacing §5.2's failure arm, never a silent nil). The application charter
+  re-patched to match (r4).
 
 
 ---
