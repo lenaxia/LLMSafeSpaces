@@ -70,7 +70,7 @@ func (q txQ) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 const taskColumns = `t.id, t.project_id, t.epic_id, t.short_id, t.title, t.description,
 	t.stage, t.kind, t.pending_origin, t.pending_input, t.nudge_id, t.nudged_at, t.salvage,
 	t.wait_on, t.wait_reason,
-	t.project_name, t.epic_name, t.tags,
+	t.project_name, t.epic_name, t.tags, t.model_ref,
 	t.acceptance_criteria, t.is_blocked, t.paused, t.assignee_session, t.implementer_session, t.claim_token::text,
 	t.claim_persona,
 	t.lease_expires_at, t.last_progress_at, t.attempts, t.claim_incremented_attempts,
@@ -81,11 +81,11 @@ func scanTask(row pgx.Row) (*Task, error) {
 	var t Task
 	var criteria []byte
 	var salvage []byte
-	var token, assignee, implementer, persona, nudgeID, kind, waitOn, waitReason *string
+	var token, assignee, implementer, persona, nudgeID, kind, waitOn, waitReason, modelRef *string
 	err := row.Scan(&t.ID, &t.ProjectID, &t.EpicID, &t.ShortID, &t.Title, &t.Description,
 		&t.Stage, &kind, &t.PendingOrigin, &t.PendingInput, &nudgeID, &t.NudgedAt, &salvage,
 		&waitOn, &waitReason,
-		&t.ProjectName, &t.EpicName, &t.Tags,
+		&t.ProjectName, &t.EpicName, &t.Tags, &modelRef,
 		&criteria, &t.IsBlocked, &t.Paused, &assignee, &implementer, &token,
 		&persona,
 		&t.LeaseExpiresAt, &t.LastProgressAt, &t.Attempts, &t.ClaimIncremented,
@@ -121,6 +121,13 @@ func scanTask(row pgx.Row) (*Task, error) {
 	if persona != nil {
 		t.ClaimPersona = *persona
 	}
+	// The story's OWN model override (design 0077 §2.4): a NULL column
+	// renders absent (the wire omits); a stored value renders verbatim
+	// — the resolution lane's read-edge decoration computes the
+	// RESOLVED model + source on top of this stored fact.
+	if modelRef != nil {
+		t.Model = *modelRef
+	}
 	// Typed wait read rule (claim-wait lifecycle §1, NO backfill): the
 	// stored wait_on is authoritative; a NULL wait_on on a FLAGGED row
 	// renders 'user' by COALESCE (pre-000060 rows and alias entries the
@@ -146,35 +153,46 @@ func scanTask(row pgx.Row) (*Task, error) {
 }
 
 const projectColumns = `id, short_id, user_id, name, target_workspace_id::text, worker_slots,
-	slot_cooldown_until, tags, status, paused, created_at, updated_at`
+	slot_cooldown_until, tags, status, paused, creator_model_ref, created_at, updated_at`
 
 func scanProject(row pgx.Row) (*Project, error) {
 	var p Project
-	var ws *string
+	var ws, creatorModelRef *string
 	err := row.Scan(&p.ID, &p.ShortID, &p.UserID, &p.Name, &ws, &p.WorkerSlots,
-		&p.SlotCooldownUntil, &p.Tags, &p.Status, &p.Paused, &p.CreatedAt, &p.UpdatedAt)
+		&p.SlotCooldownUntil, &p.Tags, &p.Status, &p.Paused, &creatorModelRef, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	if ws != nil {
 		p.TargetWorkspaceID = *ws
 	}
+	// The R1 creator snapshot (design 0077 §2.3): a NULL column renders
+	// absent — REST-era projects and every non-sessioned create.
+	if creatorModelRef != nil {
+		p.CreatorModelRef = *creatorModelRef
+	}
 	p.ShortIDDeprecated = IsDeprecatedBoardID(p.ShortID)
 	return &p, nil
 }
 
 const epicColumns = `id, project_id, short_id, title, outcome, status, project_name,
-	tags, vft, deficit, quantum, wrap_up_review, last_wrapped_at, wrapup_count,
+	tags, model_ref, vft, deficit, quantum, wrap_up_review, last_wrapped_at, wrapup_count,
 	wrapup_task_id::text, wrapup_ack_pending, created_at, updated_at`
 
 func scanEpic(row pgx.Row) (*Epic, error) {
 	var e Epic
+	var modelRef *string
 	err := row.Scan(&e.ID, &e.ProjectID, &e.ShortID, &e.Title, &e.Outcome, &e.Status,
-		&e.ProjectName, &e.Tags, &e.VFT, &e.Deficit, &e.Quantum,
+		&e.ProjectName, &e.Tags, &modelRef, &e.VFT, &e.Deficit, &e.Quantum,
 		&e.WrapUpReview, &e.LastWrappedAt, &e.WrapUpCount, &e.WrapUpTaskID,
 		&e.WrapUpAckPending, &e.CreatedAt, &e.UpdatedAt)
 	if err != nil {
 		return nil, err
+	}
+	// The epic's OWN model override (design 0077 §2.4): a NULL column
+	// renders absent; a stored value renders verbatim.
+	if modelRef != nil {
+		e.Model = *modelRef
 	}
 	e.ShortIDDeprecated = IsDeprecatedBoardID(e.ShortID)
 	return &e, nil

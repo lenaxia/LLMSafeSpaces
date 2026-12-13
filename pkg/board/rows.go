@@ -35,6 +35,14 @@ type Project struct {
 	Tags              []string   `json:"tags"`
 	Status            string     `json:"status"`
 	Paused            bool       `json:"paused"` // #1747: the scheduling lever — blocks claiming, never interrupts leases
+	// CreatorModelRef is the R1 creator snapshot (design 0077 §2.3):
+	// captured ONCE at project create from the creating session's
+	// current model via the SessionModelReader seam — the ONE writer is
+	// CreateProject, the value never drifts after create, and it is
+	// NEVER a caller input. Empty on REST-era/REST-shaped projects (no
+	// caller session to snapshot). The QUALIFIED "provider/model"
+	// persisted-selection string, bare flat when unqualified.
+	CreatorModelRef string `json:"creator_model_ref,omitempty"`
 	// Backpressure is the derived informational note when the project's
 	// target workspace pod is under resource pressure (#1747 round 3:
 	// "backpressure: disk 92%" — the engine stops claiming into the
@@ -80,6 +88,11 @@ type Epic struct {
 	// render the rest; the cap is config-derived, decorated at the read
 	// edge on wrap-up-enabled epics only).
 	WrapUpCap int `json:"wrapup_cap,omitempty"`
+	// Model is the epic's OWN model override (the chain's second
+	// level, design 0077 §2.4 — the stored model_ref column; empty
+	// renders absent). The RESOLVED model + source ride the resolution
+	// lane's read-edge decoration, never this stored field.
+	Model string `json:"model,omitempty"`
 	// Backpressure (derived, informational — see Project.Backpressure).
 	Backpressure string `json:"backpressure,omitempty"`
 	// Derived progress (never stored, ruling R2): Done over ALL tasks
@@ -121,10 +134,15 @@ type Task struct {
 	// lapsed-and-deposed rows (and backlog rows deposed after the
 	// reclaim); the next claim's charter embeds it. Latest-only — see
 	// SalvagePointer.
-	Salvage            *SalvagePointer       `json:"salvage,omitempty"`
-	ProjectName        string                `json:"project_name"`
-	EpicName           string                `json:"epic_name"`
-	Tags               []string              `json:"tags"`
+	Salvage     *SalvagePointer `json:"salvage,omitempty"`
+	ProjectName string          `json:"project_name"`
+	EpicName    string          `json:"epic_name"`
+	Tags        []string        `json:"tags"`
+	// Model is the story's OWN model override (the chain's first
+	// level, design 0077 §2.4 — the stored model_ref column; empty
+	// renders absent). The RESOLVED model + source ride the resolution
+	// lane's read-edge decoration, never this stored field.
+	Model              string                `json:"model,omitempty"`
 	AcceptanceCriteria []AcceptanceCriterion `json:"acceptance_criteria"`
 	IsBlocked          bool                  `json:"is_blocked"`
 	BlockedBy          []string              `json:"blocked_by,omitempty"` // derived: non-done dependency short IDs

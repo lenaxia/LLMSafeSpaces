@@ -52,6 +52,14 @@ const (
 	ConfigKeyDefaultWorkerSlots = "defaultWorkerSlots"
 	ConfigKeyStagePersonas      = "stagePersonas"
 	ConfigKeyWrapUpReviewer     = "wrapUpReviewer"
+	// ConfigKeyModel is the project's board-level model default (the
+	// chain's third level, design 0077 §2.2). PROJECT-tier only — the
+	// USER tier refuses the key (the defaultWorkerSlots asymmetry
+	// mirrored: a user-tier model has no level in the resolution chain
+	// story.model → epic.model → project.model → creator-snapshot to
+	// feed). The value is the qualified-or-flat ref text; the catalog
+	// qualification/validation belt is the resolution lane's (§4).
+	ConfigKeyModel = "model"
 )
 
 // ReviewColumn values: whether the review column shows at all and who
@@ -222,6 +230,17 @@ type BoardConfig struct {
 	// as {} would materialize an explicit opt-out and silently
 	// suppress the flipped floor for every inheriting project.
 	StagePersonasSet bool `json:"stagePersonasSet"`
+	// Model is the project's effective board-level model default (the
+	// chain's third level, design 0077 §2.2) — the QUALIFIED
+	// "provider/model" persisted-selection string (a bare flat id when
+	// no provider rode it). Nil when unset at every project-visible
+	// tier: there IS no user/code default for model — the chain's next
+	// level is the creator snapshot, a ROW fact, not a config default
+	// (the user tier refuses the key, so user_default never appears;
+	// §7.3's creator_snapshot source rendering is the resolution lane's
+	// read decoration). nil omits the key on the wire — a rendered null
+	// would masquerade as a value.
+	Model *string `json:"model,omitempty"`
 }
 
 // BoardConfigOverride is a PARTIAL config: nil fields are unset and
@@ -249,6 +268,15 @@ type BoardConfigOverride struct {
 	// whole write (validatePersonaRoleRefs). Deliberately NO
 	// per-epic tier exists (owner ruling 2026-11-15).
 	WrapUpReviewer *string `json:"wrapUpReviewer,omitempty"`
+	// Model is the project-tier model default (design 0077 §2.2) — the
+	// QUALIFIED "provider/model" string (a bare flat id admitted at the
+	// schema level; catalog qualification is the resolution lane's
+	// service belt). Nil inherits exactly like every other key. Set on
+	// the PROJECT tier ONLY — SetUserBoardConfig refuses the key (the
+	// defaultWorkerSlots asymmetry mirrored); validated by the model
+	// arm of ValidateBoardConfigKey (non-empty, trim-aware, ≤
+	// ModelRefMax).
+	Model *string `json:"model,omitempty"`
 }
 
 // ProjectBoardConfig renders one project's config surfaces in a single
@@ -317,7 +345,7 @@ func DefaultBoardConfig() BoardConfig {
 // BoardConfigKeys lists the known config keys (grow the vocabulary =
 // add a key here, a struct field, and its validation).
 func BoardConfigKeys() []string {
-	return []string{ConfigKeyReviewColumn, ConfigKeyAutoAssignReviewer, ConfigKeyDefaultWorkerSlots, ConfigKeyStagePersonas, ConfigKeyWrapUpReviewer}
+	return []string{ConfigKeyReviewColumn, ConfigKeyAutoAssignReviewer, ConfigKeyDefaultWorkerSlots, ConfigKeyStagePersonas, ConfigKeyWrapUpReviewer, ConfigKeyModel}
 }
 
 // MergeBoardConfig overlays a partial override onto a base at read
@@ -348,6 +376,10 @@ func MergeBoardConfig(base BoardConfig, o *BoardConfigOverride) BoardConfig {
 	}
 	if o.WrapUpReviewer != nil {
 		out.WrapUpReviewer = *o.WrapUpReviewer
+	}
+	if o.Model != nil {
+		v := *o.Model
+		out.Model = &v
 	}
 	return out
 }
@@ -412,8 +444,24 @@ func ValidateBoardConfigKey(key string, raw json.RawMessage) error {
 			return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s role reference exceeds %d characters", key, PersonaRoleIDMax)}
 		}
 		return nil
+	case ConfigKeyModel:
+		// The model ref's schema-level discipline (design 0077 §2.2):
+		// a non-empty string, trim-aware, ≤ ModelRefMax — the SAME text
+		// guard the row columns enforce (validateModelRefText), so one
+		// contract covers every stored model ref. Both the qualified
+		// "provider/model" form and a bare flat id are admitted HERE —
+		// the catalog-dependent qualification is the resolution lane's
+		// service belt (§4), not the pure schema validator's.
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s must be a string (a bare flat id or a qualified provider/model ref), got %s", key, string(raw))}
+		}
+		if err := validateModelRefText(key, v); err != nil {
+			return err
+		}
+		return nil
 	default:
-		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("unknown config key %q (known: reviewColumn, autoAssignReviewer, defaultWorkerSlots, stagePersonas, wrapUpReviewer)", key)}
+		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("unknown config key %q (known: reviewColumn, autoAssignReviewer, defaultWorkerSlots, stagePersonas, wrapUpReviewer, model)", key)}
 	}
 }
 
@@ -494,6 +542,10 @@ func DecodeBoardConfigOverride(m map[string]json.RawMessage) (*BoardConfigOverri
 			}
 			v := p.RoleID
 			out.WrapUpReviewer = &v
+		case ConfigKeyModel:
+			var v string
+			_ = json.Unmarshal(raw, &v)
+			out.Model = &v
 		}
 	}
 	return out, nil
@@ -528,6 +580,11 @@ func ValidateBoardConfigOverride(o *BoardConfigOverride) error {
 	}
 	if o.WrapUpReviewer != nil {
 		if err := ValidateBoardConfigKey(ConfigKeyWrapUpReviewer, mustMarshalJSON(*o.WrapUpReviewer)); err != nil {
+			return err
+		}
+	}
+	if o.Model != nil {
+		if err := ValidateBoardConfigKey(ConfigKeyModel, mustMarshalJSON(*o.Model)); err != nil {
 			return err
 		}
 	}
@@ -598,6 +655,9 @@ func (o *BoardConfigOverride) rows() []configRow {
 	}
 	if o.WrapUpReviewer != nil {
 		out = append(out, configRow{Key: ConfigKeyWrapUpReviewer, Value: mustMarshalJSON(*o.WrapUpReviewer)})
+	}
+	if o.Model != nil {
+		out = append(out, configRow{Key: ConfigKeyModel, Value: mustMarshalJSON(*o.Model)})
 	}
 	return out
 }
@@ -835,6 +895,15 @@ func (s *Service) SetUserBoardConfig(ctx context.Context, actor Actor, in *Board
 	if err := s.validatePersonaRoleRefs(ctx, actor.UserID, in); err != nil {
 		return nil, err
 	}
+	// model is a PROJECT-level key (design 0077 §2.2 — the
+	// defaultWorkerSlots asymmetry mirrored): the user tier has no
+	// level in the resolution chain to feed (the chain's floor is the
+	// creator snapshot, a ROW fact — not a user config default), so a
+	// user-tier model override would be inert yet render as
+	// "effective". Rejected here rather than displayed as a lie.
+	if in != nil && in.Model != nil {
+		return nil, &GuardError{Code: GuardInput, Detail: "model is a project-level key: set it in the project's board config (board_set_config tier=project); the user tier has no model level in the resolution chain story.model → epic.model → project.model → creator-snapshot"}
+	}
 	if err := s.store.replaceBoardConfigDefaults(ctx, actor.UserID, in.rows()); err != nil {
 		return nil, err
 	}
@@ -876,6 +945,8 @@ func buildBoardConfigView(scope, projectID string, u, p *BoardConfigOverride) Bo
 			return o.StagePersonas != nil
 		case ConfigKeyWrapUpReviewer:
 			return o.WrapUpReviewer != nil
+		case ConfigKeyModel:
+			return o.Model != nil
 		}
 		return false
 	}
