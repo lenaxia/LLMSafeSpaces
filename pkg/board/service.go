@@ -225,6 +225,12 @@ type Service struct {
 	// legacy prose-only shape; role references in SET bodies reject
 	// (nothing can silently store a reference nobody can resolve).
 	roles RoleDirectory
+	// sessionModelReader resolves one live session's current model —
+	// the creator snapshot's read seam (design 0077 §2.3, R1). Nil =
+	// inert: every project create stores NULL (today's REST-era
+	// semantics byte-identical); the app wires the concrete adapter
+	// read beside the harness router.
+	sessionModelReader SessionModelReader
 	// pressureMu guards the last resource-pressure sample per workspace
 	// (#1747 round 3): agentd pushes over the seam; the claim choke
 	// point skips pressured workspaces; reads surface the note.
@@ -373,6 +379,10 @@ func (s *Service) SetAskOutboxSource(fn AskOutboxQuery) { s.askOutbox = fn }
 // --- Inputs ------------------------------------------------------------------
 
 // ProjectInput is the create/update payload for projects.
+// Deliberately NO creator-model field (design 0077 §2.3): the
+// creator_model_ref snapshot is captured ONCE at create from the
+// CALLER session's current model via the SessionModelReader seam —
+// it is never an input, never a caller-supplied value.
 type ProjectInput struct {
 	Name              string
 	TargetWorkspaceID string
@@ -384,8 +394,17 @@ type ProjectInput struct {
 // epic wrap-up review on/off flag (§1b): nil = unchanged on PATCH
 // (create defaults false); the engine mints a wrap-up review story when
 // a wrap_up_review epic drains and defers completion until it closes.
+// Model is the epic's OWN model override (design 0077 §2.4): the
+// tri-state below.
 type EpicInput struct {
-	Title        string
+	Title string
+	// Model is the epic's OWN model override (design 0077 §2.4 — the
+	// tri-state write discipline): nil = untouched (create stores
+	// NULL), "" = CLEAR the override (the column stores NULL), a value
+	// = set it (the qualified-or-flat ref, validated by
+	// validateModelRefText). The tags discipline; NULL never rides the
+	// write.
+	Model        *string
 	Outcome      string
 	Tags         []string
 	WrapUpReview *bool
@@ -395,9 +414,16 @@ type EpicInput struct {
 // only, #1747) names prerequisite tasks by short id or UUID — the edges
 // are added in the SAME transaction (a bad ref rolls the create back).
 type TaskInput struct {
-	Title              string
-	Description        string
-	Tags               []string
+	Title       string
+	Description string
+	Tags        []string
+	// Model is the story's OWN model override (design 0077 §2.4 — the
+	// tri-state write discipline): nil = untouched (create stores
+	// NULL), "" = CLEAR the override (the column stores NULL), a value
+	// = set it (the qualified-or-flat ref, validated by
+	// validateModelRefText). The tags discipline; NULL never rides the
+	// write.
+	Model              *string
 	AcceptanceCriteria []AcceptanceCriterion
 	// SetCriteriaMet mutates the criterion at this 0-based index —
 	// {index, met} (#1837 P2b; the legacy bare-integer decode is
@@ -565,6 +591,23 @@ func (s *Service) CreateProject(ctx context.Context, actor Actor, in ProjectInpu
 		slots = eff.DefaultWorkerSlots
 	}
 
+	// The creator snapshot (design 0077 §2.3, R1): captured ONCE here —
+	// the ONE writer of projects.creator_model_ref. A sessioned
+	// manager-surface caller over a wired reader snapshots the caller
+	// session's CURRENT model (a bare flat id stores flat — the catalog
+	// may be unreachable at capture; qualification is resolution-time).
+	// Every other shape — REST-created projects (no caller session), a
+	// nil seam, an unreadable session — stores NULL: the honest-absence
+	// posture, never a fabricated ref. The snapshot is NEVER an input:
+	// ProjectInput carries no creator field and the reader's answer
+	// outranks any payload.
+	var creatorModelRef any
+	if actor.SessionID != "" && actor.WorkspaceID != "" && s.sessionModelReader != nil {
+		if m := s.sessionModelReader(ctx, actor.WorkspaceID, actor.SessionID); m != nil && m.ID != "" {
+			creatorModelRef = m.String()
+		}
+	}
+
 	// The project id is generated up front so the audit event can carry
 	// its (project_id, id) scope key in the same transaction.
 	projID := uuid.NewString()
@@ -575,9 +618,9 @@ func (s *Service) CreateProject(ctx context.Context, actor Actor, in ProjectInpu
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO projects (id, short_id, user_id, name, target_workspace_id, worker_slots, tags)
-			VALUES ($1, $2, $3, $4, $5::uuid, $6, $7)`,
-			projID, shortID, actor.UserID, in.Name, in.TargetWorkspaceID, slots, tagsOrEmpty(in.Tags)); err != nil {
+			INSERT INTO projects (id, short_id, user_id, name, target_workspace_id, worker_slots, tags, creator_model_ref)
+			VALUES ($1, $2, $3, $4, $5::uuid, $6, $7, $8)`,
+			projID, shortID, actor.UserID, in.Name, in.TargetWorkspaceID, slots, tagsOrEmpty(in.Tags), creatorModelRef); err != nil {
 			return nil, err
 		}
 		return map[string]any{"id": projID, "short_id": shortID}, nil
@@ -897,6 +940,14 @@ func (s *Service) CreateEpic(ctx context.Context, actor Actor, projectID, shortI
 	if err := ValidateEpicInput(in); err != nil {
 		return nil, err
 	}
+	// The epic's OWN model override (design 0077 §2.4): the stored text
+	// guard rides the same discipline as the config key. "" is the
+	// CLEAR value at the tri-state, never a stored text.
+	if in.Model != nil && *in.Model != "" {
+		if err := validateModelRefText("model", *in.Model); err != nil {
+			return nil, err
+		}
+	}
 	// #1948 r2: the project arm covers this seam too — a draft epic
 	// minted into an archived project sits outside the claimable set
 	// with no signal (the last unguarded creation seam of this class).
@@ -927,10 +978,16 @@ func (s *Service) CreateEpic(ctx context.Context, actor Actor, projectID, shortI
 		if err != nil {
 			return nil, err
 		}
+		// The epic's OWN model override at create (design 0077 §2.4):
+		// a set value stores verbatim; nil and "" store NULL.
+		var epicModelRef any
+		if in.Model != nil && *in.Model != "" {
+			epicModelRef = *in.Model
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO epics (id, project_id, short_id, title, outcome, status, project_name, tags, quantum, wrap_up_review)
-			VALUES ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, COALESCE($9, false))`,
-			epicID, p.ID, shortID, in.Title, in.Outcome, p.Name, tagsOrEmpty(in.Tags), s.cfg.DRRQuantum, in.WrapUpReview); err != nil {
+			INSERT INTO epics (id, project_id, short_id, title, outcome, status, project_name, tags, model_ref, quantum, wrap_up_review)
+			VALUES ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, $9, COALESCE($10, false))`,
+			epicID, p.ID, shortID, in.Title, in.Outcome, p.Name, tagsOrEmpty(in.Tags), epicModelRef, s.cfg.DRRQuantum, in.WrapUpReview); err != nil {
 			return nil, err
 		}
 		return map[string]any{"id": epicID, "short_id": shortID}, nil
@@ -972,6 +1029,14 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	if err := ValidateEpicInput(in); err != nil {
 		return nil, err
 	}
+	// The epic's OWN model override (design 0077 §2.4): the stored text
+	// guard, then the tri-state arm on the UPDATE (nil untouched, ""
+	// clears, a value sets).
+	if in.Model != nil && *in.Model != "" {
+		if err := validateModelRefText("model", *in.Model); err != nil {
+			return nil, err
+		}
+	}
 	title := in.Title
 	if title == "" {
 		title = e.Title
@@ -979,8 +1044,10 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "update_epic", itemKind: "epic", itemID: e.ID, actor: actor}
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
 		if _, err := tx.Exec(ctx, `
-			UPDATE epics SET title=$2, outcome=$3, tags=$4, wrap_up_review=COALESCE($5, wrap_up_review) WHERE id=$1`,
-			e.ID, title, in.Outcome, tagsOrEmpty(in.Tags), in.WrapUpReview); err != nil {
+			UPDATE epics SET title=$2, outcome=$3, tags=$4, wrap_up_review=COALESCE($5, wrap_up_review),
+				model_ref=CASE WHEN $6::text IS NULL THEN model_ref ELSE NULLIF($6::text, '') END
+			WHERE id=$1`,
+			e.ID, title, in.Outcome, tagsOrEmpty(in.Tags), in.WrapUpReview, in.Model); err != nil {
 			return nil, err
 		}
 		if title != e.Title {
@@ -1207,6 +1274,14 @@ func (s *Service) CreateTask(ctx context.Context, actor Actor, epicID, shortIDOr
 	if err := ValidateTaskInput(in); err != nil {
 		return nil, err
 	}
+	// The story's OWN model override (design 0077 §2.4): the stored
+	// text guard rides the same discipline as the config key. "" is the
+	// CLEAR value at the tri-state, never a stored text.
+	if in.Model != nil && *in.Model != "" {
+		if err := validateModelRefText("model", *in.Model); err != nil {
+			return nil, err
+		}
+	}
 	// #1849 items 1+6: the atomic-create seed contract — a charter,
 	// criteria, and no placeholder-class tokens (UPDATE is exempt:
 	// patches clear fields deliberately).
@@ -1258,12 +1333,19 @@ func (s *Service) CreateTask(ctx context.Context, actor Actor, epicID, shortIDOr
 		if err != nil {
 			return nil, err
 		}
+		// The story's OWN model override at create (design 0077 §2.4):
+		// a set value stores verbatim; nil and "" (the no-override
+		// shapes) store NULL — COALESCE-free, NULL is a legal value.
+		var taskModelRef any
+		if in.Model != nil && *in.Model != "" {
+			taskModelRef = *in.Model
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO tasks (id, project_id, epic_id, short_id, title, description,
-			                   project_name, epic_name, tags, acceptance_criteria)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			                   project_name, epic_name, tags, model_ref, acceptance_criteria)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 			taskID, p.ID, e.ID, shortID, in.Title, in.Description,
-			p.Name, e.Title, tagsOrEmpty(in.Tags), criteriaJSON(in.AcceptanceCriteria)); err != nil {
+			p.Name, e.Title, tagsOrEmpty(in.Tags), taskModelRef, criteriaJSON(in.AcceptanceCriteria)); err != nil {
 			return nil, err
 		}
 		for _, dep := range deps {
@@ -1324,6 +1406,16 @@ func (s *Service) UpdateTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	if err := ValidateTaskInput(in); err != nil {
 		return nil, err
 	}
+	// The story's OWN model override (design 0077 §2.4): the stored
+	// text guard rides the same discipline as the config key (the
+	// ModelRefMax cap; qualified-or-flat admitted — catalog
+	// qualification is the resolution lane's belt). "" is the CLEAR
+	// value, never a stored text.
+	if in.Model != nil && *in.Model != "" {
+		if err := validateModelRefText("model", *in.Model); err != nil {
+			return nil, err
+		}
+	}
 	title, desc := t.Title, t.Description
 	if in.Title != "" {
 		title = in.Title
@@ -1348,11 +1440,15 @@ func (s *Service) UpdateTask(ctx context.Context, actor Actor, taskID, shortIDOr
 		tags = in.Tags
 	}
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "update_task", itemKind: "task", itemID: t.ID, actor: actor}
+	// The tri-state model arm (design 0077 §2.4, the tags discipline):
+	// nil = the column is untouched (CASE keeps it), "" = CLEAR (the
+	// column stores NULL), a value = set. NULL never rides the write.
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
 		if _, err := tx.Exec(ctx, `
-			UPDATE tasks SET title=$2, description=$3, tags=$4, acceptance_criteria=$5
+			UPDATE tasks SET title=$2, description=$3, tags=$4, acceptance_criteria=$5,
+				model_ref=CASE WHEN $6::text IS NULL THEN model_ref ELSE NULLIF($6::text, '') END
 			WHERE id=$1`,
-			t.ID, title, desc, tagsOrEmpty(tags), criteriaJSON(criteria)); err != nil {
+			t.ID, title, desc, tagsOrEmpty(tags), criteriaJSON(criteria), in.Model); err != nil {
 			return nil, err
 		}
 		return map[string]any{"id": t.ID}, nil

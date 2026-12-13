@@ -152,11 +152,13 @@ func TestWrapUpReviewerDecodeAndRows(t *testing.T) {
 	assert.Equal(t, `"custom"`, string(rows[0].Value), "storage is the canonical bare-string ref")
 }
 
-// TestWrapUpReviewerKeySetPin — the wire vocabulary is EXACTLY five
-// keys, user+project tiers only: the pin that no epic-level reviewer
-// override key exists (owner ruling 2026-11-15 — the epic's own
-// wrapUpReview flag is the only per-epic control; a per-epic reviewer
-// would have to be a key here, and none is).
+// TestWrapUpReviewerKeySetPin — the wire vocabulary grows by key only
+// (the 000056 discipline): the pin that no EPIC-level reviewer override
+// key exists (owner ruling 2026-11-15 — the epic's own wrapUpReview
+// flag is the only per-epic control; a per-epic reviewer would have to
+// be a key here, and none is). The #2307 storage lane adds the
+// project-tier `model` key (design 0077 §2.2) — user+project tiers
+// only, like every key in this family.
 func TestWrapUpReviewerKeySetPin(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		ConfigKeyReviewColumn,
@@ -164,6 +166,7 @@ func TestWrapUpReviewerKeySetPin(t *testing.T) {
 		ConfigKeyDefaultWorkerSlots,
 		ConfigKeyStagePersonas,
 		ConfigKeyWrapUpReviewer,
+		ConfigKeyModel,
 	}, BoardConfigKeys())
 }
 

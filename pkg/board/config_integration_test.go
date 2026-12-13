@@ -694,3 +694,87 @@ func (s *BoardSuite) TestBoardConfig_ViewGuards() {
 func boolVal(b bool) *bool    { return &b }
 func intVal(i int) *int       { return &i }
 func strVal(s string) *string { return &s }
+
+// TestProjectModelKeyRoundTrip (§9 pin 2, #2307): the project-tier
+// `model` config key round-trips through Set/GetProjectBoardConfig with
+// the wholesale-REPLACE semantics of its sibling keys — a set key rides
+// the override map, an absent key on a replace-write stops overriding
+// (inheritance reverts), and the USER tier refuses the key outright
+// (model is project-only: the user tier has no level in the resolution
+// chain to feed, the defaultWorkerSlots asymmetry mirrored).
+func (s *BoardSuite) TestProjectModelKeyRoundTrip() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 0)
+
+	// Fresh project: the effective model is nil at every tier (there is
+	// no user/code default for model).
+	pc, err := s.svc.GetProjectBoardConfig(ctx, s.owner(), p.ID, "")
+	s.Require().NoError(err)
+	s.Nil(pc.Effective.Model, "model renders nil when unset at every tier")
+	s.Nil(pc.Overrides.Model)
+
+	// Set via SetProjectBoardConfig: the key rides the override map and
+	// the effective row.
+	pc, err = s.svc.SetProjectBoardConfig(ctx, s.owner(), p.ID, "",
+		&board.BoardConfigOverride{Model: strVal("thekaocloud/glm-5.3-flash")})
+	s.Require().NoError(err)
+	s.Require().NotNil(pc.Overrides.Model)
+	s.Equal("thekaocloud/glm-5.3-flash", *pc.Overrides.Model)
+	s.Require().NotNil(pc.Effective.Model)
+	s.Equal("thekaocloud/glm-5.3-flash", *pc.Effective.Model)
+
+	// The stored row is the model key (the physical fact under the read).
+	var storedKey string
+	s.Require().NoError(s.pool.QueryRow(ctx,
+		`SELECT key FROM board_project_config_overrides WHERE project_id=$1 AND key=$2`,
+		p.ID, board.ConfigKeyModel).Scan(&storedKey))
+	s.Equal("model", storedKey)
+
+	// Source annotation: the project tier renders project_override.
+	view, err := s.svc.GetBoardConfigView(ctx, s.owner(), p.ID, "")
+	s.Require().NoError(err)
+	s.Equal(board.ConfigSourceProjectOverride, view.Sources[board.ConfigKeyModel])
+
+	// REPLACE semantics, consistent with the sibling keys: a
+	// replace-write whose map omits model stops overriding it (the
+	// sibling key re-lands so the write is a real full-map replace).
+	pc, err = s.svc.SetProjectBoardConfig(ctx, s.owner(), p.ID, "",
+		&board.BoardConfigOverride{ReviewColumn: strVal(board.ReviewColumnManual)})
+	s.Require().NoError(err)
+	s.Equal(board.ReviewColumnManual, pc.Effective.ReviewColumn, "the sibling key re-lands")
+	s.Nil(pc.Effective.Model, "an absent key on a replace-write stops overriding")
+	s.Equal(board.ConfigSourceCodeDefault,
+		func() board.BoardConfigView {
+			v, err := s.svc.GetBoardConfigView(ctx, s.owner(), p.ID, "")
+			s.Require().NoError(err)
+			return *v
+		}().Sources[board.ConfigKeyModel],
+		"the reverted model key annotates its generic floor source")
+
+	// Malformed value refuses at the typed belt (whitespace-only).
+	_, err = s.svc.SetProjectBoardConfig(ctx, s.owner(), p.ID, "",
+		&board.BoardConfigOverride{Model: strVal("   ")})
+	s.Require().Error(err)
+	var guard *board.GuardError
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardInput, guard.Code)
+
+	// USER-tier refusal — the defaultWorkerSlots mirror wording (design
+	// 0077 §2.2): the user tier has no model level in the resolution
+	// chain, so the write refuses before touching storage.
+	_, err = s.svc.SetUserBoardConfig(ctx, s.owner(),
+		&board.BoardConfigOverride{Model: strVal("thekaocloud/glm-5.3-flash")})
+	s.Require().Error(err)
+	s.Require().ErrorAs(err, &guard)
+	s.Equal(board.GuardInput, guard.Code)
+	s.Contains(guard.Detail, "project-level key")
+	s.Contains(guard.Detail, "story.model → epic.model → project.model → creator-snapshot")
+
+	// The refused user-tier write stored nothing.
+	var rows int
+	s.Require().NoError(s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM board_config_defaults WHERE user_id=$1 AND key=$2`,
+		testUser, board.ConfigKeyModel).Scan(&rows))
+	s.Zero(rows, "the refused user-tier model key writes nothing")
+}

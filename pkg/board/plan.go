@@ -193,8 +193,8 @@ func (s *Service) ImportPlan(ctx context.Context, actor Actor, projectID, shortI
 			}
 			if _, err := tx.Exec(ctx, `
 			INSERT INTO tasks (id, project_id, epic_id, short_id, title, description,
-			                   project_name, epic_name, tags, acceptance_criteria)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			                   project_name, epic_name, tags, model_ref, acceptance_criteria)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10)`,
 				taskID, p.ID, epicID, tshort, n.Title, n.Description,
 				p.Name, epicName, tagsOrEmpty(n.Tags), criteriaJSON(n.AcceptanceCriteria)); err != nil {
 				return nil, err
