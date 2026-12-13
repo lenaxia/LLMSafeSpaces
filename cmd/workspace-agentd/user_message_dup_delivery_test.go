@@ -600,3 +600,83 @@ func TestPiBridgeDedupe_GenerationBumpResetsTheLedger(t *testing.T) {
 		return piAuthCountPrompts(t, fixture, sid) >= 3
 	}, 15*time.Second, 100*time.Millisecond, "the post-respawn re-drive must re-prompt (the stale key never swallows a re-drive)")
 }
+
+// TestPiBridgeDedupe_ReleaseReattachResetsTheLedger pins the
+// release→re-attach loss guard (AI review round 1, 2026-12-13): the
+// bridge's dedupe ledger OUTLIVES a RELEASED supervised child, and a
+// fresh supervisedPiChild re-enters the epoch numbers its released
+// predecessor burned (generation re-numbered from 1) — the retained
+// key then collided with the replacement's "generation 1" and
+// swallowed the re-drive with the synthetic handled envelope WHILE
+// the queued prompt it keyed died unlanded with the released child
+// (pi's queue is in-memory: the exact LOST-message anti-pattern the
+// generation-scoping claim says cannot happen). The policy's
+// sessionEpochs seed the replacement past the released child's last
+// generation, so the bridge's ledger RESETS on re-attach and the
+// re-drive re-prompts — at-least-once, never duplicated, never lost.
+func TestPiBridgeDedupe_ReleaseReattachResetsTheLedger(t *testing.T) {
+	withTestLogger(t)
+	fixture := t.TempDir()
+	cfg := piFakeBaseConfig(t, fixture)
+	agg := newPiStateAggregator()
+	sup := &piSupervisor{
+		log:       zap.NewNop(),
+		policy:    newProcessPerSessionPolicy(cfg, zap.NewNop(), agg),
+		agg:       agg,
+		cfg:       cfg,
+		pollEvery: time.Hour,
+	}
+	b := newPiBridge(sup, "test-bridge-pw")
+	handler := b.handler()
+	t.Cleanup(func() { _ = sup.policy.Shutdown(context.Background()) })
+
+	sid := "relreattach1"
+	// The queued window: prompts are accepted and NOT persisted, so
+	// the released child genuinely dies holding the un-landed copy.
+	piFakeWriteFile(filepath.Join(fixture, "script"), sid+".script",
+		"# queued window: no events\n")
+	piFakeWriteFile(filepath.Join(fixture, "entries"), sid+".defer", "1")
+
+	createReq := newBridgeRPCRequest(t, "test-bridge-pw", http.MethodPost, "/v1/pi/sessions/"+sid, "{}")
+	createRec := httptest.NewRecorder()
+	handler.ServeHTTP(createRec, createReq)
+	require.Equal(t, http.StatusCreated, createRec.Code)
+
+	// Forward one key under the queued window, then a repeat while
+	// the SAME child lives: the no-op contract holds unchanged.
+	first := bridgePostRPC(t, handler, sid, "test-bridge-pw", `{"type":"prompt","message":"rel one","dedupeKey":"evt-rel"}`)
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Eventually(t, func() bool {
+		return piAuthCountPrompts(t, fixture, sid) == 1
+	}, 10*time.Second, 50*time.Millisecond, "the first forward must reach the child")
+	sameChild := bridgePostRPC(t, handler, sid, "test-bridge-pw", `{"type":"prompt","message":"rel one (retry)","dedupeKey":"evt-rel"}`)
+	require.Equal(t, http.StatusOK, sameChild.Code)
+	require.Contains(t, sameChild.Body.String(), `"deduped"`,
+		"the same-child repeat answers the synthetic no-op envelope (the at-most-once-per-key contract)")
+	require.Equal(t, 1, piAuthCountPrompts(t, fixture, sid), "the same-child retry no-ops")
+
+	// RELEASE the session's child (the idle-reap sweep / bridge and
+	// fleet release paths): the child stops holding the queued copy —
+	// it dies unlanded (pi's queue is in-memory; the fake's boot-time
+	// .deferred clear models it).
+	sup.policy.Release(sid)
+	require.Eventually(t, func() bool {
+		return countFileLines(filepath.Join(fixture, "boot", sid+".boot")) == 1
+	}, 15*time.Second, 100*time.Millisecond, "sanity: exactly one boot before the re-attach")
+
+	// The re-drive of the ORIGINAL key: the bridge attaches FIRST —
+	// a NEW supervised child whose generation must seed PAST the
+	// released child's epoch — so the ledger RESETS and the re-drive
+	// FORWARDS a fresh prompt into the new child (the dead queued
+	// copy is gone; only a fresh prompt can land the message).
+	redrive := bridgePostRPC(t, handler, sid, "test-bridge-pw", `{"type":"prompt","message":"rel one (redrive)","dedupeKey":"evt-rel"}`)
+	require.Equal(t, http.StatusOK, redrive.Code)
+	require.NotContains(t, redrive.Body.String(), `"deduped"`,
+		"the post-release re-drive must FORWARD — a stale key never swallows a re-drive whose queued copy died with the released child")
+	require.Eventually(t, func() bool {
+		return piAuthCountPrompts(t, fixture, sid) == 2
+	}, 15*time.Second, 100*time.Millisecond, "the post-release re-drive must re-prompt the new child")
+	require.Eventually(t, func() bool {
+		return countFileLines(filepath.Join(fixture, "boot", sid+".boot")) == 2
+	}, 15*time.Second, 100*time.Millisecond, "the replacement child must boot (a second .boot line)")
+}
