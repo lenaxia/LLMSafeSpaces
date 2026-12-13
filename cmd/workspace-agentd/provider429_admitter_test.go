@@ -229,6 +229,7 @@ func TestAuthorityPublishNotice_FansOutPartEndFrame(t *testing.T) {
 	a.PublishNotice("ses_notice", agent.NoticePartABI(1, 5, 300*time.Second, ocAdmitCapacity429))
 
 	deadline := time.Now().Add(2 * time.Second)
+
 	for {
 		select {
 		case f := <-frames:
@@ -244,7 +245,7 @@ func TestAuthorityPublishNotice_FansOutPartEndFrame(t *testing.T) {
 				t.Fatalf("notice frame text: %q", p.GetText())
 			}
 			return
-		case <-time.After(deadline.Sub(time.Now())):
+		case <-time.After(time.Until(deadline)):
 			t.Fatalf("no notice frame on the stream")
 		}
 	}
