@@ -147,6 +147,10 @@ func runSupervisePiCommand(_ []string) int {
 	// pi_board_turnend.go). Installed before the loops start.
 	sup.agg.setTurnEndObserver(piBoardTurnEndObserver)
 
+	// The empty-turn circuit breaker's pi leg (2026-12-13): the pump's
+	// message_end + auto-retry folds feed the shared breaker.
+	sup.agg.setGenerationObserver(generationBreakerInst().observeAssistantTurn)
+
 	// PID 1 duties, same as supervise-opencode (#904/#908): reparent
 	// orphans to this process and run the reap loop, or crashed
 	// harness grandchildren accumulate as <defunct> forever (the

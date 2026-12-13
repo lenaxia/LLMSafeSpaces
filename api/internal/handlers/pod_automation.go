@@ -60,6 +60,10 @@ type PodAutomationHandler struct {
 	// publisher's landing surface — BoardPresencePublish upserts through
 	// it; installed via SetPresenceStore beside the board service).
 	presence *board.PresenceStore
+	// generation is the empty-turn circuit breaker's store (the 2026-12-13
+	// incident arm — the claim-holder parking; installed via
+	// SetGenerationStore beside the board service).
+	generation *board.GenerationStore
 	// boardSubs is design 0076 §9's subscription registry seam + the
 	// subscriber identity consult (the internal automation twins —
 	// installed via SetBoardSubscriptions beside the board service;

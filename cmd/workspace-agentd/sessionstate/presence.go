@@ -147,11 +147,27 @@ func (a *Authority) accountPresenceEventLocked(evt *abiv1.Event, sid string) {
 	// anti-false-dead rule).
 	rec.lastFrameAt = now
 	switch evt.GetType() {
-	case abiv1.EventType_EVENT_TYPE_PART_START,
-		abiv1.EventType_EVENT_TYPE_PART_DELTA,
+	case abiv1.EventType_EVENT_TYPE_PART_START:
+		// The empty-turn breaker's per-turn part accounting (any part
+		// type — a tool-call turn is NOT zero-part): START is once per
+		// part, so replacement snapshots never double-count (an
+		// under-count is the safe direction — fewer breaker trips,
+		// never a false one).
+		rec.turnParts++
+		if evt.GetPart().GetType() == abiv1.PartType_PART_TYPE_TOOL {
+			rec.reactionSeq++
+		}
+	case abiv1.EventType_EVENT_TYPE_PART_DELTA,
 		abiv1.EventType_EVENT_TYPE_PART_END:
 		if evt.GetPart().GetType() == abiv1.PartType_PART_TYPE_TOOL {
 			rec.reactionSeq++
+		}
+	case abiv1.EventType_EVENT_TYPE_ERROR:
+		// The provider-failure clock: the error's message rides verbatim
+		// (the breaker's typed condition carries the provider's own
+		// words — the 2026-12-13 diagnosis rule).
+		if e := evt.GetError(); e != nil && e.GetMessage() != "" {
+			rec.turnLastError = e.GetMessage()
 		}
 	}
 }
@@ -174,6 +190,13 @@ func (a *Authority) accountPresenceLocked(sid string, rec *sessionRecord) {
 	now := a.presenceClock()
 	if !rec.busy && rec.presenceBusyLast {
 		rec.turnSeq++
+	}
+	if rec.busy && !rec.presenceBusyLast {
+		// A turn started: the breaker's per-turn accounting resets here
+		// (the episode's parts count and error text belong to THIS turn
+		// only — a previous turn's empty tail never leaks into it).
+		rec.turnParts = 0
+		rec.turnLastError = ""
 	}
 	rec.presenceBusyLast = rec.busy
 

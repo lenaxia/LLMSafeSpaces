@@ -75,6 +75,14 @@ func (a *Authority) applyHarnessEventLocked(evt *abiv1.Event) {
 	if rec := a.sessions[sid]; rec == nil || rec.busy {
 		return // no busy→idle transition on this event
 	}
+	// The empty-turn breaker's turn-end observation (2026-12-13): the
+	// turn's harness-attested parts count + last error text, reported
+	// BEFORE the reset the next turn-start applies. The hook is the
+	// same emission site as the board turn-end (harness-attested
+	// transitions only); nil = unwired (no streaks tracked).
+	if rec := a.sessions[sid]; rec != nil && a.cfg.GenerationBreaker != nil {
+		a.cfg.GenerationBreaker(sid, rec.turnParts, rec.turnLastError)
+	}
 	a.emitBoardTurnEndLocked(sid, turnStart)
 }
 

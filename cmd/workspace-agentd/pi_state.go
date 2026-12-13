@@ -76,6 +76,16 @@ type piSessionState struct {
 
 	// live is true while a child process is attached to this session.
 	live bool
+
+	// generation-breaker observation scratch (the breaker fold, 2026-12-13
+	// incident): applyEvent writes the LAST event's assistant-turn facts
+	// here — parts >= 0 for a message_end assistant observation (the
+	// content block count), -1 for an error-text-only observation (the
+	// auto-retry events carry the provider error with no message), and
+	// genErr the provider error VERBATIM. ApplyEvent reads them under
+	// the lock and feeds the breaker; nothing else consumes them.
+	genParts int
+	genErr   string
 }
 
 // applyEvent folds one session event into the state. now is injected
@@ -85,6 +95,7 @@ type piSessionState struct {
 // (session_info_changed.name) decode from it.
 func (s *piSessionState) applyEvent(rec *piRecord, raw []byte, now time.Time) {
 	s.lastEventAt = now
+	s.genParts, s.genErr = -2, "" // no breaker observation from this event
 	switch rec.Type {
 	case "agent_start":
 		if !s.busy {
@@ -99,6 +110,17 @@ func (s *piSessionState) applyEvent(rec *piRecord, raw []byte, now time.Time) {
 		s.settledAt = now
 	case "message_end":
 		s.applyMessageEnd(rec, now)
+	case "auto_retry_start", "auto_retry_end":
+		// The provider-failure clock: pi's auto-retry events carry the
+		// provider error VERBATIM ("529 overloaded", the 429 capacity
+		// text) with NO message boundary — an error-text-only breaker
+		// observation (parts -1 refreshes the cause, never the streak).
+		var ar struct {
+			ErrorMessage string `json:"errorMessage"`
+		}
+		if json.Unmarshal(raw, &ar) == nil && ar.ErrorMessage != "" {
+			s.genParts, s.genErr = -1, ar.ErrorMessage
+		}
 	case "session_info_changed":
 		var top struct {
 			Name string `json:"name"`
@@ -120,8 +142,10 @@ func (s *piSessionState) applyMessageEnd(rec *piRecord, now time.Time) {
 		return
 	}
 	var msg struct {
-		Role  string   `json:"role"`
-		Usage *piUsage `json:"usage"`
+		Role         string          `json:"role"`
+		Usage        *piUsage        `json:"usage"`
+		Content      json.RawMessage `json:"content"`
+		ErrorMessage string          `json:"errorMessage"`
 	}
 	if json.Unmarshal(top.Message, &msg) != nil {
 		return
@@ -129,6 +153,17 @@ func (s *piSessionState) applyMessageEnd(rec *piRecord, now time.Time) {
 	switch msg.Role {
 	case "user", "assistant":
 		s.lastMessageAt = now
+	}
+	if msg.Role == "assistant" {
+		// The breaker's message-boundary observation: the persisted
+		// content block count (0 = the incident's zero-part turn) plus
+		// the provider error verbatim when pi recorded one.
+		parts := 0
+		var blocks []json.RawMessage
+		if json.Unmarshal(msg.Content, &blocks) == nil {
+			parts = len(blocks)
+		}
+		s.genParts, s.genErr = parts, msg.ErrorMessage
 	}
 	if msg.Role == "assistant" && msg.Usage != nil {
 		s.tokens = agentd.SessionTokens{
@@ -240,6 +275,10 @@ type piStateAggregator struct {
 	// OUTSIDE the lock; the corroboration polls carry no hook and can
 	// never emit (the emission-site rule, the anti-#2040 guard).
 	turnEndObserver func(sessionID string, busySince, settledAt time.Time)
+	// generationObserver (2026-12-13 incident): the empty-turn
+	// breaker's hook — every message_end assistant observation and
+	// provider-error event feeds it (parts count + verbatim cause).
+	generationObserver func(sessionID string, parts int, providerErr string)
 }
 
 // setEventTap installs the raw-event tap (the bridge's SSE fan-out).
@@ -288,10 +327,12 @@ func (a *piStateAggregator) ApplyEvent(sessionID string, rec *piRecord, raw []by
 	a.mu.Lock()
 	tap := a.tap
 	obs := a.turnEndObserver
+	genObs := a.generationObserver
 	cell := a.cellLocked(sessionID)
 	busySince, wasBusy := cell.busySince, cell.busy
 	cell.applyEvent(rec, raw, now)
 	turnEnded := wasBusy && !cell.busy
+	genParts, genErr := cell.genParts, cell.genErr
 	a.mu.Unlock()
 	if tap != nil {
 		cp := make([]byte, len(raw))
@@ -300,6 +341,12 @@ func (a *piStateAggregator) ApplyEvent(sessionID string, rec *piRecord, raw []by
 	}
 	if turnEnded && obs != nil {
 		obs(sessionID, busySince, now)
+	}
+	// The empty-turn breaker's observation (outside the lock — the
+	// breaker has its own). genParts -2 = this event carried no
+	// observation; the observer is nil when unwired (streaks untracked).
+	if genParts != -2 && genObs != nil {
+		genObs(sessionID, genParts, genErr)
 	}
 }
 
@@ -310,6 +357,14 @@ func (a *piStateAggregator) setTurnEndObserver(obs func(sessionID string, busySi
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.turnEndObserver = obs
+}
+
+// setGenerationObserver installs the empty-turn breaker's hook (the
+// supervise-pi wiring; nil = feature unwired — no streaks tracked).
+func (a *piStateAggregator) setGenerationObserver(obs func(sessionID string, parts int, providerErr string)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.generationObserver = obs
 }
 
 // ApplyStatePoll folds one get_state data payload for one session.

@@ -624,6 +624,10 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		// feature is unwired (degraded); this wiring IS the opencode
 		// leg's probe backend (board_turn_ledger.go).
 		BoardTurnEndProbe: boardTurnEmitterInst().facts,
+		// The empty-turn circuit breaker's opencode leg (2026-12-13):
+		// the authority's turn-end fold feeds every turn's parts count
+		// + last provider error into the shared breaker.
+		GenerationBreaker: generationBreakerInst().observeAssistantTurn,
 		// #2100 transport v2: ungated emission (the flag's kill-switch
 		// is LLMSAFESPACES_BOARD_PRESENCEV2, the same env the engine
 		// half reads; default ON — the class-kill is the fix).

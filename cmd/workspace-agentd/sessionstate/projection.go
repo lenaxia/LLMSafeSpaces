@@ -108,6 +108,17 @@ type sessionRecord struct {
 	// presenceRederive is the boot rule's flag (§3.4): the row publishes
 	// unknown until the ordinals re-derive from the durable harness
 	// event table (the publisher pass clears it).
+	// --- The empty-turn breaker's per-turn accounting (2026-12-13) ----
+	// turnParts counts the harness-attested PART_START events of the
+	// CURRENT busy episode (any part type — a tool-call turn is NOT a
+	// zero-part turn); turnLastError carries the last EVENT_TYPE_ERROR
+	// message verbatim. Reset at the busy false→true edge
+	// (accountPresenceLocked), reported at the busy true→false edge
+	// (applyHarnessEventLocked → the breaker hook). The fold's own
+	// events only (synthetic/store-derived never count — the #2133
+	// emission-site rule's class).
+	turnParts     int
+	turnLastError string
 	presenceRederive bool
 	// reactionSeq is the per-session monotonic count of TOOL-part events
 	// (#2130's reaction class) — incremented ONLY at the harness-event

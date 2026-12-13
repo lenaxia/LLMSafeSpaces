@@ -1962,6 +1962,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// behavior verbatim (the flag-off shape is honest by data,
 			// not by code path).
 			boardPresenceStore := board.NewPresenceStore(boardPool)
+			// The empty-turn circuit breaker's store (the 2026-12-13
+			// incident arm): the claim-holder parking — installed beside
+			// the presence store, the same move-together wiring.
+			boardGenerationStore := board.NewGenerationStore(boardPool)
 			// The seam rides the RECONCILER's service — the sweep is the
 			// pendingCoupling's only caller, and the reconciler owns its
 			// own Service instance (boardSvc above is the event-driven
@@ -2084,6 +2088,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// flips. Installed beside SetBoardService: construction,
 				// route registration, and the store move together.
 				podAutomationHandler.SetPresenceStore(boardPresenceStore)
+				podAutomationHandler.SetGenerationStore(boardGenerationStore)
 				// Design 0076 §9: the internal automation twins' registry —
 				// installed beside the board service (construction, route
 				// registration, and the store move together, the presence
