@@ -32,9 +32,7 @@ package board
 // the operator fixes the model selection the board points at.
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
 )
 
 // SpawnReasonRefused is the spawn-fire evidence reason for a
@@ -81,29 +79,3 @@ func composeSpawnRefusalWaitReason(e *SpawnRefusedError) string {
 // isRunelStart reports whether b is a UTF-8 lead byte (or ASCII) — the
 // byte a truncated string may end on.
 func isRunelStart(b byte) bool { return b&0xC0 != 0x80 }
-
-// dressSpawnRefusalWaitReason writes the typed wait_reason onto the
-// story row. Best-effort in the refusal's aftermath posture: the claim
-// still sits and the ladder owns convergence; a failed dress is a WARN
-// and the failed-fire event still classifies the episode. Guarded on
-// the claim token — a row that moved while the spawn was in flight is
-// not ours to dress.
-func (s *Service) dressSpawnRefusalWaitReason(ctx context.Context, claim *Claim, e *SpawnRefusedError) {
-	if claim == nil || claim.TaskID == "" || claim.ClaimToken == "" || e == nil {
-		return
-	}
-	tag, err := s.q().Exec(ctx, `
-		UPDATE tasks SET wait_reason=$2, updated_at=now()
-		WHERE id=$1 AND claim_token=$3`,
-		claim.TaskID, composeSpawnRefusalWaitReason(e), claim.ClaimToken)
-	if err != nil {
-		slog.WarnContext(ctx, "board: failed to dress the spawn-refusal wait_reason (the failed-fire event still records it)",
-			"taskId", claim.TaskID, "error", err.Error())
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		// The claim moved mid-spawn (lapsed/re-claimed): not ours to dress.
-		slog.WarnContext(ctx, "board: spawn-refusal wait_reason not dressed — the claim moved mid-spawn",
-			"taskId", claim.TaskID)
-	}
-}

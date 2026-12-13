@@ -92,9 +92,10 @@ func (s *BoardSuite) TestSpawnRefusal_DressesStoryWaitReason() {
 	c2, err := s.svc.ClaimNext(ctx, "worker-"+ws, ws)
 	s.Require().NoError(err)
 	require.Equal(s.T(), t.ID, c2.TaskID)
+	var cleared *string
 	require.NoError(s.T(), s.pool.QueryRow(ctx,
-		`SELECT wait_reason FROM tasks WHERE id=$1`, t.ID).Scan(&waitReason))
-	require.Empty(s.T(), waitReason, "every mint clears wait_reason — episode state")
+		`SELECT wait_reason FROM tasks WHERE id=$1`, t.ID).Scan(&cleared))
+	require.Nil(s.T(), cleared, "every mint clears wait_reason — episode state (NULL after the mint)")
 }
 
 // TestSpawnRefusal_PlainSpawnErrorKeepsLegacyShape — the

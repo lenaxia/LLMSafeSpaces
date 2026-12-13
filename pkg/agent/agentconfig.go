@@ -159,7 +159,7 @@ type ModelSourceState struct {
 // back to the harness default, and the degradation was invisible at
 // every layer). The error names the unresolvable id AND the available
 // provider/model set — the operator fixes the selection without a
-// config archaeology dig. Callers classify with errors.As.
+// config archeology dig. Callers classify with errors.As.
 type UnresolvedModelError struct {
 	// Model is the unresolvable model source id ("providerID/modelID"
 	// or the flat claim).
