@@ -5,7 +5,9 @@
 project/epic/story model refs (#2307)", project `prj-heavy-jockey-verifies`) — the
 prelim/scoping pass: confirm/amend rulings R1–R5, land the design doc, patch the five
 implementation stories' charters. No production code changes (doc + story patches only).
-**Status:** In Progress
+**Status:** Complete — PR #2308 APPROVED by the automated AI reviewer (round 5, head
+`80e82e9ae00443c129737e05589e6346f752f069`; never self-merged — the orchestrator/operator
+merges).
 
 ---
 
@@ -182,6 +184,25 @@ plus concrete charter patches for every implementation story on the epic.
   read is an ERROR surfacing §5.2's failure arm, never a silent nil). The application charter
   re-patched to match (r4).
 
+### PR review round 5 (verdict APPROVED — the terminal round)
+
+- The re-review on head `80e82e9ae` verified ALL seven prior findings fixed at that head
+  (including the r4 remediation's own new claims: the pi-down read IS an error — GetSession
+  has no file fallback, the transport resolve and the get_state RPC both error, the file
+  fallback lives only in ListSessions/CountMessages; `Client.SessionModelRef`'s
+  both-generations dispatch via `sessionModelRefV2`, loopback_v2.go:519), independently
+  re-verified the untouched sections, and returned **APPROVE**: "The spec is ready for the
+  five implementation lanes." The reviewer's merge posture: never self-merge — the
+  orchestrator/operator merges.
+- The full review arc: round 0 (4 phantom symbols) → round 1 (1 phantom + all 4 verified
+  fixed) → round 2 (the substantive opencode-2.x model-read finding + all prior verified) →
+  round 3 (my r3's pi-fold attribution, all prior verified) → round 5 (all seven verified,
+  APPROVE). One review-infra flake in between (the d5d2ef678-head run failed at 'Verify
+  review submitted' — no review posted; the next head's run covered it).
+- CI at the approved head: Lint pass, docs-only detector correctly skipping every
+  build/test job, Gitleaks/Trivy pass; govulncheck RED is the pre-existing main-level
+  GO-2026-7052 dependency finding (unreachable from this docs-only diff — flagged on the
+  PR for the operator).
 
 ---
 
@@ -212,7 +233,7 @@ plus concrete charter patches for every implementation story on the epic.
 
 ## Blockers
 
-None. (The reviewer iteration on the PR is in flight — see Next Steps.)
+None.
 
 ---
 
@@ -226,8 +247,9 @@ the pre-commit hooks run on this lane's commits (docs + worklog + COORDINATE.md 
 
 ## Next Steps
 
-1. Iterate the design PR with the automated AI reviewer to APPROVED (never self-merge — the
-   orchestrator/operator merges).
+1. ~~Iterate the design PR with the automated AI reviewer to APPROVED~~ — DONE (round 5,
+   head 80e82e9ae; never self-merged — the orchestrator/operator merges; if the PR bitrots
+   before merge, rebase onto fresh origin/main and re-push, never force-push).
 2. The implementation lanes (each in its own worktree off origin/main, per the propagated
    discipline in their patched charters):
    - `tsk-spurious-zinc-triumphs` — storage: `/workspace/wt-2307-storage`,
