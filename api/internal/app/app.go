@@ -1924,7 +1924,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 						log,
 					),
 					ownerOf: boardWorkspaceOwner(boardPool),
-					log:     log.ZapLogger(),
 				}),
 			}
 			// S6 (design 0072): when the board eventbus is armed the

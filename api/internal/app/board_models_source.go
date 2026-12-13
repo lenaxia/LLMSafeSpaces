@@ -33,7 +33,6 @@ import (
 	"sort"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/handlers"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
@@ -46,7 +45,6 @@ import (
 type boardModelsCatalogSource struct {
 	client  handlers.ModelClient
 	ownerOf func(ctx context.Context, workspaceID string) (string, error)
-	log     *zap.Logger
 }
 
 // boardWorkspaceOwner resolves the workspace row's owner (the projects
