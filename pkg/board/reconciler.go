@@ -1889,14 +1889,16 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 	if s.spawner == nil {
 		return 0, nil // no spawn seam installed: the drive is inert (no lease churn)
 	}
-	// #2265 M2 (§4.1): the scan's per-project slots predicate is GONE —
-	// the WORKSPACE fleet count ($1) is the drive's candidacy now
-	// (worker_slots is a preference tier inside eligibleProjectsSQL,
-	// never a wall; at-cap workspaces are not driven — the scan, not
-	// the claim attempt, is the cheap place to answer). A
-	// memory-deferred workspace is NOT filtered here: the consult at
-	// claimOnce decides and LOGS (a filtered workspace would defer
-	// silently — the guard's hard rule).
+	// #2265 M2 (§4.1): the WORKSPACE fleet count ($1) is the drive's
+	// workspace candidacy — now in the SLOT GATE's occupancy arithmetic
+	// (slots.go: parked rows and lapsed leases release fleet capacity
+	// too, so a fleet of parked waits still drives). The per-project
+	// worker_slots gate binds at claimOnce (the 2026-12-13 ruling — the
+	// drive's claim attempts are serialized through it); an at-slots
+	// project no-gants cleanly at ClaimNext, so no per-project filter is
+	// needed here. A memory-deferred workspace is NOT filtered here: the
+	// consult at claimOnce decides and LOGS (a filtered workspace would
+	// defer silently — the guard's hard rule).
 	rows, err := s.q().Query(ctx, `
 		SELECT DISTINCT p.target_workspace_id::text FROM projects p
 		WHERE p.status='active' AND p.target_workspace_id IS NOT NULL
@@ -1904,13 +1906,13 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 		  AND (SELECT count(*) FROM tasks tw
 		       JOIN projects pw ON pw.id = tw.project_id
 		       WHERE pw.target_workspace_id = p.target_workspace_id
-		         AND tw.stage IN ('in_progress','in_review')
-		         AND tw.claim_token IS NOT NULL) < $1
+		         AND `+fleetOccupancyWhere+`) < $1
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id=t3.epic_id
 	              WHERE t3.project_id=p.id AND e3.status='active'
 	                AND t3.kind='story'
 	                AND t3.stage='backlog'
 	                AND NOT t3.is_blocked
+	                AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))`,
 		s.cfg.workerCapOrDefault())
 	if err != nil {
@@ -2480,6 +2482,21 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 			// fresh worker receives the token in its charter); no identity
 			// lands backlog (never a token-less in_progress row).
 			if t.AssigneeSession != "" {
+				// SLOT GATE (slots.go): the re-entry mint is a story-claim
+				// mint. Blocked ⇒ skip this sweep — the row stays in_review
+				// tokenless and the next sweep converges (the persona re-arm's
+				// own shape). Decision logged, never silent.
+				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
+				if gerr != nil {
+					_ = tx.Rollback(ctx)
+					return done, review, reentry, gerr
+				}
+				if blocked {
+					_ = tx.Rollback(ctx)
+					slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
+						"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
+					continue
+				}
 				newToken = uuidNew()
 				// S8 review round 3 (the capture-point guard, the
 				// re-entry twin of drift-done's): the deposal asserts the

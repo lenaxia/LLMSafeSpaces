@@ -311,6 +311,21 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
+		// SLOT GATE (slots.go): the bounce re-claim is a story-claim mint —
+		// it consumes a project slot and passes the gate like every other
+		// mint site. Over-cap is a LOUD refusal (this is a live human
+		// decision — the reviewer's directive is never silently swallowed):
+		// the row stays in_review with its reviewer claim intact, and the
+		// bounce re-fires when a story completes and frees a slot.
+		blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
+		if gerr != nil {
+			return res, nudge{}, gerr
+		}
+		if blocked {
+			slog.WarnContext(ctx, "board: bounce re-claim refused — slot gate (the row stays in_review; the bounce re-fires when a slot frees)",
+				"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
+			return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes)"}
+		}
 		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, bounceImplementer(cur), actor)
 		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != bounceImplementer(cur) {
 			s.collectArchiveCandidate(&postNudge, cur.ID, cur.ShortID, cur.ProjectID, cur.AssigneeSession, cur.Attempts, ArchiveReasonBounce)
@@ -371,6 +386,23 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		reclaimDeferred := false
 		if toStage == StageInProgress && cur.AssigneeSession != "" {
 			reclaimDeferred = s.admissionDeferredForProject(ctx, tx, cur.ProjectID, cur.ID)
+			if !reclaimDeferred {
+				// SLOT GATE (slots.go): the resume re-claim is a story-claim
+				// mint. Blocked ⇒ the BACKLOG branch — the honest degrade the
+				// admission deferral already owns: the flag still clears (the
+				// human exit lands), the row parks ready, and the drive
+				// re-claims when a slot frees. Never a mint over a full
+				// project; the decision is logged, never silent.
+				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
+				if gerr != nil {
+					return res, nudge{}, gerr
+				}
+				if blocked {
+					slog.WarnContext(ctx, "board: pending resume re-claim deferred — slot gate (the row parks ready; the drive re-claims when a slot frees)",
+						"task_id", cur.ID, "project_id", cur.ProjectID, "workspace_id", gateWS)
+					reclaimDeferred = true
+				}
+			}
 		}
 		if toStage == StageInProgress && cur.AssigneeSession != "" && !reclaimDeferred {
 			resulting, reclaimed, postNudge, err = s.exitPendingReclaim(ctx, tx, actor, cur)

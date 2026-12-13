@@ -72,27 +72,26 @@ func (s *BoardSuite) TestKill_ConcurrentClaimsSingleWinner() {
 
 // KILL-TEST 2 (engine pin "worker_slots cap race"): a project AT capacity
 // (2 in_progress = worker_slots) — N+1 concurrent claimers all get clean
-// empties and the in-flight count NEVER exceeds worker_slots (the p CTE's
-// row lock serializes the count read; SKIP LOCKED makes racers on a locked
-// project return empty rather than block).
+// empties and in_use NEVER exceeds worker_slots (the 2026-12-13 slot-gate
+// ruling: the project predicate inside eligibleProjectsSQL, serialized by
+// the workspace advisory lock + the project row lock — the count-then-mint
+// window is atomic; SKIP LOCKED makes racers on a locked project return
+// empty rather than block).
 func (s *BoardSuite) TestKill_WorkerSlotsCapRace() {
 	ws := s.seedWorkspace()
-	p := s.seedProject(ws, 2) // 2 slots — now a PREFERENCE, never a wall (#2265 M2)
+	p := s.seedProject(ws, 2) // 2 slots — the claim-time hard gate (slots.go)
 	e := s.seedEpic(p, board.EpicActive)
 	for i := 0; i < 12; i++ {
 		s.seedTask(e, fmt.Sprintf("t%d", i), nil, false)
 	}
-	// Fill the project's preference first (the under-slots tier sorts
-	// first — the project's configured 2 grant before any sibling's 3rd).
 	c1 := s.claimOrFail(ws)
 	c2 := s.claimOrFail(ws)
 	s.Equal(2, s.inProgressCount(p.ID))
 
-	// 6 racers: the project is OVER its worker_slots preference, but the
-	// WORKSPACE fleet (8) has room — all 6 grant (2 held + 6 = 8 = the
-	// cap; #2265: the per-project wall is gone, the workspace cap is the
-	// limit). SKIP LOCKED + the count predicate keep the race safe: no
-	// double-grant, no error, exactly 6 grants.
+	// 6 racers at capacity: the project gate refuses every racer
+	// (occupancy 2 >= slots 2 — the fleet cap has room, the project gate
+	// does not). SKIP LOCKED + the advisory keep the race safe: no
+	// double-grant, no error, ZERO grants past the dial.
 	const racers = 6
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -111,24 +110,13 @@ func (s *BoardSuite) TestKill_WorkerSlotsCapRace() {
 	}
 	wg.Wait()
 
-	// The racers' individual grant counts are timing-dependent (SKIP
-	// LOCKED serializes claimers; the 2-round rollover bound can leave a
-	// racer empty-handed without an error) — the KILL invariant is the
-	// CAP: whatever raced, the workspace fleet never exceeded 8 and no
-	// claimer ever errored or double-granted (spawns == in-flight).
+	// The KILL invariant is the CAP: whatever raced, the project never
+	// exceeded worker_slots, no claimer errored, and every mint spawned
+	// exactly its worker.
 	n := s.inProgressCount(p.ID)
-	s.LessOrEqual(n, 8, "the workspace fleet cap held through the race")
-	s.Equal(n, s.spawner.count(), "one spawn per granted claim, none past the cap")
-
-	// Sequential drain to the cap: the fleet converges to EXACTLY 8
-	// (every grant raced away is re-served on the next round — the
-	// rollover machinery, unchanged), then the 9th claim quietly
-	// no-grants (the #1747 quiet-gate class: never an error; the row
-	// stays ready; the sweep re-drives when a slot frees).
-	for s.inProgressCount(p.ID) < 8 {
-		s.claimOrFail(ws)
-	}
-	s.Equal(8, s.spawner.count())
+	s.Equal(2, n, "the project gate held through the race — never over worker_slots")
+	s.Equal(0, grants, "zero claims minted past the dial — the wave serialized THROUGH the gate")
+	s.Equal(n, s.spawner.count(), "one spawn per granted claim, none without a mint")
 	s.expectNoCandidate(ws)
 	_ = c1
 	_ = c2
@@ -524,12 +512,16 @@ func (s *BoardSuite) TestKill_WorkerDiedMidLeaseTaskReclaims() {
 // claims alone — the cap binds EXACTLY, whatever the project count.
 func (s *BoardSuite) TestKill_WorkspaceCapCrossProjectRace() {
 	ws := s.seedWorkspace()
-	p1 := s.seedProject(ws, 2)
+	// slots=4: ABOVE the fleet cap of 8 — the fleet cap must be the only
+	// limit that answers here (the project gate's own pin is
+	// TestKill_WorkerSlotsCapRace; this pin isolates the cross-project
+	// count-then-mint window).
+	p1 := s.seedProject(ws, 4)
 	e1 := s.seedEpic(p1, board.EpicActive)
 	for i := 0; i < 6; i++ {
 		s.seedTask(e1, fmt.Sprintf("race-a%d", i), nil, false)
 	}
-	p2 := s.seedProject(ws, 2)
+	p2 := s.seedProject(ws, 4)
 	e2 := s.seedEpic(p2, board.EpicActive)
 	for i := 0; i < 6; i++ {
 		s.seedTask(e2, fmt.Sprintf("race-b%d", i), nil, false)
