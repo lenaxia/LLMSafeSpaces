@@ -74,7 +74,10 @@ func TestMCPBoard_RegistryShape(t *testing.T) {
 		// claim — the orchestrator's manager route.
 		"board_depose_story",
 		// Manager reads (#1837 P2a): the orchestrator's overview.
-		"board_list", "board_health",
+		// #2309 (design 0078 §2): board_list_projects joins the reads —
+		// the scope-listing flag (default workspace arm, opt-in user arm
+		// with the orphan provenance).
+		"board_list", "board_health", "board_list_projects",
 		// Config parity (owner ruling 2026-10-28 — api/sdk/mcp/ux are
 		// all first-class citizens): the read-open source-annotated
 		// view + the tier-selected REPLACE write.
