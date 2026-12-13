@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -106,6 +107,16 @@ func mintedRecord(id string, age time.Duration) asknotify.Record {
 	}
 }
 
+// permissiveWebhookDial is the delivery-mechanics pins' dial stand-in:
+// the local test server is a loopback literal, which the real dial's
+// destination policy refuses — these pins exercise the RETRY/ledger
+// mechanics, not the destination policy (pinned separately by the
+// internal-target and rebinding tests).
+func permissiveWebhookDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
 // Pin (a)'s retry leg: a failing webhook books observable attempts with
 // backoff; a later success delivers. The ledger rides the record.
 func TestAskNotifyWorker_WebhookRetryLeg(t *testing.T) {
@@ -133,12 +144,13 @@ func TestAskNotifyWorker_WebhookRetryLeg(t *testing.T) {
 	// The permissive guard stand-in: this pin exercises the RETRY
 	// mechanics (backoff window, ledger, 2xx-ack) against a local test
 	// server — the destination policy itself (127.0.0.1 refused by the
-	// default guard) is pinned separately in
+	// default guard and dial) is pinned separately in
 	// TestAskNotifyWorker_WebhookInternalURLBlocked.
 	w := newAskNotifyWorker(askNotifyWorkerDeps{
 		Store: store, Cfg: fakeOwnerConfig{webhook: srv.URL},
 		Owners:       fakeOwners{"ws-1": "user-1"},
 		WebhookGuard: func(context.Context, string) error { return nil },
+		WebhookDial:  permissiveWebhookDial,
 	})
 
 	now := time.Now().UTC()
@@ -401,6 +413,105 @@ func TestAskNotifyWorker_WebhookInternalTargetsBlocked(t *testing.T) {
 		return []string{"93.184.216.34"}, nil
 	}
 	require.NoError(t, askWebhookGuardDefault(ctx, "https://public.example.com/hook"))
+}
+
+// The DNS-rebinding pin (the #2152 review round-2 security finding,
+// born red): the per-pass guard resolves the webhook hostname once,
+// but the POST's transport must not resolve independently at dial
+// time — an authoritative nameserver (TTL 0) answering PUBLIC to the
+// guard's query and INTERNAL to the dial's would land the POST on
+// RFC1918/loopback from the API pod, regaining the round-1
+// status-code oracle via the delivery ledger. The dial therefore owns
+// its resolution and re-checks every dialed address against the
+// internal ranges: the rebinding answer never connects, never books a
+// delivery. The internal target is a REAL loopback listener — if the
+// unguarded dial ever reached it, the POST would land (hits ticks,
+// 2xx books delivered+acked).
+func TestAskNotifyWorker_WebhookRebindingDialPinned(t *testing.T) {
+	store, _ := newWorkerStore(t)
+	ctx := context.Background()
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+
+	_, err := store.Mint(ctx, "ws-1", mintedRecord("per_1", 0))
+	require.NoError(t, err)
+
+	// The rebinding nameserver: per-query answers — public to the
+	// guard's resolution (so the per-pass check PASSES: a
+	// public-shaped name answering publicly is exactly what it
+	// admits), loopback to the dial's resolution (the rebinding leg
+	// the guard alone cannot see).
+	savedLookup, savedDial := askWebhookLookup, askWebhookDialResolve
+	t.Cleanup(func() { askWebhookLookup, askWebhookDialResolve = savedLookup, savedDial })
+	askWebhookLookup = func(context.Context, string) ([]string, error) {
+		return []string{"93.184.216.34"}, nil
+	}
+	askWebhookDialResolve = func(context.Context, string) ([]string, error) {
+		return []string{"127.0.0.1"}, nil
+	}
+
+	lg := &recordingLogger{}
+	// Default guard AND default dial — the pin exercises the real
+	// delivery path, not a stand-in.
+	w := newAskNotifyWorker(askNotifyWorkerDeps{
+		Store:  store,
+		Cfg:    fakeOwnerConfig{webhook: fmt.Sprintf("http://rebind.example.test:%d/hook", port)},
+		Owners: fakeOwners{"ws-1": "user-1"},
+		Logger: lg,
+	})
+
+	w.webhookArm(ctx, "ws-1", map[string]string{"ws-1": "user-1"}, time.Now().UTC())
+
+	assert.Zero(t, hits, "the rebinding dial never lands on the internal listener — no internal connection, ever")
+	got, _ := store.List(ctx, "ws-1")
+	ch := got[0].Channels[asknotify.ChannelWebhook]
+	require.NotNil(t, ch, "the refused attempt is observable in the delivery ledger")
+	assert.False(t, ch.Delivered, "an internal-target POST never books a delivery (the round-1 oracle stays closed)")
+	assert.False(t, ch.Acked)
+	assert.Equal(t, 1, ch.Attempts, "the refusal is a booked, countable failure — not a silently-dead channel")
+	assert.Contains(t, ch.LastError, "internal", "the booked failure names the SSRF refusal")
+}
+
+// The waiting-only digest failure pin (the #2152 review round-2
+// robustness finding, born red): a digest with ZERO undelivered ask
+// records (the board's waiting lines are the whole digest) whose send
+// fails previously warned nowhere and booked nowhere — a permanently
+// broken channel retried silently every digest interval. The failure
+// Warn is hoisted out of the undelivered guard: every digest send
+// failure is loud regardless of what rides it.
+func TestAskNotifyWorker_DigestWaitingOnlyFailureWarns(t *testing.T) {
+	store, _ := newWorkerStore(t)
+	ctx := context.Background()
+
+	// No ask records at all: the waiting lines are the digest.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable) // the channel is broken
+	}))
+	t.Cleanup(srv.Close)
+
+	lg := &recordingLogger{}
+	w := newAskNotifyWorker(askNotifyWorkerDeps{
+		Store:   store,
+		Cfg:     fakeOwnerConfig{webhook: srv.URL},
+		Owners:  fakeOwners{"ws-1": "user-1"},
+		Waiting: fakeWaiting{lines: []string{"tsk-a — waiting on user"}},
+		// Permissive stand-ins: this pin is about the digest's failure
+		// path, not the destination policy.
+		WebhookGuard: func(context.Context, string) error { return nil },
+		WebhookDial:  permissiveWebhookDial,
+		Logger:       lg,
+	})
+
+	w.digestArm(ctx, []string{"ws-1"}, map[string]string{"ws-1": "user-1"}, time.Now().UTC())
+
+	assert.GreaterOrEqual(t, lg.warnsContaining("digest send failed"), 1,
+		"a waiting-only digest whose send fails is loud — a permanently broken channel never reads as silently dead")
 }
 
 // The escalation-failure pin (the #2152 review round-1 robustness

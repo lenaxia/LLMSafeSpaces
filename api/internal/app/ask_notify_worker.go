@@ -26,7 +26,13 @@ package app
 //     round-1 SSRF finding): an internal destination (loopback /
 //     link-local / RFC-1918 / cluster-internal, literal or via
 //     hostname resolution) is refused — no HTTP attempt, no ledger
-//     booking, a Warn + a counter.
+//     booking, a Warn + a counter. The POST's DIAL is pinned to the
+//     same ranges (the round-2 rebinding leg): the webhook client's
+//     transport resolves through this file and re-checks every
+//     address it would dial, so a nameserver answering public to the
+//     per-pass guard and internal at dial time (TTL-0 rebinding)
+//     never connects — the dial can only reach an address the
+//     guard's own rules would admit.
 //   - DIGEST: every digest interval, a per-workspace "waiting on you"
 //     summary (pending asks + the board's Waiting[] rows) sent via
 //     email (provider-configured) and/or the webhook. Strict
@@ -102,6 +108,68 @@ func init() {
 // network in tests).
 var askWebhookLookup = func(ctx context.Context, host string) ([]string, error) {
 	return net.DefaultResolver.LookupHost(ctx, host)
+}
+
+// askWebhookDialResolve resolves a hostname at DIAL time for the
+// webhook POSTs' transport (var so the DNS-rebinding shape — a
+// nameserver that answers the guard's query and the dial's query
+// DIFFERENTLY — is pinnable without network in tests).
+var askWebhookDialResolve = func(ctx context.Context, host string) ([]string, error) {
+	return net.DefaultResolver.LookupHost(ctx, host)
+}
+
+// askWebhookDialContext is the webhook POSTs' TCP dial (the round-2
+// SSRF residual's enforcement point): the per-pass guard resolves
+// the webhook hostname ONCE, but the POST's transport — if left at a
+// zero-DialContext client — resolves independently at dial time. An
+// authoritative nameserver answering TTL-0 (deterministic, not a
+// timing race) PUBLIC to the guard's query and INTERNAL to the
+// dial's would land the POST on RFC1918/link-local/loopback from the
+// API pod, regaining the round-1 status-code oracle via the delivery
+// ledger. This dialer therefore owns the resolution AND re-checks
+// every address it would dial against settings.IsInternalIP — the
+// identical ranges the write-time and per-pass guards use (one
+// source of truth, no drift): any internal answer refuses the dial
+// before a connection is made. SNI/Host are preserved (the
+// transport's TLS layer binds them to the URL's hostname — only the
+// TCP dial is owned here).
+func askWebhookDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if settings.IsInternalIP(ip) {
+			return nil, fmt.Errorf("webhook dial to internal address %s refused (SSRF guard: the dial is pinned to the guard's ranges)", host)
+		}
+		// A public literal destination: dial it directly (it never
+		// needed resolution).
+		d := net.Dialer{Timeout: askWebhookTimeout}
+		return d.DialContext(ctx, network, addr)
+	}
+	addrs, err := askWebhookDialResolve(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("webhook dial: resolve %s: %w", host, err)
+	}
+	var safe []string
+	for _, a := range addrs {
+		ip := net.ParseIP(a)
+		if ip == nil {
+			continue // not an address: never dialed as one
+		}
+		if settings.IsInternalIP(ip) {
+			return nil, fmt.Errorf("hostname %q resolves to a private/internal address (%s) at dial time: SSRF not allowed (DNS rebinding guard)", host, a)
+		}
+		safe = append(safe, a)
+	}
+	if len(safe) == 0 {
+		return nil, fmt.Errorf("webhook dial: %s resolved to no usable address", host)
+	}
+	// Dial an address this dialer resolved and validated (never
+	// re-resolve through the net package — the rebinding window stays
+	// closed at the moment of dial, not just at the moment of check).
+	d := net.Dialer{Timeout: askWebhookTimeout}
+	return d.DialContext(ctx, network, net.JoinHostPort(safe[0], port))
 }
 
 // askWebhookGuardDefault is the per-pass destination check (the
@@ -195,9 +263,20 @@ type askNotifyWorker struct {
 	// default (static + resolution). Test-injectable seam (the
 	// retry-mechanics pins run against a local server).
 	webhookGuard func(ctx context.Context, rawURL string) error
-	interval     time.Duration
-	digest       time.Duration
-	logger       interface {
+	// webhookDial is the webhook POSTs' TCP dial (both POST sites: the
+	// per-record arm and the digest). The dial owns the hostname
+	// resolution — a zero-DialContext transport would resolve
+	// independently at dial time. nil → askWebhookDialContext; the
+	// delivery-mechanics pins inject a permissive stand-in (their
+	// local server is a loopback literal).
+	webhookDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// webhookClient is the shared webhook client (one Transport for
+	// the worker's lifetime — a per-pass Transport would leak idle
+	// connections; the dial seam is baked in at construction).
+	webhookClient *http.Client
+	interval      time.Duration
+	digest        time.Duration
+	logger        interface {
 		Warn(msg string, args ...any)
 		Info(msg string, args ...any)
 	}
@@ -228,7 +307,11 @@ type askNotifyWorkerDeps struct {
 	// destination policy itself is pinned by the refused-target
 	// tests).
 	WebhookGuard func(ctx context.Context, rawURL string) error
-	Logger       interface {
+	// WebhookDial overrides the webhook POSTs' TCP dial (the
+	// delivery-mechanics pins inject a permissive stand-in; the
+	// dial-time destination policy is pinned by the rebinding test).
+	WebhookDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	Logger      interface {
 		Warn(msg string, args ...any)
 		Info(msg string, args ...any)
 	}
@@ -243,6 +326,10 @@ func newAskNotifyWorker(d askNotifyWorkerDeps) *askNotifyWorker {
 	if guard == nil {
 		guard = askWebhookGuardDefault
 	}
+	dial := d.WebhookDial
+	if dial == nil {
+		dial = askWebhookDialContext
+	}
 	return &askNotifyWorker{
 		store:        d.Store,
 		pool:         d.Pool,
@@ -255,9 +342,22 @@ func newAskNotifyWorker(d askNotifyWorkerDeps) *askNotifyWorker {
 		userDB:       d.UserDB,
 		phraseFor:    d.PhraseFor,
 		webhookGuard: guard,
-		interval:     askNotifyInterval,
-		digest:       askNotifyDigestInterval,
-		logger:       lg,
+		webhookDial:  dial,
+		webhookClient: &http.Client{
+			Timeout: askWebhookTimeout,
+			// One Transport for the worker's lifetime, its dial owned by
+			// the seam above (a zero-Transport client would dial through
+			// http.DefaultTransport, resolving the hostname without this
+			// file's involvement).
+			Transport: &http.Transport{
+				DialContext:     dial,
+				MaxIdleConns:    4,
+				IdleConnTimeout: 60 * time.Second,
+			},
+		},
+		interval: askNotifyInterval,
+		digest:   askNotifyDigestInterval,
+		logger:   lg,
 	}
 }
 
@@ -382,6 +482,19 @@ func (w *askNotifyWorker) escalateBoardEvent(ctx context.Context, workspaceID st
 		}
 		tasks = append(tasks, t)
 	}
+	// The round-2 residual: pgx v5 surfaces mid-iteration failures
+	// ONLY through Err() — a connection dropped mid-results reads as
+	// "the loop ended" (zero claimed tasks), which a bare return would
+	// treat as "no board row needed" while the expiry log claims
+	// board_event=written: the exact silent-drop shape the round-1
+	// finding closed, reopened one level deeper (the repo's own
+	// convention checks every scan loop — pkg/board/reads.go). Checked
+	// BEFORE the zero-tasks early return: an empty-or-partial-but-
+	// errored result is a failure, never "no claim".
+	if err := rows.Err(); err != nil {
+		w.warnEscalationBoardEvent(workspaceID, rec, "task rows", err)
+		return fmt.Errorf("board-event escalation: task rows: %w", err)
+	}
 	if len(tasks) == 0 {
 		return nil // the ask's session claims no task: no board row (the SSE/alert leg still fires)
 	}
@@ -479,12 +592,13 @@ func (w *askNotifyWorker) webhookArm(ctx context.Context, workspaceID string, ow
 			"workspace", workspaceID, "error", err.Error())
 		return
 	}
+
 	records, err := w.store.ListPending(ctx, workspaceID)
 	if err != nil {
 		w.logger.Warn("asknotify: webhook list failed", "workspace", workspaceID, "error", err.Error())
 		return
 	}
-	client := &http.Client{Timeout: askWebhookTimeout}
+	client := w.webhookClient
 	for _, rec := range records {
 		ch := rec.Channels[asknotify.ChannelWebhook]
 		if ch != nil && (ch.Delivered || ch.Acked) {
@@ -661,7 +775,7 @@ func (w *askNotifyWorker) digestWorkspace(ctx context.Context, workspaceID strin
 		}
 	}
 	if webhookURL != "" {
-		if err := postWebhookJSON(ctx, &http.Client{Timeout: askWebhookTimeout}, webhookURL, map[string]any{
+		if err := postWebhookJSON(ctx, w.webhookClient, webhookURL, map[string]any{
 			"type":         "ask_digest",
 			"workspace_id": workspaceID,
 			"asks":         lines,
@@ -680,8 +794,15 @@ func (w *askNotifyWorker) digestWorkspace(ctx context.Context, workspaceID strin
 			_ = w.store.Book(ctx, workspaceID, undelivered[0].ID, asknotify.ChannelDigest, asknotify.AttemptResult{
 				Attempts: 1, LastAttemptAt: now, LastError: strings.Join(sendErrs, "; "), Delivered: false,
 			})
-			w.logger.Warn("asknotify: digest send failed", "workspace", workspaceID, "errors", strings.Join(sendErrs, "; "))
 		}
+		// The failure is loud REGARDLESS of what rides the digest (the
+		// round-2 residual): a waiting-only digest (zero undelivered
+		// records — the board's waiting lines are the whole payload)
+		// warned nowhere and booked nowhere, so a permanently broken
+		// channel retried silently every digest interval. The Warn is
+		// hoisted out of the undelivered guard — every send failure is
+		// observable, never a silently-dead channel.
+		w.logger.Warn("asknotify: digest send failed", "workspace", workspaceID, "errors", strings.Join(sendErrs, "; "))
 		return
 	}
 	for _, rec := range undelivered {
