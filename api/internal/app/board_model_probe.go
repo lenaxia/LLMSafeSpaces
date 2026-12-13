@@ -313,8 +313,8 @@ func (p *boardModelProbe) probeModel(ctx context.Context, model string) (status,
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-	switch {
-	case resp.StatusCode == http.StatusOK:
+	switch resp.StatusCode {
+	case http.StatusOK:
 		// A 200 WITHOUT a completion body is not a healthy generation
 		// (the empty-completion class the incident rode on — honest
 		// unresolvable, never a fabricated healthy verdict).
@@ -325,7 +325,7 @@ func (p *boardModelProbe) probeModel(ctx context.Context, model string) (status,
 			return board.ModelProbeUnresolvable, "200 without a completion (empty choices)"
 		}
 		return board.ModelProbeHealthy, ""
-	case resp.StatusCode == http.StatusTooManyRequests:
+	case http.StatusTooManyRequests:
 		return board.ModelProbe429, verbatimError(raw, resp.Status)
 	default:
 		return board.ModelProbeUnresolvable, verbatimError(raw, resp.Status)

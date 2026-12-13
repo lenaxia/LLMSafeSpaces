@@ -24,7 +24,6 @@ import (
 )
 
 type fakeGenerationSink struct {
-	mu    int
 	calls []generationReport
 	err   error
 	failN int // the first N calls fail
