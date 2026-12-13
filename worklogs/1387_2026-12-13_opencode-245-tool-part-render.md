@@ -2,7 +2,14 @@
 
 **Date:** 2026-12-13
 **Session:** tsk-cozy-wolfhound-rushes (the opencode 2.4.5 tool-part render defect, board task; worktree `/workspace/wt-oc245-tool-render`, branch `fix/opencode-245-tool-part-render` from `origin/main` @ 0d575da0d)
-**Status:** Complete (issue #730 family; PR from this branch — never self-merge)
+**Status:** Implementation + tests + fixtures + docs complete and committed locally
+(branch `fix/opencode-245-tool-part-render` @ 51611a417, off `origin/main` @ 0d575da0d);
+**PUSH/PR BLOCKED**: the agentic-actor-coder App key 401s against GitHub
+(`GET /api/github.com/app` → 401 `"A JSON web token could not be decoded"` with a
+well-formed RS256 JWT minted from the pinned PEM — the stale projection the charter
+flagged; ambient GH_TOKEN deliberately NOT used per Rule 0b). Reported on the story
+as pending_input with the exact error; push + PR + AI-reviewer loop resume the moment
+App auth works. Issue #730 family; never self-merge.
 
 ---
 
