@@ -93,8 +93,10 @@ func TestBoardModelsCatalogSource_DegradedVerdicts(t *testing.T) {
 	// degraded CLASS: an unknown workspace errors, never a fabricated
 	// catalog).
 	src := &boardModelsCatalogSource{
-		client:  &fakeModelsClient{},
-		ownerOf: func(ctx context.Context, workspaceID string) (string, error) { return "", errors.New("no such workspace") },
+		client: &fakeModelsClient{},
+		ownerOf: func(ctx context.Context, workspaceID string) (string, error) {
+			return "", errors.New("no such workspace")
+		},
 	}
 	_, err := src.WorkspaceModelCatalog(context.Background(), "ws-ghost")
 	require.Error(t, err, "an unknown workspace surfaces the error — never a fabricated catalog")
