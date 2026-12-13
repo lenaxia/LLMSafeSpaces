@@ -387,6 +387,9 @@ func (b *modelBatch) decodeProject(ctx context.Context, s *Service) {
 // within the batch (one row read per distinct epic per call), fresh on
 // a nil batch. A failed resolve degrades to nil (with a warn, once).
 func (s *Service) epicModelFor(ctx context.Context, epicID string, b *modelBatch) *string {
+	if s.store == nil || s.store.pool == nil {
+		return nil // pool-less Service: the epic level degrades honestly
+	}
 	if b == nil {
 		e, err := s.store.resolveEpic(ctx, s.q(), "", epicID)
 		if err != nil {
@@ -470,14 +473,19 @@ func (s *Service) resolveTaskModel(ctx context.Context, t *Task, b *modelBatch) 
 	var workspaceID string
 	if b == nil {
 		// Fresh per-call resolution (GetTask / claimModelFor): one
-		// project read + one config decode for this task.
-		if p, err := s.store.resolveProject(ctx, s.q(), "", t.ProjectID); err == nil {
-			pb := s.modelBatchFor(p)
-			pb.decodeProject(ctx, s)
-			projectModel, creatorModel, workspaceID = pb.projectModel, pb.creatorModel, p.TargetWorkspaceID
-		} else {
-			slog.WarnContext(ctx, "board: project resolve failed (model resolution degraded)",
-				"project", t.ProjectID, "error", err.Error())
+		// project read + one config decode for this task. A pool-less
+		// Service (the zero-value construction — unit tests, and any
+		// future un-wired consumer) degrades honestly to the task
+		// level alone.
+		if s.store != nil && s.store.pool != nil {
+			if p, err := s.store.resolveProject(ctx, s.q(), "", t.ProjectID); err == nil {
+				pb := s.modelBatchFor(p)
+				pb.decodeProject(ctx, s)
+				projectModel, creatorModel, workspaceID = pb.projectModel, pb.creatorModel, p.TargetWorkspaceID
+			} else {
+				slog.WarnContext(ctx, "board: project resolve failed (model resolution degraded)",
+					"project", t.ProjectID, "error", err.Error())
+			}
 		}
 	} else {
 		b.decodeProject(ctx, s)
@@ -496,6 +504,10 @@ func (s *Service) resolveTaskModel(ctx context.Context, t *Task, b *modelBatch) 
 func (s *Service) ResolveEpicModel(ctx context.Context, e *Epic) *ResolvedModel {
 	if e == nil {
 		return nil
+	}
+	if s.store == nil || s.store.pool == nil {
+		// Pool-less Service: the project levels degrade honestly.
+		return resolveModelRef(nil, modelStrPtr(e.Model), nil, nil)
 	}
 	p, err := s.store.resolveProject(ctx, s.q(), "", e.ProjectID)
 	if err != nil {
