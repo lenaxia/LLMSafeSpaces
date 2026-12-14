@@ -214,3 +214,26 @@ demand did not exist).
 
 PR (this branch) iterating with the AI reviewer; never self-merged — the orchestrator
 (session surging-lavender-feels) receives the adjudication packet.
+
+## Re-claim continuation record (2026-12-14, claim a12cf96f-3603-4640-bebd-5d6e1d1a5aed)
+
+The prior attempt (claim e5f2dc7b-…) died after committing but before pushing — the
+orchestrator's salvage note ("no salvageable prior work") was stale: commit aa85fb3cd
+with the full diff + this worklog was already on the branch. Continuation steps:
+
+- Assumption "the committed state is coherent and green" — validated: `go build ./...`
+  green, `make fmt-check` green, all touched packages green except the documented
+  pre-existing sandbox classes; re-verified the `TestPiRefreshEnv_*`/
+  `TestSupervisePiSubprocess_*` classes fail identically on pristine `0d575da0d`
+  (throwaway worktree) — pre-existing, untouched by the diff.
+- App identity (Rule 0b): no helper existed; minted RS256 App JWT from
+  `/home/sandbox/.secrets/` → installation token (installation 170016003) via the
+  GitHub API; the ambient GH_TOKEN PAT never used for git/gh. Note: the installation's
+  permission set does not include explicitly-requestable `contents:write`/`pull_requests:write`
+  grants — the token must be minted WITHOUT the permissions body (defaults to the
+  installation's granted set); first mint attempt 422'd on that.
+- origin/main had advanced 20 commits since the branch base (0d575da0d → 77451704c);
+  merge-tree clean (0 conflicts) — pushed without rebase.
+- Branch pushed (App identity); **PR https://github.com/lenaxia/LLMSafeSpaces/pull/2331**
+  opened — iterating with the AI reviewer (the `pr-review` workflow, github-actions[bot]
+  SHA-stamped verdicts).
