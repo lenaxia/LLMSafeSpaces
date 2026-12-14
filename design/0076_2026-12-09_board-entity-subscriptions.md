@@ -95,15 +95,19 @@ boardSubscriptionMatcher (NEW, api/internal/app) — hand-off channel (256, drop
     overflow — a lost wake is recoverable, a blocked board write is not)
     │ single drainer goroutine:
     │   1. resolve edges: indexed read board_subscriptions WHERE entity_id=…
-    │      OR (task events) the parent epic's AND containing project's edges
-    │      (the hierarchical fan-out, 2026-12-13 amendment — §5)
+    │      OR (task events) the parent epic's AND containing project's edges,
+    │      OR (epic events) the containing project's edges
+    │      (the exception propagation + the epic terminal's project arm,
+    │      2026-12-13 amendment — §5)
     │      (no edges → no-op — the no-subscriber cost is one indexed miss)
     │   2. actor==subscriber → skip (self-wake suppression, §8)
-    │   3. derived flips (epic drained/completed): latch per epic in
+    │   3. derived flips (epic completed): latch per epic in
     │      boardsub-flip:{ws} (Redis, dash-prefix discipline) — fire on the flip only
-    │   4. terminal transitions: mint the wake, then DELETE the entity's edges
+    │   4. terminal transitions: mint the wake, then DELETE the entity's OWN edges
+    │      (containing edges survive — they watch the entity, not the story)
     │   5. mint: boardsubwake.Mint (Redis Lua single-insert, deduped on
-    │      subscriber:eventID — the asknotify shape)
+    │      subscriber:eventID — the asknotify shape: one wake per transition
+    │      for a multi-edge session)
     ▼
 boardsubwake:{ws}  (NEW, api/internal/services/boardsubwake — the #2152 pattern)
     HASH: record key "{subscriber}:{eventID}" → {status pending, attempts, …}
@@ -181,69 +185,97 @@ SSE frames).
 
 | Flip | Derivation | Deterministic id |
 |---|---|---|
-| epic **drained** | on any terminal/structural event touching the epic's stories (`move_stage`, `delete_task`, `rearm`), evaluate the drain predicate — `NOT EXISTS(tasks WHERE epic_id=$1 AND kind='story' AND stage<>'done')`, the same predicate `wrapup.go` runs in-transaction; fire on the **false→true** latch flip | `flip:{triggeringEventID}:epic_drained` — the trigger event id makes it unique per episode and identical across redeliveries (a re-drain after a gap-filed story or ack has a different trigger → a new, legitimate wake) |
-| epic **completed** | the epic's `status` flip to `completed` (the wrap-up verdict PASS — `wrapup.go`'s `UPDATE epics SET status='completed'`, attested by the `wrapup_verdict` row's `epic_completed` payload flag — or the plain completion path when wrap-up review is disabled) | `flip:{triggeringEventID}:epic_completed` |
+| epic drained | evaluated (latch tracked) on any terminal/structural event touching the epic's stories (`move_stage`, `delete_task`, `rearm`) — the drain predicate `wrapup.go` runs in-transaction. **RETIRED as a wake (2026-12-13):** drained is progress — the wrap-up machinery owns convergence, and the completed terminal carries the human-relevant moment. The latch stays (the completed flip's state input). | (no wake minted) |
+| epic **completed** | the epic's `status` flip to `completed` (the wrap-up verdict PASS — `wrapup.go`'s `UPDATE epics SET status='completed'`, attested by the `wrapup_verdict` row's `epic_completed` payload flag — or the plain completion path when wrap-up review is disabled). TERMINAL — and the ONE terminal visible above its own edge: it wakes the epic's subscribers AND the containing project's subscribers (the acceptance contract's explicit rule). | `flip:{triggeringEventID}:epic_completed` |
 
 Flip latches persist in Redis (`boardsub-flip:{ws}`, the dash-prefix discipline so the
 outbox SCAN never sees it — the `asknotify-digest:{ws}` precedent) and reconcile at
 boot from the entities' current state (a restart must not re-fire an old flip, nor
 swallow a flip that landed while down — the 0071 §4 latch/watermark posture).
 
-**Per-kind `events` vocabulary** (the closed filter set; default = all):
+**The `events` narrowing filter over the ONE wake set** (default = all). The
+wake-set vocabulary — one set across kinds, the replacement of the retired
+per-kind closed vocabularies:
 
-- story: `stage_changed`, `done`, `failed` (`done`/`failed` are refinements of
-  `stage_changed`: a `done` transition wakes edges listing either; a non-terminal
-  transition wakes only `stage_changed` edges)
-- epic: `paused`, `resumed`, `archived`, `unarchived`, `drained`, `completed`
-- project: `paused`, `resumed`, `archived`, `unarchived`
+- `failed`, `question`, `gaps` — the EXCEPTION class (propagates upward; never
+  excludable by the filter)
+- `done`, `completed` — the TERMINAL class (local; filterable)
+- `paused`, `resumed`, `archived`, `unarchived` — the INTERFERENCE class (the
+  entity's own edge; filterable)
 
-Anything else in `events` is a loud refusal (0071's closed-vocabulary discipline).
+The admission set per kind is what an edge of that kind can actually receive:
+story edges admit `failed`/`question`/`done`; epic edges additionally admit
+`gaps` and the lifecycle interference names; project edges additionally admit
+`gaps` and `completed` (both propagate from contained epics). Anything else in
+`events` is a loud refusal (0071's closed-vocabulary discipline) — including
+the retired names `stage_changed` and `drained`: progress never wakes.
 
-**Hierarchical fan-out (amended 2026-12-13 — the owner-observed incident this
-amendment closes).** The original §5 read the vocabulary per KIND as a wall: project
-edges fired only on `paused/resumed/archived/unarchived`, epic edges only on
-`drained/completed/paused`, and story events (`stage_changed`, `done`, `failed`) fired
-only for per-story edges. On 2026-12-13 that wall produced a 7.5-hour blind spot: an
-orchestrator holding `prj-*`/`epc-*` edges received ZERO wakes while four stories under
-those entities failed — the owner's verdict was the spec: *"subscribing to a
-project/epic is expected to surface the story-level movements within it."
+**The ONE semantics (amended 2026-12-13, the owner design session — the
+second amendment, superseding the same day's first).** The original §5 read the
+vocabulary per KIND as a wall: project edges fired only on
+`paused/resumed/archived/unarchived`, epic edges only on `drained/completed/paused`,
+and story events (`stage_changed`, `done`, `failed`) fired only for per-story edges.
+On 2026-12-13 that wall produced a 7.5-hour blind spot: an orchestrator holding
+`prj-*`/`epc-*` edges received ZERO wakes while four stories under those entities
+failed (attempts exhausted) — the owner's verdict was the spec: *"That's not how I
+expected the subscription feature to work."* The design session retired the
+per-level vocabularies entirely and replaced them with ONE semantics, stated in one
+sentence — carried VERBATIM in the `subscribe_board` tool description and here:
 
-The amended contract:
+> **"Failures and questions wake you wherever they happen; done wakes you only on the thing you subscribed to."**
 
-- **The propagation set is the STORY vocabulary.** A story's `stage_changed` / `done` /
-  `failed` transition wakes subscribers of the story's containing epic AND containing
-  project, in addition to direct story subscribers. **Design decision (recorded):** the
-  containing-entity wakes are restricted to the story vocabulary RENDERED WITH ENTITY
-  CONTEXT — the wake IS the story's wake (entity kind `task`, the story's short id, its
-  `from → to`, the story event's own event id), never a re-broadcast in new vocabulary;
-  the closed vocabulary stays closed (no new event kinds). The alternative — minting
-  epic/project-level event kinds for contained stories — would have grown the grammar
-  and broken the closed-set discipline; rejected.
-- **The containing edge's `events` filter does NOT gate the story vocabulary.** The
-  epic/project filter sets carry no story event name to opt in with, so the filter
-  governs the entity's OWN lifecycle transitions only; story movements within ALWAYS
-  surface (the owner's expectation, stated without filter caveats). A subscriber
-  narrowed to `drained`-only still hears its stories move.
-- **Dedupe is structural.** The wake record key is `{subscriber}:{eventID}` (§7): a
-  session holding a story edge AND its containing epic's/project's edges mints ONE
-  record per transition — the direct edge's mint runs first and wins the key; the
-  containing edges' mints return the dedup counter (`board_sub_wake_mint_dupes_total`).
-- **Scope boundary (v1):** epic→project propagation is NOT in the set — an epic's own
-  lifecycle/flip events wake the epic's direct edges only (a project watcher already
-  sees an epic's completion through its stories' terminal wakes). The boundary is
-  pinned (`epic-own-lifecycle-does-not-propagate-to-project-watchers`).
-- **Consult shape:** the matcher's ONE indexed read resolves the direct entity's edges,
-  (task events) the parent epic's edges AND the containing project's edges
-  (`EdgesForEntity` — the project arm resolves off the task row's `project_id`).
-- **Edges survive the story's terminal sweep:** a story's `done`/`failed` deletes the
-  STORY's edges only; the containing epic's/project's edges remain (they watch the
-  entity, not the story), so the next story's transition wakes again.
+The single propagation rule replacing the per-level vocabularies:
 
-**What never wakes:** entity *creation*, dependency edges, criteria flags, wrap-up row
-mints, stamps — the grammar above is the whole v1 set. (A `create` wake would fire at
-subscribe-adjacent moments the subscriber can already see; the interesting signal is
-*state movement*.) Unknown future actions on known entities are ACKED UNREAD by the
-matcher (the lease consumer's vocabulary-is-a-convention posture), never a refusal.
+- **EXCEPTIONS propagate upward through all containing entities.** A story's
+  `failed` — the worker self-fail (`move_stage`), the attempts-exhausted/escalated
+  termini (`escalate`, `wedge`), the cooldown entry (`depose`) — and a story's
+  `question` — pending_input with wait_on=user ONLY (the flag-op, the pendingCoupling
+  auto-stage, the ask-loop / stuck-turn / stale-presence / drift-review parks;
+  event-waits are worker-domain and never wake) — wake the story's subscribers AND
+  the containing epic's AND the containing project's subscribers, each wake
+  carrying the STORY's identity (entity kind `task`, its short id, from → to, the
+  story event's own event id). An epic's wrap-up verdict `gaps` (the epic asking a
+  question) is exception-class too: it wakes the epic's AND the containing
+  project's subscribers, carrying the EPIC's identity.
+- **TERMINALS are local.** A story's `done` (move_stage, the review verdict's
+  pass, the drift-done merge) wakes ONLY the story's direct subscribers — the
+  engine already acts on done (dependency unblocking, wrap-up minting); done at
+  your own edge is your action point. The epic's `completed` terminal wakes the
+  epic's AND the containing project's subscribers (the acceptance contract's
+  explicit rule — the one terminal visible above its own edge). A project's
+  `completed` (no engine event exists today — projects end by archive; the name
+  is reserved in the vocabulary) would wake the project's own subscribers only.
+- **INTERFERENCE (rare): pause/resume/archive performed by another session** —
+  the entity's own lifecycle events at the entity's own edge (epic and project
+  lifecycle rows both; self-suppression keeps your own writes silent).
+- **The `events` parameter survives ONLY as a narrowing filter over this set —
+  never as a way to opt out of exceptions.** The filter may drop terminals and
+  lifecycle interference from your wake set; `failed`/`question`/`gaps` always
+  deliver. (A watch narrowed to `done`-only still hears every failure and
+  question inside the entity.)
+- **Dedupe across overlapping edges:** a session holding a direct story edge AND
+  containing-entity edges receives exactly ONE wake per transition — the record
+  key is `{subscriber}:{eventID}` (§7), the direct edge's mint runs first and
+  wins the key; the containing edges' mints return the dedup counter
+  (`board_sub_wake_mint_dupes_total`).
+- **Consult shape:** the matcher's ONE indexed read resolves the direct entity's
+  edges, (task events) the parent epic's edges AND the containing project's
+  edges, and (epic events) the containing project's edges off the epic row —
+  `EdgesForEntity`, one statement, the arms inert where they cannot resolve.
+- **Edges survive the story's terminal sweep:** a story's `done`/`failed` deletes
+  the STORY's edges only; the containing epic's/project's edges remain (they
+  watch the entity, not the story), so the next story's transition wakes again.
+
+**What never wakes (the recorded exclusion rationale):** `stage_changed` generally and
+`in_review` entries (progress — the auto-reviewer owns in_review; the worker handoff
+arrives as a message; a reviewer wedge exhausts into `failed`, covered by the exception
+class), new-story filings (progress), event-wait declarations (`wait_declared` — worker
+domain), the epic's `drained` flip (progress — the wrap-up machinery owns convergence;
+the completed terminal carries the human-relevant moment), re-arms, reclaims, nudges
+and spawn-death records (the lease ladder converges them automatically), entity
+*creation*, dependency edges, criteria flags, wrap-up row mints, and stamps. Unknown
+future actions on known entities are ACKED UNREAD by the matcher (the lease consumer's
+vocabulary-is-a-convention posture), never a refusal.
 
 ## 6. The wake shape
 
@@ -252,9 +284,9 @@ directive/nudge discipline: `agentMessageSentinelLine`, `board_liveness.go:407`)
 
 ```
 <!-- lsp:agent-message-v1 {"mode":"board-wake","entity":"task","entityId":"tsk-crimson-finch-blooms",
-      "from":"in_progress","to":"in_review","actor":{"kind":"user","session":"linear-leopard-greets"},
+      "from":"in_progress","to":"failed","actor":{"kind":"user","session":"solvent-inn-snorts"},
       "eventId":"0193…"} -->
-BOARD WAKE: task tsk-crimson-finch-blooms moved in_progress → in_review (by linear-leopard-greets).
+BOARD WAKE: task tsk-crimson-finch-blooms moved in_progress → failed (by solvent-inn-snorts).
 No reply required unless you want to act on it. Event id: 0193… (a repeat of this id is a redelivery — ignore it).
 ```
 
@@ -423,7 +455,7 @@ query param, the `BoardManagerListTasks` wire shape):
 
 | Tool | Contract |
 |---|---|
-| `subscribe_board` | `{entity: "story"\|"task"\|"epic"\|"project" (case-insensitive; story/task → wire `task`), entityId (short id phrase/UUID — the #1663 near-miss machinery), events? (per-kind closed vocabulary)}`. Identity: `lsp_injected_session` via `resolveSubscriptionCaller`'s posture (injected-only, #1849) — **the #2258 seam supplies it on every harness** (the choke-point stamp for pi, the origin plugin for opencode; the tool joins `boardStampSetTools` + `INJECTED_SESSION_TOOLS` in lockstep). Dispatch rides `dispatchBoardManagerTool`'s path (audit-attributed identity, verbatim wire body, `sessionId` on the wire). Guards §4. Response: the edge row, phrase-rendered. |
+| `subscribe_board` | `{entity: "story"\|"task"\|"epic"\|"project" (case-insensitive; story/task → wire `task`), entityId (short id phrase/UUID — the #1663 near-miss machinery), events? (the ONE wake-set vocabulary, a narrowing filter that never excludes exceptions)}`. Identity: `lsp_injected_session` via `resolveSubscriptionCaller`'s posture (injected-only, #1849) — **the #2258 seam supplies it on every harness** (the choke-point stamp for pi, the origin plugin for opencode; the tool joins `boardStampSetTools` + `INJECTED_SESSION_TOOLS` in lockstep). Dispatch rides `dispatchBoardManagerTool`'s path (audit-attributed identity, verbatim wire body, `sessionId` on the wire). Guards §4. Response: the edge row, phrase-rendered. |
 | `unsubscribe_board` | `{entity, entityId}`; idempotent, `{"status":"not_subscribed"}` on absence. |
 | `list_subscriptions` | **EXTENDED, unchanged name**: no args → the caller's session watches **and** board edges — the agentd-local session registry (`subscriptionRowsFor`) MERGED with one internal-seam consult for the caller's board edges; the response gains a `board: [...]` section beside the session rows (each row: entity kind, short id, events, created_at). With `sessionId`: that session's merged view. |
 
@@ -460,15 +492,19 @@ human-blocking asks; wakes are in-session).
   matcher's consult is one indexed miss; (e) epic drained fires once on the flip and
   not again while latched; (f) actor==subscriber ⇒ no record; (g) the dead-subscriber
   404 ⇒ record terminal + edges dropped + the loud warn; (h) the 2026-12-13
-  hierarchical fan-out pin (`TestBoardSubscriptionMatcher_HierarchicalPropagation`) —
-  parametrized over the story vocabulary's event kinds (stage_changed/done/failed) and
-  the subscriber nesting shapes: containing epic/project subscribers wake exactly once
-  per transition with the story's identity, the multi-edge subscriber dedupes to ONE
-  wake (the direct edge wins), a narrowed lifecycle filter does not gate the story
-  vocabulary, the propagation is per-transition, and the epic→project boundary holds.
-  Born-red: (b) fails against an at-least-once implementation without the dedup key
-  (the #2257 reproduction in miniature); (h) fails against the pre-amendment code —
-  containing-entity subscribers receive nothing.
+  class-level wake pin (`TestBoardSubscriptionMatcher_WakeClasses`) —
+  parametrized over the entity nesting (story in epic in project) and the event
+  classes: every story FAILURE and QUESTION transition wakes the story's, the
+  containing epic's, and the containing project's subscribers exactly once (each
+  wake carrying the story's identity), deduped against direct edges (a multi-edge
+  session receives ONE wake); story `done` wakes ONLY direct story subscribers;
+  the epic's completed terminal wakes the epic's AND the project's subscribers;
+  the wrap-up `gaps` verdict wakes the epic's AND the project's subscribers with
+  the epic's identity; the `events` filter narrows terminals but never excludes
+  exceptions; stage_changed wakes nobody. Born-red: (b) fails against an
+  at-least-once implementation without the dedup key (the #2257 reproduction in
+  miniature); (h) fails against the pre-amendment code — containing-entity
+  subscribers receive nothing (and questions wake nobody at all).
 - **Surfaces (`tsk-dapper-council-supports`):** MCP handler pins over the real
   `mcpHandler` surface (the `mcp_session_subscriptions_test.go` family): subscribe
   arms an edge (visible in the extended `list_subscriptions`), unsubscribe removes

@@ -38,34 +38,61 @@ const (
 	SubEntityProject = "project"
 )
 
-// Subscription event names — the per-kind closed vocabulary (§5).
-// story: stage_changed + the done/failed terminal refinements (a
-// terminal transition wakes edges listing either; a non-terminal
-// transition wakes only stage_changed edges).
+// Subscription event names — the ONE wake-set vocabulary (the
+// 2026-12-13 owner design session's replacement of the per-kind closed
+// sets): "Failures and questions wake you wherever they happen; done
+// wakes you only on the thing you subscribed to." Exceptions (failed,
+// question, gaps) propagate upward through every containing entity and
+// can never be excluded by the events filter; terminals (done,
+// completed) are local to the subscribed entity; interference
+// (paused/resumed/archived/unarchived) fires at the entity's own edge.
+// stage_changed and drained are RETIRED as wake events — progress
+// never wakes (the recorded rationale: in_review entries, new-story
+// filings, event-wait declarations and stage moves are progress the
+// subscriber does not need a turn for).
 const (
-	SubEventStageChanged = "stage_changed"
-	SubEventDone         = "done"
-	SubEventFailed       = "failed"
-	SubEventPaused       = "paused"
-	SubEventResumed      = "resumed"
-	SubEventArchived     = "archived"
-	SubEventUnarchived   = "unarchived"
-	SubEventDrained      = "drained"
-	SubEventCompleted    = "completed"
+	SubEventFailed     = "failed"     // exception: a story's failure (every terminus) or cooldown entry
+	SubEventQuestion   = "question"   // exception: a story parked on a user-wait (wait_on=user ONLY)
+	SubEventGaps       = "gaps"       // exception: an epic's wrap-up verdict recorded gaps (the epic asking)
+	SubEventDone       = "done"       // terminal: the subscribed story landed done
+	SubEventCompleted  = "completed"  // terminal: the subscribed epic/project completed
+	SubEventPaused     = "paused"     // interference: another session paused the watched entity
+	SubEventResumed    = "resumed"    // interference: another session resumed the watched entity
+	SubEventArchived   = "archived"   // interference: another session archived the watched entity
+	SubEventUnarchived = "unarchived" // interference: another session unarchived the watched entity
 )
 
 // SubscriptionTerminalEvent reports whether an event name is one of the
-// terminal refinements (the matcher's wake-then-unsubscribe arms).
+// terminal arms (the matcher's wake-then-unsubscribe discipline; a failed
+// story, a done story, a completed epic and an archived project have
+// nothing left to watch). Questions are NOT terminal — the story keeps
+// living behind its answer, so its edges survive the wake.
 func SubscriptionTerminalEvent(name string) bool {
 	return name == SubEventDone || name == SubEventFailed || name == SubEventCompleted || name == SubEventArchived
 }
 
-// subscriptionEventVocabulary is the closed per-kind filter set (§5);
-// an EMPTY events array means all events for the kind.
+// SubscriptionExceptionEvent reports whether an event name is one of the
+// exception class — the propagation arms. Exceptions wake every
+// containing entity's subscribers and are NEVER excludable by the events
+// filter (the charter: the filter may only narrow the wake set, never
+// opt out of exceptions).
+func SubscriptionExceptionEvent(name string) bool {
+	return name == SubEventFailed || name == SubEventQuestion || name == SubEventGaps
+}
+
+// subscriptionEventVocabulary is the per-kind admission set for the
+// events filter (0071's closed-vocabulary discipline — loud, never
+// silent coercion). The wake vocabulary is ONE set across kinds; the
+// admission set is what an edge of that kind can actually receive: a
+// story edge sees its own failed/question/done; an epic edge
+// additionally sees its own gaps and lifecycle interference; a project
+// edge additionally sees gaps and the epic-completed terminal (both
+// propagate from contained epics). An EMPTY events array means all
+// events for the kind.
 var subscriptionEventVocabulary = map[string][]string{
-	SubEntityTask:    {SubEventStageChanged, SubEventDone, SubEventFailed},
-	SubEntityEpic:    {SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived, SubEventDrained, SubEventCompleted},
-	SubEntityProject: {SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
+	SubEntityTask:    {SubEventFailed, SubEventQuestion, SubEventDone},
+	SubEntityEpic:    {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
+	SubEntityProject: {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
 }
 
 // SubscriptionEventVocabulary renders the closed vocabulary for one
@@ -122,11 +149,10 @@ func (e SubscriptionEdge) WantsEvent(name string) bool {
 }
 
 // WantsAny reports whether the edge subscribes to any of the named
-// events (an empty events set = the whole kind vocabulary). The
-// matcher's filter: a done/failed transition passes BOTH its own name
-// and stage_changed (§5 — the terminal arms are REFINEMENTS of
-// stage_changed: "a done transition wakes edges listing either; a
-// non-terminal transition wakes only stage_changed edges").
+// events (an empty events set = the whole wake vocabulary). The
+// matcher's filter — applied to terminal and interference wakes only:
+// exceptions (failed/question/gaps) bypass it entirely (the events
+// parameter may narrow the wake set, never opt out of exceptions).
 func (e SubscriptionEdge) WantsAny(names []string) bool {
 	if len(e.Events) == 0 {
 		return true
@@ -619,14 +645,15 @@ func (s *SubscriptionStore) SubscribersOfEntity(ctx context.Context, entityID st
 // EdgesForEntity is the matcher's consult — ONE indexed read resolving
 // the direct entity's edges, (for a task event) the parent epic's edges
 // AND the containing project's edges: the derived flips fire to epic
-// watchers, and the STORY vocabulary propagates hierarchically to the
-// containing epic's AND project's subscribers (2026-12-13's
-// hierarchical fan-out — a story's stage change must find every watch
-// edge above it in the same read). epicHint is the epic's canonical
-// uuid when the caller already knows it (a delete_task payload's
-// snapshot — the task row is gone post-commit); empty means resolve
-// via the tasks table (NULL for non-task entities — a task event is
-// the only class the epic/project arms ever fire on).
+// watchers, and exceptions propagate upward (the 2026-12-13 owner
+// ruling — a story's failure or question must find every watch edge
+// above it in the same read). The project arm resolves off the TASK row
+// for a story event and off the EPIC row for an epic event (the epic's
+// own gaps question and completed terminal reach project subscribers);
+// it is inert for project events and unknown ids (both subqueries
+// NULL). epicHint is the epic's canonical uuid when the caller already
+// knows it (a delete_task payload's snapshot — the task row is gone
+// post-commit); empty means resolve via the tasks table.
 func (s *SubscriptionStore) EdgesForEntity(ctx context.Context, entityID, epicHint string) ([]SubscriptionEdge, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT entity_id, entity_kind, subscriber, events
@@ -635,8 +662,9 @@ func (s *SubscriptionStore) EdgesForEntity(ctx context.Context, entityID, epicHi
 		   OR (entity_kind = 'epic' AND entity_id = COALESCE(
 		         NULLIF($2, '')::uuid,
 		         (SELECT t.epic_id FROM tasks t WHERE t.id = $1::uuid)))
-		   OR (entity_kind = 'project' AND entity_id = (
-		         SELECT t.project_id FROM tasks t WHERE t.id = $1::uuid))`,
+		   OR (entity_kind = 'project' AND entity_id = COALESCE(
+		         (SELECT t.project_id FROM tasks t WHERE t.id = $1::uuid),
+		         (SELECT e.project_id FROM epics e WHERE e.id = $1::uuid)))`,
 		entityID, epicHint)
 	if err != nil {
 		return nil, err

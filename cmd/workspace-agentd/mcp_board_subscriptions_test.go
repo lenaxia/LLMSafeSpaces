@@ -175,8 +175,14 @@ func TestBoardSubscriptionTools_CatalogShape(t *testing.T) {
 		"a repeat of the id is a redelivery", // dedup belt stated
 		"Re-subscribing is idempotent",       // idempotence stated
 		"actor self-suppression",             // suppression named
-		"stage_changed",                      // vocabulary stated
-		"story",                              // story/task spelling named
+		// The ONE semantics, VERBATIM (2026-12-13's owner design
+		// session — the charter's one-sentence rule in the tool
+		// description itself):
+		"Failures and questions wake you wherever they happen; done wakes you only on the thing you subscribed to.",
+		"question",      // the exception class named
+		"gaps",          // the epic's exception named
+		"stage_changed", // the retired progress name named (loud refusal)
+		"story",         // story/task spelling named
 	} {
 		assert.Contains(t, sub.Description, want)
 	}
@@ -281,7 +287,7 @@ func TestSubscribeBoard_EventsOnTheWire(t *testing.T) {
 	out := callMCPExpectOK(t, "subscribe_board", map[string]any{
 		"entity":               "epic",
 		"entityId":             "epc-steel-heron-vows",
-		"events":               []any{"drained", "completed"},
+		"events":               []any{"gaps", "completed"},
 		"lsp_injected_session": caller,
 	})
 	assert.Equal(t, "subscribed", out["status"])
@@ -289,7 +295,7 @@ func TestSubscribeBoard_EventsOnTheWire(t *testing.T) {
 	require.NotEmpty(t, hits)
 	var wire map[string]any
 	require.NoError(t, json.Unmarshal([]byte(hits[len(hits)-1].Body), &wire))
-	assert.Equal(t, []any{"drained", "completed"}, wire["events"], "the event set rides verbatim")
+	assert.Equal(t, []any{"gaps", "completed"}, wire["events"], "the event set rides verbatim")
 
 	_ = callMCPExpectOK(t, "subscribe_board", map[string]any{
 		"entity":               "project",
@@ -311,7 +317,7 @@ func TestSubscribeBoard_EventsOnTheWire(t *testing.T) {
 		"lsp_injected_session": caller,
 	})
 	assert.Contains(t, errText, "created")
-	assert.Contains(t, errText, "stage_changed")
+	assert.Contains(t, errText, "question", "the refusal names the story admission set (failed, question, done)")
 	after := api.hitsOf(http.MethodPost, "/internal/v1/automation/board/subscriptions")
 	assert.Len(t, after, before, "a bad event name must not spend a wire round trip")
 }

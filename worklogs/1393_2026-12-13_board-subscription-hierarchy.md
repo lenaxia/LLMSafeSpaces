@@ -1,8 +1,8 @@
 # Worklog: Board subscriptions wake hierarchically — a story's transition wakes its containing epic's and project's subscribers
 
-**Date:** 2026-12-13
+**Date:** 2026-12-13 (re-land on current main 2026-12-14 — see the last section)
 **Session:** tsk-salted-musket-pricks (worktree `/workspace/wt-board-sub-hierarchy`, branch `fix/board-subscription-hierarchy`)
-**Status:** Complete (PR iterating with the AI reviewer — never self-merged)
+**Status:** Amendment-2 rework landed (see "The pre-merge rewrite incident and amendment-2"); re-based onto current main by the inheriting worker; PR #2332 iterating with the AI reviewer — never self-merged
 
 ---
 
@@ -85,19 +85,63 @@ The fake matcher DB gained the `taskProject` arm mirroring the SQL (the project 
 
 ---
 
-## Testing
+## Review round 0 (AI reviewer — remediated; RESTORED — the pre-merge rewrite dropped this section and both of its fixes, re-landed in the amendment-2 tree)
 
-- `go test ./api/internal/app/ -run 'TestBoardSubscriptionMatcher|TestFlipLatch|TestBoardWakeWorker'` — green (includes the new class pin and the two recomputed pins).
-- Born-red verification: source changes stashed, pin re-run — all propagation legs RED (30s of Eventually timeouts — containing subscribers receive nothing); stash popped, green.
-- Integration-tagged consult pin (`pkg/board` suite, `TEST_DATABASE_URL`) — run in CI's integration lane.
-- `make fmt-check`, `go vet`, `golangci-lint` on touched packages — clean (run before push).
+Two test-integrity findings, both fixed:
+
+1. **The hint-path segment modeled delete_task without deleting the task row** (`pkg/board/subscriptions_integration_test.go`): `DeleteEntityEdges` removes only subscription edges, so the consult's project arm still resolved the (alive) task's project and the segment's `NotEqual("project", …)` failed deterministically in the Secrets-Integration CI lane (run 49131966871 — red on the reviewed head). Reworked: the live-row shape is asserted honestly FIRST (after the edge drop, the consult carries the epic's AND the project's edges); then the task row is ACTUALLY deleted via `svc.DeleteTask` (the house convention), and the hint consult pins the invariant — the epic's edges ride the hint alone, the project arm resolves nothing (deletion wakes nobody).
+2. **The propagation arm's §8 self-actor suppression had zero coverage** (`TestBoardSubscriptionMatcher_ActorSelfSuppression` pinned only a direct edge): extended with a leg where the acting session holds the containing epic's AND project's edges — both suppress through `mintPropagation` (the §8 rule rides the fan-out exactly as it rides `mintAll`) while a colleague holding the same epic wakes exactly once.
+
+The reviewer independently verified the born-red claim, the `{subscriber}:{eventID}` dedupe against the real `mintScript`, the one-indexed-read consult shape, and the docs' accuracy; the govulncheck lane failure on the round-0 head was pre-existing stdlib drift (go1.26.11 net/http, fixed in 1.26.12), not diff-related.
 
 ---
 
-## Status
+## The pre-merge rewrite incident (2026-12-14 04:04) and amendment-2 (the owner design session's ONE semantics)
 
-- [x] A story stage transition wakes subscribers of its containing epic and project (hierarchical fan-out), each wake carrying the story identity — born-red pin fails on pre-fix code.
-- [x] Dedupe: a session holding both a direct story edge and containing-entity edges receives exactly ONE wake per transition (the direct edge wins).
-- [x] The subscribe_board tool description and docs state the propagation semantics unambiguously; the closed event vocabulary stays closed (no new event kinds).
-- [x] Class-level pin parametrized over entity nesting and event kinds asserts the propagation contract generally.
+PR #2311's head was rewritten to a single squashed commit (committer date 2026-12-14 04:04) and merged at 04:04:53Z; the rewrite silently dropped both round-1 test fixes. The reviewer's post-merge review (04:23:40Z, on the merged head) re-flagged both as still-open — main's integration lane deterministically red (`TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents`, CI run 49209699656: `Error: Should not be: "project"`), the §8 propagation suppression back to zero coverage — plus a CHANGELOG heading-duplication/marker finding (that half was already repaired on main by the merge-queue-hygiene pass). This tree restores both round-1 fixes verbatim on top of current main.
+
+Amendment-2 is the OWNER DESIGN SESSION's rework of the semantics — the charter's operative deliverable, superseding the same day's first amendment (which the merged #2311 shipped): **one behavior — "Failures and questions wake you wherever they happen; done wakes you only on the thing you subscribed to."** The blanket fan-out (every story event, `stage_changed` included, propagating to containing entities) is retired as shipped semantics; this tree lands the rework:
+
+- **The wake classes (`wakeClassKind` in the matcher):** EXCEPTION (story `failed` — the move_stage terminus, the `escalate` attempts-exhausted terminus, the `wedge` machine verdict, the `depose` cooldown entry; story `question`; epic `gaps`) propagates upward through every containing entity and is NEVER excludable by the events filter; TERMINAL (story `done`, epic `completed`) and INTERFERENCE (paused/resumed/archived/unarchived) are local to the subscribed entity and filterable.
+- **The question arm:** `pending_input_flag` with flag=true is a USER-wait — the emitters stamp `wait_on='user'` on every flag-set (stage.go's flag arms, migration 000060's dress); flag=false is the answer (no wake); event-waits never touch the flag (wait.go), so event-wait declarations never wake (worker domain, per the charter's exclusion list). The engine's user-question parks (`pending_stage`, `ask_loop_escalation`, `stuck_turn_escalation`, `stale_presence_escalation`, `drift_review`) are question-class too — every emitter action name was verified against its real emitter (engine.go/reconciler.go/depose.go/stage.go/wait.go/ladder_v3.go/board_presence_watchdog.go/verdict.go), never just the matcher's own spelling.
+- **Progress never wakes:** `stage_changed` is RETIRED as a wake event (the shipped fan-out propagated it — progress does not belong in a wake); the epic's `drained` flip stays latch-tracked but wakes nobody; `in_review` entries, new-story filings, event-wait declarations, re-arms/reclaims/nudges stay ACK-UNREAD. The rationale is recorded in the design doc's second amendment and the matcher's classify comment (in_review: the auto-reviewer owns it, the worker handoff arrives as a message, a reviewer wedge exhausts into failed — the exception covers it).
+- **Terminals stay local:** a story's `done` wakes ONLY the story's own edges (the engine already acts on done — dependency unblocking, wrap-up minting; done at your own edge is your action point); the epic's `completed` flip is the ONE terminal visible above its own edge — it wakes the epic's AND the containing project's subscribers (the consult gained the EPIC arm: an epic event resolves the containing project's edges off the epic row).
+- **The gaps exception:** the epic wrap-up verdict `gaps` (the epic asking a question) is exception-class and propagates — the verdict event lands on the epic's instrument row, so the classifier re-addresses the wake to the EPIC (`askKind`/`askEntityID`).
+- **The events parameter survives ONLY as a narrowing filter over the ONE wake set:** one vocabulary across kinds (`failed|question|gaps|done|completed|paused|resumed|archived|unarchived`); the retired names (`stage_changed`, `drained`) refuse loudly on every surface (store guard, REST, MCP); the filter may drop terminals and interference, NEVER exceptions — exceptions bypass the filter by construction (pinned: a done-only-narrowed edge still hears every failure and question). The per-kind admission sets define what an edge of each kind can receive (story: failed/question/done; epic: + gaps + lifecycle; project: + gaps + completed + lifecycle).
+- **Dedupe unchanged:** the outbox's `{subscriber}:{eventID}` key keeps a multi-edge session at exactly ONE wake per transition, the direct edge winning.
+
+Docs: the `subscribe_board` MCP description leads with the one-sentence rule VERBATIM and the class list (a manager cannot re-create the blind spot); design 0076 §5 carries the second amendment superseding the first; the OpenAPI `subscribe_board` description carries the same rule.
+
+Pins: `TestBoardSubscriptionMatcher_WakeClasses` (the class-level parametrized pin — nesting shapes × event classes: exceptions wake containing subscribers carrying the story identity and dedupe against direct edges; terminals stay local), `TestBoardSubscriptionMatcher_ProgressNeverWakes` (stage_changed/drained/new-story filings/event-waits wake nobody), `TestBoardSubscriptionMatcher_CompletedFlipWakesEpicAndProject`, the retired-name refusal pins (store/REST/MCP), `TestSubscriptions_ConsultResolvesProjectEdgesForEpicEvents` (the epic→project consult arm, real SQL), and the e2e wake pin `TestBoardSubWakeE2E` (real matcher+outbox+worker+sender chain against the migrated schema) wired into the secrets-integration CI lane.
+
+Born-red verification (this tree): with the two amendment-2 source files stashed, FOUR pins fail against the pre-rework code — `ProgressNeverWakes` (pre-fix wakes on stage_changed), `CompletedFlipWakesEpicAndProject` (pre-fix never reaches project subscribers), `WakeClasses` (the exception/terminal contract), `CompletedFlipIsTerminal` — stash popped, green.
+
+---
+
+## Testing
+
+- Amendment-1 era (historical): the matcher suite green incl. the then-class pin and the two recomputed pins; born-red via stash-rerun (containing subscribers received nothing).
+- Amendment-2 tree (current): `go test ./api/internal/app/ -run 'TestBoardSubscriptionMatcher|TestFlipLatch|TestBoardWakeWorker|TestBoardSubWake'` — green; `./pkg/board/`, `./api/internal/handlers/`, `./cmd/workspace-agentd/` subscription/board suites — green; rebuilt onto current main (#2307/#2309/#2321/#2324 bases, the two overlapping files 3-way merged).
+- Born-red verification (amendment-2): source changes stashed, pins re-run — `ProgressNeverWakes`, `CompletedFlipWakesEpicAndProject`, `WakeClasses`, `CompletedFlipIsTerminal` RED against the pre-rework code; stash popped, green.
+- Integration-tagged consult pins (`pkg/board` suite, `TEST_DATABASE_URL`) and the `TestBoardSubWakeE2E` pin run in CI's secrets-integration lane (the new lane step).
+
+---
+
+## Status (amendment-2 tree)
+
+- [x] A contained story's failed or user-question wakes the story's, the containing epic's, and the containing project's subscribers, each wake carrying the story identity — born-red pin fails on pre-fix code.
+- [x] Terminals stay local: story done wakes ONLY direct story subscribers; epic completed wakes epic AND project subscribers.
+- [x] The events parameter only narrows the wake set — never excludes exceptions; overlapping edges dedupe to exactly ONE wake per transition.
+- [x] Class-level pin parametrized over entity nesting and event classes asserts the propagation contract generally.
+- [x] The one-sentence rule appears verbatim in the subscribe_board tool description and docs; the wake-set vocabulary's replacement is documented (retired names refuse loudly).
 - [x] PR + worklog + CHANGELOG [Unreleased] + COORDINATE.md row; make fmt-check green; PR iterating with the AI reviewer until APPROVED — never self-merged (hand-off to the orchestrator).
+
+---
+
+## Re-land on current main (the failed attempt's unfinished rebase completed, 2026-12-14 ~09:30)
+
+The prior attempt (failed 09:10, failure overlay on the row) left the worktree mid-rebase of the amendment-2 commit onto main with two unresolved conflicts. This round completed the re-land onto `origin/main` @ 78f9a8217 (past the 0.44.45 release train and the CHANGELOG de-dupe):
+
+- **`pkg/board/subscriptions_integration_test.go` resolved to this tree's version wholesale** — main's only post-base touch of the file was d3895df1c (#2327)'s Rule 5 drive-by fixing the same born-red hint segment; the amendment-2 version supersedes it (same invariant, stricter shape: the live-row consult first, the row actually deleted via the house `svc.DeleteTask` convention, the gone-row invariant, plus the retired-vocabulary guard pins and the epic→project arm test main lacks).
+- **CHANGELOG resolved to main's de-duped structure + this story's two `[Unreleased]` entries only** — the conflicted block's bulk was parallel-lane content that already shipped in [0.44.45]/[0.44.44] (the rebase base predated the release-train reorganization); re-inserting it would have resurrected shipped entries as [Unreleased]. The fan-out record entry lands FIRST, the ONE-wake-set entry second (its text reads "superseding the fan-out amendment above").
+- Re-verified on the re-landed tree: `go build` clean; matcher suite (`TestBoardSubscriptionMatcher|TestFlipLatch|TestBoardSubWake`) green; `boardsubwake` service suite green; handlers + workspace-agentd subscription suites green; `go vet` clean on all touched packages; `make fmt-check` green; no conflict markers anywhere. The born-red verification stands from the amendment-2 tree (the re-land touched only CHANGELOG + the resolved test file — no pin semantics moved).

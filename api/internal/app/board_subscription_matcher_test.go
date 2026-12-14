@@ -8,20 +8,41 @@ package app
 // outbox, the real flip latches, the real matcher and worker
 // constructors) with the registry/sender seams faked:
 //
-//   (a) one stage change + one subscriber ⇒ exactly ONE wake record
-//       and ONE POST (the fake sender counts)
+//   (a) ONE SEMANTICS — progress never wakes (a non-terminal stage
+//       change mints nothing, for anyone); a story's failure wakes its
+//       direct subscriber exactly once with §6's shape
 //   (b) THE DUPLICATE-EVENT PIN (#2257's shape simulated): re-run the
 //       matcher / restart the worker mid-record / re-POST the same
 //       event id ⇒ no second wake — with the born-red negative
 //       control: the naive at-least-once shape (no boundary key)
 //       double-delivers
-//   (c) terminal transitions wake AND remove (a later event enqueues
-//       nothing)
+//   (c) terminal transitions wake AND remove the entity's own edges
+//       (the containing epic's/project's edges SURVIVE — they watch the
+//       entity, not the story)
 //   (d) no subscriber ⇒ no enqueue, and the consult is one indexed miss
-//   (e) drained fires once on the flip (and re-arms for the re-drain)
-//   (f) actor==subscriber ⇒ no record
+//   (e) the epic's completed flip wakes the epic's AND the containing
+//       project's subscribers (the one terminal visible above its own
+//       edge); the drained flip is retired (progress never wakes)
+//   (f) actor==subscriber ⇒ no record (on the direct edge AND on every
+//       containing edge — §8 rides the whole fan-out)
 //   (g) the dead-subscriber 404 ⇒ record terminal + edges dropped +
 //       the loud warn
+//   (h) THE CLASS-LEVEL BORN-RED PIN (2026-12-13's owner ruling):
+//       TestBoardSubscriptionMatcher_WakeClasses — parametrized over
+//       the event classes (every failure terminus, every user-question
+//       park, the done terminals) and the entity nesting (story in
+//       epic in project): exceptions wake the story's, the containing
+//       epic's, AND the containing project's subscribers (each wake
+//       carrying the story's identity, exactly one per subscriber);
+//       done wakes ONLY the story's direct subscribers; the events
+//       filter narrows but never excludes exceptions. The pre-fix code
+//       (main 0d575da0d) fails every propagation leg — containing
+//       subscribers receive nothing.
+//
+// The pins use STRING LITERALS for the wake-set names ("failed",
+// "question", "done", "gaps", "completed") so the file compiles against
+// the pre-fix tree unchanged — the born-red run drops it there and
+// watches the propagation legs redden.
 
 import (
 	"context"
@@ -51,6 +72,7 @@ type fakeMatcherDB struct {
 	edges       map[string][]board.SubscriptionEdge // entityID → edges
 	taskEpic    map[string]string                   // taskID → epicID
 	taskProject map[string]string                   // taskID → projectID (the consult's containing-project arm)
+	epicProject map[string]string                   // epicID → projectID (the consult's epic→project arm)
 	epics       map[string]board.EpicFlipState      // epicID → current state
 	projects    map[string]string                   // projectID → status
 	shorts      map[string]string                   // "kind:id" → short id
@@ -70,6 +92,7 @@ func newFakeMatcherDB() *fakeMatcherDB {
 		edges:           map[string][]board.SubscriptionEdge{},
 		taskEpic:        map[string]string{},
 		taskProject:     map[string]string{},
+		epicProject:     map[string]string{},
 		epics:           map[string]board.EpicFlipState{},
 		projects:        map[string]string{},
 		shorts:          map[string]string{},
@@ -92,11 +115,12 @@ func (d *fakeMatcherDB) EdgesForEntity(ctx context.Context, entityID, epicHint s
 	if epic != "" {
 		out = append(out, d.edges[epic]...)
 	}
-	// The containing-project arm (2026-12-13's hierarchical fan-out):
-	// the SQL resolves it off the TASK row's project_id — a task
-	// event's consult carries its project's watch edges in the same
-	// read.
+	// The containing-project arms (the 2026-12-13 ruling's consult):
+	// resolved off the TASK row for a story event, off the EPIC row for
+	// an epic event — one read finds every watch edge above the entity.
 	if project := d.taskProject[entityID]; project != "" {
+		out = append(out, d.edges[project]...)
+	} else if project := d.epicProject[entityID]; project != "" {
 		out = append(out, d.edges[project]...)
 	}
 	return out, nil
@@ -355,6 +379,29 @@ func (h *matcherHarness) requireRecordCount(t *testing.T, n int, msg string) {
 		3*time.Second, 10*time.Millisecond, msg)
 }
 
+// recordsFor returns every record minted for one event id.
+func (h *matcherHarness) recordsFor(t *testing.T, eventID string) []boardsubwake.Record {
+	t.Helper()
+	var out []boardsubwake.Record
+	for _, rec := range h.records(t) {
+		if rec.EventID == eventID {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// requireRecordsFor waits until exactly n records exist for one event id.
+func (h *matcherHarness) requireRecordsFor(t *testing.T, eventID string, n int, msg string) []boardsubwake.Record {
+	t.Helper()
+	var out []boardsubwake.Record
+	require.Eventually(t, func() bool {
+		out = h.recordsFor(t, eventID)
+		return len(out) == n
+	}, 3*time.Second, 10*time.Millisecond, msg)
+	return out
+}
+
 // requireFlipReadsAtLeast waits until the matcher's flip evaluations
 // have READ the epic state at least n times, returning the current
 // count — the async drainer's own observation point. A
@@ -395,6 +442,18 @@ func stageEventFor(eventID, taskID, from, to string) board.Event {
 	}
 }
 
+// taskActionEvent renders one committed task row of any other action
+// with a raw JSON payload (the reconcile/verdict/flag event shapes).
+func taskActionEvent(eventID, taskID, action, payload string) board.Event {
+	return board.Event{
+		ID: eventID, ProjectID: "prj-1", ItemKind: "task", ItemID: taskID,
+		Action:    action,
+		Actor:     []byte(`{"kind":"user","session_id":"ses-actor"}`),
+		Payload:   []byte(payload),
+		CreatedAt: time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC),
+	}
+}
+
 func projectEvent(action, to string) board.Event {
 	return board.Event{
 		ID: "evt-" + action, ProjectID: "prj-1", ItemKind: "project", ItemID: "prj-1",
@@ -405,34 +464,67 @@ func projectEvent(action, to string) board.Event {
 	}
 }
 
-// --- (a) one stage change, one subscriber ⇒ one record, one POST -----------------
+// nest wires the standard nesting (task-1 in epic-1 in prj-1) and the
+// subscriber set of the class pin: one story-only, one epic-only, one
+// project-only, and one session holding ALL THREE edges (the dedupe
+// leg).
+func (h *matcherHarness) nest() {
+	h.db.taskEpic["task-1"] = "epic-1"
+	h.db.taskProject["task-1"] = "prj-1"
+	h.db.epicProject["epic-1"] = "prj-1"
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+	h.db.shorts["epic:epic-1"] = "epi-quiet-harbor-lilts"
+	h.db.addEdge("task", "task-1", "ses-story", nil)
+	h.db.addEdge("epic", "epic-1", "ses-epic", nil)
+	h.db.addEdge("project", "prj-1", "ses-project", nil)
+	h.db.addEdge("task", "task-1", "ses-multi", nil)
+	h.db.addEdge("epic", "epic-1", "ses-multi", nil)
+	h.db.addEdge("project", "prj-1", "ses-multi", nil)
+}
 
-func TestBoardSubscriptionMatcher_OneStageChangeOneWake(t *testing.T) {
+// requireEdgeSurvives asserts an entity's edges are still present.
+func (h *matcherHarness) requireEdgeSurvives(t *testing.T, entityID, msg string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		h.db.mu.Lock()
+		defer h.db.mu.Unlock()
+		return len(h.db.edges[entityID]) > 0
+	}, 100*time.Millisecond, 10*time.Millisecond, msg)
+}
+
+// --- (a) ONE SEMANTICS: progress never wakes; a failure wakes once ----------------
+
+func TestBoardSubscriptionMatcher_ProgressNeverWakes(t *testing.T) {
 	h := newMatcherHarness(t)
 	h.db.addEdge("task", "task-1", "ses-alpha", nil)
 	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
 
-	h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+	// A non-terminal stage change — progress: NO wake, for anyone (the
+	// story's own subscriber included; stage_changed is excluded by
+	// design, the in_review entry with it).
+	h.pub(stageEvent("evt-move", "in_progress", "in_review"))
+	time.Sleep(200 * time.Millisecond) // the drainer ran
+	assert.Len(t, h.records(t), 0, "progress never wakes — not even the story's own subscriber")
+	assert.Equal(t, 1, h.next.count(), "the wrapped leg saw the event regardless")
+	assert.Equal(t, 1, h.db.consults, "the consult still ran (flip evaluation)")
 
-	h.requireRecordCount(t, 1, "one stage change mints exactly one wake record")
+	// A story's failure — the exception class: the story's own
+	// subscriber wakes exactly once with §6's shape.
+	h.pub(stageEvent("evt-fail", "in_progress", "failed"))
+	h.requireRecordCount(t, 1, "one failure mints exactly one wake record")
 	rec := h.records(t)[0]
 	assert.Equal(t, "ses-alpha", rec.Subscriber)
-	assert.Equal(t, "evt-1", rec.EventID)
-	assert.Equal(t, board.SubEventStageChanged, rec.Event)
+	assert.Equal(t, "evt-fail", rec.EventID)
+	assert.Equal(t, "failed", rec.Event)
 	assert.Equal(t, "in_progress", rec.From)
-	assert.Equal(t, "in_review", rec.To)
+	assert.Equal(t, "failed", rec.To)
 	assert.Equal(t, "user-1", rec.OwnerUserID)
 
-	// The wrapped leg saw the event (the matcher WRAPS the chain, never
-	// replaces it).
-	assert.Equal(t, 1, h.next.count())
-
-	// The worker delivers exactly once.
+	// The worker delivers exactly once, with §6's shape.
 	h.pass(t)
 	require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 1 }, 3*time.Second, 10*time.Millisecond)
 	assert.Equal(t, 1, h.sender.postCount(), "one POST (the fake sender counts)")
 
-	// The delivered body is §6's shape: the v1 sentinel + the advisory prose.
 	h.sender.mu.Lock()
 	text := h.sender.inbox["ses-alpha"][0]
 	h.sender.mu.Unlock()
@@ -444,11 +536,11 @@ func TestBoardSubscriptionMatcher_OneStageChangeOneWake(t *testing.T) {
 	assert.Equal(t, "task", payload["entity"])
 	assert.Equal(t, "tsk-crimson-finch-blooms", payload["entityId"])
 	assert.Equal(t, "in_progress", payload["from"])
-	assert.Equal(t, "in_review", payload["to"])
+	assert.Equal(t, "failed", payload["to"])
 	assert.Equal(t, map[string]any{"kind": "user", "session": "ses-actor"}, payload["actor"])
-	assert.Equal(t, "evt-1", payload["eventId"])
-	assert.Contains(t, text, "BOARD WAKE: task tsk-crimson-finch-blooms moved in_progress → in_review (by ses-actor).")
-	assert.Contains(t, text, "No reply required unless you want to act on it. Event id: evt-1")
+	assert.Equal(t, "evt-fail", payload["eventId"])
+	assert.Contains(t, text, "BOARD WAKE: task tsk-crimson-finch-blooms moved in_progress → failed (by ses-actor).")
+	assert.Contains(t, text, "No reply required unless you want to act on it. Event id: evt-fail")
 
 	// The record terminalized delivered.
 	require.Eventually(t, func() bool {
@@ -464,8 +556,8 @@ func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 		h := newMatcherHarness(t)
 		h.db.addEdge("task", "task-1", "ses-alpha", nil)
 
-		h.pub(stageEvent("evt-1", "in_progress", "in_review"))
-		h.pub(stageEvent("evt-1", "in_progress", "in_review")) // the redelivered event id
+		h.pub(stageEvent("evt-1", "in_progress", "failed"))
+		h.pub(stageEvent("evt-1", "in_progress", "failed")) // the redelivered event id
 
 		h.requireRecordCount(t, 1, "a redelivered event id mints no second record")
 	})
@@ -474,7 +566,7 @@ func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 		h := newMatcherHarness(t)
 		h.db.addEdge("task", "task-1", "ses-alpha", nil)
 
-		h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+		h.pub(stageEvent("evt-1", "in_progress", "failed"))
 		h.requireRecordCount(t, 1, "the wake minted")
 
 		// Pass 1: the POST lands, the ack books. Wait for BOTH: the
@@ -524,7 +616,7 @@ func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 
 		h := newMatcherHarness(t)
 		h.db.addEdge("task", "task-1", "ses-alpha", nil)
-		h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+		h.pub(stageEvent("evt-1", "in_progress", "failed"))
 		h.requireRecordCount(t, 1, "the wake minted")
 		h.pass(t)
 		// Same combined wait as the first leg: the ack must land before
@@ -565,20 +657,21 @@ func resetToPendingPreAttempt(t *testing.T, h *matcherHarness, recKey string) {
 	require.NoError(t, h.client.HSet(context.Background(), "boardsubwake:ws-1", recKey, string(b)).Err())
 }
 
-// --- (c) terminal transitions wake AND remove ------------------------------------
+// --- (c) terminal transitions wake AND remove (the entity's OWN edges) ----------
 
 func TestBoardSubscriptionMatcher_TerminalWakesAndRemoves(t *testing.T) {
 	h := newMatcherHarness(t)
 	h.db.addEdge("task", "task-1", "ses-alpha", nil)
 
-	// done is a terminal arm: the wake mints with the done refinement…
+	// done is a terminal arm: the wake mints with the done name…
 	h.pub(stageEvent("evt-done", "in_review", "done"))
 	h.requireRecordCount(t, 1, "the terminal transition wakes")
 	rec := h.records(t)[0]
-	assert.Equal(t, board.SubEventDone, rec.Event)
+	assert.Equal(t, "done", rec.Event)
 	assert.Equal(t, "done", rec.To)
 
-	// …and the edges are GONE (mint, then delete — the §8 order).
+	// …and the STORY's edges are GONE (mint, then delete — the §8
+	// order).
 	require.Eventually(t, func() bool {
 		h.db.mu.Lock()
 		defer h.db.mu.Unlock()
@@ -590,26 +683,30 @@ func TestBoardSubscriptionMatcher_TerminalWakesAndRemoves(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	assert.Len(t, h.records(t), 1, "a later event on a terminalized entity enqueues nothing (no edges)")
 
-	// The failed arm behaves identically (both terminal arms wake then
-	// unsubscribe).
+	// The failed arm behaves identically for the story's own edges
+	// (both termini wake then unsubscribe the story) — and the
+	// containing entities' edges SURVIVE (they watch the entity, not
+	// the story).
+	h.db.taskEpic["task-1"] = "epic-1"
+	h.db.taskProject["task-1"] = "prj-1"
 	h.db.addEdge("task", "task-1", "ses-beta", nil)
+	h.db.addEdge("epic", "epic-1", "ses-epic", nil)
+	h.db.addEdge("project", "prj-1", "ses-project", nil)
 	h.pub(stageEvent("evt-fail", "in_progress", "failed"))
-	require.Eventually(t, func() bool { return len(h.records(t)) == 2 }, 3*time.Second, 10*time.Millisecond,
-		"the failed terminal arm wakes")
-	recs := h.records(t)
-	var failRec *boardsubwake.Record
-	for i := range recs {
-		if recs[i].EventID == "evt-fail" {
-			failRec = &recs[i]
-		}
+	require.Eventually(t, func() bool { return len(h.recordsFor(t, "evt-fail")) == 3 }, 3*time.Second, 10*time.Millisecond,
+		"the failed exception wakes the story's AND both containing entities' subscribers")
+	for _, rec := range h.recordsFor(t, "evt-fail") {
+		assert.Equal(t, "failed", rec.Event)
+		assert.Equal(t, "task", rec.EntityKind)
+		assert.Equal(t, "task-1", rec.EntityID)
 	}
-	require.NotNil(t, failRec)
-	assert.Equal(t, board.SubEventFailed, failRec.Event)
 	require.Eventually(t, func() bool {
 		h.db.mu.Lock()
 		defer h.db.mu.Unlock()
 		return len(h.db.edges["task-1"]) == 0
-	}, 3*time.Second, 10*time.Millisecond, "the failed arm removed the edges too")
+	}, 3*time.Second, 10*time.Millisecond, "the failed arm removed the STORY's edges too")
+	h.requireEdgeSurvives(t, "epic-1", "the containing epic's edges survive the story's terminal sweep")
+	h.requireEdgeSurvives(t, "prj-1", "the containing project's edges survive the story's terminal sweep")
 }
 
 func TestBoardSubscriptionMatcher_ProjectArchiveStopsWakes(t *testing.T) {
@@ -621,7 +718,7 @@ func TestBoardSubscriptionMatcher_ProjectArchiveStopsWakes(t *testing.T) {
 	h.pub(projectEvent("archive_project", "archived"))
 	h.requireRecordCount(t, 1, "the archive wakes the project's watchers")
 	rec := h.records(t)[0]
-	assert.Equal(t, board.SubEventArchived, rec.Event)
+	assert.Equal(t, "archived", rec.Event)
 
 	// …then the project's edges die.
 	require.Eventually(t, func() bool {
@@ -664,14 +761,27 @@ func TestBoardSubscriptionMatcher_NoSubscriberNoEnqueue(t *testing.T) {
 	consults = h.db.consults
 	h.db.mu.Unlock()
 	assert.Zero(t, consults, "a non-wake, non-flip action is acked unread — zero matcher cost")
+
+	// An event-wait declaration (worker domain) never wakes either —
+	// not even the story's own subscriber.
+	h.db.addEdge("task", "task-1", "ses-alpha", nil)
+	h.db.mu.Lock()
+	h.db.consults = 0
+	h.db.mu.Unlock()
+	h.pub(taskActionEvent("evt-wait", "task-1", "wait_declared", `{"task_id":"task-1","wait_on":"event","condition":{}}`))
+	time.Sleep(150 * time.Millisecond)
+	assert.Len(t, h.records(t), 0, "event-wait declarations are worker-domain — never a wake")
 }
 
-// --- (e) drained fires once on the flip (§5b) ------------------------------------
+// --- (e) the completed flip wakes the epic's AND the project's subscribers -------
 
-func TestBoardSubscriptionMatcher_DrainedFiresOnceOnFlip(t *testing.T) {
+func TestBoardSubscriptionMatcher_CompletedFlipWakesEpicAndProject(t *testing.T) {
 	h := newMatcherHarness(t)
 	h.db.taskEpic["task-1"] = "epic-1"
-	h.db.addEdge("epic", "epic-1", "ses-alpha", nil)
+	h.db.taskProject["task-1"] = "prj-1"
+	h.db.epicProject["epic-1"] = "prj-1"
+	h.db.addEdge("epic", "epic-1", "ses-epic", nil)
+	h.db.addEdge("project", "prj-1", "ses-project", nil)
 	h.db.shorts["epic:epic-1"] = "epi-quiet-harbor-lilts"
 
 	// The subscribe-time latch init (the registry observer's work):
@@ -680,99 +790,97 @@ func TestBoardSubscriptionMatcher_DrainedFiresOnceOnFlip(t *testing.T) {
 	_, err := latches.InitEpicIfAbsent(context.Background(), "ws-1", "epic-1", epicFlipLatch{Status: "active"})
 	require.NoError(t, err)
 
-	// The epic watcher ALSO receives the story vocabulary (the 2026-12-13
-	// hierarchical fan-out), so the flip pin counts FLIP-shaped records
-	// specifically — the story wakes ride the same edge beside them.
-	flipRecords := func() []boardsubwake.Record {
-		var out []boardsubwake.Record
-		for _, rec := range h.records(t) {
-			if strings.HasPrefix(rec.EventID, "flip:") {
-				out = append(out, rec)
-			}
-		}
-		return out
-	}
-	requireFlipCount := func(t *testing.T, n int, msg string) {
-		t.Helper()
-		require.Eventually(t, func() bool { return len(flipRecords()) == n },
-			3*time.Second, 10*time.Millisecond, msg)
-	}
-
 	// A non-terminal stage change while the epic still holds non-done
-	// stories: no flip fire — but the epic watcher receives the story's
-	// own stage_changed wake (the fan-out).
+	// stories: no flip fire, no wake (progress never wakes — the
+	// drained flip is retired).
 	h.db.mu.Lock()
 	h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "active", Drained: false}
 	h.db.mu.Unlock()
 	h.pub(stageEvent("evt-move1", "backlog", "in_progress"))
-	h.requireRecordCount(t, 1, "not drained: no flip — one story wake to the epic watcher")
-	require.Equal(t, board.SubEventStageChanged, h.records(t)[0].Event)
-	require.Len(t, flipRecords(), 0, "not drained: no flip")
-	// ORDER: wait for evt-move1's evaluation to READ the not-drained
-	// state before mutating it (the async drainer's single-goroutine
-	// ordering makes the read the mutation's fence).
-	reads := h.requireFlipReadsAtLeast(t, 1)
+	h.requireFlipReadsAtLeast(t, 1)
+	assert.Len(t, h.records(t), 0, "not drained: no flip, no wake — progress never wakes")
 
-	// The LAST story lands done: the drain predicate flips true — the
-	// flip fires once, under its deterministic id (beside the story's
-	// own done wake).
+	// The LAST story lands done: the epic completes — the completed
+	// flip wakes the epic's AND the containing project's subscribers
+	// (the acceptance contract's explicit rule), each record carrying
+	// the EPIC's identity.
 	h.db.mu.Lock()
-	h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "active", Drained: true}
+	h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "completed", Drained: true}
 	h.db.mu.Unlock()
 	h.pub(stageEvent("evt-done1", "in_progress", "done"))
-	requireFlipCount(t, 1, "the drain flip fires")
-	var flip boardsubwake.Record
-	for _, rec := range flipRecords() {
-		flip = rec
+	completed := h.requireRecordsFor(t, "flip:evt-done1:epic_completed", 2,
+		"the completed flip wakes the epic's AND the project's subscribers")
+	for _, rec := range completed {
+		assert.Equal(t, "completed", rec.Event)
+		assert.Equal(t, "epic", rec.EntityKind)
+		assert.Equal(t, "epic-1", rec.EntityID)
+		assert.Equal(t, "epi-quiet-harbor-lilts", rec.EntityShortID)
 	}
-	assert.Equal(t, "flip:evt-done1:epic_drained", flip.EventID, "the deterministic flip id")
-	assert.Equal(t, board.SubEventDrained, flip.Event)
-	assert.Equal(t, "epic", flip.EntityKind)
-	assert.Equal(t, "epi-quiet-harbor-lilts", flip.EntityShortID)
+	subs := map[string]bool{}
+	for _, rec := range completed {
+		subs[rec.Subscriber] = true
+	}
+	assert.True(t, subs["ses-epic"] && subs["ses-project"], "both the epic and the project subscriber woke")
+	// The drained flip minted NOTHING (retired — progress).
+	for _, rec := range h.records(t) {
+		assert.NotContains(t, rec.EventID, "epic_drained", "the drained flip is retired as a wake")
+	}
+	// The story's done did NOT mint a local wake either (no story edges
+	// armed) — and no other records exist.
+	assert.Len(t, h.records(t), 2, "exactly the two completed wakes")
 
-	// While latched, further events on the drained epic fire nothing —
-	// the story wakes ride on, the flips do not.
-	h.pub(stageEvent("evt-move2", "done", "done"))
-	reads = h.requireFlipReadsAtLeast(t, reads+1)
-	requireFlipCount(t, 1, "drained fires ONCE on the flip — not again while latched")
-
-	// A gap-filed story un-drains (the latch re-arms)…
-	h.db.mu.Lock()
-	h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "active", Drained: false}
-	h.db.mu.Unlock()
-	h.pub(stageEvent("evt-gap", "done", "backlog"))
-	h.requireFlipReadsAtLeast(t, reads+1)
-	// ORDER, second half: the read counter observes the evaluation's
-	// START; its CAS (the latch write) lands after. A mutation racing
-	// that window lets the NEXT evaluation see the stale true latch and
-	// skip its own win — wait for the RE-ARMED latch itself (drained
-	// false) before flipping the state.
+	// The epic's edges are GONE (terminal: mint, then delete); the
+	// PROJECT's edges survive (they watch the project, not the epic).
 	require.Eventually(t, func() bool {
-		latch, present, err := latches.Epic(context.Background(), "ws-1", "epic-1")
-		return err == nil && present && !latch.Drained
-	}, 3*time.Second, 5*time.Millisecond, "the un-drain re-arm committed to the latch")
-	requireFlipCount(t, 1, "the un-drain re-arm fires nothing")
+		h.db.mu.Lock()
+		defer h.db.mu.Unlock()
+		return len(h.db.edges["epic-1"]) == 0
+	}, 3*time.Second, 10*time.Millisecond, "the completed flip removed the epic's edges")
+	h.requireEdgeSurvives(t, "prj-1", "the project's edges survive the epic's terminal")
 
-	// …and the re-drain fires again under the NEW trigger's id.
-	h.db.mu.Lock()
-	h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "active", Drained: true}
-	h.db.mu.Unlock()
-	h.pub(stageEvent("evt-done2", "backlog", "done"))
-	requireFlipCount(t, 2, "a re-drain after a gap-filed story is a NEW, legitimate wake")
-	assert.Equal(t, "flip:evt-done2:epic_drained", flipRecords()[1].EventID)
+	// While latched, further events on the completed epic fire nothing —
+	// even for a stray edge re-armed after the terminal sweep (the
+	// sweep owns strays; the latch holds).
+	h.db.addEdge("epic", "epic-1", "ses-stray", nil)
+	h.pub(stageEvent("evt-move2", "done", "done"))
+	time.Sleep(150 * time.Millisecond)
+	assert.Len(t, h.records(t), 2, "completed fires ONCE on the flip — not again while latched")
 }
 
 // --- (f) actor==subscriber ⇒ no record (§8 rule 1) -------------------------------
 
 func TestBoardSubscriptionMatcher_ActorSelfSuppression(t *testing.T) {
-	h := newMatcherHarness(t)
-	h.db.addEdge("task", "task-1", "ses-actor", nil) // the subscriber IS the actor
+	t.Run("direct edge: actor==subscriber ⇒ no record", func(t *testing.T) {
+		h := newMatcherHarness(t)
+		h.db.addEdge("task", "task-1", "ses-actor", nil) // the ACTING session
+		h.db.addEdge("task", "task-1", "ses-colleague", nil)
 
-	evt := stageEvent("evt-1", "in_progress", "in_review")
-	h.pub(evt)
+		h.pub(stageEvent("evt-1", "in_progress", "failed"))
 
-	time.Sleep(150 * time.Millisecond)
-	assert.Len(t, h.records(t), 0, "actor==subscriber ⇒ no record — you know your own write")
+		time.Sleep(200 * time.Millisecond)
+		recs := h.recordsFor(t, "evt-1")
+		require.Len(t, recs, 1, "only the colleague's record — you know your own write")
+		assert.Equal(t, "ses-colleague", recs[0].Subscriber)
+	})
+
+	t.Run("the fan-out: the acting session's containing epic/project edges self-suppress", func(t *testing.T) {
+		h := newMatcherHarness(t)
+		h.db.taskEpic["task-1"] = "epic-1"
+		h.db.taskProject["task-1"] = "prj-1"
+		// The ACTING session holds the containing epic's AND project's
+		// edges; a colleague holds the same epic.
+		h.db.addEdge("epic", "epic-1", "ses-actor", nil)
+		h.db.addEdge("project", "prj-1", "ses-actor", nil)
+		h.db.addEdge("epic", "epic-1", "ses-colleague", nil)
+
+		h.pub(stageEvent("evt-1", "in_progress", "failed"))
+
+		time.Sleep(200 * time.Millisecond)
+		recs := h.recordsFor(t, "evt-1")
+		require.Len(t, recs, 1, "the actor's containing edges suppress; the colleague wakes exactly once")
+		assert.Equal(t, "ses-colleague", recs[0].Subscriber)
+		assert.Equal(t, "failed", recs[0].Event)
+	})
 }
 
 // --- (g) the dead-subscriber 404 ⇒ drop + warn (§8) ------------------------------
@@ -784,7 +892,7 @@ func TestBoardWakeWorker_DeadSubscriberDropsLoudly(t *testing.T) {
 	h.sender.dead["ses-alpha"] = true // archived/reaped: the POST 404s
 	h.sender.mu.Unlock()
 
-	h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+	h.pub(stageEvent("evt-1", "in_progress", "failed"))
 	h.requireRecordCount(t, 1, "the wake minted")
 
 	h.pass(t)
@@ -807,12 +915,10 @@ func TestBoardWakeWorker_DeadSubscriberDropsLoudly(t *testing.T) {
 	assert.Equal(t, 0, h.sender.inboxCount("ses-alpha"), "nothing lands into a dead session")
 }
 
-// --- the worker's ambiguous arm: backoff, not a drop -----------------------------
-
 func TestBoardWakeWorker_AmbiguousFailureBacksOff(t *testing.T) {
 	h := newMatcherHarness(t)
 	h.db.addEdge("task", "task-1", "ses-alpha", nil)
-	h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+	h.pub(stageEvent("evt-1", "in_progress", "failed"))
 	h.requireRecordCount(t, 1, "the wake minted")
 
 	// A 503 (pod restarting): ambiguous — the bounded wait, never a drop.
@@ -839,245 +945,257 @@ func TestBoardWakeWorker_AmbiguousFailureBacksOff(t *testing.T) {
 	assert.Equal(t, 1, recs[0].Channel.Attempts, "the backoff window holds the retry")
 }
 
-// --- the events filter (§5's closed vocabulary) ----------------------------------
-
-func TestBoardSubscriptionMatcher_EventsFilterRefines(t *testing.T) {
-	h := newMatcherHarness(t)
-	// One subscriber wants only terminal arms; another wants only
-	// non-terminal movement.
-	h.db.addEdge("task", "task-1", "ses-done-only", []string{board.SubEventDone})
-	h.db.addEdge("task", "task-1", "ses-stage-only", []string{board.SubEventStageChanged})
-
-	h.pub(stageEvent("evt-1", "in_progress", "in_review")) // non-terminal
-	h.requireRecordCount(t, 1, "only the stage_changed edge woke")
-	assert.Equal(t, "ses-stage-only", h.records(t)[0].Subscriber)
-
-	// done/failed are REFINEMENTS of stage_changed: a done transition
-	// wakes edges listing EITHER (the terminal arm includes the
-	// refinement); a non-terminal transition wakes only stage_changed
-	// edges (§5).
-	h.db.mu.Lock()
-	h.db.edges["task-1"] = append(h.db.edges["task-1"], board.SubscriptionEdge{EntityID: "task-1", EntityKind: "task", Subscriber: "ses-done-only", Events: []string{board.SubEventDone}})
-	h.db.mu.Unlock()
-	h.pub(stageEvent("evt-2", "in_review", "done"))
-	require.Eventually(t, func() bool { return len(h.records(t)) == 3 }, 3*time.Second, 10*time.Millisecond,
-		"the terminal wake fans to BOTH refinements (done + stage_changed)")
-	// Per-event assertion (the done event's OWN records — not the
-	// earlier non-terminal wake's): both the done-only edge and the
-	// stage_changed edge receive the terminal wake.
-	terminalSubscribers := map[string]bool{}
-	for _, rec := range h.records(t) {
-		if rec.EventID == "evt-2" {
-			terminalSubscribers[rec.Subscriber] = true
-		}
-	}
-	assert.True(t, terminalSubscribers["ses-done-only"], "the done refinement woke the done-only edge")
-	assert.True(t, terminalSubscribers["ses-stage-only"], "the done transition ALSO woke the stage_changed edge — refinements include the base")
-}
-
-// --- the hierarchical fan-out (2026-12-13): a story's transition wakes
-// its containing epic's AND project's subscribers -------------------------
+// --- (h) THE CLASS-LEVEL BORN-RED PIN (2026-12-13's owner ruling) ----------------
 //
-// The propagation contract, parametrized over the STORY vocabulary's
-// event kinds and the subscriber nesting shapes:
+// The propagation contract, parametrized over the event classes and the
+// entity nesting (story in epic in project):
 //
-//   - every story transition (stage_changed, done, failed) wakes the
-//     containing epic's and project's subscribers exactly once each,
-//     with the wake carrying the STORY's identity (entity kind/id/short
-//     id, from/to, event id) — never a new event kind (the closed
-//     vocabulary stays closed: the wake IS the story's wake);
-//   - a subscriber holding a direct story edge AND containing-entity
-//     edges dedupes to exactly ONE record per transition (the direct
-//     edge wins the {subscriber}:{eventID} key);
-//   - the containing edge's lifecycle events filter does NOT gate the
-//     story vocabulary (an epic/project watch is a watch of its
-//     stories — the filter governs the entity's OWN lifecycle events);
-//   - the propagation is per-transition (a second story's transition
-//     wakes again) and the containing edges survive the story's
-//     terminal sweep.
-func TestBoardSubscriptionMatcher_HierarchicalPropagation(t *testing.T) {
-	cases := []struct {
+//   - every EXCEPTION (a story's failed — each of its terminus shapes —
+//     and a story's question — each of its user-wait park shapes) wakes
+//     the story's, the containing epic's, AND the containing project's
+//     subscribers, each wake carrying the STORY's identity;
+//   - the TERMINAL done wakes ONLY the story's direct subscribers;
+//   - a session holding overlapping edges receives exactly ONE wake per
+//     transition;
+//   - the events filter narrows but NEVER excludes exceptions.
+//
+// The pre-fix code (main 0d575da0d, the per-kind closed vocabulary)
+// fails every propagation leg: containing-entity subscribers receive
+// nothing, and question events wake nobody at all.
+func TestBoardSubscriptionMatcher_WakeClasses(t *testing.T) {
+	type eventCase struct {
 		name     string
-		from, to string
-		event    string
-	}{
-		{"stage_changed", "in_progress", "in_review", board.SubEventStageChanged},
-		{"done", "in_review", board.StageDone, board.SubEventDone},
-		{"failed", "in_progress", board.StageFailed, board.SubEventFailed},
+		event    func(id string) board.Event
+		want     string // the wake-set name
+		wantFrom string
+		wantTo   string
+		wantEx   string // "" ⇒ no exception propagation (terminal, local)
+	}
+	cases := []eventCase{
+		{"failed: worker self-fail",
+			func(id string) board.Event { return stageEventFor(id, "task-1", "in_progress", "failed") },
+			"failed", "in_progress", "failed", "exception"},
+		{"failed: attempts-exhausted escalation",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "escalate", `{"task_id":"task-1","stage":"in_review","failure_count":3,"exhausted":true}`)
+			},
+			"failed", "in_review", "failed", "exception"},
+		{"failed: wedge verdict",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "wedge", `{"task_id":"task-1","nudge_id":"n-1","verdict":"wedge"}`)
+			},
+			"failed", "", "failed", "exception"},
+		{"failed: cooldown entry (depose)",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "depose", `{"task_id":"task-1","from_stage":"in_progress","requeued":true,"salvage":{}}`)
+			},
+			"failed", "in_progress", "cooldown", "exception"},
+		{"question: the flag-op user-wait",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "pending_input_flag", `{"task_id":"task-1","flag":true,"origin":"worker"}`)
+			},
+			"question", "", "question", "exception"},
+		{"question: ask-loop escalation",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "ask_loop_escalation", `{"task_id":"task-1","origin":"ask_loop","ask_episodes":3}`)
+			},
+			"question", "", "question", "exception"},
+		{"question: stuck-turn owner question",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "stuck_turn_escalation", `{"task_id":"task-1","origin":"stuck_turn","wait_reason":"stuck past ceiling"}`)
+			},
+			"question", "", "question", "exception"},
+		{"question: pendingCoupling auto-stage",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "pending_stage", `{"task_id":"task-1","wait_reason":"ask: permission","pending_permissions":1}`)
+			},
+			"question", "", "question", "exception"},
+		{"question: drift-review park",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "drift_review", `{"task_id":"task-1","pr":42}`)
+			},
+			"question", "", "question", "exception"},
+		{"done: move_stage",
+			func(id string) board.Event { return stageEventFor(id, "task-1", "in_review", "done") },
+			"done", "in_review", "done", ""},
+		{"done: review verdict pass",
+			func(id string) board.Event {
+				return taskActionEvent(id, "task-1", "review_verdict", `{"verdict":"approve","applied":true,"transition":"done","taskStage":"in_review","resulting_stage":"done"}`)
+			},
+			"done", "in_review", "done", ""},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name+"/containing-epic-and-project-watchers-wake-with-story-identity", func(t *testing.T) {
-			// The nesting: story task-1 in epic-1 in project prj-1. The
-			// consult resolves the epic (taskEpic) and the project
-			// (taskProject) — the SQL's two subqueries.
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
 			h := newMatcherHarness(t)
-			h.db.taskEpic["task-1"] = "epic-1"
-			h.db.taskProject["task-1"] = "prj-1"
-			h.db.addEdge("epic", "epic-1", "ses-epic", nil)
-			h.db.addEdge("project", "prj-1", "ses-project", nil)
-			h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+			h.nest()
 
-			h.pub(stageEvent("evt-1", tc.from, tc.to))
+			h.pub(tc.event("evt-1"))
 
-			h.requireRecordCount(t, 2, "each containing-entity subscriber woke exactly once")
-			bySub := map[string]boardsubwake.Record{}
-			for _, rec := range h.records(t) {
-				bySub[rec.Subscriber] = rec
-			}
-			require.Contains(t, bySub, "ses-epic", "the epic watcher woke")
-			require.Contains(t, bySub, "ses-project", "the project watcher woke")
-			for _, sub := range []string{"ses-epic", "ses-project"} {
-				rec := bySub[sub]
-				assert.Equal(t, tc.event, rec.Event, "the story's classified event kind")
-				assert.Equal(t, "evt-1", rec.EventID)
-				assert.Equal(t, "task", rec.EntityKind, "the wake carries the STORY's identity")
-				assert.Equal(t, "task-1", rec.EntityID)
-				assert.Equal(t, "tsk-crimson-finch-blooms", rec.EntityShortID)
-				assert.Equal(t, tc.from, rec.From)
-				assert.Equal(t, tc.to, rec.To)
-				assert.Equal(t, "ws-1", rec.WorkspaceID)
-			}
-			// The terminal sweep deletes the STORY's edges only — the
-			// containing edges survive (they watch the entity, not the
-			// story).
-			h.db.mu.Lock()
-			_, epicSwept := h.db.entityDeletes["epic-1"]
-			_, projectSwept := h.db.entityDeletes["prj-1"]
-			h.db.mu.Unlock()
-			assert.False(t, epicSwept, "the epic's edges are not the story's to delete")
-			assert.False(t, projectSwept, "the project's edges are not the story's to delete")
-
-			// The delivered body carries the story's identity to the
-			// containing subscriber (§6's shape, entity context = the
-			// story — pinned once on the epic watcher).
-			h.pass(t)
-			require.Eventually(t, func() bool { return h.sender.inboxCount("ses-epic") == 1 },
-				3*time.Second, 10*time.Millisecond)
-			h.sender.mu.Lock()
-			text := h.sender.inbox["ses-epic"][0]
-			h.sender.mu.Unlock()
-			assert.Contains(t, text, "BOARD WAKE: task tsk-crimson-finch-blooms moved "+tc.from+" → "+tc.to,
-				"the containing subscriber's wake names the story")
-		})
-
-		t.Run(tc.name+"/dedupe-multi-edge-subscriber-wakes-exactly-once", func(t *testing.T) {
-			h := newMatcherHarness(t)
-			h.db.taskEpic["task-1"] = "epic-1"
-			h.db.taskProject["task-1"] = "prj-1"
-			// ses-multi holds ALL THREE edges (story + epic + project);
-			// ses-lone holds only the project edge (the born-red leg: a
-			// containing-only subscriber the pre-fix consult never saw).
-			h.db.addEdge("task", "task-1", "ses-multi", nil)
-			h.db.addEdge("epic", "epic-1", "ses-multi", nil)
-			h.db.addEdge("project", "prj-1", "ses-multi", nil)
-			h.db.addEdge("project", "prj-1", "ses-lone", nil)
-			h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
-
-			h.pub(stageEvent("evt-1", tc.from, tc.to))
-
-			h.requireRecordCount(t, 2, "ses-multi exactly ONE wake (the direct edge wins), ses-lone its own")
-			for _, rec := range h.records(t) {
-				if rec.Subscriber == "ses-multi" {
-					assert.Equal(t, "evt-1", rec.EventID, "the deduped record is the transition's own id")
+			if tc.wantEx == "exception" {
+				// "Failures and questions wake you wherever they happen":
+				// the story's, the epic's, and the project's subscribers
+				// — four sessions (the multi-edge session dedupes to
+				// ONE), every wake carrying the STORY's identity.
+				recs := h.requireRecordsFor(t, "evt-1", 4, "exception wakes story + epic + project subscribers")
+				counts := map[string]int{}
+				for _, rec := range recs {
+					counts[rec.Subscriber]++
+					assert.Equal(t, tc.want, rec.Event, "the wake-set name rides every record")
+					assert.Equal(t, "task", rec.EntityKind, "the wake carries the STORY's kind")
+					assert.Equal(t, "task-1", rec.EntityID)
+					assert.Equal(t, "tsk-crimson-finch-blooms", rec.EntityShortID)
+					assert.Equal(t, tc.wantFrom, rec.From)
+					assert.Equal(t, tc.wantTo, rec.To)
 				}
-			}
-			count := func(sub string) int {
-				n := 0
-				for _, rec := range h.records(t) {
-					if rec.Subscriber == sub {
-						n++
-					}
+				for _, s := range []string{"ses-story", "ses-epic", "ses-project", "ses-multi"} {
+					assert.Equal(t, 1, counts[s], "%s woke exactly once", s)
 				}
-				return n
-			}
-			assert.Equal(t, 1, count("ses-multi"), "no N-fold wakes for the multi-edge subscriber")
-			assert.Equal(t, 1, count("ses-lone"), "the project-only subscriber woke")
-
-			// Exactly ONE delivered message per subscriber.
-			h.pass(t)
-			require.Eventually(t, func() bool {
-				return h.sender.inboxCount("ses-multi") == 1 && h.sender.inboxCount("ses-lone") == 1
-			}, 3*time.Second, 10*time.Millisecond)
-			assert.Equal(t, 2, h.sender.postCount())
-		})
-
-		t.Run(tc.name+"/narrowed-lifecycle-filter-still-receives-story-wake", func(t *testing.T) {
-			h := newMatcherHarness(t)
-			h.db.taskEpic["task-1"] = "epic-1"
-			h.db.taskProject["task-1"] = "prj-1"
-			// The epic edge narrowed to the drained flip; the project edge
-			// narrowed to archiving. The story vocabulary propagates
-			// REGARDLESS — the filter governs the entity's own lifecycle
-			// events only (there is no story event name in the
-			// epic/project filter vocabulary to opt in with).
-			h.db.addEdge("epic", "epic-1", "ses-epic-drains", []string{board.SubEventDrained})
-			h.db.addEdge("project", "prj-1", "ses-project-archives", []string{board.SubEventArchived})
-
-			h.pub(stageEvent("evt-1", tc.from, tc.to))
-
-			h.requireRecordCount(t, 2, "both narrowed containing edges received the story wake")
-			for _, rec := range h.records(t) {
-				assert.Equal(t, tc.event, rec.Event, "the STORY's event kind, not the edge's filter terms")
-				assert.Equal(t, "task", rec.EntityKind)
+			} else {
+				// "done wakes you only on the thing you subscribed to":
+				// ONLY the story's direct subscribers (ses-story and the
+				// multi-edge session's story edge) — the epic's and the
+				// project's subscribers receive NOTHING.
+				recs := h.requireRecordsFor(t, "evt-1", 2, "done wakes only the story's direct subscribers")
+				counts := map[string]int{}
+				for _, rec := range recs {
+					counts[rec.Subscriber]++
+					assert.Equal(t, tc.want, rec.Event)
+					assert.Equal(t, "task", rec.EntityKind)
+					assert.Equal(t, "task-1", rec.EntityID)
+				}
+				assert.Equal(t, 1, counts["ses-story"])
+				assert.Equal(t, 1, counts["ses-multi"])
+				assert.NotContains(t, counts, "ses-epic")
+				assert.NotContains(t, counts, "ses-project")
 			}
 		})
 	}
 
-	t.Run("propagation-is-per-transition-second-story-wakes-again", func(t *testing.T) {
+	t.Run("dedupe: a second transition wakes every watcher again (per-transition, not a latch)", func(t *testing.T) {
 		h := newMatcherHarness(t)
-		h.db.taskEpic["task-1"] = "epic-1"
+		h.nest()
+		// A second story in the SAME epic/project: its exception wakes
+		// the epic's and project's subscribers again — the propagation
+		// is per-transition, never a once-per-entity latch.
+		h.db.addEdge("task", "task-2", "ses-story", nil)
 		h.db.taskEpic["task-2"] = "epic-1"
-		h.db.taskProject["task-1"] = "prj-1"
 		h.db.taskProject["task-2"] = "prj-1"
-		h.db.addEdge("epic", "epic-1", "ses-epic", nil)
-		h.db.addEdge("project", "prj-1", "ses-project", nil)
-		h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
-		h.db.shorts["task:task-2"] = "tsk-amber-falcon-glides"
+		h.db.shorts["task:task-2"] = "tsk-second-story-lilts"
 
-		h.pub(stageEvent("evt-1", "backlog", "in_progress"))
-		h.requireRecordCount(t, 2, "first story's transition wakes both containing watchers")
-
-		// A second story's transition in the SAME epic/project wakes
-		// again (the propagation is per-transition, not a once-per-epic
-		// latch — and the first story's terminal sweep never touched the
-		// containing edges).
-		h.pub(stageEventFor("evt-2", "task-2", "in_progress", "in_review"))
-		h.requireRecordCount(t, 4, "second story's transition wakes both watchers again")
-		byEvent := map[string][]string{}
-		for _, rec := range h.records(t) {
-			byEvent[rec.EventID] = append(byEvent[rec.EventID], rec.EntityID)
+		h.pub(stageEventFor("evt-1", "task-1", "in_progress", "failed"))
+		h.requireRecordsFor(t, "evt-1", 4, "the first story's failure wakes all four")
+		h.pub(taskActionEvent("evt-2", "task-2", "pending_input_flag", `{"task_id":"task-2","flag":true,"origin":"worker"}`))
+		recs := h.requireRecordsFor(t, "evt-2", 4, "the second story's question wakes all four again")
+		for _, rec := range recs {
+			assert.Equal(t, "question", rec.Event)
+			if rec.Subscriber == "ses-story" {
+				assert.Equal(t, "tsk-second-story-lilts", rec.EntityShortID, "the SECOND story's identity rides its own wake")
+			}
 		}
-		assert.Equal(t, []string{"task-2", "task-2"}, byEvent["evt-2"],
-			"the second transition's wakes carry THAT story's identity")
 	})
 
-	t.Run("epic-own-lifecycle-does-not-propagate-to-project-watchers", func(t *testing.T) {
-		// The v1 propagation set is the STORY vocabulary: an epic's own
-		// lifecycle transition wakes the epic's direct edges (existing
-		// semantics) but is NOT re-broadcast to the containing project —
-		// the project edge's own vocabulary governs the project's own
-		// lifecycle. Boundary pinned so the fan-out's scope stays closed.
+	t.Run("the events filter narrows but never excludes exceptions", func(t *testing.T) {
 		h := newMatcherHarness(t)
+		h.db.taskEpic["task-1"] = "epic-1"
+		h.db.taskProject["task-1"] = "prj-1"
+		h.db.epicProject["epic-1"] = "prj-1"
+		h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+		h.db.shorts["epic:epic-1"] = "epi-quiet-harbor-lilts"
+		// A story edge narrowed to done-only; an epic edge narrowed to
+		// completed-only; a project edge narrowed to failed-only.
+		h.db.addEdge("task", "task-1", "ses-done-only", []string{"done"})
+		h.db.addEdge("epic", "epic-1", "ses-completed-only", []string{"completed"})
+		h.db.addEdge("project", "prj-1", "ses-failed-only", []string{"failed"})
+
+		// The story FAILS: an exception — every edge wakes regardless
+		// of its filter (the filter may never opt out of exceptions).
+		h.pub(stageEvent("evt-fail", "in_progress", "failed"))
+		recs := h.requireRecordsFor(t, "evt-fail", 3, "exceptions bypass every events filter")
+		subs := map[string]bool{}
+		for _, rec := range recs {
+			subs[rec.Subscriber] = true
+			assert.Equal(t, "failed", rec.Event)
+		}
+		assert.True(t, subs["ses-done-only"] && subs["ses-completed-only"] && subs["ses-failed-only"],
+			"the done-only, completed-only, and failed-only edges ALL woke on the failure")
+
+		// The story lands DONE: a terminal — filterable. The story's
+		// done-only edge wakes (done is listed); the epic's and the
+		// project's narrowed edges receive NOTHING (done is local to
+		// the story anyway, and terminals respect the filter).
+		h.db.addEdge("task", "task-1", "ses-done-only", nil) // re-arm (the terminus swept it)
+		h.pub(stageEvent("evt-done", "in_progress", "done"))
+		recs = h.requireRecordsFor(t, "evt-done", 1, "the terminal wakes only the edge that listed it")
+		assert.Equal(t, "ses-done-only", recs[0].Subscriber)
+		assert.Equal(t, "done", recs[0].Event)
+	})
+
+	t.Run("epic wrap-up gaps: the epic's question wakes the epic's and the project's subscribers", func(t *testing.T) {
+		h := newMatcherHarness(t)
+		// The wrap-up verdict is recorded on the epic's instrument row
+		// (task-1); the question is the EPIC's — its identity rides the
+		// wake, and the epic's + the containing project's subscribers
+		// wake. The instrument row's own edges do not (engine
+		// machinery).
+		h.db.taskEpic["task-1"] = "epic-1"
+		h.db.taskProject["task-1"] = "prj-1"
+		h.db.epicProject["epic-1"] = "prj-1"
+		h.db.shorts["epic:epic-1"] = "epi-quiet-harbor-lilts"
+		h.db.addEdge("task", "task-1", "ses-instrument", nil)
 		h.db.addEdge("epic", "epic-1", "ses-epic", nil)
 		h.db.addEdge("project", "prj-1", "ses-project", nil)
 
-		evt := board.Event{
-			ID: "evt-epic-pause", ProjectID: "prj-1", ItemKind: "epic", ItemID: "epic-1",
-			Action:    "epic_pause",
-			Actor:     []byte(`{"kind":"user","session_id":"ses-actor"}`),
-			Payload:   []byte(`{"id":"epic-1","status":"paused"}`),
-			CreatedAt: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC),
-		}
-		h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", Status: "paused"}
-		h.pub(evt)
+		h.pub(taskActionEvent("evt-gaps", "task-1", "wrapup_verdict",
+			`{"verdict":"gaps","gap_refs":["tsk-gap-one"],"epic_id":"epic-1"}`))
 
-		require.Eventually(t, func() bool { return len(h.records(t)) == 1 }, 3*time.Second, 10*time.Millisecond,
-			"only the epic's direct edge woke")
-		assert.Equal(t, "ses-epic", h.records(t)[0].Subscriber, "the project watcher did NOT wake")
+		recs := h.requireRecordsFor(t, "evt-gaps", 2, "the gaps question wakes the epic's and the project's subscribers")
+		subs := map[string]bool{}
+		for _, rec := range recs {
+			subs[rec.Subscriber] = true
+			assert.Equal(t, "gaps", rec.Event)
+			assert.Equal(t, "epic", rec.EntityKind, "the wake carries the EPIC's identity — the epic is asking")
+			assert.Equal(t, "epic-1", rec.EntityID)
+			assert.Equal(t, "epi-quiet-harbor-lilts", rec.EntityShortID)
+		}
+		assert.True(t, subs["ses-epic"] && subs["ses-project"], "both the epic and the project subscriber woke")
+		assert.NotContains(t, subs, "ses-instrument", "the instrument row's own edges are engine machinery — not woken")
+	})
+
+	t.Run("the epic's completed terminal also wakes the project's subscribers", func(t *testing.T) {
+		h := newMatcherHarness(t)
+		h.db.taskEpic["task-1"] = "epic-1"
+		h.db.taskProject["task-1"] = "prj-1"
+		h.db.epicProject["epic-1"] = "prj-1"
+		h.db.shorts["epic:epic-1"] = "epi-quiet-harbor-lilts"
+		h.db.addEdge("epic", "epic-1", "ses-epic", nil)
+		h.db.addEdge("project", "prj-1", "ses-project", []string{"completed"})
+
+		latches := newBoardFlipLatches(h.client)
+		_, err := latches.InitEpicIfAbsent(context.Background(), "ws-1", "epic-1", epicFlipLatch{Status: "active", Drained: true})
+		require.NoError(t, err)
+		h.db.mu.Lock()
+		h.db.epics["epic-1"] = board.EpicFlipState{EpicID: "epic-1", ShortID: "epi-quiet-harbor-lilts", Status: "completed", Drained: true}
+		h.db.mu.Unlock()
+
+		// The wrap-up verdict PASS completes the epic: the flip mints
+		// the completed terminal to the epic's AND the project's edges.
+		h.pub(taskActionEvent("evt-pass", "task-1", "wrapup_verdict", `{"verdict":"pass","epic_id":"epic-1"}`))
+		recs := h.requireRecordsFor(t, "flip:evt-pass:epic_completed", 2, "the completed flip wakes epic + project subscribers")
+		subs := map[string]bool{}
+		for _, rec := range recs {
+			subs[rec.Subscriber] = true
+			assert.Equal(t, "completed", rec.Event)
+			assert.Equal(t, "epic", rec.EntityKind)
+		}
+		assert.True(t, subs["ses-epic"] && subs["ses-project"], "the project subscriber woke on the epic's completion")
+		// No gaps record minted (the verdict was pass), no story-local
+		// record (the instrument row is machinery).
+		assert.Len(t, h.records(t), 2)
 	})
 }
 
-// --- the epic lifecycle wake renders the latched from ----------------------------
+// --- the epic lifecycle wake renders the honest from (interference) -------------
 
 func TestBoardSubscriptionMatcher_EpicLifecycleWakeRendersFrom(t *testing.T) {
 	h := newMatcherHarness(t)
@@ -1103,7 +1221,7 @@ func TestBoardSubscriptionMatcher_EpicLifecycleWakeRendersFrom(t *testing.T) {
 
 	h.requireRecordCount(t, 1, "the epic lifecycle wake minted")
 	rec := h.records(t)[0]
-	assert.Equal(t, board.SubEventPaused, rec.Event)
+	assert.Equal(t, "paused", rec.Event)
 	assert.Equal(t, "active", rec.From, "the honest from (the status latch)")
 	assert.Equal(t, "paused", rec.To)
 
@@ -1140,7 +1258,7 @@ func TestBoardSubscriptionMatcher_CompletedFlipIsTerminal(t *testing.T) {
 		ID: "evt-verdict", ProjectID: "prj-1", ItemKind: "task", ItemID: "task-1",
 		Action:    "wrapup_verdict",
 		Actor:     []byte(`{"kind":"user","session_id":"ses-actor"}`),
-		Payload:   []byte(`{"settled":true,"epic_completed":true}`),
+		Payload:   []byte(`{"verdict":"pass","settled":true,"epic_completed":true,"epic_id":"epic-1"}`),
 		CreatedAt: time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC),
 	}
 	h.pub(verdict)
@@ -1148,7 +1266,7 @@ func TestBoardSubscriptionMatcher_CompletedFlipIsTerminal(t *testing.T) {
 	h.requireRecordCount(t, 1, "the completed flip minted")
 	rec := h.records(t)[0]
 	assert.Equal(t, "flip:evt-verdict:epic_completed", rec.EventID)
-	assert.Equal(t, board.SubEventCompleted, rec.Event)
+	assert.Equal(t, "completed", rec.Event)
 
 	// …and the epic's edges are GONE (terminal: mint, then delete).
 	require.Eventually(t, func() bool {
@@ -1159,14 +1277,11 @@ func TestBoardSubscriptionMatcher_CompletedFlipIsTerminal(t *testing.T) {
 
 	// A later event enqueues no FLIP for the epic (the mint-then-delete
 	// left it edge-less; a stray edge re-added here fires no flip — the
-	// sweep owns strays). The story wake itself rides to the stray epic
-	// edge (the hierarchical fan-out — an epic watch is a watch of its
-	// stories; the sweep deletes terminal-entity edges on its next pass
-	// and admission refuses re-subscribing to a completed epic).
+	// sweep owns strays, and admission refuses re-subscribing to a
+	// completed epic). The story's done is LOCAL now: the stray epic
+	// edge receives NOTHING (done wakes only the story's own edges).
 	h.db.mu.Lock()
 	h.db.edges["epic-1"] = append(h.db.edges["epic-1"], board.SubscriptionEdge{EntityID: "epic-1", EntityKind: "epic", Subscriber: "ses-beta"})
-	h.db.mu.Unlock()
-	h.db.mu.Lock()
 	h.db.consults = 0
 	h.db.mu.Unlock()
 	h.pub(stageEvent("evt-late", "done", "done"))
@@ -1174,6 +1289,7 @@ func TestBoardSubscriptionMatcher_CompletedFlipIsTerminal(t *testing.T) {
 	for _, rec := range h.records(t) {
 		if rec.Subscriber == "ses-beta" {
 			assert.NotContains(t, rec.EventID, "flip:", "no flip wakes mint for edges that arrived after the epic terminalized — the sweep owns strays")
+			assert.NotEqual(t, "done", rec.Event, "the story's done terminal is local — the stray epic edge receives nothing")
 		}
 	}
 }
@@ -1236,13 +1352,6 @@ func TestFlipLatch_CASFireOnceAcrossRacers(t *testing.T) {
 	}
 	assert.Exactly(t, 1, won, "exactly one racer wins the drained flip — the loser's trigger mints nothing")
 
-	// The committed view is the observed state (one write).
-	latch, present, err := latches.Epic(ctx, "ws-1", "epic-1")
-	require.NoError(t, err)
-	assert.True(t, present)
-	assert.True(t, latch.Drained)
-	assert.False(t, latch.Completed)
-
 	// A later observation of the SAME state wins nothing (the
 	// re-delivered/no-op leg).
 	v3, err := latches.CASEpic(ctx, "ws-1", "epic-1", epicFlipLatch{Drained: true, Status: "active"})
@@ -1263,62 +1372,12 @@ func TestFlipLatch_CASFireOnceAcrossRacers(t *testing.T) {
 	assert.True(t, v0.Initialized)
 	assert.False(t, v0.WonDrained)
 	assert.False(t, v0.WonCompleted)
-	latch2, present2, err := latches.Epic(ctx, "ws-1", "epic-2")
-	require.NoError(t, err)
-	assert.True(t, present2)
-	assert.True(t, latch2.Drained)
-}
-
-// --- review round 1: the cross-replica attempt lease ------------------------------
-
-// gatedWakeSender parks the FIRST Send until its gate closes (the
-// winner's mid-forward window), then passes every later Send through
-// to the inner sender. calls counts every Send; parked signals the
-// park (the in-flight window is open).
-type gatedWakeSender struct {
-	inner  *wakeFakeSender
-	gate   chan struct{}
-	parked chan struct{}
-	mu     sync.Mutex
-	calls  int
-	first  bool
-}
-
-func (g *gatedWakeSender) ResolveSessionRef(ctx context.Context, workspaceID, ref string) (string, error) {
-	return g.inner.ResolveSessionRef(ctx, workspaceID, ref)
-}
-
-func (g *gatedWakeSender) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
-	g.mu.Lock()
-	g.calls++
-	first := !g.first
-	g.first = true
-	g.mu.Unlock()
-	if first {
-		g.parked <- struct{}{}
-		<-g.gate
-	}
-	return g.inner.Send(ctx, userID, workspaceID, sessionID, text, opts)
-}
-
-func (g *gatedWakeSender) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
-	return g.inner.Abort(ctx, userID, workspaceID, sessionID)
-}
-
-func (g *gatedWakeSender) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
-	return g.inner.Release(ctx, userID, workspaceID, sessionID)
-}
-
-func (g *gatedWakeSender) callsCount() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.calls
 }
 
 func TestBoardWakeWorker_AttemptLeaseSerializesReplicas(t *testing.T) {
 	h := newMatcherHarness(t)
 	h.db.addEdge("task", "task-1", "ses-alpha", nil)
-	h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+	h.pub(stageEvent("evt-1", "in_progress", "failed"))
 	h.requireRecordCount(t, 1, "the wake minted")
 
 	// TWO replicas' workers over the SAME outbox and ONE gated sender:
@@ -1380,4 +1439,45 @@ func TestBoardWakeWorker_AttemptLeaseSerializesReplicas(t *testing.T) {
 
 	assert.Equal(t, 2, gated.callsCount(), "two POSTs total: the failed attempt + the successful retry")
 	assert.Equal(t, 1, h.sender.inboxCount("ses-alpha"), "EXACTLY ONE wake landed")
+}
+
+// --- the gated sender (the attempt-lease pin's parking seam) ---------------------
+
+type gatedWakeSender struct {
+	inner  *wakeFakeSender
+	gate   chan struct{}
+	parked chan struct{}
+
+	mu    sync.Mutex
+	calls int
+}
+
+func (g *gatedWakeSender) callsCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.calls
+}
+
+func (g *gatedWakeSender) ResolveSessionRef(ctx context.Context, workspaceID, ref string) (string, error) {
+	return ref, nil
+}
+
+func (g *gatedWakeSender) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
+	g.mu.Lock()
+	g.calls++
+	g.mu.Unlock()
+	select {
+	case g.parked <- struct{}{}:
+	default:
+	}
+	<-g.gate // parked mid-forward until the test opens the gate
+	return g.inner.Send(ctx, userID, workspaceID, sessionID, text, opts)
+}
+
+func (g *gatedWakeSender) Abort(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return nil
+}
+
+func (g *gatedWakeSender) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+	return nil
 }
