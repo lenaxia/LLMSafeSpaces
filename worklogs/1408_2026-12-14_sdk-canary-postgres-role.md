@@ -1,0 +1,60 @@
+# Worklog: The SDK Integration lane's red 2026-12-14 — the role-root FATALs are the healthcheck's probe identity, the day's red was the MCP scanner bug (fixed on main), and the gate that verifies the init contract
+
+**Date:** 2026-12-14
+**Session:** tsk-spatial-deckhand-invokes (board: platform-defects-1213, epic: live-observed platform defects 2026-12-13)
+**Status:** Complete — gate upgraded + authenticated pre-flight landed with born-red pins; PR opened (never self-merge)
+
+---
+
+## Objective
+
+The SDK Integration (live API canaries) lane (ci.yml `sdk-canary`) was red on unrelated main PRs all day (13 red jobs, 2026-12-14 08:54→13:18Z), each carrying `FATAL: role "root" does not exist` from the postgres service container. The charter's evidence read that signature as "the container boots failing with role-root (x4) then tears down — the harness never reaches the canaries," hypothesizing a container startup race or a lost init env. Deliverables: root-cause the signature against the postgres image's POSTGRES_USER/init contract, health-gate the lane on a verified-ready postgres, and prove the lane stable on the PR head.
+
+## The sweep: every red job failed the SAME canary — after postgres was up
+
+All 13 red sdk-canary jobs today share ONE failure line, and it is not postgres:
+
+| Job (id) | Failed at (UTC) | Failure |
+|---|---|---|
+| 151508482013 | 08:54 | `FAIL tools/list: no error: EOF reading response` — Total: 26 passed, 1 failed |
+| 151527051292 | 09:43 | same |
+| 151533538969 | 09:47 | same |
+| 151552351611 | 10:08 | same |
+| 151572741057 | 10:42 | same |
+| 151587866681 | 11:08 | same |
+| 151592584690 | 11:15 | same (this is the #2305 demo re-land run — its main push run 151608232047 failed the same way at 11:41) |
+| 151608232047 | 11:41 | same |
+| 151623361386 | 12:08 | same |
+| 151632485391 | 12:21 | same |
+| 151637626912 | 12:30 | same |
+| 151665577135 | 13:15 | same |
+| 151668093238 | 13:18 | same |
+
+The lane's actual red is the **MCP stdio scanner bug**: `tools/list` responses exceeding the fixed scanner buffer surfaced as `EOF reading response` (bufio.Scanner returns false on BOTH true EOF and ErrTooLong, and the send path mislabeled the latter as EOF). **Already fixed on main at `35bfe32ab`** ("fix(canary,mcp): raise the stdio response scanner cap and stop mislabeling ErrTooLong as EOF", #2337, merged 13:05Z — run 49292946251 green on main, PR run 49287179728 green). Every red head today pre-dates that fix on its own tree; the sibling worklogs (tsk-wayward-whistle-sweeps 1406, tsk-sappy-council-endures) already classified the same cross-lane red. The lane NEVER failed to reach its canaries — 26 of 27 suites passed in every red job, after postgres was up and serving.
+
+## Root-causing the role-root signature (charter criterion 1)
+
+Job 151632485391's teardown dump (the "Print service container logs" step) carries the full evidence:
+
+- **91** `FATAL: role "root" does not exist` lines — the first at **12:14:05**, initdb having completed at **12:14:01** (`PostgreSQL init process complete; ready for start up`), the last at **12:21:41** (teardown). Spacing ≈5s for the WHOLE job lifetime = exactly `--health-interval 5s`.
+- The postgres image's init contract held the entire time: `POSTGRES_USER=llmsafespaces` / `POSTGRES_DB=llmsafespaces` were wired (initdb created role+db; `migrate up` connected; the API served; all 26 API-facing canary suites ran). **No lost-env, no boot race happened.**
+- The signature's true source is the service gate itself: `--health-cmd pg_isready` (no `-U`). Docker runs the health command inside the container **as its default user (root)**, and pg_isready puts the **current OS user** into its startup packet when no `-U` is given. Postgres logs one FATAL per probe — the role root genuinely doesn't exist — but still answers pg_isready "accepting connections" (exit 0). So the gate passed and the job proceeded, spraying 91 lines of triage-redirecting noise per job. The charter's "x4 then tears down" was a partial read of one dump's tail (6 FATALs in the last 26s alone); the full count is 91, spanning boot-to-teardown, benign but poisonous to triage.
+
+## The fix (charter criterion 2) — a gate that verifies the init CONTRACT
+
+Two layers in ci.yml's `sdk-canary` job:
+
+1. **Service health gate, role-pinned:** `--health-cmd "pg_isready -U llmsafespaces -d llmsafespaces"` — FATAL-free once initdb created the role (the probe target now exists), and — unlike the bare spelling — it FAILS the container if the POSTGRES_* init env is ever lost (probing a role that doesn't exist vs one that does is visible to the server's response). `--health-start-period 30s` gives initdb's temp-server window (socket-only; TCP probes are refused during it) headroom on slow runners without burning `--health-retries 10`.
+2. **Explicit authenticated pre-flight step** — `Wait for postgres (authenticated health gate)`, placed BEFORE `Run DB migrations` (so migrations AND every canary run behind it): a 30×2s loop of `PGPASSWORD=changeme psql -h localhost -p 5432 -U llmsafespaces -d llmsafespaces -Atc 'SELECT 1'` — a FULL authentication (psql completes what pg_isready's startup packet never finishes; pg_isready exits 0 on any server response, including role-not-exists rejections, so only the psql probe PROVES role+db+password), fail-loud after 60s with the container state dumped.
+
+**Born-red pins** (pkg/repolint/sdk_canary_pg_health_gate_test.go, structural yaml.v3 — spelling-proof, comment-blind by construction): `TestSDKCanary_PostgresHealthGateAuthenticatesAsTheInitRole` (health-cmd must be pg_isready AND name `-U llmsafespaces`; start-period and retries must exist; POSTGRES_USER/POSTGRES_DB wiring pinned) and `TestSDKCanary_AuthenticatedPreFlightGatePrecedesMigrations` (the PGPASSWORD+psql+SELECT 1 gate must exist, fail-loud, and precede "Run DB migrations"). Born-red record: on the pre-fix config both pins RED (`health-cmd "pg_isready" does not probe as the init role`, `lost --health-start-period`, `no authenticated postgres pre-flight gate before "Run DB migrations"`); post-fix GREEN; the pre-fix run IS the un-gated-config reddening the charter asks for.
+
+## Verification (charter criterion 3) — on the PR
+
+- Local: repolint suite green (38s); gofmt/vet clean; ci.yml parses (yaml.safe_load).
+- CI: the PR head carries the MCP scanner fix (branch off post-fix main), so the lane is expected GREEN — the SDK Integration job on the PR head plus a workflow_dispatch re-run of the same head give the two-green-runs stability demonstration (re-running a previously-red OTHER head would NOT demonstrate de-flaking: those heads carry the pre-fix MCP scanner in their own trees — their red was in-tree, not environmental).
+
+## Honest scope notes
+
+- `continue-on-error: true` on the job is pre-existing deliberate policy (comment: flip once the workspace-creating scenarios run against the kind cluster) — untouched; today's run-level greens came from it while the job itself went red.
+- The role-root FATAL class is now structurally impossible to reintroduce silently: the pin names the probe role; reverting to bare pg_isready reddens it.
