@@ -9,10 +9,13 @@ rendering — renamed input path key`) merged into `main` @ **e528a6b30**
 verified sound); two later **CHANGES_REQUESTED** rounds flagged rebase-corruption the
 branch pickup process introduced (nested conflict markers committed verbatim into
 `CHANGELOG.md`/`COORDINATE.md` while the session was interrupted — the reviewer was
-correct; the corruption never entered `main`, whose merge took the clean code head and
-whose own follow-ups resolved the docs: the CHANGELOG de-dupe 78f9a8217 carries the
-2.4.5 entry under [0.44.44], and the helper rename landed as 379e5a580 + the #2336
-provenance worklog 1407). Branch pushed with the agentic-actor-coder App installation
+correct). GIT-VERIFIED SEQUENCE (review r2 on this worklog, corrected here): the
+merge e528a6b30 is tree-identical to 692767783 (`git diff e528a6b30 692767783` is
+empty), so the merge CARRIED the corrupted docs onto `main` (e528a6b30 holds the
+nested marker pair in both files); `main`'s own follow-ups repaired them — the
+CHANGELOG de-dupe 78f9a8217 carries the 2.4.5 entry under [0.44.44], the #2321/#2324
+doc cleanups cleared the markers, and main @ bf1dbe38e is marker-free — plus the
+helper rename landed as 379e5a580 + the #2336 provenance worklog 1407). Branch pushed with the agentic-actor-coder App installation
 token per Rule 0b (ambient GH_TOKEN never touched); GitHub issue **#2316** filed first;
 issue **#730** cross-referenced in PR + this worklog + REFRESH.md + the port-spike
 addendum. Never self-merge — the orchestrator adjudicated.
@@ -193,9 +196,11 @@ pin on the field a consumer keys on; the canned-shape test gap repeated on the
 - **While the session was interrupted** the branch was twice picked into rebase
   rounds against advancing `main`; the docs conflicts were resolved by committing
   conflict markers verbatim (nested, three entries) — the AI reviewer correctly
-  flagged this twice (correctness, "still open and now worse"). The corruption never
-  entered `main`: the merge took the clean code head; the docs self-resolved on
-  `main` (CHANGELOG de-dupe 78f9a8217 re-homing the 2.4.5 entry under [0.44.44]; the
+  flagged this twice (correctness, "still open and now worse"). GIT-VERIFIED: the
+  merge e528a6b30 IS tree-identical to the corrupted head 692767783 (`git diff
+  e528a6b30 692767783` empty), so the nested marker block RODE THE MERGE onto
+  `main` — and `main`'s own follow-ups repaired it (CHANGELOG de-dupe 78f9a8217
+  re-homing the 2.4.5 entry under [0.44.44]; the
   `mustJSON` helper rename 379e5a580 + #2336's provenance worklog 1407 — the same
   cross-PR clash, independently hit and documented by the #2336 lane).
 - **03:55:47** — PR **#2318 merged** @ e528a6b30. The task's born-red pins, the
@@ -203,6 +208,10 @@ pin on the field a consumer keys on; the canned-shape test gap repeated on the
 
 ## Post-merge verification (this docs commit's lane)
 
+- Marker hygiene re-verified on THIS lane's correction (review r2 docs-truth):
+  `git diff e528a6b30 692767783` empty; e528a6b30's CHANGELOG/COORDINATE carry 2
+  marker pairs each; `origin/main` @ bf1dbe38e carries 0 — the follow-ups repaired
+  what the merge rode in.
 - `origin/main` @ bf1dbe38e contains every deliverable: the render fix
   (MessagePart.tsx:667 path-key arm), the copy-line Input section
   (MessageBubble.tsx toolInputText + the 1500-byte cap), the part-level time anchor
