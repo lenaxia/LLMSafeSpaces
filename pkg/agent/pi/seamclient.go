@@ -550,9 +550,14 @@ func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, prov
 //     skipped the gate (the silent persona-less fallback the A8
 //     ruling condemns).
 //   - dedupeKey: pi's prompt command has no client-supplied
-//     message-id concept; the turn delivers keyless and the
-//     transcript's cardinality across re-drives is the caller's
-//     retry policy.
+//     message-id concept, so the key rides the send's DEDUP KEY —
+//     the bridge's #2257 session-message admission (design 0076
+//     §7.1): a re-drive of the same key no-ops at the bridge with
+//     the synthetic "handled" disposition instead of minting a
+//     second turn (the 2026-12-13 duplicate-delivery class, closed
+//     for the workflow leg exactly as the admitter leg was). The
+//     transcript's cardinality across re-drives is therefore bounded
+//     by the key, not the caller's retry policy alone.
 //
 // A session pi reports gone fails with errPiSessionGone
 // (agent.ErrSessionNotFound) — the typed definitive verdict the
@@ -561,9 +566,7 @@ func (c *SeamBridgeClient) SessionSendAgent(ctx context.Context, sessionID, text
 	if agentName != "" {
 		return nil, fmt.Errorf("pi: no named agents (refusing the name, never a silent persona-less drop; the A8 gate owns the wired verdict): %w", agent.ErrSeamUnsupported)
 	}
-	_ = dedupeKey
-
-	m, err := c.a.Send(ctx, "", "", sessionID, text, session.SendOpts{})
+	m, err := c.a.Send(ctx, "", "", sessionID, text, session.SendOpts{DedupKey: dedupeKey})
 	if err != nil {
 		return nil, fmt.Errorf("pi agent turn: %w", err)
 	}

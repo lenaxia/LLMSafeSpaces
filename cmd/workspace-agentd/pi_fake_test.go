@@ -57,6 +57,30 @@ package main
 //	PI_FAKE_COMPACT_VERDICT=<text> compact answers success:false with
 //	                            that error text (pi's refusal vocabulary —
 //	                            "Already compacted" and family)
+//
+// The 2026-12-13 duplicate-delivery pins' FILE-driven knobs (the
+// busy-turn queued window — real pi accepts a prompt mid-turn with
+// the "queued" disposition and persists its user entry only at
+// DELIVERY, the next turn boundary; rpc-commands.md: "Message is
+// delivered only when agent stops"):
+//
+//	<entries>/<sid>.defer       while present, prompts answer the
+//	                             "queued" disposition and do NOT
+//	                             persist (the queued window is open);
+//	                             the text records under .deferred
+//	<entries>/<sid>.defer-release consumed at the next command: every
+//	                             queued text flushes into the entries
+//	                             file as its own USER entry (distinct
+//	                             ids — pi mints one per delivered
+//	                             prompt), modeling the turn boundary
+//	<script>/<sid>.suicide-once  the NEXT prompt kills the child
+//	                             mid-turn (agent_start + exit 9), the
+//	                             marker consumed — the queued message
+//	                             dies with its child, and the respawn
+//	                             (new generation) starts queue-empty
+//	                             (piFakeRun clears .deferred at boot:
+//	                             pi's queue is in-memory, it never
+//	                             survives a process death)
 
 import (
 	"bufio"
@@ -251,6 +275,112 @@ func piFakeRunScript(sid string) {
 	}
 }
 
+// --- the 2026-12-13 queued-window knobs (file-driven; see the doc
+// block at the top of this file) --------------------------------------
+
+// piFakeDeferArmed reports whether the session's queued window is
+// open (<entries>/<sid>.defer exists): prompts answer the "queued"
+// disposition and do not persist — pi's busy-turn shape.
+func piFakeDeferArmed(sid string) bool {
+	return piFakeReadFile(filepath.Join(os.Getenv("PI_FAKE_ENTRIES_DIR"), sid+".defer")) != ""
+}
+
+// piFakeDeferRecord appends one queued prompt text to
+// <entries>/<sid>.deferred — the stand-in for pi's in-memory queue
+// (which is exactly why piFakeRun clears it at boot: the real queue
+// dies with the process, the marker must too).
+func piFakeDeferRecord(sid, text string) {
+	dir := os.Getenv("PI_FAKE_ENTRIES_DIR")
+	if dir == "" || text == "" {
+		return
+	}
+	line, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return
+	}
+	piFakeAppend(dir, sid+".deferred", string(line))
+}
+
+// piFakeDeferFlush models the turn boundary: when
+// <entries>/<sid>.defer-release is present, every queued text
+// recorded under .deferred is DELIVERED now — one USER entry per
+// queued prompt, distinct ids (pi mints a fresh id per delivered
+// prompt — the incident's distinct-ids signature), appended to the
+// get_entries transcript exactly as pi writes them at run start —
+// and both the queue file and the release marker are consumed.
+func piFakeDeferFlush(sid string) {
+	dir := os.Getenv("PI_FAKE_ENTRIES_DIR")
+	if dir == "" {
+		return
+	}
+	rel := filepath.Join(dir, sid+".defer-release")
+	if piFakeReadFile(rel) == "" {
+		return
+	}
+	_ = os.Remove(rel)
+	qraw := strings.TrimSpace(piFakeReadFile(filepath.Join(dir, sid+".deferred")))
+	if qraw == "" {
+		return
+	}
+	_ = os.Remove(filepath.Join(dir, sid+".deferred"))
+	path := filepath.Join(dir, sid+".entries.json")
+	raw := piFakeReadFile(path)
+	var doc struct {
+		Entries []json.RawMessage `json:"entries"`
+		LeafID  *string           `json:"leafId"`
+	}
+	_ = json.Unmarshal([]byte(raw), &doc)
+	parent := "null"
+	if doc.LeafID != nil && *doc.LeafID != "" {
+		parent = strconv.Quote(*doc.LeafID)
+	}
+	for _, line := range strings.Split(qraw, "\n") {
+		var q struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(line)), &q) != nil || q.Text == "" {
+			continue
+		}
+		id := fmt.Sprintf("dq%d", len(doc.Entries)+1)
+		entry := fmt.Sprintf(
+			`{"type":"message","id":%q,"parentId":%s,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%q}]}}`,
+			id, parent, time.Now().UTC().Format(time.RFC3339Nano), q.Text)
+		doc.Entries = append(doc.Entries, json.RawMessage(entry))
+		doc.LeafID = &id
+		parent = strconv.Quote(id)
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, append(out, '\n'), 0o644)
+}
+
+// piFakeSuicideOnce reports whether the session's next prompt should
+// kill the child mid-turn (<script>/<sid>.suicide-once present — the
+// marker is consumed by this read: one death, not a crash loop).
+func piFakeSuicideOnce(sid string) bool {
+	p := filepath.Join(os.Getenv("PI_FAKE_SCRIPT_DIR"), sid+".suicide-once")
+	if piFakeReadFile(p) == "" {
+		return false
+	}
+	_ = os.Remove(p)
+	return true
+}
+
+// piFakeDeferClearAtBoot drops the session's queued-prompt records:
+// pi's queue is IN-MEMORY, so a (re)spawned child starts queue-empty —
+// a prompt that died queued with its child is gone, and the flush can
+// never resurrect it (the generation-scoped bridge key relies on this
+// shape: a respawn's re-drive re-prompts, the dead copy stays dead).
+func piFakeDeferClearAtBoot(sid string) {
+	dir := os.Getenv("PI_FAKE_ENTRIES_DIR")
+	if dir == "" {
+		return
+	}
+	_ = os.Remove(filepath.Join(dir, sid+".deferred"))
+}
+
 // piFakePersist appends the session-transcript stand-in: one line per
 // prompt, under the persisted <timestamp>_<sid>.jsonl name shape.
 func piFakePersist(sid string) {
@@ -416,6 +546,10 @@ func piFakeRun() int {
 	sid := piFakeSessionID()
 	piFakeAppend(os.Getenv("PI_FAKE_BOOTLOG_DIR"), sid+".boot",
 		strings.Join(os.Args, " "))
+	// The 2026-12-13 queued-window shape: pi's prompt queue is
+	// in-memory, so every (re)spawn starts queue-empty — a prompt that
+	// died queued with its child is gone for good.
+	piFakeDeferClearAtBoot(sid)
 
 	if os.Getenv("PI_FAKE_TRAP_TERM") == "1" {
 		ch := make(chan os.Signal, 1)
@@ -475,6 +609,12 @@ func piFakeRun() int {
 			// Wedge posture: stop consuming stdin, stay alive.
 			piFakeBlockForever()
 		}
+		// The turn-boundary model: a present .defer-release flushes the
+		// queued prompts into the transcript BEFORE this command is
+		// answered (the oracle's get_entries read then sees the landed
+		// entries — pi's delivery-at-run-start, observed at the
+		// boundary).
+		piFakeDeferFlush(sid)
 		if cmd.SessionPath != "" {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds", cmd.Type+" "+cmd.SessionPath)
 		} else {
@@ -493,20 +633,36 @@ func piFakeRun() int {
 		}
 		switch cmd.Type {
 		case "prompt":
-			piFakeRespond(cmd.ID, cmd.Type, map[string]any{"disposition": "started"}, true, "")
-			piFakePersist(sid)
-			// Real-pi shape (#2165 review r2): the run START persists
-			// the user message entry — the get_entries surface the
-			// admitter's text-scan oracle reads grows at the prompt,
-			// not at a fixture plant. The persisted FILE grows the
-			// real entry shape too (#2222: the durable tail the
-			// turn-resume scan classifies is the file, not the
-			// entries dir).
-			piFakePersistUserEntry(sid, cmd.Message)
-			piFakePersistFileUserEntry(sid, cmd.Message)
-			// The #2176 env-gated answer shape (overwrites the entries
-			// file with its u1/a1 pair when armed — those pins' truth).
-			piFakeAnswerOnPrompt(sid)
+			if piFakeDeferArmed(sid) {
+				// The 2026-12-13 queued window: accepted mid-run, persisted
+				// only at DELIVERY (the next turn boundary — the
+				// .defer-release flush above); no events (the busy turn
+				// owns the stream), no persist.
+				piFakeRespond(cmd.ID, cmd.Type, map[string]any{"disposition": "queued"}, true, "")
+				piFakeDeferRecord(sid, cmd.Message)
+			} else {
+				piFakeRespond(cmd.ID, cmd.Type, map[string]any{"disposition": "started"}, true, "")
+				piFakePersist(sid)
+				// Real-pi shape (#2165 review r2): the run START persists
+				// the user message entry — the get_entries surface the
+				// admitter's text-scan oracle reads grows at the prompt,
+				// not at a fixture plant. The persisted FILE grows the
+				// real entry shape too (#2222: the durable tail the
+				// turn-resume scan classifies is the file, not the
+				// entries dir).
+				piFakePersistUserEntry(sid, cmd.Message)
+				piFakePersistFileUserEntry(sid, cmd.Message)
+				// The #2176 env-gated answer shape (overwrites the entries
+				// file with its u1/a1 pair when armed — those pins' truth).
+				piFakeAnswerOnPrompt(sid)
+			}
+			if piFakeSuicideOnce(sid) {
+				// One scripted death: the queued message dies with this
+				// child (in pi the queue is in-memory); the respawn (a new
+				// generation) starts queue-empty.
+				piFakeEmit(`{"type":"agent_start"}`)
+				return 9 // died mid-turn, no settle
+			}
 			if os.Getenv("PI_FAKE_SUICIDE_ON_PROMPT") == "1" {
 				piFakeEmit(`{"type":"agent_start"}`)
 				return 9 // died mid-turn, no settle

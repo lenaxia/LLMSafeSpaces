@@ -471,7 +471,28 @@ func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model
 		}
 		return id, nil
 	}
-	opts := session.SendOpts{}
+	// THE 2026-12-13 FIX (one send → one transcript entry): the
+	// delivery key rides the send's DEDUP KEY (#2257's boundary seam,
+	// design 0076 §7.1 — the key the bridge's session-message
+	// admission consults). The oracle above reads the TRANSCRIPT, and
+	// pi persists a queued prompt's user entry only at DELIVERY (the
+	// next turn boundary — "Message is delivered only when agent
+	// stops", rpc-commands.md), so a re-drive that arrives while the
+	// message sits queued in the child finds NOTHING in the transcript
+	// and re-prompts — the incident's 6-arrivals class (the ladder's
+	// 5 attempts × the terminus's re-arms each minted another queued
+	// prompt; the readLoop processed the backlog in one batch at turn
+	// end and pi delivered every copy as its own turn). The bridge's
+	// key ledger closes that window at the FORWARD seam: a repeat of
+	// an already-forwarded key no-ops with the synthetic "handled"
+	// disposition — the admitter returns without prompting and the
+	// row resolves ADMITTED, exactly one prompt in the child. The key
+	// is the ledger's own stable identity (harnessMessageID —
+	// immutable across every attempt of this entry's ladders and the
+	// terminus's re-arms), and the bridge scopes its retention to the
+	// child's live generation (pi_bridge.go) so a prompt that dies
+	// queued with its child re-prompts, never silently drops.
+	opts := session.SendOpts{DedupKey: messageID}
 	if m := piModelRefFromString(model); m != nil {
 		opts.Model = m
 	}

@@ -117,9 +117,10 @@ type piBridge struct {
 	password   string
 	srv        *http.Server
 	// dedupe is the #2257 session-message admission ledger: per
-	// session recent-key LRU, consulted ONLY on commands carrying the
+	// session recent-key LRU (generation-scoped — see
+	// bridgeDedupeState), consulted ONLY on commands carrying the
 	// optional dedupeKey field (pi_bridge_dedupe.go).
-	dedupe map[string]*bridgeDedupeLedger
+	dedupe map[string]*bridgeDedupeState
 	mu     sync.Mutex
 }
 
@@ -134,7 +135,7 @@ func newPiBridge(sup *piSupervisor, password string) *piBridge {
 		sessionDir: sup.cfg.SessionDir,
 		hub:        newEventHub(),
 		password:   password,
-		dedupe:     map[string]*bridgeDedupeLedger{},
+		dedupe:     map[string]*bridgeDedupeState{},
 	}
 	sup.agg.setEventTap(func(sessionID string, raw []byte) {
 		if sessionID != "" {
@@ -323,6 +324,29 @@ func (b *piBridge) handleSessionRelease(w http.ResponseWriter, r *http.Request, 
 // disposition envelope (a complete envelope — the incident's other
 // half), the child never sees it. Commands without the field take
 // the verbatim path byte-identically.
+//
+// The 2026-12-13 duplicate-delivery fix made two changes to the key's
+// lifetime, both in the service of "one send → one transcript entry":
+//
+//   - ATTACH FIRST, admit second: the ledger is GENERATION-scoped
+//     (bridgeDedupeState) and the generation is only knowable from
+//     the live handle, so the admission consults the ledger against
+//     the attached child's epoch. A crash/respawn, an idle-child
+//     release, or any other generation bump resets the session's
+//     ledger — a re-drive re-prompts, because the queued prompt the
+//     retained key keyed died with the old generation (at-least-once;
+//     never a stale-key silent drop).
+//   - A forward whose bytes were WRITTEN but whose response never
+//     arrived (piResponseLostError — the ctx deadline or the caller
+//     cancel landing after the write) KEEPS the key: the child
+//     already holds the command (pi queues RPC responses behind
+//     in-flight agent work), so the retry no-ops instead of
+//     re-prompting — the exact at-most-once-per-key contract the
+//     #2257 comment below always declared but the unconditional
+//     un-admit never implemented. Every never-written class (attach
+//     failure, encode, write failure, child exit) un-admits exactly
+//     as before: a first delivery that never reached the child must
+//     never poison the key for the TTL.
 func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id string) {
 	var cmd map[string]any
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&cmd); err != nil {
@@ -330,35 +354,39 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	key := bridgeDedupeKeyOf(cmd)
+	// Attach before the admission consult: on an attach failure
+	// nothing has reached the child, no key is admitted, and the 502
+	// is the honest retryable verdict (the #2257 at-least-once leg).
+	handle, err := b.sup.policy.Attach(r.Context(), id)
+	if err != nil {
+		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
 	if key != "" {
-		if !b.dedupeLedgerFor(id).admit(key) {
+		if !b.dedupeLedgerFor(id, handle.Generation()).admit(key) {
 			pkgOpsMetrics.RecordMessageDedupeNoop(workspaceIDFromEnv())
+			b.log.Info("pi bridge: dedupe no-op — a repeat of an already-forwarded key (the at-most-once-per-key contract)",
+				zap.String("session", id),
+				zap.String("dedupeKey", key),
+				zap.Uint64("generation", handle.Generation()))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(dedupeNoopResponse(commandTypeOf(cmd)))
 			return
 		}
 	}
-	// The admit above is provisional until the command is FORWARDED:
-	// an attach/forward failure un-admits (a failed first delivery
+	// The admit above is provisional until the command is FORWARDED —
+	// with ONE 2026-12-13 carve-out: a response-lost forward (the
+	// bytes written, the ack unknown — piResponseLostError) KEEPS the
+	// key (the child already holds the command; the retry no-ops).
+	// Every never-written class un-admits (a failed first delivery
 	// must not poison the key for the TTL — the worker's legitimate
 	// retry re-admits and reaches the child; a LOST wake acked
-	// delivered is the exact #2257 anti-pattern). A forward that
-	// SUCCEEDED but whose response was lost client-side keeps the key
-	// (the retry then no-ops — the at-most-once-per-key contract; the
-	// child already has the message).
-	handle, err := b.sup.policy.Attach(r.Context(), id)
-	if err != nil {
-		if key != "" {
-			b.dedupeLedgerFor(id).unadmit(key)
-		}
-		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
-	}
+	// delivered is the exact #2257 anti-pattern).
 	resp, err := handle.CallRaw(r.Context(), cmd)
 	if err != nil {
-		if key != "" {
-			b.dedupeLedgerFor(id).unadmit(key)
+		if key != "" && !isPiResponseLost(err) {
+			b.dedupeLedgerFor(id, handle.Generation()).unadmit(key)
 		}
 		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

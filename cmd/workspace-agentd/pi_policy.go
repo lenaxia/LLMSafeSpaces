@@ -472,6 +472,19 @@ type processPerSessionPolicy struct {
 	// remembered tracks released sessions (last-known idle state stays
 	// renderable until the session file disappears).
 	remembered map[string]bool
+	// sessionEpochs records the last generation each released session's
+	// child reached (the 2026-12-13 dedupe loss guard, review round 1):
+	// the pi bridge's dedupe ledger is scoped to the child generation,
+	// and a RELEASED child's replacement must never re-enter the epoch
+	// numbers its predecessor burned — a fresh supervisedPiChild starts
+	// at generation 0, so its first spawn would collide with the
+	// retained ledger (both "1") and a re-drive of a key the released
+	// generation admitted would no-op handled while the queued prompt
+	// it keyed died unlanded with the released child (pi's queue is
+	// in-memory — the LOST-message anti-pattern). Seeding the
+	// replacement past the released epoch makes the bridge's ledger
+	// RESET on re-attach: the re-drive re-prompts, at-least-once.
+	sessionEpochs map[string]uint64
 	// reap is the idle-child sweep's configuration (pi_reap.go). The
 	// zero value is UNARMED — direct constructions (the pin families)
 	// keep today's semantics; newPiSupervisorFromEnv arms it from the
@@ -481,12 +494,13 @@ type processPerSessionPolicy struct {
 
 func newProcessPerSessionPolicy(base piSpawnConfig, log *zap.Logger, agg *piStateAggregator) *processPerSessionPolicy {
 	return &processPerSessionPolicy{
-		base:       base,
-		log:        log.With(zap.String("component", "pi_policy_per_session")),
-		agg:        agg,
-		sessionDir: base.SessionDir,
-		children:   make(map[string]*supervisedPiChild),
-		remembered: make(map[string]bool),
+		base:          base,
+		log:           log.With(zap.String("component", "pi_policy_per_session")),
+		agg:           agg,
+		sessionDir:    base.SessionDir,
+		children:      make(map[string]*supervisedPiChild),
+		remembered:    make(map[string]bool),
+		sessionEpochs: make(map[string]uint64),
 	}
 }
 
@@ -526,6 +540,12 @@ func (p *processPerSessionPolicy) Attach(_ context.Context, sessionID string) (p
 		cfg.SessionID = sessionID
 		cfg.Ephemeral = false
 		s = newSupervisedPiChild(cfg, p.log, p.agg, func() string { return sessionID })
+		// Seed the epoch past a released predecessor's last
+		// generation (sessionEpochs — the dedupe loss guard above):
+		// BEFORE start() — the supervise loop owns the number from
+		// here on, and the first spawn's ++ lands at seed+1, never a
+		// number the released child already burned.
+		s.generation = p.sessionEpochs[sessionID]
 		s.attachedAt = time.Now()
 		p.children[sessionID] = s
 		s.start()
@@ -537,13 +557,18 @@ func (p *processPerSessionPolicy) Attach(_ context.Context, sessionID string) (p
 }
 
 // Release stops the session's child; the aggregator cell stays as the
-// last-known (idle) truth until Forget.
+// last-known (idle) truth until Forget. The child's last generation is
+// recorded in sessionEpochs (the dedupe loss guard — see Attach): a
+// re-attach's replacement seeds past it, so the pi bridge's
+// generation-scoped dedupe ledger RESETS instead of colliding with the
+// released child's numbers while its queued prompts died unlanded.
 func (p *processPerSessionPolicy) Release(sessionID string) {
 	p.mu.Lock()
 	s, ok := p.children[sessionID]
 	if ok {
 		delete(p.children, sessionID)
 		p.remembered[sessionID] = true
+		p.sessionEpochs[sessionID] = s.Generation()
 	}
 	p.mu.Unlock()
 	if ok {
