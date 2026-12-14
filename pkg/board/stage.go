@@ -869,6 +869,20 @@ const heartbeatFutureTolerance = 2 * time.Minute
 // reconciler). At the cap the response DECLINES (slot armed, lease
 // frozen) and the next lapse lands the wedge verdict. Requires the
 // matching claim token; #1847 rejects a far-future declared stamp.
+//
+// LEASE LIVENESS (the 2026-12-14 pod-restart ruling, slots.go): the
+// response arm and the advisory arrival BOTH require a LIVE lease —
+// renewals extend live leases only; they never resurrect a lapsed
+// one. A restored session (the pod restarted under it) heartbeating
+// its pre-restart charter after the lease lapsed gets the honest
+// refusal — the charter is dead, re-read — and its evidence feeds
+// nothing: no renewal, no sentinel clear, no arrival record (the
+// ladder's response-evidence rung keys on last_heartbeat_at, so a
+// recorded arrival on a lapsed row would resurrect through the
+// reconciler's belt). A lapsed claim is RC1's to reclaim; the
+// platform's own observation-driven deferrals (#2100) keep their
+// reviewed semantics — this closes the WORKER-CHANNEL resurrection
+// vector only.
 func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrID string, observedProgressAt time.Time) (HeartbeatResult, error) {
 	t, err := s.resolveTaskForActor(ctx, actor, pick(taskID, shortIDOrID))
 	if err != nil {
@@ -988,6 +1002,9 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 			busy_renews=CASE WHEN no_advance_renews < $4 THEN 0 ELSE busy_renews END
 		WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$3
 		  AND NOT pending_input AND nudge_id IS NOT NULL
+		  -- LEASE LIVENESS (slots.go): renewals extend live leases only —
+		  -- a lapsed lease is never resurrected by the worker channel.
+		  AND lease_expires_at IS NOT NULL AND lease_expires_at >= now()
 		RETURNING lease_expires_at, no_advance_renews, (nudge_id IS NULL)`,
 		t.ID, responseLeaseSeconds, actor.ClaimToken,
 		s.cfg.NoAdvanceHeartbeatCap).Scan(&lease, &postNoAdvance, &renewedSlot)
@@ -1025,21 +1042,29 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 			})
 		}
 	case errors.Is(err, pgx.ErrNoRows):
-		// No live nudge (or the claim raced away): record the arrival
+		// No live nudge, or the claim raced/lapsed: record the arrival
 		// — the advisory shape. The lease is NOT extended (the
-		// standing discipline stays dead); a raced claim falls through
-		// the token re-check below.
+		// standing discipline stays dead). LEASE LIVENESS (slots.go):
+		// the arrival records on a LIVE lease, or on a lapsed row
+		// carrying NO live sentinel (harmless — no renewal rung
+		// consumes a bare heartbeat; the RC-B back-fill belt keys on
+		// it). A LAPSED row with an ARMED sentinel is refused loudly:
+		// recording its arrival would hand the ladder's response rung
+		// (hbAfterNudge keys on last_heartbeat_at > nudged_at) false
+		// evidence and resurrect through the reconciler's belt. The
+		// live-lease race falls through the token re-check below.
 		lease = derefTime(t.LeaseExpiresAt)
 		progress = derefTime(t.LastProgressAt)
 		tag, terr := s.q().Exec(ctx, `
-			UPDATE tasks SET last_heartbeat_at=now(), updated_at=now()
-			WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$2 AND NOT pending_input`,
+				UPDATE tasks SET last_heartbeat_at=now(), updated_at=now()
+				WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$2 AND NOT pending_input
+				  AND (nudge_id IS NULL OR (lease_expires_at IS NOT NULL AND lease_expires_at >= now()))`,
 			t.ID, actor.ClaimToken)
 		if terr != nil {
 			return HeartbeatResult{}, terr
 		}
 		if tag.RowsAffected() == 0 {
-			return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "the claim moved during the heartbeat — re-read the task (the token no longer arbitrates)"}
+			return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "the claim moved or its lease lapsed during the heartbeat — re-read the task (the token no longer arbitrates a live lease)"}
 		}
 	default:
 		return HeartbeatResult{}, err

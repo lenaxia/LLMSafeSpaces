@@ -1912,6 +1912,7 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 	                AND t3.kind='story'
 	                AND t3.stage='backlog'
 	                AND NOT t3.is_blocked
+	                AND NOT t3.paused
 	                AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))`,
 		s.cfg.workerCapOrDefault())
@@ -2316,6 +2317,17 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 		if err != nil || t.Stage != StageInReview {
 			continue // drifted away already (stage predicate)
 		}
+		// STORY-PAUSE CANDIDACY (the 2026-12-14 finding): a paused story
+		// keeps NO claim candidacy — pause.go's "pause gates claiming and
+		// claim MINTS" — and no forward stage-writes either (moveStageTx's
+		// effectivePausedTx guard, honored here at the external-truth
+		// seam: drift converges when the story resumes, never under the
+		// pause). The task-level flag is the story-pause; the epic/project
+		// pause parks the row through the same one-predicate rule
+		// (effectivePausedTx) inside each arm's transaction below.
+		if t.Paused {
+			continue
+		}
 		prNum, ok := prAnchor(t.Tags)
 		if !ok {
 			continue
@@ -2334,6 +2346,19 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				tx, err := s.store.pool.Begin(ctx)
 				if err != nil {
 					return done, review, reentry, err
+				}
+				// The effective-pause gate (story-pause candidacy, the
+				// 2026-12-14 finding): a paused row — itself, epic, or
+				// project — converges when it resumes, never under the
+				// pause (pause gates forward stage-writes; the loop-head
+				// skip read the pre-tx snapshot, this re-reads at write
+				// time).
+				if paused, perr := s.effectivePausedTx(ctx, tx, t); perr != nil {
+					_ = tx.Rollback(ctx)
+					return done, review, reentry, perr
+				} else if paused {
+					_ = tx.Rollback(ctx)
+					continue
 				}
 				// S8 review round 3 (the capture-point guard): the task
 				// snapshot t was read OUTSIDE this transaction, and the
@@ -2476,6 +2501,20 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 			if err != nil {
 				return done, review, reentry, err
 			}
+			// The effective-pause gate (story-pause candidacy, the
+			// 2026-12-14 finding): a paused row — itself, epic, or
+			// project — keeps NO claim candidacy; the re-entry mint IS a
+			// claim mint. It re-enters when it resumes (the loop-head
+			// skip read the pre-tx snapshot; this re-reads at write
+			// time, and the mint's own AND NOT paused closes the
+			// resolve→mint race).
+			if paused, perr := s.effectivePausedTx(ctx, tx, t); perr != nil {
+				_ = tx.Rollback(ctx)
+				return done, review, reentry, perr
+			} else if paused {
+				_ = tx.Rollback(ctx)
+				continue
+			}
 			var affected bool
 			var newToken string
 			// A recorded identity consumes the re-spawn semantics (the
@@ -2535,7 +2574,7 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 						pending_input=false, pending_origin=NULL,
 						nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 						wait_on=NULL, wait_reason=NULL
-					WHERE id=$1 AND stage='in_review'`+claimPredicate, claimArgs...)
+					WHERE id=$1 AND stage='in_review' AND NOT paused`+claimPredicate, claimArgs...)
 				if err != nil {
 					_ = tx.Rollback(ctx)
 					return done, review, reentry, err

@@ -219,6 +219,13 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if cs := s.concurrencyFor(ctx, p); cs.UserAtCap || cs.GlobalAtCap {
 		return nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (per-user or per-instance in_progress cap) — the task stays ready; retry when a claim completes"}
 	}
+	// The race-window fault seam (the slot-gate live pins): a pause
+	// landing between the resolve and the transaction is exactly the
+	// window the under-lock re-check closes — the fixture holds it
+	// open from here (taskstart.pre_tx) to prove the mint refuses.
+	if err := s.failAt(ctx, "taskstart.pre_tx"); err != nil {
+		return nil, err
+	}
 
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
@@ -272,10 +279,17 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if cur == nil {
 		return nil, &GuardError{Code: GuardConcurrency, Detail: "the row is under a concurrent write (a gated claim or a manager write) — retry; the task keeps its state"}
 	}
-	// Re-check BOTH predicates under the row lock (r1-C5): a dependency
-	// added in the resolve window must not be dispatched through.
+	// Re-check ALL predicates under the row lock (r1-C5): a dependency
+	// added in the resolve window must not be dispatched through, and a
+	// PAUSE landing in the resolve→mint window must not mint through
+	// either (the 2026-12-14 story-pause candidacy finding: pause
+	// removes claim candidacy — pause.go's "pause gates claiming and
+	// claim MINTS" — however late it landed).
 	if cur.Stage != StageBacklog || cur.IsBlocked {
 		return nil, &GuardError{Code: GuardStage, Detail: "the task left backlog or became blocked — server-arbitrated refusal"}
+	}
+	if cur.Paused {
+		return nil, &GuardError{Code: GuardPaused, Detail: "the task is paused — no claim mint (pause removes claim candidacy until resume; #1747)"}
 	}
 	if cur.PendingInput {
 		return nil, &GuardError{Code: GuardStage, Detail: "the row is pending_input-flagged — server-arbitrated refusal (000050)"}

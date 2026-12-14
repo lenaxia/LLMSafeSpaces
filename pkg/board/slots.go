@@ -45,6 +45,31 @@ import (
 //     holds a dead claim that frees its slot immediately — the gate's
 //     count and RC1's verdict share the same `lease_expires_at < now()`
 //     clock domain, so "would be reclaimed" and "not counted" coincide.
+//   - A LAPSED LEASE IS NEVER RESURRECTED (the 2026-12-14 pod-restart
+//     finding): renewals EXTEND live leases only — the worker channel's
+//     heartbeat response arm requires `lease_expires_at >= now()` and
+//     its advisory arrival refuses to record under an ARMED sentinel on
+//     a lapsed row (stage.go Heartbeat), so a restored session (the
+//     supervisor re-adopted pre-restart sessions across a pod restart)
+//     heartbeating its pre-restart charter after the lease lapsed gets
+//     the honest refusal — the charter is dead, re-read — and feeds no
+//     evidence: no renewal, no sentinel clear, and no arrival record
+//     under a live sentinel (the ladder's response rung keys on
+//     last_heartbeat_at, so a recorded arrival on a lapsed row with an
+//     ARMED sentinel would resurrect through the reconciler's belt; a
+//     bare arrival on a sentinel-LESS lapsed row is harmless — no
+//     renewal rung consumes it, and the RC-B back-fill belt keys on
+//     that channel). A claim whose story was
+//     RE-ARMED meanwhile is dead by token: every worker write is
+//     token-guarded and the fresh claim minted a fresh token. The
+//     platform's own observation-driven deferrals (#2100 observed-
+//     active) keep their reviewed semantics — this closes the
+//     WORKER-CHANNEL resurrection vector only. STORY-PAUSE CANDIDACY
+//     (same-day finding): pause removes claim candidacy for the paused
+//     story — the drive's candidate predicate, TaskStart's pre-flight
+//     AND its under-lock re-check, and the rc2 drift re-entry mint all
+//     carry the pause gate (a paused row converges when it resumes,
+//     never under the pause).
 //
 // ENFORCEMENT — every story-claim mint site passes the gate before the
 // mint; a blocked mint is quiet-deferred (the #1747 quiet-gate class:
