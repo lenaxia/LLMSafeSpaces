@@ -12,6 +12,8 @@ package board
 // hit) — the normalization the write belt and the read edge share.
 
 import (
+	"context"
+
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -192,6 +194,20 @@ func TestQualifyModelRef(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = qualifyModelRef(ModelRef{Provider: "openai", ID: "gpt-5.5"}, nil)
 	assert.False(t, ok)
+}
+
+// TestReentryModelFor_NoStoreErrorsUp (the round-1 advisory's committed
+// pin): the re-entry authority on a store-less Service ERRORS UP with a
+// nil ref — a switch without the resolution authority refuses to
+// fabricate (never the nil no-op a missing chain level would be). The
+// pool-less shape is also the wiring-defect arm the app.go closure
+// mirrors (an unwired board service errors, never silently delivers).
+func TestReentryModelFor_NoStoreErrorsUp(t *testing.T) {
+	svc := &Service{}
+	ref, err := svc.ReentryModelFor(context.Background(), "tsk-1")
+	require.Error(t, err, "a store-less re-entry resolve refuses to fabricate")
+	require.Nil(t, ref, "no ref rides a refused resolve")
+	require.Contains(t, err.Error(), "no store wired", "the error names the refuse-to-fabricate arm")
 }
 
 // TestClosestModelRefs — the did-you-mean builder (§4's closestModelRefs,
