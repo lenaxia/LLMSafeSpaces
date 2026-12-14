@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
+	"golang.org/x/sys/unix"
 )
 
 // The quarantine coordinate's mode/creation admission lives in
@@ -66,25 +67,30 @@ func quarantineForeignFile(path string) (string, error) {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 	qdir := filepath.Join(dir, configdelivery.QuarantineDirName)
-	if err := configdelivery.EnsureQuarantineDir(qdir); err != nil {
+	qf, err := configdelivery.EnsureQuarantineDir(qdir)
+	if err != nil {
 		return "", err
 	}
-	dest := filepath.Join(qdir, fmt.Sprintf("%s.%d", base, time.Now().UnixNano()))
-	if err := os.Rename(path, dest); err != nil {
+	defer qf.Close()
+	dirfd := int(qf.Fd())
+	destBase := fmt.Sprintf("%s.%d", base, time.Now().UnixNano())
+	if err := unix.Renameat(unix.AT_FDCWD, path, dirfd, destBase); err != nil {
 		if configdelivery.IsReplaceDenied(err) {
 			// A qdir that predates the group-write admission heals when
-			// this uid owns it; retry once after the admission attempt
-			// (EnsureQuarantineDir re-Lstats — never through a planted
-			// link) — the .retry suffix also disambiguates a
+			// this uid owns it — re-arm through the fd discipline (fchmod
+			// on the verified handle) and retry once on the SAME held
+			// dirfd (the inode is stable; a mid-flight plant cannot
+			// redirect it) — the .retry suffix also disambiguates a
 			// same-nanosecond collision.
-			if chmodErr := configdelivery.EnsureQuarantineDir(qdir); chmodErr == nil {
-				dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, time.Now().UnixNano()))
-				if err2 := os.Rename(path, dest2); err2 == nil {
-					return dest2, nil
+			if rf, chmodErr := configdelivery.EnsureQuarantineDir(qdir); chmodErr == nil {
+				_ = rf.Close()
+				retryBase := destBase + ".retry"
+				if err2 := unix.Renameat(unix.AT_FDCWD, path, dirfd, retryBase); err2 == nil {
+					return filepath.Join(qdir, retryBase), nil
 				}
 			}
 		}
 		return "", fmt.Errorf("quarantine rename: %w", err)
 	}
-	return dest, nil
+	return filepath.Join(qdir, destBase), nil
 }

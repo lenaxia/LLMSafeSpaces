@@ -284,6 +284,40 @@ Post-fix verification: pkg/agent/... green; cmd/workspace-agentd full suite gree
 the 8 documented pre-existing sandbox classes (skip-listed run ok 480s); fmt-check
 green.
 
+## Review round 4 (AI reviewer, CHANGES_REQUESTED @ 028737103) — fixed
+
+All three round-2/3 findings independently mutation-verified FIXED by the reviewer; one
+new finding in the same exploit family:
+
+**`qdir-plant-race-between-lstat-and-chmod` (security):** the Lstat guard is a
+check-then-act PATH sequence — `os.MkdirAll`'s internal stat and the follow-on chmod
+resolve a symlink planted inside the microsecond window, and a refused pass creates
+nothing, so a sustained plant loop re-arms the coordinate until it wins (the reviewer's
+campaign-economics analysis; win probability on the order of tens of percent per loop).
+FIX — fd discipline in `EnsureQuarantineDir`, shared by both escalation sides:
+- `O_NOFOLLOW|O_DIRECTORY` open resolves the coordinate ATOMICALLY at the kernel — a
+  planted symlink (standing or mid-flight) fails the open and is refused, never chmoded
+  or written through (validated empirically in a sandbox probe: `O_CREAT|O_DIRECTORY`
+  is EINVAL on Linux, so creation rides `os.Mkdir` + the NOFOLLOW open — a sticky
+  parent denies the tenant a post-create swap of our dir, and a pre-create plant loses
+  at the open).
+- `fchmod` on the held FD (never a path chmod) — 0770 group-write admission, best-effort
+  on foreign-owned dirs.
+- the entry's rename rides `unix.Renameat(AT_FDCWD, path, dirfd, base)` — the
+  destination is addressed by the verified dir fd, not re-resolved through the
+  plantable path.
+- born-red seam pin `TestEnsureQuarantineDir_PlantedMidFlight_TargetModeUnchanged`:
+  the injectable `quarantineRaceHook` (nil in production) swaps the armed dir for a
+  planted symlink between arming and rename — born-red verified (pre-fix the rename
+  followed the link and the bytes landed in the victim; post-fix the victim's mode is
+  untouched and empty, the move landing via the held fd or failing LOUDLY — the
+  dead-invariant variant logs the refusal), with the three deterministic planted-symlink
+  pins staying green as the first layer.
+
+Post-fix: pkg/agent/... green; cmd/workspace-agentd full suite green (skip-listed
+sandbox classes only); vet + fmt-check green; `go mod tidy` no-op (x/sys already
+direct).
+
 ## Hand-off
 
 PR (this branch) iterating with the AI reviewer; never self-merged — the orchestrator

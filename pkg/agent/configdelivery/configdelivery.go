@@ -79,6 +79,7 @@ import (
 	"syscall"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"golang.org/x/sys/unix"
 )
 
 // QuarantineDirName is the per-harness-dir quarantine root the
@@ -488,37 +489,48 @@ func (s *Store) conflictsSnapshotLocked() []agent.ConfigFileConflict {
 
 // --- quarantine + classification helpers ---------------------------------
 
-// EnsureQuarantineDir prepares the quarantine dir at qdir. Absent →
-// create 0770 (explicit chmod — the mkdir perm rides the umask); an
-// existing REAL dir → best-effort group-write admission (the
-// escalation's other uid renames through the shared gid). A non-dir
-// qdir is REFUSED outright: the coordinate sits inside the user-
-// writable harness dir, so a tenant can plant `.agentd-quarantine` as
-// a symlink aimed at a platform-owned dir (the render-target dir) —
-// MkdirAll through it is a silent no-op and a chmod through one hands
-// the planter's shared gid write on the platform's agent-config
-// delivery. The farm's integrity model (the platform never writes
-// into a directory the harness user can write) applies to the
-// quarantine coordinate too: refuse loudly, never chmod or write
-// through a link. Exported because the uid-1000 supervisor side
+// EnsureQuarantineDir arms the quarantine dir at qdir with fd
+// EnsureQuarantineDir arms the quarantine dir at qdir with fd discipline
+// and returns the open dir handle. The O_NOFOLLOW|O_DIRECTORY open
+// resolves the coordinate ATOMICALLY at the kernel — the round-4 race
+// finding's window is closed by construction, not by a check-then-act
+// sequence: a planted `.agentd-quarantine` symlink (standing or
+// mid-flight) fails the open (ENOTDIR/ELOOP) and is REFUSED — never
+// chmoded or written through. Absent → created (the mkdir mode rides
+// the umask, so the FD is fchmod'd explicitly — never a path chmod; a
+// sticky parent denies the tenant a post-create swap of our dir, and a
+// pre-create plant loses at the open). Existing real dir → best-effort
+// fchmod admission (a foreign-owned dir heals on its owner's pass; the
+// EPERM is swallowed — the refusal surfaces through the rename). The
+// caller renames THROUGH the returned handle (Renameat with the dir fd)
+// so a mid-flight plant can neither be chmoded nor written through, and
+// owns closing it. Exported because the uid-1000 supervisor side
 // (cmd/workspace-agentd) prepares the same coordinate.
-func EnsureQuarantineDir(qdir string) error {
-	info, err := os.Lstat(qdir)
+func EnsureQuarantineDir(qdir string) (*os.File, error) {
+	fd, err := unix.Open(qdir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if os.IsNotExist(err) {
-		if err := os.MkdirAll(qdir, quarantineDirPerm); err != nil {
-			return fmt.Errorf("quarantine dir: %w", err)
+		if mkErr := os.Mkdir(qdir, quarantineDirPerm); mkErr != nil && !os.IsExist(mkErr) {
+			return nil, fmt.Errorf("quarantine dir: %w", mkErr)
 		}
-		return os.Chmod(qdir, quarantineDirPerm)
+		// The Mkdir either created OUR dir (the sticky parent denies the
+		// tenant a post-create swap) or hit EEXIST on a won race — the
+		// NOFOLLOW open refuses a planted link either way.
+		fd, err = unix.Open(qdir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	}
 	if err != nil {
-		return fmt.Errorf("quarantine dir: %w", err)
+		return nil, fmt.Errorf("quarantine dir: %w (a planted link is refused, never followed)", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("quarantine dir %s is not a directory (hijacked path — refusing to chmod or write through it)", qdir)
-	}
-	_ = os.Chmod(qdir, quarantineDirPerm)
-	return nil
+	f := os.NewFile(uintptr(fd), qdir)
+	_ = f.Chmod(quarantineDirPerm)
+	return f, nil
 }
+
+// quarantineRaceHook, when non-nil, runs between the quarantine dir's
+// arming and the entry's rename — the injectable seam the mid-flight
+// plant pin drives (TestEnsureQuarantineDir_PlantedMidFlight_
+// TargetModeUnchanged). Nil in production: a single nil-check on a
+// cold quarantine path.
+var quarantineRaceHook func(qdir string)
 
 // quarantineMove renames the entry at path into the harness dir's
 // .agentd-quarantine/ subtree (ownership and mode preserved — the
@@ -530,34 +542,42 @@ func quarantineMove(path string) (string, error) {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 	qdir := filepath.Join(dir, QuarantineDirName)
-	if err := EnsureQuarantineDir(qdir); err != nil {
+	qf, err := EnsureQuarantineDir(qdir)
+	if err != nil {
 		return "", err
 	}
-	dest := filepath.Join(qdir, fmt.Sprintf("%s.%d", base, os.Getpid()))
-	if err := os.Rename(path, dest); err != nil {
+	defer qf.Close()
+	dirfd := int(qf.Fd())
+	if quarantineRaceHook != nil {
+		quarantineRaceHook(qdir)
+	}
+	destBase := fmt.Sprintf("%s.%d", base, os.Getpid())
+	if err := unix.Renameat(unix.AT_FDCWD, path, dirfd, destBase); err != nil {
 		if IsReplaceDenied(err) {
 			// A qdir that predates the group-write admission (an older
-			// 0750) heals when this uid owns it; a foreign-owned one is
-			// healed by its owner's side on its pass. Retry once after
-			// the admission attempt (EnsureQuarantineDir re-Lstats — it
-			// never chmods through a planted link) — the .retry suffix
-			// also disambiguates a same-second/same-pid collision.
-			if chmodErr := EnsureQuarantineDir(qdir); chmodErr == nil {
-				dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, os.Getpid()))
-				if err2 := os.Rename(path, dest2); err2 == nil {
-					return dest2, nil
+			// 0750) heals when this uid owns it — re-arm through the fd
+			// discipline (fchmod on the verified handle, never a path
+			// chmod) and retry once on the SAME held dirfd (the inode is
+			// stable; a mid-flight plant cannot redirect it) — the
+			// .retry suffix also disambiguates a same-second/pid
+			// collision.
+			if rf, chmodErr := EnsureQuarantineDir(qdir); chmodErr == nil {
+				_ = rf.Close()
+				retryBase := destBase + ".retry"
+				if err2 := unix.Renameat(unix.AT_FDCWD, path, dirfd, retryBase); err2 == nil {
+					return filepath.Join(qdir, retryBase), nil
 				}
 			}
 		}
 		// A same-second/same-pid collision is not a conflict signal —
-		// disambiguate once.
-		dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, os.Getpid()))
-		if err2 := os.Rename(path, dest2); err2 == nil {
-			return dest2, nil
+		// disambiguate once (name-only; the fd-held dir is stable).
+		retryBase := destBase + ".retry"
+		if err2 := unix.Renameat(unix.AT_FDCWD, path, dirfd, retryBase); err2 == nil {
+			return filepath.Join(qdir, retryBase), nil
 		}
 		return "", fmt.Errorf("quarantine rename %s: %w", path, err)
 	}
-	return dest, nil
+	return filepath.Join(qdir, destBase), nil
 }
 
 // IsReplaceDenied reports whether err is the POSIX refusal class

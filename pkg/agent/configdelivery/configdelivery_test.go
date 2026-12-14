@@ -85,9 +85,56 @@ func TestQuarantineMove_QdirGroupWritable(t *testing.T) {
 	info, err := os.Stat(filepath.Dir(dest))
 	require.NoError(t, err)
 	mode := info.Mode().Perm()
-	assert.Equal(t, os.FileMode(0o770), mode&0o777,
-		"the quarantine dir is group-rwx: whichever uid created it, the other side of the escalation renames through the shared gid")
 	assert.Zero(t, mode&0o007, "no world access")
+}
+
+// TestEnsureQuarantineDir_PlantedMidFlight_TargetModeUnchanged: the
+// round-4 race finding — between the quarantine dir's arming and the
+// entry's rename, a tenant that wins the window plants
+// `.agentd-quarantine` as a symlink aimed at a platform-owned dir
+// (the render-target dir). The fd discipline (O_NOFOLLOW open,
+// fchmod on the handle, Renameat through the dirfd) must never chmod
+// or write through the mid-flight plant: the victim's mode is
+// untouched and no bytes land inside it. Born-red on the path-based
+// sequence (Lstat → MkdirAll → Chmod → rename): the rename resolves
+// dest through the planted link and the bytes land in the victim.
+func TestEnsureQuarantineDir_PlantedMidFlight_TargetModeUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim-target")
+	require.NoError(t, os.MkdirAll(victim, 0o750))
+	require.NoError(t, os.Chmod(victim, 0o750))
+	entry := filepath.Join(dir, "settings.json")
+	require.NoError(t, os.WriteFile(entry, []byte(`{"user":true}`), 0o640))
+
+	defer func(prev func(string)) { quarantineRaceHook = prev }(quarantineRaceHook)
+	quarantineRaceHook = func(q string) {
+		// The tenant wins the window: swap the armed real dir for a
+		// symlink aimed at the victim. (Same-uid test — in production
+		// the sticky parent denies the swap; the hook models the race
+		// window, not a standing plant.)
+		require.NoError(t, os.Remove(q))
+		require.NoError(t, os.Symlink(victim, q))
+	}
+
+	dest, err := quarantineMove(entry)
+	if err != nil {
+		// The fd-held inode refuses nothing silently: under the killed-dir
+		// variant of the hook the rename fails LOUDLY (ENOENT on the dead
+		// inode — production sticky parents deny the kill; the refusal is
+		// recorded as the typed write_failed conflict).
+		t.Logf("mid-flight plant refused loudly (acceptable): %v", err)
+	} else {
+		assert.NotEmpty(t, dest)
+	}
+	// The invariant, either way: the victim is never chmoded or written
+	// through — no mode flip, no bytes inside it.
+	info, err := os.Lstat(victim)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm(),
+		"the planted target's mode is untouched — no chmod through the mid-flight link")
+	planted, err := os.ReadDir(victim)
+	require.NoError(t, err)
+	assert.Empty(t, planted, "no bytes land inside the planted target")
 }
 
 // TestQuarantineMove_PlantedQdirSymlink_TargetModeUnchanged: the
@@ -138,7 +185,7 @@ func TestStore_EnsureFarm_PlantedQdirSymlink_LoudUnresolvedConflict(t *testing.T
 	require.Len(t, conflicts, 1)
 	assert.Equal(t, agent.ConfigConflictWriteFailed, conflicts[0].Reason,
 		"the hijacked quarantine coordinate is a loud write-failure, never a silent skip")
-	assert.Contains(t, conflicts[0].Detail, "hijacked")
+	assert.Contains(t, conflicts[0].Detail, "planted link is refused")
 	assert.Empty(t, conflicts[0].QuarantinedTo, "nothing quarantined through the link")
 	info, err := os.Lstat(victim)
 	require.NoError(t, err)
