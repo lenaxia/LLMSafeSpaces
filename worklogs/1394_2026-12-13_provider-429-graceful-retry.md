@@ -101,3 +101,12 @@ This fix-forward continues the salvage-pointer instruction ("if the PR diverges 
 ### The fix-forward PR
 
 PR #2314's finding rides review as PR #2338 (`fix/provider-429-admission-budget`) — never self-merge; https://github.com/lenaxia/LLMSafeSpaces/pull/2338.
+
+### 2026-12-14 re-arm wrap — charter verification + the in_review handoff
+
+The re-armed claim (dual-elephant-waits, salvage pointer 2026-12-14) verified the merged work against the charter and handed off:
+
+- **Charter verification verdict: the merge matches.** #2314 (squash `91df76b34`) carries Phases 1–2 (the injection fixtures on both legs, the bridge/admitter normalization, the class-level pins, no completed-empty 429 path); the fix-forward #2338 carries the r3 finding fix + Phase 3 (pi filing `tsk-punctual-frontier-ambles` exists on the board with the Phase-1 repro + contract; opencode credential-blocked, carried here) + AC5 (design note 0079, NOTE-ONLY). Locally green on the merge head `3c00beebc`: `make fmt-check`, `go build ./...`, and the full pin suites (pkg/agent, pkg/agent/pi, pkg/agent/opencode, cmd/workspace-agentd/sessionstate, the agentd 429 pin set incl. the two cap/notice twins).
+- **Branch hygiene:** origin/main merged onto `fix/provider-429-admission-budget` (merge `3c00beebc`) — picks up the x/net v0.64.0 bump (the stale govulncheck GO-2026-7052 red predates this branch; owned by the x/net bump lane) and the #2337 mcp-tools scanner cap (the stale canary EOF red landed on main after this branch's 12:30Z CI run). No 429-seam files touched by the merge. Rationale rides the PR comment (2026-12-14 17:27Z).
+- **Push credential note:** the `app-push` remote's embedded token 401'd (stale, not a rotation — the same mint procedure succeeded); a fresh Rule 0b JWT→installation-token mint pushed `9f9c28d07..3c00beebc` cleanly.
+- **Stage:** `board_move_stage in_progress→in_review` with evidenceUrl=#2338 (2026-12-14T17:27Z). `board_wait ci_green(2338)` refused by design — event-waits arm from `in_progress` only; the row is `in_review`, so the CI rerun result reaches the wrap-up reviewer directly. Next moves: the wrap-up reviewer walks the criteria flags (ruling 2026-10-27, no worker self-certification), then the claim holder moves done. The 12:11Z `review / review` job failure on the pre-merge head was the AI review bot failing to POST its verdict ("agentic-actor-coder[bot] does not have write permissions" — infra, not a code finding; the verdict body never existed); the rerun on the merge head re-drives it.
