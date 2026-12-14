@@ -3259,6 +3259,11 @@ external actors hold no claim tokens.</p>
 <td>Resume a paused project (resume cascade; lapsed leases re-enter the FIFO pool)</td>
 </tr>
 <tr>
+<td><code>board_adopt_project</code></td>
+<td><code>project_id</code>, <code>target_workspace_id</code></td>
+<td>Adopt an orphaned project into one of your live workspaces — the ONE legal workspace-retarget path (#1747, amended 2026-12-13, issue #2309): the project's SOURCE workspace must be DELETED (<code>workspaces.deleted_at</code> set — a live or suspended source refuses loudly; adopting a live board would be a cross-workspace hijack) and the destination must be a live workspace you own. The existence check and the rebind share one row-locked transaction (TOCTOU closed), the <code>adopt_project</code> audit event carries the from/to workspace pair, and the write is idempotent by <code>request_id</code>. Everything carries verbatim — config, epics, stories, subscriptions, cooldowns, slot budgets — so the adopted board's backlog is claimable in the adopting workspace immediately. A live claim on the project refuses (<code>claim_live</code>) until it lapses or is deposed; expired claims clear IN the adoption (attempts preserved, no failure overlay). The pre-amendment user-surface retarget (<code>board_update_item</code>'s <code>target_workspace_id</code>) is closed — adoption is the single legal retarget path. Optional: <code>request_id</code></td>
+</tr>
+<tr>
 <td><code>board_pause_story</code></td>
 <td><code>story_id</code></td>
 <td>Pause a story (#1747): claims off, forward writes refused (409 <code>task_paused</code>), HALT to the in-flight worker; the lease keeps running (lapse accounting). Optional: <code>request_id</code></td>
@@ -3507,7 +3512,7 @@ ready set and creation order serves it.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 13, 2026 03:57:16 UTC"><span class="timeago" datetime="2026-12-13T03:57:16+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 13, 2026 03:57:16 UTC">2026-12-13</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 14, 2026 06:08:36 UTC"><span class="timeago" datetime="2026-12-14T06:08:36+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 14, 2026 06:08:36 UTC">2026-12-14</span>
   </span>
 
     
