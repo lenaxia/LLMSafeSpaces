@@ -35,6 +35,7 @@ vi.mock("../providers/SessionActivityProvider", () => ({
   useWhileAwayStalenessSweep: () => {},
   useClearPendingUnread: () => () => {},
   useClearSessionBusy: () => () => {},
+  useConfirmSessionBusy: () => () => {},
   useIsSessionBusy: () => false,
   useIsSessionUnread: () => false,
   useWorkspaceBusyCount: () => 0,

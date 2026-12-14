@@ -32,6 +32,7 @@ vi.mock("../providers/SessionActivityProvider", () => ({
   useIsSessionDeleted: () => deletedFlag.current,
   useClearPendingUnread: () => vi.fn(),
   useClearSessionBusy: () => vi.fn(),
+  useConfirmSessionBusy: () => () => {},
   useIsSessionBusy: () => false,
   useIsSessionUnread: () => false,
   useWorkspaceBusyCount: () => 0,

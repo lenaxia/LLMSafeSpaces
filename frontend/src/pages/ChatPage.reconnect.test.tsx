@@ -54,6 +54,7 @@ vi.mock("../providers/SessionActivityProvider", () => ({
   useIsSessionDeleted: () => false,
   useClearPendingUnread: () => () => {},
   useClearSessionBusy: () => () => {},
+  useConfirmSessionBusy: () => () => {},
   useIsSessionBusy: () => false,
   useIsSessionUnread: () => false,
   useWorkspaceBusyCount: () => 0,
@@ -356,18 +357,25 @@ describe("Fold-driven auto-abort of sessions stuck on an input tool", () => {
     // Evidence holds; the dwell anchor is set at t0 with a 1500ms timer.
     armEvidence("sess-send");
 
-    // Well inside the dwell, the user actively sends a message.
+    // Well inside the dwell, the user actively sends a message. The
+    // fold says the turn is mid-flight (the stuck session is BUSY) —
+    // the send goes to the QUEUE (the busy-session path; the provider
+    // map may read idle in this mock, but the pod projection is
+    // authority for the gate — the session-view resume fix's
+    // foldSaysViewedBusy leg), and handleSend drops the abort anchor on
+    // BOTH paths.
     await sleep(1000);
     const textarea = screen.getByRole("textbox");
     await userEvent.type(textarea, "hello there");
     // Re-query: async query resolution can re-render ChatView between the
     // type and the keypress, detaching the earlier node.
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-    await waitFor(() => expect(messagesApi.sendAsync).toHaveBeenCalled());
+    await waitFor(() => expect(messagesApi.queueMessage).toHaveBeenCalled());
 
-    // Past the ORIGINAL dwell deadline: doSendNow dropped the abort
-    // anchor, so the armed timer was discarded (a fresh dwell would only
-    // re-anchor while evidence still holds — active use resets it).
+    // Past the ORIGINAL dwell deadline: handleSend dropped the abort
+    // anchor on the enqueue path too, so the armed timer was discarded (a
+    // fresh dwell would only re-anchor while evidence still holds —
+    // active use resets it).
     await sleep(800);
     expect(abortMock()).not.toHaveBeenCalled();
 

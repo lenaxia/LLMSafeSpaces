@@ -56,6 +56,7 @@ vi.mock("../providers/SessionActivityProvider", async () => {
     useWhileAwayStalenessSweep: () => {},
     useClearPendingUnread: () => () => {},
     useClearSessionBusy: () => () => {},
+    useConfirmSessionBusy: () => () => {},
     useIsSessionBusy: () => {
       const [val, setVal] = useState(mockBusyState.get());
       useEffect(() => {
