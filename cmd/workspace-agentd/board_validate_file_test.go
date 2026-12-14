@@ -174,6 +174,100 @@ func validateFixture(t *testing.T, op, payload string) boardValidateReport {
 	return report
 }
 
+// findingFor returns the first finding on one payload path ("" = none).
+func findingFor(r boardValidateReport, path string) *boardPayloadFinding {
+	for i := range r.Findings {
+		if r.Findings[i].Path == path {
+			return &r.Findings[i]
+		}
+	}
+	return nil
+}
+
+// TestBoardValidate_ModelFieldPins — the model payload key (design 0077
+// §4/§7.2): the create/update-patch op schemas admit `model` as a SCHEMA
+// check only (string, non-empty, ≤ board.ModelRefMax, optional) — the
+// catalog-dependent validation is the API service belt's, never this
+// local file check (zero-wire is its own contract). The set_config key
+// rides the config-key vocabulary (storage lane's gate-demanded touch);
+// its tier scope is advisory here (the file carries no tier).
+func TestBoardValidate_ModelFieldPins(t *testing.T) {
+	const qualified = "thekaocloud/glm-5.3-flash"
+
+	t.Run("create_task admits a qualified model ref", func(t *testing.T) {
+		report := validateFixture(t, "create_task",
+			`{"title":"T","description":"a real charter","acceptanceCriteria":[{"text":"c1"}],"model":"`+qualified+`"}`)
+		assert.True(t, report.Valid, "findings: %+v", report.Findings)
+		assert.Nil(t, findingFor(report, "model"), "no finding on the model key")
+	})
+
+	t.Run("update_task_patch admits model", func(t *testing.T) {
+		report := validateFixture(t, "update_task_patch", `{"model":"`+qualified+`"}`)
+		assert.True(t, report.Valid, "findings: %+v", report.Findings)
+		assert.Nil(t, findingFor(report, "model"), "no finding on the model key")
+	})
+
+	t.Run("create_epic admits model", func(t *testing.T) {
+		report := validateFixture(t, "create_epic", `{"title":"E","model":"`+qualified+`"}`)
+		assert.True(t, report.Valid, "findings: %+v", report.Findings)
+		assert.Nil(t, findingFor(report, "model"), "no finding on the model key")
+	})
+
+	t.Run("update_epic_patch admits model", func(t *testing.T) {
+		report := validateFixture(t, "update_epic_patch", `{"model":"`+qualified+`"}`)
+		assert.True(t, report.Valid, "findings: %+v", report.Findings)
+		assert.Nil(t, findingFor(report, "model"), "no finding on the model key")
+	})
+
+	t.Run("over-cap model ref refuses with the maxLength finding", func(t *testing.T) {
+		long := strings.Repeat("m", board.ModelRefMax+1)
+		for _, op := range []string{"create_task", "update_task_patch", "create_epic", "update_epic_patch", "set_config"} {
+			report := validateFixture(t, op, `{"model":"`+long+`"}`)
+			f := findingFor(report, "model")
+			require.NotNil(t, f, "%s: the over-cap model ref must carry a finding on model", op)
+			assert.Equal(t, "maxLength", f.Rule, op)
+			assert.Equal(t, "error", f.Severity, op+" — a cap breach blocks the CRUD gate")
+			assert.False(t, report.Valid, op)
+		}
+	})
+
+	t.Run("empty-string model ref refuses with the minLength finding", func(t *testing.T) {
+		for _, op := range []string{"create_task", "update_task_patch", "create_epic", "update_epic_patch"} {
+			report := validateFixture(t, op, `{"model":""}`)
+			f := findingFor(report, "model")
+			require.NotNil(t, f, "%s: the empty model ref must carry a finding", op)
+			assert.Equal(t, "minLength", f.Rule, op)
+			assert.Equal(t, "error", f.Severity, op)
+			assert.False(t, report.Valid, op)
+		}
+	})
+
+	t.Run("absent model stays optional on every op", func(t *testing.T) {
+		report := validateFixture(t, "create_task", `{"title":"T","description":"a real charter","acceptanceCriteria":[{"text":"c1"}]}`)
+		assert.True(t, report.Valid, "findings: %+v", report.Findings)
+	})
+
+	t.Run("whitespace-only passes the FILE check — the platform belt refuses it (zero-wire contract)", func(t *testing.T) {
+		// The schema check is deliberately NOT trim-aware (design 0077
+		// §4: schema check only; the catalog/trim validation is the
+		// API service's belt). This pin HOLDS THE CONTRACT: if the file
+		// check ever grows a trim arm it must be a deliberate platform
+		// parity decision, not drift.
+		report := validateFixture(t, "update_epic_patch", `{"model":"   "}`)
+		assert.True(t, report.Valid, "findings: %+v", report.Findings)
+	})
+
+	t.Run("set_config carries the model tier-scope advisory (project-only key)", func(t *testing.T) {
+		report := validateFixture(t, "set_config", `{"model":"`+qualified+`"}`)
+		f := findingFor(report, "model")
+		require.NotNil(t, f, "the tier-scope advisory must render")
+		assert.Equal(t, "tier-scope", f.Rule)
+		assert.Equal(t, "warning", f.Severity, "advisory — never blocks (the file carries no tier)")
+		assert.Contains(t, f.Problem, "PROJECT-level")
+		assert.True(t, report.Valid, "a warning never blocks: %+v", report.Findings)
+	})
+}
+
 func TestBoardValidate_HappyPaths(t *testing.T) {
 	for op, payload := range map[string]string{
 		"create_task":       `{"title":"T","description":"a real charter","acceptanceCriteria":[{"text":"c1"}],"tags":["x"],"dependsOn":["tsk-aaaa1111"]}`,

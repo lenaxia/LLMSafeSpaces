@@ -102,7 +102,14 @@ var boardReadTool = mcp.NewTool("board_read",
 		"renders the board health snapshot instead. Story rows carry assignee_session / "+
 		"implementer_session as RESOLVABLE session refs (owner ruling 2026-10-29): the 3-word "+
 		"phrase when the session index knows the session, else the raw harness id (*_deprecated "+
-		"flagged) — both forms address the session surfaces for inspection."),
+		"flagged) — both forms address the session surfaces for inspection. Story and epic rows "+
+		"also render the MODEL HIERARCHY (design 0077): `model` is the row's OWN stored override "+
+		"(absent when unset) and `resolvedModel` is the EFFECTIVE model with its SOURCE — "+
+		"story | epic | project | creator — so you can see which level drives a story's model "+
+		"BEFORE claiming it and which level to override to change it; `model_stale: true` warns "+
+		"the resolved ref misses the workspace's live model catalog (a stale fallback to the "+
+		"workspace default applies at application time). Absent entirely when no level in the "+
+		"chain resolves."),
 	mcp.WithString("project_id", mcp.Description("Project short id, phrase form (prj-amber-lantern-ambles; legacy prj-XXXXXXXX still resolves, deprecated)")),
 	mcp.WithString("stage", mcp.Description("Optional stage filter (wire set: backlog, in_progress, in_review, done, failed, or pending_input = the flag filter — rows awaiting input on any real stage)")),
 	mcp.WithBoolean("failed", mcp.Description("#1813 failed-state filter: true lists only stories whose last attempt failed (crash loop, exhaustion — last_attempt_failed overlay), false only clean rows")),
@@ -223,6 +230,7 @@ var boardCreateEpicTool = mcp.NewTool("board_create_epic",
 	mcp.WithString("project_id", mcp.Required(), mcp.Description("Project short id, phrase form (prj-amber-lantern-ambles; legacy prj-XXXXXXXX still resolves, deprecated)")),
 	mcp.WithString("title", mcp.Required(), mcp.Description("Epic title")),
 	mcp.WithString("outcome", mcp.Description("What this epic exists to achieve (the steering wheel)")),
+	mcp.WithString("model", mcp.Description("The epic's OWN model override (design 0077 §2.4): a qualified provider/model ref preferred (\"thekaocloud/glm-5.3\"); bare flat ids normalize through the workspace's model catalog at set time — an unresolvable ref refuses with did-you-mean. Omitted inherits (epic level unset → project default → creator snapshot)")),
 	mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Tags")),
 	mcp.WithString("request_id", mcp.Description("Idempotency key (one per logical operation)")),
 )
@@ -264,6 +272,7 @@ var boardCreateStoryTool = mcp.NewTool("board_create_story",
 		mcp.Description("REQUIRED at create (#1849): checkable criteria [{text, met}] — Done = ALL met + evidence")),
 	mcp.WithArray("depends_on", mcp.WithStringItems(),
 		mcp.Description("Prerequisite story short ids — edges added in the same transaction (#1747)")),
+	mcp.WithString("model", mcp.Description("The story's OWN model override (design 0077 §2.4): a qualified provider/model ref preferred (\"thekaocloud/glm-5.3\"); bare flat ids normalize through the workspace's model catalog at set time — an unresolvable ref refuses with did-you-mean. The resolved ref applies at spawn and re-entry (the story's model is the claim contract); omitted inherits (story unset → epic → project default → creator snapshot)")),
 	mcp.WithString("request_id", mcp.Description("Idempotency key (one per logical operation)")),
 )
 
@@ -279,7 +288,7 @@ var boardUpdateItemTool = mcp.NewTool("board_update_item",
 		"refused alongside acceptance_criteria. The assignee is engine-set, never a patch field."),
 	mcp.WithString("item_id", mcp.Required(),
 		mcp.Description("Short id, phrase form (#1831): prj-… (name/target_workspace_id/worker_slots/tags), "+
-			"epc-… (title/outcome/tags), tsk-… (title/description/tags/"+
+			"epc-… (title/outcome/model/tags), tsk-… (title/description/model/tags/"+
 			"acceptance_criteria/set_criteria_met); legacy prj-XXXXXXXX still resolves, deprecated")),
 	mcp.WithString("name", mcp.Description("Project name (prj- only; rename cascades the display inheritance)")),
 	mcp.WithString("target_workspace_id", mcp.Description("Project target workspace (prj- only; must be accessible to the owner)")),
@@ -287,6 +296,7 @@ var boardUpdateItemTool = mcp.NewTool("board_update_item",
 	mcp.WithString("title", mcp.Description("Epic/story title (epc-/tsk- only)")),
 	mcp.WithString("outcome", mcp.Description("Epic outcome (epc- only)")),
 	mcp.WithString("description", mcp.Description("Story description markdown (tsk- only)")),
+	mcp.WithString("model", mcp.Description("The item's OWN model override (design 0077 §2.4; epc-/tsk- only): a qualified provider/model ref preferred; bare flat ids normalize through the workspace's model catalog at set time. PATCH tri-state: a value SETS it, \"\" CLEARs it (the row falls back up the chain), omitted leaves it unchanged")),
 	mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("tsk-: omitted keeps, [] clears; prj-/epc-: written unconditionally — omitted CLEARS (send the full set to keep)")),
 	mcp.WithArray("acceptance_criteria",
 		mcp.Items(map[string]any{
@@ -810,7 +820,8 @@ func (h *handlers) boardCreateEpic(ctx context.Context, req mcp.CallToolRequest)
 	}
 	resp, err := h.client.BoardCreateEpic(ctx, projectID, BoardEpicBody{
 		Title: title, Outcome: strArg(args, "outcome"),
-		Tags: stringSliceArg(args, "tags"), RequestID: strArg(args, "request_id"),
+		Model: stringPtrArg(args, "model"),
+		Tags:  stringSliceArg(args, "tags"), RequestID: strArg(args, "request_id"),
 	})
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to create board epic: %v", err)), nil
@@ -837,7 +848,8 @@ func (h *handlers) boardCreateStory(ctx context.Context, req mcp.CallToolRequest
 	resp, err := h.client.BoardCreateStory(ctx, epicID, BoardStoryBody{
 		Title: title, Description: strArg(args, "description"),
 		Tags: stringSlicePtrArg(args, "tags"), AcceptanceCriteria: criteria,
-		DependsOn: stringSliceArg(args, "depends_on"), RequestID: strArg(args, "request_id"),
+		DependsOn: stringSliceArg(args, "depends_on"), Model: stringPtrArg(args, "model"),
+		RequestID: strArg(args, "request_id"),
 	})
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to create board task: %v", err)), nil
@@ -869,12 +881,14 @@ func (h *handlers) boardUpdateItem(ctx context.Context, req mcp.CallToolRequest)
 		allowed["title"] = true
 		allowed["outcome"] = true
 		allowed["tags"] = true
+		allowed["model"] = true
 	case "task":
 		allowed["title"] = true
 		allowed["description"] = true
 		allowed["tags"] = true
 		allowed["acceptance_criteria"] = true
 		allowed["set_criteria_met"] = true
+		allowed["model"] = true
 	}
 	var extraneous []string
 	for k := range args {
@@ -899,6 +913,7 @@ func (h *handlers) boardUpdateItem(ctx context.Context, req mcp.CallToolRequest)
 	case "epic":
 		resp, err = h.client.BoardUpdateEpic(ctx, id, BoardEpicBody{
 			Title: strArg(args, "title"), Outcome: strArg(args, "outcome"),
+			Model:     stringPtrArg(args, "model"),
 			Tags:      stringSliceArg(args, "tags"),
 			RequestID: requestID,
 		})
@@ -915,6 +930,7 @@ func (h *handlers) boardUpdateItem(ctx context.Context, req mcp.CallToolRequest)
 			Title: strArg(args, "title"), Description: strArg(args, "description"),
 			Tags:               stringSlicePtrArg(args, "tags"),
 			AcceptanceCriteria: criteria, SetCriteriaMet: check,
+			Model:     stringPtrArg(args, "model"),
 			RequestID: requestID,
 		})
 	}
@@ -1512,6 +1528,23 @@ func stringSlicePtrArg(args map[string]any, key string) *[]string {
 		out = append(out, s)
 	}
 	return &out
+}
+
+// stringPtrArg is the presence-aware scalar decoder (design 0077 §2.4):
+// a PRESENT key yields a pointer to the value ("" included — the CLEAR
+// spelling), an ABSENT key yields nil. The REST binding carries exactly
+// this tri-state for the story/epic model overrides — nil untouched,
+// "" clear, value set — so the wire must see it too.
+func stringPtrArg(args map[string]any, key string) *string {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return nil
+	}
+	return &s
 }
 
 // intArg pulls an integer argument. JSON decoding yields float64;

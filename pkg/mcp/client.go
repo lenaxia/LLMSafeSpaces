@@ -1176,10 +1176,15 @@ type BoardProjectBody struct {
 
 // BoardEpicBody mirrors the REST boardEpicRequest.
 type BoardEpicBody struct {
-	Title     string   `json:"title,omitempty"`
-	Outcome   string   `json:"outcome,omitempty"`
-	Tags      []string `json:"tags,omitempty"`
-	RequestID string   `json:"requestId,omitempty"`
+	Title   string   `json:"title,omitempty"`
+	Outcome string   `json:"outcome,omitempty"`
+	Tags    []string `json:"tags,omitempty"`
+	// Model is the epic's OWN model override (design 0077 §2.4): the
+	// pointer carries presence — nil omits the key (untouched), "" is
+	// the CLEAR spelling (the clear semantics ride TaskInput/EpicInput
+	// on the platform side), a value sets it.
+	Model     *string `json:"model,omitempty"`
+	RequestID string  `json:"requestId,omitempty"`
 }
 
 // BoardStoryBody mirrors the REST boardTaskRequest. Tags is
@@ -1191,13 +1196,18 @@ type BoardEpicBody struct {
 // REST-identical either way.) DependsOn (create only, #1747) adds
 // prerequisite edges in the same write.
 type BoardStoryBody struct {
-	Title              string               `json:"title,omitempty"`
-	Description        string               `json:"description,omitempty"`
-	Tags               *[]string            `json:"tags,omitempty"`
-	AcceptanceCriteria []BoardCriterion     `json:"acceptanceCriteria,omitempty"`
-	SetCriteriaMet     *board.CriteriaCheck `json:"setCriteriaMet,omitempty"`
-	DependsOn          []string             `json:"dependsOn,omitempty"`
-	RequestID          string               `json:"requestId,omitempty"`
+	Title              string           `json:"title,omitempty"`
+	Description        string           `json:"description,omitempty"`
+	Tags               *[]string        `json:"tags,omitempty"`
+	AcceptanceCriteria []BoardCriterion `json:"acceptanceCriteria,omitempty"`
+	// Model is the story's OWN model override (design 0077 §2.4): the
+	// pointer carries presence — nil omits the key (untouched), "" is
+	// the CLEAR spelling (the clear semantics ride TaskInput/EpicInput
+	// on the platform side), a value sets it.
+	Model          *string              `json:"model,omitempty"`
+	SetCriteriaMet *board.CriteriaCheck `json:"setCriteriaMet,omitempty"`
+	DependsOn      []string             `json:"dependsOn,omitempty"`
+	RequestID      string               `json:"requestId,omitempty"`
 }
 
 // BoardPlanBody mirrors the REST boardPlanRequest (#1747 import_plan).
