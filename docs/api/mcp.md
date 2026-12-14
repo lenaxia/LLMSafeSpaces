@@ -232,14 +232,14 @@ external actors hold no claim tokens.
 
 | Tool | Required args | Description |
 |------|---------------|-------------|
-| `board_list_projects` | _(none)_ | List the authenticated user's board projects |
+| `board_list_projects` | _(none)_ | List the authenticated user's board projects (ruling R7 — user-level only; the API key IS the owner, so the listing never leaks another user's projects and there is no scope switcher on this surface). #2309 (design 0078 §2): every row carries read-edge provenance — `target_workspace_name` (renders even for orphans: the workspace row survives soft-delete) and `target_workspace_orphaned` (true when the target workspace row is deleted) — so a project whose pod is gone stays visible and recoverable. The closed `workspace\|user` scope enum is the in-workspace agent seam's vocabulary (see the agent surface below); this surface is already user-scoped by construction |
 | `board_get` | `item_id` | Get one item by short id — word-phrase form since #1831 (`tsk-crimson-finch-blooms`; legacy random `tsk-XXXXXXXX` rows still resolve through the dual-accept window, marked `short_id_deprecated`) — the `prj-`/`epc-`/`tsk-` prefix selects the kind (project, epic with derived progress, task with blocked-by derivation) |
 | `board_read` | _(none)_ | Read a board. Default (with `project_id`): the project's stories; Optional: `stage` (one of the five stages `backlog`, `in_progress`, `in_review`, `done`, `pending_input` — #1747), `failed=true` (#1813: only stories whose last attempt failed — lease-lapse reclaims put the overlay on the row; an all-success attempts-cap exhaustion carries NO failure marker, its signal is pending_input + `pending_origin=escalated`; the overlay renders as last_attempt_failed/failure_count on every story read). `kind=epics` (with `project_id`): the project's epics with derived progress. `q`: board-wide search (short id exact or title substring; Optional: `project_id`, `epic_id`, `stage`, `tags` — zero-hit near-misses carry did-you-mean suggestions). `health=true`: the health snapshot. Every story row renders the MODEL HIERARCHY (design 0077): `model` (the story's OWN stored override, absent when unset), `resolvedModel` `{model {id, provider}, source}` (source ∈ `story` \| `epic` \| `project` \| `creator` — which level is driving the worker's model, visible BEFORE claiming), and `model_stale: true` when the resolved ref misses the workspace's live model catalog (a stale fallback applies at application time); epic rows render their own chain (`epic` \| `project` \| `creator`), the project row renders `creator_model_ref` (the R1 snapshot) |
 | `board_story_events` | `story_id` | A story's audit timeline (#1832 item 4): stage transitions, claims with lease state, review verdicts, dependency-graph changes, orphan/unblock events — the same projection the task-detail drawer renders. Optional: `limit` (newest-first N) |
 | `board_create_project` | `name`, `target_workspace_id` | Create a board project (one target workspace per project — ruling R8). Optional: `worker_slots` (default 2), `tags`, `request_id` |
 | `board_create_epic` | `project_id`, `title` | Create a DRAFT epic. Optional: `outcome` (the steering wheel), `model` (design 0077 §2.4 — the epic's OWN override: a qualified `provider/model` ref preferred, e.g. `thekaocloud/glm-5.3`; bare flat ids normalize through the workspace's model catalog at set time, an unresolvable ref refuses the whole write with did-you-mean; every story under the epic without its own override resolves to it), `tags`, `request_id` |
 | `board_create_story` | `epic_id`, `title`, `description`, `acceptance_criteria` | Create a backlog story (#1849 atomic-create contract: a non-empty `description` — markdown — seeds the fresh worker's charter, and >=1 `acceptance_criteria` entry is REQUIRED; whole-value placeholder-class tokens reject). Optional: `tags` (may carry one `pr:N` anchor — the only PR-drift form the reconciler consumes; malformed anchors are inert), `depends_on` (prerequisite short ids — edges added in the same write, #1747), `model` (design 0077 §2.4 — the story's OWN override: a qualified `provider/model` ref preferred; bare flat ids normalize via the workspace catalog at set time, an unresolvable ref refuses with did-you-mean; the resolved ref applies at spawn and re-entry — the story's model is the claim contract; omitted inherits story → epic → project default → creator snapshot), `request_id` |
-| `board_update_item` | `item_id` | Patch an item; only fields applying to the addressed kind are accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep existing values. **Tags differ by kind** (engine rules, REST-identical): on a task, omitted `tags` keep the set and an explicit `[]` clears it; on a project/epic, tags are written unconditionally — omitting them clears (send the full set to keep). Project fields: `name`, `target_workspace_id`, `worker_slots`, `tags`. Epic: `title`, `outcome`, `tags`, `model` (the epic's own override — a value sets it, retroactively re-driving every non-overriding story under it on the next resolution; `""` clears it; design 0077 §2.4). Task: `title`, `description`, `tags`, `acceptance_criteria`, `set_criteria_met` (0-based index check-off), `model` (the story's own override — same tri-state; `""` clears, the row falls back up the chain epic → project → creator snapshot). Optional: `request_id` |
+| `board_update_item` | `item_id` | Patch an item; only fields applying to the addressed kind are accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep existing values. **Tags differ by kind** (engine rules, REST-identical): on a task, omitted `tags` keep the set and an explicit `[]` clears it; on a project/epic, tags are written unconditionally — omitting them clears (send the full set to keep). Project fields: `name`, `target_workspace_id`, `worker_slots`, `tags`. Epic: `title`, `outcome`, `tags`, `model` (the epic's own override — a value sets it, retroactively re-driving every non-overriding story under it on the next resolution; `""` clears it; design 0077 §2.4). Task: `title`, `description`, `tags`, `acceptance_criteria`, `set_criteria_met` (0-based index check-off), `model` (the story's own override — same tri-state; `""` clears, the row falls back up the chain epic → project → creator snapshot). Optional: `request_id`. **#1747, amended 2026-12-13 (issue #2309): a project's `target_workspace_id` is no longer retargetable on ANY surface** — an omitted or unchanged value keeps the binding; a CHANGED value refuses (403 `workspace_binding`). Adoption (`board_adopt_project`) is the single legal retarget path |
 | `board_health` | _(none)_ | The board health snapshot (design 0067 §4.8): active leases with expiry, recent reclaims, story and project-slot cooldowns, pending_input counts by origin, per-project worker slots in use, and the waiting section — typed waits plus every ESCALATED row (wait_on `escalated`, the rearm exit named; #2124's loud escalation). The same projection `board_read` with `health=true` renders |
 | `board_record_verdict` | `story_id`, `verdict`, `reviewer` | Record a structured review verdict on a story (#1832 item 5 — the forge-agnostic core). `verdict` is `approve` or `fail`; approve → `done` still passes the Done guard (all criteria + `evidence_url`), a refusal is a RECORDED outcome (`applied=false`, `transition="refused:<code>"`); fail → `in_progress` rides the bounce with attempts UNCHANGED (an iteration in the verdict chain, never a failure entry). `findings` `[{severity blocker\|major\|minor, pointer, criterionIndex?}]` required on fail. Optional: `findings`, `evidence_url`, `request_id` |
 | `board_record_wrapup_verdict` | `story_id`, `verdict`, `report_url`, `reviewer` | Close an epic's wrap-up review (the epic wrap-up review's engine-owned close verb — the ONLY sanctioned close; a plain `move_stage`→`done` on a wrap-up row runs NO settle and parks the epic until `board_ack_epic_wrapup`). `verdict` is `pass` or `gaps` (a story verdict's `approve`\|`fail` refuses); `pass` completes the epic iff still drained (atomically — never a fresh mint); `gaps` holds the epic open — the non-done gap stories filed FIRST via `board_create_story` (tag `gap`, deduped) are what hold it (no bounce, no re-dispatch). The schema is closed: `report_url` required on BOTH verdicts (the close's evidence), `gap_refs` required non-empty iff gaps (same epic, gap-tagged, filed since the review's mint), `notes` size-capped. THE CLOSE IS THE REVIEWER'S ACT: the engine requires the wrap-up row's LIVE claim token on every surface — this external surface carries NO claim-token parameter (§4.3b), so a call here renders the engine's loud `claim_token` refusal; the owner's levers are reading the row, the manager raw-done posture (parks until ack), and `board_ack_epic_wrapup`. Optional: `gap_refs`, `notes`, `request_id` |
@@ -267,6 +267,57 @@ external actors hold no claim tokens.
 | `board_import_plan` | `project_id`, `epic_title` | Materialize a full plan atomically (one epic + stories + edges, all-or-nothing, #1747). EVERY node carries the #1849 seed contract: a non-empty `description` and >=1 `acceptance_criteria` entry are REQUIRED per story — the dry-run refuses seedless nodes. `dry_run=true` validates and renders the graph + warnings + initial ready set — the plan-approval moment |
 | `board_add_dependency` | `story_id`, `depends_on` | Add a structural dependency edge — story→story within a workspace (cross-epic allowed, never cross-workspace; cycles rejected with did-you-mean suggestions; duplicates are idempotent no-ops; per-node caps, #1747). Optional: `request_id` |
 | `board_remove_dependency` | `story_id`, `depends_on` | Remove a dependency edge |
+
+#### The ruling #1747 amendment (2026-12-13, issue #2309, design 0078 §11)
+
+The board's original ruling bound a project's target workspace
+structurally — the pre-amendment guard vocabulary (`workspace_binding`
+refusals, the pod-resolved target on create) made retargeting
+impossible everywhere except one unguarded seam: the owner surface's
+project update, which the amendment closes. The amendment text,
+verbatim:
+
+> **#1747, amended 2026-12-13 (issue #2309, design 0078):** a project's
+> target workspace is bound structurally; no surface may retarget it —
+> with exactly ONE exception: **adoption**. `board_adopt_project`
+> rebinds a project whose source workspace is DELETED
+> (`workspaces.deleted_at` set) into a live workspace the caller owns,
+> transactionally (the existence check and the rebind share one
+> transaction; the project and workspace rows are locked), audited
+> (`adopt_project` event carrying from/to workspace ids), and idempotent
+> by `request_id`. A project whose source workspace still exists —
+> active or suspended — is NOT adoptable: adoption of a live board would
+> be a cross-workspace hijack. The pre-amendment user-surface retarget
+> in `board_update_project` is closed by this amendment;
+> `board_update_project` refuses workspace retargeting on every surface.
+
+The amendment's guard vocabulary, on every surface: a live or suspended
+source refuses 403 `workspace_binding` with the activate-or-delete
+remediation; a destination that is not a live workspace the caller owns
+refuses the same code; a live claim on the project refuses 409
+`claim_live` until it lapses or is deposed; a foreign project renders
+the same plain 404 a miss renders (ownership is the perimeter — never
+disclosed). Expired claims clear IN the adoption (attempts preserved,
+no failure overlay — the workspace's deletion is not the worker's
+failure), and everything carries verbatim: config, epics, stories,
+subscriptions, cooldowns, slot budgets — carry everything, reset
+nothing.
+
+#### The in-workspace agent surface (the agentd registry)
+
+The workspace pod's agent registry carries the manager set the owner
+surface carries (the #1747 §5 manager-grant gate is repealed — ruling
+2026-10-27, `tsk-copper-refectory-generates`: a workspace pod is
+single-tenant, every manager tool opens to any in-workspace session,
+and the claim-token fence is the real protection) plus the worker-only
+verbs this surface deliberately withholds from external actors. Two
+#2309 tools join it; both converge the two MCP vocabularies on the same
+names:
+
+| Tool | Required args | Description |
+|------|---------------|-------------|
+| `board_list_projects` | _(none)_ | The orchestrator's project overview — the agent seam's twin of the external `board_list_projects`. Default (`scope=workspace`) lists THIS workspace's unarchived projects; the pod-resolved binding closes the default arm (a foreign workspace is unaddressable by construction — the SA resolver stamps the pod's own). `scope=user` (the closed enum's other arm; anything else refuses `GuardInput` — "scope must be workspace or user") lists ALL the caller's unarchived projects across every workspace, including ORPHANED ones, each row carrying the same provenance columns as the owner surface (`target_workspace_name`, `target_workspace_orphaned`). The user arm is user_id-filtered AT THE QUERY (`idx_projects_user_status` serves it) — another user's projects are structurally absent, never filtered client-side |
+| `board_adopt_project` | `project_id` | Adopt an ORPHANED project into THIS workspace — the #1747 amendment's one legal retarget path (see the amendment above). The destination is THIS pod's workspace by construction: the pod-automation seam STAMPS it from the pod identity, so the schema carries no destination field for the caller to misspell (contrast the owner surface's required `target_workspace_id`). The same guard vocabulary applies verbatim — orphan-only source (a live or suspended source refuses `workspace_binding` loudly, a suspended one saying activate-or-delete-first), live-claim `claim_live` refusal, expired-claim force-clear, carry-everything, `adopt_project` audit event, `requestId` idempotency |
 
 #### Board configuration and stage personas
 

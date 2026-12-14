@@ -102,6 +102,53 @@ func TestBoardTools_PatternDocPointerPins(t *testing.T) {
 	}
 }
 
+// TestBoardTools_ListProjectsScopeAndProvenanceDrift — #2309's EXTERNAL
+// surface drift pin (design 0078 §8). The agentd strict-args/dispatch
+// tests pin the agent seam's closed scope enum
+// (cmd/workspace-agentd's TestBoardListProjects_CatalogShape); this pin
+// asserts the EXTERNAL tool's schema from the owner side:
+//   - no `scope` property may appear — R7 keeps this surface
+//     user-scoped by construction (the API key IS the owner; the closed
+//     workspace|user enum is the agent seam's vocabulary, and the
+//     generic forbidden-key pin above carries the same refusal for
+//     every tool);
+//   - the description carries the read-edge provenance contract
+//     (target_workspace_name + target_workspace_orphaned) whose loss
+//     would strand the orphan state the #2309 flag exists to surface,
+//     and the no-leak guarantee;
+//   - board_adopt_project's description keeps the #1747 amendment
+//     reference (amended 2026-12-13, issue #2309) — the ruling text is
+//     the surface's guard vocabulary, not decoration — and its schema
+//     stays destination-required (the owner surface has no ambient
+//     workspace; contrast the agent seam's stamped destination).
+func TestBoardTools_ListProjectsScopeAndProvenanceDrift(t *testing.T) {
+	assert.NotContains(t, boardListProjectsTool.Description, "scope=",
+		"the external tool documents no scope switcher — R7 user-level (the enum vocabulary is the agent seam's)")
+	props, err := json.Marshal(boardListProjectsTool.InputSchema.Properties)
+	require.NoError(t, err)
+	assert.NotContains(t, string(props), `"scope"`,
+		"the external board_list_projects schema must not carry a scope property — the owner surface is user-scoped by construction")
+	assert.Contains(t, boardListProjectsTool.Description, "target_workspace_name",
+		"the provenance column must stay documented on the owner surface (the orphan state is only recoverable if visible)")
+	assert.Contains(t, boardListProjectsTool.Description, "target_workspace_orphaned",
+		"the orphan marker must stay documented on the owner surface")
+	assert.Contains(t, boardListProjectsTool.Description, "R7",
+		"the user-scoped (no-leak) ruling reference must stay")
+
+	assert.Contains(t, boardAdoptProjectTool.Description, "amended 2026-12-13",
+		"the #1747 amendment date must stay in the adopt tool's description (design 0078 §11)")
+	assert.Contains(t, boardAdoptProjectTool.Description, "issue #2309",
+		"the amendment's issue reference must stay in the adopt tool's description")
+	assert.Contains(t, boardAdoptProjectTool.Description, "board_update_project refuses workspace retargeting",
+		"the retarget closure (the amendment's C1 leg) must stay stated on the adopt tool")
+	adoptRequired, err := json.Marshal(boardAdoptProjectTool.InputSchema.Required)
+	require.NoError(t, err)
+	assert.Contains(t, string(adoptRequired), "target_workspace_id",
+		"the destination is REQUIRED on the owner surface — it has no ambient workspace (contrast the agent seam's stamped destination)")
+	assert.Contains(t, string(adoptRequired), "project_id",
+		"the adopted project is REQUIRED on the owner surface")
+}
+
 // TestBoardTools_NoClaimTokenParams: the design withholds claim tokens
 // from external actors (§4.3b — "no claim/heartbeat here"; §4.7: "no
 // owner surface delivers these"). No board_* tool schema may carry a

@@ -74,8 +74,14 @@ var boardMoveTargets = []string{
 }
 
 var boardListProjectsTool = mcp.NewTool("board_list_projects",
-	mcp.WithDescription("List the authenticated user's board projects (ruling R7 — user-level only). "+
-		"Each project is a swimlane targeting one workspace; parallel work = sibling projects."),
+	mcp.WithDescription("List the authenticated user's board projects (ruling R7 — user-level only: "+
+		"the API key IS the owner, so the listing never leaks another user's projects; there is no scope "+
+		"switcher on this surface). Each project is a swimlane targeting one workspace. #2309 (design 0078 "+
+		"§2): every row carries read-edge provenance — target_workspace_name (renders even for orphans: "+
+		"the workspace row survives soft-delete) and target_workspace_orphaned (true when the target "+
+		"workspace row is deleted), so a project whose pod is gone stays visible and recoverable. The "+
+		"scope enum (workspace|user) is the in-workspace agent seam's vocabulary only — the owner surface "+
+		"is already user-scoped by construction."),
 	mcp.WithReadOnlyHintAnnotation(true),
 )
 
