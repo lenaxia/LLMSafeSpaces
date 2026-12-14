@@ -179,10 +179,12 @@ func TestBoardSubscriptionTools_CatalogShape(t *testing.T) {
 		// session — the charter's one-sentence rule in the tool
 		// description itself):
 		"Failures and questions wake you wherever they happen; done wakes you only on the thing you subscribed to.",
-		"question",      // the exception class named
-		"gaps",          // the epic's exception named
-		"stage_changed", // the retired progress name named (loud refusal)
-		"story",         // story/task spelling named
+		"question",                        // the exception class named
+		"gaps",                            // the epic's exception named
+		"stage_changed",                   // the retired progress name named (loud refusal)
+		"story",                           // story/task spelling named
+		"epic/project watches only",       // the interference sentence SCOPED (round-2: a story watch hears no lifecycle interference — the task admission set cannot admit paused/resumed)
+		"hears no lifecycle interference", // the scoping's plain statement
 	} {
 		assert.Contains(t, sub.Description, want)
 	}

@@ -55,22 +55,25 @@ package app
 // TokenReview — the established board_manager_e2e posture) plus
 // Postgres itself (TEST_DATABASE_URL, testharness.New's skip contract).
 //
-// The five pinned legs:
+// The five pinned legs (the subtests, in order):
 //
-//	(1) THE WAKE SHAPE (§6): the sentinel line parses as the typed
-//	    payload {mode "board-wake", entity, entityId (the short id),
-//	    from, to, actor {kind, session}, eventId} — json.Unmarshal'd and
-//	    field-asserted, never substring-matched — and the prose line
-//	    states the advisory contract naming the event id ("a repeat of
-//	    this id is a redelivery — ignore it"). The provenance grammar's
-//	    own parser (pkg/session/agentmessage) must degrade this to plain
-//	    text — the additive-v1 forward-compat posture.
+//	(1) THE #2258 LEG — the pi session subscribes through the REAL MCP
+//	    surface: the header-bearing connection resolves to a live
+//	    session and the wire carries the RESOLVED id as the subscriber
+//	    (the pre-seam surface refused with 'no caller identity'); the
+//	    board section carries the armed edge.
 //	(2) THE WAKE (2026-12-13's ONE semantics, end to end): a PROGRESS
 //	    move (the in_review entry) mints nothing for anyone; the worker
 //	    parks the story on a USER QUESTION (the pending_input flag-op —
 //	    the exception class) and exactly ONE wake lands in the pi
-//	    session's transcript with §6's shape (entity task, to
-//	    "question", the flag row's own event id).
+//	    session's transcript with §6's shape — the sentinel line parses
+//	    as the typed payload {mode "board-wake", entity, entityId (the
+//	    short id), to, actor {kind, session}, eventId}, json.Unmarshal'd
+//	    and field-asserted, never substring-matched; the prose line
+//	    states the advisory contract naming the event id ("a repeat of
+//	    this id is a redelivery — ignore it"); the provenance grammar's
+//	    own parser (pkg/session/agentmessage) degrades it to plain text
+//	    (the additive-v1 forward-compat posture).
 //	(3) THE REDELIVERY (§7.1): the same wake body + the same stable
 //	    event id as the send's dedup key, re-POSTed after the successful
 //	    first delivery — the admission's bounded recent-key ledger
@@ -79,20 +82,16 @@ package app
 //	    carries exactly ONE wake. Plus the worker's own last-mile retry
 //	    (the record reset to pending-pre-ack, the pass re-POSTs,
 //	    at-least-once) landing the same no-op.
-//	(3) THE PARITY LEG: the same subscribe from an opencode session —
+//	(4) THE PARITY LEG: the same subscribe from an opencode session —
 //	    the origin-plugin identity path (lsp_injected_session riding the
 //	    args, no header) — answers byte-identically (the same platform
 //	    row, the same verbatim pass-through), and a distinct opencode
 //	    session's edge arms the same way.
-//	(5) THE TERMINAL LEG: the human answers (the flag-clear — progress,
-//	    no wake), the story moves to in_review (progress, no wake), and
-//	    the →done transition wakes every remaining edge, deletes them,
-//	    and a replayed move event mints NOTHING (no edges AND the mint
-//	    dedup).
-//	(5) THE #2258 LEG: the pi-shaped header-bearing connection resolves
-//	    to a live session and the wire carries the RESOLVED id as the
-//	    subscriber — the pre-seam surface refused with 'no caller
-//	    identity'.
+//	(5) THE TERMINAL LEG: the human answers via the manager-grade move
+//	    (the flag-clear — progress, no wake), the story moves to
+//	    in_review (progress, no wake), and the →done transition wakes
+//	    every remaining edge, deletes them, and a replayed move event
+//	    mints NOTHING (no edges AND the mint dedup).
 //
 // Runs against TEST_DATABASE_URL (skips when unreachable — the
 // testharness contract) and needs the Go toolchain to compile the child
@@ -820,8 +819,6 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		assert.Equal(t, e.task.ShortID, listOut.Board[0].EntityID)
 	})
 
-	// (2) THE WAKE — the worker moves the stage; exactly ONE wake lands
-	// with §6's shape.
 	// (2) THE WAKE — the worker parks the story on a USER QUESTION (the
 	// pending_input flag-op); exactly one wake lands with §6's shape.
 	// The ONE semantics pinned end to end on the way there: a progress
@@ -833,8 +830,6 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		// owns in_review and the worker handoff arrives as a message).
 		move := e.moveStage(t, "in_review", "")
 		assert.Equal(t, "in_review", move.Stage)
-		{
-		}
 
 		moveEvt := e.lastMoveEvent(t)
 		require.Never(t, func() bool { return len(e.records(t)) > 0 },

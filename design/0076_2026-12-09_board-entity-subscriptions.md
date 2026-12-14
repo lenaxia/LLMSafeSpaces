@@ -203,10 +203,13 @@ per-kind closed vocabularies:
 - `paused`, `resumed`, `archived`, `unarchived` — the INTERFERENCE class (the
   entity's own edge; filterable)
 
-The admission set per kind is what an edge of that kind can actually receive:
-story edges admit `failed`/`question`/`done`; epic edges additionally admit
-`gaps` and the lifecycle interference names; project edges additionally admit
-`gaps` and `completed` (both propagate from contained epics). Anything else in
+The admission set per kind is what an edge of that kind can actually receive —
+exact, not cumulative: story edges admit `failed`/`question`/`done`; epic edges
+admit `failed`/`question`/`gaps`/`completed` and the lifecycle interference
+names (`paused`/`resumed`/`archived`/`unarchived`) — never `done` (a story's
+terminal is the story's own business); project edges admit exactly what epic
+edges admit (the epic-completed terminal propagates from contained epics; the
+lifecycle interference is the project's own). Anything else in
 `events` is a loud refusal (0071's closed-vocabulary discipline) — including
 the retired names `stage_changed` and `drained`: progress never wakes.
 
