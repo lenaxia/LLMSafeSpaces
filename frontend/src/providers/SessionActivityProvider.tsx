@@ -351,6 +351,18 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
   // (BusyEntry) — workspace, last confirming evidence timestamp, and
   // the confirming delta's EventID when orderable.
   const [busySessions, setBusySessions] = useState<Map<string, BusyEntry>>(new Map());
+  // The busy map's read mirror for event-callback throttle decisions
+  // (confirmSessionBusy's hoisted early return, review round 1): the
+  // map itself is render-committed, so a decision made inside an
+  // in-flight batch may read one render stale. That is acceptable for
+  // a 15s throttle window gating a ≥700ms-cadence evidence source: a
+  // stale read only ever defers a confirm to the next delta, and the
+  // setBusySessions updater re-checks under the true `prev` as the
+  // write's own authority.
+  const busySessionsRef = useRef(busySessions);
+  useEffect(() => {
+    busySessionsRef.current = busySessions;
+  }, [busySessions]);
   // #1821 piece 3 — delta-ordering state. The broker assigns monotonic
   // EventIDs but DELIVERS after releasing the shard lock, so arrival
   // order is not guaranteed (#1848 r0 finding 3); a snapshot only
@@ -2001,10 +2013,35 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
   // Half-lease throttled: live evidence re-arms the lease once per
   // window per session, never per delta (the provider render cost of a
   // per-delta write would double the streaming re-render cadence the
-  // FC-6 audit flags).
+  // FC-6 audit flags). The throttle decision is hoisted ABOVE every
+  // write-bearing leg (review round 1, finding 1): the wiped-memory
+  // clear and the sessions-cache mirror (an O(sessions) array rebuild
+  // + structural compare) are downstream of the early return, so the
+  // per-delta cadence never reaches them. The #786 un-abort rides
+  // above the GATE itself (review round 2, finding 1) — see the
+  // in-body comment.
   const confirmSessionBusy = useCallback((workspaceId: string, sessionId: string) => {
     if (!workspaceId || !sessionId) return;
-    const now = Date.now();
+    const now = stampBusyNow();
+    // The #786 un-abort rides ABOVE the throttle gate (review round 1,
+    // finding 1): a running turn's live evidence always clears the
+    // interrupted marker, even when the entry is too fresh to warrant a
+    // confirm write — the fresh-entry paths (the REST overlay seed, a
+    // flight's busy-row latch) never un-abort themselves, and the
+    // degraded-user-stream corner (the scenario this feature targets)
+    // never delivers the busy delta that is the marker's primary
+    // clearer. O(1) per call: the updater returns prev when the marker
+    // is absent, so React bails out — no re-render, no per-delta cost.
+    setAbortedSessions((prev) => {
+      if (!prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sessionId);
+      return next;
+    });
+    const existing = busySessionsRef.current.get(sessionId);
+    if (existing && existing.workspaceId === workspaceId && now - existing.confirmedAt < BUSY_LEASE_MS / 2) {
+      return;
+    }
     setBusySessions((prev) => {
       const existing = prev.get(sessionId);
       if (existing && existing.workspaceId === workspaceId && now - existing.confirmedAt < BUSY_LEASE_MS / 2) {
@@ -2028,14 +2065,6 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
     // Fresh live evidence supersedes the wipe's memory and hands the
     // recheck cadence to the lease — same parity as the busy delta.
     wipedBusyRef.current.get(workspaceId)?.delete(sessionId);
-    // #786: a running turn un-aborts — the interrupted marker dies with
-    // the session's next activity.
-    setAbortedSessions((prev) => {
-      if (!prev.has(sessionId)) return prev;
-      const next = new Set(prev);
-      next.delete(sessionId);
-      return next;
-    });
     // Mirror the busy delta path's cache flip so the sidebar row reads
     // active until the next refetch (a flight commit's idle mirror may
     // have just flipped it — the live evidence puts it back).

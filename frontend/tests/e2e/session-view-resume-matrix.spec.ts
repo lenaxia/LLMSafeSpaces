@@ -112,25 +112,37 @@ for (const path of RETURN_PATHS) {
 // The matrix's guard against false-green: with the kill landing, the
 // no-fix badge is genuinely gone (the removal is observable) — this pin
 // exists so a future mock/app change cannot silently weaken the matrix.
-test("resume-guard: the stale flight really removes the provider badge (pre-fix observable)", async ({ page }) => {
-  await setupRestMocks(page);
+// The removal transit is made DETERMINISTIC (review round 1, finding 3):
+// the delta pump is parked (and any in-flight frame drained) before the
+// flight lands, so nothing can re-latch the removed entry while the
+// assertion observes it — no swallowed rejection, the guard can fail.
+test("resume-guard: the stale flight really removes the provider badge (pre-fix observable)", async ({ page }, testInfo) => {
+  const logs = await setupRestMocks(page);
   const live = await startLiveStreams({ name: "phrase-only" });
   try {
     await routeLiveStreams(page, live);
     await openLiveSession(page);
     const row = liveSessionRow(page);
 
+    // Park the pump, drain any in-flight delta (one pump period), then
+    // land the degraded-authority kill: with no PART_* event and no
+    // fold publish arriving, the flight commit's removal is the only
+    // state change left — the badge MUST go hidden. If a future change
+    // makes the removal a no-op (the exact silent-weakening scenario
+    // this guard exists to catch), this assertion fails the test.
+    live.pauseDeltas();
+    await page.waitForTimeout(800);
     live.publishStaleIdleFlight();
-    // The commit is observable: the entry is removed (and the cache row
-    // mirrored to idle). On the FIXED code the contract confirm heals
-    // this within a delta tick — so this guard asserts the REMOVAL
-    // transit (hidden → visible transition), not a permanent state.
-    await expect(row.locator('[data-busy="true"]')).toBeHidden({ timeout: 3_000 }).catch(() => {
-      // Healed faster than the poll saw the gap — acceptable on fast
-      // machines; the matrix's post-kill assertions carry the contract.
-    });
+    await expect(row.locator('[data-busy="true"]')).toBeHidden({ timeout: 3_000 });
+
+    // The heal (the fix's contract): the pump resumes and the next
+    // delta's live evidence re-latches what the flight removed.
+    live.resumeDeltas();
     await expect(row.locator('[data-busy="true"]')).toBeVisible({ timeout: 10_000 });
   } finally {
+    if (testInfo.status === "failed" || testInfo.status === "timedOut") {
+      await testInfo.attach("browser-console", { body: logs.join("\n"), contentType: "text/plain" });
+    }
     await live.close();
   }
 });
