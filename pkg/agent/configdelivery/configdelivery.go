@@ -508,7 +508,11 @@ func (s *Store) conflictsSnapshotLocked() []agent.ConfigFileConflict {
 func EnsureQuarantineDir(qdir string) (*os.File, error) {
 	fd, err := unix.Open(qdir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if os.IsNotExist(err) {
-		if mkErr := os.Mkdir(qdir, quarantineDirPerm); mkErr != nil && !os.IsExist(mkErr) {
+		// 0770 is the deliberate round-1 convergence design: group-rwx
+		// admission for the cross-uid escalation's other uid. Lowering it
+		// re-wedges the escalation (the round-1 bug class) — gosec G301's
+		// 0750 expectation does not apply to a shared-gid coordinate.
+		if mkErr := os.Mkdir(qdir, quarantineDirPerm); mkErr != nil && !os.IsExist(mkErr) { //nolint:gosec // G301: 0770 deliberate — the shared-gid escalation admission, see above
 			return nil, fmt.Errorf("quarantine dir: %w", mkErr)
 		}
 		// The Mkdir either created OUR dir (the sticky parent denies the
@@ -545,7 +549,7 @@ func quarantineMove(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer qf.Close()
+	defer qf.Close() //nolint:errcheck // the dir handle carries no buffered state; the rename's error is the signal
 	dirfd := int(qf.Fd())
 	if quarantineRaceHook != nil {
 		quarantineRaceHook(qdir)

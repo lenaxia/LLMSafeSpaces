@@ -71,7 +71,7 @@ func quarantineForeignFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer qf.Close()
+	defer qf.Close() //nolint:errcheck // the dir handle carries no buffered state; the rename's error is the signal
 	dirfd := int(qf.Fd())
 	destBase := fmt.Sprintf("%s.%d", base, time.Now().UnixNano())
 	if err := unix.Renameat(unix.AT_FDCWD, path, dirfd, destBase); err != nil {
