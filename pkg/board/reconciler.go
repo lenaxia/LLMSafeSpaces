@@ -1889,14 +1889,16 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 	if s.spawner == nil {
 		return 0, nil // no spawn seam installed: the drive is inert (no lease churn)
 	}
-	// #2265 M2 (§4.1): the scan's per-project slots predicate is GONE —
-	// the WORKSPACE fleet count ($1) is the drive's candidacy now
-	// (worker_slots is a preference tier inside eligibleProjectsSQL,
-	// never a wall; at-cap workspaces are not driven — the scan, not
-	// the claim attempt, is the cheap place to answer). A
-	// memory-deferred workspace is NOT filtered here: the consult at
-	// claimOnce decides and LOGS (a filtered workspace would defer
-	// silently — the guard's hard rule).
+	// #2265 M2 (§4.1): the WORKSPACE fleet count ($1) is the drive's
+	// workspace candidacy — now in the SLOT GATE's occupancy arithmetic
+	// (slots.go: parked rows and lapsed leases release fleet capacity
+	// too, so a fleet of parked waits still drives). The per-project
+	// worker_slots gate binds at claimOnce (the 2026-12-13 ruling — the
+	// drive's claim attempts are serialized through it); an at-slots
+	// project no-gants cleanly at ClaimNext, so no per-project filter is
+	// needed here. A memory-deferred workspace is NOT filtered here: the
+	// consult at claimOnce decides and LOGS (a filtered workspace would
+	// defer silently — the guard's hard rule).
 	rows, err := s.q().Query(ctx, `
 		SELECT DISTINCT p.target_workspace_id::text FROM projects p
 		WHERE p.status='active' AND p.target_workspace_id IS NOT NULL
@@ -1904,13 +1906,14 @@ func (s *Service) dispatchDrive(ctx context.Context) (int, error) {
 		  AND (SELECT count(*) FROM tasks tw
 		       JOIN projects pw ON pw.id = tw.project_id
 		       WHERE pw.target_workspace_id = p.target_workspace_id
-		         AND tw.stage IN ('in_progress','in_review')
-		         AND tw.claim_token IS NOT NULL) < $1
+		         AND `+fleetOccupancyWhere+`) < $1
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id=t3.epic_id
 	              WHERE t3.project_id=p.id AND e3.status='active'
 	                AND t3.kind='story'
 	                AND t3.stage='backlog'
 	                AND NOT t3.is_blocked
+	                AND NOT t3.paused
+	                AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))`,
 		s.cfg.workerCapOrDefault())
 	if err != nil {
@@ -2314,6 +2317,17 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 		if err != nil || t.Stage != StageInReview {
 			continue // drifted away already (stage predicate)
 		}
+		// STORY-PAUSE CANDIDACY (the 2026-12-14 finding): a paused story
+		// keeps NO claim candidacy — pause.go's "pause gates claiming and
+		// claim MINTS" — and no forward stage-writes either (moveStageTx's
+		// effectivePausedTx guard, honored here at the external-truth
+		// seam: drift converges when the story resumes, never under the
+		// pause). The task-level flag is the story-pause; the epic/project
+		// pause parks the row through the same one-predicate rule
+		// (effectivePausedTx) inside each arm's transaction below.
+		if t.Paused {
+			continue
+		}
 		prNum, ok := prAnchor(t.Tags)
 		if !ok {
 			continue
@@ -2332,6 +2346,19 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 				tx, err := s.store.pool.Begin(ctx)
 				if err != nil {
 					return done, review, reentry, err
+				}
+				// The effective-pause gate (story-pause candidacy, the
+				// 2026-12-14 finding): a paused row — itself, epic, or
+				// project — converges when it resumes, never under the
+				// pause (pause gates forward stage-writes; the loop-head
+				// skip read the pre-tx snapshot, this re-reads at write
+				// time).
+				if paused, perr := s.effectivePausedTx(ctx, tx, t); perr != nil {
+					_ = tx.Rollback(ctx)
+					return done, review, reentry, perr
+				} else if paused {
+					_ = tx.Rollback(ctx)
+					continue
 				}
 				// S8 review round 3 (the capture-point guard): the task
 				// snapshot t was read OUTSIDE this transaction, and the
@@ -2474,12 +2501,41 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 			if err != nil {
 				return done, review, reentry, err
 			}
+			// The effective-pause gate (story-pause candidacy, the
+			// 2026-12-14 finding): a paused row — itself, epic, or
+			// project — keeps NO claim candidacy; the re-entry mint IS a
+			// claim mint. It re-enters when it resumes (the loop-head
+			// skip read the pre-tx snapshot; this re-reads at write
+			// time, and the mint's own AND NOT paused closes the
+			// resolve→mint race).
+			if paused, perr := s.effectivePausedTx(ctx, tx, t); perr != nil {
+				_ = tx.Rollback(ctx)
+				return done, review, reentry, perr
+			} else if paused {
+				_ = tx.Rollback(ctx)
+				continue
+			}
 			var affected bool
 			var newToken string
 			// A recorded identity consumes the re-spawn semantics (the
 			// fresh worker receives the token in its charter); no identity
 			// lands backlog (never a token-less in_progress row).
 			if t.AssigneeSession != "" {
+				// SLOT GATE (slots.go): the re-entry mint is a story-claim
+				// mint. Blocked ⇒ skip this sweep — the row stays in_review
+				// tokenless and the next sweep converges (the persona re-arm's
+				// own shape). Decision logged, never silent.
+				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, t.ProjectID)
+				if gerr != nil {
+					_ = tx.Rollback(ctx)
+					return done, review, reentry, gerr
+				}
+				if blocked {
+					_ = tx.Rollback(ctx)
+					slog.WarnContext(ctx, "board: drift re-entry deferred — slot gate (the row stays in_review tokenless; the next sweep converges)",
+						"task_id", t.ID, "project_id", t.ProjectID, "workspace_id", gateWS)
+					continue
+				}
 				newToken = uuidNew()
 				// S8 review round 3 (the capture-point guard, the
 				// re-entry twin of drift-done's): the deposal asserts the
@@ -2518,7 +2574,7 @@ func (s *Service) rc2Drift(ctx context.Context, cutoff time.Time) (done, review,
 						pending_input=false, pending_origin=NULL,
 						nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 						wait_on=NULL, wait_reason=NULL
-					WHERE id=$1 AND stage='in_review'`+claimPredicate, claimArgs...)
+					WHERE id=$1 AND stage='in_review' AND NOT paused`+claimPredicate, claimArgs...)
 				if err != nil {
 					_ = tx.Rollback(ctx)
 					return done, review, reentry, err

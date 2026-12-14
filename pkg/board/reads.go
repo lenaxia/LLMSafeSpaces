@@ -758,7 +758,11 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
 	s.healthDefaultModel(ctx, h)
-	return h, s.healthProjectSlots(ctx, userID, h)
+	if err := s.healthProjectSlots(ctx, userID, h); err != nil {
+		return nil, err
+	}
+	h.SlotGate = slotGateCondition(h.ProjectSlots)
+	return h, nil
 }
 
 // boardEventChannelStaleAfter bounds the turn-end fold channel's age
@@ -1204,9 +1208,13 @@ func (s *Service) healthRecentReclaims(ctx context.Context, userID string, h *He
 }
 
 func (s *Service) healthProjectSlots(ctx context.Context, userID string, h *Health) error {
+	// THE SLOT GATE's read side (slots.go): in_use consumes the ONE
+	// occupancy arithmetic the gate counts with — the panel cannot drift
+	// from the gate. Parked rows (pending_input) and lapsed leases never
+	// count; reviewer claims are fleet members, not slot members.
 	rows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.stage = 'in_progress')
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`)
 		FROM projects p WHERE p.user_id = $1 AND p.status = 'active'
 		ORDER BY p.created_at`, userID)
 	if err != nil {
@@ -1403,7 +1411,7 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 
 	srows, err := s.q().Query(ctx, `
 		SELECT p.id, p.short_id, p.worker_slots,
-		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.stage = 'in_progress')
+		       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND `+slotOccupancyWhere+`)
 		FROM projects p WHERE p.target_workspace_id = $1::uuid AND p.status = 'active'
 		ORDER BY p.created_at`, workspaceID)
 	if err != nil {
@@ -1422,6 +1430,10 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 		return nil, err
 	}
 	srows.Close()
+	// The typed slot-gate condition rides BOTH health perimeters (the
+	// owner REST surface and the workspace agent surface read the same
+	// arithmetic; the condition is always present, never omitted).
+	h.SlotGate = slotGateCondition(h.ProjectSlots)
 	if err := s.healthAckWaits(ctx, nil, &workspaceID, h); err != nil {
 		return nil, err
 	}

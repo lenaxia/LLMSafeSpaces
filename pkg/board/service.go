@@ -561,6 +561,24 @@ func (st *Store) taskForUpdate(ctx context.Context, tx pgx.Tx, taskID string) (*
 	return scanTask(tx.QueryRow(ctx, `SELECT `+taskColumns+` FROM tasks t WHERE t.id=$1 FOR UPDATE`, taskID))
 }
 
+// taskForUpdateSkipLocked loads a task under row lock without waiting
+// (SKIP LOCKED): a row locked by another writer resolves as (nil, nil).
+// The slot-gate lock discipline's arm (slots.go): a workspace-advisory
+// holder (TaskStart's arbitration) never BLOCKS on rows — a busy row is
+// a clean 409 to the caller, never a wait that could cycle with a
+// gated mint waiting on the advisory.
+func (st *Store) taskForUpdateSkipLocked(ctx context.Context, tx pgx.Tx, taskID string) (*Task, error) {
+	row := tx.QueryRow(ctx, `SELECT `+taskColumns+` FROM tasks t WHERE t.id=$1 FOR UPDATE SKIP LOCKED`, taskID)
+	t, err := scanTask(row)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, nil // locked by a concurrent writer — no wait
+		}
+		return nil, err
+	}
+	return t, nil
+}
+
 func criteriaJSON(c []AcceptanceCriterion) []byte {
 	if len(c) == 0 {
 		return []byte("[]")

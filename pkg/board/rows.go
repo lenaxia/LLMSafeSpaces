@@ -401,6 +401,27 @@ type HealthReclaim struct {
 	At     time.Time `json:"at"`
 }
 
+// HealthSlotViolation is one project where the health snapshot's slot
+// accounting reads OVER the project's worker_slots (the slot-gate ruling's
+// typed violation row).
+type HealthSlotViolation struct {
+	ProjectID   string `json:"project_id"`
+	ShortID     string `json:"short_id"`
+	InUse       int    `json:"in_use"`
+	WorkerSlots int    `json:"worker_slots"`
+}
+
+// HealthSlotGate is the slot gate's typed board_health condition (the
+// 2026-12-13 slot-gate ruling): ok:true with an empty violations list
+// is the only healthy shape. in_use > worker_slots is impossible by
+// construction (the gate binds at every claim-mint site, slots.go), so
+// a non-empty violations list is a LOUD regression — the accounting
+// drifted from the gate — never a silent drift the panel shrugs off.
+type HealthSlotGate struct {
+	OK         bool                  `json:"ok"`
+	Violations []HealthSlotViolation `json:"violations"`
+}
+
 // HealthProjectSlots reports per-project worker budget in use (the epic
 // drawer's slots-in-use figure).
 type HealthProjectSlots struct {
@@ -437,6 +458,11 @@ type Health struct {
 	PendingInputByOrigin map[string]int          `json:"pending_input_by_origin"`
 	RecentReclaims       []HealthReclaim         `json:"recent_reclaims"`
 	ProjectSlots         []HealthProjectSlots    `json:"project_slots"`
+	// SlotGate is the typed slot-gate condition (the 2026-12-13 ruling):
+	// the panel's in_use arithmetic IS the gate's arithmetic (slots.go —
+	// one fragment, both consumers), so in_use <= worker_slots holds at
+	// every sampled moment; a violation here is a loud, typed regression.
+	SlotGate *HealthSlotGate `json:"slot_gate"`
 	// AckWaits is the wrap-up recursion circuit-breaker's surface (§8):
 	// every epic parked in ack-wait (wrapup_ack_pending — the human
 	// holds the gate) or carrying a PARKED in-flight pointer (a

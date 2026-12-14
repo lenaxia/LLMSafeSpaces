@@ -333,33 +333,24 @@ func (s *BoardSuite) TestPin_2265_AutoArchive_SweepReconverges() {
 	s.Equal(1, s.countBoardEvents(p.ID, "session_archive"))
 }
 
-// --- PIN 2: workspace admission ----------------------------------------------
+// --- PIN 2: workspace admission + the project slot gate ----------------
 
-// TestPin_2265_WorkspaceAdmission_CapsTheFleet — the armed arm: the
-// workspace cap (8) is the real limit. A project's worker_slots
-// preference stops bounding anything (the first 7 claims run past one
-// project's slots=1), an 8th from a DIFFERENT under-preference project
-// still grants, the 9th quietly no-gants, and a terminal transition
-// frees the slot for the next claim (the freed-slot re-drive).
 // TestPin_2265_WorkspaceAdmission_CapsTheFleet — the armed arm, three
-// assertions of one mechanism:
+// assertions of one layered mechanism (the 2026-12-13 slot-gate ruling):
 //
-//	(1) the preference is NOT a wall — a single project past its
-//	    worker_slots keeps granting (the old per-project predicate
-//	    stopped the fleet at slots; red under that removal);
-//	(2) the WORKSPACE cap is the real limit — with the sibling caps
-//	    lifted out of the way (user 32, global 64: neither can explain
-//	    a stop at 8), two projects' interleaved claims (the DRR's epic
-//	    fairness — worker_slots ORDERS via the preference tier, never
-//	    walls) run both projects past their slots and the fleet stops
-//	    dead at 8; the 9th quietly no-gants;
+//	(1) the PROJECT GATE binds — a single project stops dead at its
+//	    worker_slots (the 3rd claim quietly no-grants; red under the
+//	    #2265 preference downgrade this ruling supersedes);
+//	(2) the WORKSPACE cap binds when project slots don't — with slots
+//	    lifted above the fleet cap (4 + 4), two projects' interleaved
+//	    claims fill the fleet to exactly 8 and the 9th quietly no-gants
+//	    (user 32, global 64: neither can explain a stop at 8);
 //	(3) a terminal transition frees the slot — the next claim grants.
 func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_CapsTheFleet() {
 	ctx := context.Background()
 
-	// (1) preference-not-wall: one project, slots=2, three grants —
-	// the third runs PAST the preference tier; the old hard wall
-	// would have stopped the fleet at 2.
+	// (1) the project gate binds: one project, slots=2, the 3rd claim
+	// quietly no-grants (the row stays ready; the #1747 quiet-gate class).
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 2)
 	e := s.seedEpic(p, board.EpicActive)
@@ -367,21 +358,23 @@ func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_CapsTheFleet() {
 		s.seedTask(e, fmt.Sprintf("wall%d", i), nil, false)
 	}
 	svc := s.fleetSvc(s.spawner.Spawn, nil)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		c, err := svc.ClaimNext(ctx, "worker", ws)
 		s.Require().NoError(err)
 		s.Require().NotNil(c.Task)
 		s.Equal(p.ID, c.ProjectID, "claim %d: the single project's own grant", i+1)
 	}
-	s.Equal(3, s.spawner.count(), "the third grant ran past worker_slots=2 — the preference orders, never walls")
+	s.Equal(2, s.spawner.count(), "the project filled its configured 2 slots")
+	_, err := svc.ClaimNext(ctx, "worker", ws)
+	s.Require().ErrorIs(err, board.ErrNoCandidate,
+		"the 3rd claim no-grants — the project gate is a claim-time wall (ruling 2026-12-13)")
 
-	// (2) the workspace cap binds: fresh workspace, user/global caps
-	// lifted so ONLY the workspace cap can stop the fleet; slots=1 per
-	// project — the DRR interleaves the projects, both run past their
-	// slots, the fleet stops at 8.
+	// (2) the workspace cap binds when project slots don't: fresh
+	// workspace, slots=4 per project (ABOVE the fleet cap of 8), user/
+	// global caps lifted so ONLY the workspace cap can stop the fleet.
 	ws2 := s.seedWorkspace()
-	pa := s.seedProject(ws2, 1)
-	pb := s.seedProject(ws2, 1)
+	pa := s.seedProject(ws2, 4)
+	pb := s.seedProject(ws2, 4)
 	ea := s.seedEpic(pa, board.EpicActive)
 	eb := s.seedEpic(pb, board.EpicActive)
 	for i := 0; i < 5; i++ {
@@ -409,13 +402,13 @@ func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_CapsTheFleet() {
 		last = c
 	}
 	s.Equal(base+8, s.spawner.count(), "the fleet is exactly at the workspace cap")
-	s.GreaterOrEqual(byProject[pa.ID], 2, "project A ran past its slots=1 preference (the DRR interleave)")
-	s.GreaterOrEqual(byProject[pb.ID], 2, "project B ran past its slots=1 preference (the DRR interleave)")
+	s.GreaterOrEqual(byProject[pa.ID], 2, "project A ran to its slots=4 (the DRR interleave)")
+	s.GreaterOrEqual(byProject[pb.ID], 2, "project B ran to its slots=4 (the DRR interleave)")
 
 	// The 9th claim quietly no-gants (never an error; rows stay ready):
 	// with user 11<32 and global 11<64, ONLY the workspace fleet cap
 	// answers the stop.
-	_, err := fleet.ClaimNext(ctx, "worker", ws2)
+	_, err = fleet.ClaimNext(ctx, "worker", ws2)
 	s.Require().ErrorIs(err, board.ErrNoCandidate)
 
 	// (3) a terminal transition frees the slot: the next claim grants
@@ -428,12 +421,13 @@ func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_CapsTheFleet() {
 	s.Equal(base+9, s.spawner.count(), "the freed slot re-drove the next spawn")
 }
 
-// TestPin_2265_WorkspaceAdmission_SeveredUnbounded — the born-red arm:
-// with the cap severed (set absurdly high — the predicate can never
-// bind, the pre-#2265 arithmetic), two projects × one slot each grant
-// far past every per-project wall: the fleet grows without bound, the
-// incident's multiplication (N projects ⇒ N × slots workers, no
-// ceiling).
+// TestPin_2265_WorkspaceAdmission_SeveredUnbounded — the born-red arm,
+// rewritten under the 2026-12-13 slot-gate ruling: with the WORKSPACE
+// cap severed (set absurdly high — the fleet predicate can never bind,
+// the pre-#2265 arithmetic), the per-project gate STILL binds: two
+// projects × slots=1 each stop at exactly one live story claim per
+// project (2 total; the rest quietly no-grant). The walls are
+// independent: either cap alone stops the fleet.
 func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_SeveredUnbounded() {
 	ws := s.seedWorkspace()
 	pa := s.seedProject(ws, 1)
@@ -446,11 +440,10 @@ func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_SeveredUnbounded() {
 	}
 
 	// The severed shape: the cap cannot bind (set absurdly high — the
-	// predicate can never bind, the pre-#2265 wiring's arithmetic, the
-	// per-project slots wall REMOVED with it). The sibling caps ride
-	// at the global default's ceiling (64) so the only limit removed
-	// is the one under test — the fleet is whatever the project count
-	// × the ready set multiplies to, no ceiling.
+	// fleet predicate can never bind, the pre-#2265 wiring's arithmetic).
+	// The sibling caps ride at the global default's ceiling (64) so the
+	// only limit under test is the PROJECT gate — each project stops at
+	// its own worker_slots.
 	cfg := s.cfg
 	cfg.UserClaimCap = 64
 	cfg.GlobalClaimCap = 64
@@ -463,9 +456,10 @@ func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_SeveredUnbounded() {
 		board.WithFailpoint(s.fps.fp),
 	)
 
-	// 10 claims (5 per project, each project's slots=1): ALL grant —
-	// per-project slots bound nothing once the workspace predicate is
-	// gone; the fleet is whatever the project count multiplies to.
+	// 10 claim attempts (5 per project, each project's slots=1): only 2
+	// grant — one per project; the rest quietly no-grant at their own
+	// project's dial (the born-red arm: red under the preference
+	// downgrade, which let all 10 grant with the cap severed).
 	granted := 0
 	for i := 0; i < 10; i++ {
 		c, err := svc.ClaimNext(context.Background(), "worker", ws)
@@ -476,8 +470,8 @@ func (s *BoardSuite) TestPin_2265_WorkspaceAdmission_SeveredUnbounded() {
 		s.Require().NotNil(c.Task)
 		granted++
 	}
-	s.Equal(10, granted, "severed cap: every project's slots wall is passed — the fleet is unbounded (project count × slots)")
-	s.Equal(10, s.spawner.count(), "one spawn per unbounded grant — the spawn storm the cap exists to bound")
+	s.Equal(2, granted, "severed fleet cap: each project stops at its own slots=1 — the walls are independent")
+	s.Equal(2, s.spawner.count(), "one spawn per granted claim — no storm past either wall")
 }
 
 // --- PIN 3: memory guard ------------------------------------------------------
