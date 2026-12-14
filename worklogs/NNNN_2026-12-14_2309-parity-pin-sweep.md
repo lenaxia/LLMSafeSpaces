@@ -329,7 +329,14 @@ untouched):
   ProjectTargetWorkspace, TestKill_1747_UserSurfaceRetargetClosed,
   TestDecorateProject_ProvenanceFallback2309) with the ONE exception
   recorded as the finding above (the subscriptions consult test —
-  pre-existing red on pristine main, unrelated to #2309).
+  pre-existing red on pristine main, unrelated to #2309). Evidence
+  precision: the ~2-minute full-suite run's captured output holds the
+  complete FAIL list (exactly that one subtest) — with testify suites
+  every other subtest in the run passed, and the -v stream shows the
+  TestAdopt_*/TestPin2309* subtests executing; the per-pin PASS lines
+  beyond that are CI's to re-certify (the pod's PG service went down
+  later in the session — connection refused on 127.0.0.1:5433 — so no
+  re-run was possible locally).
 - TS: `npm run typecheck` (tsc --noEmit) — clean; `npx vitest run` —
   92/92 (3 files) with the new adopt pin; the born-red run
   (client.ts reverted to HEAD) failed with `client.board.adoptProject
