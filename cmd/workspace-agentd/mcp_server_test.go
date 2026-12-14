@@ -1474,9 +1474,42 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 			"No claim token", // a read is not an in-flight write
 			"did-you-mean",   // 404 suggestions surface
 			"lease",          // the worker's own claim state is visible
+			// Design 0077 §7.1/§1.5 (R5): the model hierarchy is
+			// rendered on the worker read — which level drives the
+			// model is visible BEFORE claiming.
+			"resolvedModel",                    // the effective model render is named
+			"story | epic | project | creator", // the source vocabulary is exact
+			"model_stale",                      // the read-edge stale stamp is named
+			"BEFORE you claim",                 // the R5 consumer framing
 		} {
 			assert.Contains(t, d, want)
 		}
+	})
+
+	// Design 0077 §2.2/§7.3: the config tools' model vocabulary is
+	// contract — the project tier carries it, the user tier refuses it
+	// (the defaultWorkerSlots asymmetry mirrored), and the get_config
+	// view renders the creator_snapshot source for it.
+	t.Run("board config tools model vocabulary", func(t *testing.T) {
+		setD, ok := descs["board_set_config"]
+		require.True(t, ok, "board_set_config in tools/list")
+		for _, want := range []string{
+			"`model` REFUSES here", // the user-tier refusal is stated
+			"PROJECT-level key",    // the tier scoping is named
+			"story.model → epic.model → project.model → creator-snapshot", // the chain the user tier cannot feed
+			"unresolvable ref refuses with did-you-mean",                  // the write-time validation posture
+		} {
+			assert.Contains(t, setD, want)
+		}
+		sd, ok := schemaDescs["board_set_config/configFile"]
+		require.True(t, ok, "board_set_config/configFile schema description present")
+		assert.Contains(t, sd, "model?", "the config-file payload key list names model")
+		assert.Contains(t, sd, "PROJECT-tier only", "the key's tier scoping rides the schema description")
+
+		getD, ok := descs["board_get_config"]
+		require.True(t, ok, "board_get_config in tools/list")
+		assert.Contains(t, getD, "creator_snapshot", "the §7.3 model-key source vocabulary is named")
+		assert.Contains(t, getD, "project_override", "the sibling source vocabulary stays named")
 	})
 }
 
