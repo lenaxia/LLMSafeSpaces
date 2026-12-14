@@ -1174,11 +1174,17 @@ type BoardProjectBody struct {
 	RequestID         string   `json:"requestId,omitempty"`
 }
 
-// BoardEpicBody mirrors the REST boardEpicRequest.
+// BoardEpicBody mirrors the REST boardEpicRequest. Tags is
+// presence-aware (#2343): the engine's epic PATCH keeps on the NULL
+// bind (absence never clears), so the MCP tier must carry the
+// distinction — nil omits the key (keep), a pointer to an empty slice
+// is the explicit `[]` CLEARS spelling. (Only projects differ: their
+// tags are written unconditionally there, so absence clears — send the
+// full set to keep it.)
 type BoardEpicBody struct {
-	Title   string   `json:"title,omitempty"`
-	Outcome string   `json:"outcome,omitempty"`
-	Tags    []string `json:"tags,omitempty"`
+	Title   string    `json:"title,omitempty"`
+	Outcome string    `json:"outcome,omitempty"`
+	Tags    *[]string `json:"tags,omitempty"`
 	// Model is the epic's OWN model override (design 0077 §2.4): the
 	// pointer carries presence — nil omits the key (untouched), "" is
 	// the CLEAR spelling (the clear semantics ride TaskInput/EpicInput
@@ -1191,10 +1197,11 @@ type BoardEpicBody struct {
 // presence-aware (r2): the REST binding turns `"tags":[]` into a
 // non-nil empty slice the engine reads as replace-with-clear, so the
 // MCP tier must carry the distinction too — nil keeps existing tags,
-// a pointer to an empty slice clears them. (Projects/epics differ:
-// the engine writes tags unconditionally there, so absence clears —
-// REST-identical either way.) DependsOn (create only, #1747) adds
-// prerequisite edges in the same write.
+// a pointer to an empty slice clears them. (Projects differ: the
+// engine writes tags unconditionally there, so absence clears — send
+// the full set to keep it. Epics ride this same presence-aware
+// discipline since #2343: absence keeps, `[]` clears.) DependsOn
+// (create only, #1747) adds prerequisite edges in the same write.
 type BoardStoryBody struct {
 	Title              string           `json:"title,omitempty"`
 	Description        string           `json:"description,omitempty"`

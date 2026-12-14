@@ -285,9 +285,10 @@ var boardCreateStoryTool = mcp.NewTool("board_create_story",
 var boardUpdateItemTool = mcp.NewTool("board_update_item",
 	mcp.WithDescription("Patch a board item by short id; only fields applying to the addressed kind are "+
 		"accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep "+
-		"existing values. TAGS semantics differ by kind (engine rules, REST-identical): on a story "+
-		"(the REST wire term is 'task'), omitted "+
-		"tags KEEP the existing set and an explicit [] CLEARS it; on a project or epic, tags are written "+
+		"existing values (the #2343 patch-safe discipline — a {model}-only patch never clears the epic's "+
+		"outcome). TAGS semantics differ by kind (engine rules, REST-identical): on a story "+
+		"(the REST wire term is 'task') AND an epic, omitted "+
+		"tags KEEP the existing set and an explicit [] CLEARS it; on a project, tags are written "+
 		"unconditionally — OMITTING THEM CLEARS the set (send the full set to keep it). Acceptance criteria "+
 		"REPLACE when present. set_criteria_met is {index, met} — the "+
 		"reviewer's Done preparation can check off AND uncheck (#1837 P2b; the bare integer remains the check-off form); "+
@@ -303,7 +304,7 @@ var boardUpdateItemTool = mcp.NewTool("board_update_item",
 	mcp.WithString("outcome", mcp.Description("Epic outcome (epc- only)")),
 	mcp.WithString("description", mcp.Description("Story description markdown (tsk- only)")),
 	mcp.WithString("model", mcp.Description("The item's OWN model override (design 0077 §2.4; epc-/tsk- only): a qualified provider/model ref preferred; bare flat ids normalize through the workspace's model catalog at set time. PATCH tri-state: a value SETS it, \"\" CLEARs it (the row falls back up the chain), omitted leaves it unchanged")),
-	mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("tsk-: omitted keeps, [] clears; prj-/epc-: written unconditionally — omitted CLEARS (send the full set to keep)")),
+	mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("tsk-/epc-: omitted keeps, [] clears (the #2343 patch-safe discipline); prj-: written unconditionally — omitted CLEARS (send the full set to keep)")),
 	mcp.WithArray("acceptance_criteria",
 		mcp.Items(map[string]any{
 			"type": "object",
@@ -827,7 +828,7 @@ func (h *handlers) boardCreateEpic(ctx context.Context, req mcp.CallToolRequest)
 	resp, err := h.client.BoardCreateEpic(ctx, projectID, BoardEpicBody{
 		Title: title, Outcome: strArg(args, "outcome"),
 		Model: stringPtrArg(args, "model"),
-		Tags:  stringSliceArg(args, "tags"), RequestID: strArg(args, "request_id"),
+		Tags:  stringSlicePtrArg(args, "tags"), RequestID: strArg(args, "request_id"),
 	})
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to create board epic: %v", err)), nil
@@ -920,7 +921,7 @@ func (h *handlers) boardUpdateItem(ctx context.Context, req mcp.CallToolRequest)
 		resp, err = h.client.BoardUpdateEpic(ctx, id, BoardEpicBody{
 			Title: strArg(args, "title"), Outcome: strArg(args, "outcome"),
 			Model:     stringPtrArg(args, "model"),
-			Tags:      stringSliceArg(args, "tags"),
+			Tags:      stringSlicePtrArg(args, "tags"),
 			RequestID: requestID,
 		})
 	case "task":
@@ -1514,11 +1515,11 @@ func boardMoveTargetSet() map[string]bool {
 	return out
 }
 
-// stringSlicePtrArg is the presence-aware slice decoder (r2): a PRESENT
-// key yields a pointer to the (possibly empty) slice, an ABSENT key
-// yields nil. The REST binding carries exactly this distinction for
-// task tags — "tags":[] clears, omission keeps — so the wire must see
-// it too.
+// stringSlicePtrArg is the presence-aware slice decoder (r2, #2343):
+// a PRESENT key yields a pointer to the (possibly empty) slice, an
+// ABSENT key yields nil. The REST binding carries exactly this
+// distinction for task AND epic tags — "tags":[] clears, omission
+// keeps — so the wire must see it too.
 func stringSlicePtrArg(args map[string]any, key string) *[]string {
 	raw, ok := args[key]
 	if !ok || raw == nil {
