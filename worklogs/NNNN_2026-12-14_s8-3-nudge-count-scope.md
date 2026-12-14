@@ -77,7 +77,11 @@ Local, at the fix head (PG 16.4 via the CI's `TEST_DATABASE_URL` contract, migra
 - Full suite, CI parity (`go test -timeout 300s -race -tags=integration -count=1 ./pkg/board/...`): **green 2/2 consecutive runs** (143.6s, 167.1s) — every run now exercises the leftover shape via the encoded lever.
 - All previously-scoped pins re-run individually (S8-1..14, Lease1-12 + LeaseLadder, V3_FlagOff, Stillborn): green.
 
-CI evidence (≥3 consecutive post-fix Secrets Integration greens on the PR head): recorded in the PR description + this worklog's addendum once the runs land.
+CI evidence (**3 consecutive post-fix Secrets Integration greens**, all at this PR's fix head f3b1fa9c3, each with the "Run -tags=integration kill-tests for pkg/board" step green — the workflow's changes-gate means a docs-only addendum skips the suite, so these three certify the fix code):
+
+1. **49290027040** (pull_request, 2026-12-14T12:49:32Z, 8m1s): https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49290027040 — job "pkg/secrets integration (Postgres + Redis)" success 7m44s.
+2. **49297234773** (workflow_dispatch on the branch — the documented #1844 lever, 2026-12-14T13:28:02Z, 7m21s): https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49297234773 — kill-tests step success (verified via job steps API).
+3. **49299211246** (workflow_dispatch on the branch, 2026-12-14 ~13:41Z): https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49299211246 — kill-tests step success (verified via job steps API).
 
 ## Key decisions
 
