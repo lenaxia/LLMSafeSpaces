@@ -108,6 +108,11 @@ type APIClient interface {
 	BoardGetProject(ctx context.Context, projectID string) (json.RawMessage, error)
 	BoardCreateProject(ctx context.Context, body BoardProjectBody) (json.RawMessage, error)
 	BoardUpdateProject(ctx context.Context, projectID string, body BoardProjectBody) (json.RawMessage, error)
+	// BoardAdoptProject is the #1747 amendment's ONE legal retarget
+	// path (design 0078 §4): orphan-only rebind into a live workspace
+	// the caller owns; the destination rides the body on the owner
+	// surface (no ambient workspace here).
+	BoardAdoptProject(ctx context.Context, projectID, destWorkspaceID, requestID string) (json.RawMessage, error)
 	BoardArchiveProject(ctx context.Context, projectID, requestID string) (json.RawMessage, error)
 	BoardUnarchiveProject(ctx context.Context, projectID, requestID string) (json.RawMessage, error)
 	BoardProjectPause(ctx context.Context, projectID, requestID string) (json.RawMessage, error)
@@ -1227,6 +1232,15 @@ type boardRequestIDBody struct {
 	RequestID string `json:"requestId,omitempty"`
 }
 
+// boardAdoptProjectBody is the adoption request (design 0078 §4): the
+// destination + idempotency key. The camelCase spelling is the /me
+// family's vocabulary; the API additionally accepts the design's
+// snake_case alias.
+type boardAdoptProjectBody struct {
+	TargetWorkspaceID string `json:"targetWorkspaceId"`
+	RequestID         string `json:"requestId,omitempty"`
+}
+
 // boardDependencyBody mirrors the REST boardDependencyRequest.
 type boardDependencyBody struct {
 	DependsOn string `json:"dependsOn"`
@@ -1260,6 +1274,19 @@ func (c *HTTPClient) boardProjectLifecycle(ctx context.Context, projectID, verb,
 		return nil, err
 	}
 	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/projects/"+projectID+"/"+verb, boardRequestIDBody{RequestID: requestID})
+}
+
+func (c *HTTPClient) BoardAdoptProject(ctx context.Context, projectID, destWorkspaceID, requestID string) (json.RawMessage, error) {
+	if err := validateID(projectID, "project_id"); err != nil {
+		return nil, err
+	}
+	if destWorkspaceID == "" {
+		return nil, fmt.Errorf("target_workspace_id is required — the destination workspace to adopt the project into")
+	}
+	return c.doRaw(ctx, http.MethodPost, "/api/v1/me/projects/"+projectID+"/adopt", boardAdoptProjectBody{
+		TargetWorkspaceID: destWorkspaceID,
+		RequestID:         requestID,
+	})
 }
 
 func (c *HTTPClient) BoardArchiveProject(ctx context.Context, projectID, requestID string) (json.RawMessage, error) {

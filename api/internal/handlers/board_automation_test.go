@@ -194,6 +194,7 @@ func newBoardAutomationRouterWithSubs(t *testing.T, svc *fakeBoardService, mgr *
 	b.POST("/tasks/delete-bulk", h.BoardManagerDeleteTasksBulk)   // #1836 sibling: bulk delete
 	b.POST("/projects", h.BoardCreateProject)
 	b.PATCH("/projects/:id", h.BoardUpdateProject)
+	b.POST("/projects/:id/adopt", h.BoardAdoptProject)
 	b.POST("/projects/:id/archive", h.BoardArchiveProject)
 	b.POST("/projects/:id/unarchive", h.BoardUnarchiveProject)
 	b.POST("/projects/:id/pause", h.BoardPauseProject)

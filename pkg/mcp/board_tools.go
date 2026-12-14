@@ -443,6 +443,16 @@ var boardEpicUnarchiveTool = mcp.NewTool("board_epic_unarchive",
 	mcp.WithString("request_id", mcp.Description("Idempotency key (one per logical operation)")),
 )
 
+// boardAdoptProjectTool carries the #1747 amendment text in its
+// description (design 0078 §4/§11) — where every ruling-carrying guard
+// lives on this surface.
+var boardAdoptProjectTool = mcp.NewTool("board_adopt_project",
+	mcp.WithDescription("Adopt an orphaned board project into one of your live workspaces — the ONE legal workspace-retarget path (ruling #1747, amended 2026-12-13, issue #2309). The project's SOURCE workspace must be DELETED (an orphan: its pod is gone, its rows survive owner-keyed); adoption of a project whose source workspace still exists — active or suspended — is REFUSED (it would be a cross-workspace hijack). The destination must be a live workspace you own. The rebind is transactional (the existence check and the rebind share one row-locked transaction), audited (an adopt_project event carries the from/to workspace pair), idempotent by request_id, and carries everything: config, epics, stories, subscriptions, cooldowns, slot budgets. No surface may retarget a project otherwise — board_update_project refuses workspace retargeting. A live claim on the project refuses adoption until it lapses (the reconciler's sweep) or is deposed."),
+	mcp.WithString("project_id", mcp.Required(), mcp.Description("Project short id, phrase form (prj-meek-gondola-waits; legacy prj-XXXXXXXX still resolves, deprecated)")),
+	mcp.WithString("target_workspace_id", mcp.Required(), mcp.Description("Destination workspace UUID — must be a live workspace you own")),
+	mcp.WithString("request_id", mcp.Description("Idempotency key (one per logical operation)")),
+)
+
 var boardProjectArchiveTool = mcp.NewTool("board_project_archive",
 	mcp.WithDescription("Archive a project (reversible): stops ALL claims into it."),
 	mcp.WithString("project_id", mcp.Required(), mcp.Description("Project short id, phrase form (prj-amber-lantern-ambles; legacy prj-XXXXXXXX still resolves, deprecated)")),
@@ -1280,6 +1290,26 @@ func (h *handlers) boardProjectResume(ctx context.Context, req mcp.CallToolReque
 	return h.boardProjectLifecycle(ctx, req, h.client.BoardProjectResume, "resume")
 }
 
+// boardAdoptProject is the adoption verb's owner surface (design 0078
+// §4): the destination rides the ARGUMENTS — the external MCP surface
+// has no ambient workspace (the owner surface is user-scoped, R7).
+func (h *handlers) boardAdoptProject(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args := req.GetArguments()
+	projectID := strArg(args, "project_id")
+	if projectID == "" {
+		return mcp.NewToolResultError("project_id is required"), nil
+	}
+	dest := strArg(args, "target_workspace_id")
+	if dest == "" {
+		return mcp.NewToolResultError("target_workspace_id is required — the destination workspace to adopt the project into"), nil
+	}
+	resp, err := h.client.BoardAdoptProject(ctx, projectID, dest, strArg(args, "request_id"))
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to adopt project %s: %v", projectID, err)), nil
+	}
+	return mcp.NewToolResultText(string(resp)), nil
+}
+
 func (h *handlers) boardPauseStory(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 	taskID := storyRefArg(args)
@@ -1598,6 +1628,7 @@ func AddBoardTools(srv *server.MCPServer, h *handlers) {
 		server.ServerTool{Tool: boardEpicPauseTool, Handler: h.boardEpicPause},
 		server.ServerTool{Tool: boardEpicArchiveTool, Handler: h.boardEpicArchive},
 		server.ServerTool{Tool: boardEpicUnarchiveTool, Handler: h.boardEpicUnarchive},
+		server.ServerTool{Tool: boardAdoptProjectTool, Handler: h.boardAdoptProject},
 		server.ServerTool{Tool: boardProjectArchiveTool, Handler: h.boardProjectArchive},
 		server.ServerTool{Tool: boardProjectUnarchiveTool, Handler: h.boardProjectUnarchive},
 		server.ServerTool{Tool: boardProjectPauseTool, Handler: h.boardProjectPause},

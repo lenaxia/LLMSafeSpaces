@@ -618,23 +618,24 @@ func (s *Service) UpdateProject(ctx context.Context, actor Actor, projectID, sho
 			ws = p.TargetWorkspaceID
 		}
 		if ws != p.TargetWorkspaceID {
-			// #1747: the agent surfaces never retarget — a pod's board
-			// targets its own workspace structurally.
-			if isAgentSurface(actor.Surface) {
-				return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "agent manager actions cannot retarget a project's workspace (ruling #1747)"}
-			}
-			var wsOwner string
-			if err := tx.QueryRow(ctx, `SELECT user_id FROM workspaces WHERE id=$1`, ws).Scan(&wsOwner); err != nil || wsOwner != actor.UserID {
-				return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "retargeting requires a workspace the owning user can access"}
-			}
+			// #1747, amended 2026-12-13 (design 0078 §4/§11, issue #2309):
+			// the binding is structural on EVERY surface — adoption
+			// (AdoptProject, orphan-only) is the ONE legal retarget path.
+			// The pre-amendment user-surface retarget (any owned target,
+			// no deleted_at filter) is closed by the amendment.
+			return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "a project's target workspace is bound structurally; no surface may retarget it — adoption is the one legal retarget path, orphan-only (ruling #1747 amended 2026-12-13, issue #2309)"}
 		}
 		name := in.Name
 		if name == "" {
 			name = p.Name
 		}
+		// The binding column is NOT in this SET list — UpdateProject
+		// never writes target_workspace_id (the writer-perimeter scan
+		// pin enforces the two legal writers: CreateProject's mint,
+		// AdoptProject's rebind).
 		if _, err := tx.Exec(ctx, `
-			UPDATE projects SET name=$2, target_workspace_id=$3::uuid, worker_slots=$4, tags=$5 WHERE id=$1`,
-			p.ID, name, ws, slots, tagsOrEmpty(in.Tags)); err != nil {
+			UPDATE projects SET name=$2, worker_slots=$3, tags=$4 WHERE id=$1`,
+			p.ID, name, slots, tagsOrEmpty(in.Tags)); err != nil {
 			return nil, err
 		}
 		// Rename cascade: one statement per carrying table (§4.1).
@@ -652,6 +653,171 @@ func (s *Service) UpdateProject(ctx context.Context, actor Actor, projectID, sho
 		return nil, err
 	}
 	_ = dup
+	return s.store.resolveProject(ctx, s.q(), actor.UserID, p.ID)
+}
+
+// AdoptProject rebinds an ORPHANED project — a board whose source
+// workspace is soft-deleted (workspaces.deleted_at set; the pod is
+// gone, the board rows survive owner-keyed) — into a live workspace
+// the caller owns. The #1747 amendment's ONE legal retarget path
+// (design 0078 §3–§7, issue #2309):
+//
+//   - the existence check and the rebind share ONE transaction under
+//     row locks (the source workspace's deleted_at cannot move between
+//     the guard and the rebind — MarkWorkspaceDeleted's UPDATE, the
+//     only deleted_at writer, serializes behind the same lock; the
+//     project row lock serializes adopt-vs-adopt/adopt-vs-update), so
+//     the TOCTOU window is closed in BOTH directions;
+//   - a live claim refuses (GuardClaimLive, rows named — the
+//     delete_epic guard precedent); an EXPIRED claim is force-cleared
+//     in the same transaction (stage→backlog, token/assignee NULL,
+//     attempts UNCHANGED, no failure overlay — the S5 depose
+//     philosophy: the workspace's deletion is not the worker's
+//     failure), the count riding the audit payload as cleared_claims;
+//   - everything else carries verbatim (config overrides are
+//     project-keyed, epics/tasks are project-keyed, subscriptions are
+//     project-keyed — carry everything, reset nothing);
+//   - audited as action adopt_project with the from/to workspace pair;
+//     idempotent by request_id (the (project_id, id) PK replay —
+//     200-with-original).
+//
+// A project whose source workspace still exists — active or suspended —
+// is NOT adoptable: adopting a live board would be a cross-workspace
+// hijack. A foreign project renders the same plain 404 a miss renders
+// (the resolveProject perimeter — never disclosed, never suggested
+// across the boundary), and the destination must be a live workspace
+// the caller owns.
+func (s *Service) AdoptProject(ctx context.Context, actor Actor, projectID, destWorkspaceID, requestID string) (*Project, error) {
+	// The resolve perimeter: user-scoped resolution — a foreign row is
+	// the same plain 404 a miss renders (suggestions never cross the
+	// ownership boundary; store.go's fail-closed scopeCandidates).
+	p, err := s.store.resolveProject(ctx, s.q(), actor.UserID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOwner(actor, p.UserID); err != nil {
+		return nil, err
+	}
+	if destWorkspaceID == "" {
+		return nil, &GuardError{Code: GuardInput, Detail: "adoption requires a destination workspace (target_workspace_id)"}
+	}
+	if p.TargetWorkspaceID == "" {
+		return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "project has no target workspace — adoption rebinds a project's target; no production path mints a targetless project"}
+	}
+	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "adopt_project", itemKind: "project", itemID: p.ID, actor: actor}
+	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
+		// Lock the project row first (the arbitration anchor), re-reading
+		// the binding under the lock — the authoritative from-value.
+		var sourceWS string
+		if err := tx.QueryRow(ctx,
+			`SELECT target_workspace_id::text FROM projects WHERE id=$1 FOR UPDATE`, p.ID).Scan(&sourceWS); err != nil {
+			return nil, err
+		}
+		if sourceWS == "" {
+			return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "project has no target workspace"}
+		}
+		// Lock + read the SOURCE workspace row: this is the TOCTOU
+		// closure — MarkWorkspaceDeleted's UPDATE (the only deleted_at
+		// writer) blocks behind this lock, so the deleted reading and
+		// the rebind are atomic with respect to concurrent deletion in
+		// either order (nothing ever clears deleted_at — the reading
+		// cannot flip live).
+		var deletedAt *time.Time
+		err := tx.QueryRow(ctx,
+			`SELECT deleted_at FROM workspaces WHERE id=$1::uuid FOR UPDATE`, sourceWS).Scan(&deletedAt)
+		if err != nil {
+			if err == pgx.ErrNoRows {
+				// The FK guarantees the row; a missing row is the
+				// targetless class (strict — refuse, never guess).
+				return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "project has no target workspace"}
+			}
+			return nil, err
+		}
+		if deletedAt == nil {
+			detail := "the source workspace still exists — live projects are not adoptable; adoption is for orphans whose source workspace is deleted (ruling #1747 amended 2026-12-13, issue #2309)"
+			// The SuspendSource consult (best-effort, nil-inert): a
+			// SUSPENDED workspace still exists — the message names the
+			// state and the two ways out; the guard's predicate stays
+			// the DB row.
+			if s.workspaceSuspended(ctx, sourceWS) {
+				detail += "; the workspace is suspended — activate or delete it first"
+			}
+			return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: detail}
+		}
+		// Destination guard: LIVE and owned. Any lookup failure (miss,
+		// foreign, malformed id, deleted) renders the same refusal —
+		// adoption cannot inject a project into a workspace the caller
+		// does not own, nor adopt INTO a dead workspace.
+		var destOwner string
+		var destDeleted *time.Time
+		if err := tx.QueryRow(ctx,
+			`SELECT user_id, deleted_at FROM workspaces WHERE id=$1::uuid FOR UPDATE`, destWorkspaceID).Scan(&destOwner, &destDeleted); err != nil {
+			return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "destination must be a live workspace you own"}
+		}
+		if destDeleted != nil || destOwner != actor.UserID {
+			return nil, &GuardError{Code: GuardWorkspaceBinding, Detail: "destination must be a live workspace you own"}
+		}
+		// C2 — the claim posture: a LIVE claim refuses adoption (rows
+		// named by short id); the claim's worker died with the source
+		// pod, but the lease has not lapsed — the reconciler's global
+		// lapse sweep or the caller's depose owns that window (bounded
+		// by the lease TTL).
+		liveRows, err := tx.Query(ctx, `
+			SELECT short_id FROM tasks
+			WHERE project_id=$1 AND stage='in_progress'
+			  AND claim_token IS NOT NULL AND lease_expires_at > now()`, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		var liveIDs []string
+		for liveRows.Next() {
+			var sid string
+			if err := liveRows.Scan(&sid); err != nil {
+				liveRows.Close()
+				return nil, err
+			}
+			liveIDs = append(liveIDs, sid)
+		}
+		liveRows.Close()
+		if err := liveRows.Err(); err != nil {
+			return nil, err
+		}
+		if len(liveIDs) > 0 {
+			return nil, &GuardError{Code: GuardClaimLive, Detail: "claims in flight on the project — adoption refused until they lapse (the reconciler's sweep) or are deposed: " + strings.Join(liveIDs, ", ")}
+		}
+		// EXPIRED claims (token set, lease ≤ now — or NULL, the same
+		// expired shape the reconciler lapses) are force-cleared IN this
+		// transaction: provably dead — the source pod is gone, the claim
+		// cannot renew. Clear without failure-marking: attempts are
+		// UNCHANGED, no failure event, no cooldown touched (the S5
+		// depose philosophy).
+		clearedCmd, err := tx.Exec(ctx, `
+			UPDATE tasks SET stage='backlog', claim_token=NULL, assignee_session=NULL
+			WHERE project_id=$1 AND stage='in_progress'
+			  AND claim_token IS NOT NULL
+			  AND (lease_expires_at IS NULL OR lease_expires_at <= now())`, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		// The rebind — adoption's whole write. Config, epics, tasks,
+		// subscriptions are project-keyed: they carry verbatim, nothing
+		// resets (design 0078 §6–§7).
+		if _, err := tx.Exec(ctx,
+			`UPDATE projects SET target_workspace_id=$2::uuid, updated_at=now() WHERE id=$1`,
+			p.ID, destWorkspaceID); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"id":                p.ID,
+			"from_workspace_id": sourceWS,
+			"to_workspace_id":   destWorkspaceID,
+			"cleared_claims":    clearedCmd.RowsAffected(),
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	_ = dup // a replayed request_id falls through to the re-resolve below (200-with-original at the render)
 	return s.store.resolveProject(ctx, s.q(), actor.UserID, p.ID)
 }
 

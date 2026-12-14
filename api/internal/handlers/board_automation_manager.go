@@ -141,6 +141,33 @@ func (h *PodAutomationHandler) BoardUpdateProject(c *gin.Context) {
 	c.JSON(http.StatusOK, projectEchoResponse{Project: *p, ContentEchoDiff: projectEchoDiff(req.Name, p)})
 }
 
+// BoardAdoptProject rebinds an orphaned board into the POD's OWN
+// workspace — the #1747 amendment's ONE legal retarget path (design
+// 0078 §4), on the agent seam. The destination is STAMPED from the
+// resolved pod identity (the BoardCreateProject stamping discipline):
+// a pod adopts into ITS workspace or not at all, whatever the caller's
+// body spells. Guards render through the shared renderBoardError.
+func (h *PodAutomationHandler) BoardAdoptProject(c *gin.Context) {
+	raw, ws, owner, session, ok := h.resolveManager(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		RequestID string `json:"requestId"`
+	}
+	if raw != nil {
+		if !bindBoardBody(c, raw, &req) {
+			return
+		}
+	}
+	p, err := h.boardMgr.AdoptProject(c.Request.Context(), h.managerActor(owner, ws, session), c.Param("id"), ws, req.RequestID)
+	if err != nil {
+		renderBoardError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
 // BoardProjectLifecycle serves archive/unarchive/pause/resume (the
 // adapter folds the short-id-optional variants onto one helper).
 func (h *PodAutomationHandler) BoardProjectLifecycle(c *gin.Context, call func(ctx context.Context, actor board.Actor, projectID, requestID string) (*board.Project, error)) {

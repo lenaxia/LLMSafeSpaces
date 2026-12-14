@@ -281,6 +281,11 @@ func (m *MockAPIClient) BoardEpicUnarchive(ctx context.Context, epicID, requestI
 	return json.RawMessage(args.String(0)), args.Error(1)
 }
 
+func (m *MockAPIClient) BoardAdoptProject(ctx context.Context, projectID, destWorkspaceID, requestID string) (json.RawMessage, error) {
+	args := m.Called(ctx, projectID, destWorkspaceID, requestID)
+	return json.RawMessage(args.String(0)), args.Error(1)
+}
+
 func (m *MockAPIClient) BoardProjectPause(ctx context.Context, projectID, requestID string) (json.RawMessage, error) {
 	args := m.Called(ctx, projectID, requestID)
 	return json.RawMessage(args.String(0)), args.Error(1)

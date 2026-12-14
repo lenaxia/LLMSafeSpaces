@@ -56,6 +56,7 @@ var boardToolNames = []string{
 	"board_story_events",
 	"board_record_verdict", "board_story_verdicts",
 	"board_create_project", "board_create_epic", "board_create_story",
+	"board_adopt_project", // #1747 amended (design 0078 §4): the one legal retarget path
 	"board_update_item", "board_move_stage", "board_start_story",
 	"board_start_stories", "board_move_stage_bulk", "board_delete_stories",
 	"board_epic_activate", "board_epic_pause", "board_epic_archive", "board_epic_unarchive",
@@ -366,6 +367,14 @@ func boardAllowCases() []boardToolCase {
 			args: map[string]any{"project_id": "prj-aaaa1111"},
 			mock: func(m *MockAPIClient) {
 				m.On("BoardProjectPause", mock.Anything, "prj-aaaa1111", mock.Anything).Return(`{"paused":true}`, nil)
+			},
+		},
+		{
+			name: "board_adopt_project", tool: "board_adopt_project",
+			args: map[string]any{"project_id": "prj-aaaa1111", "target_workspace_id": "ws-dest-1", "request_id": "req-adopt-1"},
+			mock: func(m *MockAPIClient) {
+				m.On("BoardAdoptProject", mock.Anything, "prj-aaaa1111", "ws-dest-1", "req-adopt-1").
+					Return(`{"id":"prj-aaaa1111","target_workspace_id":"ws-dest-1"}`, nil)
 			},
 		},
 		{
@@ -810,6 +819,8 @@ func callBoardTool(t *testing.T, h *handlers, name string, args map[string]any) 
 		return h.boardEpicArchive(ctx, makeReq(name, args))
 	case "board_epic_unarchive":
 		return h.boardEpicUnarchive(ctx, makeReq(name, args))
+	case "board_adopt_project":
+		return h.boardAdoptProject(ctx, makeReq(name, args))
 	case "board_project_archive":
 		return h.boardProjectArchive(ctx, makeReq(name, args))
 	case "board_project_unarchive":

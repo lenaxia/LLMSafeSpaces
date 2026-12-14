@@ -44,6 +44,7 @@ export const mockSetUserBoardConfig = vi.fn();
 export const mockGetProjectBoardConfig = vi.fn();
 export const mockSetProjectBoardConfig = vi.fn();
 export const mockUpdateProject = vi.fn();
+export const mockAdoptProject = vi.fn();
 
 vi.mock("../api/board", () => ({
   boardApi: {
@@ -76,6 +77,7 @@ vi.mock("../api/board", () => ({
     getProjectBoardConfig: (id: string) => mockGetProjectBoardConfig(id),
     setProjectBoardConfig: (id: string, input: unknown) => mockSetProjectBoardConfig(id, input),
     updateProject: (id: string, input: unknown) => mockUpdateProject(id, input),
+    adoptProject: (id: string, targetWorkspaceId: string) => mockAdoptProject(id, targetWorkspaceId),
   },
   BOARD_REVIEW_COLUMNS: ["off", "manual", "auto"],
   newBoardRequestId: () => "req-test",
