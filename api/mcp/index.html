@@ -1909,10 +1909,21 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#board-configuration-and-stage-personas" class="md-nav__link">
+  <a href="#the-ruling-1747-amendment-2026-12-13-issue-2309-design-0078-11" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Board configuration and stage personas
+        The ruling #1747 amendment (2026-12-13, issue #2309, design 0078 §11)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-in-workspace-agent-surface-the-agentd-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The in-workspace agent surface (the agentd registry)
       
     </span>
   </a>
@@ -1926,50 +1937,6 @@
         
       </ul>
     </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#how-mcp-maps-to-workspace-sessions" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        How MCP maps to workspace sessions
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#resources-and-prompts" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Resources and prompts
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#end-to-end-example" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        End-to-end example
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#next" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Next
-      
-    </span>
-  </a>
   
 </li>
       
@@ -2650,10 +2617,21 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#board-configuration-and-stage-personas" class="md-nav__link">
+  <a href="#the-ruling-1747-amendment-2026-12-13-issue-2309-design-0078-11" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Board configuration and stage personas
+        The ruling #1747 amendment (2026-12-13, issue #2309, design 0078 §11)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-in-workspace-agent-surface-the-agentd-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The in-workspace agent surface (the agentd registry)
       
     </span>
   </a>
@@ -2667,50 +2645,6 @@
         
       </ul>
     </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#how-mcp-maps-to-workspace-sessions" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        How MCP maps to workspace sessions
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#resources-and-prompts" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Resources and prompts
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#end-to-end-example" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        End-to-end example
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#next" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Next
-      
-    </span>
-  </a>
   
 </li>
       
@@ -3131,7 +3065,7 @@ external actors hold no claim tokens.</p>
 <tr>
 <td><code>board_list_projects</code></td>
 <td><em>(none)</em></td>
-<td>List the authenticated user's board projects</td>
+<td>List the authenticated user's board projects (ruling R7 — user-level only; the API key IS the owner, so the listing never leaks another user's projects and there is no scope switcher on this surface). #2309 (design 0078 §2): every row carries read-edge provenance — <code>target_workspace_name</code> (renders even for orphans: the workspace row survives soft-delete) and <code>target_workspace_orphaned</code> (true when the target workspace row is deleted) — so a project whose pod is gone stays visible and recoverable. The closed <code>workspace\|user</code> scope enum is the in-workspace agent seam's vocabulary (see the agent surface below); this surface is already user-scoped by construction</td>
 </tr>
 <tr>
 <td><code>board_get</code></td>
@@ -3166,7 +3100,7 @@ external actors hold no claim tokens.</p>
 <tr>
 <td><code>board_update_item</code></td>
 <td><code>item_id</code></td>
-<td>Patch an item; only fields applying to the addressed kind are accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep existing values. <strong>Tags differ by kind</strong> (engine rules, REST-identical): on a task, omitted <code>tags</code> keep the set and an explicit <code>[]</code> clears it; on a project/epic, tags are written unconditionally — omitting them clears (send the full set to keep). Project fields: <code>name</code>, <code>target_workspace_id</code>, <code>worker_slots</code>, <code>tags</code>. Epic: <code>title</code>, <code>outcome</code>, <code>tags</code>, <code>model</code> (the epic's own override — a value sets it, retroactively re-driving every non-overriding story under it on the next resolution; <code>""</code> clears it; design 0077 §2.4). Task: <code>title</code>, <code>description</code>, <code>tags</code>, <code>acceptance_criteria</code>, <code>set_criteria_met</code> (0-based index check-off), <code>model</code> (the story's own override — same tri-state; <code>""</code> clears, the row falls back up the chain epic → project → creator snapshot). Optional: <code>request_id</code></td>
+<td>Patch an item; only fields applying to the addressed kind are accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep existing values. <strong>Tags differ by kind</strong> (engine rules, REST-identical): on a task, omitted <code>tags</code> keep the set and an explicit <code>[]</code> clears it; on a project/epic, tags are written unconditionally — omitting them clears (send the full set to keep). Project fields: <code>name</code>, <code>target_workspace_id</code>, <code>worker_slots</code>, <code>tags</code>. Epic: <code>title</code>, <code>outcome</code>, <code>tags</code>, <code>model</code> (the epic's own override — a value sets it, retroactively re-driving every non-overriding story under it on the next resolution; <code>""</code> clears it; design 0077 §2.4). Task: <code>title</code>, <code>description</code>, <code>tags</code>, <code>acceptance_criteria</code>, <code>set_criteria_met</code> (0-based index check-off), <code>model</code> (the story's own override — same tri-state; <code>""</code> clears, the row falls back up the chain epic → project → creator snapshot). Optional: <code>request_id</code>. <strong>#1747, amended 2026-12-13 (issue #2309): a project's <code>target_workspace_id</code> is no longer retargetable on ANY surface</strong> — an omitted or unchanged value keeps the binding; a CHANGED value refuses (403 <code>workspace_binding</code>). Adoption (<code>board_adopt_project</code>) is the single legal retarget path</td>
 </tr>
 <tr>
 <td><code>board_health</code></td>
@@ -3302,6 +3236,69 @@ external actors hold no claim tokens.</p>
 <td><code>board_remove_dependency</code></td>
 <td><code>story_id</code>, <code>depends_on</code></td>
 <td>Remove a dependency edge</td>
+</tr>
+</tbody>
+</table>
+<h4 id="the-ruling-1747-amendment-2026-12-13-issue-2309-design-0078-11">The ruling #1747 amendment (2026-12-13, issue #2309, design 0078 §11)<a class="headerlink" href="#the-ruling-1747-amendment-2026-12-13-issue-2309-design-0078-11" title="Permanent link">&para;</a></h4>
+<p>The board's original ruling bound a project's target workspace
+structurally — the pre-amendment guard vocabulary (<code>workspace_binding</code>
+refusals, the pod-resolved target on create) made retargeting
+impossible everywhere except one unguarded seam: the owner surface's
+project update, which the amendment closes. The amendment text,
+verbatim:</p>
+<blockquote>
+<p><strong>#1747, amended 2026-12-13 (issue #2309, design 0078):</strong> a project's
+target workspace is bound structurally; no surface may retarget it —
+with exactly ONE exception: <strong>adoption</strong>. <code>board_adopt_project</code>
+rebinds a project whose source workspace is DELETED
+(<code>workspaces.deleted_at</code> set) into a live workspace the caller owns,
+transactionally (the existence check and the rebind share one
+transaction; the project and workspace rows are locked), audited
+(<code>adopt_project</code> event carrying from/to workspace ids), and idempotent
+by <code>request_id</code>. A project whose source workspace still exists —
+active or suspended — is NOT adoptable: adoption of a live board would
+be a cross-workspace hijack. The pre-amendment user-surface retarget
+in <code>board_update_project</code> is closed by this amendment;
+<code>board_update_project</code> refuses workspace retargeting on every surface.</p>
+</blockquote>
+<p>The amendment's guard vocabulary, on every surface: a live or suspended
+source refuses 403 <code>workspace_binding</code> with the activate-or-delete
+remediation; a destination that is not a live workspace the caller owns
+refuses the same code; a live claim on the project refuses 409
+<code>claim_live</code> until it lapses or is deposed; a foreign project renders
+the same plain 404 a miss renders (ownership is the perimeter — never
+disclosed). Expired claims clear IN the adoption (attempts preserved,
+no failure overlay — the workspace's deletion is not the worker's
+failure), and everything carries verbatim: config, epics, stories,
+subscriptions, cooldowns, slot budgets — carry everything, reset
+nothing.</p>
+<h4 id="the-in-workspace-agent-surface-the-agentd-registry">The in-workspace agent surface (the agentd registry)<a class="headerlink" href="#the-in-workspace-agent-surface-the-agentd-registry" title="Permanent link">&para;</a></h4>
+<p>The workspace pod's agent registry carries the manager set the owner
+surface carries (the #1747 §5 manager-grant gate is repealed — ruling
+2026-10-27, <code>tsk-copper-refectory-generates</code>: a workspace pod is
+single-tenant, every manager tool opens to any in-workspace session,
+and the claim-token fence is the real protection) plus the worker-only
+verbs this surface deliberately withholds from external actors. Two</p>
+<h1 id="2309-tools-join-it-both-converge-the-two-mcp-vocabularies-on-the-same">2309 tools join it; both converge the two MCP vocabularies on the same<a class="headerlink" href="#2309-tools-join-it-both-converge-the-two-mcp-vocabularies-on-the-same" title="Permanent link">&para;</a></h1>
+<p>names:</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Required args</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>board_list_projects</code></td>
+<td><em>(none)</em></td>
+<td>The orchestrator's project overview — the agent seam's twin of the external <code>board_list_projects</code>. Default (<code>scope=workspace</code>) lists THIS workspace's unarchived projects; the pod-resolved binding closes the default arm (a foreign workspace is unaddressable by construction — the SA resolver stamps the pod's own). <code>scope=user</code> (the closed enum's other arm; anything else refuses <code>GuardInput</code> — "scope must be workspace or user") lists ALL the caller's unarchived projects across every workspace, including ORPHANED ones, each row carrying the same provenance columns as the owner surface (<code>target_workspace_name</code>, <code>target_workspace_orphaned</code>). The user arm is user_id-filtered AT THE QUERY (<code>idx_projects_user_status</code> serves it) — another user's projects are structurally absent, never filtered client-side</td>
+</tr>
+<tr>
+<td><code>board_adopt_project</code></td>
+<td><code>project_id</code></td>
+<td>Adopt an ORPHANED project into THIS workspace — the #1747 amendment's one legal retarget path (see the amendment above). The destination is THIS pod's workspace by construction: the pod-automation seam STAMPS it from the pod identity, so the schema carries no destination field for the caller to misspell (contrast the owner surface's required <code>target_workspace_id</code>). The same guard vocabulary applies verbatim — orphan-only source (a live or suspended source refuses <code>workspace_binding</code> loudly, a suspended one saying activate-or-delete-first), live-claim <code>claim_live</code> refusal, expired-claim force-clear, carry-everything, <code>adopt_project</code> audit event, <code>requestId</code> idempotency</td>
 </tr>
 </tbody>
 </table>
@@ -3529,7 +3526,7 @@ ready set and creation order serves it.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 14, 2026 07:54:54 UTC"><span class="timeago" datetime="2026-12-14T07:54:54+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 14, 2026 07:54:54 UTC">2026-12-14</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 14, 2026 22:49:56 UTC"><span class="timeago" datetime="2026-12-14T22:49:56+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 14, 2026 22:49:56 UTC">2026-12-14</span>
   </span>
 
     
