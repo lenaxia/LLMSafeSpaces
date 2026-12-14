@@ -61,3 +61,39 @@ The notice part must be VISIBLE during the wait. The one live surface both harne
 ## Files
 
 `pkg/agent/{provider429.go (NEW), provider429_test.go (NEW), provider429_golden_test.go (NEW), testdata/provider429_notice_golden.json (NEW)}`, `pkg/agent/pi/{adapter.go, fixture_test.go (assistantReply scripting hook), provider429_pins_test.go (NEW)}`, `pkg/agent/opencode/{adapter.go, adapter_v2.go, provider429_pins_test.go (NEW)}`, `cmd/workspace-agentd/{sessionstate/authority.go (PublishNotice), sessionstate_wiring.go (admitter retry + notice wiring), sessionstate_pi_wiring.go (seam notice sink), provider429_admitter_test.go (NEW)}`, `CHANGELOG.md`, this worklog, `COORDINATE.md`.
+
+---
+
+## Addendum (2026-12-14, the re-arm after the orchestrator salvage pointer) — merge verdict, the review-r3 finding fix, and the Phase-3 filings
+
+### PR #2314's verdict
+
+Merged (squash `91df76b34`, 2026-12-14T04:09Z) after three AI-review rounds. Rounds 1–3 carried ONE open correctness finding — `admitter-retry-wait-3min-truncation` — which the original pin set was structurally blind to: the admitter pins call `Admit` directly with a bare `context.Background()`, bypassing the delivery driver's real wrapper, so the production seam went unpinned.
+
+### The finding, fixed in this fix-forward (branch `fix/provider-429-admission-budget`)
+
+The production admission wraps `Admit` in the `#1313` 3-minute default ctx (`sessionstate/ledger.go` `attemptAdmission`; `AdmitterTimeout` unset on both legs in production — the only production caller of both admitters). Attempt 1's synchronous POST burns 30–120s of that window; the incident's flagship instructed wait ("Try again in 300 seconds") exceeds the remainder → `policy.Wait` died mid-wait ("admit: retry wait aborted: context deadline exceeded") and the ladder re-drove into the same truncation: the retry never landed on the board-worker surface the incident lived on.
+
+Fix (the prior re-arm's uncommitted work, salvaged, independently verified, born-red-checked):
+
+- `sessionstate.Admission429Budgeter` (NEW optional seam): an `Admitter` reports the worst-case wall clock its 429 retry WAITS can add to one admission — `agent.Provider429Policy.WorstCaseWaitBudget` ((MaxAttempts−1) × the single-wait ceiling).
+- `attemptAdmission` widens the DEFAULT budget only (`3m + reserve`); an explicitly set `AdmitterTimeout` stays verbatim (the injectability discipline — the operator owns the whole window).
+- `Provider429Policy.MaxWait` (default 600s — 2× the incident's flagship): a pathological instructed interval ("Try again in 3600 seconds") waits the cap, not the instruction; `BoundWait` is applied BEFORE the notice is built in BOTH retry loops (`SendWith429Retry` and the opencode admitter loop) — one honest wait, one honest notice ("retrying in 600s", the actual wait, never 3600s-then-600s).
+- The reserve rides the seam on both legs: `opencodeAdmitter.Admission429Budget` (direct) and `piAdmitter.Admission429Budget` (via the pi authority seam's adapter — `pi.Adapter.Admission429Budget`); nil/degraded constructions report 0 (no retry loop reachable → plain default).
+- `Effective429Policy`: ONE nil-policy resolution point — the loop, the adapters' budget queries, and the driver's widening can never disagree about the bound in force.
+
+Pins (born-red, mutation-verified this session): `cmd/workspace-agentd/sessionstate/provider429_admission_budget_test.go` drives the REAL `attemptAdmission` wrapper through an admitter running the REAL `SendWith429Retry` with a deadline-observing fake clock — the instructed 300s lands INSIDE the default budget (3m + the 40m reserve), the identical request re-issued once, the notice rides, the row admits with the retry's id; the explicit-timeout pin proves no silent widening; the no-Budgeter pin proves no invented reserve. Admitter/cap twins on both loops (`TestOpencodeAdmit_InstructedWaitCappedAtMaxWait`, `TestAdapterSend_Provider429_InstructedWaitCappedAtMaxWait`, the policy unit table, `TestPiAdmitter_Admission429Budget`). Mutations: reverting the widening line → the driver pin RED with the exact truncation message; neutering `BoundWait` → both cap pins RED ("waits: [1h0m0s], want exactly [600s]"). Restored, all green: pkg/agent, pkg/agent/pi, pkg/agent/opencode, cmd/workspace-agentd/sessionstate, the agentd 429 pin set, `make fmt-check`, build+vet clean.
+
+### Phase 3 — upstream filings (AC3)
+
+- **pi (in-house harness): filed as board story `tsk-punctual-frontier-ambles`** (epic "Live-observed platform defects 2026-12-13", project prj-heavy-mint-pearls, 2026-12-14) — the charter-directed "own board" filing. It carries the Phase-1 repro (the `pkg/agent/pi/fixture_test.go` scripting hook + `pkg/agent/pi/provider429_pins_test.go` injection pins; the verbatim incident error), the full upstream contract (exact capped Retry-After wait, bounded backoff otherwise, default 5 configurable, one notice part per retry with the verbatim error, same-request re-issue, quota fail-fast, exhaustion to a structured failed turn), and the defense-in-depth posture (the PR #2314 bridge loop stays until the upstream loop ships; dial-down is a separate owner-gated decision).
+- **opencode (external upstream `github.com/anomalyco/opencode`, pinned 2.4.5 per `runtimes/opencode/Dockerfile`): the filing is CREDENTIAL-BLOCKED** — the agentic-actor-coder App identity (README-LLM.md Rule 0b) holds an installation scoped to `lenaxia/llmsafespaces` only, and personal tokens are forbidden; filing on the external tracker is the owner's move. The exact repro and contract are carried HERE and in `pkg/agent/opencode/provider429_pins_test.go` (the v2WireFake injection rig) — hand the text verbatim to the upstream issue. Surfaced on the board row for the owner.
+- **No fork-patching of pinned harness binaries**: nothing patched upstream-side; both legs' behavior lives in-repo as adapter-seam code + fixture pins (the level check's ruling holds).
+
+### AC5 — the relay contingency stays a design note (owner-sign-off-gated, NOT implemented)
+
+`design/0079_2026-12-14_provider-429-relay-contingency.md`: relay-side retry for PRE-STREAM 429s only (safe before any response bytes; a post-stream re-issue is a duplicate-user-message replay — forbidden), policy reuse, relay budget ≤ bridge budget, telemetry via the existing usagestream lane, env-gated default OFF. Explicitly NOT implemented in this story; requires owner sign-off (the charter's contingency clause).
+
+### Provenance note
+
+This fix-forward continues the salvage-pointer instruction ("if the PR diverges from the charter, fix forward"): PR #2314 merged before its review-r3 finding was fixed, so the fix-forward rides a fresh branch off main (`fix/provider-429-admission-budget`, off `78f9a8217` +1 docs commit) instead of the merged branch. The uncommitted in-flight work of the prior re-arm attempt (failed 2026-12-14T11:34Z mid-flight) was salvaged, re-verified line-by-line, born-red-checked by fresh mutation, and completed with the Phase-3/AC5 documentation — not restarted.

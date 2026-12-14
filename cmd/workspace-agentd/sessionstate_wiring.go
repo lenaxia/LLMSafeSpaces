@@ -996,6 +996,11 @@ func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text,
 		if verdict.UseBackoff {
 			delay = policy.BackoffStep(attempt)
 		}
+		// The instructed-wait cap BEFORE the notice and the wait: the
+		// notice says the wait the loop will ACTUALLY take (one honest
+		// wait, one honest notice — the same discipline as
+		// SendWith429Retry).
+		delay = policy.BoundWait(delay)
 		if o.notice429 != nil {
 			o.notice429(sessionID, agent.NoticePartABI(attempt, max, delay, admitted.Error.Message))
 		}
@@ -1006,6 +1011,16 @@ func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text,
 		}
 	}
 	return admitted.Info.ID, nil
+}
+
+// Admission429Budget reports the retry loop's worst-case wait reserve
+// (the sessionstate.Admission429Budgeter seam): the delivery driver
+// widens the DEFAULT admission budget by it so an instructed wait (the
+// incident's "Try again in 300 seconds") fits INSIDE the admission's
+// deadline instead of dying mid-wait and re-driving the ladder into
+// the same truncation (PR #2314 review r3).
+func (o opencodeAdmitter) Admission429Budget() time.Duration {
+	return agent.Effective429Policy(o.policy429).WorstCaseWaitBudget()
 }
 
 // ocAdmitMessage is the V1 admission POST's full response shape: the
