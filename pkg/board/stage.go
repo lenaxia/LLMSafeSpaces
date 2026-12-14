@@ -113,7 +113,14 @@ func structMap(r moveStageResult) map[string]any {
 // persona for a persona-bearing ENTRY (→in_review today); non-nil, the
 // transition mints the persona claim in the same statement set and the
 // returned nudge spawns the persona worker post-commit.
-func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig) (moveStageResult, nudge, error) {
+// nolint:gocyclo — the stage machine's arbitration is one transactional
+// unit: the enumerated-transition table, the token/pause/pending_input
+// guards, and the slot gate share the locked row-read; extracting guards
+// into helpers would scatter the locking discipline across call sites
+// without reducing the decision count (the complexity is the transition
+// table's inherent shape). The unit is pinned by the guard-routed test
+// suite (stage machine + slot-gate burst pins).
+func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig) (moveStageResult, nudge, error) { //nolint:gocyclo
 	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
 	if err != nil {
 		return moveStageResult{}, nudge{}, err
