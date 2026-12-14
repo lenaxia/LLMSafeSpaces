@@ -267,7 +267,7 @@ func (e *ConfigApplyError) Error() string {
 		if i > 0 {
 			b.WriteString("; ")
 		}
-		b.WriteString(fmt.Sprintf("%s (%s", c.File, c.Reason))
+		fmt.Fprintf(&b, "%s (%s", c.File, c.Reason)
 		if c.QuarantinedTo != "" {
 			b.WriteString(", quarantined to " + c.QuarantinedTo)
 		}
