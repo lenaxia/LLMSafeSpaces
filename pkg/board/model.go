@@ -496,7 +496,14 @@ func (s *Service) resolveTaskModel(ctx context.Context, t *Task, b *modelBatch) 
 		}
 	}
 	rm := resolveModelRef(modelStrPtr(t.Model), epicModel, projectModel, creatorModel)
-	return s.qualifyResolved(ctx, workspaceID, rm)
+	// BORN-RED NEUTER (the acceptance lane's evidence head — REMOVED by
+	// the next commit; see worklog NNNN_): the chain's death for the
+	// e2e family's red run. The resolved value is computed and
+	// discarded so the head stays vet/lint-clean — the red must be the
+	// pins', not a lint failure.
+	_ = rm
+	_ = workspaceID
+	return nil
 }
 
 // ResolveEpicModel resolves one epic's effective model — the chain
