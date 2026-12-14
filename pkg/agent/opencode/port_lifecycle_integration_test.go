@@ -115,7 +115,7 @@ func (m *v2MockProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if usage != nil {
 			c["usage"] = usage
 		}
-		fmt.Fprintf(w, "data: %s\n\n", mustJSON(c))
+		fmt.Fprintf(w, "data: %s\n\n", mustJSONBytes(c))
 	}
 	if lastIsTool {
 		chunk(map[string]any{"role": "assistant", "content": "MOCK-REPLY-TEXT"}, "stop",
@@ -129,7 +129,7 @@ func (m *v2MockProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
-func mustJSON(v any) []byte {
+func mustJSONBytes(v any) []byte {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return []byte("{}")
