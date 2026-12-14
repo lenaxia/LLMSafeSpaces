@@ -156,7 +156,7 @@ func scanTask(row pgx.Row) (*Task, error) {
 // are the #2309 provenance derivation (design 0078 §2), computed AT THE
 // READ EDGE — never stored, never denormalized: every query carrying
 // this projection also carries projectFrom (the workspaces LEFT JOIN),
-// so target_workspace_name renders coalesce(w.name,'') and
+// so target_workspace_name renders coalesce(w.name,”) and
 // target_workspace_orphaned is w.id IS NULL OR w.deleted_at IS NOT NULL.
 // The workspace row survives soft-delete (workspaces.deleted_at), so an
 // orphaned board still renders its name; empty only if the row were
