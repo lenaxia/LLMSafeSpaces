@@ -72,14 +72,14 @@ func collectV1WireTools(t *testing.T, body []byte) []wireTool {
 					location: where + ".tool",
 				}
 				if in, ok := tv["input"]; ok {
-					wt.input = mustJSON(t, in)
+					wt.input = mustJSONMatrix(t, in)
 				}
 				tools = append(tools, wt)
 			case string: // flat (1.18.10+)
 				wt := wireTool{callID: str(p["callID"]), name: tv, location: where}
 				if state, ok := p["state"].(map[string]any); ok {
 					if in, ok := state["input"]; ok {
-						wt.input = mustJSON(t, in)
+						wt.input = mustJSONMatrix(t, in)
 						wt.location += ".state"
 					}
 				}
@@ -118,7 +118,7 @@ func collectV2WireTools(t *testing.T, body []byte) []wireTool {
 			}
 			if state, ok := c["state"].(map[string]any); ok {
 				if in, ok := state["input"]; ok {
-					wt.input = mustJSON(t, in)
+					wt.input = mustJSONMatrix(t, in)
 					wt.location += ".state"
 				}
 			}
@@ -233,7 +233,7 @@ func str(v any) string {
 	return s
 }
 
-func mustJSON(t *testing.T, v any) json.RawMessage {
+func mustJSONMatrix(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
