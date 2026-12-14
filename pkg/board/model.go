@@ -689,8 +689,23 @@ func WithSessionModelReader(r SessionModelReader) Option {
 // model catalog is the resolution lane's service belt (design 0077
 // §4), not the storage guard's.
 func validateModelRefText(field, v string) error {
+	return validateModelRefTextRemedy(field, v, "the empty string clears the override")
+}
+
+// validateBoardConfigModelText is the config-key arm of the same text
+// guard: the config tier has NO clear-by-empty spelling — an unset key
+// is ABSENT (REPLACE semantics; the validator itself refuses ""), so
+// the refusal names omit-the-key. The shared guard's row-column remedy
+// ("the empty string clears the override") told the config caller to
+// clear with the very value this guard just refused — a remedy that
+// fails again (review round 1's minor).
+func validateBoardConfigModelText(field, v string) error {
+	return validateModelRefTextRemedy(field, v, "an unset key is ABSENT — omit it to clear (REPLACE semantics)")
+}
+
+func validateModelRefTextRemedy(field, v, clearRemedy string) error {
 	if strings.TrimSpace(v) == "" {
-		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s requires a non-empty model reference (a bare flat id or a qualified provider/model ref); the empty string clears the override", field)}
+		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s requires a non-empty model reference (a bare flat id or a qualified provider/model ref); %s", field, clearRemedy)}
 	}
 	if v != strings.TrimSpace(v) {
 		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s must not carry leading/trailing whitespace (got %q)", field, v)}

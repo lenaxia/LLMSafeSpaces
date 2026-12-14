@@ -567,8 +567,27 @@ export interface BoardProject {
   status: string;
   paused: boolean;
   backpressure?: string;
+  /** The R1 creator snapshot (design 0077 §2.3): captured ONCE at
+   * project create from the creating session's current model — never a
+   * caller input, never drifting after create. Absent on REST-created
+   * projects (no caller session to snapshot). */
+  creator_model_ref?: string;
   created_at: string;
   updated_at: string;
+}
+
+/** The read-edge chain render (design 0077 §3/§7.1): the effective
+ * model for a row plus WHICH level supplied it — always present when
+ * any level resolves, absent when the whole chain is empty. */
+export interface BoardResolvedModel {
+  model: BoardModelRef;
+  source: "story" | "epic" | "project" | "creator";
+}
+
+/** The ABI-shaped model currency (design 0077 §3). */
+export interface BoardModelRef {
+  id: string;
+  provider?: string;
 }
 
 export interface BoardEpic {
@@ -580,6 +599,12 @@ export interface BoardEpic {
   status: string;
   project_name?: string;
   tags: string[];
+  /** The epic's OWN model override (design 0077 §2.4 — the chain's
+   * second level); absent when unset. */
+  model?: string;
+  /** Derived at read time: the effective model + its source
+   * (epic | project | creator). */
+  resolvedModel?: BoardResolvedModel;
   created_at: string;
   updated_at: string;
   /** Derived at read time (ruling R2 — never stored); progress_derived false = no-progress, never 0/0. */
@@ -615,6 +640,19 @@ export interface BoardTask {
   project_name?: string;
   epic_name?: string;
   tags: string[];
+  /** The story's OWN model override (design 0077 §2.4 — the chain's
+   * first level); absent when unset. */
+  model?: string;
+  /** Derived at read time: the effective model + its source
+   * (story | epic | project | creator) — which level is driving the
+   * worker's model, visible BEFORE claiming (R5's consumer). */
+  resolvedModel?: BoardResolvedModel;
+  /** Read-edge staleness stamp (design 0077 §1.3b): the resolved ref
+   * misses the workspace's live model catalog (provider removed /
+   * credential dropped). Never stored, never gates behavior — a
+   * stale fallback to the workspace default applies when the model
+   * is applied. */
+  model_stale?: boolean;
   acceptance_criteria: BoardAcceptanceCriterion[];
   is_blocked: boolean;
   blocked_by?: string[];
@@ -690,6 +728,10 @@ export interface BoardProjectUpdateRequest {
 export interface BoardEpicCreateRequest {
   title: string;
   outcome?: string;
+  /** The epic's OWN model override (design 0077 §2.4): a qualified
+   * provider/model ref preferred; bare flat ids normalize through the
+   * workspace's model catalog at set time. Omitted inherits. */
+  model?: string;
   tags?: string[];
   requestId?: string;
 }
@@ -697,6 +739,10 @@ export interface BoardEpicCreateRequest {
 export interface BoardEpicUpdateRequest {
   title?: string;
   outcome?: string;
+  /** PATCH tri-state (design 0077 §2.4): a value SETS the epic's own
+   * override (retroactive for every non-overriding story under it),
+   * `""` CLEARs it, omitted leaves it unchanged. */
+  model?: string;
   /** REPLACES the set when provided — send the full set. */
   tags?: string[];
   requestId?: string;
@@ -710,12 +756,22 @@ export interface BoardTaskCreateRequest {
   tags?: string[];
   /** REQUIRED at create (#1849): Done is undefined without at least one. */
   acceptanceCriteria: BoardAcceptanceCriterion[];
+  /** The story's OWN model override (design 0077 §2.4): a qualified
+   * provider/model ref preferred; bare flat ids normalize through the
+   * workspace's model catalog at set time. The resolved ref applies
+   * at spawn and re-entry — the story's model is the claim contract.
+   * Omitted inherits (story → epic → project → creator snapshot). */
+  model?: string;
   requestId?: string;
 }
 
 export interface BoardTaskUpdateRequest {
   title?: string;
   description?: string;
+  /** PATCH tri-state (design 0077 §2.4): a value SETS the story's own
+   * override, `""` CLEARs it (the row falls back up the chain),
+   * omitted leaves it unchanged. */
+  model?: string;
   tags?: string[];
   acceptanceCriteria?: BoardAcceptanceCriterion[];
   /** Checks off the criterion at this 0-based index (Done preparation). */

@@ -42,12 +42,14 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -60,6 +62,7 @@ import (
 	mcpgoserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	llmcp "github.com/lenaxia/llmsafespaces/pkg/mcp"
@@ -1557,3 +1560,122 @@ func boardParityExtCallReqID(t *testing.T, cl *mcpgoclient.Client, action, reque
 }
 
 func q(s string) string { return `"` + s + `"` }
+
+// boardFindRepoRoot walks up looking for go.mod (the server package's
+// findRepoRoot pattern; test files cannot import across test packages).
+func boardFindRepoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		require.NotEqual(t, parent, dir, "no go.mod found from working directory")
+		dir = parent
+	}
+}
+
+// boardOpenAPIRequestSchemas parses sdks/openapi.yaml and returns the
+// property-name set of the named component schemas (the request-schema
+// drift pin's reflection target).
+func boardOpenAPIRequestSchemas(t *testing.T, names ...string) map[string]map[string]bool {
+	t.Helper()
+	root := boardFindRepoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, "sdks", "openapi.yaml"))
+	require.NoError(t, err)
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]yaml.Node `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &spec))
+	out := make(map[string]map[string]bool, len(names))
+	for _, name := range names {
+		sch, ok := spec.Components.Schemas[name]
+		require.True(t, ok, "openapi.yaml has no components.schemas.%s", name)
+		props := make(map[string]bool, len(sch.Properties))
+		for p := range sch.Properties {
+			props[p] = true
+		}
+		out[name] = props
+	}
+	return out
+}
+
+// boardDTOJSONNames extracts one struct's serialized field names (json
+// tags; "-" and unexported fields skip).
+func boardDTOJSONNames(t *testing.T, v any) []string {
+	t.Helper()
+	typ := reflect.TypeOf(v)
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	var out []string
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name := strings.SplitN(f.Tag.Get("json"), ",", 2)[0]
+		if name == "" || name == "-" {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// TestBoardParity_RequestSchemaParity: the §7.2 write-surface drift pin
+// (design 0077, §9 pin 14's REST+SDK leg). Every json-serialized field
+// of the REST write DTOs (boardTaskRequest, boardEpicRequest) appears
+// as a property of its OpenAPI request schema — deletion drift and
+// addition drift both fail, so a DTO field added without its spec
+// property (or vice versa) reddens here before the shipped SDKs can
+// disagree with the wire. The board config schemas are pinned the same
+// way for the §2.2 model key: the project override body carries it,
+// the effective BoardConfig renders it, and the USER-tier body
+// deliberately refuses it (the defaultWorkerSlots asymmetry mirrored
+// — a project-only key never appears in the user tier's schema).
+func TestBoardParity_RequestSchemaParity(t *testing.T) {
+	spec := boardOpenAPIRequestSchemas(t,
+		"BoardTaskCreateRequest", "BoardTaskUpdateRequest",
+		"BoardEpicCreateRequest", "BoardEpicUpdateRequest",
+		"BoardConfigOverride", "BoardConfigOverrideProject", "BoardConfig",
+	)
+
+	t.Run("task request DTOs", func(t *testing.T) {
+		// The handler struct is SHARED between the create and update
+		// sites; the spec splits it — setCriteriaMet is update-only
+		// (the #1837 check-off), dependsOn is create-only (#1747).
+		dto := boardDTOJSONNames(t, boardTaskRequest{})
+		createWant := slices.DeleteFunc(slices.Clone(dto), func(k string) bool { return k == "setCriteriaMet" })
+		assert.ElementsMatch(t, createWant, slices.Collect(maps.Keys(spec["BoardTaskCreateRequest"])),
+			"boardTaskRequest minus the update-only key and BoardTaskCreateRequest must carry the same wire keys")
+		updateWant := slices.DeleteFunc(slices.Clone(dto), func(k string) bool { return k == "dependsOn" })
+		for _, key := range updateWant {
+			assert.Contains(t, spec["BoardTaskUpdateRequest"], key,
+				"BoardTaskUpdateRequest must carry every boardTaskRequest key")
+		}
+	})
+	t.Run("epic request DTOs", func(t *testing.T) {
+		dto := boardDTOJSONNames(t, boardEpicRequest{})
+		assert.ElementsMatch(t, dto, slices.Collect(maps.Keys(spec["BoardEpicCreateRequest"])),
+			"boardEpicRequest and BoardEpicCreateRequest must carry the same wire keys")
+		for _, key := range dto {
+			assert.Contains(t, spec["BoardEpicUpdateRequest"], key,
+				"BoardEpicUpdateRequest must carry every boardEpicRequest key")
+		}
+	})
+	t.Run("the model key is project-tier only", func(t *testing.T) {
+		assert.Contains(t, spec["BoardConfigOverrideProject"], "model",
+			"the project override body accepts the model key (design 0077 §2.2)")
+		assert.Contains(t, spec["BoardConfig"], "model",
+			"the effective BoardConfig renders the model key")
+		assert.NotContains(t, spec["BoardConfigOverride"], "model",
+			"the USER-tier body refuses the model key — it is absent from the schema, the defaultWorkerSlots mirror")
+	})
+}

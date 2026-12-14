@@ -636,6 +636,71 @@ func TestBoardTools_OR4AnchorPassthrough(t *testing.T) {
 	}
 }
 
+// TestBoardTools_ModelPassthrough: the design 0077 §2.4 wire discipline
+// on the external MCP column — the story/epic `model` arg rides the
+// body verbatim with the TRI-STATE shape (present "" = the clear
+// spelling, absent = nil/untouched), and the kind-scoped update gate
+// admits `model` for epic and task rows (a project `model` arg is the
+// kind-mismatch error, never a silent drop).
+func TestBoardTools_ModelPassthrough(t *testing.T) {
+	set := "thekaocloud/glm-5.3"
+	t.Run("story create rides a qualified ref", func(t *testing.T) {
+		m := &MockAPIClient{}
+		m.On("BoardCreateStory", mock.Anything, "epc-bbbb2222", BoardStoryBody{Title: "T", Model: &set}).
+			Return(`{"short_id":"tsk-cccc3333"}`, nil).Once()
+		h := &handlers{client: m, timeout: 30 * time.Second}
+		res, err := callBoardTool(t, h, "board_create_story",
+			map[string]any{"epic_id": "epc-bbbb2222", "title": "T", "model": set})
+		require.NoError(t, err)
+		assert.False(t, res.IsError, boardResultText(res))
+		m.AssertExpectations(t)
+	})
+	t.Run("story update clear spelling is a present empty pointer", func(t *testing.T) {
+		empty := ""
+		m := &MockAPIClient{}
+		m.On("BoardUpdateStory", mock.Anything, "tsk-cccc3333", BoardStoryBody{Model: &empty}).
+			Return(`{"short_id":"tsk-cccc3333"}`, nil).Once()
+		h := &handlers{client: m, timeout: 30 * time.Second}
+		res, err := callBoardTool(t, h, "board_update_item",
+			map[string]any{"item_id": "tsk-cccc3333", "model": ""})
+		require.NoError(t, err)
+		assert.False(t, res.IsError, boardResultText(res))
+		m.AssertExpectations(t)
+	})
+	t.Run("epic update rides the pointer", func(t *testing.T) {
+		m := &MockAPIClient{}
+		m.On("BoardUpdateEpic", mock.Anything, "epc-bbbb2222", BoardEpicBody{Model: &set}).
+			Return(`{"short_id":"epc-bbbb2222"}`, nil).Once()
+		h := &handlers{client: m, timeout: 30 * time.Second}
+		res, err := callBoardTool(t, h, "board_update_item",
+			map[string]any{"item_id": "epc-bbbb2222", "model": set})
+		require.NoError(t, err)
+		assert.False(t, res.IsError, boardResultText(res))
+		m.AssertExpectations(t)
+	})
+	t.Run("absent stays nil (untouched)", func(t *testing.T) {
+		m := &MockAPIClient{}
+		m.On("BoardCreateEpic", mock.Anything, "prj-aaaa1111", BoardEpicBody{Title: "E"}).
+			Return(`{"short_id":"epc-bbbb2222"}`, nil).Once()
+		h := &handlers{client: m, timeout: 30 * time.Second}
+		res, err := callBoardTool(t, h, "board_create_epic",
+			map[string]any{"project_id": "prj-aaaa1111", "title": "E"})
+		require.NoError(t, err)
+		assert.False(t, res.IsError, boardResultText(res))
+		m.AssertExpectations(t)
+	})
+	t.Run("project update refuses the model arg (kind mismatch)", func(t *testing.T) {
+		m := &MockAPIClient{}
+		h := &handlers{client: m, timeout: 30 * time.Second}
+		res, err := callBoardTool(t, h, "board_update_item",
+			map[string]any{"item_id": "prj-aaaa1111", "model": set})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.True(t, res.IsError, "a project carries no model override field — the arg is a kind mismatch")
+		m.AssertNotCalled(t, "BoardUpdateProject", mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
 // TestBoardTools_RequestIDThreads: the clientMessageID discipline — the
 // request_id the caller supplies is the one delivered to the REST tier
 // (one per logical operation, reused on retry; the replay outcome
