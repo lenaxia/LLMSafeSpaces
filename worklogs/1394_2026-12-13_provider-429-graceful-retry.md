@@ -97,3 +97,7 @@ Pins (born-red, mutation-verified this session): `cmd/workspace-agentd/sessionst
 ### Provenance note
 
 This fix-forward continues the salvage-pointer instruction ("if the PR diverges from the charter, fix forward"): PR #2314 merged before its review-r3 finding was fixed, so the fix-forward rides a fresh branch off main (`fix/provider-429-admission-budget`, off `78f9a8217` +1 docs commit) instead of the merged branch. The uncommitted in-flight work of the prior re-arm attempt (failed 2026-12-14T11:34Z mid-flight) was salvaged, re-verified line-by-line, born-red-checked by fresh mutation, and completed with the Phase-3/AC5 documentation — not restarted.
+
+### The fix-forward PR
+
+PR #2314's finding rides review as PR #2338 (`fix/provider-429-admission-budget`) — never self-merge; https://github.com/lenaxia/LLMSafeSpaces/pull/2338.
