@@ -598,6 +598,8 @@ func piFakeRun() int {
 			SessionPath string `json:"sessionPath"`
 			Name        string `json:"name"`
 			Message     string `json:"message"`
+			Provider    string `json:"provider"`
+			ModelID     string `json:"modelId"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(line)), &cmd) != nil || cmd.Type == "" {
 			// Malformed stdin JSON: the no-id parse-error response family.
@@ -615,7 +617,14 @@ func piFakeRun() int {
 		// entries — pi's delivery-at-run-start, observed at the
 		// boundary).
 		piFakeDeferFlush(sid)
-		if cmd.SessionPath != "" {
+		// set_model logs BOTH halves (provider + modelId) — the #2307
+		// application pins assert the wire shape (pi REQUIRES the
+		// provider half) and the apply-precedes-prompt ordering off
+		// this log.
+		if cmd.Type == "set_model" {
+			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds",
+				fmt.Sprintf("set_model provider=%s modelId=%s", cmd.Provider, cmd.ModelID))
+		} else if cmd.SessionPath != "" {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds", cmd.Type+" "+cmd.SessionPath)
 		} else {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds", cmd.Type)
