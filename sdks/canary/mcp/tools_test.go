@@ -7,7 +7,11 @@
 package main
 
 import (
+	"bufio"
+	"io"
+	"strings"
 	"testing"
+	"time"
 )
 
 func tools(names ...string) []map[string]any {
@@ -96,5 +100,61 @@ func TestCheckToolContract_BelowFloorFails(t *testing.T) {
 	f := checkToolContract(tools(canaryExpectedTools...))
 	if len(f) == 0 {
 		t.Fatal("below-floor registry must fail even with the named subset intact")
+	}
+}
+
+// nopWriteCloser adapts an io.Writer to the stdin slot of stdioClient
+// for sendWithTimeout error-path tests (no real subprocess needed).
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// #2337 review round 0 (rule:0): the Scan()==false classification —
+// scanner error vs true EOF — is the headline behavior change of the
+// 12-13 tools/list fix and has no live-canary coverage (the raised 1MB
+// buffer keeps the real canary off the too-long branch). These tests pin
+// BOTH branches so a refactor of sendWithTimeout cannot silently
+// reintroduce the mislabeled EOF.
+func TestSendWithTimeout_ErrTooLongNotEOF(t *testing.T) {
+	// A single line over the DEFAULT 64KB bufio cap — exactly the shape
+	// the mcp server's tools/list response grew into on 2026-12-13.
+	longLine := strings.Repeat("x", 1<<16+1) + "\n"
+	c := &stdioClient{
+		stdin:  nopWriteCloser{io.Discard},
+		stdout: bufio.NewScanner(strings.NewReader(longLine)), // default cap
+	}
+	_, err := c.sendWithTimeout("tools/list", nil, time.Second)
+	if err == nil {
+		t.Fatal("an over-cap response line must produce an error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "token too long") {
+		t.Fatalf("error must surface the scanner error (bufio.ErrTooLong), got: %s", msg)
+	}
+	if strings.Contains(msg, "EOF") {
+		t.Fatalf("a scanner error must NOT be mislabeled as EOF, got: %s", msg)
+	}
+	if !strings.Contains(msg, "read response to tools/list") {
+		t.Fatalf("error must name the request method, got: %s", msg)
+	}
+}
+
+func TestSendWithTimeout_TrueEOFNamesMethod(t *testing.T) {
+	// A clean stream end (one skippable line, then EOF, Err()==nil) must
+	// keep the truthful EOF wording, with the method named.
+	c := &stdioClient{
+		stdin:  nopWriteCloser{io.Discard},
+		stdout: bufio.NewScanner(strings.NewReader("\n")),
+	}
+	_, err := c.sendWithTimeout("tools/list", nil, time.Second)
+	if err == nil {
+		t.Fatal("a true EOF must produce an error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "EOF reading response to tools/list") {
+		t.Fatalf("true EOF must say so, with the method named, got: %s", msg)
+	}
+	if strings.Contains(msg, "token too long") {
+		t.Fatalf("a clean stream end must not claim a scanner error, got: %s", msg)
 	}
 }

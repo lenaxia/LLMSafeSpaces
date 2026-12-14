@@ -12,6 +12,7 @@ package repolint
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -84,6 +85,50 @@ func TestCanary_MCPTools_Parity(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, len(resp.Tools), floor,
 		"canary floor (%d) exceeds the real registry size (%d) — tools were removed; update the canary", floor, len(resp.Tools))
+}
+
+// mcpToolsListPayloadBudget pins the serialized tools/list payload well
+// under the canary stdio client's response scanner buffer
+// (responseScanBufferMax = 1MB in sdks/canary/mcp/main.go). History: the
+// default 64KB bufio cap was silently crossed when the #2302
+// trigger_list workflowDeleted signal landed — the payload went
+// 65,263B/70 tools @ 5d2a1dda6 → 69,664B/71 tools @ 78f9a8217, and every
+// SDK-canary mcp-tools run red as a mislabeled "EOF reading response"
+// from 2026-12-13 until the scanner-buffer fix. The pin fires HERE, in
+// a green-path lint test, the moment schema growth pushes the payload
+// past half the buffer — before any fixed client buffer is at risk.
+const mcpToolsListPayloadBudget = 512 << 10 // 512KB
+
+// TestCanary_MCPToolsList_PayloadBudget marshals the REAL registry's
+// tools/list result the way the server transports it and requires the
+// payload to stay under mcpToolsListPayloadBudget. On failure it names
+// the budget, the canary buffer, and the escape hatch (raise both
+// deliberately, together), so the class — schema growth silently
+// re-crossing a fixed client buffer — cannot recur unnoticed.
+func TestCanary_MCPToolsList_PayloadBudget(t *testing.T) {
+	srv := mcpserver.NewServer(nil, 30*time.Second)
+	cl, err := client.NewInProcessClient(srv)
+	require.NoError(t, err)
+	defer func() { _ = cl.Close() }()
+	ctx := context.Background()
+	require.NoError(t, cl.Start(ctx))
+	initReq := mcp.InitializeRequest{}
+	initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	initReq.Params.ClientInfo = mcp.Implementation{Name: "payload-budget", Version: "1.0"}
+	_, err = cl.Initialize(ctx, initReq)
+	require.NoError(t, err)
+
+	resp, err := cl.ListTools(ctx, mcp.ListToolsRequest{})
+	require.NoError(t, err)
+	wire, err := json.Marshal(resp)
+	require.NoError(t, err)
+
+	t.Logf("tools/list payload: %d bytes, %d tools (budget %d, canary scanner buffer 1MB)",
+		len(wire), len(resp.Tools), mcpToolsListPayloadBudget)
+
+	require.Less(t, len(wire), mcpToolsListPayloadBudget,
+		"tools/list payload is %d bytes, over the %d budget — the canary stdio client's 1MB scanner buffer (responseScanBufferMax, sdks/canary/mcp/main.go) is next to be crossed; raise the budget AND the buffer together, deliberately (see worklog 2026-12-14 canary-mcp-tools-scanner-buffer: the 64KB default cap crossing turned every mcp-tools canary into a mislabeled EOF)",
+		len(wire), mcpToolsListPayloadBudget)
 }
 
 // TestDocs_MCPTools_Parity pins docs/api/mcp.md to the real tool
