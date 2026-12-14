@@ -108,4 +108,4 @@ None.
 - `pkg/repolint/canary_mcp_tools_parity_test.go` — `mcpToolsListPayloadBudget` const + `TestCanary_MCPToolsList_PayloadBudget`
 - `go.mod` / `go.sum` — x/net v0.64.0 (+x/term, x/text transitives) for the GO-2026-7052/GO-2026-7051 fixes (review round 0)
 - `.github/workflows/security-scan.yml` — govulncheck go-version 1.26.12 (stdlib fix) (review round 0)
-- `worklogs/NNNN_2026-12-14_canary-mcp-tools-scanner-buffer.md` — this entry
+- `worklogs/1406_2026-12-14_canary-mcp-tools-scanner-buffer.md` — this entry
