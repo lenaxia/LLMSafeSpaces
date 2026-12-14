@@ -5,6 +5,7 @@ package board
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -235,9 +236,22 @@ func (s *Service) spawnFireScan(ctx context.Context) (int, error) {
 // claim's own aftermath, on its own transaction (the async spawn
 // goroutine outlives the caller's context; the write is best-effort
 // with a WARN, exactly the lease-heals posture of the spawn itself).
+// A typed REFUSAL (SpawnRefusedError — the pod's model pre-flight
+// refused the spawn, tsk-cloven-loggia-thirsts) classifies the episode
+// spawn_refused (a config defect to fix, not an outage to ride out)
+// and dresses the story's wait_reason in the same transaction, so the
+// board row itself answers "why is there no worker" instead of the
+// claim sitting quietly through lease-quiet/nudge cycles until the
+// terminus.
 func (s *Service) recordSpawnFailureImmediate(ctx context.Context, claim *Claim, spawnErr error) {
 	if claim == nil || claim.ClaimToken == "" {
 		return
+	}
+	var refused *SpawnRefusedError
+	reason := SpawnReasonError
+	isRefusal := errors.As(spawnErr, &refused)
+	if isRefusal {
+		reason = SpawnReasonRefused
 	}
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
@@ -256,17 +270,35 @@ func (s *Service) recordSpawnFailureImmediate(ctx context.Context, claim *Claim,
 		return
 	}
 	sys := Actor{Kind: ActorSystem, Surface: "engine"}
+	payload := map[string]any{
+		"task_id": claim.TaskID, "short_id": shortID, "assignee": "",
+		"claim_token": claim.ClaimToken, "attempts": attempts,
+		"reason": reason, "detail": spawnErr.Error(),
+		"surface": "spawn_sync",
+	}
+	if isRefusal {
+		payload["refusal_code"] = refused.Code
+		payload["refusal_detail"] = refused.Detail
+	}
 	evt, err := recordEventTx(ctx, tx, claim.ProjectID, spawnFailedEventID("engine:", claim.TaskID, claim.ClaimToken),
-		ActionSpawnFailed, "task", claim.TaskID, sys, map[string]any{
-			"task_id": claim.TaskID, "short_id": shortID, "assignee": "",
-			"claim_token": claim.ClaimToken, "attempts": attempts,
-			"reason": SpawnReasonError, "detail": spawnErr.Error(),
-			"surface": "spawn_sync",
-		})
+		ActionSpawnFailed, "task", claim.TaskID, sys, payload)
 	if err != nil {
 		slog.WarnContext(ctx, "board: failed-spawn event write failed (no audit row for this boot death)",
 			"taskId", claim.TaskID, "error", err.Error())
 		return
+	}
+	if isRefusal {
+		// The story row itself carries the typed refusal (the operator
+		// surface — the event is the audit row, the wait_reason is the
+		// board read). Same transaction: the event and the dress land
+		// together or not at all.
+		if _, err := tx.Exec(ctx, `
+			UPDATE tasks SET wait_reason=$2, updated_at=now()
+			WHERE id=$1 AND claim_token=$3`,
+			claim.TaskID, composeSpawnRefusalWaitReason(refused), claim.ClaimToken); err != nil {
+			slog.WarnContext(ctx, "board: failed to dress the spawn-refusal wait_reason (the event still records it)",
+				"taskId", claim.TaskID, "error", err.Error())
+		}
 	}
 	if err := s.commitPublishing(ctx, tx, evt); err != nil {
 		slog.WarnContext(ctx, "board: failed-spawn event commit failed (no audit row for this boot death)",

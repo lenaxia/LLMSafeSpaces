@@ -607,6 +607,10 @@ func (cfg relayInjectorConfig) attempt(ctx context.Context, lg *zap.Logger, heal
 		relayFreeModelsState.Store(2)
 		return rearmAttemptResult{outcome: relayOutcomeConfigWriteFailed, retryable: true}
 	}
+	// The relay provider just joined the harness's served catalog — the
+	// model pre-flight's image-catalog probe must not serve a stale
+	// cache to the very next spawn.
+	invalidateModelCatalogCache()
 	// restartRequired is always true for the opencode adapter
 	// (no hot reload). The branch documents the seam contract —
 	// a future agent that hot-reloads returns false and the

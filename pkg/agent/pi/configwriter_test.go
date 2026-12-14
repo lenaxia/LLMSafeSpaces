@@ -5,6 +5,7 @@ package pi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -137,6 +138,8 @@ func TestApply_HotVsRestartMatrix(t *testing.T) {
 		assert.True(t, restart)
 
 		w2, _ := newTestWriter(t)
+		_, err = w2.Apply(agent.AgentConfigInput{Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()}})
+		require.NoError(t, err)
 		model := agent.ModelSelection("acme/acme-large")
 		restart, err = w2.Apply(agent.AgentConfigInput{Model: &model})
 		require.NoError(t, err)
@@ -495,15 +498,19 @@ func TestApply_SurvivesUnwritableAgentDirParent(t *testing.T) {
 
 // TestConfigWriter_MarkerDefaultsInsideAgentDir pins the default marker
 // coordinate: <agent-dir>/model-resolution-warning.json — beside-path
-// overrides exist for callers that colocate it elsewhere.
+// overrides exist for callers that colocate it elsewhere. The marker
+// rides the INHERITED-source carve-out shape (a claimed unresolvable
+// selection fails the render outright — tsk-cloven-loggia-thirsts), so
+// the pin seeds settings.json with a stale default the render drops.
 func TestConfigWriter_MarkerDefaultsInsideAgentDir(t *testing.T) {
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "pi-agent")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"defaultProvider":"ghost-provider","defaultModel":"ghost-model"}`), 0o640))
 
 	w := NewConfigWriter(dir)
-	model := agent.ModelSelection("ghost-provider/ghost-model")
-	_, err := w.Apply(agent.AgentConfigInput{Model: &model})
+	_, err := w.Apply(agent.AgentConfigInput{})
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(dir, modelResolutionWarningFile),
 		"the unresolvable-model marker defaults INSIDE the agent dir")
@@ -514,29 +521,19 @@ func TestApply_ModelResolutionWarningParity(t *testing.T) {
 	w, dir := newTestWriter(t)
 	markerPath := filepath.Join(dir, modelResolutionWarningFile)
 
-	t.Run("unresolvable qualified model omitted with marker", func(t *testing.T) {
+	t.Run("unresolvable claimed model fails loud — the omission path is gone", func(t *testing.T) {
 		model := agent.ModelSelection("ghost-provider/ghost-model")
-		restart, err := w.Apply(agent.AgentConfigInput{Model: &model})
-		require.NoError(t, err)
-		assert.True(t, restart)
+		_, err := w.Apply(agent.AgentConfigInput{Model: &model})
+		require.Error(t, err,
+			"tsk-cloven-loggia-thirsts: an unresolvable claim fails the render — apply must NOT succeed with the selection omitted")
+		var typed *agent.UnresolvedModelError
+		require.True(t, errors.As(err, &typed), "typed render error, got %T: %v", err, err)
+		assert.Equal(t, "ghost-provider/ghost-model", typed.Model)
 
-		// An unresolvable id must not poison pi's startup model; with no
-		// other settings the writer's strongest form of omission is an
-		// absent file, so accept either.
-		if data, readErr := os.ReadFile(filepath.Join(dir, "settings.json")); readErr == nil {
-			var settings map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(data, &settings))
-			assert.NotContains(t, settings, "defaultProvider")
-			assert.NotContains(t, settings, "defaultModel")
-		}
-
-		marker, err := os.ReadFile(markerPath)
-		require.NoError(t, err)
-		var payload struct {
-			DefaultModel string `json:"defaultModel"`
-		}
-		require.NoError(t, json.Unmarshal(marker, &payload))
-		assert.Equal(t, "ghost-provider/ghost-model", payload.DefaultModel)
+		// The failed render wrote nothing: with no other sources
+		// settings.json is absent — never a default-less file minted by
+		// a silently-degraded apply.
+		assert.NoFileExists(t, filepath.Join(dir, "settings.json"))
 	})
 
 	t.Run("flat relay model qualifies and clears the stale marker", func(t *testing.T) {
@@ -560,13 +557,11 @@ func TestApply_ModelResolutionWarningParity(t *testing.T) {
 			Providers: &agent.AgentProvidersChange{Providers: agentShapedProviders()},
 			Model:     &model,
 		})
-		require.NoError(t, err)
-		if data, readErr := os.ReadFile(filepath.Join(dir, "settings.json")); readErr == nil {
-			var settings map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(data, &settings))
-			assert.NotContains(t, settings, "defaultProvider", "provider existence alone must not pass a stale qualified default")
-		}
-		assert.FileExists(t, markerPath)
+		require.Error(t, err, "provider existence alone must not pass a stale qualified default — the unclaimed claim fails loud (tsk-cloven-loggia-thirsts)")
+		var typed *agent.UnresolvedModelError
+		require.True(t, errors.As(err, &typed))
+		assert.Equal(t, "acme/not-in-list", typed.Model)
+		assert.Contains(t, err.Error(), "acme/acme-large", "the error names the provider's allowlist")
 	})
 
 	t.Run("first-party provider existence stands", func(t *testing.T) {

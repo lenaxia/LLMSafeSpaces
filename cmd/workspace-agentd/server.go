@@ -719,7 +719,7 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 	// the API server's workflow engine to dispatch individual nodes.
 	// #1878: the script forwarder routes script nodes into the
 	// workspace container in sidecar mode (nil single-container).
-	userMux.HandleFunc("/v1/workflow/node/execute", workflowExecuteHandlerForward(deps.scriptExecForwarder, deps.password, deps.controlPlanePassword))
+	userMux.HandleFunc("/v1/workflow/node/execute", workflowExecuteHandlerForward(deps.scriptExecForwarder, modelPreflightGate(deps), deps.password, deps.controlPlanePassword))
 	userMux.HandleFunc("/v1/workflow/node/cancel", workflowCancelHandler(deps.password, deps.controlPlanePassword))
 	userMux.HandleFunc("/v1/workflow/session/delete", workflowDeleteSessionHandler(deps.password, deps.controlPlanePassword))
 	userMux.HandleFunc("/v1/mcp", mcpHandler(deps.password))

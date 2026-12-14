@@ -1270,6 +1270,11 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 			log.Error("secrets apply: agent-config writer Apply failed", zap.Error(err))
 			return applySecretsOutcome{}, &applyHTTPError{http.StatusInternalServerError, "agent-config apply: " + err.Error()}
 		}
+		// The config just changed — the model pre-flight's image-catalog
+		// probe must not serve a stale cache to the very next spawn (the
+		// connected-credential set is exactly what the refinement gates
+		// on). The 60s TTL is the drift bound for everything else.
+		invalidateModelCatalogCache()
 	}
 
 	// Anchor a revisioned apply at the END of the locked pipeline —

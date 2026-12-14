@@ -1,0 +1,274 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+// model_preflight.go — the spawn-side half of the no-silent-fallback
+// contract (tsk-cloven-loggia-thirsts, the 2026-12-13 incident, plus
+// its design-review refinement): the config writer now refuses to
+// render an unresolvable model claim, so an unresolvable selection can
+// no longer land silently — but a pod whose model leg already failed
+// (the boot chain's model apply errored, or the on-disk selection was
+// orphaned by a provider rotation) would still mint worker sessions
+// that run model-blind on the harness default. The gate answers one
+// question BEFORE the session create — "will the model the config
+// carries actually be served by THIS harness?" — and its refusals are
+// the typed error codes the board spawner branches on
+// (agentd.IsModelRefusalCode), surfacing the story wait_reason instead
+// of burning a lease episode on a born-doomed session.
+//
+// Three legs, in order:
+//
+//   - (a) the writer's model-source report: a source set against the
+//     rendered provider set but not resolving it — the
+//     drift/transitional shape (model_unresolved).
+//   - (b) the model-resolution warning marker: a configured selection
+//     failed to land at the last materialize (the boot chain recorded
+//     it where healthz reads it) (model_unresolved).
+//   - (c) THE IMAGE CATALOG (the refinement): when the model leg
+//     ROUTES, the resolved id must be served by the HARNESS IMAGE's
+//     live catalog — the seam's AvailableModels (opencode GET /provider
+//     / 2.x /api/model; pi get_available_models), the image's embedded
+//     catalog plus the rendered providers it actually loaded,
+//     connected-credential filtered. The last successful render is NOT
+//     the truth about what the image serves: an image bump that dropped
+//     a model, a credential that stopped resolving, or a config the
+//     harness failed to load all false-green a render-only check. A
+//     render-vs-image disagreement is itself surfaced: the refusal
+//     names which side serves what (the render resolved it, the image
+//     does not list it — and whether the provider survives at all).
+//
+// The probe failure posture is the A8 agent_list_failed twin
+// (model_catalog_failed): an unvalidatable dispatch is not a
+// validatable-in-practice one — fail the node loudly, never pass
+// through unvalidated. The enrichment probes on the (a)/(b) refusals
+// are best-effort: the refusal stands on the config evidence; the
+// image side of the disagreement is added when readable.
+//
+// Cost: two in-memory probes + one small tmpfs read, plus the image
+// catalog probe only when a model id is actually in play — TTL-cached
+// (60s, the model-handler cache cadence) and invalidated on the writer
+// Apply sites (credential resync, relay injection), so a resync that
+// drops a provider is visible to the very next spawn. Config-time,
+// against the incident's hours of attempt-burn. The inputs are the
+// same surfaces statusz and healthz already read — one derivation, no
+// new state.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+)
+
+// modelCatalogCacheTTL bounds the image-catalog probe cadence: the
+// catalog is spawn-frozen on pi (children read models.json at boot) and
+// opencode's catalog changes only on credential/resync events, which
+// invalidate explicitly — the TTL is the drift bound for anything else
+// (the model-handler cache's cadence, pinned there as one minute).
+const modelCatalogCacheTTL = time.Minute
+
+// modelCatalogCache holds the last successful image-catalog probe —
+// the agentRegistryCache pattern (password-keyed; a pod recreation is
+// a new agentd process, so an image bump starts cold) plus a TTL and
+// an explicit invalidation the writer Apply sites call.
+var modelCatalogCache struct {
+	sync.Mutex
+	password string
+	at       time.Time
+	// qualified holds "providerID/modelID" pairs; providerless holds
+	// bare model ids whose entry named no provider (the fallback
+	// membership match — never a false refusal on a shape variant).
+	qualified    map[string]bool
+	providerless map[string]bool
+	providers    map[string]bool
+}
+
+func invalidateModelCatalogCache() {
+	modelCatalogCache.Lock()
+	modelCatalogCache.password = ""
+	modelCatalogCache.qualified = nil
+	modelCatalogCache.providerless = nil
+	modelCatalogCache.providers = nil
+	modelCatalogCache.Unlock()
+}
+
+// harnessModelCatalog probes the harness image's live model catalog
+// through the ONE seam selection point (the same client the A8
+// registry probe uses) and renders the membership sets the gate
+// checks. A failed probe returns non-empty (code, detail) — the
+// caller's model_catalog_failed posture.
+func harnessModelCatalog(ctx context.Context, password string) (qualified, providerless, providers map[string]bool, failCode, failDetail string) {
+	modelCatalogCache.Lock()
+	cached := modelCatalogCache.qualified != nil && modelCatalogCache.password == password &&
+		time.Since(modelCatalogCache.at) < modelCatalogCacheTTL
+	if cached {
+		q, pl, pr := modelCatalogCache.qualified, modelCatalogCache.providerless, modelCatalogCache.providers
+		modelCatalogCache.Unlock()
+		return q, pl, pr, "", ""
+	}
+	modelCatalogCache.Unlock()
+
+	models, err := seamClientWithPassword(password).AvailableModels(ctx)
+	if err != nil {
+		return nil, nil, nil, "model_catalog_failed",
+			fmt.Sprintf("the harness image's model catalog could not be probed: %v", err)
+	}
+	q := make(map[string]bool, len(models))
+	pl := make(map[string]bool)
+	pr := make(map[string]bool, len(models))
+	for _, m := range models {
+		if m.ID == "" {
+			continue
+		}
+		if m.Provider != "" {
+			q[m.Provider+"/"+m.ID] = true
+			pr[m.Provider] = true
+		} else {
+			pl[m.ID] = true
+		}
+	}
+	modelCatalogCache.Lock()
+	modelCatalogCache.password = password
+	modelCatalogCache.at = time.Now()
+	modelCatalogCache.qualified = q
+	modelCatalogCache.providerless = pl
+	modelCatalogCache.providers = pr
+	modelCatalogCache.Unlock()
+	return q, pl, pr, "", ""
+}
+
+// modelPreflightGate builds the spawn-side model pre-flight off the
+// seams the process already holds: the runtime writer's
+// ModelSourceReporter, the harness's model-resolution warning marker,
+// and the workspace password for the image-catalog probe. "" code =
+// pass; non-empty code = the typed refusal (agentd.IsModelRefusalCode
+// — or model_catalog_failed, the plain-failure posture).
+func modelPreflightGate(deps serverDeps) func(ctx context.Context) (string, string) {
+	return func(ctx context.Context) (string, string) {
+		var (
+			routedID   string // "providerID/modelID" — the leg-(c) subject
+			failedID   string // a configured selection that did not land/resolve
+			baseCode   string
+			baseDetail string
+		)
+		// (a) The writer's model leg.
+		if deps.agentConfigWriter != nil {
+			if reporter, ok := deps.agentConfigWriter.(agent.ModelSourceReporter); ok {
+				s := reporter.ModelSourceRouted()
+				switch {
+				case s.Routed && s.Provider != "":
+					routedID = s.Provider + "/" + s.Model
+				case !s.Routed && s.UnresolvedModel != "":
+					failedID = s.UnresolvedModel
+					baseCode, baseDetail = agentd.ErrorCodeModelUnresolved, s.Reason
+				}
+			}
+		}
+		// (b) The model-resolution marker: a configured selection failed
+		// to land at the last materialize. Absent/empty/unparseable = no
+		// signal. The marker leg wins over a bare no-source pass (the
+		// writer legs above stay as reported).
+		if warnPath := harnessModelWarnPath(); warnPath != "" {
+			if data, err := os.ReadFile(warnPath); err == nil && len(data) > 0 {
+				var payload struct {
+					DefaultModel string `json:"defaultModel"`
+				}
+				if json.Unmarshal(data, &payload) == nil && payload.DefaultModel != "" {
+					if failedID == "" {
+						failedID = payload.DefaultModel
+						baseCode = agentd.ErrorCodeModelUnresolved
+						baseDetail = fmt.Sprintf("model-resolution warning present: configured default model %q did not resolve at the last materialize — the harness would fall back to its own default; fix the workspace model selection before spawning workers", payload.DefaultModel)
+					}
+				}
+			}
+		}
+
+		if routedID == "" && failedID == "" {
+			return "", "" // no configured selection in play — the sibling story's territory
+		}
+
+		// The image-catalog probe: REQUIRED when a routed id must be
+		// validated (leg c); best-effort enrichment on a config refusal.
+		qualified, providerless, providers, failCode, failDetail := harnessModelCatalog(ctx, deps.password)
+		served := func(id string) bool {
+			if qualified[id] {
+				return true
+			}
+			if _, modelOnly, ok := splitQualified(id); ok && providerless[modelOnly] {
+				return true
+			}
+			return false
+		}
+
+		if baseCode != "" {
+			// Legs (a)/(b) refuse on config evidence; the image side of
+			// the disagreement is surfaced when readable (the
+			// refinement: the disagreement itself is named, never
+			// silently resolved one way or the other).
+			if failCode != "" {
+				return baseCode, baseDetail + " (the harness image's catalog could not be probed to name the disagreement: " + failDetail + ")"
+			}
+			if served(failedID) {
+				return baseCode, baseDetail + " — DISAGREEMENT: the harness image's catalog DOES serve this id, so the rendered config is stale (re-materialize/resync heals; the spawn is refused until the config routes it)"
+			}
+			return baseCode, baseDetail + " (the harness image's catalog does not serve this id either — an image bump may have dropped it)"
+		}
+
+		// (c) The image-catalog validation of the ROUTED id: the render
+		// resolving it is not the truth about what the image serves.
+		if failCode != "" {
+			return failCode, failDetail
+		}
+		if served(routedID) {
+			return "", "" // the render and the image agree — the spawn may proceed
+		}
+		provider, _, _ := splitQualified(routedID)
+		disagreement := fmt.Sprintf("model %q resolves against the rendered provider config but is NOT served by the harness image's live catalog", routedID)
+		if providers[provider] {
+			disagreement += fmt.Sprintf(" (provider %q is served but does not list the model — the image's embedded catalog or a dropped credential removed it; the last render is stale)", provider)
+		} else {
+			disagreement += fmt.Sprintf(" (provider %q is not in the image catalog either — an image bump likely dropped it; the last render is stale; %d provider(s) served)", provider, len(providers))
+		}
+		return agentd.ErrorCodeModelNotInImageCatalog, disagreement
+	}
+}
+
+// splitQualified splits "providerID/modelID" on the FIRST "/" (the
+// opencode routing convention; the empty-tail guard mirrors the
+// resolvers).
+func splitQualified(id string) (provider, model string, ok bool) {
+	for i := 0; i < len(id); i++ {
+		if id[i] == '/' {
+			if i == 0 || i == len(id)-1 {
+				return "", "", false
+			}
+			return id[:i], id[i+1:], true
+		}
+	}
+	return "", "", false
+}
+
+// harnessModelWarnPath is the model-resolution marker's path for THIS
+// pod's resolved harness — the same harness-keyed derivation healthz
+// serves (extracted so the gate and the health endpoint cannot
+// diverge). Unknown harness = "" (no marker consulted — the fail-closed
+// healthz posture, mirrored).
+func harnessModelWarnPath() string {
+	t, err := agentdHarnessType(os.Getenv)
+	if err != nil {
+		return ""
+	}
+	switch t {
+	case agent.AgentTypePi:
+		return piModelWarnPathFromEnv()
+	case agent.AgentTypeOpenCode:
+		return modelWarnPathFromEnv()
+	}
+	return ""
+}

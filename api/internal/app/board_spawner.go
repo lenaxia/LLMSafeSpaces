@@ -257,6 +257,31 @@ func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins
 		if err != nil {
 			return "", fmt.Errorf("board: spawn dispatch: %w", err)
 		}
+		// Model pre-flight refusal (tsk-cloven-loggia-thirsts + its
+		// design-review refinement): agentd's model gate refused the
+		// dispatch BEFORE the session create — either the pod's model leg
+		// does not route (a configured model selection failed to resolve
+		// against the harness catalog the config writer rendered, or
+		// failed to land at the last materialize, per the
+		// model-resolution marker) or the harness IMAGE's live catalog
+		// does not serve the resolved id (an image bump that dropped it —
+		// the last render is stale; validating against the render alone
+		// would false-green). Refuse the spawn with the typed error: the
+		// board dresses the story's wait_reason and classifies the
+		// failed-fire episode spawn_refused, instead of minting a
+		// born-doomed session that runs model-blind on the harness default
+		// and burns lease episodes to the failure terminus. NO degrade
+		// arm — a model problem is not persona-shaped; re-dispatching
+		// into the same refusal would churn identically. The refusal
+		// rides the envelope's detail verbatim (the unresolvable id, the
+		// render-vs-image disagreement, the available set) so the story
+		// names what to fix.
+		if resp.SessionID == "" && agentd.IsModelRefusalCode(resp.ErrorCode) {
+			return "", &board.SpawnRefusedError{
+				Code:   resp.ErrorCode,
+				Detail: resp.Detail,
+			}
+		}
 		// A8 degrade (owner ruling posture: never a silently role-less
 		// worker): the pod's opencode registry lacks the referenced
 		// role's agent (stale bootstrap — the role vocabulary is

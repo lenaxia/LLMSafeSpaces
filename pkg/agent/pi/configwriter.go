@@ -72,14 +72,31 @@
 // ModelResolutionWarning parity (agentd.ModelResolutionWarningPath,
 // pkg/agentd/types.go:75-86): pi's models.md Troubleshooting — custom
 // models "remain unavailable ... until Pi can resolve credentials" — is
-// the same failure class the 2026-08-16 incident fixed for opencode. The
-// writer verifies the Model source against the provider set it renders
-// (custom endpoints + first-party keys + relay; allowlisted providers
-// must CLAIM the model): an unresolvable id is omitted from settings.json
-// and recorded in a model-resolution-warning.json marker INSIDE the agent
-// directory (same base name as the agentd constant), instead of
-// poisoning pi's startup model. The marker self-clears when a later
-// render resolves the selection (e.g. the relay injector succeeded).
+// the same failure class the 2026-08-16 incident fixed for opencode.
+// The writer verifies the Model source against the provider set it
+// renders (custom endpoints + first-party keys + relay; allowlisted
+// providers must CLAIM the model) — tsk-cloven-loggia-thirsts, the
+// 2026-12-13 incident: a model source CLAIMED by this writer lifetime
+// (Apply with a non-nil Model) that does not resolve is a RENDER
+// ERROR (agent.UnresolvedModelError, naming the id and the available
+// catalog) — apply fails, files untouched, writer state rolled back.
+// The omit-and-continue path this comment used to describe ("an
+// unresolvable id is omitted from settings.json") is GONE: omitted
+// config degrades silently to the harness default, and spawned
+// workers run model-blind on it (the incident). A model source the
+// writer INHERITED from disk (loadExisting — a prior lifetime's
+// verified selection) keeps the omit-and-record path: batch
+// atomicity demands it (failing every render because a rotated
+// provider batch orphaned the inherited selection would wedge the
+// boot before the model leg could re-claim), and the degradation is
+// still loud — the default keys leave settings.json, the
+// model-resolution-warning.json marker INSIDE the agent directory
+// records the failed selection (healthz relays it into the
+// AgentHealthy condition), and ModelSourceRouted reports the
+// unresolvable id (statusz models leg + the board spawner's spawn
+// pre-flight gate, which refuses to mint a worker session on it).
+// The marker self-clears when a later render resolves the selection
+// (e.g. the relay injector succeeded).
 
 package pi
 
@@ -249,8 +266,20 @@ type ConfigWriter struct {
 	dir string // pi agent dir (PI_CODING_AGENT_DIR target)
 
 	// sources
-	providers   []providerEntry   // sorted by ID; nil = none
-	model       string            // "providerID/modelID"; "" = none
+	providers     []providerEntry // sorted by ID; nil = none
+	model         string          // "providerID/modelID"; "" = none
+	modelFromDisk bool            // the model source was inherited from
+	// settings.json (loadExisting), never
+	// claimed by this lifetime's Apply — the
+	// render treats it as the batch-atomicity
+	// carve-out (omit + marker, never a render
+	// error); an Apply(Model) claim clears it
+	modelCleared bool // this lifetime's Apply carried an
+	// explicit EMPTY Model selection (a clear) — the one no-source
+	// state that is evidence the failed selection no longer applies
+	// (the model-resolution marker's removal precondition; absence of
+	// a source alone is NOT evidence of heal — the review round 0
+	// pi-bootstamp finding).
 	relay       *agent.RelayState // nil = no relay; URL "" = block present but unparseable (HasRelay sentinel)
 	mcpServers  []agent.MCPServerEntry
 	adminPrompt string
@@ -337,6 +366,17 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 
 	if in.Model != nil {
 		w.model = string(*in.Model)
+		// A non-nil Model is a CLAIM by this writer lifetime (the
+		// no-silent-fallback contract: claims verify against the render,
+		// inherited sources do not — see the package comment).
+		w.modelFromDisk = false
+		// An empty selection is an explicit CLEAR — the one no-source
+		// state that is evidence the failed selection no longer applies
+		// (the model-resolution marker may be removed). Any other
+		// no-source state (a fresh writer lifetime, a failed-and-
+		// rolled-back claim) is NOT evidence of heal: the marker survives
+		// it (writeModelResolutionMarker).
+		w.modelCleared = w.model == ""
 		restart = true
 	}
 
@@ -387,30 +427,36 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 
 // writerSnapshot captures the mutable writer state for Apply rollback.
 type writerSnapshot struct {
-	providers   []providerEntry
-	model       string
-	relay       *agent.RelayState
-	mcpServers  []agent.MCPServerEntry
-	mcpRaw      map[string]json.RawMessage
-	mcpOK       bool
-	adminPrompt string
+	providers     []providerEntry
+	model         string
+	modelFromDisk bool
+	modelCleared  bool
+	relay         *agent.RelayState
+	mcpServers    []agent.MCPServerEntry
+	mcpRaw        map[string]json.RawMessage
+	mcpOK         bool
+	adminPrompt   string
 }
 
 func (w *ConfigWriter) snapshotLocked() writerSnapshot {
 	return writerSnapshot{
-		providers:   w.providers,
-		model:       w.model,
-		relay:       w.relay,
-		mcpServers:  w.mcpServers,
-		mcpRaw:      w.mcpRaw,
-		mcpOK:       w.mcpOK,
-		adminPrompt: w.adminPrompt,
+		providers:     w.providers,
+		model:         w.model,
+		modelFromDisk: w.modelFromDisk,
+		modelCleared:  w.modelCleared,
+		relay:         w.relay,
+		mcpServers:    w.mcpServers,
+		mcpRaw:        w.mcpRaw,
+		mcpOK:         w.mcpOK,
+		adminPrompt:   w.adminPrompt,
 	}
 }
 
 func (w *ConfigWriter) restoreLocked(s writerSnapshot) {
 	w.providers = s.providers
 	w.model = s.model
+	w.modelFromDisk = s.modelFromDisk
+	w.modelCleared = s.modelCleared
 	w.relay = s.relay
 	w.mcpServers = s.mcpServers
 	w.mcpRaw = s.mcpRaw
@@ -674,6 +720,10 @@ func (w *ConfigWriter) loadExistingSettings() {
 		}
 		if provider != "" && model != "" {
 			w.model = provider + "/" + model
+			// Inherited, never claimed: this lifetime renders it under the
+			// batch-atomicity carve-out (omit + marker on a rotated set) —
+			// only an Apply(Model) claim verifies hard.
+			w.modelFromDisk = true
 		}
 	}
 	delete(settings, "defaultProvider")
@@ -767,6 +817,9 @@ const (
 // as torn.
 func (w *ConfigWriter) renderLocked() error {
 	providerSet := w.renderedProvidersLocked()
+	if err := w.verifyClaimedModelLocked(providerSet); err != nil {
+		return err
+	}
 
 	modelJSONBytes, modelAct := w.buildModelsJSON(providerSet)
 	authJSONBytes, authAct := w.buildAuthJSON(providerSet)
@@ -818,6 +871,52 @@ func (w *ConfigWriter) renderLocked() error {
 		return err
 	}
 	return w.writeRenderManifest(receipts)
+}
+
+// verifyClaimedModelLocked is the no-silent-fallback contract
+// (tsk-cloven-loggia-thirsts): a model source CLAIMED by this writer
+// lifetime (Apply with a non-nil Model — never inherited from disk)
+// that does not resolve against the rendered provider set FAILS the
+// render with agent.UnresolvedModelError naming the id and the
+// available catalog. An inherited (disk-seeded) source is the
+// batch-atomicity carve-out: it renders on (the provider batch must
+// land; a hard error here wedges the boot before the model leg can
+// re-claim) and degrades LOUDLY elsewhere — buildSettingsJSON omits
+// the default keys, the model-resolution marker records the failed
+// selection, ModelSourceRouted reports the id. Claims never degrade:
+// they fail, and the Apply rolls back untouched.
+func (w *ConfigWriter) verifyClaimedModelLocked(providerSet []providerEntry) error {
+	if w.model == "" || w.modelFromDisk {
+		return nil // no claim to verify (empty or inherited)
+	}
+	if _, _, ok := w.resolveModelLocked(providerSet); ok {
+		return nil
+	}
+	return &agent.UnresolvedModelError{
+		Model:     w.model,
+		Available: availableCatalog(providerSet),
+	}
+}
+
+// availableCatalog renders the provider/model set the render carries —
+// the "available" half of the unresolved-model error, so the operator
+// sees what IS servable next to the id that is not. Deterministic
+// (sorted providers, sorted models); a first-party provider without a
+// declared list renders as "<id>/<catalog-sourced>" (pi's own catalog
+// supplies the models — config-side verification cannot enumerate
+// them).
+func availableCatalog(providerSet []providerEntry) []string {
+	out := make([]string, 0, len(providerSet))
+	for _, p := range providerSet {
+		if len(p.Models) == 0 {
+			out = append(out, p.ID+"/<catalog-sourced>")
+			continue
+		}
+		for _, m := range p.Models {
+			out = append(out, p.ID+"/"+m.ID)
+		}
+	}
+	return out
 }
 
 // receiptFor derives one file's manifest receipt from its render plan.
@@ -923,7 +1022,8 @@ func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
 	provider, modelID, ok := w.resolveModelLocked(w.renderedProvidersLocked())
 	if !ok {
 		return agent.ModelSourceState{
-			Reason: fmt.Sprintf("model source %q does not resolve against the rendered provider set", w.model),
+			Reason:          fmt.Sprintf("model source %q does not resolve against the rendered provider set", w.model),
+			UnresolvedModel: w.model,
 		}
 	}
 	return agent.ModelSourceState{
@@ -1126,11 +1226,17 @@ func renderMCPServerEntry(srv agent.MCPServerEntry) mcpEntryJSON {
 
 // buildSettingsJSON renders settings.json: the captured settings (minus
 // writer-owned keys) plus the resolved defaultProvider/defaultModel.
-// Model resolution parity: an unresolvable selection is OMITTED (a bare
-// or stale id poisons pi's startup model exactly as it poisoned
-// opencode's — incident 2026-08-16) and lands in the warning marker
+// Model resolution parity: a CLAIMED unresolvable selection never
+// reaches this builder (renderLocked's verifyClaimedModelLocked fails
+// the render first — tsk-cloven-loggia-thirsts). What CAN arrive
+// unresolved is an INHERITED (disk-seeded) source under the
+// batch-atomicity carve-out: the default keys are omitted (a bare or
+// stale id poisons pi's startup model exactly as it poisoned
+// opencode's — incident 2026-08-16) and land in the warning marker
 // instead; pi then applies its own default and the selection self-heals
-// on a render where the provider exists again.
+// on a render where the provider exists again. The degradation is
+// surfaced by the marker (healthz), ModelSourceRouted (statusz) and the
+// spawn pre-flight gate — never silently.
 func (w *ConfigWriter) buildSettingsJSON() ([]byte, fileAction, error) {
 	if !w.settingsOK {
 		return nil, fileLeave, nil // pi-owned unparseable file: leave alone
@@ -1234,7 +1340,24 @@ func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) e
 		return nil
 	}
 	if w.model == "" {
-		return removeIfExists(path)
+		// No model source: the marker is removed ONLY on an explicit
+		// clear claim this lifetime — the one no-source state that is
+		// evidence the failed selection no longer applies. Any other
+		// no-source state is NOT evidence of heal: absence of a source is
+		// not evidence the failed selection healed — the marker IS the
+		// record of the failed selection. Erasing it here would make the
+		// fresh-pod failed-claim shape read healthy at healthz and pass
+		// the spawn pre-flight's marker leg: the materialize chain's
+		// applyModel error path writes the marker for a refused workspace
+		// default, and the boot stamp's NEW writer lifetime (empty Apply,
+		// no model source anywhere) must not un-write it (review round 0,
+		// pi-bootstamp-clears-failedclaim-marker). The materialize chain
+		// owns the deliberate removals (applyModel success, and
+		// applyFallbackModel when nothing is substituted).
+		if w.modelCleared {
+			return removeIfExists(path)
+		}
+		return nil
 	}
 	if _, _, ok := w.resolveModelLocked(providerSet); ok {
 		return removeIfExists(path)

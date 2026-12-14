@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -446,6 +447,13 @@ func (w *ConfigWriter) SetProviders(entries []agent.ProviderEntry) error {
 // SetModel updates the model source. Called by applyWorkspaceConfig
 // at boot (via the materialize subcommand) to set the default model
 // from workspace-config.json.
+//
+// No-silent-fallback contract (tsk-cloven-loggia-thirsts): a model
+// source set here (or via Apply's Model field, or inherited from disk)
+// must RESOLVE against the provider map the render emits — a
+// set-but-unresolvable source is a RENDER ERROR
+// (agent.UnresolvedModelError, naming the id and the available
+// catalog) at every rebuild, never a verbatim poison re-render.
 func (w *ConfigWriter) SetModel(model string) {
 	w.mu.Lock()
 	w.model = model
@@ -509,11 +517,13 @@ var _ agent.ModelSourceReporter = (*ConfigWriter)(nil)
 // models:routed leg): whether the platform's model source ROUTED into
 // the harness's model read — the fully-qualified "providerID/modelID"
 // the render emits as agent-config.json's model key (opencode reads
-// its default model there). The failure it names is the boot chain's
-// model leg never landing (SetModel never called, loadExisting found
-// nothing) — the same model:unknown incident class the pi leg
-// certifies from its own render. Read-only, mutex-guarded (SetModel
-// writes the source under the same lock); never an I/O probe.
+// its default model there), RESOLVED against the rendered provider set
+// the way the render itself verifies it (tsk-cloven-loggia-thirsts:
+// the leg is honest over poisoned disk state — a source no rendered
+// provider serves reports unrouted with the id named, the surface the
+// board spawner's spawn pre-flight gate reads). Read-only,
+// mutex-guarded (SetModel writes the source under the same lock);
+// never an I/O probe.
 func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -522,16 +532,35 @@ func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
 			Reason: "no model source (the boot chain's model leg never landed — agent-config.json carries no model key)",
 		}
 	}
-	if idx := strings.Index(w.model, "/"); idx > 0 && idx < len(w.model)-1 {
+	providers := w.renderedProviderMapLocked()
+	provider, modelID, ok := w.resolveModelLocked(providers)
+	if !ok {
 		return agent.ModelSourceState{
-			Routed:   true,
-			Provider: w.model[:idx],
-			Model:    w.model[idx+1:],
+			Reason:          fmt.Sprintf("model source %q does not resolve against the rendered provider set", w.model),
+			UnresolvedModel: w.model,
 		}
 	}
-	// Flat form (no "/"): still a routed source — provider attribution
-	// is opencode's own resolution at read time.
-	return agent.ModelSourceState{Routed: true, Model: w.model}
+	return agent.ModelSourceState{
+		Routed:   true,
+		Provider: provider,
+		Model:    modelID,
+	}
+}
+
+// renderedProviderMapLocked is the provider map the render emits:
+// the provider source plus the relay entry (when set) — the same view
+// rebuildLocked verifies the model source against.
+func (w *ConfigWriter) renderedProviderMapLocked() map[string]json.RawMessage {
+	providers := make(map[string]json.RawMessage)
+	if len(w.providerRaw) > 0 {
+		_ = json.Unmarshal(w.providerRaw, &providers)
+	}
+	if w.relay != nil {
+		if entry, err := buildRelayProviderEntry(w.relay.url, w.relay.models); err == nil {
+			providers["opencode-relay"] = entry
+		}
+	}
+	return providers
 }
 
 // Rebuild merges all sources (providers, model, relay, MCP, admin prompt,
@@ -542,7 +571,14 @@ func (w *ConfigWriter) ModelSourceRouted() agent.ModelSourceState {
 //   - $schema is always set to "https://opencode.ai/config.json"
 //   - provider map = existing providers (from SetProviders or loadExisting)
 //   - opencode-relay (if relay is set). No existing provider is removed.
-//   - model = the model source (from SetModel or loadExisting)
+//   - model = the model source (from SetModel or loadExisting) —
+//     verified against the rendered provider map (relay entry
+//     included): a set-but-unresolvable source is a RENDER ERROR
+//     (agent.UnresolvedModelError naming the id and the available
+//     catalog — tsk-cloven-loggia-thirsts), never a verbatim poison
+//     re-render. The boot materialize arm owns the omit + marker
+//     surface for a workspace default that cannot resolve; the writer
+//     refuses to carry an unverifiable selection into the file.
 //   - disabled_providers = ["opencode"] (only if relay is set)
 //   - agent.build.prompt = admin prompt (deep-merged into existing build agent)
 //   - permission.external_directory = allowed-dirs glob allow-rules + the
@@ -604,6 +640,26 @@ func (w *ConfigWriter) rebuildLocked() error {
 	}
 
 	if w.model != "" {
+		// No-silent-fallback contract (tsk-cloven-loggia-thirsts): the
+		// model source must resolve against the provider map THIS render
+		// emits (relay entry included — the merge above precedes the
+		// check). A set-but-unresolvable source never re-renders
+		// verbatim: pre-fix it poisoned opencode's model resolution
+		// (ProviderModelNotFoundError on every prompt of every session —
+		// the born-broken pod); post-fix the render fails with the typed
+		// error naming the id and the available catalog, the Apply rolls
+		// back, and the on-disk config keeps its last-good bytes. The
+		// resync path surfaces the failure as its 500 (never a wedge —
+		// the boot materialize writes the config directly and owns the
+		// omit+marker surface for a workspace default that cannot
+		// resolve). Semantics are the boot resolver's verbatim
+		// (resolveModelWithProvider, cmd/workspace-agentd/secrets.go).
+		if _, _, ok := w.resolveModelLocked(providers); !ok {
+			return &agent.UnresolvedModelError{
+				Model:     w.model,
+				Available: availableCatalog(providers),
+			}
+		}
 		modelJSON, _ := json.Marshal(w.model)
 		cfg["model"] = modelJSON
 	}
@@ -862,6 +918,96 @@ func (w *ConfigWriter) rebuildLocked() error {
 	}
 
 	return atomicRenameWrite(w.path, output, 0o640)
+}
+
+// resolveModelLocked resolves the model source against the rendered
+// provider map — the writer-side twin of the boot resolver
+// (resolveModelWithProvider, cmd/workspace-agentd/secrets.go): a
+// qualified "providerID/modelID" requires the provider entry to exist
+// in THIS render and an allowlisted provider to CLAIM the model
+// (first-party providers render no allowlist — catalog-sourced — so
+// existence stands); a flat id is claimed by the first provider whose
+// models map lists it. Split on the FIRST "/" (opencode's routing
+// convention; the empty-tail guard rejects the 2026-08-16 incident's
+// own parse shape).
+func (w *ConfigWriter) resolveModelLocked(providers map[string]json.RawMessage) (provider, modelID string, ok bool) {
+	if w.model == "" || len(providers) == 0 {
+		return "", "", false
+	}
+	if idx := strings.Index(w.model, "/"); idx > 0 && idx < len(w.model)-1 {
+		wantProv, wantModel := w.model[:idx], w.model[idx+1:]
+		raw, exists := providers[wantProv]
+		if !exists {
+			return "", "", false
+		}
+		var entry struct {
+			Models map[string]json.RawMessage `json:"models"`
+		}
+		if json.Unmarshal(raw, &entry) != nil {
+			return "", "", false
+		}
+		if len(entry.Models) == 0 {
+			// No allowlist rendered: first-party (catalog-sourced) —
+			// config-side verification cannot enumerate the models;
+			// existence stands (the boot resolver's rule verbatim).
+			return wantProv, wantModel, true
+		}
+		if _, found := entry.Models[wantModel]; found {
+			return wantProv, wantModel, true
+		}
+		return "", "", false
+	}
+	// Flat: the first provider (sorted — deterministic) whose models map
+	// claims the id qualifies it.
+	ids := make([]string, 0, len(providers))
+	for id := range providers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		var entry struct {
+			Models map[string]json.RawMessage `json:"models"`
+		}
+		if json.Unmarshal(providers[id], &entry) != nil {
+			continue
+		}
+		if _, found := entry.Models[w.model]; found {
+			return id, w.model, true
+		}
+	}
+	return "", "", false
+}
+
+// availableCatalog renders the provider/model set the render carries —
+// the "available" half of the unresolved-model error, so the operator
+// sees what IS servable next to the id that is not. Deterministic
+// (sorted providers, sorted models); a provider without a rendered
+// allowlist shows as "<id>/<catalog-sourced>".
+func availableCatalog(providers map[string]json.RawMessage) []string {
+	ids := make([]string, 0, len(providers))
+	for id := range providers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		var entry struct {
+			Models map[string]json.RawMessage `json:"models"`
+		}
+		if json.Unmarshal(providers[id], &entry) != nil || len(entry.Models) == 0 {
+			out = append(out, id+"/<catalog-sourced>")
+			continue
+		}
+		mids := make([]string, 0, len(entry.Models))
+		for mid := range entry.Models {
+			mids = append(mids, mid)
+		}
+		sort.Strings(mids)
+		for _, mid := range mids {
+			out = append(out, id+"/"+mid)
+		}
+	}
+	return out
 }
 
 // atomicRenameWrite writes data to a temp file in the same directory as

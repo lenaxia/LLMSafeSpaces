@@ -121,7 +121,50 @@ const (
 	// persona'd spawn degrades to a persona-less re-dispatch instead
 	// of spawning a silently role-less worker.
 	ErrorCodeAgentNotFound = "agent_not_found"
+	// ErrorCodeModelUnresolved is the model pre-flight rejection
+	// (tsk-cloven-loggia-thirsts, the 2026-12-13 incident): the pod's
+	// model leg does not route — a configured model selection failed
+	// to resolve against the harness catalog the config writer
+	// rendered (or failed to land at the last materialize, per the
+	// model-resolution marker) — so the spawned session would fall
+	// back to the harness default and run model-blind on it. Rides the
+	// 200 workflow-execute error envelope so the board spawner can
+	// branch on it: the spawn is REFUSED with a typed story wait_reason
+	// (never a born-doomed session). No degrade arm — a model problem
+	// is not persona-shaped. Checked BEFORE the session create (a
+	// config-time refusal, ~an in-memory probe + one small file read).
+	ErrorCodeModelUnresolved = "model_unresolved"
+	// ErrorCodeModelNotInImageCatalog is the model pre-flight's
+	// image-catalog rejection (the design-review refinement of
+	// tsk-cloven-loggia-thirsts): the model source RESOLVES against the
+	// rendered provider config, but the HARNESS IMAGE's live catalog
+	// (the seam's AvailableModels — the image's embedded catalog plus
+	// the rendered providers it actually loaded, connected-credential
+	// filtered) does not serve the resolved id. The last successful
+	// render is STALE relative to the image — a harness image bump that
+	// dropped the model, a credential that no longer resolves, a
+	// config the harness failed to load — and validating against the
+	// render alone would false-green the spawn onto a model-blind
+	// session. Same refusal family as ErrorCodeModelUnresolved (see
+	// IsModelRefusalCode): the board dresses the story wait_reason with
+	// the code + the disagreement named (which side serves what).
+	ErrorCodeModelNotInImageCatalog = "model_not_in_image_catalog"
 )
+
+// IsModelRefusalCode reports whether code is the model pre-flight's
+// typed refusal family (tsk-cloven-loggia-thirsts + its design-review
+// refinement): the configured model does not resolve against the
+// rendered config (ErrorCodeModelUnresolved) or the harness image's
+// live catalog does not serve the resolved id
+// (ErrorCodeModelNotInImageCatalog). The board spawner maps the family
+// to the typed SpawnRefusedError — the story wait_reason carries the
+// code + the pod's disagreement detail verbatim. NOT in the family:
+// model_catalog_failed (an unvalidatable catalog probe — the
+// agent_list_failed posture: a plain spawn failure the lease heals,
+// never a config-defect dress).
+func IsModelRefusalCode(code string) bool {
+	return code == ErrorCodeModelUnresolved || code == ErrorCodeModelNotInImageCatalog
+}
 
 // OverlayMountPath is the agentd image-volume mount inside workspace
 // pods (controller internal mirror: agentdMountPath). Shared here so

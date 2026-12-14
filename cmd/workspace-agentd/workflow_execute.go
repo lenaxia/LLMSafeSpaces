@@ -125,15 +125,20 @@ var registry = newNodeExecRegistry()
 // design). extraAuth carries additional ACCEPTED credentials (the
 // agentdPassword in sidecar mode; D6.1 mixed-generation window).
 func workflowExecuteHandler(workspacePassword string, extraAuth ...string) http.HandlerFunc {
-	return workflowExecuteHandlerForward(nil, workspacePassword, extraAuth...)
+	return workflowExecuteHandlerForward(nil, nil, workspacePassword, extraAuth...)
 }
 
 // workflowExecuteHandlerForward is workflowExecuteHandler with the #1878
 // script forwarder: in sidecar mode (fwd != nil) script nodes execute in
 // the WORKSPACE container via the control socket; nil runs them
 // in-process (single-container mode — the mux is already in the
-// workspace container there).
-func workflowExecuteHandlerForward(fwd scriptExecForwarder, workspacePassword string, extraAuth ...string) http.HandlerFunc {
+// workspace container there). modelPreflight is the spawn-side model
+// pre-flight (model_preflight.go): nil = inert (tests, legacy callers);
+// production wires the writer+marker+image-catalog probe, and an
+// agent-node dispatch whose model the pod cannot serve is refused with
+// the typed model refusal family (agentd.IsModelRefusalCode) BEFORE the
+// session create.
+func workflowExecuteHandlerForward(fwd scriptExecForwarder, modelPreflight func(ctx context.Context) (string, string), workspacePassword string, extraAuth ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !checkBasicAuthAny(r, append([]string{workspacePassword}, extraAuth...)...) {
 			rejectUnauthorized(w)
@@ -180,7 +185,7 @@ func workflowExecuteHandlerForward(fwd scriptExecForwarder, workspacePassword st
 		case "condition":
 			execConditionNode(ctx, w, &req)
 		case "agent":
-			execAgentNode(ctx, workspacePassword, w, &req)
+			execAgentNode(ctx, workspacePassword, modelPreflight, w, &req)
 		default:
 			writeWorkflowError(w, http.StatusBadRequest, "invalid_node_type", fmt.Sprintf("unsupported node type: %s", req.NodeType))
 		}
@@ -508,7 +513,7 @@ func renderTemplateValue(v any) string {
 // body is not constrained to any whitelist vocabulary.
 var templateRefPattern = regexp.MustCompile(`\{\{\.([^{}\n]+?)\}\}`)
 
-func execAgentNode(ctx context.Context, password string, w http.ResponseWriter, req *workflowExecuteRequest) {
+func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx context.Context) (string, string), w http.ResponseWriter, req *workflowExecuteRequest) {
 	var data wf.AgentNodeData
 	if err := json.Unmarshal(req.Spec, &data); err != nil {
 		writeWorkflowError(w, http.StatusBadRequest, "invalid_node_data", fmt.Sprintf("cannot parse agent spec: %v", err))
@@ -520,6 +525,35 @@ func execAgentNode(ctx context.Context, password string, w http.ResponseWriter, 
 		var input map[string]any
 		_ = json.Unmarshal(req.Input, &input)
 		prompt = renderTemplateRefs(prompt, input)
+	}
+
+	// Model pre-flight (tsk-cloven-loggia-thirsts, the 2026-12-13
+	// incident + its design-review refinement — FIRST in the pre-mint
+	// gates, ahead of the A8 registry probe: a config-time refusal is
+	// cheaper than a harness round-trip and deeper than an identity
+	// mismatch — a pod whose model leg does not route dooms EVERY
+	// dispatch). Three legs: (a) the writer's model source set against
+	// the rendered provider set but not resolving it; (b) the
+	// model-resolution marker — a configured selection failed to land
+	// at the last materialize; (c) THE IMAGE CATALOG — the resolved id
+	// must be served by the harness image's LIVE catalog (the seam's
+	// AvailableModels), not merely by the last successful render: an
+	// image bump that dropped the model, a credential that stopped
+	// resolving, or a config the harness failed to load all false-green
+	// a render-only check, and the render-vs-image disagreement is
+	// itself named in the refusal. Refuse with the typed family
+	// (agentd.IsModelRefusalCode) in the 200 envelope; the board
+	// spawner branches on it and refuses the spawn with a typed story
+	// wait_reason. No session is created (nothing to leak or tear
+	// down). A nil/unwired preflight never refuses (unknown is never a
+	// refusal — the safe direction for the writer-less test harness).
+	if modelPreflight != nil {
+		if code, detail := modelPreflight(ctx); code != "" {
+			slog.WarnContext(ctx, "workflow: agent node refused — the model pre-flight rejected the dispatch",
+				"nodeId", req.NodeID, "workflowId", req.WorkflowID, "runId", req.RunID, "code", code, "detail", detail)
+			writeWorkflowError(w, http.StatusOK, code, detail)
+			return
+		}
 	}
 
 	// A8 pre-validation (NODE-EXECUTE-CONTRACT §A8, validated probe on

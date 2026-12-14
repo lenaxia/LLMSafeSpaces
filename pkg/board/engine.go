@@ -5,6 +5,7 @@ package board
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"time"
@@ -746,6 +747,19 @@ func (s *Service) spawnSync(ctx context.Context, claim *Claim) {
 	}
 	sessionID, err := s.spawner(ctx, claim)
 	if err != nil {
+		// A typed REFUSAL (tsk-cloven-loggia-thirsts: the pod's model
+		// pre-flight refused the spawn — the model leg does not route)
+		// gets its own line: the config defect is named, the story's
+		// wait_reason dresses it, and the failed-fire event classifies
+		// the episode spawn_refused. The claim still sits (the ladder
+		// owns convergence) — a refusal is cheap and now loud; the
+		// incident's shape (born-doomed sessions minted silently) is
+		// gone.
+		var refused *SpawnRefusedError
+		if errors.As(err, &refused) {
+			slog.WarnContext(ctx, "board: spawn REFUSED by the pod's model pre-flight — no worker session minted; fix the workspace model selection",
+				"task_id", claim.TaskID, "refusal_code", refused.Code, "detail", refused.Detail)
+		}
 		slog.WarnContext(ctx, "board: worker spawn failed — lease lapse heals",
 			"task_id", claim.TaskID, "err", err.Error())
 		// #2124: the boot death leaves a failed-fire EVENT (idempotent

@@ -21,8 +21,17 @@ import (
 
 func TestModelSourceRouted_ResolvedAfterSet(t *testing.T) {
 	w := NewConfigWriter(filepath.Join(t.TempDir(), "agent-config.json"))
+	// The claim must resolve against the rendered provider set
+	// (tsk-cloven-loggia-thirsts): stage the first-party provider whose
+	// existence the resolution stands on.
+	_, err := w.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{Providers: []agent.ProviderEntry{
+			{ID: "acme", APIKey: "sk-acme"},
+		}},
+	})
+	require.NoError(t, err)
 	m := agent.ModelSelection("acme/acme-large")
-	_, err := w.Apply(agent.AgentConfigInput{Model: &m})
+	_, err = w.Apply(agent.AgentConfigInput{Model: &m})
 	require.NoError(t, err)
 
 	state := w.ModelSourceRouted()
