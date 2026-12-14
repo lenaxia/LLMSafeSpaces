@@ -2047,7 +2047,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			if boardModelProbeSrc != nil {
 				healthOpts = append(healthOpts, board.WithModelProbeSource(boardModelProbeSrc))
 			}
-			boardSvc := board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
+			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
 			go func() {
 				for {
 					select {
