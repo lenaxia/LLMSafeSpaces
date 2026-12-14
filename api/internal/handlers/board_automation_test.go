@@ -178,6 +178,7 @@ func newBoardAutomationRouterWithSubs(t *testing.T, svc *fakeBoardService, mgr *
 	r := gin.New()
 	b := r.Group("/internal/v1/automation/board")
 	b.GET("/tasks/:id", h.BoardTaskGet)
+	b.GET("/projects", h.BoardManagerListProjects) // #2309 board_list_projects: the scope-listing flag
 	b.GET("/projects/:id/tasks", h.BoardManagerListTasks)
 	b.GET("/health", h.BoardManagerHealth)
 	b.GET("/config", h.BoardGetConfig) // board_get_config: source-annotated config view (read-open)

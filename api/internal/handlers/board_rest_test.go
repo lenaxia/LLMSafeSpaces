@@ -45,6 +45,12 @@ type fakeBoardManager struct {
 	searchResult *board.SearchResult
 	health       *board.Health
 
+	// #2309 scope-listing seam (design 0078 §2): the fake's replay arm
+	// + the captures the SA-owner scoping pins assert against.
+	scopeProjects  []board.Project
+	lastScopeActor board.Actor
+	lastScopeScope string
+
 	events []board.Event
 
 	// #1832 item 4: the audit-timeline read's capture arms.
@@ -223,6 +229,18 @@ func (f *fakeBoardManager) ListProjects(_ context.Context, userID string) ([]boa
 	}
 	_ = userID
 	return f.projects, nil
+}
+
+// ListProjectsForScope is the #2309 user-scope flag's seam (design 0078
+// §2): the fake captures the actor (the SA-resolved owner — never a
+// client-supplied argument) + the scope arm, and replays scopeProjects.
+func (f *fakeBoardManager) ListProjectsForScope(_ context.Context, actor board.Actor, scope string) ([]board.Project, error) {
+	f.call("list_projects_for_scope")
+	f.lastScopeActor, f.lastScopeScope = actor, scope
+	if err := f.errFor["list_projects_for_scope"]; err != nil {
+		return nil, err
+	}
+	return f.scopeProjects, nil
 }
 
 func (f *fakeBoardManager) GetProject(_ context.Context, _, _ string) (*board.Project, error) {

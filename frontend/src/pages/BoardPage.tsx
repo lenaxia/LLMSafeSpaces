@@ -1081,6 +1081,23 @@ export function BoardPage() {
           <span className="text-[10px] text-muted-foreground" data-testid={`slots-${project.short_id}`}>
             {slotsInUse(project.id)}/{project.worker_slots} slots
           </span>
+          {/* #2309 (design 0078 §2): the row's OWN provenance — the target
+            * workspace name rides the project row (derived at the read
+            * edge), replacing the workspacesApi.list()-derived name whose
+            * list never carried deleted workspaces: an orphaned board's
+            * name still renders (the workspace row survives soft-delete).
+            * The orphaned badge marks the state; the adopt affordance is
+            * the adoption story's, never this listing's. */}
+          {project.target_workspace_name && (
+            <span className="text-[10px] text-muted-foreground" data-testid={`target-ws-${project.short_id}`}>
+              → {project.target_workspace_name}
+            </span>
+          )}
+          {project.target_workspace_orphaned && (
+            <Badge variant="warning" className="text-[10px]" title="Target workspace deleted — this board is orphaned">
+              orphaned
+            </Badge>
+          )}
           {project.status === "archived" && <Badge variant="muted" className="text-[10px]">archived</Badge>}
           {project.slot_cooldown_until && new Date(project.slot_cooldown_until) > new Date() && (
             <Badge variant="warning" className="text-[10px]" title="Provider throttle: new claims paused">

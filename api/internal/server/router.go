@@ -1384,6 +1384,7 @@ func registerInternalAutomationRoutes(router *gin.Engine, cfg RouterConfig) {
 	if h.HasBoard() {
 		b := router.Group("/internal/v1/automation/board")
 		b.GET("/tasks/:id", h.BoardTaskGet)
+		b.GET("/projects", h.BoardManagerListProjects)        // #2309 board_list_projects (design 0078 §2): the scope-listing flag
 		b.GET("/projects/:id/tasks", h.BoardManagerListTasks) // #1837 P2a board_list
 		b.GET("/health", h.BoardManagerHealth)                // #1837 P2a board_health
 		b.GET("/config", h.BoardGetConfig)                    // board_get_config: source-annotated config view, either tier (read-open)

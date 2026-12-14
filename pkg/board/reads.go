@@ -146,7 +146,7 @@ func (s *Service) GetProject(ctx context.Context, projectID, shortIDOrID string)
 	if err != nil {
 		return nil, err
 	}
-	s.decorateProject(p)
+	s.decorateProject(ctx, p)
 	return p, nil
 }
 
@@ -389,9 +389,46 @@ func (s *Service) taskEventsTombstone(ctx context.Context, userID, idOrShort str
 	return out, p, true, nil
 }
 
-// ListProjects lists the owner's boards (user-level, ruling R7).
-func (s *Service) ListProjects(ctx context.Context, userID string) ([]Project, error) {
-	rows, err := s.q().Query(ctx, `SELECT `+projectColumns+` FROM projects WHERE user_id=$1 ORDER BY created_at`, userID)
+// ListProjectsForScope is the #2309 listing flag (design 0078 §2): the
+// ONE new read behind the agent seam's board_list_projects tool. Two
+// scope arms, both UNARCHIVED (status='active'), both carrying the
+// provenance columns the projectColumns projection derives:
+//   - "workspace" (the agent seam's default arm): the one workspace's
+//     unarchived projects — the actor's WorkspaceID is the pod-resolved
+//     binding, so a foreign workspace is unaddressable by construction.
+//   - "user": ALL the actor's unarchived projects across every
+//     workspace, including ORPHANED ones (target workspace deleted —
+//     the name still renders; the row survives soft-delete). The
+//     user_id predicate is FIRST — idx_projects_user_status
+//     (migration 000036:38) serves it — the structural
+//     no-cross-user-leak guarantee: another user's projects are absent
+//     from the result, never filtered client-side.
+//
+// Any other scope refuses with GuardInput ("scope must be workspace or
+// user") — no silent default-over. ListProjects stays the REST
+// /me/projects read (its all-statuses shape is untouched); the flag
+// never widens it.
+func (s *Service) ListProjectsForScope(ctx context.Context, actor Actor, scope string) ([]Project, error) {
+	var query, predicate string
+	switch scope {
+	case "workspace":
+		if actor.WorkspaceID == "" {
+			return nil, &GuardError{Code: GuardInput,
+				Detail: "the workspace arm scopes by the actor's resolved workspace — a workspace actor is required"}
+		}
+		query, predicate = `SELECT `+projectColumns+` `+projectFrom+
+			` WHERE p.target_workspace_id=$1::uuid AND p.status='active' ORDER BY p.created_at`, actor.WorkspaceID
+	case "user":
+		if actor.UserID == "" {
+			return nil, &GuardError{Code: GuardInput,
+				Detail: "the user arm scopes by the actor's user id — a user actor is required"}
+		}
+		query, predicate = `SELECT `+projectColumns+` `+projectFrom+
+			` WHERE p.user_id=$1 AND p.status='active' ORDER BY p.created_at`, actor.UserID
+	default:
+		return nil, &GuardError{Code: GuardInput, Detail: "scope must be workspace or user"}
+	}
+	rows, err := s.q().Query(ctx, query, predicate)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +439,26 @@ func (s *Service) ListProjects(ctx context.Context, userID string) ([]Project, e
 		if err != nil {
 			return nil, err
 		}
-		s.decorateProject(p)
+		s.decorateProject(ctx, p)
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// ListProjects lists the owner's boards (user-level, ruling R7).
+func (s *Service) ListProjects(ctx context.Context, userID string) ([]Project, error) {
+	rows, err := s.q().Query(ctx, `SELECT `+projectColumns+` `+projectFrom+` WHERE p.user_id=$1 ORDER BY p.created_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		p, err := scanProject(rowScan{rows})
+		if err != nil {
+			return nil, err
+		}
+		s.decorateProject(ctx, p)
 		out = append(out, *p)
 	}
 	return out, rows.Err()
@@ -1174,11 +1230,11 @@ func (s *Service) ListTasksInWorkspace(ctx context.Context, workspaceID, project
 // case-insensitive short id within one target workspace.
 func (s *Service) resolveProjectInWorkspace(ctx context.Context, workspaceID, idOrShort string) (*Project, error) {
 	var row pgx.Row
-	base := `SELECT ` + projectColumns + ` FROM projects WHERE target_workspace_id = $1::uuid AND `
+	base := `SELECT ` + projectColumns + ` ` + projectFrom + ` WHERE p.target_workspace_id = $1::uuid AND `
 	if isUUID(idOrShort) {
-		row = s.q().QueryRow(ctx, base+`id=$2`, workspaceID, idOrShort)
+		row = s.q().QueryRow(ctx, base+`p.id=$2`, workspaceID, idOrShort)
 	} else {
-		row = s.q().QueryRow(ctx, base+`lower(short_id)=lower($2)`, workspaceID, idOrShort)
+		row = s.q().QueryRow(ctx, base+`lower(p.short_id)=lower($2)`, workspaceID, idOrShort)
 	}
 	p, err := scanProject(row)
 	if err != nil {
@@ -1187,7 +1243,7 @@ func (s *Service) resolveProjectInWorkspace(ctx context.Context, workspaceID, id
 		}
 		return nil, err
 	}
-	s.decorateProject(p)
+	s.decorateProject(ctx, p)
 	return p, nil
 }
 

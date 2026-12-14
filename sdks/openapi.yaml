@@ -13678,6 +13678,23 @@ components:
           type: string
           format: uuid
           description: The single target workspace (ruling R8) — any workspace the owning user can access
+        target_workspace_name:
+          type: string
+          readOnly: true
+          description: |
+            #2309 (design 0078 §2): read-edge provenance — the target
+            workspace's name, derived per read (coalesce over the workspaces
+            LEFT JOIN; never stored). The workspace row survives soft-delete,
+            so an ORPHANED board's name still renders; empty only if the row
+            were hard-missing (impossible per FK).
+        target_workspace_orphaned:
+          type: boolean
+          readOnly: true
+          description: |
+            #2309 (design 0078 §2): read-edge provenance — true when the
+            target workspace row is deleted (w.id IS NULL OR w.deleted_at IS
+            NOT NULL). Additive + omitempty on every Project-serializing
+            surface.
         worker_slots:
           type: integer
           minimum: 1

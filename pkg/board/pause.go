@@ -146,7 +146,7 @@ func (s *Service) projectPause(ctx context.Context, actor Actor, projectID, shor
 		return nil, &GuardError{Code: GuardProjectState, Detail: "archived projects refuse pause (unarchive first)"}
 	}
 	if p.Paused == to {
-		s.decorateProject(p)
+		s.decorateProject(ctx, p)
 		return p, nil // idempotent
 	}
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: "", action: action, itemKind: "project", itemID: p.ID, actor: actor}
@@ -169,7 +169,7 @@ func (s *Service) projectPause(ctx context.Context, actor Actor, projectID, shor
 	if err != nil {
 		return nil, err
 	}
-	s.decorateProject(out)
+	s.decorateProject(ctx, out)
 	return out, nil
 }
 
@@ -429,13 +429,42 @@ func (s *Service) decorateEpic(ctx context.Context, e *Epic) {
 	}
 }
 
-func (s *Service) decorateProject(p *Project) {
+// decorateProject attaches the backpressure note and, when a row reached
+// the service WITHOUT the projectColumns JOIN (hand-built rows — fakes,
+// tests; every SQL scan pre-derives), the #2309 provenance fallback:
+// the same read-edge expressions the projection computes
+// (coalesce(name,”) / deleted_at IS NOT NULL), via one PK lookup.
+// Provenance is NEVER stored — decoration derives it at the read edge
+// or leaves the fields unset (the omitempty discipline keeps those rows
+// byte-identical).
+func (s *Service) decorateProject(ctx context.Context, p *Project) {
 	if p == nil {
 		return
 	}
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
 		p.Backpressure = sample.Summary()
 	}
+	// The underived signature: a target present, both provenance fields
+	// still zero-valued. Any derived state (name rendered, or the
+	// impossible-per-FK hard-missing row's orphaned=true) skips — the
+	// JOIN already answered.
+	if p.TargetWorkspaceID == "" || p.TargetWorkspaceName != "" || p.TargetWorkspaceOrphaned {
+		return
+	}
+	var name string
+	var orphaned bool
+	err := s.q().QueryRow(ctx,
+		`SELECT coalesce(name, ''), deleted_at IS NOT NULL FROM workspaces WHERE id=$1::uuid`,
+		p.TargetWorkspaceID).Scan(&name, &orphaned)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			p.TargetWorkspaceOrphaned = true
+		}
+		// Derivation is best-effort decoration — never a read failure.
+		return
+	}
+	p.TargetWorkspaceName = name
+	p.TargetWorkspaceOrphaned = orphaned
 }
 
 // taskProjectForActor resolves a task + its project through the actor's
