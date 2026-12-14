@@ -157,5 +157,5 @@ This session (rebase-adjusted — the dep surface converged away onto main's ide
 - `go.mod`, `go.sum` — the x/net v0.62.0 → v0.64.0 bump + sibling x/ pins (landed pre-rebase; the rebase onto main @ bf1dbe38e made the hunks no-ops: byte-identical to main, so the merged tree carries them via #2337)
 - `CHANGELOG.md` — [Unreleased] Fixed entry: the bump, the assessment, the lane-green citation (re-cited to the head-SHA run in Round 3)
 - `COORDINATE.md` — the Active Claims row (same re-citation applied)
-- `worklogs/NNNN_2026-12-14_govuln-x-net-bump.md` — this worklog (new)
+- `worklogs/1409_2026-12-14_govuln-x-net-bump.md` — this worklog (new)
 - No production code touched — the diff surface is go.mod/go.sum (converged) + docs, per the story's acceptance criterion.
