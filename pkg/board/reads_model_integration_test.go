@@ -265,6 +265,20 @@ func (s *BoardSuite) TestGetEpicRendersResolvedModel() {
 	s.Require().Len(list, 1)
 	s.Require().NotNil(list[0].ResolvedModel)
 	s.Equal(board.ModelSourceCreator, list[0].ResolvedModel.Source)
+
+	// The epic-OVERRIDE list arm (review round 1's blocker): the
+	// list edge carries e.model_ref (the inline SELECT's positional
+	// scan mirrors epicColumns/scanEpic), so a row whose OWN override
+	// is set renders source=epic on the LIST exactly like GetEpic
+	// renders it — a list edge that drops the column would derive
+	// project|creator (or nothing) for the same row and desync the
+	// two read paths.
+	listOwn, err := s.svc.ListEpics(ctx, pEpic.ID)
+	s.Require().NoError(err)
+	s.Require().Len(listOwn, 1)
+	s.Equal("anthropic/claude-opus-4", listOwn[0].Model, "the epic's OWN override lands on the list edge")
+	s.Require().NotNil(listOwn[0].ResolvedModel)
+	s.Equal(board.ModelSourceEpic, listOwn[0].ResolvedModel.Source, "the list and the per-epic read agree on the source")
 }
 
 // TestBoardConfigViewModelTierSources (§7.3): the project tier's config

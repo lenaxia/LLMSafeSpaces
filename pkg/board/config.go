@@ -462,7 +462,7 @@ func ValidateBoardConfigKey(key string, raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s must be a string (a bare flat id or a qualified provider/model ref), got %s", key, string(raw))}
 		}
-		if err := validateModelRefText(key, v); err != nil {
+		if err := validateBoardConfigModelText(key, v); err != nil {
 			return err
 		}
 		return nil

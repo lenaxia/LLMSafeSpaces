@@ -106,10 +106,10 @@ var boardReadTool = mcp.NewTool("board_read",
 		"also render the MODEL HIERARCHY (design 0077): `model` is the row's OWN stored override "+
 		"(absent when unset) and `resolvedModel` is the EFFECTIVE model with its SOURCE — "+
 		"story | epic | project | creator — so you can see which level drives a story's model "+
-		"BEFORE claiming it and which level to override to change it; `model_stale: true` warns "+
-		"the resolved ref misses the workspace's live model catalog (a stale fallback to the "+
-		"workspace default applies at application time). Absent entirely when no level in the "+
-		"chain resolves."),
+		"BEFORE claiming it and which level to override to change it; on STORY rows "+
+		"`model_stale: true` warns the resolved ref misses the workspace's live model catalog "+
+		"(a stale fallback to the workspace default applies at application time — an advisory "+
+		"epic rows do not render). Absent entirely when no level in the chain resolves."),
 	mcp.WithString("project_id", mcp.Description("Project short id, phrase form (prj-amber-lantern-ambles; legacy prj-XXXXXXXX still resolves, deprecated)")),
 	mcp.WithString("stage", mcp.Description("Optional stage filter (wire set: backlog, in_progress, in_review, done, failed, or pending_input = the flag filter — rows awaiting input on any real stage)")),
 	mcp.WithBoolean("failed", mcp.Description("#1813 failed-state filter: true lists only stories whose last attempt failed (crash loop, exhaustion — last_attempt_failed overlay), false only clean rows")),

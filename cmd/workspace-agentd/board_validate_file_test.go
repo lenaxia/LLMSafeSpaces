@@ -219,6 +219,50 @@ func TestBoardValidate_ModelFieldPins(t *testing.T) {
 		assert.Nil(t, findingFor(report, "model"), "no finding on the model key")
 	})
 
+	// The CLEAR spelling rides the PATCH gate: "" is the documented
+	// tri-state clear arm (design 0077 §2.4 — the row falls back up
+	// the chain), so the PATCH op schemas deliberately carry NO
+	// minLength on model while the create ops keep theirs (review
+	// round 1's blocker — the gate must not refuse the remedy the
+	// tool descriptions advertise).
+	t.Run("update patches admit the empty-string clear spelling", func(t *testing.T) {
+		for _, op := range []string{"update_task_patch", "update_epic_patch"} {
+			report := validateFixture(t, op, `{"model":""}`)
+			assert.True(t, report.Valid, "%s: the clear spelling passes the file gate, findings %+v", op, report.Findings)
+			assert.Nil(t, findingFor(report, "model"), "%s: no finding on the clear arm", op)
+		}
+	})
+	t.Run("create ops still refuse an empty model", func(t *testing.T) {
+		payloads := map[string]string{
+			"create_task": `{"title":"T","description":"a real charter","acceptanceCriteria":[{"text":"c1"}],"model":""}`,
+			"create_epic": `{"title":"E","model":""}`,
+		}
+		for _, op := range []string{"create_task", "create_epic"} {
+			report := validateFixture(t, op, payloads[op])
+			assert.False(t, report.Valid, "%s: an empty model is meaningless at create", op)
+			f := findingFor(report, "model")
+			require.NotNil(t, f, "%s: the model finding renders", op)
+			assert.Equal(t, "minLength", f.Rule, "%s: the create-side refusal is the minLength rule", op)
+		}
+	})
+	t.Run("whitespace-only model passes the file gate by design (the platform belt refuses)", func(t *testing.T) {
+		// The zero-wire contract (design 0077 §4): the file check is
+		// SCHEMA-only — minLength sees raw length, so " " passes here;
+		// the platform's validateModelRefText trims and refuses at set
+		// time. Pinned as the documented boundary, not an oversight.
+		for _, op := range []string{"create_task", "update_task_patch", "create_epic", "update_epic_patch"} {
+			payload := map[string]string{
+				"create_task":       `{"title":"T","description":"a real charter","acceptanceCriteria":[{"text":"c1"}],"model":" "}`,
+				"update_task_patch": `{"model":" "}`,
+				"create_epic":       `{"title":"E","model":" "}`,
+				"update_epic_patch": `{"model":" "}`,
+			}[op]
+			report := validateFixture(t, op, payload)
+			assert.True(t, report.Valid, "%s: whitespace-only rides to the platform's belt, findings %+v", op, report.Findings)
+			assert.Nil(t, findingFor(report, "model"), "%s: no file-gate finding on the whitespace arm", op)
+		}
+	})
+
 	t.Run("over-cap model ref refuses with the maxLength finding", func(t *testing.T) {
 		long := strings.Repeat("m", board.ModelRefMax+1)
 		for _, op := range []string{"create_task", "update_task_patch", "create_epic", "update_epic_patch", "set_config"} {
@@ -231,29 +275,8 @@ func TestBoardValidate_ModelFieldPins(t *testing.T) {
 		}
 	})
 
-	t.Run("empty-string model ref refuses with the minLength finding", func(t *testing.T) {
-		for _, op := range []string{"create_task", "update_task_patch", "create_epic", "update_epic_patch"} {
-			report := validateFixture(t, op, `{"model":""}`)
-			f := findingFor(report, "model")
-			require.NotNil(t, f, "%s: the empty model ref must carry a finding", op)
-			assert.Equal(t, "minLength", f.Rule, op)
-			assert.Equal(t, "error", f.Severity, op)
-			assert.False(t, report.Valid, op)
-		}
-	})
-
 	t.Run("absent model stays optional on every op", func(t *testing.T) {
 		report := validateFixture(t, "create_task", `{"title":"T","description":"a real charter","acceptanceCriteria":[{"text":"c1"}]}`)
-		assert.True(t, report.Valid, "findings: %+v", report.Findings)
-	})
-
-	t.Run("whitespace-only passes the FILE check — the platform belt refuses it (zero-wire contract)", func(t *testing.T) {
-		// The schema check is deliberately NOT trim-aware (design 0077
-		// §4: schema check only; the catalog/trim validation is the
-		// API service's belt). This pin HOLDS THE CONTRACT: if the file
-		// check ever grows a trim arm it must be a deliberate platform
-		// parity decision, not drift.
-		report := validateFixture(t, "update_epic_patch", `{"model":"   "}`)
 		assert.True(t, report.Valid, "findings: %+v", report.Findings)
 	})
 

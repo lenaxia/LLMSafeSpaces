@@ -142,13 +142,19 @@ const boardPayloadSchemaCreateTask = `{
 	"required": ["title", "description", "acceptanceCriteria"]
 }`
 
+// The PATCH ops admit an EMPTY model string — "" is the documented
+// CLEAR spelling (design 0077 §2.4's tri-state: the row falls back up
+// the chain), so minLength is deliberately absent here while the
+// create ops keep it (a create carrying "" is meaningless, not a
+// clear). A whitespace-only value still passes this schema and fails
+// the platform's belt — the file check stays zero-wire.
 const boardPayloadSchemaUpdateTaskPatch = `{
 	"type": "object",
 	"additionalProperties": false,
 	"properties": {
 		"title":              {"type": "string", "minLength": 1, "maxLength": boardTitleCap},
 		"description":        {"type": "string", "minLength": 1},
-		"model":              {"type": "string", "minLength": 1, "maxLength": boardModelRefCap},
+		"model":              {"type": "string", "maxLength": boardModelRefCap},
 		"tags":               {"type": "array", "maxItems": boardTagItems, "items": {"type": "string", "minLength": 1, "maxLength": boardTagCap}},
 		"acceptanceCriteria": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/criterion"}},
 		"requestId":          {"type": "string", "minLength": 1}
@@ -174,7 +180,7 @@ const boardPayloadSchemaUpdateEpicPatch = `{
 	"properties": {
 		"title":     {"type": "string", "minLength": 1, "maxLength": boardTitleCap},
 		"outcome":   {"type": "string"},
-		"model":     {"type": "string", "minLength": 1, "maxLength": boardModelRefCap},
+		"model":     {"type": "string", "maxLength": boardModelRefCap},
 		"tags":      {"type": "array", "maxItems": boardTagItems, "items": {"type": "string", "minLength": 1, "maxLength": boardTagCap}},
 		"requestId": {"type": "string", "minLength": 1}
 	}

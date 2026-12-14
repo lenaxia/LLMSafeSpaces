@@ -310,6 +310,19 @@ func TestValidateBoardConfigKeyModel(t *testing.T) {
 			assert.Equal(t, GuardInput, guard.Code)
 		})
 	}
+
+	// The config-key arm's remedy names omit-the-key (review round 1's
+	// minor): the config tier has NO clear-by-empty spelling — the
+	// shared row-column remedy ("the empty string clears the override")
+	// told this caller to clear with the very value just refused, a
+	// remedy that fails again. The refusal must name the REPLACE-tier
+	// remedy and must NOT carry the row-column spelling.
+	t.Run("the refusal names omit-the-key, never the row-column clear spelling", func(t *testing.T) {
+		err := ValidateBoardConfigKey(ConfigKeyModel, json.RawMessage(`""`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "omit it to clear (REPLACE semantics)")
+		assert.NotContains(t, err.Error(), "the empty string clears the override")
+	})
 }
 
 // TestValidateBoardConfigKeyModelUnknownNamesModel pins the known-keys
