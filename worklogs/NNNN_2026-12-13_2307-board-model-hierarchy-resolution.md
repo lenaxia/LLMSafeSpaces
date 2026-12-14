@@ -184,6 +184,44 @@ model_resolve_integration_test.go:299: Not equal: expected "thekaocloud/glm-5.3"
   again, the #1844 class). mergeable was MERGEABLE at e1d8f9cae; the COORDINATE.md row is updated in
   the same commit.
 
+## Review round 5 (the round-4 lever fired — fresh runs at 9d16cab37; review APPROVED ×4 at the final head)
+
+- **The 4th APPROVED review lands at exactly this head** (2026-12-14T00:36:17Z, run 49185460601,
+  ~6 min after the round-4 push — pr-review.yml's synchronize delivery healthy this time, no #1844
+  fault). Review criterion satisfied at the final head: 4/4 rounds APPROVED, one per head
+  (e2d654074, 915047d6, e1d8f9ca, 9d16cab3).
+- **Fresh runs at the head** (the newest-wins lever): CI 49185460163, Security scan 49185460110,
+  Workspace lifecycle / Posture / Migration safety / Secrets Integration / Lint / PR Review — all
+  SUCCESS. Full-suite + race PASS at this exact head; merge-base == origin/main tip (b91cf5f0) —
+  zero drift since the round-1 merge 599caa97d, `mergeable: MERGEABLE`.
+- **Red 1 (govulncheck) recurred — not-mine at maximum freshness.** The fresh scan fails on the
+  IDENTICAL advisory set to main's tip run (GO-2026-7037/7039/7049/7051/7052, 32 error symbols):
+  `x/net@v0.62.0` → fixed v0.64.0 + go1.26.11 stdlib advisories, traces in the same pre-existing
+  proxy/workflows call paths. main's own scan at its CURRENT TIP (b91cf5f0, run 49163038903) fails
+  identically — the branch tip equals that tip's dependency set (zero deps added anywhere in the
+  diff). Repo-level remediation (x/net ≥v0.64.0 + runner go1.26.12) remains operator-owned.
+- **Red 2 (canary) recurred — occurrence #5 of the byte-identical signature.** CI 49185460163's
+  `MCP canary — S-MCP-TOOLS + …` step: `FAIL tools/list: no error: EOF reading response` at
+  01:13:51.95Z, the FIRST stdio request of the mcp-tools canary, dead in 0.02s; every subsequent
+  assertion in the same job PASSES against the same freshly-spawned server (auth-neg 3/3, cred
+  neg×6, input-neg ×12, workspace surface). Occurrences now: 49163683933 (unrelated
+  feat/2309-adoption), 49165255641 (round 1), 49173782013 (round 2), 49180592052 (round 4),
+  49185460163 (round 5). Diff still touches no MCP transport. A `--failed` rerun of the job was
+  dispatched as an occurrence-pattern probe; per newest-wins the round-5 push's fresh run supersedes
+  it as the head's verdict. The canary-harness first-request retry/readiness-probe follow-up stays
+  recorded for the orchestrator (NOT this lane's file).
+- **Local re-verification at this head** (shared-pod evidence): `gofmt -l pkg/board/
+  api/internal/app/` — empty (the round-1 blocker file included); `go vet ./pkg/board/...
+  ./api/internal/app/...` — clean; DB-free pins green locally (TestResolveChain_ ×7 — story-wins,
+  story-empty→epic, epic-fallback, project-fallback, creator-snapshot, all-empty-nil,
+  source-vocabulary-exact; TestParseModelRef; TestQualifyModelRef; TestClosestModelRefs;
+  TestModelStaleReadEdgeStamp + TTL-cache one-consult; TestValidateModelRef ×4 — did-you-mean,
+  flat-qualification, catalog-unreadable-optimistic, malformed-classes). DB-backed BoardSuite
+  evidence = CI full-suite + race PASS at this exact head (the pod has a client-only PG15 install —
+  no server binary; the storage lane's local 16.16 instance is gone).
+- **Stacking unchanged**: storage's PR #2315 still OPEN — this PR must not merge first (it carries
+  #2315's commits per the build-order rule).
+
 ## Not in this PR (per design 0077 §8/§11 — the other lanes)
 
 Spawn/claim application (the application lane consumes ResolveTaskModel/claimModelFor; engine.go's attach, board_spawner.go's spec key, board_worker_comms.go's switcher, rows.go's Claim.Model fields, the SessionModelRef adapter arm); MCP payload schemas + REST DTOs + TS SDK + docs parity (the surfaces lane); the PersonaConfig guard pin + end-to-end pins + CHANGELOG (the acceptance lane).
