@@ -58,3 +58,21 @@ Two layers in ci.yml's `sdk-canary` job:
 
 - `continue-on-error: true` on the job is pre-existing deliberate policy (comment: flip once the workspace-creating scenarios run against the kind cluster) — untouched; today's run-level greens came from it while the job itself went red.
 - The role-root FATAL class is now structurally impossible to reintroduce silently: the pin names the probe role; reverting to bare pg_isready reddens it.
+
+## Post-fix lane verification (criterion 3: lane green, stable across 2 runs)
+
+| Run | Head | SDK Integration job | role-root FATALs | Gate line | Canaries |
+|---|---|---|---|---|---|
+| 49313300619 (pull_request) | `5cdb8c25f` | 151752274378 | **0** (was 91/job) | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **169 passed, 0 failed** (was 26 passed, 1 failed) |
+| 49319753099 (workflow_dispatch, same head) | `5cdb8c25f` | 151776305297 | **0** | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **169 passed, 0 failed** |
+
+Both runs' SDK Integration lane **success** (the 169/0 includes the MCP canary that killed all 13 of today's reds — my head carries main's `35bfe32ab` scanner fix). PR: **#2341**.
+
+Note on the charter's "re-run of a previously-red head" option, honestly scoped: the previously-red PR heads (slot-gate, s8-3-nudge, agent-config …) each carry the PRE-fix MCP scanner in their own trees, so re-running those refs re-fails their own MCP canary regardless of this lane's gate — their red was their tree's bug, cured only by rebasing onto main. The 2+ stable green runs on this head are the deliverable's alternate (and sufficient) demonstration.
+
+## Acceptance criteria ledger
+
+1. **Role-root signature root-caused with evidence** — MET: 13/13 red jobs today failed at the MCP canary `tools/list: EOF reading response` (26/1), NOT at postgres boot; the 91 FATALs/job run boot→teardown at the exact `--health-interval 5s` cadence from the unauthenticated `--health-cmd pg_isready` probe (pg_isready names the container's OS user `root` in its startup packet); the POSTGRES_* init env was intact (initdb completed 12:14:01, role llmsafespaces created, API + 26 suites ran against it).
+2. **Health gate on a verified-ready postgres** — MET: service `--health-cmd "pg_isready -U llmsafespaces -d llmsafespaces"` + `--health-start-period 30s` + `--health-retries 10`, PLUS the explicit authenticated pre-flight step (`psql SELECT 1` as llmsafespaces, fail-loud, before `Run DB migrations`) — migrations and every canary now run behind a proven role+db+password contract.
+3. **Lane green, stable across 2+ runs** — MET (table above): two success runs on the PR head, both 169/0 with a clean (FATAL-free) postgres log.
+4. **Born-red pin** — MET: `pkg/repolint/sdk_canary_pg_health_gate_test.go` structural yaml.v3 pins — RED on the pre-fix config (both tests, run before the ci.yml change), GREEN post-fix; reverting to bare pg_isready, dropping --health-start-period, deleting/moving the pre-flight gate, or dropping the POSTGRES_USER/POSTGRES_DB wiring reddens them.
