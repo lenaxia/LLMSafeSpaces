@@ -103,3 +103,59 @@ The job's env dump settles the mechanism: `GOTOOLCHAIN: local` in the scan step 
 ## Blockers (pre-round-2 record, superseded above)
 
 - None for this story's scope. The lane-green criterion is explicitly unmet-by-design (see above) — the follow-up story (toolchain 1.26.12: go.mod directive + 22 workflow pin lines, 01fbe2d50+cea869e09 shape) is ready to charter with this worklog as its evidence base.
+
+## Round 3 — review round 0 verdict addressed: the lane-green citation re-pointed to a run that actually executed on the PR head (2026-12-14 16:45–17:05Z, same claim)
+
+**The verdict:** the injected reviewer filed **CHANGES_REQUESTED** on head `cc7448ad0` (round 0, docs lane) with two findings:
+
+1. **docs-truth** (`govuln-green-run-head-attribution`, CHANGELOG.md:18 + COORDINATE.md:20): both asserted "GREEN on the PR head's run (job 151796493646)" — but the jobs API shows that job's `head_sha=68b253ab8`, the pre-rebase head the rebase rewrote away, not the PR head `cc7448ad0`. The worklog's own Round 2 attribution was precise ("run 49330070687 / job 151796493646 on merge ref f6471a1, my head 68b253ab8 ⊕ main bf1dbe38"); the CHANGELOG (permanent record) and the COORDINATE row (read-before-work source of truth) had compressed it into a false head-attribution. Fair finding — an auditor following the CHANGELOG would have validated the wrong SHA.
+2. **style** (worklog-missing-template-sections, README-LLM rule 9): `## Tests Run`, `## Next Steps`, `## Files Modified` absent from this worklog. Advisory; fixed in the same pass (below).
+
+**The fix — re-citation, not rewording, because the truth improved under us:** a govulncheck run has since landed on the actual PR head — **run 49332741409 / job 151806073006, `head_sha=cc7448ad0bf107b9d717d481205875fe69c75564`** (verified from the jobs API record, not inferred from the run display), conclusion success, 31s, started 16:17:20Z. Job log quoted verbatim:
+
+```
+Setup go version spec 1.26.12 → Acquiring 1.26.12        ← the merged tree's scan pin (#2337)
+GOTOOLCHAIN='local'  /  env: GOTOOLCHAIN: local           ← setup-go@v6 pins local: the pin IS the scan toolchain
+=== Symbol Results ===
+No vulnerabilities found.
+Your code is affected by 0 vulnerabilities.
+This scan also found 0 vulnerabilities in packages you import and 1
+vulnerability in modules you require, but your code doesn't appear to call these
+vulnerabilities.                                          ← GO-2026-6911 (mcp-go, uncalled, documented above)
+```
+
+CHANGELOG.md:18 and the COORDINATE.md row now cite run 49332741409 / job 151806073006 **with the head sha in the citation** — the misattribution class (citing a run whose head_sha was silently rewritten by a rebase) is closed by pinning the SHA into the permanent record. This commit also repairs the board handoff: the story's failed in_review attempt recorded at 16:50:30Z chased exactly this misattributed evidence.
+
+- All other lanes on the head-SHA run tree: `Detect docs-only change` pass (21s — the heavy build/test lanes skip for a docs-only diff, by design), `Lint` pass (4m11s), `review / review` pass, `Gitleaks` pass, `Trivy` pass, `Detect secrets-suite changes` pass.
+- The go.mod/go.sum surface remains untouched and byte-identical to origin/main (the #2337 convergence stands: `git diff origin/main HEAD -- go.mod go.sum` = empty).
+
+## Tests Run
+
+Local (all on this branch, go1.26.11 toolchain unless noted; the full matrix with per-chunk commands is in ## Evidence):
+
+- `go mod tidy` — clean (no diff beyond the version pins).
+- `go build ./...` — exit 0 (no API breakage from the x/net bump).
+- Full suite, CI's canonical form `go test -timeout 1500s -race -count=1 ./...` (ci.yml:501), run in six chunks covering all 128 packages — green except cmd/workspace-agentd's documented pre-existing environmental set (9 failures classified: 2 sandbox-signal documented + 6 GH_TOKEN runner-env reproduced byte-identically on pristine main @ bf99a51da + the #2261 parity-gate load-flake, passes alone ok 23.5s). Outcomes in ## Evidence.
+- govulncheck v1.11.0: pre-bump exit 3 → post-bump exit 3 (stdlib-only) → `GOTOOLCHAIN=go1.26.12` simulation exit 0 — the matrix in ## Work Completed.
+
+CI (PR #2344):
+
+- **govulncheck (Go vulns): pass** — run 49332741409 / job 151806073006 on head sha `cc7448ad0` (the Round 3 re-citation; log quoted above).
+- `Detect docs-only change` pass → heavy build/test lanes skip by design (docs-only diff); Lint, review, Gitleaks, Trivy, secrets-suite detect: pass on the same head.
+
+## Next Steps
+
+1. The reviewer's round 1 on the re-cited head — if approved, the story hands off for merge (docs-only; the dependency half already on main via #2337).
+2. **The follow-up story is ready to charter** (the toolchain 1.26.12 completion): go.mod's `go 1.26.11` directive → 1.26.12 (one line) + the ~20 still-stale `go-version: "1.26.11"` workflow pin lines across 15 files → 1.26.12 (the 2026-11-15 precedent shape, 01fbe2d50 + cea869e09, minus the scan lane already moved by #2337). Until it merges, the CI scan lane is green but the SHIPPED binaries still build on go1.26.11 via the go.mod directive (GOTOOLCHAIN=auto in both Docker builders). This worklog + the Round 2/3 empirical matrix are its evidence base; matrix row 3 (exit-0 simulation) is its prediction.
+3. Optional hygiene in the same follow-up: bump the two Dockerfile digests off the go1.26.10-base `golang:1.26@sha256:5c3f3f28…` (correctness-neutral under GOTOOLCHAIN=auto).
+4. Out of scope, recorded: GO-2026-6911 in mcp-go@v0.54.0 (uncalled; fix is a major-version jump — its own story).
+
+## Files Modified
+
+This session (rebase-adjusted — the dep surface converged away onto main's identical #2337 resolution):
+
+- `go.mod`, `go.sum` — the x/net v0.62.0 → v0.64.0 bump + sibling x/ pins (landed pre-rebase; the rebase onto main @ bf1dbe38e made the hunks no-ops: byte-identical to main, so the merged tree carries them via #2337)
+- `CHANGELOG.md` — [Unreleased] Fixed entry: the bump, the assessment, the lane-green citation (re-cited to the head-SHA run in Round 3)
+- `COORDINATE.md` — the Active Claims row (same re-citation applied)
+- `worklogs/NNNN_2026-12-14_govuln-x-net-bump.md` — this worklog (new)
+- No production code touched — the diff surface is go.mod/go.sum (converged) + docs, per the story's acceptance criterion.
