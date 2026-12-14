@@ -3141,7 +3141,7 @@ external actors hold no claim tokens.</p>
 <tr>
 <td><code>board_read</code></td>
 <td><em>(none)</em></td>
-<td>Read a board. Default (with <code>project_id</code>): the project's stories; Optional: <code>stage</code> (one of the five stages <code>backlog</code>, <code>in_progress</code>, <code>in_review</code>, <code>done</code>, <code>pending_input</code> — #1747), <code>failed=true</code> (#1813: only stories whose last attempt failed — lease-lapse reclaims put the overlay on the row; an all-success attempts-cap exhaustion carries NO failure marker, its signal is pending_input + <code>pending_origin=escalated</code>; the overlay renders as last_attempt_failed/failure_count on every story read). <code>kind=epics</code> (with <code>project_id</code>): the project's epics with derived progress. <code>q</code>: board-wide search (short id exact or title substring; Optional: <code>project_id</code>, <code>epic_id</code>, <code>stage</code>, <code>tags</code> — zero-hit near-misses carry did-you-mean suggestions). <code>health=true</code>: the health snapshot</td>
+<td>Read a board. Default (with <code>project_id</code>): the project's stories; Optional: <code>stage</code> (one of the five stages <code>backlog</code>, <code>in_progress</code>, <code>in_review</code>, <code>done</code>, <code>pending_input</code> — #1747), <code>failed=true</code> (#1813: only stories whose last attempt failed — lease-lapse reclaims put the overlay on the row; an all-success attempts-cap exhaustion carries NO failure marker, its signal is pending_input + <code>pending_origin=escalated</code>; the overlay renders as last_attempt_failed/failure_count on every story read). <code>kind=epics</code> (with <code>project_id</code>): the project's epics with derived progress. <code>q</code>: board-wide search (short id exact or title substring; Optional: <code>project_id</code>, <code>epic_id</code>, <code>stage</code>, <code>tags</code> — zero-hit near-misses carry did-you-mean suggestions). <code>health=true</code>: the health snapshot. Every story row renders the MODEL HIERARCHY (design 0077): <code>model</code> (the story's OWN stored override, absent when unset), <code>resolvedModel</code> <code>{model {id, provider}, source}</code> (source ∈ <code>story</code> | <code>epic</code> | <code>project</code> | <code>creator</code> — which level is driving the worker's model, visible BEFORE claiming), and <code>model_stale: true</code> when the resolved ref misses the workspace's live model catalog (a stale fallback applies at application time); epic rows render their own chain (<code>epic</code> | <code>project</code> | <code>creator</code>), the project row renders <code>creator_model_ref</code> (the R1 snapshot)</td>
 </tr>
 <tr>
 <td><code>board_story_events</code></td>
@@ -3156,17 +3156,17 @@ external actors hold no claim tokens.</p>
 <tr>
 <td><code>board_create_epic</code></td>
 <td><code>project_id</code>, <code>title</code></td>
-<td>Create a DRAFT epic. Optional: <code>outcome</code> (the steering wheel), <code>tags</code>, <code>request_id</code></td>
+<td>Create a DRAFT epic. Optional: <code>outcome</code> (the steering wheel), <code>model</code> (design 0077 §2.4 — the epic's OWN override: a qualified <code>provider/model</code> ref preferred, e.g. <code>thekaocloud/glm-5.3</code>; bare flat ids normalize through the workspace's model catalog at set time, an unresolvable ref refuses the whole write with did-you-mean; every story under the epic without its own override resolves to it), <code>tags</code>, <code>request_id</code></td>
 </tr>
 <tr>
 <td><code>board_create_story</code></td>
 <td><code>epic_id</code>, <code>title</code>, <code>description</code>, <code>acceptance_criteria</code></td>
-<td>Create a backlog story (#1849 atomic-create contract: a non-empty <code>description</code> — markdown — seeds the fresh worker's charter, and &gt;=1 <code>acceptance_criteria</code> entry is REQUIRED; whole-value placeholder-class tokens reject). Optional: <code>tags</code> (may carry one <code>pr:N</code> anchor — the only PR-drift form the reconciler consumes; malformed anchors are inert), <code>depends_on</code> (prerequisite short ids — edges added in the same write, #1747), <code>request_id</code></td>
+<td>Create a backlog story (#1849 atomic-create contract: a non-empty <code>description</code> — markdown — seeds the fresh worker's charter, and &gt;=1 <code>acceptance_criteria</code> entry is REQUIRED; whole-value placeholder-class tokens reject). Optional: <code>tags</code> (may carry one <code>pr:N</code> anchor — the only PR-drift form the reconciler consumes; malformed anchors are inert), <code>depends_on</code> (prerequisite short ids — edges added in the same write, #1747), <code>model</code> (design 0077 §2.4 — the story's OWN override: a qualified <code>provider/model</code> ref preferred; bare flat ids normalize via the workspace catalog at set time, an unresolvable ref refuses with did-you-mean; the resolved ref applies at spawn and re-entry — the story's model is the claim contract; omitted inherits story → epic → project default → creator snapshot), <code>request_id</code></td>
 </tr>
 <tr>
 <td><code>board_update_item</code></td>
 <td><code>item_id</code></td>
-<td>Patch an item; only fields applying to the addressed kind are accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep existing values. <strong>Tags differ by kind</strong> (engine rules, REST-identical): on a task, omitted <code>tags</code> keep the set and an explicit <code>[]</code> clears it; on a project/epic, tags are written unconditionally — omitting them clears (send the full set to keep). Project fields: <code>name</code>, <code>target_workspace_id</code>, <code>worker_slots</code>, <code>tags</code>. Epic: <code>title</code>, <code>outcome</code>, <code>tags</code>. Task: <code>title</code>, <code>description</code>, <code>tags</code>, <code>acceptance_criteria</code>, <code>set_criteria_met</code> (0-based index check-off). Optional: <code>request_id</code></td>
+<td>Patch an item; only fields applying to the addressed kind are accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep existing values. <strong>Tags differ by kind</strong> (engine rules, REST-identical): on a task, omitted <code>tags</code> keep the set and an explicit <code>[]</code> clears it; on a project/epic, tags are written unconditionally — omitting them clears (send the full set to keep). Project fields: <code>name</code>, <code>target_workspace_id</code>, <code>worker_slots</code>, <code>tags</code>. Epic: <code>title</code>, <code>outcome</code>, <code>tags</code>, <code>model</code> (the epic's own override — a value sets it, retroactively re-driving every non-overriding story under it on the next resolution; <code>""</code> clears it; design 0077 §2.4). Task: <code>title</code>, <code>description</code>, <code>tags</code>, <code>acceptance_criteria</code>, <code>set_criteria_met</code> (0-based index check-off), <code>model</code> (the story's own override — same tri-state; <code>""</code> clears, the row falls back up the chain epic → project → creator snapshot). Optional: <code>request_id</code></td>
 </tr>
 <tr>
 <td><code>board_health</code></td>
@@ -3308,11 +3308,28 @@ external actors hold no claim tokens.</p>
 <h4 id="board-configuration-and-stage-personas">Board configuration and stage personas<a class="headerlink" href="#board-configuration-and-stage-personas" title="Permanent link">&para;</a></h4>
 <p><code>board_get_config</code> / <code>board_set_config</code> manage the two config tiers —
 the user's board-wide defaults and a project's overrides (<code>reviewColumn</code>,
-<code>autoAssignReviewer</code>, <code>defaultWorkerSlots</code>, <code>stagePersonas</code>). The
+<code>autoAssignReviewer</code>, <code>defaultWorkerSlots</code>, <code>stagePersonas</code>, <code>model</code> on
+the project tier). The
 <code>stagePersonas</code> key maps each persona-eligible stage (<code>in_progress</code>,
 <code>in_review</code>) to a platform agent-role reference (bare id or slug — the
 referenced role's model/tools/system-prompt are the spawned worker's
 single source of behavior; owner ruling 2026-10-29).</p>
+<p>The <code>model</code> key (design 0077 §2.2) is <strong>PROJECT tier only</strong> — the user
+tier refuses it with 400 invalid_input (the
+<code>defaultWorkerSlots</code> asymmetry mirrored: the resolution chain
+story.model → epic.model → project.model → creator-snapshot has no user
+level). It sets the project's model default: a qualified
+<code>provider/model</code> ref preferred; bare flat ids normalize through the
+workspace's model catalog at set time (an unresolvable ref refuses with
+did-you-mean; an unreachable catalog persists the ref unvalidated with a
+warning — never a 400 against a catalog we could not read). Setting the
+key shadows the project's <code>creator_model_ref</code> (the R1 snapshot captured
+from the creating session) for every story; removing it (REPLACE
+semantics) re-exposes the snapshot. <code>board_get_config</code>'s source
+annotations render <code>sources["model"]</code> ∈ <code>project_override</code> (key set) |
+<code>creator_snapshot</code> (key unset, snapshot captured — a row fact, not a
+config default; neither ⇒ the key is absent from <code>sources</code> and the
+harness default applies).</p>
 <p>The platform seeds these <strong>built-in roles</strong> at startup, so a board is
 useful before any custom role exists — an implementer/reviewer pair per
 domain, the names carrying the stage each seat is meant for:</p>
@@ -3512,7 +3529,7 @@ ready set and creation order serves it.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 14, 2026 06:08:36 UTC"><span class="timeago" datetime="2026-12-14T06:08:36+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 14, 2026 06:08:36 UTC">2026-12-14</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 14, 2026 07:54:54 UTC"><span class="timeago" datetime="2026-12-14T07:54:54+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 14, 2026 07:54:54 UTC">2026-12-14</span>
   </span>
 
     
