@@ -151,6 +151,39 @@ model_resolve_integration_test.go:299: Not equal: expected "thekaocloud/glm-5.3"
   truncated) after the repro, and every later local run pinned its own suffixed DB. Local suite
   runs MUST set TEST_DATABASE_URL on this shared pod.
 
+## Review round 4 (the two reds of run 49180592052 at e1d8f9cae — both classified not-mine, evidence-pinned)
+
+- **The run itself is the round-3 verdict's green**: at head e1d8f9cae CI shows Lint PASS, review/review
+  PASS (the 23:51:37Z APPROVED review covers this exact head — the third APPROVED, after e2d654074 and
+  915047d6), Test -short PASS, Test full-suite+race PASS, **pkg/secrets integration PASS** (the
+  round-3 red is dead in CI — the TearDownSuite fix verified in the exact lane that exposed it),
+  posture gate, contract tests, migration gates, frontend, harness ABI, freeze pin — all PASS.
+- **Red 1: govulncheck — repo-wide advisory, main fails identically.** The job fails on
+  GO-2026-7052/7051/7049 (`golang.org/x/net@v0.62.0`, fixed in v0.64.0) plus stdlib `net/http`
+  advisories (go1.26.11, fixed in go1.26.12). main's own scan (run 49163038903 @ b91cf5f0) fails the
+  SAME job with the SAME advisory class (plus GO-2026-7037/7039), and has failed it at every one of
+  the last four main commits (a0dc0233 → b91cf5f0, 2026-12-13T04:36 → 20:59). The traces land in
+  PRE-EXISTING call paths this lane never touches (`proxy_usagestream.go:508`, `proxy_contract_stream.go:131`,
+  `dev_preview.go:354`, `workflows/engine.go:1920`); the branch adds ZERO dependencies. The remediation
+  is a repo-level dep bump (`x/net` → ≥v0.64.0) + a runner-toolchain bump (go1.26.12) — neither is a
+  resolution-lane file; recorded for the operator, NOT fixed here (the no-drive-by rule; a go.mod bump
+  would also collide with storage's carried-forward commits).
+- **Red 2: the MCP canary EOF — occurrence #4 of the identical signature.** Job log line 2990:
+  `FAIL tools/list: no error: EOF reading response` at 00:12:13Z, the FIRST request of the mcp-tools
+  canary, dead in 0.01s; the SAME job's other 665 assertions PASS (mcp-auth-neg 3/3, mcp-cred +
+  mcp-input-neg, the full live-API SDK surface) against the same freshly-spawned server. Fourth
+  occurrence of the byte-identical signature: feat/2309-adoption run 49163683933 (21:46Z, unrelated
+  branch), this branch's 49165255641 (round-1, reviewer-classified infra-flaky), 49173782013 (round-2),
+  now 49180592052. The diff still touches no MCP transport (pkg/board core + the app seam + the
+  openapi rows). Classified infra-flake — the first stdio handshake of the canary's MCP binary races
+  its readiness. Recommended repo-level follow-up (for the orchestrator, NOT this lane's file): a
+  first-request retry or a readiness probe in the canary harness before `tools/list`.
+- **The lever** — the round-4 worklog push itself supersedes the run (the ci.yml newest-wins PR
+  semantics) and re-attempts every job including the canary; pr-review.yml fires on synchronize, so a
+  fresh review round pins the new head (fallback: the admitted `/review` comment if delivery faults
+  again, the #1844 class). mergeable was MERGEABLE at e1d8f9cae; the COORDINATE.md row is updated in
+  the same commit.
+
 ## Not in this PR (per design 0077 §8/§11 — the other lanes)
 
 Spawn/claim application (the application lane consumes ResolveTaskModel/claimModelFor; engine.go's attach, board_spawner.go's spec key, board_worker_comms.go's switcher, rows.go's Claim.Model fields, the SessionModelRef adapter arm); MCP payload schemas + REST DTOs + TS SDK + docs parity (the surfaces lane); the PersonaConfig guard pin + end-to-end pins + CHANGELOG (the acceptance lane).
