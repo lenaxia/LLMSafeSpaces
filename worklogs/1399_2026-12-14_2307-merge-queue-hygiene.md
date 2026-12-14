@@ -98,6 +98,41 @@ Environment: worktree /workspace/wt-2307-resolution on feat/2307-resolution @ ab
 
 ---
 
+## Round 5 (post-review correction — the two-bullet drop, found by review)
+
+The review verdict (wayward-ironwood-waits) falsified this worklog's original completeness claim at the final head: the
+#2312 no-silent-fallback entry was INCOMPLETE — the `(2) Spawn pre-flight` contract bullet and the `(3) The
+429-capacity case … runtime territory` boundary bullet were absent from the branch while present on the rebase base and
+in main's [0.44.44] after the release cut. ROOT CAUSE: the round-4 entry extraction grepped the squash diff for
+`+- **` prefixed lines only; the (2)/(3) bullets are prefixed `- (2)` / `- (3)` (numbered plain-bullet style, not
+bold-lead style) and fell through the filter. The round-4 resolution then took the branch's rebuilt file wholesale.
+
+FIX (rebase round 5 onto origin/main @ 379e5a580):
+- main's [0.44.44] section kept byte-intact (the release cut moved the whole [Unreleased] — bullet soup, stranded
+  headers, the restored (2)/(3) bullets — into the release section; the 4 conflict-marker lines inside it are the only
+  bytes not carried: markers are not entries, and the round-3 cleanup precedent removes them);
+- a fresh [Unreleased] re-added above it carrying this branch's 7 headered entries (provider-429, subscription
+  fan-out, opencode 2.4.5, make-demo, pi redelivery, trigger_list dangling signal, board_list_projects) verbatim from
+  the round-3 reconstruction — the #2312/#2313 entries are NOT duplicated there: their complete home is [0.44.44];
+- the below-[0.44.44] tail restored to the clean single-copy base (main's post-release tail is the file duplicated
+  16× wholesale — 11296 lines, every version section ×16, compounding since the first bad merge; carrying that
+  forward would mint the duplication into the merge);
+- #2324 also staled AGAIN mid-review (c6e3ec675 release 0.44.44 + 379e5a580, which renames the #2318 mustJSON helper
+  and un-reds this PR's Lint + Origin-plugin-freeze gates) — the round-5 rebase picks both up.
+
+PROCESS DISCIPLINE (the reviewer's minor finding, adopted): the CHANGELOG-preservation validation must re-run at the
+FINAL head after EVERY rebase round, not once mid-stack. The entry-set comparison below was executed at the round-5
+final head immediately before push.
+
+### Final-head entry-set verification (executed at the round-5 head, pre-push)
+
+- main's [0.44.44] entry lines ⊆ branch: 0 lines missing (sorted-unique containment over non-marker lines).
+- the (2)/(3) bullets verbatim in the branch's [0.44.44] copy.
+- branch [Unreleased]: exactly 7 headered entries, 0 conflict markers anywhere in the file.
+- single [0.44.44] + single [0.44.43] headers (the 16× duplication NOT carried forward).
+
+---
+
 ## Status
 
-#2315 CLOSED (superseded, comment posted, branch kept). #2324 rebased onto origin/main @ 844abbcaa, conflict resolution conservative and documented, re-pushed with `--force-with-lease`, CI + AI reviewer awaited with board-wait discipline (never shell watches). PR left OPEN, MERGEABLE-pending-CI, for the orchestrator to merge.
+#2315 CLOSED (superseded, comment posted, branch kept). #2324 rebased onto origin/main across FIVE advancing rounds (final base 379e5a580 — the 0.44.44 release cut + the mustJSON lint fix), conflict resolution conservative and documented, re-pushed with `--force-with-lease`, CI + AI reviewer awaited with board-wait discipline (never shell watches). PR left OPEN, MERGEABLE-pending-CI+review, for the orchestrator to merge. Round 5 corrected the two-bullet drop the review caught — see the Round 5 section above.
