@@ -91,6 +91,7 @@ CI evidence (**3 consecutive post-fix Secrets Integration greens**, all at this 
   - **SDK Integration (live API canaries) 49290026946-sibling run, job canary step:** `FAIL tools/list: no error: EOF reading response` — the MCP stdio-scanner defect under active fix by tsk-wayward-whistle-sweeps (edc0da352 raises the scanner cap and stops mislabeling ErrTooLong as EOF). This PR touches only pkg/board test files.
   - **Security scan 49290026946: govulncheck failure** — the pre-existing main red (x/net v0.64.0 + toolchain 1.26.12) named by d2bef7cc5's lane; it passed again by the 13:46Z CI run (49300801131).
 - **The `review / review` red at the docs head (run 49300801438, job 151692264737) is infra, not content:** `User agentic-actor-coder[bot] does not have write permissions` — the AI-review bot's post step; the PR's review verdict stands APPROVED from run 49290027480 (12:49Z).
+- **Post-fix CI (lint-fix head 4e67862ce, 14:0xZ):** the **5th consecutive Secrets Integration green** — run **49304576962**, job **151705784253**, "pkg/secrets integration (Postgres + Redis)" success (kill-tests-for-pkg/board green at the final head, dead-code removal included); **Lint green** (run **49304576716**, job **151705933642**) — the sentPayload red closed; **Security scan green** (49304576701: gitleaks + govulncheck + Trivy all success). The SDK canary lane at this head stays red until the MCP-scanner lane (tsk-wayward-whistle-sweeps) merges — cross-lane dependency, not this PR's content.
 
 ## Key decisions
 
