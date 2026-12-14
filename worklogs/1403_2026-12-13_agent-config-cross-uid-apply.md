@@ -367,3 +367,42 @@ with the full diff + this worklog was already on the branch. Continuation steps:
 - Branch pushed (App identity); **PR https://github.com/lenaxia/LLMSafeSpaces/pull/2331**
   opened — iterating with the AI reviewer (the `pr-review` workflow, github-actions[bot]
   SHA-stamped verdicts).
+
+## Round-6 response + final rebase (2026-12-14, continuation)
+
+- **Round-6 verdict (reviewer, 12:05Z, head e6d36f617):** all seven prior findings
+  verified FIXED by reading code; two NEW lint-gate findings, both verified with a
+  targeted `golangci-lint` v2.16.0 run on the head:
+  - `qdir-defer-close-errcheck-lint-red` (correctness): the bare `defer qf.Close()` at
+    both escalation sides (configdelivery.go:552, config_quarantine.go:74) is
+    errcheck-flagged. Fixed with the repo's documented suppression convention
+    (`.golangci.yml`: `//nolint:lintername // reason`) — the dir handle carries no
+    buffered state, the `Renameat` error is the signal; the explicit-ignore
+    `_ = rf.Close()` heal-path form is untouched. Same form as
+    `pkg/board/subscriptions.go`'s production defer-closes.
+  - `qdir-gosec-g301-mkdir-0770` (correctness): gosec G301 on the 0770
+    `os.Mkdir(qdir, quarantineDirPerm)` — the mode is the deliberate round-1
+    convergence design (group-rwx admission for the escalation's other uid); a 0750
+    mkdir would re-wedge the escalation (the round-1 bug class). Fixed with a justified
+    `//nolint:gosec` directive carrying that rationale inline, never a mode change.
+- **Final rebase (orchestrator handoff, 2026-12-14):** main advanced past the prior
+  rebase base (78f9a8217 → bf1dbe38e, 5 commits — #2336/#2337/#2323 docs + canary +
+  worklog lanes; NO pkg/agent overlap, merge-tree clean). The handoff's semantic
+  composition (the #2312 marker contract inside the store architecture; the #2307
+  `resolveModelLocked` untouched) was landed in the prior rebase onto 78f9a8217 and is
+  intact at the new base: `pkg/agent/pi/configwriter.go` keeps the marker contract
+  guarded behind `w.modelCleared` inside the `RemoveEntry` store routing;
+  `pkg/agent/opencode/configwriter.go` keeps `resolveModelLocked` untouched with the
+  store-routed write mechanics composed around it.
+- **Post-rebase verification (all green together):** `go build ./...`;
+  `pkg/agent` + `pkg/agent/configdelivery` + `pkg/agent/pi` + `pkg/agent/opencode`
+  + `controller/internal/workspace` + the cmd/workspace-agentd pin suites
+  (`TestCrossUID*`, `TestQuarantine*`, `TestEnsureQuarantineDir*`, `TestHealthz*`,
+  `TestAgentConfig*`, `TestApply*`) — mine AND #2312's marker-contract pins
+  (`TestApply_ModelResolutionWarningParity` incl. the cleared_model subtest,
+  `TestConfigWriter_MarkerDefaultsInsideAgentDir`, `TestModelSelection_FullyQualifiedForm`)
+  pass together; `golangci-lint` v2.16.0 → 0 issues on every PR-touched package
+  (configdelivery, cmd/workspace-agentd, pkg/agent/..., controller workspace, agentd,
+  apis); `gofmt -l` → 0 unformatted (fmt-check green). The injected CI govulncheck
+  failure (GO-2026-7051/7052, x/net@v0.62.0 + go1.26.11 stdlib) is the recorded
+  pre-existing main-tip condition — the diff touches no go.mod/go.sum.
