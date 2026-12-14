@@ -138,7 +138,7 @@ func (f *fakeNudger) countFor(taskID string) int {
 }
 
 // sentFor is countFor's ledger form: the task-filtered deliveries in
-// arrival order — the sentPayload(0) shape, scoped to one task.
+// arrival order — the raw sent[i] shape, scoped to one task.
 func (f *fakeNudger) sentFor(taskID string) []nudgedCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -337,15 +337,6 @@ func (s *BoardSuite) TestPin_Lease2_QuietRowNudgedOnceNotReclaimed() {
 	s.rc1Sweep(recon)
 	s.Equal(1, nudger.countFor(task.ID), "mid-window sweeps never re-nudge")
 	s.Equal(1, s.countEvents("nudge"))
-}
-
-func (f *fakeNudger) sentPayload(i int) nudgedCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if i >= len(f.sent) {
-		return nudgedCall{}
-	}
-	return f.sent[i]
 }
 
 // PIN 3 (spec §Pins 3): nudged + next expiry + NOTHING after the

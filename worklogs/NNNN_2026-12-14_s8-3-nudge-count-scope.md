@@ -83,6 +83,15 @@ CI evidence (**3 consecutive post-fix Secrets Integration greens**, all at this 
 2. **49297234773** (workflow_dispatch on the branch — the documented #1844 lever, 2026-12-14T13:28:02Z, 7m21s): https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49297234773 — kill-tests step success (verified via job steps API).
 3. **49299211246** (workflow_dispatch on the branch, 2026-12-14 ~13:41Z): https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49299211246 — kill-tests step success (verified via job steps API).
 
+## Addendum: the CI-lane closure (2026-12-14, same session, post-push triage)
+
+- **The 4th consecutive Secrets Integration green** landed at the docs-only worklog head **84b753f81**: run **49300801067**, job **151692500533**, "pkg/secrets integration (Postgres + Redis)" **success 7m47s** (~13:57Z) — the gate ran the kill-tests step at this head too, so the greens now span both the fix head and the docs head.
+- **The fix head's CI run (49290026972 @ f3b1fa9c3, 12:49Z) was red in Lint** — missed in the earlier evidence pass, caught by this session's re-triage of the push's FULL run list: `pkg/board/lease_pins_test.go:342:22: func (*fakeNudger).sentPayload is unused` (golangci-lint `unused`). The scoping commit re-pointed every `sentPayload(0)` call site to `sentFor(task.ID)[0]` and left the helper dead — `go vet` cannot see unused methods; golangci-lint can. **Fixed by deletion** (pure dead-code removal; the stale `sentPayload(0)` comment re-pointed to the `sentFor` shape) — vet + gofmt clean, behavior identical by construction. Class-lesson: the evidence pass must read EVERY lane of the push's run list, not only the workflow under triage (same lesson the lane's #2328 residue red taught).
+- **The other two reds at the same push are NOT this PR's content** (classification recorded so the lane history stays one document):
+  - **SDK Integration (live API canaries) 49290026946-sibling run, job canary step:** `FAIL tools/list: no error: EOF reading response` — the MCP stdio-scanner defect under active fix by tsk-wayward-whistle-sweeps (edc0da352 raises the scanner cap and stops mislabeling ErrTooLong as EOF). This PR touches only pkg/board test files.
+  - **Security scan 49290026946: govulncheck failure** — the pre-existing main red (x/net v0.64.0 + toolchain 1.26.12) named by d2bef7cc5's lane; it passed again by the 13:46Z CI run (49300801131).
+- **The `review / review` red at the docs head (run 49300801438, job 151692264737) is infra, not content:** `User agentic-actor-coder[bot] does not have write permissions` — the AI-review bot's post step; the PR's review verdict stands APPROVED from run 49290027480 (12:49Z).
+
 ## Key decisions
 
 - **Scope the pin, don't truncate per subtest.** Truncating in subtest setup would mask the class (the sweep's DB-wide scan is PRODUCTION behavior — a real deployment sweeps every lapsed row); the honest pin is "this episode nudges exactly once for ITS task", which the encoded lever now exercises on every run.
