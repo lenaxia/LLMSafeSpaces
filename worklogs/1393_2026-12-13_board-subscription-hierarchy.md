@@ -203,3 +203,13 @@ Fix (`pkg/board/stage.go`, `wait.go`, `events.go`):
 - `TestBoardSubWakeE2E` — **green, all five subtests** (the question wake minted end-to-end for the first time; the redelivery no-op; the done terminal minting for both subscribers, the sweep deleting the edges).
 - `TestFlagEventPublishesPostCommit` — green (both emitters publish; `flag=true, origin=worker`).
 - Full `./api/internal/app/` green under `-race`; `pkg/board` integration suite (143s) and unit green; handlers + workspace-agentd suites green; `go build`/`go vet`/`gofmt`/`make fmt-check` clean.
+
+---
+
+## Round-2 APPROVED; the merge-forward (2026-12-14, this session, cont.)
+
+The round-2 review on `004eb5131` confirmed the publication-hole fix "correct and well-pinned"; its four findings (the unscoped INTERFERENCE promise — correctness; the PR body's stale edge-drop note and design 0076's admission-set drift — docs-truth; the e2e pin's dead block and double-counted legs — style) were remediated on `7ec05f4b5` and the review round on that head returned **APPROVED, findings: none**.
+
+The SDK canary lane then failed on the merged CI run with `tools/list: EOF reading response` — the exact ErrTooLong-as-EOF class #2337 fixed on main; this branch's re-land base (78f9a8217) predated that fix, and the round-2 description's growth crossed the old cap. **origin/main merged into the branch (`46815e190`)** — bringing #2337's scanner cap — with the CHANGELOG conflict resolved keeping both sides (main's #2305 Added section + this PR's Fixed/Changed entries). The `TestSupervisePiSubprocess*` failures in the local agentd run are the pre-existing known-unrelated class (identical on pristine main).
+
+The govulncheck lane's GO-2026-7052/7051/7049/7039/7037 failures are the runner-side stdlib drift (go1.26.11 per go.mod's toolchain pin — identical on main and this branch; five advisories published mid-day flag both): not diff-related, documented per round 0.
