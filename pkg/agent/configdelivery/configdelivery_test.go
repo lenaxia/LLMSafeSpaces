@@ -85,6 +85,8 @@ func TestQuarantineMove_QdirGroupWritable(t *testing.T) {
 	info, err := os.Stat(filepath.Dir(dest))
 	require.NoError(t, err)
 	mode := info.Mode().Perm()
+	assert.Equal(t, os.FileMode(0o770), mode&0o777,
+		"the quarantine dir is group-rwx: whichever uid created it, the other side of the escalation renames through the shared gid")
 	assert.Zero(t, mode&0o007, "no world access")
 }
 

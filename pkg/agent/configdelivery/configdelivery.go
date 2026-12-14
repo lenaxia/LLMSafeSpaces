@@ -489,7 +489,6 @@ func (s *Store) conflictsSnapshotLocked() []agent.ConfigFileConflict {
 
 // --- quarantine + classification helpers ---------------------------------
 
-// EnsureQuarantineDir arms the quarantine dir at qdir with fd
 // EnsureQuarantineDir arms the quarantine dir at qdir with fd discipline
 // and returns the open dir handle. The O_NOFOLLOW|O_DIRECTORY open
 // resolves the coordinate ATOMICALLY at the kernel — the round-4 race
