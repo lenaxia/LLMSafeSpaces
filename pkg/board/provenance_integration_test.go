@@ -16,7 +16,6 @@ package board_test
 import (
 	"context"
 
-
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
