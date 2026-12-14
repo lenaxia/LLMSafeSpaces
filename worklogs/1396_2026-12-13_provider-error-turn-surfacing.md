@@ -197,3 +197,28 @@ two charter pieces had no implementation at all:
 pkg/board unit, agentd breaker subsets, api/internal/app FULL, api/internal/handlers FULL — all
 green. Branch history is now exactly origin/main + two commits (the map, the delta), so the new
 PR carries ONLY the unmerged delta.
+
+## Continuation addendum — the salvage verification session (2026-12-14, claim 0625ed96)
+
+The re-armed worker session verified the open continuation PR against the charter and closed one
+honesty gap the delta left open:
+
+- **Verification (all green, in-worktree):** `make fmt-check`, build + vet (incl. `-tags
+  integration`), repolint; pkg/session, pkg/agent/pi (full), pkg/agent/opencode (full), pkg/board
+  unit, api/internal/app FULL, api/internal/handlers FULL; the breaker decision pins (6/6), the
+  cause-class classifier (10/10 subtests), the escalate-wake / cooldown-quiet matcher pins, and
+  the chaos + BoardSuite `-run` routing (compile under `-tags integration`, skip cleanly without
+  PG). All 8 charter ACs checked off on the claimed row (#1946 scoped grant).
+- **The honesty finding:** the delta's gates note said the PG suites "gate in CI" — FALSE. No CI
+  job executed ANY `go test -tags integration` suite against Postgres (ci.yml's only PG service
+  serves the SDK canary; the pkg/board BoardSuite — 58 files — and the chaos test never ran
+  anywhere automated; the chaos test had never executed at all). A test that never runs is a
+  false-green surface — exactly the silent-skip class this repo outlaws.
+- **The fix:** a scoped `board-generation-suite` CI job (ci.yml): postgres:16 service on :5433
+  (`llmsafespaces_test`), migrations up (000066's provider_unhealthy origin rides along), then
+  the generation-health BoardSuite subtests (`-run 'TestBoardSuite/TestGenerationUnhealthy'`)
+  and the AC8 chaos chain (`-run 'TestGenerationChaos'`). Scoped, not the whole BoardSuite: the
+  legacy 58-file suite's documented order/timing contamination class (the #2321 worklog's
+  "reproduced on pristine main" note) stays out of CI until its own lane owns it. The first real
+  execution of both suites happens on THIS PR's CI — the job is the AC8 evidence, and a red run
+  here is the born-red leg finally allowed to speak.
