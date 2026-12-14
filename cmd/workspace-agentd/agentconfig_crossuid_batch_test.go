@@ -356,6 +356,33 @@ func TestQuarantineForeignFile_UnwritablePreExistingQdir(t *testing.T) {
 	assert.Zero(t, info.Mode().Perm()&0o007, "never world-accessible")
 }
 
+// TestQuarantineForeignFile_PlantedQdirSymlink_Refused: the supervisor
+// twin of the store's planted-qdir pin — a symlink planted at the
+// quarantine coordinate (aimed at a platform-owned dir) is REFUSED,
+// never followed: no chmod through the link, no bytes land inside the
+// planted target, the foreign file stays at its path.
+func TestQuarantineForeignFile_PlantedQdirSymlink_Refused(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim-target")
+	require.NoError(t, os.MkdirAll(victim, 0o750))
+	require.NoError(t, os.Chmod(victim, 0o750))
+	require.NoError(t, os.Symlink(victim, filepath.Join(dir, configdelivery.QuarantineDirName)))
+	foreign := filepath.Join(dir, "settings.json")
+	require.NoError(t, os.WriteFile(foreign, []byte(`{"user":true}`), 0o640))
+
+	_, err := quarantineForeignFile(foreign)
+	require.Error(t, err, "a planted qdir symlink is refused, never followed")
+	info, err := os.Lstat(victim)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm(),
+		"the planted target's mode is untouched — the chmod never follows the link")
+	landed, err := os.ReadDir(victim)
+	require.NoError(t, err)
+	assert.Empty(t, landed, "no bytes land inside the planted target")
+	_, err = os.Lstat(foreign)
+	assert.NoError(t, err, "the foreign file stays at its path")
+}
+
 // TestControlSocket_AgentConfigQuarantine_Method: the control-socket
 // method round-trips the escalation: the uid-1000 supervisor side
 // answers the call by moving the foreign file and returning the

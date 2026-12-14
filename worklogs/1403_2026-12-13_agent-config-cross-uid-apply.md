@@ -210,6 +210,41 @@ demand did not exist).
   "board: task … not found")** — pre-existing DB-timing flakiness, untouched by this
   diff (nothing in api/ was modified).
 
+## Review rounds 2–3 (AI reviewer, CHANGES_REQUESTED @ de92f2f9e / 1df4c73a9) — fixed
+
+Round 1's convergence finding verified FIXED by the reviewer's own mutation run; three
+new findings, all addressed:
+
+1. **`qdir-symlink-chmod-escapes-harness-dir` (security, sim-validated by the
+   reviewer):** MY round-1 fix introduced it — the explicit `os.Chmod(qdir, 0770)`
+   FOLLOWS a tenant-planted `.agentd-quarantine` symlink (MkdirAll is a silent no-op
+   through it), flipping the planted target (e.g. the sidecar-owned render-target
+   dir) to group-rwx 0770 — the tenant's own shared gid — handing it write on the
+   platform's agent-config delivery and bypassing the farm's integrity model. FIX:
+   `configdelivery.EnsureQuarantineDir` (exported, shared by BOTH escalation sides):
+   Lstat the qdir FIRST — absent → MkdirAll 0770 + explicit chmod; a REAL dir →
+   best-effort group-write admission; a NON-DIR (symlink/file) → REFUSE loudly
+   ("hijacked path — refusing to chmod or write through it"). Both the initial prep
+   AND the heal-retry chmod route through it (never through a link). The store's
+   refusal lands in the loud write_failed branch (retried every pass until the user
+   removes the planted path). Pins born-red verified RED pre-fix / GREEN post:
+   `TestQuarantineMove_PlantedQdirSymlink_TargetModeUnchanged` (the move refuses, the
+   planted target's mode is untouched, no bytes land inside it),
+   `TestStore_EnsureFarm_PlantedQdirSymlink_LoudUnresolvedConflict` (the Ensure path
+   records the loud unresolved conflict, the foreign file stays put), and the
+   supervisor twin `TestQuarantineForeignFile_PlantedQdirSymlink_Refused`.
+2. **`cited-pin-name-mismatch` residue (docs-truth):** one PR-body citation still
+   read `TestCrossUIBatch_HealthzWarningLineAndField` — corrected (the worklog's
+   citations were already right; the claim now matches the PR body).
+3. **`app-auth-sh-undocumented-scope` (style):** the App-auth helper was swept into
+   the review-fix commits by `git add -A` — WRONG (it is session tooling, not
+   deliverable). Removed from the repo entirely; it lives OUTSIDE the worktree
+   (`/home/sandbox/.app-auth.sh`, not shipped). The App-auth mechanism stays
+   documented in the continuation record above; no repo file carries it.
+
+Post-fix verification: configdelivery + agentd quarantine/cross-uid pins green
+(born-red → green), vet clean; full gates re-run below.
+
 ## Review round 1 (AI reviewer, CHANGES_REQUESTED @ 28d1ad6bc) — fixed
 
 Two findings, both addressed:

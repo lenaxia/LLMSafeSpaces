@@ -488,6 +488,38 @@ func (s *Store) conflictsSnapshotLocked() []agent.ConfigFileConflict {
 
 // --- quarantine + classification helpers ---------------------------------
 
+// EnsureQuarantineDir prepares the quarantine dir at qdir. Absent →
+// create 0770 (explicit chmod — the mkdir perm rides the umask); an
+// existing REAL dir → best-effort group-write admission (the
+// escalation's other uid renames through the shared gid). A non-dir
+// qdir is REFUSED outright: the coordinate sits inside the user-
+// writable harness dir, so a tenant can plant `.agentd-quarantine` as
+// a symlink aimed at a platform-owned dir (the render-target dir) —
+// MkdirAll through it is a silent no-op and a chmod through one hands
+// the planter's shared gid write on the platform's agent-config
+// delivery. The farm's integrity model (the platform never writes
+// into a directory the harness user can write) applies to the
+// quarantine coordinate too: refuse loudly, never chmod or write
+// through a link. Exported because the uid-1000 supervisor side
+// (cmd/workspace-agentd) prepares the same coordinate.
+func EnsureQuarantineDir(qdir string) error {
+	info, err := os.Lstat(qdir)
+	if os.IsNotExist(err) {
+		if err := os.MkdirAll(qdir, quarantineDirPerm); err != nil {
+			return fmt.Errorf("quarantine dir: %w", err)
+		}
+		return os.Chmod(qdir, quarantineDirPerm)
+	}
+	if err != nil {
+		return fmt.Errorf("quarantine dir: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("quarantine dir %s is not a directory (hijacked path — refusing to chmod or write through it)", qdir)
+	}
+	_ = os.Chmod(qdir, quarantineDirPerm)
+	return nil
+}
+
 // quarantineMove renames the entry at path into the harness dir's
 // .agentd-quarantine/ subtree (ownership and mode preserved — the
 // user's bytes survive; the conflict record names both ends). The
@@ -498,22 +530,19 @@ func quarantineMove(path string) (string, error) {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 	qdir := filepath.Join(dir, QuarantineDirName)
-	if err := os.MkdirAll(qdir, quarantineDirPerm); err != nil {
-		return "", fmt.Errorf("quarantine dir: %w", err)
+	if err := EnsureQuarantineDir(qdir); err != nil {
+		return "", err
 	}
-	// Explicit chmod (MkdirAll's perm rides the umask — see
-	// quarantineDirPerm). Best-effort on a foreign-owned dir: the
-	// refusal surfaces through the rename below, never swallowed here.
-	_ = os.Chmod(qdir, quarantineDirPerm)
 	dest := filepath.Join(qdir, fmt.Sprintf("%s.%d", base, os.Getpid()))
 	if err := os.Rename(path, dest); err != nil {
 		if IsReplaceDenied(err) {
 			// A qdir that predates the group-write admission (an older
 			// 0750) heals when this uid owns it; a foreign-owned one is
 			// healed by its owner's side on its pass. Retry once after
-			// the chmod attempt — the .retry suffix also disambiguates
-			// a same-second/same-pid collision.
-			if chmodErr := os.Chmod(qdir, quarantineDirPerm); chmodErr == nil {
+			// the admission attempt (EnsureQuarantineDir re-Lstats — it
+			// never chmods through a planted link) — the .retry suffix
+			// also disambiguates a same-second/same-pid collision.
+			if chmodErr := EnsureQuarantineDir(qdir); chmodErr == nil {
 				dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, os.Getpid()))
 				if err2 := os.Rename(path, dest2); err2 == nil {
 					return dest2, nil

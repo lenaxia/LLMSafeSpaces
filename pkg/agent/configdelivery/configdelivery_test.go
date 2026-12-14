@@ -90,6 +90,64 @@ func TestQuarantineMove_QdirGroupWritable(t *testing.T) {
 	assert.Zero(t, mode&0o007, "no world access")
 }
 
+// TestQuarantineMove_PlantedQdirSymlink_TargetModeUnchanged: the
+// quarantine coordinate sits inside the user-writable harness dir, so
+// a tenant can plant `.agentd-quarantine` as a symlink aimed at a
+// platform-owned dir (the render-target dir). The move must NEVER
+// follow it — MkdirAll through a planted link is a silent no-op and a
+// chmod through one hands the planter's shared gid write on whatever
+// the link targets. A non-dir qdir is a hijacked path: refuse loudly,
+// leave the planted target's mode and contents untouched.
+func TestQuarantineMove_PlantedQdirSymlink_TargetModeUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim-target")
+	require.NoError(t, os.MkdirAll(victim, 0o750))
+	require.NoError(t, os.Chmod(victim, 0o750))
+	require.NoError(t, os.Symlink(victim, filepath.Join(dir, QuarantineDirName)))
+	entry := filepath.Join(dir, "settings.json")
+	require.NoError(t, os.WriteFile(entry, []byte(`{"user":true}`), 0o640))
+
+	_, err := quarantineMove(entry)
+	require.Error(t, err, "a planted qdir symlink is refused, never followed")
+	info, err := os.Lstat(victim)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm(),
+		"the planted target's mode is untouched — the chmod never follows the link")
+	landed, err := os.ReadDir(victim)
+	require.NoError(t, err)
+	assert.Empty(t, landed, "no bytes land inside the planted target")
+}
+
+// TestStore_EnsureFarm_PlantedQdirSymlink_LoudUnresolvedConflict: the
+// Ensure-path foreign-entry quarantine hits the planted-qdir refusal
+// and records it LOUDLY (typed, the hijack detail carried) — the
+// foreign file stays put, the planted target stays untouched, and no
+// escalation can write through the link either (both sides carry the
+// guard; the user removes the planted path).
+func TestStore_EnsureFarm_PlantedQdirSymlink_LoudUnresolvedConflict(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json")
+	victim := filepath.Join(harness, "victim-target")
+	require.NoError(t, os.MkdirAll(victim, 0o750))
+	require.NoError(t, os.Chmod(victim, 0o750))
+	require.NoError(t, os.Symlink(victim, filepath.Join(harness, QuarantineDirName)))
+	foreign := filepath.Join(harness, "settings.json")
+	require.NoError(t, os.WriteFile(foreign, []byte(`{"user":true}`), 0o640))
+
+	conflicts := s.Ensure()
+	require.Len(t, conflicts, 1)
+	assert.Equal(t, agent.ConfigConflictWriteFailed, conflicts[0].Reason,
+		"the hijacked quarantine coordinate is a loud write-failure, never a silent skip")
+	assert.Contains(t, conflicts[0].Detail, "hijacked")
+	assert.Empty(t, conflicts[0].QuarantinedTo, "nothing quarantined through the link")
+	info, err := os.Lstat(victim)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm(), "the planted target's mode is untouched")
+	_, err = os.Lstat(foreign)
+	assert.NoError(t, err, "the foreign file stays put — no bytes land through the link")
+	_ = target
+}
+
 // TestStore_EnsureFarm_HijackedSymlinkReplaced: a symlink at a link
 // path that does NOT point at our target (a redirect — the farm's
 // paths must never be steered by a foreign link) is quarantined and

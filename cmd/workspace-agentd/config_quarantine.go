@@ -36,14 +36,11 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
 )
 
-// quarantineDirPerm: group rwx (0770) with no world access — the
-// shared gid 1000 group admits BOTH uids' renames, so whichever side
-// created the dir, the other side of the escalation can write into it
-// (a read-only-group 0750 dir wedges the cross-uid escalation: the
-// sidecar-created dir denies the supervisor's rename EACCES on every
-// pass). The mode is also set explicitly after MkdirAll — the mkdir
-// perm rides the process umask (022 silently degrades 0770 to 0750).
-const quarantineDirPerm os.FileMode = 0o770
+// The quarantine coordinate's mode/creation admission lives in
+// configdelivery.EnsureQuarantineDir (0770 shared-gid group-rwx,
+// explicit chmod against the umask, and the planted-symlink guard —
+// the supervisor shares the store's refusal: a non-dir qdir is a
+// hijacked path, never chmoded or written through).
 
 // quarantineForeignFile is the supervisor-side escalation body: rename
 // the entry at path into <dir>/.agentd-quarantine/<base>.<unixnano>,
@@ -69,18 +66,18 @@ func quarantineForeignFile(path string) (string, error) {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 	qdir := filepath.Join(dir, configdelivery.QuarantineDirName)
-	if err := os.MkdirAll(qdir, quarantineDirPerm); err != nil {
-		return "", fmt.Errorf("quarantine dir: %w", err)
+	if err := configdelivery.EnsureQuarantineDir(qdir); err != nil {
+		return "", err
 	}
-	_ = os.Chmod(qdir, quarantineDirPerm)
 	dest := filepath.Join(qdir, fmt.Sprintf("%s.%d", base, time.Now().UnixNano()))
 	if err := os.Rename(path, dest); err != nil {
 		if configdelivery.IsReplaceDenied(err) {
 			// A qdir that predates the group-write admission heals when
-			// this uid owns it (the older 0750 shape); retry once after
-			// the chmod attempt — the .retry suffix also disambiguates
-			// a same-nanosecond collision.
-			if chmodErr := os.Chmod(qdir, quarantineDirPerm); chmodErr == nil {
+			// this uid owns it; retry once after the admission attempt
+			// (EnsureQuarantineDir re-Lstats — never through a planted
+			// link) — the .retry suffix also disambiguates a
+			// same-nanosecond collision.
+			if chmodErr := configdelivery.EnsureQuarantineDir(qdir); chmodErr == nil {
 				dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, time.Now().UnixNano()))
 				if err2 := os.Rename(path, dest2); err2 == nil {
 					return dest2, nil
