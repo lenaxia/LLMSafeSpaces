@@ -88,10 +88,17 @@ import (
 // location in the conflict record).
 const QuarantineDirName = ".agentd-quarantine"
 
-// quarantineDirPerm is the quarantine dir mode: the quarantined file
-// stays reachable and readable by its owner (the workspace user) —
-// group r-x — with no world access.
-const quarantineDirPerm os.FileMode = 0o750
+// quarantineDirPerm is the quarantine dir mode: group rwx (0770) with
+// no world access. The group must admit WRITES, not just reads — the
+// sidecar and the supervisor share the pod's gid 1000, and whichever
+// uid created the dir, the OTHER side of the cross-uid escalation
+// renames into it through the group. A 0750 variant (read-only group)
+// wedges the escalation: the sidecar-created dir denies the uid-1000
+// supervisor's rename EACCES on every pass and the conflict never
+// converges. The mode is also set explicitly after MkdirAll — the
+// mkdir perm rides the process umask, which silently degrades 0770 to
+// 0750 under the default umask 022.
+const quarantineDirPerm os.FileMode = 0o770
 
 // targetDirPerm is the sidecar-owned target dir mode: owner rwx (the
 // uid-2000 writer), group r-x (the pod's shared gid 1000 — the
@@ -317,7 +324,7 @@ func (s *Store) quarantineForeignLocked(name, path, class string, fromEnsure boo
 		s.recordLocked(conflict, fromEnsure)
 		return quarantineResult{resolved: true, destination: dest}
 	}
-	if !isReplaceDenied(directErr) {
+	if !IsReplaceDenied(directErr) {
 		// Not a permission refusal (ENOENT race, ENOSPC, ...): surface
 		// as the write-failed class; retry on the next pass.
 		conflict.Reason = agent.ConfigConflictWriteFailed
@@ -365,7 +372,7 @@ func (s *Store) WriteEntry(name string, data []byte, perm os.FileMode) error {
 	}
 	s.dropApplyRecordsLocked(name)
 	if err := AtomicWrite(s.Target(name), data, perm); err != nil {
-		if !isReplaceDenied(err) {
+		if !IsReplaceDenied(err) {
 			s.recordLocked(agent.ConfigFileConflict{
 				File: name, Path: s.Target(name), Reason: agent.ConfigConflictWriteFailed,
 				Detail: err.Error(),
@@ -412,7 +419,7 @@ func (s *Store) RemoveEntry(name string) error {
 		return nil
 	}
 	if err := os.Remove(s.HarnessPath(name)); err != nil && !os.IsNotExist(err) {
-		if isReplaceDenied(err) {
+		if IsReplaceDenied(err) {
 			path := s.HarnessPath(name)
 			if q := s.quarantineForeignLocked(name, path, "file", false); q.resolved {
 				if err := os.Remove(s.Target(name)); err != nil && !os.IsNotExist(err) {
@@ -490,15 +497,29 @@ func (s *Store) conflictsSnapshotLocked() []agent.ConfigFileConflict {
 func quarantineMove(path string) (string, error) {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
-	// 0750: the quarantined file's owner (the workspace user, via the
-	// pod's shared gid 1000) must be able to reach and read their
-	// quarantined bytes — group r-x, no world access.
 	qdir := filepath.Join(dir, QuarantineDirName)
 	if err := os.MkdirAll(qdir, quarantineDirPerm); err != nil {
 		return "", fmt.Errorf("quarantine dir: %w", err)
 	}
+	// Explicit chmod (MkdirAll's perm rides the umask — see
+	// quarantineDirPerm). Best-effort on a foreign-owned dir: the
+	// refusal surfaces through the rename below, never swallowed here.
+	_ = os.Chmod(qdir, quarantineDirPerm)
 	dest := filepath.Join(qdir, fmt.Sprintf("%s.%d", base, os.Getpid()))
 	if err := os.Rename(path, dest); err != nil {
+		if IsReplaceDenied(err) {
+			// A qdir that predates the group-write admission (an older
+			// 0750) heals when this uid owns it; a foreign-owned one is
+			// healed by its owner's side on its pass. Retry once after
+			// the chmod attempt — the .retry suffix also disambiguates
+			// a same-second/same-pid collision.
+			if chmodErr := os.Chmod(qdir, quarantineDirPerm); chmodErr == nil {
+				dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, os.Getpid()))
+				if err2 := os.Rename(path, dest2); err2 == nil {
+					return dest2, nil
+				}
+			}
+		}
 		// A same-second/same-pid collision is not a conflict signal —
 		// disambiguate once.
 		dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, os.Getpid()))
@@ -510,11 +531,13 @@ func quarantineMove(path string) (string, error) {
 	return dest, nil
 }
 
-// isReplaceDenied reports whether err is the POSIX refusal class
+// IsReplaceDenied reports whether err is the POSIX refusal class
 // behind the incident: unlink/rename/create denied (EPERM — the
 // sticky-bit rule; EACCES — the dir-mode rule). Both are the
-// "another uid owns this" signal on a shared dir.
-func isReplaceDenied(err error) bool {
+// "another uid owns this" signal on a shared dir. Exported because
+// the uid-1000 supervisor side (cmd/workspace-agentd) classifies the
+// same refusal classes on its own rename.
+func IsReplaceDenied(err error) bool {
 	if errors.Is(err, os.ErrPermission) {
 		return true
 	}

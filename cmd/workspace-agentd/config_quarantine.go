@@ -36,9 +36,14 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
 )
 
-// quarantineDirPerm: group r-x (the shared gid 1000) so the
-// quarantined file's owner reaches their bytes; no world access.
-const quarantineDirPerm os.FileMode = 0o750
+// quarantineDirPerm: group rwx (0770) with no world access — the
+// shared gid 1000 group admits BOTH uids' renames, so whichever side
+// created the dir, the other side of the escalation can write into it
+// (a read-only-group 0750 dir wedges the cross-uid escalation: the
+// sidecar-created dir denies the supervisor's rename EACCES on every
+// pass). The mode is also set explicitly after MkdirAll — the mkdir
+// perm rides the process umask (022 silently degrades 0770 to 0750).
+const quarantineDirPerm os.FileMode = 0o770
 
 // quarantineForeignFile is the supervisor-side escalation body: rename
 // the entry at path into <dir>/.agentd-quarantine/<base>.<unixnano>,
@@ -63,15 +68,25 @@ func quarantineForeignFile(path string) (string, error) {
 	}
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
-	// 0750: the quarantined file's owner must be able to reach and read
-	// their quarantined bytes (group r-x via the shared gid on the
-	// sidecar-created variant; the uid-1000 supervisor owns its own).
 	qdir := filepath.Join(dir, configdelivery.QuarantineDirName)
 	if err := os.MkdirAll(qdir, quarantineDirPerm); err != nil {
 		return "", fmt.Errorf("quarantine dir: %w", err)
 	}
+	_ = os.Chmod(qdir, quarantineDirPerm)
 	dest := filepath.Join(qdir, fmt.Sprintf("%s.%d", base, time.Now().UnixNano()))
 	if err := os.Rename(path, dest); err != nil {
+		if configdelivery.IsReplaceDenied(err) {
+			// A qdir that predates the group-write admission heals when
+			// this uid owns it (the older 0750 shape); retry once after
+			// the chmod attempt — the .retry suffix also disambiguates
+			// a same-nanosecond collision.
+			if chmodErr := os.Chmod(qdir, quarantineDirPerm); chmodErr == nil {
+				dest2 := filepath.Join(qdir, fmt.Sprintf("%s.%d.retry", base, time.Now().UnixNano()))
+				if err2 := os.Rename(path, dest2); err2 == nil {
+					return dest2, nil
+				}
+			}
+		}
 		return "", fmt.Errorf("quarantine rename: %w", err)
 	}
 	return dest, nil

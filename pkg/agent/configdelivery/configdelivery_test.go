@@ -67,6 +67,29 @@ func TestStore_EnsureFarm_OwnResidueDirectQuarantine(t *testing.T) {
 	symlinkAt(t, residue, target)
 }
 
+// TestQuarantineMove_QdirGroupWritable: the quarantine dir admits the
+// OTHER uid's rename — the escalation's convergence depends on it. The
+// sidecar and the supervisor share the pod's gid 1000, so the dir must
+// be group-rwx (0770, no world bits) whoever creates it, and the mode
+// must be set EXPLICITLY (MkdirAll's perm rides the process umask —
+// 022 silently degrades 0770 to 0750, the exact refusal that would
+// wedge the cross-uid escalation: a sidecar-created 0750 qdir denies
+// the uid-1000 supervisor's rename on every pass).
+func TestQuarantineMove_QdirGroupWritable(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "settings.json")
+	require.NoError(t, os.WriteFile(entry, []byte(`{"user":true}`), 0o640))
+
+	dest, err := quarantineMove(entry)
+	require.NoError(t, err)
+	info, err := os.Stat(filepath.Dir(dest))
+	require.NoError(t, err)
+	mode := info.Mode().Perm()
+	assert.Equal(t, os.FileMode(0o770), mode&0o777,
+		"the quarantine dir is group-rwx: whichever uid created it, the other side of the escalation renames through the shared gid")
+	assert.Zero(t, mode&0o007, "no world access")
+}
+
 // TestStore_EnsureFarm_HijackedSymlinkReplaced: a symlink at a link
 // path that does NOT point at our target (a redirect — the farm's
 // paths must never be steered by a foreign link) is quarantined and

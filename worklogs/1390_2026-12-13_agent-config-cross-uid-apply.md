@@ -170,9 +170,9 @@ link, flat-mode quarantine-then-retry, flat-mode typed conflict without escalati
 fileRemove removes the target not the link.
 
 Pipeline/surface pins (`cmd/workspace-agentd/agentconfig_crossuid_batch_test.go`):
-`TestCrossUIBatch_AppKeyStarvation` [pi, opencode] — a conflicted entry is a loud
+`TestCrossUIDBatch_AppKeyStarvation` [pi, opencode] — a conflicted entry is a loud
 partial 500 with the structured conflicts array while the env-secret entry delivers
-and (pi) the App key lands in auth.json; `TestCrossUIBatch_HealthzWarningAndField`
+and (pi) the App key lands in auth.json; `TestCrossUIDBatch_HealthzWarningLineAndField`
 [pi, opencode] — the warning line + the configConflicts field off the real handler
 route; the control-socket quarantine round-trip (both procs, the mixed-fleet
 method_unknown) + the supervisor-side `quarantineForeignFile` (regular file, symlink
@@ -209,6 +209,45 @@ demand did not exist).
   main (2/8 base runs failed with identical messages: "no rows in result set" /
   "board: task … not found")** — pre-existing DB-timing flakiness, untouched by this
   diff (nothing in api/ was modified).
+
+## Review round 1 (AI reviewer, CHANGES_REQUESTED @ 28d1ad6bc) — fixed
+
+Two findings, both addressed:
+
+1. **`quarantine-qdir-uid-blocks-escalation` (correctness, kernel-validated by the
+   reviewer in a two-uid container sim):** the store's `quarantineMove` created
+   `.agentd-quarantine/` 0750 (sidecar-owned, group r-x — NO group write) before
+   escalating, so the uid-1000 supervisor's rename into the sidecar-created dir was
+   denied EACCES on every pass — the cross-uid conflict never converged and the resync
+   retry loop persisted (the incident's non-convergence, louder). The pins missed it:
+   every escalation was faked or same-uid. FIX (both sides of the escalation):
+   - `quarantineDirPerm` 0750 → **0770** (group rwx, no world bits) in BOTH
+     `pkg/agent/configdelivery` and `cmd/workspace-agentd/config_quarantine.go` —
+     the shared gid 1000 admits BOTH uids' renames, whoever created the dir
+     (the codebase's own cross-uid convention, agentd_sidecar.go "dirs 0770").
+   - Explicit `os.Chmod` after `MkdirAll` — the mkdir perm rides the process umask
+     (022 silently degrades 0770 to 0750); best-effort on a foreign-owned dir (the
+     refusal surfaces through the rename, never swallowed).
+   - Heal-retry: on an `IsReplaceDenied` rename refusal, chmod the qdir once and
+     retry (the `.retry` suffix doubles as the collision disambiguator) — heals a
+     pre-fix-era 0750 dir this uid owns; a foreign-owned dir heals on its owner's
+     pass. `isReplaceDenied` exported as `configdelivery.IsReplaceDenied` (the
+     classification is shared by both sides).
+   - Pins (born-red, verified RED pre-fix / GREEN post): `TestQuarantineMove_QdirGroupWritable`
+     (the store-created qdir is group-rwx, no world bits) and
+     `TestQuarantineForeignFile_UnwritablePreExistingQdir` (a pre-existing 0550
+     qdir — the reviewer's suggested pin — heals and lands the move). The kind-layer
+     dual-uid pin belongs to the e2e lane (no kind in this sandbox); the reviewer's
+     own two-uid sim is the kernel-level evidence, the unit pins carry the contract.
+2. **`cited-pin-name-mismatch` (docs-truth):** the worklog + PR body cited
+   `TestCrossUIBatch_AppKeyStarvation`/`TestCrossUIBatch_HealthzWarningAndField` —
+   the actual pins are `TestCrossUIDBatch_AppKeyStarvation` and
+   `TestCrossUIDBatch_HealthzWarningLineAndField`. All citations corrected (worklog
+   + PR body).
+
+Post-fix verification: pkg/agent/... green; cmd/workspace-agentd full suite green save
+the 8 documented pre-existing sandbox classes (skip-listed run ok 480s); fmt-check
+green.
 
 ## Hand-off
 

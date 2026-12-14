@@ -329,6 +329,33 @@ func TestQuarantineForeignFile_SupervisorSide(t *testing.T) {
 	assert.True(t, info.Mode()&os.ModeSymlink != 0, "a hijacked symlink moves as a link, never followed")
 }
 
+// TestQuarantineForeignFile_UnwritablePreExistingQdir: a quarantine
+// dir that predates the group-write admission (an older sidecar's
+// 0750, or any owner-unwritable variant) must not wedge the
+// escalation — the supervisor body heals the dir it owns (chmod 0770)
+// and lands the move. Born-red: pre-fix the rename into the unwritable
+// dir fails EACCES on every pass and the cross-uid conflict never
+// converges (the review's two-uid sim: a sidecar-created 0750 qdir
+// denies the uid-1000 supervisor's rename forever).
+func TestQuarantineForeignFile_UnwritablePreExistingQdir(t *testing.T) {
+	dir := t.TempDir()
+	foreign := filepath.Join(dir, "settings.json")
+	require.NoError(t, os.WriteFile(foreign, []byte(`{"user":true}`), 0o640))
+	qdir := filepath.Join(dir, configdelivery.QuarantineDirName)
+	require.NoError(t, os.Mkdir(qdir, 0o550))
+
+	dest, err := quarantineForeignFile(foreign)
+	require.NoError(t, err, "the escalation heals an unwritable qdir it owns and lands the move")
+	raw, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "user", "the user's bytes survive")
+	info, err := os.Stat(qdir)
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode().Perm()&0o020,
+		"the healed qdir admits the shared gid's writers (0770)")
+	assert.Zero(t, info.Mode().Perm()&0o007, "never world-accessible")
+}
+
 // TestControlSocket_AgentConfigQuarantine_Method: the control-socket
 // method round-trips the escalation: the uid-1000 supervisor side
 // answers the call by moving the foreign file and returning the
