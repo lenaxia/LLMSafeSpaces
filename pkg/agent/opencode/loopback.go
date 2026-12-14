@@ -796,6 +796,28 @@ func (c *Client) SessionModelRef(ctx context.Context, sessionID string) (*sessio
 	return &session.ModelRef{ID: s.Model.ID, Provider: s.Model.ProviderID}, nil
 }
 
+// SessionSetModel applies the model through the opencodeActor's pinned
+// SwitchModel wire VERBATIM (sessionstate_wiring.go:1184 — the ≥ 1.18.15
+// golden): POST /api/session/:id/model with {"model":{"id":…,
+// "providerID":…}} — the providerID key, never the legacy "provider"
+// key; a bare ref rides {"id":<flat>} (opencode resolves the provider).
+// The route serves BOTH generations (the actor dispatches it
+// unconditionally). A harness refusal surfaces the typed HTTP status
+// verdict the caller renders as model_apply_failed.
+func (c *Client) SessionSetModel(ctx context.Context, sessionID string, ref agent.ModelRefWire) error {
+	if err := validateSessionID(sessionID); err != nil {
+		return err
+	}
+	if ref.ID == "" {
+		return fmt.Errorf("opencode model apply: empty model id")
+	}
+	wire := map[string]any{"id": ref.ID}
+	if ref.Provider != "" {
+		wire["providerID"] = ref.Provider
+	}
+	return c.postModel(ctx, sessionID, wire)
+}
+
 // ModelInfo resolves one model's catalog entry (GET /config/providers):
 // its context-window limit and whether it accepts image input.
 func (c *Client) ModelInfo(ctx context.Context, providerID, modelID string) (*ModelInfo, error) {

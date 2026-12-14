@@ -455,6 +455,23 @@ var pinGateArms = []pinGateArm{
 		},
 	},
 	{
+		name: "SessionModelRef", wire: true,
+		// The DEDICATED model read (design 0077 §2.3): the only honest
+		// model read — the 2.x ROW carries none (the anti-fabrication
+		// posture) so the arm folds the message store. The gate drives
+		// the V2 dispatch (the fold's store read rides the 2.x route);
+		// the canned store's assistant row carries no model, so the
+		// honest-absence verdict (nil, nil) is the gate's answer — the
+		// model-bearing shapes are pinned in
+		// adapter_session_modelref_test.go.
+		drive: func(t *testing.T, a *Adapter, srv *fake2xServer) {
+			ref, err := a.SessionModelRef(context.Background(), "u-1", "ws-gate", gateSessionID)
+			require.NoError(t, err, "the dedicated read must ride the 2.x message store")
+			require.Nil(t, ref, "the canned store carries no model — honest absence, never a fabrication")
+			requireV2Route(t, srv, "GET /api/session/"+gateSessionID+"/message", "GET /session/"+gateSessionID+"/message")
+		},
+	},
+	{
 		name: "VerifyDelivery", wire: true,
 		// The outbox's ambiguity oracle walks the message store — on
 		// 2.x that walk must read the V2 store (the V1 walk parses

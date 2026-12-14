@@ -22,6 +22,7 @@ import (
 	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/stretchr/testify/require"
 )
 
 // modelClaim builds a claim carrying the resolved ref.

@@ -620,6 +620,43 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 		}
 	}
 
+	// The model apply (design 0077 §5.1 step 4): the spec's resolved ref
+	// lands on the LIVE session through the harness seam (the ONE
+	// selection point — the wire shaping happens inside the arm, Rule
+	// 12) immediately after the session create and BEFORE either
+	// dispatch arm (the board-worker early return below included — the
+	// model must precede the charter). A refusal answers the
+	// model_apply_failed 200 envelope (the agent_not_found family) —
+	// the caller treats it like spawn failure (warn + lease-lapse
+	// heal); NEVER a silently-unmodeled worker, and (the §5.1 step-5
+	// contrast) NEVER a model-less retry — the persona degrade is safe
+	// because its fallback is behavior-equivalent; a model fallback is
+	// a silent contract break.
+	if data.Model != "" {
+		if code, detail := applyAgentNodeModel(ctx, password, sessionID, data.Model); code != "" {
+			if req.NodeID == "board-worker" {
+				// Preserved session: the identity survives the failed
+				// apply (#1470 — the envelope reports sessionId iff the
+				// session still exists) and the SPAWNER keys on the
+				// errorCode, never on the id.
+				writeWorkflowErrorSession(w, http.StatusOK, code, detail, sessionID, "")
+				return
+			}
+			// The user-DAG arm: an ephemeral session that can never be
+			// modeled is unusable — torn down like every failure past
+			// the create (#1470's existence contract: deleted, so the
+			// id rides deletedSessionID and sessionId is omitted).
+			deleted := ""
+			dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer dcancel() //nolint:gocritic // defer-in-closure: fires when the handler returns
+			if deleteOpencodeSession(dctx, password, sessionID) {
+				deleted = sessionID
+			}
+			writeWorkflowErrorSession(w, http.StatusOK, code, detail, "", deleted)
+			return
+		}
+	}
+
 	// Board-worker spawns return EARLY (the 2026-10-29 live-fire): the
 	// board spawner needs the session IDENTITY, not the turn's result —
 	// and gating the response on turn completion made the identity
@@ -939,6 +976,37 @@ func resolveSecretRef(s string, secrets map[string]string) string {
 		result = strings.ReplaceAll(result, "{{secrets."+name+"}}", val)
 	}
 	return result
+}
+
+// applyAgentNodeModel applies one spec model ref through the harness
+// seam (the ONE selection point) and returns ("", "") on success — a
+// non-empty (code, detail) pair is the model_apply_failed envelope.
+// The ref parses in the dispatch encoding "provider/model" (the
+// models_handler first-"/" convention; a bare flat id rides verbatim —
+// the opencode arm resolves it, pi refuses it typed).
+func applyAgentNodeModel(ctx context.Context, password, sessionID, model string) (string, string) {
+	err := seamClientWithPassword(password).SessionSetModel(ctx, sessionID, parseModelRefWire(model))
+	if err == nil {
+		return "", ""
+	}
+	var se *agent.HTTPStatusError
+	if errors.As(err, &se) {
+		return agentd.ErrorCodeModelApplyFailed,
+			fmt.Sprintf("harness refused the model apply (status %d): %s", se.Status, se.Error())
+	}
+	return agentd.ErrorCodeModelApplyFailed, err.Error()
+}
+
+// parseModelRefWire renders the dispatch's "provider/model" encoding
+// into the seam's wire ref — split on the FIRST "/" (a catalog id may
+// itself contain slashes); a slash-free ref rides bare (the arms own
+// the qualification policy: opencode resolves it, pi refuses it).
+func parseModelRefWire(model string) agent.ModelRefWire {
+	idx := strings.Index(model, "/")
+	if idx < 0 {
+		return agent.ModelRefWire{ID: model}
+	}
+	return agent.ModelRefWire{Provider: model[:idx], ID: model[idx+1:]}
 }
 
 // dispatchAgentMessageDetached delivers the board-worker charter

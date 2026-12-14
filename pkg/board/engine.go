@@ -703,6 +703,15 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 			claim.Persona = s.stagePersona(ctx, p, claim.Stage)
 		}
 	}
+	// The model attach (design 0077 §5.1 step 1): the resolved story
+	// model rides the claim into the dispatch — best-effort like the
+	// persona attach (a resolution failure degrades to nil + warn, never
+	// a failed spawn; the lease ladder owns convergence). nil =
+	// byte-identical dispatch (the Persona nullability discipline); the
+	// pair (ref, source) describes the APPLIED model only — the stale
+	// fallback lands (nil, "") with the claimModelFor WARN naming the
+	// stale ref and the story.
+	claim.Model, claim.ModelSource = s.claimModelFor(ctx, claim)
 	if s.asyncSpawn {
 		go func() { //nolint:gosec,contextcheck // G118/contextcheck: deliberate — the production spawn (pod activation + agentd charter dispatch) outlives the request/sweep context by design; lost races self-heal via lease lapse
 			sctx := context.Background()

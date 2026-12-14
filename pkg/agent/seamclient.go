@@ -210,6 +210,33 @@ type SeamClient interface {
 	// could not read a registry that exists). The empty name needs no
 	// resolution and never consults this method.
 	AgentNames(ctx context.Context) (map[string]struct{}, error)
+
+	// SessionSetModel applies one model ref to a LIVE session — the
+	// dispatch's model-apply step (design 0077 §5.1: the board spawner's
+	// resolved story ref, and any pre-dispatch model selection). The ref
+	// is the harness-agnostic {id, provider} pair; WIRE SHAPING HAPPENS
+	// INSIDE THE ARM (opencode's providerID-keyed session-model POST,
+	// pi's set_model bridge command — Rule 12: the call site never
+	// renders a harness wire). The apply must PRECEDE the session's
+	// first delivery (the model must precede the charter).
+	//
+	// Arms whose harness has no live model surface, and refs the harness
+	// cannot honor (pi REQUIRES the provider half — an unqualified flat
+	// ref refuses typed), return an error the caller renders as the
+	// model_apply_failed verdict — never a silent no-op that leaves the
+	// session unmodeled.
+	SessionSetModel(ctx context.Context, sessionID string, ref ModelRefWire) error
+}
+
+// ModelRefWire is the harness-agnostic model ref the dispatch carries
+// to SessionSetModel — the spec's `model` key rendered as {id,
+// provider} (the abiv1.ModelRef shape; the persisted-selection split —
+// provider is the text before the FIRST "/", the models_handler
+// convention). Zero provider = a bare flat id (arms that require the
+// provider half refuse it typed).
+type ModelRefWire struct {
+	ID       string
+	Provider string
 }
 
 // SeamArmReporter is the OPTIONAL observability surface a SeamClient

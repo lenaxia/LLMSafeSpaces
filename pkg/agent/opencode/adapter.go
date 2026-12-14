@@ -517,6 +517,21 @@ func (a *Adapter) SetSessionModel(ctx context.Context, userID, workspaceID, sess
 	return vc.set(ctx, sessionID)
 }
 
+// SessionModelRef is the DEDICATED model read (design 0077 §2.3): the
+// EXISTING Client.SessionModelRef — the read that resolves the model
+// on BOTH generations via its own isV2Server dispatch (the V1 row's
+// model field, the 2.x transcript fold). NEVER GetSession: the 2.x row
+// read deliberately leaves Session.Model nil (sessionFromInfoV2's
+// anti-fabrication posture) and SessionSnapshot carries no model at
+// all — this arm is the ONLY honest model read.
+func (a *Adapter) SessionModelRef(ctx context.Context, userID, workspaceID, sessionID string) (*session.ModelRef, error) {
+	c, err := a.resolve(ctx, userID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return c.SessionModelRef(ctx, sessionID)
+}
+
 // v2ModelSetter carries the split ref through the capability-shaped
 // serialization (adapter-scoped probe cache; id-key on the 1.18.15 floor).
 type v2ModelSetter struct {

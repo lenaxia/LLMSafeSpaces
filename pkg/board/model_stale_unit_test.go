@@ -153,13 +153,13 @@ func TestStaleRefFallsBackToWorkspaceDefault(t *testing.T) {
 		"ws": {{Provider: "thekaocloud", ID: "glm-5.3"}},
 	}}
 	svc := &Service{modelCatalogSrc: src, modelCatalog: map[string]cachedCatalog{}}
-	ref := svc.claimModelFor(ctx, newClaim("glm-5.3"))
+	ref, _ := svc.claimModelFor(ctx, newClaim("glm-5.3"))
 	require.NotNil(t, ref, "a resolvable ref applies")
 	assert.Equal(t, "thekaocloud/glm-5.3", ref.String(), "the qualified form rides (flat qualification normalized)")
 
 	// MISS ⇒ nil + the loud WARN (the workspace default applies).
 	warns := captureWarns(t)
-	ghost := svc.claimModelFor(ctx, newClaim("openai/ghost-model"))
+	ghost, _ := svc.claimModelFor(ctx, newClaim("openai/ghost-model"))
 	assert.Nil(t, ghost, "a stale ref falls back to the workspace default — NO model key rides the dispatch")
 	logged := warns.String()
 	assert.Contains(t, logged, "stale", "the fallback is LOUD")
@@ -169,7 +169,7 @@ func TestStaleRefFallsBackToWorkspaceDefault(t *testing.T) {
 	// UNREADABLE catalog at application ⇒ the resolved ref VERBATIM
 	// (optimistic — set-time validation already ran).
 	svc2 := &Service{modelCatalogSrc: &fakeModelCatalogSource{err: errors.New("pod suspended")}, modelCatalog: map[string]cachedCatalog{}}
-	ref = svc2.claimModelFor(ctx, newClaim("openai/whatever"))
+	ref, _ = svc2.claimModelFor(ctx, newClaim("openai/whatever"))
 	require.NotNil(t, ref, "an unreadable catalog is NOT the stale class — the ref applies")
 	assert.Equal(t, "openai/whatever", ref.String())
 
@@ -177,11 +177,16 @@ func TestStaleRefFallsBackToWorkspaceDefault(t *testing.T) {
 	svc3 := &Service{modelCatalogSrc: &fakeModelCatalogSource{catalogs: map[string][]ModelCatalogEntry{
 		"ws": {{Provider: "openai", ID: "gpt-5.5"}},
 	}}, modelCatalog: map[string]cachedCatalog{}}
-	assert.Nil(t, svc3.claimModelFor(ctx, newClaim("")), "an empty chain carries no model key")
+	refEmpty, srcEmpty := svc3.claimModelFor(ctx, newClaim(""))
+	assert.Nil(t, refEmpty, "an empty chain carries no model key")
+	assert.Empty(t, srcEmpty, "no applied model ⇒ no source (the pair describes the APPLIED model)")
 
 	// nil claim / nil task ⇒ nil (the inert guard).
-	assert.Nil(t, svc3.claimModelFor(ctx, nil))
-	assert.Nil(t, svc3.claimModelFor(ctx, &Claim{WorkspaceID: "ws"}))
+	refNil, srcNil := svc3.claimModelFor(ctx, nil)
+	assert.Nil(t, refNil)
+	assert.Empty(t, srcNil)
+	refNoTask, _ := svc3.claimModelFor(ctx, &Claim{WorkspaceID: "ws"})
+	assert.Nil(t, refNoTask)
 
 	// The stale-fallback WARN renders the source-tagged vocabulary the
 	// design names (§6: source-tagged).

@@ -2146,6 +2146,21 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 			}
 			continue
 		}
+		// The model pre-step (design 0077 §5.2): the story's resolved
+		// model applies to the SAME held session BEFORE the lease
+		// re-arm (the R4 claim amendment's resume arm). A failure skips
+		// the resume — the row stays parked and the ladder re-drives
+		// (never a mismatched-session re-arm; the story's model is the
+		// contract). nil seam / nil ref = no-op (the inert-engine
+		// shape; no model level; the §6 stale fallback — the held
+		// session keeps its model).
+		if s.modelSwitcher != nil {
+			if err := s.modelSwitcher(ctx, r.workspace, r.assignee, r.id); err != nil {
+				slog.WarnContext(ctx, "board: pending-input resume model switch failed — the resume skips (the ladder re-drives)",
+					"task_id", r.id, "assignee", r.assignee, "err", err.Error())
+				continue
+			}
+		}
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
 			return staged, resumed, askLoop, err

@@ -276,6 +276,10 @@ func (f *failedAdapter) SetSessionModel(context.Context, string, string, string,
 	return f.err
 }
 
+func (f *failedAdapter) SessionModelRef(context.Context, string, string, string) (*session.ModelRef, error) {
+	return nil, f.err
+}
+
 func (f *failedAdapter) VerifyDelivery(context.Context, string, string, string, string, time.Time) (bool, bool, error) {
 	return false, false, f.err
 }
@@ -390,6 +394,13 @@ func (h *HarnessRouter) Release(ctx context.Context, userID, workspaceID, sessio
 
 func (h *HarnessRouter) SetSessionModel(ctx context.Context, userID, workspaceID, sessionID string, m *session.ModelRef) error {
 	return h.adapterFor(ctx, workspaceID).SetSessionModel(ctx, userID, workspaceID, sessionID, m)
+}
+
+// SessionModelRef dispatches the DEDICATED model read (design 0077
+// §2.3) to the workspace's adapter — the only honest model read (the
+// 2.x row carries none; SessionSnapshot carries none at all).
+func (h *HarnessRouter) SessionModelRef(ctx context.Context, userID, workspaceID, sessionID string) (*session.ModelRef, error) {
+	return h.adapterFor(ctx, workspaceID).SessionModelRef(ctx, userID, workspaceID, sessionID)
 }
 
 func (h *HarnessRouter) VerifyDelivery(ctx context.Context, userID, workspaceID, sessionID, text string, since time.Time) (bool, bool, error) {

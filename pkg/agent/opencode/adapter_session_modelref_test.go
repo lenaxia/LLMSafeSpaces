@@ -18,7 +18,6 @@ package opencode
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"testing"
 
@@ -64,7 +63,9 @@ func TestAdapterSessionModelRef_V2FixtureAnswersModel(t *testing.T) {
 func TestAdapterSessionModelRef_V1FixtureAnswersModel(t *testing.T) {
 	f := newV2WireFake(t, false)
 	f.respond["GET /session/ses_v1"] = func(w http.ResponseWriter, _ string) {
-		writeJSON(w, http.StatusOK, `{"data":{"id":"ses_v1","title":"board worker","model":{"id":"glm-5.3","providerID":"thekaocloud"}}}`)
+		// The V1 ROW shape Client.SessionModelRef strictly decodes: the
+		// model field at the TOP level (no data wrapper).
+		writeJSON(w, http.StatusOK, `{"id":"ses_v1","title":"board worker","model":{"id":"glm-5.3","providerID":"thekaocloud"}}`)
 	}
 	a := adapterAt(t, f)
 
@@ -120,20 +121,17 @@ func TestAdapterSessionModelRef_NoModelAnswersNil(t *testing.T) {
 // {"id":<flat>} (opencode resolves the provider).
 func TestClientSessionSetModel_ActorWireVerbatim(t *testing.T) {
 	c, ts := newSeamV2Client(t, "pw")
-	var qualified, bare string
 	ts.handlers["POST /api/session/ses_s/model"] = func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if qualified == "" {
-			qualified = string(body)
-		} else {
-			bare = string(body)
-		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 	ctx := context.Background()
 
+	// The wire bodies ride the stub's lastBody capture (the v245 server
+	// drains the request before dispatching the handler).
 	require.NoError(t, c.SessionSetModel(ctx, "ses_s", agent.ModelRefWire{Provider: "thekaocloud", ID: "glm-5.3"}))
+	qualified := string(ts.lastBody)
 	require.NoError(t, c.SessionSetModel(ctx, "ses_s", agent.ModelRefWire{ID: "glm-5.3"}))
+	bare := string(ts.lastBody)
 	require.JSONEq(t, `{"model":{"id":"glm-5.3","providerID":"thekaocloud"}}`, qualified,
 		"the qualified ref is the actor's verbatim wire (the providerID key)")
 	require.JSONEq(t, `{"model":{"id":"glm-5.3"}}`, bare,

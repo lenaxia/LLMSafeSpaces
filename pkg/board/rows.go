@@ -330,6 +330,17 @@ type Claim struct {
 	// session is chartered as. nil = the default worker charter
 	// (byte-identical to today's spawn).
 	Persona *PersonaConfig `json:"persona,omitempty"`
+	// Model (design 0077 §5.1 step 1) is the claim's RESOLVED story
+	// model — the chain's winner, live-checked against the workspace
+	// catalog at the attach (claimModelFor). nil = byte-identical
+	// dispatch (the Persona nullability discipline): no model key rides
+	// the spec, the harness applies its own default — an empty chain,
+	// a resolution failure, or the §6 stale fallback all land here.
+	Model *ModelRef `json:"model,omitempty"`
+	// ModelSource is the chain level the applied model came from
+	// (story | epic | project | creator — ModelSource* consts). Empty
+	// when Model is nil (the pair describes the APPLIED model only).
+	ModelSource string `json:"model_source,omitempty"`
 	// Stage is the stage this claim lives in (the persona resolution
 	// key and the guarded spawn-stamp's stage predicate). Empty = the
 	// worker-grant default (in_progress).

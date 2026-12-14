@@ -61,13 +61,27 @@ func TestExecAgentNode_PiSetModel(t *testing.T) {
 	require.NotEmpty(t, sid, "the applied session's id must be known to read its cmdlog")
 
 	lines := piModelCmds(t, fixture, sid)
-	// Line 0 is the set_model — the model precedes the prompt — and it
-	// carries BOTH halves (pi REQUIRES the provider half; cmdSetModel's
-	// wire renders provider= and modelId=).
-	require.Equal(t, "set_model provider=thekaocloud modelId=glm-5.3", piCmdsLine(t, lines, 0),
-		"the FIRST command the child receives is the model apply with both halves: %v", lines)
-	require.True(t, strings.HasPrefix(piCmdsLine(t, lines, 1), "prompt"),
-		"the prompt follows the model apply (the model must precede the charter): %v", lines)
+	// The set_model carries BOTH halves (pi REQUIRES the provider half;
+	// cmdSetModel's wire renders provider= and modelId=) and PRECEDES
+	// the prompt — the attach leg's own get_state may run first (the
+	// bridge's state read at attach), the contract is model-before-
+	// charter.
+	setModelIdx := -1
+	promptIdx := -1
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "set_model ") && setModelIdx < 0:
+			setModelIdx = i
+		case strings.HasPrefix(l, "prompt") && promptIdx < 0:
+			promptIdx = i
+		}
+	}
+	require.NotEqual(t, -1, setModelIdx, "the child received exactly the model apply: %v", lines)
+	require.Equal(t, "set_model provider=thekaocloud modelId=glm-5.3", lines[setModelIdx],
+		"the apply carries both halves (pi requires the provider half): %v", lines)
+	require.NotEqual(t, -1, promptIdx, "the prompt followed: %v", lines)
+	require.Less(t, setModelIdx, promptIdx,
+		"the set_model PRECEDES the prompt (the model must precede the charter): %v", lines)
 }
 
 // TestExecAgentNode_PiSetModel_FlatRefRefused pins pi's typed verdict

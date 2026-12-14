@@ -118,6 +118,21 @@ type Adapter interface {
 	// than failing the delivery.
 	SetSessionModel(ctx context.Context, userID, workspaceID, sessionID string, m *session.ModelRef) error
 
+	// SessionModelRef resolves a session's CURRENT model — the
+	// harness-agnostic DEDICATED model read (design 0077 §2.3). This is
+	// the only honest model read: opencode's 2.x session ROW
+	// deliberately carries none (sessionFromInfoV2's anti-fabrication
+	// posture) and SessionSnapshot carries none at all, so
+	// GetSession/GetSnapshot must NEVER be sourced for the model. The
+	// opencode arm folds through Client.SessionModelRef's own
+	// generation dispatch (the V1 row's model field, the 2.x transcript
+	// fold); the pi arm is the LIVE get_state fold — a pi-down read is
+	// an ERROR, never a silent nil (the dedicated arm wants the live
+	// truth; the sessionfile fold is ListSessions' zero-attach source,
+	// not this seam's). A session carrying no model answers (nil, nil)
+	// — honest absence, never a fabricated ref.
+	SessionModelRef(ctx context.Context, userID, workspaceID, sessionID string) (*session.ModelRef, error)
+
 	// VerifyDelivery reports whether a user message whose text equals
 	// `text` was persisted in the agent's transcript at or after
 	// `since`. delivered=true proves the agent holds it;

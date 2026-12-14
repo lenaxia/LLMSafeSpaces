@@ -57,6 +57,7 @@ type modelApplyHarness struct {
 	seq         int
 	nextSession int
 	createdSess int
+	srv         *httptest.Server
 	modelPosts  []modelApplyPost
 	messages    []modelApplyMessage
 	deletedSess []string
