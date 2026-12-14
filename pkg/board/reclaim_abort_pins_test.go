@@ -154,7 +154,7 @@ func (s *BoardSuite) TestPin_S8_1_ReclaimAbortsDeposedSession() {
 	s.reclaimOverlay(task.ID, 1)
 	s.Equal(1, aborter.count(), "the deposed holder is aborted exactly once")
 	s.Equal(task.ID+"/"+oldHolder, aborter.callsSlice()[0], "the abort names the OLD session")
-	s.Equal(0, nudger.count(), "no sentinel wasted on a corpse (pin 5 parity)")
+	s.Equal(0, nudger.countFor(task.ID), "no sentinel wasted on a corpse (pin 5 parity)")
 	mu.Lock()
 	s.Require().Len(stagesAtAbort, 1)
 	s.Equal(board.StageBacklog, stagesAtAbort[0],
@@ -224,7 +224,7 @@ func (s *BoardSuite) TestPin_S8_2_WedgeVerdictAbortsDeposedSession() {
 	// Episode: expiry → nudge → full window of silence on both channels.
 	s.expireLease(task.ID)
 	s.rc1Sweep(recon)
-	s.Equal(1, nudger.count())
+	s.Equal(1, nudger.countFor(task.ID))
 	s.Equal(0, aborter.count(), "a nudged (still-claimed) row aborts nobody")
 
 	lives.set(holder, board.AssigneeObservation{Observed: true, Exists: true, NudgeMarkKnown: true, EventsAfterNudge: false})
@@ -273,7 +273,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 			s.rc1Sweep(recon)
 			s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage,
 				"round %d: a moving worker never lapses", round)
-			s.Equal(0, aborter.count(), "round %d: a live renewed claim is never aborted", round)
+			s.Equal(0, aborter.countFor(task.ID), "round %d: a live renewed claim is never aborted", round)
 			s.Equal(0, s.countEventsFor("reclaim_abort", task.ID), "round %d: no deposal audit row")
 		}
 	})
@@ -296,7 +296,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count())
+		s.Equal(1, nudger.countFor(task.ID))
 
 		// The worker answers the sentinel FIRST — the claim survives.
 		res, err := svc.Heartbeat(context.Background(), s.agent("sess", c.ClaimToken), task.ID, "",
@@ -306,7 +306,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 
 		s.rc1Sweep(recon)
 		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage)
-		s.Equal(0, aborter.count(), "a response-renewed claim is never aborted")
+		s.Equal(0, aborter.countFor(task.ID), "a response-renewed claim is never aborted")
 		s.Equal(0, s.countEventsFor("reclaim_abort", task.ID))
 	})
 
@@ -330,9 +330,9 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count())
+		s.Equal(1, nudger.countFor(task.ID))
 		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage, "the nudge holds the claim open")
-		s.Equal(0, aborter.count(), "an undecided episode aborts nobody — only the END of a claim aborts")
+		s.Equal(0, aborter.countFor(task.ID), "an undecided episode aborts nobody — only the END of a claim aborts")
 		s.Equal(0, s.countEventsFor("reclaim_abort", task.ID))
 	})
 }
@@ -1005,7 +1005,7 @@ func (s *BoardSuite) TestPin_S8_13_V3GraphReclaimAbortsDeposedSession() {
 	s.reclaimOverlay(task.ID, 1)
 	s.Equal(1, aborter.count(), "the v3 graph's dead-evidence reclaim aborts the deposed holder")
 	s.Equal(task.ID+"/"+oldHolder, aborter.callsSlice()[0], "the abort names the OLD session")
-	s.Equal(0, nudger.count(), "a dead session never consumes a sentinel (the v3 dead row corroborates)")
+	s.Equal(0, nudger.countFor(task.ID), "a dead session never consumes a sentinel (the v3 dead row corroborates)")
 	mu.Lock()
 	s.Require().Len(stagesAtAbort, 1)
 	s.Equal(board.StageBacklog, stagesAtAbort[0],

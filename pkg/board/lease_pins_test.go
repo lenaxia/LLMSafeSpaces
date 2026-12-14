@@ -114,6 +114,28 @@ func (f *fakeNudger) count() int {
 	return len(f.sent)
 }
 
+// countFor counts the deliveries recorded for ONE task — the scoped
+// form the episode pins assert. The sweep's victim scan is DB-wide
+// (rc1Reclaims selects EVERY lapsed in_progress row), so an unscoped
+// count also counts leftovers from sibling subtests: the harness
+// truncates per test method, not per subtest, and the 200ms
+// lease/measure windows lapse across subtest boundaries on a loaded
+// runner — the S8-3 'nudged-but-undecided' timing flake (run
+// 49248286005 @ 78f9a8217: one sweep, expected 1 nudge, actual 2). The
+// honest pin of "this episode nudges exactly once" is its OWN task's
+// sentinel count.
+func (f *fakeNudger) countFor(taskID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.sent {
+		if c.Payload.TaskID == taskID {
+			n++
+		}
+	}
+	return n
+}
+
 // liveQuiet / liveMoving / dead are the three scripted answers the
 // pins reuse.
 func liveQuiet() board.AssigneeObservation {
@@ -273,7 +295,7 @@ func (s *BoardSuite) TestPin_Lease2_QuietRowNudgedOnceNotReclaimed() {
 	s.Equal(c.ClaimToken, *row.ClaimToken, "the nudged worker keeps its claim")
 	s.leaseFuture(task.ID)
 
-	s.Equal(1, nudger.count(), "exactly one sentinel delivered")
+	s.Equal(1, nudger.countFor(task.ID), "exactly one sentinel delivered")
 	s.Equal(assignee, nudger.sentPayload(0).Session)
 	s.Equal(task.ID, nudger.sentPayload(0).Payload.TaskID,
 		"the sentinel identifies the task it concerns")
@@ -296,7 +318,7 @@ func (s *BoardSuite) TestPin_Lease2_QuietRowNudgedOnceNotReclaimed() {
 	// A sweep INSIDE the new window observes nothing (lease not
 	// expired → not even a victim): still exactly one nudge.
 	s.rc1Sweep(recon)
-	s.Equal(1, nudger.count(), "mid-window sweeps never re-nudge")
+	s.Equal(1, nudger.countFor(task.ID), "mid-window sweeps never re-nudge")
 	s.Equal(1, s.countEvents("nudge"))
 }
 
@@ -330,7 +352,7 @@ func (s *BoardSuite) TestPin_Lease3_WedgeVerdictFailsAndRearms() {
 	// Episode: expiry → nudge.
 	s.expireLease(task.ID)
 	s.rc1Sweep(recon)
-	s.Equal(1, nudger.count())
+	s.Equal(1, nudger.countFor(task.ID))
 	nid, _ := s.nudgeState(task.ID)
 	s.Require().NotEmpty(nid)
 
@@ -404,7 +426,7 @@ func (s *BoardSuite) TestPin_Lease4_PostSentinelActivityRenewsAndClears() {
 
 			s.expireLease(task.ID)
 			s.rc1Sweep(recon)
-			s.Equal(1, nudger.count())
+			s.Equal(1, nudger.countFor(task.ID))
 			nid, _ := s.nudgeState(task.ID)
 			s.Require().NotEmpty(nid)
 
@@ -419,7 +441,7 @@ func (s *BoardSuite) TestPin_Lease4_PostSentinelActivityRenewsAndClears() {
 			s.leaseFuture(task.ID)
 			cleared, _ := s.nudgeState(task.ID)
 			s.Empty(cleared, "the nudge state is cleared (episode over)")
-			s.Equal(1, nudger.count(), "no second nudge")
+			s.Equal(1, nudger.countFor(task.ID), "no second nudge")
 			s.Equal(1, s.countEventsFor("nudge", task.ID), "still exactly one nudge event for this row")
 			s.Equal(0, s.countEventsFor("wedge", task.ID))
 			s.Equal(0, s.countEventsFor("reclaim", task.ID))
@@ -450,7 +472,7 @@ func (s *BoardSuite) TestPin_Lease5_DeadEvidenceFastReclaimNoNudgeWasted() {
 
 	s.reclaimOverlay(task.ID, 1)
 	s.Equal(1, s.countEvents("reclaim"), "the ordinary reclaim audit (dead-evidence rides the wall-clock path)")
-	s.Equal(0, nudger.count(), "no sentinel is wasted on a dead session")
+	s.Equal(0, nudger.countFor(task.ID), "no sentinel is wasted on a dead session")
 	s.Equal(0, s.countEvents("nudge"))
 	nid, _ := s.nudgeState(task.ID)
 	s.Empty(nid)
@@ -629,7 +651,7 @@ func (s *BoardSuite) TestPin_Lease9_HeartbeatResponseRenewsEveryRung() {
 
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count(), "the no-evidence rung nudges when a sender is wired (the harness floor)")
+		s.Equal(1, nudger.countFor(task.ID), "the no-evidence rung nudges when a sender is wired (the harness floor)")
 
 		// The worker RESPONDS FIRST — the wedge clock dies before any
 		// long command.
@@ -644,7 +666,7 @@ func (s *BoardSuite) TestPin_Lease9_HeartbeatResponseRenewsEveryRung() {
 		// And the renewal is real: the next sweep (still inside the new
 		// window) neither re-nudges nor wedges.
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count(), "no re-nudge inside the response-renewed window")
+		s.Equal(1, nudger.countFor(task.ID), "no re-nudge inside the response-renewed window")
 		s.Equal(0, s.countEvents("wedge"))
 	})
 
@@ -663,7 +685,7 @@ func (s *BoardSuite) TestPin_Lease9_HeartbeatResponseRenewsEveryRung() {
 
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count())
+		s.Equal(1, nudger.countFor(task.ID))
 
 		// The observation reports NOTHING after the sentinel — but the
 		// worker answered on the heartbeat channel. Alive.
@@ -687,7 +709,7 @@ func (s *BoardSuite) TestPin_Lease9_HeartbeatResponseRenewsEveryRung() {
 		s.Equal(c.ClaimToken, *row.ClaimToken)
 		s.leaseFuture(task.ID)
 		s.Equal(0, s.countEvents("wedge"))
-		s.Equal(2, nudger.count(), "renewed silence opens a NEW episode (a fresh sentinel, latest-only)")
+		s.Equal(2, nudger.countFor(task.ID), "renewed silence opens a NEW episode (a fresh sentinel, latest-only)")
 	})
 }
 
@@ -716,7 +738,7 @@ func (s *BoardSuite) TestPin_Lease10_SilenceOnBothChannelsWedges() {
 
 	s.expireLease(task.ID)
 	s.rc1Sweep(recon)
-	s.Equal(1, nudger.count())
+	s.Equal(1, nudger.countFor(task.ID))
 	nid, _ := s.nudgeState(task.ID)
 	s.Require().NotEmpty(nid)
 
@@ -801,7 +823,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		lives.set(assignee, liveQuiet())
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count())
+		s.Equal(1, nudger.countFor(task.ID))
 		nid, _ := s.nudgeState(task.ID)
 		s.Require().NotEmpty(nid)
 
@@ -825,7 +847,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 			s.Equal(c.ClaimToken, *row.ClaimToken)
 			s.leaseFuture(task.ID)
 		}
-		s.Equal(1, nudger.count(), "no re-nudge while busy: the busy arm matches before the nudge arm every window")
+		s.Equal(1, nudger.countFor(task.ID), "no re-nudge while busy: the busy arm matches before the nudge arm every window")
 		s.Equal(0, s.countEvents("wedge"))
 	})
 
@@ -844,7 +866,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		lives.set(assignee, liveQuiet())
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count())
+		s.Equal(1, nudger.countFor(task.ID))
 
 		// Busy for a window: re-pinned by 0073 lane 3 (named reason:
 		// the busy arm DEMOTED to the belt — a deferral, and the
@@ -871,7 +893,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		})
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count(), "no re-nudge: the surviving sentinel IS the episode (the R3 loop is deleted)")
+		s.Equal(1, nudger.countFor(task.ID), "no re-nudge: the surviving sentinel IS the episode (the R3 loop is deleted)")
 		row := s.rawTask(task.ID)
 		s.Equal(board.StageFailed, row.Stage, "post-turn silence on the surviving sentinel is the wedge verdict")
 		s.True(rowIsMarkedFailed(s, task.ID))
@@ -910,7 +932,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		// by the renews, so the next arm is the NUDGE, not the wedge).
 		s.expireLease(task.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.count(), "past the cap the quiet arms proceed: the nudge rung")
+		s.Equal(1, nudger.countFor(task.ID), "past the cap the quiet arms proceed: the nudge rung")
 		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage)
 		nid, _ := s.nudgeState(task.ID)
 		s.Require().NotEmpty(nid, "the exhaustion opened a measurable episode")
@@ -962,7 +984,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 				"round %d past a moving window: the count is CONSECUTIVE, not cumulative", round)
 		}
 		s.Equal(0, s.countEventsFor("wedge", task.ID))
-		s.Equal(0, nudger.count())
+		s.Equal(0, nudger.countFor(task.ID))
 	})
 }
 
@@ -1025,7 +1047,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_FlaggedRowsSuspendTheLadder() {
 	row := s.rawTask(task.ID)
 	s.Equal(board.StageInProgress, row.Stage, "the flagged row is invisible to the ladder")
 	s.True(row.PendingInput)
-	s.Equal(0, nudger.count())
+	s.Equal(0, nudger.countFor(task.ID))
 	s.Equal(0, s.countEvents("reclaim"), "no second reclaim event (the flag predicates the scan)")
 }
 
@@ -1123,7 +1145,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_ReclaimClearsEpisodeSlots() {
 	recon := s.pinRecon(lives, nudger.Send)
 	s.expireLease(task.ID)
 	s.rc1Sweep(recon)
-	s.Equal(1, nudger.count())
+	s.Equal(1, nudger.countFor(task.ID))
 	nid, _ := s.nudgeState(task.ID)
 	s.Require().NotEmpty(nid)
 
@@ -1155,7 +1177,7 @@ func (s *BoardSuite) TestPin_LeaseLadder_ReclaimClearsEpisodeSlots() {
 	s.rc1Sweep(freshRecon)
 	s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage,
 		"a never-nudged fresh claimant is nudged at worst — never wedged on a dead episode's sentinel")
-	s.Equal(2, nudger.count(), "a fresh sentinel opened the fresh episode")
+	s.Equal(2, nudger.countFor(task.ID), "a fresh sentinel opened the fresh episode")
 }
 
 // TestPin_ClaimPredicates_ExcludeFlaggedAndFailed pins the spec Part 2

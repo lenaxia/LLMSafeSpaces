@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -91,6 +92,26 @@ func (f *fakeAborter) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
+}
+
+// countFor counts the aborts recorded for ONE task — the scoped form
+// the episode pins assert (the sweep's victim scan is DB-wide, so an
+// unscoped count also counts a leftover row wedging into the same
+// aborter: the harness truncates per test method, not per subtest, and
+// a sibling subtest's 200ms measure window lapses across subtest
+// boundaries on a loaded runner — run 49248286005 @ 78f9a8217). Task
+// ids are UUIDs, so the "taskID/assignee" prefix can never collide
+// across tasks.
+func (f *fakeAborter) countFor(taskID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, taskID+"/") {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeAborter) callsSlice() []string {
