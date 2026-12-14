@@ -617,12 +617,16 @@ func (s *SubscriptionStore) SubscribersOfEntity(ctx context.Context, entityID st
 }
 
 // EdgesForEntity is the matcher's consult — ONE indexed read resolving
-// the direct entity's edges AND (for a task event) the parent epic's
-// edges: the derived flips fire to epic watchers, so a story's stage
-// change must find them in the same read. epicHint is the epic's
-// canonical uuid when the caller already knows it (a delete_task
-// payload's snapshot — the task row is gone post-commit); empty means
-// resolve via the tasks table (NULL for non-task entities).
+// the direct entity's edges, (for a task event) the parent epic's edges
+// AND the containing project's edges: the derived flips fire to epic
+// watchers, and the STORY vocabulary propagates hierarchically to the
+// containing epic's AND project's subscribers (2026-12-13's
+// hierarchical fan-out — a story's stage change must find every watch
+// edge above it in the same read). epicHint is the epic's canonical
+// uuid when the caller already knows it (a delete_task payload's
+// snapshot — the task row is gone post-commit); empty means resolve
+// via the tasks table (NULL for non-task entities — a task event is
+// the only class the epic/project arms ever fire on).
 func (s *SubscriptionStore) EdgesForEntity(ctx context.Context, entityID, epicHint string) ([]SubscriptionEdge, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT entity_id, entity_kind, subscriber, events
@@ -630,7 +634,9 @@ func (s *SubscriptionStore) EdgesForEntity(ctx context.Context, entityID, epicHi
 		WHERE entity_id = $1::uuid
 		   OR (entity_kind = 'epic' AND entity_id = COALESCE(
 		         NULLIF($2, '')::uuid,
-		         (SELECT t.epic_id FROM tasks t WHERE t.id = $1::uuid)))`,
+		         (SELECT t.epic_id FROM tasks t WHERE t.id = $1::uuid)))
+		   OR (entity_kind = 'project' AND entity_id = (
+		         SELECT t.project_id FROM tasks t WHERE t.id = $1::uuid))`,
 		entityID, epicHint)
 	if err != nil {
 		return nil, err

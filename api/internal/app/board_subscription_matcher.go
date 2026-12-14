@@ -26,8 +26,11 @@ package app
 //
 //	1. classify the row (wake event / flip trigger / ack-unread)
 //	2. consult the registry — ONE indexed read resolving the direct
-//	   entity's edges AND (task events) the parent epic's edges (the
-//	   derived flips fire to epic watchers); no edges ⇒ no enqueue
+//	   entity's edges AND (task events) the parent epic's edges AND
+//	   the containing project's edges (the derived flips fire to epic
+//	   watchers; the story vocabulary propagates hierarchically to the
+//	   containing epic's and project's subscribers — 2026-12-13's
+//	   hierarchical fan-out); no edges ⇒ no enqueue
 //	3. self-actor suppression (§8): actor session == subscriber ⇒ no
 //	   record — you know your own write
 //	4. terminal transitions: mint the wake for every edge, THEN delete
@@ -558,24 +561,28 @@ func (m *boardSubscriptionMatcher) handle(ctx context.Context, evt board.Event) 
 		return
 	}
 
-	// The direct entity's edges (the consult's rows for THIS entity).
-	var direct, epicEdges []board.SubscriptionEdge
+	// The direct entity's edges (the consult's rows for THIS entity)
+	// and the containing-entity edges (a task event's consult resolves
+	// the parent epic's AND the containing project's rows).
+	var direct, epicEdges, containing []board.SubscriptionEdge
 	for _, e := range edges {
 		if e.EntityID == cls.entityID {
 			direct = append(direct, e)
+		} else {
+			containing = append(containing, e)
 		}
 		if e.EntityKind == board.SubEntityEpic {
 			epicEdges = append(epicEdges, e)
 		}
 	}
 
-	if len(direct) > 0 && cls.event != "" {
+	if cls.event != "" {
 		from := cls.from
 		if cls.statusTo != "" {
 			from = m.latchedFrom(ctx, cls, scope.workspaceID, actor)
 		}
 		shortID := m.shortIDFor(ctx, cls.kind, cls.entityID)
-		m.mintAll(ctx, scope, evt, direct, wakeMintInput{
+		in := wakeMintInput{
 			eventID:  evt.ID,
 			event:    cls.event,
 			kind:     cls.kind,
@@ -584,7 +591,26 @@ func (m *boardSubscriptionMatcher) handle(ctx context.Context, evt board.Event) 
 			from:     from,
 			to:       pickLifecycleTo(cls),
 			actor:    actor,
-		})
+		}
+		if len(direct) > 0 {
+			// The direct edges mint FIRST: a subscriber holding both a
+			// direct edge and a containing edge dedupes at the mint
+			// ({subscriber}:{eventID} across ALL statuses) and the
+			// DIRECT edge wins (exactly one wake per transition).
+			m.mintAll(ctx, scope, evt, direct, in)
+		}
+		// The hierarchical fan-out: a story's transition also wakes the
+		// containing epic's AND project's subscribers — the SAME story
+		// wake (entity context = the story; the story vocabulary:
+		// stage_changed + the done/failed refinements), never a new
+		// event kind, and NOT gated by the containing edge's lifecycle
+		// events filter (an epic/project watch is a watch of its
+		// stories — the owner's stated expectation; the filter governs
+		// the entity's OWN lifecycle events only). The mint dedup keeps
+		// a multi-edge subscriber at exactly ONE wake.
+		if cls.kind == board.SubEntityTask && len(containing) > 0 {
+			m.mintPropagation(ctx, scope, evt, containing, in)
+		}
 	}
 
 	if cls.dropEdges {
@@ -720,6 +746,32 @@ type wakeMintInput struct {
 	actor    boardWakeActor
 }
 
+// mintOne composes and mints ONE wake record (the outbox's
+// single-insert Lua: deduped on {subscriber}:{eventID} across ALL
+// statuses — a terminal record blocks re-mint). Shared by the direct
+// fan-out (mintAll) and the hierarchical fan-out (mintPropagation).
+func (m *boardSubscriptionMatcher) mintOne(ctx context.Context, scope boardBusScope, evt board.Event, e board.SubscriptionEdge, in wakeMintInput) (bool, error) {
+	rec := boardsubwake.Record{
+		Key:           boardsubwake.RecordKey(e.Subscriber, in.eventID),
+		Subscriber:    e.Subscriber,
+		EventID:       in.eventID,
+		Event:         in.event,
+		EntityKind:    in.kind,
+		EntityID:      in.entityID,
+		EntityShortID: in.shortID,
+		From:          in.from,
+		To:            in.to,
+		ActorKind:     in.actor.Kind,
+		ActorSession:  in.actor.Session,
+		WorkspaceID:   scope.workspaceID,
+		ProjectID:     evt.ProjectID,
+		OwnerUserID:   scope.owner,
+		Status:        boardsubwake.StatusPending,
+		CreatedAt:     time.Now().UTC(),
+	}
+	return m.outbox.Mint(ctx, scope.workspaceID, rec)
+}
+
 // mintAll mints the wake for every edge that passes the §8/§5 gates:
 // self-actor suppression (actor session == subscriber ⇒ no record)
 // and the events filter (empty set = all).
@@ -732,28 +784,43 @@ func (m *boardSubscriptionMatcher) mintAll(ctx context.Context, scope boardBusSc
 		if !e.WantsAny(wakeMatchNames(in.event)) {
 			continue
 		}
-		rec := boardsubwake.Record{
-			Key:           boardsubwake.RecordKey(e.Subscriber, in.eventID),
-			Subscriber:    e.Subscriber,
-			EventID:       in.eventID,
-			Event:         in.event,
-			EntityKind:    in.kind,
-			EntityID:      in.entityID,
-			EntityShortID: in.shortID,
-			From:          in.from,
-			To:            in.to,
-			ActorKind:     in.actor.Kind,
-			ActorSession:  in.actor.Session,
-			WorkspaceID:   scope.workspaceID,
-			ProjectID:     evt.ProjectID,
-			OwnerUserID:   scope.owner,
-			Status:        boardsubwake.StatusPending,
-			CreatedAt:     time.Now().UTC(),
-		}
-		created, err := m.outbox.Mint(ctx, scope.workspaceID, rec)
+		created, err := m.mintOne(ctx, scope, evt, e, in)
 		if err != nil {
 			boardSubHandleFailures.Add(1)
 			m.logger.Warn("board sub matcher: wake mint failed — this subscriber's wake is dropped",
+				"eventID", in.eventID, "subscriber", e.Subscriber, "error", err.Error())
+			continue
+		}
+		if created {
+			boardSubWakeMinted.Add(1)
+		} else {
+			boardSubWakeMintDups.Add(1)
+		}
+	}
+}
+
+// mintPropagation mints the hierarchical fan-out's wakes (the
+// containing epic's and project's subscribers on a story transition).
+// The §8 self-actor suppression applies (you know your own write), but
+// the edge's lifecycle events filter does NOT gate: the propagation
+// set is the STORY vocabulary itself (stage_changed + the done/failed
+// refinements), rendered with the story's identity as entity context —
+// no new event kind is minted, and the epic/project filter vocabulary
+// carries no story event name to opt in with, so the events filter
+// governs the entity's OWN lifecycle events only. Multi-edge
+// subscribers (story + epic + project) dedupe at the mint: exactly
+// ONE record per subscriber per transition, the direct edge's mint
+// first (it wins the key).
+func (m *boardSubscriptionMatcher) mintPropagation(ctx context.Context, scope boardBusScope, evt board.Event, edges []board.SubscriptionEdge, in wakeMintInput) {
+	for _, e := range edges {
+		if in.actor.Session != "" && in.actor.Session == e.Subscriber {
+			boardSubSelfSuppressed.Add(1)
+			continue // you know your own write (§8 rule 1)
+		}
+		created, err := m.mintOne(ctx, scope, evt, e, in)
+		if err != nil {
+			boardSubHandleFailures.Add(1)
+			m.logger.Warn("board sub matcher: propagated wake mint failed — this subscriber's wake is dropped",
 				"eventID", in.eventID, "subscriber", e.Subscriber, "error", err.Error())
 			continue
 		}
