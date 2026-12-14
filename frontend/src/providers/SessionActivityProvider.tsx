@@ -2014,13 +2014,30 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
   // window per session, never per delta (the provider render cost of a
   // per-delta write would double the streaming re-render cadence the
   // FC-6 audit flags). The throttle decision is hoisted ABOVE every
-  // leg (review round 1, finding 1): the wipe-memory clear, the #786
-  // un-abort, and the sessions-cache mirror (an O(sessions) array
-  // rebuild + structural compare) are all downstream of the early
-  // return, so the per-delta cadence never reaches them.
+  // write-bearing leg (review round 1, finding 1): the wiped-memory
+  // clear and the sessions-cache mirror (an O(sessions) array rebuild
+  // + structural compare) are downstream of the early return, so the
+  // per-delta cadence never reaches them. The #786 un-abort rides
+  // above the GATE itself (review round 2, finding 1) — see the
+  // in-body comment.
   const confirmSessionBusy = useCallback((workspaceId: string, sessionId: string) => {
     if (!workspaceId || !sessionId) return;
     const now = stampBusyNow();
+    // The #786 un-abort rides ABOVE the throttle gate (review round 1,
+    // finding 1): a running turn's live evidence always clears the
+    // interrupted marker, even when the entry is too fresh to warrant a
+    // confirm write — the fresh-entry paths (the REST overlay seed, a
+    // flight's busy-row latch) never un-abort themselves, and the
+    // degraded-user-stream corner (the scenario this feature targets)
+    // never delivers the busy delta that is the marker's primary
+    // clearer. O(1) per call: the updater returns prev when the marker
+    // is absent, so React bails out — no re-render, no per-delta cost.
+    setAbortedSessions((prev) => {
+      if (!prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sessionId);
+      return next;
+    });
     const existing = busySessionsRef.current.get(sessionId);
     if (existing && existing.workspaceId === workspaceId && now - existing.confirmedAt < BUSY_LEASE_MS / 2) {
       return;
@@ -2048,14 +2065,6 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
     // Fresh live evidence supersedes the wipe's memory and hands the
     // recheck cadence to the lease — same parity as the busy delta.
     wipedBusyRef.current.get(workspaceId)?.delete(sessionId);
-    // #786: a running turn un-aborts — the interrupted marker dies with
-    // the session's next activity.
-    setAbortedSessions((prev) => {
-      if (!prev.has(sessionId)) return prev;
-      const next = new Set(prev);
-      next.delete(sessionId);
-      return next;
-    });
     // Mirror the busy delta path's cache flip so the sidebar row reads
     // active until the next refetch (a flight commit's idle mirror may
     // have just flipped it — the live evidence puts it back).

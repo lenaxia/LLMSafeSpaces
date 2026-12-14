@@ -6,22 +6,35 @@
 // where the 21 ChatPage families mock the provider away and the e2e
 // pins only see the integration happy path. The pins:
 //
-//   CB-1  the half-lease throttle gates EVERY leg, not just the
-//         busySessions write: within the 15s window a repeat confirm
-//         reaches neither the state write nor the sessions-cache
+//   CB-1  the half-lease throttle gates EVERY write-bearing leg, not
+//         just the busySessions write: within the 15s window a repeat
+//         confirm reaches neither the state write nor the sessions-cache
 //         mirror (the O(sessions) rebuild + structural compare the
 //         per-delta cadence must never pay — FC-6's discipline).
 //   CB-2  D10 preservation, behaviorally: a delta-confirmed entry
 //         (confirmEventId = the delta's broker id) KEEPS that ordering
 //         id across a confirm — a later degraded flight whose cursor
 //         supersedes it still removes the entry. The authority governs
-//         between confirms; a confirm never immunizes the entry.
+//         between confirms; a confirm never immunizes the entry. The
+//         confirm runs PAST the half-lease window (the gate-open
+//         advance) so the preservation write actually lands — inside
+//         the window the gate would suppress it and the pin would pass
+//         vacuously (review round 1, finding 2).
 //   CB-3  the REST-seeded entry (confirmEventId 0 — the overlay
-//         convention) is likewise governed after a confirm.
+//         convention) is likewise governed after a confirm — same
+//         gate-open advance, so the write lands and the preservation
+//         of the 0 stamp is what the removal tests.
 //   CB-4  the #786 un-abort: live evidence for a running turn clears
 //         the interrupted marker (and re-latches the badge).
 //   CB-5  the heal: after a degraded flight removes the entry, the
 //         next confirm re-latches it (the away/return leg's engine).
+//   CB-6  the un-abort rides ABOVE the throttle gate (review round 1
+//         of the remediation, finding 1): fresh-entry paths (the
+//         REST overlay seed, a flight's busy-row latch) never
+//         un-abort themselves — abort → busy-flight refresh → confirm
+//         INSIDE the window must still clear the marker, or a
+//         post-abort turn that ends inside the window renders
+//         "Session was interrupted" on a completed turn.
 
 import { act, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
@@ -152,6 +165,12 @@ function pushIdleFlight(stream: ReturnType<typeof pushedReader>, id: number, cur
   stream.push(`id: ${id + 2}\ndata: {"event_id":${id + 2},"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-cb","snapshot_ok":true}\n\n`);
 }
 
+function pushBusyFlight(stream: ReturnType<typeof pushedReader>, id: number, cursor: number) {
+  stream.push(`id: ${id}\ndata: {"event_id":${id},"type":"session.status.snapshot_begin","workspace_id":"ws-1","snapshot_id":"f-cb"}\n\n`);
+  stream.push(`id: ${id + 1}\ndata: {"event_id":${id + 1},"type":"session.status.snapshot","workspace_id":"ws-1","snapshot_id":"f-cb","data":{"cursor":${cursor},"sessions":[{"session_id":"phrase-one","derived_busy":true}]}}\n\n`);
+  stream.push(`id: ${id + 2}\ndata: {"event_id":${id + 2},"type":"session.status.snapshot_complete","workspace_id":"ws-1","snapshot_id":"f-cb","snapshot_ok":true}\n\n`);
+}
+
 describe("SessionActivityProvider — the contract-stream BUSY bridge (confirmSessionBusy)", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   let stream: ReturnType<typeof pushedReader>;
@@ -242,9 +261,15 @@ describe("SessionActivityProvider — the contract-stream BUSY bridge (confirmSe
     await flush();
     expect(screen.getByTestId("busy").textContent).toBe("yes");
 
-    // Live contract-stream evidence confirms — the entry KEEPS its
+    // Live contract-stream evidence confirms — but only PAST the
+    // half-lease window (the gate-open advance: 15.5s of healthy
+    // ticks; still inside the 30s lease, so no recheck can fire). The
+    // preservation write then actually LANDS and the entry KEEPS its
     // delta-confirmed ordering id (a confirm carries no user-stream
-    // id; it never immunizes the entry against the authority).
+    // id; it never immunizes the entry against the authority) — inside
+    // the window the gate would suppress the write and this pin would
+    // pass without exercising its named scenario.
+    await advanceHealthy(stream, 15_500);
     await confirm();
     await flush();
     expect(screen.getByTestId("busy").textContent).toBe("yes");
@@ -275,6 +300,12 @@ describe("SessionActivityProvider — the contract-stream BUSY bridge (confirmSe
     // The mount-time seed latched the busy row (confirmEventId 0).
     expect(screen.getByTestId("busy").textContent).toBe("yes");
 
+    // Gate-open advance (CB-2's reasoning applies identically: inside
+    // the window the seed's own stamp suppresses the confirm and the
+    // pin would pass vacuously — the preservation of the 0 stamp is
+    // what the removal below must test). Still inside the 30s lease,
+    // so no recheck can fire.
+    await advanceHealthy(stream, 15_500);
     await confirm();
     await flush();
     expect(screen.getByTestId("busy").textContent).toBe("yes");
@@ -304,6 +335,37 @@ describe("SessionActivityProvider — the contract-stream BUSY bridge (confirmSe
 
     // Live contract-stream evidence says a turn is running again —
     // the marker dies and the badge re-latches.
+    await confirm();
+    await flush();
+    expect(screen.getByTestId("aborted").textContent).toBe("no");
+    expect(screen.getByTestId("busy").textContent).toBe("yes");
+  });
+
+  it("CB-6 the un-abort rides ABOVE the throttle gate — a fresh entry never blocks the marker's clearing (the post-abort turn ends inside the window)", async () => {
+    vi.useFakeTimers();
+    renderProbe();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    // The turn was aborted mid-flight: the interrupted marker latches
+    // (and the busy entry drops with the abort).
+    pushWatcherDelta(stream, 10, "aborted");
+    await flush();
+    expect(screen.getByTestId("aborted").textContent).toBe("yes");
+
+    // The degraded-user-stream corner's fresh-entry path: a BUSY flight
+    // (the presence authority answering derived_busy:true for the live
+    // session) re-latches a FRESH entry (confirmedAt now) WITHOUT any
+    // un-abort of its own — the flight latch touches busy state only.
+    pushBusyFlight(stream, 20, 12);
+    await flush();
+    expect(screen.getByTestId("busy").textContent).toBe("yes");
+    expect(screen.getByTestId("aborted").textContent).toBe("yes");
+
+    // A confirm INSIDE the 15s window of the fresh flight's stamp: the
+    // gate suppresses the write-bearing legs, but the un-abort rides
+    // above the gate — the marker MUST die (the pre-hoist regression
+    // left it alive: a post-abort turn ending inside the window
+    // rendered "Session was interrupted" on a completed turn).
     await confirm();
     await flush();
     expect(screen.getByTestId("aborted").textContent).toBe("no");
