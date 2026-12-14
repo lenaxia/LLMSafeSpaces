@@ -67,7 +67,11 @@ func (s *BoardSuite) TestGenerationUnhealthy_Retryable429_CooldownsBacklogAttemp
 	s.Nil(row.ClaimToken, "the episode's claim is released")
 	s.Nil(row.Assignee, "the engine re-claims after the window")
 	s.False(row.ClaimIncr, "the claim's attempt increment is rolled back")
-	s.Equal(before.Attempts, row.Attempts, "attempts are PRESERVED across the cooldown — no burn")
+	// The §4.4 no-burn shape (the shipped ReportThrottle pin's exact
+	// arithmetic): the episode's claim increment is consumed — net
+	// attempts return to the PRE-CLAIM level; the breaker episode never
+	// burns the ladder.
+	s.Equal(before.Attempts-1, row.Attempts, "attempts are PRESERVED across the cooldown — the episode's increment rolls back, no burn")
 
 	var cooldownUntil time.Time
 	s.Require().NoError(s.pool.QueryRow(context.Background(),
@@ -105,6 +109,18 @@ func (s *BoardSuite) TestGenerationUnhealthy_Retryable429_CooldownsBacklogAttemp
 	})
 	s.Require().NoError(err)
 	s.Require().False(out.Acted, "an already-requeued episode is a no-op")
+
+	// The window passes → the engine re-claims, and the re-claim's own
+	// increment is the ONLY count — the cooldown episode left no burn
+	// (the charter's "attempts preserved" across the cooldown; the same
+	// arc the shipped §4.4 pin walks).
+	_, err = s.pool.Exec(context.Background(), `UPDATE tasks SET cooldown_until=NULL WHERE id=$1`, c.TaskID)
+	s.Require().NoError(err)
+	_, err = s.pool.Exec(context.Background(), `UPDATE projects SET slot_cooldown_until=NULL WHERE id=$1`, c.ProjectID)
+	s.Require().NoError(err)
+	c3 := s.claimOrFail(ws)
+	s.Equal(c.TaskID, c3.TaskID, "the re-claim lands back on the cooled task")
+	s.Equal(before.Attempts, s.rawTask(c.TaskID).Attempts, "the re-claim re-increments to the pre-episode level")
 }
 
 // TestGenerationUnhealthy_PublishesCommittedEvent: the report's audit
@@ -144,12 +160,14 @@ func (s *BoardSuite) TestGenerationUnhealthy_PublishesCommittedEvent() {
 	s.Equal(c.Task.ShortID, p["short_id"], "the story identity rides the published payload")
 
 	// The escalate policy publishes the same shape (the matcher wakes
-	// on it — the story identity is what the subscriber reads).
-	_, c2 := s.seedClaimedTask("breaker-publish-escalate")
+	// on it — the story identity is what the subscriber reads). c2 is
+	// seeded in its OWN fresh workspace — the record resolves the
+	// assignee's claim in THAT workspace, so the report rides ws2.
+	ws2, c2 := s.seedClaimedTask("breaker-publish-escalate")
 	store2 := board.NewGenerationStore(s.pool)
 	var got2 []board.Event
 	store2.SetEventPublisher(func(e board.Event) { got2 = append(got2, e) })
-	_, err = store2.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
+	_, err = store2.RecordGenerationUnhealthy(context.Background(), ws2, board.GenerationUnhealthyIn{
 		SessionID:             c2.Task.AssigneeSession,
 		ConsecutiveEmptyTurns: 3,
 		LastProviderError:     "provider 500 — crash",

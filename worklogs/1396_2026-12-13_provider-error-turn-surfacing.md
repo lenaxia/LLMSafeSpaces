@@ -222,3 +222,44 @@ honesty gap the delta left open:
   "reproduced on pristine main" note) stays out of CI until its own lane owns it. The first real
   execution of both suites happens on THIS PR's CI — the job is the AC8 evidence, and a red run
   here is the born-red leg finally allowed to speak.
+
+## Addendum 2 — the first real execution speaks (2026-12-14, re-arm f3537f37)
+
+The scoped `board-generation-suite` CI job's first actual run (the previous session's honesty
+closure made it possible) was the born-red leg finally allowed to speak — it caught THREE
+findings, one of them a REAL platform gap the charter's persistence rule depends on:
+
+- **BoardSuite pin bug (PublishesCommittedEvent):** the escalate leg's record call reported
+  against the FIRST seed's workspace (`ws`) while `c2` is seeded in its OWN fresh workspace —
+  the store resolves the assignee's claim workspace-scoped, so the record no-opped and the
+  publish capture stayed empty (`"[]" should have 1 item(s), but has 0` at line 158). The
+  temporary zz_debug diagnostic the prior session left in the tree confirms the diagnosis
+  (its own second seed passes `ws2`); the fix captures `ws2` and rides it. The debug file is
+  deleted.
+- **BoardSuite pin bug (Retryable429 attempts):** the no-burn assertion compared against the
+  POST-SEED capture (attempts=1 after the claim's increment) — the shipped §4.4 ReportThrottle
+  pin (engine_kill_test.go: "net attempts unchanged — the increment rolled back (flag was
+  true)" → 0) is the authoritative arithmetic: the episode's claim increment is CONSUMED, net
+  attempts return to the pre-claim level. Fixed the pin to `before.Attempts-1` and added the
+  re-claim arc (cooldowns cleared → claimOrFail → the re-claim's own increment is the only
+  count) — the same arc the §4.4 pin walks.
+- **THE REAL GAP (the chaos chain's episode 2):** the breaker's once-per-latch (`tripped`)
+  re-armed ONLY on a parts-bearing assistant turn — and a dead gateway never produces one. The
+  second claim episode's three dead turns were therefore NEVER reported: the platform never
+  saw the recurrence, the persistence rule (escalate on prior episodes) never fired, and the
+  claim churned cooldown → re-claim → silent lease-quiet forever — the incident's exact burn
+  loop, resurrected by the latch that was meant to prevent report spam. The platform side was
+  ALREADY idempotent per claim episode (the audit event is deterministic on task + claim
+  token; the row guards refuse a repeat inside one episode) — the latch was redundant defense
+  against a spam shape that cannot reach the store. Fix: the breaker fires at every threshold
+  CROSSING (streak % threshold == 0) — in-episode repeats no-op at the platform, a NEW episode
+  re-reports and the persistence rule escalates; the report-failure re-arm rides an explicit
+  `refire` flag (at-least-once preserved). The `FiresOncePerEpisode` pin (which pinned the
+  gap) is reshaped to `FiresAtEveryThresholdCrossing` (streaks 3 AND 6 report).
+
+**Verification (in-worktree, local PG rig :5433):** the generation-health BoardSuite subtests
+8/8 green; the AC8 chaos chain green end-to-end (episode-2 escalation now fires: the park
+lands with the verbatim, `published` carries both events, attempts 0→1 only at the parked
+episode, subscriber consult resolves the wake); the breaker decision pins 7/7; pkg/session,
+pkg/agent/pi, pkg/agent/opencode, pkg/board unit; api/internal/app FULL, api/internal/handlers
+FULL; agentd generation/sessionstate subsets; `make fmt-check` + vet clean.

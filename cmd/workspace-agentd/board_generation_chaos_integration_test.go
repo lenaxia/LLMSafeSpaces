@@ -189,13 +189,19 @@ func TestGenerationChaos_DeadGatewayFullChain(t *testing.T) {
 	}, "")
 	require.NoError(t, err)
 
+	// The pre-claim attempt level (the §4.4 baseline the cooldown rolls
+	// the episode's increment back to). c.Task.Attempts is POST-claim —
+	// the increment already rode — so the no-burn pins compare against
+	// this pre-claim capture, not the post-claim value (the first
+	// execution's finding). It must ride BEFORE the claim.
+	var attempts0 int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT attempts FROM tasks WHERE id=$1`, task.ID).Scan(&attempts0))
+
 	c, err := svc.ClaimNext(ctx, "worker-chaos", ws)
 	require.NoError(t, err)
 	require.NotNil(t, c.Task)
 	require.Equal(t, task.ID, c.Task.ID)
 	require.Equal(t, chaosSession, c.Task.AssigneeSession, "the spawner-minted assignee is the fold's session")
-
-	attempts0 := c.Task.Attempts
 
 	// The REAL store + breaker; the publisher capture is the matcher's
 	// input record (the mint/delivery legs carry their own pins).
@@ -256,7 +262,7 @@ func TestGenerationChaos_DeadGatewayFullChain(t *testing.T) {
 		task.ID).Scan(&stage, &attempts, &pending, &cooldownUntil))
 	assert.Equal(t, board.StageBacklog, stage, "the retryable trip requeues — the story waits, not terminus")
 	assert.False(t, pending, "a cooldown is NOT an escalation park")
-	assert.Equal(t, attempts0, attempts, "NO attempt burn — the increment rolled back")
+	assert.Equal(t, attempts0, attempts, "NO attempt burn — the episode's increment rolled back to the pre-claim level (the §4.4 shape)")
 	require.NotNil(t, cooldownUntil)
 	assert.True(t, cooldownUntil.After(time.Now().Add(250*time.Second)),
 		"the cooldown rides the provider's own window (~300s): %v", *cooldownUntil)
@@ -325,7 +331,8 @@ func TestGenerationChaos_DeadGatewayFullChain(t *testing.T) {
 	assert.False(t, waitReason == "", "the park carries the cause")
 	require.Equal(t, board.GenerationUnhealthyCausePrefix+chaosCapacity429, waitReason,
 		"the typed condition carries the provider error VERBATIM")
-	assert.Equal(t, attempts0, attempts2, "two episodes, ZERO attempts burned — the incident's burn loop is closed")
+	assert.Equal(t, attempts0+1, attempts2,
+		"two episodes — the cooldown episode rolled back; the parked claim keeps its OWN single increment: the burn loop is closed")
 
 	// The wake input: the escalate event on the publisher chain, story
 	// identity in the payload.
