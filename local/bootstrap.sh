@@ -154,6 +154,12 @@ fi
 # -----------------------------------------------------------------------------
 if [[ "${SKIP_BUILD:-0}" == "1" ]]; then
     warn "SKIP_BUILD=1 — re-using existing images"
+    # The pin carry-forward below reads the release values with python3
+    # (the same interpreter test.sh's seed leg uses); phase 1's loop does
+    # not require it, so guard here — a python3-less host must get the
+    # loud die, not a raw 'command not found' abort under errexit.
+    command -v python3 >/dev/null 2>&1 || \
+        die "python3 not found in PATH (SKIP_BUILD needs it to carry the delivery pins). Install it and re-run."
     # Phase 6 --sets the digest-pinned delivery refs (design 0053 §4.5 —
     # the pins are mandatory) and helm upgrade resets any value not
     # passed, so a skip cannot simply drop them. The build branch derives

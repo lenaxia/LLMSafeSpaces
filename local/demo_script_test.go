@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 const demoScript = "demo.sh"
@@ -88,6 +90,22 @@ func TestDemoScript_Prerequisites(t *testing.T) {
 	}
 }
 
+// TestDemoScript_WorkspaceNameIsUUID pins the demo workspace default
+// against test.sh's own contract: the workspace name MUST be a UUID (the
+// API casts it to Postgres uuid; test.sh seeds the metadata row with the
+// same string under ON_ERROR_STOP). A "demo"-flavored default that does
+// not parse as a UUID dies mid-Phase-2 — review round 1's finding 1.
+func TestDemoScript_WorkspaceNameIsUUID(t *testing.T) {
+	src := mustReadDemo(t, demoScript)
+	m := regexp.MustCompile(`DEMO_WORKSPACE_NAME="\$\{WORKSPACE_NAME:-(.*)\}"`).FindStringSubmatch(src)
+	if m == nil {
+		t.Fatal("DEMO_WORKSPACE_NAME default not found in the expected form")
+	}
+	if _, err := uuid.Parse(m[1]); err != nil {
+		t.Fatalf("demo workspace default %q must be a valid UUID (test.sh seeds it as workspaces.id): %v", m[1], err)
+	}
+}
+
 // TestDemoScript_BootstrapDelegation pins the delegation contract: the
 // demo RUNS local/bootstrap.sh (no parallel re-implementation), passes
 // the documented env through (cluster identity + every SKIP_*), and the
@@ -145,6 +163,32 @@ func TestDemoScript_FrontendValuesOverride(t *testing.T) {
 	sec := regexp.MustCompile(`(?m)^frontend:\n  enabled: false`).FindString(values)
 	if sec == "" {
 		t.Error("helm/values.yaml must keep frontend.enabled=false — the demo overrides it, chart defaults are not this story's to change")
+	}
+}
+
+// TestDemoScript_FrontendBuildContext pins the frontend image build's
+// context: the frontend/ directory (the Dockerfile COPYs package.json
+// from the context root and no package.json exists at the repo root) —
+// the same shape CI builds with (context: ./frontend). A repo-root
+// context fails the COPY and Phase 1 dies before bootstrap ever runs
+// (review round 1's finding 2).
+func TestDemoScript_FrontendBuildContext(t *testing.T) {
+	src := mustReadDemo(t, demoScript)
+	build := regexp.MustCompile(`(?s)docker build .*?-t "\$\{FRONTEND_IMAGE\}" "([^"]+)"`).FindStringSubmatch(src)
+	if build == nil {
+		t.Fatal("demo's frontend docker build line not found in the expected form")
+	}
+	if !strings.HasSuffix(build[1], "/frontend") {
+		t.Fatalf("frontend build context must be the frontend/ directory (the Dockerfile COPYs package.json from the context root), got %q", build[1])
+	}
+	// And that context must agree with how CI builds the same image —
+	// drift on either side is a build that works in one place only.
+	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ci), "context: ./frontend") {
+		t.Error("ci.yml must build the frontend with context ./frontend — the demo's context pin depends on the agreement")
 	}
 }
 
@@ -355,6 +399,8 @@ func TestBootstrapScript_SkipBuildCarriesDeliveryPins(t *testing.T) {
 	for _, pin := range []string{
 		`helm --kube-context "kind-${CLUSTER_NAME}" get values "${RELEASE_NAME}" -n "${NS}" -o json`,
 		`die "SKIP_BUILD=1 needs an existing release to carry the delivery pins from — re-run without SKIP_BUILD"`,
+		`command -v python3 >/dev/null 2>&1 ||`,
+		`die "python3 not found in PATH (SKIP_BUILD needs it to carry the delivery pins). Install it and re-run."`,
 		`AGENTD_REF=$(delivery_pin agentdDelivery image)`,
 		`OPENCODE_REF=$(delivery_pin opencodeDelivery image)`,
 		`PI_REF=$(delivery_pin piDelivery image)`,
