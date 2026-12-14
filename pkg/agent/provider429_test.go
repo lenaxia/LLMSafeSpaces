@@ -427,3 +427,129 @@ func TestDefault429Policy_EnvLever(t *testing.T) {
 		t.Fatalf("disable lever: %d, want 0", p.MaxAttempts)
 	}
 }
+
+// --- The instructed-wait cap and the worst-case budget --------------------
+// (the admitter-retry-wait-3min-truncation finding, PR #2314 review r3:
+// the delivery driver's DEFAULT admission budget must cover the retry
+// loop's waits, which requires the waits to be bounded and queryable.)
+
+// TestProvider429Policy_MaxWaitDefaultAndBoundWait: the charter's
+// exact-Retry-After waits pass through untouched; a pathological larger
+// instruction waits the cap — bounded.
+func TestProvider429Policy_MaxWaitDefaultAndBoundWait(t *testing.T) {
+	if p := Default429Policy(); p.MaxWait != 600*time.Second {
+		t.Fatalf("Default429Policy MaxWait: %v, want 600s (2× the incident's flagship 300s)", p.MaxWait)
+	}
+	p, _ := fakePolicy(5)
+	for _, d := range []time.Duration{0, time.Second, 300 * time.Second, 600 * time.Second} {
+		if got := p.BoundWait(d); got != d {
+			t.Fatalf("BoundWait(%v): %v — the exact instructed wait passes through", d, got)
+		}
+	}
+	if got := p.BoundWait(3600 * time.Second); got != 600*time.Second {
+		t.Fatalf("BoundWait(3600s): %v, want the 600s cap — honoring it verbatim would hang the turn past any useful horizon", got)
+	}
+}
+
+// TestProvider429Policy_MaxWaitExplicitOverride: an explicit MaxWait is
+// authoritative (the ops lever for tighter/looser windows); a nil
+// policy caps at the documented default.
+func TestProvider429Policy_MaxWaitExplicitOverride(t *testing.T) {
+	p := &Provider429Policy{MaxAttempts: 5, MaxWait: 45 * time.Second, BackoffCap: 10 * time.Second, Sleep: func(ctx context.Context, d time.Duration) error { return nil }}
+	if got := p.BoundWait(300 * time.Second); got != 45*time.Second {
+		t.Fatalf("explicit MaxWait (above the explicit BackoffCap): %v, want 45s", got)
+	}
+	var nilPolicy *Provider429Policy
+	if got := nilPolicy.BoundWait(3600 * time.Second); got != 600*time.Second {
+		t.Fatalf("nil policy BoundWait(3600s): %v, want the 600s default cap", got)
+	}
+}
+
+// TestProvider429Policy_WorstCaseWaitBudget: (MaxAttempts-1) × the
+// single-wait ceiling — the absolute worst case (every retry instructed
+// at the cap). The ceiling is the LARGER of MaxWait and BackoffCap (an
+// operator raising BackoffCap above MaxWait still fits the budget).
+func TestProvider429Policy_WorstCaseWaitBudget(t *testing.T) {
+	if got := Default429Policy().WorstCaseWaitBudget(); got != 40*time.Minute {
+		t.Fatalf("default budget: %v, want 4 × 600s = 40m", got)
+	}
+	var nilPolicy *Provider429Policy
+	if got := nilPolicy.WorstCaseWaitBudget(); got != 40*time.Minute {
+		t.Fatalf("nil policy budget: %v, want the default 40m", got)
+	}
+	p := &Provider429Policy{MaxAttempts: 3, MaxWait: 50 * time.Second, BackoffCap: 60 * time.Second}
+	if got := p.WorstCaseWaitBudget(); got != 2*60*time.Second {
+		t.Fatalf("budget with BackoffCap>MaxWait: %v, want 2 × 60s (the ceiling is the larger)", got)
+	}
+	p2 := &Provider429Policy{MaxAttempts: 3, MaxWait: 50 * time.Second, BackoffCap: 10 * time.Second}
+	if got := p2.WorstCaseWaitBudget(); got != 2*50*time.Second {
+		t.Fatalf("budget with MaxWait>BackoffCap: %v, want 2 × 50s", got)
+	}
+	for _, n := range []int{0, 1, -3} {
+		pd := &Provider429Policy{MaxAttempts: n}
+		if got := pd.WorstCaseWaitBudget(); got != 0 {
+			t.Fatalf("disable lever MaxAttempts=%d: budget %v, want 0 (a single attempt has no waits)", n, got)
+		}
+	}
+}
+
+// TestSendWith429Retry_InstructedWaitCappedAtMaxWait: a pathological
+// instructed interval waits the cap — and the NOTICE says the wait the
+// loop will actually take (one honest wait, one honest notice; never
+// "retrying in 3600s" followed by a 600s wait).
+func TestSendWith429Retry_InstructedWaitCappedAtMaxWait(t *testing.T) {
+	const verbatim = `429 "No deployments available for selected model, Try again in 3600 seconds"`
+	policy, waits := fakePolicy(5)
+	var notices []string
+	calls := 0
+	msg, err := SendWith429Retry(context.Background(), policy, "s1", func(_ string, p session.Part) {
+		notices = append(notices, p.Text)
+	}, func() (*session.Message, error) {
+		calls++
+		if calls == 1 {
+			return msg429(verbatim), nil
+		}
+		return msgOK(), nil
+	})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if msg == nil || msg.ID != msgOK().ID {
+		t.Fatalf("the capped retry must land the normal completion: %+v", msg)
+	}
+	if calls != 2 {
+		t.Fatalf("attempts: %d, want 2", calls)
+	}
+	if len(*waits) != 1 || (*waits)[0] != 600*time.Second {
+		t.Fatalf("waits: %v, want exactly [600s] — the cap, not the instructed 3600s", *waits)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("notices: %d, want 1", len(notices))
+	}
+	if want := NoticePart(1, 5, 600*time.Second, verbatim).Text; notices[0] != want {
+		t.Fatalf("notice must say the ACTUAL wait:\n got: %s\nwant: %s", notices[0], want)
+	}
+}
+
+// TestSendWith429Retry_NilPolicyResolvesEnv: the nil-policy send resolves
+// the env-resolved default through ONE point (Effective429Policy) — the
+// env lever is honored on every send path, and the admission-budget
+// queries can never disagree with the loop about the bound in force.
+func TestSendWith429Retry_NilPolicyResolvesEnv(t *testing.T) {
+	t.Setenv(Env429MaxAttempts, "2")
+	const verbatim = `429 "No deployments available for selected model, Try again in 300 seconds"`
+	calls := 0
+	msg, err := SendWith429Retry(context.Background(), nil, "s1", nil, func() (*session.Message, error) {
+		calls++
+		return msg429(verbatim), nil
+	})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("attempts: %d, want 2 (the env-resolved bound)", calls)
+	}
+	if msg == nil || msg.Error == nil || !strings.Contains(msg.Error.Message, "after 2 attempts") {
+		t.Fatalf("env-resolved exhaustion: %+v", msg.Error)
+	}
+}

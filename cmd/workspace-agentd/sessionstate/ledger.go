@@ -729,6 +729,25 @@ type Admitter interface {
 	Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error)
 }
 
+// Admission429Budgeter is the OPTIONAL seam an Admitter implements when
+// its admission runs the provider-429 retry loop (2026-12-13 incident,
+// tsk-regal-rodeo-pricks): the worst-case wall clock the loop's WAITS
+// can add to ONE admission (agent.Provider429Policy.WorstCaseWaitBudget).
+//
+// The delivery driver absorbs it into the DEFAULT admission budget: the
+// #1313 3-minute default bounds one LLM turn, but the 429 retry's
+// instructed wait ("Try again in 300 seconds") is part of the SAME
+// admission's contract — a wait longer than the remaining budget died
+// mid-wait ("admit: retry wait aborted: context deadline exceeded",
+// the admitter-retry-wait-3min-truncation finding, PR #2314 review r3)
+// and the ladder re-drove into the same truncation: the retry never
+// landed. An EXPLICITLY set AdmitterTimeout stays verbatim — the
+// operator owns the whole window (the injectability discipline: the
+// hung-turn repros drive exact windows).
+type Admission429Budgeter interface {
+	Admission429Budget() time.Duration
+}
+
 // harnessMessageID derives the entry-level dedupe key: attempt-independent
 // by design, so every write path — the driver ladder, the outbox's
 // attempt+1 re-arm, replayUnresolved after wake — converges on ONE
@@ -918,7 +937,12 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 	// lets the #1315 incident repro drive the hung-turn window fast.
 	timeout := d.cfg.AdmitterTimeout
 	if timeout <= 0 {
-		timeout = 3 * time.Minute
+		// The 3-minute #1313 default, widened by the admitter's
+		// provider-429 wait reserve (Admission429Budgeter): the retry's
+		// instructed wait is part of THIS admission's contract — an
+		// instructed 300s must land INSIDE the deadline, not die mid-wait
+		// and hand the truncation back to the ladder.
+		timeout = 3*time.Minute + d.admission429Budget()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout) //nolint:contextcheck // queue-scoped by design
 	msgID, err := d.admit.Admit(ctx, sessionID, harnessMessageID(entryID), text, model, since)
@@ -930,6 +954,16 @@ func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uin
 		return true
 	}
 	return false
+}
+
+// admission429Budget resolves the admitter's provider-429 wait reserve
+// (zero for admitters that do not run the retry loop — the
+// Admission429Budgeter contract is optional).
+func (d *deliveryDriver) admission429Budget() time.Duration {
+	if b, ok := d.admit.(Admission429Budgeter); ok {
+		return b.Admission429Budget()
+	}
+	return 0
 }
 
 // replayUnresolved resumes after agentd death/suspend: every ledgered row

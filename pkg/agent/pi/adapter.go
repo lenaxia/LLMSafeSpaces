@@ -91,6 +91,18 @@ func With429NoticeSink(sink agent.NoticeSink) AdapterOption {
 	}
 }
 
+// Admission429Budget reports the provider-429 retry loop's worst-case
+// wait reserve (agent.Provider429Policy.WorstCaseWaitBudget): the
+// board-path delivery driver widens the DEFAULT admission budget by it
+// so an instructed wait (the incident's "Try again in 300 seconds")
+// fits INSIDE the send's deadline instead of dying mid-wait — the
+// pi leg's Admit reaches the retry loop through Send under the driver's
+// ctx (the admitter-retry-wait-3min-truncation finding, PR #2314
+// review r3).
+func (a *Adapter) Admission429Budget() time.Duration {
+	return agent.Effective429Policy(a.policy429).WorstCaseWaitBudget()
+}
+
 // Compile-time interface assertion — the same posture as the opencode
 // seam (and the systemnotices wrapper type-asserts nothing: it embeds).
 var _ agent.Adapter = (*Adapter)(nil)

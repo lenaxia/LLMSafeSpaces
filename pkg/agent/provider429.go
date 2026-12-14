@@ -58,6 +58,14 @@ const Env429MaxAttempts = "LLMSAFESPACES_PROVIDER429MAXATTEMPTS"
 // attempts ("attempt 2/5" — attempts are numbered out of the bound).
 const default429Attempts = 5
 
+// default429MaxWait is the default ceiling on one INSTRUCTED wait. The
+// charter's exact-Retry-After waits (the incident's flagship "Try again
+// in 300 seconds") pass through untouched; a pathological larger
+// instruction ("Try again in 3600 seconds") waits the cap instead —
+// bounded, visible, and it keeps the policy's worst case (and every
+// driver's admission budget) FINITE.
+const default429MaxWait = 600 * time.Second
+
 // Provider429Policy is the bounded retry policy for retryable provider
 // 429s. The zero value is not usable — construct via Default429Policy
 // (env-resolved) or set every field explicitly.
@@ -72,6 +80,16 @@ type Provider429Policy struct {
 	// BackoffCap bounds one backoff step (the exponential's ceiling).
 	// Default 60s.
 	BackoffCap time.Duration
+	// MaxWait caps one INSTRUCTED wait: a gateway may instruct
+	// arbitrarily long intervals ("Try again in 3600 seconds") and
+	// honoring them verbatim would hang the in-flight turn past any
+	// useful horizon and make the policy's worst case (and the delivery
+	// driver's admission budget) unbounded. The cap keeps the wait
+	// bounded and honest — the notice says the ACTUAL wait, the retries
+	// stay bounded, and exhaustion still surfaces the last verbatim
+	// error. Default 600s (2× the incident's flagship 300s window);
+	// zero ⇒ the default.
+	MaxWait time.Duration
 	// Sleep waits out one interval. Injectable for tests (a fake clock
 	// makes 300s waits instantaneous); nil = the real, ctx-aware wait
 	// (a canceled send aborts its retry, never outlives it).
@@ -86,6 +104,7 @@ func Default429Policy() *Provider429Policy {
 		MaxAttempts: default429Attempts,
 		BackoffBase: 2 * time.Second,
 		BackoffCap:  60 * time.Second,
+		MaxWait:     default429MaxWait,
 	}
 	if v, ok := os.LookupEnv(Env429MaxAttempts); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
@@ -120,6 +139,78 @@ func (p *Provider429Policy) Wait(ctx context.Context, d time.Duration) error {
 		return p.Sleep(ctx, d)
 	}
 	return sleepCtx(ctx, d)
+}
+
+// Effective429Policy resolves the policy a send actually runs under:
+// an explicit policy is authoritative; nil is the env-resolved default.
+// ONE resolution point for the retry loop (SendWith429Retry) and the
+// drivers' budget queries (the adapters' nil-policy sends and the
+// admission budget must never disagree about the bound in force).
+func Effective429Policy(p *Provider429Policy) *Provider429Policy {
+	if p != nil {
+		return p
+	}
+	return Default429Policy()
+}
+
+// effective429MaxWait resolves the policy's single-wait ceiling: the
+// larger of the instructed-wait cap and the backoff ceiling (both
+// defaulted when unset). A nil policy is the documented default.
+func (p *Provider429Policy) effective429MaxWait() time.Duration {
+	maxWait, backoffCap := default429MaxWait, 60*time.Second
+	if p != nil {
+		if p.MaxWait > 0 {
+			maxWait = p.MaxWait
+		}
+		if p.BackoffCap > 0 {
+			backoffCap = p.BackoffCap
+		}
+	}
+	if backoffCap > maxWait {
+		return backoffCap
+	}
+	return maxWait
+}
+
+// BoundWait caps one honored wait at the policy's single-wait ceiling.
+// The charter's exact-Retry-After waits (the incident's 300s) pass
+// through untouched; a pathological larger instruction waits the cap —
+// bounded. BOTH retry loops (SendWith429Retry and the admitter-side
+// loop) call this BEFORE the notice is built and the wait is issued:
+// one honest wait, one honest notice.
+func (p *Provider429Policy) BoundWait(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	if c := p.effective429MaxWait(); d > c {
+		return c
+	}
+	return d
+}
+
+// WorstCaseWaitBudget is the worst-case wall clock the retry loop's
+// WAITS can add to one send: (MaxAttempts-1) × the single-wait ceiling
+// (every retry instructed at the cap — the absolute worst case). The
+// delivery driver adds it to the DEFAULT admission budget so an
+// instructed wait fits INSIDE the send's deadline instead of dying
+// mid-wait (the admitter-retry-wait-3min-truncation finding, PR #2314
+// review r3): the waits are part of the admission's contract, not an
+// overrun of it. The disable lever (MaxAttempts < 1) has no waits —
+// zero budget.
+func (p *Provider429Policy) WorstCaseWaitBudget() time.Duration {
+	attempts := default429Attempts
+	if p != nil {
+		if p.MaxAttempts > 0 {
+			attempts = p.MaxAttempts
+		} else {
+			attempts = 1 // the disable lever: a single attempt, no waits
+		}
+	}
+	waits := attempts - 1
+	if waits <= 0 {
+		return 0
+	}
+	return time.Duration(waits) * p.effective429MaxWait()
 }
 
 // BackoffStep is the bounded exponential step for attempt n (1-based
@@ -362,10 +453,8 @@ func SendWith429Retry(
 	sink NoticeSink,
 	send func() (*session.Message, error),
 ) (*session.Message, error) {
-	max := default429Attempts
-	if policy != nil {
-		max = policy.MaxAttempts // an explicit policy is authoritative (0 = the disable lever)
-	}
+	policy = Effective429Policy(policy) // nil = the env-resolved default — ONE resolution point
+	max := policy.MaxAttempts           // an explicit policy is authoritative (0 = the disable lever)
 	if max < 1 {
 		max = 1 // the disable lever: a single attempt, every 429 fails fast
 	}
@@ -398,6 +487,11 @@ func SendWith429Retry(
 		if verdict.UseBackoff {
 			delay = policy.BackoffStep(attempt)
 		}
+		// The instructed-wait cap BEFORE the notice and the wait: the
+		// notice says the wait the loop will ACTUALLY take (one honest
+		// wait, one honest notice — never "retrying in 3600s" followed by
+		// a 600s wait).
+		delay = policy.BoundWait(delay)
 		if sink != nil {
 			sink(sessionID, NoticePart(attempt, max, delay, msg.Error.Message))
 		}

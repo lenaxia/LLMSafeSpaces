@@ -61,3 +61,70 @@ The notice part must be VISIBLE during the wait. The one live surface both harne
 ## Files
 
 `pkg/agent/{provider429.go (NEW), provider429_test.go (NEW), provider429_golden_test.go (NEW), testdata/provider429_notice_golden.json (NEW)}`, `pkg/agent/pi/{adapter.go, fixture_test.go (assistantReply scripting hook), provider429_pins_test.go (NEW)}`, `pkg/agent/opencode/{adapter.go, adapter_v2.go, provider429_pins_test.go (NEW)}`, `cmd/workspace-agentd/{sessionstate/authority.go (PublishNotice), sessionstate_wiring.go (admitter retry + notice wiring), sessionstate_pi_wiring.go (seam notice sink), provider429_admitter_test.go (NEW)}`, `CHANGELOG.md`, this worklog, `COORDINATE.md`.
+
+---
+
+## Addendum (2026-12-14, the re-arm after the orchestrator salvage pointer) — merge verdict, the review-r3 finding fix, and the Phase-3 filings
+
+### PR #2314's verdict
+
+Merged (squash `91df76b34`, 2026-12-14T04:09Z) after three AI-review rounds. Rounds 1–3 carried ONE open correctness finding — `admitter-retry-wait-3min-truncation` — which the original pin set was structurally blind to: the admitter pins call `Admit` directly with a bare `context.Background()`, bypassing the delivery driver's real wrapper, so the production seam went unpinned.
+
+### The finding, fixed in this fix-forward (branch `fix/provider-429-admission-budget`)
+
+The production admission wraps `Admit` in the `#1313` 3-minute default ctx (`sessionstate/ledger.go` `attemptAdmission`; `AdmitterTimeout` unset on both legs in production — the only production caller of both admitters). Attempt 1's synchronous POST burns 30–120s of that window; the incident's flagship instructed wait ("Try again in 300 seconds") exceeds the remainder → `policy.Wait` died mid-wait ("admit: retry wait aborted: context deadline exceeded") and the ladder re-drove into the same truncation: the retry never landed on the board-worker surface the incident lived on.
+
+Fix (the prior re-arm's uncommitted work, salvaged, independently verified, born-red-checked):
+
+- `sessionstate.Admission429Budgeter` (NEW optional seam): an `Admitter` reports the worst-case wall clock its 429 retry WAITS can add to one admission — `agent.Provider429Policy.WorstCaseWaitBudget` ((MaxAttempts−1) × the single-wait ceiling).
+- `attemptAdmission` widens the DEFAULT budget only (`3m + reserve`); an explicitly set `AdmitterTimeout` stays verbatim (the injectability discipline — the operator owns the whole window).
+- `Provider429Policy.MaxWait` (default 600s — 2× the incident's flagship): a pathological instructed interval ("Try again in 3600 seconds") waits the cap, not the instruction; `BoundWait` is applied BEFORE the notice is built in BOTH retry loops (`SendWith429Retry` and the opencode admitter loop) — one honest wait, one honest notice ("retrying in 600s", the actual wait, never 3600s-then-600s).
+- The reserve rides the seam on both legs: `opencodeAdmitter.Admission429Budget` (direct) and `piAdmitter.Admission429Budget` (via the pi authority seam's adapter — `pi.Adapter.Admission429Budget`); nil/degraded constructions report 0 (no retry loop reachable → plain default).
+- `Effective429Policy`: ONE nil-policy resolution point — the loop, the adapters' budget queries, and the driver's widening can never disagree about the bound in force.
+
+Pins (born-red, mutation-verified this session): `cmd/workspace-agentd/sessionstate/provider429_admission_budget_test.go` drives the REAL `attemptAdmission` wrapper through an admitter running the REAL `SendWith429Retry` with a deadline-observing fake clock — the instructed 300s lands INSIDE the default budget (3m + the 40m reserve), the identical request re-issued once, the notice rides, the row admits with the retry's id; the explicit-timeout pin proves no silent widening; the no-Budgeter pin proves no invented reserve. Admitter/cap twins on both loops (`TestOpencodeAdmit_InstructedWaitCappedAtMaxWait`, `TestAdapterSend_Provider429_InstructedWaitCappedAtMaxWait`, the policy unit table, `TestPiAdmitter_Admission429Budget`). Mutations: reverting the widening line → the driver pin RED with the exact truncation message; neutering `BoundWait` → both cap pins RED ("waits: [1h0m0s], want exactly [600s]"). Restored, all green: pkg/agent, pkg/agent/pi, pkg/agent/opencode, cmd/workspace-agentd/sessionstate, the agentd 429 pin set, `make fmt-check`, build+vet clean.
+
+### Phase 3 — upstream filings (AC3)
+
+- **pi (in-house harness): filed as board story `tsk-punctual-frontier-ambles`** (epic "Live-observed platform defects 2026-12-13", project prj-heavy-mint-pearls, 2026-12-14) — the charter-directed "own board" filing. It carries the Phase-1 repro (the `pkg/agent/pi/fixture_test.go` scripting hook + `pkg/agent/pi/provider429_pins_test.go` injection pins; the verbatim incident error), the full upstream contract (exact capped Retry-After wait, bounded backoff otherwise, default 5 configurable, one notice part per retry with the verbatim error, same-request re-issue, quota fail-fast, exhaustion to a structured failed turn), and the defense-in-depth posture (the PR #2314 bridge loop stays until the upstream loop ships; dial-down is a separate owner-gated decision).
+- **opencode (external upstream `github.com/anomalyco/opencode`, pinned 2.4.5 per `runtimes/opencode/Dockerfile`): the filing is CREDENTIAL-BLOCKED** — the agentic-actor-coder App identity (README-LLM.md Rule 0b) holds an installation scoped to `lenaxia/llmsafespaces` only, and personal tokens are forbidden; filing on the external tracker is the owner's move. The exact repro and contract are carried HERE and in `pkg/agent/opencode/provider429_pins_test.go` (the v2WireFake injection rig) — hand the text verbatim to the upstream issue. Surfaced on the board row for the owner.
+- **No fork-patching of pinned harness binaries**: nothing patched upstream-side; both legs' behavior lives in-repo as adapter-seam code + fixture pins (the level check's ruling holds).
+
+### AC5 — the relay contingency stays a design note (owner-sign-off-gated, NOT implemented)
+
+`design/0079_2026-12-14_provider-429-relay-contingency.md`: relay-side retry for PRE-STREAM 429s only (safe before any response bytes; a post-stream re-issue is a duplicate-user-message replay — forbidden), policy reuse, relay budget ≤ bridge budget, telemetry via the existing usagestream lane, env-gated default OFF. Explicitly NOT implemented in this story; requires owner sign-off (the charter's contingency clause).
+
+### Provenance note
+
+This fix-forward continues the salvage-pointer instruction ("if the PR diverges from the charter, fix forward"): PR #2314 merged before its review-r3 finding was fixed, so the fix-forward rides a fresh branch off main (`fix/provider-429-admission-budget`, off `78f9a8217` +1 docs commit) instead of the merged branch. The uncommitted in-flight work of the prior re-arm attempt (failed 2026-12-14T11:34Z mid-flight) was salvaged, re-verified line-by-line, born-red-checked by fresh mutation, and completed with the Phase-3/AC5 documentation — not restarted.
+
+### The fix-forward PR
+
+PR #2314's finding rides review as PR #2338 (`fix/provider-429-admission-budget`) — never self-merge; https://github.com/lenaxia/LLMSafeSpaces/pull/2338.
+
+### 2026-12-14 re-arm wrap — charter verification + the in_review handoff
+
+The re-armed claim (dual-elephant-waits, salvage pointer 2026-12-14) verified the merged work against the charter and handed off:
+
+- **Charter verification verdict: the merge matches.** #2314 (squash `91df76b34`) carries Phases 1–2 (the injection fixtures on both legs, the bridge/admitter normalization, the class-level pins, no completed-empty 429 path); the fix-forward #2338 carries the r3 finding fix + Phase 3 (pi filing `tsk-punctual-frontier-ambles` exists on the board with the Phase-1 repro + contract; opencode credential-blocked, carried here) + AC5 (design note 0079, NOTE-ONLY). Locally green on the merge head `3c00beebc`: `make fmt-check`, `go build ./...`, and the full pin suites (pkg/agent, pkg/agent/pi, pkg/agent/opencode, cmd/workspace-agentd/sessionstate, the agentd 429 pin set incl. the two cap/notice twins).
+- **Branch hygiene:** origin/main merged onto `fix/provider-429-admission-budget` (merge `3c00beebc`) — picks up the x/net v0.64.0 bump (the stale govulncheck GO-2026-7052 red predates this branch; owned by the x/net bump lane) and the #2337 mcp-tools scanner cap (the stale canary EOF red landed on main after this branch's 12:30Z CI run). No 429-seam files touched by the merge. Rationale rides the PR comment (2026-12-14 17:27Z).
+- **Push credential note:** the `app-push` remote's embedded token 401'd (stale, not a rotation — the same mint procedure succeeded); a fresh Rule 0b JWT→installation-token mint pushed `9f9c28d07..3c00beebc` cleanly.
+- **Stage:** `board_move_stage in_progress→in_review` with evidenceUrl=#2338 (2026-12-14T17:27Z). `board_wait ci_green(2338)` refused by design — event-waits arm from `in_progress` only; the row is `in_review`, so the CI rerun result reaches the wrap-up reviewer directly. Next moves: the wrap-up reviewer walks the criteria flags (ruling 2026-10-27, no worker self-certification), then the claim holder moves done. The 12:11Z `review / review` job failure on the pre-merge head was the AI review bot failing to POST its verdict ("agentic-actor-coder[bot] does not have write permissions" — infra, not a code finding; the verdict body never existed); the rerun on the merge head re-drives it.
+
+### 2026-12-14 18:15Z verification leg (crimson-kitchen-kicks, the re-spawned live claim) — independent re-verify + the wait posture
+
+A fresh claim leg (the 18:13Z prior leg died before its first write) re-walked the salvage-pointer checklist WITHOUT redoing work:
+
+- **Independent re-verification at `ccf008249` (PR #2338 head): PASS.** The merged #2314 diff scope matches the charter file-for-file (the `pkg/agent` module + both adapter legs + the agentd wiring/authority + golden fixture + worklog/CHANGELOG/COORDINATE, squash `91df76b34` on main); every AC's evidence artifact re-checked in-tree (the pi `assistantReply` scripting hook, the class-level pins × both legs — 7 pi / 5 opencode pin funcs, the notice golden fixture, design note 0079 NOTE-ONLY, the Phase-3 filing references below); `make fmt-check` clean; the targeted 429 suites re-run green (`pkg/agent` incl. the 300s loop-contract suite, `pkg/agent/pi`, `pkg/agent/opencode`, `cmd/workspace-agentd/sessionstate`) — consistent with the re-arm's full-suite verdict and PR #2338's green CI at this exact head.
+- **Wait posture confirmed:** `board_wait` event-waits arm from `in_progress` only (the re-arm's finding — refused from `in_review`); the claim holder parks on `subscribe_board(task)` + the orchestrator's wake instead. Next moves unchanged: PR #2338 merges (reviewer/owner — never self-merge), the wrap-up reviewer walks the criteria flags, the claim holder moves done.
+- **New signal for the owner:** the Phase-3 pi upstream filing story `tsk-punctual-frontier-ambles` went **failed** at 2026-12-14T18:06Z (attempt 1, its own worker leg — separate lifecycle, not a defect in the filing). THIS story's AC3 is unaffected: the filing exists on the board with the Phase-1 repro + the upstream contract, and the worklog reference stands; the upstream implementation story needs its own re-arm.
+- **PR #2338 check state re-confirmed at `ccf008249`:** all CI green; the red `review / review` is the known infra failure (the AI review bot cannot POST its verdict — "agentic-actor-coder[bot] does not have write permissions"; no verdict body exists to respond to; documented on the PR 17:34Z).
+
+### 2026-12-14 19:02Z verification leg (live claim, salvage-pointer checklist re-walk) — nothing new to fix, the wait posture stands
+
+The current claim leg (token live, stage `in_review` with evidenceUrl=#2338, lease 19:46Z) re-walked the salvage-pointer checklist without redoing work:
+
+- **PR #2338 state at 19:02Z:** OPEN, MERGEABLE (`mergeStateStatus UNSTABLE` — solely the failing required `review / review` check), 0 reviews, no verdict bodies; the review-bot POST-permission infra red re-fired at 18:28Z (run 49359862039) after the 17:32Z one. No new review content → nothing to fix forward on this branch.
+- **First-hand verification at HEAD `8e1e79fb7` (code-identical to `ccf008249`, docs-only delta):** `make fmt-check` clean; the four targeted 429 suites green with `-count=1` (`pkg/agent` incl. the 300s loop-contract run at 300s, `pkg/agent/pi`, `pkg/agent/opencode`, `cmd/workspace-agentd/sessionstate`) — consistent with both prior legs and with PR #2338's green CI at this head.
+- **Board state:** stage `in_review` (entered 17:27Z), criteria flags unmet (the wrap-up reviewer's walk, ruling 2026-10-27 — no worker self-certification); `board_wait` from `in_review` remains refused by design (confirmed by both prior legs), so the claim parks on `subscribe_board` + the orchestrator wake.
+- **Next moves unchanged:** PR #2338 merges (reviewer/owner — never self-merge; the UNSTABLE state is the infra check, documented on the PR) → the wrap-up reviewer walks the criteria flags → the claim holder moves done with evidenceUrl. The 18:59Z `last_attempt_failed` on the row is the failed review attempt lifecycle, not a code failure — no worker-side remediation exists.
