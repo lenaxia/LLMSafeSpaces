@@ -1972,9 +1972,9 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					scope:      boardScopeFor(boardPool),
 					resolveRef: newBoardResolvingSender(agentAdapter, boardPhraseLookupFor(boardPool)),
 					readModel:  agentAdapter,
-					resolveTask: func(ctx context.Context, taskRef string) *board.ModelRef {
+					resolveTask: func(ctx context.Context, taskRef string) (*board.ModelRef, error) {
 						if boardSvc == nil {
-							return nil
+							return nil, errors.New("board model switch: the board service is not wired (a switch without the resolution authority would fabricate)")
 						}
 						return boardSvc.ReentryModelFor(ctx, taskRef)
 					},

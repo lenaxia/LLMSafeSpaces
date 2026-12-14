@@ -83,12 +83,12 @@ func fakeEndpoint(base, pw string) func(context.Context, string) (string, string
 
 // modelSwitcherFixture builds the concrete under test with the fakes.
 type modelSwitcherFixture struct {
-	sw       *boardModelSwitcher
-	reader   *fakeSessionModelReader
-	act      *actRecorder
-	deliver  []string
-	story    *board.ModelRef // the resolveTask answer (nil = no level)
-	scopeErr error
+	sw          *boardModelSwitcher
+	reader      *fakeSessionModelReader
+	act         *actRecorder
+	story       *board.ModelRef // the resolveTask answer (nil = no chain level)
+	resolveErr  error           // the resolveTask failure (the §5.2 error-up arm)
+	resolveHits int             // how many resolves ran (the resolve-failure arm asserts zero downstream effects)
 }
 
 func newModelSwitcherFixture(story *board.ModelRef) *modelSwitcherFixture {
@@ -101,8 +101,12 @@ func newModelSwitcherFixture(story *board.ModelRef) *modelSwitcherFixture {
 		scope:      fakeScopeResolver("owner-1", "ws-1"),
 		resolveRef: fakeRefResolver{table: map[string]string{"wrd-marble-opens": "ses_raw_9"}},
 		readModel:  f.reader,
-		resolveTask: func(context.Context, string) *board.ModelRef {
-			return f.story
+		resolveTask: func(context.Context, string) (*board.ModelRef, error) {
+			f.resolveHits++
+			if f.resolveErr != nil {
+				return nil, f.resolveErr
+			}
+			return f.story, nil
 		},
 		endpoint: fakeEndpoint("http://10.42.0.9:4097", "pw-1"),
 		newAct:   func(*http.Client, string) actSwitcher { return f.act },
@@ -210,6 +214,26 @@ func TestRedispatch_PhraseRefResolvesBeforeSwitch(t *testing.T) {
 		"the switch keys on the RAW harness id — a phrase-addressed Act would 404 silently")
 	require.Equal(t, "owner-1|ws-1|ses_raw_9", f.reader.asked[0],
 		"the comparison read resolves the phrase too")
+}
+
+// TestReentry_ResolveFailureErrorsUp (the round-0 review's finding 3):
+// a task the board service CANNOT resolve is not the no-chain-level
+// no-op — the resolve seam ERRORS UP, the switch fires nothing, and
+// NO downstream effect happens (zero reads, zero Act calls): the
+// caller (the bounce arm) falls back to the fresh-worker spawn, the
+// resume skips. A transient resolve failure must never deliver a
+// re-entry turn without the story's model.
+func TestReentry_ResolveFailureErrorsUp(t *testing.T) {
+	f := newModelSwitcherFixture(&board.ModelRef{Provider: "thekaocloud", ID: "glm-5.3"})
+	f.resolveErr = errors.New("board: task resolve failed (transient)")
+
+	err := f.sw.SwitchBeforeDelivery(context.Background(), "ws-1", "ses_raw_1", "tsk-1")
+	require.Error(t, err, "a resolve failure errors up — never a silent no-model delivery")
+	require.Contains(t, err.Error(), "board model switch: story model resolve",
+		"the error names the resolve arm for the ladder's observability: %v", err)
+	require.Empty(t, f.act.reqs, "zero Act calls on a resolve failure")
+	require.Empty(t, f.reader.asked, "the comparison read never fires either")
+	require.Equal(t, 1, f.resolveHits, "the resolve ran exactly once")
 }
 
 // TestRedispatch_SwitchUsesReferenceAbiclient pins the production

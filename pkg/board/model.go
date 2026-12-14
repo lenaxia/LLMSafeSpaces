@@ -26,6 +26,7 @@ package board
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -591,22 +592,40 @@ func (s *Service) claimModelFor(ctx context.Context, claim *Claim) (*ModelRef, s
 // the read edge's model_stale stamp shows the miss). The app concrete
 // consumes this through its narrow resolve seam; resolution never
 // leaves pkg/board (design §3's one-authority rule).
-func (s *Service) ReentryModelFor(ctx context.Context, taskIDOrShort string) *ModelRef {
+//
+// FAILURES ERROR UP (design §5.2's "failure: error up" arm): a task
+// that cannot be resolved, a project that cannot be resolved (the
+// workspace the §6 fresh consult needs), or a store-less service all
+// return an error — the caller (SwitchBeforeDelivery) errors up and
+// the re-entry arms take their fallbacks (the bounce spawns fresh, the
+// resume skips). NEVER a silent nil that would deliver/re-arm without
+// the story's model — a swallowed resolve failure is exactly the
+// silent mismatch this seam exists to kill. The only nil-with-nil
+// arms are the DESIGN-PINNED application behavior claimModelFor owns:
+// the empty chain (no model level) and the §6 stale fallback (the
+// workspace default); the catalog-unreadable arm stays the pinned
+// optimistic verbatim ref.
+func (s *Service) ReentryModelFor(ctx context.Context, taskIDOrShort string) (*ModelRef, error) {
 	if s == nil || s.store == nil || s.store.pool == nil {
-		return nil
+		return nil, errors.New("board: re-entry model resolve: no store wired (a switch without the resolution authority would fabricate)")
 	}
 	t, err := s.store.resolveTask(ctx, s.q(), "", taskIDOrShort)
 	if err != nil {
-		slog.WarnContext(ctx, "board: re-entry model resolve failed — the switch skips (no ref, no fabrication)",
+		slog.WarnContext(ctx, "board: re-entry model resolve failed — the caller errors up (the arms take their fallbacks)",
 			"task", taskIDOrShort, "error", err.Error())
-		return nil
+		return nil, fmt.Errorf("board: re-entry model resolve for %s: %w", taskIDOrShort, err)
 	}
-	workspaceID := ""
-	if p, perr := s.store.resolveProject(ctx, s.q(), "", t.ProjectID); perr == nil {
-		workspaceID = p.TargetWorkspaceID
+	p, perr := s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
+	if perr != nil {
+		// The workspace row feeds the §6 fresh-catalog consult — without
+		// it the stale check cannot run and the ref would ride VERBATIM
+		// un-checked (the silent-mismatch class). Error up.
+		slog.WarnContext(ctx, "board: re-entry project resolve failed — the caller errors up (no un-checked ref)",
+			"task", taskIDOrShort, "project", t.ProjectID, "error", perr.Error())
+		return nil, fmt.Errorf("board: re-entry project resolve for %s: %w", t.ProjectID, perr)
 	}
-	ref, _ := s.claimModelFor(ctx, &Claim{WorkspaceID: workspaceID, Task: t})
-	return ref
+	ref, _ := s.claimModelFor(ctx, &Claim{WorkspaceID: p.TargetWorkspaceID, Task: t})
+	return ref, nil
 }
 
 // --- Read-edge decoration (design 0077 §6/§7.1) -------------------------------
@@ -719,7 +738,7 @@ func WithSessionModelReader(r SessionModelReader) Option {
 // §4), not the storage guard's.
 func validateModelRefText(field, v string) error {
 	if strings.TrimSpace(v) == "" {
-		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s requires a non-empty model reference (a bare flat id or a qualified provider/model ref); the empty string clears the override", field)}
+		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s requires a non-empty model reference (a bare flat id or a qualified provider/model ref)", field)}
 	}
 	if v != strings.TrimSpace(v) {
 		return &GuardError{Code: GuardInput, Detail: fmt.Sprintf("%s must not carry leading/trailing whitespace (got %q)", field, v)}

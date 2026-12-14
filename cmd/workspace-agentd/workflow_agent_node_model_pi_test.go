@@ -30,14 +30,6 @@ func piModelCmds(t *testing.T, fixture, sid string) []string {
 	return piFakeLines(filepath.Join(fixture, "cmds", sid+".cmds"))
 }
 
-// piCmdsLine is the n-th command line (index from 0), failing the test
-// when the log is shorter — ordering assertions need the real log.
-func piCmdsLine(t *testing.T, lines []string, n int) string {
-	t.Helper()
-	require.Greater(t, len(lines), n, "the cmdlog must carry the command (line %d of %d)", n+1, len(lines))
-	return lines[n]
-}
-
 // TestExecAgentNode_PiSetModel (§9 pin 9): the model apply rides the
 // bridge as set_model with provider+modelId BEFORE the prompt. Born-red
 // pre-fix: no set_model command exists — the cmdlog holds only the

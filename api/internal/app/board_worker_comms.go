@@ -480,7 +480,7 @@ type boardModelSwitcher struct {
 	scope       boardScopeResolver
 	resolveRef  sessionRefResolver
 	readModel   sessionModelReader
-	resolveTask func(ctx context.Context, taskRef string) *board.ModelRef
+	resolveTask func(ctx context.Context, taskRef string) (*board.ModelRef, error)
 	endpoint    func(ctx context.Context, workspaceID string) (baseURL, password string, err error)
 	newAct      func(httpClient *http.Client, baseURL string) actSwitcher
 }
@@ -489,7 +489,14 @@ type boardModelSwitcher struct {
 // session (both arms: the bounce re-dispatch and the pending-input
 // resume — the caller delivers / re-arms only after this returns nil).
 func (s *boardModelSwitcher) SwitchBeforeDelivery(ctx context.Context, workspaceID, sessionID, taskIDOrShort string) error {
-	ref := s.resolveTask(ctx, taskIDOrShort)
+	ref, err := s.resolveTask(ctx, taskIDOrShort)
+	if err != nil {
+		// A resolve failure errors up (design §5.2's failure arm): the
+		// caller takes its fallback — the bounce spawns fresh, the
+		// resume skips — never a silent delivery/re-arm WITHOUT the
+		// story's model (that silent shape is what the amendment kills).
+		return fmt.Errorf("board model switch: story model resolve for %s: %w", taskIDOrShort, err)
+	}
 	if ref == nil || ref.ID == "" {
 		// No model level in the chain, or the §6 stale fallback: the
 		// workspace default applies — the session keeps its model. NO

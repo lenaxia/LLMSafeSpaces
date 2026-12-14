@@ -79,6 +79,10 @@ func (s *BoardSuite) TestRedispatch_ModelSwitchFiresBeforeRedelivery() {
 	)
 	s.setStagePersonas(svc, p, map[string]board.PersonaConfig{"in_review": {RoleID: "reviewer"}})
 	implementer, reviewerToken := s.armRearmWindow1959(svc, spawner, task, ws)
+	// The arming phase spawns through the SAME windowSpawner (the lapsed
+	// reviewer's re-arm) — the clean-switch assertion is the DELTA, never
+	// an absolute count.
+	spawnsBefore := len(spawner.claims)
 
 	_, v, err := svc.RecordVerdict(ctx, s.agent("reviewer-session", reviewerToken), "", task.ShortID, board.VerdictInput{
 		Verdict: board.VerdictFail, Reviewer: "rev-model-1",
@@ -93,7 +97,7 @@ func (s *BoardSuite) TestRedispatch_ModelSwitchFiresBeforeRedelivery() {
 		"the switch consult runs FIRST with the raw implementer + the task ref: %v", events)
 	s.Require().Equal("deliver "+implementer, events[1],
 		"the re-delivery follows the switch (the model must precede the re-entry turn): %v", events)
-	s.Require().Len(spawner.claims, 1, "a clean switch never falls back — no fresh spawn fires")
+	s.Require().Len(spawner.claims, spawnsBefore, "a clean switch never falls back — no fresh spawn fires")
 }
 
 // TestRedispatch_ModelSwitchFailureFallsBackToFreshSpawn (§9 pin 11's
@@ -145,6 +149,54 @@ func (s *BoardSuite) TestRedispatch_ModelSwitchFailureFallsBackToFreshSpawn() {
 	s.Require().Equal(0, delivered, "a failed switch NEVER delivers to the mismatched session")
 	s.Require().Len(spawner.claims, spawnsBefore+1,
 		"the failed switch falls back to the FRESH-worker spawn arm (the story's model is the contract)")
+}
+
+// TestRedispatch_ResolveFailureFallsBackToFreshSpawn (the round-0
+// review's finding 3, the BoardSuite arm): the resolve-failure class
+// errors up through the SAME seam verdict — the bounce falls back to
+// the fresh-worker spawn and NEVER delivers (the app concrete's
+// SwitchBeforeDelivery surfaces the resolve error before any read or
+// Act — pinned app-side by TestReentry_ResolveFailureErrorsUp; at the
+// pkg/board seam the failure is deliberately indistinguishable from a
+// switch failure: ONE fallback, whatever the arm that failed).
+func (s *BoardSuite) TestRedispatch_ResolveFailureFallsBackToFreshSpawn() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "bounce-model-3", nil, false)
+
+	spawner := &windowSpawner{}
+	capture := &modelSwitchCapture{fail: true}
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithBounceRedispatcher(func(_ context.Context, sessionID, _, _ string) error {
+			capture.record("deliver " + sessionID)
+			return nil
+		}),
+		board.WithModelSwitcher(capture.SwitchBeforeDelivery),
+		board.WithTurnEvidenceSource(turnsEvidence{turns: 3}),
+		board.WithRoleDirectory(personaRoleDirectory()),
+	)
+	s.setStagePersonas(svc, p, map[string]board.PersonaConfig{"in_review": {RoleID: "reviewer"}})
+	_, reviewerToken := s.armRearmWindow1959(svc, spawner, task, ws)
+	spawnsBefore := len(spawner.claims)
+
+	_, v, err := svc.RecordVerdict(ctx, s.agent("reviewer-session", reviewerToken), "", task.ShortID, board.VerdictInput{
+		Verdict: board.VerdictFail, Reviewer: "rev-model-3",
+		Findings: []board.VerdictFinding{{Severity: board.SeverityMajor, Pointer: "criterion 0: no evidence"}},
+	}, "")
+	s.Require().NoError(err)
+	s.Require().True(v.Applied)
+
+	delivered := 0
+	for _, ev := range capture.events {
+		if len(ev) > 8 && ev[:8] == "deliver " {
+			delivered++
+		}
+	}
+	s.Require().Equal(0, delivered, "a resolve failure NEVER delivers — the story's model is the contract")
+	s.Require().Len(spawner.claims, spawnsBefore+1, "the resolve failure takes the FRESH-worker spawn fallback")
 }
 
 // TestResume_ModelSwitchFailureSkipsRearm: the pending-input RESUME
@@ -207,7 +259,7 @@ func (s *BoardSuite) TestResume_ModelSwitchFailureSkipsRearm() {
 				}
 			}
 			require.True(t, consulted, "the resume consults the model switcher before re-arming")
-			row := s.rawTask(task.ID)
+			row := s.rawTask(task.ID) //nolint:contextcheck // the suite helper owns its read context (pre-existing harness shape)
 			if tc.fail {
 				require.True(t, row.PendingInput, "a failed switch leaves the row parked (the ladder re-drives)")
 			} else {
