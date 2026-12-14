@@ -74,7 +74,7 @@ Three tests:
 
 1. **Born-red mutation head (1b85bc4b8):** the pins + a one-line vet-clean neuter of `Service.resolveTaskModel` (`return nil`, the computed value discarded) — the shared upstream of all three tests. CI run **49419805907** (the secrets-integration lane, real PG 16): `TestBoardSuite/TestModelHierarchyEndToEnd`, `TestModelHierarchyEndToEnd_StaleFallbackAtClaim`, `TestModelHierarchyEndToEnd_SnapshotNoDriftAtClaim` ALL RED at the nil-attach/read-edge assertions, with the resolution lane's own chain pins red as the documented collateral (`TestCreatorModelChangeDoesNotDriftResolution`, `TestGetTaskRendersBareWinnerQualifiedThroughCatalog`, `TestGetTaskRendersResolvedModelAndSource`, `TestListTasksModelResolutionBatches`, `TestProjectModelKeyShadowsCreatorSnapshot`, `TestRetroactiveEpicModelAppliesToNonOverridingStories`) and the stale unit pin (`TestStaleRefFallsBackToWorkspaceDefault`).
 2. **Neuter removed (cf93b7808):** production resolution byte-identical to main again. CI run **49420903173**: the stale arm went green — and **the creator-snapshot legs STAYED RED**. That was NOT the rig: it was a REAL, SHIPPED DEFECT the family caught (the finding below).
-3. **The fix-forward head:** the defect fixed (below); the family goes green with the production attach alive. CI run **[to fill: green run URL]**.
+3. **The fix-forward head (27a81d1fe):** the defect fixed (below); the family goes green with the production attach alive. CI run **49422426312** — the secrets-integration job green end-to-end (`ok github.com/lenaxia/llmsafespaces/pkg/board 54.931s`).
 
 ## FINDING (verdict-class, against the application story tsk-meek-elephant-notices — fixed forward in this lane)
 
@@ -118,4 +118,4 @@ Owner's criterion wording: "prj-heavy-jockey-verifies project model = thekaoclou
 
 - Born-red mutation head (1b85bc4b8): run **49419805907** — RED, all three e2e family tests + the documented collateral (the neuter's signature: "Expected value not to be nil" at the attach and the read-edge render).
 - Neuter-removed head (cf93b7808): run **49420903173** — the stale arm green; the creator-snapshot legs RED on the REAL defect (the finding above).
-- Fix-forward head: [to fill: green run URL]
+- Fix-forward head (27a81d1fe): run **49422426312** — the secrets-integration job GREEN end-to-end (`ok github.com/lenaxia/llmsafespaces/pkg/board 54.931s`), the family green with the production attach alive.
