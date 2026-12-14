@@ -388,7 +388,7 @@ func (s *GenerationStore) RecordGenerationUnhealthy(ctx context.Context, workspa
 		// preserved), the engine re-claims after the window.
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET stage='backlog', stage_entered_at=now(),
-				cooldown_until=now()+make_interval(secs=$2::float8),
+				cooldown_until=now()+make_interval(secs => $2::float8),
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 				claim_incremented_attempts=false, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
@@ -403,7 +403,7 @@ func (s *GenerationStore) RecordGenerationUnhealthy(ctx context.Context, workspa
 			return GenerationUnhealthyOutcome{}, nil // the episode moved underneath the report
 		}
 		if _, err := tx.Exec(ctx, `
-			UPDATE projects SET slot_cooldown_until=now()+make_interval(secs=$2::float8) WHERE id=$1`,
+			UPDATE projects SET slot_cooldown_until=now()+make_interval(secs => $2::float8) WHERE id=$1`,
 			projectID, retryAfter.Seconds()); err != nil {
 			return GenerationUnhealthyOutcome{}, err
 		}
