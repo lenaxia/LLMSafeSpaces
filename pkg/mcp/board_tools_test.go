@@ -286,7 +286,7 @@ func boardAllowCases() []boardToolCase {
 				"tags": []any{"beta"}, "request_id": "req-e1"},
 			mock: func(m *MockAPIClient) {
 				m.On("BoardCreateEpic", mock.Anything, "prj-aaaa1111", BoardEpicBody{
-					Title: "E1", Outcome: "ship", Tags: []string{"beta"}, RequestID: "req-e1",
+					Title: "E1", Outcome: "ship", Tags: strPtr([]string{"beta"}), RequestID: "req-e1",
 				}).Return(`{"short_id":"epc-bbbb2222"}`, nil)
 			},
 		},
@@ -1024,6 +1024,55 @@ func TestBoardTools_TaskTagsClearWire(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"tags":[]`)
 	b, err = json.Marshal(BoardStoryBody{Title: "x"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), `"tags"`)
+}
+
+// TestBoardTools_EpicTagsClearArm (#2343 round-3): the epic twin of
+// TaskTagsClear. Service.UpdateEpic is patch-safe now (absence keeps),
+// so the MCP tier is the ONLY remaining surface that must still deliver
+// the explicit clear, and the shipped board_update_item description +
+// docs row promise "tsk-/epc-: omitted keeps, [] clears". An explicit
+// empty tags array on an EPIC update must reach the client as a PRESENT
+// empty slice (wire "tags":[] → the engine's clear arm), while an
+// OMITTED tags key reaches it as nil (keep) — mirroring the story arm's
+// presence-aware pointer. Pre-fix (a plain []string behind
+// stringSliceArg) the []-spelling collapsed to nil and the keep arm
+// silently fired — the silent-no-op class #2343 fixes, one tier over.
+func TestBoardTools_EpicTagsClearArm(t *testing.T) {
+	empty := []string{}
+	m := &MockAPIClient{}
+	m.On("BoardUpdateEpic", mock.Anything, "epc-bbbb2222", BoardEpicBody{Tags: &empty}).
+		Return(`{"short_id":"epc-bbbb2222","tags":[]}`, nil).Once()
+	h := &handlers{client: m, timeout: 30 * time.Second}
+	res, err := callBoardTool(t, h, "board_update_item",
+		map[string]any{"item_id": "epc-bbbb2222", "tags": []any{}})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.IsError, "explicit [] must ride to the wire: %s", boardResultText(res))
+	m.AssertExpectations(t)
+
+	m2 := &MockAPIClient{}
+	m2.On("BoardUpdateEpic", mock.Anything, "epc-bbbb2222", BoardEpicBody{Title: "x"}).
+		Return(`{"short_id":"epc-bbbb2222"}`, nil).Once()
+	h2 := &handlers{client: m2, timeout: 30 * time.Second}
+	res2, err := callBoardTool(t, h2, "board_update_item",
+		map[string]any{"item_id": "epc-bbbb2222", "title": "x"})
+	require.NoError(t, err)
+	require.NotNil(t, res2)
+	assert.False(t, res2.IsError, boardResultText(res2))
+	m2.AssertExpectations(t) // no Tags pointer: omission keeps
+}
+
+// TestBoardTools_EpicTagsClearWire: the wire carries the distinction —
+// a present-empty epic tags pointer serializes "tags":[]; nil omits
+// the key.
+func TestBoardTools_EpicTagsClearWire(t *testing.T) {
+	empty := []string{}
+	b, err := json.Marshal(BoardEpicBody{Tags: &empty})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"tags":[]`)
+	b, err = json.Marshal(BoardEpicBody{Title: "x"})
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), `"tags"`)
 }

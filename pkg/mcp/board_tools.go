@@ -828,7 +828,7 @@ func (h *handlers) boardCreateEpic(ctx context.Context, req mcp.CallToolRequest)
 	resp, err := h.client.BoardCreateEpic(ctx, projectID, BoardEpicBody{
 		Title: title, Outcome: strArg(args, "outcome"),
 		Model: stringPtrArg(args, "model"),
-		Tags:  stringSliceArg(args, "tags"), RequestID: strArg(args, "request_id"),
+		Tags:  stringSlicePtrArg(args, "tags"), RequestID: strArg(args, "request_id"),
 	})
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to create board epic: %v", err)), nil
@@ -921,7 +921,7 @@ func (h *handlers) boardUpdateItem(ctx context.Context, req mcp.CallToolRequest)
 		resp, err = h.client.BoardUpdateEpic(ctx, id, BoardEpicBody{
 			Title: strArg(args, "title"), Outcome: strArg(args, "outcome"),
 			Model:     stringPtrArg(args, "model"),
-			Tags:      stringSliceArg(args, "tags"),
+			Tags:      stringSlicePtrArg(args, "tags"),
 			RequestID: requestID,
 		})
 	case "task":
@@ -1515,11 +1515,11 @@ func boardMoveTargetSet() map[string]bool {
 	return out
 }
 
-// stringSlicePtrArg is the presence-aware slice decoder (r2): a PRESENT
-// key yields a pointer to the (possibly empty) slice, an ABSENT key
-// yields nil. The REST binding carries exactly this distinction for
-// task tags — "tags":[] clears, omission keeps — so the wire must see
-// it too.
+// stringSlicePtrArg is the presence-aware slice decoder (r2, #2343):
+// a PRESENT key yields a pointer to the (possibly empty) slice, an
+// ABSENT key yields nil. The REST binding carries exactly this
+// distinction for task AND epic tags — "tags":[] clears, omission
+// keeps — so the wire must see it too.
 func stringSlicePtrArg(args map[string]any, key string) *[]string {
 	raw, ok := args[key]
 	if !ok || raw == nil {
