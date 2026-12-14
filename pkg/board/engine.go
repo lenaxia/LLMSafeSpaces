@@ -733,6 +733,21 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 			claim.Persona = s.stagePersona(ctx, p, claim.Stage)
 		}
 	}
+	// The mint sites invoke spawnAfter BEFORE they load the echo's task
+	// copy (the #1922 round-2 ordering: the echo reloads AFTER the
+	// spawn launch so a sync/fast spawner's stamp rides the echo) — so
+	// the claim arrives here with Task nil, and the model attach below
+	// (claimModelFor guards claim.Task == nil) silently attached
+	// NOTHING at every mint. The acceptance lane's end-to-end family
+	// (TestModelHierarchyEndToEnd) caught the dead-on-arrival attach:
+	// fix-forward, this lane's finding against the application story
+	// recorded in worklog NNNN_. Self-heal the row ONCE here — the
+	// salvage pointer, the persona, and the model attach all want the
+	// task row; the echo reload after spawnAfter returns is untouched
+	// (the spawn stamp still lands on the echo).
+	if claim.Task == nil && claim.TaskID != "" {
+		claim.Task = s.mustTask(ctx, claim.TaskID)
+	}
 	// The model attach (design 0077 §5.1 step 1): the resolved story
 	// model rides the claim into the dispatch — best-effort like the
 	// persona attach (a resolution failure degrades to nil + warn, never
