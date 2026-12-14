@@ -59,6 +59,30 @@ func TestBoardAutomation_ModelPatchBindsToEngine(t *testing.T) {
 			"the story PATCH binding must bind the wire's model key — the story-level override is the chain's first winner (design 0077 §3)")
 		assert.Equal(t, "thekaocloud/glm-5.3-flash", *mgr.lastTaskInput.Model)
 	})
+	t.Run("create twins bind model verbatim", func(t *testing.T) {
+		// Review round 0 (test-integrity): the create arms carried the
+		// SAME local-struct gap as the PATCH arms — the schema admits
+		// model on board_create_epic/board_create_story, so a
+		// create-with-model must bind too, or the drop class survives on
+		// the create verbs.
+		mgr := newFakeBoardManager()
+		r := newBoardAutomationRouterWithManager(t, newFakeBoardService(), mgr)
+		w := doBoard(t, r, http.MethodPost, "/internal/v1/automation/board/projects/prj-aaaa1111/epics",
+			`{"workspaceID":"ws-1","sessionId":"ses_author1","title":"E1","outcome":"o","model":"thekaocloud/glm-5.3"}`)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		require.NotNil(t, mgr.lastEpicInput)
+		require.NotNil(t, mgr.lastEpicInput.Model, "the create-epic binding must bind the wire's model key (the same silent-drop class as the PATCH arm)")
+		assert.Equal(t, "thekaocloud/glm-5.3", *mgr.lastEpicInput.Model)
+
+		mgr2 := newFakeBoardManager()
+		r2 := newBoardAutomationRouterWithManager(t, newFakeBoardService(), mgr2)
+		w2 := doBoard(t, r2, http.MethodPost, "/internal/v1/automation/board/epics/epc-bbbb2222/tasks",
+			`{"workspaceID":"ws-1","sessionId":"ses_author1","title":"S1","description":"d","model":"thekaocloud/glm-5.3-flash"}`)
+		require.Equal(t, http.StatusCreated, w2.Code, w2.Body.String())
+		require.NotNil(t, mgr2.lastTaskInput)
+		require.NotNil(t, mgr2.lastTaskInput.Model, "the create-story binding must bind the wire's model key")
+		assert.Equal(t, "thekaocloud/glm-5.3-flash", *mgr2.lastTaskInput.Model)
+	})
 	t.Run("model-only patch binds nothing else", func(t *testing.T) {
 		// The {model}-only patch is the live repro shape: the binding
 		// must NOT synthesize payload from absent keys (the SQL-side

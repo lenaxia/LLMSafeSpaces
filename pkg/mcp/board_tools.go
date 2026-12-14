@@ -285,9 +285,10 @@ var boardCreateStoryTool = mcp.NewTool("board_create_story",
 var boardUpdateItemTool = mcp.NewTool("board_update_item",
 	mcp.WithDescription("Patch a board item by short id; only fields applying to the addressed kind are "+
 		"accepted (a field for another kind is an error, not a silent drop). Omitted scalar fields keep "+
-		"existing values. TAGS semantics differ by kind (engine rules, REST-identical): on a story "+
-		"(the REST wire term is 'task'), omitted "+
-		"tags KEEP the existing set and an explicit [] CLEARS it; on a project or epic, tags are written "+
+		"existing values (the #2343 patch-safe discipline — a {model}-only patch never clears the epic's "+
+		"outcome). TAGS semantics differ by kind (engine rules, REST-identical): on a story "+
+		"(the REST wire term is 'task') AND an epic, omitted "+
+		"tags KEEP the existing set and an explicit [] CLEARS it; on a project, tags are written "+
 		"unconditionally — OMITTING THEM CLEARS the set (send the full set to keep it). Acceptance criteria "+
 		"REPLACE when present. set_criteria_met is {index, met} — the "+
 		"reviewer's Done preparation can check off AND uncheck (#1837 P2b; the bare integer remains the check-off form); "+
@@ -303,7 +304,7 @@ var boardUpdateItemTool = mcp.NewTool("board_update_item",
 	mcp.WithString("outcome", mcp.Description("Epic outcome (epc- only)")),
 	mcp.WithString("description", mcp.Description("Story description markdown (tsk- only)")),
 	mcp.WithString("model", mcp.Description("The item's OWN model override (design 0077 §2.4; epc-/tsk- only): a qualified provider/model ref preferred; bare flat ids normalize through the workspace's model catalog at set time. PATCH tri-state: a value SETS it, \"\" CLEARs it (the row falls back up the chain), omitted leaves it unchanged")),
-	mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("tsk-: omitted keeps, [] clears; prj-/epc-: written unconditionally — omitted CLEARS (send the full set to keep)")),
+	mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("tsk-/epc-: omitted keeps, [] clears (the #2343 patch-safe discipline); prj-: written unconditionally — omitted CLEARS (send the full set to keep)")),
 	mcp.WithArray("acceptance_criteria",
 		mcp.Items(map[string]any{
 			"type": "object",

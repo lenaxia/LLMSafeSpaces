@@ -222,17 +222,24 @@ func (h *PodAutomationHandler) BoardCreateEpic(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Title        string   `json:"title"`
-		Outcome      string   `json:"outcome"`
-		Tags         []string `json:"tags"`
-		WrapUpReview *bool    `json:"wrapUpReview,omitempty"`
-		RequestID    string   `json:"requestId"`
+		Title   string   `json:"title"`
+		Outcome string   `json:"outcome"`
+		Tags    []string `json:"tags"`
+		// Model is the epic's OWN model override at CREATE (design 0077
+		// §2.4 — the tri-state's create shape: nil = unset, a value = set;
+		// the §4 catalog belt validates it before the row lands).
+		// #2343 (review round 0, test-integrity): the schema admits model
+		// on board_create_epic, but this binding carried NO model field —
+		// the same silent-drop class as the PATCH arm this issue fixed.
+		Model        *string `json:"model,omitempty"`
+		WrapUpReview *bool   `json:"wrapUpReview,omitempty"`
+		RequestID    string  `json:"requestId"`
 	}
 	if !bindBoardBody(c, raw, &req) {
 		return
 	}
 	e, err := h.boardMgr.CreateEpic(c.Request.Context(), h.managerActor(owner, ws, session), c.Param("id"), "",
-		board.EpicInput{Title: req.Title, Outcome: req.Outcome, Tags: req.Tags, WrapUpReview: req.WrapUpReview}, req.RequestID)
+		board.EpicInput{Title: req.Title, Outcome: req.Outcome, Tags: req.Tags, Model: req.Model, WrapUpReview: req.WrapUpReview}, req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)
 		return
@@ -484,9 +491,16 @@ func (h *PodAutomationHandler) BoardCreateTask(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Title              string                      `json:"title"`
-		Description        string                      `json:"description"`
-		Tags               []string                    `json:"tags"`
+		Title       string   `json:"title"`
+		Description string   `json:"description"`
+		Tags        []string `json:"tags"`
+		// Model is the story's OWN model override at CREATE (design 0077
+		// §2.4 — the tri-state's create shape: nil = unset, a value = set;
+		// the §4 catalog belt validates it before the row lands).
+		// #2343 (review round 0, test-integrity): the schema admits model
+		// on board_create_story, but this binding carried NO model field —
+		// the same silent-drop class as the PATCH arm this issue fixed.
+		Model              *string                     `json:"model,omitempty"`
 		AcceptanceCriteria []board.AcceptanceCriterion `json:"acceptanceCriteria"`
 		DependsOn          []string                    `json:"dependsOn"`
 		SetCriteriaMet     *board.CriteriaCheck        `json:"setCriteriaMet"`
@@ -502,7 +516,7 @@ func (h *PodAutomationHandler) BoardCreateTask(c *gin.Context) {
 		return
 	}
 	t, err := h.boardMgr.CreateTask(c.Request.Context(), h.managerActor(owner, ws, session), c.Param("id"), "",
-		board.TaskInput{Title: req.Title, Description: req.Description, Tags: req.Tags,
+		board.TaskInput{Title: req.Title, Description: req.Description, Tags: req.Tags, Model: req.Model,
 			AcceptanceCriteria: req.AcceptanceCriteria, DependsOn: req.DependsOn}, req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)

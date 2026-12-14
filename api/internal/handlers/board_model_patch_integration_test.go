@@ -339,4 +339,38 @@ func TestIntegrationBoardModelPatchAbsentFieldsSurvive(t *testing.T) {
 	var storedModelRef *string
 	require.NoError(t, rig.pool.QueryRow(rig.ctx, `SELECT model_ref FROM epics WHERE id=$1`, created.ID).Scan(&storedModelRef))
 	require.NotNil(t, storedModelRef, "the same patch's model persists (the binding half of #2343)")
+
+	// --- THE EXPLICIT ARMS (review round 0, test-integrity): the
+	// patch-safe disciplines CLAIMED for the rewritten UPDATE, pinned at
+	// the live tier through the same manager surface.
+	// (1) explicit non-empty outcome REPLACES.
+	const replacement = "the replaced steering text"
+	w = rig.call(http.MethodPatch, "/internal/v1/automation/board/epics/"+created.ID,
+		fmt.Sprintf(`{"workspaceID":%q,"sessionId":%q,"outcome":%q}`, wsPod, sess, replacement))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String(), w.Body.String())
+	require.NoError(t, rig.pool.QueryRow(rig.ctx, `SELECT outcome, tags, model_ref FROM epics WHERE id=$1`, created.ID).Scan(&storedOutcome, &storedTags, &storedModelRef))
+	assert.Equal(t, replacement, storedOutcome, "an explicit outcome REPLACES the stored text")
+	assert.Equal(t, tags, storedTags, "an outcome-only patch keeps the tags (absent tags never clear)")
+	require.NotNil(t, storedModelRef, "an outcome-only patch keeps the model override (absent model never clears)")
+	// (2) explicit EMPTY outcome KEEPS (the empty bind is the keep arm —
+	// the only observable difference from the pre-fix REPLACE arm: main
+	// cleared here, the fix keeps).
+	w = rig.call(http.MethodPatch, "/internal/v1/automation/board/epics/"+created.ID,
+		fmt.Sprintf(`{"workspaceID":%q,"sessionId":%q,"outcome":""}`, wsPod, sess))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String(), w.Body.String())
+	require.NoError(t, rig.pool.QueryRow(rig.ctx, `SELECT outcome FROM epics WHERE id=$1`, created.ID).Scan(&storedOutcome))
+	assert.Equal(t, replacement, storedOutcome, "an explicit \"\" outcome KEEPS the stored text (the empty bind is the keep arm — main's REPLACE arm cleared here, which is the born-red)")
+	// (3) a tags set REPLACES; (4) an explicit [] CLEARS (present-empty
+	// is the tags discipline — send the full set).
+	w = rig.call(http.MethodPatch, "/internal/v1/automation/board/epics/"+created.ID,
+		fmt.Sprintf(`{"workspaceID":%q,"sessionId":%q,"tags":["solo"]}`, wsPod, sess))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String(), w.Body.String())
+	require.NoError(t, rig.pool.QueryRow(rig.ctx, `SELECT tags FROM epics WHERE id=$1`, created.ID).Scan(&storedTags))
+	assert.Equal(t, []string{"solo"}, storedTags, "an explicit tags set REPLACES")
+	w = rig.call(http.MethodPatch, "/internal/v1/automation/board/epics/"+created.ID,
+		fmt.Sprintf(`{"workspaceID":%q,"sessionId":%q,"tags":[]}`, wsPod, sess))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String(), w.Body.String())
+	var storedTagsText string
+	require.NoError(t, rig.pool.QueryRow(rig.ctx, `SELECT tags::text FROM epics WHERE id=$1`, created.ID).Scan(&storedTagsText))
+	assert.Equal(t, "{}", storedTagsText, "an explicit [] CLEARS the tags — the column stores the empty SET '{}', never NULL (absent keeps, [] clears)")
 }
