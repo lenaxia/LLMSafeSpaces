@@ -524,7 +524,7 @@ func (h *BoardHandler) CreateEpic(c *gin.Context) {
 		return
 	}
 	e, err := h.board.CreateEpic(c.Request.Context(), h.boardActor(c), c.Param("id"), "",
-		board.EpicInput{Title: req.Title, Outcome: req.Outcome, Tags: req.Tags, WrapUpReview: req.WrapUpReview},
+		board.EpicInput{Title: req.Title, Outcome: req.Outcome, Tags: req.Tags, Model: req.Model, WrapUpReview: req.WrapUpReview},
 		req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)
@@ -537,6 +537,11 @@ type boardEpicRequest struct {
 	Title   string   `json:"title"`
 	Outcome string   `json:"outcome"`
 	Tags    []string `json:"tags"`
+	// Model is the epic's OWN model override (design 0077 §2.4 — the
+	// tri-state write discipline): nil = untouched, "" = clear, a
+	// value = set. NEVER a creator-snapshot input (§2.3 — the snapshot
+	// has exactly one writer, the service's CreateProject capture).
+	Model *string `json:"model,omitempty"`
 	// WrapUpReview is the epic wrap-up review on/off flag (nil = keep).
 	WrapUpReview *bool  `json:"wrapUpReview,omitempty"`
 	RequestID    string `json:"requestId"`
@@ -557,7 +562,7 @@ func (h *BoardHandler) UpdateEpic(c *gin.Context) {
 		return
 	}
 	e, err := h.board.UpdateEpic(c.Request.Context(), h.boardActor(c), "", c.Param("id"),
-		board.EpicInput{Title: req.Title, Outcome: req.Outcome, Tags: req.Tags, WrapUpReview: req.WrapUpReview},
+		board.EpicInput{Title: req.Title, Outcome: req.Outcome, Tags: req.Tags, Model: req.Model, WrapUpReview: req.WrapUpReview},
 		req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)
@@ -686,6 +691,10 @@ type boardTaskRequest struct {
 	Tags               []string                    `json:"tags"`
 	AcceptanceCriteria []board.AcceptanceCriterion `json:"acceptanceCriteria"`
 	SetCriteriaMet     *board.CriteriaCheck        `json:"setCriteriaMet"`
+	// Model is the story's OWN model override (design 0077 §2.4 — the
+	// tri-state write discipline): nil = untouched, "" = clear, a
+	// value = set. Binds at BOTH the create and the update site.
+	Model *string `json:"model,omitempty"`
 	// DependsOn (create only, #1747): prerequisite task refs (tsk-… or
 	// UUID); the edges are added in the create's own transaction.
 	DependsOn []string `json:"dependsOn"`
@@ -719,6 +728,7 @@ func (h *BoardHandler) CreateEpicTask(c *gin.Context) {
 		board.TaskInput{
 			Title: req.Title, Description: req.Description,
 			Tags: req.Tags, AcceptanceCriteria: req.AcceptanceCriteria, DependsOn: req.DependsOn,
+			Model: req.Model,
 		}, req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)
@@ -803,6 +813,7 @@ func (h *BoardHandler) UpdateTask(c *gin.Context) {
 		board.TaskInput{
 			Title: req.Title, Description: req.Description,
 			Tags: req.Tags, AcceptanceCriteria: req.AcceptanceCriteria, SetCriteriaMet: req.SetCriteriaMet,
+			Model: req.Model,
 		}, req.RequestID)
 	if err != nil {
 		renderBoardError(c, err)

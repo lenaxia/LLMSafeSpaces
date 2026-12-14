@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -544,6 +545,8 @@ func (f *fakeBoardManager) BoardHealth(_ context.Context, userID string) (*board
 func (f *fakeBoardManager) CreateTask(_ context.Context, actor board.Actor, _, idOrShort string, in board.TaskInput, requestID string) (*board.Task, error) {
 	f.call("create_task")
 	f.lastActor, f.lastRequestID = actor, requestID
+	captured := in
+	f.lastTaskInput = &captured
 	_ = idOrShort
 	if err := f.errFor["create_task"]; err != nil {
 		return nil, err
@@ -965,6 +968,93 @@ func TestBoardREST_EpicWrapUpReviewBinds(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		require.NotNil(t, svc.lastEpicInput)
 		assert.Nil(t, svc.lastEpicInput.WrapUpReview, "absent on the wire = nil = unchanged")
+	})
+}
+
+// TestBoardREST_ModelFieldBinds: the design 0077 §7.2 REST write-DTO
+// binding — `model` on the story and epic request bodies binds into
+// TaskInput.Model / EpicInput.Model with the TRI-STATE discipline
+// (nil = untouched, "" = clear, value = set). A tag regression in any
+// of the four request structs would silently drop the override. The
+// project bodies gain NOTHING (design §2.3: the creator snapshot is a
+// row fact captured by CreateProject, never a caller input — a
+// creatorModelRef-class key on the create-project body is unbinding by
+// construction, pinned reflectively).
+func TestBoardREST_ModelFieldBinds(t *testing.T) {
+	t.Run("epic create binds a value", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPost, "/api/v1/me/projects/prj-aaaa1111/epics",
+			`{"title":"E","outcome":"o","model":"thekaocloud/glm-5.3"}`)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastEpicInput)
+		require.NotNil(t, svc.lastEpicInput.Model, "the override binds (a tag regression would drop it silently)")
+		assert.Equal(t, "thekaocloud/glm-5.3", *svc.lastEpicInput.Model)
+	})
+	t.Run("epic update binds the clear spelling", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPatch, "/api/v1/me/epics/epc-bbbb2222",
+			`{"title":"E","model":""}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastEpicInput)
+		require.NotNil(t, svc.lastEpicInput.Model, "an explicit empty string is PRESENT (the clear arm), not absent")
+		assert.Empty(t, *svc.lastEpicInput.Model)
+	})
+	t.Run("epic update omitted stays nil (PATCH semantics)", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPatch, "/api/v1/me/epics/epc-bbbb2222",
+			`{"title":"E","outcome":"o"}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastEpicInput)
+		assert.Nil(t, svc.lastEpicInput.Model, "absent on the wire = nil = unchanged")
+	})
+	t.Run("story create binds a value", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPost, "/api/v1/me/epics/epc-bbbb2222/tasks",
+			`{"title":"T","description":"a real charter","acceptanceCriteria":[{"text":"c"}],"model":"thekaocloud/glm-5.3"}`)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastTaskInput)
+		require.NotNil(t, svc.lastTaskInput.Model)
+		assert.Equal(t, "thekaocloud/glm-5.3", *svc.lastTaskInput.Model)
+	})
+	t.Run("story update binds value and clear arms", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPatch, "/api/v1/me/tasks/tsk-cccc3333",
+			`{"title":"T2","model":"openai/gpt-5.5"}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastTaskInput)
+		require.NotNil(t, svc.lastTaskInput.Model)
+		assert.Equal(t, "openai/gpt-5.5", *svc.lastTaskInput.Model)
+
+		w = doBoardREST(t, r, http.MethodPatch, "/api/v1/me/tasks/tsk-cccc3333", `{"model":""}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastTaskInput)
+		require.NotNil(t, svc.lastTaskInput.Model, "the clear arm binds as a present empty pointer")
+		assert.Empty(t, *svc.lastTaskInput.Model)
+	})
+	t.Run("story update omitted stays nil (PATCH semantics)", func(t *testing.T) {
+		svc := newFakeBoardManager()
+		r := newBoardRESTRouter(t, svc)
+		w := doBoardREST(t, r, http.MethodPatch, "/api/v1/me/tasks/tsk-cccc3333", `{"title":"T2"}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, svc.lastTaskInput)
+		assert.Nil(t, svc.lastTaskInput.Model, "absent on the wire = nil = unchanged")
+	})
+	t.Run("the creator snapshot is never an input (design 0077 §2.3)", func(t *testing.T) {
+		// Reflective pin: NO model-shaped key exists on the
+		// create-project request struct — a smuggled
+		// creatorModelRef/model key is unbinding by construction (the
+		// snapshot's ONE writer is the service's CreateProject capture).
+		typ := reflect.TypeOf(boardProjectRequest{})
+		for i := 0; i < typ.NumField(); i++ {
+			tag := strings.SplitN(typ.Field(i).Tag.Get("json"), ",", 2)[0]
+			assert.NotContains(t, strings.ToLower(tag), "model",
+				"boardProjectRequest must never carry a model-shaped field (the snapshot is not an input)")
+		}
 	})
 }
 
