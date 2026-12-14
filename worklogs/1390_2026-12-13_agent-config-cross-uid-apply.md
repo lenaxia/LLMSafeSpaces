@@ -234,6 +234,28 @@ with the full diff + this worklog was already on the branch. Continuation steps:
   installation's granted set); first mint attempt 422'd on that.
 - origin/main had advanced 20 commits since the branch base (0d575da0d → 77451704c);
   merge-tree clean (0 conflicts) — pushed without rebase.
+- **Rebase bounce (orchestrator, 2026-12-14):** main moved further (#2312 model-resolution
+  fail-loud contract + the #2307 model hierarchy + 0.44.45) into the same files. Rebased
+  onto origin/main @ 50ac2b90d; conflicts composed BOTH intentions:
+  - `pkg/agent/pi/configwriter.go` `writeModelResolutionMarker`: main's marker contract
+    preserved VERBATIM (the no-source removal gate — only `w.modelCleared` evidences heal;
+    the materialize chain owns deliberate removals) with the removal itself routed through
+    the store (`RemoveEntry` when the marker rides the farm, `removeIfExists` for an
+    overridden out-of-farm path) — the #2312 contract lives INSIDE the store architecture.
+  - `pkg/agent/opencode/configwriter.go`: main's `resolveModelLocked` + `availableCatalog`
+    survive untouched; the render tail composes the store-routed write
+    (`store.WriteEntry`) in place of main's direct `atomicRenameWrite` call; the local
+    `atomicRenameWrite` helper is deleted (main's sole call site was the replaced tail;
+    the branch replaces the helper with `configdelivery.AtomicWrite` via the store).
+  - `pkg/agent/agentconfig.go`: the `errors` import (both sides additive — mine kept).
+  - CHANGELOG.md / COORDINATE.md: keep-both (main's [Unreleased] entries + my Fixed
+    section; main's board rows + my row). NOTE: main itself carries duplicated
+    `## [0.44.45]`/`## [0.44.44]` release headers (pre-existing on origin/main, visible
+    at `git show origin/main:CHANGELOG.md`) — left untouched, out of this story's scope.
+- Post-rebase verification: `go build ./...` green; `pkg/agent/...` all green (main's
+  #2312 marker-contract tests pass against the composed store contract); pkg/agentd +
+  apis + controller green; cmd/workspace-agentd green save the SAME 8 documented
+  pre-existing sandbox classes (skip-listed run: ok 486s); `make fmt-check` green.
 - Branch pushed (App identity); **PR https://github.com/lenaxia/LLMSafeSpaces/pull/2331**
   opened — iterating with the AI reviewer (the `pr-review` workflow, github-actions[bot]
   SHA-stamped verdicts).
