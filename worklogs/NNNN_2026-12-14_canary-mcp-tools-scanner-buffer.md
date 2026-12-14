@@ -66,6 +66,13 @@ New `pkg/repolint/canary_mcp_tools_parity_test.go::TestCanary_MCPToolsList_Paylo
 
 The workflow-level conclusion HIDES this failure: `sdk-canary` runs with `continue-on-error: true` (comment cites the kind-cluster workspace scenarios), so a red mcp-tools check shows as a green workflow "success" (e.g. run 49239309804). Always check the JOB level (job name `SDK Integration (live API canaries)`), not the run level. Red job IDs 2026-12-13→14: 150927727717 (first), 151178697412, 151380771525, 151423291684, 151438617177, 151492832171, 151533538969.
 
+### Review round 0 response (PR #2337, verdict: request-changes — two findings, both addressed)
+
+1. **test-integrity (rule:0) — the new Scan()==false classification had no automated test.** Fixed: `TestSendWithTimeout_ErrTooLongNotEOF` + `TestSendWithTimeout_TrueEOFNamesMethod` in `sdks/canary/mcp/tools_test.go` (package main). The first builds `stdioClient{stdin: nopWriteCloser{io.Discard}, stdout: bufio.NewScanner(strings.NewReader(65537-byte line))}` with the DEFAULT 64KB cap — the exact shape the server's tools/list grew into on 12-13 — and asserts the error wraps `token too long`, names the method (`read response to tools/list`), and contains NO "EOF"; the second feeds a clean stream end and asserts the truthful `EOF reading response to tools/list` wording with no scanner-error claim. A refactor of `sendWithTimeout` can no longer silently reintroduce the mislabeled EOF.
+2. **security (rule:5) — govulncheck red on the reviewed head (pre-existing, diff-independent).** Fixed in this PR rather than left red: `golang.org/x/net v0.62.0 → v0.64.0` (GO-2026-7052/GO-2026-7051 CPU-exhaustion fixes; x/term → v0.48.0, x/text → v0.44.0 transitively) in the root module, and `.github/workflows/security-scan.yml` govulncheck `go-version: 1.26.11 → 1.26.12` (the stdlib fix for GO-2026-7052). Note: the sandbox toolchain is 1.26.6, so a LOCAL govulncheck cannot prove green (it would flag the old stdlib regardless) — the CI govulncheck job on 1.26.12 is the regression instrument, as the reviewer specified.
+
+The SDK canary itself was already GREEN on the round-0 head (PR run 49279066380, job 151628503946: `PASS tools/list: no error`, mcp-tools green; review verified the payload-budget measurement and the worklog claims against the code).
+
 ## Key Decisions
 
 - **Fix the canary client, not the server.** The server binary is healthy (every other canary passes with the same binary; auth-neg/cred-and-input-neg green on the same runs). Shrinking server payloads to fit a client's default buffer would be the wrong direction — the client must tolerate realistic payload growth.
@@ -81,6 +88,8 @@ None.
 
 - `cd sdks/canary/mcp && go build ./... && go vet ./...` — PASS
 - `cd sdks/canary/mcp && go test ./... -count=1` — PASS (tool-contract unit tests)
+- `cd sdks/canary/mcp && go test ./... -run 'TestSendWithTimeout' -v -count=1` — PASS (both error-classification tests, review round 0)
+- `cd llmsafespaces && go build ./...` — PASS on the round-1 head (x/net v0.64.0)
 - `gofmt -l sdks/canary/mcp/ pkg/repolint/` — clean
 - `go vet ./pkg/repolint/` — PASS
 - `go test ./pkg/repolint/ -run 'TestCanary_MCPTools' -v -count=1` — PASS; `TestCanary_MCPToolsList_PayloadBudget` logs `tools/list payload: 69630 bytes, 71 tools (budget 524288, canary scanner buffer 1MB)`
@@ -95,5 +104,8 @@ None.
 ## Files Modified
 
 - `sdks/canary/mcp/main.go` — `responseScanBufferMax` const; scanner buffer raise in `newStdioClient`; honest scanner-error path in `sendWithTimeout`
+- `sdks/canary/mcp/tools_test.go` — `nopWriteCloser` + the two `TestSendWithTimeout_*` error-classification tests (review round 0)
 - `pkg/repolint/canary_mcp_tools_parity_test.go` — `mcpToolsListPayloadBudget` const + `TestCanary_MCPToolsList_PayloadBudget`
+- `go.mod` / `go.sum` — x/net v0.64.0 (+x/term, x/text transitives) for the GO-2026-7052/GO-2026-7051 fixes (review round 0)
+- `.github/workflows/security-scan.yml` — govulncheck go-version 1.26.12 (stdlib fix) (review round 0)
 - `worklogs/NNNN_2026-12-14_canary-mcp-tools-scanner-buffer.md` — this entry

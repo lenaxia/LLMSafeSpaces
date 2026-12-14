@@ -77,7 +77,12 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.11"
+          # 1.26.12: the stdlib fix for GO-2026-7052 (http2 response
+          # writer CPU exhaustion, reachable from api board-worker
+          # comms + proxy handlers) — govulncheck scans against this
+          # toolchain, so 1.26.11 stays red until the modules are
+          # scanned with the fixed stdlib (#2337 review round 0).
+          go-version: "1.26.12"
           cache: true
 
       - name: Install govulncheck
