@@ -304,9 +304,12 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 			Actor{Kind: ActorSystem, Surface: SurfaceReconciler}); err != nil {
 			return nil, err
 		}
+		// `stage` is the ORIGIN (the row failed FROM backlog here) — the
+		// same convention the reconciler's escalate emitter uses, so the
+		// wake renders its honest from on every exhaustion terminus.
 		evt, err := recordEventTx(ctx, tx, p.ID, engineEventID("escalate", t.ID, cur.Attempts), "escalate",
 			"task", t.ID, Actor{Kind: ActorSystem, Surface: "engine"},
-			map[string]any{"task_id": t.ID, "attempts": cur.Attempts, "exhausted": true})
+			map[string]any{"task_id": t.ID, "attempts": cur.Attempts, "exhausted": true, "stage": StageBacklog})
 		if err != nil {
 			return nil, err
 		}
@@ -558,7 +561,7 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		}
 		evt, err := recordEventTx(ctx, tx, projectID, engineEventID("escalate", taskID, attempts), "escalate",
 			"task", taskID, sysActor,
-			map[string]any{"task_id": taskID, "attempts": attempts, "exhausted": true})
+			map[string]any{"task_id": taskID, "attempts": attempts, "exhausted": true, "stage": StageBacklog})
 		if err != nil {
 			return nil, "", "", err
 		}

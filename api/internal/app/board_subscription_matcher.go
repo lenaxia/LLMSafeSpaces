@@ -117,6 +117,11 @@ type boardSubMatcherDB interface {
 	DeleteEntityEdges(ctx context.Context, entityID string) (int64, error)
 	// EpicFlipState reads the epic's current status + drain predicate.
 	EpicFlipState(ctx context.Context, epicID string) (board.EpicFlipState, error)
+	// EpicIDOfTask resolves a task's containing epic (the flip arm's
+	// gap shape: the consult carried the containing project's edges but
+	// ZERO epic edges — the epic id must come from the row itself).
+	// Empty when the task carries no epic or the row is gone.
+	EpicIDOfTask(ctx context.Context, taskID string) (string, error)
 	// ProjectStatusOf reads the project's current status.
 	ProjectStatusOf(ctx context.Context, projectID string) (string, error)
 	// EntityShortID resolves the entity's display address.
@@ -257,6 +262,10 @@ func (d *boardSubMatcherPoolDB) DeleteEntityEdges(ctx context.Context, entityID 
 
 func (d *boardSubMatcherPoolDB) EpicFlipState(ctx context.Context, epicID string) (board.EpicFlipState, error) {
 	return d.store.EpicFlipState(ctx, epicID)
+}
+
+func (d *boardSubMatcherPoolDB) EpicIDOfTask(ctx context.Context, taskID string) (string, error) {
+	return d.store.EpicIDOfTask(ctx, taskID)
 }
 
 func (d *boardSubMatcherPoolDB) ProjectStatusOf(ctx context.Context, projectID string) (string, error) {
@@ -864,9 +873,15 @@ func (m *boardSubscriptionMatcher) handle(ctx context.Context, evt board.Event) 
 
 	// The derived flips: the epic's completed terminal (the consult's
 	// epic edges — for an epic event those ARE the direct edges) and
-	// the containing project's edges.
-	if cls.flip && len(epicEdges) > 0 {
-		m.evaluateFlips(ctx, evt, scope, epicEdges, projectEdges, actor)
+	// the containing project's edges. The gate is ANY consult edge, not
+	// just the epic's: an epic with zero subscribers inside a watched
+	// project must still deliver its completed terminal to the
+	// project's subscribers (the orchestrator shape — project-level
+	// watch only; the epic id resolves off the row itself).
+	if cls.flip && (len(epicEdges) > 0 || len(projectEdges) > 0) {
+		if epicID, ok := m.flipEpicID(ctx, evt, cls, epicEdges); ok {
+			m.evaluateFlips(ctx, evt, scope, epicID, epicEdges, projectEdges, actor)
+		}
 	}
 	// The project status latch follows the lifecycle row (the next
 	// lifecycle wake's honest from).
@@ -1023,6 +1038,33 @@ func (m *boardSubscriptionMatcher) mintFanOut(ctx context.Context, scope boardBu
 	}
 }
 
+// flipEpicID resolves the epic whose flips this event drives. An
+// epic-kind event IS the epic (its own status flip); a task event
+// takes the consult's epic edges when they exist, else the gap shape
+// — the containing project watched without the epic — resolves the
+// epic from the row itself (EpicIDOfTask). ok=false: nothing to
+// evaluate (no epic known — an epic-less task, or the resolution
+// failed; the failure is loud, this event's flips are dropped).
+func (m *boardSubscriptionMatcher) flipEpicID(ctx context.Context, evt board.Event, cls boardWakeClass, epicEdges []board.SubscriptionEdge) (string, bool) {
+	if cls.kind == board.SubEntityEpic {
+		return cls.entityID, true
+	}
+	if len(epicEdges) > 0 {
+		return epicEdges[0].EntityID, true
+	}
+	if cls.kind != board.SubEntityTask {
+		return "", false
+	}
+	epicID, err := m.db.EpicIDOfTask(ctx, cls.entityID)
+	if err != nil {
+		boardSubHandleFailures.Add(1)
+		m.logger.Warn("board sub matcher: containing-epic resolution failed — this event's flips are dropped",
+			"eventID", evt.ID, "entity", cls.entityID, "error", err.Error())
+		return "", false
+	}
+	return epicID, epicID != ""
+}
+
 // evaluateFlips is the derived-flip arm (§5b): the epic's CURRENT
 // state (one indexed read: status + the wrapup.go drain predicate,
 // kind='story' only) against the Redis latch — fire on the LATCH FLIP
@@ -1036,8 +1078,7 @@ func (m *boardSubscriptionMatcher) mintFanOut(ctx context.Context, scope boardBu
 // moment); the latch still tracks it as the completed flip's state
 // input. The latch's re-arm (false) lets a gap-filed re-drain fire
 // again under its own trigger's id.
-func (m *boardSubscriptionMatcher) evaluateFlips(ctx context.Context, evt board.Event, scope boardBusScope, epicEdges, projectEdges []board.SubscriptionEdge, actor boardWakeActor) {
-	epicID := epicEdges[0].EntityID
+func (m *boardSubscriptionMatcher) evaluateFlips(ctx context.Context, evt board.Event, scope boardBusScope, epicID string, epicEdges, projectEdges []board.SubscriptionEdge, actor boardWakeActor) {
 	state, err := m.db.EpicFlipState(ctx, epicID)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

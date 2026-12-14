@@ -250,7 +250,9 @@ func (s *BoardSuite) TestSubscriptions_ConsultResolvesProjectEdgesForEpicEvents(
 	ws := s.seedWorkspace()
 	p := s.seedProject(ws, 2)
 	e := s.seedEpic(p, "active")
-	other := s.seedEpic(p, "unwatched epic")
+	// The unwatched sibling: seedEpic's argument is a STATUS — the
+	// sibling's name is irrelevant, only its zero edges matter.
+	other := s.seedEpic(p, "active")
 
 	_, err := st.Subscribe(ctx, board.SubscribeInput{EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-epic"})
 	s.Require().NoError(err)

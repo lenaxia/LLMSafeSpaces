@@ -787,6 +787,28 @@ type EpicFlipState struct {
 	ProjectID string
 }
 
+// EpicIDOfTask resolves a task's containing epic — the matcher's flip
+// arm gap shape (the consult resolved the containing project's edges
+// but ZERO epic edges: an epic with no subscribers inside a watched
+// project; the epic id must come from the row itself). Empty when the
+// task carries no epic; a gone task row returns empty (nothing to
+// evaluate).
+func (s *SubscriptionStore) EpicIDOfTask(ctx context.Context, taskID string) (string, error) {
+	var epic *string
+	err := s.pool.QueryRow(ctx,
+		`SELECT epic_id FROM tasks WHERE id=$1::uuid`, taskID).Scan(&epic)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil // the row is gone post-commit — nothing to evaluate
+		}
+		return "", err
+	}
+	if epic == nil {
+		return "", nil // an epic-less task drives no epic flip
+	}
+	return *epic, nil
+}
+
 // EpicFlipState reads one epic's current status + drain predicate (one
 // indexed read; ErrNoRows when the epic is gone — the caller's sweep
 // arm handles it).
