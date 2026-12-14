@@ -41,12 +41,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
@@ -427,4 +430,135 @@ func newBoardRedispatcher(scope boardScopeResolver, sender boardV1Sender) board.
 		}
 		return deliverBoardTextV1(ctx, sender, "bounce re-dispatch", userID, workspaceID, sessionID, text, boardV1FastFail)
 	}
+}
+
+// --- The #2307 re-entry model switcher (design 0077 §5.2) ----------------
+
+// sessionRefResolver is the phrase→raw session resolution the stored
+// refs need (the resume arm's assignee may be a PHRASE — #1850's
+// durable identity; the bounce arm's ref arrives raw-resolved and
+// passes through). *boardResolvingSender satisfies it.
+type sessionRefResolver interface {
+	ResolveSessionRef(ctx context.Context, workspaceID, ref string) (string, error)
+}
+
+// sessionModelReader is the DEDICATED model read (design 0077 §2.3) —
+// agent.Adapter satisfies it structurally (the HarnessRouter
+// dispatch). A narrow seam keeps the concrete pinnable (the
+// #2176-style discipline: construction carries the interface, never a
+// concrete reached around the seam).
+type sessionModelReader interface {
+	SessionModelRef(ctx context.Context, userID, workspaceID, sessionID string) (*session.ModelRef, error)
+}
+
+// actSwitcher is the Act leg's narrow face — abiclient.Client (the
+// REFERENCE client, the production construction) satisfies it.
+type actSwitcher interface {
+	Act(ctx context.Context, req *abiv1.ActionRequest) (*abiv1.ActionResult, error)
+}
+
+// boardModelSwitcher is the #2307 re-entry model seam's production
+// concrete (design 0077 §5.2, installed by app.go next to
+// newBoardRedispatcher): resolve the story's model (the board
+// service's application authority — ReentryModelFor, the same §6
+// fresh-catalog check the spawn attach applies), read the held
+// session's CURRENT model through the DEDICATED SessionModelRef arm
+// (the only honest model read — the 2.x row carries none by design and
+// SessionSnapshot carries none at all), and fire the typed
+// SwitchModelAction over the reference abiclient ONLY on a mismatch.
+//
+// The policy, exactly as the design pins it:
+//   - nil resolved ref (no model level in the chain, or the §6 stale
+//     fallback) ⇒ no switch, no error — the workspace default applies.
+//   - nil comparison read + a resolved story model ⇒ the switch FIRES
+//     (the story's model wins, never a silent mismatch).
+//   - same-model ⇒ NO Act call (the tested no-op).
+//   - any failure ⇒ error UP — the bounce falls back to the
+//     fresh-worker spawn, the resume skips (never a mismatched-session
+//     re-entry).
+type boardModelSwitcher struct {
+	scope       boardScopeResolver
+	resolveRef  sessionRefResolver
+	readModel   sessionModelReader
+	resolveTask func(ctx context.Context, taskRef string) (*board.ModelRef, error)
+	endpoint    func(ctx context.Context, workspaceID string) (baseURL, password string, err error)
+	newAct      func(httpClient *http.Client, baseURL string) actSwitcher
+}
+
+// SwitchBeforeDelivery applies the story's model to one re-entering
+// session (both arms: the bounce re-dispatch and the pending-input
+// resume — the caller delivers / re-arms only after this returns nil).
+func (s *boardModelSwitcher) SwitchBeforeDelivery(ctx context.Context, workspaceID, sessionID, taskIDOrShort string) error {
+	ref, err := s.resolveTask(ctx, taskIDOrShort)
+	if err != nil {
+		// A resolve failure errors up (design §5.2's failure arm): the
+		// caller takes its fallback — the bounce spawns fresh, the
+		// resume skips — never a silent delivery/re-arm WITHOUT the
+		// story's model (that silent shape is what the amendment kills).
+		return fmt.Errorf("board model switch: story model resolve for %s: %w", taskIDOrShort, err)
+	}
+	if ref == nil || ref.ID == "" {
+		// No model level in the chain, or the §6 stale fallback: the
+		// workspace default applies — the session keeps its model. NO
+		// switch (never a fabricated ref from an empty chain).
+		return nil
+	}
+	userID, scopeWorkspace, err := s.scope(ctx, taskIDOrShort)
+	if err != nil {
+		return fmt.Errorf("board model switch: scope for %s: %w", taskIDOrShort, err)
+	}
+	if workspaceID == "" {
+		workspaceID = scopeWorkspace
+	}
+	raw, err := s.resolveRef.ResolveSessionRef(ctx, workspaceID, sessionID)
+	if err != nil {
+		return fmt.Errorf("board model switch: session resolve for %s: %w", sessionID, err)
+	}
+	cur, err := s.readModel.SessionModelRef(ctx, userID, workspaceID, raw)
+	if err != nil {
+		return fmt.Errorf("board model switch: model read for %s: %w", raw, err)
+	}
+	if cur != nil && cur.ID == ref.ID && cur.Provider == ref.Provider {
+		return nil // same-model: the tested no-op — no Act call
+	}
+	// DIFFERING (including the nil read — the session genuinely carries
+	// no model): the switch fires — the story's model wins, never a
+	// silent mismatch (§5.2).
+	baseURL, password, err := s.endpoint(ctx, workspaceID)
+	if err != nil {
+		return fmt.Errorf("board model switch: endpoint for %s: %w", workspaceID, err)
+	}
+	httpClient := &http.Client{
+		Transport: &boardModelAuthTransport{password: password, inner: http.DefaultTransport},
+		Timeout:   30 * time.Second,
+	}
+	if _, err := s.newAct(httpClient, baseURL).Act(ctx, &abiv1.ActionRequest{
+		SessionId: raw,
+		Action: &abiv1.ActionRequest_SwitchModel{SwitchModel: &abiv1.SwitchModelAction{
+			// The ABI-shaped pair exactly as proxy_actions.go forwards;
+			// providerID-key shaping happens agentd-side in the actor —
+			// the API never shapes opencode's wire.
+			Model: &abiv1.ModelRef{Id: ref.ID, Provider: ref.Provider},
+		}},
+	}); err != nil {
+		return fmt.Errorf("board model switch: act for %s: %w", raw, err)
+	}
+	return nil
+}
+
+// boardModelAuthTransport is this consumer's §D1 Basic-auth twin (the
+// usageAuthTransport pattern — one local twin per consumer; the
+// handlers' usageAuthTransport and the canary's basicAuthTransport are
+// their own). There is NO NewAbiClient(baseURL, pw) on this seam —
+// that helper is the canary package's own; the reference abiclient is
+// constructed over this transport at the wiring site.
+type boardModelAuthTransport struct {
+	password string
+	inner    http.RoundTripper
+}
+
+func (t *boardModelAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.SetBasicAuth(agentd.AuthUsername, t.password)
+	return t.inner.RoundTrip(r)
 }

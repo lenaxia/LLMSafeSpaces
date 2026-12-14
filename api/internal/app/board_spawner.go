@@ -190,6 +190,17 @@ func boardSpawnRequest(c *board.Claim) *apiwf.NodeExecRequest {
 	if c.Persona != nil && c.Persona.RoleID != "" {
 		spec["agent"] = c.Persona.RoleID
 	}
+	// The model key (design 0077 §5.1 step 2): the claim's RESOLVED ref
+	// rides the dispatch in the one persisted-selection encoding — the
+	// qualified "provider/model" string; a bare-flat ref (the §6
+	// unreadable-catalog optimistic arm) rides VERBATIM. Absent model ⇒
+	// NO key: the spec stays byte-identical to today (the Persona
+	// nullability discipline). The apply happens agentd-side BEFORE the
+	// charter (§5.1 step 4); a refusal fails the spawn (the step-5 arm
+	// below — never a model-less retry).
+	if c.Model != nil {
+		spec["model"] = c.Model.String()
+	}
 	specJSON, _ := json.Marshal(spec)
 	return &apiwf.NodeExecRequest{
 		NodeID: "board-worker", NodeType: "agent",
@@ -281,6 +292,20 @@ func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins
 				Code:   resp.ErrorCode,
 				Detail: resp.Detail,
 			}
+		}
+		// The model contract (design 0077 §5.1 step 5): a model_apply_failed
+		// response FAILS the spawn — NO model-less retry (unlike the A8
+		// persona degrade above, a model fallback is a silent contract
+		// break: a worker on the wrong model violates the story's
+		// contract). The episode fails and the ladder re-drives; the
+		// session the harness minted before the refusal is never stamped
+		// as the assignee. The check precedes the A8 arm AND the
+		// session-less check: the envelope reports the preserved
+		// session's id (#1470), and the refusal — not the id — is the
+		// verdict.
+		if resp.ErrorCode == agentd.ErrorCodeModelApplyFailed {
+			return "", fmt.Errorf("board: spawn: agentd refused the model apply (errorCode=%s detail=%s) — the story's model is the contract, no model-less retry",
+				resp.ErrorCode, resp.Detail)
 		}
 		// A8 degrade (owner ruling posture: never a silently role-less
 		// worker): the pod's opencode registry lacks the referenced

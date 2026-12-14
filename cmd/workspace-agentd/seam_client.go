@@ -178,6 +178,13 @@ func (f *failClosedSeamClient) AgentNames(context.Context) (map[string]struct{},
 	return nil, f.err
 }
 
+// SessionSetModel refuses typed like every other method — the
+// fail-closed arm never fakes an apply (a silently-unmodeled session
+// is exactly what the refusal exists to prevent).
+func (f *failClosedSeamClient) SessionSetModel(context.Context, string, agent.ModelRefWire) error {
+	return f.err
+}
+
 // seamPiBusyStatusesMu + seamPiBusyStatusesFn carry the injected busy
 // truth for the pi arm: the sidecar's supervise-pi harness-status
 // snapshot (the design-0055 busy authority, polled over the control

@@ -52,6 +52,12 @@ type AgentNodeData struct {
 	EnforceStructuredOutput bool            `json:"enforceStructuredOutput,omitempty"`
 	Session                 string          `json:"session,omitempty"`
 	SessionID               string          `json:"sessionId,omitempty"`
+	// Model (design 0077 §5.1 step 3) is the "provider/model" ref the
+	// node applies to its session BEFORE the dispatch — the board
+	// spawner's resolved story ref rides it (the dispatch's model key),
+	// and a user DAG may name one too. Additive and optional: an absent
+	// key dispatches byte-identically to today (the harness default).
+	Model string `json:"model,omitempty"`
 }
 
 // ScriptNodeData is the typed shape of SpecNode.Data for script nodes.

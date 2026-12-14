@@ -538,6 +538,20 @@ func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, prov
 
 // --- SeamClient: workflow executor (#2176) --------------------------------
 
+// SessionSetModel applies one model ref over the bridge — pi's
+// set_model command (cmdSetModel, transport.go) with BOTH halves: pi
+// REQUIRES the provider half (the child's model identifies as
+// provider/model), so an unqualified flat ref refuses typed — never a
+// silent model-less dispatch (design 0077 §5.1's model_apply_failed
+// verdict names exactly this requirement). The adapter's pinned
+// setSessionModel wire is the ONE path (its drift gates hold it).
+func (c *SeamBridgeClient) SessionSetModel(ctx context.Context, sessionID string, ref agent.ModelRefWire) error {
+	if ref.Provider == "" {
+		return fmt.Errorf("pi requires provider/model: set_model carries both halves (model ref %q has no provider)", ref.ID)
+	}
+	return c.a.SetSessionModel(ctx, "", "", sessionID, &session.ModelRef{ID: ref.ID, Provider: ref.Provider})
+}
+
 // SessionSendAgent delivers one workflow agent-node turn on pi wiring
 // — the executor's create → send → turn-end → history contract, one
 // composition: the adapter's Send (subscribe-before-prompt, prompt,

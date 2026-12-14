@@ -55,6 +55,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/api/internal/services/workspace"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/wsstate"
 	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
+	abiclient "github.com/lenaxia/llmsafespaces/pkg/abi/abiclient"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	agentoc "github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	agentpi "github.com/lenaxia/llmsafespaces/pkg/agent/pi"
@@ -1770,6 +1771,12 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// read-only git/GitHub questions in the workspace pod).
 			boardActivator := &apiwf.K8sWorkspaceActivator{K8sClient: k8sClient, Namespace: cfg.Kubernetes.Namespace}
 			boardExecutor := &apiwf.HTTPAgentExecutor{Port: 4097, PasswordProvider: proxyHandler}
+			// Late-bound for the re-entry model switcher's resolveTask
+			// (design 0077 §5.2): the switcher installs with spawnOpts
+			// BEFORE the Service is constructed (the reconciler rides
+			// the same opts); the closure reads this variable at call
+			// time — boot-complete by then.
+			var boardSvc *board.Service
 			spawnOpts := []board.Option{
 				board.WithLivenessSource(boardLivenessHub),
 				// RC-C S2 (badge honesty + busy TTL): the read edge's
@@ -1925,6 +1932,70 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					),
 					ownerOf: boardWorkspaceOwner(boardPool),
 				}),
+				// The #2307 creator-snapshot read concrete (design 0077
+				// §2.3; the capture is the storage lane's, the wiring is
+				// the application lane's): the DEDICATED model read —
+				// agent.Adapter.SessionModelRef (the HarnessRouter
+				// dispatch; the 2.x row carries no model by design, so
+				// this arm is the only honest read). nil conversion is
+				// the honest-absence posture (REST-created projects,
+				// cold pods, a pi-down read) — the snapshot stores NULL.
+				board.WithSessionModelReader(func(ctx context.Context, workspaceID, sessionID string) *board.ModelRef {
+					userID, err := boardWorkspaceOwner(boardPool)(ctx, workspaceID)
+					if err != nil {
+						return nil
+					}
+					ref, err := agentAdapter.SessionModelRef(ctx, userID, workspaceID, sessionID)
+					if err != nil || ref == nil || ref.ID == "" {
+						return nil
+					}
+					return &board.ModelRef{ID: ref.ID, Provider: ref.Provider}
+				}),
+				// The #2307 re-entry model switcher (design 0077 §5.2),
+				// installed next to the bounce re-dispatcher: the
+				// existing-session arms (the bounce re-delivery, the
+				// pending-input resume re-arm) compare the held
+				// session's CURRENT model (the dedicated read) against
+				// the story's resolved ref and fire SwitchModelAction on
+				// a mismatch; same-model is the tested no-op; any
+				// failure errors up (the bounce falls back to the
+				// fresh-worker spawn, the resume skips). The reference
+				// abiclient rides the §D1 Basic-auth twin; the endpoint
+				// resolves via the same agentdEndpoint semantics the
+				// proxy routes use (resolverHost.GetPassword
+				// cache-first + the CRD PodIP + agentd.AgentdPort).
+				// resolveTask is late-bound on boardSvc: the switcher
+				// installs with spawnOpts BEFORE the Service is
+				// constructed (the reconciler instance rides the same
+				// opts); at call time the variable is live.
+				board.WithModelSwitcher((&boardModelSwitcher{
+					scope:      boardScopeFor(boardPool),
+					resolveRef: newBoardResolvingSender(agentAdapter, boardPhraseLookupFor(boardPool)),
+					readModel:  agentAdapter,
+					resolveTask: func(ctx context.Context, taskRef string) (*board.ModelRef, error) {
+						if boardSvc == nil {
+							return nil, errors.New("board model switch: the board service is not wired (a switch without the resolution authority would fabricate)")
+						}
+						return boardSvc.ReentryModelFor(ctx, taskRef)
+					},
+					endpoint: func(ctx context.Context, workspaceID string) (string, string, error) {
+						pw, err := resolverHost.GetPassword(ctx, workspaceID)
+						if err != nil {
+							return "", "", err
+						}
+						ws, err := (&k8sWorkspaceGetterAdapter{client: k8sClient, namespace: cfg.Kubernetes.Namespace}).GetWorkspace(ctx, workspaceID)
+						if err != nil {
+							return "", "", err
+						}
+						if ws.Status.PodIP == "" {
+							return "", "", fmt.Errorf("board model switch: no pod IP for %s (phase %s)", workspaceID, ws.Status.Phase)
+						}
+						return fmt.Sprintf("http://%s:%d", ws.Status.PodIP, agentd.AgentdPort), pw, nil
+					},
+					newAct: func(httpClient *http.Client, baseURL string) actSwitcher {
+						return abiclient.New(httpClient, baseURL)
+					},
+				}).SwitchBeforeDelivery),
 			}
 			// S6 (design 0072): when the board eventbus is armed the
 			// §4.6 SSE projection is BUS-FIRST — one

@@ -539,6 +539,27 @@ func (a *Adapter) setSessionModel(ctx context.Context, c SessionClient, m *sessi
 	return nil
 }
 
+// SessionModelRef is the DEDICATED model read (design 0077 §2.3): the
+// LIVE get_state fold sessionFromState carries (GetSession's source) —
+// the live current-model truth. NEVER the sessionfile fold
+// (adapter.go:140 — ListSessions' zero-attach source): the dedicated
+// arm wants the live truth, and a pi-down read is an ERROR surfacing
+// the caller's failure arm, never a silent nil.
+func (a *Adapter) SessionModelRef(ctx context.Context, userID, workspaceID, sessionID string) (*session.ModelRef, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	c, err := a.transport.Session(ctx, userID, workspaceID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := a.state(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return sessionFromState(st, workspaceID, st.SessionName).Model, nil
+}
+
 // VerifyDelivery is the #987 ambiguity oracle and #1119 promotion
 // oracle, answered by scanning the persisted .jsonl — definitive both
 // ways and available while pi is down (the file IS the store).

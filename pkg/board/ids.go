@@ -348,6 +348,21 @@ type WorkerMessenger func(ctx context.Context, sessionID string, d Directive) er
 // fresh-implementer spawn.
 type BounceRedispatcher func(ctx context.Context, sessionID, text, taskShortID string) error
 
+// ModelSwitcher applies the story's resolved model to an EXISTING
+// session before a re-entry delivery (design 0077 §5.2 — the R4 claim
+// amendment's two arms: the #1959 bounce re-dispatch and the
+// pending-input resolution resume on the SAME held session). The
+// concrete (app-side, installed next to newBoardRedispatcher) resolves
+// the task's chain + fresh-catalog ref, reads the session's CURRENT
+// model through the dedicated SessionModelRef arm, and fires the typed
+// SwitchModelAction ONLY on a mismatch; same-model is a no-op. A
+// returned error means the story's model could NOT be applied: the
+// bounce arm falls back to the fresh-worker spawn, the resume arm
+// skips the re-arm (never a mismatched-session re-entry — the story's
+// model is the contract). taskIDOrShort accepts either form; nil seam
+// (the inert-engine shape) is the no-op by contract.
+type ModelSwitcher func(ctx context.Context, workspaceID, sessionID, taskIDOrShort string) error
+
 // PRState is the external-truth drift source's answer for one PR anchor.
 type PRState struct {
 	Merged bool

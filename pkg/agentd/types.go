@@ -149,6 +149,16 @@ const (
 	// IsModelRefusalCode): the board dresses the story wait_reason with
 	// the code + the disagreement named (which side serves what).
 	ErrorCodeModelNotInImageCatalog = "model_not_in_image_catalog"
+	// ErrorCodeModelApplyFailed is the agent-node model-apply refusal
+	// (design 0077 §5.1 step 4): the harness refused the dispatch's
+	// resolved model ref through the seam's SessionSetModel (pi's
+	// provider-required typed verdict, a transport failure, a 4xx/5xx
+	// model POST) BEFORE the charter delivery. Rides the same 200
+	// error-envelope family; the board spawner treats it like spawn
+	// failure (warn + lease-lapse heal) and NEVER retries model-less —
+	// unlike the A8 persona degrade, a model fallback is a silent
+	// contract break (the story's model is the contract).
+	ErrorCodeModelApplyFailed = "model_apply_failed"
 )
 
 // IsModelRefusalCode reports whether code is the model pre-flight's

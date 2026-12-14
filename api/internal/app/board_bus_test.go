@@ -544,11 +544,20 @@ func TestBoardBusPublisher_StageChangedHonesty(t *testing.T) {
 	require.Eventually(t, func() bool {
 		for _, e := range busStreamEntries(t, mr.Addr(), "ws-1") {
 			if e["topic"] == eventbus.TaskStageTopic("task-1") && e[eventbus.FieldBoardEventID] == "evt-noactor" {
-				return e[eventbus.FieldStageSource] == ""
+				if e[eventbus.FieldStageSource] != "" {
+					return false
+				}
+				// publishSoft orders the stream write BEFORE the
+				// counter increment — the entry being visible does
+				// not mean the count has landed. Wait for the
+				// noactor increment too, or the garbage-step pin
+				// below reads THIS event's own late increment as a
+				// violation (CI race: expected 4 / actual 5).
+				return boardBusStagePublished.Value() == stageBefore+3
 			}
 		}
 		return false
-	}, 2*time.Second, 10*time.Millisecond, "an unparseable actor publishes an EMPTY source")
+	}, 2*time.Second, 10*time.Millisecond, "an unparseable actor publishes an EMPTY source (the count landed too)")
 
 	// An unparseable committed payload skips the vocabulary entry (the
 	// board.event entry still lands — it IS the row).

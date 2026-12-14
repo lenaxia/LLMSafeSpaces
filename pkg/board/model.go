@@ -26,6 +26,7 @@ package board
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -547,27 +548,29 @@ func (s *Service) resolveEpicModelBatched(ctx context.Context, e *Epic, b *model
 // claimModelFor resolves the model chain for one claim's task and
 // live-checks the winner against the workspace catalog THROUGH the
 // fresh seam (§6: the application points are the fallback authority —
-// a fresh consult, never the read cache). HIT ⇒ the qualified ref.
-// MISS ⇒ nil (the dispatch then carries NO model key — the harness
-// applies its own default) + the loud WARN naming the stale ref and
-// the story; the read edge's model_stale stamp shows the same story.
-// Catalog UNREADABLE at application ⇒ the resolved ref VERBATIM
+// a fresh consult, never the read cache). HIT ⇒ the qualified ref +
+// the chain source (the design's §5.1 attach pair: the claim carries
+// BOTH — ModelSource names the level that supplied the APPLIED ref).
+// MISS ⇒ (nil, "") — the dispatch then carries NO model key (the
+// harness applies its own default) and the loud WARN names the stale
+// ref and the story; the read edge's model_stale stamp shows the same
+// story. Catalog UNREADABLE at application ⇒ the resolved ref VERBATIM
 // (optimistic — the set-time validation already ran; a readable-catalog
 // miss is the stale class, an unreadable one is not). The claim/spawn
-// attach consumes this (design 0077 §5 — the application lane's
+// attach consumes this (design 0077 §5.1 — the application lane's
 // engine.go wiring); a nil here is byte-identical dispatch (today's
 // semantics).
-func (s *Service) claimModelFor(ctx context.Context, claim *Claim) *ModelRef {
+func (s *Service) claimModelFor(ctx context.Context, claim *Claim) (*ModelRef, string) {
 	if claim == nil || claim.Task == nil {
-		return nil
+		return nil, ""
 	}
 	rm := s.resolveTaskModel(ctx, claim.Task, nil)
 	if rm == nil {
-		return nil
+		return nil, ""
 	}
 	entries, err := s.modelCatalogFresh(ctx, claim.WorkspaceID)
 	if err != nil {
-		return &rm.Model
+		return &rm.Model, rm.Source
 	}
 	q, ok := qualifyModelRef(rm.Model, entries)
 	if !ok {
@@ -575,9 +578,54 @@ func (s *Service) claimModelFor(ctx context.Context, claim *Claim) *ModelRef {
 			"board: model ref "+rm.Model.String()+" stale for "+claim.Task.ShortID+" — falling back to the workspace default",
 			"ref", rm.Model.String(), "source", rm.Source,
 			"task", claim.Task.ShortID, "workspace", claim.WorkspaceID)
-		return nil
+		return nil, ""
 	}
-	return &q
+	return &q, rm.Source
+}
+
+// ReentryModelFor resolves one task's APPLICATION ref for the
+// existing-session arms (design 0077 §5.2 — the bounce re-dispatch and
+// the pending-input resume): the SAME authority the spawn attach
+// applies (claimModelFor — the chain walk + the §6 fresh-catalog
+// check). nil = no model level in the chain OR the stale fallback (the
+// workspace default applies — the re-entry switch never fires for it;
+// the read edge's model_stale stamp shows the miss). The app concrete
+// consumes this through its narrow resolve seam; resolution never
+// leaves pkg/board (design §3's one-authority rule).
+//
+// FAILURES ERROR UP (design §5.2's "failure: error up" arm): a task
+// that cannot be resolved, a project that cannot be resolved (the
+// workspace the §6 fresh consult needs), or a store-less service all
+// return an error — the caller (SwitchBeforeDelivery) errors up and
+// the re-entry arms take their fallbacks (the bounce spawns fresh, the
+// resume skips). NEVER a silent nil that would deliver/re-arm without
+// the story's model — a swallowed resolve failure is exactly the
+// silent mismatch this seam exists to kill. The only nil-with-nil
+// arms are the DESIGN-PINNED application behavior claimModelFor owns:
+// the empty chain (no model level) and the §6 stale fallback (the
+// workspace default); the catalog-unreadable arm stays the pinned
+// optimistic verbatim ref.
+func (s *Service) ReentryModelFor(ctx context.Context, taskIDOrShort string) (*ModelRef, error) {
+	if s == nil || s.store == nil || s.store.pool == nil {
+		return nil, errors.New("board: re-entry model resolve: no store wired (a switch without the resolution authority would fabricate)")
+	}
+	t, err := s.store.resolveTask(ctx, s.q(), "", taskIDOrShort)
+	if err != nil {
+		slog.WarnContext(ctx, "board: re-entry model resolve failed — the caller errors up (the arms take their fallbacks)",
+			"task", taskIDOrShort, "error", err.Error())
+		return nil, fmt.Errorf("board: re-entry model resolve for %s: %w", taskIDOrShort, err)
+	}
+	p, perr := s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
+	if perr != nil {
+		// The workspace row feeds the §6 fresh-catalog consult — without
+		// it the stale check cannot run and the ref would ride VERBATIM
+		// un-checked (the silent-mismatch class). Error up.
+		slog.WarnContext(ctx, "board: re-entry project resolve failed — the caller errors up (no un-checked ref)",
+			"task", taskIDOrShort, "project", t.ProjectID, "error", perr.Error())
+		return nil, fmt.Errorf("board: re-entry project resolve for %s: %w", t.ProjectID, perr)
+	}
+	ref, _ := s.claimModelFor(ctx, &Claim{WorkspaceID: p.TargetWorkspaceID, Task: t})
+	return ref, nil
 }
 
 // --- Read-edge decoration (design 0077 §6/§7.1) -------------------------------

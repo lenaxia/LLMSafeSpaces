@@ -94,6 +94,15 @@ func WithBounceRedispatcher(r BounceRedispatcher) Option {
 	return func(s *Service) { s.redispatcher = r }
 }
 
+// WithModelSwitcher installs the #2307 re-entry model seam (design
+// 0077 §5.2): the story's resolved model applied to an EXISTING
+// session before the bounce re-delivery and the pending-input resume
+// re-arm. Nil = the inert-engine shape — both arms proceed with NO
+// switch (the pre-#2307 semantics, byte-identical).
+func WithModelSwitcher(m ModelSwitcher) Option {
+	return func(s *Service) { s.modelSwitcher = m }
+}
+
 // WithRoleDirectory installs the agent-role vocabulary seam (owner
 // ruling 2026-10-29: stage personas REFERENCE the platform's agent
 // roles instead of redefining model/tools/system-prompt per persona).
@@ -219,6 +228,11 @@ type Service struct {
 	// bounce-target semantics). Nil = no delivery seam: the bounce
 	// falls back to a fresh-implementer spawn.
 	redispatcher BounceRedispatcher
+	// modelSwitcher applies the story's resolved model to an EXISTING
+	// session before the re-entry arms deliver (design 0077 §5.2): the
+	// bounce re-dispatch and the pending-input resume. Nil = inert —
+	// both arms proceed with NO switch (the pre-#2307 semantics).
+	modelSwitcher ModelSwitcher
 	// roles resolves the agent-role vocabulary stagePersonas may
 	// reference (owner ruling 2026-10-29 — personas REUSE the platform's
 	// agent roles). Nil = role-blind: personas decode and run in the

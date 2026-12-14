@@ -537,6 +537,26 @@ func (s *Service) redispatchBounce(ctx context.Context, taskID, token, implement
 	if t == nil {
 		return
 	}
+	// The model pre-step (design 0077 §5.2): the story's resolved model
+	// applies to the ORIGINAL implementer's session BEFORE the re-entry
+	// turn (the R4 claim amendment). A failure falls back to the
+	// fresh-worker spawn — the same fallback a dead delivery takes (the
+	// story's model is the contract; a silent mismatch is what the
+	// amendment kills). nil seam / nil ref = no-op (the inert-engine
+	// shape; no model level in the chain; the §6 stale fallback — the
+	// workspace default applies and the session keeps its model).
+	if s.modelSwitcher != nil {
+		workspaceID := ""
+		if p := s.projectFor(ctx, t.ProjectID); p != nil {
+			workspaceID = p.TargetWorkspaceID
+		}
+		if err := s.modelSwitcher(ctx, workspaceID, implementer, t.ShortID); err != nil {
+			slog.WarnContext(ctx, "board: bounce re-dispatch model switch failed — falling back to a fresh worker",
+				"task_id", taskID, "implementer", implementer, "err", err.Error())
+			s.spawnFor(ctx, taskID, token)
+			return
+		}
+	}
 	text := bounceRedispatchText(t, token, s.claimVerdictChain(ctx, t.ProjectID, taskID))
 	if err := s.redispatcher(ctx, implementer, text, t.ShortID); err != nil {
 		slog.WarnContext(ctx, "board: bounce re-dispatch delivery failed — falling back to a fresh worker",
