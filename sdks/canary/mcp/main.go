@@ -143,6 +143,21 @@ func (r *Runner) result() Result {
 
 // ── MCP client (stdio) ─────────────────────────────────────────────────────
 
+// responseScanBufferMax is the scanner buffer for the server's stdout
+// lines. The default bufio.MaxScanTokenSize is 64KB (65,536), and the
+// tools/list response is a SINGLE JSON line whose size grows with the
+// tool registry's schemas: measured 65,263B/70 tools @ 5d2a1dda6
+// (2026-12-12, last green SDK canary run 49021036156) — 273B under the
+// cap — then the #2302 trigger_list workflowDeleted signal crossed the
+// cap and the response grew to 69,664B/71 tools @ 78f9a8217
+// (2026-12-14 triage). bufio.Scanner returns false on BOTH true EOF and
+// bufio.ErrTooLong, so every tools/list died as a mislabeled "EOF
+// reading response" while the server was healthy. 1MB gives ~14x
+// headroom over the measured payload; the growth class is pinned at the
+// server side by pkg/repolint TestCanary_MCPToolsList_PayloadBudget so a
+// future crossing surfaces as a named lint failure, not a canary EOF.
+const responseScanBufferMax = 1 << 20 // 1MB
+
 type stdioClient struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -177,6 +192,10 @@ func newStdioClient(binary, apiURL, apiKey string) (*stdioClient, error) {
 		stdout: bufio.NewScanner(stdout),
 		nextID: 1,
 	}
+	// Raise the scan limit BEFORE the first send: with the default 64KB
+	// cap, any response line longer than 65,536 bytes makes Scan() return
+	// false (ErrTooLong) and the send path used to mislabel it as EOF.
+	c.stdout.Buffer(make([]byte, responseScanBufferMax), responseScanBufferMax)
 
 	// Initialize
 	_, err = c.send("initialize", map[string]any{
@@ -217,7 +236,14 @@ func (c *stdioClient) sendWithTimeout(method string, params any, timeout time.Du
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if !c.stdout.Scan() {
-			return nil, fmt.Errorf("EOF reading response")
+			// Scan() returns false on BOTH true EOF and a scanner error
+			// (e.g. bufio.ErrTooLong when a line exceeds the buffer) —
+			// report which, so an over-cap response is diagnosable instead
+			// of masquerading as a clean EOF (the 12-13 tools/list red).
+			if scanErr := c.stdout.Err(); scanErr != nil {
+				return nil, fmt.Errorf("read response to %s: %w", method, scanErr)
+			}
+			return nil, fmt.Errorf("EOF reading response to %s", method)
 		}
 		line := c.stdout.Text()
 		if !strings.HasPrefix(line, "{") {
