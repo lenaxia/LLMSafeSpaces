@@ -152,3 +152,48 @@ pod_automation.go,board_parity_test.go}`; `api/internal/server/router.go`;
 `CHANGELOG.md`, `COORDINATE.md`, this worklog.
 
 **Handoff**: PR opened for review — never self-merge.
+
+## Continuation — 2026-12-14: the unmerged delta + the subscriber-wake leg (worker claim 019b71f8-6e0f-4270-b095-0472aa9d3ad3)
+
+The salvage pointer said PR #2313 was OPEN; it had in fact MERGED — from the rewritten head
+`a19945a5437` whose content equals the first FOUR commits of this branch (the release train
+0.44.44 shipped them; main's migration note "000066_provider_unhealthy_origin took the number").
+The branch's FIFTH commit — the cause-class-to-policy map (`6185f8466`) — was never pushed: it
+existed only in this worktree. Main's `generation_health.go` is still the parking-only shape, and
+two charter pieces had no implementation at all:
+
+1. **The cause-class-to-policy map** landed from the stranded commit (rebased onto main; main's
+   pkg/board files are byte-identical to the pre-map branch state, so it applies clean). AC3's
+   unit pins ride with it.
+2. **The partial-stream death contract** (design review refinement 2) existed only as this
+   worktree's uncommitted changes — the prior worker died mid-review-leg before committing. It
+   is committed here and re-anchored onto main's EVOLVED opencode adapter: the sibling story's
+   `SendWith429Retry` attempt loop landed on main during the salvage window, so the send seam's
+   idle-outcome fold moved INSIDE the attempt closure (conflict resolved in the rebase, semantics
+   unchanged). The partial kind joins the class-level matrix — the fifth failure kind (AC7).
+3. **The subscriber wake was claimed in comments but never implemented**: the merge's
+   generation_health.go says "the ESCALATE policy's audit event wakes board subscriptions (the
+   matcher classifies on it)" — but `classifyBoardEvent` had no `generation_unhealthy` case (the
+   event acked UNREAD) and `RecordGenerationUnhealthy` never published onto the chain at all (a
+   bare SQL INSERT the matcher can never see). Implemented: the store publishes its committed
+   event post-commit (both policies — the ledger row is truth; the matcher does the
+   escalate-only filtering), the task vocabulary gains `generation_unhealthy`, the matcher's new
+   classify case wakes escalate-only with the story identity, and app.go wires the store onto
+   the post-matcher-wrap chain. Born-red verified for the matcher pins (stash the classify case
+   → both RED, restore → green).
+4. **AC8's cross-layer chaos scenario** (cmd/workspace-agentd, `-tags integration`): ONE
+   dead-gateway injection (the incident's verbatim 429) through the REAL sessionstate fold → the
+   REAL breaker (trip at 3, cause captured) → the REAL store SQL (episode 1 retryable → cooldown
+   backlog with attempts preserved; episode 2 the recurring exhaustion escalates the park with
+   the verbatim typed condition) → board_health's probe line DEGRADED with the verbatim detail →
+   zero attempt burn across both episodes → the subscriber edge consult resolving the opted-in
+   wake with the story identity. Two seams stubbed with their own real pins: the SA-token HTTP
+   POST (handler parity-pinned api-side) and the probe source (the real prober's classification
+   pinned in api/internal/app). PG suites skip locally (no server binaries — the standing
+   posture); they gate in CI.
+
+**Gates (rebased onto origin/main @ 50ac2b90d):** `go build ./...`, vet (touched packages incl.
+`-tags integration`), `make fmt-check` green; pkg/session, pkg/agent/pi, pkg/agent/opencode (full),
+pkg/board unit, agentd breaker subsets, api/internal/app FULL, api/internal/handlers FULL — all
+green. Branch history is now exactly origin/main + two commits (the map, the delta), so the new
+PR carries ONLY the unmerged delta.
