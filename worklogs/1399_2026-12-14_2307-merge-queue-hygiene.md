@@ -133,6 +133,42 @@ final head immediately before push.
 
 ---
 
+## Round 6 (second review bounce — the #2321 adoption-verb fold-in)
+
+Sibling lane #2321 (adoption verb, tsk-atomic-magnet-rambles' lane) squash-merged at b6d31d22b 19 minutes after the
+AI reviewer's APPROVE of 6d5b59320 — staled the PR again (CONFLICTING/DIRTY). The reviewer's merge-tree analysis: the
+sole conflict = CHANGELOG.md (COORDINATE.md, pkg/board/service.go, sdks/openapi.yaml auto-merge; worklog 1400 is a
+new file). FIX (round 6 onto b6d31d22b): #2321's adoption entry folded into [Unreleased] VERBATIM (whole block from
+main's [Unreleased] — header + verb/#1747-amendment/Surfaces bullets, NOT re-filtered through the `+- **` grep that
+caused the round-4 drop), slotted newest-first (top — #2321 is the newest squash); [0.44.44] + the clean single-copy
+version tail byte-intact as resolved at round 5.
+
+### Final-head entry-set verification (executed at the round-6 head, pre-push)
+
+- Whole-file sorted-unique diff vs b6d31d22: MAIN-ONLY = 0; BRANCH-ONLY = 2 (the documented rebuilt entry headers —
+  hierarchical-subscription-fan-out + provider-429, constructed from PR titles at the round-3 repair; main's [0.44.44]
+  carries their content headerless in the soup). The prescribed shape, exactly.
+- Branch [Unreleased]: 8 headered entries (adoption on top + the 7), 0 conflict markers; [0.44.44] and [0.44.43] once
+  each; the 16x-duplicated below-tail still not carried.
+
+### CI red classification record (carried from the approved head 6d5b5932, runs 49221121191/49221121113/49221121154)
+
+1. govulncheck FAIL = GO-2026-7052 (ReverseProxy, net/http/httputil) — the documented main-red advisory set; the
+   branch's diff contains no go.mod/go.sum → pre-existing repo-level noise, operator-owned.
+2. SDK Integration canaries FAIL = `tools/list: EOF reading response` — the byte-identical canary-harness EOF
+   occurrence (documented #4/#5); 665/666 arms PASS; no MCP transport in the diff → orchestrator-owned follow-up.
+3. pkg/secrets integration FAIL = TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents ("Should not be: project",
+   subscriptions_integration_test.go:186) — byte-identical on pristine origin/main @ 844abbcaa (throwaway worktree
+   /tmp/opencode/base-844a) → main-carried, NOT-MINE. Round-6 reclassification duty: #2321's delta touches
+   pkg/board/service.go — the test is re-verified against pristine b6d31d22 this round before the not-mine claim
+   stands (see Validation).
+Lint + Origin-plugin-freeze-pin GREEN at 6d5b5932 as predicted (379e5a580 carried the #2318 mustJSON rename).
+Carried advisory (NOT this lane's): design/0077:202/209/601/671 still name 000066_board_model_refs after the 000067
+renumber — orchestrator routes the 4-site renumber to the surfaces/docs lane (charter boundary: conflict resolution
+only).
+
+---
+
 ## Status
 
 #2315 CLOSED (superseded, comment posted, branch kept). #2324 rebased onto origin/main across FIVE advancing rounds (final base 379e5a580 — the 0.44.44 release cut + the mustJSON lint fix), conflict resolution conservative and documented, re-pushed with `--force-with-lease`, CI + AI reviewer awaited with board-wait discipline (never shell watches). PR left OPEN, MERGEABLE-pending-CI+review, for the orchestrator to merge. Round 5 corrected the two-bullet drop the review caught — see the Round 5 section above.
