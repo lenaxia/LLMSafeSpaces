@@ -13763,6 +13763,16 @@ components:
         backpressure:
           type: string
           description: 'Informational — e.g. "backpressure: disk 92%" (#1747)'
+        creator_model_ref:
+          type: string
+          description: |
+            The R1 creator snapshot (design 0077 §2.3): captured ONCE at
+            project create from the creating session's current model via
+            the SessionModelReader seam — the ONE writer is CreateProject,
+            the value never drifts after create, and it is NEVER a caller
+            input. Absent on REST-era/REST-shaped projects (no caller
+            session to snapshot). The QUALIFIED "provider/model"
+            persisted-selection string, bare flat when unqualified.
         tags:
           type: array
           items:
@@ -13784,6 +13794,39 @@ components:
           description: |
             #1837 P1b echo: present ONLY on create/update responses when
             the submitted name stored differently (never silent).
+    BoardResolvedModel:
+      type: object
+      required: [model, source]
+      description: |
+        The read-edge chain render (design 0077 §3/§7.1): the effective
+        model with the chain LEVEL that supplied it (R5 — agents see
+        which level drives their model before claiming, and which level
+        to override to change it). Present when ANY level of
+        story → epic → project → creator-snapshot carries a value;
+        ABSENT when the whole chain is empty (the harness default
+        applies). Never stored — re-derived at every read.
+      properties:
+        model:
+          type: object
+          required: [id]
+          properties:
+            id:
+              type: string
+              description: The model id (the bare flat form when unqualified).
+            provider:
+              type: string
+              description: |
+                The owning provider (the FIRST-"/" split's prefix).
+                Empty for a bare flat ref rendered as-stored (the
+                workspace catalog was unreachable at resolution — the
+                honest unknown).
+        source:
+          type: string
+          enum: [story, epic, project, creator]
+          description: |
+            The chain level that supplied the winner: the story's own
+            override, the epic's own override, the project's board
+            config key, or the R1 creator snapshot.
     BoardEpic:
       type: object
       required: [id, project_id, short_id, title, outcome, status, tags, created_at, updated_at, progress_done, progress_total, progress_derived]
@@ -13816,6 +13859,15 @@ components:
           type: array
           items:
             type: string
+        model:
+          type: string
+          description: |
+            The epic's OWN model override (design 0077 §2.4 — the chain's
+            second level, the stored model_ref column). Absent when unset;
+            the RESOLVED model + source ride the resolution lane's
+            read-edge decoration, never this stored field.
+        resolvedModel:
+          $ref: "#/components/schemas/BoardResolvedModel"
         created_at:
           type: string
           format: date-time
@@ -13955,6 +14007,25 @@ components:
               Free-form. One reserved form: a `pr:N` tag (see
               BoardPrAnchor) is the PR-drift anchor the reconciler's RC2
               pass consumes — explicit tag ONLY (owner ruling OR4).
+        model:
+          type: string
+          description: |
+            The story's OWN model override (design 0077 §2.4 — the chain's
+            first level, the stored model_ref column). Absent when unset;
+            the RESOLVED model + source ride the resolution lane's
+            read-edge decoration, never this stored field.
+        resolvedModel:
+          $ref: "#/components/schemas/BoardResolvedModel"
+        model_stale:
+          type: boolean
+          description: |
+            The read-edge stale advisory (design 0077 §6): the resolved
+            ref misses the workspace's readable, TTL-cached model catalog
+            (provider removed / credential dropped). Present only when
+            stamped — the honest-unknown arms (no resolved ref, an
+            unreadable catalog) never stamp; never stored, never gates
+            behavior (observability only — the archived_set_stale class;
+            the fallback authority is the application point).
         acceptance_criteria:
           type: array
           example:

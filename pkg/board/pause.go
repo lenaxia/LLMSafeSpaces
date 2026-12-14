@@ -73,7 +73,7 @@ func (s *Service) PauseTask(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if err != nil {
 		return nil, err
 	}
-	s.decorateTask(ctx, out, p)
+	s.decorateTask(ctx, out, p, nil)
 	// #1922: the pause echo rides the read-edge phrase translation.
 	s.translateTaskReads(ctx, out)
 	return out, nil
@@ -111,7 +111,7 @@ func (s *Service) ResumeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	if err != nil {
 		return nil, err
 	}
-	s.decorateTask(ctx, out, p)
+	s.decorateTask(ctx, out, p, nil)
 	// #1922: the resume echo rides the read-edge phrase translation.
 	s.translateTaskReads(ctx, out)
 	return out, nil
@@ -355,16 +355,23 @@ func (s *Service) concurrencyFor(ctx context.Context, p *Project) ConcurrencySta
 }
 
 // decorateTask attaches the derived informational fields (waiting_on,
-// backpressure) to one task read. p may be nil (lookup skipped).
-func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project) {
+// backpressure) to one task read. p may be nil (lookup skipped); b may
+// be nil (a fresh per-call batch is built from the resolved p — the
+// single-read shape; a LIST passes its shared batch so the project
+// decode and per-distinct-epic reads ride the §3 load discipline). The
+// EFFECTIVE project row is returned so the caller's follow-on
+// decorations reuse the same resolution — a nil return means the
+// lookup failed and every project-derived decoration degraded (the
+// existing posture).
+func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *modelBatch) *Project {
 	if t == nil {
-		return
+		return p
 	}
 	if p == nil {
 		var err error
 		p, err = s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
 		if err != nil {
-			return
+			return nil
 		}
 	}
 	if t.Stage == StageBacklog && !t.IsBlocked && !t.Paused &&
@@ -394,6 +401,16 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project) {
 		}
 		t.Backpressure = note
 	}
+	// #2307 §7.1: the read-edge model render — the resolved chain
+	// ({model, source}) + the live-catalog stale advisory, re-derived
+	// here where the project row is already at hand (p resolved above;
+	// the batch carries the per-call shared inputs — a list passes its
+	// shared batch, a single read builds one fresh).
+	if b == nil {
+		b = s.modelBatchFor(p)
+	}
+	s.decorateTaskModel(ctx, t, b)
+	return p
 }
 
 // workspaceFleetAtCap answers the M2 read-side question for one target
@@ -427,6 +444,10 @@ func (s *Service) decorateEpic(ctx context.Context, e *Epic) {
 	if sample := s.ActivePressure(p.TargetWorkspaceID); sample != nil {
 		e.Backpressure = sample.Summary()
 	}
+	// The #2307 epic read-edge render (§7.1): the epic's own chain
+	// (source epic | project | creator), riding the project row the
+	// decoration already resolved.
+	s.decorateEpicModel(ctx, e, p)
 }
 
 // decorateProject attaches the backpressure note and, when a row reached

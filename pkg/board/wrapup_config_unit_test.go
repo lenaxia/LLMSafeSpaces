@@ -152,11 +152,13 @@ func TestWrapUpReviewerDecodeAndRows(t *testing.T) {
 	assert.Equal(t, `"custom"`, string(rows[0].Value), "storage is the canonical bare-string ref")
 }
 
-// TestWrapUpReviewerKeySetPin — the wire vocabulary is EXACTLY five
-// keys, user+project tiers only: the pin that no epic-level reviewer
-// override key exists (owner ruling 2026-11-15 — the epic's own
-// wrapUpReview flag is the only per-epic control; a per-epic reviewer
-// would have to be a key here, and none is).
+// TestWrapUpReviewerKeySetPin — the wire vocabulary grows by key only
+// (the 000056 discipline): the pin that no EPIC-level reviewer override
+// key exists (owner ruling 2026-11-15 — the epic's own wrapUpReview
+// flag is the only per-epic control; a per-epic reviewer would have to
+// be a key here, and none is). The #2307 storage lane adds the
+// project-tier `model` key (design 0077 §2.2) — user+project tiers
+// only, like every key in this family.
 func TestWrapUpReviewerKeySetPin(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		ConfigKeyReviewColumn,
@@ -164,6 +166,7 @@ func TestWrapUpReviewerKeySetPin(t *testing.T) {
 		ConfigKeyDefaultWorkerSlots,
 		ConfigKeyStagePersonas,
 		ConfigKeyWrapUpReviewer,
+		ConfigKeyModel,
 	}, BoardConfigKeys())
 }
 
@@ -231,7 +234,7 @@ func strptr(s string) *string { return &s }
 func TestBuildBoardConfigView_WrapUpReviewer(t *testing.T) {
 	// Nothing stored anywhere: the seeded floor renders as code_default
 	// at both tiers, and the effective row carries the slug.
-	v := buildBoardConfigView("user", "", nil, nil)
+	v := buildBoardConfigView("user", "", nil, nil, "")
 	assert.Equal(t, ConfigSourceCodeDefault, v.Sources[ConfigKeyWrapUpReviewer])
 	assert.Equal(t, DefaultWrapUpReviewerRoleSlug, v.Effective.WrapUpReviewer)
 	assert.Empty(t, v.Overrides.WrapUpReviewer)
@@ -240,13 +243,13 @@ func TestBuildBoardConfigView_WrapUpReviewer(t *testing.T) {
 	// project tier that does not override it.
 	custom := "custom"
 	u := &BoardConfigOverride{WrapUpReviewer: &custom}
-	v = buildBoardConfigView("user", "", u, nil)
+	v = buildBoardConfigView("user", "", u, nil, "")
 	assert.Equal(t, ConfigSourceUserDefault, v.Sources[ConfigKeyWrapUpReviewer])
 	assert.Equal(t, "custom", v.Effective.WrapUpReviewer)
 	require.NotNil(t, v.Overrides.WrapUpReviewer)
 	assert.Equal(t, "custom", *v.Overrides.WrapUpReviewer)
 
-	v = buildBoardConfigView("project", "p1", u, &BoardConfigOverride{})
+	v = buildBoardConfigView("project", "p1", u, &BoardConfigOverride{}, "")
 	assert.Equal(t, ConfigSourceUserDefault, v.Sources[ConfigKeyWrapUpReviewer],
 		"an empty project map with no wrapUpReviewer key inherits the user default")
 	assert.Equal(t, "custom", v.Effective.WrapUpReviewer)
@@ -254,12 +257,12 @@ func TestBuildBoardConfigView_WrapUpReviewer(t *testing.T) {
 	// A project override wins over the user default.
 	reviewer := "reviewer"
 	p := &BoardConfigOverride{WrapUpReviewer: &reviewer}
-	v = buildBoardConfigView("project", "p1", u, p)
+	v = buildBoardConfigView("project", "p1", u, p, "")
 	assert.Equal(t, ConfigSourceProjectOverride, v.Sources[ConfigKeyWrapUpReviewer])
 	assert.Equal(t, "reviewer", v.Effective.WrapUpReviewer)
 
 	// The user tier stays untouched by the project override.
-	v = buildBoardConfigView("user", "", u, nil)
+	v = buildBoardConfigView("user", "", u, nil, "")
 	assert.Equal(t, ConfigSourceUserDefault, v.Sources[ConfigKeyWrapUpReviewer])
 }
 

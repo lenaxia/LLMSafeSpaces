@@ -270,7 +270,7 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	if err != nil {
 		return nil, err
 	}
-	s.decorateTask(ctx, out, p)
+	s.decorateTask(ctx, out, p, nil)
 	s.translateTaskReads(ctx, out)
 	return out, nil
 }

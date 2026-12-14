@@ -222,7 +222,13 @@ const boardPayloadSchemaImportPlan = `{
 // confusing failures). The stage-key vocabulary (persona-eligible
 // stages only) is the SEMANTIC check's to name — a propertyNames enum
 // would collapse the finding to "does not satisfy propertyNames"
-// without naming the stage.
+// without naming the stage. model (design 0077 §2.2) is the
+// project-tier model default — a bare flat id or a qualified
+// provider/model ref, cap-stamped to board.ModelRefMax; the
+// whitespace-only rule is the SEMANTIC check's (the platform decoder
+// refuses it at set time), and the USER tier refuses the key
+// outright (SetUserBoardConfig — the platform's vocabulary, not this
+// file's).
 const boardPayloadSchemaSetConfig = `{
 	"type": "object",
 	"additionalProperties": false,
@@ -232,7 +238,8 @@ const boardPayloadSchemaSetConfig = `{
 		"defaultWorkerSlots": {"type": "integer", "minimum": 1},
 		"stagePersonas": {"type": "object",
 			"additionalProperties": {"oneOf": [{"$ref": "#/$defs/persona"}, {"$ref": "#/$defs/personaRoleRef"}]}},
-		"wrapUpReviewer": {"oneOf": [{"$ref": "#/$defs/personaRoleRef"}, {"$ref": "#/$defs/persona"}]}
+		"wrapUpReviewer": {"oneOf": [{"$ref": "#/$defs/personaRoleRef"}, {"$ref": "#/$defs/persona"}]},
+		"model": {"type": "string", "minLength": 1, "maxLength": boardModelRefCap}
 	}
 }`
 
@@ -268,6 +275,7 @@ func boardPayloadSchemasRaw() map[string]string {
 			"boardTagItems", strconv.Itoa(boardPayloadTagMaxItems),
 			"boardCritCap", strconv.Itoa(boardPayloadCritMaxChars),
 			"boardPersonaRoleCap", strconv.Itoa(board.PersonaRoleIDMax),
+			"boardModelRefCap", strconv.Itoa(board.ModelRefMax),
 		)
 		return r.Replace(stitched)
 	}

@@ -329,6 +329,17 @@ func (s *BoardSuite) SetupTest() {
 		// persona role references through the two-role fixture
 		// vocabulary (the seeded reviewer + one org role).
 		board.WithRoleDirectory(personaRoleDirectory()),
+		// The #2307 write belt (design 0077 §4): the suite's default
+		// service rides the OPTIMISTIC arm — a deliberately-unreadable
+		// catalog source lands model-bearing writes VERBATIM (the
+		// PUT /model precedent: never a 400 against a catalog we could
+		// not read), so the storage-lane round-trip pins keep their
+		// byte-identical stored values. Pins that need a READABLE
+		// catalog (the belt's refusal/qualification arms, the read-edge
+		// qualification) construct their own service over a readable
+		// fake — model_resolve_integration_test.go / the validation
+		// pins.
+		board.WithModelCatalogSource(unreadableCatalogSource()),
 	)
 	// The default test reconciler installs NO spawner: the §4.4 dispatch
 	// drive is inert without a spawn seam (no lease churn), so RC-phase
@@ -340,6 +351,33 @@ func (s *BoardSuite) SetupTest() {
 		board.WithPendingInputSource(s.pending),
 		board.WithFailpoint(s.fps.fp),
 	)
+}
+
+// TearDownSuite empties the board tables AFTER the suite's last test.
+// testify runs suite methods alphabetically, so whatever test sorts last
+// (at this head: TestWriteBeltStoresQualified — the belt's qualified
+// store arm) leaves its rows behind: SetupTest's truncate only resets
+// BEFORE each test. The secrets-integration lane runs this suite and
+// the app testharness's #2118 pins against ONE Postgres, and the pins'
+// MigrateUp replays the migrations from version 0 when the job's psql
+// bootstrap has not created the golang-migrate tracking table — a
+// residual board_project_config_overrides row carrying a
+// late-migration config key ('model', 000067) violates 000049's
+// old-vocabulary CHECK mid-replay and dirties the whole DB (run
+// 49177441178: TestPin_2118_* failed at "migration failed ... 000049").
+// The suite must end with the board tables empty for that replay to
+// stay safe — the same contract TestWrapUpReviewerForProject's
+// t.Cleanup already honors for its own rows.
+func (s *BoardSuite) TearDownSuite() {
+	if s.pool == nil {
+		return
+	}
+	_, err := s.pool.Exec(context.Background(), `
+		TRUNCATE TABLE board_events, board_transitions, board_dependencies, board_sweeps, board_subscriptions, tasks, epics, projects,
+			board_config_defaults, board_project_config_overrides, session_presence, presence_channels
+		CASCADE
+	`)
+	s.Require().NoError(err)
 }
 
 // --- Seeds -------------------------------------------------------------------

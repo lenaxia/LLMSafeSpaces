@@ -4,6 +4,7 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -258,8 +259,242 @@ func rowsMap(rows []configRow) map[string]json.RawMessage {
 // key here + its validation + a struct field).
 func TestBoardConfigKnownKeys(t *testing.T) {
 	keys := BoardConfigKeys()
-	assert.ElementsMatch(t, []string{"reviewColumn", "autoAssignReviewer", "defaultWorkerSlots", "stagePersonas", "wrapUpReviewer"}, keys)
+	assert.ElementsMatch(t, []string{"reviewColumn", "autoAssignReviewer", "defaultWorkerSlots", "stagePersonas", "wrapUpReviewer", "model"}, keys)
 	for _, k := range keys {
 		assert.False(t, strings.Contains(k, " "), "config keys are camelCase wire names")
+	}
+}
+
+// --- #2307 storage: the project-only `model` config key -----------------------
+
+// TestValidateBoardConfigKeyModel pins the schema-level discipline for
+// the model key (design 0077 §2.2): a non-empty string, trim-aware,
+// ≤ ModelRefMax, with BOTH the qualified "provider/model" form and a
+// bare flat id admitted — the catalog-dependent qualification is the
+// resolution lane's service belt (§4), not the pure schema validator's.
+// JSON null rejects like every other key (an unset key is ABSENT, never
+// null).
+func TestValidateBoardConfigKeyModel(t *testing.T) {
+	long := strings.Repeat("m", ModelRefMax+1)
+	ok := strings.Repeat("m", ModelRefMax)
+	cases := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{"qualified ref", `"thekaocloud/glm-5.3-flash"`, ""},
+		{"qualified ref with slash in model", `"openai/ft:gpt-4o:org"`, ""},
+		{"bare flat id admitted at the schema level", `"glm-5.3-flash"`, ""},
+		{"bare flat id with internal slash-ish shape", `"a/b/c"`, ""},
+		{"empty string rejects", `""`, "non-empty"},
+		{"whitespace-only rejects", `"   "`, "non-empty"},
+		{"leading whitespace rejects", `" anthropic/claude"`, "leading/trailing"},
+		{"trailing whitespace rejects", `"anthropic/claude "`, "leading/trailing"},
+		{"non-string rejects", `42`, "must be a string"},
+		{"object rejects", `{"id":"x"}`, "must be a string"},
+		{"over cap rejects", `"` + long + `"`, "exceeds"},
+		{"at cap accepts", `"` + ok + `"`, ""},
+		{"null rejects (unset is absent, never null)", `null`, "must not be null"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateBoardConfigKey(ConfigKeyModel, json.RawMessage(tc.raw))
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+			guard, ok := err.(*GuardError)
+			require.True(t, ok, "validation failures render the GuardInput (400) class, got %T", err)
+			assert.Equal(t, GuardInput, guard.Code)
+		})
+	}
+}
+
+// TestValidateBoardConfigKeyModelUnknownNamesModel pins the known-keys
+// error message: an unknown key's hint lists `model` alongside its
+// siblings, so an agent setting the key gets the full vocabulary back.
+func TestValidateBoardConfigKeyModelUnknownNamesModel(t *testing.T) {
+	err := ValidateBoardConfigKey("reviewQueue", json.RawMessage(`"auto"`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "model")
+}
+
+// TestDecodeBoardConfigOverrideModel + TestValidateBoardConfigOverrideModel
+// pin the model arm through both decode layers (the adapter's raw decode
+// and the typed service belt).
+func TestDecodeBoardConfigOverrideModel(t *testing.T) {
+	o, err := DecodeBoardConfigOverride(map[string]json.RawMessage{
+		ConfigKeyModel: json.RawMessage(`"thekaocloud/glm-5.3-flash"`),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, o.Model)
+	assert.Equal(t, "thekaocloud/glm-5.3-flash", *o.Model)
+
+	t.Run("null rejects", func(t *testing.T) {
+		_, err := DecodeBoardConfigOverride(map[string]json.RawMessage{
+			ConfigKeyModel: json.RawMessage(`null`),
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "must not be null")
+	})
+}
+
+func TestValidateBoardConfigOverrideModel(t *testing.T) {
+	t.Run("valid ref passes", func(t *testing.T) {
+		assert.NoError(t, ValidateBoardConfigOverride(&BoardConfigOverride{Model: strPtr("thekaocloud/glm-5.3-flash")}))
+	})
+	t.Run("empty string rejects (the config clear is key ABSENCE)", func(t *testing.T) {
+		// Unlike the ROW tri-state (TaskInput/EpicInput.Model "" clears
+		// the column), the config map's clear is key ABSENCE — the
+		// REPLACE discipline. An empty string value is simply invalid
+		// for the key (same rule the raw validator enforces).
+		err := ValidateBoardConfigOverride(&BoardConfigOverride{Model: strPtr("")})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "non-empty")
+	})
+	t.Run("invalid ref rejects", func(t *testing.T) {
+		err := ValidateBoardConfigOverride(&BoardConfigOverride{Model: strPtr("   ")})
+		require.Error(t, err)
+		guard, ok := err.(*GuardError)
+		require.True(t, ok, "typed belt failures render GuardInput, got %T", err)
+		assert.Equal(t, GuardInput, guard.Code)
+	})
+}
+
+// TestMergeBoardConfigModel pins the merge arm: a set model override
+// wins, a nil override inherits the base (which is nil unless a lower
+// tier set it — there is no user/code default for model).
+func TestMergeBoardConfigModel(t *testing.T) {
+	t.Run("override wins", func(t *testing.T) {
+		base := BoardConfig{}
+		o := &BoardConfigOverride{Model: strPtr("thekaocloud/glm-5.3-flash")}
+		got := MergeBoardConfig(base, o)
+		require.NotNil(t, got.Model)
+		assert.Equal(t, "thekaocloud/glm-5.3-flash", *got.Model)
+	})
+	t.Run("unset inherits", func(t *testing.T) {
+		base := BoardConfig{Model: strPtr("thekaocloud/glm-5.3-flash")}
+		got := MergeBoardConfig(base, &BoardConfigOverride{})
+		require.NotNil(t, got.Model)
+		assert.Equal(t, "thekaocloud/glm-5.3-flash", *got.Model)
+	})
+	t.Run("nil base stays nil", func(t *testing.T) {
+		got := MergeBoardConfig(BoardConfig{}, &BoardConfigOverride{})
+		assert.Nil(t, got.Model, "model has no user/code default — unset at every tier renders nil")
+	})
+}
+
+// TestBoardConfigModelWireShape pins the wire encoding: an override
+// carrying only the model key renders exactly that key; the effective
+// row renders model only when set (nil omits — there is no default to
+// render).
+func TestBoardConfigModelWireShape(t *testing.T) {
+	b, err := json.Marshal(&BoardConfigOverride{Model: strPtr("thekaocloud/glm-5.3-flash")})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"thekaocloud/glm-5.3-flash"}`, string(b))
+
+	eff, err := json.Marshal(BoardConfig{ReviewColumn: "auto", AutoAssignReviewer: true, DefaultWorkerSlots: 2, StagePersonas: map[string]PersonaConfig{}, WrapUpReviewer: DefaultWrapUpReviewerRoleSlug})
+	require.NoError(t, err)
+	assert.NotContains(t, string(eff), `"model"`, "the effective row omits model when unset (no code default)")
+
+	effSet, err := json.Marshal(BoardConfig{ReviewColumn: "auto", AutoAssignReviewer: true, DefaultWorkerSlots: 2, StagePersonas: map[string]PersonaConfig{}, WrapUpReviewer: DefaultWrapUpReviewerRoleSlug, Model: strPtr("thekaocloud/glm-5.3-flash")})
+	require.NoError(t, err)
+	assert.Contains(t, string(effSet), `"model":"thekaocloud/glm-5.3-flash"`)
+}
+
+// TestBoardConfigOverrideRowsModelRoundTrip pins the storage-row encoding
+// arm: a model override encodes to its key/value row and decodes back.
+func TestBoardConfigOverrideRowsModelRoundTrip(t *testing.T) {
+	o := &BoardConfigOverride{Model: strPtr("thekaocloud/glm-5.3-flash")}
+	rows := o.rows()
+	require.Len(t, rows, 1)
+	assert.Equal(t, ConfigKeyModel, rows[0].Key)
+	assert.JSONEq(t, `"thekaocloud/glm-5.3-flash"`, string(rows[0].Value))
+
+	back, err := DecodeBoardConfigOverride(rowsMap(rows))
+	require.NoError(t, err)
+	require.NotNil(t, back.Model)
+	assert.Equal(t, "thekaocloud/glm-5.3-flash", *back.Model)
+}
+
+// TestBuildBoardConfigViewModelSource pins the source-annotation arm:
+// a project-tier set model renders project_override; unset at every
+// tier renders code_default (the generic vocabulary — the §7.3
+// creator_snapshot rendering is the resolution lane's read decoration
+// and needs the project ROW, which this pure view does not carry).
+func TestBuildBoardConfigViewModelSource(t *testing.T) {
+	p := &BoardConfigOverride{Model: strPtr("thekaocloud/glm-5.3-flash")}
+	view := buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, p, "")
+	assert.Equal(t, ConfigSourceProjectOverride, view.Sources[ConfigKeyModel])
+
+	// §7.3: unset at the override with NO creator snapshot ⇒ the key is
+	// ABSENT from the sources map (honest absence — no level feeds the
+	// project default; never a fabricated generic floor).
+	view = buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, &BoardConfigOverride{}, "")
+	_, listed := view.Sources[ConfigKeyModel]
+	assert.False(t, listed, "no override + no snapshot ⇒ the model key is not listed")
+	assert.Nil(t, view.Effective.Model)
+
+	// §7.3: unset override + a captured snapshot ⇒ creator_snapshot
+	// renders (the truthful answer to "where does the project default
+	// come from") and the effective row carries the snapshot.
+	view = buildBoardConfigView("project", "prj-1", &BoardConfigOverride{}, &BoardConfigOverride{}, "thekaocloud/glm-5.3-flash")
+	assert.Equal(t, ConfigSourceCreatorSnapshot, view.Sources[ConfigKeyModel])
+	require.NotNil(t, view.Effective.Model)
+	assert.Equal(t, "thekaocloud/glm-5.3-flash", *view.Effective.Model,
+		"the effective row's model is the resolved PROJECT default (override or snapshot)")
+
+	// The user tier NEVER lists the key (it refuses the key — the
+	// defaultWorkerSlots asymmetry), snapshot or not.
+	view = buildBoardConfigView("user", "", nil, nil, "thekaocloud/glm-5.3-flash")
+	_, listed = view.Sources[ConfigKeyModel]
+	assert.False(t, listed, "the user tier never lists the model key")
+	assert.Nil(t, view.Effective.Model)
+}
+
+// TestSetUserBoardConfigRefusesModel pins the defaultWorkerSlots mirror
+// (design 0077 §2.2): the model key is PROJECT-level — the user tier has
+// no level in the chain to feed, so the write REFUSES (GuardInput)
+// before touching storage. Unit-speed: the refusal fires before the
+// store's pool is ever reached (a nil pool proves it).
+func TestSetUserBoardConfigRefusesModel(t *testing.T) {
+	svc := NewService(nil, EngineConfig{})
+	actor := Actor{Kind: ActorUser, UserID: "board-user", Surface: SurfaceREST}
+	_, err := svc.SetUserBoardConfig(context.Background(), actor, &BoardConfigOverride{Model: strPtr("thekaocloud/glm-5.3-flash")})
+	require.Error(t, err)
+	guard, ok := err.(*GuardError)
+	require.True(t, ok, "the refusal renders GuardInput, got %T", err)
+	assert.Equal(t, GuardInput, guard.Code)
+	assert.Contains(t, err.Error(), "project-level key")
+	assert.Contains(t, err.Error(), "story.model → epic.model → project.model → creator-snapshot")
+}
+
+// TestValidateTaskEpicModelRef pins the row-column text guard (the
+// ModelRefMax discipline applied to the stored story/epic override): the
+// service write path refuses malformed model text — non-empty when
+// present (nil and "" are legal tri-states), trim-aware, ≤ ModelRefMax.
+func TestValidateTaskEpicModelRef(t *testing.T) {
+	cases := []struct {
+		name    string
+		v       string
+		wantErr bool
+	}{
+		{"qualified ok", "thekaocloud/glm-5.3-flash", false},
+		{"flat ok", "glm-5.3-flash", false},
+		{"empty never reaches the guard (the tri-state call sites skip it)", "", true},
+		{"whitespace rejects", "   ", true},
+		{"over cap rejects", strings.Repeat("m", ModelRefMax+1), true},
+	}
+	for _, tc := range cases {
+		t.Run("task "+tc.name, func(t *testing.T) {
+			err := validateModelRefText("model", tc.v)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+		})
 	}
 }

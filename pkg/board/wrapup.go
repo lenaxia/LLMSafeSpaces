@@ -329,8 +329,8 @@ func (s *Service) mintWrapUpTx(ctx context.Context, tx pgx.Tx, e *Epic, n *nudge
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO tasks (id, project_id, epic_id, short_id, title, description,
-		                   stage, kind, project_name, epic_name, tags, acceptance_criteria)
-		VALUES ($1, $2, $3, $4, $5, '', 'in_review', 'wrapup', $6, $7, '{wrapup}', $8)
+		                   stage, kind, project_name, epic_name, tags, model_ref, acceptance_criteria)
+		VALUES ($1, $2, $3, $4, $5, '', 'in_review', 'wrapup', $6, $7, '{wrapup}', NULL, $8)
 		RETURNING created_at`,
 		taskID, p.ID, e.ID, shortID, title, p.Name, e.Title, criteriaJSON(wrapUpCriteria())).
 		Scan(&createdAt); err != nil {
