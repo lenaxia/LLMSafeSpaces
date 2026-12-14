@@ -718,10 +718,25 @@ export interface BoardProjectCreateRequest {
 
 export interface BoardProjectUpdateRequest {
   name?: string;
+  /**
+   * Omitted or unchanged keeps the binding; a CHANGED value refuses
+   * (403 workspace_binding) — ruling #1747, amended 2026-12-13 (issue
+   * #2309): adoption is the single legal retarget path.
+   */
   targetWorkspaceId?: string;
   workerSlots?: number;
   /** REPLACES the set when provided — send the full set. */
   tags?: string[];
+  requestId?: string;
+}
+
+/** #2309 (design 0078 §4, the #1747 amendment): the adoption request.
+ * The destination workspace is REQUIRED on the owner surface (it has no
+ * ambient workspace — contrast the pod seam, whose destination is
+ * stamped from the pod identity). */
+export interface BoardProjectAdoptRequest {
+  /** Destination workspace UUID — must be a live workspace you own. */
+  targetWorkspaceId: string;
   requestId?: string;
 }
 
