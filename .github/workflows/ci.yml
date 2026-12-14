@@ -901,11 +901,31 @@ jobs:
           POSTGRES_PASSWORD: changeme
         ports:
           - 5432:5432
+        # 2026-12-14 triage (tsk-spatial-deckhand-invokes): the bare
+        # `--health-cmd pg_isready` probes as the container's OS user
+        # (root — pg_isready names the current user in its startup
+        # packet when no -U is given), logging one `FATAL: role "root"
+        # does not exist` per probe (91 in job 151632485391) — the
+        # noise that read as "postgres boots failing" in the lane
+        # triage. The role-pinned probe (-U/-d = the initdb contract
+        # POSTGRES_USER/POSTGRES_DB above) is FATAL-free once the role
+        # exists and names the gate's intent — NOT a lost-env catcher:
+        # libpq's internal_ping answers PQPING_OK for any SQLSTATE
+        # except 57P03, so a probe of a lost-init-env postgres
+        # (role-not-exists, SQLSTATE 28000) still exits 0, bare or
+        # role-pinned alike. --health-start-period gives initdb's
+        # temp-server window (socket-only, TCP-refused) headroom on
+        # slow runners without burning the retry budget. The genuine
+        # init-contract catcher is the step-level authenticated gate
+        # (psql SELECT 1 below): pg_isready never completes auth, so
+        # only the psql probe PROVES role+db+password before anything
+        # runs against the server.
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U llmsafespaces -d llmsafespaces"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+          --health-start-period 30s
       valkey:
         image: valkey/valkey:7
         ports:
@@ -935,6 +955,28 @@ jobs:
       - name: Build API server
         working-directory: ${{ github.workspace }}
         run: go build -o /tmp/llmsafespaces-api ./api/cmd/api/
+
+      # The verified-ready postgres gate: a FULL authentication (psql
+      # completes what pg_isready's startup packet never finishes —
+      # the role+db+password contract initdb builds from the env
+      # above) before migrations and the canaries execute. Fail-loud
+      # with the container state on a broken contract.
+      - name: Wait for postgres (authenticated health gate)
+        working-directory: ${{ github.workspace }}
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          fi
+          for i in $(seq 1 30); do
+            if PGPASSWORD=changeme psql -h localhost -p 5432 -U llmsafespaces -d llmsafespaces -Atc 'SELECT 1' >/dev/null 2>&1; then
+              echo "postgres verified-ready (authenticated as llmsafespaces) after probe ${i}"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres never accepted an authenticated connection after 60s (role/db/password contract broken) — dumping service container state" >&2
+          docker ps -a --format '{{.Names}}: {{.Status}}' >&2 || true
+          exit 1
 
       - name: Run DB migrations
         working-directory: ${{ github.workspace }}
