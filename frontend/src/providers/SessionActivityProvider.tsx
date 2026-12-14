@@ -351,6 +351,18 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
   // (BusyEntry) — workspace, last confirming evidence timestamp, and
   // the confirming delta's EventID when orderable.
   const [busySessions, setBusySessions] = useState<Map<string, BusyEntry>>(new Map());
+  // The busy map's read mirror for event-callback throttle decisions
+  // (confirmSessionBusy's hoisted early return, review round 1): the
+  // map itself is render-committed, so a decision made inside an
+  // in-flight batch may read one render stale. That is acceptable for
+  // a 15s throttle window gating a ≥700ms-cadence evidence source: a
+  // stale read only ever defers a confirm to the next delta, and the
+  // setBusySessions updater re-checks under the true `prev` as the
+  // write's own authority.
+  const busySessionsRef = useRef(busySessions);
+  useEffect(() => {
+    busySessionsRef.current = busySessions;
+  }, [busySessions]);
   // #1821 piece 3 — delta-ordering state. The broker assigns monotonic
   // EventIDs but DELIVERS after releasing the shard lock, so arrival
   // order is not guaranteed (#1848 r0 finding 3); a snapshot only
@@ -2001,10 +2013,18 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
   // Half-lease throttled: live evidence re-arms the lease once per
   // window per session, never per delta (the provider render cost of a
   // per-delta write would double the streaming re-render cadence the
-  // FC-6 audit flags).
+  // FC-6 audit flags). The throttle decision is hoisted ABOVE every
+  // leg (review round 1, finding 1): the wipe-memory clear, the #786
+  // un-abort, and the sessions-cache mirror (an O(sessions) array
+  // rebuild + structural compare) are all downstream of the early
+  // return, so the per-delta cadence never reaches them.
   const confirmSessionBusy = useCallback((workspaceId: string, sessionId: string) => {
     if (!workspaceId || !sessionId) return;
-    const now = Date.now();
+    const now = stampBusyNow();
+    const existing = busySessionsRef.current.get(sessionId);
+    if (existing && existing.workspaceId === workspaceId && now - existing.confirmedAt < BUSY_LEASE_MS / 2) {
+      return;
+    }
     setBusySessions((prev) => {
       const existing = prev.get(sessionId);
       if (existing && existing.workspaceId === workspaceId && now - existing.confirmedAt < BUSY_LEASE_MS / 2) {

@@ -42,6 +42,12 @@ export interface ResumeLive {
    * row answers derived_busy:false for the live session (the stale
    * presence answer the 30s lease recheck can surface mid-turn). */
   publishStaleIdleFlight(): void;
+  /** Park the delta pump: no deltas are written or advanced (the
+   * connections stay open). Used to make the kill's removal transit
+   * deterministic — with the pump parked, no PART_* event and no fold
+   * publish can re-latch what a flight removed. */
+  pauseDeltas(): void;
+  resumeDeltas(): void;
 }
 
 const WS = "ws-viewresume-e2e";
@@ -139,10 +145,11 @@ export async function startLiveStreams(harness: HarnessShape): Promise<ResumeLiv
   // the moment its socket dies (re-arms on the next connection).
   let contractRes: import("node:http").ServerResponse | null = null;
   let contractTimer: ReturnType<typeof setInterval> | null = null;
+  let deltasPaused = false;
   const startPump = () => {
     if (contractTimer) return;
     contractTimer = setInterval(() => {
-      if (!contractRes) return; // no live viewer — the seq waits for one
+      if (deltasPaused || !contractRes) return; // parked, or no live viewer — the seq waits
       contractSeq++;
       const frame = `data: ${JSON.stringify({ event: { seq: String(contractSeq), event: { type: "EVENT_TYPE_PART_DELTA", sessionId: SES, messageId: "msg_a1", partId: "p1", delta: `d${contractSeq} ` } } })}\n\n`;
       try {
@@ -230,6 +237,8 @@ export async function startLiveStreams(harness: HarnessShape): Promise<ResumeLiv
       sendUser({ type: "session.status.snapshot_complete", workspace_id: WS, snapshot_id: "f-stale", snapshot_ok: true });
       void snapId;
     },
+    pauseDeltas: () => { deltasPaused = true; },
+    resumeDeltas: () => { deltasPaused = false; },
     close: async () => {
       if (contractTimer) clearInterval(contractTimer);
       srv.closeAllConnections?.();
