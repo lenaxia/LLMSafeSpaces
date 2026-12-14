@@ -27,12 +27,12 @@ The clash is a cross-PR merge integration break: two sibling lanes each introduc
 ## The dedupe (two renames, both call-site sets compiling)
 
 **Fix A — `379e5a580`** (2026-12-14 05:24:51Z, direct push to main by agentic-actor-coder[bot], unblocking the release-0.44.44 golangci gate; no PR):
-`history_tool_input_matrix_test.go`'s helper renamed `mustJSON` → **`mustJSONMatrix`** (the declaration + its 4 call sites: `collectV1WireTools` ×2, `collectV2WireTools` ×1, and the declaration block). One `mustJSON` remains in the package after this fix (port_lifecycle's), which is legal — the conflict is gone.
+`history_tool_input_matrix_test.go`'s helper renamed `mustJSON` → **`mustJSONMatrix`** — 4 renamed lines total: the declaration + its 3 call sites (`collectV1WireTools` ×2 at :75/:82, `collectV2WireTools` ×1 at :121). One `mustJSON` remains in the package after this fix (port_lifecycle's), which is legal — the conflict is gone.
 
 **Fix B — `395149bf5`** (2026-12-14 06:02:56Z, a commit carried inside PR #2321's branch, landed on main via the `b6d31d22b` squash-merge at 06:08Z — "#2321 feat(board): adoption — the orphan-only retarget verb"):
 `port_lifecycle_integration_test.go`'s legacy helper renamed `mustJSON` → **`mustJSONBytes`** (the declaration + its 1 call site in the SSE-chunk writer). The #2321 worker hit the same collision on their branch while main still carried the pre-Fix-A state and resolved their side. Belt-and-braces: after both fixes the package carries NO `mustJSON` at all.
 
-**Post-fix state (main @ `78f9a8217`):** the only `mustJSON` left in the tree is `pkg/agent/opencode/wire/wire_v2_test.go:440` — a DIFFERENT Go package (`pkg/agent/opencode/wire`), no clash possible. The dedupe achieved the charter's goal by rename (no shared-helper file needed): both call-site sets compile, and a third same-named helper in the package would now be caught by the same typecheck the two fixes cleared.
+**Post-fix state (main @ `78f9a8217`):** the only `mustJSON` left under `pkg/agent/opencode/` is `pkg/agent/opencode/wire/wire_v2_test.go:440` — a DIFFERENT Go package (`pkg/agent/opencode/wire`), no clash possible in that subtree. The rest of the repo carries four more same-named test helpers, each in its own Go package and none in this clash's scope: `api/internal/services/database/imagefactory_test.go:41`, `api/internal/services/policy/service_test.go:38`, `cmd/workspace-agentd/sessionstate_wiring_test.go:129`, `pkg/workflows/dag_test.go:9` (repo-wide `func mustJSON(` = 5 declarations, all in distinct packages). The dedupe achieved the charter's goal by rename (no shared-helper file needed): both call-site sets compile, and a third same-named helper in the package would now be caught by the same typecheck the two fixes cleared.
 
 ## Verification (criterion 1: compiles + vet + the integration-tag lanes)
 
