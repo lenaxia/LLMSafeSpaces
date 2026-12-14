@@ -578,6 +578,7 @@ func newBswE2E(t *testing.T) *bswE2E {
 	b.POST("/epics/:id/activate", podH.BoardEpicActivate)
 	b.POST("/epics/:id/tasks", podH.BoardCreateTask)
 	b.POST("/tasks/move-stage", podH.BoardMoveStage)
+	b.POST("/tasks/:id/move-stage", podH.BoardManagerMoveStage) // the manager-grade move (#1832 WS2): the pending_input exits' only serviceable surface
 	b.POST("/subscriptions", podH.BoardSubscribe)
 	b.GET("/subscriptions", podH.BoardListSubscriptions)
 	b.DELETE("/subscriptions", podH.BoardUnsubscribeByEntity)
@@ -619,6 +620,7 @@ func newBswE2E(t *testing.T) *bswE2E {
 		matcher: matcher, worker: worker, sender: sender, v1leg: v1leg,
 		api: api, child: child,
 	}
+
 	e.createBoard(t)
 	return e
 }
@@ -681,6 +683,24 @@ func (e *bswE2E) moveStage(t *testing.T, toStage, evidenceURL string) board.Task
 			"sessionId":   bswWorker,
 		})
 	require.Equal(t, http.StatusOK, code, "move-stage → %s: %s", toStage, string(body))
+	var task board.Task
+	require.NoError(t, json.Unmarshal(body, &task))
+	return task
+}
+
+// managerMoveStage drives the MANAGER-grade move route (§ tasks/:id/move-stage,
+// BoardManagerMoveStage — #1832 WS2). 000050: a pending_input EXIT is a
+// human or manager decision — the worker surface is denied by the very
+// guard this flow exercises — and the flag-clear's re-claim branch
+// mints the fresh worker token the forward moves need.
+func (e *bswE2E) managerMoveStage(t *testing.T, toStage string) board.Task {
+	t.Helper()
+	code, body := bswAPIPost(t, e.api.URL,
+		"/internal/v1/automation/board/tasks/"+e.task.ID+"/move-stage",
+		map[string]any{
+			"toStage": toStage,
+		})
+	require.Equal(t, http.StatusOK, code, "manager move-stage → %s: %s", toStage, string(body))
 	var task board.Task
 	require.NoError(t, json.Unmarshal(body, &task))
 	return task
@@ -813,6 +833,9 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		// owns in_review and the worker handoff arrives as a message).
 		move := e.moveStage(t, "in_review", "")
 		assert.Equal(t, "in_review", move.Stage)
+		{
+		}
+
 		moveEvt := e.lastMoveEvent(t)
 		require.Never(t, func() bool { return len(e.records(t)) > 0 },
 			2*time.Second, 100*time.Millisecond,
@@ -994,23 +1017,31 @@ func TestBoardSubWakeE2E(t *testing.T) {
 	// progress, no wake), and the →done transition wakes every
 	// remaining edge, deletes them, and a replayed move mints nothing.
 	t.Run("done wakes and removes the edge", func(t *testing.T) {
-		// THE ANSWER: the flag-clear (pending_input → in_progress, the
-		// human exit re-claiming the row) wakes NOBODY — the answer is
-		// progress, exactly as the question was the exception.
+		// THE ANSWER: the flag-clear (pending_input exit) wakes NOBODY —
+		// the answer is progress, exactly as the question was the
+		// exception. The exit rides the MANAGER surface (000050: a
+		// pending_input exit is a human/manager decision — the worker
+		// surface is denied by the very guard this flow exercises). The
+		// exit's branches key on the ROW's identity: present → the
+		// re-claim mint; none → the honest backlog degrade (the dead
+		// worker is never re-nudged). THIS harness spawns no worker (the
+		// claim mint stamps the assignee at spawn; no spawner is wired),
+		// so the identity-less exit takes the BACKLOG branch and the
+		// worker re-claims fresh — the platform's own 000050 contract.
 		recordsBefore := len(e.records(t))
-		answer := e.moveStage(t, "in_progress", "")
-		assert.Equal(t, "in_progress", answer.Stage)
+		answer := e.managerMoveStage(t, "in_progress")
+		assert.Equal(t, board.StageBacklog, answer.Stage,
+			"the identity-less manager exit takes the backlog branch (the re-claim mint is the assignee-stamped shape)")
 		require.Never(t, func() bool { return len(e.records(t)) > recordsBefore },
 			2*time.Second, 100*time.Millisecond,
 			"the flag-clear (the answer) must mint NO wake — progress never wakes")
 
-		// The re-claim minted a FRESH claim token (the flag-clear's
-		// re-claim branch); the forward move needs it.
-		var token string
-		require.NoError(t, e.pool.QueryRow(context.Background(),
-			`SELECT claim_token FROM tasks WHERE id=$1`, e.task.ID).Scan(&token))
-		require.NotEmpty(t, token, "the flag-clear re-claimed the row")
-		e.claim.ClaimToken = token
+		// The worker re-claims the unparked row: a FRESH claim token and
+		// a live in_progress row for the forward moves.
+		fresh, err := e.svc.ClaimNext(context.Background(), bswWorker, bswWorkspace)
+		require.NoError(t, err, "the unparked row re-claims")
+		require.Equal(t, e.task.ID, fresh.TaskID)
+		e.claim = fresh
 
 		// Progress again: the in_review entry wakes nobody.
 		_ = e.moveStage(t, "in_review", "")

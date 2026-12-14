@@ -276,10 +276,17 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if tag.RowsAffected() == 0 {
 			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
 		}
-		if _, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
-			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"}); err != nil {
+		// The committed question rides post-commit publication (§4.6): a
+		// discarded recordEventTx result commits a row the event plane
+		// never sees — the matcher never hears the flag, the subscribed
+		// question wake never mints (the e2e pin's first CI exposure). A
+		// replayed id (no row, no view) publishes nothing.
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
+		if err != nil {
 			return res, nudge{}, err
 		}
+		postNudge.events = append(postNudge.events, flagEvt)
 		resulting = from // the stage is unchanged; the flag rides it
 
 	case from == StageInReview && toStage == StageInProgress && !cur.PendingInput:
@@ -342,10 +349,15 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if tag.RowsAffected() == 0 {
 			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
 		}
-		if _, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
-			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"}); err != nil {
+		// The question rides post-commit publication, same as the
+		// in_progress arm above (§4.6; the discarded result was the
+		// wake's silent hole).
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
+		if err != nil {
 			return res, nudge{}, err
 		}
+		postNudge.events = append(postNudge.events, flagEvt)
 		resulting = from
 
 	case cur.PendingInput && (toStage == StageBacklog || toStage == StageInProgress):

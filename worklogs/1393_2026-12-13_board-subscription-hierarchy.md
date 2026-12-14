@@ -163,3 +163,43 @@ The reviewer's CHANGES_REQUESTED on head `5614aee9c` (2026-12-14T09:50Z, run 492
 **CI forensics on head `5614aee9c` (run 49253649203/49201/49186), all four failures accounted:** (1) `Test (-short, with coverage)` and (2) `Test (full suite, race detector)` — the SAME `fakeMatcherDB` data race (unlocked `EdgesForEntity` map/counter writes vs the drainer goroutine; `--- FAIL TestBoardSubscriptionMatcher_ProgressNeverWakes` and `TerminalWakesAndRemoves`) — fixed by the locking helpers + the counter-lock completion above; full `./api/internal/app/` suite now green under `-race` locally (52s). (3) `pkg/secrets integration` — `TestSubscriptions_ConsultResolvesProjectEdgesForEpicEvents` deterministically red: `seedEpic(p, "unwatched epic")` passed a NAME where the harness takes a STATUS — `epics_status_check` violation (SQLSTATE 23514); fixed to `seedEpic(p, "active")` with the record comment. (4) `govulncheck` — GO-2026-7052 (net/http/httputil, go1.26.11 stdlib drift, fixed in 1.26.12), pre-existing and NOT diff-related (worklog round 0 recorded the same class); main's Security scan at 13:10 (run 49293825878) is GREEN on the same runner — the drift resolved runner-side; no action on this branch.
 
 **Verification on the completed tree:** `go build` clean; `go vet` clean (app, pkg/board, agentd); full `./api/internal/app/` under `-race` green (52.5s); `./pkg/board/`, handlers subscription suites, agentd MCP suites green; `make fmt-check` green; gofmt clean.
+
+---
+
+## Round-1 remediation, the CI lanes, and the e2e pin's first green (2026-12-14, this session)
+
+The salvage re-arm found the review leg dead mid-remediation: PR #2332 open on `5614aee9c` with the round-1 review CHANGES_REQUESTED (three findings) and FOUR red CI lanes, plus the worktree holding the uncommitted remediation pass. This session completed and pushed it (`666f6cb54`), then took the e2e pin to its first-ever green (`a9833f1ec`).
+
+### The reviewer's three findings — all fixed
+
+1. **The completed flip's project-arm gate** (`board_subscription_matcher.go`): the gate is now ANY consult edge; `flipEpicID` resolves the epic off the row itself via the new `SubscriptionStore.EpicIDOfTask` (empty on gone-row / epic-less task; a resolution failure is loud and drops only that event's flips). Pinned: `TestBoardSubscriptionMatcher_CompletedFlipReachesProjectWithoutEpicEdges`.
+2. **The failed edge-drop docs split** (`mcp_server.go`, CHANGELOG): the ONE semantics now stated — a FAILED story is terminal (its own edge drops after its failure wake, the containing entities' edges survive); a question/cooldown entry drops nothing. `sdks/openapi.yaml` never carried the contradictory sentence (verified; no change needed).
+3. **The engine exhaustions' lost from-stage** (`pkg/board/engine.go`): both engine escalate emitters stamp `stage: StageBacklog` — the reconciler's convention — so every exhaustion terminus renders its honest from. Pinned by the engine-payload-shape WakeClasses case.
+
+### The four red CI lanes — forensics
+
+- **Test (-short) + Test (full, race)**: the fake matcher DB's maps/counters raced the drainer goroutine. Fixed by mutex-routing everything (`set*` helpers, lock-wrapped counter reads); this also fixed SIX self-deadlock sites where the dead session's first pass wrapped the locking setters in the outer `mu.Lock()`, and one unlocked `consults` read.
+- **Secrets Integration**: `seedEpic(p, "unwatched epic")` — the helper's argument is a STATUS; the literal violated `epics_status_check` (`SQLSTATE 23514`, CI run 49253649201). Now seeds a legal status.
+- **govulncheck**: pre-existing stdlib drift (GO-2026-7052 et al., go1.26.11 net/http — fixed in 1.26.12); main's latest scan runs green on the updated runner. Not diff-related.
+
+**The dropped-events outage**: the 13:26Z push fired ZERO pull_request workflows while other branches ran — twice. Recovered via the documented levers (`ci: retrigger` empty push; then workflow_dispatch on ci.yml/secrets-integration.yml/security-scan.yml per the #1844 outage lever the workflows themselves document) plus the admitted `/review` comment for the review round.
+
+### The e2e pin's first CI exposure found a REAL hole — the flag event's silent publication
+
+`TestBoardSubWakeE2E` had never run to completion anywhere (every prior CI lane died before reaching the app package). Its first green run exposed a genuine defect the unit pins could not see: **the flag-set arms discarded the `recordEventTx` result**, so the `pending_input_flag` row COMMITTED but was never published — the event plane (matcher + bus) never heard it, the classify never ran, and the subscribed question wake never minted. A parked question woke nobody — precisely the charter's blind-spot class, now caught by the acceptance pin instead of by an owner seven hours later.
+
+Fix (`pkg/board/stage.go`, `wait.go`, `events.go`):
+- Both `move_stage`-alias flag arms capture the committed event and ride `postNudge.events` (fired post-commit, §4.6 persist-then-publish).
+- The direct `board_wait waitOn='user'` arm — the dominant real-world question path — now threads a collector into `declareWaitTx` and publishes through the `eventWriter`'s new `extra` carrier (same post-commit plane; zero events inert — a replayed deterministic id has no row, no view, publishes nothing).
+- Pinned BOTH paths by a new integration suite: `TestFlagEventPublishesPostCommit` (`pkg/board/flag_publish_integration_test.go`).
+
+### The e2e's own flow bugs (never executable before this run)
+
+- The answer leg moved the parked row via the WORKER surface — denied by the `manager_surface_only` guard the flow itself exercises. The exit now rides the MANAGER-grade route (`BoardManagerMoveStage`, #1832 WS2), registered in the harness.
+- The re-claim premise assumed the re-claim mint; the claim mints with NO assignee (stamped at spawn; the harness wires no spawner), so the identity-less exit correctly takes the BACKLOG branch (the dead worker is never re-nudged). The test now pins the honest branch and re-claims via `ClaimNext` — the platform's own 000050 contract, end to end.
+
+### Verification
+
+- `TestBoardSubWakeE2E` — **green, all five subtests** (the question wake minted end-to-end for the first time; the redelivery no-op; the done terminal minting for both subscribers, the sweep deleting the edges).
+- `TestFlagEventPublishesPostCommit` — green (both emitters publish; `flag=true, origin=worker`).
+- Full `./api/internal/app/` green under `-race`; `pkg/board` integration suite (143s) and unit green; handlers + workspace-agentd suites green; `go build`/`go vet`/`gofmt`/`make fmt-check` clean.
