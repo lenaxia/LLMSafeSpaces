@@ -1,0 +1,40 @@
+{
+  "_comment": "Golden contract history for the opencode 2.4.5 pin (issue #730 part-shape drift family, tsk-cozy-wolfhound-rushes). This is the JSON the API's GET /workspaces/:id/sessions/:id/message serves after Adapter.GetHistory translates the 2.4.5 V2 store (fixture source: pkg/agent/opencode/testdata/history_2_4_5_store_tool.json, live capture 2026-12-13 — opencode 2.4.5 serve + mock provider, a real write tool round). The 2.4.5 write input keys the file path as \"path\" (1.x used \"filePath\") and carries the file content; time rides the part level on the raw wire and lands on state.startedAt/completedAt in the contract. Byte-faithful load-bearing field names; identifiers and content redacted to fixture scale.",
+  "messages": [
+    {
+      "id": "msg_26e48018d0014AwY54GkvG1LkN",
+      "type": "assistant",
+      "createdAt": "2026-12-13T07:22:22.482Z",
+      "model": { "id": "muse-ember-1.1-free", "provider": "opencode" },
+      "parts": [
+        { "type": "text", "text": "Writing the plan file now." },
+        {
+          "type": "tool",
+          "id": "call_01a26e48206876cc8588aeef9ecdcaa5",
+          "tool": {
+            "callId": "call_01a26e48206876cc8588aeef9ecdcaa5",
+            "name": "write",
+            "input": {
+              "path": "/exchange/plan-2307.json",
+              "content": "{\n  \"plan\": \"cozy-wolfhound\",\n  \"step\": 1\n}\n"
+            },
+            "output": "Wrote file successfully: /exchange/plan-2307.json",
+            "state": {
+              "status": "completed",
+              "startedAt": "2026-12-13T07:22:32.426Z",
+              "completedAt": "2026-12-13T07:22:32.433Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "msg_26e47b9c70016jKK64Mx5W4UH9",
+      "type": "user",
+      "createdAt": "2026-12-13T07:22:06.004Z",
+      "parts": [
+        { "type": "text", "text": "write the plan file" }
+      ]
+    }
+  ]
+}

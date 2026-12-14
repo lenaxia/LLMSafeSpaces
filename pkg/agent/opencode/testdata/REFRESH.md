@@ -58,6 +58,7 @@ the root cause of issue #739 (context usage silently NULL for weeks):
 | `event_store_1_18_35.jsonl` | same store surface, opencode 1.18.35 | **version-suffixed** | rows read from the same serve's `opencode.db` `event` table, ordered by insertion |
 | `sse_events_2_4_5_live.jsonl` | the 2.x `/api/event` SSE surface (data-only frames, `durable` envelope — no `event:` field), opencode 2.4.5 (the current pin — the 2026-12-09 #2255 re-advance; captured at the original 0.44.34 pinning) | **2.x family** (`session.{created,updated,status,idle,step.*,text.*,tool.*,usage.updated}`, `server.connected`, `shell.created`) | local `opencode serve` (2.4.5) + mock provider; the port spike's capture (docs/migration/opencode-2.4.5-port-spike.md); same redaction (IDs → synthetic per-prefix sequences evt_/ses_/msg_/sh_…, >120-char strings → 60 chars + `…[trimmed]`) |
 | `sse_events_2_4_5_asks_live.jsonl` | same 2.x surface, the ask lifecycle (question/form asks + permission replies + tool failures) | **2.x family** (adds `form.{created,replied,cancelled}`, `permission.{asked,replied}`, `session.tool.failed`) | same serve + spike, four sessions driving question/permission/bash-tool turns; same redaction |
+| `history_2_4_5_store_tool.json` | the 2.x **message store** history surface (GET /api/session/{id}/message → {data, cursor}) — what the adapter's V2 history arm parses (the session view's data source) | **store part family**: assistant `content[]` with `tool` parts carrying `name`/`id` at the part level, `state.{status,input,content,metadata}`, and `time` as a SIBLING of `state` — the 2.4.5 write/edit input keys the file path as `path` (1.x used `filePath`) | local `opencode serve` (2.4.5 upstream tarball, sha-verified against the Dockerfile pin channel) + mock-driven turn producing a real `write` round (2026-12-13, tsk-cozy-wolfhound-rushes / issue #730 class); content/identifiers redacted to fixture scale, load-bearing field names byte-faithful |
 | `events-text-turn.txt` | `/event` SSE stream, the `session.next.*` V2 family (what the authority consumes under steer admission) | text turn: `session.next.{prompt.admitted,prompted,step.started,reasoning.started/ended,text.started/delta/ended,step.ended}` | verbatim `curl -N /event` capture on a production pod during a live steer-admitted turn (#1291); SSE `data:` lines kept verbatim; IDs mapped to synthetic sequences (consistent within a fixture), >120-char strings trimmed, non-frame lines dropped |
 | `events-tool-turn.txt` | same surface, same family | tool turn: adds `session.next.tool.{called,input.started/delta/ended,success}` | same capture method, a second turn that calls the bash tool; same redaction |
 
@@ -74,6 +75,17 @@ terminal-usage tokens. The 1.19.5 capture introduces NO new event
 types — taxonomy and repolint literal table unchanged.
 
 The same logical event type carries different names on the two surfaces — that is why `wire.IsPartUpdated` is suffix-tolerant, not as hedging. `session.status` events exist ONLY on the live SSE stream (never persisted) — agentd's busy/idle tracker depends on that.
+
+**Golden-summary tool-input pinning (2026-12-13, issue #730 class):** the ABI
+`*_abi.want.jsonl` goldens pin `inputLen`/`outputLen` on every TOOL part
+summary — a wire drift that empties a tool part's input (the 2.4.5
+session-view degradation class: tool name + output rendered, the file
+content being written never did) must redden the golden diff, not
+survive as a name+status-only summary. The history-side twin is
+`TestGoldenFixtureMatrix_ToolInputAlwaysRides`
+(`history_tool_input_matrix_test.go`): every pinned history fixture's
+tool parts must translate with identity AND input intact — extend its
+`matrix` when a new store fixture lands.
 
 ## Refresh when
 

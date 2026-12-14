@@ -1,0 +1,82 @@
+{
+ "data": [
+  {
+   "id": "msg_26e48018d0014AwY54GkvG1LkN",
+   "time": {
+    "created": 1797146542482,
+    "firstToken": 1797146548877,
+    "streamed": 1797146552437,
+    "completed": 1797146552439
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "muse-ember-1.1-free",
+    "providerID": "opencode"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "Writing the plan file now.",
+     "native": {
+      "itemId": "rs_01a26e481fb27334b6c2cb56055c418c",
+      "phase": "commentary"
+     }
+    },
+    {
+     "type": "tool",
+     "id": "call_01a26e48206876cc8588aeef9ecdcaa5",
+     "name": "write",
+     "executed": false,
+     "native": {
+      "itemId": "fc_01a26e48206876cc8588aeef9ecdcaa5"
+     },
+     "state": {
+      "status": "completed",
+      "input": {
+       "path": "/workspace/plan-2307.json",
+       "content": "{\"plan\": \"cozy-wolfhound\", \"step\": 1}\n"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Created file successfully: plan.md"
+       }
+      ],
+      "metadata": {
+       "truncated": false
+      }
+     },
+     "time": {
+      "created": 1797146550538,
+      "ran": 1797146552426,
+      "completed": 1797146552433
+     }
+    }
+   ],
+   "finish": "tool-calls",
+   "cost": 0,
+   "tokens": {
+    "input": 680,
+    "output": 388,
+    "reasoning": 271,
+    "cache": {
+     "read": 6132,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_26e47b9c70016jKK64Mx5W4UH9",
+   "time": {
+    "created": 1797146526004
+   },
+   "text": "write the plan file",
+   "type": "user"
+  }
+ ],
+ "cursor": {
+  "previous": "eyJpZCI6Im1zZ18yNmU0ODI4ODgwMDFHSGdUaFh5Z1FWMHp3aiIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+  "next": "eyJpZCI6Im1zZ18yNmU0N2I5YzcwMDE2aktLNjRNeDVXNFVIOSIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+ }
+}

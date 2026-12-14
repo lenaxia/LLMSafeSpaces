@@ -332,9 +332,27 @@ type V2ContentPart struct {
 	Text string `json:"text,omitempty"`
 
 	// tool
-	Name  string          `json:"name,omitempty"`
-	State *V2ToolState    `json:"state,omitempty"`
-	Raw   json.RawMessage `json:"-"`
+	Name  string       `json:"name,omitempty"`
+	State *V2ToolState `json:"state,omitempty"`
+	// Time is the PART-level time anchor. Both pinned V2-store wires
+	// (1.18.15 and 2.4.5 — testdata/v2_messages_1_18_15.json and
+	// testdata/history_2_4_5_store_tool.json) carry the tool part's
+	// times as a SIBLING of state ({created, ran, completed}), never
+	// inside state; the 2.4.5 store schema (openapi-2.4.5.json,
+	// Session.Message.Assistant.Tool) pins that placement.
+	Time *V2PartTime `json:"time,omitempty"`
+
+	Raw json.RawMessage `json:"-"`
+}
+
+// V2PartTime is the part-level time anchor on a V2 content part:
+// created (part creation), ran (execution start), completed
+// (execution end) — epoch millis, the same anchors the V1 flat
+// shape carried as state.time.{start,end}.
+type V2PartTime struct {
+	Created   int64 `json:"created"`
+	Ran       int64 `json:"ran,omitempty"`
+	Completed int64 `json:"completed,omitempty"`
 }
 
 // V2ToolState is the tool execution state on a V2 content part.
@@ -346,11 +364,11 @@ type V2ToolState struct {
 		Text string `json:"text"`
 	} `json:"content,omitempty"`
 	Structured json.RawMessage `json:"structured,omitempty"`
-	Time       *struct {
-		Created   int64 `json:"created"`
-		Ran       int64 `json:"ran,omitempty"`
-		Completed int64 `json:"completed,omitempty"`
-	} `json:"time,omitempty"`
+	// Time is the state-level time anchor. NO pinned V2 wire emits it
+	// (both pins place time at the part level); it stays readable so
+	// a future wire that nests it still maps — with the part-level
+	// Time as the fallback anchor, not the primary.
+	Time *V2PartTime `json:"time,omitempty"`
 }
 
 // UnmarshalJSON captures the raw part for Custom fallback.

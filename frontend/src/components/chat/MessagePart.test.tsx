@@ -805,3 +805,100 @@ describe("MessagePart user attachments (Epic 68 D11)", () => {
     expect(screen.getByText(/llmsafespaces:attachment/)).toBeInTheDocument();
   });
 });
+
+// --- opencode 2.4.5 pin: file-tool rendering (issue #730 family,
+// tsk-cozy-wolfhound-rushes) ---
+//
+// The 2.4.5 binary renamed the file tools' path key: write carries
+// {"path", "content"} where 1.x carried {"filePath", "content"}. The
+// pre-fix renderer keyed file-content rendering on "filePath", so a
+// 2.4.5 write fell into the generic ToolInput path-only branch and
+// rendered ONLY the path — the file content being written never
+// showed (owner report 2026-12-13, two independent sessions).
+describe("file-tool rendering — 2.4.5 path-keyed input", () => {
+  const fileContent = '{\n  "plan": "cozy-wolfhound",\n  "step": 1\n}\n';
+
+  // The tool pane mounts its content lazily on first open; open every
+  // pane under test before asserting on the mounted content.
+  async function openToolPane(text: string) {
+    await userEvent.click(screen.getByText(new RegExp(`✓ ${text}( |$)`)));
+  }
+
+  it("renders the WRITE tool's file content for 2.4.5 input {path, content}", async () => {
+    render(
+      <MessagePart
+        part={{
+          type: "tool_use",
+          text: "write",
+          input: { path: "/exchange/plan-2307.json", content: fileContent },
+          toolOutput: "Wrote file successfully: /exchange/plan-2307.json",
+          toolState: "completed",
+        }}
+        isUser={false}
+      />,
+    );
+    // The path shows in the tool header line.
+    expect(screen.getByText(/\/exchange\/plan-2307\.json/)).toBeInTheDocument();
+    await openToolPane("write");
+    // THE PIN: the file content renders — the pre-fix rendering showed
+    // only the path (name + output; the input never rendered). The
+    // write-content <pre> is matched directly: the multi-line payload
+    // defeats the default text normalizer's whitespace collapsing.
+    expect(
+      screen.getByText((_, el) => el?.tagName === "PRE" && el?.textContent === fileContent),
+    ).toBeInTheDocument();
+  });
+
+  it("renders the WRITE tool's file content for legacy 1.x input {filePath, content} (regression guard)", async () => {
+    render(
+      <MessagePart
+        part={{
+          type: "tool_use",
+          text: "write",
+          input: { filePath: "/w/plan.json", content: "legacy content" },
+          toolOutput: "Wrote file successfully",
+          toolState: "completed",
+        }}
+        isUser={false}
+      />,
+    );
+    await openToolPane("write");
+    expect(screen.getByText("legacy content")).toBeInTheDocument();
+  });
+
+  it("renders the WRITE content with the snake_case variant {file_path, content}", async () => {
+    render(
+      <MessagePart
+        part={{
+          type: "tool_use",
+          text: "write",
+          input: { file_path: "/w/plan.json", content: "snake content" },
+          toolState: "completed",
+        }}
+        isUser={false}
+      />,
+    );
+    await openToolPane("write");
+    expect(screen.getByText("snake content")).toBeInTheDocument();
+  });
+
+  it("renders the 2.4.5 EDIT tool as a diff (oldString/newString kept, path renamed)", async () => {
+    render(
+      <MessagePart
+        part={{
+          type: "tool_use",
+          text: "edit",
+          input: { path: "/tmp/ws/plan.md", oldString: "cozy-wolfhound", newString: "bold-marmot" },
+          toolState: "completed",
+        }}
+        isUser={false}
+      />,
+    );
+    // 2.4.5 keeps the diff-render keys (oldString/newString) — only the
+    // path key renamed. jsdom: the diff viewer mounts its branch but
+    // does not paint line text, so the branch surface is the pin; the
+    // copy-line matrix test carries the old/new STRINGS.
+    await openToolPane("edit");
+    await waitFor(() => expect(document.querySelector('[class*="react-diff-"]')).not.toBeNull());
+  });
+});

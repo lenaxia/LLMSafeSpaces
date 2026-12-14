@@ -971,15 +971,24 @@ func translateV2Tool(cp V2ContentPart) *session.ToolPart {
 			tp.Output = stripEmbeddedImageData(cp.State.Structured)
 		}
 		tp.State.Status = translateToolStatus(cp.State.Status)
-		if cp.State.Time != nil {
-			if cp.State.Time.Ran > 0 {
-				t := time.UnixMilli(cp.State.Time.Ran).UTC()
-				tp.State.StartedAt = &t
-			}
-			if cp.State.Time.Completed > 0 {
-				t := time.UnixMilli(cp.State.Time.Completed).UTC()
-				tp.State.CompletedAt = &t
-			}
+	}
+	// Time anchor: the pinned V2 wires (1.18.15, 2.4.5) place the tool
+	// part's times at the PART level; a state-level time (never yet
+	// observed) wins when present. Pre-#730-class fix only the
+	// state-level shape was read, so every real V2-store tool part
+	// served times-less — the live elapsed badge lost its anchor.
+	timeAnchor := cp.Time
+	if cp.State != nil && cp.State.Time != nil {
+		timeAnchor = cp.State.Time
+	}
+	if timeAnchor != nil {
+		if timeAnchor.Ran > 0 {
+			t := time.UnixMilli(timeAnchor.Ran).UTC()
+			tp.State.StartedAt = &t
+		}
+		if timeAnchor.Completed > 0 {
+			t := time.UnixMilli(timeAnchor.Completed).UTC()
+			tp.State.CompletedAt = &t
 		}
 	}
 	if tp.Name == "" && tp.CallID == "" {

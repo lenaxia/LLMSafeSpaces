@@ -11,6 +11,44 @@ interface Props {
   modelName?: string;
 }
 
+// The copy-text cap for one tool-input section: the input rides the
+// copy line, but a file-only payload discipline can make it huge — cap
+// it with an explicit truncation marker (never drop it silently).
+const TOOL_INPUT_COPY_CAP = 1500;
+
+/**
+ * toolInputText renders the Input section body for a tool part's copy
+ * text (issue #730 class guard, owner directive 2026-12-13): a tool
+ * part carrying input must never copy as the silent
+ * "[Tool: X] Output: …" line. File-write content copies as the content
+ * itself (the deliverable: a write shows the file content); every
+ * other shape copies as compact JSON; a present input whose summary
+ * comes out empty yields the explicit [unrendered] marker — loud,
+ * never silent.
+ */
+export function toolInputText(input: unknown): string {
+  if (input === undefined || input === null) return "";
+  let body: string;
+  if (typeof input === "object") {
+    const obj = input as Record<string, unknown>;
+    const content = obj["content"];
+    const isFileWrite = typeof content === "string" &&
+      ("filePath" in obj || "path" in obj || "file_path" in obj);
+    if (isFileWrite) {
+      body = content;
+    } else {
+      body = JSON.stringify(input);
+    }
+  } else {
+    body = String(input);
+  }
+  if (body === "") return "[unrendered]";
+  if (body.length > TOOL_INPUT_COPY_CAP) {
+    return body.slice(0, TOOL_INPUT_COPY_CAP) + `…[truncated ${body.length - TOOL_INPUT_COPY_CAP} chars]`;
+  }
+  return body;
+}
+
 export function extractMessageText(parts: MessagePart[]): string {
   return parts
     .map((part) => {
@@ -18,8 +56,13 @@ export function extractMessageText(parts: MessagePart[]): string {
       if ((part.type === "thinking" || part.type === "reasoning") && part.text) return `[Thinking]\n${part.text}`;
       if ((part.type === "tool_use" || part.type === "tool_call") && part.text) {
         const error = part.toolError ? `\nError: ${part.toolError}` : "";
+        // The input rides the copy line (issue #730 class guard): a
+        // write's file content, a command, the JSON args — anything
+        // the part carries. Inputless parts keep the bare line.
+        const inputBody = toolInputText(part.input);
+        const input = inputBody ? `\nInput: ${inputBody}` : "";
         const output = part.toolOutput ? `\nOutput: ${part.toolOutput}` : "";
-        return `[Tool: ${part.text}]${error}${output}`;
+        return `[Tool: ${part.text}]${error}${input}${output}`;
       }
       if (part.type === "error" && part.text) return part.text;
       return "";

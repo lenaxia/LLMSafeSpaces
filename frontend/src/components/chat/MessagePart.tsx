@@ -658,7 +658,13 @@ export function MessagePart({ part, isUser, isStreaming }: Props) {
     const isFileEdit = input && typeof input === "object" && (
       ("oldString" in input && "newString" in input) || ("oldStr" in input && "newStr" in input)
     );
-    const isFileWrite = !isFileEdit && input && typeof input === "object" && "content" in input && "filePath" in input;
+    // The file-write input: `content` + a path key. opencode 2.4.5
+    // renamed the path key filePath → path (issue #730 family,
+    // 2026-12-13): keying on `filePath` alone made every 2.4.5 write
+    // fall into ToolInput's path-only branch — only the path rendered,
+    // the file content never did. All three observed spellings count.
+    const isFileWrite = !isFileEdit && input && typeof input === "object" &&
+      "content" in input && ("filePath" in input || "path" in input || "file_path" in input);
     const filePath = input && typeof input === "object" ? (input.filePath as string) || (input.path as string) || (input.file_path as string) || "" : "";
 
     if (!hasDetails) {
