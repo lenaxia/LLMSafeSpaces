@@ -175,16 +175,31 @@ func (s *BoardSuite) TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents() {
 	s.Equal("project", kinds2["ses-project"])
 
 	// The epicHint path (delete_task: the row is gone post-commit) —
-	// the snapshot's epic resolves without the tasks read.
-
-	_, err = st.DeleteEntityEdges(ctx, t1.ID)
+	// the snapshot's epic resolves without the tasks read, and the
+	// consult PRECEDES the edge drop (§8: mint the wake, THEN delete —
+	// the row's own edges are still in place at consult time). The
+	// project arm cannot resolve: its subquery reads the gone task row
+	// (deletion wakes nobody on the project tier). The arm originally
+	// dropped the edges first and never deleted the row, so the project
+	// edge always fired — a born-red #2311 pin fixed as a Rule 5
+	// drive-by from the #2307 surfaces lane (both lanes' pkg/board
+	// integration jobs red on the same assertion).
+	_, err = s.pool.Exec(ctx, `DELETE FROM tasks WHERE id=$1`, t1.ID)
 	s.Require().NoError(err)
 	edges, err = st.EdgesForEntity(ctx, t1.ID, e.ID)
 	s.Require().NoError(err)
-	s.Len(edges, 2, "the task's edges are gone; the epic's resolve via the hint (the project arm needs the gone task row — deletion wakes nobody)")
+	s.Len(edges, 2, "the row's own edge + the epic's resolve via the hint; the project arm needs the gone task row")
+	kinds3 := map[string]string{}
 	for _, edge := range edges {
-		s.NotEqual("project", edge.EntityKind, "the deleted task's project arm does not fire (the row is gone)")
+		kinds3[edge.Subscriber] = edge.EntityKind
 	}
+	s.Equal("task", kinds3["ses-story"])
+	s.Equal("epic", kinds3["ses-epic"])
+	s.NotContains(kinds3, "ses-project", "the deleted task's project arm does not fire (the row is gone)")
+
+	// The matcher's post-consult drop (the edges die with the row).
+	_, err = st.DeleteEntityEdges(ctx, t1.ID)
+	s.Require().NoError(err)
 
 	// No subscriber of ANY kind: zero edges, one indexed miss.
 	_, err = st.DeleteEntityEdges(ctx, e.ID)

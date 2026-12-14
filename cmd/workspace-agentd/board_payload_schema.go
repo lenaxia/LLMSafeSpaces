@@ -19,8 +19,8 @@ package main
 // collapsed to "invalid payload".
 //
 // Coupling: the schemas' property sets mirror the platform request DTOs
-// (typed mirrors: pkg/mcp's BoardTaskBody/BoardEpicBody/BoardPlanBody/
-// BoardPlanTaskBody — themselves pinned to the REST request shapes by
+// (typed mirrors: pkg/mcp's BoardStoryBody/BoardEpicBody/BoardPlanBody/
+// BoardPlanStoryBody — themselves pinned to the REST request shapes by
 // the board parity suites; the api-internal handler DTOs are anonymous
 // structs binding the same keys). TestBoardPayloadSchema_DTOParity
 // reflects over those structs' json tags and fails CI on drift. Above
@@ -133,6 +133,7 @@ const boardPayloadSchemaCreateTask = `{
 	"properties": {
 		"title":              {"type": "string", "minLength": 1, "maxLength": boardTitleCap},
 		"description":        {"type": "string", "minLength": 1},
+		"model":              {"type": "string", "minLength": 1, "maxLength": boardModelRefCap},
 		"tags":               {"type": "array", "maxItems": boardTagItems, "items": {"type": "string", "minLength": 1, "maxLength": boardTagCap}},
 		"acceptanceCriteria": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/criterion"}},
 		"dependsOn":          {"type": "array", "items": {"type": "string", "minLength": 1}},
@@ -141,12 +142,19 @@ const boardPayloadSchemaCreateTask = `{
 	"required": ["title", "description", "acceptanceCriteria"]
 }`
 
+// The PATCH ops admit an EMPTY model string — "" is the documented
+// CLEAR spelling (design 0077 §2.4's tri-state: the row falls back up
+// the chain), so minLength is deliberately absent here while the
+// create ops keep it (a create carrying "" is meaningless, not a
+// clear). A whitespace-only value still passes this schema and fails
+// the platform's belt — the file check stays zero-wire.
 const boardPayloadSchemaUpdateTaskPatch = `{
 	"type": "object",
 	"additionalProperties": false,
 	"properties": {
 		"title":              {"type": "string", "minLength": 1, "maxLength": boardTitleCap},
 		"description":        {"type": "string", "minLength": 1},
+		"model":              {"type": "string", "maxLength": boardModelRefCap},
 		"tags":               {"type": "array", "maxItems": boardTagItems, "items": {"type": "string", "minLength": 1, "maxLength": boardTagCap}},
 		"acceptanceCriteria": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/criterion"}},
 		"requestId":          {"type": "string", "minLength": 1}
@@ -159,6 +167,7 @@ const boardPayloadSchemaCreateEpic = `{
 	"properties": {
 		"title":     {"type": "string", "minLength": 1, "maxLength": boardTitleCap},
 		"outcome":   {"type": "string"},
+		"model":     {"type": "string", "minLength": 1, "maxLength": boardModelRefCap},
 		"tags":      {"type": "array", "maxItems": boardTagItems, "items": {"type": "string", "minLength": 1, "maxLength": boardTagCap}},
 		"requestId": {"type": "string", "minLength": 1}
 	},
@@ -171,6 +180,7 @@ const boardPayloadSchemaUpdateEpicPatch = `{
 	"properties": {
 		"title":     {"type": "string", "minLength": 1, "maxLength": boardTitleCap},
 		"outcome":   {"type": "string"},
+		"model":     {"type": "string", "maxLength": boardModelRefCap},
 		"tags":      {"type": "array", "maxItems": boardTagItems, "items": {"type": "string", "minLength": 1, "maxLength": boardTagCap}},
 		"requestId": {"type": "string", "minLength": 1}
 	}
@@ -741,12 +751,21 @@ func boardSemanticFindings(op string, payload map[string]any) []boardPayloadFind
 		// file carries no tier): warnings, never errors — the platform
 		// refuses the user-level-key shape at the project tier, and a
 		// suppression here is a legitimate opt-out the caller must
-		// merely make deliberately.
+		// merely make deliberately. The model key is the mirror image
+		// (design 0077 §2.2): a PROJECT-level key that refuses at
+		// tier=user (the user tier has no level in the resolution chain).
 		if _, ok := payload["defaultWorkerSlots"]; ok {
 			out = append(out, boardPayloadFinding{
 				Path: "defaultWorkerSlots", Rule: "tier-scope", Severity: "warning",
 				Problem: "defaultWorkerSlots is a USER-level key — it refuses at tier=project (a project's slots are fixed at create; set them via board_update_project)",
 				Fix:     "send tier=user for the board-wide default, or drop the key from a project-tier set",
+			})
+		}
+		if _, ok := payload["model"]; ok {
+			out = append(out, boardPayloadFinding{
+				Path: "model", Rule: "tier-scope", Severity: "warning",
+				Problem: "model is a PROJECT-level key — it refuses at tier=user (the user tier has no level in the resolution chain story.model → epic.model → project.model → creator-snapshot)",
+				Fix:     "send tier=project (projectId required) for the project default, or drop the key from a user-tier set",
 			})
 		}
 		if personas, ok := payload["stagePersonas"].(map[string]any); ok {

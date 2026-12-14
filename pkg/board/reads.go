@@ -480,6 +480,7 @@ func (s *Service) ListEpics(ctx context.Context, projectID string) ([]Epic, erro
 		SELECT e.id, e.project_id, e.short_id, e.title, e.outcome, e.status, e.project_name,
 		       e.tags, e.vft, e.deficit, e.quantum,
 		       e.wrap_up_review, e.last_wrapped_at, e.wrapup_count, e.wrapup_task_id::text, e.wrapup_ack_pending,
+		       e.model_ref,
 		       e.created_at, e.updated_at,
 		       COALESCE(c.done_count, 0), COALESCE(c.total_count, 0)
 		FROM epics e
@@ -498,12 +499,20 @@ func (s *Service) ListEpics(ctx context.Context, projectID string) ([]Epic, erro
 	var out []Epic
 	for rows.Next() {
 		var e Epic
+		// The epic's OWN model override (design 0077 §2.4): a NULL
+		// column renders absent — the scanEpic nullable pattern (a
+		// plain string scan errors on NULL rows).
+		var modelRef *string
 		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ShortID, &e.Title, &e.Outcome, &e.Status,
 			&e.ProjectName, &e.Tags, &e.VFT, &e.Deficit, &e.Quantum,
 			&e.WrapUpReview, &e.LastWrappedAt, &e.WrapUpCount, &e.WrapUpTaskID, &e.WrapUpAckPending,
+			&modelRef,
 			&e.CreatedAt, &e.UpdatedAt,
 			&e.ProgressDone, &e.ProgressTotal); err != nil {
 			return nil, err
+		}
+		if modelRef != nil {
+			e.Model = *modelRef
 		}
 		e.ProgressDerived = e.ProgressTotal > 0
 		e.ShortIDDeprecated = IsDeprecatedBoardID(e.ShortID)

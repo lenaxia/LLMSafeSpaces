@@ -891,6 +891,56 @@ describe("userPrompts", () => {
       expect(health.project_slots[0].in_use).toBe(1);
     });
 
+    it("threads the model hierarchy (design 0077 §2.4/§7.1 — round-trip pins)", async () => {
+      // The story's OWN override rides the create body…
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        id: "t1", short_id: "tsk-cccc3333", stage: "backlog",
+        model: "thekaocloud/glm-5.3",
+        resolvedModel: { model: { id: "glm-5.3", provider: "thekaocloud" }, source: "story" },
+      }, 201));
+      const created = await client.board.createTask("epc-bbbb2222", {
+        title: "T",
+        description: "seeded charter",
+        acceptanceCriteria: [{ text: "c", met: false }],
+        model: "thekaocloud/glm-5.3",
+      });
+      expect((mockFetch.mock.calls[0][1] as any).body).toContain('"model":"thekaocloud/glm-5.3"');
+      expect(created.model).toBe("thekaocloud/glm-5.3");
+      expect(created.resolvedModel?.source).toBe("story");
+      expect(created.resolvedModel?.model.provider).toBe("thekaocloud");
+
+      // …and the PATCH tri-state: a value sets, "" clears, absent keeps.
+      mockFetch.mockResolvedValueOnce(jsonResponse({ id: "t1", stage: "backlog" }));
+      await client.board.updateTask("tsk-cccc3333", { model: "" });
+      expect((mockFetch.mock.calls[1][1] as any).body).toContain('"model":""');
+
+      mockFetch.mockResolvedValueOnce(jsonResponse({ id: "t1", stage: "backlog" }));
+      await client.board.updateTask("tsk-cccc3333", { title: "T2" });
+      expect((mockFetch.mock.calls[2][1] as any).body).not.toContain('"model"');
+
+      // The read edge renders the effective model + source (R5's
+      // consumer: which level drives the model, visible BEFORE claiming).
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        id: "t1", short_id: "tsk-cccc3333", stage: "backlog",
+        model_stale: true,
+        resolvedModel: { model: { id: "glm-5.3", provider: "thekaocloud" }, source: "epic" },
+      }));
+      const read = await client.board.getTask("tsk-cccc3333");
+      expect(read.resolvedModel?.source).toBe("epic");
+      expect(read.model_stale).toBe(true);
+
+      // The epic create carries its own override; the project row
+      // renders the R1 creator snapshot.
+      mockFetch.mockResolvedValueOnce(jsonResponse({ id: "e1", short_id: "epc-bbbb2222", status: "draft" }, 201));
+      const epic = await client.board.createEpic("prj-aaaa1111", { title: "E", model: "openai/gpt-5.5" });
+      expect((mockFetch.mock.calls[4][1] as any).body).toContain('"model":"openai/gpt-5.5"');
+      expect(epic.status).toBe("draft");
+
+      mockFetch.mockResolvedValueOnce(jsonResponse({ id: "p1", short_id: "prj-aaaa1111", creator_model_ref: "thekaocloud/glm-5.3" }));
+      const proj = await client.board.getProject("prj-aaaa1111");
+      expect(proj.creator_model_ref).toBe("thekaocloud/glm-5.3");
+    });
+
     it("threads lifecycle replay keys (body requestId + DELETE query param)", async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ epic: { id: "e1", status: "active" }, initial_ready_set: [] }));
       await client.board.activateEpic("epc-bbbb2222", { requestId: "key-1" });

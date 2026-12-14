@@ -292,6 +292,7 @@ func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins
 				Code:   resp.ErrorCode,
 				Detail: resp.Detail,
 			}
+		}
 		// The model contract (design 0077 §5.1 step 5): a model_apply_failed
 		// response FAILS the spawn — NO model-less retry (unlike the A8
 		// persona degrade above, a model fallback is a silent contract
