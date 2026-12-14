@@ -1,4 +1,4 @@
--- 000066_board_model_refs — the #2307 board model hierarchy's STORAGE
+-- 000067_board_model_refs — the #2307 board model hierarchy's STORAGE
 -- schema (design 0077 §2.1): the story/epic model-ref override columns,
 -- the project creator-model snapshot column, and the project-tier
 -- `model` config key (the 000042/000049/000056 grow-the-vocabulary

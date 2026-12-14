@@ -162,7 +162,7 @@ func scanTask(row pgx.Row) (*Task, error) {
 // orphaned board still renders its name; empty only if the row were
 // hard-missing, which the FK and CreateProject's existence check make
 // impossible. creator_model_ref is the R1 creator snapshot column
-// (design 0077 §2.3, migration 000066) — a NULL renders absent.
+// (design 0077 §2.3, migration 000067) — a NULL renders absent.
 const projectColumns = `p.id, p.short_id, p.user_id, p.name, p.target_workspace_id::text, p.worker_slots,
 	p.slot_cooldown_until, p.tags, p.status, p.paused,
 	coalesce(w.name, '') AS target_workspace_name,

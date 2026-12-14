@@ -1,4 +1,4 @@
--- 000066_board_model_refs (down) — remove the #2307 board model
+-- 000067_board_model_refs (down) — remove the #2307 board model
 -- hierarchy's storage schema: the project-tier config key leaves the
 -- CHECK vocabulary, and the three nullable columns drop (no dependent
 -- objects — safe drops).

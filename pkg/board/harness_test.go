@@ -362,7 +362,7 @@ func (s *BoardSuite) SetupTest() {
 // MigrateUp replays the migrations from version 0 when the job's psql
 // bootstrap has not created the golang-migrate tracking table — a
 // residual board_project_config_overrides row carrying a
-// late-migration config key ('model', 000066) violates 000049's
+// late-migration config key ('model', 000067) violates 000049's
 // old-vocabulary CHECK mid-replay and dirties the whole DB (run
 // 49177441178: TestPin_2118_* failed at "migration failed ... 000049").
 // The suite must end with the board tables empty for that replay to
