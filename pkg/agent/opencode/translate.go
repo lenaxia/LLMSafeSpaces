@@ -953,9 +953,59 @@ func translateV2Message(m V2Message) session.Message {
 	// completed-empty one — a "failed" idle outcome or a recorded error
 	// rides verbatim, else the classifier's canonical reason.
 	if sm.Type == session.MessageAssistant {
+		// The partial-stream death contract (design review refinement 2):
+		// finish="error" ON a message that carried content — the stream
+		// broke mid-turn and the failure marker rides the message. The
+		// transcript keeps the partial content AND gains the structured
+		// failure marker (the V2 store wire carries no error text — the
+		// canonical partial reason).
+		if m.Finish == "error" {
+			sm = session.AttachPartialTurnFailure(sm, "")
+		}
 		sm = session.AttachTurnFailure(sm, errorText(sm.Error))
 	}
 	return sm
+}
+
+// translateV2History walks one V2 store message list (newest-first,
+// the wire's own order) into the chronological contract transcript,
+// applying the per-message translation PLUS the turn-end outcome fold:
+// the partial-stream death contract (2026-12-13) — the idle item's
+// "failed" verdict is the turn's failure record; when the turn's last
+// assistant message carries parts but no error, the transcript keeps
+// the partial content AND gains the structured failure marker. A
+// zero-part turn is already marked by the zero-part repair (the fold
+// never lies content onto an empty turn); "interrupted" is the user-
+// interrupt analog — never marked (the abort rule).
+func translateV2History(rawMsgs []V2Message) []session.Message {
+	msgs := make([]session.Message, 0, len(rawMsgs))
+	lastAssistant := -1
+	for i := len(rawMsgs) - 1; i >= 0; i-- {
+		raw := rawMsgs[i]
+		msgs = append(msgs, translateV2Message(raw))
+		switch raw.Type {
+		case "assistant":
+			lastAssistant = len(msgs) - 1
+		case "idle":
+			if raw.Outcome == "failed" && lastAssistant >= 0 {
+				msgs[lastAssistant] = session.AttachPartialTurnFailure(msgs[lastAssistant], "")
+			}
+			lastAssistant = -1
+		}
+	}
+	return msgs
+}
+
+// applyV2IdleOutcome folds the turn-end outcome record onto the
+// terminal assistant message (the send seam's partial-stream death
+// repair): outcome "failed" with parts and no attached error marks the
+// turn failed-with-reason while preserving the partial content;
+// "interrupted" is the user-interrupt analog — never marked.
+func applyV2IdleOutcome(msg session.Message, outcome string) session.Message {
+	if outcome == "failed" {
+		return session.AttachPartialTurnFailure(msg, "")
+	}
+	return msg
 }
 
 // translateV2Tool maps a V2 content tool part onto the contract

@@ -21,6 +21,7 @@ package board_test
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
@@ -104,6 +105,63 @@ func (s *BoardSuite) TestGenerationUnhealthy_Retryable429_CooldownsBacklogAttemp
 	})
 	s.Require().NoError(err)
 	s.Require().False(out.Acted, "an already-requeued episode is a no-op")
+}
+
+// TestGenerationUnhealthy_PublishesCommittedEvent: the report's audit
+// event rides the post-commit publisher chain (the SSE/matcher plane
+// sees the committed view, not a private INSERT) — both policies
+// publish, the payload carries the story identity (task_id + short_id).
+func (s *BoardSuite) TestGenerationUnhealthy_PublishesCommittedEvent() {
+	ws, c := s.seedClaimedTask("breaker-publish")
+	store := board.NewGenerationStore(s.pool)
+	var mu sync.Mutex
+	var published []board.Event
+	store.SetEventPublisher(func(e board.Event) {
+		mu.Lock()
+		published = append(published, e)
+		mu.Unlock()
+	})
+
+	out, err := store.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
+		SessionID:             c.Task.AssigneeSession,
+		ConsecutiveEmptyTurns: 3,
+		LastProviderError:     capacity429,
+	})
+	s.Require().NoError(err)
+	s.Require().True(out.Acted)
+
+	mu.Lock()
+	got := append([]board.Event(nil), published...)
+	mu.Unlock()
+	s.Require().Len(got, 1, "the cooldown blip publishes (observably); the matcher classifies it unread")
+	evt := got[0]
+	s.Equal(board.ActionGenerationUnhealthy, evt.Action)
+	s.Equal("task", evt.ItemKind)
+	s.Equal(c.TaskID, evt.ItemID)
+	var p map[string]any
+	s.Require().NoError(json.Unmarshal(evt.Payload, &p))
+	s.Equal("cooldown", p["policy"])
+	s.Equal(c.Task.ShortID, p["short_id"], "the story identity rides the published payload")
+
+	// The escalate policy publishes the same shape (the matcher wakes
+	// on it — the story identity is what the subscriber reads).
+	_, c2 := s.seedClaimedTask("breaker-publish-escalate")
+	store2 := board.NewGenerationStore(s.pool)
+	var got2 []board.Event
+	store2.SetEventPublisher(func(e board.Event) { got2 = append(got2, e) })
+	_, err = store2.RecordGenerationUnhealthy(context.Background(), ws, board.GenerationUnhealthyIn{
+		SessionID:             c2.Task.AssigneeSession,
+		ConsecutiveEmptyTurns: 3,
+		LastProviderError:     "provider 500 — crash",
+	})
+	s.Require().NoError(err)
+	s.Require().Len(got2, 1)
+	var p2 map[string]any
+	s.Require().NoError(json.Unmarshal(got2[0].Payload, &p2))
+	s.Equal("escalate", p2["policy"])
+
+	// Nil publisher (the default): the ledger row lands, nothing fans out,
+	// no panic — covered by every other pin's store (constructed bare).
 }
 
 // TestGenerationUnhealthy_UnknownCause_ParksPendingInput: a cause

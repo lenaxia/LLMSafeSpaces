@@ -57,7 +57,6 @@ package board
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -282,12 +281,27 @@ func GenerationCause(lastProviderError string) string {
 
 // GenerationStore is the breaker's platform arm over the board pool.
 type GenerationStore struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	publisher EventPublisher
 }
 
 // NewGenerationStore constructs the store over the shared board pool.
 func NewGenerationStore(pool *pgxpool.Pool) *GenerationStore {
 	return &GenerationStore{pool: pool}
+}
+
+// SetEventPublisher installs the post-commit publish hook (the SSE/bus
+// plane and, wrapped above it, the subscription matcher). Nil (the
+// default) = the report lands in board_events only — the ledger is
+// always written, the fan-out is optional. The hook fires for BOTH
+// policies: the committed row is truth either way, and the matcher
+// classifies the escalate policy ONLY (a self-healing cooldown blip
+// publishes — observably — but never wakes a subscriber).
+func (s *GenerationStore) SetEventPublisher(p EventPublisher) {
+	if s == nil {
+		return
+	}
+	s.publisher = p
 }
 
 // validateGenerationReport enforces the wire vocabulary at the writer.
@@ -365,7 +379,6 @@ func (s *GenerationStore) RecordGenerationUnhealthy(ctx context.Context, workspa
 	}
 
 	cause := GenerationCause(in.LastProviderError)
-	actor, _ := json.Marshal(map[string]string{"kind": "system", "surface": "generation_breaker"})
 
 	switch policy {
 	case GenerationPolicyCooldown:
@@ -429,20 +442,20 @@ func (s *GenerationStore) RecordGenerationUnhealthy(ctx context.Context, workspa
 	if retryAfter > 0 {
 		payload["retry_after_seconds"] = int(retryAfter.Seconds())
 	}
-	blob, err := json.Marshal(payload)
-	if err != nil {
-		return GenerationUnhealthyOutcome{}, err
-	}
 	evtID := "reconciler:generation_unhealthy:" + taskID + ":" + claimToken
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO board_events (id, project_id, item_kind, item_id, action, actor, payload)
-		VALUES ($1, $2, 'task', $3, $4, $5, $6)
-		ON CONFLICT (project_id, id) DO NOTHING`,
-		evtID, projectID, taskID, ActionGenerationUnhealthy, actor, blob); err != nil {
+	evt, err := recordEventTx(ctx, tx, projectID, evtID, ActionGenerationUnhealthy, "task", taskID,
+		Actor{Kind: ActorSystem, Surface: SurfaceReconciler}, payload)
+	if err != nil {
 		return GenerationUnhealthyOutcome{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return GenerationUnhealthyOutcome{}, err
+	}
+	// Post-commit publish: the committed view rides the same publisher
+	// chain every other board event uses (the matcher's consult and the
+	// SSE plane see ONE canonical shape, not a private INSERT).
+	if s.publisher != nil {
+		s.publisher(evt)
 	}
 	return GenerationUnhealthyOutcome{Acted: true, Class: class, Policy: policy}, nil
 }
