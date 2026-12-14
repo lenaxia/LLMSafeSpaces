@@ -1085,11 +1085,16 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	if err := requireManagerAction(actor, p); err != nil {
 		return nil, err
 	}
-	// #1837 P1b: caps + corruption heuristics. NOTE: epic PATCH
-	// semantics — TITLE falls back to the stored value when omitted;
-	// outcome and tags are REPLACE-unconditional (an omitted outcome
-	// or tags CLEARS them, the documented engine rule, unchanged
-	// here). Only EMPTY values skip validation above.
+	// #1837 P1b: caps + corruption heuristics. PATCH semantics (#2343
+	// amendment — the epic PATCH rides the task-side patch-safe
+	// discipline now): TITLE falls back to the stored value when
+	// omitted; OUTCOME keeps the stored value when the patch carries
+	// none or an empty one (the empty bind is the keep arm — the live
+	// {model}-only repro cleared the outcome to "" because the omitted
+	// field bound "" and the write was REPLACE-unconditional: a
+	// full-replace read as data loss on real boards, issue #2343); TAGS
+	// keep when absent (nil), replace when present ([] clears). Only
+	// EMPTY values skip validation above.
 	if err := ValidateEpicInput(in); err != nil {
 		return nil, err
 	}
@@ -1113,11 +1118,19 @@ func (s *Service) UpdateEpic(ctx context.Context, actor Actor, epicID, shortIDOr
 	}
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "update_epic", itemKind: "epic", itemID: e.ID, actor: actor}
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
+		// The patch-safe keeps ride the SQL arms (#2343): outcome keeps
+		// on the empty bind (absent/explicit-"" never clear), tags keep
+		// on the NULL bind (absent never clears; [] clears). in.Tags is
+		// passed RAW — tagsOrEmpty would coerce nil to '{}' and defeat
+		// the keep arm.
 		if _, err := tx.Exec(ctx, `
-			UPDATE epics SET title=$2, outcome=$3, tags=$4, wrap_up_review=COALESCE($5, wrap_up_review),
+			UPDATE epics SET title=$2,
+				outcome=CASE WHEN $3::text = '' THEN outcome ELSE $3::text END,
+				tags=CASE WHEN $4::text[] IS NULL THEN tags ELSE $4::text[] END,
+				wrap_up_review=COALESCE($5, wrap_up_review),
 				model_ref=CASE WHEN $6::text IS NULL THEN model_ref ELSE NULLIF($6::text, '') END
 			WHERE id=$1`,
-			e.ID, title, in.Outcome, tagsOrEmpty(in.Tags), in.WrapUpReview, in.Model); err != nil {
+			e.ID, title, in.Outcome, in.Tags, in.WrapUpReview, in.Model); err != nil {
 			return nil, err
 		}
 		if title != e.Title {
