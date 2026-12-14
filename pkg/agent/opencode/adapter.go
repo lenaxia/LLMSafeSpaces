@@ -82,6 +82,14 @@ type Adapter struct {
 	// endpoint (see capabilities.go). sync.Map: written once per
 	// workspace endpoint, read on every model-ref send.
 	capsCache sync.Map
+	// provider-429 first line of defense (2026-12-13 incident): the
+	// bounded retry policy (nil = agent.Default429Policy() — env-resolved)
+	// and the notice sink the retry loop emits each wait through (nil =
+	// inert — the notice is logged, the retry proceeds). Both harness
+	// legs share ONE policy type and ONE normalized notice shape
+	// (agent.NoticePart) — the harness-agnostic contract.
+	policy429 *agent.Provider429Policy
+	notice429 agent.NoticeSink
 }
 
 // AdapterOption configures an Adapter at construction.
@@ -95,6 +103,27 @@ func WithAdapterHTTPClient(hc *http.Client) AdapterOption {
 		if hc != nil {
 			a.httpCli = hc
 		}
+	}
+}
+
+// With429Policy injects the provider-429 retry policy (tests inject a
+// fake-clock policy; production construction leaves it unset for the
+// env-resolved default).
+func With429Policy(p *agent.Provider429Policy) AdapterOption {
+	return func(a *Adapter) {
+		if p != nil {
+			a.policy429 = p
+		}
+	}
+}
+
+// With429NoticeSink wires the retry-notice surface: each bounded retry
+// emits the normalized notice part (agent.NoticePart — the same shape
+// the pi leg emits) through it, so the wait is visible and intentional
+// on the session surface, never a hang.
+func With429NoticeSink(sink agent.NoticeSink) AdapterOption {
+	return func(a *Adapter) {
+		a.notice429 = sink
 	}
 }
 
@@ -392,51 +421,68 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 	if c.isV2Server(ctx) {
 		return a.sendV2(ctx, c, sessionID, text, opts)
 	}
-	body := map[string]any{
-		"parts": []map[string]any{
-			{"type": "text", "text": text},
-		},
+	// attempt performs ONE full request — the identical POST + parse
+	// sequence, re-issued verbatim on a retryable provider 429 (the
+	// provider call happens inside opencode; the bridge's only honest
+	// retry is the same prompt again — same text, same model, same
+	// dedupe key, never a re-derived body).
+	attempt := func() (*session.Message, error) {
+		body := map[string]any{
+			"parts": []map[string]any{
+				{"type": "text", "text": text},
+			},
+		}
+		if wire, ok := MessageModelOverrideWire(opts.Model); ok {
+			// Object wire form (see modelOverride): a string here 400s every
+			// per-prompt override on opencode 1.18.10.
+			body["model"] = wire
+		}
+		if opts.DedupKey != "" {
+			// #2257 (design 0076 §7.1): the send's client dedup key rides
+			// the V1 body — additive, ignored by callers that omit it. The
+			// admission boundary's idempotency belt for retried sends.
+			body["dedupKey"] = opts.DedupKey
+		}
+		resp, err := a.doPost(ctx, c, "/session/"+sessionID+"/message", body)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close() //nolint:errcheck // best-effort drain
+		if resp.StatusCode >= 400 {
+			return nil, a.httpError("POST /session/"+sessionID+"/message", resp)
+		}
+		// Use a 64 MB cap (was 4 MB). A single assistant turn can exceed 4 MB
+		// when the model emits verbose tool output (e.g. a large file read or
+		// a long shell command dump). The previous 4 MB cap silently truncated
+		// the response, causing json.Unmarshal to fail with "unexpected end of
+		// JSON input" and the user's message to appear to vanish even though
+		// the LLM completed successfully. 64 MB is generous for one message
+		// while still bounding a malicious upstream. Use streaming decode via
+		// json.NewDecoder instead of buffering+Unmarshal for consistency with
+		// GetHistory's streaming path.
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		if rerr != nil {
+			return nil, fmt.Errorf("POST /session/%s/message: read: %w", sessionID, rerr)
+		}
+		msg, files, perr := ParseMessageWire(raw)
+		if perr != nil {
+			return nil, fmt.Errorf("POST /session/%s/message: decode: %w", sessionID, perr)
+		}
+		if len(files) > 0 && a.differ != nil {
+			msg.Parts = append(msg.Parts, a.fileChangeParts(ctx, files)...)
+		}
+		return &msg, nil
 	}
-	if wire, ok := MessageModelOverrideWire(opts.Model); ok {
-		// Object wire form (see modelOverride): a string here 400s every
-		// per-prompt override on opencode 1.18.10.
-		body["model"] = wire
+	// The provider-429 first line of defense (2026-12-13 incident):
+	// retryable 429s wait their instructed interval (bounded backoff
+	// otherwise) and re-issue the SAME request, up to the policy bound;
+	// quota 429s fail fast; exhaustion returns the structured failed
+	// turn with the last verbatim error + attempts made. Steer/queue
+	// admissions keep their single-attempt semantics byte-identically.
+	if opts.Admission != "" {
+		return attempt()
 	}
-	if opts.DedupKey != "" {
-		// #2257 (design 0076 §7.1): the send's client dedup key rides
-		// the V1 body — additive, ignored by callers that omit it. The
-		// admission boundary's idempotency belt for retried sends.
-		body["dedupKey"] = opts.DedupKey
-	}
-	resp, err := a.doPost(ctx, c, "/session/"+sessionID+"/message", body)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // best-effort drain
-	if resp.StatusCode >= 400 {
-		return nil, a.httpError("POST /session/"+sessionID+"/message", resp)
-	}
-	// Use a 64 MB cap (was 4 MB). A single assistant turn can exceed 4 MB
-	// when the model emits verbose tool output (e.g. a large file read or
-	// a long shell command dump). The previous 4 MB cap silently truncated
-	// the response, causing json.Unmarshal to fail with "unexpected end of
-	// JSON input" and the user's message to appear to vanish even though
-	// the LLM completed successfully. 64 MB is generous for one message
-	// while still bounding a malicious upstream. Use streaming decode via
-	// json.NewDecoder instead of buffering+Unmarshal for consistency with
-	// GetHistory's streaming path.
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if rerr != nil {
-		return nil, fmt.Errorf("POST /session/%s/message: read: %w", sessionID, rerr)
-	}
-	msg, files, perr := ParseMessageWire(raw)
-	if perr != nil {
-		return nil, fmt.Errorf("POST /session/%s/message: decode: %w", sessionID, perr)
-	}
-	if len(files) > 0 && a.differ != nil {
-		msg.Parts = append(msg.Parts, a.fileChangeParts(ctx, files)...)
-	}
-	return &msg, nil
+	return agent.SendWith429Retry(ctx, a.policy429, sessionID, a.notice429, attempt)
 }
 
 // SetSessionModel sets the session's default model via the V2 /model

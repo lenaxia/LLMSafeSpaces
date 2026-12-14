@@ -581,11 +581,21 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		a.gen = askGen
 		actor = a
 	}
+	// The provider-429 notice publisher (2026-12-13 incident): the
+	// admitter's retry-notice sink fans out through the authority's
+	// PublishNotice, installed after the authority exists (late-bound,
+	// the pi seam's posture).
+	var notice429 func(sessionID string, p *abiv1.Part)
 	cfg := sessionstate.Config{
-		PlatformDir:  platformDirFromEnv(),
-		Parser:       &opencode.ABITranslator{},
-		Store:        opencodeStoreReader{client: client, gen: askGen},
-		Admitter:     opencodeAdmitter{password: password, client: client, gen: askGen},
+		PlatformDir: platformDirFromEnv(),
+		Parser:      &opencode.ABITranslator{},
+		Store:       opencodeStoreReader{client: client, gen: askGen},
+		Admitter: opencodeAdmitter{password: password, client: client, gen: askGen,
+			notice429: func(sessionID string, p *abiv1.Part) {
+				if notice429 != nil {
+					notice429(sessionID, p)
+				}
+			}},
 		Actor:        actor,
 		Capabilities: bootCapabilityReport(client, supportedActions),
 		// US-69.12 stall wake (I6 wake-only recovery): a store refresh is
@@ -649,6 +659,10 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		}
 	}
 	authority = a // the stall-wake closure's target
+	// The provider-429 notice publisher now that the authority exists:
+	// every bounded retry's wait lands as a live part frame on the
+	// session surface (the pi seam's mirror).
+	notice429 = a.PublishNotice
 	return a
 }
 
@@ -831,6 +845,15 @@ type opencodeAdmitter struct {
 	password string
 	client   *OpenCodeClient
 	gen      *ocAskGeneration
+	// notice429 (provider-429 retry visibility, 2026-12-13 incident):
+	// the late-bound publisher each retry notice fans out to — the
+	// authority's PublishNotice, installed by the wiring after the
+	// authority exists. Nil = unwired — the retry still runs, the
+	// notice is dropped (inert, never blocking).
+	notice429 func(sessionID string, p *abiv1.Part)
+	// policy429 injects the retry policy (tests: a fake-clock policy);
+	// nil = the env-resolved agent.Default429Policy().
+	policy429 *agent.Provider429Policy
 }
 
 // post issues one Basic-auth JSON POST against the pod's opencode
@@ -921,37 +944,106 @@ func (o opencodeAdmitter) Admit(ctx context.Context, sessionID, messageID, text,
 		"messageID": messageID,
 		"parts":     []map[string]any{{"type": "text", "text": text}},
 	}
+	// The provider-429 first line of defense (2026-12-13 incident,
+	// tsk-regal-rodeo-pricks): the V1 POST returns the assistant message
+	// SYNCHRONOUSLY, so the admission's own response carries the
+	// provider failure (the message-level error object, the verbatim
+	// gateway text). A 429 whose verbatim text carries retry semantics
+	// is waited out (the instructed interval; bounded backoff when none
+	// parses) and the IDENTICAL body re-POSTed — same messageID: the
+	// pinned harness's keyed upsert makes the re-POST idempotent (the
+	// G1-verified same-ID semantics above), so the same request is
+	// retried with NO duplicate user message, NO new delivery key, NO
+	// charter re-entry. Quota 429s (no retry semantics — waiting cannot
+	// help) fail fast; exhaustion fails the admission loudly with the
+	// last verbatim error + attempts made, the structured failed turn
+	// already riding the store for the sibling story's surfacing.
+	// Each retry emits the normalized notice part through the
+	// late-bound publisher (the authority's PublishNotice) — the wait
+	// is visible and intentional on the session surface, never a hang.
+	policy := o.policy429
+	if policy == nil {
+		policy = agent.Default429Policy()
+	}
+	max := policy.MaxAttempts
+	if max < 1 {
+		max = 1 // the disable lever: a single attempt, every 429 fails fast
+	}
+	var (
+		admitted ocAdmitMessage
+		postErr  error
+	)
+	for attempt := 1; ; attempt++ {
+		admitted, postErr = o.postAdmitMessage(ctx, sessionID, body)
+		if postErr != nil {
+			return "", postErr // harness-level failure: not a 429 — the ladder owns it
+		}
+		if admitted.Error == nil {
+			break
+		}
+		verdict, is429 := agent.ClassifyProvider429(admitted.Error.Message)
+		if !is429 || !verdict.Retryable {
+			break // non-429, or the quota class: fail fast — the failed turn is in the store
+		}
+		if attempt >= max {
+			return "", fmt.Errorf("admit: %s", agent.ExhaustedText(admitted.Error.Message, attempt))
+		}
+		delay := verdict.Delay
+		if verdict.UseBackoff {
+			delay = policy.BackoffStep(attempt)
+		}
+		if o.notice429 != nil {
+			o.notice429(sessionID, agent.NoticePartABI(attempt, max, delay, admitted.Error.Message))
+		}
+		if delay > 0 {
+			if werr := policy.Wait(ctx, delay); werr != nil {
+				return "", fmt.Errorf("admit: retry wait aborted: %w", werr)
+			}
+		}
+	}
+	return admitted.Info.ID, nil
+}
+
+// ocAdmitMessage is the V1 admission POST's full response shape: the
+// assistant message envelope the ledger's promotion correlation keys
+// on, plus the message-level provider error the 429 classifier reads
+// (the verbatim gateway text; nil on success).
+type ocAdmitMessage struct {
+	Info struct {
+		ID string `json:"id"`
+	} `json:"info"`
+	Error *session.Error `json:"error"`
+}
+
+// postAdmitMessage issues the V1 admission POST and decodes the FULL
+// response message (the admitter's transport discipline — its own
+// Basic-auth POST, not the adapter's).
+func (o opencodeAdmitter) postAdmitMessage(ctx context.Context, sessionID string, body map[string]any) (ocAdmitMessage, error) {
+	var out ocAdmitMessage
 	b, err := json.Marshal(body)
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	url := fmt.Sprintf("%s/session/%s/message", getAgentAddr(), sessionID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	req.SetBasicAuth("opencode", o.password)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("admit: status %d: %s", resp.StatusCode, string(errBody))
-	}
-	// V1 returns the assistant message synchronously — the info.id is
-	// the message ID the ledger's promotion correlation needs.
-	var out struct {
-		Info struct {
-			ID string `json:"id"`
-		} `json:"info"`
+		return out, fmt.Errorf("admit: status %d: %s", resp.StatusCode, string(errBody))
 	}
 	if err := decodeStrict(io.LimitReader(resp.Body, 1<<20), &out); err != nil {
-		return "", err
+		return out, err
 	}
-	return out.Info.ID, nil
+	return out, nil
 }
 
 // admitV2 is the admission's 2.x arm (the 2026-12-11 delivery incident):

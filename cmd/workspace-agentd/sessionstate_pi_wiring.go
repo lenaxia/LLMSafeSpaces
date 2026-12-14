@@ -96,6 +96,12 @@ type piAuthoritySeam struct {
 	// nil/empty-dir degrades to the windowed text scan (pass 2) —
 	// the metadata arm is additive, never load-bearing alone.
 	deliveries *pi.DeliveryLedger
+	// notice429 (provider-429 retry visibility, 2026-12-13 incident):
+	// the late-bound publisher the adapter's notice sink fans out to —
+	// installed by newPiStateAuthority AFTER the authority exists (the
+	// sink is constructed before it). Nil = unwired — the retry still
+	// runs, the notice is dropped (inert, never blocking).
+	notice429 func(sessionID string, p *abiv1.Part)
 }
 
 // newPiAuthoritySeam builds the seam against the pod's bridge
@@ -108,14 +114,33 @@ type piAuthoritySeam struct {
 // survives the agentd restarts the delivery ladder exists for).
 func newPiAuthoritySeam(password string, busy func() map[string]string, platformDir string) *piAuthoritySeam {
 	t := pi.NewLoopbackTransport(getAgentAddr(), password)
-	return &piAuthoritySeam{
-		transport:  t,
-		adapter:    pi.NewAdapter(t, log),
+	var seam *piAuthoritySeam
+	seam = &piAuthoritySeam{
+		transport: t,
+		adapter: pi.NewAdapter(t, log,
+			// The provider-429 first line of defense (2026-12-13
+			// incident): the env-resolved default policy, and the notice
+			// sink fanned out through the late-bound publisher (the
+			// authority's PublishNotice — installed below, after the
+			// authority exists). The normalized notice part rides the
+			// live stream: the bounded wait is visible and intentional
+			// on the session surface, never a silent hang.
+			pi.With429NoticeSink(func(sessionID string, p session.Part) {
+				if seam.notice429 == nil || p.Text == "" {
+					return
+				}
+				seam.notice429(sessionID, &abiv1.Part{
+					Id:      p.ID,
+					Type:    abiv1.PartType_PART_TYPE_TEXT,
+					Payload: &abiv1.Part_Text{Text: p.Text},
+				})
+			})),
 		busy:       busy,
 		health:     &piStoreHealth{},
 		log:        log,
 		deliveries: pi.NewDeliveryLedger(platformDir),
 	}
+	return seam
 }
 
 // --- [Am. 12] the mounted-but-degraded tracker ----------------------------
@@ -952,6 +977,12 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 		}
 	}
 	authority = a
+	// The provider-429 notice publisher (2026-12-13 incident): the
+	// adapter's retry-notice sink (constructed with the seam, before
+	// this point) fans out through the authority's PublishNotice now
+	// that the authority exists — every bounded retry's wait lands as
+	// a live part frame on the session surface.
+	seam.notice429 = a.PublishNotice
 	return a, seam.health
 }
 

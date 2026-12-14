@@ -57,6 +57,38 @@ type Adapter struct {
 
 	ringsMu sync.Mutex
 	rings   map[ringKey]*historyRing
+
+	// provider-429 first line of defense (2026-12-13 incident): the
+	// bounded retry policy (nil = agent.Default429Policy() — env-resolved)
+	// and the notice sink the retry loop emits each wait through (nil =
+	// inert — the notice is logged, the retry proceeds).
+	policy429 *agent.Provider429Policy
+	notice429 agent.NoticeSink
+}
+
+// AdapterOption configures the adapter at construction (additive — the
+// positional form stays byte-compatible).
+type AdapterOption func(*Adapter)
+
+// With429Policy injects the provider-429 retry policy (tests inject a
+// fake-clock policy; production construction leaves it unset for the
+// env-resolved default).
+func With429Policy(p *agent.Provider429Policy) AdapterOption {
+	return func(a *Adapter) {
+		if p != nil {
+			a.policy429 = p
+		}
+	}
+}
+
+// With429NoticeSink wires the retry-notice surface: each bounded retry
+// emits the normalized notice part (agent.NoticePart — the same shape
+// the opencode leg emits) through it, so the wait is visible and
+// intentional on the session surface, never a hang.
+func With429NoticeSink(sink agent.NoticeSink) AdapterOption {
+	return func(a *Adapter) {
+		a.notice429 = sink
+	}
 }
 
 // Compile-time interface assertion — the same posture as the opencode
@@ -66,17 +98,22 @@ var _ agent.Adapter = (*Adapter)(nil)
 // NewAdapter constructs the pi adapter over one workspace transport
 // seam. The transport is per-workspace by construction (S5 wiring);
 // sharing one adapter across workspaces is legal only when the
-// transport multiplexes them.
-func NewAdapter(t Transport, logger *zap.Logger) *Adapter {
+// transport multiplexes them. Options are additive (the provider-429
+// policy defaults to the env-resolved agent.Default429Policy()).
+func NewAdapter(t Transport, logger *zap.Logger, opts ...AdapterOption) *Adapter {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	return &Adapter{
+	a := &Adapter{
 		transport: t,
 		logger:    logger,
 		runtime:   &piAgentRuntime{},
 		rings:     map[ringKey]*historyRing{},
 	}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
 }
 
 // --- Sessions -----------------------------------------------------------
@@ -275,52 +312,74 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 		return nil, err
 	}
 
-	resp, err := a.deliver(ctx, c, text, opts)
-	if err != nil {
-		return nil, err
-	}
-	if resp == dispositionHandled {
-		// An extension/input handler consumed the prompt; no run
-		// starts ("If it is handled, no run started for this prompt,
-		// so don't wait for agent_settled", rpc.md). The handler's own
-		// side effects (pi.sendMessage) surface in history.
-		return handledMessage(), nil
-	}
-
-	// Wait for settle: agent_end alone is NOT completion (retries,
-	// compaction recovery, steering and queued messages may follow) —
-	// agent_settled is the only idle transition (json.md).
-	settled, aborted, streamErr := waitForSettle(ctx, events)
-	if streamErr != nil && !settled {
-		return nil, fmt.Errorf("pi send: stream: %w", streamErr)
-	}
-
-	// The authoritative final message comes off the active branch —
-	// message_end events carry it too, but the settle gate plus one
-	// get_entries delta is the durable read (and refreshes the ring).
-	page, err := a.historyPage(ctx, c, workspaceID, sessionID, 1)
-	if err != nil {
-		return nil, err
-	}
-	if len(page) == 0 {
-		if aborted {
-			return nil, fmt.Errorf("pi send: aborted before any assistant response")
+	// attempt performs ONE full request — the identical deliver + settle
+	// + authoritative-read sequence, re-issued verbatim on a retryable
+	// provider 429 (the provider call happens inside the pi child; the
+	// bridge's only honest retry is the same prompt again). Everything
+	// the closure reads rides the ORIGINAL opts (same text, same model,
+	// same dedupe key — the same request, never a re-derivation), and
+	// the settle gate reads the same live subscription (pi's agent_settled
+	// per run; the next attempt's settle follows its own prompt).
+	attempt := func() (*session.Message, error) {
+		resp, err := a.deliver(ctx, c, text, opts)
+		if err != nil {
+			return nil, err
 		}
-		return handledMessage(), nil
-	}
-	last := page[len(page)-1]
-	if last.Type != session.MessageAssistant {
-		// The newest transcript entry is not an assistant message
-		// (steer consumed mid-run, abort, ...) — surface it verbatim;
-		// callers correlate by stream position for detail.
+		if resp == dispositionHandled {
+			// An extension/input handler consumed the prompt; no run
+			// starts ("If it is handled, no run started for this prompt,
+			// so don't wait for agent_settled", rpc.md). The handler's own
+			// side effects (pi.sendMessage) surface in history.
+			return handledMessage(), nil
+		}
+
+		// Wait for settle: agent_end alone is NOT completion (retries,
+		// compaction recovery, steering and queued messages may follow) —
+		// agent_settled is the only idle transition (json.md).
+		settled, aborted, streamErr := waitForSettle(ctx, events)
+		if streamErr != nil && !settled {
+			return nil, fmt.Errorf("pi send: stream: %w", streamErr)
+		}
+
+		// The authoritative final message comes off the active branch —
+		// message_end events carry it too, but the settle gate plus one
+		// get_entries delta is the durable read (and refreshes the ring).
+		page, err := a.historyPage(ctx, c, workspaceID, sessionID, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			if aborted {
+				return nil, fmt.Errorf("pi send: aborted before any assistant response")
+			}
+			return handledMessage(), nil
+		}
+		last := page[len(page)-1]
+		if last.Type != session.MessageAssistant {
+			// The newest transcript entry is not an assistant message
+			// (steer consumed mid-run, abort, ...) — surface it verbatim;
+			// callers correlate by stream position for detail.
+			return &last, nil
+		}
+		if aborted {
+			if last.Error == nil {
+				last.Error = &session.Error{Code: "aborted", Message: "run aborted"}
+			}
+		}
 		return &last, nil
 	}
-	if aborted {
-		if last.Error == nil {
-			last.Error = &session.Error{Code: "aborted", Message: "run aborted"}
-		}
+	if opts.Admission != "" {
+		// steer/queue admissions keep their single-attempt semantics
+		// byte-identical: the 429 retry is the DEFAULT prompt's defense
+		// (a steer rides an in-flight run the retry loop must not re-issue).
+		return attempt()
 	}
-	return &last, nil
+	// The provider-429 first line of defense: a retryable 429 waits its
+	// instructed interval (bounded backoff when none parses), emits the
+	// normalized notice part per retry, and re-issues THIS request; a
+	// quota 429 fails fast; exhaustion returns the structured failed
+	// turn (last verbatim + attempts-made) — never a silent empty turn.
+	return agent.SendWith429Retry(ctx, a.policy429, sessionID, a.notice429, attempt)
 }
 
 // SendAsync delivers without waiting: the disposition response is the

@@ -1,0 +1,15 @@
+{
+  "notice": {
+    "part": {
+      "type": "text",
+      "id": "provider429-retry-1",
+      "text": "provider rate-limited — retrying in 300s (attempt 2/5): 429 \"No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash\""
+    },
+    "abi": {
+      "id": "provider429-retry-1",
+      "type": "PART_TYPE_TEXT",
+      "text": "provider rate-limited — retrying in 300s (attempt 2/5): 429 \"No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash\""
+    }
+  },
+  "exhausted": "429 \"No deployments available for selected model, Try again in 300 seconds\" (provider rate-limited — retries exhausted after 5 attempts)"
+}
