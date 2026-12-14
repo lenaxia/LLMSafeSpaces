@@ -667,7 +667,7 @@ func (s *BoardSuite) TestPin_Lease9_HeartbeatResponseRenewsEveryRung() {
 		// window) neither re-nudges nor wedges.
 		s.rc1Sweep(recon)
 		s.Equal(1, nudger.countFor(task.ID), "no re-nudge inside the response-renewed window")
-		s.Equal(0, s.countEvents("wedge"))
+		s.Equal(0, s.countEventsFor("wedge", task.ID))
 	})
 
 	s.Run("observed rung: event-silent, response-alive → renew not wedge", func() {
@@ -708,7 +708,8 @@ func (s *BoardSuite) TestPin_Lease9_HeartbeatResponseRenewsEveryRung() {
 		s.Require().NotNil(row.ClaimToken)
 		s.Equal(c.ClaimToken, *row.ClaimToken)
 		s.leaseFuture(task.ID)
-		s.Equal(0, s.countEvents("wedge"))
+		s.Equal(0, s.countEventsFor("wedge", task.ID),
+			"the response-renewed episode wedges nothing — THIS row's count (the DB-wide form counted sibling leftovers: the S8-3 flake's twin vector)")
 		s.Equal(2, nudger.countFor(task.ID), "renewed silence opens a NEW episode (a fresh sentinel, latest-only)")
 	})
 }
@@ -848,7 +849,7 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 			s.leaseFuture(task.ID)
 		}
 		s.Equal(1, nudger.countFor(task.ID), "no re-nudge while busy: the busy arm matches before the nudge arm every window")
-		s.Equal(0, s.countEvents("wedge"))
+		s.Equal(0, s.countEventsFor("wedge", task.ID))
 	})
 
 	s.Run("busy clears, the surviving sentinel owns the post-turn silence", func() {
@@ -897,7 +898,8 @@ func (s *BoardSuite) TestPin_Lease12_BusyMidTurnNeverWedges() {
 		row := s.rawTask(task.ID)
 		s.Equal(board.StageFailed, row.Stage, "post-turn silence on the surviving sentinel is the wedge verdict")
 		s.True(rowIsMarkedFailed(s, task.ID))
-		s.Equal(1, s.countEvents("wedge"))
+		s.Equal(1, s.countEventsFor("wedge", task.ID),
+			"one wedge audit event for THIS row (the DB-wide form counted sibling leftovers: the S8-3 flake's twin vector)")
 	})
 
 	s.Run("the busy-deferral is bounded: cap consecutive busy-only renewals, then the quiet arms proceed", func() {

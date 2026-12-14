@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-14
 **Session:** tsk-sappy-council-endures (board: platform-defects-1213, epic: live-observed platform defects 2026-12-13)
-**Status:** Complete — mechanism reproduced locally under the documented lever, all fakeNudger consumers with subtest-exposed DB-wide counts scoped, suite green locally, CI watch recorded below
+**Status:** In review, round 2 — round-1 REQUEST_CHANGES findings resolved (both flagged wedge-count sites scoped + repro lever re-run against both flagged arms; audit rebuilt on the four-class taxonomy), suite green locally, CI watch recorded below
 
 ---
 
@@ -65,20 +65,43 @@ Scoped sites (28):
 
 The multi-episode pins keep their semantics exactly (Lease9's "renewed silence opens a NEW episode" is now `countFor(task)==2`; ReclaimClears' fresh-epoch nudge likewise) — scoping changes what counts, not what the pin claims.
 
+**Review-round-1 additions (the wedge-count family):** the DB-wide `s.countEvents("wedge")` assertions inside the subtest-bearing Lease9/Lease12 methods moved onto `countEventsFor` too — lease_pins_test.go :670/:711 (Lease9) and :852/:901 (Lease12); :711/:901 are the review's flagged sites, :670/:852 their first-subtest twins scoped for uniformity (zero semantic change there — the per-method truncate makes the two forms equivalent at first-subtest run time). The Lease4 subtests were already `countEventsFor` (round 1).
+
 ## The sibling audit (criterion 2: every remaining fakeNudger consumer, scoped or why safe)
 
-The residual exposure rule: a DB-wide count can only be polluted by rows that (a) survive `SetupTest`'s per-method truncate ⇒ they must originate **inside the same test method** ⇒ only methods WITH `s.Run` subtests are exposed, and (b) reach a nudge/verdict arm during a LATER subtest's sweep. Audited outcome:
+The residual exposure rule: a DB-wide count can only be polluted by rows that (a) survive `SetupTest`'s per-method truncate ⇒ they must originate **inside the same test method** ⇒ only methods WITH `s.Run` subtests are exposed, and (b) reach a nudge/verdict arm during a LATER subtest's sweep. A subtest-bearing method's unscoped sweep-pollutable count is safe ONLY if every earlier arm leaves its row in a state the victim scan cannot select (`stage='in_progress' AND lease lapsed`) — i.e. **terminal-state** (FAILED/Backlog) — or if the assertion runs in the FIRST subtest (safe by declaration order). Audited outcome — the sweep-pollutable surfaces are the fakeNudger/fakeAborter counts AND the sweep-written audit-event counts (`nudge`/`wedge`/`reclaim`/`reclaim_abort`):
 
 | Consumer | Test shape | Verdict |
 |---|---|---|
-| lease_pins_test.go Lease4/Lease9/Lease12 (subtest-bearing) | exact counts in later subtests with leftover rows | **scoped** (this fix) |
-| lease_pins_test.go Lease1/2/3/5/6/7/8/10/11, LeaseLadder_NudgeDeliveryFailure/FlaggedRows/HeartbeatInSendWindow/ReclaimClears, ClaimPredicates | single-flow methods (no `s.Run`) | **safe by construction** — per-method truncate ⇒ the sweeps see only the method's own seeds |
+| lease_pins_test.go Lease4/Lease9/Lease12 (subtest-bearing) | exact counts in later subtests with leftover rows | **scoped** (this fix) — nudger/aborter counts via `countFor` AND the sweep-written event counts via `countEventsFor`: Lease4 :445-447, Lease9 :670/:711, Lease12 :852/:901/:953/:988 (Lease9 :670 and Lease12 :852 were FIRST-subtest safe-by-order; scoped for uniformity in review round 1 — zero semantic change, the per-method truncate makes the global and scoped forms equivalent at first-subtest run time) |
+| lease_pins_test.go Lease1 :258-260, Lease2 :309/:314/:322, Lease3 :380, Lease5 :474-476, Lease6 :502-503, Lease10 :754, Lease11 :795, LeaseLadder_NudgeDeliveryFailure :1014/FlaggedRows :1051/HeartbeatInSendWindow/ReclaimClears, ClaimPredicates | single-flow methods (no `s.Run`) | **safe by construction** — per-method truncate ⇒ the sweeps see only the method's own seeds |
 | lease_pins_test.go :546 `s.aborter.count()` (Lease7) + `sentPayload(0)` indexing (Lease2) | single-flow | **safe by construction** (same rule) |
-| reclaim_abort_pins_test.go S8-1/S8-2/S8-4/S8-5/S8-5b/S8-6/S8-7…S8-14 aborter/`countEvents` counts | single-flow, or first-subtest (S8-6 arm 1) | **safe by construction** — nothing precedes them within the method after the truncate; S8-3 (the only subtest-bearing method with later-subtest exact counts besides S8-6's safe arms) is scoped |
+| reclaim_abort_pins_test.go S8-1/S8-2/S8-4/S8-5/S8-5b/S8-6/S8-7…S8-14 aborter/`countEvents` counts | single-flow, or first-subtest (S8-6 arm 1 :537/:540 — safe by order; arm 2 uses `countEventsFor` + an exact `callsSlice()` match on its own single abort) | **safe by construction** — nothing precedes them within the method after the truncate; every arm of S8-6 subtest 1 ends Backlog (reclaimOverlay) so subtest 2 opens on a scan-invisible DB; S8-3 (the only subtest-bearing method with later-subtest exact counts) is scoped |
 | S8-3 subtest 1's `s.T().Fatalf`-on-nudge recon func (:266) | FIRST subtest of its method | **safe by construction** — after `SetupTest`'s truncate the DB holds only subtest 1's own seeds when it runs (s.Run order is declaration order) |
-| busy_ttl_integration_test.go :246, due_mark_2065 :88/:116/:293 (2065C's subtests carry NO nudger counts), due_mark_2128 :141/:171/:197/:217/:252, evidence_core_2100 :198/:222/:251 | single-flow methods | **safe by construction** (same rule) |
+| heartbeat_lapse_2043_integration_test.go :149 (`nudger.count()` in TestPin_2043B's `s.Run` arms, s.Run :126) | subtest-bearing | **safe by TERMINAL STATE** — every arm ends its own row `StageFailed` (:166, the wedge verdict) before returning, so the row is invisible to the victim scan (`stage='in_progress'`) when the next arm's sweep runs; no lapsed in_progress leftover ever exists |
+| ladder_paused_renewal_audit_2100_integration_test.go :180 (`nudger.count()` in TestPin_2100R3_PauseScopeIsEffective's `s.Run` arms, s.Run :161) | subtest-bearing | **safe by TERMINAL STATE** — every arm ends its row `StageBacklog` (:178) before returning; backlog rows are invisible to the victim scan |
+| ladder_v3_observed_active_pins_test.go :205/:213 (`nudger.count()` in TestPin_V3_OA3_Control's `s.Run` arms, s.Run :195) | subtest-bearing | **safe by TERMINAL STATE** — every arm ends its row `StageFailed` (:210) before returning; same scan-invisibility |
+| busy_ttl_integration_test.go :246, due_mark_2065 :88/:116/:293 (2065C's subtests carry NO count asserts), due_mark_2128 :141/:171/:197/:217/:252, evidence_core_2100 :198/:222/:251, heartbeat_orbit_2044 :443 (2044B's subtests carry no count asserts), spawn_fire_2124 :181 (the s.Run-bearing methods :498+ carry no sweep-count asserts), stillborn_evidence :126/:137 (WedgeVerdictOwnsCorpses is single-flow; the s.Run method :75 runs no sweeps and no counts), settle_no_authority_2042, wait_freeze_2203, ladder_v3_pins, ladder_v3_lane3_pins | single-flow methods | **safe by construction** (same rule) |
 
-No consumer was left silently unscoped: every `nudger.count()`/`aborter.count()` site in pkg/board is either `countFor`-scoped by this fix or single-flow/first-subtest safe by construction.
+Every sweep-pollutable count site in pkg/board (fakeNudger/fakeAborter counts and the sweep-written audit-event counts) is either `countFor`/`countEventsFor`-scoped, single-flow safe by construction, first-subtest safe by order, or terminal-state safe — one of the four classes, stated per site in the table above. (Review round 1 corrected this section's first draft, which claimed a single-flow/first-subtest dichotomy and missed the terminal-state class and three subtest-bearing consumers; see below.)
+
+## Review round 1 (PR #2342, REQUEST_CHANGES @ c13c6b5aa — the two findings and their resolution)
+
+The formal review ([PR review run 49314043550](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49314043550)) verified the mechanism citations, the byte-identical-Go provenance, the `countFor` implementations and the 28-site table clean, and raised two findings:
+
+1. **robustness** (`lease_pins_test.go:711` Lease9 "observed rung" and `:900` Lease12 "busy clears"): the fix scoped the nudger/aborter counts but left the SAME sibling-leftover vector reachable through the unscoped DB-wide `s.countEvents("wedge")` assertions in those later subtests — an earlier arm's `leaseFuture`'d row lapses across the >200 ms inter-subtest gap, the arm's first sweep nudges it (DB-wide victim scan, reconciler.go:577-581; the single delivery call site deliverLadderNudges, reconciler.go:2907), a later sweep in the same arm wedges it once the 200 ms measure window (harness_test.go:300) lapses, and a wedge verdict writes a `wedge` audit event the DB-wide count reads (Lease10 :754 proves wedge events fire under `pinRecon` wiring with no aborter). **Resolution:** both flagged sites — and their first-subtest twins :670/:852, scoped for uniformity — moved onto `s.countEventsFor("wedge", task.ID)`.
+2. **docs-truth** (this worklog's audit section): the "all others are single-flow methods" completeness claim was false — `heartbeat_lapse_2043_integration_test.go:149` and `ladder_paused_renewal_audit_2100_integration_test.go:180` call `nudger.count()` inside `s.Run` subtests and were absent from the table. **Resolution:** the audit was rebuilt around the four safety classes above; both files are recorded with their REAL rationale (terminal-state arms), and the re-audit also surfaced the third member of the same class the review did not name (`ladder_v3_observed_active_pins_test.go:205/:213`), recorded likewise.
+
+### The documented repro lever, re-run against BOTH flagged arms (deterministic, both directions)
+
+A temporary (uncommitted) BoardSuite file replicated the Lease9 observed-rung arm and the Lease12 busy-clears arm BYTE-FAITHFULLY (same seeds, same observation scripts, same sweep sequences) plus THE LEVER: a deliberately-left expired leftover row — seeded + claimed, its lease deliberately expired (`expireLease`, the clock seam spelling of the CI-proven >200 ms inter-subtest gap) BEFORE the arm's first sweep, its sentinel armed by that same sweep, then deliberately re-expired with a marked-silent holder before the arm's final sweep:
+
+- **Lease9 observed-rung, OLD shape (DB-wide `nudger.count()` + `s.countEvents("wedge")`):** RED at exactly the flagged assertions — `expected: 1, actual: 2` at the first-sweep sentinel count (the S8-3 08:52Z signature's twin), `expected: 0, actual: 1` at the wedge count (:711's shape), `expected: 2, actual: 3` at the fresh-episode count. The leftover visibly wedged (`StageFailed`) — the ladder's correct per-row convergence, misattributed by the DB-wide count.
+- **Lease9 observed-rung, SCOPED shape (`countFor(task)` + `countEventsFor("wedge", task.ID)`), IDENTICAL lever:** GREEN — `countFor(task)==1` first sweep, `countEventsFor(wedge, task)==0`, `countFor(task)==2` fresh episode; the leftover still wedged (correct convergence, now attributed to its own row).
+- **Lease12 busy-clears, OLD shape:** RED — `expected: 1, actual: 2` at the first-sweep count, `expected: 1, actual: 2` at the surviving-sentinel count, `expected: 1, actual: 2` at the wedge count (:900's shape — two wedges, one DB).
+- **Lease12 busy-clears, SCOPED shape, IDENTICAL lever:** GREEN — `countFor(task)==1` throughout, `countEventsFor(wedge, task)==1` (the arm's own verdict only); the leftover wedged as its own row.
+
+No sleeps — every clock position is row-state (`expireLease` rewinds `lease_expires_at`; the ladder's comparisons are SQL `now()`-based, the house clock seam the pins already use). Output captured locally before the temp file was deleted; the full suite was re-run green with the demo absent: `go test -tags=integration -count=1 -race -timeout 300s ./pkg/board/` — **ok, 150.8s** (go1.26.11, local PG 16.4 @ 5433, migrations 0→67); `gofmt -l`, `go vet -tags=integration`, `go build ./...` all clean.
 
 ## The documented repro lever, demonstrated (deterministic, both directions)
 
@@ -91,10 +114,16 @@ Full suite local verification (go1.26.11, `TEST_DATABASE_URL` → local PG 5433,
 
 ## CI verification (criterion 1: ≥3 consecutive green post-fix Secrets Integration runs)
 
-Secrets Integration runs the identical `go test -timeout 300s -race -tags=integration -count=1 ./pkg/board/...` step for PRs touching pkg/board and supports `workflow_dispatch` on the branch (dispatch bypasses the changes gate and always runs the full suite — the #1844 lever). Three consecutive post-fix runs on the fix head:
+Secrets Integration runs the identical `go test -timeout 300s -race -tags=integration -count=1 ./pkg/board/...` step for PRs touching pkg/board and supports `workflow_dispatch` on the branch (dispatch bypasses the changes gate and always runs the full suite — the #1844 lever).
 
-1. **Run TBD-1** (PR synchronize) @ `<fix-sha>` — PENDING
-2. **Run TBD-2** (workflow_dispatch, same SHA) — PENDING
+Round 1 (fix head `c13c6b5aa`, the PR's first synchronize):
+
+1. **[Run 49314042287](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49314042287)** @ `c13c6b5aa` (PR synchronize, 2026-12-14 14:51Z) — **GREEN** (job 151739223649; every lane check on the PR green: CI, PR Review, Security scan).
+
+Round 2 (the review-findings resolution head — this push; the ≥3-consecutive criterion is recorded here once the runs land):
+
+2. **Run TBD-2** (PR synchronize) @ `<round2-sha>` — PENDING
 3. **Run TBD-3** (workflow_dispatch, same SHA) — PENDING
+4. **Run TBD-4** (workflow_dispatch, same SHA) — PENDING
 
 (Filled in below once the runs land — the branch's worklog rides this commit; the run URLs are the criterion-1 evidence.)
