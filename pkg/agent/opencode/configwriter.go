@@ -28,6 +28,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ import (
 	"sync"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
 	dsecrets "github.com/lenaxia/llmsafespaces/pkg/agentd/secrets"
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
@@ -61,6 +63,42 @@ type MCPServerEntry struct {
 	TimeoutMs int
 	Env       map[string]string
 	Headers   map[string]string
+}
+
+// agentConfigFileBase is the opencode config file's base name — the
+// ONE managed entry of this writer's delivery store (the farm's link
+// name; the receipt key the conflict ledger records).
+const agentConfigFileBase = "agent-config.json"
+
+// WithConfigStore arms the cross-uid delivery discipline
+// (configdelivery.Store): with a target dir, the write lands on the
+// sidecar-owned target and the harness path (w.path, where OPENCODE
+// CONFIG points) becomes a link the ensure pass establishes — never
+// a write coordinate in a dir the harness user can write; flat
+// otherwise (per-entry fail-soft + the quarantine escalation on
+// today's coordinate). The seam (Apply's contract) is unchanged;
+// only the write coordinate moves.
+func WithConfigStore(store *configdelivery.Store) ConfigWriterOption {
+	return func(w *ConfigWriter) { w.store = store }
+}
+
+// ConfigApplyConflicts implements agent.ConfigConflictReporter: the
+// store's current typed conflict ledger (ensure-pass records plus
+// the last write's record). healthz renders it; the controller
+// mirrors it into the Workspace's SecretsDelivery surface. Silence
+// on a live conflict is the pre-fix behavior and is pinned red.
+func (w *ConfigWriter) ConfigApplyConflicts() []agent.ConfigFileConflict {
+	return w.store.Conflicts()
+}
+
+// EnsureConfigDelivery implements agent.ConfigDeliveryEnsurer: the
+// idempotent link-farm pass for the one managed entry (a pre-existing
+// real file at the harness path — boot-migration residue or a hostile
+// file — is quarantined, escalating cross-uid, and replaced by the
+// link). Boot calls it once; the batch pipeline calls it before every
+// Apply. Flat mode is a no-op.
+func (w *ConfigWriter) EnsureConfigDelivery() []agent.ConfigFileConflict {
+	return w.store.Ensure()
 }
 
 // relaySource holds the relay URL and free model list that the relay
@@ -117,8 +155,16 @@ func WithPreMarshalHook(fn func(map[string]json.RawMessage)) ConfigWriterOption 
 // read-merge-write cycle so concurrent reloads and relay injection
 // cannot interleave.
 type ConfigWriter struct {
-	mu              sync.Mutex
-	path            string
+	mu   sync.Mutex
+	path string
+	// store is the cross-uid delivery discipline the config write
+	// routes through (configdelivery.Store; the 2026-12-13 incident
+	// fix). Armed with a target dir it is the symlink-delivery farm
+	// (the write lands on the sidecar-owned TARGET; the harness path
+	// becomes a link — never a write coordinate in the user-writable
+	// dir); flat otherwise (today's coordinate + per-entry fail-soft
+	// + the quarantine escalation). Never nil after construction.
+	store           *configdelivery.Store
 	providerRaw     json.RawMessage               // compact "provider" map JSON rendered from agent.ProviderEntry (setProvidersLocked); nil = no providers
 	model           string                        // fully-qualified "providerID/modelID" form; "" = no model
 	relay           *relaySource                  // nil = relay not yet injected / skipped
@@ -149,6 +195,17 @@ func NewConfigWriter(path string, opts ...ConfigWriterOption) *ConfigWriter {
 	for _, opt := range opts {
 		opt(w)
 	}
+	if w.store == nil {
+		// Default: the flat discipline over the config file's own
+		// directory — today's write coordinate, plus per-entry fail-soft
+		// and the typed conflict surface (sidecar mode arms
+		// WithConfigStore with the farm + the control-socket escalator;
+		// the production opencode topology keeps the flat coordinate
+		// because /agentd-config is sidecar-RW / workspace-RO — the
+		// same integrity by mount the farm gives a shared dir).
+		w.store = configdelivery.NewStore(filepath.Dir(path), "", nil)
+	}
+	w.store.Manage(agentConfigFileBase)
 	w.loadExisting()
 	w.loadAdminPrompt()
 	w.loadAllowedDirs()
@@ -917,7 +974,13 @@ func (w *ConfigWriter) rebuildLocked() error {
 		return fmt.Errorf("agent-config writer: marshal config: %w", err)
 	}
 
-	return atomicRenameWrite(w.path, output, 0o640)
+	// The ONE entry write, routed through the delivery store: the
+	// sidecar-owned target in farm mode (the harness path is a link,
+	// never a write coordinate in a user-writable dir), today's path
+	// in flat mode — and either way the per-entry conflict discipline
+	// (a foreign-owned blocker is a TYPED conflict + quarantine
+	// escalation, never a raw rename failure).
+	return w.store.WriteEntry(agentConfigFileBase, output, 0o640)
 }
 
 // resolveModelLocked resolves the model source against the rendered
@@ -1008,42 +1071,6 @@ func availableCatalog(providers map[string]json.RawMessage) []string {
 		}
 	}
 	return out
-}
-
-// atomicRenameWrite writes data to a temp file in the same directory as
-// path, then atomically renames it to path. This ensures readers never
-// observe a partially-written file (os.Rename is atomic on POSIX).
-//
-// The temp file is created in the same directory as the target so the
-// rename is guaranteed to be on the same filesystem (rename across
-// filesystems fails with EXDEV).
-func atomicRenameWrite(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".agent-config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename temp to target: %w", err)
-	}
-	return nil
 }
 
 // Apply implements agent.AgentConfigWriter. It is the seam platform code
@@ -1173,6 +1200,20 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 	}
 
 	if err := w.rebuildLocked(); err != nil {
+		var conflictErr *agent.ConfigApplyError
+		if errors.As(err, &conflictErr) {
+			// Typed per-entry conflict (the cross-uid class): the entry
+			// did not land and the OLD bytes survive on disk, so the
+			// running harness keeps its in-memory config while the
+			// level-triggered retry (with the uid-1000 quarantine
+			// escalation) converges the file. The rollback keeps the
+			// single-entry shape honest (HasRelay never reports a relay
+			// whose config never landed); the error rides out TYPED so
+			// the batch caller treats it like ErrPartialFailure — loud,
+			// surfaced, never a whole-batch failure.
+			rollback()
+			return false, err
+		}
 		rollback()
 		return false, fmt.Errorf("agent-config writer Apply: rebuild: %w", err)
 	}

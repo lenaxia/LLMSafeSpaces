@@ -1029,7 +1029,37 @@ func healthzRoute(deps serverDeps) http.HandlerFunc {
 			warnPath = modelWarnPathFromEnv()
 		}
 	}
-	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps), piChildFleetSnapshotFor(deps))
+	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps), piChildFleetSnapshotFor(deps), agentConfigConflictSnapshotFor(deps))
+}
+
+// agentConfigConflictSnapshotFor derives healthz's agent-config
+// conflict snapshot from the runtime AgentConfigWriter: a type-assert
+// of agent.ConfigConflictReporter off the writer the process already
+// holds (the ConfigLandedReporter discipline — never a concrete
+// construction). A writer that implements no reporter (older arms,
+// test doubles) serves no slice: no evidence is not a conflict, and a
+// live conflict on a reporting writer is NEVER silence (the pin).
+func agentConfigConflictSnapshotFor(deps serverDeps) func() []agentd.AgentConfigConflict {
+	return func() []agentd.AgentConfigConflict {
+		reporter, ok := deps.agentConfigWriter.(agent.ConfigConflictReporter)
+		if !ok {
+			return nil
+		}
+		conflicts := reporter.ConfigApplyConflicts()
+		if len(conflicts) == 0 {
+			return nil
+		}
+		out := make([]agentd.AgentConfigConflict, 0, len(conflicts))
+		for _, c := range conflicts {
+			out = append(out, agentd.AgentConfigConflict{
+				File:          c.File,
+				Path:          c.Path,
+				Reason:        string(c.Reason),
+				QuarantinedTo: c.QuarantinedTo,
+			})
+		}
+		return out
+	}
 }
 
 // piChildFleetSnapshotFor renders the healthz child-fleet line from

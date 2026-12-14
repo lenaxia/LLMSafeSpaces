@@ -868,36 +868,53 @@ func TestRoundTrip_CorruptMCPFile_ExplicitStagingTakesOwnership(t *testing.T) {
 }
 
 func TestApply_FailedStagedMCPApply_RollbackKeepsLeaveAloneContract(t *testing.T) {
-	// N1 (round-2 review): a staged MCPServers Apply whose render fails
-	// must roll back mcpOK with the sources — otherwise the corrupt
-	// user-owned mcp.json the staging would have superseded becomes
-	// deletable by any LATER Apply (the leave-alone contract permanently
-	// disarmed by the failed attempt).
+	// N1 (round-2 review) as reshaped by the 2026-12-13 per-entry
+	// fail-soft doctrine: a staged MCPServers Apply whose render
+	// CONFLICTS on one entry no longer fails the whole render — the
+	// other entries land (the incident's whole point: one poisoned
+	// file must not starve them). The leave-alone contract keeps its
+	// real guard: an unparseable user-owned file is never implicitly
+	// deleted — only an EXPLICIT staged source supersedes it, and that
+	// staging is exactly what lands here. The pin asserts the new
+	// shape: the blocked models.json is a TYPED conflict (surfaced,
+	// retried), mcp.json lands the staged servers, and the sources
+	// stay merged so the retry converges instead of starving.
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{not json`), 0o640))
 
 	w := NewConfigWriter(dir, WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile)))
 
-	// Force a mid-render failure AFTER the MCP source merge: block the
+	// Force a mid-render conflict AFTER the MCP source merge: block the
 	// first file managed by applyFile (models.json) with a NON-EMPTY
 	// directory — neither the fileRemove (ENOTEMPTY) nor an atomic
-	// rename onto it can succeed — so the staged Apply fails inside
-	// applyFile with the sources already updated.
+	// rename onto it can succeed — so the staged Apply conflicts on
+	// models.json with the sources already updated.
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "models.json"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "models.json", "blocker"), []byte("x"), 0o640))
 	_, err := w.Apply(agent.AgentConfigInput{MCPServers: &agent.MCPServerChange{Servers: []agent.MCPServerEntry{
 		{Name: "docs", Transport: "http", URL: "https://docs.example.test/mcp"},
 	}}})
-	require.Error(t, err, "the blocked models.json path must fail the render")
+	require.Error(t, err, "the blocked models.json path must surface as a typed conflict")
+	require.ErrorIs(t, err, agent.ErrConfigEntryConflict,
+		"per-entry write refusals are typed, never a raw render error")
+	var conflictErr *agent.ConfigApplyError
+	require.ErrorAs(t, err, &conflictErr)
+	require.Len(t, conflictErr.Conflicts, 1)
+	assert.Equal(t, "models.json", conflictErr.Conflicts[0].File)
+	assert.Equal(t, agent.ConfigConflictWriteFailed, conflictErr.Conflicts[0].Reason)
 
-	// Unblock and run ANY later Apply (boot normalize is the floor).
+	// Fail-soft: the staged mcp.json landed despite models.json being
+	// blocked — the poisoned entry starved nothing.
+	servers := readMCPServers(t, dir)
+	assert.Contains(t, servers, "docs", "a conflicting entry must not starve the other entries' apply")
+
+	// Unblock and run ANY later Apply (boot normalize is the floor):
+	// the sources stayed merged, so the retry converges models.json.
 	require.NoError(t, os.RemoveAll(filepath.Join(dir, "models.json")))
 	_, err = w.Apply(agent.AgentConfigInput{})
 	require.NoError(t, err)
-
-	raw, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
-	require.NoError(t, err)
-	assert.Equal(t, `{not json`, string(raw), "a failed staged Apply must not disarm the corrupt-file leave-alone contract")
+	assert.NoFileExists(t, filepath.Join(dir, "models.json"),
+		"the conflicted entry converges on the retry (sources are not rolled back on per-entry conflicts)")
 }
 
 func TestRoundTrip_DegenerateAndAnnotatedAPIKeyEntries_PreservedVerbatim(t *testing.T) {

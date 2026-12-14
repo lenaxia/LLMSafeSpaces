@@ -1,0 +1,155 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+// agent_config_delivery.go — the agentd wiring of the harness-agnostic
+// agent-config apply discipline (pkg/agent/configdelivery; the
+// 2026-12-13 orchestrator-incident, tsk-leisure-railroad-sings).
+//
+// Three seams meet here:
+//
+//   - the STORE: LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR (controller-set
+//     on the pi sidecar: /sandbox-runtime/agent-config/pi) arms the
+//     symlink-delivery farm — the writer's renders land in the
+//     sidecar-owned target dir and the harness config paths in the
+//     user-writable shared dir become links. Unset = the flat
+//     coordinate (single-container topology, legacy inits, mixed-fleet
+//     old-controller pods) with per-entry fail-soft and the escalation
+//     as defense in depth.
+//
+//   - the ESCALATOR (layer 3): the uid-1000 side that can unlink
+//     workspace-user files. Sidecar mode → the control-socket
+//     agent_config_quarantine method (the supervise-* process); every
+//     other topology (single-container agentd, the legacy
+//     materialize/relay inits) → the same quarantine function run
+//     in-process, because agentd IS the uid-1000 side there. At
+//     sidecar boot the supervisor is not up yet: the escalation call
+//     fails, the conflict is recorded, and the batch pipeline's
+//     ensure-before-Apply retries it once the socket answers —
+//     cooperation converging, never a crash-loop.
+//
+//   - the ENSURE (layer 1's boot half): every armed construction runs
+//     the idempotent farm pass (agent.ConfigDeliveryEnsurer) and logs
+//     every conflict loudly. Boot migration — a real file at a link
+//     path from the flat layout — is quarantined + replaced here.
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+)
+
+// agentConfigTargetDirEnv is the store-arming knob: the sidecar-owned
+// render-target dir. Set → the farm; unset → flat. The controller sets
+// it ONLY on the pi sidecar (the one harness whose config dir is
+// user-writable — /pi-agent, world-writable sticky tmpfs shared by
+// both containers); the opencode leg's config dir is sidecar-RW /
+// workspace-RO by mount, the same integrity without a farm.
+const agentConfigTargetDirEnv = "LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR"
+
+// agentConfigTargetDirFromEnv resolves the target dir ("" = flat).
+func agentConfigTargetDirFromEnv() string {
+	return envOrDefault(agentConfigTargetDirEnv, "")
+}
+
+// agentConfigEscalator resolves the uid-1000 quarantine escalation for
+// this process: sidecar mode → the control-socket method (the
+// supervise-* process owns the rename); otherwise the in-process
+// quarantine (this process IS the uid-1000 side — single-container
+// agentd, the legacy materialize/relay init containers).
+func agentConfigEscalator() agent.ForeignEntryQuarantiner {
+	if agentdRunsAsSidecar {
+		cc := newControlClient(ControlSocketAddr())
+		return func(path string) (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return cc.QuarantineAgentConfig(ctx, path)
+		}
+	}
+	return quarantineForeignFile
+}
+
+// newPiConfigWriter constructs the pi writer with the delivery store
+// armed from the env and runs the farm ensure (idempotent): boot
+// migration — a real file at a link path — is quarantined (via the
+// escalation when foreign) and replaced, loudly. Construction order
+// matters: NewConfigWriter's loadExisting READS the pre-migration
+// files BEFORE the ensure quarantines them, so their captured state
+// (a hand-written settings.json's non-platform keys) survives into
+// the first render — quarantine moves the FILE, never the content's
+// contribution to the render.
+func newPiConfigWriter(agentDir string, opts ...pi.ConfigWriterOption) *pi.ConfigWriter {
+	esc := agentConfigEscalator()
+	if target := agentConfigTargetDirFromEnv(); target != "" {
+		opts = append(opts, pi.WithConfigStore(configdelivery.NewStore(agentDir, target, esc)))
+	}
+	w := pi.NewConfigWriter(agentDir, opts...)
+	ensureConfigDelivery(w, agentDir)
+	return w
+}
+
+// newOpenCodeConfigWriter is the opencode twin. The production
+// sidecar topology arms no store (agentd-config is sidecar-RW /
+// workspace-RO — integrity by mount, the US-4b shape); the arming
+// exists so the discipline is one mechanism for ANY harness (the
+// class pins run both arms through it) and for a future shared-dir
+// opencode topology.
+func newOpenCodeConfigWriter(path string, opts ...opencode.ConfigWriterOption) *opencode.ConfigWriter {
+	esc := agentConfigEscalator()
+	if target := agentConfigTargetDirFromEnv(); target != "" {
+		opts = append(opts, opencode.WithConfigStore(configdelivery.NewStore(filepath.Dir(path), target, esc)))
+	}
+	w := opencode.NewConfigWriter(path, opts...)
+	ensureConfigDelivery(w, path)
+	return w
+}
+
+// ensureConfigDelivery runs the (idempotent) farm pass off any armed
+// writer and logs every conflict: the typed record is the loud
+// surface — silence was the pre-fix behavior. Unarmed/flat writers
+// report nothing (a no-op ensure).
+func ensureConfigDelivery(writer agent.AgentConfigWriter, location string) {
+	ensurer, ok := writer.(agent.ConfigDeliveryEnsurer)
+	if !ok {
+		return
+	}
+	for _, c := range ensurer.EnsureConfigDelivery() {
+		if log != nil {
+			log.Warn("agent-config delivery: conflict",
+				zap.String("file", c.File),
+				zap.String("path", c.Path),
+				zap.String("reason", string(c.Reason)),
+				zap.String("quarantinedTo", c.QuarantinedTo),
+				zap.String("detail", c.Detail),
+				zap.String("location", location),
+			)
+		}
+	}
+}
+
+// conflictSummary renders the typed conflict set for a response body
+// (the resync error message): one "file (reason[, quarantined to …])"
+// clause per entry — machine-readable fields ride the structured
+// conflicts array; this is the human-readable one-line form.
+func conflictSummary(conflicts []agent.ConfigFileConflict) string {
+	parts := make([]string, 0, len(conflicts))
+	for _, c := range conflicts {
+		clause := fmt.Sprintf("%s (%s", c.File, c.Reason)
+		if c.QuarantinedTo != "" {
+			clause += ", quarantined to " + c.QuarantinedTo
+		}
+		clause += ")"
+		parts = append(parts, clause)
+	}
+	return strings.Join(parts, "; ")
+}

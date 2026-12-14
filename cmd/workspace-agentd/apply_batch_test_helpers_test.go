@@ -49,6 +49,15 @@ func applyBatchHandler(cfg materializeConfig, deps applySecretsDeps) http.Handle
 		if outcome.result.HasFailures() {
 			status = http.StatusInternalServerError
 		}
+		// 2026-12-13 layer 2: the writer's typed per-file conflicts surface
+		// on this seam exactly as on the resync pull — a loud 500 with the
+		// structured set (the C1 pin's contract generalizes: a write that
+		// did not land is never a silent 200; with atomic writes the old
+		// bytes survive on disk, so the 500's role is surfacing + no-anchor,
+		// while the landed entries still take effect).
+		if len(outcome.conflicts) > 0 {
+			status = http.StatusInternalServerError
+		}
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"reloaded":  mat,
@@ -56,6 +65,7 @@ func applyBatchHandler(cfg materializeConfig, deps applySecretsDeps) http.Handle
 			"failed":    fail,
 			"results":   outcome.result.Results,
 			"restarted": outcome.restarted,
+			"conflicts": outcome.conflicts,
 		})
 	}
 }

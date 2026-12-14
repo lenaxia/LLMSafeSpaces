@@ -72,6 +72,15 @@ const (
 	// every child as PI_CODING_AGENT_DIR via its spawn config).
 	PiAgentDirEnvName = agentd.EnvPiAgentDir
 
+	// agentConfigTargetDirEnvName arms the symlink-delivery layer (the
+	// 2026-12-13 orchestrator-incident fix) on the one harness whose
+	// config dir is user-writable: the pi agent dir (world-writable
+	// sticky tmpfs shared by both containers). The agentd sidecar
+	// resolves LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR (cmd/workspace-
+	// agentd/agent_config_delivery.go) — its writer then renders ONLY
+	// the sidecar-owned targets and the harness paths become links.
+	agentConfigTargetDirEnvName = "LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR"
+
 	// agent-config.json + allowed-dirs.json: RW sidecar (the ConfigWriter
 	// owns every write), RO workspace container — integrity is a mount
 	// fact (V3: rename-over impossible from uid-1000 space).
@@ -218,6 +227,23 @@ func (r *WorkspaceReconciler) buildAgentdSidecarContainer(workspace *v1.Workspac
 		// the pi config surface here) + the coordinate the writer reads.
 		if h == v1.HarnessPi {
 			env = append(env, corev1.EnvVar{Name: PiAgentDirEnvName, Value: piAgentDirMountPath})
+			// 2026-12-13 (tsk-leisure-railroad-sings, symlink delivery):
+			// the pi leg's agent-config render target — the sidecar-owned
+			// uid-2000 dir under the pod-scoped tmpfs whose render targets
+			// the /pi-agent links point at. The harness config paths in the
+			// world-writable sticky shared dir become SYMLINKS (established
+			// once at the sidecar's boot), so the writer's Apply never
+			// unlinks/renames inside the user-writable dir — the exact
+			// integrity-by-mount fact the opencode leg has via /agentd-config
+			// (sidecar-RW / workspace-RO), expressed where a mount boundary
+			// cannot be drawn (BOTH containers need the dir RW: the sidecar
+			// writes the config, the supervise-pi children write their own
+			// state beside it). 0750 + the pod's shared gid 1000: the harness
+			// reads through the links, the user can never write the targets.
+			env = append(env, corev1.EnvVar{
+				Name:  agentConfigTargetDirEnvName,
+				Value: "/sandbox-runtime/agent-config/pi",
+			})
 			harnessMounts = append(harnessMounts, corev1.VolumeMount{
 				Name: piAgentDirVolumeName, MountPath: piAgentDirMountPath,
 			})

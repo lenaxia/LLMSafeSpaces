@@ -36,7 +36,7 @@ import (
 // degraded config that the next write path (credential reload, relay
 // injector) repairs.
 func ensureBootAgentConfig(agentConfigPath, adminPromptPath, allowedDirsPath, agentRolesPath, password string) *opencode.ConfigWriter {
-	w := opencode.NewConfigWriter(agentConfigPath,
+	w := newOpenCodeConfigWriter(agentConfigPath,
 		opencode.WithAdminPromptPath(adminPromptPath),
 		opencode.WithAllowedDirsPath(allowedDirsPath),
 		opencode.WithAgentRolesPath(agentRolesPath),
