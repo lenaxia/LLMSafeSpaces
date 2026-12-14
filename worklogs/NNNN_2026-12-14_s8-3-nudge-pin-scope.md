@@ -120,10 +120,10 @@ Round 1 (fix head `c13c6b5aa`, the PR's first synchronize):
 
 1. **[Run 49314042287](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49314042287)** @ `c13c6b5aa` (PR synchronize, 2026-12-14 14:51Z) — **GREEN** (job 151739223649; every lane check on the PR green: CI, PR Review, Security scan).
 
-Round 2 (the review-findings resolution head — this push; the ≥3-consecutive criterion is recorded here once the runs land):
+Round 2 (the review-findings resolution head `83691989b` — the ≥3-consecutive criterion, all three on the SAME code head):
 
-2. **Run TBD-2** (PR synchronize) @ `<round2-sha>` — PENDING
-3. **Run TBD-3** (workflow_dispatch, same SHA) — PENDING
-4. **Run TBD-4** (workflow_dispatch, same SHA) — PENDING
+2. **[Run 49324784580](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49324784580)** @ `83691989b` (PR synchronize, 2026-12-14 15:40Z) — **GREEN** (conclusion `success`).
+3. **[Run 49326667058](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49326667058)** @ `83691989b` (workflow_dispatch, the #1844 lever) — **GREEN** (`pkg/secrets integration (Postgres + Redis)` job 151784538874, 7m25s).
+4. **[Run 49328470692](https://github.com/lenaxia/LLMSafeSpaces/actions/runs/49328470692)** @ `83691989b` (workflow_dispatch, the #1844 lever) — **GREEN** (`pkg/secrets integration (Postgres + Redis)` job 151790933745, 5m53s).
 
-(Filled in below once the runs land — the branch's worklog rides this commit; the run URLs are the criterion-1 evidence.)
+Round 1+2 combined: **four consecutive post-fix greens** across the two fix heads (round-1 head `c13c6b5aa` + round-2 head `83691989b`), zero reds between them.
