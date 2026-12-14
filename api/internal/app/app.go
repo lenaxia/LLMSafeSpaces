@@ -2166,6 +2166,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				}
 				boardSvc.SetEventPublisher(boardPub)
 				boardReconciler.SetEventPublisher(boardPub)
+				// The breaker's platform arm publishes its audit event on the
+				// SAME (post-matcher-wrap) chain — the escalation park's
+				// subscriber wake rides the matcher (2026-12-13 incident).
+				boardGenerationStore.SetEventPublisher(boardPub)
 			}
 			// Design 0076 §3/§7: the wake delivery worker (the
 			// ask_notify_worker shape) — a 30s pass over every board

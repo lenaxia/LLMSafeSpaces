@@ -495,6 +495,25 @@ func classifyBoardEvent(evt board.Event) boardWakeClass {
 		cls.statusTo = lifecycleStatusOf(evt)
 		cls.terminal = evt.Action == "archive_project"
 		return cls
+	case board.ActionGenerationUnhealthy:
+		if evt.ItemKind != "task" {
+			return boardWakeClass{}
+		}
+		// The empty-turn breaker's audit event (2026-12-13 incident):
+		// the subscriber-wake discipline rides the payload's applied
+		// POLICY — only the ESCALATE park wakes (persistent exhaustion;
+		// the story identity rides the payload's short_id through the
+		// mint). A self-healing cooldown blip is ACKED UNREAD — never a
+		// wake (the three-level 429 discipline: wakes fire on persistent
+		// escalation, never on a self-healing blip).
+		var row struct {
+			Policy string `json:"policy"`
+		}
+		if err := json.Unmarshal(evt.Payload, &row); err != nil || row.Policy != string(board.GenerationPolicyEscalate) {
+			return boardWakeClass{}
+		}
+		cls.event = board.SubEventGenerationUnhealthy
+		return cls
 	default:
 		// Unknown future actions on known entities are ACKED UNREAD.
 		return boardWakeClass{}

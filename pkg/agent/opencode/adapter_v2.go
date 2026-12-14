@@ -220,7 +220,12 @@ func (a *Adapter) sendV2(ctx context.Context, c *Client, sessionID, text string,
 		if res.final == nil {
 			return nil, fmt.Errorf("session %s: turn ended without assistant output (outcome %s)", sessionID, res.idleOutcome)
 		}
-		msg := translateV2Message(*res.final)
+		// The partial-stream death contract (design review refinement 2):
+		// a "failed" idle outcome folds onto the terminal assistant
+		// message — the partial content is PRESERVED alongside the
+		// failure marker (never a silent truncation). "interrupted" is
+		// the user-interrupt analog — never marked.
+		msg := applyV2IdleOutcome(translateV2Message(*res.final), res.idleOutcome)
 		return &msg, nil
 	}
 	// The provider-429 first line of defense (2026-12-13 incident):

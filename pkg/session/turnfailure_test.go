@@ -109,3 +109,64 @@ func TestZeroPartTurnReason_IsDiagnosable(t *testing.T) {
 		t.Fatalf("canonical reason must name the empty-generation shape: %q", ZeroPartTurnReason)
 	}
 }
+
+// --- The partial-stream death contract (design review refinement 2) ---------
+
+// TestAttachPartialTurnFailure_PreservesPartsAddsMarker: content was
+// emitted, then the stream broke mid-turn — the turn keeps the partial
+// content AND gains the structured failure marker. Never a silent
+// truncation.
+func TestAttachPartialTurnFailure_PreservesPartsAddsMarker(t *testing.T) {
+	m := AssistantMessage("p1", []Part{{Type: PartText, Text: "partial answer so far"}}, testTime())
+	got := AttachPartialTurnFailure(m, "")
+	if len(got.Parts) != 1 || got.Parts[0].Text != "partial answer so far" {
+		t.Fatalf("partial content lost: %+v", got.Parts)
+	}
+	if got.Error == nil {
+		t.Fatal("partial-stream death rendered WITHOUT a failure marker")
+	}
+	if got.Error.Code != ErrCodeProviderError {
+		t.Fatalf("code: %q", got.Error.Code)
+	}
+	if got.Error.Message != PartialTurnReason {
+		t.Fatalf("reason: %q", got.Error.Message)
+	}
+}
+
+// TestAttachPartialTurnFailure_VerbatimRides: the observed provider
+// error text rides verbatim on a partial turn.
+func TestAttachPartialTurnFailure_VerbatimRides(t *testing.T) {
+	const midStream = `429 "No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash"`
+	m := AssistantMessage("p2", []Part{{Type: PartText, Text: "so"}}, testTime())
+	got := AttachPartialTurnFailure(m, midStream)
+	if got.Error == nil || got.Error.Message != midStream {
+		t.Fatalf("verbatim lost on the partial turn: %+v", got.Error)
+	}
+}
+
+// TestAttachPartialTurnFailure_NeverLies: no marker on a zero-part
+// message (that shape is AttachTurnFailure's contract), none on a
+// non-assistant message, and an existing error (the abort marker) is
+// never overwritten.
+func TestAttachPartialTurnFailure_NeverLies(t *testing.T) {
+	empty := AssistantMessage("p3", nil, testTime())
+	if got := AttachPartialTurnFailure(empty, ""); got.Error != nil {
+		t.Fatalf("zero-part turn marked by the PARTIAL rule: %+v", got.Error)
+	}
+	user := UserMessage("p4", "hi", testTime())
+	if got := AttachPartialTurnFailure(user, ""); got.Error != nil {
+		t.Fatalf("user message marked: %+v", got.Error)
+	}
+	aborted := AssistantMessage("p5", []Part{{Type: PartText, Text: "x"}}, testTime())
+	aborted.Error = &Error{Code: ErrCodeAborted, Message: "assistant turn aborted"}
+	if got := AttachPartialTurnFailure(aborted, ""); got.Error.Code != ErrCodeAborted {
+		t.Fatalf("abort marker clobbered: %+v", got.Error)
+	}
+}
+
+// TestPartialTurnReason_IsDiagnosable.
+func TestPartialTurnReason_IsDiagnosable(t *testing.T) {
+	if !strings.Contains(PartialTurnReason, "partial content preserved") {
+		t.Fatalf("canonical partial reason must name the shape: %q", PartialTurnReason)
+	}
+}
