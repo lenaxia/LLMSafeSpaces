@@ -4840,7 +4840,11 @@ paths:
         the effective config in one read. The effective row is merged
         at READ time — a key the override map leaves unset inherits
         the owner's board-wide default (and tracks later user-default
-        changes); no materialized copy exists.
+        changes); no materialized copy exists. The effective row's
+        `model` is the resolved PROJECT default (design 0077 §7.3):
+        the override when the key is set, else the R1 creator snapshot
+        (a row fact — absent when neither exists, the harness default
+        applies).
       operationId: getBoardProjectConfig
       parameters:
         - $ref: "#/components/parameters/BoardProjectId"
@@ -13600,6 +13604,27 @@ components:
               $ref: "#/components/schemas/BoardPersonaConfig"
             in_review:
               $ref: "#/components/schemas/BoardPersonaConfig"
+        wrapUpReviewer:
+          type: string
+          description: |
+            The epic wrap-up reviewer's role reference (id or slug; the
+            default is the seeded wrapup-reviewer platform role).
+            Always present on the wire; empty means "default" (only
+            reachable through storage drift — set-time validation
+            never stores an empty reference).
+        model:
+          type: string
+          description: |
+            The project's effective board-level model default (design
+            0077 §2.2 — the chain's third level): the QUALIFIED
+            `provider/model` persisted-selection string, rendered as
+            override-or-creator-snapshot on the project tier (one read
+            answers "what model will this project's workers run on").
+            ABSENT on the user tier — there is no user/code default for
+            model (the user tier refuses the key, the defaultWorkerSlots
+            asymmetry mirrored; the chain's next level below project is
+            the R1 creator snapshot, a ROW fact — see
+            BoardProject.creator_model_ref).
     BoardPersonaConfig:
       description: |
         One stage's configured agent persona — a ROLE REFERENCE ONLY
@@ -13645,6 +13670,12 @@ components:
         defaultWorkerSlots is user-level (PUT /me/board/config); the
         project surface uses BoardConfigOverrideProject, which omits
         it (a project's worker slots are fixed at create).
+        model is the mirror image — a PROJECT-level key
+        (design 0077 §2.2) that is deliberately ABSENT from THIS
+        user-tier body: PUT /me/board/config carrying `model` rejects
+        with 400 invalid_input (the user tier has no level in the
+        resolution chain story.model → epic.model → project.model →
+        creator-snapshot); set it on the project surface instead.
         stagePersonas merges per-KEY: a set object replaces the
         inherited map wholesale (an explicitly empty {} object is the
         opt-out — no personas for this tier).
@@ -13678,13 +13709,31 @@ components:
         project's worker slots are fixed at create, and the service
         rejects the key here with 400 invalid_input. stagePersonas IS
         project-level (the composition lever: a project override
-        replaces the inherited persona map; {} disables it).
+        replaces the inherited persona map; {} disables it). model IS
+        project-level (design 0077 §2.2): a QUALIFIED `provider/model`
+        ref validated against the workspace's model catalog at set
+        time (refusal with did-you-mean; optimistic persist with a
+        warning when the catalog is unreachable) — the user tier
+        REFUSES it (PUT /me/board/config), the defaultWorkerSlots
+        asymmetry mirrored in the other direction.
       properties:
         reviewColumn:
           type: string
           enum: [off, manual, auto]
         autoAssignReviewer:
           type: boolean
+        model:
+          type: string
+          maxLength: 256
+          description: |
+            The project's model default override (design 0077 §2.2): a
+            non-empty string, trim-aware, ≤ 256 chars. Bare flat ids
+            are admitted at the schema level and QUALIFIED through the
+            workspace's model catalog at set time (catalog-dependent
+            validation is the service belt's, never the local file
+            check). Setting the key shadows the R1 creator snapshot for
+            every story in the project; removing it (REPLACE
+            semantics) re-exposes the snapshot.
         stagePersonas:
           type: object
           additionalProperties: false
@@ -13693,6 +13742,14 @@ components:
               $ref: "#/components/schemas/BoardPersonaConfig"
             in_review:
               $ref: "#/components/schemas/BoardPersonaConfig"
+        wrapUpReviewer:
+          type: string
+          description: |
+            The epic wrap-up reviewer's role reference (bare id/slug
+            canonical; the {roleId} object decodes to it), validated
+            against the available agent-role set at set time — an
+            unresolved ref refuses the whole write. Set on BOTH tiers;
+            absent inherits (the seeded wrapup-reviewer default).
       additionalProperties: false
     BoardProjectConfig:
       type: object
@@ -14551,6 +14608,17 @@ components:
           type: string
         outcome:
           type: string
+        model:
+          type: string
+          maxLength: 256
+          description: |
+            The epic's OWN model override (design 0077 §2.4 — the chain's
+            second level): a QUALIFIED `provider/model` ref preferred (bare
+            flat ids normalize through the workspace's model catalog at set
+            time). The whole write refuses with did-you-mean when the ref
+            misses a readable catalog; it lands unvalidated with a warning
+            when the catalog is unreachable. `""` CLEARs the override on a
+            PATCH; absent leaves it unchanged.
         tags:
           type: array
           items:
@@ -14567,6 +14635,14 @@ components:
           type: string
         outcome:
           type: string
+        model:
+          type: string
+          maxLength: 256
+          description: |
+            The epic's OWN model override (PATCH tri-state): a value SETS it
+            (replacing any previous override — retroactively effective for
+            every non-overriding story under the epic on the next
+            resolution), `""` CLEARs it, absent leaves it unchanged.
         tags:
           type: array
           items:
@@ -14592,6 +14668,16 @@ components:
         description:
           type: string
           description: Markdown — seeds the worker charter (REQUIRED at create, #1849)
+        model:
+          type: string
+          maxLength: 256
+          description: |
+            The story's OWN model override (design 0077 §2.4 — the chain's
+            first level): a QUALIFIED `provider/model` ref preferred (bare
+            flat ids normalize through the workspace's model catalog at set
+            time). The whole write refuses with did-you-mean when the ref
+            misses a readable catalog; it lands unvalidated with a warning
+            when the catalog is unreachable.
         dependsOn:
           type: array
           items:
@@ -14616,6 +14702,15 @@ components:
           type: string
         description:
           type: string
+        model:
+          type: string
+          maxLength: 256
+          description: |
+            The story's OWN model override (PATCH tri-state): a value SETS it
+            (replacing any previous override — the story's model is the claim
+            contract, applied at spawn and re-entry), `""` CLEARs it (the row
+            falls back up the chain epic → project → creator snapshot),
+            absent leaves it unchanged.
         tags:
           type: array
           items:
