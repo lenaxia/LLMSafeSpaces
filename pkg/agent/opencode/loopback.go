@@ -1166,6 +1166,22 @@ func (c *Client) BoardPresencePublish(ctx context.Context, saToken, workspaceID 
 	return c.automationCall(ctx, http.MethodPost, "/internal/v1/automation/board/presence", saToken, stamped)
 }
 
+// BoardGenerationUnhealthy is the empty-turn circuit breaker's report
+// (2026-12-13 incident): agentd's breaker POSTs one trip report to
+// /internal/v1/automation/board/generation-health when a claim-holder
+// session's consecutive zero-part assistant turns cross the threshold
+// — the platform parks the claim (pending_input origin
+// provider_unhealthy) with the typed condition as the wait reason.
+// Machine-to-machine: the caller composes the body; the seam stamps
+// workspaceID like every board route.
+func (c *Client) BoardGenerationUnhealthy(ctx context.Context, saToken, workspaceID string, body json.RawMessage) (*AutomationResponse, error) {
+	stamped, err := withWorkspaceID(body, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return c.automationCall(ctx, http.MethodPost, "/internal/v1/automation/board/generation-health", saToken, stamped)
+}
+
 // boardWorkerPost is the shared transport for the worker seam's three
 // POST routes: caller body verbatim + the resolver-spelling workspace
 // stamp (the in-body convention the seam's resolve() reads first).

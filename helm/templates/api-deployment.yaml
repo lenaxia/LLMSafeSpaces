@@ -167,6 +167,23 @@ spec:
             # <=0 to 10m).
             - name: LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW
               value: {{ dig "nudgeMeasureWindowSeconds" 600 .Values.board | quote }}
+            # 2026-12-13 incident: the workspace model health probe's
+            # env mirror (default OFF — the line is absent until wired;
+            # baseUrl empty renders unresolvable loudly).
+            - name: LLMSAFESPACES_MODELPROBE_ENABLED
+              value: {{ dig "enabled" false .Values.modelProbe | quote }}
+            - name: LLMSAFESPACES_MODELPROBE_BASEURL
+              value: {{ dig "baseUrl" "" .Values.modelProbe | quote }}
+            - name: LLMSAFESPACES_MODELPROBE_APIKEY
+              value: {{ dig "apiKey" "" .Values.modelProbe | quote }}
+            - name: LLMSAFESPACES_MODELPROBE_MODEL
+              value: {{ dig "model" "" .Values.modelProbe | quote }}
+            - name: LLMSAFESPACES_MODELPROBE_INTERVALSECS
+              value: {{ dig "intervalSecs" 60 .Values.modelProbe | quote }}
+            - name: LLMSAFESPACES_MODELPROBE_TIMEOUTSECS
+              value: {{ dig "timeoutSecs" 15 .Values.modelProbe | quote }}
+            - name: LLMSAFESPACES_MODELPROBE_MAXMODELS
+              value: {{ dig "maxModels" 4 .Values.modelProbe | quote }}
             # #2124: the dead-claim grace bound (mint-anchored) —
             # past expiry+grace a provably-dead claimant is
             # escape-deposable; also the spawn-death scan's minimum

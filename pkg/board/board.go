@@ -483,6 +483,11 @@ const (
 	PendingOriginAskLoop             = "ask_loop"       // 0073 §3.3 F2: AskEpisodeCap reached — the repeated-ask orbit's terminus (an owner question)
 	PendingOriginStuckTurn           = "stuck_turn"     // 0073 §3.3: MidTurnCeiling — activity-without-progress is an owner question
 	PendingOriginStalePresence       = "stale_presence" // 0073 §3.3/§8.1: MidTurnStaleEscalation / channel-down auto-escalation
+	// PendingOriginProviderUnhealthy is the empty-turn circuit breaker's
+	// origin (2026-12-13 incident): N consecutive zero-part assistant
+	// turns park the claim with the typed condition — the provider
+	// exhaustion is an owner question, attempts stop burning.
+	PendingOriginProviderUnhealthy = "provider_unhealthy"
 )
 
 // Project / epic lifecycle statuses.

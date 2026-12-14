@@ -516,6 +516,14 @@ func translateMessage(m ocMessage) (session.Message, []string) {
 	}
 	sm.Parts = parts
 
+	// Turn-failure contract (2026-12-13 provider-exhaustion incident):
+	// a zero-part assistant message is a FAILED turn, never a clean
+	// completed-empty one — the message-level error rides verbatim when
+	// opencode recorded one, else the classifier's canonical reason.
+	if sm.Type == session.MessageAssistant {
+		sm = session.AttachTurnFailure(sm, errorText(sm.Error))
+	}
+
 	return sm, changedFiles
 }
 
@@ -856,6 +864,15 @@ func ParseMessageWire(body []byte) (session.Message, []string, error) {
 // the contract Message. Reuses translatePart's semantics per content
 // item; unknown content types ride the Custom pressure-relief valve
 // exactly like unknown V1 part types.
+// errorText extracts the verbatim provider error message from an
+// already-decoded message error (nil-safe; empty when absent).
+func errorText(e *session.Error) string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
 func translateV2Message(m V2Message) session.Message {
 	sm := session.Message{ID: m.ID}
 	switch m.Type {
@@ -930,6 +947,13 @@ func translateV2Message(m V2Message) session.Message {
 				})
 			}
 		}
+	}
+	// Turn-failure contract (2026-12-13 provider-exhaustion incident):
+	// a zero-part assistant message is a FAILED turn, never a clean
+	// completed-empty one — a "failed" idle outcome or a recorded error
+	// rides verbatim, else the classifier's canonical reason.
+	if sm.Type == session.MessageAssistant {
+		sm = session.AttachTurnFailure(sm, errorText(sm.Error))
 	}
 	return sm
 }

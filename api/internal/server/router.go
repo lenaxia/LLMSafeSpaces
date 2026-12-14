@@ -1433,6 +1433,11 @@ func registerInternalAutomationRoutes(router *gin.Engine, cfg RouterConfig) {
 		// Registered beside the board service: the store is installed by
 		// the same wiring.
 		b.POST("/presence", h.BoardPresencePublish)
+		// The empty-turn circuit breaker's landing surface (2026-12-13
+		// incident): agentd's generation breaker parks claim-holder
+		// sessions whose consecutive zero-part turns crossed the
+		// threshold — the platform is the arbiter of what holds a claim.
+		b.POST("/generation-health", h.BoardGenerationUnhealthy)
 		// Design 0076 §9: the board-subscription automation twins — the
 		// pod-identity routes the agentd MCP tools speak (SA token + the
 		// sessionId query param, the BoardManagerListTasks wire shape):

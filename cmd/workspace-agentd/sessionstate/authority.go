@@ -188,6 +188,13 @@ type Config struct {
 	// matches no claim and is inert. Default false = the v1 path
 	// verbatim.
 	BoardTurnEndUngated bool
+	// GenerationBreaker is the empty-turn circuit breaker's observation
+	// hook (2026-12-13 provider-exhaustion incident): called at the
+	// harness-attested busy→idle transition with the turn's parts count
+	// (0 = the incident's zero-part turn) and the turn's last observed
+	// provider error VERBATIM ("" when none). Nil = unwired — no
+	// streaks tracked, the incident's blind spot unchanged.
+	GenerationBreaker func(sessionID string, turnParts int, lastError string)
 	// BoardWorkers (#2127) scopes the permission-ask deny bound: it
 	// reports whether a session was spawned as a board worker (the
 	// spawner-minted registry — user chats never are). Nil ⇒ the deny

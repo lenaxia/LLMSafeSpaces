@@ -144,6 +144,10 @@ type Service struct {
 	// session's actual message/output count. Nil = the guard is inert
 	// (today's timestamp-rule semantics).
 	turnEvidence TurnEvidenceSource
+	// modelProbe is the workspace model health probe's read seam
+	// (model_probe.go, 2026-12-13 incident): the health assembly's
+	// default_model line. Nil = the line is absent.
+	modelProbe ModelProbeSource
 	// death is the #2124 provably-dead consult (spawn_fire.go): an
 	// authoritative "no session record" answer, gating the dead-claim
 	// depose escape and sharpening the spawn-death scan. Nil = inert

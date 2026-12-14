@@ -839,3 +839,44 @@ func TestBoardEnvOverrides_EventbusArmsLease(t *testing.T) {
 			cfg.Board.LeaseEventbus, cfg.Board.Eventbus)
 	}
 }
+
+// The workspace model health probe's config chain (2026-12-13
+// provider-exhaustion incident): yaml default OFF, the env knobs
+// override independently — the same chart→env→config chain every
+// platform-deploy knob rides.
+func TestConfig_ModelProbe_EnvOverride(t *testing.T) {
+	t.Setenv("LLMSAFESPACES_MODELPROBE_ENABLED", "true")
+	t.Setenv("LLMSAFESPACES_MODELPROBE_BASEURL", "https://relay.example/v1")
+	t.Setenv("LLMSAFESPACES_MODELPROBE_MODEL", "glm-5.3-flash")
+	t.Setenv("LLMSAFESPACES_MODELPROBE_INTERVALSECS", "30")
+	path := writeMinimalConfig(t, "")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.ModelProbe.Enabled {
+		t.Errorf("expected ModelProbe.Enabled=true from env")
+	}
+	if cfg.ModelProbe.BaseURL != "https://relay.example/v1" {
+		t.Errorf("expected BaseURL from env, got %q", cfg.ModelProbe.BaseURL)
+	}
+	if cfg.ModelProbe.Model != "glm-5.3-flash" {
+		t.Errorf("expected Model from env, got %q", cfg.ModelProbe.Model)
+	}
+	if cfg.ModelProbe.IntervalSecs != 30 {
+		t.Errorf("expected IntervalSecs=30 from env, got %d", cfg.ModelProbe.IntervalSecs)
+	}
+}
+
+// The default is OFF — a new outbound-calling loop never fires without
+// explicit config.
+func TestConfig_ModelProbe_DefaultOff(t *testing.T) {
+	path := writeMinimalConfig(t, "")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ModelProbe.Enabled {
+		t.Errorf("expected ModelProbe default OFF")
+	}
+}

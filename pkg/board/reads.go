@@ -732,6 +732,7 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	s.healthAskOutbox(ctx, h, `SELECT DISTINCT p.target_workspace_id::text FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.user_id=$1 AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, userID)
+	s.healthDefaultModel(ctx, h)
 	return h, s.healthProjectSlots(ctx, userID, h)
 }
 
@@ -1411,5 +1412,6 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	s.healthAskOutbox(ctx, h, `SELECT DISTINCT p.target_workspace_id::text FROM tasks t
 		JOIN projects p ON p.id=t.project_id
 		WHERE p.target_workspace_id=$1::uuid AND t.stage='in_progress' AND t.claim_token IS NOT NULL`, workspaceID)
+	s.healthDefaultModel(ctx, h)
 	return h, nil
 }

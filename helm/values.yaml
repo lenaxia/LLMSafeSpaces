@@ -1993,6 +1993,26 @@ relayOnlyKeyDelivery:
 # Task Board engine tunables (design 0067, ruling R6): platform-deploy
 # knobs — NOT user-facing, NOT per-project (worker count stays per-project
 # worker_slots data). The engine dark-runs harmlessly with zero projects.
+# Workspace model health probe (2026-12-13 provider-exhaustion
+# incident): the control-plane synthetic generation verdict surfaced in
+# board_health's default_model line — the spawn surface's health
+# without hand-probing. Default OFF (no surprise outbound calls); the
+# API probes one-token completions of the workspace default model.
+modelProbe:
+  enabled: false
+  # The OpenAI-compatible completions base (the relay-router in-cluster
+  # URL or the provider gateway). Empty = the line renders unresolvable
+  # ("probe baseURL unwired") — loud, never a fabricated verdict.
+  baseUrl: ""
+  # Bearer token for the completions endpoint (the relay token).
+  apiKey: ""
+  # Model override. Empty = resolve from the workspaces' default_model
+  # (DISTINCT, bounded at maxModels).
+  model: ""
+  intervalSecs: 60
+  timeoutSecs: 15
+  maxModels: 4
+
 board:
   enabled: true
   # Attempts-cap N: the (N+1)th claim attempt escalates to pending_input
