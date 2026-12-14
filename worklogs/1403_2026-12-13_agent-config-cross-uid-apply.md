@@ -1,4 +1,4 @@
-# Worklog 1390 — harness-agnostic agent-config apply: symlink delivery, per-file fail-soft, cross-uid quarantine escalation (tsk-leisure-railroad-sings)
+# Worklog 1403 — harness-agnostic agent-config apply: symlink delivery, per-file fail-soft, cross-uid quarantine escalation (tsk-leisure-railroad-sings)
 
 **Worker**: pi agent (task tsk-leisure-railroad-sings, claim e5f2dc7b-57cd-467f-ae8e-56e3ec893535)
 **Worktree**: /workspace/wt-agentcfg-apply — branch `fix/agent-config-cross-uid-apply` (from origin/main @ 0d575da0d)
