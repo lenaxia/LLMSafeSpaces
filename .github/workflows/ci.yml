@@ -909,12 +909,15 @@ jobs:
         # noise that read as "postgres boots failing" in the lane
         # triage. The role-pinned probe (-U/-d = the initdb contract
         # POSTGRES_USER/POSTGRES_DB above) is FATAL-free once the role
-        # exists and FAILS the container if the init env is ever lost,
-        # which the bare spelling could never catch. --health-start-
-        # period gives initdb's temp-server window (socket-only,
-        # TCP-refused) headroom on slow runners without burning the
-        # retry budget. The step-level authenticated gate (psql SELECT
-        # 1 below) is the belt: pg_isready never completes auth, so
+        # exists and names the gate's intent — NOT a lost-env catcher:
+        # libpq's internal_ping answers PQPING_OK for any SQLSTATE
+        # except 57P03, so a probe of a lost-init-env postgres
+        # (role-not-exists, SQLSTATE 28000) still exits 0, bare or
+        # role-pinned alike. --health-start-period gives initdb's
+        # temp-server window (socket-only, TCP-refused) headroom on
+        # slow runners without burning the retry budget. The genuine
+        # init-contract catcher is the step-level authenticated gate
+        # (psql SELECT 1 below): pg_isready never completes auth, so
         # only the psql probe PROVES role+db+password before anything
         # runs against the server.
         options: >-

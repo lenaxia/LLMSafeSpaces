@@ -76,3 +76,27 @@ Note on the charter's "re-run of a previously-red head" option, honestly scoped:
 2. **Health gate on a verified-ready postgres** — MET: service `--health-cmd "pg_isready -U llmsafespaces -d llmsafespaces"` + `--health-start-period 30s` + `--health-retries 10`, PLUS the explicit authenticated pre-flight step (`psql SELECT 1` as llmsafespaces, fail-loud, before `Run DB migrations`) — migrations and every canary now run behind a proven role+db+password contract.
 3. **Lane green, stable across 2+ runs** — MET (table above): two success runs on the PR head, both 169/0 with a clean (FATAL-free) postgres log.
 4. **Born-red pin** — MET: `pkg/repolint/sdk_canary_pg_health_gate_test.go` structural yaml.v3 pins — RED on the pre-fix config (both tests, run before the ci.yml change), GREEN post-fix; reverting to bare pg_isready, dropping --health-start-period, deleting/moving the pre-flight gate, or dropping the POSTGRES_USER/POSTGRES_DB wiring reddens them.
+
+---
+
+## Correction (2026-12-14, review round 2): the §fix claim "FAILS the container if the POSTGRES_* init env is ever lost" is FALSE
+
+The reviewer (github-actions bot) flagged it in both rounds (`5cdb8c25f`, `d8d320158`) and libpq
+confirms: `internal_ping` (upstream `fe-connect.c`, REL_16_STABLE) returns `PQPING_OK` for any
+SQLSTATE other than 57P03 — "Any other SQLSTATE can be taken to indicate that the server is up.
+Presumably it didn't like our username, password, or database name." A probe against a
+lost-init-env postgres surfaces `FATAL: role "llmsafespaces" does not exist` (SQLSTATE 28000)
+and STILL exits 0 — role-pinned or bare alike. The claim appeared in the §fix bullet above, the
+ci.yml service comment, the CHANGELOG bullet, the pin-file header comment, the COORDINATE.md
+row, and the PR body; all reworded in the follow-up commit to the accurate rationale: the
+role-pinned probe buys FATAL-free healthy-state logs and a self-documenting probe target —
+nothing more — and the genuine init-contract catcher is the authenticated psql pre-flight step
+(full role+db+password auth, fail-loud), which is present and pinned. Appended, not rewritten,
+per the append-only worklog convention.
+
+Also carried and fixed in the same commit (review round 2 advisories): the hand-picked worklog
+number (`1408_`) moved to the `NNNN_` sentinel per the Worklog Requirements convention (the
+post-merge bot assigns the sequential number; COORDINATE.md row updated to match), and the
+thrice-spelled anonymous job-shape struct in the pin helpers collapsed into one named
+`sdkCanaryJobShape` type. No shipped behavior changed; both pins re-verified green after the
+rewordings and the rename.

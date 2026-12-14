@@ -25,8 +25,11 @@ package repolint_test
 //     (initdb created role llmsafespaces; the API and migrations
 //     connected). The "container started without its init env" race
 //     did NOT happen today — but nothing in the config would CATCH it:
-//     a probe that never names the real role passes even if the role
-//     was never created.
+//     pg_isready never completes an authentication, and libpq's
+//     internal_ping answers PQPING_OK for any SQLSTATE except 57P03,
+//     so a probe exits 0 even when the role was never created (bare
+//     or role-pinned alike); only the authenticated psql pre-flight
+//     below actually fails on a lost role/db/password.
 //
 // The day's actual red was the MCP stdio scanner bug
 // (tools/list: EOF reading response — ErrTooLong mislabeled as EOF,
@@ -39,13 +42,15 @@ package repolint_test
 // Fix (ci.yml sdk-canary job):
 //   1. service health gate: `pg_isready -U llmsafespaces -d
 //      llmsafespaces` (the role-pinned probe — FATAL-free once initdb
-//      created the role, and it fails the container if the init env is
-//      ever lost), with --health-start-period so initdb's temp-server
+//      created the role, and self-documenting gate intent; NOT a
+//      lost-env catcher, for the libpq internal_ping reason above),
+//      with --health-start-period so initdb's temp-server
 //      window on a slow runner does not burn the retry budget;
 //   2. an explicit authenticated pre-flight step (psql SELECT 1 as
 //      llmsafespaces, fail-loud) BEFORE "Run DB migrations" — the
 //      verified-ready gate the canaries and migrations actually run
-//      behind.
+//      behind, and the genuine init-contract catcher: only a FULL
+//      authentication fails on a lost role/db/password.
 //
 // These pins hold the invariant STRUCTURALLY (yaml-parsed, not
 // line-grep): reverting the health-cmd to bare pg_isready reddens
@@ -63,27 +68,11 @@ import (
 
 const sdkCanaryJobKey = "sdk-canary"
 
-// sdkCanaryWorkflowShape is the slice of ci.yml the pins read. Steps
-// keep Name+Run only; services keep the fields the gate contract
-// needs. Structural, spelling-proof: re-ordering fields or switching
-// the folded-scalar spelling cannot evade the checks.
-type sdkCanaryWorkflowShape struct {
-	Jobs map[string]struct {
-		Name     string `yaml:"name"`
-		Services map[string]struct {
-			Image   string            `yaml:"image"`
-			Env     map[string]string `yaml:"env"`
-			Options string            `yaml:"options"`
-		} `yaml:"services"`
-		Steps []struct {
-			Name string `yaml:"name"`
-			Run  string `yaml:"run"`
-		} `yaml:"steps"`
-	} `yaml:"jobs"`
-}
-
-// loadSDKCanaryJob parses ci.yml and returns the sdk-canary job shape.
-func loadSDKCanaryJob(t *testing.T) (sdkCanaryWorkflowShape, struct {
+// sdkCanaryJobShape is the shape of ONE ci.yml job the pins read:
+// services keep the fields the gate contract needs; steps keep Name
+// and Run only. Structural, spelling-proof: re-ordering fields or
+// switching the folded-scalar spelling cannot evade the checks.
+type sdkCanaryJobShape struct {
 	Name     string `yaml:"name"`
 	Services map[string]struct {
 		Image   string            `yaml:"image"`
@@ -94,7 +83,15 @@ func loadSDKCanaryJob(t *testing.T) (sdkCanaryWorkflowShape, struct {
 		Name string `yaml:"name"`
 		Run  string `yaml:"run"`
 	} `yaml:"steps"`
-}) {
+}
+
+// sdkCanaryWorkflowShape is the slice of ci.yml the pins read.
+type sdkCanaryWorkflowShape struct {
+	Jobs map[string]sdkCanaryJobShape `yaml:"jobs"`
+}
+
+// loadSDKCanaryJob parses ci.yml and returns the sdk-canary job shape.
+func loadSDKCanaryJob(t *testing.T) (sdkCanaryWorkflowShape, sdkCanaryJobShape) {
 	t.Helper()
 	var wf sdkCanaryWorkflowShape
 	if err := yaml.Unmarshal([]byte(readWorkflow(t, ciPath)), &wf); err != nil {
@@ -109,18 +106,7 @@ func loadSDKCanaryJob(t *testing.T) (sdkCanaryWorkflowShape, struct {
 
 // stepIndexByName returns the index of the first step whose Name
 // contains want, or -1.
-func stepIndexByName(t *testing.T, job struct {
-	Name     string `yaml:"name"`
-	Services map[string]struct {
-		Image   string            `yaml:"image"`
-		Env     map[string]string `yaml:"env"`
-		Options string            `yaml:"options"`
-	} `yaml:"services"`
-	Steps []struct {
-		Name string `yaml:"name"`
-		Run  string `yaml:"run"`
-	} `yaml:"steps"`
-}, want string) int {
+func stepIndexByName(t *testing.T, job sdkCanaryJobShape, want string) int {
 	t.Helper()
 	for i, s := range job.Steps {
 		if strings.Contains(s.Name, want) {
