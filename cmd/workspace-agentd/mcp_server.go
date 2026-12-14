@@ -230,6 +230,18 @@ func boardManagerTools() []mcpTool {
 			}, "required": []string{"projectId"}},
 		},
 		{
+			// #1747 amended 2026-12-13 (design 0078 §4/§11, issue #2309):
+			// adoption — the ONE legal workspace-retarget path, orphan-
+			// only. The destination is this pod's own workspace by
+			// construction (stamped platform-side); the schema carries
+			// no destination field for the caller to misspell.
+			Name:        "board_adopt_project",
+			Description: "Adopt an ORPHANED board project into THIS workspace — the ONE legal workspace-retarget path (ruling #1747 amended 2026-12-13, issue #2309): a project whose SOURCE workspace was deleted (the pod is gone; its epics/stories are stranded — visible only to the owner, claimable from nowhere) rebinds here. The rebind is transactional (the source-workspace existence check and the rebind share one row-locked transaction), audited (adopt_project event carrying the from/to workspace pair + cleared claims), idempotent by requestId, and carries everything — config, epics, stories, subscriptions, cooldowns, slot budgets (carry everything, reset nothing). A project whose source workspace still exists — active or suspended — is NOT adoptable: adopting a live board would be a cross-workspace hijack, refused loudly (a suspended source says activate-or-delete-first). Expired claims clear inside the adoption (the workspace's deletion is not the worker's failure — attempts preserved, no failure overlay); a LIVE claim refuses until it lapses or is deposed. The destination is THIS pod's workspace by construction — you adopt INTO your own board. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"projectId": map[string]any{"type": "string", "description": "Project short id (prj-… or UUID)"},
+			}, "required": []string{"projectId"}},
+		},
+		{
 			Name:        "board_project_archive",
 			Description: "Archive a board project (reversible storage): stops ALL claims into it. Not deletion — archive_project keeps every row; unarchive restores. Open to any in-workspace session (the manager-grant gate is repealed, ruling 2026-10-27, tsk-copper-refectory-generates).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
@@ -1463,6 +1475,7 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 		"board_list", "board_health", "board_list_projects",
 		"board_get_config", "board_set_config",
 		"board_create_project", "board_update_project",
+		"board_adopt_project",
 		"board_project_archive", "board_project_unarchive", "board_project_pause", "board_project_resume",
 		"board_create_epic", "board_update_epic",
 		"board_epic_activate", "board_epic_pause", "board_epic_archive", "board_epic_unarchive",

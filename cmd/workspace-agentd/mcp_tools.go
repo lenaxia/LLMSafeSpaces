@@ -2659,6 +2659,7 @@ func mcpAutomation(ctx context.Context, password, name string, body map[string]a
 	// attribution only). #1837 P2a: board_list/board_health join the
 	// manager set (the workspace-scoped overview reads).
 	case "board_create_project", "board_update_project",
+		"board_adopt_project",
 		"board_project_archive", "board_project_unarchive", "board_project_pause", "board_project_resume",
 		"board_create_epic", "board_update_epic",
 		"board_epic_activate", "board_epic_pause", "board_epic_archive", "board_epic_unarchive",

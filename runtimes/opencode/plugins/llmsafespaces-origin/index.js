@@ -83,6 +83,7 @@ const INJECTED_SESSION_TOOLS = new Set([
   "llmsafespaces_create_session",
   "llmsafespaces_board_create_project",
   "llmsafespaces_board_update_project",
+  "llmsafespaces_board_adopt_project",
   "llmsafespaces_board_project_archive",
   "llmsafespaces_board_project_unarchive",
   "llmsafespaces_board_project_pause",

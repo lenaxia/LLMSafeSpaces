@@ -59,8 +59,10 @@ func TestMCPBoard_RegistryShape(t *testing.T) {
 		// (claim-wait lifecycle, migration 000060): the typed-wait entry
 		// verb — worker-only, claim-token-required on every arm.
 		"board_heartbeat", "board_move_stage", "board_read", "board_record_verdict", "board_record_wrapup_verdict", "board_report_throttle", "board_wait",
-		// Manager set (#1747): projects.
-		"board_create_project", "board_update_project", "board_project_archive",
+		// Manager set (#1747): projects. board_adopt_project joins the
+		// amended 2026-12-13 ruling (design 0078 §4) — the ONE legal
+		// retarget path, destination stamped (orphan-only).
+		"board_create_project", "board_update_project", "board_adopt_project", "board_project_archive",
 		"board_project_unarchive", "board_project_pause", "board_project_resume",
 		// Manager set (#1747): epics.
 		"board_create_epic", "board_update_epic", "board_epic_activate",

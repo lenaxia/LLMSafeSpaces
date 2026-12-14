@@ -1401,6 +1401,7 @@ func registerInternalAutomationRoutes(router *gin.Engine, cfg RouterConfig) {
 
 		b.POST("/projects", h.BoardCreateProject)
 		b.PATCH("/projects/:id", h.BoardUpdateProject)
+		b.POST("/projects/:id/adopt", h.BoardAdoptProject) // #1747 amended (design 0078 §4): the destination is STAMPED — the pod's own workspace
 		b.POST("/projects/:id/archive", h.BoardArchiveProject)
 		b.POST("/projects/:id/unarchive", h.BoardUnarchiveProject)
 		b.POST("/projects/:id/pause", h.BoardPauseProject)
@@ -2458,6 +2459,10 @@ func registerWorkflowRoutes(router *gin.Engine, services interfaces.Services, cf
 		p.POST("", b.CreateProject)
 		p.GET("/:id", b.GetProject)
 		p.PATCH("/:id", b.UpdateProject)
+		// #1747 amended (design 0078 §4, issue #2309): adoption — the
+		// ONE legal retarget path (orphan-only); board_update_project
+		// refuses retargeting on every surface.
+		p.POST("/:id/adopt", b.AdoptProject)
 		p.POST("/:id/archive", b.ArchiveProject)
 		p.POST("/:id/unarchive", b.UnarchiveProject)
 		p.POST("/:id/pause", b.PauseProject)

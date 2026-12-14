@@ -1428,6 +1428,18 @@ func (c *Client) BoardManagerProjectAction(ctx context.Context, saToken, workspa
 		fmt.Sprintf("/internal/v1/automation/board/projects/%s/%s", projectID, verb), json.RawMessage(`{}`))
 }
 
+// BoardAdoptProject rebinds an orphaned board into THIS pod's own
+// workspace — the destination is STAMPED platform-side from the pod
+// identity (the BoardCreateProject discipline), so the wire body
+// carries only the optional requestId.
+func (c *Client) BoardAdoptProject(ctx context.Context, saToken, workspaceID, sessionID, projectID string, body json.RawMessage) (*AutomationResponse, error) {
+	if err := validateBoardRef(projectID); err != nil {
+		return nil, err
+	}
+	return c.boardManagerPost(ctx, saToken, workspaceID, sessionID,
+		fmt.Sprintf("/internal/v1/automation/board/projects/%s/adopt", projectID), body)
+}
+
 // BoardCreateProject creates a board targeting THIS pod's workspace.
 func (c *Client) BoardCreateProject(ctx context.Context, saToken, workspaceID, sessionID string, body json.RawMessage) (*AutomationResponse, error) {
 	return c.boardManagerPost(ctx, saToken, workspaceID, sessionID, "/internal/v1/automation/board/projects", body)

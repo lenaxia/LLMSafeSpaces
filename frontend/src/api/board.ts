@@ -337,6 +337,15 @@ export const boardApi = {
     api.get<BoardProject>(`/me/projects/${encodeURIComponent(idOrShort)}`),
   updateProject: (idOrShort: string, input: BoardProjectInput): Promise<BoardProject> =>
     api.patch<BoardProject>(`/me/projects/${encodeURIComponent(idOrShort)}`, { ...input, requestId: newBoardRequestId() }),
+  // adoptProject — the #1747 amendment's ONE legal retarget path
+  // (design 0078 §4): rebinds an ORPHANED project (source workspace
+  // deleted) into the picked live workspace. Refusals render loud,
+  // actionable errors (live source, foreign destination, live claim).
+  adoptProject: (idOrShort: string, targetWorkspaceId: string): Promise<BoardProject> =>
+    api.post<BoardProject>(`/me/projects/${encodeURIComponent(idOrShort)}/adopt`, {
+      targetWorkspaceId,
+      requestId: newBoardRequestId(),
+    }),
   archiveProject: (idOrShort: string): Promise<BoardProject> =>
     api.post<BoardProject>(`/me/projects/${encodeURIComponent(idOrShort)}/archive`),
   unarchiveProject: (idOrShort: string): Promise<BoardProject> =>

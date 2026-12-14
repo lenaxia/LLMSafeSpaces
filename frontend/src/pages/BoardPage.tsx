@@ -512,6 +512,25 @@ export function BoardPage() {
   // --- Dialogs ---------------------------------------------------------------------
   const [showCreateProject, setShowCreateProject] = useState(false);
 
+  // #2309 adoption (design 0078 §5): the orphan lanes' Adopt affordance
+  // state — which orphan is being adopted, the picked destination (the
+  // user's live workspaces only), and the refusal error render.
+  const [adoptTarget, setAdoptTarget] = useState<BoardProject | null>(null);
+  const [adoptWorkspace, setAdoptWorkspace] = useState("");
+  const [adoptError, setAdoptError] = useState<DescribedBoardError | null>(null);
+  const adoptMutation = useMutation({
+    mutationFn: ({ project, ws }: { project: BoardProject; ws: string }) =>
+      boardApi.adoptProject(project.id, ws),
+    onSuccess: (adopted) => {
+      setAdoptTarget(null);
+      setAdoptWorkspace("");
+      setAdoptError(null);
+      void queryClient.invalidateQueries({ queryKey: ["board"] });
+      setPageNotice(`${adopted.name}: adopted — its epics and stories are claimable in the adopting workspace again.`);
+    },
+    onError: (err) => setAdoptError(toBoardError(err)),
+  });
+
   const workspacesQuery = useQuery({
     queryKey: ["workspaces"],
     queryFn: () => workspacesApi.list(),
@@ -522,7 +541,7 @@ export function BoardPage() {
     // failure must be a rendered error, not a silently empty select.
     enabled:
       projectsQuery.isSuccess &&
-      (projects.length === 0 || showCreateProject),
+      (projects.length === 0 || showCreateProject || adoptTarget !== null),
   });
 
   const [projName, setProjName] = useState("");
@@ -1078,6 +1097,30 @@ export function BoardPage() {
       <section key={project.id} data-swimlane={project.short_id} data-testid={`swimlane-${project.short_id}`} className="rounded-lg border border-border">
         <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
           <span className="text-xs font-semibold">{project.name}</span>
+          {project.target_workspace_orphaned && (
+            <>
+              <span
+                data-testid={`orphaned-${project.short_id}`}
+                className="rounded border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive"
+                title="This project's source workspace was deleted — its board is unreachable from every workspace's claim pool until adopted."
+              >
+                orphaned
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[10px]"
+                data-testid={`adopt-${project.short_id}`}
+                onClick={() => {
+                  setAdoptTarget(project);
+                  setAdoptWorkspace("");
+                  setAdoptError(null);
+                }}
+              >
+                Adopt…
+              </Button>
+            </>
+          )}
           <span className="text-[10px] text-muted-foreground" data-testid={`slots-${project.short_id}`}>
             {slotsInUse(project.id)}/{project.worker_slots} slots
           </span>
@@ -1730,6 +1773,64 @@ export function BoardPage() {
                 data-testid="project-create"
               >
                 Create
+              </Button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* #2309 adoption (design 0078 §5): the orphan lanes' Adopt
+          affordance — the picker lists the user's LIVE workspaces only
+          (workspacesApi.list() carries no deleted rows), the refusal
+          renders in-dialog (role=alert) so the amendment's loud,
+          actionable message lands where the action was taken. */}
+      <Dialog.Root open={adoptTarget !== null}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 bg-black/50" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex min-w-[20rem] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-lg border border-border bg-background p-4" data-testid="adopt-dialog" aria-describedby={undefined}>
+            <Dialog.Title className="text-sm font-semibold">
+              Adopt {adoptTarget?.name}
+            </Dialog.Title>
+            <p className="text-xs text-muted-foreground">
+              This project's source workspace was deleted. Adoption rebinds it to a live workspace you own — the one legal retarget path (#1747, amended 2026-12-13). Everything carries: config, epics, stories, cooldowns.
+            </p>
+            {adoptError && (
+              <div role="alert" data-testid="adopt-error">
+                <BoardErrorNotice error={adoptError} title="Adoption refused" />
+              </div>
+            )}
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium">Destination workspace</span>
+              <select
+                value={adoptWorkspace}
+                onChange={(e) => setAdoptWorkspace(e.target.value)}
+                className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                data-testid="adopt-workspace"
+              >
+                <option value="">Select workspace…</option>
+                {(workspacesQuery.data?.items ?? []).map((ws) => (
+                  <option key={ws.id} value={ws.id}>{ws.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setAdoptTarget(null);
+                  setAdoptError(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={!adoptWorkspace || adoptMutation.isPending}
+                onClick={() => adoptTarget && adoptMutation.mutate({ project: adoptTarget, ws: adoptWorkspace })}
+                data-testid="adopt-confirm"
+              >
+                Adopt
               </Button>
             </div>
           </Dialog.Content>

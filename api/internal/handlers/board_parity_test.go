@@ -132,6 +132,14 @@ var boardParityMatrix = []parityRow{
 	{action: "update_project", restMethods: []string{"UpdateProject"}, rest: liveCell,
 		externalMCP: liveCell, extTools: []string{"board_update_item"}, agent: liveCell,
 		agentTools: []string{"board_update_project"}},
+	// #1747 amended 2026-12-13 (design 0078 §4): adoption — the ONE
+	// legal retarget path, orphan-only; update_project's retarget leg
+	// is closed on every surface. The representative deny arm is the
+	// live-source refusal (the amendment's loud, actionable core).
+	{action: "adopt_project", restMethods: []string{"AdoptProject"}, rest: liveCell,
+		externalMCP: liveCell, extTools: []string{"board_adopt_project"}, agent: liveCell,
+		agentTools: []string{"board_adopt_project"},
+		denyErr:    &board.GuardError{Code: board.GuardWorkspaceBinding, Detail: "the source workspace still exists — live projects are not adoptable; adoption is for orphans whose source workspace is deleted"}, denyCode: http.StatusForbidden},
 	{action: "archive_project", restMethods: []string{"ArchiveProject"}, rest: liveCell,
 		externalMCP: liveCell, extTools: []string{"board_project_archive"}, agent: liveCell,
 		agentTools: []string{"board_project_archive"}},
@@ -419,6 +427,8 @@ func boardParityRESTCall(t *testing.T, r *gin.Engine, action string) *httptest.R
 		return doBoardREST(t, r, http.MethodPost, "/api/v1/me/projects", `{"name":"B","targetWorkspaceId":"ws-1"}`)
 	case "update_project":
 		return doBoardREST(t, r, http.MethodPatch, "/api/v1/me/projects/prj-aaaa1111", `{"name":"x"}`)
+	case "adopt_project":
+		return doBoardREST(t, r, http.MethodPost, "/api/v1/me/projects/prj-aaaa1111/adopt", `{"targetWorkspaceId":"ws-1"}`)
 	case "archive_project":
 		return doBoardREST(t, r, http.MethodPost, "/api/v1/me/projects/prj-aaaa1111/archive", `{}`)
 	case "unarchive_project":
@@ -554,6 +564,7 @@ func TestBoardParity_AgentColumn(t *testing.T) {
 		"POST /internal/v1/automation/board/generation-health",
 		"POST /internal/v1/automation/board/presence",
 		"POST /internal/v1/automation/board/projects",
+		"POST /internal/v1/automation/board/projects/:id/adopt", // #1747 amended (design 0078 §4): destination STAMPED — the pod's own workspace
 		"POST /internal/v1/automation/board/projects/:id/archive",
 		"POST /internal/v1/automation/board/projects/:id/epics",
 		"POST /internal/v1/automation/board/projects/:id/import-plan",
@@ -930,6 +941,8 @@ func boardParityExtToolArgs(action string) (string, map[string]any, bool) {
 		return "board_create_project", map[string]any{"name": "B", "target_workspace_id": "ws-1"}, true
 	case "update_project":
 		return "board_update_item", map[string]any{"item_id": "prj-aaaa1111", "name": "x"}, true
+	case "adopt_project":
+		return "board_adopt_project", map[string]any{"project_id": "prj-aaaa1111", "target_workspace_id": "ws-1"}, true
 	case "archive_project":
 		return "board_project_archive", map[string]any{"project_id": "prj-aaaa1111"}, true
 	case "unarchive_project":
@@ -1156,6 +1169,7 @@ func TestBoardParity_RestRouteTable(t *testing.T) {
 		"POST /api/v1/me/epics/:id/tasks",
 		"POST /api/v1/me/epics/:id/unarchive",
 		"POST /api/v1/me/projects",
+		"POST /api/v1/me/projects/:id/adopt",
 		"POST /api/v1/me/projects/:id/archive",
 		"POST /api/v1/me/projects/:id/epics",
 		"POST /api/v1/me/projects/:id/import-plan",
@@ -1176,7 +1190,7 @@ func TestBoardParity_RestRouteTable(t *testing.T) {
 		"POST /api/v1/me/tasks/bulk-start",
 		"PUT /api/v1/me/board/config",
 		"PUT /api/v1/me/projects/:id/config",
-	}, restBoardRoutes(t), "REST board route table (#1699 + #1747 rows + #1832 config rows + #1836 bulk rows + 0076 subscription rows; cancel eliminated; task_start stays owner-only; /me/board group now scanned)")
+	}, restBoardRoutes(t), "REST board route table (#1699 + #1747 rows (incl. the amended 2026-12-13 adopt route) + #1832 config rows + #1836 bulk rows + 0076 subscription rows; cancel eliminated; task_start stays owner-only; /me/board group now scanned)")
 }
 
 // restBoardRoutes source-scans router.go's /api/v1/me board groups and
@@ -1390,6 +1404,8 @@ func boardParityRESTCallReqID(t *testing.T, r *gin.Engine, action, requestID str
 			`{"verdict":"pass","reportUrl":"https://ev.test/w","reviewer":"wrapup-reviewer","requestId":`+q(requestID)+`}`)
 	case "ack_epic_wrapup":
 		return doBoardREST(t, r, http.MethodPost, "/api/v1/me/epics/epc-bbbb2222/ack-wrapup", body)
+	case "adopt_project":
+		return doBoardREST(t, r, http.MethodPost, "/api/v1/me/projects/prj-aaaa1111/adopt", `{"targetWorkspaceId":"ws-1","requestId":"`+requestID+`"}`)
 	case "archive_project":
 		return doBoardREST(t, r, http.MethodPost, "/api/v1/me/projects/prj-aaaa1111/archive", body)
 	case "unarchive_project":

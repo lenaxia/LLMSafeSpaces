@@ -560,6 +560,11 @@ func boardManagerWireCall(ctx context.Context, client *opencode.Client, name, sa
 		return client.BoardCreateProject(ctx, saToken, workspaceID, sessionID, wire)
 	case "board_update_project":
 		return client.BoardUpdateProject(ctx, saToken, workspaceID, sessionID, boardRefArg(args, "projectId"), wire)
+	case "board_adopt_project":
+		// #1747 amended (design 0078 §4): the destination is STAMPED
+		// platform-side from the pod identity — the wire body carries
+		// only the optional requestId.
+		return client.BoardAdoptProject(ctx, saToken, workspaceID, sessionID, boardRefArg(args, "projectId"), wire)
 	case "board_project_archive":
 		return client.BoardManagerProjectAction(ctx, saToken, workspaceID, sessionID, boardRefArg(args, "projectId"), "archive")
 	case "board_project_unarchive":

@@ -91,10 +91,12 @@ func TestIntegration_FullWorkflow(t *testing.T) {
 	// board_task_events, board_start_task(s), board_delete_tasks,
 	// board_(rearm|pause|resume|depose)_task) = 68, PLUS 2 epic
 	// wrap-up review tools (board_record_wrapup_verdict,
-	// board_ack_epic_wrapup) = 70).
+	// board_ack_epic_wrapup) = 70, PLUS 1 board_adopt_project
+	// (#1747 amended 2026-12-13, issue #2309 — the ONE legal retarget
+	// path, orphan-only) = 71).
 	toolsResp, err := mcpClient.ListTools(ctx, mcp.ListToolsRequest{})
 	require.NoError(t, err)
-	assert.Len(t, toolsResp.Tools, 70)
+	assert.Len(t, toolsResp.Tools, 71)
 
 	toolNames := make(map[string]bool)
 	toolSchemas := make(map[string]mcp.Tool)

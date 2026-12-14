@@ -4702,6 +4702,60 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/BoardNotFound"
+  /me/projects/{id}/adopt:
+    post:
+      tags: [board]
+      summary: Adopt an orphaned project into a live workspace (the one legal retarget path)
+      description: |
+        Rebinds a project whose SOURCE workspace is DELETED
+        (`workspaces.deleted_at` set) into a live workspace the caller
+        owns — the #1747 amendment's ONE legal workspace-retarget path
+        (amended 2026-12-13, issue #2309, design 0078). The existence
+        check and the rebind share one row-locked transaction (TOCTOU
+        closed); the action is audited (`adopt_project`, carrying the
+        from/to workspace pair and the cleared-claim count) and
+        idempotent by `requestId`. A project whose source workspace
+        still exists — active or suspended — is NOT adoptable (adopting
+        a live board would be a cross-workspace hijack): the refusal is
+        loud and actionable (403, `workspace_binding`). A live claim on
+        the orphan refuses (409, `claim_live`); expired claims are
+        force-cleared in the adoption (attempts preserved, no failure
+        overlay). Config, epics, stories, subscriptions, cooldowns, and
+        slot budgets carry verbatim — carry everything, reset nothing.
+        `board_update_project` refuses workspace retargeting on every
+        surface; adoption is the single legal retarget path.
+      operationId: adoptBoardProject
+      parameters:
+        - $ref: "#/components/parameters/BoardProjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BoardAdoptProjectRequest"
+      responses:
+        "200":
+          description: Adopted project (rebound; carries provenance)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardProject"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Refused — live/suspended source, foreign or dead destination (workspace_binding), or the amended #1747 retarget closure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/BoardNotFound"
+        "409":
+          description: A live claim is in flight on the project (claim_live)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /me/projects/{id}/unarchive:
     post:
       tags: [board]
@@ -14831,6 +14885,30 @@ components:
       properties:
         requestId:
           $ref: "#/components/schemas/BoardRequestId"
+    BoardAdoptProjectRequest:
+      type: object
+      description: |
+        The adoption request (design 0078 §4, the #1747 amendment): the
+        destination workspace is REQUIRED on the owner surface (it has
+        no ambient workspace — contrast the pod seam, whose destination
+        is stamped from the pod identity). The camelCase spelling is the
+        /me family's vocabulary; the snake_case spellings from design
+        0078 §4 are accepted as the one documented alias.
+      required: [targetWorkspaceId]
+      properties:
+        targetWorkspaceId:
+          type: string
+          format: uuid
+          description: Destination workspace UUID — must be a live workspace you own.
+        target_workspace_id:
+          type: string
+          format: uuid
+          description: Deprecated snake_case alias of targetWorkspaceId (design 0078 §4's spelling); preferred spelling is camelCase.
+        requestId:
+          $ref: "#/components/schemas/BoardRequestId"
+        request_id:
+          $ref: "#/components/schemas/BoardRequestId"
+          description: Deprecated snake_case alias of requestId.
     BoardSalvagePointer:
       type: object
       description: |

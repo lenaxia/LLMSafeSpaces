@@ -20,7 +20,9 @@ package handlers
 // seam closings; board-wide search + health ride /api/v1/me/board.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -45,6 +47,11 @@ type boardManager interface {
 	GetProject(ctx context.Context, projectID, shortIDOrID string) (*board.Project, error)
 	CreateProject(ctx context.Context, actor board.Actor, in board.ProjectInput, requestID string) (*board.Project, error)
 	UpdateProject(ctx context.Context, actor board.Actor, projectID, shortIDOrID string, in board.ProjectInput, requestID string) (*board.Project, error)
+	// AdoptProject is the #1747 amendment's ONE legal retarget path
+	// (design 0078 §4): orphan-only rebind into a live workspace the
+	// caller owns; the destination rides the wire on the owner surface
+	// (no ambient workspace here) and is STAMPED on the pod seam.
+	AdoptProject(ctx context.Context, actor board.Actor, projectID, destWorkspaceID, requestID string) (*board.Project, error)
 	ArchiveProject(ctx context.Context, actor board.Actor, projectID, requestID string) (*board.Project, error)
 	UnarchiveProject(ctx context.Context, actor board.Actor, projectID, requestID string) (*board.Project, error)
 	PauseProject(ctx context.Context, actor board.Actor, projectID, shortIDOrID, requestID string) (*board.Project, error)
@@ -313,6 +320,58 @@ func (h *BoardHandler) UpdateProject(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, projectEchoResponse{Project: *p, ContentEchoDiff: projectEchoDiff(req.Name, p)})
+}
+
+// AdoptProject rebinds an orphaned project (source workspace deleted)
+// into a live workspace the caller owns — the #1747 amendment's ONE
+// legal retarget path (design 0078 §4, issue #2309). The destination
+// rides the body (the owner surface has no ambient workspace);
+// guard outcomes render through the shared renderBoardError (live
+// source 403, foreign project plain 404, live claim 409, duplicate
+// request_id 200-with-original).
+func (h *BoardHandler) AdoptProject(c *gin.Context) {
+	raw, err := c.GetRawData()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+		return
+	}
+	var req struct {
+		TargetWorkspaceID string `json:"targetWorkspaceId"`
+		RequestID         string `json:"requestId"`
+	}
+	if len(raw) > 0 && len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body: " + err.Error()})
+			return
+		}
+		// The design's §4 spelling ({target_workspace_id, request_id})
+		// is accepted as the one alias — the /me family's wire
+		// vocabulary stays camelCase.
+		if req.TargetWorkspaceID == "" || req.RequestID == "" {
+			var snake struct {
+				TargetWorkspaceID string `json:"target_workspace_id"`
+				RequestID         string `json:"request_id"`
+			}
+			if json.Unmarshal(raw, &snake) == nil {
+				if req.TargetWorkspaceID == "" {
+					req.TargetWorkspaceID = snake.TargetWorkspaceID
+				}
+				if req.RequestID == "" {
+					req.RequestID = snake.RequestID
+				}
+			}
+		}
+	}
+	if req.TargetWorkspaceID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "targetWorkspaceId is required — the live workspace you own to adopt the project into"})
+		return
+	}
+	p, err := h.board.AdoptProject(c.Request.Context(), h.boardActor(c), c.Param("id"), req.TargetWorkspaceID, req.RequestID)
+	if err != nil {
+		renderBoardError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, p)
 }
 
 // boardOptionalRequestID binds the optional {requestId} body on actions

@@ -89,6 +89,7 @@ var boardStampSetTools = map[string]bool{
 	"create_session":          true,
 	"board_create_project":    true,
 	"board_update_project":    true,
+	"board_adopt_project":     true,
 	"board_project_archive":   true,
 	"board_project_unarchive": true,
 	"board_project_pause":     true,

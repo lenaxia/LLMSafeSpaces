@@ -32,12 +32,14 @@ type fakeBoardManager struct {
 	lastActor     board.Actor
 	lastRequestID string
 
-	lastProjectID     string
-	lastFailed        string
-	lastSearchQuery   string
-	lastSearchFilters board.SearchFilters
-	lastHealthUser    string
-	lastPlan          board.PlanInput
+	lastProjectID      string
+	lastAdoptProjectID string
+	lastAdoptDest      string
+	lastFailed         string
+	lastSearchQuery    string
+	lastSearchFilters  board.SearchFilters
+	lastHealthUser     string
+	lastPlan           board.PlanInput
 
 	projects     []board.Project
 	epics        []board.Epic
@@ -276,6 +278,16 @@ func (f *fakeBoardManager) UpdateProject(_ context.Context, actor board.Actor, _
 		return f.driftProject, nil
 	}
 	return &board.Project{ID: "p1", ShortID: "prj-aaaa1111", UserID: actor.UserID, Name: in.Name, WorkerSlots: 2, Status: board.ProjectActive}, nil
+}
+
+func (f *fakeBoardManager) AdoptProject(_ context.Context, actor board.Actor, idOrShort, destWorkspaceID, requestID string) (*board.Project, error) {
+	f.call("adopt_project")
+	f.lastActor, f.lastRequestID = actor, requestID
+	f.lastAdoptProjectID, f.lastAdoptDest = idOrShort, destWorkspaceID
+	if err := f.errFor["adopt_project"]; err != nil {
+		return nil, err
+	}
+	return &board.Project{ID: "p1", ShortID: "prj-aaaa1111", UserID: actor.UserID, TargetWorkspaceID: destWorkspaceID, Status: board.ProjectActive}, nil
 }
 
 func (f *fakeBoardManager) ArchiveProject(_ context.Context, actor board.Actor, _, requestID string) (*board.Project, error) {
@@ -700,6 +712,7 @@ func newBoardRESTRouterWithSubs(t *testing.T, svc *fakeBoardManager, subs boardS
 	p.POST("", h.CreateProject)
 	p.GET("/:id", h.GetProject)
 	p.PATCH("/:id", h.UpdateProject)
+	p.POST("/:id/adopt", h.AdoptProject) // #1747 amended (design 0078 §4)
 	p.POST("/:id/archive", h.ArchiveProject)
 	p.POST("/:id/unarchive", h.UnarchiveProject)
 	p.POST("/:id/pause", h.PauseProject)
