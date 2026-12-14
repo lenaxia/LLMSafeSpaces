@@ -93,8 +93,11 @@ DEMO_API_PORT="${DEMO_API_PORT:-18081}"
 
 # The demo workspace: test.sh's own env contract (a UUID — the API casts
 # the workspace name to Postgres uuid), with a demo-flavored default so
-# the demo's artifacts are distinguishable from e2e runs.
-DEMO_WORKSPACE_NAME="${WORKSPACE_NAME:-demo00000-0000-0000-0000-000000000001}"
+# the demo's artifacts are distinguishable from e2e runs. The default
+# must parse as a UUID (test.sh's own default e2e00000-… is the shape
+# this mirrors: 8 hex chars, not the word "demo" — a non-UUID dies at
+# test.sh's Postgres seed with 'invalid input syntax for type uuid').
+DEMO_WORKSPACE_NAME="${WORKSPACE_NAME:-deb00000-0000-0000-0000-000000000001}"
 
 DEMO_LOG="${DEMO_LOG:-/tmp/llmsafespaces-demo-e2e.log}"
 PF_DIR="${TMPDIR:-/tmp}/llmsafespaces-demo"
@@ -201,8 +204,11 @@ else
         warn "SKIP_FRONTEND_BUILD=1 but ${FRONTEND_IMAGE} not found locally — building it"
     fi
     log "  building ${FRONTEND_IMAGE}"
+    # Build context is the frontend/ directory (CI's own shape,
+    # context: ./frontend): the Dockerfile COPYs package.json from the
+    # context root, and no package.json exists at the repo root.
     docker build --network host -f "${REPO_ROOT}/frontend/Dockerfile" \
-        -t "${FRONTEND_IMAGE}" "${REPO_ROOT}"
+        -t "${FRONTEND_IMAGE}" "${REPO_ROOT}/frontend"
 fi
 kind load docker-image "${FRONTEND_IMAGE}" --name "${CLUSTER_NAME}"
 ok "frontend image loaded into kind"

@@ -154,6 +154,7 @@ func main() {
 	failures += runFluxCRDDrift(root)
 	failures += runHarnessEnumDrift(root)
 	failures += runGinSetMode(root)
+	failures += runMergeConflictMarkers(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
 	failures += runAgentIDPrefix(root)
@@ -515,6 +516,27 @@ func runGinSetMode(root string) int {
 		return 1
 	}
 	fmt.Println("ok    gin.SetMode only from init/TestMain (no parallel writes)")
+	return 0
+}
+
+// runMergeConflictMarkers fails when a shared ledger (CHANGELOG.md,
+// COORDINATE.md, worklogs/*.md) still carries an unresolved git
+// merge-conflict marker outside a fenced code block. The failure mode
+// is proven: the botched single-commit rewrite of PR #2320 shipped
+// literal markers to main on 2026-12-14 — docs-only corruption every
+// code test passed, caught only by post-merge review. See
+// pkg/repolint/merge_conflict_markers.go for the scope rationale.
+func runMergeConflictMarkers(root string) int {
+	rep, err := repolint.MergeConflictMarkersCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  merge-conflict-marker check: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  merge-conflict-marker check:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    no unresolved merge-conflict markers in the shared ledgers")
 	return 0
 }
 
