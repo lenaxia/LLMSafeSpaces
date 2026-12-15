@@ -5,6 +5,13 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.50] - 2026-12-15
+
+### Fixed — #2348 r2: the pi lock-file write — the target dir becomes the /tmp discipline (0770+setgid+sticky)
+
+- **The live .49 verification's finding**: the link-ownership fix works (the config reads through uid-1000-owned links), but pi's availability refresh mkdir's `<config>.lock` directories **beside the resolved config** — the r1 round's 0750 target dir denied the write and every model stayed "unavailable" (`Availability refresh: EACCES: mkdir auth.json.lock → No models available`), live-verified and confirmed by a writable-copy control.
+- **The fix**: `targetDirPerm` = `0o770 | setgid | sticky` — the /tmp discipline. Both create classes work (the side's renders, the harness's own lock machinery); the sticky bit keeps the r1 review's integrity — the harness uid can create locks but can never unlink or rename the side's credential-bearing render targets (the tamper-swap class stays closed by the same kernel rule that protects /tmp). The stat-first chmod compares the sticky/setgid bits too (a degraded dir is re-armed). Pinned: the lock creation beside the targets, the armed discipline bits, the re-arm.
+
 ## [0.44.49] - 2026-12-15
 
 ### Fixed — #2348 the 0.44.47 pi models incident: the config links owned by the uid-1000 supervisor (fs.protected_symlinks)
