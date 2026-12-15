@@ -101,12 +101,16 @@ const QuarantineDirName = ".agentd-quarantine"
 // 0750 under the default umask 022.
 const quarantineDirPerm os.FileMode = 0o770
 
-// targetDirPerm is the sidecar-owned target dir mode: owner rwx (the
-// uid-2000 writer), group r-x (the pod's shared gid 1000 — the
-// harness's read bridge through the link), nothing for other. The
-// harness user can traverse and read, never create or unlink —
-// integrity by ownership, the US-4b mount principle expressed as a
-// directory mode where a mount boundary cannot be drawn.
+// targetDirPerm is the target dir mode: owner rwx (the uid-2000
+// sidecar — the ONLY render side; the supervisor's boot step is
+// LINKS-ONLY by design: its stamp would be a redundant duplicate of
+// the sidecar's startup-probe-gated boot stamp, and granting the
+// uid-1000 side write access would make the credential-bearing
+// rendered targets (models.json's provider keys, mcp.json's bridge
+// password) replaceable by any uid-1000 process — a tamper no ensure
+// pass inspects and the target-side seeding would then re-render as
+// the platform's own bytes. group r-x (the shared gid 1000 — the
+// supervisor's link-owning ensure and reads), nothing for other.
 const targetDirPerm os.FileMode = 0o750
 
 // targetFilePerm is the default rendered-file mode (group-read for
@@ -128,6 +132,19 @@ type Store struct {
 	harnessDir string // the harness's user-writable config dir (pi: /pi-agent)
 	targetDir  string // the sidecar-owned render target dir; "" = flat mode
 	escalator  agent.ForeignEntryQuarantiner
+
+	// deferLinks is the uid-split ownership rule (the 0.44.47 models
+	// incident): when the store runs in a process whose uid must NOT
+	// own the harness-dir links, Ensure renders/maintains targets but
+	// creates no links. The follower-side kernel rule — fs.protected_
+	// symlinks: in a world-writable STICKY dir (the emptyDir default
+	// 1777), a symlink is followable only by the dir owner or the
+	// link's owner — makes a uid-2000-created link permanently
+	// EACCES-follower for every uid-1000 harness process, whatever the
+	// target's group bits. The links are therefore OWNED by the
+	// uid-1000 supervisor (its Ensure creates them before the first
+	// child spawns); the uid-2000 sidecar defers.
+	deferLinks bool
 
 	mu      sync.Mutex
 	managed map[string]struct{} // the file names this harness's writer renders
@@ -179,6 +196,22 @@ func (s *Store) Manage(names ...string) {
 // harness path itself.
 func (s *Store) FarmArmed() bool { return s.targetDir != "" }
 
+// DeferLinkCreation arms the uid-split ownership rule: this process's
+// links are NOT the ones the harness must follow. The uid-2000
+// sidecar constructs its store with defer set — it renders targets
+// and quarantines residue, but the harness-dir links are the uid-1000
+// supervisor's to create and own (fs.protected_symlinks makes a
+// foreign-owned link in the world-writable sticky harness dir
+// unfollowable by the harness's own uid). Deferred mode also
+// self-cleans: a link at a harness path that this process owns and
+// that points at our target is REMOVED (pre-fix residue — the
+// supervisor's next Ensure recreates it as its own).
+func (s *Store) DeferLinkCreation() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deferLinks = true
+}
+
 // Target is the WRITE coordinate for a managed file: the
 // sidecar-owned target in farm mode, the harness path itself in flat
 // mode. Apply writes here and nowhere else — the user-writable
@@ -197,6 +230,19 @@ func (s *Store) InternalPath(name string) string {
 	return s.Target(name)
 }
 
+// ReadPath is the coordinate for the WRITER's own reads of a managed
+// file (the writer's loadExisting — seeding sources from the current
+// state): the TARGET side in farm mode, never the link. A uid that
+// cannot follow the link (fs.protected_symlinks: foreign link owner
+// in the world-writable sticky dir) still seeds correctly from the
+// target; flat mode reads the harness path as always.
+func (s *Store) ReadPath(name string) string {
+	if s.targetDir != "" {
+		return s.Target(name)
+	}
+	return s.HarnessPath(name)
+}
+
 // HarnessPath is the READ coordinate for a managed file: where the
 // harness (and the landed-where-read checks) look. In farm mode this
 // is the link; reads traverse it to the target.
@@ -212,11 +258,17 @@ func (s *Store) HarnessPath(name string) string {
 // started, so the escalation is unreachable and the conflict must
 // survive loudly to the first resync, not crash the boot).
 //
-// Per name, the cases:
+// Per name, the cases (link-owning mode — the uid-1000 supervisor):
 //
 //   - absent            → create the link (create-in-dir is permitted
 //     for any writer the dir's mode admits; no unlink of anything).
-//   - link → our target → idempotent no-op.
+//   - link → our target, owned by us → idempotent no-op.
+//   - link → our target, foreign owner → the fs.protected_symlinks
+//     class (the 0.44.47 incident): a world-writable STICKY dir (the
+//     emptyDir default) denies every OTHER uid from following it —
+//     the link is functionally dead for the harness. Recorded LOUD
+//     (unresolvable in-process: the sticky dir forbids the unlink);
+//     heals only when the link's owning side removes it.
 //   - link → elsewhere   → a hijacked redirect: quarantined via the
 //     escalation (a link the writer did not create is foreign), then
 //     replaced.
@@ -225,6 +277,13 @@ func (s *Store) HarnessPath(name string) string {
 //     direct rename is denied — the sticky-dir cross-uid case;
 //     direct when the entry is the writer's own, e.g. old-layout
 //     residue written by the same uid), then replaced.
+//
+// Deferred mode (DeferLinkCreation — the uid-2000 sidecar) maintains
+// the target dir and the residue quarantine but creates NO links;
+// its OWN stale links (pre-fix residue pointing at our targets) are
+// removed so the owning side recreates them. Foreign-owned links are
+// left alone: they are the supervisor's (or a hostile actor's — the
+// supervisor's pass records them loudly).
 //
 // Every quarantine is RECORDED (typed conflict with the original
 // path and the quarantine destination) and every unresolved conflict
@@ -253,10 +312,117 @@ func (s *Store) Ensure() []agent.ConfigFileConflict {
 		}
 		return s.conflictsSnapshotLocked()
 	}
+	// The mkdir perm rides the process umask (the quarantine dir's
+	// own lesson): chmod explicitly — but STAT-FIRST and only on a
+	// real mode mismatch. A non-owner's chmod returns EPERM even when
+	// the mode is already correct, and the sidecar OWNS the dir (it
+	// creates it at boot, gated before the main container starts), so
+	// an unconditional chmod would record false write_failed conflicts
+	// on every supervisor-side ensure pass (verified empirically:
+	// uid-1000 chmod on a correct uid-2000-owned dir → EPERM).
+	if st, err := os.Stat(s.targetDir); err != nil || st.Mode().Perm() != targetDirPerm.Perm() {
+		if err := os.Chmod(s.targetDir, targetDirPerm); err != nil {
+			// A real mismatch we cannot fix (a foreign-owned dir with
+			// the wrong mode). Record it per-name — loud, retried.
+			for name := range s.managed {
+				s.recordLocked(agent.ConfigFileConflict{
+					File:   name,
+					Path:   s.HarnessPath(name),
+					Reason: agent.ConfigConflictWriteFailed,
+					Detail: fmt.Sprintf("target dir chmod: %v", err),
+				}, true)
+			}
+		}
+	}
 	for name := range s.managed {
-		s.ensureLinkLocked(name)
+		if s.deferLinks {
+			s.cleanDeferredLinkLocked(name)
+		} else {
+			s.ensureLinkLocked(name)
+		}
 	}
 	return s.conflictsSnapshotLocked()
+}
+
+// cleanDeferredLinkLocked is the deferred-mode pass for one managed
+// name: never create, never replace — only remove OUR OWN stale link
+// (pre-fix residue pointing at our target: the follower side cannot
+// follow it, and the owning supervisor must be able to recreate it).
+// Every OTHER shape at the harness path (a foreign-owned link, a link
+// pointing elsewhere, a real entry) is RECORDED without being acted
+// on: the deferred pass is the per-batch-apply farm re-check's only
+// remaining leg (the supervisor's own ensure is boot-only), so the
+// mid-life hijack class must still surface — the record rides the
+// writer's conflict surface to healthz + the CRD, and healing is the
+// supervisor's next boot or the owning-side escalation. Silence here
+// would break the layer-1 contract ("re-checked per batch apply")
+// the 0.44.47 design promised. Caller holds mu.
+func (s *Store) cleanDeferredLinkLocked(name string) {
+	link := s.HarnessPath(name)
+	info, err := os.Lstat(link)
+	if err != nil {
+		return // absent — correctly deferred, nothing to record
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		// A real entry where a link must be: the flat-layout residue /
+		// hostile-file class — the deferred side records it (the
+		// supervisor's boot pass quarantines it; the batch apply's
+		// ensure-before-Apply retries the escalation).
+		s.recordLocked(agent.ConfigFileConflict{
+			File: name, Path: link, Reason: agent.ConfigConflictCrossUID,
+			Detail: "deferred pass: a real entry sits at the link path — recorded for the owning side's quarantine pass",
+		}, true)
+		return
+	}
+	existing, rErr := os.Readlink(link)
+	if rErr != nil || existing != s.Target(name) {
+		// A link pointing elsewhere: the hijack class — recorded, not
+		// replaced (the sticky dir forbids the non-owner's unlink; the
+		// supervisor's next boot handles its own).
+		s.recordLocked(agent.ConfigFileConflict{
+			File: name, Path: link, Reason: agent.ConfigConflictCrossUID,
+			Detail: "deferred pass: a link pointing elsewhere (hijack or stale) — recorded for the owning side's replacement pass",
+		}, true)
+		return
+	}
+	if owner, ok := entryOwner(link); ok && owner != currentUID() {
+		// Our target, foreign owner — the supervisor's steady state
+		// (its uid owns the links; ours never must). NOT a conflict:
+		// recording here would noise every healthy resync — the
+		// foreign-link class is the SUPERVISOR's to report (its own
+		// pass fires the record exactly when IT cannot follow the
+		// link), and it surfaces over the supervisor status seam.
+		return
+	}
+	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+		s.recordLocked(agent.ConfigFileConflict{
+			File: name, Path: link, Reason: agent.ConfigConflictWriteFailed,
+			Detail: fmt.Sprintf("deferred self-clean: remove: %v", err),
+		}, true)
+	}
+}
+
+// currentUID is the process-uid comparison the link-ownership checks
+// key on (a seam: the foreign-owner branch's pin drives it — the
+// kernel rule itself was verified live on the 0.44.47 incident pod).
+// The uid is non-negative on every supported platform (Linux uids are
+// uint32; Go's os.Getuid answers int) — the narrowing is exact.
+var currentUID = func() uint32 {
+	return uint32(os.Getuid()) //nolint:gosec // G115: uid ≥ 0, the narrowing is exact
+}
+
+// entryOwner reports a path entry's owning uid (Lstat — a symlink is
+// never followed).
+func entryOwner(path string) (uint32, bool) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Uid, true
 }
 
 // ensureLinkLocked enforces one managed name's link. Caller holds mu.
@@ -282,6 +448,20 @@ func (s *Store) ensureLinkLocked(name string) {
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		if existing, rErr := os.Readlink(link); rErr == nil && existing == target {
+			if owner, ok := entryOwner(link); ok && owner != currentUID() {
+				// Our target, foreign owner: the fs.protected_symlinks
+				// class — in the world-writable sticky harness dir the
+				// link is unfollowable for every uid except the dir
+				// owner (root) and the link's owner. The sticky dir also
+				// forbids OUR unlink of a foreign entry, so this is
+				// unresolvable from here: record it loudly (the harness
+				// reads nothing through a dead link); the owning side
+				// must remove it.
+				s.recordLocked(agent.ConfigFileConflict{
+					File: name, Path: link, Reason: agent.ConfigConflictForeignLink,
+					Detail: fmt.Sprintf("link owner uid %d, this process uid %d — fs.protected_symlinks denies the harness uid from following it; the owner must remove it", owner, currentUID()),
+				}, true)
+			}
 			return // our link, intact — the idempotent common case
 		}
 		// A link that does not point at our target: foreign (hijack or

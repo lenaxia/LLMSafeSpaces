@@ -1522,11 +1522,17 @@ func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) e
 
 // --- path helpers -------------------------------------------------------
 
-func (w *ConfigWriter) modelsPath() string       { return filepath.Join(w.dir, "models.json") }
-func (w *ConfigWriter) authPath() string         { return filepath.Join(w.dir, "auth.json") }
-func (w *ConfigWriter) mcpPath() string          { return filepath.Join(w.dir, "mcp.json") }
-func (w *ConfigWriter) settingsPath() string     { return filepath.Join(w.dir, "settings.json") }
-func (w *ConfigWriter) appendSystemPath() string { return filepath.Join(w.dir, "APPEND_SYSTEM.md") }
+// The loadExisting read paths go through the store's ReadPath: the
+// TARGET side in farm mode (a uid that cannot follow the link —
+// fs.protected_symlinks: a foreign-owned link in the world-writable
+// sticky agent dir — still seeds its sources correctly), the harness
+// path in flat mode as always. Writes never touch these accessors
+// (renderLocked routes through the store's write coordinate).
+func (w *ConfigWriter) modelsPath() string       { return w.store.ReadPath("models.json") }
+func (w *ConfigWriter) authPath() string         { return w.store.ReadPath("auth.json") }
+func (w *ConfigWriter) mcpPath() string          { return w.store.ReadPath("mcp.json") }
+func (w *ConfigWriter) settingsPath() string     { return w.store.ReadPath("settings.json") }
+func (w *ConfigWriter) appendSystemPath() string { return w.store.ReadPath("APPEND_SYSTEM.md") }
 func (w *ConfigWriter) manifestPath() string     { return w.store.InternalPath(renderManifestFile) }
 func (w *ConfigWriter) warnPath() string {
 	if w.warnPathOverride != "" {
@@ -1648,4 +1654,22 @@ func sortProviders(entries []providerEntry) {
 
 func sortModels(models []providerSourceModel) {
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+}
+
+// EnsureSupervisorLinkFarm runs the LINKS-ONLY farm pass for a pi
+// agent dir (#2348, the 0.44.47 models incident's follow-through):
+// the supervisor (uid 1000 — the harness's own uid) owns the links in
+// the world-writable sticky agent dir, because fs.protected_symlinks
+// allows exactly the dir owner and the link's owner to follow a
+// symlink there — a uid-2000-created link is permanently unreadable
+// for the harness. The pass manages the writer's whole file surface
+// (the five pi-read files + the in-dir model-resolution marker, the
+// NewConfigWriter default) and creates/replaces the links as THIS
+// process's uid. It never writes targets (the sidecar's render is the
+// only writer — the 0750 target dir's integrity property) and never
+// applies config: the caller discards the writer.
+func EnsureSupervisorLinkFarm(store *configdelivery.Store) []agent.ConfigFileConflict {
+	store.Manage(piConfigFileNames[:]...)
+	store.Manage(modelResolutionWarningFile)
+	return store.Ensure()
 }

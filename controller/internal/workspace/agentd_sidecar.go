@@ -231,15 +231,22 @@ func (r *WorkspaceReconciler) buildAgentdSidecarContainer(workspace *v1.Workspac
 			// the pi leg's agent-config render target — the sidecar-owned
 			// uid-2000 dir under the pod-scoped tmpfs whose render targets
 			// the /pi-agent links point at. The harness config paths in the
-			// world-writable sticky shared dir become SYMLINKS (established
-			// once at the sidecar's boot), so the writer's Apply never
-			// unlinks/renames inside the user-writable dir — the exact
-			// integrity-by-mount fact the opencode leg has via /agentd-config
-			// (sidecar-RW / workspace-RO), expressed where a mount boundary
-			// cannot be drawn (BOTH containers need the dir RW: the sidecar
-			// writes the config, the supervise-pi children write their own
-			// state beside it). 0750 + the pod's shared gid 1000: the harness
-			// reads through the links, the user can never write the targets.
+			// world-writable sticky shared dir become SYMLINKS, so the
+			// writer's Apply never unlinks/renames inside the
+			// user-writable dir — the exact integrity-by-mount fact the
+			// opencode leg has via /agentd-config (sidecar-RW /
+			// workspace-RO), expressed where a mount boundary cannot be
+			// drawn (BOTH containers need the dir RW: the sidecar writes
+			// the config, the supervise-pi children write their own state
+			// beside it). 2770 + the pod's shared gid 1000: BOTH render
+			// sides write (the sidecar at boot, the uid-1000 supervisor's
+			// runtime re-renders), the user can never write the targets.
+			// The LINKS themselves are created by the uid-1000 SUPERVISOR
+			// (the main container's env carries the same coordinate —
+			// fs.protected_symlinks makes a uid-2000-owned link in the
+			// sticky world-writable dir unfollowable by the harness's
+			// uid; the 0.44.47 models incident): this sidecar DEFERS
+			// link creation (the store's deferred mode).
 			env = append(env, corev1.EnvVar{
 				Name:  agentConfigTargetDirEnvName,
 				Value: "/sandbox-runtime/agent-config/pi",
@@ -481,6 +488,17 @@ func (r *WorkspaceReconciler) applyAgentdSidecar(pod *corev1.Pod, workspace *v1.
 				},
 			}},
 			corev1.EnvVar{Name: PiAgentDirEnvName, Value: piAgentDirMountPath},
+			// The 0.44.47 models incident's fix (the #2331 follow-up):
+			// the SAME render-target coordinate the sidecar gets. The
+			// main container's uid-1000 supervisor is the LINK-OWNING
+			// side of the farm — fs.protected_symlinks (a world-writable
+			// sticky emptyDir denies every uid but the dir owner and
+			// the LINK's owner from following a symlink) makes the
+			// uid-2000 sidecar's links unreadable for the harness; the
+			// supervisor's boot-time store-ensure creates the links as
+			// its own uid BEFORE the first pi child spawns. The target
+			// dir is 2770 (shared gid 1000): both uids render.
+			corev1.EnvVar{Name: agentConfigTargetDirEnvName, Value: "/sandbox-runtime/agent-config/pi"},
 		)
 		// The shared pi agent dir: RW in the main container (the
 		// supervise-pi children write their state beside the rendered

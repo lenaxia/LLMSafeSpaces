@@ -81,6 +81,16 @@ func newPiControlSocketServer(addr string, sup *piSupervisor, uploadEngine *uplo
 	})
 	// #1808: the zero-fill corruption scan over the same RW PVC view.
 	srv.fsAudit = newFsAuditEngine()
+	// #2348: the boot link pass's typed conflicts ride the status
+	// method to the sidecar's healthz mirror (the same seam pattern
+	// as the scrub report below): the supervisor's store is local to
+	// its boot step, so the global is the transport.
+	srv.linkConflictsSnapshot = func() []agentd.AgentConfigConflict {
+		if cs := supervisorLinkConflicts.Load(); cs != nil {
+			return *cs
+		}
+		return nil
+	}
 	// US-72.6: the one-time legacy-key scrub report rides the status
 	// method to the sidecar's healthz mirror — the same boot wiring
 	// the entry performs (supervise-opencode's two lines verbatim).

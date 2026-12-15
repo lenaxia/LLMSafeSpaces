@@ -92,3 +92,52 @@ func TestOpencodeSidecar_NoAgentConfigTargetDir(t *testing.T) {
 	assert.False(t, ok,
 		"the opencode sidecar must NOT arm the farm — its config dir is mount-protected (integrity by mount, US-4b)")
 }
+
+// TestPiMainContainer_ArmsAgentConfigTargetDir: the MAIN container
+// (the uid-1000 supervisor — the link-OWNING side, #2348) carries the
+// SAME target-dir env: the supervisor's boot link pass constructs its
+// armed store from it, creating the /pi-agent links as the follower's
+// own uid (fs.protected_symlinks: a uid-2000 link in the world-writable
+// sticky dir is permanently unfollowable by the harness — the 0.44.47
+// models incident). A dropped or renamed env here silently re-opens
+// the incident in flat mode — this pin is the red mode.
+func TestPiMainContainer_ArmsAgentConfigTargetDir(t *testing.T) {
+	ws := piHarnessWorkspace(t)
+	r := reconcilerWithPi(t)
+
+	pod, err := r.buildPod(context.Background(), ws)
+	require.NoError(t, err)
+
+	var main *corev1.Container
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == mainContainerName {
+			main = &pod.Spec.Containers[i]
+		}
+	}
+	require.NotNil(t, main, "the workspace main container exists")
+	value, ok := envValueOf(t, main.Env, agentConfigTargetDirEnvName)
+	require.True(t, ok, "the main container (the link-owning supervisor) must carry the farm coordinate")
+	assert.Equal(t, "/sandbox-runtime/agent-config/pi", value)
+}
+
+// TestOpencodeMainContainer_NoAgentConfigTargetDir: the opencode main
+// container carries no farm env (the mount-integrity shape — the
+// negative cell of the matrix).
+func TestOpencodeMainContainer_NoAgentConfigTargetDir(t *testing.T) {
+	ws := piHarnessWorkspace(t)
+	ws.Spec.Harness = v1.HarnessOpencode
+	r := reconcilerWithPi(t)
+
+	pod, err := r.buildPod(context.Background(), ws)
+	require.NoError(t, err)
+
+	var main *corev1.Container
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == mainContainerName {
+			main = &pod.Spec.Containers[i]
+		}
+	}
+	require.NotNil(t, main)
+	_, ok := envValueOf(t, main.Env, agentConfigTargetDirEnvName)
+	assert.False(t, ok, "the opencode main container carries no farm env — integrity by mount")
+}

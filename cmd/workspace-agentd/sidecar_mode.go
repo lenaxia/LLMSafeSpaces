@@ -621,4 +621,5 @@ func stagingBootShouldRun(stagingDir string) bool {
 func applySidecarStatusMirrors(deps *serverDeps, store *supervisorStatusStore) {
 	deps.spawnEnvSnapshot = store.spawnEnvHealth
 	deps.legacyScrubSnapshot = store.legacyScrubHealth
+	deps.supervisorLinkConflicts = store.linkConflicts
 }

@@ -169,6 +169,13 @@ type controlSocketServer struct {
 	// container's). Nil keeps the US-1 reserved envelope.
 	metricsSource func() *cgroupMetrics
 
+	// linkConflictsSnapshot, when non-nil, supplies the `status`
+	// method's config_link_conflicts slice (#2348): the supervise-pi
+	// boot link pass's typed conflicts (the foreign_link_unfollowable
+	// class) ride the same seam the legacy-scrub report rides — the
+	// uid-1000 supervisor holds the only copy, the sidecar's healthz
+	// mirror polls it here.
+	linkConflictsSnapshot func() []agentd.AgentConfigConflict
 	// legacyScrubSnapshot, when non-nil, supplies the `status` method's
 	// legacy-scrub report (US-72.6: the uid-1000 supervisor RUNS the
 	// boot scrub in sidecar mode — it is the only process that can see
@@ -394,6 +401,11 @@ func (s *controlSocketServer) status(id *int64) controlResponse {
 			if !rep.LastCrashAt.IsZero() {
 				result["last_crash_at"] = rep.LastCrashAt.UTC().Format(time.RFC3339)
 			}
+		}
+	}
+	if s.linkConflictsSnapshot != nil {
+		if conflicts := s.linkConflictsSnapshot(); len(conflicts) > 0 {
+			result["config_link_conflicts"] = conflicts
 		}
 	}
 	if s.legacyScrubSnapshot != nil {
