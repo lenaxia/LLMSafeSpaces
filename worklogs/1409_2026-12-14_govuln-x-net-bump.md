@@ -3,7 +3,7 @@
 **Worker**: pi agent (task tsk-inky-almanac-rambles, claim 6f07e68e-dd0e-4feb-bc0e-346930b3fb05)
 **Worktree**: /workspace/wt-govuln-bump — branch `chore/govuln-x-net-bump` (from origin/main @ bf99a51da; origin/main verified unchanged through the session)
 **Story**: the 2026-12-14 fleet-wide govulncheck RED (GO-2026-7052 + 7051 + 7049, plus stdlib net/http and mime/multipart findings on go1.26.11, x/net@v0.62.0) — the gate paints every worker PR red and forced three documented adjudication overrides this incident.
-**Status**: Complete — deliverable 1 delivered (and independently converged by main mid-session — see Round 2); deliverable 2 delivered with an empirical matrix; **deliverable 3 achieved on the PR head's CI run** (the lane went green when main's #2337 moved the scan pin to go1.26.12 — see Round 2); the build-image half of the stdlib story remains scoped to the follow-up.
+**Status**: Complete — deliverable 1 delivered (and independently converged by main mid-session — see Round 2); deliverable 2 delivered with an empirical matrix; **deliverable 3 achieved on the PR head's CI run** (the lane went green when main's #2337 moved the scan pin to go1.26.12 — see Round 2); the build-image half of the stdlib story remains scoped to the follow-up; PR #2344 MERGED (squash `f7f1bc7fb`) — see Round 4 for the post-merge citation-truth repair + the duplicate-header guard.
 
 ## Objective
 
@@ -129,6 +129,17 @@ CHANGELOG.md:18 and the COORDINATE.md row now cite run 49332741409 / job 1518060
 - All other lanes on the head-SHA run tree: `Detect docs-only change` pass (21s — the heavy build/test lanes skip for a docs-only diff, by design), `Lint` pass (4m11s), `review / review` pass, `Gitleaks` pass, `Trivy` pass, `Detect secrets-suite changes` pass.
 - The go.mod/go.sum surface remains untouched and byte-identical to origin/main (the #2337 convergence stands: `git diff origin/main HEAD -- go.mod go.sum` = empty).
 
+## Round 4 — the merge incident: the post-approval rewrite shipped a doubled CHANGELOG to main; the citation truth repaired + the guard pinned (2026-12-15, claim a03fbc75)
+
+**What the final review caught (round 2, CHANGES_REQUESTED @ 2026-12-14T20:47:59Z, head `7bf60726b` — submitted AFTER the 20:32:43Z merge):** the approved heads (`cc7448ad0`, `69999b2da`) were replaced at 20:32:28–36Z by a rewritten pair (`64172f2d2` → `7bf60726b`) whose CHANGELOG.md had DOUBLED the file's content (every version header 64× at the merge base d8b3b0105 → 256× at the head; 20,693 → 57,752 lines, +37,059 net duplicates), and the squash-merge (`f7f1bc7fb`) shipped that corruption to main. The rewrite also resurrected the round-0-flagged stale bullet (the job-151796493646 misattribution Round 3 had deleted) beside its corrected twin, and left the lane-green citations pointing at heads the rewrites removed. Everything else checked out: the go.mod/go.sum convergence story, the assessment, the mandated sections.
+
+**The two findings, dispositioned:**
+
+1. **changelog-full-history-duplication** — repaired ON MAIN before this session opened: `45017cd48` ("chore(changelog): restore [0.44.47] + collapse the stacked duplicate headers") collapsed the stacked headers and restored [Unreleased]; the release train (0.44.48–0.44.50) kept it clean. Verified today at main @ de1ad63be: 194 version headers, 194 unique, 10,638 lines. What the main-side repair could NOT do was prevent the class — this repair PR adds the review-demanded pin: `pkg/repolint/changelog_duplicate_headers.go` (`ChangelogDuplicateHeadersCheck`, wired into cmd/repolint as `runChangelogDuplicateHeaders`) fails the lint on any CHANGELOG.md `## [ … ]` heading appearing more than once outside a fenced block, with the #2344 incident as the report's provenance; the test family includes a live-tree pin so the suite redds at the exact commit that ever doubles the ledger again. Born-red: the fixture reproduces the shipped stacked-header shape (3×) and fails; main's clean ledger passes.
+2. **govuln-green-run-head-attribution (still-open at the review)** — repaired by THIS PR: the stale bullet deleted from the [0.44.47] entry; the surviving citation re-pointed to **run 49386057148 / job 151997295553, head_sha `7bf60726b`** (jobs-API-verified success, "No vulnerabilities found", go1.26.12) — the sharp one: `git rev-parse f7f1bc7fb^{tree}` == `7bf60726b^{tree}` (`5b6013dbaa3c9ef701cdcb222d91eb8ec712af87`), so the run scanned exactly the tree that landed on main. The two superseded runs (49330070687 @ pre-rebase `68b253ab8`; 49332741409 @ pre-rewrite `cc7448ad0`) stay cited as labeled history so no auditor chases a rewritten SHA. Post-merge the lane has stayed green on main itself (5 consecutive Security-scan successes through tip de1ad63be, 2026-12-15).
+
+**The record's residue this PR also fixes:** the COORDINATE row now carries the merge state (PR #2344 MERGED, squash `f7f1bc7fb` @ 20:32:43Z), the incident, the main-side repair, and the re-pointed citation; the [Unreleased] CHANGELOG entry documents both dispositions; the [0.44.47] entry's worklog reference corrected NNNN → 1409 (the repolint-assigned number). Beyond the repolint rule + tests, no production code: the dep half stands as merged (x/net v0.64.0 on main; `go mod tidy` clean re-verified today).
+
 ## Tests Run
 
 Local (all on this branch, go1.26.11 toolchain unless noted; the full matrix with per-chunk commands is in ## Evidence):
@@ -141,6 +152,7 @@ Local (all on this branch, go1.26.11 toolchain unless noted; the full matrix wit
 CI (PR #2344):
 
 - **govulncheck (Go vulns): pass** — run 49332741409 / job 151806073006 on head sha `cc7448ad0` (the Round 3 re-citation; log quoted above).
+- **govulncheck (Go vulns): pass on the MERGED tree** — run 49386057148 / job 151997295553, head sha `7bf60726b`, jobs-API-verified success ("No vulnerabilities found", go1.26.12); `git rev-parse f7f1bc7fb^{tree}` == `7bf60726b^{tree}` so this run scanned exactly the tree that landed on main. Main's own post-merge Security-scan lane: green through de1ad63be (2026-12-15).
 - `Detect docs-only change` pass → heavy build/test lanes skip by design (docs-only diff); Lint, review, Gitleaks, Trivy, secrets-suite detect: pass on the same head.
 
 ## Next Steps
@@ -159,3 +171,11 @@ This session (rebase-adjusted — the dep surface converged away onto main's ide
 - `COORDINATE.md` — the Active Claims row (same re-citation applied)
 - `worklogs/1409_2026-12-14_govuln-x-net-bump.md` — this worklog (new)
 - No production code touched — the diff surface is go.mod/go.sum (converged) + docs, per the story's acceptance criterion.
+
+Round 4 (the citation-truth repair leg, branch `docs/govuln-2344-citation-truth` off origin/main @ de1ad63be):
+
+- `pkg/repolint/changelog_duplicate_headers.go` (NEW) — the duplicate-version-header rule (`ChangelogDuplicateHeadersCheck`), the review-demanded pin for the #2344 corruption class.
+- `pkg/repolint/changelog_duplicate_headers_test.go` (NEW) — the rule's test family (clean/detector/missing/fenced/live-tree/first-occurrence pins).
+- `cmd/repolint/main.go` — `runChangelogDuplicateHeaders` runner + registration (one call site, adjacent to the merge-conflict-marker check).
+- `CHANGELOG.md` — [Unreleased] Fixed entry (both dispositions) + the [0.44.47] citation re-point + the NNNN→1409 correction.
+- `COORDINATE.md` — the row's merge state, incident record, and re-pointed citation.
