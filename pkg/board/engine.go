@@ -740,9 +740,14 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 	// spawn the same way — the next claimant after a deposed lapse
 	// inherits the recorded handoff (branch/PR/state) in its charter,
 	// never a cold restart. Best-effort read; a failure degrades to a
-	// pointer-less charter, never a failed spawn.
+	// pointer-less charter, never a failed spawn. With the heal above,
+	// the row is loaded here: the row's salvage column IS the answer
+	// (a nil Task.Salvage on a salvage-less row is the same empty
+	// outcome the claimSalvage re-read would return — assigning it
+	// keeps claimSalvage the TRUE nil-Task fallback, the normal path
+	// one query shorter than main).
 	if claim.Salvage == nil {
-		if claim.Task != nil && claim.Task.Salvage != nil {
+		if claim.Task != nil {
 			claim.Salvage = claim.Task.Salvage
 		} else {
 			claim.Salvage = s.claimSalvage(ctx, claim.TaskID)
