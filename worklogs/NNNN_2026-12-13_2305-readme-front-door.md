@@ -56,6 +56,10 @@ The pre-rework README documented a `?verbose=true` patch-part-filtering flag (a 
 - `make repolint` green (worklog naming, migration numbering, CRD drift checks).
 - Link hygiene: every in-repo relative link (LICENSE, NOTICE, docs/assets/*) and every docs-site URL verified 200; heading anchors checked against GitHub slug rules (`#license-faq`, `#appendix-a-inference-relay-experimental`, `#comparison-when-is-a-disposable-sandbox-the-right-answer`).
 
+## Review round 0 (CHANGES_REQUESTED → fixed, 1 finding)
+
+- **`readme-md-42-docs-truth`**: the comparison-table intro stated the as-of date as "(November 2026)" while the validation record (this worklog's assumption 7, the PR body) dates the competitor-doc checks to 2026-12-13/15 — no November artifact exists in-repo. Correct — the checks ran on 2026-12-15; the month was a drafting slip. Fixed: "(November 2026" → "(December 2026" at README.md:42. The reviewer independently re-verified every quoted competitor cell verbatim on 2026-12-15 (E2B lifecycle sentences, Daytona "under 90ms"/"unlimited persistence"/June-2026 notice, the repo `archived: true` via GitHub API) — the claims themselves needed no change.
+
 ## PR
 
 `docs/2305-readme-front-door` → main, `Refs #2305`. PR body carries (orchestrator-only metadata): the proposed one-line repo description and the topics list (`kubernetes`, `ai-agents`, `operator`, `self-hosted`, `opencode`, `sandbox`, `mcp`, `agent-runtime`). AI reviewer iteration to APPROVED; never self-merge — handed to the orchestrator (session `surging-lavender-feels`).

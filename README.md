@@ -39,7 +39,7 @@ It is the wrong shape for an **agent that works**: an agent that edits files acr
 
 ## Comparison: when is a disposable sandbox the right answer?
 
-Honest row-by-row, checked against each product's public documentation (November 2026; their claims in quotes are theirs):
+Honest row-by-row, checked against each product's public documentation (December 2026; their claims in quotes are theirs):
 
 | | **LLMSafeSpaces** | **E2B** | **Daytona** | **Managed agent runtimes** (e.g. Codex cloud, Copilot coding agent) |
 |---|---|---|---|---|
