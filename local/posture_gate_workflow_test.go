@@ -354,6 +354,10 @@ var assertionSpecs = []struct {
 		"llmsafespaces-free-models",
 		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
 		"ls -l /pi-agent/models.json | awk '{print $3}'",
+		// ALL FIVE managed links are read (the r1 review's catch:
+		// APPEND_SYSTEM.md is as managed as the rest — a per-file
+		// consumability break on it must not pass the net).
+		"for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do",
 		`if [[ "$LINK_OWNER" != "sandbox" ]]; then`,
 		`head -c 1 "/pi-agent/$CFG"`,
 		"stat -c %a /sandbox-runtime/agent-config/pi",
@@ -676,7 +680,7 @@ var goldenInventories = map[string][]string{
 	},
 	"Assert 6": {
 		`set -euo pipefail`,
-		`helm upgrade --install llmsafespaces helm -n $NS --set agentdSidecar.enabled=true --reuse-values --wait --timeout 5m`,
+		`helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --reuse-values --wait --timeout 5m`,
 		`kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s`,
 		`if ! timeout 120 bash -c 'until kubectl -n "$NS" get configmap llmsafespaces-free-models -o jsonpath="{.data}" 2>/dev/null | grep -q .; do sleep 5; done'; then`,
 		`echo "FAIL (precondition): the free-models ConfigMap never populated — the refresher's models.dev fetch failed (egress?)"`,
@@ -712,7 +716,7 @@ var goldenInventories = map[string][]string{
 		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true`,
 		`exit 1`,
 		`fi`,
-		`for CFG in models.json settings.json auth.json mcp.json; do`,
+		`for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do`,
 		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- head -c 1 "/pi-agent/$CFG" > /dev/null; then`,
 		`echo "FAIL: the follower cannot read /pi-agent/$CFG through the link — the 0.44.47 incident's exact read"`,
 		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true`,

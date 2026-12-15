@@ -517,7 +517,7 @@ jobs:
           # the recorded finding stands: pi is not livable under the
           # shipped defaults); this leg enables it explicitly for its
           # own probe, carrying every prior value forward.
-          helm upgrade --install llmsafespaces helm -n $NS --set agentdSidecar.enabled=true --reuse-values --wait --timeout 5m
+          helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --reuse-values --wait --timeout 5m
           kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s
           # Precondition: the free-models catalog ConfigMap populated
           # (the controller's refresher fetches models.dev at boot).
@@ -570,7 +570,7 @@ jobs:
           # (b) The follower READS through the links — the exec runs
           # AS the container's uid (the follower). The 0.44.47 layer
           # failed exactly here with EACCES.
-          for CFG in models.json settings.json auth.json mcp.json; do
+          for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do
             if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- head -c 1 "/pi-agent/$CFG" > /dev/null; then
               echo "FAIL: the follower cannot read /pi-agent/$CFG through the link — the 0.44.47 incident's exact read"
               kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true
