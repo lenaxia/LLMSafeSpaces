@@ -273,7 +273,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 			s.rc1Sweep(recon)
 			s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage,
 				"round %d: a moving worker never lapses", round)
-			s.Equal(0, aborter.count(), "round %d: a live renewed claim is never aborted", round)
+			s.Equal(0, aborter.countFor(task.ID), "round %d: a live renewed claim is never aborted", round)
 			s.Equal(0, s.countEventsFor("reclaim_abort", task.ID), "round %d: no deposal audit row")
 		}
 	})
@@ -306,7 +306,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 
 		s.rc1Sweep(recon)
 		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage)
-		s.Equal(0, aborter.count(), "a response-renewed claim is never aborted")
+		s.Equal(0, aborter.countFor(task.ID), "a response-renewed claim is never aborted")
 		s.Equal(0, s.countEventsFor("reclaim_abort", task.ID))
 	})
 
@@ -355,7 +355,7 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 		s.Equal(1, nudger.countFor(leftover.ID),
 			"the leftover row WAS nudged too — the victim scan is DB-wide; the pin counts its own task, not the database")
 		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage, "the nudge holds the claim open")
-		s.Equal(0, aborter.count(), "an undecided episode aborts nobody — only the END of a claim aborts")
+		s.Equal(0, aborter.countFor(task.ID), "an undecided episode aborts nobody — only the END of a claim aborts")
 		s.Equal(0, s.countEventsFor("reclaim_abort", task.ID))
 	})
 }

@@ -101,20 +101,55 @@ func (s *BoardSuite) TestPin_LeaseEvents_RenewalCarriesItsRung() {
 			assignee := s.reloadTask(task.ID).AssigneeSession
 			s.Require().NotEmpty(assignee)
 
+			// The documented repro lever (run 49248286005), encoded
+			// permanently: a deliberately-left EXPIRED in_progress row
+			// in a FOREIGN workspace — the CI-proven >200 ms inter-arm
+			// gap spelled as row state. Its session is never registered
+			// in this arm's fakeLiveness, so the fake's live-quiet
+			// default (lease_pins_test.go) makes it nudge-able — exactly
+			// what the sibling arm's renewed row becomes by this arm's
+			// sweep on a loaded runner: the victim scan (rc1Reclaims,
+			// reconciler.go) is DB-wide and selects every lapsed
+			// in_progress row, not just this arm's task.
+			lws := s.seedWorkspace()
+			lp := s.seedProject(lws, 4)
+			le := s.seedEpic(lp, board.EpicActive)
+			leftover := s.seedTask(le, "renew-leftover", nil, false)
+			lc := s.claimOrFail(lws)
+			s.Equal(leftover.ID, lc.TaskID,
+				"the lever's leftover row is claimed (in_progress, lapses into this arm's sweep)")
+
 			lives := &fakeLiveness{}
 			lives.set(assignee, tc.obs)
+			// The rung guard is SCOPED to this arm's task: a foreign
+			// delivery (the lever's leftover, via the one delivery call
+			// site — deliverLadderNudges, reconciler.go) is recorded,
+			// never fatal. The unscoped Fatalf was the round-2 review's
+			// finding: the sibling arm's renewed row lapses across the
+			// inter-arm gap, this arm's DB-wide scan nudges it, and the
+			// unfiltered closure fails THIS arm on the S8-3 mechanism.
+			var mu sync.Mutex
+			foreignNudges := map[string]int{}
 			recon, rec := s.pinReconWithSink(lives,
-				func(context.Context, string, board.NudgePayload) error {
-					s.T().Fatalf("this rung never nudges")
+				func(_ context.Context, _ string, pn board.NudgePayload) error {
+					if pn.TaskID == task.ID {
+						s.T().Fatalf("this rung never nudges")
+						return nil
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					foreignNudges[pn.TaskID]++
 					return nil
 				})
 			rec.pool = s.pool
 
 			s.expireLease(task.ID)
+			s.expireLease(leftover.ID)
 			s.rc1Sweep(recon)
 
 			events, _ := rec.snapshot()
-			s.Require().Len(events, 1, "exactly one renewal decision projects")
+			s.Require().Len(events, 1,
+				"exactly one renewal decision projects (a delivered nudge projects nothing engine-side — the app nudger owns the nudged topic)")
 			ev := events[0]
 			s.Equal(board.LeaseEventRenewed, ev.Kind)
 			s.Equal(task.ID, ev.TaskID)
@@ -124,6 +159,32 @@ func (s *BoardSuite) TestPin_LeaseEvents_RenewalCarriesItsRung() {
 			// A renewal never re-queues: the row is still claimed at
 			// emission (post-commit read sees the extended lease).
 			s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage)
+			// The rung guard's scope, pinned: the DB-wide scan DID nudge
+			// the lever's leftover — exactly once — and the scoped
+			// closure recorded it instead of failing the arm.
+			s.Equal(1, foreignNudges[leftover.ID],
+				"the lever's leftover was nudged by this arm's sweep (the DB-wide victim scan) — recorded, never fatal")
+
+			// The second sweep, >200 ms later in the natural mechanism
+			// (the sibling arm renews its row in real wall-clock time;
+			// this arm's sweep lapses it again): spelled as row state —
+			// the leftover's measure-window lease is deliberately
+			// re-expired with its sentinel armed and nothing answered it
+			// → the WEDGE rung (the ladder's correct per-row
+			// convergence). The scoped pin attributes the verdict to the
+			// leftover's own row; this arm's task stays unpolluted — the
+			// exact misattribution the DB-wide forms would have read.
+			s.expireLease(leftover.ID)
+			s.rc1Sweep(recon)
+
+			events, _ = rec.snapshot()
+			s.Require().Len(events, 2, "the second sweep adds exactly the leftover's wedge verdict")
+			s.Equal(board.LeaseEventWedged, events[1].Kind)
+			s.Equal(leftover.ID, events[1].TaskID,
+				"the wedge names its own row — never this arm's task")
+			s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage,
+				"the arm's claim survives both sweeps")
+			s.Equal(0, s.aborter.countFor(task.ID), "no abort lands on this arm's task")
 		})
 	}
 }
