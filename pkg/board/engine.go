@@ -701,6 +701,33 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 	if s.spawner == nil {
 		return
 	}
+	// The mint sites invoke spawnAfter BEFORE they load the echo's task
+	// copy (the #1922 round-2 ordering: the echo reloads AFTER the
+	// spawn launch so a sync/fast spawner's stamp rides the echo) — so
+	// the claim arrives here with Task nil. EVERY best-effort read
+	// below wants the task row: the salvage pointer (the row's
+	// salvage column — the claimSalvage query becomes the nil-Task
+	// fallback only), the persona, and the model attach's
+	// claimModelFor (whose claim.Task == nil guard is what silently
+	// attached NOTHING at every mint before this heal — the
+	// acceptance lane's end-to-end family, TestModelHierarchyEndToEnd,
+	// caught the dead-on-arrival attach; fix-forward, this lane's
+	// finding against the application story recorded in worklog
+	// NNNN_). The echo reload after spawnAfter returns is untouched
+	// (the spawn stamp still lands on the echo). A failed resolve
+	// degrades LOUD but not fatal (the projectFor/claimSalvage
+	// convention): nil + WARN — the salvage falls back to its own
+	// query, the persona to the default charter, the attach to the
+	// byte-identical (model-less) dispatch; the read edge may still
+	// render a resolved model, so the warn is the ONLY runtime signal
+	// of the mismatch — never silent.
+	if claim.Task == nil && claim.TaskID != "" {
+		claim.Task = s.mustTask(ctx, claim.TaskID)
+		if claim.Task == nil {
+			slog.WarnContext(ctx, "board: spawn task resolve failed (model attach degraded)",
+				"task", claim.TaskID, "workspace", claim.WorkspaceID)
+		}
+	}
 	// #1832 item 5 (2/2): the verdict chain rides EVERY spawn — the
 	// next claimant after a fail-bounce (whichever path minted the
 	// claim: grant, manual start, or re-arm) sees every prior verdict
@@ -713,9 +740,17 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 	// spawn the same way — the next claimant after a deposed lapse
 	// inherits the recorded handoff (branch/PR/state) in its charter,
 	// never a cold restart. Best-effort read; a failure degrades to a
-	// pointer-less charter, never a failed spawn.
+	// pointer-less charter, never a failed spawn. With the heal above,
+	// the row is loaded here: the row's salvage column IS the answer
+	// (a nil Task.Salvage on a salvage-less row is the same empty
+	// outcome the claimSalvage re-read would return — assigning it
+	// keeps claimSalvage the TRUE nil-Task fallback; the salvage
+	// block's own read is replaced one-for-one by the heal's row
+	// load above, while the attach's resolution queries are newly
+	// live — the normal spawn costs the same or more queries than
+	// main, never fewer).
 	if claim.Salvage == nil {
-		if claim.Task != nil && claim.Task.Salvage != nil {
+		if claim.Task != nil {
 			claim.Salvage = claim.Task.Salvage
 		} else {
 			claim.Salvage = s.claimSalvage(ctx, claim.TaskID)
