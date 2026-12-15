@@ -396,6 +396,29 @@ func makeSessionAwareRestartDecision(
 						zap.Int("stalled", len(stalled)))
 					continue
 				}
+				if len(stalled) == 0 {
+					// TOCTOU (the tick-loop twin of the listBusy branch
+					// above): anyBusyOrUnknown() read a busy session, but
+					// by the time busyPartitions ran the last busy session
+					// had gone idle — (progressing, stalled) is (nil, nil).
+					// busyPartitions only partitions status=="busy" entries,
+					// so an empty partition pair here is ALWAYS the race, not
+					// a force candidate. Falling through used to enter the
+					// force path with an empty interrupted set: a 5s
+					// (defaultInterruptGrace) grace-window limbo that held
+					// the deferred-restart gauge far past every gauge-clear
+					// budget and only escaped through the shutdown-cancel
+					// path (run 49645494131 @ 7c07f13f6 —
+					// TestRelayRearm_NoStackBehindDeferredKill red at
+					// relay_rearm_test.go:309; the log shows "all busy
+					// sessions stalled" with stalledSessions:[] then "force
+					// restart canceled by shutdown during grace window"
+					// exactly 2.001s later). Same resolution as the sibling:
+					// the deferral's own condition (all idle) is already
+					// true — the next poll tick observes idle and restarts
+					// within pollInterval. No permanent stall.
+					continue
+				}
 				forceInterruptRestart(ctx, proc, stalled, cfg)
 				// The force leg of the stall datum (the metric's own
 				// contract: applying/forcing/canceling) — a
