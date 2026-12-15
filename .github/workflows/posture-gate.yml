@@ -508,16 +508,29 @@ jobs:
         # incident produced: "could not load models").
         run: |
           set -euo pipefail
-          # Posture precondition (the first live run's finding): the pi
-          # harness requires the AGENTD SIDECAR TOPOLOGY — supervise-pi
-          # is a PID-1 supervisor and the controller refuses to build a
-          # pi pod without it ("workspace harness \"pi\" requires the
-          # agentd sidecar topology"). The SHIPPED-default posture does
-          # not enable it (the install above pinned that verdict, and
-          # the recorded finding stands: pi is not livable under the
-          # shipped defaults); this leg enables it explicitly for its
-          # own probe, carrying every prior value forward.
-          helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --reuse-values --wait --timeout 5m
+          # pi_diag carries the read-FAIL branch's evidence set: the
+          # sandbox-cfg listing (the free-models copy), the target dir
+          # (the render), and BOTH init containers' logs (the copy +
+          # the materializer). One function, every consumer.
+          pi_diag() {
+            kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -la /sandbox-cfg/ || true
+            kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -la /sandbox-runtime/agent-config/pi/ || true
+            kubectl -n "$NS" logs "$PI_POD" -c agentd --tail=30 || true
+            kubectl -n "$NS" logs "$PI_POD" -c platform-init --tail=20 || true
+          }
+          # Posture precondition (the live runs' findings): the pi
+          # harness needs TWO levers the SHIPPED-default posture does
+          # not enable — (1) the AGENTD SIDECAR TOPOLOGY (supervise-pi
+          # is a PID-1 supervisor; the controller refuses to build a
+          # pi pod without it), and (2) the INFERENCE RELAY (the
+          # controller's relay URL gates the free-models mount on
+          # platform-init AND the pre-boot relay write; relay-less, no
+          # models.json is ever rendered and the catalog is empty).
+          # The install above pinned the shipped-default verdict — the
+          # recorded finding stands: pi is not livable under the
+          # shipped defaults — and this leg enables both explicitly
+          # for its own probe, carrying every prior value forward.
+          helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --reuse-values --wait --timeout 5m
           kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s
           # Precondition: the free-models catalog ConfigMap populated
           # (the controller's refresher fetches models.dev at boot).
@@ -595,8 +608,7 @@ jobs:
           for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do
             if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- head -c 1 "/pi-agent/$CFG" > /dev/null; then
               echo "FAIL: the follower cannot read /pi-agent/$CFG through the link — the 0.44.47 incident's exact read"
-              kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -la /sandbox-runtime/agent-config/pi/ || true
-              kubectl -n "$NS" logs "$PI_POD" -c agentd --tail=40 || true
+              pi_diag
               exit 1
             fi
           done
