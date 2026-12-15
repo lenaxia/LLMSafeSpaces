@@ -131,7 +131,7 @@ type generationBreaker struct {
 	threshold int
 	streak    map[string]int
 	lastErr   map[string]string
-	tripped   map[string]bool
+	refire    map[string]bool
 	sink      GenerationUnhealthySink
 	logger    *zap.Logger
 }
@@ -144,7 +144,7 @@ func newGenerationBreaker(sink GenerationUnhealthySink, logger *zap.Logger) *gen
 		threshold: generationBreakerThreshold(),
 		streak:    map[string]int{},
 		lastErr:   map[string]string{},
-		tripped:   map[string]bool{},
+		refire:    map[string]bool{},
 		sink:      sink,
 		logger:    logger,
 	}
@@ -169,18 +169,31 @@ func (b *generationBreaker) observeAssistantTurn(sessionID string, parts int, pr
 	if b.threshold < 1 || parts > 0 {
 		// Disabled, or a turn with content: reset the streak, re-arm.
 		delete(b.streak, sessionID)
-		delete(b.tripped, sessionID)
+		delete(b.refire, sessionID)
 		b.mu.Unlock()
 		return
 	}
 	b.streak[sessionID]++
 	streak := b.streak[sessionID]
-	if streak < b.threshold || b.tripped[sessionID] {
+	// Fire at every threshold CROSSING — the claim-episode boundary as
+	// the platform sees it. The platform arm is idempotent per claim
+	// episode (its audit event is deterministic on task + claim token;
+	// its row guards refuse a repeat inside one episode), so a re-trip
+	// within one episode is a no-op there — but a NEW episode (the
+	// cooldown requeue re-claimed the story) MUST re-report: the
+	// persistence rule escalates on prior episodes, and a once-per-latch
+	// breaker goes SILENT across re-claims when the gateway stays dead
+	// (only a parts-bearing turn re-armed it, and a dead gateway never
+	// produces one) — the second episode's exhaustion never surfaces and
+	// the burn loop the breaker exists to close runs on. The chaos
+	// chain caught exactly that on its first real execution (the
+	// episode-2 escalation never fired). A pending re-fire (the last
+	// report failed) fires at the next observation — at-least-once.
+	if streak%b.threshold != 0 && !b.refire[sessionID] {
 		b.mu.Unlock()
 		return
 	}
-	// Trip: fire once per episode (a parts-bearing turn re-arms).
-	b.tripped[sessionID] = true
+	delete(b.refire, sessionID)
 	consecutive := streak
 	lastErr := b.lastErr[sessionID]
 	b.mu.Unlock()
@@ -191,11 +204,11 @@ func (b *generationBreaker) observeAssistantTurn(sessionID string, parts int, pr
 		return
 	}
 	if err := b.sink.ReportGenerationUnhealthy(context.Background(), sessionID, consecutive, lastErr); err != nil {
-		// The report failed: keep the streak state so the NEXT
-		// observation re-fires (at-least-once; the platform side is
-		// idempotent per claim episode).
+		// The report failed: arm the re-fire so the NEXT observation
+		// reports again (at-least-once; the platform side is idempotent
+		// per claim episode).
 		b.mu.Lock()
-		b.tripped[sessionID] = false
+		b.refire[sessionID] = true
 		b.mu.Unlock()
 		boardGenerationReportFailures.Add(1)
 		b.logger.Warn("board generation breaker: report failed — re-armed for the next observation",

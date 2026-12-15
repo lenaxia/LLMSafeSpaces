@@ -211,7 +211,7 @@ func newPiMaterializeChain(cfg materializeConfig, getenv func(string) string, st
 		opts = append(opts, pi.WithPlatformMCPEntry(entry))
 	}
 	opts = append(opts, pi.WithAdminPromptPath(effectiveAdminPromptPath()))
-	w := pi.NewConfigWriter(sidecarPiAgentDir(), opts...)
+	w := newPiConfigWriter(sidecarPiAgentDir(), opts...)
 	return &piMaterializeChain{cfg: cfg, w: w}
 }
 

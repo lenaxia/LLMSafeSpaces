@@ -22,17 +22,18 @@ import (
 // eligibleProjectsSQL locks the least-served candidate-eligible project in
 // the caller's workspace (the p CTE, design-verbatim): the EXISTS keeps a
 // candidate-less project from winning the lock and starving others; the
-// workspace FLEET predicate ($2, #2265 M2 / design 0076 §4) is the real
-// concurrency bound — claimed rows (in_progress ∪ in_review carrying a
-// live token; reviewers are fleet members) across EVERY project targeting
-// the workspace, read under the project row lock so concurrent claimers
-// serialize; the slot_cooldown predicate pauses throttled projects.
-// #2265 §4.2: p.worker_slots LEFT the WHERE (it was the hard cap; that
-// role is the workspace predicate's now) and became the leading
-// PREFERENCE tier of the ORDER BY — under-slots projects sort before
-// at-or-above-slots ones, the project owner's dial still means
-// something, it just no longer builds a wall the workspace cap
-// overrides anyway. The DRR min-vft ordering stands within each tier.
+// SLOT GATE is the project's own hard cap — its story-claim occupancy
+// (slotOccupancyWhere, slots.go: live in_progress claims, unparked,
+// lease-live) must be BELOW p.worker_slots for the project to be
+// claimable. Owner ruling 2026-12-13 (tsk-fragrant-textile-loses):
+// worker_slots is a claim-time HARD gate again — this SUPERSEDES design
+// 0076 §4.2's preference downgrade; the re-arm wave serializes through
+// this predicate (the workspace advisory lock + this row lock make the
+// count-then-mint window atomic — the wave cannot bypass it), it does
+// not race past it. The workspace FLEET predicate ($2, #2265 M2 /
+// design 0076 §4) stays the workspace-wide bound — same release rules
+// (parked rows and lapsed leases never occupy; reviewers are fleet
+// members); the slot_cooldown predicate pauses throttled projects.
 // #1747: p.paused parks every task under the project (query scoping —
 // the pause lever's claim-side predicate).
 const eligibleProjectsSQL = `
@@ -41,27 +42,30 @@ const eligibleProjectsSQL = `
 	  AND NOT p.paused
 	  AND p.target_workspace_id = $1::uuid
 	  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
+	  -- THE SLOT GATE (slots.go): never mint when the project is at its
+	  -- worker_slots — in_use must never exceed the dial.
+	  AND (SELECT count(*) FROM tasks ts
+	       WHERE ts.project_id = p.id
+	         AND ` + slotOccupancyWhere + `
+	       ) < p.worker_slots
 	  AND (SELECT count(*) FROM tasks tw
 	       JOIN projects pw ON pw.id = tw.project_id
 	       WHERE pw.target_workspace_id = p.target_workspace_id
-	         AND tw.stage IN ('in_progress','in_review')
-	         AND tw.claim_token IS NOT NULL) < $2
+	         AND ` + fleetOccupancyWhere + `
+	       ) < $2
 	  AND EXISTS (SELECT 1 FROM tasks t3 JOIN epics e3 ON e3.id = t3.epic_id
 	              WHERE t3.project_id = p.id AND e3.status = 'active'
 	                AND e3.deficit < e3.quantum
 	                AND t3.kind = 'story'
 	                AND t3.stage = 'backlog' AND NOT t3.is_blocked AND NOT t3.paused
-																	                AND NOT t3.pending_input
+	                AND NOT t3.pending_input
 	                AND (t3.cooldown_until IS NULL OR t3.cooldown_until < now()))
-	ORDER BY (SELECT count(*) FROM tasks tp
-	          WHERE tp.project_id = p.id AND tp.stage IN ('in_progress','in_review')
-	            AND tp.claim_token IS NOT NULL) >= p.worker_slots,
-	         (SELECT min(e.vft) FROM epics e WHERE e.project_id = p.id AND e.status = 'active'
+	ORDER BY (SELECT min(e.vft) FROM epics e WHERE e.project_id = p.id AND e.status = 'active'
 	          AND e.deficit < e.quantum
 	          AND EXISTS (SELECT 1 FROM tasks t4 WHERE t4.epic_id = e.id
 	                      AND t4.kind = 'story'
 	                      AND t4.stage = 'backlog' AND NOT t4.is_blocked AND NOT t4.paused
-																							                      AND NOT t4.pending_input
+	                      AND NOT t4.pending_input
 	                      AND (t4.cooldown_until IS NULL OR t4.cooldown_until < now()))), p.id
 	FOR UPDATE OF p SKIP LOCKED LIMIT 1`
 
@@ -215,6 +219,13 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	if cs := s.concurrencyFor(ctx, p); cs.UserAtCap || cs.GlobalAtCap {
 		return nil, &GuardError{Code: GuardConcurrency, Detail: "concurrency limit reached (per-user or per-instance in_progress cap) — the task stays ready; retry when a claim completes"}
 	}
+	// The race-window fault seam (the slot-gate live pins): a pause
+	// landing between the resolve and the transaction is exactly the
+	// window the under-lock re-check closes — the fixture holds it
+	// open from here (taskstart.pre_tx) to prove the mint refuses.
+	if err := s.failAt(ctx, "taskstart.pre_tx"); err != nil {
+		return nil, err
+	}
 
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
@@ -230,36 +241,55 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 		return nil, err
 	}
 
-	// Workspace fleet cap under the project row lock (the same
-	// arbitration as claim_next — a manual dispatch is not a fleet
-	// bypass; #2265 M2: the per-project slots predicate is gone, the
-	// WORKSPACE count is the limit, worker_slots is a preference the
-	// manual lever does not consume).
+	// Workspace fleet cap + THE PROJECT SLOT GATE under the project row
+	// lock (the same arbitration as claim_next — a manual dispatch is
+	// not a fleet bypass; #2265 M2's workspace predicate stays, and the
+	// 2026-12-13 slot-gate ruling restores the per-project hard cap: the
+	// manual lever consumes worker_slots like every other story-claim
+	// mint — slots.go). Over-cap is a loud 409, the task stays ready.
 	var locked bool
 	if err := tx.QueryRow(ctx, `
 		SELECT p.id IS NOT NULL FROM projects p
 		WHERE p.id=$1 AND p.status='active'
 		  AND (p.slot_cooldown_until IS NULL OR p.slot_cooldown_until < now())
+		  AND (SELECT count(*) FROM tasks ts
+		       WHERE ts.project_id = p.id
+		         AND `+slotOccupancyWhere+`
+		       ) < p.worker_slots
 		  AND (SELECT count(*) FROM tasks tw
 		       JOIN projects pw ON pw.id = tw.project_id
 		       WHERE pw.target_workspace_id = p.target_workspace_id
-		         AND tw.stage IN ('in_progress','in_review')
-		         AND tw.claim_token IS NOT NULL) < $2
+		         AND `+fleetOccupancyWhere+`
+		       ) < $2
 		FOR UPDATE OF p SKIP LOCKED`, p.ID, s.cfg.workerCapOrDefault()).Scan(&locked); err != nil {
 		if err == pgx.ErrNoRows {
-			return nil, &GuardError{Code: GuardProjectState, Detail: "the workspace fleet is at its worker cap or the project is cooled down — no slot for a manual dispatch (the task stays ready; retry when a claim completes)"}
+			return nil, &GuardError{Code: GuardProjectState, Detail: "the workspace fleet is at its worker cap, the project is at its worker_slots, or the project is cooled down — no slot for a manual dispatch (the task stays ready; retry when a claim completes)"}
 		}
 		return nil, err
 	}
 
-	cur, err := s.store.taskForUpdate(ctx, tx, t.ID)
+	// The named-task lock is SKIP LOCKED (the slot-gate lock discipline,
+	// slots.go: an advisory-lock holder never BLOCKS on rows — a row
+	// under a concurrent gate-checked mint (bounce, pending resume) or
+	// manager write is a clean 409, never a wait under the fleet lock).
+	cur, err := s.store.taskForUpdateSkipLocked(ctx, tx, t.ID)
 	if err != nil {
 		return nil, err
 	}
-	// Re-check BOTH predicates under the row lock (r1-C5): a dependency
-	// added in the resolve window must not be dispatched through.
+	if cur == nil {
+		return nil, &GuardError{Code: GuardConcurrency, Detail: "the row is under a concurrent write (a gated claim or a manager write) — retry; the task keeps its state"}
+	}
+	// Re-check ALL predicates under the row lock (r1-C5): a dependency
+	// added in the resolve window must not be dispatched through, and a
+	// PAUSE landing in the resolve→mint window must not mint through
+	// either (the 2026-12-14 story-pause candidacy finding: pause
+	// removes claim candidacy — pause.go's "pause gates claiming and
+	// claim MINTS" — however late it landed).
 	if cur.Stage != StageBacklog || cur.IsBlocked {
 		return nil, &GuardError{Code: GuardStage, Detail: "the task left backlog or became blocked — server-arbitrated refusal"}
+	}
+	if cur.Paused {
+		return nil, &GuardError{Code: GuardPaused, Detail: "the task is paused — no claim mint (pause removes claim candidacy until resume; #1747)"}
 	}
 	if cur.PendingInput {
 		return nil, &GuardError{Code: GuardStage, Detail: "the row is pending_input-flagged — server-arbitrated refusal (000050)"}
@@ -671,6 +701,33 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 	if s.spawner == nil {
 		return
 	}
+	// The mint sites invoke spawnAfter BEFORE they load the echo's task
+	// copy (the #1922 round-2 ordering: the echo reloads AFTER the
+	// spawn launch so a sync/fast spawner's stamp rides the echo) — so
+	// the claim arrives here with Task nil. EVERY best-effort read
+	// below wants the task row: the salvage pointer (the row's
+	// salvage column — the claimSalvage query becomes the nil-Task
+	// fallback only), the persona, and the model attach's
+	// claimModelFor (whose claim.Task == nil guard is what silently
+	// attached NOTHING at every mint before this heal — the
+	// acceptance lane's end-to-end family, TestModelHierarchyEndToEnd,
+	// caught the dead-on-arrival attach; fix-forward, this lane's
+	// finding against the application story recorded in worklog
+	// NNNN_). The echo reload after spawnAfter returns is untouched
+	// (the spawn stamp still lands on the echo). A failed resolve
+	// degrades LOUD but not fatal (the projectFor/claimSalvage
+	// convention): nil + WARN — the salvage falls back to its own
+	// query, the persona to the default charter, the attach to the
+	// byte-identical (model-less) dispatch; the read edge may still
+	// render a resolved model, so the warn is the ONLY runtime signal
+	// of the mismatch — never silent.
+	if claim.Task == nil && claim.TaskID != "" {
+		claim.Task = s.mustTask(ctx, claim.TaskID)
+		if claim.Task == nil {
+			slog.WarnContext(ctx, "board: spawn task resolve failed (model attach degraded)",
+				"task", claim.TaskID, "workspace", claim.WorkspaceID)
+		}
+	}
 	// #1832 item 5 (2/2): the verdict chain rides EVERY spawn — the
 	// next claimant after a fail-bounce (whichever path minted the
 	// claim: grant, manual start, or re-arm) sees every prior verdict
@@ -683,9 +740,17 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 	// spawn the same way — the next claimant after a deposed lapse
 	// inherits the recorded handoff (branch/PR/state) in its charter,
 	// never a cold restart. Best-effort read; a failure degrades to a
-	// pointer-less charter, never a failed spawn.
+	// pointer-less charter, never a failed spawn. With the heal above,
+	// the row is loaded here: the row's salvage column IS the answer
+	// (a nil Task.Salvage on a salvage-less row is the same empty
+	// outcome the claimSalvage re-read would return — assigning it
+	// keeps claimSalvage the TRUE nil-Task fallback; the salvage
+	// block's own read is replaced one-for-one by the heal's row
+	// load above, while the attach's resolution queries are newly
+	// live — the normal spawn costs the same or more queries than
+	// main, never fewer).
 	if claim.Salvage == nil {
-		if claim.Task != nil && claim.Task.Salvage != nil {
+		if claim.Task != nil {
 			claim.Salvage = claim.Task.Salvage
 		} else {
 			claim.Salvage = s.claimSalvage(ctx, claim.TaskID)

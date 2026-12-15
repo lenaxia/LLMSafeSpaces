@@ -152,3 +152,114 @@ pod_automation.go,board_parity_test.go}`; `api/internal/server/router.go`;
 `CHANGELOG.md`, `COORDINATE.md`, this worklog.
 
 **Handoff**: PR opened for review — never self-merge.
+
+## Continuation — 2026-12-14: the unmerged delta + the subscriber-wake leg (worker claim 019b71f8-6e0f-4270-b095-0472aa9d3ad3)
+
+The salvage pointer said PR #2313 was OPEN; it had in fact MERGED — from the rewritten head
+`a19945a5437` whose content equals the first FOUR commits of this branch (the release train
+0.44.44 shipped them; main's migration note "000066_provider_unhealthy_origin took the number").
+The branch's FIFTH commit — the cause-class-to-policy map (`6185f8466`) — was never pushed: it
+existed only in this worktree. Main's `generation_health.go` is still the parking-only shape, and
+two charter pieces had no implementation at all:
+
+1. **The cause-class-to-policy map** landed from the stranded commit (rebased onto main; main's
+   pkg/board files are byte-identical to the pre-map branch state, so it applies clean). AC3's
+   unit pins ride with it.
+2. **The partial-stream death contract** (design review refinement 2) existed only as this
+   worktree's uncommitted changes — the prior worker died mid-review-leg before committing. It
+   is committed here and re-anchored onto main's EVOLVED opencode adapter: the sibling story's
+   `SendWith429Retry` attempt loop landed on main during the salvage window, so the send seam's
+   idle-outcome fold moved INSIDE the attempt closure (conflict resolved in the rebase, semantics
+   unchanged). The partial kind joins the class-level matrix — the fifth failure kind (AC7).
+3. **The subscriber wake was claimed in comments but never implemented**: the merge's
+   generation_health.go says "the ESCALATE policy's audit event wakes board subscriptions (the
+   matcher classifies on it)" — but `classifyBoardEvent` had no `generation_unhealthy` case (the
+   event acked UNREAD) and `RecordGenerationUnhealthy` never published onto the chain at all (a
+   bare SQL INSERT the matcher can never see). Implemented: the store publishes its committed
+   event post-commit (both policies — the ledger row is truth; the matcher does the
+   escalate-only filtering), the task vocabulary gains `generation_unhealthy`, the matcher's new
+   classify case wakes escalate-only with the story identity, and app.go wires the store onto
+   the post-matcher-wrap chain. Born-red verified for the matcher pins (stash the classify case
+   → both RED, restore → green).
+4. **AC8's cross-layer chaos scenario** (cmd/workspace-agentd, `-tags integration`): ONE
+   dead-gateway injection (the incident's verbatim 429) through the REAL sessionstate fold → the
+   REAL breaker (trip at 3, cause captured) → the REAL store SQL (episode 1 retryable → cooldown
+   backlog with attempts preserved; episode 2 the recurring exhaustion escalates the park with
+   the verbatim typed condition) → board_health's probe line DEGRADED with the verbatim detail →
+   zero attempt burn across both episodes → the subscriber edge consult resolving the opted-in
+   wake with the story identity. Two seams stubbed with their own real pins: the SA-token HTTP
+   POST (handler parity-pinned api-side) and the probe source (the real prober's classification
+   pinned in api/internal/app). PG suites skip locally (no server binaries — the standing
+   posture); they gate in CI.
+
+**Gates (rebased onto origin/main @ 50ac2b90d):** `go build ./...`, vet (touched packages incl.
+`-tags integration`), `make fmt-check` green; pkg/session, pkg/agent/pi, pkg/agent/opencode (full),
+pkg/board unit, agentd breaker subsets, api/internal/app FULL, api/internal/handlers FULL — all
+green. Branch history is now exactly origin/main + two commits (the map, the delta), so the new
+PR carries ONLY the unmerged delta.
+
+## Continuation addendum — the salvage verification session (2026-12-14, claim 0625ed96)
+
+The re-armed worker session verified the open continuation PR against the charter and closed one
+honesty gap the delta left open:
+
+- **Verification (all green, in-worktree):** `make fmt-check`, build + vet (incl. `-tags
+  integration`), repolint; pkg/session, pkg/agent/pi (full), pkg/agent/opencode (full), pkg/board
+  unit, api/internal/app FULL, api/internal/handlers FULL; the breaker decision pins (6/6), the
+  cause-class classifier (10/10 subtests), the escalate-wake / cooldown-quiet matcher pins, and
+  the chaos + BoardSuite `-run` routing (compile under `-tags integration`, skip cleanly without
+  PG). All 8 charter ACs checked off on the claimed row (#1946 scoped grant).
+- **The honesty finding:** the delta's gates note said the PG suites "gate in CI" — FALSE. No CI
+  job executed ANY `go test -tags integration` suite against Postgres (ci.yml's only PG service
+  serves the SDK canary; the pkg/board BoardSuite — 58 files — and the chaos test never ran
+  anywhere automated; the chaos test had never executed at all). A test that never runs is a
+  false-green surface — exactly the silent-skip class this repo outlaws.
+- **The fix:** a scoped `board-generation-suite` CI job (ci.yml): postgres:16 service on :5433
+  (`llmsafespaces_test`), migrations up (000066's provider_unhealthy origin rides along), then
+  the generation-health BoardSuite subtests (`-run 'TestBoardSuite/TestGenerationUnhealthy'`)
+  and the AC8 chaos chain (`-run 'TestGenerationChaos'`). Scoped, not the whole BoardSuite: the
+  legacy 58-file suite's documented order/timing contamination class (the #2321 worklog's
+  "reproduced on pristine main" note) stays out of CI until its own lane owns it. The first real
+  execution of both suites happens on THIS PR's CI — the job is the AC8 evidence, and a red run
+  here is the born-red leg finally allowed to speak.
+
+## Addendum 2 — the first real execution speaks (2026-12-14, re-arm f3537f37)
+
+The scoped `board-generation-suite` CI job's first actual run (the previous session's honesty
+closure made it possible) was the born-red leg finally allowed to speak — it caught THREE
+findings, one of them a REAL platform gap the charter's persistence rule depends on:
+
+- **BoardSuite pin bug (PublishesCommittedEvent):** the escalate leg's record call reported
+  against the FIRST seed's workspace (`ws`) while `c2` is seeded in its OWN fresh workspace —
+  the store resolves the assignee's claim workspace-scoped, so the record no-opped and the
+  publish capture stayed empty (`"[]" should have 1 item(s), but has 0` at line 158). The
+  temporary zz_debug diagnostic the prior session left in the tree confirms the diagnosis
+  (its own second seed passes `ws2`); the fix captures `ws2` and rides it. The debug file is
+  deleted.
+- **BoardSuite pin bug (Retryable429 attempts):** the no-burn assertion compared against the
+  POST-SEED capture (attempts=1 after the claim's increment) — the shipped §4.4 ReportThrottle
+  pin (engine_kill_test.go: "net attempts unchanged — the increment rolled back (flag was
+  true)" → 0) is the authoritative arithmetic: the episode's claim increment is CONSUMED, net
+  attempts return to the pre-claim level. Fixed the pin to `before.Attempts-1` and added the
+  re-claim arc (cooldowns cleared → claimOrFail → the re-claim's own increment is the only
+  count) — the same arc the §4.4 pin walks.
+- **THE REAL GAP (the chaos chain's episode 2):** the breaker's once-per-latch (`tripped`)
+  re-armed ONLY on a parts-bearing assistant turn — and a dead gateway never produces one. The
+  second claim episode's three dead turns were therefore NEVER reported: the platform never
+  saw the recurrence, the persistence rule (escalate on prior episodes) never fired, and the
+  claim churned cooldown → re-claim → silent lease-quiet forever — the incident's exact burn
+  loop, resurrected by the latch that was meant to prevent report spam. The platform side was
+  ALREADY idempotent per claim episode (the audit event is deterministic on task + claim
+  token; the row guards refuse a repeat inside one episode) — the latch was redundant defense
+  against a spam shape that cannot reach the store. Fix: the breaker fires at every threshold
+  CROSSING (streak % threshold == 0) — in-episode repeats no-op at the platform, a NEW episode
+  re-reports and the persistence rule escalates; the report-failure re-arm rides an explicit
+  `refire` flag (at-least-once preserved). The `FiresOncePerEpisode` pin (which pinned the
+  gap) is reshaped to `FiresAtEveryThresholdCrossing` (streaks 3 AND 6 report).
+
+**Verification (in-worktree, local PG rig :5433):** the generation-health BoardSuite subtests
+8/8 green; the AC8 chaos chain green end-to-end (episode-2 escalation now fires: the park
+lands with the verbatim, `published` carries both events, attempts 0→1 only at the parked
+episode, subscriber consult resolves the wake); the breaker decision pins 7/7; pkg/session,
+pkg/agent/pi, pkg/agent/opencode, pkg/board unit; api/internal/app FULL, api/internal/handlers
+FULL; agentd generation/sessionstate subsets; `make fmt-check` + vet clean.

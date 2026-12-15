@@ -279,7 +279,7 @@ func applyRelayConfigPreBoot(relayURL, authJSONPath, agentConfigPath, password s
 	// until the first credential reload. Verified via write-path trace
 	// (FlushProviders/applyMCPServersToConfig/applyWorkspaceConfig write
 	// only {$schema, provider, model, mcp} — not the agent/mode blocks).
-	writer := opencode.NewConfigWriter(agentConfigPath,
+	writer := newOpenCodeConfigWriter(agentConfigPath,
 		opencode.WithAdminPromptPath(effectiveAdminPromptPath()),
 		opencode.WithAllowedDirsPath(effectiveAllowedDirsPath()),
 		opencode.WithAgentRolesPath(agentRolesPathFromEnv()),

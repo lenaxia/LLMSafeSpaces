@@ -46,12 +46,18 @@ const (
 	SubEventStageChanged = "stage_changed"
 	SubEventDone         = "done"
 	SubEventFailed       = "failed"
-	SubEventPaused       = "paused"
-	SubEventResumed      = "resumed"
-	SubEventArchived     = "archived"
-	SubEventUnarchived   = "unarchived"
-	SubEventDrained      = "drained"
-	SubEventCompleted    = "completed"
+	// SubEventGenerationUnhealthy: the escalation-park wake (2026-12-13
+	// provider-exhaustion incident) — the breaker's ESCALATE policy's
+	// audit event wakes subscribers with the story identity; the
+	// self-healing cooldown blip publishes but the matcher classifies
+	// it unread (never a wake).
+	SubEventGenerationUnhealthy = "generation_unhealthy"
+	SubEventPaused              = "paused"
+	SubEventResumed             = "resumed"
+	SubEventArchived            = "archived"
+	SubEventUnarchived          = "unarchived"
+	SubEventDrained             = "drained"
+	SubEventCompleted           = "completed"
 )
 
 // SubscriptionTerminalEvent reports whether an event name is one of the
@@ -63,7 +69,7 @@ func SubscriptionTerminalEvent(name string) bool {
 // subscriptionEventVocabulary is the closed per-kind filter set (§5);
 // an EMPTY events array means all events for the kind.
 var subscriptionEventVocabulary = map[string][]string{
-	SubEntityTask:    {SubEventStageChanged, SubEventDone, SubEventFailed},
+	SubEntityTask:    {SubEventStageChanged, SubEventDone, SubEventFailed, SubEventGenerationUnhealthy},
 	SubEntityEpic:    {SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived, SubEventDrained, SubEventCompleted},
 	SubEntityProject: {SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
 }

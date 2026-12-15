@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
 )
 
 // Compile-time assertion: *ConfigWriter satisfies the seam.
@@ -868,36 +869,53 @@ func TestRoundTrip_CorruptMCPFile_ExplicitStagingTakesOwnership(t *testing.T) {
 }
 
 func TestApply_FailedStagedMCPApply_RollbackKeepsLeaveAloneContract(t *testing.T) {
-	// N1 (round-2 review): a staged MCPServers Apply whose render fails
-	// must roll back mcpOK with the sources — otherwise the corrupt
-	// user-owned mcp.json the staging would have superseded becomes
-	// deletable by any LATER Apply (the leave-alone contract permanently
-	// disarmed by the failed attempt).
+	// N1 (round-2 review) as reshaped by the 2026-12-13 per-entry
+	// fail-soft doctrine: a staged MCPServers Apply whose render
+	// CONFLICTS on one entry no longer fails the whole render — the
+	// other entries land (the incident's whole point: one poisoned
+	// file must not starve them). The leave-alone contract keeps its
+	// real guard: an unparseable user-owned file is never implicitly
+	// deleted — only an EXPLICIT staged source supersedes it, and that
+	// staging is exactly what lands here. The pin asserts the new
+	// shape: the blocked models.json is a TYPED conflict (surfaced,
+	// retried), mcp.json lands the staged servers, and the sources
+	// stay merged so the retry converges instead of starving.
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{not json`), 0o640))
 
 	w := NewConfigWriter(dir, WithModelResolutionWarningPath(filepath.Join(dir, modelResolutionWarningFile)))
 
-	// Force a mid-render failure AFTER the MCP source merge: block the
+	// Force a mid-render conflict AFTER the MCP source merge: block the
 	// first file managed by applyFile (models.json) with a NON-EMPTY
 	// directory — neither the fileRemove (ENOTEMPTY) nor an atomic
-	// rename onto it can succeed — so the staged Apply fails inside
-	// applyFile with the sources already updated.
+	// rename onto it can succeed — so the staged Apply conflicts on
+	// models.json with the sources already updated.
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "models.json"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "models.json", "blocker"), []byte("x"), 0o640))
 	_, err := w.Apply(agent.AgentConfigInput{MCPServers: &agent.MCPServerChange{Servers: []agent.MCPServerEntry{
 		{Name: "docs", Transport: "http", URL: "https://docs.example.test/mcp"},
 	}}})
-	require.Error(t, err, "the blocked models.json path must fail the render")
+	require.Error(t, err, "the blocked models.json path must surface as a typed conflict")
+	require.ErrorIs(t, err, agent.ErrConfigEntryConflict,
+		"per-entry write refusals are typed, never a raw render error")
+	var conflictErr *agent.ConfigApplyError
+	require.ErrorAs(t, err, &conflictErr)
+	require.Len(t, conflictErr.Conflicts, 1)
+	assert.Equal(t, "models.json", conflictErr.Conflicts[0].File)
+	assert.Equal(t, agent.ConfigConflictWriteFailed, conflictErr.Conflicts[0].Reason)
 
-	// Unblock and run ANY later Apply (boot normalize is the floor).
+	// Fail-soft: the staged mcp.json landed despite models.json being
+	// blocked — the poisoned entry starved nothing.
+	servers := readMCPServers(t, dir)
+	assert.Contains(t, servers, "docs", "a conflicting entry must not starve the other entries' apply")
+
+	// Unblock and run ANY later Apply (boot normalize is the floor):
+	// the sources stayed merged, so the retry converges models.json.
 	require.NoError(t, os.RemoveAll(filepath.Join(dir, "models.json")))
 	_, err = w.Apply(agent.AgentConfigInput{})
 	require.NoError(t, err)
-
-	raw, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
-	require.NoError(t, err)
-	assert.Equal(t, `{not json`, string(raw), "a failed staged Apply must not disarm the corrupt-file leave-alone contract")
+	assert.NoFileExists(t, filepath.Join(dir, "models.json"),
+		"the conflicted entry converges on the retry (sources are not rolled back on per-entry conflicts)")
 }
 
 func TestRoundTrip_DegenerateAndAnnotatedAPIKeyEntries_PreservedVerbatim(t *testing.T) {
@@ -961,4 +979,48 @@ func TestApply_ConcurrentAppliesSerialize(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
+}
+
+// TestConfigWriter_LoadExisting_SeedsFromTargetsInFarmMode pins the
+// writer's READ coordinate in farm mode (the 0.44.47 models incident's
+// second half): the targets, never the links. A writer constructed
+// where NO link exists at the harness path (the deferred sidecar's
+// shape — or a foreign-uid link this process cannot follow) still
+// seeds its sources from the rendered targets; the pre-fix accessor
+// routing read the harness path and seeded EMPTY, so the next render
+// (the boot stamp) wiped the live config.
+func TestConfigWriter_LoadExisting_SeedsFromTargetsInFarmMode(t *testing.T) {
+	dir := t.TempDir()
+	harness := filepath.Join(dir, "pi-agent")
+	target := filepath.Join(dir, "targets")
+	require.NoError(t, os.MkdirAll(harness, 0o1777))
+	require.NoError(t, os.MkdirAll(target, 0o770))
+
+	// The rendered farm state (the sidecar's output): a relay entry
+	// with models + a settings default.
+	require.NoError(t, os.WriteFile(filepath.Join(target, "models.json"),
+		[]byte(`{"providers":{"opencode-relay":{"baseUrl":"http://relay","api":"openai-completions","apiKey":"public","models":[{"id":"glm-5-free"}]}}}`), 0o640))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "settings.json"),
+		[]byte(`{"defaultProvider":"opencode-relay","defaultModel":"glm-5-free"}`), 0o640))
+
+	store := configdelivery.NewStore(harness, target, nil)
+	store.DeferLinkCreation() // the sidecar's shape: no link ever exists
+	w := NewConfigWriter(harness, WithConfigStore(store))
+
+	// The seeding came from the TARGETS (no link exists at the harness
+	// path — the old accessor routing would have found nothing):
+	assert.True(t, w.HasRelay(),
+		"the relay entry from the target-side models.json seeds the writer — the read coordinate is the target, never the link")
+	assert.Equal(t, "opencode-relay/glm-5-free", w.model,
+		"the settings.json default seeds the model selection (the qualified form)")
+	assert.True(t, w.modelFromDisk, "the selection is marked disk-seeded — an explicit Apply still overrides")
+
+	// The round-trip: an Apply re-renders onto the targets from those
+	// sources — the live config survives writer re-construction.
+	_, err := w.Apply(agent.AgentConfigInput{})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(target, "models.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "opencode-relay",
+		"the re-render preserves the seeded provider — no empty-source wipe")
 }

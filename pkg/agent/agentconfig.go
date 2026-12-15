@@ -47,6 +47,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -188,6 +189,146 @@ func (e *UnresolvedModelError) Error() string {
 // Implementations must be read-only and safe for concurrent use.
 type ModelSourceReporter interface {
 	ModelSourceRouted() ModelSourceState
+}
+
+// --- cross-uid agent-config apply surface (2026-12-13 incident) ---------
+
+// ConfigConflictReason is the closed reason set for a per-file
+// agent-config conflict (ConfigFileConflict.Reason).
+type ConfigConflictReason string
+
+const (
+	// ConfigConflictCrossUID is the incident's class: a file at one of
+	// the harness's config paths is owned by another uid (a
+	// workspace-user file in the shared sticky-bit agent dir) and
+	// POSIX denies the writer unlink/rename over it — the entry cannot
+	// land until the uid-1000 supervisor side quarantines the foreign
+	// file (the escalation, ForeignEntryQuarantiner).
+	ConfigConflictCrossUID ConfigConflictReason = "cross_uid_unreplaceable"
+	// ConfigConflictWriteFailed is the non-ownership failure class on
+	// one entry (EACCES/ENOSPC/EROFS on the write itself): isolated
+	// and retried like the cross-uid class, never allowed to starve
+	// the other entries.
+	ConfigConflictWriteFailed ConfigConflictReason = "write_failed"
+	// ConfigConflictForeignLink is the fs.protected_symlinks class
+	// (the 0.44.47 models incident): a farm link at a harness path
+	// points at our render target but is owned by another uid — in a
+	// world-writable STICKY dir (the emptyDir default) the kernel
+	// denies every other uid from following it, so the harness reads
+	// nothing through it. Unresolvable in-process (the sticky dir also
+	// forbids the unlink); the link's owning side must remove it.
+	ConfigConflictForeignLink ConfigConflictReason = "foreign_link_unfollowable"
+)
+
+// ConfigFileConflict is one TYPED, SURFACED per-file conflict from the
+// last config delivery pass (the farm ensure or an Apply). The
+// 2026-12-13 orchestrator incident: a uid-1000 settings.json in the
+// world-writable sticky /pi-agent dir made the uid-2000 writer's
+// rename fail EPERM, one poisoned file failed the entire batch, and
+// the App credential rotation starved for an hour behind it — with
+// nothing but a raw EPERM string in the log. Every conflict is
+// therefore recorded as this structured shape, surfaced on healthz
+// (warning line + the configConflicts field) and mirrored by the
+// controller into the Workspace's SecretsDelivery CRD surface.
+// Silence on a conflict is the pre-fix behavior and is pinned red.
+type ConfigFileConflict struct {
+	// File is the managed file name ("settings.json", the arm's own
+	// vocabulary for the entry).
+	File string `json:"file"`
+	// Path is the absolute path the conflict was detected at (the
+	// harness's read coordinate — the original path of the foreign
+	// file when a quarantine moved it).
+	Path string `json:"path"`
+	// Reason is the closed reason set above.
+	Reason ConfigConflictReason `json:"reason"`
+	// QuarantinedTo is where the foreign file was moved (the uid-1000
+	// escalation's quarantine destination). Empty while the conflict
+	// is unresolved; set when the escalation landed the quarantine —
+	// the record then names where the user's file can be recovered
+	// from, with Path naming the original location.
+	QuarantinedTo string `json:"quarantinedTo,omitempty"`
+	// Detail carries the underlying error string for diagnostics
+	// (typed fields above are the machine surface; this is the log).
+	Detail string `json:"detail,omitempty"`
+}
+
+// ErrConfigEntryConflict is the sentinel behind *ConfigApplyError:
+// some per-file entries conflicted and did NOT land while every
+// other entry landed. The batch caller treats it like the
+// materializer's ErrPartialFailure — the partial state holds, the
+// conflict is surfaced, and the level-triggered retry converges the
+// conflicted entry (never a whole-batch rollback).
+var ErrConfigEntryConflict = errors.New("agent-config entry conflict")
+
+// ConfigApplyError is Apply's typed partial-failure return: the
+// per-file conflicts of this pass. At least one entry landed — a
+// whole-batch failure returns a plain error instead. errors.Is(err,
+// ErrConfigEntryConflict) selects the partial-failure branch.
+type ConfigApplyError struct {
+	Conflicts []ConfigFileConflict
+}
+
+func (e *ConfigApplyError) Error() string {
+	var b strings.Builder
+	b.WriteString("agent-config apply: ")
+	for i, c := range e.Conflicts {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "%s (%s", c.File, c.Reason)
+		if c.QuarantinedTo != "" {
+			b.WriteString(", quarantined to " + c.QuarantinedTo)
+		}
+		b.WriteString(")")
+	}
+	return b.String()
+}
+
+func (e *ConfigApplyError) Unwrap() error { return ErrConfigEntryConflict }
+
+// ConfigConflictReporter is the OPTIONAL observability surface an
+// AgentConfigWriter implementation exposes for its per-file apply
+// conflicts: the current (unresolved-or-quarantined-this-pass)
+// conflict set off the writer the process already holds — same
+// type-assert discipline as ConfigLandedReporter. Platform code
+// (healthz) renders the warning lines and the structured field the
+// controller mirrors into SecretsDelivery. Implementations must be
+// read-only and safe for concurrent use.
+type ConfigConflictReporter interface {
+	ConfigApplyConflicts() []ConfigFileConflict
+}
+
+// ForeignEntryQuarantiner is the cross-uid quarantine escalation
+// seam: the callback an AgentConfigWriter (or its delivery store)
+// calls when a foreign-owned file blocks one config entry. The
+// implementer runs on the uid-1000 supervisor side — the one POSIX
+// allows to unlink/rename workspace-user files in the shared sticky
+// dir — and must move the foreign entry to a quarantine location,
+// returning the destination (surfaced to the user with the original
+// path). The two uids cooperate instead of deadlocking: the writer
+// never gains foreign-file rights, the supervisor does the rename.
+//
+// agentd wires two implementations: the control-socket method
+// (sidecar mode — the request crosses to the supervise-* process)
+// and an in-process rename (single-container mode, where agentd
+// itself IS the uid-1000 side). nil means no escalation is
+// available (tests, or a writer constructed without one): the
+// conflict is recorded, surfaced, and retried on the next pass —
+// never silently swallowed, never allowed to block other entries.
+type ForeignEntryQuarantiner func(path string) (quarantinedTo string, err error)
+
+// ConfigDeliveryEnsurer is the OPTIONAL surface behind the
+// symlink-delivery layer: the one-shot (idempotent, per-pass)
+// establishment of the config-link farm — harness config paths in
+// the user-writable dir become symlinks to the sidecar-owned render
+// targets, and pre-existing real files at those paths are detected,
+// quarantined (via the escalation when foreign), and replaced. The
+// boot site calls it before the first Apply; the batch pipeline
+// calls it before every Apply so a boot-time conflict (the
+// supervisor side was not up yet) converges on the first resync.
+// Returns the pass's conflict records for the log.
+type ConfigDeliveryEnsurer interface {
+	EnsureConfigDelivery() []ConfigFileConflict
 }
 
 // AgentConfigInput is the partial-update payload for Apply. Each

@@ -137,6 +137,23 @@ type crashReporter interface {
 // keep the pre-capability wire answer — the mixed-fleet semantics of
 // an older supervisor binary; every PRODUCTION proc implements it,
 // and the parity gate holds hello to each arm's own name.
+// foreignEntryQuarantiner is the OPTIONAL capability behind the
+// `agent_config_quarantine` method (the 2026-12-13 incident's
+// cross-uid escalation): the uid-1000 supervisor side renames a
+// foreign-owned file blocking one of the AgentConfigWriter's config
+// paths into the harness dir's .agentd-quarantine/ subtree and
+// returns the destination. The writer side (uid 2000, the sidecar)
+// is POSIX-denied exactly that rename under the shared dir's sticky
+// bit — the two uids cooperate through this method instead of
+// deadlocking. Capability-typed (vitalsProvider precedent) so older
+// test fakes keep compiling and answer method_unknown — the
+// mixed-fleet semantics of a supervisor binary that predates the
+// method: the writer records the conflict, surfaces it, and retries
+// on the next pass.
+type foreignEntryQuarantiner interface {
+	QuarantineForeignFile(path string) (quarantinedTo string, err error)
+}
+
 type supervisorNamer interface {
 	// SupervisorName is the serving supervisor's subcommand name
 	// (hello's "supervisor" field).
@@ -152,6 +169,13 @@ type controlSocketServer struct {
 	// container's). Nil keeps the US-1 reserved envelope.
 	metricsSource func() *cgroupMetrics
 
+	// linkConflictsSnapshot, when non-nil, supplies the `status`
+	// method's config_link_conflicts slice (#2348): the supervise-pi
+	// boot link pass's typed conflicts (the foreign_link_unfollowable
+	// class) ride the same seam the legacy-scrub report rides — the
+	// uid-1000 supervisor holds the only copy, the sidecar's healthz
+	// mirror polls it here.
+	linkConflictsSnapshot func() []agentd.AgentConfigConflict
 	// legacyScrubSnapshot, when non-nil, supplies the `status` method's
 	// legacy-scrub report (US-72.6: the uid-1000 supervisor RUNS the
 	// boot scrub in sidecar mode — it is the only process that can see
@@ -320,6 +344,8 @@ func (s *controlSocketServer) handleConn(conn net.Conn) {
 		writeJSON(conn, s.fsAuditControlMethod(connCtx, conn, req))
 	case "harness_status":
 		writeJSON(conn, s.harnessStatusMethod(req.ID))
+	case "agent_config_quarantine":
+		writeJSON(conn, s.agentConfigQuarantineMethod(req))
 	default:
 		writeJSON(conn, s.errResp(req.ID, "method_unknown",
 			fmt.Sprintf("method %q is not part of control protocol v1", req.Method)))
@@ -375,6 +401,11 @@ func (s *controlSocketServer) status(id *int64) controlResponse {
 			if !rep.LastCrashAt.IsZero() {
 				result["last_crash_at"] = rep.LastCrashAt.UTC().Format(time.RFC3339)
 			}
+		}
+	}
+	if s.linkConflictsSnapshot != nil {
+		if conflicts := s.linkConflictsSnapshot(); len(conflicts) > 0 {
+			result["config_link_conflicts"] = conflicts
 		}
 	}
 	if s.legacyScrubSnapshot != nil {
@@ -532,4 +563,37 @@ func (s *controlSocketServer) harnessStatusMethod(id *int64) controlResponse {
 		return s.errResp(id, "internal", err.Error())
 	}
 	return controlResponse{V: controlProtocolVersion, ID: idOr(id), Result: result}
+}
+
+// agentConfigQuarantineMethod is the control-protocol v1
+// `agent_config_quarantine` method: the cross-uid escalation leg.
+// Params: {"path": "<absolute path of the foreign entry>"}. The
+// supervisor (uid 1000 — the side POSIX allows to unlink/rename
+// workspace-user files in the shared sticky dir) moves the entry to
+// the harness dir's .agentd-quarantine/ subtree and answers with
+// {"quarantinedTo": "<destination>"}; the sidecar's writer retries
+// the blocked entry and the platform-owned file lands. The quarantined
+// file is PRESERVED (ownership and mode untouched by the rename) and
+// the conflict record surfaces both the original path and the
+// destination to the user.
+func (s *controlSocketServer) agentConfigQuarantineMethod(req controlRequest) controlResponse {
+	capable, ok := s.proc.(foreignEntryQuarantiner)
+	if !ok {
+		return s.errResp(req.ID, "method_unknown",
+			"this supervisor serves no agent_config_quarantine capability")
+	}
+	pathRaw, ok := req.Params["path"]
+	if !ok {
+		return s.errResp(req.ID, "bad_request", "missing path")
+	}
+	path, ok := pathRaw.(string)
+	if !ok || path == "" {
+		return s.errResp(req.ID, "bad_request", "path must be a non-empty string")
+	}
+	dest, err := capable.QuarantineForeignFile(path)
+	if err != nil {
+		return s.errResp(req.ID, "quarantine_failed", err.Error())
+	}
+	return controlResponse{V: controlProtocolVersion, ID: idOr(req.ID),
+		Result: map[string]any{"quarantinedTo": dest}}
 }

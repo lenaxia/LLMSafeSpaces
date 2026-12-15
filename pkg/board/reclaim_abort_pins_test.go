@@ -328,9 +328,32 @@ func (s *BoardSuite) TestPin_S8_3_LiveClaimNeverAborted() {
 		nudger := &fakeNudger{}
 		recon := s.s8Recon(lives, nudger.Send, aborter)
 
+		// The documented repro lever (run 49248286005), encoded
+		// permanently: a deliberately-left EXPIRED in_progress row in a
+		// FOREIGN workspace — exactly what earlier subtests leave behind
+		// on a loaded runner (their renewals stamp real wall-clock
+		// expiries; the suite's 200ms lease lapses them again by this
+		// sweep). The victim scan (rc1Reclaims, reconciler.go) is
+		// DB-wide, and fakeLiveness answers the leftover's unscripted
+		// session with the quiet (nudge-able) default — so the sweep
+		// nudges it too. The DB-wide count() read 2 here in CI (the
+		// red); the task-scoped countFor is the honest pin of "this
+		// episode nudges exactly once".
+		lws := s.seedWorkspace()
+		lp := s.seedProject(lws, 4)
+		le := s.seedEpic(lp, board.EpicActive)
+		leftover := s.seedTask(le, "s8-leftover", nil, false)
+		lc, err := svc.ClaimNext(context.Background(), "worker-"+lws, lws)
+		s.Require().NoError(err)
+		s.Equal(leftover.ID, lc.TaskID, "the lever's leftover row is claimed (in_progress, lapses into this sweep)")
+
 		s.expireLease(task.ID)
+		s.expireLease(leftover.ID)
 		s.rc1Sweep(recon)
-		s.Equal(1, nudger.countFor(task.ID))
+		s.Equal(1, nudger.countFor(task.ID),
+			"THIS episode nudged exactly once — scoped to its own seeded task (the DB-wide count read 2: the CI red)")
+		s.Equal(1, nudger.countFor(leftover.ID),
+			"the leftover row WAS nudged too — the victim scan is DB-wide; the pin counts its own task, not the database")
 		s.Equal(board.StageInProgress, s.rawTask(task.ID).Stage, "the nudge holds the claim open")
 		s.Equal(0, aborter.countFor(task.ID), "an undecided episode aborts nobody — only the END of a claim aborts")
 		s.Equal(0, s.countEventsFor("reclaim_abort", task.ID))

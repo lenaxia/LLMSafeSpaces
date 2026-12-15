@@ -395,6 +395,18 @@ func stageEventFor(eventID, taskID, from, to string) board.Event {
 	}
 }
 
+// generationEvent builds the empty-turn breaker's audit event (the
+// matcher's wake input — the 2026-12-13 incident shape).
+func generationEvent(eventID, policy string) board.Event {
+	return board.Event{
+		ID: eventID, ProjectID: "prj-1", ItemKind: "task", ItemID: "task-1",
+		Action:    board.ActionGenerationUnhealthy,
+		Actor:     []byte(`{"kind":"system","surface":"generation_breaker"}`),
+		Payload:   []byte(fmt.Sprintf(`{"task_id":"task-1","short_id":"tsk-crimson-finch-blooms","policy":%q,"class":"%s","cause":"provider/generation unhealthy: 429"}`, policy, map[string]string{"escalate": "unknown", "cooldown": "retryable"}[policy])),
+		CreatedAt: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC),
+	}
+}
+
 func projectEvent(action, to string) board.Event {
 	return board.Event{
 		ID: "evt-" + action, ProjectID: "prj-1", ItemKind: "project", ItemID: "prj-1",
@@ -458,6 +470,50 @@ func TestBoardSubscriptionMatcher_OneStageChangeOneWake(t *testing.T) {
 }
 
 // --- (b) THE duplicate-event pin (#2257 simulated) -------------------------------
+
+// TestBoardSubscriptionMatcher_GenerationUnhealthyEscalateWakesWithStoryIdentity:
+// the breaker's ESCALATE park wakes the task's subscribers with the
+// story identity (the short id on the record AND the delivered body) —
+// the AC's "subscriber wakes with story identity" leg.
+func TestBoardSubscriptionMatcher_GenerationUnhealthyEscalateWakesWithStoryIdentity(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-alpha", nil)
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+
+	h.pub(generationEvent("gen-esc-1", "escalate"))
+
+	h.requireRecordCount(t, 1, "the escalation park mints exactly one wake record")
+	rec := h.records(t)[0]
+	assert.Equal(t, board.SubEventGenerationUnhealthy, rec.Event)
+	assert.Equal(t, "tsk-crimson-finch-blooms", rec.EntityShortID, "the story identity rides the record")
+	assert.Equal(t, "ses-alpha", rec.Subscriber)
+
+	// The delivered body names the story (the identity the orchestrator
+	// reads) and the park shape.
+	h.pass(t)
+	require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 1 }, 3*time.Second, 10*time.Millisecond)
+	h.sender.mu.Lock()
+	text := h.sender.inbox["ses-alpha"][0]
+	h.sender.mu.Unlock()
+	assert.Contains(t, text, "tsk-crimson-finch-blooms")
+	assert.Contains(t, text, board.SubEventGenerationUnhealthy)
+}
+
+// TestBoardSubscriptionMatcher_GenerationUnhealthyCooldownStaysQuiet:
+// the self-healing cooldown blip is ACKED UNREAD — no consult, no
+// record, no delivery (the three-level 429 discipline: wakes fire on
+// persistent escalation, never on a self-healing blip).
+func TestBoardSubscriptionMatcher_GenerationUnhealthyCooldownStaysQuiet(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-alpha", nil)
+
+	h.pub(generationEvent("gen-cool-1", "cooldown"))
+	h.pass(t)
+
+	h.requireRecordCount(t, 0, "a self-healing cooldown blip never wakes")
+	assert.Equal(t, 0, h.db.consults, "the blip is acked unread — zero matcher cost")
+	assert.Equal(t, 0, h.sender.postCount(), "nothing delivered")
+}
 
 func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 	t.Run("re-run the matcher — the mint dedup blocks the second record", func(t *testing.T) {

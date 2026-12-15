@@ -72,13 +72,23 @@ import (
 // suppression count. Cached state only — a restart record is
 // observability and must NEVER flip Healthy (US-22.1).
 //
+// configConflictSnapshot (2026-12-13 incident) supplies the
+// agent-config per-file conflict set: the typed records off the
+// runtime AgentConfigWriter (a foreign-owned or hostile file at one
+// of the harness's config paths — cross_uid_unreplaceable, or a
+// write failure — plus the quarantine destination when the uid-1000
+// escalation moved the foreign file). Cached state only (the writer's
+// read-only reporter; US-22.1's no-I/O contract holds). Each record
+// renders a warning line AND the structured field; a conflict is
+// never silence. Observability only: never affects Healthy.
+//
 // piChildFleetSnapshot (the idle-child attach leak fix, pi_reap.go),
 // when non-nil, supplies the pi pod's live-child count vs its declared
 // budget (cached from the harness-status store's last poll — the
 // US-22.1 no-I/O contract holds; nil on opencode pods and before the
 // first poll). Observability only: never affects Healthy — a fleet
 // over budget is a reap/admission question, never a liveness one.
-func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot func() *agentd.SpawnEnvHealth, pendingApplySnapshot func() *agentd.PendingApplyHealth, relaySnapshot func() *agentd.RelayHealth, legacyScrubSnapshot func() *agentd.LegacyScrubHealth, supervisorSnapshot func() *agentd.SupervisorStatus, piChildFleetSnapshot func() *agentd.PiChildFleet) http.HandlerFunc {
+func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot func() *agentd.SpawnEnvHealth, pendingApplySnapshot func() *agentd.PendingApplyHealth, relaySnapshot func() *agentd.RelayHealth, legacyScrubSnapshot func() *agentd.LegacyScrubHealth, supervisorSnapshot func() *agentd.SupervisorStatus, piChildFleetSnapshot func() *agentd.PiChildFleet, configConflictSnapshot func() []agentd.AgentConfigConflict) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		warnings := modelResolutionWarnings(modelWarnPath)
 		var spawnEnv *agentd.SpawnEnvHealth
@@ -111,23 +121,55 @@ func healthzHandler(startedAt time.Time, modelWarnPath string, spawnEnvSnapshot 
 		if piChildFleetSnapshot != nil {
 			piChildren = piChildFleetSnapshot()
 		}
+		// 2026-12-13: the agent-config per-file conflict set (the typed
+		// ConfigConflictReporter surface off the runtime writer — cached
+		// state only, US-22.1's no-I/O contract holds). A conflict is
+		// NEVER silence: every record renders BOTH a warning line (the
+		// controller relays warnings into the AgentHealthy condition
+		// message the user sees) and the structured configConflicts
+		// field (the controller mirrors it into the Workspace's
+		// SecretsDelivery CRD surface). Observability only — a config
+		// conflict never flips Healthy (the liveness-probe kill would
+		// destroy the very retry path that converges it).
+		var configConflicts []agentd.AgentConfigConflict
+		if configConflictSnapshot != nil {
+			configConflicts = configConflictSnapshot()
+			for _, c := range configConflicts {
+				warnings = append(warnings, agentConfigConflictWarning(c))
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(agentd.HealthzResponse{
-			Healthy:       true,
-			Version:       buildVersion,
-			CommitSHA:     buildCommit,
-			BuildTime:     buildTime,
-			UptimeSeconds: int(time.Since(startedAt).Seconds()),
-			Delivery:      agentd.DeliveryCapability,
-			SpawnEnv:      spawnEnv,
-			PendingApply:  pendingApply,
-			Relay:         relay,
-			LegacyScrub:   legacyScrub,
-			Supervisor:    supervisor,
-			PiChildren:    piChildren,
-			Warnings:      warnings,
+			Healthy:         true,
+			Version:         buildVersion,
+			CommitSHA:       buildCommit,
+			BuildTime:       buildTime,
+			UptimeSeconds:   int(time.Since(startedAt).Seconds()),
+			Delivery:        agentd.DeliveryCapability,
+			SpawnEnv:        spawnEnv,
+			PendingApply:    pendingApply,
+			Relay:           relay,
+			LegacyScrub:     legacyScrub,
+			Supervisor:      supervisor,
+			PiChildren:      piChildren,
+			ConfigConflicts: configConflicts,
+			Warnings:        warnings,
 		})
 	}
+}
+
+// agentConfigConflictWarning renders one typed agent-config conflict
+// as the user-facing warning line: the file, the harness's read
+// coordinate (the ORIGINAL path of the foreign file), the reason
+// class, and — when the uid-1000 escalation quarantined it — where
+// the user's file now lives. The controller relays warning lines into
+// the AgentHealthy condition message.
+func agentConfigConflictWarning(c agentd.AgentConfigConflict) string {
+	w := fmt.Sprintf("agent-config conflict: %s at %s (%s)", c.File, c.Path, c.Reason)
+	if c.QuarantinedTo != "" {
+		w += " — foreign file quarantined to " + c.QuarantinedTo
+	}
+	return w
 }
 
 // modelResolutionWarnings reads the model-resolution warning marker and

@@ -2,14 +2,23 @@
 
 **Date:** 2026-12-13
 **Session:** tsk-cozy-wolfhound-rushes (the opencode 2.4.5 tool-part render defect, board task; worktree `/workspace/wt-oc245-tool-render`, branch `fix/opencode-245-tool-part-render` from `origin/main` @ 0d575da0d)
-**Status:** Implementation + tests + fixtures + docs complete and committed locally
-(branch `fix/opencode-245-tool-part-render` @ 51611a417, off `origin/main` @ 0d575da0d);
-**PUSH/PR BLOCKED**: the agentic-actor-coder App key 401s against GitHub
-(`GET /api/github.com/app` → 401 `"A JSON web token could not be decoded"` with a
-well-formed RS256 JWT minted from the pinned PEM — the stale projection the charter
-flagged; ambient GH_TOKEN deliberately NOT used per Rule 0b). Reported on the story
-as pending_input with the exact error; push + PR + AI-reviewer loop resume the moment
-App auth works. Issue #730 family; never self-merge.
+**Status:** **MERGED** — PR **#2318** (`fix(frontend): opencode 2.4.5 tool-part input
+rendering — renamed input path key`) merged into `main` @ **e528a6b30**
+(2026-12-14T03:55:47Z, the orchestrator's adjudication lane). The AI reviewer posted
+**APPROVED** on the code head 73239505a (round 1 — root cause verified in code, fix
+verified sound); two later **CHANGES_REQUESTED** rounds flagged rebase-corruption the
+branch pickup process introduced (nested conflict markers committed verbatim into
+`CHANGELOG.md`/`COORDINATE.md` while the session was interrupted — the reviewer was
+correct). GIT-VERIFIED SEQUENCE (review r2 on this worklog, corrected here): the
+merge e528a6b30 is tree-identical to 692767783 (`git diff e528a6b30 692767783` is
+empty), so the merge CARRIED the corrupted docs onto `main` (e528a6b30 holds the
+nested marker pair in both files); `main`'s own follow-ups repaired them — the
+CHANGELOG de-dupe 78f9a8217 carries the 2.4.5 entry under [0.44.44], the #2321/#2324
+doc cleanups cleared the markers, and main @ bf1dbe38e is marker-free — plus the
+helper rename landed as 379e5a580 + the #2336 provenance worklog 1407). Branch pushed with the agentic-actor-coder App installation
+token per Rule 0b (ambient GH_TOKEN never touched); GitHub issue **#2316** filed first;
+issue **#730** cross-referenced in PR + this worklog + REFRESH.md + the port-spike
+addendum. Never self-merge — the orchestrator adjudicated.
 
 ---
 
@@ -168,3 +177,51 @@ pin on the field a consumer keys on; the canned-shape test gap repeated on the
   copy-line matrix carries the `oldString`/`newString` strings.
 - `make imports-check`'s go-install step cannot write to this sandbox's read-only
   GOBIN; goimports run directly over the tree: clean (not file-related).
+
+## Timeline (the delivery, end to end)
+
+- **08:19** — implementation complete locally; the App-identity key 401s against
+  GitHub (the charter's stale-projection warning); reported `pending_input` with the
+  exact error and declared the wait on the story. Zero credential improvisation
+  (Rule 0b).
+- **~16:00** — orchestrator UNBLOCK (owner rotated the registered key; platform
+  resync converged; verified end-to-end by the lane). Fresh App JWT → 200,
+  installation token minted (contents:write + pull_requests:write).
+- **20:39 (relogged)** — branch `fix/opencode-245-tool-part-render` pushed; GitHub
+  issue **#2316** filed first; PR **#2318** opened with the live-verified root cause
+  in the body. The documented delivery-fault lever (run-watchdog #1844: zero
+  check-runs = dropped synchronize event) fired and the `/review` comment admitted
+  the AI review lane.
+- **AI review r1: APPROVED** on the code head 73239505a ("no findings, approve").
+- **While the session was interrupted** the branch was twice picked into rebase
+  rounds against advancing `main`; the docs conflicts were resolved by committing
+  conflict markers verbatim (nested, three entries) — the AI reviewer correctly
+  flagged this twice (correctness, "still open and now worse"). GIT-VERIFIED: the
+  merge e528a6b30 IS tree-identical to the corrupted head 692767783 (`git diff
+  e528a6b30 692767783` empty), so the nested marker block RODE THE MERGE onto
+  `main` — and `main`'s own follow-ups repaired it (CHANGELOG de-dupe 78f9a8217
+  re-homing the 2.4.5 entry under [0.44.44]; the
+  `mustJSON` helper rename 379e5a580 + #2336's provenance worklog 1407 — the same
+  cross-PR clash, independently hit and documented by the #2336 lane).
+- **03:55:47** — PR **#2318 merged** @ e528a6b30. The task's born-red pins, the
+  2.4.5 golden fixtures, and the class guard are `main`'s.
+
+## Post-merge verification (this docs commit's lane)
+
+- Marker hygiene re-verified on THIS lane's correction (review r2 docs-truth):
+  `git diff e528a6b30 692767783` empty; e528a6b30's CHANGELOG/COORDINATE carry 2
+  marker pairs each; `origin/main` @ bf1dbe38e carries 0 — the follow-ups repaired
+  what the merge rode in.
+- `origin/main` @ bf1dbe38e contains every deliverable: the render fix
+  (MessagePart.tsx:667 path-key arm), the copy-line Input section
+  (MessageBubble.tsx toolInputText + the 1500-byte cap), the part-level time anchor
+  (client_v2.go V2PartTime + translate.go's fallback), the born-red instance pins
+  (history_245_shape_test.go), the Go class guard (history_tool_input_matrix_test.go
+  — helpers renamed `mustJSONMatrix` by 379e5a580), the frontend class matrix
+  (MessagePart.toolInputMatrix.test.tsx), both golden fixtures
+  (history_2_4_5_store_tool.json, history-2-4-5-tool-parts.fixture.json), the
+  strengthened ABI goldens (inputLen/outputLen), REFRESH.md, the port-spike
+  addendum, issue #2316, PR #2318 (merged), #730 cross-references.
+- CI on the merged head: the release 0.44.44 lane's golangci gate found the
+  mustJSON clash and main fixed it (379e5a580) — the only CI red attributable to
+  this change set, resolved on main before this worklog landed.

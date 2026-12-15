@@ -922,10 +922,7 @@ func (a *Adapter) historyFromV2Store(ctx context.Context, c *Client, workspaceID
 		return nil, fmt.Errorf("session %s: 2.x history walk exceeded the %d-page ceiling with a continuation cursor in hand — refusing to serve a silently truncated transcript", sessionID, v2HistoryPageCeiling)
 	}
 	// rawMsgs is newest-first; reverse into chronological order.
-	msgs := make([]session.Message, 0, len(rawMsgs))
-	for i := len(rawMsgs) - 1; i >= 0; i-- {
-		msgs = append(msgs, translateV2Message(rawMsgs[i]))
-	}
+	msgs := translateV2History(rawMsgs)
 	if limit > 0 && len(msgs) > limit {
 		msgs = msgs[len(msgs)-limit:]
 	}

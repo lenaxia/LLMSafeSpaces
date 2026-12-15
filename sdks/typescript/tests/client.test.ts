@@ -779,6 +779,17 @@ describe("userPrompts", () => {
       expect(un.status).toBe("active");
     });
 
+    it("adopts an orphaned project into a live workspace (#2309, the one legal retarget path)", async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ id: "p1", target_workspace_id: "ws-2", target_workspace_orphaned: false }),
+      );
+      const adopted = await client.board.adoptProject("prj-aaaa1111", { targetWorkspaceId: "ws-2" });
+      expect(mockFetch.mock.calls[0][0]).toBe("http://localhost:8080/api/v1/me/projects/prj-aaaa1111/adopt");
+      expect((mockFetch.mock.calls[0][1] as any).method).toBe("POST");
+      expect((mockFetch.mock.calls[0][1] as any).body).toContain('"targetWorkspaceId":"ws-2"');
+      expect(adopted.target_workspace_id).toBe("ws-2");
+    });
+
     it("creates epics with lifecycle and derived progress", async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ id: "e1", short_id: "epc-bbbb2222", status: "draft" }, 201));
       const epic = await client.board.createEpic("prj-aaaa1111", { title: "E1", outcome: "o" });

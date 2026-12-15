@@ -553,8 +553,10 @@ func (h *BoardHandler) GetEpic(c *gin.Context) {
 	h.ownerEpic(c, c.Param("id"))
 }
 
-// UpdateEpic patches an epic (outcome is the human's steering wheel;
-// tags REPLACE — send the full set).
+// UpdateEpic patches an epic (outcome is the human's steering wheel —
+// send the new text to replace it; absent or empty KEEPS the stored
+// outcome, the #2343 patch-safe discipline; tags REPLACE when present —
+// absent keeps, [] clears).
 func (h *BoardHandler) UpdateEpic(c *gin.Context) {
 	var req boardEpicRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

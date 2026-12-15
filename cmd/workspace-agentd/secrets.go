@@ -1134,6 +1134,13 @@ type applySecretsDeps struct {
 type applySecretsOutcome struct {
 	result    *secrets.MaterializeResult
 	restarted bool
+	// conflicts (2026-12-13 layer 2) is the AgentConfigWriter's typed
+	// per-file conflict set: entries that did NOT land (foreign-owned
+	// or hostile files at the harness's config paths) while every
+	// writable entry did. The resync response carries it (typed, loud
+	// — never a bare 500 string) and healthz + the SecretsDelivery CRD
+	// surface mirror the live set off the writer.
+	conflicts []agent.ConfigFileConflict
 }
 
 // applyHTTPError is the pipeline's failure shape: an HTTP status plus
@@ -1156,6 +1163,10 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 	proc := deps.Proc
 	tracker := deps.Tracker
 	lister := deps.Lister
+	// 2026-12-13: the writer's typed per-file conflicts (layer 2) —
+	// carried on the outcome to the resync response and the rev-anchor
+	// gate, mirrored on healthz by the writer's ConfigConflictReporter.
+	var conflicts []agent.ConfigFileConflict
 	markerPath := deps.RestartReasonMarkerPath
 	if markerPath == "" {
 		markerPath = markerPathFromEnv()
@@ -1260,15 +1271,67 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 			input.MCPServers = &agent.MCPServerChange{}
 		}
 
-		if _, err := deps.AgentConfigWriter.Apply(input); err != nil {
-			// C1 regression fix: reset() already deleted agent-config.json.
-			// If Apply fails (e.g. disk full), the file is ABSENT. Restarting
-			// opencode now would boot with no provider config — silent credential
-			// loss. Abort with 500 (matching the old FlushProviders failure path)
-			// so the running opencode keeps its in-memory config.
-			applyMu.Unlock()
-			log.Error("secrets apply: agent-config writer Apply failed", zap.Error(err))
-			return applySecretsOutcome{}, &applyHTTPError{http.StatusInternalServerError, "agent-config apply: " + err.Error()}
+		// 2026-12-13 layer 1: re-establish the delivery farm BEFORE the
+		// Apply (the boot pass may have found foreign files at link
+		// paths with the uid-1000 supervisor side not up yet — the main
+		// container starts only after this sidecar answers healthz).
+		// Idempotent and cheap when the farm is intact; a converged
+		// conflict (quarantine + link + target landed) is logged loudly.
+		if ensurer, ok := deps.AgentConfigWriter.(agent.ConfigDeliveryEnsurer); ok {
+			for _, c := range ensurer.EnsureConfigDelivery() {
+				log.Warn("secrets apply: agent-config delivery conflict",
+					zap.String("file", c.File),
+					zap.String("path", c.Path),
+					zap.String("reason", string(c.Reason)),
+					zap.String("quarantinedTo", c.QuarantinedTo),
+					zap.String("detail", c.Detail))
+				// An unresolved ensure conflict (no quarantine landed —
+				// the escalation is unavailable or refused) joins the
+				// outcome's conflict set: the response reports the typed
+				// partial failure and the rev anchor stays unset so the
+				// level-triggered retry keeps converging it. A RESOLVED
+				// record (QuarantinedTo set — the user's file was moved)
+				// stays log + healthz surface only: the link landed, the
+				// render is converged.
+				if c.QuarantinedTo == "" {
+					conflicts = append(conflicts, c)
+				}
+			}
+		}
+
+		_, err := deps.AgentConfigWriter.Apply(input)
+		if err != nil {
+			var conflictErr *agent.ConfigApplyError
+			if errors.As(err, &conflictErr) {
+				// 2026-12-13 layer 2: per-file fail-soft. One conflicted
+				// entry is NOT a batch failure — every writable entry
+				// landed (the App credential key must not starve behind a
+				// settings.json it never needed), the typed conflict set
+				// rides the outcome to the response + healthz + the
+				// SecretsDelivery CRD surface, and the pipeline continues
+				// (restart-worthy landed entries still gate the restart)
+				// WITHOUT the rev anchor — the level-triggered retry
+				// converges the conflicted entry on the next resync,
+				// with the uid-1000 quarantine escalation now available.
+				conflicts = conflictErr.Conflicts
+				for _, c := range conflicts {
+					log.Warn("secrets apply: agent-config entry conflicted (isolated; other entries applied)",
+						zap.String("file", c.File),
+						zap.String("path", c.Path),
+						zap.String("reason", string(c.Reason)),
+						zap.String("quarantinedTo", c.QuarantinedTo),
+						zap.String("detail", c.Detail))
+				}
+			} else {
+				// C1 regression fix: reset() already deleted agent-config.json.
+				// If Apply fails (e.g. disk full), the file is ABSENT. Restarting
+				// opencode now would boot with no provider config — silent credential
+				// loss. Abort with 500 (matching the old FlushProviders failure path)
+				// so the running opencode keeps its in-memory config.
+				applyMu.Unlock()
+				log.Error("secrets apply: agent-config writer Apply failed", zap.Error(err))
+				return applySecretsOutcome{}, &applyHTTPError{http.StatusInternalServerError, "agent-config apply: " + err.Error()}
+			}
 		}
 		// The config just changed — the model pre-flight's image-catalog
 		// probe must not serve a stale cache to the very next spawn (the
@@ -1289,7 +1352,10 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 	// filesystem). A partial materialize failure does not anchor
 	// (mirrors the subcommand: the guard must never vouch for a
 	// partially-applied batch).
-	if rev != nil && !result.HasFailures() {
+	// A writer conflict does not anchor either (the same "never vouch
+	// for a partially-applied batch" rule): the level-triggered retry
+	// must keep re-applying until the conflicted entry converges.
+	if rev != nil && !result.HasFailures() && len(conflicts) == 0 {
 		setRevAnchorAfterApply(revAnchorPath(cfg.toPaths().SecretsEnvPath), rev, os.Stderr)
 	}
 
@@ -1418,7 +1484,7 @@ func applySecretsBatch(ctx context.Context, cfg materializeConfig, deps applySec
 		}
 	}
 
-	return applySecretsOutcome{result: result, restarted: restarted}, nil
+	return applySecretsOutcome{result: result, restarted: restarted, conflicts: conflicts}, nil
 }
 
 // fileRefreshProcess is the optional extension restartableProcess
