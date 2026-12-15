@@ -210,6 +210,14 @@ const (
 	// and retried like the cross-uid class, never allowed to starve
 	// the other entries.
 	ConfigConflictWriteFailed ConfigConflictReason = "write_failed"
+	// ConfigConflictForeignLink is the fs.protected_symlinks class
+	// (the 0.44.47 models incident): a farm link at a harness path
+	// points at our render target but is owned by another uid — in a
+	// world-writable STICKY dir (the emptyDir default) the kernel
+	// denies every other uid from following it, so the harness reads
+	// nothing through it. Unresolvable in-process (the sticky dir also
+	// forbids the unlink); the link's owning side must remove it.
+	ConfigConflictForeignLink ConfigConflictReason = "foreign_link_unfollowable"
 )
 
 // ConfigFileConflict is one TYPED, SURFACED per-file conflict from the

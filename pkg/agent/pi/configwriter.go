@@ -1522,11 +1522,17 @@ func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) e
 
 // --- path helpers -------------------------------------------------------
 
-func (w *ConfigWriter) modelsPath() string       { return filepath.Join(w.dir, "models.json") }
-func (w *ConfigWriter) authPath() string         { return filepath.Join(w.dir, "auth.json") }
-func (w *ConfigWriter) mcpPath() string          { return filepath.Join(w.dir, "mcp.json") }
-func (w *ConfigWriter) settingsPath() string     { return filepath.Join(w.dir, "settings.json") }
-func (w *ConfigWriter) appendSystemPath() string { return filepath.Join(w.dir, "APPEND_SYSTEM.md") }
+// The loadExisting read paths go through the store's ReadPath: the
+// TARGET side in farm mode (a uid that cannot follow the link —
+// fs.protected_symlinks: a foreign-owned link in the world-writable
+// sticky agent dir — still seeds its sources correctly), the harness
+// path in flat mode as always. Writes never touch these accessors
+// (renderLocked routes through the store's write coordinate).
+func (w *ConfigWriter) modelsPath() string       { return w.store.ReadPath("models.json") }
+func (w *ConfigWriter) authPath() string         { return w.store.ReadPath("auth.json") }
+func (w *ConfigWriter) mcpPath() string          { return w.store.ReadPath("mcp.json") }
+func (w *ConfigWriter) settingsPath() string     { return w.store.ReadPath("settings.json") }
+func (w *ConfigWriter) appendSystemPath() string { return w.store.ReadPath("APPEND_SYSTEM.md") }
 func (w *ConfigWriter) manifestPath() string     { return w.store.InternalPath(renderManifestFile) }
 func (w *ConfigWriter) warnPath() string {
 	if w.warnPathOverride != "" {

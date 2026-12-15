@@ -108,6 +108,28 @@ func runSupervisePiCommand(_ []string) int {
 	// pins are mandatory, scoping §2.3).
 	verifyPiOverlayAtBoot()
 
+	// The 0.44.47 models incident's fix (the #2331 follow-up): the
+	// /pi-agent config links are OWNED by THIS uid-1000 process. The
+	// kernel's fs.protected_symlinks rule — in the emptyDir's
+	// world-writable STICKY /pi-agent, only the dir owner (root) or
+	// the LINK's owner may follow a symlink — made the uid-2000
+	// sidecar's links permanently unreadable for the pi children
+	// (models.json EACCES → get_available_models: [] → no model
+	// dropdown, unresolvable default model). This boot step runs
+	// BEFORE any child spawns: newRuntimeBootConfigWriter constructs
+	// the pi writer whose store-ensure CREATES the links as this uid
+	// (the sidecar's deferred store never did), then seeds from the
+	// farm's rendered targets and stamps the boot render — the
+	// children that spawn below read their config through links they
+	// are allowed to follow.
+	if _, err := newRuntimeBootConfigWriter(os.Getenv, readBridgePasswordEnv()); err != nil {
+		// Fail-loud-but-keep-supervising (the boot stamp's own
+		// doctrine): an unknown harness already exits earlier; this
+		// arm only logs — the links converge on the next ensure pass
+		// and the children's read failure surfaces on healthz.
+		log.Error("supervise-pi: config-link establish failed", zap.Error(err))
+	}
+
 	// #2261 (design 0060 §4.3/§9.2 — supervise_opencode.go:98's
 	// construction, verbatim): the uid-1000 destination scrub + the
 	// upload_apply engine, ONE instance shared by the sweeper and the

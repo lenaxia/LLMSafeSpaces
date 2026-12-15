@@ -24,22 +24,37 @@ func newTestStore(t *testing.T) (*Store, string, string) {
 }
 
 // TestStore_EnsureFarm_CreatesLinksAndTargetDir: the boot pass builds
-// the sidecar-owned target dir (0750 — the uid-2000 writer owns it,
-// the shared gid 1000 traverses/reads, no other write) and one link
-// per managed name; a second pass is an idempotent no-op.
+// the shared-gid target dir (2770 + setgid — BOTH render sides write:
+// the uid-2000 sidecar at boot, the uid-1000 supervisor's runtime
+// re-renders; no world access) and one link per managed name; a
+// second pass is an idempotent no-op. The links are followable by
+// THIS process (the uid-1000 owner's own) even inside a
+// world-writable STICKY harness dir — the fs.protected_symlinks
+// property the 0.44.47 incident broke.
 func TestStore_EnsureFarm_CreatesLinksAndTargetDir(t *testing.T) {
 	s, harness, target := newTestStore(t)
 	s.Manage("settings.json", "auth.json")
+	// The emptyDir-default harness dir shape: world-writable + sticky.
+	require.NoError(t, os.Chmod(harness, 0o1777))
 
 	require.Empty(t, s.Ensure())
 
 	info, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm(),
-		"the target dir is sidecar-owned 0750 — group r-x for the shared gid, no world write")
+	assert.Equal(t, os.FileMode(0o770), info.Mode().Perm(),
+		"the target dir is group-writable for the shared gid (both render sides), no world access")
+	assert.NotZero(t, info.Mode()&os.ModeSetgid, "the setgid bit keeps every created entry in the shared gid")
 	for _, n := range []string{"settings.json", "auth.json"} {
 		symlinkAt(t, filepath.Join(harness, n), target)
 	}
+	// The follower-side property: THIS process (the link owner — the
+	// uid-1000 supervisor's shape) reads THROUGH the link inside the
+	// sticky world-writable dir. A foreign-uid link would EACCES here
+	// (fs.protected_symlinks) — the incident's exact read shape.
+	require.NoError(t, os.WriteFile(filepath.Join(target, "settings.json"), []byte(`{}`), 0o640))
+	data, err := os.ReadFile(filepath.Join(harness, "settings.json"))
+	require.NoError(t, err, "the link owner must be able to read through its own link in the sticky dir")
+	assert.Equal(t, `{}`, string(data))
 	// Idempotent: the second pass records nothing and keeps the links.
 	require.Empty(t, s.Ensure())
 	symlinkAt(t, filepath.Join(harness, "settings.json"), target)
@@ -370,4 +385,114 @@ func symlinkAt(t *testing.T, path, targetDir string) {
 	link, err := os.Readlink(path)
 	require.NoError(t, err)
 	assert.Contains(t, link, targetDir)
+}
+
+// TestStore_DeferredLinkCreation_NeverCreatesLinks: the uid-2000
+// sidecar's shape — Ensure renders and maintains the target dir but
+// creates NO links (fs.protected_symlinks: a link this uid owns in
+// the world-writable sticky harness dir is permanently unfollowable
+// by the uid-1000 harness; the supervisor owns the links). The
+// 0.44.47 regression this pins: the sidecar's ensure creating the
+// links it must not own.
+func TestStore_DeferredLinkCreation_NeverCreatesLinks(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json", "auth.json")
+	require.NoError(t, os.Chmod(harness, 0o1777))
+	s.DeferLinkCreation()
+
+	require.Empty(t, s.Ensure())
+
+	for _, n := range []string{"settings.json", "auth.json"} {
+		_, err := os.Lstat(filepath.Join(harness, n))
+		assert.True(t, os.IsNotExist(err),
+			"the deferred (uid-2000 sidecar) ensure must not create the link for %s — the uid-1000 supervisor owns them", n)
+	}
+	// The target side is still fully maintained.
+	info, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o770), info.Mode().Perm())
+	// Idempotent: a second deferred pass records nothing.
+	require.Empty(t, s.Ensure())
+}
+
+// TestStore_DeferredLinkCreation_SelfCleansOwnStaleLinks: pre-fix
+// residue — a link this process owns pointing at our target (the
+// 0.44.47 sidecar's own creation) — is REMOVED by the deferred pass
+// so the link-owning supervisor's next Ensure recreates it as its
+// own. A link the process does NOT own is left alone (the owning
+// side's business).
+func TestStore_DeferredLinkCreation_SelfCleansOwnStaleLinks(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json")
+	require.NoError(t, os.Chmod(harness, 0o1777))
+	// The pre-fix residue: a link created by THIS uid (the sidecar's
+	// shape in-process — the owner check keys on the creating uid)
+	// pointing at OUR target.
+	require.NoError(t, os.MkdirAll(target, 0o770))
+	require.NoError(t, os.Symlink(filepath.Join(target, "settings.json"), filepath.Join(harness, "settings.json")))
+	s.DeferLinkCreation()
+
+	require.Empty(t, s.Ensure())
+
+	_, err := os.Lstat(filepath.Join(harness, "settings.json"))
+	assert.True(t, os.IsNotExist(err),
+		"the deferred pass removes its OWN stale link — the supervisor recreates it as the follower's uid")
+}
+
+// TestStore_Ensure_ForeignLinkRecordsLoudConflict: the link-owning
+// (supervisor) pass finds a link pointing at our target but owned by
+// ANOTHER uid — the fs.protected_symlinks class: in the world-writable
+// sticky harness dir the kernel denies every other uid from following
+// it, so the harness reads nothing through it. The conflict is LOUD
+// (the healthz/CRD surface) and the link is left in place (the sticky
+// dir forbids our unlink of a foreign entry). The foreign-owner
+// comparison is driven through the currentUID seam (the kernel rule
+// itself was verified live on the incident's pod: uid 1000 got EACCES
+// following the uid-2000 links; a same-uid link reads fine).
+func TestStore_Ensure_ForeignLinkRecordsLoudConflict(t *testing.T) {
+	orig := currentUID
+	currentUID = func() uint32 { return 4242 } // a foreign uid for every comparison
+	t.Cleanup(func() { currentUID = orig })
+
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json", "models.json")
+	require.NoError(t, os.Chmod(harness, 0o1777))
+	require.NoError(t, os.MkdirAll(target, 0o770))
+	for _, n := range []string{"settings.json", "models.json"} {
+		require.NoError(t, os.Symlink(filepath.Join(target, n), filepath.Join(harness, n)))
+	}
+
+	conflicts := s.Ensure()
+	require.Len(t, conflicts, 2, "every foreign-owned link surfaces loudly")
+	for _, c := range conflicts {
+		assert.Equal(t, agent.ConfigConflictForeignLink, c.Reason)
+		assert.Contains(t, c.Detail, "fs.protected_symlinks")
+		assert.Empty(t, c.QuarantinedTo, "unresolvable in-process — the link stays put")
+	}
+	// The links are left in place (the sticky dir forbids the unlink).
+	for _, n := range []string{"settings.json", "models.json"} {
+		_, err := os.Lstat(filepath.Join(harness, n))
+		require.NoError(t, err, "a foreign link is never unlinked by the non-owner")
+	}
+}
+
+// TestStore_ReadPath_TargetsInFarmMode: the WRITER's read coordinate
+// is the TARGET in farm mode — a process that cannot follow the link
+// (fs.protected_symlinks: foreign link owner) still seeds its sources
+// from the rendered targets; flat mode keeps the harness path.
+func TestStore_ReadPath_TargetsInFarmMode(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json")
+	require.NoError(t, os.MkdirAll(target, 0o770))
+	assert.Equal(t, filepath.Join(target, "settings.json"), s.ReadPath("settings.json"))
+	// No link exists at the harness path — the read never needs it.
+	require.NoError(t, os.WriteFile(filepath.Join(target, "settings.json"), []byte(`{"x":1}`), 0o640))
+	data, err := os.ReadFile(s.ReadPath("settings.json"))
+	require.NoError(t, err)
+	assert.Equal(t, `{"x":1}`, string(data))
+	_ = harness
+
+	flat := NewStore(harness, "", nil)
+	flat.Manage("settings.json")
+	assert.Equal(t, filepath.Join(harness, "settings.json"), flat.ReadPath("settings.json"))
 }

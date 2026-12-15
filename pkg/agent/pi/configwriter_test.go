@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
 )
 
 // Compile-time assertion: *ConfigWriter satisfies the seam.
@@ -978,4 +979,48 @@ func TestApply_ConcurrentAppliesSerialize(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
+}
+
+// TestConfigWriter_LoadExisting_SeedsFromTargetsInFarmMode pins the
+// writer's READ coordinate in farm mode (the 0.44.47 models incident's
+// second half): the targets, never the links. A writer constructed
+// where NO link exists at the harness path (the deferred sidecar's
+// shape — or a foreign-uid link this process cannot follow) still
+// seeds its sources from the rendered targets; the pre-fix accessor
+// routing read the harness path and seeded EMPTY, so the next render
+// (the boot stamp) wiped the live config.
+func TestConfigWriter_LoadExisting_SeedsFromTargetsInFarmMode(t *testing.T) {
+	dir := t.TempDir()
+	harness := filepath.Join(dir, "pi-agent")
+	target := filepath.Join(dir, "targets")
+	require.NoError(t, os.MkdirAll(harness, 0o1777))
+	require.NoError(t, os.MkdirAll(target, 0o770))
+
+	// The rendered farm state (the sidecar's output): a relay entry
+	// with models + a settings default.
+	require.NoError(t, os.WriteFile(filepath.Join(target, "models.json"),
+		[]byte(`{"providers":{"opencode-relay":{"baseUrl":"http://relay","api":"openai-completions","apiKey":"public","models":[{"id":"glm-5-free"}]}}}`), 0o640))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "settings.json"),
+		[]byte(`{"defaultProvider":"opencode-relay","defaultModel":"glm-5-free"}`), 0o640))
+
+	store := configdelivery.NewStore(harness, target, nil)
+	store.DeferLinkCreation() // the sidecar's shape: no link ever exists
+	w := NewConfigWriter(harness, WithConfigStore(store))
+
+	// The seeding came from the TARGETS (no link exists at the harness
+	// path — the old accessor routing would have found nothing):
+	assert.True(t, w.HasRelay(),
+		"the relay entry from the target-side models.json seeds the writer — the read coordinate is the target, never the link")
+	assert.Equal(t, "opencode-relay/glm-5-free", w.model,
+		"the settings.json default seeds the model selection (the qualified form)")
+	assert.True(t, w.modelFromDisk, "the selection is marked disk-seeded — an explicit Apply still overrides")
+
+	// The round-trip: an Apply re-renders onto the targets from those
+	// sources — the live config survives writer re-construction.
+	_, err := w.Apply(agent.AgentConfigInput{})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(target, "models.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "opencode-relay",
+		"the re-render preserves the seeded provider — no empty-source wipe")
 }

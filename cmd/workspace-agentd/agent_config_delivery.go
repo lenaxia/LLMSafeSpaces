@@ -88,10 +88,49 @@ func agentConfigEscalator() agent.ForeignEntryQuarantiner {
 // (a hand-written settings.json's non-platform keys) survives into
 // the first render — quarantine moves the FILE, never the content's
 // contribution to the render.
+//
+// The uid-split ownership rule (the 0.44.47 models incident):
+// /pi-agent is the emptyDir default — world-writable + sticky — and
+// the kernel's fs.protected_symlinks hardening denies EVERY uid but
+// the dir's owner (root) and the LINK's owner from following a
+// symlink there. The harness runs as uid 1000; a link created by the
+// uid-2000 sidecar is permanently unreadable for it — no matter the
+// target's group bits. So the LINKS ARE OWNED BY THE UID-1000
+// SUPERVISOR:
+//
+//   - sidecar mode (uid 2000, agentdRunsAsSidecar): the store defers
+//     link creation — it renders targets and quarantines residue,
+//     never creates a link (and self-cleans its own pre-fix residue).
+//   - supervisor mode (uid 1000): the store creates/owns the links.
+//     The ensure runs BEFORE NewConfigWriter's loadExisting here (the
+//     load then reads the farm's rendered targets through links this
+//     uid owns — followable), so a supervisor boot can never seed
+//     empty sources over a live config and wipe it with the boot
+//     stamp.
 func newPiConfigWriter(agentDir string, opts ...pi.ConfigWriterOption) *pi.ConfigWriter {
 	esc := agentConfigEscalator()
 	if target := agentConfigTargetDirFromEnv(); target != "" {
-		opts = append(opts, pi.WithConfigStore(configdelivery.NewStore(agentDir, target, esc)))
+		store := configdelivery.NewStore(agentDir, target, esc)
+		if agentdRunsAsSidecar {
+			store.DeferLinkCreation()
+		} else {
+			// The link-owning side: establish the farm BEFORE the
+			// writer's loadExisting (the comment above — the load reads
+			// through followable links into the rendered targets).
+			for _, c := range store.Ensure() {
+				if log != nil {
+					log.Warn("agent-config delivery: conflict (supervisor link pass)",
+						zap.String("file", c.File),
+						zap.String("path", c.Path),
+						zap.String("reason", string(c.Reason)),
+						zap.String("quarantinedTo", c.QuarantinedTo),
+						zap.String("detail", c.Detail),
+						zap.String("agentDir", agentDir),
+					)
+				}
+			}
+		}
+		opts = append(opts, pi.WithConfigStore(store))
 	}
 	w := pi.NewConfigWriter(agentDir, opts...)
 	ensureConfigDelivery(w, agentDir)
