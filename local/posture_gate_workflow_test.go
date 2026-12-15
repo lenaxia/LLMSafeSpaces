@@ -353,11 +353,6 @@ var assertionSpecs = []struct {
 		// flake the incident-class assert.
 		"llmsafespaces-free-models",
 		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
-		// The free-models precondition (substring: the ConfigMap name
-		// rides longer kubectl lines): the catalog assert's
-		// determinism rests on it — a race with the refresher's first
-		// fetch would flake the incident-class assert.
-		"llmsafespaces-free-models",
 		"ls -l /pi-agent/models.json | awk '{print $3}'",
 		`if [[ "$LINK_OWNER" != "sandbox" ]]; then`,
 		`head -c 1 "/pi-agent/$CFG"`,
@@ -367,7 +362,6 @@ var assertionSpecs = []struct {
 		"rmdir /sandbox-runtime/agent-config/pi/gate-probe.lock",
 		`-d '{"type":"get_available_models"}'`,
 		`if ! echo "$RPC_OUT" | grep -q '"success":true'; then`,
-		`MODEL_COUNT=$(echo "$RPC_OUT" | grep -o '"id"' | wc -l)`,
 	}, []string{
 		// The workspace spec's exact shape (the pi harness leg).
 		"kind: Workspace",
@@ -682,6 +676,8 @@ var goldenInventories = map[string][]string{
 	},
 	"Assert 6": {
 		`set -euo pipefail`,
+		`helm upgrade --install llmsafespaces helm -n $NS --set agentdSidecar.enabled=true --reuse-values --wait --timeout 5m`,
+		`kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s`,
 		`if ! timeout 120 bash -c 'until kubectl -n "$NS" get configmap llmsafespaces-free-models -o jsonpath="{.data}" 2>/dev/null | grep -q .; do sleep 5; done'; then`,
 		`echo "FAIL (precondition): the free-models ConfigMap never populated — the refresher's models.dev fetch failed (egress?)"`,
 		`kubectl -n $NS logs deployment/llmsafespaces-controller --tail=30 || true`,
@@ -740,7 +736,7 @@ var goldenInventories = map[string][]string{
 		`echo "FAIL: the pi control RPC did not answer success — the bridge or control-session leg failed"`,
 		`exit 1`,
 		`fi`,
-		`MODEL_COUNT=$(echo "$RPC_OUT" | grep -o '"id"' | wc -l)`,
+		`MODEL_COUNT=$(echo "$RPC_OUT" | jq '.data.models | length')`,
 		`if [[ "$MODEL_COUNT" -lt 1 ]]; then`,
 		`echo "FAIL: get_available_models answered an EMPTY catalog — the 0.44.47/0.44.49 incident's exact user-visible symptom (no model dropdown)"`,
 		`exit 1`,

@@ -637,8 +637,10 @@ func TestFarmCooperationProtocol_SidecarRenderSupervisorLinkFollowerConsume(t *t
 	harness := filepath.Join(dir, "pi-agent")
 	target := filepath.Join(dir, "targets")
 	// The emptyDir-default harness dir shape: world-writable + sticky —
-	// the fs.protected_symlinks trigger.
-	require.NoError(t, os.MkdirAll(harness, 0o1777))
+	// the fs.protected_symlinks trigger (MkdirAll rides the umask, so
+	// the mode is armed explicitly — the file's own line-90 lesson).
+	require.NoError(t, os.MkdirAll(harness, 0o755))
+	require.NoError(t, os.Chmod(harness, 0o1777))
 
 	// --- boot 1: the uid-2000 sidecar (deferred store). In-process,
 	// the same uid stands in for the side's; the SEAM the boot keys on

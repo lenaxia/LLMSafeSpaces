@@ -508,6 +508,17 @@ jobs:
         # incident produced: "could not load models").
         run: |
           set -euo pipefail
+          # Posture precondition (the first live run's finding): the pi
+          # harness requires the AGENTD SIDECAR TOPOLOGY — supervise-pi
+          # is a PID-1 supervisor and the controller refuses to build a
+          # pi pod without it ("workspace harness \"pi\" requires the
+          # agentd sidecar topology"). The SHIPPED-default posture does
+          # not enable it (the install above pinned that verdict, and
+          # the recorded finding stands: pi is not livable under the
+          # shipped defaults); this leg enables it explicitly for its
+          # own probe, carrying every prior value forward.
+          helm upgrade --install llmsafespaces helm -n $NS --set agentdSidecar.enabled=true --reuse-values --wait --timeout 5m
+          kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s
           # Precondition: the free-models catalog ConfigMap populated
           # (the controller's refresher fetches models.dev at boot).
           # The PHYSICS asserts below never depend on it; the catalog
@@ -596,7 +607,7 @@ jobs:
             echo "FAIL: the pi control RPC did not answer success — the bridge or control-session leg failed"
             exit 1
           fi
-          MODEL_COUNT=$(echo "$RPC_OUT" | grep -o '"id"' | wc -l)
+          MODEL_COUNT=$(echo "$RPC_OUT" | jq '.data.models | length')
           if [[ "$MODEL_COUNT" -lt 1 ]]; then
             echo "FAIL: get_available_models answered an EMPTY catalog — the 0.44.47/0.44.49 incident's exact user-visible symptom (no model dropdown)"
             exit 1

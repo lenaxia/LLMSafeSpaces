@@ -30,3 +30,9 @@ The fix shipped (v0.44.49 + v0.44.50); this wave closes the TESTING debt the inc
 - `./local/ ./pkg/agent/configdelivery/ ./pkg/agent/pi/ ./controller/internal/workspace/` green; the agentd pin families green; golangci-lint 0 issues.
 - The `TestPiRefreshEnv_*` family fails identically on pristine `origin/main` (stash-rerun verified) — the pi spawn-env lane's known red, untouched by this change.
 - Test-only + CI-only change: no shipped artifact changes (no release needed; the images of v0.44.50 stand).
+
+## Review round 0 (CHANGES_REQUESTED → fixed) + the first live gate run's finding
+
+- **The gate's first live run failed at a NEW layer (a real finding)**: the pi harness requires the agentd sidecar topology — the controller refuses to build a pi pod without it ("workspace harness \"pi\" requires the agentd sidecar topology"), and the SHIPPED-default posture does not enable it. The leg now carries its own posture precondition: an explicit `helm upgrade --set agentdSidecar.enabled=true --reuse-values` before the probe (the shipped-default verdict stands recorded above it — pi is not livable under the shipped defaults, now a documented finding).
+- **`posture-gate-599-correctness` (the reviewer's catch — the dead assert)**: the empty-catalog FAIL branch was UNREACHABLE — the control-RPC envelope always carries its own correlation `"id"`, so the `grep -o '"id"' | wc -l` count was ≥ 1 even on the incident's exact empty-catalog symptom. Fixed: `jq '.data.models | length'` (model ENTRIES only). The pin spec + golden updated.
+- Two style nits: the duplicated free-models needle (removed) and the convergence test's umask-defeated `MkdirAll(0o1777)` (now `MkdirAll(0o755)` + the explicit `Chmod(0o1777)` — the file's own documented pattern).
