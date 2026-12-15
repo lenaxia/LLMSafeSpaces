@@ -1,0 +1,32 @@
+# Worklog: the #2348 class-level nets — the follower-consumability convergence pin + the posture gate's pi leg
+
+**Date:** 2026-12-15
+**Session:** issue #2348's follow-through (the owner directive: regression tests for the fix + class-level tests so no similar regression can recur)
+**Status:** Complete (branch `tests/2348-class-level-follower-consumability` from `origin/main` @ de1ad63be)
+
+---
+
+## Objective
+
+The fix shipped (v0.44.49 + v0.44.50); this wave closes the TESTING debt the incident exposed: the 0.44.47 and 0.44.49 layers both shipped because no test ever asked the FOLLOWER's question — can the harness uid actually consume the config the platform rendered? Both layers are real-uid physics (fs.protected_symlinks, the lock-dir write) invisible to same-uid unit tests.
+
+## The existing regression pins (verified green on this head — the r1/r2 rounds' deliverables)
+
+- `pkg/agent/configdelivery`: the farm/link-ownership family (the deferred sidecar creating NO links, the self-clean, the foreign-link conflict, the stat-first chmod, the deferred hijack recording, the lock-creation + sticky discipline, ReadPath), and now the convergence matrix (below).
+- `pkg/agent/pi`: the farm-mode seeding round-trip (the empty-seed wipe class).
+- `cmd/workspace-agentd`: the wiring mode split, the healthz surfacing seam, the links-only supervisor boot.
+- `controller`: the main-container env arming (pi positive + opencode negative).
+
+## The new class-level nets
+
+1. **`TestFarmCooperationProtocol_SidecarRenderSupervisorLinkFollowerConsume`** (configdelivery): the FULL two-boot cooperation protocol as ONE sequence — the sidecar's boot (render targets, defer links), the supervisor's boot (create the links as the follower's uid), the follower's consumption (read through EVERY link, create the availability lock beside EVERY target), the steady state (the sidecar's re-check over the supervisor's foreign-uid links records nothing), and the upgrade path (the self-clean + recreation). The uid split is modeled with the `currentUID` seam (the in-process stand-in shares the real uid — the seam drives the comparison exactly as the real topology's uids do). Every incident shape reddens this: the sidecar owning the links, the supervisor not creating them, a mode bit lost, a read or a lock failing.
+
+2. **The posture gate's pi leg (`Assert 6`)** — the real-uid E2E, the net that would have caught BOTH layers before shipping: a REAL pi-harness workspace on the kind cluster, asserting (a) the `/pi-agent` links' owner is the workspace uid (the 0.44.47 layer's shape is a foreign owner), (b) the follower reads every config through the links (the exec runs as the container's uid — the 0.44.47 EACCES shape), (c) the target dir is 3770 and the lock mkdir lands (the 0.44.49 layer's shape), (d) the control RPC's `get_available_models` answers success with a NON-EMPTY catalog (the user-visible symptom: "could not load models"). The free-models ConfigMap is a waited precondition (the catalog assert's determinism — the physics asserts never depend on it). Every assumption live-validated on the production cluster before landing (the label selector, the ls/awk owner read, the mode stat, the lock mkdir, the RPC shape — all ran there today).
+
+3. **The gate's own pin suite extended** (local/posture_gate_workflow_test.go, the mutation-war discipline): Assert 6 joins the assertion specs (literals, exact lines, the 7 FAIL-branch exit-1 floor), the allowed-name set, and the complete golden statement inventory; the gate's trigger set gains its own workflow path (a gate change must run the gate). The step complies with the suite's bans (no break/continue, no countermands, no env carriers, verdicts in FAIL branches).
+
+## Validation
+
+- `./local/ ./pkg/agent/configdelivery/ ./pkg/agent/pi/ ./controller/internal/workspace/` green; the agentd pin families green; golangci-lint 0 issues.
+- The `TestPiRefreshEnv_*` family fails identically on pristine `origin/main` (stash-rerun verified) — the pi spawn-env lane's known red, untouched by this change.
+- Test-only + CI-only change: no shipped artifact changes (no release needed; the images of v0.44.50 stand).

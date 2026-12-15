@@ -22,6 +22,11 @@ on:
       - helm/**
       - controller/**
       - api/**
+      # The gate self-tests: a change to the gate itself must run the
+      # gate (its own workflow-test pins guard structure; only a live
+      # kind run validates the runtime behavior of a new/changed step —
+      # the #2348 Assert 6 leg landed with exactly that discipline).
+      - .github/workflows/posture-gate.yml
 
 env:
   CLUSTER_NAME: llmsafespaces-posture
@@ -480,6 +485,123 @@ jobs:
             kubectl -n $NS get pods -o wide || true
             exit 1
           fi
+
+      - name: Assert 6 — the pi harness leg (the follower consumes the platform-rendered config, the #2348 class)
+        # The 0.44.47 models incident shipped TWICE because no gate
+        # ever booted a pi workspace and asked the FOLLOWER's
+        # question: can the harness uid (1000) actually READ the
+        # config the platform rendered? Both incident layers are
+        # real-uid physics invisible to same-uid unit tests:
+        #   (a) the 0.44.47 layer — uid-2000-created /pi-agent links
+        #       are unfollowable by uid 1000 in the world-writable
+        #       sticky emptyDir (fs.protected_symlinks): every read
+        #       EACCESes whatever the target's group bits;
+        #   (b) the 0.44.49 layer — the 0750 target dir denied pi's
+        #       availability refresh its <config>.lock creation beside
+        #       the resolved config: every model "unavailable".
+        # This leg boots a REAL pi workspace and asserts the whole
+        # chain on the real kernel, as the real uids: the links are
+        # owned by the follower's own uid, the reads through them
+        # succeed, the /tmp-discipline target dir (2770+sticky+
+        # setgid) admits the lock creation, and the control RPC's
+        # model catalog is NON-EMPTY (the user-visible symptom the
+        # incident produced: "could not load models").
+        run: |
+          set -euo pipefail
+          # Precondition: the free-models catalog ConfigMap populated
+          # (the controller's refresher fetches models.dev at boot).
+          # The PHYSICS asserts below never depend on it; the catalog
+          # assert does — waiting here makes it deterministic instead
+          # of racing the refresher's first fetch.
+          if ! timeout 120 bash -c 'until kubectl -n "$NS" get configmap llmsafespaces-free-models -o jsonpath="{.data}" 2>/dev/null | grep -q .; do sleep 5; done'; then
+            echo "FAIL (precondition): the free-models ConfigMap never populated — the refresher's models.dev fetch failed (egress?)"
+            kubectl -n $NS logs deployment/llmsafespaces-controller --tail=30 || true
+            exit 1
+          fi
+
+          cat <<EOF | kubectl apply -f -
+          apiVersion: llmsafespaces.dev/v1
+          kind: Workspace
+          metadata:
+            name: posture-gate-pi-probe
+            namespace: $NS
+          spec:
+            owner:
+              userID: posture-gate-pi
+            runtime: base
+            harness: pi
+            storage:
+              size: 1Gi
+          EOF
+          # The pod must reach Running (the supervisor's boot link pass
+          # runs before any pi child spawns).
+          if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then
+            echo "FAIL: the pi workspace pod never reached Running"
+            kubectl -n $NS get workspace posture-gate-pi-probe -o yaml || true
+            kubectl -n $NS get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o wide || true
+            exit 1
+          fi
+          PI_POD=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o jsonpath='{.items[0].metadata.name}')
+          echo "pi probe pod: $PI_POD"
+          # Settle: the supervisor's boot + the first harness poll.
+          sleep 20
+
+          # (a) The links exist and are owned by the follower's uid
+          # (the supervisor's — the 0.44.47 layer's regression shape
+          # is a foreign owner here, and (b)'s read would EACCES).
+          LINK_OWNER=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/models.json | awk '{print $3}')
+          if [[ "$LINK_OWNER" != "sandbox" ]]; then
+            echo "FAIL: /pi-agent/models.json is owned by '$LINK_OWNER', not the workspace uid (sandbox) — the 0.44.47 incident's shape (fs.protected_symlinks makes a foreign-uid link unfollowable)"
+            kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true
+            exit 1
+          fi
+
+          # (b) The follower READS through the links — the exec runs
+          # AS the container's uid (the follower). The 0.44.47 layer
+          # failed exactly here with EACCES.
+          for CFG in models.json settings.json auth.json mcp.json; do
+            if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- head -c 1 "/pi-agent/$CFG" > /dev/null; then
+              echo "FAIL: the follower cannot read /pi-agent/$CFG through the link — the 0.44.47 incident's exact read"
+              kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true
+              exit 1
+            fi
+          done
+
+          # (c) The /tmp discipline: the target dir is group-writable
+          # + sticky + setgid, and the follower's availability
+          # machinery can CREATE beside the resolved configs (the
+          # 0.44.49 layer failed exactly here: the lock mkdir
+          # EACCESed and every model reported unavailable).
+          TARGET_MODE=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- stat -c %a /sandbox-runtime/agent-config/pi)
+          if [[ "$TARGET_MODE" != "3770" ]]; then
+            echo "FAIL: the target dir mode is $TARGET_MODE, expected 3770 (the /tmp discipline: group-write for pi's locks, sticky to keep the render targets un-swapable)"
+            exit 1
+          fi
+          if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- mkdir /sandbox-runtime/agent-config/pi/gate-probe.lock; then
+            echo "FAIL: the follower cannot create a lock beside the resolved config — the 0.44.49 incident's exact write"
+            exit 1
+          fi
+          kubectl -n "$NS" exec "$PI_POD" -c workspace -- rmdir /sandbox-runtime/agent-config/pi/gate-probe.lock
+
+          # (d) The catalog: the control RPC (an ephemeral --no-session
+          # pi child) answers success with a NON-EMPTY model list —
+          # the user-visible symptom's assert ("could not load
+          # models" / models: []). Non-empty requires the free-models
+          # ConfigMap precondition above (waited) + every physics
+          # layer this incident fixed.
+          GATE_PW=$(kubectl -n "$NS" get secret workspace-pw-posture-gate-pi-probe -o jsonpath='{.data.password}' | base64 -d)
+          RPC_OUT=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- curl -s -m 30 -u "opencode:$GATE_PW" -X POST http://localhost:4096/v1/pi/control/rpc -H "Content-Type: application/json" -d '{"type":"get_available_models"}')
+          echo "control RPC answer: $(echo "$RPC_OUT" | head -c 400)"
+          if ! echo "$RPC_OUT" | grep -q '"success":true'; then
+            echo "FAIL: the pi control RPC did not answer success — the bridge or control-session leg failed"
+            exit 1
+          fi
+          MODEL_COUNT=$(echo "$RPC_OUT" | grep -o '"id"' | wc -l)
+          if [[ "$MODEL_COUNT" -lt 1 ]]; then
+            echo "FAIL: get_available_models answered an EMPTY catalog — the 0.44.47/0.44.49 incident's exact user-visible symptom (no model dropdown)"
+            exit 1
+          fi
+          echo "OK: the pi harness consumes the platform-rendered config (links owned by the follower, reads and locks land, catalog carries $MODEL_COUNT model entries)"
 
       - name: Dump cluster state on failure
         if: failure()
