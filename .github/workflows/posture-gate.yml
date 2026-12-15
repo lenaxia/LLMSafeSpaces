@@ -519,18 +519,22 @@ jobs:
             kubectl -n "$NS" logs "$PI_POD" -c platform-init --tail=20 || true
           }
           # Posture precondition (the live runs' findings): the pi
-          # harness needs TWO levers the SHIPPED-default posture does
+          # harness needs THREE levers the SHIPPED-default posture does
           # not enable — (1) the AGENTD SIDECAR TOPOLOGY (supervise-pi
           # is a PID-1 supervisor; the controller refuses to build a
-          # pi pod without it), and (2) the INFERENCE RELAY (the
+          # pi pod without it), (2) the INFERENCE RELAY (the
           # controller's relay URL gates the free-models mount on
           # platform-init AND the pre-boot relay write; relay-less, no
-          # models.json is ever rendered and the catalog is empty).
-          # The install above pinned the shipped-default verdict — the
+          # models.json is ever rendered and the catalog is empty),
+          # and (3) the watch-namespaces scoping the chart's own §8.1
+          # render guard demands when the relay is enabled under
+          # rbac.scope=namespace (the production overlay's exact
+          # shape — talos-ops-prod sets the same triple). The install
+          # above pinned the shipped-default verdict — the
           # recorded finding stands: pi is not livable under the
           # shipped defaults — and this leg enables both explicitly
           # for its own probe, carrying every prior value forward.
-          helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --reuse-values --wait --timeout 5m
+          helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --set "controller.watchNamespaces={$NS}" --reuse-values --wait --timeout 5m
           kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s
           # Precondition: the free-models catalog ConfigMap populated
           # (the controller's refresher fetches models.dev at boot).

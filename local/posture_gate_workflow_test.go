@@ -686,7 +686,7 @@ var goldenInventories = map[string][]string{
 		`kubectl -n "$NS" logs "$PI_POD" -c agentd --tail=30 || true`,
 		`kubectl -n "$NS" logs "$PI_POD" -c platform-init --tail=20 || true`,
 		`}`,
-		`helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --reuse-values --wait --timeout 5m`,
+		`helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --set "controller.watchNamespaces={$NS}" --reuse-values --wait --timeout 5m`,
 		`kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s`,
 		`if ! timeout 120 bash -c 'until kubectl -n "$NS" get configmap llmsafespaces-free-models -o jsonpath="{.data}" 2>/dev/null | grep -q .; do sleep 5; done'; then`,
 		`echo "FAIL (precondition): the free-models ConfigMap never populated — the refresher's models.dev fetch failed (egress?)"`,
