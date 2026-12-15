@@ -550,6 +550,22 @@ jobs:
             storage:
               size: 1Gi
           EOF
+          # Seed the workspace's DB row (the repo's own e2e pattern,
+          # local/test.sh Test 6): a kubectl-created CR bypasses the
+          # api-first flow, and the pod's init-time secret fetch (the
+          # api's workspace lookup by the uuid id) 404s without the
+          # row — the fourth live run's finding. The user row rides
+          # along (the workspace row's foreign key).
+          PGPOD=$(kubectl -n $NS get pod -l app=postgres -o jsonpath='{.items[0].metadata.name}')
+          PG_PWD=$(kubectl -n $NS get secret llmsafespaces-credentials -o jsonpath='{.data.postgres-password}' | base64 -d)
+          kubectl -n $NS exec "$PGPOD" -- env PGPASSWORD="$PG_PWD" psql -U llmsafespaces -d llmsafespaces -v ON_ERROR_STOP=1 -c "
+          INSERT INTO users (id, username, email, password_hash, role)
+          VALUES ('posture-gate-pi', 'posture-gate-pi', 'posture-gate-pi@example.test', 'unused-by-api-key-auth', 'user')
+          ON CONFLICT (id) DO NOTHING;
+          INSERT INTO workspaces (id, name, user_id, namespace, runtime, storage_size)
+          VALUES ('7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f', 'posture-gate-pi-probe', 'posture-gate-pi', '$NS', 'base', '1Gi')
+          ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, user_id=EXCLUDED.user_id;
+          " > /dev/null
           # The pod must reach Running (the supervisor's boot link pass
           # runs before any pi child spawns).
           if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then
