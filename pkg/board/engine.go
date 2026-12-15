@@ -373,12 +373,21 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 			-- every mint clears wait_on/wait_reason — episode state).
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			wait_on=NULL, wait_reason=NULL
-		WHERE t.id=$1
+		WHERE t.id=$1 AND t.stage='backlog'
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
 		          t.lease_expires_at, t.attempts`,
 		t.ID, s.cfg.LeaseDuration.Seconds()).
 		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
+		if err == pgx.ErrNoRows {
+			// The claim-time stage re-check (the 2026-12-14 dispatch-race
+			// finding): a DONE/FAILED row never mints a worker. The
+			// under-lock re-check already refuses a moved row; the
+			// explicit stage predicate makes the mint true BY PREDICATE
+			// too — a miss here is a raced row, the server-arbitrated
+			// 409 the stage guards own.
+			return nil, &GuardError{Code: GuardStage, Detail: "the row moved at the mint (server-arbitrated) — the task keeps its state"}
+		}
 		return nil, err
 	}
 	c.LeaseExpiresAt = lease
@@ -625,12 +634,23 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 			-- typed wait clears with the mint too (migration 000060).
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 			wait_on=NULL, wait_reason=NULL
-		WHERE t.id=$1
+		WHERE t.id=$1 AND t.stage='backlog'
 		RETURNING t.id, t.short_id, t.project_id, t.epic_id, t.claim_token::text,
 		          (SELECT p.target_workspace_id::text FROM projects p WHERE p.id = t.project_id),
 		          t.lease_expires_at, t.attempts`,
 		taskID, s.cfg.LeaseDuration.Seconds()).
 		Scan(&c.TaskID, &c.ShortID, &c.ProjectID, &c.EpicID, &c.ClaimToken, &c.WorkspaceID, &lease, &attemptsDone); err != nil {
+		if err == pgx.ErrNoRows {
+			// The claim-time stage re-check (the 2026-12-14 dispatch-race
+			// finding): a DONE/FAILED row never mints a worker, however
+			// fresh the queue entry. The candidate SELECT's FOR UPDATE
+			// row lock already serializes this window (structurally the
+			// predicate cannot miss in one transaction); the explicit
+			// stage predicate makes the invariant true BY PREDICATE, and
+			// a miss is the escalation arm's own raced-away shape: quiet
+			// retry, never an error, never a mint on a terminal row.
+			return nil, "project_empty", projectID, nil
+		}
 		return nil, "", "", err
 	}
 	c.LeaseExpiresAt = lease

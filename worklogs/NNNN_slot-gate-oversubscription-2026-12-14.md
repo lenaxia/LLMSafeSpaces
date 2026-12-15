@@ -4,7 +4,7 @@
 **Task:** tsk-fragrant-textile-loses
 **Branch:** `fix/board-slot-gate-oversubscription` (from `origin/main`, rebased onto 78f9a8217)
 **Worktree:** `/workspace/wt-slot-gate`
-**Status:** Complete — full board unit + integration suites green on real PostgreSQL 16.4 (local, zonky portable binaries; the sandbox has no docker/PG service), born-red demonstrated for every pin family.
+**Status:** Complete — full board unit + integration suites green on real PostgreSQL 16.4 (local, zonky portable binaries; the sandbox has no docker/PG service), born-red demonstrated for every pin family. The core ruling + findings 1–2 shipped as PR #2339 (merged, release 0.44.47); the 2026-12-14 afternoon findings 3–5 (review-lane lease hold, terminal-mint predicates, phantom reap) ride the SAME branch as the follow-up commit/PR on the moved tip — see §8–§9.
 
 ---
 
@@ -71,8 +71,47 @@ Everything keys off ONE occupancy definition, stated once and consumed everywher
 - `cmd/workspace-agentd`: the 8 failures are the DOCUMENTED pre-existing pi-subprocess/env class — verified byte-identical on the unmodified tree (stash-verified; the sandbox's real `GH_TOKEN` leaks into the derived-env assertions; `TestSupervisePiSubprocess_*` timeout class) — the same classification three prior lanes recorded (see COORDINATE.md rows for #2324/#2327/#2328).
 - Note: the sandbox has no docker/PG service; a portable PostgreSQL 16.4 (zonky embedded binaries) was booted at `/tmp` to run the BoardSuite for real — first-class evidence, not skips.
 
-## §7 Not done / handed off
+## §8 The 2026-12-14 afternoon live findings (3–5) — this session's extension
+
+**(3) The review lane holds its lease (no timer terminal in review).** `board_wait` refuses from in_review ("enters a wait from in_progress only"), so NOTHING holds or renews the lease while a row sits in review awaiting its wrapup-reviewer — and the lease-wedge verdict terminalized tsk-sober-roast-tints: PR merged, reviewer-APPROVED, criterion met=true — failed purely on lease bookkeeping at 10:56:10Z, then auto-re-queued. Decomposition of the lane's actual lease feeders:
+- The wedge's victims scan keys `stage='in_progress'` — an in_review row was NEVER a ladder victim (already pinned by the ladder_v3 suite; re-verified).
+- The reviewer persona claim's spawn-stamp re-arms the lease on dispatch; the reviewer's own heartbeats renew it; the persona lapse pass converges a dead reviewer with #1813 accounting + the re-arm mint (which re-arms the lease again).
+- The one timer-feeder LEFT in the lane: the BOUNCE re-claim minted for a PROVABLY dead implementer — a fail verdict bouncing to a session the pod restart killed is a workerless claim nobody can serve; its lease lapses through the full ladder and the row wedge-terminalizes on the timer (the production shape).
+
+**Fix:** the bounce now consults the platform's own death evidence (`bounceImplementerGone`, stage.go): the session_index's durable death mark (#1882 — checked for BOTH identity forms: the raw harness id and the phrase; a death-marked phrase still resolves through `LookupSessionIDByPhrase`, so the raw id is checked directly) and #2124's `AssigneeDeathSource` record seam. A provably dead target falls back to the fresh-implementer spawn arm (`bounceTx` with "") — a BORN-ALIVE worker serves the re-claim. An UNREGISTERED ref (no row at all) is NOT dead (#1663: resolution never makes an id unaddressable; #1959 legacy retain semantics keep their pinned shape); a consult error degrades to not-dead. Result: a story that reached in_review with its deliverable merged has NO path to a timer terminal — it is unclaimed in_review until its reviewer claims it (lease held per above).
+
+**(4) A terminal row never mints a worker (dispatch raced settlement).** A fresh slot mint landed 2m36s AFTER the row settled done (11:39:11Z done, claim minted 11:41:47Z, session spawned, verified, closed with zero writes — benign but wasteful). Fix: EVERY claim-mint write now carries its legal source-stage predicate — `claimOnce`'s grant and `TaskStart`'s mint carry `stage='backlog'`, `bounceTx` carries `stage='in_review'` (and refuses paused), `exitPendingReclaim` carries `NOT IN ('done','failed')`, the persona re-arm and drift re-entry mints carry `stage='in_review'` — so a done/failed row is unmintable BY PREDICATE, however fresh the queue entry. The candidate SELECT's FOR UPDATE row lock remains the serialization; the predicates are the statement-level statement of the same invariant (documented in slots.go's terminal-mint ruling). A raced miss is quiet-deferred in the escalation arm (never an error, never a mint) and server-arbitrated 409 in the manual lever.
+
+**(5) Claim-ledger integrity: the phantom reap.** A working verify-and-close session held charter token 8af7… while the row's LIVE claim token read 25ec… (attempt 2, lease live) — and the live claim's owning session did not resolve in the session index. The fully-verified worker could not write its own in_review handoff (409 claim_token on worker AND manager routes), stalling a merged-PR close for a lease lifetime. The class: every existing lease arm (ladder, RC1, persona lapse) keys on LAPSE — a claim that is still live but whose owner is a GHOST (restart re-adoption, an unregistered spawn stamp) is invisible to all of them: it holds its slot, holds claim authority, and blocks the real worker until the lease wall-clocks out.
+
+**Fix (`pkg/board/phantom_reap.go`, NEW):** the reconciler's phantom-reap arm runs in the sweep's RC1 lease family (unlocked-scan + per-row guarded-write discipline): a LIVE claim (`lease_expires_at >= now()`, non-null assignee) whose owning session does not resolve in the session index — no live row for EITHER identity form — and no fresh presence row vouching it, is a PHANTOM and is reaped DEPOSE-OR-LAPSE with the honest resolution (no live owner ⇒ the lapse): claim cleared (token, lease, assignee, persona — the #1832 corpse-identity rule), #1813 accounting (failure_count+1, backoff — a reap/re-mint loop hits the attempts cap exactly like a dead-persona loop), the `reclaim` event with `ReclaimReasonPhantomOwner`, the lease-plane S4 event, and the `board_phantom_reaps_total` counter (the restart-pollution class is invisible unless the reap is counted). Jurisdiction: LIVE claims only — a lapsed phantom is RC1's ordinary reclaim (no second writer); pending_input rows are skipped (the park owns the episode; the resume re-claim mints fresh regardless and parks slot-free under the ruling); frozen workspaces are skipped (the suspension freeze owns the episode). The mint→spawn→stamp→register window is grace-protected (`PhantomReapGrace`, default 5m — the stamp's retry budget is ~700ms; the supervisor's registration rides the spawn's effects) and a fresh presence row vouches the owner alive. The row converges through the ordinary machinery: RC1 reclaims the tokenless row, the drive re-claims it THROUGH the slot gate — the production recovery's own shape, minus the wasted lease lifetime.
+
+### §8 Pins (born-red, stash-verified against the pre-fix tree)
+
+`pkg/board/slot_gate_review_pins_test.go` (NEW):
+- `TestSlotGate_PhantomClaimReapedAndRowReconverges` — finding 5's mint shape: live claim, ghost owner → reaped the sweep after the grace (#1813 counted, event landed), then RC1 reclaim → gate-passing re-claim with a fresh token (the blockage ends in sweeps, not lease lifetimes).
+- `TestSlotGate_PhantomReapControls` — the five never-reap legs: a resolving owner (the registry vouches), a fresh mint (the grace), a fresh presence row (the liveness vouch), a parked row (the park owns the episode, claim retained), an expired lease (RC1's jurisdiction — the arms do not overlap).
+- `TestSlotGate_ReviewBounceOnDeadImplementerSpawnsFreshWorker` — finding 3's wedge-feeder close: a fail verdict bouncing to a death-marked implementer spawns the fresh worker (born-alive identity stamps the mint, no corpse identity, no re-dispatch turn consumed).
+- `TestSlotGate_ReviewBounceOnUnregisteredImplementerRedispatches` — the control: no registry row at all ⇒ #1959 legacy re-dispatch semantics (unregistered ≠ dead).
+- `TestSlotGate_TerminalRowNeverMintsAWorker` — finding 4's contract at the public levers: a done row is invisible to the drive (no candidate, no spawn) and refuses task_start loud (GuardStage); the terminal stage and zero claim survive both attempts.
+
+`pkg/board/slot_gate_internal_pins_test.go` (NEW, in-package — bounceTx is unexported):
+- `TestSlotGate_BounceTxRefusesTerminalRowMint` — the primitive's own contract: a done row never takes the bounce re-claim (GuardStage; terminal stage and zero claim survive) — holds for every FUTURE caller, whatever the caller believed.
+- `TestSlotGate_BounceTxMintsFromInReview` — the control: the legal source stage mints exactly the #1959 shape (fresh token+lease, identity stamped IN the mint, attempts untouched).
+
+## §9 Gates re-run (final session, on the moved tip de1ad63be / 0.44.50)
+
+- The branch was rebased onto the moved origin/main tip (de1ad63be — the #2339 merge itself, the four release trains 0.44.47→0.44.50, the breaker delta, the model-PATCH lane, the gocyclo suppression, the lint/pin scopes; the findings-3–5 patch applied CLEANLY onto it — main's engine.go spawnAfter heal and stage.go nolint sit in different regions). PR #2339 had merged (squash bc6745f0d) WITHOUT the findings 3–5 — they were uncommitted working-tree state at merge time; this session re-based them and lands them as the follow-up commit on this branch, a NEW PR (the branch remote is force-updated from the stale pre-merge tip; the old commits are merged content, verified byte-identical: `git diff b01a44753 bc6745f0d -- pkg/board/` empty).
+- Fresh PostgreSQL 16.4 (zonky portable binaries surviving at /tmp/pginstall) booted at 127.0.0.1:5499, `llmsafespaces_test` created, all 67 migrations applied fresh (golang-migrate 4.19.1, library-built runner — no CLI binary in the sandbox).
+- `go build ./...`, `go vet ./pkg/board/`, `gofmt` clean; `make fmt-check` green.
+- `pkg/board` unit suite green (no-tag run); all 16 `TestSlotGate*` pins green by name (verbose list in the PR evidence).
+- **Full `pkg/board` integration suite green (143.4s, zero skips, zero fails)** — BoardSuite + every in-package integration pin family, including the three new slot-gate pin files and every pre-existing lease/ladder/stamp/drift/pause/bounce pin.
+- `pkg/...` and `api/...` unit suites green.
+
+## §10 Not done / handed off
 
 - The `hack/tmpmigrate_main.go` scratch migrator (build-tag `tmpmigrate`) stays OUT of the commit.
 - The churn that produced the production burst (re-arm wave + user-wait re-claim) is bounded HERE at the board layer; the pod memory-ceiling pressure is the #2265 M3 admission family's jurisdiction (unchanged).
 - Reviewer-spawn semantics DECIDED (fleet-not-slot) and pinned; if the owner re-rules slot membership for reviewers, slots.go is the ONE place the arithmetic changes.
+- The phantom-reap grace default (5m) is a code default like DeadClaimGrace; if production's spawn→register window proves longer, `PhantomReapGrace` is the single dial.
+- The dispatch-race and claim-token findings' chassis (the terminal-mint predicates, the phantom reap) are board-side closes; the supervisor's re-adopt-then-reassert behavior itself is the runtime lane's jurisdiction (unchanged here).

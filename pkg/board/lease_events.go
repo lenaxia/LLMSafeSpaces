@@ -85,6 +85,11 @@ const (
 	ReclaimReasonNoAssignee     = "lapse_no_assignee"      // no identity to observe or nudge: the wall-clock path
 	ReclaimReasonPersonaLapse   = "persona_lapse"          // stage-persona (in_review) lease lapse
 	ReclaimReasonPersonaCleared = "persona_config_cleared" // persona config removed mid-flight; claim converged away
+	// The claim-ledger integrity ruling (the 2026-12-14 finding): a live
+	// claim whose owning session does not resolve in the session index is
+	// a PHANTOM — reaped (lapsed) rather than left blocking the real
+	// worker for a lease lifetime (phantom_reap.go).
+	ReclaimReasonPhantomOwner = "phantom_owner_unresolved"
 	// S5: the DEPOSED directive's manager-accelerated reclaim (depose.go)
 	// — the salvage-handoff reclaim; the pointer rides the row, the
 	// event tells the lease plane WHICH claim went away and why.

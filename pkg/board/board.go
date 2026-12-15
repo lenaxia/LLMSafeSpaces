@@ -234,6 +234,18 @@ type EngineConfig struct {
 	// PressureSampleTTL bounds how long a pod's resource-pressure report
 	// stays authoritative without a refresh (#1747 round 3). Default 2m.
 	PressureSampleTTL time.Duration
+	// PhantomReapGrace bounds how long a live claim's owning session may
+	// stay unresolvable in the session index before the reconciler's
+	// phantom-reap arm reaps the claim (the claim-ledger integrity
+	// ruling, the 2026-12-14 finding: a claim whose owning session does
+	// not resolve is a phantom that must be reaped — depose-or-lapse —
+	// rather than blocking the real worker for a lease lifetime). The
+	// grace covers the mint→spawn→stamp→register window (the stamp's
+	// retry budget is ~700ms; the supervisor's registration rides the
+	// spawn's own effects), so a just-minted claim is never reaped for
+	// a registration race. <=0 clamps to the default at use (the
+	// DeadClaimGrace precedent). Default 5m.
+	PhantomReapGrace time.Duration
 }
 
 // DefaultEngineConfig returns the R6 code defaults (+ the #1747
@@ -259,6 +271,7 @@ func DefaultEngineConfig() EngineConfig {
 		PresenceTransportV2:     true,
 		DeadClaimGrace:          5 * time.Minute,
 		DueMarkObservationLag:   time.Second,
+		PhantomReapGrace:        5 * time.Minute,
 	}
 }
 
@@ -326,6 +339,17 @@ func (c EngineConfig) deadClaimGraceOrDefault() time.Duration {
 		return 5 * time.Minute
 	}
 	return c.DeadClaimGrace
+}
+
+// phantomReapGraceOrDefault renders the validated claim-ledger grace
+// (the phantom-reap arm's mint→spawn→stamp→register window; the same
+// hand-built-config posture as deadClaimGraceOrDefault — a zero must
+// not reap a just-minted claim on a registration race).
+func (c EngineConfig) phantomReapGraceOrDefault() time.Duration {
+	if c.PhantomReapGrace <= 0 {
+		return 5 * time.Minute
+	}
+	return c.PhantomReapGrace
 }
 
 // DefaultBoardWorkerCap is the workspace fleet cap's code default

@@ -24,6 +24,12 @@ const (
 	LadderNudgesMetricName = "board_ladder_nudges_total"
 	// LadderWedgesMetricName — ordinal wedge verdicts landed.
 	LadderWedgesMetricName = "board_ladder_wedges_total"
+	// PhantomReapsMetricName — phantom claims reaped by the claim-ledger
+	// integrity arm (phantom_reap.go): a live claim whose owning session
+	// does not resolve in the session index. Always-on: the restart-
+	// pollution class (the 2026-12-14 finding) is invisible unless the
+	// reap is counted.
+	PhantomReapsMetricName = "board_phantom_reaps_total"
 	// LadderHeartbeatLapseMetricName — renewal evidence suppressed by
 	// the heartbeat-lapse arm (#2043). Deliberately NOT a label on
 	// LeaseRenewalsMetricName: a lapse suppression is the OPPOSITE of a
@@ -103,6 +109,11 @@ var (
 	ladderWedges = promauto.NewCounter(prometheus.CounterOpts{
 		Name: LadderWedgesMetricName,
 		Help: "Board ladder ordinal wedge verdicts (sentinel positioned, worker-activity silence after it).",
+	})
+
+	phantomReaps = promauto.NewCounter(prometheus.CounterOpts{
+		Name: PhantomReapsMetricName,
+		Help: "Phantom claims reaped (a live claim whose owning session does not resolve in the session index — the claim-ledger integrity ruling).",
 	})
 
 	ladderHeartbeatLapse = promauto.NewCounter(prometheus.CounterOpts{

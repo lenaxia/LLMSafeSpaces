@@ -68,6 +68,7 @@ const (
 	fpPresenceDueMarkPre = "presence.due_mark.pre"
 	fpPersonaPre         = "persona.pre"
 	fpPersonaPost        = "persona.post"
+	fpPhantomPre         = "phantom.pre"
 	fpDispatchPre        = "dispatch.pre"
 	fpPendingPre         = "pending.pre"
 	fpRC2Pre             = "rc2.pre"
@@ -197,6 +198,22 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	for _, n := range personaOut.spawns {
 		n.fire(ctx, s)
 	}
+
+	// --- claim-ledger integrity: phantom reap (the 2026-12-14 finding) --
+	// A live claim whose owning session does not resolve in the session
+	// index is a PHANTOM — invisible to every lapse-keyed arm, holding
+	// its slot and blocking the real worker for a lease lifetime. Reaped
+	// here (depose-or-lapse; phantom_reap.go), the row converges through
+	// the ordinary machinery (RC1 reclaim → drive re-claim through the
+	// gate).
+	if err := s.failAt(ctx, fpPhantomPre); err != nil {
+		return res, err
+	}
+	reaped, err := s.rcPhantomReaps(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.PhantomReaps = reaped
 
 	// --- pending-input coupling (worker origin) ------------------------
 	if err := s.failAt(ctx, fpPendingPre); err != nil {

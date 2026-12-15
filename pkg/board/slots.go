@@ -70,6 +70,45 @@ import (
 //     AND its under-lock re-check, and the rc2 drift re-entry mint all
 //     carry the pause gate (a paused row converges when it resumes,
 //     never under the pause).
+//   - CLAIM-LEDGER INTEGRITY (the 2026-12-14 finding 5): a live claim
+//     whose owning session does not resolve in the session index is a
+//     PHANTOM — invisible to every lapse-keyed arm, holding its slot
+//     and blocking the real worker (its charter token 409s on every
+//     write) for a lease lifetime. The reconciler's phantom-reap arm
+//     (phantom_reap.go) reaps it — depose-or-lapse with the honest
+//     resolution (no live owner ⇒ the lapse): claim cleared, #1813
+//     accounting, the row converges through the ordinary machinery
+//     (RC1 reclaim → drive re-claim through the gate). The session
+//     index is the verdict surface (it is what wire identity resolution
+//     answers to); the mint→spawn→stamp→register window is grace-
+//     protected and a fresh presence row vouches the owner alive.
+//   - A TERMINAL ROW NEVER MINTS A WORKER (the 2026-12-14 dispatch-race
+//     finding 4): every claim-mint write carries its legal source-stage
+//     predicate — claimOnce's grant `stage='backlog'`, TaskStart's
+//     `stage='backlog'`, bounceTx's `stage='in_review'`, the pending
+//     resume re-claim's `NOT IN ('done','failed')`, the persona re-arm
+//     and drift re-entry mints' `stage='in_review'` — so a done/failed
+//     row is unmintable BY PREDICATE, however fresh the queue entry
+//     that drove the dispatch (the candidate SELECT's FOR UPDATE row
+//     lock remains the serialization; the predicates are the
+//     statement-level statement of the same invariant).
+//   - THE REVIEW LANE HOLDS ITS LEASE (the 2026-12-14 finding 3): an
+//     in_review row is NEVER a ladder victim (the wedge's victims scan
+//     keys `stage='in_progress'` — pinned by the ladder_v3 suite), the
+//     reviewer persona claim's spawn-stamp re-arms its lease, the
+//     reviewer's own heartbeats renew it, and the persona lapse pass
+//     converges a dead reviewer with #1813 accounting + the re-arm
+//     mint (which re-arms the lease again). The one timer-feeder left
+//     in the lane was the BOUNCE re-claim minted for a PROVABLY dead
+//     implementer (a fail verdict bouncing to a session the restart
+//     killed): a workerless claim nobody can serve, wedging on the
+//     timer. The bounce now consults the platform's death evidence
+//     (the session_index death mark, the #2124 record seam) and falls
+//     back to the fresh-implementer spawn — a born-alive worker serves
+//     the re-claim; the row never wedge-terminalizes on a timer. A
+//     story that reached in_review with its deliverable merged has no
+//     path to a timer terminal: it is unclaimed in_review (nothing to
+//     wedge) until its reviewer claims it (lease held per above).
 //
 // ENFORCEMENT — every story-claim mint site passes the gate before the
 // mint; a blocked mint is quiet-deferred (the #1747 quiet-gate class:
