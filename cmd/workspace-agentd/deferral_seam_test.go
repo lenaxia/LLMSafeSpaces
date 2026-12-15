@@ -222,3 +222,94 @@ func TestDeferSeam_ForceLegObservesStall(t *testing.T) {
 	}, 15*time.Second, 5*time.Millisecond,
 		"the force leg observes its stall duration — deferred-then-forced is the case the decision data exists for")
 }
+
+// racingIdleSource models the tracker's tick-loop TOCTOU observation
+// (the twin of the pre-decision listBusy race the seam already
+// documents): read #1 — anyBusyOrUnknown, secrets.go's tick loop — sees
+// the busy session; by read #2 — busyPartitions, taken after the
+// set(idle) landed in the race window (a loaded runner's scheduler gap
+// between the two adjacent reads widens it well past a tick) — the
+// busy set is EMPTY. The inconsistency is transient by construction:
+// the next poll sees the settled idle tracker. This is the exact
+// interleaved state the real sessionStatusTracker produces and the
+// only shape that can put (progressing, stalled) = (nil, nil) behind a
+// true anyBusyOrUnknown.
+type racingIdleSource struct {
+	mu       sync.Mutex
+	busyLeft int // remaining anyBusyOrUnknown() answers of "busy"
+}
+
+func (s *racingIdleSource) anyBusyOrUnknown() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.busyLeft > 0 {
+		s.busyLeft--
+		return true
+	}
+	return false
+}
+
+func (s *racingIdleSource) listBusy() []string {
+	// Read once, pre-decision, while the busy answer is still live —
+	// the seam's deferral log path (secrets.go:347).
+	return []string{"ses-raced"}
+}
+
+func (s *racingIdleSource) busyPartitions(time.Duration) (progressing, stalled []string) {
+	// read #2 always observes the SETTLED tracker: the busy session
+	// went idle between read #1 and read #2 — (nil, nil).
+	return nil, nil
+}
+
+// TestDeferSeam_IdleRaceNeverEntersGraceLimbo pins the tick-loop TOCTOU
+// fix: when anyBusyOrUnknown() answers busy but busyPartitions()
+// answers (nil, nil), the decision must NOT fall into the force path.
+// With an empty stalled set there is nothing to interrupt — the old
+// shape entered forceInterruptRestart with stalledSessions:[], parked
+// out the FULL grace window (defaultInterruptGrace = 5s) holding the
+// deferred-restart gauge, and only escaped through the shutdown-cancel
+// path ("force restart canceled by shutdown during grace window") —
+// the deferred restart's own condition (all sessions idle) was already
+// true, and every gauge-clear pin's budget expired first.
+//
+// Evidence: main run 49645494131 @ 7c07f13f6 (2026-12-15),
+// TestRelayRearm_NoStackBehindDeferredKill red at relay_rearm_test.go:309
+// ("gauge must clear when the deferred restart fires", 2.14s) on
+// byte-identical Go code to green run 49621248421 @ cc9403689 — the job
+// log shows secrets.go:432 "all busy sessions stalled" with
+// stalledSessions:[] and graceWindow:5, then secrets.go:449 "force
+// restart canceled by shutdown during grace window" exactly 2.001s
+// later, then the FAIL. The repro lever here is deterministic, not
+// wall-clock: the read#1-busy/read#2-idle inconsistency is scripted at
+// the seam, so the pre-fix shape (restart held hostage to the grace
+// window, gauge held with it) is RED on every run and the post-fix
+// shape (empty stalled set → the next tick observes idle and applies
+// within pollInterval) is GREEN on every run.
+func TestDeferSeam_IdleRaceNeverEntersGraceLimbo(t *testing.T) {
+	withTestLogger(t)
+	require.False(t, anyRestartDeferred(), "quiescent baseline")
+
+	proc := &seamProc{}
+	src := &racingIdleSource{busyLeft: 2} // pre-decision + tick #1 read #1
+	decided := makeSessionAwareRestartDecision(context.Background(), proc, src, restartDecisionConfig{
+		PollInterval: 5 * time.Millisecond,
+		StallBound:   time.Hour,
+		// GraceWindow deliberately UNSET: the pin must ride the
+		// production defaultInterruptGrace — the 5s limbo is exactly
+		// what reddens the pre-fix shape inside a 2s budget.
+	})
+	require.False(t, decided, "busy read #1 → deferred to the background goroutine")
+	require.True(t, anyRestartDeferred(), "the gauge is set synchronously before the goroutine spawns")
+
+	// THE PIN: the gauge clears and the restart fires WITHOUT riding
+	// the grace window. Pre-fix this was unreachable inside 2s: the
+	// (nil, nil) partition answer fell through to forceInterruptRestart,
+	// which parks 5s (defaultInterruptGrace) before proc.restart — the
+	// observation window closes first. Post-fix the empty stalled set
+	// continues the loop; the next tick (read #1 false) applies within
+	// two poll intervals.
+	require.Eventually(t, func() bool {
+		return proc.restarts.Load() == 1 && !anyRestartDeferred()
+	}, 2*time.Second, 5*time.Millisecond,
+		"the raced-idle deferral applies on the next tick — never a grace-window limbo holding the gauge")
+}
