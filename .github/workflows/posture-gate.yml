@@ -534,7 +534,11 @@ jobs:
           # recorded finding stands: pi is not livable under the
           # shipped defaults — and this leg enables both explicitly
           # for its own probe, carrying every prior value forward.
-          helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --set "controller.watchNamespaces={$NS}" --reuse-values --wait --timeout 5m
+          # NOTE: watchNamespaces is a STRING value (the production
+          # overlay's shape) — the brace form passes a list and the
+          # controller crash-loops on the misparsed flag (the seventh
+          # live run's finding: restarts=2 within minutes of the roll).
+          helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --set "controller.watchNamespaces=$NS" --reuse-values --wait --timeout 5m
           kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s
           # Precondition: the free-models catalog ConfigMap populated
           # (the controller's refresher fetches models.dev at boot).
@@ -585,10 +589,14 @@ jobs:
           " > /dev/null
           # The pod must reach Running (the supervisor's boot link pass
           # runs before any pi child spawns).
-          if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then
-            echo "FAIL: the pi workspace pod never reached Running"
+          pi_boot_diag() {
             kubectl -n $NS get workspace 7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o yaml || true
             kubectl -n $NS get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o wide || true
+            kubectl -n $NS logs deployment/llmsafespaces-controller --previous --tail=20 || true
+          }
+          if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then
+            echo "FAIL: the pi workspace pod never reached Running"
+            pi_boot_diag
             exit 1
           fi
           PI_POD=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath='{.items[0].metadata.name}')

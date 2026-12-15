@@ -61,3 +61,7 @@ The FAIL branch's evidence set became the `pi_diag` function (the sandbox-cfg li
 ## The gate's sixth live run → the §8.1 render guard (the third lever)
 
 The relay lever tripped the chart's own guard: `controller.inferenceRelay.enabled under rbac.scope=namespace requires controller.watchNamespaces` (design 0061 §8.1 residual — the fleet's cluster-wide Secret informer cannot LIST under the mandated posture). The production overlay sets the exact triple (sidecar + relay + watchNamespaces — talos-ops-prod's helm-release, the same guard's comment block); the leg's posture precondition now mirrors it verbatim.
+
+## The gate's seventh live run → the string-form finding
+
+The three-lever upgrade crash-looped the controller (restarts=2 within minutes of the roll; the pi pod never appeared). The cause: `--set controller.watchNamespaces={llmsafespaces}` passes a LIST where the chart value is a STRING (the production overlay's shape — `watchNamespaces: "llmsafespaces"`); the controller misparses the flag form and dies. The string spelling `--set "controller.watchNamespaces=$NS"` matches prod exactly. The pod-wait's FAIL branch gained `pi_boot_diag` (the workspace + pods + the controller's PREVIOUS container log — the crash evidence the seventh run lacked).
