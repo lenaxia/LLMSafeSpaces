@@ -618,3 +618,113 @@ func TestStore_FarmTargetDir_PiLockCreationAllowed_SwapDenied(t *testing.T) {
 	assert.Equal(t, `{"a":1}`, string(data),
 		"the side's rendered bytes are intact through the harness's lock machinery")
 }
+
+// TestFarmCooperationProtocol_SidecarRenderSupervisorLinkFollowerConsume
+// is the #2348 class pin: the FULL two-boot cooperation protocol as
+// one sequence — the uid-2000 sidecar's boot (render targets, defer
+// links, clean nothing), then the uid-1000 supervisor's boot (create
+// the links as the follower's own uid), then the FOLLOWER's
+// consumption (read through every link, create the availability lock
+// beside every target). The 0.44.47 incident was a break at ANY of
+// these seams (the sidecar owned the links → the follower's EACCES);
+// the .49 roll's finding was a break at the LAST seam (the lock
+// creation denied). This pin reddens on every one of those shapes:
+// flip any leg — the sidecar creating links, the supervisor not
+// creating them, the mode losing a bit, the read or the lock failing
+// — and the sequence stops matching the contract.
+func TestFarmCooperationProtocol_SidecarRenderSupervisorLinkFollowerConsume(t *testing.T) {
+	dir := t.TempDir()
+	harness := filepath.Join(dir, "pi-agent")
+	target := filepath.Join(dir, "targets")
+	// The emptyDir-default harness dir shape: world-writable + sticky —
+	// the fs.protected_symlinks trigger (MkdirAll rides the umask, so
+	// the mode is armed explicitly — the file's own line-90 lesson).
+	require.NoError(t, os.MkdirAll(harness, 0o755))
+	require.NoError(t, os.Chmod(harness, 0o1777))
+
+	// --- boot 1: the uid-2000 sidecar (deferred store). In-process,
+	// the same uid stands in for the side's; the SEAM the boot keys on
+	// is DeferLinkCreation — the sidecar's wiring arms it, the
+	// supervisor's never does.
+	sideStore := NewStore(harness, target, nil)
+	sideStore.Manage("models.json", "auth.json", "mcp.json", "settings.json", "APPEND_SYSTEM.md")
+	sideStore.DeferLinkCreation()
+	require.Empty(t, sideStore.Ensure(), "the sidecar's pass records nothing on a clean boot")
+	for _, n := range []string{"models.json", "auth.json", "mcp.json", "settings.json", "APPEND_SYSTEM.md"} {
+		_, err := os.Lstat(filepath.Join(harness, n))
+		require.True(t, os.IsNotExist(err), "boot 1 (sidecar): NO link exists for %s — the deferred contract", n)
+	}
+	// The sidecar's render: the targets land (the in-process stand-in
+	// for the side's WriteEntry — the writer's own tests pin that arm;
+	// here the artifacts the follower must consume).
+	rendered := map[string]string{
+		"models.json":      `{"providers":{"opencode-relay":{"baseUrl":"http://relay","api":"openai-completions","apiKey":"public","models":[{"id":"glm-5-free"}]}}}`,
+		"auth.json":        `{"opencode-free-tier":{"type":"api_key","key":"public"}}`,
+		"mcp.json":         `{}`,
+		"settings.json":    `{"defaultProvider":"opencode-relay","defaultModel":"glm-5-free"}`,
+		"APPEND_SYSTEM.md": "platform",
+	}
+	for n, body := range rendered {
+		require.NoError(t, os.WriteFile(filepath.Join(target, n), []byte(body), 0o640))
+	}
+
+	// --- boot 2: the uid-1000 supervisor (the link-owning pass).
+	supStore := NewStore(harness, target, nil)
+	supStore.Manage("models.json", "auth.json", "mcp.json", "settings.json", "APPEND_SYSTEM.md")
+	require.Empty(t, supStore.Ensure(), "the supervisor's pass records nothing on a clean boot")
+
+	// --- the follower's consumption (the pi children's shape).
+	st, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o770), st.Mode().Perm(), "the /tmp discipline's group-write")
+	require.NotZero(t, st.Mode()&os.ModeSticky, "the sticky bit — the render targets stay un-swapable")
+	require.NotZero(t, st.Mode()&os.ModeSetgid, "the setgid bit — every entry stays in the shared gid")
+	for n, body := range rendered {
+		link := filepath.Join(harness, n)
+		existing, err := os.Readlink(link)
+		require.NoError(t, err, "boot 2 (supervisor): the link for %s exists", n)
+		assert.Equal(t, filepath.Join(target, n), existing)
+		// The READ through the link (the follower's config load — the
+		// 0.44.47 incident's exact failing operation).
+		data, err := os.ReadFile(link)
+		require.NoError(t, err, "the follower reads %s through the link", n)
+		assert.Equal(t, body, string(data))
+		// The LOCK creation beside the resolved target (pi's
+		// availability refresh — the .49 roll's exact failing
+		// operation).
+		require.NoError(t, os.Mkdir(filepath.Join(target, n+".lock"), 0o770),
+			"the follower creates %s.lock beside the resolved config", n)
+	}
+
+	// --- the steady state: the sidecar's RE-check (a resync pass)
+	// records NOTHING — the supervisor's links are the expected state,
+	// not a conflict. The uid seam models the real split: the links on
+	// disk are owned by THIS process (the supervisor's stand-in), the
+	// deferred pass compares against a FOREIGN uid — exactly the real
+	// topology's relationship between the sidecar (2000) and the
+	// supervisor's (1000) links.
+	origUID := currentUID
+	currentUID = func() uint32 { return 4242 } // the sidecar's uid
+	t.Cleanup(func() { currentUID = origUID })
+	require.Empty(t, sideStore.Ensure(), "the deferred re-check over the supervisor's (foreign-uid) links stays silent")
+	for _, n := range []string{"models.json", "settings.json"} {
+		_, err := os.Lstat(filepath.Join(harness, n))
+		require.NoError(t, err, "the supervisor's link for %s survives the sidecar's re-check untouched", n)
+	}
+
+	// --- the residue regression arm: a stale SIDECAR-OWNED link (the
+	// pre-fix .47 shape — created by the side's own uid) is
+	// self-cleaned by the sidecar's pass and recreated by the
+	// supervisor's — the upgrade path.
+	require.NoError(t, os.Remove(filepath.Join(harness, "settings.json")))
+	require.NoError(t, os.Symlink(filepath.Join(target, "settings.json"), filepath.Join(harness, "settings.json")))
+	currentUID = origUID // the side's own uid again — the link is "mine"
+	require.Empty(t, sideStore.Ensure())
+	_, err = os.Lstat(filepath.Join(harness, "settings.json"))
+	require.True(t, os.IsNotExist(err), "the sidecar's self-clean removed its own stale link")
+	currentUID = func() uint32 { return 4242 }
+	require.Empty(t, supStore.Ensure())
+	data, err := os.ReadFile(filepath.Join(harness, "settings.json"))
+	require.NoError(t, err, "the supervisor recreated the link; the follower reads again")
+	assert.Equal(t, rendered["settings.json"], string(data))
+}

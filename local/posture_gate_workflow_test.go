@@ -233,8 +233,8 @@ func TestPostureGate_Triggers(t *testing.T) {
 		Paths []string `json:"paths"`
 	}
 	require.NoError(t, json.Unmarshal(onMap["pull_request"], &prPaths))
-	require.ElementsMatch(t, []string{"helm/**", "controller/**", "api/**"}, prPaths.Paths,
-		"pull_request paths must be exactly the ruling-3 breadth: helm/** + controller/** + api/**")
+	require.ElementsMatch(t, []string{"helm/**", "controller/**", "api/**", ".github/workflows/posture-gate.yml"}, prPaths.Paths,
+		"pull_request paths must be exactly the ruling-3 breadth + the gate's own self-test (a gate change must run the gate — the #2348 Assert 6 discipline)")
 }
 
 // assertionSpec is one of the four §5 assertions: the parsed-name
@@ -340,6 +340,45 @@ var assertionSpecs = []struct {
 		`if timeout 180 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-reconcile-probe -o name | grep -q pod/; do sleep 5; done'; then`,
 	}, 1,
 		"the reconcile path: a minimal Workspace naming the chart's own base RuntimeEnvironment must produce its pod OBJECT within 180s — pod creation is downstream of runtime resolution, so a pod existing proves the cached read is granted (the wedge signature is NO POD EVER; Pending/ImagePullBackOff are passes)"},
+	{"Assert 6", []string{
+		// #2348 (the 0.44.47/0.44.49 pi models incident): the follower
+		// consumability class — real-uid physics the same-uid unit
+		// pins cannot see. The four sub-assertions, one per incident
+		// layer + the user-visible symptom.
+		"harness: pi",
+		"name: 7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f",
+		// The free-models precondition (substring — the ConfigMap name
+		// rides longer kubectl lines): the catalog assert's determinism
+		// rests on it; a race with the refresher's first fetch would
+		// flake the incident-class assert.
+		"llmsafespaces-free-models",
+		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
+		"ls -l /pi-agent/models.json | awk '{print $3}'",
+		// ALL FIVE managed links are exercised (the r1 review's catch:
+		// APPEND_SYSTEM.md is as managed as the rest). The read is
+		// physics-matched: models.json must resolve (the load-bearing
+		// relay render); an EXISTING sibling must be readable (the
+		// EACCES class — test -r), a skipped optional render is not a
+		// defect (settings.json has no source on a providerless probe).
+		"for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do",
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e /pi-agent/models.json; then`,
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -r "/pi-agent/$CFG"; then`,
+		`if [[ "$LINK_OWNER" != "sandbox" ]]; then`,
+		"stat -c %a /sandbox-runtime/agent-config/pi",
+		`if [[ "$TARGET_MODE" != "3770" ]]; then`,
+		"mkdir /sandbox-runtime/agent-config/pi/gate-probe.lock",
+		"rmdir /sandbox-runtime/agent-config/pi/gate-probe.lock",
+		`-d '{"type":"get_available_models"}'`,
+		`if ! echo "$RPC_OUT" | grep -q '"success":true'; then`,
+	}, []string{
+		// The workspace spec's exact shape (the pi harness leg).
+		"kind: Workspace",
+		"userID: posture-gate-pi",
+		"runtime: base",
+		"storage:",
+		"size: 1Gi",
+	}, 7,
+		"the pi follower-consumability leg: link ownership (the 0.44.47 layer — fs.protected_symlinks), the reads through the links, the /tmp-discipline mode + lock creation (the 0.44.49 layer), and the non-empty catalog (the user-visible symptom) — one FAIL-branch verdict per layer"},
 }
 
 // Pin (b): the four §5 assertions plus the #1551 reconcile-path assertion are present, in order, each in its
@@ -518,7 +557,7 @@ func TestPostureGate_AssertionsInOrder(t *testing.T) {
 	require.Equal(t, 4, waits, "Assert 1 must carry exactly four kubectl wait lines (the 300s pair + the 60s settle-window re-assertion)")
 	for _, s := range steps {
 		if strings.HasPrefix(s.Name, "Assert ") {
-			require.Contains(t, []string{"Assert 1", "Assert 2", "Assert 3", "Assert 4", "Assert 5"},
+			require.Contains(t, []string{"Assert 1", "Assert 2", "Assert 3", "Assert 4", "Assert 5", "Assert 6"},
 				prefixWords(s.Name), "no extra Assert-named steps (found %q)", s.Name)
 		}
 	}
@@ -642,6 +681,102 @@ var goldenInventories = map[string][]string{
 		"kubectl -n $NS get pods -o wide || true",
 		"exit 1",
 		"fi",
+	},
+	"Assert 6": {
+		`set -euo pipefail`,
+		`pi_diag() {`,
+		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -la /sandbox-cfg/ || true`,
+		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -la /sandbox-runtime/agent-config/pi/ || true`,
+		`kubectl -n "$NS" logs "$PI_POD" -c agentd --tail=30 || true`,
+		`kubectl -n "$NS" logs "$PI_POD" -c platform-init --tail=20 || true`,
+		`}`,
+		`helm upgrade --install llmsafespaces helm -n $NS --set controller.agentdSidecar.enabled=true --set controller.inferenceRelay.enabled=true --set "controller.watchNamespaces=$NS" --reuse-values --wait --timeout 5m`,
+		`kubectl -n $NS rollout status deployment/llmsafespaces-controller --timeout=180s`,
+		`if ! timeout 120 bash -c 'until kubectl -n "$NS" get configmap llmsafespaces-free-models -o jsonpath="{.data}" 2>/dev/null | grep -q .; do sleep 5; done'; then`,
+		`echo "FAIL (precondition): the free-models ConfigMap never populated — the refresher's models.dev fetch failed (egress?)"`,
+		`kubectl -n $NS logs deployment/llmsafespaces-controller --tail=30 || true`,
+		`exit 1`,
+		`fi`,
+		`cat <<EOF | kubectl apply -f -`,
+		`apiVersion: llmsafespaces.dev/v1`,
+		`kind: Workspace`,
+		`metadata:`,
+		`name: 7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f`,
+		`namespace: $NS`,
+		`spec:`,
+		`owner:`,
+		`userID: posture-gate-pi`,
+		`runtime: base`,
+		`harness: pi`,
+		`storage:`,
+		`size: 1Gi`,
+		`EOF`,
+		`PGPOD=$(kubectl -n $NS get pod -l app=postgres -o jsonpath='{.items[0].metadata.name}')`,
+		`PG_PWD=$(kubectl -n $NS get secret llmsafespaces-credentials -o jsonpath='{.data.postgres-password}' | base64 -d)`,
+		`kubectl -n $NS exec "$PGPOD" -- env PGPASSWORD="$PG_PWD" psql -U llmsafespaces -d llmsafespaces -v ON_ERROR_STOP=1 -c "`,
+		`INSERT INTO users (id, username, email, password_hash, role)`,
+		`VALUES ('posture-gate-pi', 'posture-gate-pi', 'posture-gate-pi@example.test', 'unused-by-api-key-auth', 'user')`,
+		`ON CONFLICT (id) DO NOTHING;`,
+		`INSERT INTO workspaces (id, name, user_id, namespace, runtime, storage_size)`,
+		`VALUES ('7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f', 'posture-gate-pi-probe', 'posture-gate-pi', '$NS', 'base', '1Gi')`,
+		`ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, user_id=EXCLUDED.user_id;`,
+		`" > /dev/null`,
+		`pi_boot_diag() {`,
+		`kubectl -n $NS get workspace 7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o yaml || true`,
+		`kubectl -n $NS get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o wide || true`,
+		`kubectl -n $NS logs deployment/llmsafespaces-controller --previous --tail=20 || true`,
+		`}`,
+		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
+		`echo "FAIL: the pi workspace pod never reached Running"`,
+		`pi_boot_diag`,
+		`exit 1`,
+		`fi`,
+		`PI_POD=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath='{.items[0].metadata.name}')`,
+		`echo "pi probe pod: $PI_POD"`,
+		`sleep 20`,
+		`LINK_OWNER=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/models.json | awk '{print $3}')`,
+		`if [[ "$LINK_OWNER" != "sandbox" ]]; then`,
+		`echo "FAIL: /pi-agent/models.json is owned by '$LINK_OWNER', not the workspace uid (sandbox) — the 0.44.47 incident's shape (fs.protected_symlinks makes a foreign-uid link unfollowable)"`,
+		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true`,
+		`exit 1`,
+		`fi`,
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e /pi-agent/models.json; then`,
+		`echo "FAIL: /pi-agent/models.json does not resolve — the relay render never landed"`,
+		`pi_diag`,
+		`exit 1`,
+		`fi`,
+		`for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do`,
+		`if kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e "/pi-agent/$CFG"; then`,
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -r "/pi-agent/$CFG"; then`,
+		`echo "FAIL: /pi-agent/$CFG exists but the follower cannot read it — the 0.44.47 incident's exact read"`,
+		`pi_diag`,
+		`exit 1`,
+		`fi`,
+		`fi`,
+		`done`,
+		`TARGET_MODE=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- stat -c %a /sandbox-runtime/agent-config/pi)`,
+		`if [[ "$TARGET_MODE" != "3770" ]]; then`,
+		`echo "FAIL: the target dir mode is $TARGET_MODE, expected 3770 (the /tmp discipline: group-write for pi's locks, sticky to keep the render targets un-swapable)"`,
+		`exit 1`,
+		`fi`,
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- mkdir /sandbox-runtime/agent-config/pi/gate-probe.lock; then`,
+		`echo "FAIL: the follower cannot create a lock beside the resolved config — the 0.44.49 incident's exact write"`,
+		`exit 1`,
+		`fi`,
+		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- rmdir /sandbox-runtime/agent-config/pi/gate-probe.lock`,
+		`GATE_PW=$(kubectl -n "$NS" get secret workspace-pw-7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath='{.data.password}' | base64 -d)`,
+		`RPC_OUT=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- curl -s -m 30 -u "opencode:$GATE_PW" -X POST http://localhost:4096/v1/pi/control/rpc -H "Content-Type: application/json" -d '{"type":"get_available_models"}')`,
+		`echo "control RPC answer: $(echo "$RPC_OUT" | head -c 400)"`,
+		`if ! echo "$RPC_OUT" | grep -q '"success":true'; then`,
+		`echo "FAIL: the pi control RPC did not answer success — the bridge or control-session leg failed"`,
+		`exit 1`,
+		`fi`,
+		`MODEL_COUNT=$(echo "$RPC_OUT" | jq '.data.models | length')`,
+		`if [[ "$MODEL_COUNT" -lt 1 ]]; then`,
+		`echo "FAIL: get_available_models answered an EMPTY catalog — the 0.44.47/0.44.49 incident's exact user-visible symptom (no model dropdown)"`,
+		`exit 1`,
+		`fi`,
+		`echo "OK: the pi harness consumes the platform-rendered config (links owned by the follower, reads and locks land, catalog carries $MODEL_COUNT model entries)"`,
 	},
 }
 
