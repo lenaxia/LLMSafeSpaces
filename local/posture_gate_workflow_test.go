@@ -346,13 +346,13 @@ var assertionSpecs = []struct {
 		// pins cannot see. The four sub-assertions, one per incident
 		// layer + the user-visible symptom.
 		"harness: pi",
-		"name: posture-gate-pi-probe",
+		"name: 7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f",
 		// The free-models precondition (substring — the ConfigMap name
 		// rides longer kubectl lines): the catalog assert's determinism
 		// rests on it; a race with the refresher's first fetch would
 		// flake the incident-class assert.
 		"llmsafespaces-free-models",
-		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
+		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
 		"ls -l /pi-agent/models.json | awk '{print $3}'",
 		// ALL FIVE managed links are read (the r1 review's catch:
 		// APPEND_SYSTEM.md is as managed as the rest — a per-file
@@ -691,7 +691,7 @@ var goldenInventories = map[string][]string{
 		`apiVersion: llmsafespaces.dev/v1`,
 		`kind: Workspace`,
 		`metadata:`,
-		`name: posture-gate-pi-probe`,
+		`name: 7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f`,
 		`namespace: $NS`,
 		`spec:`,
 		`owner:`,
@@ -701,13 +701,13 @@ var goldenInventories = map[string][]string{
 		`storage:`,
 		`size: 1Gi`,
 		`EOF`,
-		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
+		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
 		`echo "FAIL: the pi workspace pod never reached Running"`,
-		`kubectl -n $NS get workspace posture-gate-pi-probe -o yaml || true`,
-		`kubectl -n $NS get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o wide || true`,
+		`kubectl -n $NS get workspace 7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o yaml || true`,
+		`kubectl -n $NS get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o wide || true`,
 		`exit 1`,
 		`fi`,
-		`PI_POD=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=posture-gate-pi-probe -o jsonpath='{.items[0].metadata.name}')`,
+		`PI_POD=$(kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath='{.items[0].metadata.name}')`,
 		`echo "pi probe pod: $PI_POD"`,
 		`sleep 20`,
 		`LINK_OWNER=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/models.json | awk '{print $3}')`,
@@ -733,7 +733,7 @@ var goldenInventories = map[string][]string{
 		`exit 1`,
 		`fi`,
 		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- rmdir /sandbox-runtime/agent-config/pi/gate-probe.lock`,
-		`GATE_PW=$(kubectl -n "$NS" get secret workspace-pw-posture-gate-pi-probe -o jsonpath='{.data.password}' | base64 -d)`,
+		`GATE_PW=$(kubectl -n "$NS" get secret workspace-pw-7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath='{.data.password}' | base64 -d)`,
 		`RPC_OUT=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- curl -s -m 30 -u "opencode:$GATE_PW" -X POST http://localhost:4096/v1/pi/control/rpc -H "Content-Type: application/json" -d '{"type":"get_available_models"}')`,
 		`echo "control RPC answer: $(echo "$RPC_OUT" | head -c 400)"`,
 		`if ! echo "$RPC_OUT" | grep -q '"success":true'; then`,
