@@ -65,3 +65,7 @@ The relay lever tripped the chart's own guard: `controller.inferenceRelay.enable
 ## The gate's seventh live run → the string-form finding
 
 The three-lever upgrade crash-looped the controller (restarts=2 within minutes of the roll; the pi pod never appeared). The cause: `--set controller.watchNamespaces={llmsafespaces}` passes a LIST where the chart value is a STRING (the production overlay's shape — `watchNamespaces: "llmsafespaces"`); the controller misparses the flag form and dies. The string spelling `--set "controller.watchNamespaces=$NS"` matches prod exactly. The pod-wait's FAIL branch gained `pi_boot_diag` (the workspace + pods + the controller's PREVIOUS container log — the crash evidence the seventh run lacked).
+
+## The gate's eighth live run → the render LANDED; the physics-matched read
+
+The string-form fix held (the controller healthy) and **the full render chain ran**: `pre-boot relay: wrote relay config, models:59, outcome=applied` — models.json reads through the link ✓. The FAIL moved to settings.json — an OPTIONAL render (no settings source exists on a providerless probe; the writer skips absent sources). The read assert is now physics-matched: models.json (the load-bearing relay render) must RESOLVE; an EXISTING sibling must be READABLE (`test -r` — the access(2) check, the EACCES class); a skipped optional render is not a defect.

@@ -616,12 +616,25 @@ jobs:
 
           # (b) The follower READS through the links — the exec runs
           # AS the container's uid (the follower). The 0.44.47 layer
-          # failed exactly here with EACCES.
+          # failed exactly here with EACCES. models.json is the
+          # load-bearing render (the relay block) and MUST resolve;
+          # the sibling configs are optional renders (the writer skips
+          # absent sources — settings.json has no source on a
+          # providerless probe) — an EXISTING one must be readable
+          # (test -r is the access(2) check: the EACCES class), a
+          # skipped one is not a defect.
+          if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e /pi-agent/models.json; then
+            echo "FAIL: /pi-agent/models.json does not resolve — the relay render never landed"
+            pi_diag
+            exit 1
+          fi
           for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do
-            if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- head -c 1 "/pi-agent/$CFG" > /dev/null; then
-              echo "FAIL: the follower cannot read /pi-agent/$CFG through the link — the 0.44.47 incident's exact read"
-              pi_diag
-              exit 1
+            if kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e "/pi-agent/$CFG"; then
+              if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -r "/pi-agent/$CFG"; then
+                echo "FAIL: /pi-agent/$CFG exists but the follower cannot read it — the 0.44.47 incident's exact read"
+                pi_diag
+                exit 1
+              fi
             fi
           done
 

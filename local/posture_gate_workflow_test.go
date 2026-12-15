@@ -354,12 +354,16 @@ var assertionSpecs = []struct {
 		"llmsafespaces-free-models",
 		`if ! timeout 300 bash -c 'until kubectl -n "$NS" get pods -l llmsafespaces.dev/workspace=7c3e8f2a-1b4d-45a6-9e2f-8a1b2c3d4e5f -o jsonpath="{.items[?(@.status.phase==\"Running\")].metadata.name}" | grep -q .; do sleep 5; done'; then`,
 		"ls -l /pi-agent/models.json | awk '{print $3}'",
-		// ALL FIVE managed links are read (the r1 review's catch:
-		// APPEND_SYSTEM.md is as managed as the rest — a per-file
-		// consumability break on it must not pass the net).
+		// ALL FIVE managed links are exercised (the r1 review's catch:
+		// APPEND_SYSTEM.md is as managed as the rest). The read is
+		// physics-matched: models.json must resolve (the load-bearing
+		// relay render); an EXISTING sibling must be readable (the
+		// EACCES class — test -r), a skipped optional render is not a
+		// defect (settings.json has no source on a providerless probe).
 		"for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do",
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e /pi-agent/models.json; then`,
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -r "/pi-agent/$CFG"; then`,
 		`if [[ "$LINK_OWNER" != "sandbox" ]]; then`,
-		`head -c 1 "/pi-agent/$CFG"`,
 		"stat -c %a /sandbox-runtime/agent-config/pi",
 		`if [[ "$TARGET_MODE" != "3770" ]]; then`,
 		"mkdir /sandbox-runtime/agent-config/pi/gate-probe.lock",
@@ -736,11 +740,18 @@ var goldenInventories = map[string][]string{
 		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true`,
 		`exit 1`,
 		`fi`,
-		`for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do`,
-		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- head -c 1 "/pi-agent/$CFG" > /dev/null; then`,
-		`echo "FAIL: the follower cannot read /pi-agent/$CFG through the link — the 0.44.47 incident's exact read"`,
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e /pi-agent/models.json; then`,
+		`echo "FAIL: /pi-agent/models.json does not resolve — the relay render never landed"`,
 		`pi_diag`,
 		`exit 1`,
+		`fi`,
+		`for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do`,
+		`if kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -e "/pi-agent/$CFG"; then`,
+		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- test -r "/pi-agent/$CFG"; then`,
+		`echo "FAIL: /pi-agent/$CFG exists but the follower cannot read it — the 0.44.47 incident's exact read"`,
+		`pi_diag`,
+		`exit 1`,
+		`fi`,
 		`fi`,
 		`done`,
 		`TARGET_MODE=$(kubectl -n "$NS" exec "$PI_POD" -c workspace -- stat -c %a /sandbox-runtime/agent-config/pi)`,
