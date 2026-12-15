@@ -5,7 +5,8 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.48] - 2026-12-15
+
 
 ### Added — #2307 acceptance closure: the PersonaConfig isolation guard, the end-to-end chain family, and the live project-model verification (tsk-feral-myriad-feels)
 
@@ -29,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The fix:** `Model *string` bound at the manager update-epic/update-task sites (the manager arm of the same binding the #2307 SURFACES lane landed on the owner surface — tri-state intact: nil = untouched, `""` = clear, a value = set), and `Service.UpdateEpic` made patch-safe (outcome keeps on the empty bind — absent/explicit-`""` never clear; tags keep on the NULL bind — absent never clears, `[]` still clears, a set replaces; the design 0070 replace-if-present contract now the pinned truth).
 - **The pins (born-red):** `TestBoardAutomation_ModelPatchBindsToEngine` (unit: the {model}-only manager PATCH hands the engine a non-nil model, verbatim — RED on main, the live drop shape) + `TestIntegrationBoardModelPatchDelegation` (LIVE-shaped: project-tier baseline renders `resolvedModel {source: project}`, then the epic/story {model}-only patches flip the resolved source to `epic`/`story` at the read edge) + `TestIntegrationBoardModelPatchAbsentFieldsSurvive` (the {model}-only patch leaves outcome AND tags byte-identical on echo and row — its own test so the model-persistence failure never masks it; RED on main with the outcome reset + tags wiped) + `TestModelPatchWire_CarriesModelVerbatim` (the delegated-wire pin: the agentd's forwarded REST body carries `model` verbatim when present, absent fields never ride as empties, and the `""` clear arm rides the wire as a present-empty — asserted against the constructed wire body, not the schema). CI: the secrets-integration manager-semantics lane runs the two LIVE-shaped pins against the migrated Postgres schema.
 - **The MCP tier delivers the epic `[]`-clears spelling it documents (review round 3 remediation):** the engine's patch-safe flip made absence the keep arm for epic tags, but `BoardEpicBody.Tags` was a plain `[]string` behind `stringSliceArg` — an explicit `tags: []` through `board_update_item` collapsed to a key-absent wire and the keep arm silently fired: through MCP, epic tags were silently unclearable while the shipped tool description and docs row promised `[]` clears (the exact silent-no-op class this issue fixes, one tier over). `BoardEpicBody.Tags` is presence-aware now (`*[]string` via `stringSlicePtrArg` at both board epic write sites, mirroring the story arm): nil omits the key (keep), a pointer to an empty slice is the explicit clear; projects keep the REPLACE-unconditional rule (send the full set to keep). Pins: `TestBoardTools_EpicTagsClearArm` (born-red — the presence-aware assertion is inexpressible against the plain-slice type, the compile red IS the type being the defect; mutation-verified runtime red: the decoder's empty-arm neutered, the pin fails on the nil-vs-present-empty diff) + `TestBoardTools_EpicTagsClearWire` (the marshal twin).
+
+## [Unreleased]
 
 ## [0.44.47] - 2026-12-14
 ### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
