@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15
 **Session:** tsk-punctual-frontier-ambles (project platform-defects-1213) — Phase-3 upstream filing for tsk-regal-rodeo-pricks (PR #2314, merged 91df76b34)
-**Status:** Complete — upstream filing live (issue + contract comment); PR open, never self-merge
+**Status:** Complete — upstream filing live (issue + contract comment); docs-only worklog rides PR #2359, never self-merge
 
 ---
 
@@ -50,6 +50,7 @@ pi already HAS an agent-level auto-retry — the incident's "no retry" is a clas
 - The filing states the full contract (the 7-point list above, byte-for-byte the bridge pins' semantics) and links the Phase-1 repro paths + the verbatim incident error. The worklog records the URL/reference (this file; the board row carries it too).
 - Upstream diagnosis claims each verified against the cloned main @ a89e471 (paths quoted in "The upstream diagnosis"), not inferred.
 - No code changes: this lane files and documents only; the pins/fixture/bridge files referenced are PR #2314's, already on main (91df76b34) — `pkg/agent/pi/fixture_test.go` + `pkg/agent/pi/provider429_pins_test.go` verified present in this worktree at origin/main's head.
+- Delivery: the worklog + COORDINATE row ride PR #2359 (branch `docs/pi-upstream-429-filing`, App-identity commits per Rule 0b). Session-2 wrap-up (2026-12-15 ~21:45Z): branch rebased onto origin/main @ 8b7e5bcf3 (two docs-only commits — the mustJSON worklog + the README front-door) and force-pushed with lease; filing artifacts re-verified live via API (issue #13219 body intact, contract comment 7747703611 intact, gate lifecycle unchanged); board row moved to in_review by session-1 @ 19:56Z with the PR as evidence.
 
 ## Next
 
