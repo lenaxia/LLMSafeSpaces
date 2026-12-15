@@ -406,3 +406,39 @@ with the full diff + this worklog was already on the branch. Continuation steps:
   apis); `gofmt -l` → 0 unformatted (fmt-check green). The injected CI govulncheck
   failure (GO-2026-7051/7052, x/net@v0.62.0 + go1.26.11 stdlib) is the recorded
   pre-existing main-tip condition — the diff touches no go.mod/go.sum.
+
+## Post-merge closure (2026-12-15, claim 75ce286e — the rebase-completion handoff executed)
+
+- **PR #2331 merged**: the AI reviewer APPROVED (2026-12-14T17:00:42Z, round 7 = the
+  round-6 response accepted); merged 2026-12-14T17:15:15Z by the orchestrator hand-off
+  flow → merge commit `ca9f00a463` onto `bf1dbe38e`. The task row was left `in_progress`
+  by the dying prior session; this record is the closure leg.
+- **Post-merge verification on current main HEAD (`de1ad63be`, 0.44.50 — my merge plus
+  the #2349/#2352 pi-incident fixes landed on top)**, detached checkout in this worktree:
+  - `go build` on every PR-touched package tree: OK.
+  - `go test ./pkg/agent/ ./pkg/agent/configdelivery/ ./controller/internal/workspace/`:
+    green (300s/73s suites) — the both-writer cross-uid pins (`TestStore_*` farm family,
+    `TestCrossUID_*`), the #2312 marker-contract pins, and the #2307 hierarchy pins all
+    green together on the merged state.
+  - `cmd/workspace-agentd` class pins in a clean (CI-like) environment:
+    `TestCrossUIDBatch_AppKeyStarvation`, `TestCrossUIDBatch_HealthzWarningLineAndField`,
+    `TestQuarantineForeignFile_*`, `TestCrossUIDBootMatrix_*`, the healthz family, and
+    `TestMaterializePi_*` / `TestPiRefreshEnv_*` — green.
+  - main HEAD CI: `Test (full suite, race detector): success`, `Test (-short, coverage):
+    success`, `Lint: success` (the only red is the unrelated npm-publish infra check).
+- **Environment artifact found and diagnosed (NOT a code defect — recorded for the next
+  worker running the suite on a live workspace host):** running `go test` from a shell
+  that inherits the live workspace env poisons two test families:
+  1. `LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR=/sandbox-runtime/agent-config/pi` leaks into
+     fixtures that don't override it → the farm target resolves to the LIVE uid-2000
+     sticky-bit dir → the uid-1000 test process gets the EPERM rename denial — the
+     incident class itself, reproduced as test contamination. Clean env → green.
+  2. The live `GH_TOKEN`/`LLMSAFESPACES_CALLER_SESSION`/`PI_*` values leak into
+     spawn-env assertions (`pi_spawn_env_2245_test.go`) → derived-rev and
+     contains/not-contains assertions see real values. Clean env → green.
+  3. `TestSupervisePiSubprocess_{GracefulShutdown,RepeatSignalExitsAtOnce}` bind the
+     fixed control port 4099, which the LIVE pid-1 `supervise-pi` of this workspace
+     holds (`bind: address already in use` is in the test log as the direct cause);
+     they are pre-existing, unrelated to this change, and green in CI.
+  Clean-env protocol: `env -i` with only HOME/PATH/GOROOT/GOPATH/GOCACHE/GOTMPDIR
+  (the CI container has none of the workspace env — hence the merged PR's green runs).
