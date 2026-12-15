@@ -5,6 +5,17 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.49] - 2026-12-15
+
+### Fixed — #2348 the 0.44.47 pi models incident: the config links owned by the uid-1000 supervisor (fs.protected_symlinks)
+
+- **The incident**: since v0.44.47, every pi-harness workspace has no model dropdown ("could not load models", `models: []` from the platform API, the session's default model unresolvable). The pi agent gets `EACCES` reading `/pi-agent/models.json` — the config itself is complete (both providers + credentials + the default).
+- **Root cause**: #2331's symlink delivery created the `/pi-agent` config links as the uid-2000 sidecar. `/pi-agent` is the emptyDir default — world-writable + sticky — and the kernel's `fs.protected_symlinks` hardening (default-on) denies every uid but the dir owner (root) or the **link's owner** from following a symlink there. The pi agent (uid 1000) could never read through them, whatever the target's group bits. Verified live: a fresh uid-1000 pi child prints the EACCES; a same-uid symlink reads fine; the direct target path reads fine.
+- **The fix**: the links are owned by the follower's own uid — the supervisor's boot runs a LINKS-ONLY store pass (before any pi child spawns) that creates them as uid 1000; the sidecar's store DEFERS link creation (renders targets, self-cleans its own stale links). The writer's read coordinate is the TARGET in farm mode (the empty-seed wipe class — a construction that cannot follow the links would seed empty sources and the boot stamp would wipe the live config). The target dir stays 0750 (ONE render uid — the credential-bearing targets are never uid-1000-writable; the tamper class the review round closed).
+- **The surfacing**: a foreign-owned link the harness cannot follow records a typed `foreign_link_unfollowable` conflict that reaches healthz + the Workspace CRD's `secretsDelivery.configConflicts` — the supervisor global → the control socket's `status` seam → the sidecar's mirror (the legacyScrub pattern) → `agentConfigConflictSnapshotFor`'s merge. The deferred pass (the per-batch-apply re-check's remaining leg) records the mid-life hijack shapes (a real entry at a link path, a link repointed elsewhere). The chmod is stat-first (a non-owner's chmod EPERMs on an already-correct dir — five false conflicts per pass otherwise).
+- **Pins**: the deferred pass creating no links (born-red on the 0.44.47 tree), the self-clean, the foreign-link conflict + its healthz surfacing, the in-kernel follower-side read-through-own-link property, the links-only supervisor boot (byte-identical targets), the stat-first chmod, the deferred hijack recording, the farm-mode seeding round-trip, and the controller's main-container env arming (pi positive + opencode negative).
+- Pods heal at recreation (the emptyDir is wiped); no migration needed.
+
 ## [0.44.48] - 2026-12-15
 
 
