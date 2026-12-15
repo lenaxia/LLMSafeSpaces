@@ -744,8 +744,11 @@ func (s *Service) spawnAfter(ctx context.Context, claim *Claim) {
 	// the row is loaded here: the row's salvage column IS the answer
 	// (a nil Task.Salvage on a salvage-less row is the same empty
 	// outcome the claimSalvage re-read would return — assigning it
-	// keeps claimSalvage the TRUE nil-Task fallback, the normal path
-	// one query shorter than main).
+	// keeps claimSalvage the TRUE nil-Task fallback; the salvage
+	// block's own read is replaced one-for-one by the heal's row
+	// load above, while the attach's resolution queries are newly
+	// live — the normal spawn costs the same or more queries than
+	// main, never fewer).
 	if claim.Salvage == nil {
 		if claim.Task != nil {
 			claim.Salvage = claim.Task.Salvage
