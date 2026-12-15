@@ -62,7 +62,17 @@ import (
 //     the spawner returned an identity) AND a mint older than
 //     PhantomReapGrace (the supervisor's session_index registration
 //     rides the spawn's effects; a just-minted claim is never reaped
-//     for a registration race).
+//     for a registration race). The mint age rides the CLAIM-MINT
+//     clock — last_progress_at, written by every mint site (the
+//     engine grant, the manual start, the bounce, the pending resume,
+//     the persona re-arm, the drift re-entry) and by nothing else —
+//     with stage_entered_at the pre-epoch fallback. It deliberately
+//     does NOT ride the stage-entry clock: the persona re-arm mints
+//     IN PLACE (the row is already in_review), so its stage_entered_at
+//     stays at the original stage entry — routinely far past the
+//     grace — and a stage-age proxy would reap a healthy re-armed
+//     claim inside its own stamp→register window (review r1,
+//     rearm-mint-stale-grace-proxy).
 //   - Evidence hierarchy: the registry verdict is the SESSION INDEX —
 //     no live row for either identity form (the raw harness id the
 //     spawn stamps, or the #1756 wire phrase). The registry is what
@@ -96,6 +106,16 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 	grace := s.cfg.phantomReapGraceOrDefault()
 	fresh := s.cfg.presenceFreshnessOrDefault().Seconds()
 	frozen := s.suspendSnapshot(ctx)
+	// The mint-age grace rides the CLAIM-MINT clock: last_progress_at is
+	// written by every mint site (the engine grant, the manual start, the
+	// bounce, the pending resume, the persona re-arm, the drift re-entry)
+	// and by nothing else, so COALESCE(last_progress_at, stage_entered_at)
+	// is the exact mint age. It deliberately does NOT ride stage_entered_at
+	// alone: the persona re-arm mints IN PLACE on a row already in_review
+	// (personaClaimSQL never touches stage_entered_at), so a stage-age
+	// proxy reads the ORIGINAL stage entry — routinely far past the grace —
+	// and would reap a healthy re-armed claim inside its own
+	// stamp→register window (review r1: rearm-mint-stale-grace-proxy).
 	rows, err := s.q().Query(ctx, `
 		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
 			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''), COALESCE(p.target_workspace_id::text,''), t.stage
@@ -106,7 +126,7 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		  AND COALESCE(t.assignee_session,'') <> ''
 		  AND NOT t.pending_input
 		  AND t.lease_expires_at >= now()
-		  AND t.stage_entered_at < now() - make_interval(secs=>$1::float8)
+		  AND COALESCE(t.last_progress_at, t.stage_entered_at) < now() - make_interval(secs=>$1::float8)
 		  AND p.target_workspace_id IS NOT NULL
 		  AND NOT EXISTS (
 			SELECT 1 FROM session_index si
@@ -151,10 +171,17 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		if err != nil {
 			return applied, err
 		}
-		// The guarded write re-checks EVERY predicate the scan saw (the
-		// stage guard is the phantom-event belt): a concurrent stage
-		// move, re-claim, or identity change between scan and write
-		// yields 0 rows — converged by them, no reap.
+		// The guarded write re-checks the CLAIM-IDENTITY subset of the
+		// scan's predicates — stage, pending_input, claim token,
+		// assignee, lease liveness (the stage guard is the
+		// phantom-event belt): a concurrent stage move, re-claim, or
+		// identity change between scan and write yields 0 rows —
+		// converged by them, no reap. The scan-only predicates (the
+		// mint-age grace, the session-index vouch, the presence vouch)
+		// are NOT re-checked in the write — the scan→write sub-window
+		// is the sweep's own milliseconds, and a vouch landing there is
+		// the same boundary race the grace already tolerates at its
+		// edge.
 		tag, err := tx.Exec(ctx, `
 			UPDATE tasks SET
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,

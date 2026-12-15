@@ -191,8 +191,14 @@ func (s *Service) writeAssigneeStamp(ctx context.Context, claim *Claim, sessionI
 			var lagSeconds float64
 			// stamp_lag is measured SERVER-side (now() - stage_entered_at,
 			// one clock domain): stage_entered_at is written by every
-			// claim-path mint (grant, manual start, re-arm, persona
-			// claim, bounce), so it is the claim-time anchor.
+			// STAGE-MOVING claim-path mint (grant, manual start, bounce,
+			// persona claim via the stage transition). The exception is
+			// the reconciler's persona re-arm — it mints IN PLACE on a
+			// row already in_review (personaClaimSQL), so stage_entered_at
+			// stays at the original stage entry and this lag spans the
+			// whole review episode for re-armed reviewer claims; the
+			// phantom reap's mint-age proxy keys on last_progress_at
+			// (the mint clock) for exactly that reason.
 			err = s.q().QueryRow(ctx, `
 				UPDATE tasks SET assignee_session=$2,
 					lease_expires_at=now()+make_interval(secs=>$5::float8)

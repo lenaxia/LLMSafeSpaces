@@ -243,8 +243,13 @@ type EngineConfig struct {
 	// grace covers the mint→spawn→stamp→register window (the stamp's
 	// retry budget is ~700ms; the supervisor's registration rides the
 	// spawn's own effects), so a just-minted claim is never reaped for
-	// a registration race. <=0 clamps to the default at use (the
-	// DeadClaimGrace precedent). Default 5m.
+	// a registration race. The mint age rides the claim-mint clock
+	// (last_progress_at — every mint site writes it), NOT the
+	// stage-entry clock: the persona re-arm mints in place (the row is
+	// already in_review), so stage_entered_at stays at the original
+	// stage entry and would read as an ancient mint (review r1:
+	// rearm-mint-stale-grace-proxy). <=0 clamps to the default at use
+	// (the DeadClaimGrace precedent). Default 5m.
 	PhantomReapGrace time.Duration
 }
 

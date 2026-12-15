@@ -44,6 +44,8 @@ package board_test
 
 import (
 	"context"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -75,9 +77,14 @@ func (s *BoardSuite) deathMarkSession(ws, sessionID string) {
 // mint is an hour old (past any grace), the lease deliberately LIVE
 // (the blockage shape — the phantom is invisible to every lapse-keyed
 // arm precisely because its lease has not lapsed yet).
+// ageMintAndRefreshLease ages the row's MINT past the test grace — BOTH
+// mint clocks (stage_entered_at AND last_progress_at, the claim-mint
+// clock the phantom reap's grace proxy rides) — and refreshes the lease
+// so the row stays the phantom arm's jurisdiction.
 func (s *BoardSuite) ageMintAndRefreshLease(taskID string) {
 	_, err := s.pool.Exec(context.Background(), `
 		UPDATE tasks SET stage_entered_at = now() - interval '1 hour',
+			last_progress_at = now() - interval '1 hour',
 			lease_expires_at = now() + interval '10 minutes'
 		WHERE id=$1`, taskID)
 	s.Require().NoError(err)
@@ -232,6 +239,114 @@ func (s *BoardSuite) TestSlotGate_PhantomReapControls() {
 	s.ageMintAndRefreshLease(idE)
 	s.expireLease(idE)
 	require.Equal(s.T(), 0, reaps(), "a lapsed lease is not the phantom arm's victim")
+}
+
+// stampingSpawner — every claim kind's spawn returns a UNIQUE stamped
+// identity (the reviewer's stamp must land AND be distinguishable from
+// the implementer's — the mirror of windowSpawner's window arm).
+type stampingSpawner struct {
+	mu     sync.Mutex
+	claims []*board.Claim
+	n      int
+}
+
+func (w *stampingSpawner) Spawn(_ context.Context, c *board.Claim) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cp := *c
+	w.claims = append(w.claims, &cp)
+	w.n++
+	return "sess-" + c.ShortID + "-" + strconv.Itoa(w.n), nil
+}
+
+// TestSlotGate_RearmMintNeverReapedStaleStageEntry — review round 1
+// (rearm-mint-stale-grace-proxy): the persona re-arm mints IN PLACE on
+// a row already in_review (personaClaimSQL), so its stage_entered_at
+// stays at the ORIGINAL stage entry — routinely far past the grace —
+// while the mint itself is seconds old. The grace proxy must ride the
+// claim-mint clock (last_progress_at): a re-armed reviewer claim inside
+// its own stamp→register window (assignee stamped, the session_index
+// row not yet landed) is HEALTHY and is never reaped. The control ages
+// the mint clock past the grace — the same shape is honestly reaped
+// (the proxy is live, never vacuously never-reaping). Born-red: the
+// stage-entry proxy reaped the healthy claim in the re-arm sweep.
+func (s *BoardSuite) TestSlotGate_RearmMintNeverReapedStaleStageEntry() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "rearm-stale-stage-entry", nil, false)
+
+	spawner := &stampingSpawner{}
+	s.svc = board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithRoleDirectory(personaRoleDirectory()),
+	)
+	s.setStagePersonas(s.svc, p, map[string]board.PersonaConfig{"in_review": {RoleID: "reviewer"}})
+	c := s.claimOrFail(ws)
+
+	// Forward exit → in_review: the reviewer persona claim mints and its
+	// spawn stamps a unique identity.
+	_, err := s.svc.MoveStage(ctx, s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "file:///ws/rearm-stale-stage-entry.txt", "")
+	s.Require().NoError(err)
+
+	// The production shape: the row has sat in review for an hour (the
+	// stage entry is ancient) when its reviewer claim lapses and the
+	// reconciler re-arms. The re-arm mints IN PLACE — stage_entered_at is
+	// untouched — so the stale stage entry is the point of the pin.
+	_, err = s.pool.Exec(ctx, `UPDATE tasks SET stage_entered_at = now() - interval '1 hour' WHERE id=$1`, task.ID)
+	s.Require().NoError(err)
+
+	// The full re-arm path on a spawner-attached reconciler: the lapse
+	// clears the expired reviewer claim (#1947), the re-arm mints a fresh
+	// persona claim (last_progress_at=now() — the mint clock;
+	// stage_entered_at stays stale), and the fresh reviewer's spawn
+	// stamps its identity — still unregistered: exactly the
+	// stamp→register window the grace exists to cover.
+	recon := func(grace time.Duration) *board.Reconciler {
+		cfg := s.cfg
+		cfg.PhantomReapGrace = grace
+		return board.NewReconciler(s.pool, cfg,
+			board.WithWorkerSpawner(spawner.Spawn),
+			board.WithWorkerAborter(s.aborter.Abort),
+			board.WithPRDriftSource(s.drift),
+			board.WithPendingInputSource(s.pending),
+			board.WithFailpoint(s.fps.fp),
+			board.WithRoleDirectory(personaRoleDirectory()),
+		)
+	}
+	s.expireLease(task.ID)
+	_, err = recon(2 * time.Minute).Sweep(ctx) // the lapse sweep
+	s.Require().NoError(err)
+	s.clearTaskBackoff(task.ID)
+	res, err := recon(2 * time.Minute).Sweep(ctx) // the re-arm sweep: in-place mint + spawn stamp
+	s.Require().NoError(err)
+	s.Require().Equal(0, res.PhantomReaps, "a just-re-armed reviewer claim is never a phantom (the mint clock is the grace proxy)")
+	row := s.rawTask(task.ID)
+	s.Require().NotNil(row.ClaimToken, "the re-arm minted a fresh reviewer claim")
+	s.Require().NotNil(row.Assignee, "the fresh reviewer's stamp landed (the window's start)")
+	s.Require().NotEqual(c.Assignee, *row.Assignee, "the fresh reviewer's OWN identity stamped")
+
+	// The sweep after the re-arm: the mint is seconds old (the mint
+	// clock) and the owner is still unregistered — INSIDE the grace, so
+	// the claim survives its own stamp→register window.
+	res, err = recon(2 * time.Minute).Sweep(ctx)
+	s.Require().NoError(err)
+	s.Require().Equal(0, res.PhantomReaps, "the re-armed claim survives its stamp→register window")
+	row = s.rawTask(task.ID)
+	s.Require().NotNil(row.ClaimToken, "the healthy re-armed claim was never reaped")
+	s.Require().NotNil(row.Assignee, "the stamp survived")
+
+	// The control: the SAME shape with the mint clock aged past the grace
+	// (lease still live, owner still unregistered) is reaped — an honest
+	// phantom with the #1813 accounting.
+	_, err = s.pool.Exec(ctx, `UPDATE tasks SET last_progress_at = now() - interval '3 minutes' WHERE id=$1`, task.ID)
+	s.Require().NoError(err)
+	res, err = recon(2 * time.Minute).Sweep(ctx)
+	s.Require().NoError(err)
+	s.Require().Equal(1, res.PhantomReaps, "past the grace with an unresolvable owner, the re-armed claim is an honest phantom")
+	row = s.rawTask(task.ID)
+	s.Require().Nil(row.ClaimToken, "the phantom claim cleared")
 }
 
 // TestSlotGate_ReviewBounceOnDeadImplementerSpawnsFreshWorker — finding
