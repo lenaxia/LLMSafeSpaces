@@ -83,17 +83,17 @@ func TestSpawnAfter_ModelHealLoadsTaskAndDegradesLoudly(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO projects (id, short_id, user_id, name, target_workspace_id, worker_slots, tags)
-		VALUES ($1::uuid, 'prj-spawn-heal', $2, 'spawn-heal-proj', $3::uuid, 2, '{}')`, projID, owner, wsID)
+		VALUES ($1::uuid, 'prj-spawn-heal-pin', $2, 'spawn-heal-proj', $3::uuid, 2, '{}')`, projID, owner, wsID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO epics (id, project_id, short_id, title, project_name, status)
-		VALUES ($1::uuid, $2::uuid, 'epc-spawn-heal', 'spawn heal epic', 'spawn-heal-proj', 'active')`, epicID, projID)
+		VALUES ($1::uuid, $2::uuid, 'epc-spawn-heal-pin', 'spawn heal epic', 'spawn-heal-proj', 'active')`, epicID, projID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO tasks (id, project_id, epic_id, short_id, title, description, stage, kind,
 		                   project_name, epic_name, tags, acceptance_criteria,
 		                   assignee_session, claim_token, lease_expires_at, stage_entered_at, model_ref)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, 'tsk-spawn-heal', 'the heal pin', 'the attach primitive',
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'tsk-spawn-heal-pin', 'the heal pin', 'the attach primitive',
 		        'backlog', 'story',
 		        'spawn-heal-proj', 'spawn heal epic', '{}',
 		        '[{"text":"the heal holds"}]'::jsonb,
