@@ -1,12 +1,56 @@
 # LLMSafeSpaces
 
-A Kubernetes-first platform for running AI agents in isolated, persistent workspaces.
+**Agents need a home, not a sandbox.** Ephemeral agent sandboxes — E2B, Daytona, the managed agent runtimes — hand an agent a disposable VM whose filesystem ends when the session does. LLMSafeSpaces is the opposite bet: a **self-hosted Kubernetes platform where every agent gets a persistent home** — a PVC-backed `/workspace` on your own cluster. Suspending a workspace deletes the pod and keeps the PVC; resuming brings the pod back with the session history intact. The agent's work survives, because the home survives.
 
-Each workspace runs [`opencode serve`](https://opencode.ai/docs/server/) — a headless HTTP server that drives an LLM agent — backed by a PVC-mounted filesystem at `/workspace`. The LLMSafeSpaces API service is a stateless reverse proxy in front of the workspace pods, with auth, ownership checks, encrypted secret management, and quality-of-life filtering.
+Licensed **AGPL-3.0-or-later** — free to run, study, modify, and self-host. The [License FAQ](#license-faq) answers the questions this always raises: internal use, modified copies, hosted offerings, commercial licensing.
 
-Repository: `github.com/lenaxia/llmsafespaces`
+![The LLMSafeSpaces demo: a chat exchange, the workspace suspended mid-turn, then resumed — with both turns of session history still on screen](docs/assets/demo.gif)
+
+*~21 s: prompt → the agent works → suspended mid-turn → resumed → it remembers. Captured from the real frontend with fixture API data ([how it was made, what's real](docs/assets/README.md)); the suspend → resume → history-survives behavior it depicts is what `local/test.sh` asserts against a real kind cluster.*
+
+## Try it — three commands
+
+Prerequisites: **Docker** and **kind** (`make demo` also drives kubectl, Helm, curl, and python3, and stops loudly if any is missing).
+
+```bash
+git clone https://github.com/lenaxia/LLMSafeSpaces && cd LLMSafeSpaces
+LLM_BASE_URL=https://your-llm-gateway/v1 LLM_API_KEY=sk-... LLM_MODEL=default make demo
+open http://localhost:3000
+```
+
+- `make demo` bootstraps a kind cluster, builds and loads the images, deploys the full stack (API, controller, web UI) with Helm, creates a demo workspace, drives one real chat exchange, then **suspends and resumes it** — the printed banner shows session history surviving the round trip. The browser URL (`http://localhost:3000` by default) is printed at the end, and the port-forwards stay up until you stop them (`make demo-teardown` removes the forwards and the cluster).
+- Without `LLM_*` variables the cluster still boots and the UI still opens; the chat and the persistence moment are skipped loudly — re-run with credentials set.
+- Full documentation: **[https://lenaxia.github.io/LLMSafeSpaces/](https://lenaxia.github.io/LLMSafeSpaces/)** — start with [Getting started](https://lenaxia.github.io/LLMSafeSpaces/getting-started/quickstart/), then [Installation](https://lenaxia.github.io/LLMSafeSpaces/operator/installation/) for a production Helm deploy.
 
 ---
+
+## Why a home, not a sandbox
+
+The ephemeral-sandbox pattern is built for **code execution**: run the AI-generated snippet, return the output, throw the VM away. It is the right tool for data analysis, codegen evals, and untrusted-script isolation — [below](#comparison-when-is-a-disposable-sandbox-the-right-answer) we say plainly when *their* model is the better fit.
+
+It is the wrong shape for an **agent that works**: an agent that edits files across days, accumulates project state, and needs its environment (and its memory — session history) to outlive any single session. LLMSafeSpaces gives every agent:
+
+- **A persistent workspace.** Each workspace is a Kubernetes `Workspace` CRD: a pod running [`opencode serve`](https://opencode.ai/docs/server/) (a headless HTTP agent server) with a PVC mounted at `/workspace`. Suspend deletes the pod and retains the PVC; resume re-creates the pod and reattaches it — session history (stored in `/workspace/.local/opencode`) survives. Resuming is a re-attach, not a rebuild: ~13–19 s measured on the kind e2e suite with cold overlay images, faster when the node has them cached.
+- **Your cluster, your data plane.** Deploys via Helm to any Kubernetes cluster (kind for a laptop, a managed cluster for a team). Nothing leaves your infrastructure.
+- **Multi-tenant isolation.** Hardened pod security contexts, optional gVisor kernel isolation, per-tenant resource quotas, default-deny NetworkPolicies.
+- **An encrypted secret store.** Per-user DEK (AES-256-GCM); the platform never stores plaintext credentials, and workspace credentials live only in Kubernetes Secrets.
+- **Bring your own model.** Bind any LLM provider credential to a workspace (a LiteLLM gateway, OpenAI, Anthropic, Bedrock — provider-agnostic); free-tier opencode Zen models also work out of the box, reached directly from the pod (see [Inference](#inference)).
+- **Programmatic surfaces.** REST + SSE API, client SDKs (Go, TypeScript, Python, Java, VS Code), and a built-in **MCP server** — any MCP-compatible client can drive workspaces.
+
+## Comparison: when is a disposable sandbox the right answer?
+
+Honest row-by-row, checked against each product's public documentation (November 2026; their claims in quotes are theirs):
+
+| | **LLMSafeSpaces** | **E2B** | **Daytona** | **Managed agent runtimes** (e.g. Codex cloud, Copilot coding agent) |
+|---|---|---|---|---|
+| What it is | Self-hosted platform giving each agent a persistent home on Kubernetes | Open-source (Apache-2.0) SDK/infra for running AI-generated code in isolated cloud sandboxes, sold as a managed cloud | Platform for AI code execution — "sandboxes ... spinning up in under 90 ms", stateful snapshots across sessions | Vendor-operated coding agents: the task runs in the vendor's cloud, results in the vendor's product |
+| Where it runs | Your Kubernetes cluster | Their cloud (SDK + API key) | Their platform (the open-source core repo is no longer maintained as of June 2026 — development moved to a private codebase) | Their cloud only — no self-hosting |
+| State model | PVC-backed `/workspace`; suspend deletes the pod, keeps the PVC; session history survives pod deletion | Sandboxes are timeout-bounded ("up to 24 hours (Pro) or 1 hour (Hobby)"); pause/resume snapshots preserve full state "until you kill it, or until a paused retention you set runs out" | Sandbox state plus snapshot-based persistence across sessions ("unlimited persistence" — their wording) | Task environments are ephemeral; history lives inside the vendor's product |
+| Who operates the infra | You (that is the point) | They do | They do | They do |
+| License / openness | AGPL-3.0-or-later — self-host forever, fork freely | SDK/infra repo Apache-2.0; the cloud is a paid service | Public repo archived ("as is and without support"); product is commercial | Proprietary |
+| **When to use theirs** | — | **You want zero-ops, API-first, ephemeral code execution** (data analysis, codegen evals, untrusted scripts) and genuinely don't want any infrastructure. If the sandbox *should* be disposable, theirs is the better fit. | **You want managed sandboxes with very fast cold starts and snapshot persistence without operating Kubernetes.** | **You just want the coding task done** and are fine with the vendor's runtime, data plane, and pricing. |
+
+What they do better, plainly: zero infrastructure, seconds-to-first-sandbox, polished SDK ergonomics, elastic scale on someone else's bill. If your workload is short-lived code execution and statelessness is fine, use them — no architecture needed. If the agent's environment must **persist**, on **your** infrastructure, under a license that can't be revoked — that is what this project is.
 
 ## Architecture
 
@@ -24,7 +68,6 @@ Repository: `github.com/lenaxia/llmsafespaces`
   │  │  - Provider credentials (admin + user, auto-apply rules)     │   │
   │  │  - Settings (admin instance + user preferences)              │   │
   │  │  - Session management, SSE events, terminal proxy            │   │
-  │  │  - Patch-part filtering (?verbose=true to keep)              │   │
 │  └─────────────────────┬────────────────────────────────────────┘   │
 │                        │ K8s API                                     │
 │                        ▼                                             │
@@ -61,7 +104,7 @@ Three CRDs in the `llmsafespaces.dev/v1` API group:
 |------|-------|-------|---------|
 | `Workspace` | Namespaced | `ws` | PVC-backed persistent environment + pod running `opencode serve` |
 | `RuntimeEnvironment` | Cluster | `rte` | Mapping from runtime name → container image |
-| `InferenceRelay` | Cluster | `irelay` | Managed fleet of relay VMs (AWS/OCI/GCP) that proxy free-tier inference — feature-gated, see [Inference Relay](#inference-relay) |
+| `InferenceRelay` | Cluster | `irelay` | Managed fleet of relay VMs (AWS/OCI/GCP) that proxy free-tier inference — **experimental, feature-gated, not for production**; see [Appendix A: Inference Relay (experimental)](#appendix-a-inference-relay-experimental) |
 
 ### Lifecycle
 
@@ -77,16 +120,14 @@ Nine phases: `Pending`, `Creating`, `Active`, `Suspending`, `Suspended`, `Resumi
 
 Suspending a workspace deletes the pod but retains the PVC. Activating a suspended workspace re-creates the pod, which reattaches to the existing PVC so opencode session history (stored in `/workspace/.local/opencode`) survives suspend/activate.
 
-### Inference Relay
+### Inference
 
-Free-tier LLM inference (opencode Zen models) is reached via one of two modes:
+Two ways to give an agent its model, both first-class:
 
-- **Direct-to-Zen (default).** Workspace pods call `https://opencode.ai/zen/v1` directly using opencode's built-in `public` anonymous key. No relay configuration required — this is what ships with the chart out of the box.
-- **Self-hosted multi-cloud fleet** (Epic 42, `InferenceRelay` CRD) — for operators who want IP rotation on free-tier access. The controller provisions and health-checks relay VMs across AWS (paid primary), OCI (free secondary), and optionally GCP. Workspace pods route through the in-cluster **relay-router** (`cmd/relay-router/`), which distributes traffic across healthy relay VMs over HTTP with per-VM token auth and falls back to direct upstream access when all VMs are down. Each VM runs **relay-proxy** (`cmd/relay-proxy/`), distributed to VMs via cloud-init with SHA-256 verification. Feature-gated behind `controller.inferenceRelay.enabled`. Under `rbac.scope=namespace` (the default) it additionally requires `controller.watchNamespaces` (install-time guard); `rbac.scope=cluster` grants the broader original set.
+- **Bind a provider credential.** Create an encrypted secret with your LLM API key (LiteLLM gateway, OpenAI, Anthropic, Bedrock — provider-agnostic) and bind it to the workspace; the platform injects it into the agent's config.
+- **Free-tier opencode Zen models, reached directly (default).** Workspace pods call `https://opencode.ai/zen/v1` directly using opencode's built-in `public` anonymous key — no configuration required; this is what ships with the chart out of the box.
 
-The Cloudflare Worker relay (Epic 26) was removed in Epic 60 (2026-07): Zen now blocks all Cloudflare Worker egress IPs, making the Worker unreachable. See `design/stories/epic-60-remove-cf-worker-relay/README.md`.
-
-See `design/stories/epic-42-multi-cloud-inference-relay/README.md` for the fleet design.
+The self-hosted multi-cloud relay fleet (`InferenceRelay` CRD, Epic 42) is an **experimental** alternative IP-rotation path — it is not the default and not for production. See [Appendix A: Inference Relay (experimental)](#appendix-a-inference-relay-experimental).
 
 ---
 
@@ -121,7 +162,7 @@ All endpoints are JSON. Authentication is via `Authorization: Bearer <jwt-or-api
 | `POST` | `/api/v1/workspaces/:id/restart` | Restart the workspace pod |
 | `GET` | `/api/v1/workspaces/:id/status` | Get phase + conditions + credential state + agent health |
 | `POST` | `/api/v1/workspaces/:id/agent/reload` | Hot-reload agent credentials without pod restart |
-| `POST` | `/api/v1/workspaces/:id/uploads` | Upload a file to the workspace PVC (`multipart/form-data`, field `file`; 25 MiB cap; returns `{path, name, size}` — see [File Attachments](#file-attachments-epic-68) in README-LLM) |
+| `POST` | `/api/v1/workspaces/:id/uploads` | Upload a file to the workspace PVC (`multipart/form-data`, field `file`; 25 MiB cap; returns `{path, name, size}` — see [File Attachments](README-LLM.md#file-attachments-epic-68) in README-LLM) |
 
 ### Session Management
 
@@ -241,37 +282,9 @@ These endpoints are reverse-proxied to the workspace pod's `opencode serve` inst
 | `POST` | `/api/v1/account/change-password` | Change password |
 | `POST` | `/api/v1/account/recover` | Recover account |
 
-### Relay Fleet (admin)
-
-Operator setup wizard + status dashboard for the self-hosted multi-cloud relay fleet (Epic 42 / 48). Only registered when the relay admin handler is wired.
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/v1/admin/relay/setup` | Prerequisite checklist (router deployed, CRD installed, provider creds present) |
-| `GET` | `/api/v1/admin/relay/status` | Fleet health + per-VM observed state |
-| `POST` | `/api/v1/admin/relay/aws-creds` | Store AWS provider credentials (Secret) |
-| `POST` | `/api/v1/admin/relay/oci-creds` | Store OCI provider credentials (Secret) |
-| `POST` | `/api/v1/admin/relay/gcp-creds` | Store GCP provider credentials (Secret) |
-| `POST` | `/api/v1/admin/relay/deploy` | Create/reconcile the `InferenceRelay` CR |
-| `POST` | `/api/v1/admin/relay/rotate/:id` | Destroy + reprovision a relay VM |
-| `POST` | `/api/v1/admin/relay/pause` | Pause fleet reconciliation |
-| `POST` | `/api/v1/admin/relay/resume` | Resume fleet reconciliation |
-
-#### `?verbose=true` flag
-
-By default, the proxy strips parts of `type=="patch"` from message and history responses. opencode emits a `patch` part for every assistant turn, listing every workspace file it touched (~2 KB per response of internal snapshot paths). For most clients this is noise.
-
-Pass `?verbose=true` on any message or history request to receive the unfiltered response:
-
-```
-POST /api/v1/workspaces/ws-1/sessions/ses_xyz/message?verbose=true
-```
-
-The `verbose` query parameter is consumed by the API proxy and is not forwarded to opencode.
-
 ---
 
-## Quickstart
+## REST API walkthrough
 
 ### 1. Authenticate
 
@@ -386,8 +399,8 @@ api/                     # Go API service (Gin) + MCP server
 
 cmd/
   workspace-agentd/      # Sidecar binary for workspace pods (health probes, session metadata, secret reload)
-  relay-router/          # In-cluster HTTP router distributing traffic across relay VMs (Epic 42)
-  relay-proxy/           # Reverse proxy binary run on each relay VM, token-gated (Epic 42)
+  relay-router/          # In-cluster HTTP router distributing traffic across relay VMs (Epic 42, experimental)
+  relay-proxy/           # Reverse proxy binary run on each relay VM, token-gated (Epic 42, experimental)
   mcp/                   # MCP server entrypoint (imports pkg/mcp)
   redact/                # Redact binary entrypoint (imports pkg/redact)
   repolint/              # Repository layout linter (imports pkg/repolint)
@@ -396,7 +409,7 @@ cmd/
 controller/              # Kubernetes operator (controller-runtime)
   internal/
     workspace/           # Workspace reconciler (pod lifecycle, PVC, credentials, health)
-    relay/               # InferenceRelay reconciler + AWS/OCI/GCP drivers, cloud-init, health, rotation (Epic 42)
+    relay/               # InferenceRelay reconciler + AWS/OCI/GCP drivers, cloud-init, health, rotation (Epic 42, experimental)
     webhooks/            # Validating webhooks (Workspace, RuntimeEnvironment, per-tenant quota)
     common/              # Leader election, metrics, utilities
 
@@ -421,7 +434,7 @@ pkg/                     # Shared Go packages
 
 helm/     # Helm chart (API, controller, frontend, CRDs, RBAC, webhooks)
 sdks/                    # Client SDKs (Go, TypeScript, Python, Java, VS Code extension)
-local/                   # bootstrap.sh, test.sh, teardown.sh for kind
+local/                   # bootstrap.sh, test.sh, teardown.sh, demo.sh for kind
 design/                  # Architecture and design docs (0021_evolution-v2.md is authoritative)
 ```
 
@@ -452,7 +465,7 @@ cd local
 ./bootstrap.sh
 
 # Run the e2e suite (9 tests). Set LLM_* env vars to enable the prompt
-# round-trip and patch-part stripping checks.
+# round-trip and session-history persistence checks.
 LLM_BASE_URL=https://your-llm/v1 \
 LLM_API_KEY=sk-... \
 LLM_MODEL=default \
@@ -504,23 +517,61 @@ See `design/0027_2026-05-24_security-policy-v21.md`, `design/stories/epic-50-mas
 
 ---
 
-## License
+## License FAQ
 
-LLMSafeSpaces is licensed under the **GNU Affero General Public License v3.0
-or later** (AGPL-3.0-or-later). See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+LLMSafeSpaces is licensed under the **GNU Affero General Public License v3.0 or later** (AGPL-3.0-or-later). See [LICENSE](LICENSE) and [NOTICE](NOTICE). The AGPL grants everyone the right to run, study, modify, and redistribute the software; its distinctive provision (§13, "Remote Network Interaction") closes the hosting loophole: **if you run a modified version as a network service, the users who interact with it remotely are entitled to the corresponding source.**
 
-The AGPL requires that anyone who runs a modified version of this software
-as a network service make the corresponding source code available to its
-users. If you self-host LLMSafeSpaces for your own internal use, this is
-unlikely to affect you.
+A summary of what that means in practice:
+
+**I just want to run this for my own team, on our own cluster. Is the AGPL a problem?**
+No. That is the intended use. The AGPL imposes no obligation on running the software unmodified for your own purposes — there is nothing to disclose, because nothing was modified.
+
+**I modified LLMSafeSpaces (extra runtime images, my own reconciler changes) and run the patched copy. Do I have to publish my changes?**
+If you only ever run it for yourself: no. The moment the modified version is offered over a network, AGPL §13 applies — the users who interact with it remotely must be offered the corresponding source of the running version (your modifications included) under AGPL-compatible terms. Contributing your changes upstream to this repository is welcome but is not required by the license.
+
+**What if I offer it to my users as a hosted service (SaaS-style)?**
+That is exactly the §13 case: your users are entitled to the corresponding source of the version you serve. You can comply by releasing it, or take the commercial license (below) if you cannot or prefer not to.
+
+**Does the AGPL claim anything over my workspaces' content — my code, prompts, agent outputs?**
+No. The license covers this repository's code. The files, session history, prompts, and generated artifacts in your workspaces are your data; nothing in the AGPL changes their ownership or licensing.
+
+**Can I build a proprietary product with it, and how do I get a commercial license?**
+Not without one: a product that incorporates LLMSafeSpaces code becomes an AGPL-covered work. Software that merely talks to the platform over the network (your app calling the REST/MCP API, an SDK client, an MCP client) is a separate program — that is how the shipped SDKs, the web UI, and MCP integrations relate to it. If you need a proprietary derivative, or want a hosted offering without §13 duties, a commercial license is available — contact **safespace@47north.lat** (also in [NOTICE](NOTICE)).
+
+*This FAQ is a summary, not legal advice — the license text in [LICENSE](LICENSE) governs.*
 
 ### Commercial license
 
-A commercial license is available for organizations that cannot or do not
-wish to comply with the AGPL — for example, those who wish to incorporate
-LLMSafeSpaces into a proprietary product, or offer it as a hosted service
-without releasing the corresponding source.
+A commercial license is available for organizations that cannot or do not wish to comply with the AGPL — for example, those who wish to incorporate LLMSafeSpaces into a proprietary product, or offer it as a hosted service without releasing the corresponding source.
 
 Commercial licensing inquiries: **safespace@47north.lat**
 
 Copyright (C) 2026 Michael Kao.
+
+---
+
+## Appendix A: Inference Relay (experimental)
+
+> **Status: experimental — not for production.** The relay fleet is a feature-gated opt-in (`controller.inferenceRelay.enabled`) exploring IP rotation on free-tier inference. The **default and supported path is direct**: workspace pods reach free-tier opencode Zen models directly at `https://opencode.ai/zen/v1` (opencode's built-in `public` anonymous key), or bind a provider credential of your own. Neither involves a relay. Do not deploy the fleet into a production cluster.
+
+Free-tier LLM inference (opencode Zen models) can also be routed through a **self-hosted multi-cloud fleet** (Epic 42, `InferenceRelay` CRD) for operators who want IP rotation on free-tier access. The controller provisions and health-checks relay VMs across AWS (paid primary), OCI (free secondary), and optionally GCP. Workspace pods route through the in-cluster **relay-router** (`cmd/relay-router/`), which distributes traffic across healthy relay VMs over HTTP with per-VM token auth and falls back to direct upstream access when all VMs are down. Each VM runs **relay-proxy** (`cmd/relay-proxy/`), distributed to VMs via cloud-init with SHA-256 verification. Feature-gated behind `controller.inferenceRelay.enabled`. Under `rbac.scope=namespace` (the default) it additionally requires `controller.watchNamespaces` (install-time guard); `rbac.scope=cluster` grants the broader original set.
+
+The Cloudflare Worker relay (Epic 26) was removed in Epic 60 (2026-07): Zen now blocks all Cloudflare Worker egress IPs, making the Worker unreachable. See `design/stories/epic-60-remove-cf-worker-relay/README.md`.
+
+See `design/stories/epic-42-multi-cloud-inference-relay/README.md` for the fleet design.
+
+### Relay Fleet (admin)
+
+Operator setup wizard + status dashboard for the self-hosted multi-cloud relay fleet (Epic 42 / 48). Only registered when the relay admin handler is wired.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/v1/admin/relay/setup` | Prerequisite checklist (router deployed, CRD installed, provider creds present) |
+| `GET` | `/api/v1/admin/relay/status` | Fleet health + per-VM observed state |
+| `POST` | `/api/v1/admin/relay/aws-creds` | Store AWS provider credentials (Secret) |
+| `POST` | `/api/v1/admin/relay/oci-creds` | Store OCI provider credentials (Secret) |
+| `POST` | `/api/v1/admin/relay/gcp-creds` | Store GCP provider credentials (Secret) |
+| `POST` | `/api/v1/admin/relay/deploy` | Create/reconcile the `InferenceRelay` CR |
+| `POST` | `/api/v1/admin/relay/rotate/:id` | Destroy + reprovision a relay VM |
+| `POST` | `/api/v1/admin/relay/pause` | Pause fleet reconciliation |
+| `POST` | `/api/v1/admin/relay/resume` | Resume fleet reconciliation |
