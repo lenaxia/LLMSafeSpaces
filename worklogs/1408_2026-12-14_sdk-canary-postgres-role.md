@@ -100,3 +100,56 @@ post-merge bot assigns the sequential number; COORDINATE.md row updated to match
 thrice-spelled anonymous job-shape struct in the pin helpers collapsed into one named
 `sdkCanaryJobShape` type. No shipped behavior changed; both pins re-verified green after the
 rewordings and the rename.
+
+---
+
+## Post-merge disposition (2026-12-15): the 20:50Z CHANGES_REQUESTED audit on the merged head — the rebase residue, and the Correction note's scope claim corrected
+
+The 2026-12-14 20:31:46Z merge of PR #2341 carried a head the final APPROVED round never saw. The
+approved head was `7a6cb86a2` (reviewed 17:37Z: "all three carried advisories verified fixed ... the
+`NNNN_` worklog sentinel with no stale `1408_` references"); a further rebase onto main@`ae2941d1e`
+(producing `ae6990ffd`) landed between that review and the merge, and its CHANGELOG/COORDINATE
+conflict resolution STACKED both sides instead of taking the reworded side:
+
+- **CHANGELOG.md**: the merged tree carried BOTH the pre-correction bullet (the false "FAILS the
+  container if the POSTGRES_* init env is ever lost" claim) AND its corrected twin — a
+  self-contradicting duplicate pair at :974/:976; plus ~9k stacked duplicate `## [` version headings
+  (12097 at the head — the re-add of the release-bot heading block the conflict carried on both
+  sides). The release bot's compounding edits then took main's CHANGELOG to ~96,769 headings before
+  the 22:48Z janitor commit (`45017cd48`, "collapse the stacked duplicate headers") restored
+  structure: main is now 194 headings / 0 duplicates.
+- **COORDINATE.md**: the merged tree kept the PRE-correction row (false fragment + the `1408_`
+  reference); the reworded row was dropped. (The `1408_` reference is valid TODAY — the post-merge
+  bot assigned exactly that number to this worklog — but the false fragment stood.)
+- **ci.yml + pin-file header**: the rewordings SURVIVED the rebase (the audit verified them sound),
+  as did the gate itself, both born-red pins, and the `sdkCanaryJobShape` rename.
+
+The audit's three findings, dispositioned on the post-merge-truth PR (branch
+`fix/sdk-canary-post-merge-truth` off main@`a5395f6a8`):
+
+1. `changelog-heading-explosion` — the dedupe already landed on main (`45017cd48`); the audit's
+   missing piece was the guard. Added `pkg/repolint.ChangelogDuplicateVersionHeadingsCheck` (wired
+   into `cmd/repolint` + the Lint job): any repeated `^## [` heading text in CHANGELOG.md (outside
+   fences) is a failure. BORN-RED on the genuine artifact: the corrupted merged head's CHANGELOG
+   yields **11,907 violations** (12097 headings − 190 distinct texts), report citing #2341; clean
+   main (194/0) and this PR's tree pass. Fixture-pinned and live-tree-pinned
+   (`TestRepolint_ChangelogNoDuplicatedVersionHeadings`) per the audit's fix cost.
+2. `ci-862-pg-health-cmd-lost-env-claim` — the stale false bullet DELETED from CHANGELOG.md (the
+   corrected bullet stands); the COORDINATE row's false fragment reworded to the libpq-accurate
+   rationale.
+3. `coordinate-stale-worklog-ref` — the `1408_` reference is correct post-numbering (see above);
+   the row's reword keeps it.
+
+**Correction-note scope claim corrected (this note's purpose):** the Correction section above says
+the claim "appeared in the §fix bullet above, the ci.yml service comment, the CHANGELOG bullet, the
+pin-file header comment, the COORDINATE.md row, and the PR body; all reworded in the follow-up
+commit." That was TRUE at the reviewed head `7a6cb86a2` and FALSE at the merged head `ae6990ffd`:
+the intervening rebase preserved only the ci.yml-comment and pin-file-header rewordings, stacking
+the stale CHANGELOG bullet and the stale row back alongside their corrected twins. The PR body's
+"the rewording landed in the ... CHANGELOG bullet, ... COORDINATE.md row" claim likewise held only
+at the reviewed head. The merge shipped the residue; this disposition removes it.
+
+Charter impact: none of the four acceptance criteria are touched — the lane root-cause, the
+health-gate + authenticated pre-flight, the two-green-run verification, and the born-red pins all
+landed and were verified on the merged head (the audit re-confirmed them sound). This leg is the
+docs-truth cleanup the audit requested.

@@ -155,6 +155,7 @@ func main() {
 	failures += runHarnessEnumDrift(root)
 	failures += runGinSetMode(root)
 	failures += runMergeConflictMarkers(root)
+	failures += runChangelogDuplicateVersionHeadings(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
 	failures += runAgentIDPrefix(root)
@@ -537,6 +538,28 @@ func runMergeConflictMarkers(root string) int {
 		return 1
 	}
 	fmt.Println("ok    no unresolved merge-conflict markers in the shared ledgers")
+	return 0
+}
+
+// runChangelogDuplicateVersionHeadings fails when CHANGELOG.md carries
+// the same `## [` version heading more than once. The failure mode is
+// proven: the rebase that produced PR #2341's merged head resolved the
+// CHANGELOG conflict by stacking BOTH sides — ~9k duplicate heading
+// lines merged to main on 2026-12-14, and the release bot's compounding
+// edits grew them to ~96k headings within hours. Docs-only corruption
+// every code test passed; see pkg/repolint/merge_conflict_markers.go
+// for the scope rationale.
+func runChangelogDuplicateVersionHeadings(root string) int {
+	rep, err := repolint.ChangelogDuplicateVersionHeadingsCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-version-heading check: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-version-heading check:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    CHANGELOG.md carries no duplicated version headings")
 	return 0
 }
 
