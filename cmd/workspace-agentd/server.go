@@ -40,6 +40,12 @@ type serverDeps struct {
 	resolvedAdminToken string
 	startedAt          time.Time
 	agentConfigWriter  agent.AgentConfigWriter
+	// supervisorLinkConflicts (#2348) mirrors the supervise-pi boot
+	// link pass's typed conflicts into healthz's configConflicts: the
+	// supervisor's OWN healthz reads the process global, the SIDECAR's
+	// healthz reads the control-socket status mirror — one field, both
+	// topologies, the same CRD surface.
+	supervisorLinkConflicts func() []agentd.AgentConfigConflict
 
 	// restarter, when non-nil, is the health-watchdog's restart path.
 	// Single-container mode leaves it nil (the loop falls back to
@@ -1033,30 +1039,39 @@ func healthzRoute(deps serverDeps) http.HandlerFunc {
 }
 
 // agentConfigConflictSnapshotFor derives healthz's agent-config
-// conflict snapshot from the runtime AgentConfigWriter: a type-assert
-// of agent.ConfigConflictReporter off the writer the process already
-// holds (the ConfigLandedReporter discipline — never a concrete
-// construction). A writer that implements no reporter (older arms,
-// test doubles) serves no slice: no evidence is not a conflict, and a
-// live conflict on a reporting writer is NEVER silence (the pin).
+// conflict snapshot from three sources, one field: the runtime
+// AgentConfigWriter's reporter (a type-assert — the
+// ConfigLandedReporter discipline, never a concrete construction; no
+// evidence is not a conflict, and a live conflict on a reporting
+// writer is NEVER silence), the SIDECAR topology's control-socket
+// status mirror (deps.supervisorLinkConflicts — wired by
+// applySidecarStatusMirrors, the legacyScrub pattern), and the
+// supervisor's own process global (#2348: the boot link pass's
+// foreign_link_unfollowable class — otherwise boot-log-only).
 func agentConfigConflictSnapshotFor(deps serverDeps) func() []agentd.AgentConfigConflict {
 	return func() []agentd.AgentConfigConflict {
+		var out []agentd.AgentConfigConflict
+		// #2348: the supervise-pi boot link pass's conflicts (the
+		// foreign_link_unfollowable class). The SUPERVISOR's own
+		// healthz reads the global (set at its boot); the SIDECAR's
+		// healthz carries the same set through the
+		// supervisorStatusStore mirror (the legacyScrub pattern,
+		// applySidecarStatusMirrors) — deps.supervisorStatus.
+		if linkConflicts := deps.supervisorLinkConflicts; linkConflicts != nil {
+			out = append(out, linkConflicts()...)
+		} else if cs := supervisorLinkConflicts.Load(); cs != nil {
+			out = append(out, *cs...)
+		}
 		reporter, ok := deps.agentConfigWriter.(agent.ConfigConflictReporter)
-		if !ok {
-			return nil
-		}
-		conflicts := reporter.ConfigApplyConflicts()
-		if len(conflicts) == 0 {
-			return nil
-		}
-		out := make([]agentd.AgentConfigConflict, 0, len(conflicts))
-		for _, c := range conflicts {
-			out = append(out, agentd.AgentConfigConflict{
-				File:          c.File,
-				Path:          c.Path,
-				Reason:        string(c.Reason),
-				QuarantinedTo: c.QuarantinedTo,
-			})
+		if ok {
+			for _, c := range reporter.ConfigApplyConflicts() {
+				out = append(out, agentd.AgentConfigConflict{
+					File:          c.File,
+					Path:          c.Path,
+					Reason:        string(c.Reason),
+					QuarantinedTo: c.QuarantinedTo,
+				})
+			}
 		}
 		return out
 	}

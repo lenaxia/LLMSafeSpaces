@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -47,6 +48,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 )
 
 // agentConfigTargetDirEnv is the store-arming knob: the sidecar-owned
@@ -191,4 +193,56 @@ func conflictSummary(conflicts []agent.ConfigFileConflict) string {
 		parts = append(parts, clause)
 	}
 	return strings.Join(parts, "; ")
+}
+
+// supervisorLinkConflicts holds the supervise-pi boot pass's config
+// link conflicts (the foreign_link_unfollowable class — a link at a
+// harness path the harness uid cannot follow; unresolvable in-process,
+// the sticky dir forbids the non-owner's unlink). The supervisor's own
+// healthz reads it via agentConfigConflictSnapshotFor; the SIDECAR
+// topology mirrors it over the control socket's status seam (the
+// legacyScrubSnapshot pattern — newPiControlSocketServer wires the
+// snapshot, supervisorStatusStore caches the poll, and
+// agentConfigConflictSnapshotFor merges BOTH sources so every
+// topology's healthz + the CRD mirror carry the set).
+var supervisorLinkConflicts atomic.Pointer[[]agentd.AgentConfigConflict]
+
+// ensurePiSupervisorConfigLinks is the supervise-pi boot step (the
+// 0.44.47 models incident's fix, #2348): the LINKS-ONLY, uid-1000
+// link-owning pass over the farm. The sidecar's deferred store never
+// created links (fs.protected_symlinks: a uid-2000 link in the
+// world-writable sticky agent dir is permanently unfollowable by the
+// uid-1000 harness); this pass creates them as the follower's own uid
+// — BEFORE any pi child spawns. LINKS ONLY: no writer construction, no
+// Apply, no target writes — the sidecar's startup-probe-gated render
+// owns the targets (0750: one writable uid).
+func ensurePiSupervisorConfigLinks() []agentd.AgentConfigConflict {
+	target := agentConfigTargetDirFromEnv()
+	if target == "" {
+		return nil // flat topology (legacy controller) — no farm, no links
+	}
+	conflicts := pi.EnsureSupervisorLinkFarm(configdelivery.NewStore(sidecarPiAgentDir(), target, agentConfigEscalator()))
+	if len(conflicts) == 0 {
+		return nil
+	}
+	out := make([]agentd.AgentConfigConflict, 0, len(conflicts))
+	for _, c := range conflicts {
+		if log != nil {
+			log.Warn("agent-config delivery: conflict (supervisor link pass)",
+				zap.String("file", c.File),
+				zap.String("path", c.Path),
+				zap.String("reason", string(c.Reason)),
+				zap.String("quarantinedTo", c.QuarantinedTo),
+				zap.String("detail", c.Detail),
+			)
+		}
+		out = append(out, agentd.AgentConfigConflict{
+			File:          c.File,
+			Path:          c.Path,
+			Reason:        string(c.Reason),
+			QuarantinedTo: c.QuarantinedTo,
+			Detail:        c.Detail,
+		})
+	}
+	return out
 }

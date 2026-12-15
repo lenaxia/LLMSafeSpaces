@@ -24,11 +24,11 @@ func newTestStore(t *testing.T) (*Store, string, string) {
 }
 
 // TestStore_EnsureFarm_CreatesLinksAndTargetDir: the boot pass builds
-// the shared-gid target dir (2770 + setgid — BOTH render sides write:
-// the uid-2000 sidecar at boot, the uid-1000 supervisor's runtime
-// re-renders; no world access) and one link per managed name; a
-// second pass is an idempotent no-op. The links are followable by
-// THIS process (the uid-1000 owner's own) even inside a
+// the sidecar-owned target dir (0750 — ONE render uid: the sidecar's;
+// the supervisor's boot pass is links-only, so the uid-1000 side can
+// never write the credential-bearing targets) and one link per
+// managed name; a second pass is an idempotent no-op. The links are
+// followable by THIS process (the uid-1000 owner's own) even inside a
 // world-writable STICKY harness dir — the fs.protected_symlinks
 // property the 0.44.47 incident broke.
 func TestStore_EnsureFarm_CreatesLinksAndTargetDir(t *testing.T) {
@@ -41,9 +41,8 @@ func TestStore_EnsureFarm_CreatesLinksAndTargetDir(t *testing.T) {
 
 	info, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o770), info.Mode().Perm(),
-		"the target dir is group-writable for the shared gid (both render sides), no world access")
-	assert.NotZero(t, info.Mode()&os.ModeSetgid, "the setgid bit keeps every created entry in the shared gid")
+	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm(),
+		"the target dir is sidecar-owned 0750 — group r-x for the shared gid, no world access, ONE render uid")
 	for _, n := range []string{"settings.json", "auth.json"} {
 		symlinkAt(t, filepath.Join(harness, n), target)
 	}
@@ -410,7 +409,7 @@ func TestStore_DeferredLinkCreation_NeverCreatesLinks(t *testing.T) {
 	// The target side is still fully maintained.
 	info, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o770), info.Mode().Perm())
+	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm())
 	// Idempotent: a second deferred pass records nothing.
 	require.Empty(t, s.Ensure())
 }
@@ -495,4 +494,81 @@ func TestStore_ReadPath_TargetsInFarmMode(t *testing.T) {
 	flat := NewStore(harness, "", nil)
 	flat.Manage("settings.json")
 	assert.Equal(t, filepath.Join(harness, "settings.json"), flat.ReadPath("settings.json"))
+}
+
+// TestStore_Ensure_ChmodSkippedWhenModeAlreadyCorrect pins the
+// stat-first discipline: a non-owner's chmod returns EPERM even when
+// the mode is already correct, so the ensure must NOT attempt (nor
+// record) a chmod on an already-matching dir — the sidecar owns the
+// target dir, and the supervisor's every pass would otherwise record
+// a false write_failed conflict (verified empirically: uid-1000
+// chmod on a correct uid-2000-owned dir → EPERM).
+func TestStore_Ensure_ChmodSkippedWhenModeAlreadyCorrect(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json")
+	// The sidecar's dir, already correct (0750, owned by THIS process —
+	// the in-process stand-in for the uid-2000 owner; the chmod skip
+	// keys on the MODE, the ownership dimension is the EPERM reality
+	// the skip exists for).
+	require.NoError(t, os.MkdirAll(target, 0o750))
+	before, err := os.Stat(target)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o750), before.Mode().Perm())
+
+	require.Empty(t, s.Ensure(), "an already-correct dir records nothing — no false conflict")
+	after, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode().Perm(), after.Mode().Perm())
+
+	// A REAL mismatch on our own dir is still fixed (the umask lesson).
+	require.NoError(t, os.Chmod(target, 0o700))
+	require.Empty(t, s.Ensure())
+	fixed, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o750), fixed.Mode().Perm(), "the umask-degraded mode is chmod'ed back")
+	_ = harness
+}
+
+// TestDeferredEnsure_RecordsMidlifeLinkHijack pins the deferred
+// pass's recording duty (#2348 r1): the per-batch-apply farm re-check
+// is the deferred pass's only remaining enforcement leg (the
+// supervisor's ensure is boot-only), so the mid-life hijack class —
+// a link REPLACED by a foreign real file, or a link repointed
+// elsewhere — must RECORD (without acting: the sticky dir forbids the
+// non-owner's unlink). Silence here would break the layer-1 contract
+// the 0.44.47 design promised ("re-checked per batch apply").
+func TestDeferredEnsure_RecordsMidlifeLinkHijack(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("settings.json", "models.json")
+	require.NoError(t, os.MkdirAll(target, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "settings.json"), []byte(`{}`), 0o640))
+	s.DeferLinkCreation()
+	require.Empty(t, s.Ensure(), "the clean deferred pass records nothing")
+
+	// The mid-life hijack: settings.json's link replaced by a hostile
+	// REAL file; models.json's link repointed elsewhere.
+	require.NoError(t, os.Symlink(filepath.Join(target, "settings.json"), filepath.Join(harness, "settings.json")))
+	require.NoError(t, os.Symlink(filepath.Join(target, "models.json"), filepath.Join(harness, "models.json")))
+	require.NoError(t, os.Remove(filepath.Join(harness, "settings.json")))
+	require.NoError(t, os.WriteFile(filepath.Join(harness, "settings.json"), []byte(`{"hijacked":true}`), 0o644))
+	require.NoError(t, os.Remove(filepath.Join(harness, "models.json")))
+	require.NoError(t, os.Symlink("/etc/hostname", filepath.Join(harness, "models.json")))
+
+	conflicts := s.Ensure()
+	require.Len(t, conflicts, 2, "both hijack shapes record loudly")
+	byFile := map[string]agent.ConfigFileConflict{}
+	for _, c := range conflicts {
+		byFile[c.File] = c
+	}
+	assert.Equal(t, agent.ConfigConflictCrossUID, byFile["settings.json"].Reason,
+		"a real entry at the link path records the residue class")
+	assert.Contains(t, byFile["settings.json"].Detail, "deferred pass")
+	assert.Equal(t, agent.ConfigConflictCrossUID, byFile["models.json"].Reason,
+		"a link pointing elsewhere records the hijack class")
+	// Nothing was acted on: the hostile file and the redirect stay.
+	_, err := os.Lstat(filepath.Join(harness, "settings.json"))
+	require.NoError(t, err, "the deferred pass never unlinks a foreign entry")
+	existing, err := os.Readlink(filepath.Join(harness, "models.json"))
+	require.NoError(t, err)
+	assert.Equal(t, "/etc/hostname", existing, "the deferred pass never replaces a foreign link")
 }

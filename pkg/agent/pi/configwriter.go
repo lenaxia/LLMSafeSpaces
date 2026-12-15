@@ -1655,3 +1655,21 @@ func sortProviders(entries []providerEntry) {
 func sortModels(models []providerSourceModel) {
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 }
+
+// EnsureSupervisorLinkFarm runs the LINKS-ONLY farm pass for a pi
+// agent dir (#2348, the 0.44.47 models incident's follow-through):
+// the supervisor (uid 1000 — the harness's own uid) owns the links in
+// the world-writable sticky agent dir, because fs.protected_symlinks
+// allows exactly the dir owner and the link's owner to follow a
+// symlink there — a uid-2000-created link is permanently unreadable
+// for the harness. The pass manages the writer's whole file surface
+// (the five pi-read files + the in-dir model-resolution marker, the
+// NewConfigWriter default) and creates/replaces the links as THIS
+// process's uid. It never writes targets (the sidecar's render is the
+// only writer — the 0750 target dir's integrity property) and never
+// applies config: the caller discards the writer.
+func EnsureSupervisorLinkFarm(store *configdelivery.Store) []agent.ConfigFileConflict {
+	store.Manage(piConfigFileNames[:]...)
+	store.Manage(modelResolutionWarningFile)
+	return store.Ensure()
+}

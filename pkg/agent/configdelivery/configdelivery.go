@@ -101,16 +101,17 @@ const QuarantineDirName = ".agentd-quarantine"
 // 0750 under the default umask 022.
 const quarantineDirPerm os.FileMode = 0o770
 
-// targetDirPerm is the target dir mode: owner rwx + GROUP rwx (the
-// pod's shared gid 1000 — BOTH render sides: the uid-2000 sidecar
-// renders at boot, the uid-1000 supervisor's runtime writer re-renders
-// on resync), nothing for other, plus setgid so every created entry
-// stays in the shared gid. Integrity is NOT the group bit here
-// (the farm's links carry it); it is cooperation: both uids write
-// targets, neither ever unlinks inside the harness dir. The 0.44.47
-// 0750 shape left the uid-1000 side write-locked out of its own
-// config surface's render coordinate.
-const targetDirPerm os.FileMode = 0o770 | os.ModeSetgid
+// targetDirPerm is the target dir mode: owner rwx (the uid-2000
+// sidecar — the ONLY render side; the supervisor's boot step is
+// LINKS-ONLY by design: its stamp would be a redundant duplicate of
+// the sidecar's startup-probe-gated boot stamp, and granting the
+// uid-1000 side write access would make the credential-bearing
+// rendered targets (models.json's provider keys, mcp.json's bridge
+// password) replaceable by any uid-1000 process — a tamper no ensure
+// pass inspects and the target-side seeding would then re-render as
+// the platform's own bytes. group r-x (the shared gid 1000 — the
+// supervisor's link-owning ensure and reads), nothing for other.
+const targetDirPerm os.FileMode = 0o750
 
 // targetFilePerm is the default rendered-file mode (group-read for
 // the shared gid; writers may pass their own — e.g. 0640/0660).
@@ -311,20 +312,26 @@ func (s *Store) Ensure() []agent.ConfigFileConflict {
 		}
 		return s.conflictsSnapshotLocked()
 	}
-	// The mkdir perm rides the process umask (022 degrades 2770 to
-	// 2750, silently dropping the group-write bit BOTH render sides
-	// rely on — the quarantine dir's own lesson): chmod explicitly.
-	if err := os.Chmod(s.targetDir, targetDirPerm); err != nil {
-		// A pre-existing dir we do not own: the uid split is wrong
-		// somewhere (the sidecar created 0750-era targets). Record it
-		// per-name — loud, retried, never a silent group-write loss.
-		for name := range s.managed {
-			s.recordLocked(agent.ConfigFileConflict{
-				File:   name,
-				Path:   s.HarnessPath(name),
-				Reason: agent.ConfigConflictWriteFailed,
-				Detail: fmt.Sprintf("target dir chmod: %v", err),
-			}, true)
+	// The mkdir perm rides the process umask (the quarantine dir's
+	// own lesson): chmod explicitly — but STAT-FIRST and only on a
+	// real mode mismatch. A non-owner's chmod returns EPERM even when
+	// the mode is already correct, and the sidecar OWNS the dir (it
+	// creates it at boot, gated before the main container starts), so
+	// an unconditional chmod would record false write_failed conflicts
+	// on every supervisor-side ensure pass (verified empirically:
+	// uid-1000 chmod on a correct uid-2000-owned dir → EPERM).
+	if st, err := os.Stat(s.targetDir); err != nil || st.Mode().Perm() != targetDirPerm.Perm() {
+		if err := os.Chmod(s.targetDir, targetDirPerm); err != nil {
+			// A real mismatch we cannot fix (a foreign-owned dir with
+			// the wrong mode). Record it per-name — loud, retried.
+			for name := range s.managed {
+				s.recordLocked(agent.ConfigFileConflict{
+					File:   name,
+					Path:   s.HarnessPath(name),
+					Reason: agent.ConfigConflictWriteFailed,
+					Detail: fmt.Sprintf("target dir chmod: %v", err),
+				}, true)
+			}
 		}
 	}
 	for name := range s.managed {
@@ -341,19 +348,51 @@ func (s *Store) Ensure() []agent.ConfigFileConflict {
 // name: never create, never replace — only remove OUR OWN stale link
 // (pre-fix residue pointing at our target: the follower side cannot
 // follow it, and the owning supervisor must be able to recreate it).
-// Foreign links and real files are the supervisor's ensure's business
-// (or the residue quarantine's). Caller holds mu.
+// Every OTHER shape at the harness path (a foreign-owned link, a link
+// pointing elsewhere, a real entry) is RECORDED without being acted
+// on: the deferred pass is the per-batch-apply farm re-check's only
+// remaining leg (the supervisor's own ensure is boot-only), so the
+// mid-life hijack class must still surface — the record rides the
+// writer's conflict surface to healthz + the CRD, and healing is the
+// supervisor's next boot or the owning-side escalation. Silence here
+// would break the layer-1 contract ("re-checked per batch apply")
+// the 0.44.47 design promised. Caller holds mu.
 func (s *Store) cleanDeferredLinkLocked(name string) {
 	link := s.HarnessPath(name)
 	info, err := os.Lstat(link)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return // absent or a real entry — not ours to touch here
+	if err != nil {
+		return // absent — correctly deferred, nothing to record
 	}
-	if existing, rErr := os.Readlink(link); rErr != nil || existing != s.Target(name) {
-		return // not pointing at our target — the owning side's hijack pass
+	if info.Mode()&os.ModeSymlink == 0 {
+		// A real entry where a link must be: the flat-layout residue /
+		// hostile-file class — the deferred side records it (the
+		// supervisor's boot pass quarantines it; the batch apply's
+		// ensure-before-Apply retries the escalation).
+		s.recordLocked(agent.ConfigFileConflict{
+			File: name, Path: link, Reason: agent.ConfigConflictCrossUID,
+			Detail: "deferred pass: a real entry sits at the link path — recorded for the owning side's quarantine pass",
+		}, true)
+		return
+	}
+	existing, rErr := os.Readlink(link)
+	if rErr != nil || existing != s.Target(name) {
+		// A link pointing elsewhere: the hijack class — recorded, not
+		// replaced (the sticky dir forbids the non-owner's unlink; the
+		// supervisor's next boot handles its own).
+		s.recordLocked(agent.ConfigFileConflict{
+			File: name, Path: link, Reason: agent.ConfigConflictCrossUID,
+			Detail: "deferred pass: a link pointing elsewhere (hijack or stale) — recorded for the owning side's replacement pass",
+		}, true)
+		return
 	}
 	if owner, ok := entryOwner(link); ok && owner != currentUID() {
-		return // not ours — leave it (the supervisor records or replaces it)
+		// Our target, foreign owner — the supervisor's steady state
+		// (its uid owns the links; ours never must). NOT a conflict:
+		// recording here would noise every healthy resync — the
+		// foreign-link class is the SUPERVISOR's to report (its own
+		// pass fires the record exactly when IT cannot follow the
+		// link), and it surfaces over the supervisor status seam.
+		return
 	}
 	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
 		s.recordLocked(agent.ConfigFileConflict{
