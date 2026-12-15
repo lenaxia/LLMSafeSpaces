@@ -182,7 +182,9 @@ func TestChangelogDuplicateVersionHeadingsCheck_MissingChangelogIsNotAnError(t *
 // heading. Green on the post-janitor main (194 headings, 0 duplicated);
 // red the moment a rebase stacks a heading block again. Born-red
 // verified against the corrupted merged head ae6990ffd's actual
-// CHANGELOG (189 duplicated heading texts → 189 violations).
+// CHANGELOG (189 duplicated heading texts → 11907 violations — the
+// per-line check counts every re-add beyond the first occurrence:
+// 12097 headings − 190 distinct texts).
 func TestRepolint_ChangelogNoDuplicatedVersionHeadings(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	require.NoError(t, err)

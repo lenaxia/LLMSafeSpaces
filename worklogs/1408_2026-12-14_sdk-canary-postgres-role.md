@@ -153,3 +153,33 @@ Charter impact: none of the four acceptance criteria are touched — the lane ro
 health-gate + authenticated pre-flight, the two-green-run verification, and the born-red pins all
 landed and were verified on the merged head (the audit re-confirmed them sound). This leg is the
 docs-truth cleanup the audit requested.
+
+---
+
+## Post-merge-truth PR verification (2026-12-15): PR #2358 — all lanes green, review APPROVED, hand-off
+
+The disposition landed as **PR #2358** (`fix/sdk-canary-post-merge-truth` off main@`a5395f6a8`,
+head `ed5f89098`): stale false bullet deleted, COORDINATE row reworded,
+`ChangelogDuplicateVersionHeadingsCheck` born-red + wired, this worklog's disposition note.
+
+CI on the PR head (run 49631666019, all 35 non-skip checks **pass**, 0 fail):
+
+| Evidence | Value |
+|---|---|
+| SDK Integration (live API canaries), job 152869039156 | **pass** 8m10s — **169 passed, 0 failed**; **0 role-root FATALs** (was 91/job); `postgres verified-ready (authenticated as llmsafespaces) after probe 1` |
+| Lint, job 152854147193 | **pass** 6m29s — `ok  CHANGELOG.md carries no duplicated version headings` (the new guard, live) |
+| review / review | **pass** 11m16s |
+| Frontend / Test full+short / govulncheck / Trivy / gitleaks / ABI / coverage 71.6% | pass |
+
+**Review: APPROVED at 2026-12-15 19:59:16Z on head `ed5f89098`** (verdict approve, zero
+merge-gating findings). The reviewer independently re-verified the born-red magnitude on the
+genuine artifact (11,907 violations = 12,097 − 190 distinct, report citing #2341), the janitor
+commit `45017cd48` (96,769 pre-janitor headings collapsed), and the merge commit. One advisory
+docs-truth finding recorded (`mcmt-185-violation-count-docs-truth`): the pin's evidence comment
+misstated the born-red count as "189 violations" (the count of duplicated TEXTS, not the check's
+per-line violations = 11,907) — corrected in the follow-up commit with the arithmetic spelled out.
+PR remains open, **never self-merged** — hand-off at APPROVED.
+
+The charter's SDK Integration criterion now has its long-run record: green with 169/0 canaries and
+a FATAL-free postgres log on PR #2341's two runs (2026-12-14), and green again on the
+post-merge-truth PR #2358's head (2026-12-15) — the gate has held across three runs on two heads.
