@@ -63,10 +63,10 @@ Two layers in ci.yml's `sdk-canary` job:
 
 | Run | Head | SDK Integration job | role-root FATALs | Gate line | Canaries |
 |---|---|---|---|---|---|
-| 49313300619 (pull_request) | `5cdb8c25f` | 151752274378 | **0** (was 91/job) | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **169 passed, 0 failed** (was 26 passed, 1 failed) |
-| 49319753099 (workflow_dispatch, same head) | `5cdb8c25f` | 151776305297 | **0** | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **169 passed, 0 failed** |
+| 49313300619 (pull_request) | `5cdb8c25f` | 151752274378 | **0** (was 91/job) | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **job total 808 passed / 0 failed** (MCP canary suite **169/0**, was 26 passed/1 failed — the suite that killed the day's 13 red jobs) |
+| 49319753099 (workflow_dispatch, same head) | `5cdb8c25f` | 151776305297 | **0** | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **job total 808 passed / 0 failed** (MCP canary suite 169/0) |
 
-Both runs' SDK Integration lane **success** (the 169/0 includes the MCP canary that killed all 13 of today's reds — my head carries main's `35bfe32ab` scanner fix). PR: **#2341**.
+Both runs' SDK Integration lane **success** (the MCP suite's 169/0 includes the canary that killed all 13 of today's reds — my head carries main's `35bfe32ab` scanner fix). PR: **#2341**.
 
 Note on the charter's "re-run of a previously-red head" option, honestly scoped: the previously-red PR heads (slot-gate, s8-3-nudge, agent-config …) each carry the PRE-fix MCP scanner in their own trees, so re-running those refs re-fails their own MCP canary regardless of this lane's gate — their red was their tree's bug, cured only by rebasing onto main. The 2+ stable green runs on this head are the deliverable's alternate (and sufficient) demonstration.
 
@@ -74,7 +74,7 @@ Note on the charter's "re-run of a previously-red head" option, honestly scoped:
 
 1. **Role-root signature root-caused with evidence** — MET: 13/13 red jobs today failed at the MCP canary `tools/list: EOF reading response` (26/1), NOT at postgres boot; the 91 FATALs/job run boot→teardown at the exact `--health-interval 5s` cadence from the unauthenticated `--health-cmd pg_isready` probe (pg_isready names the container's OS user `root` in its startup packet); the POSTGRES_* init env was intact (initdb completed 12:14:01, role llmsafespaces created, API + 26 suites ran against it).
 2. **Health gate on a verified-ready postgres** — MET: service `--health-cmd "pg_isready -U llmsafespaces -d llmsafespaces"` + `--health-start-period 30s` + `--health-retries 10`, PLUS the explicit authenticated pre-flight step (`psql SELECT 1` as llmsafespaces, fail-loud, before `Run DB migrations`) — migrations and every canary now run behind a proven role+db+password contract.
-3. **Lane green, stable across 2+ runs** — MET (table above): two success runs on the PR head, both 169/0 with a clean (FATAL-free) postgres log.
+3. **Lane green, stable across 2+ runs** — MET (table above): two success runs on the PR head, both job-total 808/0 canaries (MCP suite 169/0) with a clean (FATAL-free) postgres log.
 4. **Born-red pin** — MET: `pkg/repolint/sdk_canary_pg_health_gate_test.go` structural yaml.v3 pins — RED on the pre-fix config (both tests, run before the ci.yml change), GREEN post-fix; reverting to bare pg_isready, dropping --health-start-period, deleting/moving the pre-flight gate, or dropping the POSTGRES_USER/POSTGRES_DB wiring reddens them.
 
 ---
@@ -166,7 +166,7 @@ CI on the PR head (run 49631666019, all 35 non-skip checks **pass**, 0 fail):
 
 | Evidence | Value |
 |---|---|
-| SDK Integration (live API canaries), job 152869039156 | **pass** 8m10s — **169 passed, 0 failed**; **0 role-root FATALs** (was 91/job); `postgres verified-ready (authenticated as llmsafespaces) after probe 1` |
+| SDK Integration (live API canaries), job 152869039156 | **pass** 8m10s — **job total 808 passed / 0 failed** (Go 245 / Python 200 / TypeScript 194 / MCP canary suite **169/0** — the suite that killed all 13 of the red day's jobs at 26 passed/1 failed); **0 role-root FATALs** (was 91/job); `postgres verified-ready (authenticated as llmsafespaces) after probe 1` |
 | Lint, job 152854147193 | **pass** 6m29s — `ok  CHANGELOG.md carries no duplicated version headings` (the new guard, live) |
 | review / review | **pass** 11m16s |
 | Frontend / Test full+short / govulncheck / Trivy / gitleaks / ABI / coverage 71.6% | pass |
@@ -180,6 +180,6 @@ misstated the born-red count as "189 violations" (the count of duplicated TEXTS,
 per-line violations = 11,907) — corrected in the follow-up commit with the arithmetic spelled out.
 PR remains open, **never self-merged** — hand-off at APPROVED.
 
-The charter's SDK Integration criterion now has its long-run record: green with 169/0 canaries and
+The charter's SDK Integration criterion now has its long-run record: green with 808/0 job canaries (MCP suite 169/0) and
 a FATAL-free postgres log on PR #2341's two runs (2026-12-14), and green again on the
 post-merge-truth PR #2358's head (2026-12-15) — the gate has held across three runs on two heads.
