@@ -40,11 +40,11 @@ func TestNewPiConfigWriter_LinkOwnershipByMode(t *testing.T) {
 		assert.True(t, os.IsNotExist(err),
 			"sidecar mode must not create the %s link — the uid-1000 supervisor owns them (fs.protected_symlinks)", n)
 	}
-	// The target dir is still established (the sidecar-owned render
-	// side: 0750 — the uid-1000 side never writes the targets).
+	// The target dir is still established (the /tmp discipline: both
+	// uids create, the sticky bit protects the side's renders).
 	info, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm())
+	assert.Equal(t, os.FileMode(0o770), info.Mode().Perm())
 
 	// The supervisor's shape (uid 1000): the links are created — and
 	// FOLLOWABLE by this process (the kernel's protected_symlinks
@@ -107,7 +107,7 @@ func TestSupervisorBootEnsure_DoesNotWriteTargets(t *testing.T) {
 	require.NoError(t, os.MkdirAll(harness, 0o1777))
 	// The sidecar's rendered state, owned by the "other" side: content
 	// + a fixed mtime.
-	require.NoError(t, os.MkdirAll(target, 0o750))
+	require.NoError(t, os.MkdirAll(target, 0o770))
 	targets := map[string]string{
 		"models.json":      `{"providers":{"opencode-relay":{"baseUrl":"http://relay","apiKey":"public","models":[{"id":"glm-5-free"}]}}}`,
 		"settings.json":    `{"defaultProvider":"opencode-relay","defaultModel":"glm-5-free"}`,

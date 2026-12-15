@@ -215,7 +215,8 @@ var supervisorLinkConflicts atomic.Pointer[[]agentd.AgentConfigConflict]
 // uid-1000 harness); this pass creates them as the follower's own uid
 // — BEFORE any pi child spawns. LINKS ONLY: no writer construction, no
 // Apply, no target writes — the sidecar's startup-probe-gated render
-// owns the targets (0750: one writable uid).
+// owns the targets (the sticky-bit /tmp discipline: the harness's pi
+// lock machinery creates beside them, never swaps them).
 func ensurePiSupervisorConfigLinks() []agentd.AgentConfigConflict {
 	target := agentConfigTargetDirFromEnv()
 	if target == "" {
