@@ -719,7 +719,6 @@ var goldenInventories = map[string][]string{
 		`for CFG in models.json settings.json auth.json mcp.json APPEND_SYSTEM.md; do`,
 		`if ! kubectl -n "$NS" exec "$PI_POD" -c workspace -- head -c 1 "/pi-agent/$CFG" > /dev/null; then`,
 		`echo "FAIL: the follower cannot read /pi-agent/$CFG through the link — the 0.44.47 incident's exact read"`,
-		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -l /pi-agent/ || true`,
 		`kubectl -n "$NS" exec "$PI_POD" -c workspace -- ls -la /sandbox-runtime/agent-config/pi/ || true`,
 		`kubectl -n "$NS" logs "$PI_POD" -c agentd --tail=40 || true`,
 		`exit 1`,
