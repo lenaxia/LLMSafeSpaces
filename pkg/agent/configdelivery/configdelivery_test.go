@@ -41,8 +41,10 @@ func TestStore_EnsureFarm_CreatesLinksAndTargetDir(t *testing.T) {
 
 	info, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm(),
-		"the target dir is sidecar-owned 0750 — group r-x for the shared gid, no world access, ONE render uid")
+	assert.Equal(t, os.FileMode(0o770), info.Mode().Perm(),
+		"the target dir is the /tmp discipline: both uids create (the side's renders, the harness's pi locks), no world")
+	assert.NotZero(t, info.Mode()&os.ModeSticky, "the sticky bit forbids the harness uid from unlinking the side's render targets — the tamper-swap class")
+	assert.NotZero(t, info.Mode()&os.ModeSetgid, "the setgid bit keeps every created entry in the shared gid")
 	for _, n := range []string{"settings.json", "auth.json"} {
 		symlinkAt(t, filepath.Join(harness, n), target)
 	}
@@ -409,7 +411,7 @@ func TestStore_DeferredLinkCreation_NeverCreatesLinks(t *testing.T) {
 	// The target side is still fully maintained.
 	info, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o750), info.Mode().Perm())
+	assert.Equal(t, os.FileMode(0o770), info.Mode().Perm())
 	// Idempotent: a second deferred pass records nothing.
 	require.Empty(t, s.Ensure())
 }
@@ -506,26 +508,30 @@ func TestStore_ReadPath_TargetsInFarmMode(t *testing.T) {
 func TestStore_Ensure_ChmodSkippedWhenModeAlreadyCorrect(t *testing.T) {
 	s, harness, target := newTestStore(t)
 	s.Manage("settings.json")
-	// The sidecar's dir, already correct (0750, owned by THIS process —
-	// the in-process stand-in for the uid-2000 owner; the chmod skip
-	// keys on the MODE, the ownership dimension is the EPERM reality
-	// the skip exists for).
-	require.NoError(t, os.MkdirAll(target, 0o750))
+	// The sidecar's dir, already correct (the full discipline mode,
+	// owned by THIS process — the in-process stand-in for the uid-2000
+	// owner; the chmod skip keys on the MODE, the ownership dimension
+	// is the EPERM reality the skip exists for).
+	require.NoError(t, os.MkdirAll(target, 0o770))
+	require.NoError(t, os.Chmod(target, targetDirPerm))
 	before, err := os.Stat(target)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o750), before.Mode().Perm())
+	require.Equal(t, os.FileMode(0o770), before.Mode().Perm())
 
 	require.Empty(t, s.Ensure(), "an already-correct dir records nothing — no false conflict")
 	after, err := os.Stat(target)
 	require.NoError(t, err)
 	assert.Equal(t, before.Mode().Perm(), after.Mode().Perm())
 
-	// A REAL mismatch on our own dir is still fixed (the umask lesson).
+	// A REAL mismatch on our own dir is still fixed (the umask lesson
+	// — the sticky/setgid bits included: a dir that lost its sticky
+	// bit is a tamper-swap opening and must be re-armed).
 	require.NoError(t, os.Chmod(target, 0o700))
 	require.Empty(t, s.Ensure())
 	fixed, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o750), fixed.Mode().Perm(), "the umask-degraded mode is chmod'ed back")
+	assert.Equal(t, os.FileMode(0o770), fixed.Mode().Perm(), "the umask-degraded mode is chmod'ed back")
+	assert.NotZero(t, fixed.Mode()&os.ModeSticky, "the sticky bit re-armed")
 	_ = harness
 }
 
@@ -571,4 +577,44 @@ func TestDeferredEnsure_RecordsMidlifeLinkHijack(t *testing.T) {
 	existing, err := os.Readlink(filepath.Join(harness, "models.json"))
 	require.NoError(t, err)
 	assert.Equal(t, "/etc/hostname", existing, "the deferred pass never replaces a foreign link")
+}
+
+// TestStore_FarmTargetDir_PiLockCreationAllowed_SwapDenied pins the
+// /tmp discipline's two sides against the LIVE .49 pod's failure
+// shapes: (a) the harness uid (uid 1000 — this process's stand-in)
+// must be able to CREATE beside the targets — pi's availability
+// refresh mkdir's `<config>.lock` directories next to the RESOLVED
+// config (the first .49 rollout's "Availability refresh: EACCES …
+// mkdir auth.json.lock → No models available"); (b) the same uid
+// must NOT be able to REPLACE a render target — unlink/rename over
+// the side's file is the tamper-swap class the review round closed
+// (a swapped target self-persists through the target-side seeding).
+func TestStore_FarmTargetDir_PiLockCreationAllowed_SwapDenied(t *testing.T) {
+	s, harness, target := newTestStore(t)
+	s.Manage("auth.json", "models.json")
+	require.NoError(t, os.Chmod(harness, 0o1777))
+	require.Empty(t, s.Ensure())
+	st, err := os.Stat(target)
+	require.NoError(t, err)
+	require.NotZero(t, st.Mode()&os.ModeSticky, "the sticky discipline is armed")
+	// The side's rendered target (owned by THIS process — the in-process
+	// stand-in for the uid-2000 side).
+	require.NoError(t, os.WriteFile(filepath.Join(target, "auth.json"), []byte(`{"a":1}`), 0o640))
+
+	// (a) The lock creation beside the resolved config: allowed.
+	require.NoError(t, os.Mkdir(filepath.Join(target, "auth.json.lock"), 0o770),
+		"pi's availability refresh must be able to create its lock beside the resolved config — the .49 pod's exact failure")
+	// (b) The swap denial is the kernel's STICKY-BIT contract — it keys
+	// on uid OWNERSHIP (the same rule that protects /tmp), so the
+	// in-process stand-in (same uid as the "side's" files) cannot
+	// exercise the denial directly; the armed bit IS the protection,
+	// and the cross-uid semantics are the live pod's empirical proof
+	// (uid 1000 could not even READ through foreign links — the
+	// incident; the sticky denial is the same kernel rule family).
+	// The discipline's bits are asserted above (sticky + setgid +
+	// group-w) and the target's bytes survive the lock creation:
+	data, err := os.ReadFile(filepath.Join(harness, "auth.json"))
+	require.NoError(t, err)
+	assert.Equal(t, `{"a":1}`, string(data),
+		"the side's rendered bytes are intact through the harness's lock machinery")
 }

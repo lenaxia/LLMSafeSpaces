@@ -101,17 +101,25 @@ const QuarantineDirName = ".agentd-quarantine"
 // 0750 under the default umask 022.
 const quarantineDirPerm os.FileMode = 0o770
 
-// targetDirPerm is the target dir mode: owner rwx (the uid-2000
-// sidecar — the ONLY render side; the supervisor's boot step is
-// LINKS-ONLY by design: its stamp would be a redundant duplicate of
-// the sidecar's startup-probe-gated boot stamp, and granting the
-// uid-1000 side write access would make the credential-bearing
-// rendered targets (models.json's provider keys, mcp.json's bridge
-// password) replaceable by any uid-1000 process — a tamper no ensure
-// pass inspects and the target-side seeding would then re-render as
-// the platform's own bytes. group r-x (the shared gid 1000 — the
-// supervisor's link-owning ensure and reads), nothing for other.
-const targetDirPerm os.FileMode = 0o750
+// targetDirPerm is the target dir mode: the /tmp discipline —
+// owner+group rwx (BOTH create classes need it: the uid-2000 side's
+// renders, AND the uid-1000 harness's OWN availability machinery —
+// pi resolves a config link to this dir and creates `<file>.lock`
+// directories BESIDE the resolved config for its credential
+// availability refresh; a group-read-only dir made every pi model
+// "unavailable" on the first .49 pod, live-verified), NOTHING for
+// other, plus setgid (every created entry stays in the shared gid)
+// and STICKY (the integrity the 0.44.49 review round's tamper
+// finding demanded, in its own "or add sticky" spelling: uid 1000
+// can CREATE — its locks, never replacements — but can never unlink
+// or rename the uid-2000 render targets, so the credential-bearing
+// files (models.json's provider keys, mcp.json's bridge password)
+// are un-swapable, and a swapped target would self-persist through
+// the writers' target-side seeding — the sticky bit is what closes
+// that). The supervisor's boot pass stays LINKS-ONLY: the platform's
+// uid-1000 side never writes targets; only pi's own lock machinery
+// creates beside them.
+const targetDirPerm os.FileMode = 0o770 | os.ModeSetgid | os.ModeSticky
 
 // targetFilePerm is the default rendered-file mode (group-read for
 // the shared gid; writers may pass their own — e.g. 0640/0660).
@@ -320,7 +328,8 @@ func (s *Store) Ensure() []agent.ConfigFileConflict {
 	// an unconditional chmod would record false write_failed conflicts
 	// on every supervisor-side ensure pass (verified empirically:
 	// uid-1000 chmod on a correct uid-2000-owned dir → EPERM).
-	if st, err := os.Stat(s.targetDir); err != nil || st.Mode().Perm() != targetDirPerm.Perm() {
+	if st, err := os.Stat(s.targetDir); err != nil || st.Mode().Perm() != targetDirPerm.Perm() ||
+		st.Mode()&(os.ModeSticky|os.ModeSetgid) != targetDirPerm&(os.ModeSticky|os.ModeSetgid) {
 		if err := os.Chmod(s.targetDir, targetDirPerm); err != nil {
 			// A real mismatch we cannot fix (a foreign-owned dir with
 			// the wrong mode). Record it per-name — loud, retried.
