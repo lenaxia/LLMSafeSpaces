@@ -333,8 +333,24 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 				"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
 			return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes)"}
 		}
-		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, bounceImplementer(cur), actor)
-		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != bounceImplementer(cur) {
+		// The dead-implementer fallback (the review-lane lease-hold
+		// ruling): a re-claim minted for a PROVABLY dead implementer is a
+		// workerless claim — its lease lapses through the full ladder and
+		// the row wedge-terminalizes on a timer (the 2026-12-14 finding's
+		// exact production shape). A gone target falls back to the fresh
+		// spawn arm: a born-alive worker serves the re-claim.
+		imp := bounceImplementer(cur)
+		origImp := imp
+		if imp != "" {
+			var bws string
+			if serr := tx.QueryRow(ctx, `SELECT COALESCE(target_workspace_id::text,'') FROM projects WHERE id=$1`, cur.ProjectID).Scan(&bws); serr == nil && s.bounceImplementerGone(ctx, bws, imp) {
+				slog.WarnContext(ctx, "board: bounce implementer is provably dead — the re-claim falls back to a fresh worker spawn (never a workerless claim on a timer)",
+					"task_id", taskID, "implementer", imp)
+				imp = ""
+			}
+		}
+		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, imp, actor)
+		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != origImp {
 			s.collectArchiveCandidate(&postNudge, cur.ID, cur.ShortID, cur.ProjectID, cur.AssigneeSession, cur.Attempts, ArchiveReasonBounce)
 		}
 
@@ -709,6 +725,66 @@ func bounceImplementer(cur *Task) string {
 	return ""
 }
 
+// bounceImplementerGone reports whether the bounce's re-dispatch target
+// is PROVABLY dead — the review-lane lease-hold ruling's wedge-feeder
+// close (the 2026-12-14 finding): a bounce re-claim minted for a DEAD
+// implementer is a workerless claim nobody can serve; its lease lapses
+// through the full ladder (nudge → sentinel → wedge) and the row
+// terminalizes on a timer — the exact production shape (a merged,
+// reviewer-approved story failed purely on lease bookkeeping, then
+// auto-re-queued). When the target is provably gone the bounce falls
+// back to the fresh-implementer spawn arm (bounceTx with "") — a
+// BORN-ALIVE worker serves the re-claim and closes the work.
+//
+// Provably dead means the platform's own death evidence:
+//   - the session_index's durable death mark (#1882 — every
+//     platform-initiated delete writes it; a death-marked phrase still
+//     resolves through LookupSessionIDByPhrase, so the raw id is checked
+//     for BOTH identity forms), or
+//   - the pod's record truth (the #2124 AssigneeDeathSource seam, when
+//     installed) reporting the record gone.
+//
+// An UNREGISTERED ref (no row at all) is NOT dead — resolution never
+// makes an id unaddressable (#1663), and the #1959 legacy retain
+// semantics keep their pinned shape for pre-registry rows. A consult
+// error degrades to not-dead (the re-dispatch proceeds; the ladder
+// still owns a genuinely-dead target's convergence).
+func (s *Service) bounceImplementerGone(ctx context.Context, ws, ref string) bool {
+	if ws == "" || ref == "" {
+		return false
+	}
+	raw := ref
+	if shortid.IsShortIDForm(ref) {
+		var err error
+		raw, err = LookupSessionIDByPhrase(ctx, s.q(), ws, ref)
+		if err != nil || raw == "" {
+			return false // degraded posture: the ref stays addressable (#1663)
+		}
+	}
+	var marked bool
+	if err := s.q().QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM session_index si
+			WHERE si.workspace_id = $1
+			  AND si.deleted_at IS NOT NULL
+			  AND (si.session_id = $2 OR lower(si.short_id) = lower($3)))`,
+		ws, raw, ref).Scan(&marked); err != nil {
+		slog.WarnContext(ctx, "board: bounce implementer death-mark consult failed — keeping the re-dispatch target",
+			"implementer", ref, "err", err.Error())
+		return false
+	}
+	if marked {
+		return true
+	}
+	if s.death != nil {
+		gone, err := s.death.SessionRecordGone(ctx, raw)
+		if err == nil && gone {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveImplementerRef maps a PHRASE-form implementer identity to the
 // raw harness id (#1959c — the consumption-side resolution feeding both
 // raw-keyed bounce consumers; see redispatchBounce). Raw/legacy refs
@@ -775,13 +851,13 @@ func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer s
 			assignee_session=$4, claim_incremented_attempts=false, claim_persona=NULL,
 			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0
-		WHERE id=$1 AND NOT paused`,
+		WHERE id=$1 AND stage='in_review' AND NOT paused`,
 		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee)
 	if err != nil {
 		return "", nudge{}, err
 	}
 	if tag.RowsAffected() == 0 {
-		return "", nudge{}, &GuardError{Code: GuardStage, Detail: "row is terminal — the write is a no-op (RC5)"}
+		return "", nudge{}, &GuardError{Code: GuardStage, Detail: "row moved, paused, or terminal — the write is a no-op (RC5; a done/failed row never mints a worker, the 2026-12-14 dispatch-race finding)"}
 	}
 	if implementer != "" {
 		return StageInProgress, nudge{taskID: taskID, token: token, redispatch: implementer}, nil
@@ -809,7 +885,7 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
 			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
-		WHERE id=$1 AND pending_input`,
+		WHERE id=$1 AND pending_input AND stage NOT IN ('done','failed')`,
 		cur.ID, token, s.cfg.LeaseDuration.Seconds())
 	if err != nil {
 		return "", false, nudge{}, err
