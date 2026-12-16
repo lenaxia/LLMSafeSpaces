@@ -72,8 +72,8 @@ func TestReleaseWorkflow_CreateReleasePostReTagIdempotent(t *testing.T) {
 	// Structural legs (born-red pre-fix): the drafts-inclusive REST list
 	// lookup and the draft-completion path must exist in the run block —
 	// the view-only probe cannot see drafts and the bare create 422s.
-	if !strings.Contains(script, `gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`) {
-		t.Errorf("create step has no REST release-list lookup (`gh api --paginate \"repos/${GITHUB_REPOSITORY}/releases\"`) — the view-only probe cannot see a DRAFT release with the same tag_name, so the post-re-tag create 422s bare (v0.44.47 run 49390556829); without --paginate a >100-release repo misses old tags (review round 0)")
+	if !strings.Contains(script, `"repos/${GITHUB_REPOSITORY}/releases`) {
+		t.Errorf("create step has no REST release-list lookup — the view-only probe cannot see a DRAFT release with the same tag_name, so the post-re-tag create 422s bare (v0.44.47 run 49390556829)")
 	}
 	if !strings.Contains(script, `gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`) {
 		t.Errorf("create step's release-list lookup lacks --paginate — a repo with >100 releases has old tags beyond page 1 and the workflow_dispatch re-release flow targets exactly those; the lookup misses, the create 422s, and the bare error misdiagnoses \"NO release present\" (review round 0, release-list-page1-cap)")

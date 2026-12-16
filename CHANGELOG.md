@@ -993,6 +993,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — release-train plumbing: the npm first-publish E404 and the post-re-tag release 422 fail LOUDLY with remediation instead of bare failures (v0.44.47 run 49390556829, #2368, tsk-lunar-bunker-thirsts)
+
+- **npm publish leg** — the `publish-typescript-sdk` preflight classifies registry presence (`npm view @llmsafespaces/sdk`) before the ls-packages probe: invisibility over an EXISTING package stays a loud mis-scope error; invisibility over an ABSENT package is the expected first-publish state (loud banner + proceed — npm exposes no creation-rights introspection, the publish PUT is the only true test). The publish step is the last loud gate when the npm-10 `access ls-packages` regression skips the preflight: every `not in this registry` E404 converts into a `::error::` remediation naming both fix paths (package-creation rights on the `@llmsafespaces` scope via a scope-level granular grant, or pre-create the package), the `NPM_TOKEN` secret, and the re-run. Owner runbook for the token regrant: README-LLM §15.
+- **GitHub Release leg** — `create-release` is lookup-then-create-or-update: the authoritative probe is the REST release LIST (`gh api --paginate`, drafts included) matched on tag_name — the `gh release view` probe matches published releases only and misses the two post-re-tag states that 422 the bare create (a same-tag DRAFT; a release that outlived its deleted tag); existing releases complete in place (drafts also published via `--draft=false`); a create 422 re-enters the update path (3 attempts); unrecoverable failures exit LOUDLY with the post-re-tag remediation, and both `gh release edit` call sites are guarded — a failed completion is loud, never silent green.
+
 ### Added — the harness-behavior contract spec: the abstracted harness interface's expected behaviors enumerated as a testable design doc (tsk-robust-kelp-endures)
 
 

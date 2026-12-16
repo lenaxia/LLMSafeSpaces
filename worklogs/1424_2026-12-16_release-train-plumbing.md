@@ -83,6 +83,17 @@ The npm token cannot be rotated from this workspace: minting a replacement requi
 
 Structural legs updated to require the paginated spelling (`gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`) in both the retag pin and the extended #1918 re-run-idempotency pin. A/B for the round: on the round-0 head (28098dc3c) the hardened stub turned the whole retag family red (the --paginate argv pin + the two edit-fails cases); post-fix all green — full pkg/repolint suite ok, gofmt/vet clean.
 
+## 7b. Review round 0 re-verify (10:24Z/10:30Z) — verdict APPROVED; two advisory findings fixed forward
+
+The review lane re-reviewed the round-0-fix head (6d6023809): both blocking findings verified fixed (ledger `status=fixed` on both, born-red legs confirmed), verdict **approve**, delivered twice (10:24:53Z and 10:30:51Z; the `review / review` check-run itself concluded failure on its "Verify review submitted" step despite the posted APPROVED reviews — review-lane machinery, not a PR finding, recorded here for the evidence trail). Two advisory (non-gate) findings, both real and both fixed in this leg:
+
+| finding | class | fix |
+|---|---|---|
+| `changelog-unreleased-claim` | docs-truth | the commit/PR claimed a CHANGELOG [Unreleased] deliverable but the block held no release-train entry (the only content change was the mechanical duplicate-heading collapse) — the entry is NOW present at the top of `[Unreleased]` (both legs, #2368, the owner-side token runbook pointer), matching the claimed record |
+| `retag-test-duplicate-paginate-check` | style | the retag pin carried two identical `strings.Contains` conditions on the paginated spelling back-to-back (the second unreachable as an independent signal) — the first now checks the LOOKUP EXISTS in any spelling (`"repos/${GITHUB_REPOSITORY}/releases` path substring), the second stays the pagination requirement |
+
+Re-A/B of the split pair (release.yml swapped under the fixed test, three trees): (A) merge-base release.yml — line 76 red, no-lookup born-red restored; (B) lookup-present-but-unpaginated — line 76 SILENT, line 79 + the stub's `--paginate` argv pin red (the discriminating case the old pair could not express); (C) current head — all green. Full pkg/repolint suite ok 37.5s, gofmt clean, go vet clean. (Process note: the first A/B attempt was invalid — `sed` writing in place truncated release.yml and a stash briefly reverted the test edit; both mistakes caught by their own red outputs, redone with temp files and no stash; recorded as the lesson, not hidden.)
+
 ## 8. Notes
 
 - The publish leg stays **fail-soft** (`continue-on-error`, #1918) — the loudness is in the log/annotation surface, the release conclusion stays owned by the container artifacts.
