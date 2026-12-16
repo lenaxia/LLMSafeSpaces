@@ -67,3 +67,20 @@ The lane's owning surface is the ABI Events handler — `cmd/workspace-agentd/se
 2. **Verbatim discipline**: the server never sees the client's literal string (`protocol error: incomplete envelope: unexpected EOF` is the client-side read label — connect-go envelope.go:338); the owning pod logs ITS OWN observation verbatim. Each pod logs its own end of the tear; the pair is correlated agentd-side, the API side's pre-existing tear logs remain the cross-pod complement.
 3. **No metrics/expvar added**: the deliverables are log-shaped; the tear ERROR is the record. Scope kept tight.
 4. **No wire change**: the correlation is host+window matched on the server; no protocol change to EventsRequest or headers.
+
+## §6 CI verification (PR #2366, run 49736003959, worker triage 06:38–07:05Z)
+
+Everything diff-relevant GREEN on the PR head: Lint, Harness ABI schema (buf lint + freeze gate + codegen freshness), Test (-short, coverage), Board suite (PG), Frontend, Origin plugin freeze pin, secrets/trivy/govulncheck/gitleaks — and, within the full-suite race job itself, the diff's own packages: `cmd/workspace-agentd ok 689.015s` + `cmd/workspace-agentd/sessionstate ok 57.477s` under the race detector.
+
+Two reds, both triaged not-this-diff (PR comment https://github.com/lenaxia/LLMSafeSpaces/pull/2366#issuecomment-7762545989 carries the full stack):
+
+1. **`TestBoardWakeWorker_DeadSubscriberDropsLoudly`** (`api/internal/app/board_subscription_matcher_test.go:859`, an 0.01s async subscriber-drop counter test): the A/B stack — the diff touches ONLY `cmd/workspace-agentd/sessionstate/*` (the api test binary byte-equivalent to main's); main's equivalent job **success** (run 49739604056, job 153224998165, concluded 07:05Z); local `-count=3` green 3/3; failure signature ("0" is not >= "1" on the async drop counter) = the missed-tick flake class. Worker rerun infra-blocked (App installation lacks actions:write — 403 on the job-rerun endpoint); the rerun belongs to the orchestrator/owner lane.
+2. **`review / review` exit 1, no verdict delivered**: the reviewer's model leg down (`APIError: No deployments available for selected model glm-5.3-flash … Try again in 300 seconds`) — the documented review-bot infra-failure class, not a verdict on the code; the triage comment's event re-arms the review.
+
+## §7 Hand-off state
+
+Stage **in_review** (evidenceUrl = PR #2366; the stage transition renewed the lease). The claim parks on the wrap-up reviewer's verdict walk — criteria flags are the reviewer's move; never self-merge; hand off at APPROVED. AC evidence in one place:
+
+- **AC1** — tear leg at ERROR with the four fields (§3's field-level run evidence).
+- **AC2** — the pair: `lane_event_id` shared verbatim across tear + re-establishment; `reconnected_lane` + ACTUAL `outcome` on the second leg.
+- **AC3** — born-red demonstrated on the pre-fix tree (§3), green post-fix; the silence leg pinned explicitly.
