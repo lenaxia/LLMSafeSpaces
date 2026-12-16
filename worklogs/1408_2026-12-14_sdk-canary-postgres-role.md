@@ -255,3 +255,53 @@ operation. Every other claim in this leg verified first-hand by the reviewer (me
 lane's fourth green run, the guard's first live catch, the 194→387→773 bisect, the
 773/193/579 counts, worklog byte-identity, the row-restore fidelity).
 
+---
+
+## 2026-12-16 merge-record leg: PR #2375 MERGED — the record leg itself is on main; first-hand re-verify at the tip with the CHANGELOG repair shipped
+
+**PR #2375 MERGED 2026-12-16T17:56:09Z as `0f7c2d4bb`** (the squash carrying the approved head
+`d00af54a9` tree-identically — the round-1-corrected worklog section above plus the row restore,
+nothing else). The leg's full review cycle: CHANGES_REQUESTED round 1 at 11:36:59Z on
+`fd61dfcf1` (the single docs-truth finding `worklog-1408-squash-source-misattribution`, fixed by
+`b78426821` at 11:47:08Z), then two `review / review` workflow failures (runs `49789300617`,
+`49790217680` — the workflow's pre-flight collaborator assert returned "permission: none" for
+`agentic-actor-coder[bot]` while the App's PR-body/comment writes succeeded, so no verdict could
+ever be submitted — infra, not a verdict), re-triggered per the documented lever by the
+tree-identical empty push `d00af54a9`, whereupon **APPROVE** landed at 12:18:05Z on that exact
+head ("the two PR Review run failures are the assert-gap infra ... explicitly classified as not
+verdicts, not diff-related"). The merge closed one minute after the prior worker leg
+(`ember-drifter-restricts`) reported its hand-off at APPROVED and ended its turn — the leg died
+at its 18:36:55Z lease expiry without ever seeing the merge (the board's 18:37:05Z failure
+record is that lease lapse — lifecycle, not a verdict), and this leg re-armed at 18:38:06Z on
+the fresh claim (charter token == live token, criteria flags all MET, stage in_review holding).
+
+**First-hand re-verify at the current main tip `2a692dbaa`** (the merge train moved main 6 more
+commits past `0f7c2d4bb` — all other lanes' legs; zero deltas to this task's artifacts):
+
+- **The fix artifacts are intact on the tip:** ci.yml `sdk-canary` services.postgres
+  (`POSTGRES_USER: llmsafespaces` at :900, the role-pinned `--health-cmd "pg_isready -U
+  llmsafespaces -d llmsafespaces"` at :924, `--health-start-period 30s` at :928) and the
+  authenticated pre-flight step `Wait for postgres (authenticated health gate)` at :964, before
+  `Run DB migrations`.
+- **Both born-red pins PASS at the tip** (`TestSDKCanary_PostgresHealthGateAuthenticatesAsTheInitRole`,
+  `TestSDKCanary_AuthenticatedPreFlightGatePrecedesMigrations`, `-count=1`).
+- **The lane's fourth green run re-verified via API** (run `49706756927` @ `13092dc89`, job
+  `153126669275` **success**, the `Wait for postgres (authenticated health gate)` step green in
+  the job's step list). Every main push since `13092dc89` was docs/test-record traffic — the
+  SDK Integration job **SKIPPED-not-failed** on each (docs-only runs skip the SDK lanes), so
+  the four-green record stands unblemished: #2341 ×2 + #2358's head + merged main.
+- **The CHANGELOG heading corruption is repaired on the tip**: 194 headings measured at
+  `2a692dbaa` (the clean baseline this worklog has cited since the janitor commit) — the 773
+  stack this leg recorded as "owned by the squashing lanes (#2370/#2373)" is gone; the shipped
+  duplicate-heading guard is green at the tip's own posture.
+- **Fleet context, not this lane's red:** the two latest completed main runs' single failure is
+  `Test (full suite, race detector)` with `[setup failed]` on the `controller/...` packages —
+  the verbatim cause is the Go module proxy (`proxy.golang.org ... stream error: stream ID 111;
+  INTERNAL_ERROR` downloading `sigs.k8s.io/controller-runtime@v0.20.3`), a transient proxy
+  outage, not code and not the SDK lane; every other package in those runs reports `ok`.
+
+**Board state:** all four acceptance criteria MET, stage `in_review` since 17:51:53Z — the
+criteria walk and the → done move belong to the wrap-up reviewer; the claim holder parks. This
+leg's delta: this worklog section + the COORDINATE row's header/tail refresh. No code, no
+ci.yml, no CHANGELOG.md edit.
+
