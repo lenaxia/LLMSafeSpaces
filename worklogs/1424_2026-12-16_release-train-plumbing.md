@@ -100,6 +100,12 @@ The re-triggered runs on the re-verify head (7f991be28): PR Review run 497778001
 
 A failure was recorded against the board row at 11:03:51Z (failure_count 1) with NO corresponding failed GitHub run on the head at that timestamp — assessment: a review-lane completion/machinery attempt (the row's stage never left in_review, and the only machinery failure in the window was the 10:12-run episode already superseded by the clean 10:51 re-run). Recorded here so the flag has a disposition; the handoff stands on the clean evidence.
 
+## 7d. Successor-session re-adoption — the 11:50:21Z flag dispositioned; handoff re-affirmed (11:55Z)
+
+A SECOND failure was recorded against the board row at 11:50:21Z (failure_count 2, last_attempt_failed) ~2 minutes before this successor session adopted the row (session 4ec6b05a72b141e8926cdf621c770767; the row went to cooldown 11:52:21Z and was re-adopted at exactly that instant — lease renewed to 12:37:23Z, claim token unchanged 68a81a74-…). Disposition, same method as §7c: `gh run list` on fix/release-train-plumbing shows NO run of any workflow created after 10:42:40Z (the four runs on the re-verify head all completed success), no new review or comment landed after the 10:51:16Z APPROVED, and the row's stage never left in_review — nothing on the GitHub side failed in the 11:50Z window, so the flag is board/review-lane machinery again, not a PR finding.
+
+Successor-session re-verification (11:53–11:55Z): working tree clean at c6e5fc9d6 (= origin/fix/release-train-plumbing, the [skip ci] docs leg); gofmt clean, go vet clean, full pkg/repolint suite **ok 36.9s**; origin/main unmoved (merge-base = 1b5b0ac9b, fetched fresh); PR #2373 OPEN, mergeable, `reviewDecision: APPROVED` (third verdict 10:51:16Z), CI 49777799844 success 11:13:13Z. The row's acceptance criteria remain unchecked — per ruling 2026-10-27 (tsk-copper-refectory-generates) a story worker cannot self-certify its own criteria (`setCriteriaMet` self-certification is refused); flag-walking is the reviewer's → done preparation. Handoff re-affirmed at in_review; the successor session waits on the merge (board_wait pr_merged #2373).
+
 ## 8. Notes
 
 - The publish leg stays **fail-soft** (`continue-on-error`, #1918) — the loudness is in the log/annotation surface, the release conclusion stays owned by the container artifacts.
