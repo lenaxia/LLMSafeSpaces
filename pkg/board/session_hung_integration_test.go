@@ -191,10 +191,11 @@ func (s *BoardSuite) TestSessionHung_WireRefusals() {
 	_, err = store.RecordSessionHung(context.Background(), "", board.SessionHungIn{SessionID: "ses-x"})
 	s.Require().Error(err, "empty workspace refuses")
 
-	_, err = store.RecordSessionHung(context.Background(), "ws-anywhere", board.SessionHungIn{SessionID: "ses-x"})
-	// An unknown workspace/ session: the resolution finds nothing — the
-	// no-op posture, never an error (the sweep must not log failures for
-	// workspaces whose board was archived mid-sweep).
+	// An unknown workspace (a VALID uuid that seeds nothing — the
+	// resolution is uuid-cast) / unknown session: the resolution finds
+	// nothing — the no-op posture, never an error (the sweep must not
+	// log failures for workspaces whose board was archived mid-sweep).
+	_, err = store.RecordSessionHung(context.Background(), "00000000-0000-0000-0000-000000000000", board.SessionHungIn{SessionID: "ses-x"})
 	s.Require().NoError(err)
 
 	var n int
