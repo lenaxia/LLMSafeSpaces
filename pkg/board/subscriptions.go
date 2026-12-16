@@ -52,12 +52,19 @@ const (
 	// self-healing cooldown blip publishes but the matcher classifies
 	// it unread (never a wake).
 	SubEventGenerationUnhealthy = "generation_unhealthy"
-	SubEventPaused              = "paused"
-	SubEventResumed             = "resumed"
-	SubEventArchived            = "archived"
-	SubEventUnarchived          = "unarchived"
-	SubEventDrained             = "drained"
-	SubEventCompleted           = "completed"
+	// SubEventSessionHung: the D6 hang's manager wake (2026-12-14
+	// incident) — the proxy sweep's unattended-escalation rode
+	// notify-only log lines for 2.5h while the orchestrator received
+	// zero wakes; the sweep's session_hung audit event now wakes the
+	// claim's story subscribers (the #2311 fan-out) with the session
+	// identity and the hang metrics on the payload.
+	SubEventSessionHung = "session_hung"
+	SubEventPaused      = "paused"
+	SubEventResumed     = "resumed"
+	SubEventArchived    = "archived"
+	SubEventUnarchived  = "unarchived"
+	SubEventDrained     = "drained"
+	SubEventCompleted   = "completed"
 )
 
 // SubscriptionTerminalEvent reports whether an event name is one of the
@@ -69,7 +76,7 @@ func SubscriptionTerminalEvent(name string) bool {
 // subscriptionEventVocabulary is the closed per-kind filter set (§5);
 // an EMPTY events array means all events for the kind.
 var subscriptionEventVocabulary = map[string][]string{
-	SubEntityTask:    {SubEventStageChanged, SubEventDone, SubEventFailed, SubEventGenerationUnhealthy},
+	SubEntityTask:    {SubEventStageChanged, SubEventDone, SubEventFailed, SubEventGenerationUnhealthy, SubEventSessionHung},
 	SubEntityEpic:    {SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived, SubEventDrained, SubEventCompleted},
 	SubEntityProject: {SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
 }

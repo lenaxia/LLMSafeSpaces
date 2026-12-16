@@ -6,82 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.44.50] - 2026-12-15
-
-### Fixed — #2348 r2: the pi lock-file write — the target dir becomes the /tmp discipline (0770+setgid+sticky)
-
 - **The live .49 verification's finding**: the link-ownership fix works (the config reads through uid-1000-owned links), but pi's availability refresh mkdir's `<config>.lock` directories **beside the resolved config** — the r1 round's 0750 target dir denied the write and every model stayed "unavailable" (`Availability refresh: EACCES: mkdir auth.json.lock → No models available`), live-verified and confirmed by a writable-copy control.
 - **The fix**: `targetDirPerm` = `0o770 | setgid | sticky` — the /tmp discipline. Both create classes work (the side's renders, the harness's own lock machinery); the sticky bit keeps the r1 review's integrity — the harness uid can create locks but can never unlink or rename the side's credential-bearing render targets (the tamper-swap class stays closed by the same kernel rule that protects /tmp). The stat-first chmod compares the sticky/setgid bits too (a degraded dir is re-armed). Pinned: the lock creation beside the targets, the armed discipline bits, the re-arm.
-
-## [0.44.49] - 2026-12-15
-
-### Fixed — #2348 the 0.44.47 pi models incident: the config links owned by the uid-1000 supervisor (fs.protected_symlinks)
-
 - **The incident**: since v0.44.47, every pi-harness workspace has no model dropdown ("could not load models", `models: []` from the platform API, the session's default model unresolvable). The pi agent gets `EACCES` reading `/pi-agent/models.json` — the config itself is complete (both providers + credentials + the default).
 - **Root cause**: #2331's symlink delivery created the `/pi-agent` config links as the uid-2000 sidecar. `/pi-agent` is the emptyDir default — world-writable + sticky — and the kernel's `fs.protected_symlinks` hardening (default-on) denies every uid but the dir owner (root) or the **link's owner** from following a symlink there. The pi agent (uid 1000) could never read through them, whatever the target's group bits. Verified live: a fresh uid-1000 pi child prints the EACCES; a same-uid symlink reads fine; the direct target path reads fine.
 - **The fix**: the links are owned by the follower's own uid — the supervisor's boot runs a LINKS-ONLY store pass (before any pi child spawns) that creates them as uid 1000; the sidecar's store DEFERS link creation (renders targets, self-cleans its own stale links). The writer's read coordinate is the TARGET in farm mode (the empty-seed wipe class — a construction that cannot follow the links would seed empty sources and the boot stamp would wipe the live config). The target dir stays 0750 (ONE render uid — the credential-bearing targets are never uid-1000-writable; the tamper class the review round closed).
 - **The surfacing**: a foreign-owned link the harness cannot follow records a typed `foreign_link_unfollowable` conflict that reaches healthz + the Workspace CRD's `secretsDelivery.configConflicts` — the supervisor global → the control socket's `status` seam → the sidecar's mirror (the legacyScrub pattern) → `agentConfigConflictSnapshotFor`'s merge. The deferred pass (the per-batch-apply re-check's remaining leg) records the mid-life hijack shapes (a real entry at a link path, a link repointed elsewhere). The chmod is stat-first (a non-owner's chmod EPERMs on an already-correct dir — five false conflicts per pass otherwise).
 - **Pins**: the deferred pass creating no links (born-red on the 0.44.47 tree), the self-clean, the foreign-link conflict + its healthz surfacing, the in-kernel follower-side read-through-own-link property, the links-only supervisor boot (byte-identical targets), the stat-first chmod, the deferred hijack recording, the farm-mode seeding round-trip, and the controller's main-container env arming (pi positive + opencode negative).
 - Pods heal at recreation (the emptyDir is wiped); no migration needed.
-
-## [0.44.48] - 2026-12-15
-
-
-### Added — #2307 acceptance closure: the PersonaConfig isolation guard, the end-to-end chain family, and the live project-model verification (tsk-feral-myriad-feels)
-
 - **The §9 pin-map sweep (the acceptance lane's row-by-row walk):** rows 1–14 + 16–17 were carried by the layer lanes' merged pins (storage #2324, resolution #2324, surfaces #2327, application #2328 — shipped 0.44.45, PATCH-binding fix #2346); the walk found exactly ONE missing pin — row 15, the PersonaConfig isolation guard — plus the integration-level weave, landed here.
 - **The PersonaConfig isolation guard (§9 pin 15, §10 — born-red by construction):** `pkg/board/persona_config_model_guard_test.go` `TestPersonaConfigStaysRoleOnly` walks the REAL `PersonaConfig` by reflection — the field set stays EXACTLY `{RoleID}` (any new field at all fails) with a dedicated model-shaped-field scan (any field name containing "model", case-insensitive, fails naming the 2026-10-29 role-only ruling); the sibling anchors (`BoardConfig.StagePersonas` / `BoardConfigOverride.StagePersonas`) must keep `PersonaConfig` as their value type (no persona+model hybrid can re-enter through a sibling — the board-config `model` KEY is the chain's project level, deliberately not a persona field and out of the guard's jurisdiction); the codec round-trip pins both admitted shapes (the bare role string canonical, the `{roleId}` object) decoding to the same role-only value, the canonical bare-string marshal byte-exact, and a model-shaped payload key (`{"roleId","model"}`) REFUSED by the strict-vocabulary decoder. Mutation-verified: adding a `Model` field to the real type reddens the pin on both arms (the in-suite mutant-shape walk demonstrates the detector's power permanently).
 - **The end-to-end chain family (§9 rows 4, 8–13 at the chain level — the charter's integration job):** `pkg/board/model_hierarchy_end_to_end_integration_test.go` (BoardSuite, real PostgreSQL) drives ONE narrative through all four levels — sessioned create-project captures the creator snapshot → claim applies it (source `creator`) → the project config key set shadows it → claim applies the key (source `project`) → the epic model set → claim applies it (source `epic`) → the story override → claim applies it (source `story`) — asserting at EVERY leg the three consumers: the claim's attach (`Model` + `ModelSource`, the §5.1 attach pair), the claim the SPAWNER receives (the dispatch's `spec["model"]` input — rows 8–11's feed), and the `GetTask` read edge (`resolvedModel` + source — row 13's render), with the four-leg source sequence proving the chain precedence end-to-end. Two claim-level arms complete the weave: the stale fallback (row 12 — a ref valid at set time goes stale when its provider leaves the catalog: the claim attach becomes nil so the dispatch carries NO model key, the harness default applies, and the read edge stamps `model_stale` while the resolved render still names the stale ref) and the snapshot no-drift (row 5 at the application point — the creator session's live model moving after create never drifts the claim's attach or the stored column). **The family is the repo's FIRST mint-level attach pin — and it caught a real, shipped defect:** both spawn mint sites invoke `spawnAfter` before loading the echo's task copy, so `claimModelFor`'s `claim.Task == nil` guard silently attached NOTHING at every board spawn (the dispatch never carried `spec["model"]`; the app-level pins missed it because they build claims synthetically). Fixed forward in this PR (`spawnAfter` self-heals the row once at the top of the function — the salvage pointer, the persona, and the attach all consume the loaded row, the `claimSalvage` query becomes the nil-Task fallback, and the #1922 echo ordering untouched; a failed heal resolve WARNS loudly and still dispatches model-less, pinned by the in-package degradation arm `TestSpawnAfter_ModelHealLoadsTaskAndDegradesLoudly`); the finding is recorded against the application story in worklog NNNN_.
 - **The live project-model verification (§11.1, owner directive 2026-12-13 — the MUST-HOLD acceptance line):** `board_set_config` tier=project set `prj-heavy-jockey-verifies`'s model to `thekaocloud/glm-5.3-flash` through the new config key (the project predates the feature, `creator_model_ref` NULL — the explicit set is required per §11.1); the set was verified via the source-annotated view (`sources["model"] = project_override`) and the application was verified by a REAL drive-spawned worker on the project running the key's model (the probe story tsk-valued-recital-wiggles, model deliberately unset so the chain resolves through the project tier; the spawned session's observed model + id recorded in worklog NNNN_).
 - **Docs:** the heartbeat naming disambiguation (#2306's wake heartbeat ≠ the lease system's `RenewSourceHeartbeat`/`heartbeat_response`) is carried by design 0077 (§9 row 18 + §1.6, merged); `docs/api/mcp.md`'s half lands when #2306 lands (the wake heartbeat does not exist to disambiguate against until then — #2306 remains OPEN; tracked in worklog NNNN_). No tool surface changed beyond the surfaces lane's documented rows, so no additional mcp.md parity edits (coordinate — don't duplicate).
-
-### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
-
 - **Parity (no new behavior — the closure story):** the `boardParityMatrix` carries the `adopt_project` row (REST `AdoptProject` ↔ external MCP `board_adopt_project` ↔ agent tool `board_adopt_project`, the #1747-amendment's live-source refusal as the representative deny arm) and the agent-seam `board_list_projects` rides the `board_read` row's external+agent cells — the matrix's reflection/route/tool-set scans redden on any surface drift. `TestOpenAPIRouterContract` holds both directions for `POST /api/v1/me/projects/:id/adopt` (documented in the spec ↔ registered by the fixture; mutation-verified both arms redden — no allowlist row exists because no mismatch does). The EXTERNAL `board_list_projects` tool gains the #2309 drift pin (`TestBoardTools_ListProjectsScopeAndProvenanceDrift`): no `scope` property on the owner surface (R7 — the closed enum is the agent seam's vocabulary), the provenance columns + no-leak guarantee documented, and the adopt tool's description keeps the amendment reference and its destination-required schema.
 - **TS SDK:** `board.adoptProject(id, {targetWorkspaceId, requestId?})` (POST `/me/projects/{id}/adopt`) + the `BoardProjectAdoptRequest` type, riding the `BoardProject` provenance fields the listing flag landed; the client test pins the route, method, and body. The stale pre-amendment retarget sentences (the OpenAPI `updateBoardProject` description and `BoardProjectUpdateRequest.targetWorkspaceId`, the TS field doc) now state the refusal: a CHANGED binding refuses 403 `workspace_binding` — adoption is the single legal retarget path.
 - **Docs (docs/api/mcp.md):** the owner-surface table's `board_list_projects` row carries the provenance/orphan semantics; the Sprint Board section gains the #1747 amendment text (design 0078 §11, verbatim) beside the existing #1747 references, with the amendment's guard vocabulary spelled out (`workspace_binding`, `claim_live`, the plain-404 perimeter, the expired-claim force-clear, carry-everything); a new agent-surface subsection documents `board_list_projects` (both scope arms' leak closures) and `board_adopt_project` (the stamped destination). The stale `board_update_item` retarget field note is corrected.
 - **TLA+ (scoped out, recorded):** `spec/tla/SprintBoard.tla` (217 lines) models tasks/stages/claims/dependencies with ZERO workspace- or project-binding vocabulary (grep: no `workspace` hit) — adoption is a binding rewrite outside the modeled state space; the design's §8 rationale (modeling impact: none for the core state machine; a future fleet/slots round would add `Adopt(project, ws')` as a binding-rewrite transition) is the recorded decision. No spec change.
 - **FINDINGS dispositioned in review round 0:** the TS-SDK adopt-method and stale-retarget-text shortfalls (implementation stories') were remediated in this PR; the recorded pre-existing red `TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents` was remediated on main by #2327's Rule-5 drive-by (d3895df1c rewrote the third consult block to delete the task row) — recorded-then-remediated, no live shortfall. The govulncheck CI FAIL (GO-2026-7052/7051/7049/7039/7037) is pre-existing and not this story's (one description string + tests in the Go diff; flagged to the dependency lane).
-### Fixed — board_update_epic/board_update_story no longer drop the model override or clear absent fields on the live MCP path (#2343)
-
 - **The defect (live, v0.44.45 fleet):** a `board_update_epic`/`board_update_story` patch of ONLY `{"model": ...}` answered 200 with `updated_at` bumped while (1) the row's model never persisted — the resolution kept serving the project tier (`resolvedModel` source stayed `project`) — and (2) the epic's absent fields CLEARED (`outcome` reset to `""`, tags wiped): the PATCH was behaving as a full-replace on the wire.
 - **The diagnosis (one of the two candidate layers carried the defect — it was the API binding, not the agentd):** the agentd dispatch is INNOCENT — `boardWireBody` (cmd/workspace-agentd/board_manager_tools.go) strips only identity keys and marshals the caller's arguments verbatim, and the loopback client (`Client.BoardUpdateEpic`/`BoardUpdateTask`, pkg/agent/opencode/loopback.go) PATCHes the stamped body verbatim — the new delegated-wire pin (`TestModelPatchWire_CarriesModelVerbatim`) asserts the constructed wire body carries `model` verbatim when present and omits absent fields entirely, and it was born-GREEN (the wire was never the defect; the pin now guards it). The drop was Layer B: `PodAutomationHandler`'s four board write sites bound their PATCH bodies through local anonymous structs with NO `Model` field — the wire's `{"model": ...}` key decoded into a struct that silently discarded it (Go JSON ignores unknown keys), `EpicInput.Model`/`TaskInput.Model` stayed nil, and the design 0077 §2.4 tri-state arm never fired. The clearing was the engine: `Service.UpdateEpic` wrote `outcome`/`tags` REPLACE-unconditional (the stale "documented engine rule" comment contradicted design 0070's replace-if-present PATCH contract and the tool descriptions).
 - **The fix:** `Model *string` bound at the manager update-epic/update-task sites (the manager arm of the same binding the #2307 SURFACES lane landed on the owner surface — tri-state intact: nil = untouched, `""` = clear, a value = set), and `Service.UpdateEpic` made patch-safe (outcome keeps on the empty bind — absent/explicit-`""` never clear; tags keep on the NULL bind — absent never clears, `[]` still clears, a set replaces; the design 0070 replace-if-present contract now the pinned truth).
 - **The pins (born-red):** `TestBoardAutomation_ModelPatchBindsToEngine` (unit: the {model}-only manager PATCH hands the engine a non-nil model, verbatim — RED on main, the live drop shape) + `TestIntegrationBoardModelPatchDelegation` (LIVE-shaped: project-tier baseline renders `resolvedModel {source: project}`, then the epic/story {model}-only patches flip the resolved source to `epic`/`story` at the read edge) + `TestIntegrationBoardModelPatchAbsentFieldsSurvive` (the {model}-only patch leaves outcome AND tags byte-identical on echo and row — its own test so the model-persistence failure never masks it; RED on main with the outcome reset + tags wiped) + `TestModelPatchWire_CarriesModelVerbatim` (the delegated-wire pin: the agentd's forwarded REST body carries `model` verbatim when present, absent fields never ride as empties, and the `""` clear arm rides the wire as a present-empty — asserted against the constructed wire body, not the schema). CI: the secrets-integration manager-semantics lane runs the two LIVE-shaped pins against the migrated Postgres schema.
 - **The MCP tier delivers the epic `[]`-clears spelling it documents (review round 3 remediation):** the engine's patch-safe flip made absence the keep arm for epic tags, but `BoardEpicBody.Tags` was a plain `[]string` behind `stringSliceArg` — an explicit `tags: []` through `board_update_item` collapsed to a key-absent wire and the keep arm silently fired: through MCP, epic tags were silently unclearable while the shipped tool description and docs row promised `[]` clears (the exact silent-no-op class this issue fixes, one tier over). `BoardEpicBody.Tags` is presence-aware now (`*[]string` via `stringSlicePtrArg` at both board epic write sites, mirroring the story arm): nil omits the key (keep), a pointer to an empty slice is the explicit clear; projects keep the REPLACE-unconditional rule (send the full set to keep). Pins: `TestBoardTools_EpicTagsClearArm` (born-red — the presence-aware assertion is inexpressible against the plain-slice type, the compile red IS the type being the defect; mutation-verified runtime red: the decoder's empty-arm neutered, the pin fails on the nil-vs-present-empty diff) + `TestBoardTools_EpicTagsClearWire` (the marshal twin).
-
-## [Unreleased]
-
-### Added — the harness-behavior contract spec: the abstracted harness interface's expected behaviors enumerated as a testable design doc (tsk-robust-kelp-endures)
-
 - **`docs/harness-behavior-contract.md` (NEW)** — the behavior-level contract the 2026-12-14 incident class (workers dying silently: empty turns, mid-turn stalls, envelope tears, wedged busy-state, lost compactions) exposed as missing: nothing verified BEHAVIOR OVER TIME — no test called against a real LLM through a real harness session and asserted what must be true afterwards. The doc enumerates EIGHT behaviors (B0 the never-silence meta-rule = the #2313 contract restated at behavior level; B1 send/settle totality; B2 typed-failure fidelity; B3 status truth within bounded windows across spawn/restore/restart/reconnect; B4 long-chain endurance N≥200 turns + ≥100 tool calls with ledger completeness + no-progress timeout; B5 compaction completion with coherent continuation + no silent truncation; B6 stream integrity — forced disconnect restores CURRENT state incl. busy truth, torn frames counted+typed; B7 lifecycle-edge recovery — pod restart mid-turn / harness upgrade mid-session / claim re-drive mid-chain, each edge's documented recovery; B8 history completeness — no silent truncation on any read path), each as a leg×level cell matrix over L1–L3 — BOTH harness legs (pi, opencode) × THREE execution seam levels (L1 adapter in-process `pkg/agent.Adapter`/`SeamClient` + `pkg/session` contract; L2 agentd supervisor `cmd/workspace-agentd` + the sessionstate authority + the ONE busy vocabulary; L3 cluster workspace API/eventbroker/controller/board) — PLUS the FOURTH level, **the L4 render seam** (`frontend/src/components/chat/MessagePart.tsx`+`MessageBubble.tsx` + `SessionActivityProvider.tsx`; §2.9's per-behavior render arms; the level that EXISTS because #2318 — the opencode 2.4.5 `filePath`→`path` rename — rendered broken UI while every execution seam stayed green), with per-cell observable assertion, owning layer, pinned incident class, and test tier.
 - **Traceability:** the 2026-12-14 incident-class table (IC-0 silence · IC-1 empty turns · IC-2 mid-turn stalls · IC-3 envelope tears · IC-4 wedged busy-state · IC-5 lost compactions) maps each class to its concrete precedent instance(s) in repo history and to ≥1 behavior; every behavior names its class. **§4.1 covers ALL SIXTEEN 2026-12-13/14 classes** (the owner directive's complete inventory) with behavior(s), seam level(s), tier, and shipped-fix citation (#2313/#2314, #2319+#2260, #2326+#2334, #2318, #2282+#2248, #2331, #2311, #2339, #2361+#2363, #2349/#2348+#2352/#2353) or open reference (envelope-tear logging #2367, the D6-wake gap, release-train plumbing #2368, the in_review park ergonomics). Ownership map (one-glance per behavior per leg per level) + contract governance (the behavior IDs are the suites' vocabulary; born-red discipline; budgets acceptance-critical; a SKIP is never a pass; bounds are contract, not test tweaks).
 - **Test matrix:** every behavior's executable suite per tier — Tier 1 mocked per-PR (the existing pin families by exact name: `admission_redelivery_2257_test.go`, `provider429_golden_test.go`, `turnfailure_pins_test.go` both legs, `TestPin_D9_OneBusyAnswerPerStatusValue`, the reconcile-heal family, the slot-gate lapsed-lease pins, the eventbroker ring/`since`/resync family, `control_socket_parity_gate_test.go`, `third_harness_proof_test.go`, the pagination/cursor-walk pins; PLUS the §6 L4 row — the render pins `MessagePart.toolInputMatrix.test.tsx`/`MessagePart.test.tsx`, the `SessionActivityProvider` families, the #2326/#2334 e2e matrix) · Tier 2 real-LLM nightly (`HarnessLongchainEndurance`, `HarnessCompactionCompletion`, `HarnessSSEReconnectBusyTruth`, `HarnessStatusPropagationEdges` — the sibling suites, LLM_* credential pattern with loud SKIP) · Tier 3 the pre-tag release gate battery — wired by the sibling story's `make harness-behavior-tier1/2/3` lanes. Doc-only change; no runtime behavior touched.
-
-### Added — #2305 Phase 0: the README front door (the first screen now converts a curious browser into a runner, tsk-spherical-okra-paints)
-
 - **Above the fold**: the one-sentence pitch leading with the differentiator — agents need a home, not a sandbox — naming the ephemeral-sandbox contrast (E2B, Daytona, the managed agent runtimes) and the persistence thesis (suspend deletes the pod and keeps the PVC; resume brings the pod back with session history intact); the `docs/assets/demo.gif` embedded with a what's-real caption (the sibling capture manifest carries the full provenance); the 3-command quickstart (clone → `make demo` → open the printed URL) with the Docker+kind prerequisites note and the no-LLM-credentials loud-skip warning; and an AGPL line linking the new License FAQ.
 - **License FAQ**: the license section expanded from two paragraphs into a 5-Q&A FAQ — internal/self-hosted use, running a modified copy (AGPL §13's network-service source duty), SaaS-style exposure, workspace content is the user's data (the AGPL covers the code, not workspace contents), proprietary derivatives vs the API-boundary integration path — plus the commercial-license contact (`safespace@47north.lat`). Every claim traceable to LICENSE/NOTICE.
 - **Honest comparison table**: LLMSafeSpaces vs E2B vs Daytona vs managed agent runtimes, with a "When to use theirs" row stating plainly what they do better (zero infra, seconds-to-first-sandbox, SDK ergonomics) and a closing paragraph naming when the disposable model is the right answer. Competitor cells carry their public documentation's own wording; the OSS-core unmaintained-since-June-2026 Daytona notice is quoted from their README.
 - **InferenceRelay demoted to Appendix A**: the multi-cloud relay fleet moved out of the headline narrative into an appendix explicitly labeled experimental / not-for-production, with direct-to-Zen stated as the visible default path (a new Inference subsection under Lifecycle); the CRD table row and the Repository Layout relay entries now carry the experimental marker; the Relay Fleet (admin) endpoint table relocated into the appendix.
 - **Depth content kept below the fold**: the architecture diagram, CRDs, lifecycle, the full REST API tables, the 6-step API walkthrough (renamed from "Quickstart" so the 3-command demo owns that word), Repository Layout, Development, Security — restructured, not deleted.
 - **FINDING — pre-existing README drift corrected**: the README documented a `?verbose=true` patch-part-filtering flag that no longer exists in the codebase (removed 2026-05-26, `3c0b1d52`; US-65.5 deleted the last artifact — see README-LLM). The stale diagram bullet and the `?verbose` subsection were removed; the Development e2e comment's "patch-part stripping checks" corrected to the session-history persistence checks test.sh actually runs. Documentation-only; no behavior change.
-
-### Fixed — the slot gate's live findings r2: the review lane holds its lease, a terminal row never mints a worker, phantom claims are reaped (tsk-fragrant-textile-loses)
-
 - **The review lane holds its lease — no timer terminal in review (the in_review lease-wedge finding):** the wedge's victims scan keys `stage='in_progress'` (in_review rows were never ladder victims), the reviewer persona claim's spawn-stamp re-arms the lease, the reviewer's heartbeats renew it, and the persona lapse pass converges a dead reviewer with #1813 accounting + the re-arm mint. The one timer-feeder left in the lane — the BOUNCE re-claim minted for a PROVABLY dead implementer (a fail verdict bouncing to a session the restart killed: a workerless claim nobody can serve, wedging through the full ladder) — now consults the platform's death evidence (the session_index durable death mark for BOTH identity forms + the #2124 record seam) and falls back to the fresh-implementer spawn: a born-alive worker serves the re-claim. Unregistered refs keep the #1959 legacy re-dispatch semantics (#1663: resolution never makes an id unaddressable); a story that reached in_review with its deliverable merged has no path to a timer terminal.
 - **A terminal row never mints a worker (the dispatch/settlement race finding):** every claim-mint write carries its legal source-stage predicate — `claimOnce`'s grant and `task_start`'s mint carry `stage='backlog'`, `bounceTx` carries `stage='in_review'` AND NOT paused, the pending resume re-claim carries `NOT IN ('done','failed')`, the persona re-arm and drift re-entry mints carry `stage='in_review'` — a done/failed row is unmintable BY PREDICATE, however fresh the queue entry (the candidate SELECT's FOR UPDATE row lock remains the serialization; the predicates are the statement-level statement of the invariant, documented in slots.go). A raced miss is quiet-deferred in the escalation arm (never an error, never a mint) and server-arbitrated 409 in the manual lever.
 - **Claim-ledger integrity: the phantom reap (`pkg/board/phantom_reap.go`):** a LIVE claim whose owning session does not resolve in the session index (no live row for either identity form, no fresh presence row vouching it) is a PHANTOM — invisible to every lapse-keyed arm, holding its slot and blocking the real worker (its charter token 409s on every write) for a lease lifetime. The reconciler's phantom-reap arm reaps it depose-or-lapse with the honest resolution (claim cleared incl. the #1832 corpse identity, #1813 accounting + backoff, the `phantom_owner_unresolved` reclaim event, the lease-plane event, and the `board_phantom_reaps_total` counter); jurisdiction is LIVE claims only (a lapsed phantom is RC1's ordinary reclaim), parked rows are skipped (the park owns the episode), frozen workspaces defer to the suspension freeze, and the mint→spawn→stamp→register window is grace-protected (`PhantomReapGrace`, default 5m) — the grace's mint-age proxy rides the CLAIM-MINT clock (`last_progress_at`, written by every mint site and nothing else; review r1: the persona re-arm mints in place on a row already in_review and never touches `stage_entered_at`, so a stage-age proxy would reap a healthy re-armed reviewer claim inside its own stamp→register window). The row converges through the ordinary machinery (RC1 reclaim → drive re-claim THROUGH the slot gate).
 - **Pins (born-red, real PostgreSQL):** `pkg/board/slot_gate_review_pins_test.go` — the phantom reap + convergence (RC1 reclaim → gate-passing re-claim with a fresh token), the five never-reap controls (registered owner / fresh-mint grace / presence vouch / parked row / expired lease), the dead-implementer bounce spawns a fresh worker (no corpse claim, no re-dispatch turn), the unregistered-implementer #1959 control, the terminal-row never-mints at both public levers, the re-arm mint's grace proxy (stale stage entry + fresh mint clock + stamped-unregistered owner ⇒ never reaped; the aged-mint control reaps honestly — born-red on the stage-entry proxy). `pkg/board/slot_gate_internal_pins_test.go` — `bounceTx`'s `stage='in_review'` refusal on a done row (the primitive's own contract, every future caller) + the in_review control mint.
-
-## [0.44.47] - 2026-12-14
-### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
-
-- **Parity (no new behavior — the closure story):** the `boardParityMatrix` carries the `adopt_project` row (REST `AdoptProject` ↔ external MCP `board_adopt_project` ↔ agent tool `board_adopt_project`, the #1747-amendment's live-source refusal as the representative deny arm) and the agent-seam `board_list_projects` rides the `board_read` row's external+agent cells — the matrix's reflection/route/tool-set scans redden on any surface drift. `TestOpenAPIRouterContract` holds both directions for `POST /api/v1/me/projects/:id/adopt` (documented in the spec ↔ registered by the fixture; mutation-verified both arms redden — no allowlist row exists because no mismatch does). The EXTERNAL `board_list_projects` tool gains the #2309 drift pin (`TestBoardTools_ListProjectsScopeAndProvenanceDrift`): no `scope` property on the owner surface (R7 — the closed enum is the agent seam's vocabulary), the provenance columns + no-leak guarantee documented, and the adopt tool's description keeps the amendment reference and its destination-required schema.
-- **TS SDK:** `board.adoptProject(id, {targetWorkspaceId, requestId?})` (POST `/me/projects/{id}/adopt`) + the `BoardProjectAdoptRequest` type, riding the `BoardProject` provenance fields the listing flag landed; the client test pins the route, method, and body. The stale pre-amendment retarget sentences (the OpenAPI `updateBoardProject` description and `BoardProjectUpdateRequest.targetWorkspaceId`, the TS field doc) now state the refusal: a CHANGED binding refuses 403 `workspace_binding` — adoption is the single legal retarget path.
-- **Docs (docs/api/mcp.md):** the owner-surface table's `board_list_projects` row carries the provenance/orphan semantics; the Sprint Board section gains the #1747 amendment text (design 0078 §11, verbatim) beside the existing #1747 references, with the amendment's guard vocabulary spelled out (`workspace_binding`, `claim_live`, the plain-404 perimeter, the expired-claim force-clear, carry-everything); a new agent-surface subsection documents `board_list_projects` (both scope arms' leak closures) and `board_adopt_project` (the stamped destination). The stale `board_update_item` retarget field note is corrected.
-- **TLA+ (scoped out, recorded):** `spec/tla/SprintBoard.tla` (217 lines) models tasks/stages/claims/dependencies with ZERO workspace- or project-binding vocabulary (grep: no `workspace` hit) — adoption is a binding rewrite outside the modeled state space; the design's §8 rationale (modeling impact: none for the core state machine; a future fleet/slots round would add `Adopt(project, ws')` as a binding-rewrite transition) is the recorded decision. No spec change.
-- **FINDINGS dispositioned in review round 0:** the TS-SDK adopt-method and stale-retarget-text shortfalls (implementation stories') were remediated in this PR; the recorded pre-existing red `TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents` was remediated on main by #2327's Rule-5 drive-by (d3895df1c rewrote the third consult block to delete the task row) — recorded-then-remediated, no live shortfall. The govulncheck CI FAIL (GO-2026-7052/7051/7049/7039/7037) is pre-existing and not this story's (one description string + tests in the Go diff; flagged to the dependency lane).
-
 - **The incident:** `/pi-agent` is a world-writable, sticky-bit emptyDir shared RW by the sidecar (uid 2000, the AgentConfigWriter) and the workspace container (uid 1000, the harness + user). POSIX sticky rules grant unlink/rename only to the file or dir owner, so a uid-1000-owned `settings.json` (hand-written during model triage) was un-replaceable by the uid-2000 writer — and because the render was batch-atomic (first per-entry error failed the whole render with source rollback, the batch 500'd), the App credential key rotation starved behind it for an hour in the resync retry loop with nothing but a raw EPERM string anywhere. The opencode leg never had the class (`/agentd-config` is sidecar-RW / workspace-RO — integrity by mount, US-4b); the pi leg's flat shared dir was the asymmetry.
 - **Layer 1, symlink delivery (harness-agnostic):** the render target MOVES to a sidecar-owned dir (`LLMSAFESPACES_AGENT_CONFIG_TARGET_DIR`, controller-wired on the pi sidecar to `/sandbox-runtime/agent-config/pi`, 0750 + the shared gid 1000); the harness config paths become boot-created symlinks to the targets (`pkg/agent/configdelivery` Store — established once at the sidecar's boot, re-checked per batch apply), and **Apply writes ONLY the targets** — it never unlinks, renames, or creates inside the user-writable harness dir, so cross-uid unlink contention becomes structurally impossible for any harness (the opencode writer gets the same `WithConfigStore` mechanism; its production topology keeps the mount-integrity shape). Pre-existing real files at link paths (flat-layout residue, hostile/hand-written files) are quarantined + replaced loudly, with construction-time reads preserving the user's content contribution to the next render.
 - **Layer 2, per-file fail-soft with loud conflicts:** every writable entry applies; a refused/failed entry folds into a typed `ConfigFileConflict` (`cross_uid_unreplaceable` | `write_failed`) and `Apply` returns `*ConfigApplyError` (`ErrConfigEntryConflict`) with the sources kept (the retry must re-render the same intent), and the batch pipeline treats it like the materializer's `ErrPartialFailure` — the other entries' state holds, the response carries the structured `conflicts` array, the rev anchor stays unset. Every conflict surfaces on healthz (a warning line per record, relayed into the AgentHealthy condition message) AND the Workspace CRD's `secretsDelivery.configConflicts[]` (file, original path, reason, quarantine destination) — silence was the pre-fix behavior and is pinned red.
@@ -1002,6 +962,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The findings (AI review round 1 on PR #2326, CHANGES_REQUESTED):** (1) `confirmSessionBusy` throttled only the `busySessions` write — the wiped-memory clear, the #786 un-abort, and the sessions-cache mirror (an O(sessions) array rebuild + TanStack structural deep-compare) ran unconditionally on every `PART_START`/`PART_DELTA` call, the per-delta cadence the throttle exists to prevent, on the hottest streaming path; (2) the new provider function's own contract (the 15s half-lease window, the D10 `confirmEventId` preservation, the wiped-memory clear, the #786 un-abort, the cache mirror) had zero unit coverage — the 21 ChatPage families mock the provider away and the e2e pins only see the integration happy path, so the PR's "D10 untouched" claim was unpinned; (3) the class-level matrix's false-green guard swallowed its own assertion (`.catch(() => {})`), so the kill-observability check could never fail — a future change making the stale-flight removal a no-op would pass the whole matrix vacuously; (4) the BusyEntry write stamped via raw `Date.now()`, bypassing the `stampBusyNow()` lease-stamp seam every other BusyEntry write uses.
 - **The remediation:** the throttle decision hoisted ABOVE every leg behind a ref-read early return (`busySessionsRef` — the render-committed map's read mirror; a one-render-stale read only defers a confirm to the next ≥700ms-cadence delta, and the `setBusySessions` updater re-checks under the true `prev` as the write's own authority), so the per-delta cadence never reaches the side effects; `stampBusyNow()` adopted; the new `SessionActivityProvider.confirmBusy.test.tsx` unit family pins all five contract behaviors (CB-1 the half-lease throttle gates EVERY leg — no cache mirror within the window; CB-2 a delta-confirmed entry keeps its ordering id across a confirm — the authority still governs, D10 behaviorally pinned; CB-3 a REST-seeded 0-stamped entry stays governed; CB-4 the #786 un-abort; CB-5 the post-kill heal); the matrix's guard made deterministic — the delta pump parks (and any in-flight frame drains) before the flight lands, the `.catch` is gone (the removal transit MUST be observed or the guard fails), then the pump resumes and the heal must re-latch within the assertion window.
 - **Evidence:** frontend unit suite green with the new family (see worklogs/1404); the e2e instance pin + class matrix 10/10 green; born-red for the remediation itself is the review's own red-first logic — CB-1 fails on the round-0 code (the mirror ran per call), the deterministic guard fails on a neutered removal.
+- **The incident**: the API logged `D6 escalation: session hung (notify-only)` SEVEN times across 2.5h (18:22–20:56Z, `oldestBusySeconds` 7354→11074 — sessions busy with zero message progress for 2–3h) and NOTHING acted: the orchestrator received zero wakes, the hung sessions sat until the lease machinery deposed them, and a fully-verified worker's work stalled behind the hang. The notify-only design assumed a human watching the log line — that dependency was the defect.
+- **The wake (the escalation is unchanged — notify-only stays notify-only; the wake is additive)**: when the sweep's `workspace.alert/session_hung` fires, `escalateHungs` now ALSO publishes a manager-facing wake through a new narrow seam (`SessionHungWaker`, the `QuietBoardLookup` one-function wiring style — the proxy handler never holds the board service). The app-side adapter resolves the hung session's LIVE claimed in_progress story workspace-scoped (the `RecordGenerationUnhealthy` resolution shape: `claim_token` present, not paused, not parked, not event-waiting) and records ONE board event (`pkg/board/session_hung.go` — `ActionSessionHung`, item kind task) carrying the session identity, the hang metrics (`oldest_busy_seconds`, `last_progress_seconds`, `busy_ages`), and the claim's story (`task_id` + `short_id`), then publishes it post-commit on the SAME publisher chain story transitions ride. A session holding no claim (a user chat, a parked row) has no story to ride — no board event; the SSE alert remains that session's surface. No task state changes: no park, no stage move, no attempt burn.
+- **The fan-out (#2311 semantics, for free)**: the subscription vocabulary gains `session_hung` for tasks (opt-in filter; the closed vocabulary stays closed); the matcher classifies the event and mints the story wake — direct task subscribers (filter-governed) AND the containing epic's and project's subscribers (the hierarchical fan-out, ungated by their lifecycle filters), one wake per subscriber via the mint dedup. The wake record + delivered body gain a rendered `detail` line (writer-owned wording, compose-verbatim): `hung worker session ses-…: busy 7354s, no message progress 7388s (policy notify-only — stop or resume the workspace session manually)` — the manager reads the session identity and the metrics without a board read. The event id is deterministic per (task, claim, 30-minute window bucket) — concurrent replica sweeps dedup to ONE event, and a persistent hang's per-cooldown re-alert re-wakes its subscribers (the SSE alert's re-fire cadence, mirrored) instead of going silent after the first notification.
+- **Surface parity**: the agentd MCP `watch_board` tool description + the `events` parameter schema and the OpenAPI subscription-create description enumerate the task vocabulary's new names (and the previously unrecorded `generation_unhealthy` — drift repaired in the same breath). Pins: the matcher's story-identity + hang-facts body pin, the epic/project fan-out pin, the direct-filter governs pin, the non-task acked-unread pin (born-red — the classify case is the mint), the handler's one-wake-per-escalation pin (born-red — pre-fix the waker is never called; the notify-only log is the only trace), the unwired-inert + failure-degrades arms, the BoardSuite SQL pins (claim resolution, dedup window, no-claim no-op, wire refusals), and the detail-render pin (born-red — pre-fix the body carried the story identity but not the metrics).
+
+### Fixed — #2348 r2: the pi lock-file write — the target dir becomes the /tmp discipline (0770+setgid+sticky)
+
+
+## [0.44.49] - 2026-12-15
+## [0.44.49] - 2026-12-15
+
+### Fixed — #2348 the 0.44.47 pi models incident: the config links owned by the uid-1000 supervisor (fs.protected_symlinks)
+
+
+## [0.44.48] - 2026-12-15
+## [0.44.48] - 2026-12-15
+
+
+### Added — #2307 acceptance closure: the PersonaConfig isolation guard, the end-to-end chain family, and the live project-model verification (tsk-feral-myriad-feels)
+
+
+### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
+
+### Fixed — board_update_epic/board_update_story no longer drop the model override or clear absent fields on the live MCP path (#2343)
+
+
+## [Unreleased]
+## [Unreleased]
+
+### Added — the harness-behavior contract spec: the abstracted harness interface's expected behaviors enumerated as a testable design doc (tsk-robust-kelp-endures)
+
+
+### Added — #2305 Phase 0: the README front door (the first screen now converts a curious browser into a runner, tsk-spherical-okra-paints)
+
+
+### Fixed — the slot gate's live findings r2: the review lane holds its lease, a terminal row never mints a worker, phantom claims are reaped (tsk-fragrant-textile-loses)
+
+
+## [0.44.47] - 2026-12-14
+## [0.44.47] - 2026-12-14
+### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
+
+
 ### Fixed — the ~1h secrets-apply retry loop on pi: one cross-uid-unreplaceable config file starved the whole batch (2026-12-13 orchestrator-incident, tsk-leisure-railroad-sings)
 
 
@@ -1012,6 +1015,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — the board slot gate: in_use never exceeds worker_slots — the claim-time hard gate restored, parked rows release their slot, lapsed leases never occupy or resurrect, story-pause removes claim candidacy (tsk-fragrant-textile-loses)
 
 
+## [0.44.45] - 2026-12-14
 ## [0.44.45] - 2026-12-14
 
 ### Fixed — the session-view resume's busy/streaming truth is two-legged: the provider lease + the pod's live fold (#2326)
@@ -1031,6 +1035,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.44] - 2026-12-14
+## [0.44.44] - 2026-12-14
 
 ### Fixed — provider 429s get a first line of defense: the harness bridges wait out retryable 429s and never render a 429 turn completed-empty (tsk-regal-rodeo-pricks)
 
@@ -1038,6 +1043,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — pi sessions duplicated user messages under redelivery: the delivery key now rides the send and the response-lost class keeps it (tsk-sober-roast-tints)
 
 ### Added — `make demo`: one command to a running platform, ending at a browser URL and the persistence moment (#2305, tsk-rival-auction-rushes)
+## [0.44.43] - 2026-12-12
 ## [0.44.43] - 2026-12-12
 
 ### Fixed — the runaway fire-storm: workflow-run failures never auto-disabled the trigger (the P1 from the 2026-12-12 automation live exercise) (#2296)
@@ -1060,6 +1066,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.42] - 2026-12-12
+## [0.44.42] - 2026-12-12
 
 ### Fixed — the phantom-busy class: sessions whose turns died with the pod stayed busy forever (the absent-from-statusz half of the stuck-busy heal)
 
@@ -1068,7 +1075,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.41] - 2026-12-11
+## [0.44.41] - 2026-12-11
 
+## [0.44.40] - 2026-12-11
 ## [0.44.40] - 2026-12-11
 
 
@@ -1097,6 +1106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — #2258 pi sessions get the session mesh: send_message / subscribe_session resolve the caller identity through the harness-neutral MCP choke point (no plugin dependency)
 
 ## [0.44.39] - 2026-12-11
+## [0.44.39] - 2026-12-11
 
 ### Fixed — #2273 the delivery key rides message metadata, not the prompt text (the #2257 marker's token cost, UX leak, and optimistic-match break)
 
@@ -1114,10 +1124,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.38] - 2026-12-10
+## [0.44.38] - 2026-12-10
 
 ### Fixed — #2276 the 0.44.36 history incident: the registry factory's AdapterV1 wrap + the 2.x page-size/cursor seam
 
 
+## [0.44.37] - 2026-12-10
 ## [0.44.37] - 2026-12-10
 
 ### Fixed — fleet lifecycle + upload parity + armed-restart deadline
@@ -1126,6 +1138,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — #2261 pi file uploads + the control-socket harness parity gate (the fourth "unwired on pi" gap, closed with its class)
 
 
+## [0.44.36] - 2026-12-10
 ## [0.44.36] - 2026-12-10
 
 ### Fixed — opencode 2.4.5: the complete V1→V2 wire port (#2255, the permanent 405 fix)
@@ -1136,10 +1149,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.35] - 2026-12-09
+## [0.44.35] - 2026-12-09
 
 ### Fixed — ROLLBACK: opencode runtime pin 2.4.5 → 1.18.35 — the 0.44.34 release shipped a binary the API could not talk to (the 405 incident)
 
 
+## [0.44.34] - 2026-12-09
 ## [0.44.34] - 2026-12-09
 
 ### Changed — #2252 harness-neutral secret delivery core + opencode 2.4.5 (the V1→V2 port) + pi env-class delivery + the SSH-key belt + pi manual compaction
@@ -1154,6 +1169,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed — board: #2151 lane 4b — frontend truth re-sourcing: the busy flight reads session_presence, an API presence watcher emits the deltas, the gate bridge demotes, the lease tightens to 30s
 
 
+## [0.44.33] - 2026-12-08
 ## [0.44.33] - 2026-12-08
 
 ### Fixed — pi: #2226 file-class secrets delivered + #2227 session metadata + #2222 turn auto-resume + pi 1.8.0
@@ -1174,19 +1190,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.32] - 2026-12-07
+## [0.44.32] - 2026-12-07
 
 
 ### Fixed — #2223 — the busy-latch inversion (why the badge persists after the turn ends) + the pi provider false alarm
 
+## [0.44.31] - 2026-12-07
 ## [0.44.31] - 2026-12-07
 
 
 ### Fixed — pi: #2219 — user messages never render (parts-less user rows), tool bodies render header-only, and the compact tool's busy-path lie (the claret-persimmon findings)
 
 ## [0.44.30] - 2026-12-07
+## [0.44.30] - 2026-12-07
 
 ### Fixed — pi: #2208 r2 — the ACT send route's first-turn bootstrap (the v0.44.29 live-verification finding) + the pump's gated join
 
+## [0.44.29] - 2026-12-07
 ## [0.44.29] - 2026-12-07
 
 ### Fixed — pi: #2208 — the two live user-facing defects — stuck-busy sessions and first-turn message loss (the 2026-12-07 forensics, workspace 08d4585f)
@@ -1203,6 +1223,7 @@ Residuals (observed, filed to their lanes, not fixed here): the hub's drop-on-sl
 
 
 ## [0.44.28] - 2026-12-07
+## [0.44.28] - 2026-12-07
 
 ### Added — the worked-pattern catalog teaches the prelim-story pattern: requirements before filing, design stories gating + patching implementation (tsk-primal-vignette-covers)
 
@@ -1213,11 +1234,13 @@ Residuals (observed, filed to their lanes, not fixed here): the hub's drop-on-sl
 The first v3 soak's single hard-gate failure was the soak worker's OWN row: wedged at 20:10:58Z through the user-wait it declared at 19:25:38Z. The victims scan always excluded flagged rows (`NOT t.pending_input`) — but the wait never reached the scan intact. The production chain (reconstructed and pinned): the worker declares `board_wait{waitOn=user}`; the sweep's pendingCoupling RESUME half (#2127) consults the harness ask registry, sees no asks (a declared wait waits on the OWNER — the registry cannot see that), and "resumes" the row — clearing `pending_input`/`wait_on`/`wait_reason` and re-arming the lease. The stage half of the coupling got its declared-reason guard in #2127 r2; the resume half never did. The re-armed lease is the soak's own "reclaimed-as-wedged 45 minutes into a documented owner-wait" arithmetic (19:25:38 + the 2700s `LeaseDuration` = the 20:10:50 lapse the wedge landed on, one sweep later, through the v2 silence verdict).
 
 ## [0.44.27] - 2026-12-06
+## [0.44.27] - 2026-12-06
 
 ### Fixed — agentd: #2151 lane 7 — the harness store's zombie tool parts now settle (the #1342 orphan sweep learns to write)
 
 Durable part rows in the opencode harness store are written when a tool starts and only settled by the tool's own end; when the harness process dies mid-tool (OOM, crash, operator restart), nothing ever wrote terminal state. The #1342 orphan sweep folded synthetic aborts into the agentd projection ONLY — never back to the store — so every store reader kept rendering the part as running forever (the phantom-spinner class: transcript render, `/session/:id/message` pages, `session_read`, the message-evidence walks). The #1342 read-time repair fixes only the served page, in memory. agentd now runs a bounded zombie sweep (`cmd/workspace-agentd/harness_zombie_sweep.go`): it settles stuck-running tool parts the LIVE `/session/status` registry proves turnless, writing terminal state (`error` / "harness restart" — the shared vocabulary) through the harness's own part-update API (`PATCH /session/:sid/message/:mid/part/:pid`), which persists the row AND publishes the part-updated event so the projection fold converges too. Safety is strict by construction: the registry is read first and any fetch error aborts the sweep; only an explicit `idle` registry entry or absence proves turnless (busy/retry/error/compacting and unknown values are conservatively live — a skipped session costs one interval, a false abort costs a live turn); only parts older than 1h are candidates; every candidate is re-read immediately before the write (the body is built from the fresh read — no stale-snapshot downgrade). Bounded: 50-message pages × 100 per session, 250 writes per sweep, a 10-minute sweep deadline, session enumeration grown until a partial page proves completeness (`GET /session` silently caps at 100 rows), and a trigger debounce. Wakes: boot (reseed-ladder retry), every harness generation boundary (both topologies' child-start hooks — a harness restart is when zombies are born), and a 6h interval — holding #2151's "zombies repaired at boot + ≤24h" contract with a 4x margin. New metrics: `llmsafespaces_harness_zombie_sweeps_total{reason,outcome}`, `llmsafespaces_harness_zombie_parts_total{disposition}`. The live backlog on the evidence pod was repaired by the landed code: 70 aged running parts across 56 sessions → 0 (70 rows now carry `error: "harness restart"`; only live turns' in-flight parts remain).
 
+## [0.44.26] - 2026-12-06
 ## [0.44.26] - 2026-12-06
 
 ### Changed — design 0073 lane 4 (§11, the flag flip): the staged default-on rollout — `LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER` and `board.ladderV3` flip default ON
@@ -1271,6 +1294,7 @@ Parent #2164 scope 7, the adversarial design review's missed-consumer list item 
 
 Option-independent (no flag, no lane ordering; stacked on lane 1 only because the presence surface lives there). Two busy vocabularies disagreed on the same pod: the statusz registry floor counted `busy`/`retry`/`error`/`compacting` as live while MCP `session_metadata` counted `busy`/`retry` only and the pi presence row counted `busy` only — a harness session in `error` read BUSY on statusz and NOT-busy on `session_metadata` (two agentd surfaces, opposite answers for one session). **The fix is ONE table** (`cmd/workspace-agentd/session_status_vocab.go`, the #1574 "one definition, every view" discipline applied to the raw-status plane): a raw `/session/status` value is live turn activity iff the harness has NOT declared the turn ended — only `idle` declares a turn ended; `retry` is backoff inside a running turn, `error` is a turn tearing down (the #1722 wire observation: the abort's clear burst is `session.error` then `session.status idle`, ~30ms apart — pre-idle, not post-turn), `compacting` is a turn. Unknown values are never busy evidence. **All consumers read the table**: the statusz registry floor (session_tracker.go:848), the tracker's SSE marks (session_tracker.go:599), the sessionstate LiveBusy settle-gate seeds (sessionstate_wiring.go:89), MCP `session_metadata`'s busy flag (mcp_tools.go:1501) and the four other MCP busy sites (mcp_tools.go:1002/1626/1691/2025 — delete-guard, compact, omitted-id resolution, send_message label), and the presence row's pi-leg state mapping (board_presence_publisher.go:265, `mid_turn` ⇔ live-turn — a retrying/erroring/compacting worker no longer publishes idle while its turn is live). The floor/tracker/settle answers are byte-identical (they already held this mapping — the unification direction was decided by the surfaces that had audited their conservatism); `registrySaysBusy` is deleted. **Born-red pin P-D9** (`session_status_vocab_test.go`): one table-driven row per status value drives the three production surfaces (the `cachedState` render behind `/v1/statusz`, the real `mcpSessionMetadata` tool, and `piPresenceTickOnce`'s published wire row) and asserts ONE answer — verified red on the lane-1 base (error/compacting split floor∥metadata; retry/error/compacting split presence) before the fix; a content pin holds the table itself to the pinned mapping. Review round 1 added the four-site leg (`TestPin_D9_MCPBusySitesFollowTheTable`): the four non-metadata MCP busy sites (delete-guard, omitted-id resolution, compact, send_message label) each driven through its real tool path per LIVE row — a revert to busy/retry-only at any of them now fails its error/compacting rows. Deliberately untouched, disclosed in the worklog: the orphaned-tool repair's own error-is-terminal semantics (adapter.go — comment corrected where it falsely claimed to mirror the tracker) and the drain gate's not-idle (agrees with the table on every known value, stricter on unknowns by its own conservatism).
 ## [0.44.25] - 2026-12-05
+## [0.44.25] - 2026-12-05
 
 ### Fixed — agentd: #2162 — the pi bridge stripped the response envelope — every pi command decoded as success:false (the session-create "unknown error")
 
@@ -1278,12 +1302,14 @@ The third and final failure behind the pi workspace's session-create 500s (after
 
 
 ## [0.44.24] - 2026-12-05
+## [0.44.24] - 2026-12-05
 
 ### Fixed — agentd: #2161 — pi ConfigWriter marker killed every Apply on the read-only container root (pi session-create 500s, round 2)
 
 With #2150's panic fix live (v0.44.23), the pi workspace's session create still returned 500 — now as `internal_error: session_create_failed (pi command get_state failed: unknown error)`: the API reached the pi adapter and the pod's pi child, but pi answered `get_state` with `success:false` (empty error) because it ran with ZERO provider config. Root cause: the pi ConfigWriter's unresolvable-model marker defaulted BESIDE the agent dir — the controller mounts the pi agent dir at a volume root (`/pi-agent`) whose parent is `/`, the read-only container root, and `os.Remove` on a RO mount returns EROFS even for nonexistent paths — so `renderLocked`'s final marker step failed and EVERY Apply errored (boot normalize, every secrets resync — the API's `agentpush ... apply_failed` warnings, relay injection). The four config files render before the marker, but callers treat the error as failed materialization: `models.json`/`settings.json` never landed, and pi fails commands with a bare `success:false`.
 
 
+## [0.44.23] - 2026-12-05
 ## [0.44.23] - 2026-12-05
 
 ### Fixed — agent: #2150 — HarnessRouter nil-Factory panic — the first non-default harness (pi) 500s on session create
@@ -1297,12 +1323,14 @@ The frontend `/compact` slash command (the context-limit banner's own instructio
 
 
 ## [0.44.22] - 2026-12-05
+## [0.44.22] - 2026-12-05
 
 ### Fixed — relay: #2141 v4 — the aged-arg sufficiency fix (user-voice tool logs, head caps, fabricated-transcript scrub, response-side detector)
 
 The #2142 window-2 hot-patch went live 2026-12-04 04:30Z and the fabricated-transcript class persisted: 20 sessions / 58 fabricated parts across 5 workspaces in 19 hours, first emission 5 minutes after the patch, both glm-5.3 and glm-5.3-flash affected, runaways to 132KB ending in loop exit (`error=Aborted`). Correlated failing requests carried 30-264 rendered bullets in 1.7-2.1MB bodies plus 9+ self-authored fabricated turns re-entering context — failure tracks BULLET MASS + CONTEXT SCALE + self-authored exemplars, not merely exemplar starvation (the v3 restructure preserved ~full payload mass, ~150 B/call saved, in the model's own assistant voice — the most imitable form possible). v4 changes what the history LOOKS like, not just how much stays raw:
 
 
+## [0.44.21] - 2026-12-04
 ## [0.44.21] - 2026-12-04
 
 ### Fixed — the 2026-12-03 board reliability wave + the #2141 relay emission-corruption root fix + the #2140 dependency clears
@@ -1347,6 +1375,7 @@ Live evidence (issue #2124, workspace 6a15f9c5): provider 429s killed board-spaw
 
 
 ## [0.44.20] - 2026-12-02
+## [0.44.20] - 2026-12-02
 
 ### Fixed — board: the lease ladder's post-#2100 prod regressions — the #2044 orbit cap trips, first-observation renewals, paused rows, renewal auditability
 
@@ -1363,10 +1392,12 @@ The lease-ladder's heartbeat-orbit budget (#2044, `NoAdvanceHeartbeatCap`, defau
 
 
 ## [0.44.19] - 2026-11-20
+## [0.44.19] - 2026-11-20
 
 ### Changed — runtime: opencode freeze-pin 1.18.15 → 1.18.35
 
 
+## [0.44.18] - 2026-11-20
 ## [0.44.18] - 2026-11-20
 
 ### Fixed — board: #2100 due-marking dead in prod — P1 rebaseline-at-observation + loud /exchange artifacts; P2 store-native worker presence transport behind `LLMSAFESPACES_BOARD_PRESENCEV2` (default on)
@@ -1416,6 +1447,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.17] - 2026-11-18
+## [0.44.17] - 2026-11-18
 
 ### Fixed — board: the portrait rail layout re-applies STRUCTURALLY on rotation — CSS md-authority over focus widths, rotation clocks, snap-position ownership (owner report #3, 2026-11-17 second occurrence: the symptom survived the .16 event-delivered guard)
 
@@ -1430,6 +1462,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.16] - 2026-11-17
+## [0.44.16] - 2026-11-17
 
 ### Fixed — board: the portrait rail swipes again — the app-wide touch-pan suppression lifted (v0.44.15 owner report, 2026-11-16)
 
@@ -1437,6 +1470,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Fixed — refresh-compute dead on .15 (and start stalled): a CRD-skewed legacy-harness backfill starves the workspace phase machine (owner report 2026-11-16; start-path confirmation 2026-11-17)
 
 
+## [0.44.15] - 2026-11-16
 ## [0.44.15] - 2026-11-16
 
 ### Added — board: event-driven due-marking — turn-end(no-advance) enters the quiet arms within one sweep (issue #2065, epic #2061; #2066 folded)
@@ -1493,10 +1527,12 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Fixed — board leases are suspension-aware: a suspended workspace freezes its claims instead of burning them to escalation (2026-11-13/14 recurring incident, tsk-heavy-textile-plumbs)
 
 ## [0.44.14] - 2026-11-14
+## [0.44.14] - 2026-11-14
 
 ### Fixed — the post-v3 parseable-loss class: generalized destination-injection recovery (issue #2030, PR #2032)
 
 
+## [0.44.13] - 2026-11-14
 ## [0.44.13] - 2026-11-14
 
 ### Fixed — the glm-5.3 tool-call tiling runaway: aged-arg compaction v3 renders prior tool usage as lossless markdown (issue #1949, PR follow-up to #1954)
@@ -1531,6 +1567,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.12] - 2026-11-10
+## [0.44.12] - 2026-11-10
 
 ### Fixed — the 2026-11-09 OOM incident: restart churn, log storms, queued-message ordering (PR #2011)
 
@@ -1564,12 +1601,14 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.11] - 2026-10-30
+## [0.44.11] - 2026-10-30
 
 ### Added — "How the sprint board works": a help drawer on the board (owner ruling 2026-10-30, tsk-glassy-shovel-feels)
 
 ### Changed — the Task Board is the Sprint Board; tasks are stories in every human-facing surface (owner ruling 2026-10-30, tsk-orient-lantern-speeds)
 
 
+## [0.44.10] - 2026-10-30
 ## [0.44.10] - 2026-10-30
 
 ### Added — the workspace event bus is ARMED for production: controller flags + sidecar env + helm values (design 0072 rollout wiring, tsk-weathered-urn-ambles)
@@ -1582,6 +1621,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Fixed — trigger delete/update 500s on a live-listed trigger: transient store faults now retried, logged, and correctly classified (2026-10-30 live-fire, tsk-swarthy-bloom-triumphs)
 
 
+## [0.44.9] - 2026-10-30
 ## [0.44.9] - 2026-10-30
 
 ### Added — gate-script worked patterns: a source doc shipped in the agentd image, materialized at boot, pointed at by the tool description (owner ruling 2026-10-29, tsk-arctic-wardrobe-verifies)
@@ -1596,6 +1636,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ### Fixed — board-worker spawns return identity immediately; the charter delivery is detached (the 2026-10-29 post-0.44.8 live-fire)
 
+## [0.44.8] - 2026-10-29
 ## [0.44.8] - 2026-10-29
 
 ### Added — the board's session refs click straight through to the session (owner ruling 2026-10-29, tsk-teal-vocalist-orders)
@@ -1620,6 +1661,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.7] - 2026-10-29
+## [0.44.7] - 2026-10-29
 
 ### Changed — the EXISTING sidebar Workers group is provenance-populated with real nesting; worker provenance on the session list payload (rulings 6+7, 2026-10-28 owner rulings, tsk-polished-finch-paints)
 
@@ -1638,6 +1680,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.6] - 2026-10-27
+## [0.44.6] - 2026-10-27
 
 ### Added — abiclient seq-resume + usagestream billing closure: the design-0069 consumer half (L3 windows 1–2 closed, window 3 measured-unaddressed)
 
@@ -1652,10 +1695,12 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.5] - 2026-10-27
+## [0.44.5] - 2026-10-27
 
 ### Added — board file-backed CRUD: bodyFile/patchFile/planFile, board_validate_file, auto-cleanup (design 0070)
 
 
+## [0.44.4] - 2026-10-27
 ## [0.44.4] - 2026-10-27
 
 ### Fixed — board bounce re-dispatch: phrase→raw resolution through the WHOLE bounce path (#1959 root cause 2, PR #1967)
@@ -1668,10 +1713,12 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.3] - 2026-10-26
+## [0.44.3] - 2026-10-26
 
 ### Fixed — board: bounce re-dispatch + halt/resume directives ride the live V1 delivery route (#1959 follow-up, #755)
 
 
+## [0.44.2] - 2026-10-26
 ## [0.44.2] - 2026-10-26
 
 ### Fixed — Test hygiene + one client classification: the three release-blocking race families de-flaked (v0.44.1 pipeline abort + PR #1958 red/green pair on identical heads)
@@ -1697,6 +1744,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (a bounce is an iteration, not a failure). #1958's episode-unique RunIDs hold
   across bounce rounds (pinned).
 
+## [0.41.0] - 2026-10-23
 ## [0.41.0] - 2026-10-23
 
 ### Added — board dispatch durability + stage-machine hardening (the #1832 lane)
@@ -1734,6 +1782,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.1] - 2026-10-25
+## [0.44.1] - 2026-10-25
 
 ### Fixed — board: episode-unique workflow RunIDs for worker claims (#1957)
 
@@ -1751,6 +1800,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (talos-ops-prod#2854).
 
 
+## [0.44.0] - 2026-10-25
 ## [0.44.0] - 2026-10-25
 ### Fixed — board: creation into terminal epics refuses loud (#1948)
 
@@ -3048,6 +3098,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   sessions' kind='session' verdicts stay invisible to the bypass.
 
 ## [0.43.0] - 2026-10-25
+## [0.43.0] - 2026-10-25
 
 ### Added — generalized stage-persona claim-then-spawn (owner directive 2026-10-24; #1941)
 
@@ -3081,6 +3132,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   order-insensitive (set compare).
 
 ## [0.42.0] - 2026-10-24
+## [0.42.0] - 2026-10-24
 
 ### Changed — Task Board: auto-review defaults flipped to on (owner ruling 2026-10-24)
 
@@ -3100,6 +3152,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - OpenAPI `BoardConfig` documents the new defaults; the Settings
   pre-data display fallbacks match the new floor.
 
+## [0.40.1] - 2026-10-21
 ## [0.40.1] - 2026-10-21
 
 ### Fixed — v0.40.0 regression: user-stream session events carry the phrase id (#1817, #1821 piece 1)
@@ -3178,6 +3231,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   also hoists provider ref mutations out of state updaters so StrictMode's
   double-invoked updaters stay pure and resolves staging maps at commit.
 
+## [0.40.0] - 2026-10-21
 ## [0.40.0] - 2026-10-21
 
 ### Changed — trust `ai-workflows-propagation[bot]` for AI review + slash commands (#1810)
@@ -3540,6 +3594,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   total); the REST contract documents the classes and gates.
 
 ## [0.39.0] - 2026-10-19
+## [0.39.0] - 2026-10-19
 
 ### Added — Automation: routine triggers can target other workspaces, owner-scoped (#1729)
 
@@ -3769,6 +3824,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   `helm/MONITORING-OPERATIONAL.md`.
 
 ## [0.38.1] - 2026-10-18
+## [0.38.1] - 2026-10-18
 
 ### Fixed — Platform-upgrade blast-radius contract pinned + rollout kill-tests (#1724)
 
@@ -3943,6 +3999,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   scroll-away-holds / explicit-resume-that-follows / stream-end-settle.
 
 ## [0.38.0] - 2026-10-17
+## [0.38.0] - 2026-10-17
 
 ### Fixed — Light color scheme contrast (user-facing)
 
@@ -4062,6 +4119,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   fields inline in the same step.
 
 ## [0.37.0] - 2026-10-11
+## [0.37.0] - 2026-10-11
 
 ### Added — auth completion
 
@@ -4100,6 +4158,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   writes guarded — caught live by the v0.36.0 release run, completed
   through a reviewer-caught second frame.
 
+## [0.36.0] - 2026-10-11
 ## [0.36.0] - 2026-10-11
 
 ### Fixed — auth hardening (audit #1649)
@@ -4156,6 +4215,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   session for an hour.
 
 ## [0.35.0] - 2026-10-09
+## [0.35.0] - 2026-10-09
 
 ### Added — mechanical disk-space recovery (#1601, #1642)
 
@@ -4210,6 +4270,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   so shipped binaries don't embed the vulnerable stdlib (#1636).
 
 ## [0.34.20] - 2026-10-08
+## [0.34.20] - 2026-10-08
 
 ### Added — session archiving (#1627)
 
@@ -4247,6 +4308,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   implementation should have found.
 
 ## [0.34.19] - 2026-10-07
+## [0.34.19] - 2026-10-07
 
 ### Fixed — the sidebar swipe/back-gesture conflict (#1623/#1626)
 
@@ -4264,6 +4326,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   on-device verification rides the production rollout with revert as
   the escape hatch).
 
+## [0.34.18] - 2026-10-07
 ## [0.34.18] - 2026-10-07
 
 ### Fixed — the queued hardening set
@@ -4285,6 +4348,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   of silently wedging a worker on a never-syncing informer (#1551's
   defect-1 structural close).
 
+## [0.34.17] - 2026-10-06
 ## [0.34.17] - 2026-10-06
 
 ### Features — list_models tool, self-correcting call_with_model failures, credential-declared vision metadata (#1624)
@@ -4324,6 +4388,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   comment sharpening).
 
 ## [0.34.16] - 2026-10-02
+## [0.34.16] - 2026-10-02
 
 ### Features — dev-preview header configuration (design 0062, #1600/#1583)
 
@@ -4341,6 +4406,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   override after r1 remediation — GitHub's multi-day pull_request
   event failure blocked the r2 review on four PR carriers.
 
+## [0.34.15] - 2026-10-02
 ## [0.34.15] - 2026-10-02
 
 ### Fixed — the strict-flip counters made trustworthy (#1614/#1615)
@@ -4362,6 +4428,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (the disproven event-tie hypothesis, now guarded green), plus the
   trigger source-pin.
 
+## [0.34.14] - 2026-10-02
 ## [0.34.14] - 2026-10-02
 
 ### Fixed — agentd restart-storm defenses (the 2026-10-01 incident) (#1613)
@@ -4395,6 +4462,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   request-time as `env_secrets`/`api_key`). No chart consumer filters
   by reason today.
 
+## [0.34.13] - 2026-10-01
 ## [0.34.13] - 2026-10-01
 
 ### Fixed — relay staging un-break: the SSL 301 that made the raw-key fallback permanent (#1611)
@@ -4432,6 +4500,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - **Verified live** against workspace `d8bed486` (the 301 reproduced
   in-cluster pre-fix; root-cause chain documented in the PR worklog).
 
+## [0.34.12] - 2026-10-01
 ## [0.34.12] - 2026-10-01
 
 ### Fixed — the API's pre-handler body buffering (SR-6's root, PR #1608)
@@ -4481,6 +4550,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Docs — designs 0062 (dev-preview headers) and 0063 (ACP spike) merged
 
 ## [0.34.11] - 2026-09-29
+## [0.34.11] - 2026-09-29
 
 ### Fixed — global-default secrets reach existing workspaces (#1597)
 
@@ -4509,6 +4579,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   on loaded hosts (absolute wall threshold replaced with a same-run
   measured serialized baseline — the load-robust discriminator).
 
+## [0.34.10] - 2026-09-27
 ## [0.34.10] - 2026-09-27
 
 ### Fixed — the busy-truth cluster, part 2: wedged-turn recovery (#1584, #1586)
@@ -4545,6 +4616,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   held out of this train pending owner sign-off.
 
 ## [0.34.9] - 2026-09-26
+## [0.34.9] - 2026-09-26
 
 ### Fixed — the busy-truth cluster, part 1 (PR #1578)
 
@@ -4568,6 +4640,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   session is never busy (terminal veto, lift-pinned — a new turn re-marks).
   ABI contract updated: consumers read busy, never recompute it.
 
+## [0.34.8] - 2026-09-25
 ## [0.34.8] - 2026-09-25
 
 ### Fixed — the relay arming root cause and incident closure (#1546/#1548, design 0061)
@@ -4645,6 +4718,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### E2E — sidecar upload rows un-skip (design 0060 PR4, #1524)
 
 ## [0.34.7] - 2026-09-22
+## [0.34.7] - 2026-09-22
 
 ### Features — saved prompts and slash commands (#1496/#1499, PRs #1502/#1503/#1509)
 
@@ -4714,6 +4788,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - **#1519** — Triggers update-path workflow-existence contract: PATCH retargeting to a nonexistent or cross-owner workflowId now answers the named 400 "target workflow not found" (create parity), not the opaque 500 (store FK) or silent persist (cross-owner) of the pre-fix asymmetry. The check fires on the post-patch merged view inside the mapping-touching block — de-opt patches on stored ghosts 400 too; non-mapping patches stay editable.
 
 ## [0.34.6] - 2026-09-20
+## [0.34.6] - 2026-09-20
 
 ### Fixes — activating the v0.34.5 origin-provenance feature (#1488, #1489)
 
@@ -4775,6 +4850,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   guards against any double-trigger. First run on the new slot delivered
   results in the owner's morning window as designed.
 
+## [0.34.5] - 2026-09-19
 ## [0.34.5] - 2026-09-19
 
 ### Features — agent-to-agent messaging provenance (#1465, PR #1469)
@@ -4838,6 +4914,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   follow-up work.
 
 ## [0.34.4] - 2026-09-19
+## [0.34.4] - 2026-09-19
 
 ### Fixes — routine fire follow-up ledger (#1452–#1458, #1467)
 
@@ -4890,6 +4967,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   both now settle-bounded before asserting (test-only).
 
 ## [0.34.3] - 2026-09-18
+## [0.34.3] - 2026-09-18
 
 ### Fixes — routine fire resilience
 
@@ -4904,6 +4982,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   surface, prompt growth, session-create retry leg, pre-script retry
   leg, lifecycle consolidation, interpreter environment).
 
+## [0.34.2] - 2026-09-18
 ## [0.34.2] - 2026-09-18
 
 ### Fixes — fire observability + security
@@ -4921,6 +5000,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   captured-success content and failure-cause visibility end to end.
 
 ## [0.34.1] - 2026-09-18
+## [0.34.1] - 2026-09-18
 
 ### Fixes — scheduler
 
@@ -4935,6 +5015,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   Store integration test pins the FK semantics; nightly R4d covers the
   delete route end to end.
 
+## [0.34.0] - 2026-09-18
 ## [0.34.0] - 2026-09-18
 
 ### Features — automation (design 0059: trigger input mapping)
@@ -4968,6 +5049,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   fire (no instance echo) on the unhappy leg.
 
 ## [0.33.2] - 2026-09-18
+## [0.33.2] - 2026-09-18
 
 ### Fixes — agent prompts
 
@@ -4983,6 +5065,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   workflow_create tool surface; a registered nightly e2e (echo-upstream
   rows, happy + unhappy) pins it end to end.
 
+## [0.33.1] - 2026-09-17
 ## [0.33.1] - 2026-09-17
 
 ### Fixes — workflows
@@ -5029,6 +5112,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   records (recursive 4 KiB cap), and byte-identical legacy defaults.
   Implementation follows.
 
+## [0.33.0] - 2026-09-17
 ## [0.33.0] - 2026-09-17
 
 ### Features — secrets
@@ -5124,6 +5208,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   persistence row added to the integration suite.
 
 ## [0.32.1] - 2026-09-17
+## [0.32.1] - 2026-09-17
 
 ### Fixes — webhook triggers were unreachable at their advertised URL
 
@@ -5155,6 +5240,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   advertised-but-uncallable class caught in review).
 
 ## [0.32.0] - 2026-09-16
+## [0.32.0] - 2026-09-16
 
 ### Features — agentd automation tools (trigger_* / workflow_*)
 
@@ -5182,6 +5268,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   could otherwise mix the DTO spelling into the identity check).
 
 ## [0.31.0] - 2026-09-16
+## [0.31.0] - 2026-09-16
 
 ### Features — cross-session management + user timezone
 
@@ -5207,6 +5294,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   pod-side channel nightly.
 
 ## [0.30.1] - 2026-09-15
+## [0.30.1] - 2026-09-15
 
 ### Fixes — agentd
 
@@ -5227,6 +5315,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   the result). Prompt InputSchema description carries the no-return
   line too, pinned alongside the 11 tool-description assertions.
 
+## [0.30.0] - 2026-09-14
 ## [0.30.0] - 2026-09-14
 
 ### Features — agent self-management (PR #1364)
@@ -5275,6 +5364,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   dispatch row + leg-10 parse-site drift pins (#1312).
 
 ## [0.29.1] - 2026-09-12
+## [0.29.1] - 2026-09-12
 
 ### Fixes — post-0.29.0 correctness hotfixes
 
@@ -5305,6 +5395,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   configured — nil-adapter requests now return a typed 503 instead of
   the raw legacy-proxy fallback).
 
+## [0.29.0] - 2026-09-11
 ## [0.29.0] - 2026-09-11
 
 ### Epic 71 — input & delivery robustness, waves 0-2 (issues #1310/#1311/#1312/#1315/#1316)
@@ -5339,6 +5430,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   corruption controls — the contract's failure modes are executable.
 
 ## [0.28.2] - 2026-09-10
+## [0.28.2] - 2026-09-10
 
 ### Fixed (outbox stranded as error pills — Connect unary ack misparse)
 - The outbox deliverer's hand-rolled Connect client parsed unary
@@ -5355,6 +5447,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   drift from the wire again.
 
 ## [0.28.1] - 2026-09-10
+## [0.28.1] - 2026-09-10
 
 ### Fixed (#1313 — outbox delivery poll window matched to V1 timing)
 - The outbox's pollToCompletion window was 10 seconds (designed for
@@ -5364,6 +5457,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   10 seconds. Window now 3.5 minutes (exceeds the admitter's 3-minute
   timeout).
 
+## [0.28.0] - 2026-09-10
 ## [0.28.0] - 2026-09-10
 
 ### Breaking: adapter split (#1314) + V1 delivery complete (#1313)
@@ -5385,6 +5479,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   caused EACCES).
 
 ## [0.27.9] - 2026-09-10
+## [0.27.9] - 2026-09-10
 
 ### Fixed (#1313 completion — history reads from the V1 store)
 - The adapter's history reads now use the V1 store
@@ -5396,6 +5491,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   reads from the same store it writes to.
 
 ## [0.27.8] - 2026-09-10
+## [0.27.8] - 2026-09-10
 
 ### Fixed (#1313 follow-up — V1 admission timeout caused duplicate messages)
 - The V1 admission timeout was 10s (designed for V2 steer's fast
@@ -5406,6 +5502,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   Timeout increased to 3 minutes; the admitter already runs in a
   goroutine so nothing blocks.
 
+## [0.27.7] - 2026-09-10
 ## [0.27.7] - 2026-09-10
 
 ### Fixed (#1313 - V2 steer delivery drops MCP tools; switch to V1)
@@ -5428,6 +5525,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   before returning the session to the frontend (bounded 10s).
 
 ## [0.27.6] - 2026-09-09
+## [0.27.6] - 2026-09-09
 
 ### Fixed (#1310 — opencode writes config; the 0.27.5 symlink pointed at a read-only mount)
 - **XDG config COPY not symlink**: opencode WRITES to
@@ -5448,6 +5546,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   platform config is authoritative at boot; user configs belong in the
   other XDG candidates opencode layers on top.
 
+## [0.27.5] - 2026-09-09
 ## [0.27.5] - 2026-09-09
 
 ### Fixed (the model registry never ingested provider config — #1300)
@@ -5485,6 +5584,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   post-DNAT constraint).
 
 ## [0.27.4] - 2026-09-06
+## [0.27.4] - 2026-09-06
 
 ### Fixed (the fleet-wide "Model unavailable" — provider credentials never usable on fresh pods)
 - **The auth store was unwritable by opencode** — the boot-time relay
@@ -5505,6 +5605,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   the production symlink shape).
 
 ## [0.27.3] - 2026-09-06
+## [0.27.3] - 2026-09-06
 
 ### Fixed
 - **Sessions stuck BUSY after the turn** — a 240s post-turn capture
@@ -5522,6 +5623,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   crash/suspend replay re-runs the right model, not the default.
   SwitchModel's pre-existing wrong wire key fixed in passing.
 
+## [0.27.2] - 2026-09-05
 ## [0.27.2] - 2026-09-05
 
 ### Fixed (the live-render wire mismatch)
@@ -5546,6 +5648,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   three unhappy paths), mutation-verified.
 
 ## [0.27.1] - 2026-09-05
+## [0.27.1] - 2026-09-05
 
 ### Fixed (the #1288 prompt-triplication incident)
 - **Cross-attempt admission dedup** — the outbox retry ladder (10s
@@ -5563,6 +5666,7 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   stall escalation (pinned: fsync'd STALLED state, wake-once,
   stalled-entries gauge).
 
+## [0.27.0] - 2026-09-05
 ## [0.27.0] - 2026-09-05
 
 The V2-delivery validation release: the US-70 delivery pool ran fully green
@@ -5624,6 +5728,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - AC-4-lite (a bind racing a pod-delete mid-apply does not survive the
   recreate) — documented known-fail, US-70.3 durability question.
 
+## [0.26.0] - 2026-08-31
 ## [0.26.0] - 2026-08-31
 
 ### Changed (breaking — read before upgrading)
@@ -5695,6 +5800,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
    workspaces upgrade free at resume.
 
 ## [0.25.7] - 2026-08-29
+## [0.25.7] - 2026-08-29
 
 ### Fixed
 
@@ -5710,6 +5816,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   sidecar path always has (files 0640 via the shared gid 1000).
   Existing pods need recreation to land the fixed modes.
 
+## [0.25.6] - 2026-08-29
 ## [0.25.6] - 2026-08-29
 
 ### Fixed
@@ -5736,6 +5843,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   end_turn; failed steps idle too; tool finishes ignored); sessions
   are indexed AT CREATION — the platform owns session CRUD.
 
+## [0.25.5] - 2026-08-29
 ## [0.25.5] - 2026-08-29
 
 ### Fixed
@@ -5765,6 +5873,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   find. Refreshed on a bounded cadence from the delivery worker.
 
 ## [0.25.4] - 2026-08-29
+## [0.25.4] - 2026-08-29
 
 ### Fixed
 
@@ -5793,6 +5902,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   detached context cannot expire inside the await loop and masquerade as
   a transport ambiguity.
 
+## [0.25.3] - 2026-08-29
 ## [0.25.3] - 2026-08-29
 
 ### Fixed
@@ -5826,6 +5936,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   against pristine upstream 1.18.15.
 
 ## [0.25.2] - 2026-08-28
+## [0.25.2] - 2026-08-28
 
 ### Fixed
 
@@ -5847,6 +5958,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   asserted one-shot (second boot unwraps directly) and the no-session
   degrade is asserted non-silent.
 
+## [0.25.1] - 2026-08-27
 ## [0.25.1] - 2026-08-27
 
 ### Fixed
@@ -5879,6 +5991,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   no-active-session and password-reset boots asserting user providers
   materialize, and jwt wiring retained as an interference guard.
 
+## [0.25.0] - 2026-08-27
 ## [0.25.0] - 2026-08-27
 
 ### Added
@@ -5936,6 +6049,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   weekly single-container kind workflow.
 
 ## [0.24.0] - 2026-08-27
+## [0.24.0] - 2026-08-27
 
 ### Added
 
@@ -5972,6 +6086,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - **Docs (#1089)**: README-LLM/OpenAPI reference synced to
   post-epic-1032 reality.
 
+## [0.23.0] - 2026-08-27
 ## [0.23.0] - 2026-08-27
 
 ### Added
@@ -6044,6 +6159,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   expectedPaths dropped; PACKAGES claims corrected.
 
 ## [0.22.0] - 2026-08-27
+## [0.22.0] - 2026-08-27
 
 ### Added
 
@@ -6075,6 +6191,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   and history pagination (`#1039 #1040 #1041`).
 
 ## [0.21.4] - 2026-08-26
+## [0.21.4] - 2026-08-26
 
 ### Fixed
 
@@ -6087,6 +6204,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   reads as the zero value) in ListBases/GetBase, pinned by sqlmock
   regression tests using the incident's exact row shape.
 
+## [0.21.3] - 2026-08-26
 ## [0.21.3] - 2026-08-26
 
 ### Fixed
@@ -6104,6 +6222,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   creationTimestamp.
 
 ## [0.21.2] - 2026-08-26
+## [0.21.2] - 2026-08-26
 
 ### Fixed
 
@@ -6117,6 +6236,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   real cross-uid reproduction (init-fs as uid 1000/gid 1000, the
   materialize write probed as uid 2000/gid 1000 via test re-exec).
 
+## [0.21.1] - 2026-08-26
 ## [0.21.1] - 2026-08-26
 
 ### Fixed
@@ -6133,6 +6253,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   TestPlatformInit_AgentdVolumeMountedEverywhere (both modes, init +
   main containers).
 
+## [0.21.0] - 2026-08-26
 ## [0.21.0] - 2026-08-26
 
 ### Added
@@ -6195,6 +6316,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   the fix.
 
 ## [0.20.1] - 2026-08-21
+## [0.20.1] - 2026-08-21
 
 ### Fixed
 
@@ -6209,6 +6331,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (never coupled to DeliveryTimeout). Verified 25× -race with zero
   failures and zero races (baseline flaked 2–4/25).
 
+## [0.20.0] - 2026-08-21
 ## [0.20.0] - 2026-08-21
 
 ### Added
@@ -6238,6 +6361,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   1s-granular timestamp ties.
 
 ## [0.19.2] - 2026-08-21
+## [0.19.2] - 2026-08-21
 
 ### Fixed
 
@@ -6252,6 +6376,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   of killing the package.
 
 ## [0.19.1] - 2026-08-21
+## [0.19.1] - 2026-08-21
 
 ### Fixed
 
@@ -6265,6 +6390,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   `form-action 'self'` (token-boundary test-pinned — the extension
   cannot leak to app responses).
 
+## [0.19.0] - 2026-08-21
 ## [0.19.0] - 2026-08-21
 
 ### Added
@@ -6313,6 +6439,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   per-session queue cap across API replicas (atomic check-and-push).
 
 ## [0.18.0] - 2026-08-20
+## [0.18.0] - 2026-08-20
 
 ### Added
 
@@ -6336,6 +6463,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   #980 squash, re-established.
 
 ## [0.17.0] - 2026-08-20
+## [0.17.0] - 2026-08-20
 
 ### Added
 
@@ -6358,6 +6486,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   config, router, agentd-tool, and pod-builder layers.
 
 ## [0.16.1] - 2026-08-20
+## [0.16.1] - 2026-08-20
 
 ### Fixed
 
@@ -6373,6 +6502,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (POST /queue/:id/retry re-arms the same entry) and a pre-redelivery
   transcript check that collapses the dominant duplicate-turn source.
 
+## [0.16.0] - 2026-08-20
 ## [0.16.0] - 2026-08-20
 
 ### Added
@@ -6418,6 +6548,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   toolchains are managed by mise (the tenant runtime manager) in the
   base image. Docs now describe the one-image reality.
 
+## [0.15.12] - 2026-08-19
 ## [0.15.12] - 2026-08-19
 
 ### Fixed
@@ -6465,6 +6596,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   under CPU storm.
 
 ## [0.15.11] - 2026-08-17
+## [0.15.11] - 2026-08-17
 
 ### Fixed
 
@@ -6480,6 +6612,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   suite structurally, and a full-pipeline e2e pins the object through
   handler → adapter → backend.
 
+## [0.15.10] - 2026-08-17
 ## [0.15.10] - 2026-08-17
 
 ### Fixed
@@ -6526,6 +6659,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   in CI; `CANARY_NO_CONTROLLER=1` env truth replaces phase inference.
 
 ## [0.15.9] - 2026-08-16
+## [0.15.9] - 2026-08-16
 
 ### Fixed
 
@@ -6551,6 +6685,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - `buildAgentd` e2e test timeout 120s → 240s (cold-cache go build under
   `-race` on loaded CI runners exceeded it; spurious suite failures).
 
+## [0.15.8] - 2026-08-16
 ## [0.15.8] - 2026-08-16
 
 ### Fixed
@@ -6595,6 +6730,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   when unstamped).
 
 ## [0.15.7] - 2026-08-15
+## [0.15.7] - 2026-08-15
 
 ### Changed
 
@@ -6620,6 +6756,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   file. Found on v0.15.6 the moment the platform opengist server got an
   auto-apply rule — the first MCP binding this cluster ever had.
 
+## [0.15.6] - 2026-08-15
 ## [0.15.6] - 2026-08-15
 
 ### Changed
@@ -6680,6 +6817,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
     deployments (admin-customized values are preserved).
 
 ## [0.15.5] - 2026-08-14
+## [0.15.5] - 2026-08-14
 
 ### Fixed
 
@@ -6717,6 +6855,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   release ships the logging needed to diagnose it on the next occurrence.
 - #854: the tenant Go runtime image still pins Go 1.20.5 (follow-up).
 
+## [0.15.4] - 2026-08-14
 ## [0.15.4] - 2026-08-14
 
 ### Fixed
@@ -6760,6 +6899,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - Makefile `release-tag` accepts semver pre-release suffixes (e.g.
   `0.15.4-rc.1`).
 
+## [0.15.4-rc.1] - 2026-08-13
 ## [0.15.4-rc.1] - 2026-08-13
 
 ### Fixed
@@ -6823,6 +6963,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (zero additional API calls).
 
 ## [0.15.3] - 2026-08-13
+## [0.15.3] - 2026-08-13
 
 ### Fixed
 
@@ -6836,6 +6977,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   forever. Both scanners raised to 16MB. Regression tests verified to
   fail on revert.
 
+## [0.15.2] - 2026-08-12
 ## [0.15.2] - 2026-08-12
 
 ### Fixed
@@ -6853,6 +6995,7 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   causing phantom busy counts and incorrect restart gating. The cycle
   now calls `prune(activeIDs)` at the top of each run.
 
+## [0.15.1] - 2026-08-12
 ## [0.15.1] - 2026-08-12
 
 ### Fixed
@@ -6882,6 +7025,7 @@ Both V2 endpoints (`/api/session/:id/prompt` and `/api/session/:id/interrupt`)
 are gone — they return 200/204 from a catch-all stub but execute nothing.
 Confirmed via source diff of anomalyco/opencode v1.15.12 vs v1.18.10.
 
+## [0.15.0] - 2026-08-12
 ## [0.15.0] - 2026-08-12
 
 ### Summary
@@ -6945,6 +7089,7 @@ changelog entries below for details. Key user-facing fixes:
 - Reasoning content silently dropped (#750)
 
 ## [0.14.6] - 2026-08-12
+## [0.14.6] - 2026-08-12
 
 ### Fixed
 
@@ -6954,6 +7099,7 @@ changelog entries below for details. Key user-facing fixes:
   the response, crashing with "Cannot read properties of null". Fixed to
   return `[]`.
 
+## [0.14.5] - 2026-08-12
 ## [0.14.5] - 2026-08-12
 
 ### Fixed
@@ -6965,6 +7111,7 @@ changelog entries below for details. Key user-facing fixes:
   event was never received and the session appeared stuck busy forever.
   Fixed by adding SSE watch to all three read-path handlers.
 
+## [0.14.4] - 2026-08-12
 ## [0.14.4] - 2026-08-12
 
 ### Fixed
@@ -6999,6 +7146,7 @@ changelog entries below for details. Key user-facing fixes:
 
 - **Adapter cross-cutting regressions (#740, #741)** — all adapter handler paths now enforce workspace readiness, connection limits, session limits, metering, quota, activity tracking.
 
+## [0.14.3] - 2026-08-11
 ## [0.14.3] - 2026-08-11
 
 ### Fixed
@@ -7062,6 +7210,7 @@ changelog entries below for details. Key user-facing fixes:
   and session route mapping.
 
 ## [0.14.2] - 2026-08-11
+## [0.14.2] - 2026-08-11
 
 ### Changed
 
@@ -7079,6 +7228,7 @@ changelog entries below for details. Key user-facing fixes:
     from the shadow marker only (best-effort).
   - **`ForceAbortSession`** (Epic 44 admin escape hatch) is retained.
 
+## [0.14.1] - 2026-08-11
 ## [0.14.1] - 2026-08-11
 
 ### Fixed
@@ -7153,6 +7303,7 @@ changelog entries below for details. Key user-facing fixes:
   S-CRED-CRUD.
 
 ## [0.14.0] - 2026-08-11
+## [0.14.0] - 2026-08-11
 
 ### Added
 
@@ -7201,6 +7352,7 @@ changelog entries below for details. Key user-facing fixes:
   opencode agent.
 
 ## [0.13.1] - 2026-08-10
+## [0.13.1] - 2026-08-10
 
 ### Fixed
 
@@ -7215,6 +7367,7 @@ changelog entries below for details. Key user-facing fixes:
   create forms now open in the detail pane instead of a modal, matching
   the edit flow.
 
+## [0.13.0] - 2026-08-10
 ## [0.13.0] - 2026-08-10
 
 ### Added
@@ -7245,6 +7398,7 @@ changelog entries below for details. Key user-facing fixes:
   `spec.suspend=true` now honored in Pending + Creating phases.
 
 ## [0.12.1] - 2026-08-09
+## [0.12.1] - 2026-08-09
 
 ### Fixed
 
@@ -7257,6 +7411,7 @@ changelog entries below for details. Key user-facing fixes:
   non-UUID string IDs, causing silent DB insert failures. All IDs now use
   `uuid.New().String()`.
 
+## [0.12.0] - 2026-08-09
 ## [0.12.0] - 2026-08-09
 
 ### Fixed — Completing items 1-7
@@ -7276,6 +7431,7 @@ changelog entries below for details. Key user-facing fixes:
   tag from `store_integration_test.go`. Tests compile in every CI run
   (catching SQL drift) and skip gracefully when PG is unavailable.
 
+## [0.11.0] - 2026-08-09
 ## [0.11.0] - 2026-08-09
 
 ### Added — Remaining Epic 64 items
@@ -7322,6 +7478,7 @@ changelog entries below for details. Key user-facing fixes:
   (`0 * * * *` at 12:30 returned 13:30 instead of 13:00). robfix/cron
   gives the correct result.
 
+## [0.10.0] - 2026-08-09
 ## [0.10.0] - 2026-08-09
 
 ### Changed — Breaking: Triggers as Routines
@@ -7378,6 +7535,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   tool-use) are captured, not just concatenated text.
 
 ## [0.9.1] - 2026-08-08
+## [0.9.1] - 2026-08-08
 
 ### Added — Epic 64: Triggers & Workflows UX v2
 
@@ -7428,6 +7586,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
 - **Hash idempotency implemented** — `computeHashDedupKey(body, ts)` derives
   dedup key from `sha256(body + 5min-window)`. Was a stub returning empty.
 
+## [0.9.0] - 2026-08-08
 ## [0.9.0] - 2026-08-08
 
 ### Added — Epic 64: Triggers & Workflows
@@ -7482,6 +7641,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the API server.
 
 ## [0.8.13] - 2026-08-07
+## [0.8.13] - 2026-08-07
 
 ### Fixed
 
@@ -7496,6 +7656,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   for `canMutateScope` cross-org limitation.
 
 ## [0.8.12] - 2026-08-07
+## [0.8.12] - 2026-08-07
 
 ### Added
 
@@ -7505,6 +7666,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the platform owner. Backward compatible (nullable + backfill from
   config scope/org_id). Two partial indexes for billing queries.
 
+## [0.8.11] - 2026-08-07
 ## [0.8.11] - 2026-08-07
 
 ### Added
@@ -7531,6 +7693,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   "Workspace Images" unreachable without rotating to landscape.
 
 ## [0.8.10] - 2026-08-05
+## [0.8.10] - 2026-08-05
 
 ### Added
 
@@ -7546,6 +7709,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   org-admin portal.
 
 ## [0.8.9] - 2026-08-05
+## [0.8.9] - 2026-08-05
 
 ### Fixed
 
@@ -7557,6 +7721,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `KebabMenu`): flips above when no room below, clamps horizontally, caps
   height with scroll. Repositions on scroll/resize.
 
+## [0.8.8] - 2026-08-05
 ## [0.8.8] - 2026-08-05
 
 ### Fixed
@@ -7584,6 +7749,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `resolveConfigByHash` (member → org → platform scope loop).
 
 ## [0.8.7] - 2026-08-04
+## [0.8.7] - 2026-08-04
 
 ### Fixed
 
@@ -7604,6 +7770,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   setting now renders as a dropdown of Ready configs instead of freeform text.
 
 ## [0.8.6] - 2026-08-04
+## [0.8.6] - 2026-08-04
 
 ### Added
 
@@ -7616,6 +7783,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   existing policy API (`PUT /orgs/:id/policies/default_runtime`).
 
 ## [0.8.5] - 2026-08-03
+## [0.8.5] - 2026-08-03
 
 ### Added
 
@@ -7626,6 +7794,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   sets it as the workspace runtime — leveraging the controller's existing
   image-ref passthrough, so no controller or CRD change is needed.
 
+## [0.8.4] - 2026-08-03
 ## [0.8.4] - 2026-08-03
 
 ### Fixed
@@ -7638,6 +7807,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   fixed by granting it; #639's logging made this one visible). Accept both 201
   and 204 as success.
 
+## [0.8.3] - 2026-08-03
 ## [0.8.3] - 2026-08-03
 
 ### Fixed
@@ -7652,6 +7822,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `pod_bootstrap.go` precedent for swallowed-error observability gaps) plus a
   handler-level regression test and an app-level wiring guard.
 
+## [0.8.2] - 2026-08-03
 ## [0.8.2] - 2026-08-03
 
 ### Fixed
@@ -7669,6 +7840,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   Files (MOTD). Frontend groups extensions by type.
 
 ## [0.8.1] - 2026-08-03
+## [0.8.1] - 2026-08-03
 
 ### Changed
 
@@ -7681,6 +7853,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   replace `apiToken`. Helm chart: `appCredentials.secretName` replaces
   `secretKeyRef`. 7 dispatcher tests (happy + error paths + caching).
 
+## [0.8.0] - 2026-08-02
 ## [0.8.0] - 2026-08-02
 
 ### Added
@@ -7763,6 +7936,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   transitive reachability; serial-only calls remain allowed.
 
 ## [0.7.1] - 2026-08-02
+## [0.7.1] - 2026-08-02
 
 ### Fixed
 
@@ -7776,6 +7950,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `adminMcpHandler.SetAudit` (was silently dropping all platform-admin MCP
   audit events).
 
+## [0.7.0] - 2026-08-02
 ## [0.7.0] - 2026-08-02
 
 ### Added
@@ -7826,6 +8001,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   matching production HttpOnly cookie behavior.
 
 ## [0.6.0] - 2026-07-30
+## [0.6.0] - 2026-07-30
 
 ### Added
 
@@ -7865,6 +8041,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   requires JWT auth (not API key), binding JSON tag mismatch, schema version
   bump, rate-limit burst threshold.
 
+## [0.5.5] - 2026-07-25
 ## [0.5.5] - 2026-07-25
 
 ### Fixed
@@ -7918,6 +8095,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   GHSA-r28c-9q8g-f849 (path traversal, HIGH).
 
 ## [0.5.4] - 2026-07-23
+## [0.5.4] - 2026-07-23
 
 ### Fixed
 
@@ -7926,6 +8104,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `sdks/python/dist/`. The TypeScript npm job failed because v0.5.2 was
   manually published without build output. Both fixed.
 
+## [0.5.2] - 2026-07-23
 ## [0.5.2] - 2026-07-23
 
 ### Added
@@ -7939,6 +8118,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   unchecked exception hierarchy. A live contract test validates the
   `/message` blocking + JSON assumption against a real workspace.
 
+## [0.5.1] - 2026-07-23
 ## [0.5.1] - 2026-07-23
 
 ### Fixed
@@ -7954,6 +8134,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   claiming the gesture before the OS can engage back-nav. Applies to both
   `AppShell` (chat) and `PortalLayout` (admin/orgs portals).
 
+## [0.5.0] - 2026-07-23
 ## [0.5.0] - 2026-07-23
 
 ### Added
@@ -7984,6 +8165,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
     release pipelines (OIDC, no stored tokens) run on `v*.*.*` tags.
 
 ## [0.4.5] - 2026-07-22
+## [0.4.5] - 2026-07-22
 
 ### Fixed
 
@@ -8003,6 +8185,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the cap and re-expand the menu.
 
 ## [0.4.4] - 2026-07-22
+## [0.4.4] - 2026-07-22
 
 ### Fixed
 
@@ -8018,6 +8201,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the hast tree by default, but the component override adds them at
   render time so they always reach the DOM.
 
+## [0.4.3] - 2026-07-22
 ## [0.4.3] - 2026-07-22
 
 ### Fixed
@@ -8047,6 +8231,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   treated as release blockers. Both fixes add the appropriate name
   exclusion to the gate's jq filter.
 
+## [0.4.2] - 2026-07-22
 ## [0.4.2] - 2026-07-22
 
 ### Fixed
@@ -8080,6 +8265,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   explicitly (in-progress or failed), so it never observes its own
   check. This is what makes the v0.4.2 release cuttable cleanly.
 
+## [0.4.1] - 2026-07-21
 ## [0.4.1] - 2026-07-21
 
 ### Added
@@ -8132,6 +8318,7 @@ to firing DAG workflows or scripts — they directly embody agent routines
   annotation without blocking. The base inherits Debian's CVE backlog;
   failing on every bookworm CVE would prevent any release from shipping.
 
+## [0.4.0] - 2026-07-19
 ## [0.4.0] - 2026-07-19
 
 ### Added
@@ -8481,6 +8668,7 @@ All 50 gaps are resolved: 38 Fixed, 12 Accepted, 0 Open.
   (legitimate path).
 
 ## [0.3.0] - 2026-07-11
+## [0.3.0] - 2026-07-11
 
 Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
 
@@ -8586,11 +8774,15 @@ Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
   not just RFC1918 + link-local.
 
 ## [0.2.2] - 2026-07-07
+## [0.2.2] - 2026-07-07
 
+## [0.2.1] - 2026-07-06
 ## [0.2.1] - 2026-07-06
 
 ## [0.2.0] - 2026-07-06
+## [0.2.0] - 2026-07-06
 
+## [0.1.0] - 2026-07-04
 ## [0.1.0] - 2026-07-04
 
 [0.39.0]: https://github.com/lenaxia/LLMSafeSpaces/compare/v0.38.1...v0.39.0
@@ -8609,6 +8801,2054 @@ Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
 [0.2.1]: https://github.com/lenaxia/LLMSafeSpaces/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lenaxia/LLMSafeSpaces/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lenaxia/LLMSafeSpaces/releases/tag/v0.1.0
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
 ## Placeholder
 ## Placeholder
 ## Placeholder
