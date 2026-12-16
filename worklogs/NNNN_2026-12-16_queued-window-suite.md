@@ -88,3 +88,13 @@ dropped (never armed by these pins). All 8 mocked pins + the real-LLM SKIP GREEN
 locally (11.6s). The review lane's first-run red (run 49761581696) was the provider 429 class
 ("No deployments available for selected model ... Try again in 300 seconds" — the documented
 infra class, the piuminareg row's verbatim gateway text) and cleared on the re-run.
+
+## Appendix — the stray scripts/gh_app_token.sh swept by `git add -A` (removed from the tip)
+
+The race-fix commit (1174bd26d) accidentally swept in `scripts/gh_app_token.sh` — a GitHub-App
+token-minting helper referencing the pod's secrets path, of UNKNOWN provenance (no tool call in
+this session's record created it; the environment or a prior in-flight process left it in the
+worktree; it was never referenced by this suite). It carries NO secret material (paths + code only)
+but it is out of scope, unreviewed, and security-sensitive-adjacent — removed from the tip by this
+follow-up commit. Provenance flagged for the reviewer; the worktree should be audited for other
+strays before merge.
