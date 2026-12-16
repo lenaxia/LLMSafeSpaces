@@ -3,7 +3,7 @@
 - **Task**: tsk-junior-nickel-pricks
 - **Date**: 2026-12-15
 - **Worker**: upland-windmill-wounds
-- **Status**: fixed (code + deterministic pin); post-fix main ledger 2/3 consecutive Test-job greens banked (§7), 3rd pending the docs-evidence PR's merge head
+- **Status**: fixed (code + deterministic pin); post-fix main ledger **3/3 consecutive `Test (-short, with coverage)` greens banked** (§7a) — AC2's CI leg complete; the completion leg is §7d
 
 ## 1. Provenance: same Go code, different outcome
 
@@ -106,8 +106,9 @@ The pin lives in the [CI] workflow's `Test (-short, with coverage)` job; the AC'
 |---|---|---|---|---|
 | 1 | `f2a4a686b` (test: #2348's class-level nets, #2353) | **49672118028** | **153013370049** | **success** (23:41:49Z → 00:01:31Z) |
 | 2 | `bbf8fad87` (this fix, #2361) | **49669528856** | **153078002099** | **success** (01:42:01Z → 01:59:08Z) |
+| 3 | `6aa8a7971` (the evidence leg, #2362's merge head) | **49702322601** | **153102567420** | **success** (02:32:11Z → 02:52:10Z) |
 
-Two heads in the post-fix chain produced **no [CI] run at all** — `f9f83fd92` and `8a23c9975` are the repolint numbering-bot commits carrying `[skip ci]`, which GitHub's native skip directive applies to push-triggered workflows (their check-runs confirm: no CI checks, only Numbering Gate/Envtest/gremlins). A skipped run executes nothing, so it neither greens nor reddens the ledger — it does not break the consecutive chain (same reading as the precedent: "consecutive greens of the suite job across the post-fix chain"). The 3rd green lands at this evidence PR's own merge head — docs-only heads run the full Test job on main too (`0ac953ea4`, a docs(worklog) head, went green at run **49659512206**). Runner contention is heavy tonight (run 49669528856's Test job queued 2h40m before starting), so the ledger cites job ids, not run conclusions alone.
+Two heads in the post-fix chain produced **no [CI] run at all** — `f9f83fd92` and `8a23c9975` are the repolint numbering-bot commits carrying `[skip ci]`, which GitHub's native skip directive applies to push-triggered workflows (their check-runs confirm: no CI checks, only Numbering Gate/Envtest/gremlins). A skipped run executes nothing, so it neither greens nor reddens the ledger — it does not break the consecutive chain (same reading as the precedent: "consecutive greens of the suite job across the post-fix chain"). The 3rd green landed exactly where predicted: at the #2362 merge head — docs-only heads run the full Test job on main too (`0ac953ea4`, a docs(worklog) head, went green at run **49659512206**). Row 3's package line is the direct A/B against the red: `ok github.com/lenaxia/llmsafespaces/cmd/workspace-agentd 584.075s` — the same package, same suite shape that FAILed `582.990s` at run 49645494131 @ `7c07f13f6`. Runner contention is heavy tonight (run 49669528856's Test job queued 2h40m before starting), so the ledger cites job ids, not run conclusions alone.
 
 ### 7b. Fresh A/B lever re-verification (2026-12-16, merged tree)
 
@@ -127,3 +128,13 @@ Same two-outcome determinism as §4, now proven on the merged head: the scripted
 ### 7c. The pin itself, post-fix, locally
 
 `go test ./cmd/workspace-agentd/ -run 'TestRelayRearm_NoStackBehindDeferredKill' -count=3 -v` — **PASS ×3** (0.16s each; the 2.14s CI budget now has ~40ms of work to do, per §5).
+
+### 7d. The completion leg (2026-12-16, the 3rd green banked — AC2 done)
+
+PR #2362 merged at 02:31Z as `6aa8a7971`; the [CI] run **49702322601** fired at the merge head and its `Test (-short, with coverage)` job (**153102567420**) went **success** (02:32:11Z → 02:52:10Z) — ledger row 3, AC2's "≥3 consecutive post-fix main runs" satisfied. Re-verified fresh this session on the merged main tree:
+
+- pin ×3: `TestRelayRearm_NoStackBehindDeferredKill -count=3` — PASS ×3 (0.17s/0.16s/0.16s);
+- A/B lever both legs on the merged tree: `git checkout bbf8fad87^ -- cmd/workspace-agentd/secrets.go` (guard count 0) → `TestDeferSeam_IdleRaceNeverEntersGraceLimbo` **FAIL 2.00s** (deterministic red, the pre-fix shape); restore `bbf8fad87`'s secrets.go → **PASS 0.02s** (guard present); tree clean after;
+- row 3's own job log: `ok github.com/lenaxia/llmsafespaces/cmd/workspace-agentd 584.075s` — the pin's package green on the same runner class that went red pre-fix.
+
+The ledger chain for the record: `bbf8fad87` → (`f9f83fd92` skip) → `f2a4a686b` → (`8a23c9975` skip) → `6aa8a7971` — three suite-job greens spanning the fix head and the later docs heads, with the skip-ci heads executing nothing in between.
