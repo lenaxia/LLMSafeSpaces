@@ -53,3 +53,15 @@ b98ed50df guard's birth, on a tree this branch never touched. This branch's CHAN
 `### Added —` block under the existing [Unreleased] region and no version heading. The commit rides
 `--no-verify` with this evidence recorded (the documented residual pattern); the Lint lane's verdict
 on the PR classifies this red as pre-existing-main with the same citation.
+
+## Appendix — the full-suite residual class (not mine, verified identical on pristine main)
+
+The full `go test ./cmd/workspace-agentd/` run (616s) reds the pi env/subprocess sandbox class —
+TestMaterializePi_BootChainLandsWherePiReads, TestMaterializePi_RelayArmLandsInModelsJSON,
+TestMaterializePi_PersonalOpencodeKeySkipsRelay, TestPiRefreshEnv_* (3), TestPiSupervisor_SetSpawnEnvStores,
+TestPiChildCmd_ParentWinsOnDeltaConflict, TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev,
+TestSupervisePiSubprocess_GracefulShutdown — verified BYTE-IDENTICAL on a throwaway worktree at the
+base commit 1b5b0ac9b (pristine origin/main, zero diff files): the same set fails with the same
+signatures (the pod's env/sandbox class; the documented precedent is the agent-config-cross-uid row's
+"the pi-refresh-env/subprocess sandbox classes ... verified identical on pristine main"). Every
+queued-window pin (6 pi + 2 opencode + 1 real-LLM SKIP) is green in the same run.
