@@ -994,7 +994,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — board_update_epic/board_update_story no longer drop the model override or clear absent fields on the live MCP path (#2343)
 
 
-## [Unreleased]
+## [0.44.51] - 2026-12-16
+
 
 ### Fixed — release-train plumbing: the npm first-publish E404 and the post-re-tag release 422 fail LOUDLY with remediation instead of bare failures (v0.44.47 run 49390556829, #2368, tsk-lunar-bunker-thirsts)
 
@@ -1014,6 +1015,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The #2344 merge's citation residue repaired:** the post-approval branch rewrite (64172f2d2→7bf60726b, 20:32:28–36Z) had doubled the whole CHANGELOG (every version header 256×, +37,059 lines) into main and resurrected the round-0-flagged stale bullet; main's header collapse (45017cd48) restored the headers but kept BOTH "the bump" bullets — the stale one (citing job 151796493646 as "the PR head's run", its head_sha 68b253ab8 rewritten away) is now deleted, the surviving citation is re-pointed to run 49386057148 / job 151997295553 on head 7bf60726b (the exact tree squash-merged to main as f7f1bc7fb — tree-identical, verified), and the two superseded runs stay as labeled history. The worklog reference in the [0.44.47] entry corrected NNNN → 1409 (the repolint-assigned number).
 - **The review-demanded pin:** `pkg/repolint` grows the duplicate-version-header check (`ChangelogDuplicateHeadersCheck` + its test family, wired into cmd/repolint as `runChangelogDuplicateHeaders`) — any CHANGELOG.md `## [ … ]` heading appearing more than once outside a fenced block is a lint failure naming the header, its count, and the #2344 incident. Born-red: the fixture reproduces the shipped stacked-header shape (3×) and fails; the live-tree pin redds the suite at the exact commit that ever doubles the ledger again.
 
+
+## [Unreleased]
 
 ## [0.44.47] - 2026-12-14
 ### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
