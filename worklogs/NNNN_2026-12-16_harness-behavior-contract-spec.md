@@ -39,6 +39,16 @@ This story owns the SPEC: enumerate the abstracted harness interface's expected 
 - `git fetch origin main` at session start: main @ 13092dc89 = the branch base; no rebase needed.
 - Doc-only diff: `docs/harness-behavior-contract.md` (new), `CHANGELOG.md` ([Unreleased] block), `worklogs/NNNN_…` (new), `COORDINATE.md` (row). No Go/TS touched — no suites to run beyond repo lint gates (`make fmt-check` clean on the diff).
 
+## Review round 0 (2026-12-16, PR #2364) — CHANGES_REQUESTED → remediated
+
+The automated reviewer verified everything else (all 35 cited in-tree files, all named test symbols, all identifiers, the incident citations, the audit's two corrections) and requested changes on two findings, both remediated in this pass:
+
+1. **docs-truth: shipped-fix citation drift, §4.1 rows 7 and 14** (the precise defect class the audit itself purges — the column's contract is fix PRs or explicitly-labeled OPEN refs):
+   - Row 7 cited `#2257 (keyed dedup at the admitter seam)` — #2257 is the closed ISSUE ("User message redelivered 10×"); the shipped fix is PR **#2260** ("fix(agentd): #2257 — delivery retries no-op at the pi admitter seam", merged 2026-12-09, merge 2aaaebb411). Reworded to `#2260 (… — the fix closing issue #2257)`.
+   - Row 14 cited `#2363 (merged; 3/3 post-fix main greens banked)` — #2363 is the docs/worklog ledger PR; the fix is PR **#2361** ("fix(agentd): the deferred-restart gauge's grace-window limbo", merged 2026-12-15, merge bbf8fad879). Reworded to `#2361 (the gauge fix) + #2363 (the post-fix greens ledger)`.
+   - Both PRs' merged status verified first-hand via the API before rewording (the same Rule-0b/Rule-7 discipline as the session-leg-3 audit). Propagated to the CHANGELOG [Unreleased] citation list and the COORDINATE row.
+2. **style (advisory): two OPEN refs cited branch names that 404 on origin** (`fix/agentd-lane-tear-logging`, `fix/release-train-plumbing` — the third, `fix/d6-escalation-manager-wake`, IS on origin and was left). The branches belong to SIBLING tasks' in-flight work (wt-agentd-tear-log: the fix commit exists locally, tsk-quaint-lumber-snorts; wt-release-plumbing: uncommitted in-flight) — not mine to push. Remediated by filing the two class ISSUES as the resolvable anchors: **#2367** (the envelope-tear class: the owning pod logs nothing; the verbatim `incomplete envelope: unexpected EOF @ 21:22:38.574Z` instance) and **#2368** (the release-train plumbing class: npm 404 on package creation, GitHub Release 422 after re-tag). Rows 3/16 now cite the issue numbers; CHANGELOG/COORDINATE open-reference lists carry the numbers too. The issues state the contract pin and the re-point obligation when the fix PRs land.
+
 ## Not done / handed off
 
 - The four real-LLM suites are the sibling stories' deliverables (this doc names them and fixes their assertions/tiers); the make targets + nightly workflow + release gate are tsk-ivory-musket-generates'. If a sibling's charter and this contract ever disagree, THIS document is the vocabulary (governance rule 1) — amend here first, by PR, with the born-red evidence re-run.
