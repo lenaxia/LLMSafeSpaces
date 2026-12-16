@@ -94,6 +94,12 @@ The review lane re-reviewed the round-0-fix head (6d6023809): both blocking find
 
 Re-A/B of the split pair (release.yml swapped under the fixed test, three trees): (A) merge-base release.yml — line 76 red, no-lookup born-red restored; (B) lookup-present-but-unpaginated — line 76 SILENT, line 79 + the stub's `--paginate` argv pin red (the discriminating case the old pair could not express); (C) current head — all green. Full pkg/repolint suite ok 37.5s, gofmt clean, go vet clean. (Process note: the first A/B attempt was invalid — `sed` writing in place truncated release.yml and a stash briefly reverted the test edit; both mistakes caught by their own red outputs, redone with temp files and no stash; recorded as the lesson, not hidden.)
 
+## 7c. Final evidence leg — the re-verify head fully green; handoff re-affirmed (11:16Z)
+
+The re-triggered runs on the re-verify head (7f991be28): PR Review run 49777800198 (10:42:40Z) completed success in 8m54s — the third APPROVED verdict (10:51:16Z) posted CLEANLY, the 10:24/10:30 "Verify review submitted" machinery failure did not recur; CI run 49777799844 concluded **success** at 11:13:13Z — 35 checks pass, 0 fail, `mergeStateStatus: CLEAN`, `reviewDecision: APPROVED`, PR #2373 mergeable. Successor-session re-verification of the tree: working tree clean at 7f991be28, gofmt/vet clean, full pkg/repolint suite ok 37.0s, origin/main unmoved (merge-base = 1b5b0ac9b).
+
+A failure was recorded against the board row at 11:03:51Z (failure_count 1) with NO corresponding failed GitHub run on the head at that timestamp — assessment: a review-lane completion/machinery attempt (the row's stage never left in_review, and the only machinery failure in the window was the 10:12-run episode already superseded by the clean 10:51 re-run). Recorded here so the flag has a disposition; the handoff stands on the clean evidence.
+
 ## 8. Notes
 
 - The publish leg stays **fail-soft** (`continue-on-error`, #1918) — the loudness is in the log/annotation surface, the release conclusion stays owned by the container artifacts.
