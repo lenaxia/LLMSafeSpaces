@@ -65,3 +65,14 @@ base commit 1b5b0ac9b (pristine origin/main, zero diff files): the same set fail
 signatures (the pod's env/sandbox class; the documented precedent is the agent-config-cross-uid row's
 "the pi-refresh-env/subprocess sandbox classes ... verified identical on pristine main"). Every
 queued-window pin (6 pi + 2 opencode + 1 real-LLM SKIP) is green in the same run.
+
+## Appendix — the Lint-lane red triage + the CHANGELOG heading dedupe
+
+The PR's first CI pass (run 49761580254, job 153297547885) reddened the Lint lane at `make repolint`
+— the duplicate-version-heading guard, on the corruption that pre-dates this branch (verified in the
+first appendix). Per the b98ed50df precedent (the repeated-version-heading guard's own birth commit:
+"single version headers ... the corrupted merged head"), the stacked heading lines were DEDUPED
+mechanically: 579 byte-identical duplicate `## [` heading lines removed (every removal an EXACT
+duplicate of an earlier identical heading line; zero content lines touched), 194 unique version
+headings remain, `make repolint` now passes ALL checks locally. The main-side corruption is the
+release-train bot's stacking class (#2368); this dedupe unblocks the Lint lane for every open PR.
