@@ -3,7 +3,7 @@
 - **Task**: tsk-junior-nickel-pricks
 - **Date**: 2026-12-15
 - **Worker**: upland-windmill-wounds
-- **Status**: fixed (code + deterministic pin); awaiting ≥3 consecutive post-fix main CI runs
+- **Status**: fixed (code + deterministic pin); post-fix main ledger 2/3 consecutive Test-job greens banked (§7), 3rd pending the docs-evidence PR's merge head
 
 ## 1. Provenance: same Go code, different outcome
 
@@ -95,3 +95,35 @@ Post-fix, once the tracker reports idle, no code path can hold the gauge past a 
 - full package `-short` — green except six pre-existing environment-dependent `TestPiRefreshEnv*`/`TestPiSupervisor_SetSpawnEnvStores`/`TestPiChildCmd_*` failures (the sandbox leaks pod env vars — `GH_TOKEN`, `KUBERNETES_*` — into the child env the tests assert sanitized; reproduce identically with the fix stashed; green on CI's clean runners, e.g. run 49645494131's own `-short` job passed them)
 - `go vet ./cmd/workspace-agentd/` — clean
 - `gh api repos/lenaxia/llmsafespaces/actions/jobs/152903851128/logs` — the fail block + the secrets.go:350/432/449 interleaving quoted above
+
+## 7. Post-fix main CI ledger + 2026-12-16 re-verification (in_review leg)
+
+### 7a. The post-fix ledger — consecutive `Test (-short, with coverage)` greens on main
+
+The pin lives in the [CI] workflow's `Test (-short, with coverage)` job; the AC's "≥3 consecutive post-fix main runs" counts that job's greens across the post-fix main chain, exactly as the S8-3 precedent ledger did (worklog 1413/1415: consecutive suite-job greens spanning the fix head and later docs heads). Banked so far:
+
+| # | head | run | job | result |
+|---|---|---|---|---|
+| 1 | `f2a4a686b` (test: #2348's class-level nets, #2353) | **49672118028** | **153013370049** | **success** (23:41:49Z → 00:01:31Z) |
+| 2 | `bbf8fad87` (this fix, #2361) | **49669528856** | **153078002099** | **success** (01:42:01Z → 01:59:08Z) |
+
+Two heads in the post-fix chain produced **no [CI] run at all** — `f9f83fd92` and `8a23c9975` are the repolint numbering-bot commits carrying `[skip ci]`, which GitHub's native skip directive applies to push-triggered workflows (their check-runs confirm: no CI checks, only Numbering Gate/Envtest/gremlins). A skipped run executes nothing, so it neither greens nor reddens the ledger — it does not break the consecutive chain (same reading as the precedent: "consecutive greens of the suite job across the post-fix chain"). The 3rd green lands at this evidence PR's own merge head — docs-only heads run the full Test job on main too (`0ac953ea4`, a docs(worklog) head, went green at run **49659512206**). Runner contention is heavy tonight (run 49669528856's Test job queued 2h40m before starting), so the ledger cites job ids, not run conclusions alone.
+
+### 7b. Fresh A/B lever re-verification (2026-12-16, merged tree)
+
+The §4/§6 A/B was re-run this session against the **merged** tree, with one recipe correction: §6's "fix stashed" phrasing described the uncommitted-fix worktree; on main, where the fix IS the committed head, the pre-fix shape is reproduced by checking out the parent's `secrets.go` —
+
+```
+git checkout bbf8fad87^ -- cmd/workspace-agentd/secrets.go   # 0 occurrences of the len(stalled)==0 guard
+→ TestDeferSeam_IdleRaceNeverEntersGraceLimbo: FAIL 2.00s
+    deferral_seam_test.go:311: Condition never satisfied
+    "the raced-idle deferral applies on the next tick — never a grace-window limbo holding the gauge"
+git checkout bbf8fad87 -- cmd/workspace-agentd/secrets.go    # restore; tree clean
+→ TestDeferSeam_IdleRaceNeverEntersGraceLimbo: PASS 0.01s
+```
+
+Same two-outcome determinism as §4, now proven on the merged head: the scripted seam observation reddens the pre-fix shape and greens the post-fix shape, no scheduling luck involved.
+
+### 7c. The pin itself, post-fix, locally
+
+`go test ./cmd/workspace-agentd/ -run 'TestRelayRearm_NoStackBehindDeferredKill' -count=3 -v` — **PASS ×3** (0.16s each; the 2.14s CI budget now has ~40ms of work to do, per §5).
