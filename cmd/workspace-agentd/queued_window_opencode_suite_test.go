@@ -53,13 +53,11 @@ type ocQueuedStore struct {
 // boundary in arrival order; the message is recorded (keyed upsert) at
 // acceptance — the store truth during the window.
 type ocQueuedFakeServer struct {
-	mu      sync.Mutex
-	busy    bool
-	held    chan struct{} // closed at the boundary: every held POST returns
-	store   *ocQueuedStore
-	srv     *httptest.Server
-	msgID   int
-	nextErr bool // one-shot 503 arm (the torn-delivery survival shape)
+	mu    sync.Mutex
+	busy  bool
+	held  chan struct{} // closed at the boundary: every held POST returns
+	store *ocQueuedStore
+	srv   *httptest.Server
 }
 
 func newOcQueuedFakeServer(t *testing.T) *ocQueuedFakeServer {
@@ -88,9 +86,6 @@ func newOcQueuedFakeServer(t *testing.T) *ocQueuedFakeServer {
 		if len(body.Parts) > 0 {
 			text = body.Parts[0].Text
 		}
-		f.mu.Lock()
-		f.msgID++
-		f.mu.Unlock()
 		f.store.mu.Lock()
 		if _, dup := f.store.seen[body.MessageID]; !dup {
 			f.store.seen[body.MessageID] = text
@@ -98,15 +93,14 @@ func newOcQueuedFakeServer(t *testing.T) *ocQueuedFakeServer {
 			f.store.msgCount++
 		}
 		f.store.mu.Unlock()
-		if f.nextErr {
-			f.nextErr = false
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
 		// The busy window: the response is HELD server-side until the
 		// boundary (the platform's admission blocks in flight — the
-		// opencode queued-window shape).
-		<-f.held
+		// opencode queued-window shape). The channel handle is read
+		// under the mutex: the second window swaps `held` under it.
+		f.mu.Lock()
+		held := f.held
+		f.mu.Unlock()
+		<-held
 		_, _ = fmt.Fprintf(w, `{"info":{"id":%q}}`, body.MessageID)
 	})
 	f.srv = httptest.NewServer(mux)

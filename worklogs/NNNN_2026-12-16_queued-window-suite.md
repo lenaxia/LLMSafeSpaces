@@ -28,13 +28,13 @@
 Against the pre-#2319 seams at the current tree's shape (the #2319 commit 53760ba66's two admissible seams reverted: the DedupKey thread dropped in sessionstate_pi_wiring.go `opts := session.SendOpts{}`; the response-lost retention dropped in pi_bridge.go — unconditional un-admit; the other two pre-#2319 file reverts no longer apply cleanly to the moved main — #2314's Admission429Budgeter post-dates them, so the seam reverts are the honest pre-fix shape):
 
 - ALL SIX mocked pins RED (TestPiQueuedWindow_RenderDuringGap: "the queued admission must resolve ADMITTED" — pre-fix the settle-wait dies at the budget and the row goes FAILED, the invisibility shape; TestPiQueuedWindow_AckTearSurvival: "the re-drive must resolve ADMITTED via the retained-key no-op" — pre-fix the un-admitted key re-prompts, the duplication shape; BoundaryDelivery/ChildRestart/Order/MultiTurn all red on their exactly-once/terminal assertions).
-- Post-restore GREEN: the full five-pin suite `ok` in 9.4s.
+- Post-restore GREEN: the full six-pin suite `ok` in 9.4s.
 
 Mutation anchors (documented in the suite headers): remove the DedupKey thread → the exactly-once pins red; remove the response-lost retention → the ack-tear pin red; remove the generation scoping (pi_bridge_dedupe.go's dedupeLedgerFor) → the restart pin red (the LOST-message shape — a zero-entry transcript).
 
 ## Evidence
 
-- Five pi-leg pins + two opencode pins GREEN (`go test ./cmd/workspace-agentd/ -run 'TestPiQueuedWindow|TestOcQueuedWindow'` — 9.4s); real-LLM variant SKIPs loudly cred-less.
+- Six pi-leg pins + two opencode pins GREEN (`go test ./cmd/workspace-agentd/ -run 'TestPiQueuedWindow|TestOcQueuedWindow'` — 9.4s); real-LLM variant SKIPs loudly cred-less.
 - Full package suite: (recorded below after the run completes).
 - Born-red A/B: all six red against the reverted seams; green post-restore.
 
@@ -76,3 +76,15 @@ mechanically: 579 byte-identical duplicate `## [` heading lines removed (every r
 duplicate of an earlier identical heading line; zero content lines touched), 194 unique version
 headings remain, `make repolint` now passes ALL checks locally. The main-side corruption is the
 release-train bot's stacking class (#2368); this dedupe unblocks the Lint lane for every open PR.
+
+## Appendix — the -race lane red triage + fix (CI run on 6c031d6d0)
+
+The first green-Lint pass (run on 6c031d6d0) reddened BOTH Test lanes on ONE race in the opencode
+fake server (job 153315644221, WARNING: DATA RACE — the test body's window-2 re-arm
+`fake.held = make(chan struct{})` racing an in-flight window-1 handler's UNLOCKED `f.held` read at
+the hold line). FIX: the handler snapshots the held channel UNDER f.mu before blocking on it, the
+window-2 re-arm goes through a locked `rearm()`, and the vestigial unlocked msgID/nextErr arms are
+dropped (never armed by these pins). All 8 mocked pins + the real-LLM SKIP GREEN under `-race`
+locally (11.6s). The review lane's first-run red (run 49761581696) was the provider 429 class
+("No deployments available for selected model ... Try again in 300 seconds" — the documented
+infra class, the piuminareg row's verbatim gateway text) and cleared on the re-run.
