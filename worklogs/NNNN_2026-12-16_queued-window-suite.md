@@ -82,9 +82,9 @@ release-train bot's stacking class (#2368); this dedupe unblocks the Lint lane f
 The first green-Lint pass (run on 6c031d6d0) reddened BOTH Test lanes on ONE race in the opencode
 fake server (job 153315644221, WARNING: DATA RACE — the test body's window-2 re-arm
 `fake.held = make(chan struct{})` racing an in-flight window-1 handler's UNLOCKED `f.held` read at
-the hold line). FIX: the handler snapshots the held channel UNDER f.mu before blocking on it, the
-window-2 re-arm goes through a locked `rearm()`, and the vestigial unlocked msgID/nextErr arms are
-dropped (never armed by these pins). All 8 mocked pins + the real-LLM SKIP GREEN under `-race`
+the hold line). FIX: the handler snapshots the held channel UNDER f.mu before blocking on it
+(the window-2 re-arm already wrote `held` under f.mu — the race was the handler's unlocked read
+side), and the vestigial unlocked msgID/nextErr arms are dropped (never armed by these pins). All 8 mocked pins + the real-LLM SKIP GREEN under `-race`
 locally (11.6s). The review lane's first-run red (run 49761581696) was the provider 429 class
 ("No deployments available for selected model ... Try again in 300 seconds" — the documented
 infra class, the piuminareg row's verbatim gateway text) and cleared on the re-run.
