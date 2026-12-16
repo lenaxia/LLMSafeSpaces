@@ -106,6 +106,21 @@ A SECOND failure was recorded against the board row at 11:50:21Z (failure_count 
 
 Successor-session re-verification (11:53–11:55Z): working tree clean at c6e5fc9d6 (= origin/fix/release-train-plumbing, the [skip ci] docs leg); gofmt clean, go vet clean, full pkg/repolint suite **ok 36.9s**; origin/main unmoved (merge-base = 1b5b0ac9b, fetched fresh); PR #2373 OPEN, mergeable, `reviewDecision: APPROVED` (third verdict 10:51:16Z), CI 49777799844 success 11:13:13Z. The row's acceptance criteria remain unchecked — per ruling 2026-10-27 (tsk-copper-refectory-generates) a story worker cannot self-certify its own criteria (`setCriteriaMet` self-certification is refused); flag-walking is the reviewer's → done preparation. Handoff re-affirmed at in_review; the successor session waits on the merge (board_wait pr_merged #2373).
 
+## 7e. Post-merge verification leg — PR #2373 MERGED; first-hand green re-verify at the merged main tip; handoff re-armed at in_review (19:20Z)
+
+PR #2373 MERGED at 17:49:34Z (squash `2ee518883` onto main) after the third APPROVED review (10:51:16Z) — the row sat open at in_review through the merge. At 19:06:51Z this third successor session re-adopted the row (fresh claim, `claim_incremented_attempts`, lease renewed): the re-claim reset the stage to **in_progress** — board mechanics of a lapsed lease, not a new failure (no failed run, no new review; the feature PR was already merged). The deliverable itself is therefore DONE and ON MAIN.
+
+Fidelity + green verification at the merged main tip `2a692dbaa` (this session, first-hand):
+
+- **Squash fidelity**: `git diff 7f991be28 origin/main --` over the five delivered code/doc files (release.yml, the four release pin/test files, README-LLM §15) is **EMPTY** — the squash carries exactly the approved head's content (main's delta since the branch point is other tasks' worklog/docs legs only).
+- **gofmt clean; go vet clean** (`./pkg/repolint/`).
+- **Full pkg/repolint suite ok 41.4s** (`-count=1`).
+- **Targeted run of the four release-pin families: 23/23 legs PASS** — `NpmPublishLoudRemediation` (first-publish 404 → package-creation remediation; existing-invisible → mis-scope; clean publish silent-green; non-registry failure loud without a false E404 diagnosis), `NpmPreflightScriptBehavior` (incl. the first-publish banner, not a false mis-scope error), `CreateReleasePostReTagIdempotent` (all 8 legs: draft 422 recovery, same-tag edit-in-place, fresh create, create-lost-race, BOTH edit-failure guards, old-tag-beyond-page1 via `--paginate`, unrecoverable-is-loud), `CreateReleaseReRunIdempotent`.
+
+Branch mechanics: the feature branch `fix/release-train-plumbing` is fully consumed by the squash merge — rebasing its 6 commits onto main would duplicate merged content, so per the docs-leg convention this leg rides a fresh branch off the merged main tip (`docs/lunar-bunker-2373-merged-verify`); the worktree's task charter pointer (`fix/release-train-plumbing`) is historical.
+
+Still open (owner-side, unchanged from §6): the granular **@llmsafespaces-scope token regrant** so the next train's first-publish path exercises real credentials — the workspace cannot rotate `NPM_TOKEN` (write-only secret); the new remediation text will emit the runbook verbatim on any red leg until then. Handoff re-armed at **in_review** with this leg as the evidence packet; the acceptance criteria remain reviewer-walked at → done per ruling 2026-10-27 (no self-certification).
+
 ## 8. Notes
 
 - The publish leg stays **fail-soft** (`continue-on-error`, #1918) — the loudness is in the log/annotation surface, the release conclusion stays owned by the container artifacts.
