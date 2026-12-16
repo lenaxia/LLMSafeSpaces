@@ -114,6 +114,15 @@ func (s *SessionHungStore) SetEventPublisher(p EventPublisher) {
 	s.publisher = p
 }
 
+// PublisherInstalled reports whether the post-commit publish hook is
+// wired (the boot-wiring pin's acceptance edge: the store's publisher
+// MUST be non-nil on the real New→Run path — New()'s eager evaluation
+// runs before proxyHandler.Start() mounts the SSE broker and installs
+// nothing; the Run() post-Start re-install is what arms the fan-out).
+func (s *SessionHungStore) PublisherInstalled() bool {
+	return s != nil && s.publisher != nil
+}
+
 // sessionHungDetail renders the wake's detail line (the compose reads
 // it verbatim — the subscriber learns the session identity and the
 // metrics without a board read). The writer owns the wording.

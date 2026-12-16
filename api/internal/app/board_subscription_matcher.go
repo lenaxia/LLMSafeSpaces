@@ -275,6 +275,7 @@ type boardSubscriptionMatcher struct {
 	outbox  *boardsubwake.Service
 	latches *boardFlipLatches
 	logger  boardSubLogger
+	ctx     context.Context // the drainer's parent budget (nil-safe: Background)
 }
 
 // boardSubLogger is the logger seam (slog's Warn/Info subset; tests
@@ -294,7 +295,7 @@ type boardSubscriptionMatcherDeps struct {
 	Logger  boardSubLogger
 }
 
-func newBoardSubscriptionMatcher(d boardSubscriptionMatcherDeps) *boardSubscriptionMatcher {
+func newBoardSubscriptionMatcher(ctx context.Context, d boardSubscriptionMatcherDeps) *boardSubscriptionMatcher {
 	if d.Next == nil || d.DB == nil || d.Outbox == nil || d.Latches == nil {
 		return nil
 	}
@@ -309,6 +310,7 @@ func newBoardSubscriptionMatcher(d boardSubscriptionMatcherDeps) *boardSubscript
 		outbox:  d.Outbox,
 		latches: d.Latches,
 		logger:  lg,
+		ctx:     ctx,
 	}
 	go m.drain()
 	return m
@@ -348,9 +350,12 @@ func boardSubLoggerWarn(lg boardSubLogger, msg string, args ...any) {
 // single channel; runs for the process lifetime — the v1 leg's drainer
 // has no shutdown either).
 func (m *boardSubscriptionMatcher) drain() {
-	ctx := context.Background()
+	parent := m.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
 	for evt := range m.events {
-		hctx, cancel := context.WithTimeout(ctx, boardSubHandleBudget)
+		hctx, cancel := context.WithTimeout(parent, boardSubHandleBudget)
 		m.handle(hctx, evt)
 		cancel()
 	}

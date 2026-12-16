@@ -155,7 +155,7 @@ func main() {
 	failures += runHarnessEnumDrift(root)
 	failures += runGinSetMode(root)
 	failures += runMergeConflictMarkers(root)
-	failures += runChangelogDuplicateVersionHeadings(root)
+	failures += runChangelogDuplicateHeadings(root)
 	failures += runChangelogDuplicateHeaders(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
@@ -542,7 +542,7 @@ func runMergeConflictMarkers(root string) int {
 	return 0
 }
 
-// runChangelogDuplicateVersionHeadings fails when CHANGELOG.md carries
+// runChangelogDuplicateHeadings fails when CHANGELOG.md carries
 // the same `##` heading line more than once — version headings AND the
 // release template's `## Placeholder` state (the 2026-12-16 extension:
 // the bracket-less Placeholder class stacked invisible under the old
@@ -555,7 +555,7 @@ func runMergeConflictMarkers(root string) int {
 // them to ~96k headings within hours. Docs-only corruption every code
 // test passed; see pkg/repolint/merge_conflict_markers.go for the scope
 // rationale.
-func runChangelogDuplicateVersionHeadings(root string) int {
+func runChangelogDuplicateHeadings(root string) int {
 	rep, err := repolint.ChangelogDuplicateHeadingsCheck(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-heading check: %v\n", err)
