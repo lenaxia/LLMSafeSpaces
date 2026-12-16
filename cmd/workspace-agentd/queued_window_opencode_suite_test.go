@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -108,7 +107,7 @@ func newOcQueuedFakeServer(t *testing.T) *ocQueuedFakeServer {
 		// boundary (the platform's admission blocks in flight — the
 		// opencode queued-window shape).
 		<-f.held
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"info":{"id":"%s"}}`, body.MessageID)))
+		_, _ = fmt.Fprintf(w, `{"info":{"id":%q}}`, body.MessageID)
 	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
@@ -302,10 +301,4 @@ func TestOcQueuedWindow_OrderAndMultiTurn(t *testing.T) {
 			"LEDGER_STATE_PROMOTED", "LEDGER_STATE_TURN_ENDED")
 	}
 	require.EqualValues(t, 0, authority.InFlightDeliveries(), "both windows drained")
-}
-
-// ocQueuedLedgerPath is the WAL location the suite's WAL assertions
-// share with the pi leg (the same harness-agnostic ledger).
-func ocQueuedLedgerPath(platformDir string) string {
-	return filepath.Join(platformDir, "ledger.wal")
 }
