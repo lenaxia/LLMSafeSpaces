@@ -259,9 +259,16 @@ lane's fourth green run, the guard's first live catch, the 194→387→773 bisec
 
 ## 2026-12-16 merge-record leg: PR #2375 MERGED — the record leg itself is on main; first-hand re-verify at the tip with the CHANGELOG repair shipped
 
-**PR #2375 MERGED 2026-12-16T17:56:09Z as `0f7c2d4bb`** (the squash carrying the approved head
-`d00af54a9` tree-identically — the round-1-corrected worklog section above plus the row restore,
-nothing else). The leg's full review cycle: CHANGES_REQUESTED round 1 at 11:36:59Z on
+**PR #2375 MERGED 2026-12-16T17:56:09Z as `0f7c2d4bb`** (the squash carrying the approved head's
+changes exactly: its diff vs the merge parent `952ed49c4` is the two task artifacts only — this
+worklog's leg section plus the row restore — and those artifacts are byte-identical from
+`d00af54a9` through `0f7c2d4bb` to the tip. Mechanism stated precisely, per the round-0 review
+finding `worklog-1408-squash-tree-identity`: the squash's TREE is NOT the approved head's
+(`23555f74` vs `5fd71024`) — main had moved 4 other-lane legs past the branch base `1b5b0ac9b`
+while the PR awaited merge — so the residue-audit test here is diff-vs-MERGE-PARENT (clean, 2
+files), never diff-vs-approved-head (which measures 15 files of main's own interim legs). The
+r1 lesson inverted: "tree-identically" names the diff test, and the wrong test raises false
+residue alarms). The leg's full review cycle: CHANGES_REQUESTED round 1 at 11:36:59Z on
 `fd61dfcf1` (the single docs-truth finding `worklog-1408-squash-source-misattribution`, fixed by
 `b78426821` at 11:47:08Z), then two `review / review` workflow failures (runs `49789300617`,
 `49790217680` — the workflow's pre-flight collaborator assert returned "permission: none" for
@@ -275,8 +282,10 @@ at its 18:36:55Z lease expiry without ever seeing the merge (the board's 18:37:0
 record is that lease lapse — lifecycle, not a verdict), and this leg re-armed at 18:38:06Z on
 the fresh claim (charter token == live token, criteria flags all MET, stage in_review holding).
 
-**First-hand re-verify at the current main tip `2a692dbaa`** (the merge train moved main 6 more
-commits past `0f7c2d4bb` — all other lanes' legs; zero deltas to this task's artifacts):
+**First-hand re-verify at the current main tip `2a692dbaa`** (6 other-lane commits sit between
+the branch base `1b5b0ac9b` and the tip — 4 pre-merge: `2ee518883` #2373, `db039d230` #2372,
+`893d8cb83` #2369, `952ed49c4` #2371; 2 post-merge: `fbbae1bef` #2374, `2a692dbaa` #2357; main
+moved exactly 2 past `0f7c2d4bb` — zero deltas to this task's artifacts):
 
 - **The fix artifacts are intact on the tip:** ci.yml `sdk-canary` services.postgres
   (`POSTGRES_USER: llmsafespaces` at :900, the role-pinned `--health-cmd "pg_isready -U
@@ -287,9 +296,12 @@ commits past `0f7c2d4bb` — all other lanes' legs; zero deltas to this task's a
   `TestSDKCanary_AuthenticatedPreFlightGatePrecedesMigrations`, `-count=1`).
 - **The lane's fourth green run re-verified via API** (run `49706756927` @ `13092dc89`, job
   `153126669275` **success**, the `Wait for postgres (authenticated health gate)` step green in
-  the job's step list). Every main push since `13092dc89` was docs/test-record traffic — the
-  SDK Integration job **SKIPPED-not-failed** on each (docs-only runs skip the SDK lanes), so
-  the four-green record stands unblemished: #2341 ×2 + #2358's head + merged main.
+  the job's step list). Every main push since `13092dc89` was docs/test-record traffic and no
+  SDK lane has run since: the pushes `952ed49c4` and `0f7c2d4bb` had their CI runs
+  concurrency-cancelled within seconds (no skip evidence observable there — the runs never
+  reached a conclusion), while `fbbae1bef`'s completed run shows the SDK Integration job
+  **SKIPPED-not-failed** (docs-only runs skip the SDK lanes) — so the four-green record stands
+  unblemished: #2341 ×2 + #2358's head + merged main.
 - **The CHANGELOG heading corruption is repaired on the tip**: 194 headings measured at
   `2a692dbaa` (the clean baseline this worklog has cited since the janitor commit) — the 773
   stack this leg recorded as "owned by the squashing lanes (#2370/#2373)" is gone; the shipped
