@@ -1664,7 +1664,13 @@ jobs:
           # post-re-tag remediation — never a bare 422.
           TAG="v${VERSION}"
           release_state() {
-            gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            # --paginate: a repo with >100 releases (this one) has old tags
+            # beyond page 1, and the workflow_dispatch re-release flow
+            # targets exactly those — a page-1-capped lookup would miss,
+            # the create would 422, and the error would misdiagnose "NO
+            # release present" (review round 0, release-list-page1-cap).
+            # --jq applies per page; head -n 1 keeps the first match.
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
               --jq ".[] | select(.tag_name == \"${TAG}\") | \"\(.id) \(.draft)\"" \
               | head -n 1
           }
@@ -1688,7 +1694,11 @@ jobs:
           for attempt in 1 2 3; do
             STATE=$(release_state || true)
             if [ -n "${STATE}" ]; then
-              update_release "${STATE}"
+              # A failing completion edit must never be swallowed into a
+              # green step: a DRAFT left unpublished or notes left stale is
+              # the v0.44.47 incomplete-release state, silent (review
+              # round 0, retag-edit-failure-swallowed).
+              update_release "${STATE}" || { echo "::error::gh release edit failed for ${TAG} — the release was not completed in place (notes not updated; a DRAFT stays unpublished/invisible) — check the GitHub API status and re-run this job."; exit 1; }
               released=1
               break
             fi
@@ -1708,7 +1718,7 @@ jobs:
               # exists NOW — recover through the update path instead of
               # dying on the bare 422.
               echo "::warning::gh release create failed but release ${TAG} exists NOW (422 Validation Failed / already-exists race, or a draft the tags/{tag} view lookup cannot see) — recovered via the update path (lookup-then-create-or-update)."
-              update_release "${STATE}"
+              update_release "${STATE}" || { echo "::error::gh release edit failed for ${TAG} during post-create recovery — the release was not completed in place (notes not updated; a DRAFT stays unpublished/invisible) — check the GitHub API status and re-run this job."; exit 1; }
               released=1
               break
             fi

@@ -74,7 +74,16 @@ full pkg/repolint suite: ok 38.304s; gofmt clean; go vet clean
 
 The npm token cannot be rotated from this workspace: minting a replacement requires the npmjs.com account (no npm credentials exist in the sandbox; `NPM_TOKEN` is a write-only repo secret). The package is NOT absent (0.40.1 published), so pre-creation is unnecessary — the fix is the **granular-token regrant**: Read-and-write on the whole `@llmsafespaces` scope (scope-level grants carry package-creation for new packages), update the repo secret, `gh run rerun`. Runbooked verbatim in README-LLM §15 ("Registry credentials for the SDK legs — npm token rights") and emitted automatically by the new remediation text on the next red leg — the next train either goes green or fails LOUDLY with the same instructions, never bare.
 
-## 7. Notes
+## 7. Review round 0 (PR #2373) — two findings, both fixed forward with born-red legs
+
+| finding | class | fix | born-red leg |
+|---|---|---|---|
+| `retag-edit-failure-swallowed` | correctness | both `update_release` call sites guarded (`\|\| { ::error:: …; exit 1; }`) — a failing `gh release edit` can no longer be swallowed into a green step (a DRAFT left unpublished/invisible was the v0.44.47 incomplete-release state, silent) | `edit-fails-probe` + `edit-fails-recovery` stub cases: edit fails (HTTP 502) → exit 1 LOUD on both update-path call sites (pre-fix: exited 0 silently on the probe path) |
+| `release-list-page1-cap` | robustness | `release_state` fetches with `gh api --paginate` — a ~194-release repo has old tags beyond page 1 and the workflow_dispatch re-release flow targets exactly those; a page-1-capped lookup missed, the create 422'd, and the bare error misdiagnosed "NO release present" | `old-tag-beyond-page1` stub case: page 1 returns 100 filler releases, page 2 the target — found + completed in place (pre-fix: single page, missed, bare 422 chain); the stub pins the `--paginate` argv shape (pre-fix: stub exit 64) |
+
+Structural legs updated to require the paginated spelling (`gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`) in both the retag pin and the extended #1918 re-run-idempotency pin. A/B for the round: on the round-0 head (28098dc3c) the hardened stub turned the whole retag family red (the --paginate argv pin + the two edit-fails cases); post-fix all green — full pkg/repolint suite ok, gofmt/vet clean.
+
+## 8. Notes
 
 - The publish leg stays **fail-soft** (`continue-on-error`, #1918) — the loudness is in the log/annotation surface, the release conclusion stays owned by the container artifacts.
 - `npm view` is unauthenticated for public packages — the classification cannot itself fail on a dead token (by design; auth-fail detection stays with `access ls-packages`).

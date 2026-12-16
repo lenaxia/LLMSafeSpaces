@@ -26,10 +26,22 @@ package repolint_test
 //
 // This EXECUTES the real create step's run block from release.yml against
 // a stubbed gh (same discipline as release_npm_preflight_script_test.go):
-// the stub pins the `gh api ... --jq '... select(.tag_name =='` lookup
-// shape and replays each release-state machine per $RETAG_CASE. Born-red
-// against the pre-fix script, which exits 1 with the raw 422 and no
-// remediation on the post-re-tag case.
+// the stub pins the `gh api --paginate ... --jq '... select(.tag_name =='`
+// lookup shape and replays each release-state machine per $RETAG_CASE.
+// Born-red against the pre-fix script, which exits 1 with the raw 422 and
+// no remediation on the post-re-tag case.
+//
+// Review round 0 (PR #2373) added two born-red legs to the same pin:
+//   - edit-fails: a failing `gh release edit` (transient 5xx, secondary
+//     rate limit) must NOT be swallowed into a green step — the exact
+//     v0.44.47 incomplete-release state, silent instead of bare. Both
+//     update-path call sites are exercised (the probe-first path and the
+//     post-create-recovery path).
+//   - old-tag-beyond-page1: the release LIST lookup must --paginate — a
+//     repo with >100 releases (this one) has old tags beyond page 1, and
+//     the workflow_dispatch re-release flow targets exactly those; a
+//     page-1-capped lookup misses, the create 422s, and the bare error
+//     misdiagnoses "NO release present".
 
 import (
 	"os"
@@ -60,8 +72,11 @@ func TestReleaseWorkflow_CreateReleasePostReTagIdempotent(t *testing.T) {
 	// Structural legs (born-red pre-fix): the drafts-inclusive REST list
 	// lookup and the draft-completion path must exist in the run block —
 	// the view-only probe cannot see drafts and the bare create 422s.
-	if !strings.Contains(script, `gh api "repos/${GITHUB_REPOSITORY}/releases`) {
-		t.Errorf("create step has no REST release-list lookup (`gh api \"repos/${GITHUB_REPOSITORY}/releases\"`) — the view-only probe cannot see a DRAFT release with the same tag_name, so the post-re-tag create 422s bare (v0.44.47 run 49390556829)")
+	if !strings.Contains(script, `gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`) {
+		t.Errorf("create step has no REST release-list lookup (`gh api --paginate \"repos/${GITHUB_REPOSITORY}/releases\"`) — the view-only probe cannot see a DRAFT release with the same tag_name, so the post-re-tag create 422s bare (v0.44.47 run 49390556829); without --paginate a >100-release repo misses old tags (review round 0)")
+	}
+	if !strings.Contains(script, `gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`) {
+		t.Errorf("create step's release-list lookup lacks --paginate — a repo with >100 releases has old tags beyond page 1 and the workflow_dispatch re-release flow targets exactly those; the lookup misses, the create 422s, and the bare error misdiagnoses \"NO release present\" (review round 0, release-list-page1-cap)")
 	}
 	if !strings.Contains(script, "--draft=false") {
 		t.Errorf("create step has no draft-completion path (`gh release edit --draft=false`) — a leftover draft with the same tag_name blocks the create (422 already_exists) forever, and the manual-API-completion the v0.44.47 incident needed stays manual")
@@ -75,6 +90,11 @@ mode="$1"; shift
 record() { printf '%s\n' "$*" >> "${STATE_DIR}/calls.log"; }
 case "$mode" in
   api)
+    # --paginate is REQUIRED: a repo with >100 releases (this one, ~194)
+    # has old tags beyond page 1, and the workflow_dispatch re-release
+    # flow targets exactly those (review round 0, release-list-page1-cap).
+    [ "$1" = "--paginate" ] || { echo "stub gh: api list lacks --paginate (page-1-capped lookup misdiagnoses old-tag releases as absent)" >&2; exit 64; }
+    shift
     url="$1"; shift
     [ "$1" = "--jq" ] || { echo "stub gh: api wants --jq, got: $*" >&2; exit 64; }
     filter="$2"
@@ -82,21 +102,34 @@ case "$mode" in
     printf '%s' "$url" | grep -q '/releases' || { echo "stub gh: api url is not the release list: $url" >&2; exit 64; }
     # The canned JSON is played through REAL jq with the script's own
     # filter — the filter spelling is exercised end-to-end, exactly as
-    # the runner will run it.
+    # the runner will run it. --paginate makes gh loop this invocation:
+    # a page counter plays the paged registry per case.
+    PAGE=$(( $(cat "${STATE_DIR}/page.count" 2>/dev/null || echo 0) + 1 ))
+    echo "$PAGE" > "${STATE_DIR}/page.count"
     case "${RETAG_CASE:-}" in
       post-re-tag-422-draft)
         # A draft with tag_name v0.44.47 exists: the LIST sees it (the
         # whole point), the tags/{tag} view lookup below must NOT.
         canned='[{"id": 123456, "tag_name": "v0.44.47", "draft": true, "name": "v0.44.47"}]' ;;
-      rerun-exists)
+      rerun-exists|edit-fails-probe)
         # The #1918 same-tag re-run: a PUBLISHED release with the tag —
         # visible to both the list lookup and the view probe.
         canned='[{"id": 123456, "tag_name": "v0.44.47", "draft": false, "name": "v0.44.47"}]' ;;
-      create-race-422)
+      create-race-422|edit-fails-recovery)
         # List empty until the create was attempted, then a published
         # release appears — the create lost a race and must recover.
         if [ -f "${STATE_DIR}/create_attempted" ]; then
           canned='[{"id": 123456, "tag_name": "v0.44.47", "draft": false, "name": "v0.44.47"}]'
+        else
+          canned='[]'
+        fi ;;
+      old-tag-beyond-page1)
+        # Page 1: 100 filler releases (gh keeps paging only while a page
+        # is full); page 2: OUR old tag; page 3+: empty (paging stops).
+        if [ "$PAGE" -eq 1 ]; then
+          canned=$(jq -cn '[range(0;100) | {id: ., tag_name: ("v0.0.\(.)-filler"), draft: false}]')
+        elif [ "$PAGE" -eq 2 ]; then
+          canned='[{"id": 654321, "tag_name": "v0.44.47", "draft": false, "name": "v0.44.47"}]'
         else
           canned='[]'
         fi ;;
@@ -117,7 +150,15 @@ case "$mode" in
       edit)
         record "edit $*"
         printf '%s\n' "edit: $*" >> "${STATE_DIR}/edit.args"
-        exit 0 ;;
+        # edit-fails-*: the completion edit fails (transient 5xx) — the
+        # caller must NOT swallow it into a green step (review round 0,
+        # retag-edit-failure-swallowed).
+        case "${RETAG_CASE:-}" in
+          edit-fails-probe|edit-fails-recovery)
+            echo "gh: HTTP 502: Bad Gateway (transient API failure editing v0.44.47)" >&2
+            exit 1 ;;
+          *) exit 0 ;;
+        esac ;;
       create)
         record "create $*"
         printf '%s\n' "create $*" >> "${STATE_DIR}/create.args"
@@ -126,7 +167,10 @@ case "$mode" in
           post-re-tag-422-draft)
             echo "gh: HTTP 422: Validation Failed (release with tag v0.44.47 already exists)" >&2
             exit 1 ;;
-          create-race-422)
+          create-race-422|edit-fails-recovery)
+            echo "gh: HTTP 422: Validation Failed (release with tag v0.44.47 already exists)" >&2
+            exit 1 ;;
+          old-tag-beyond-page1)
             echo "gh: HTTP 422: Validation Failed (release with tag v0.44.47 already exists)" >&2
             exit 1 ;;
           fresh-create-ok) exit 0 ;;
@@ -207,6 +251,49 @@ esac
 			wantOut: []string{
 				"::warning::",
 				"422",
+			},
+			wantEdit: []string{"--notes-file"},
+		},
+		{
+			// Review round 0 (retag-edit-failure-swallowed): a failing
+			// completion edit must NOT be swallowed into a green step — the
+			// exact v0.44.47 incomplete-release state, now silent. Call site
+			// 1: the probe-first path (release found, edit 502s).
+			name:     "failing completion edit is loud on the probe-first path",
+			caseEnv:  "edit-fails-probe",
+			wantExit: -1,
+			wantOut: []string{
+				"::error::",
+				"edit",
+				"re-run",
+			},
+			notWantOut: []string{"Release v0.44.47 created."},
+			wantEdit:   []string{"--notes-file"},
+		},
+		{
+			// Same swallow-guard on call site 2: create 422s, recovery finds
+			// the release, and THAT edit fails — loud, non-zero, never green.
+			name:     "failing completion edit is loud on the post-create recovery path",
+			caseEnv:  "edit-fails-recovery",
+			wantExit: -1,
+			wantOut: []string{
+				"::error::",
+				"re-run",
+			},
+			wantEdit: []string{"--notes-file"},
+		},
+		{
+			// Review round 0 (release-list-page1-cap): the old tag sits
+			// beyond page 1 of the release list (the workflow_dispatch
+			// re-release flow targets exactly those) — --paginate must find
+			// it and take the update path. Pre-fix (page-1-capped): the
+			// lookup misses, the create 422s, loud misdiagnosis, exit 1.
+			name:     "old tag beyond release-list page 1 is found via --paginate",
+			caseEnv:  "old-tag-beyond-page1",
+			wantExit: 0,
+			wantOut: []string{
+				"already exists",
+				"updating notes in place",
 			},
 			wantEdit: []string{"--notes-file"},
 		},

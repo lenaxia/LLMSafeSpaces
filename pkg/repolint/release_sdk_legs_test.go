@@ -253,7 +253,7 @@ func TestReleaseWorkflow_CreateReleaseReRunIdempotent(t *testing.T) {
 	// Failed / already_exists). The drafts-inclusive list lookup is
 	// REQUIRED (born-red against the view-only guard); the view probe
 	// remains acceptable as an additional fast path.
-	apiProbe := strings.Index(createRun, `gh api "repos/${GITHUB_REPOSITORY}/releases`)
+	apiProbe := strings.Index(createRun, `gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`)
 	if apiProbe == -1 {
 		t.Errorf("create step has no REST release-list lookup (`gh api \"repos/${GITHUB_REPOSITORY}/releases\"`) — the view-only probe cannot see a DRAFT with the same tag_name or a release that outlived its deleted tag, so the post-re-tag create 422s bare (v0.44.47 run 49390556829)")
 	}
