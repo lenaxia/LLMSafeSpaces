@@ -515,6 +515,10 @@ func composeBoardWake(rec boardsubwake.Record) string {
 	b.WriteString(text)
 	fmt.Fprintf(&b, "BOARD WAKE: %s %s %s (by %s).\n",
 		rec.EntityKind, rec.EntityShortID, wakeTransition(rec), wakeActor(rec))
+	if rec.Detail != "" {
+		b.WriteString(rec.Detail)
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "No reply required unless you want to act on it. Event id: %s (a repeat of this id is a redelivery — ignore it).", rec.EventID)
 	return b.String()
 }

@@ -14406,7 +14406,8 @@ components:
         The subscribe body. `sessionId` is the SUBSCRIBER (the session
         the wakes land in — a phrase or raw id). `events` narrows the
         wake set to the per-kind closed vocabulary (story/task:
-        stage_changed, done, failed; epic: paused, resumed, archived,
+        stage_changed, done, failed, generation_unhealthy,
+        session_hung; epic: paused, resumed, archived,
         unarchived, drained, completed; project: paused, resumed,
         archived, unarchived).
       required: [entity, entityId, sessionId]

@@ -514,6 +514,22 @@ func classifyBoardEvent(evt board.Event) boardWakeClass {
 		}
 		cls.event = board.SubEventGenerationUnhealthy
 		return cls
+	case board.ActionSessionHung:
+		if evt.ItemKind != "task" {
+			return boardWakeClass{}
+		}
+		// The D6 hang's manager wake (2026-12-14 incident: seven
+		// notify-only log lines, zero wakes). The sweep's audit event
+		// always wakes — every recorded escalation IS a hang (the store
+		// resolves the claim; a session with no story publishes nothing),
+		// so there is no policy branch to gate on. The story identity
+		// rides the mint (short_id); the session identity and the hang
+		// metrics ride the payload's rendered detail line. NOT terminal:
+		// the hang resolves on its own clock (resolveHungs) and the
+		// subscriber's edge must survive the wake (a persistent hang
+		// re-wakes next window).
+		cls.event = board.SubEventSessionHung
+		return cls
 	default:
 		// Unknown future actions on known entities are ACKED UNREAD.
 		return boardWakeClass{}
@@ -610,6 +626,7 @@ func (m *boardSubscriptionMatcher) handle(ctx context.Context, evt board.Event) 
 			from:     from,
 			to:       pickLifecycleTo(cls),
 			actor:    actor,
+			detail:   wakeDetailOf(evt.Payload),
 		}
 		if len(direct) > 0 {
 			// The direct edges mint FIRST: a subscriber holding both a
@@ -763,6 +780,21 @@ type wakeMintInput struct {
 	from     string
 	to       string
 	actor    boardWakeActor
+	detail   string
+}
+
+// wakeDetailOf is the payload's rendered detail line (optional): the
+// writer owns the wording, the matcher copies it verbatim onto the
+// mint (the D6 session-hung wake's session identity + hang metrics
+// ride it — the subscriber body reads them without a board read).
+func wakeDetailOf(payload []byte) string {
+	var row struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(payload, &row); err != nil {
+		return ""
+	}
+	return row.Detail
 }
 
 // mintOne composes and mints ONE wake record (the outbox's
@@ -782,6 +814,7 @@ func (m *boardSubscriptionMatcher) mintOne(ctx context.Context, scope boardBusSc
 		To:            in.to,
 		ActorKind:     in.actor.Kind,
 		ActorSession:  in.actor.Session,
+		Detail:        in.detail,
 		WorkspaceID:   scope.workspaceID,
 		ProjectID:     evt.ProjectID,
 		OwnerUserID:   scope.owner,

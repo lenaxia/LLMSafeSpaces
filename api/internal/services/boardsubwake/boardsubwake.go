@@ -120,9 +120,14 @@ type Record struct {
 	To            string `json:"to,omitempty"`
 	ActorKind     string `json:"actorKind,omitempty"`
 	ActorSession  string `json:"actorSession,omitempty"`
-	WorkspaceID   string `json:"workspaceID"`
-	ProjectID     string `json:"projectID"`
-	OwnerUserID   string `json:"ownerUserID"` // the adapter's addressing user (the project's owner)
+	// Detail is the event's rendered detail line (optional): the writer
+	// owns the wording, the compose renders it verbatim (the D6
+	// session-hung wake's session identity + hang metrics ride it —
+	// the subscriber body reads them without a board read).
+	Detail      string `json:"detail,omitempty"`
+	WorkspaceID string `json:"workspaceID"`
+	ProjectID   string `json:"projectID"`
+	OwnerUserID string `json:"ownerUserID"` // the adapter's addressing user (the project's owner)
 
 	Status    string    `json:"status"`
 	CreatedNs int64     `json:"createdNs,string"`

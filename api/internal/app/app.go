@@ -1696,6 +1696,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// today's wall-clock semantics).
 			boardLivenessHub := newBoardLivenessHub(boardPool)
 			proxyHandler.SetFrameObserver(boardLivenessHub.ObserveFrame)
+			// The D6 hang's manager-facing wake store (the 2026-12-14
+			// incident): the proxy sweep's escalation publishes the claim's
+			// story wake through it. Constructed here (move-together with
+			// the liveness hub wiring); the event publisher installs in the
+			// S6 block below (the post-matcher-wrap chain).
+			boardSessionHungStore := board.NewSessionHungStore(boardPool)
+			proxyHandler.SetSessionHungWaker(newSessionHungWaker(boardSessionHungStore))
 			// The #2047 silent-worker arm's board seam (the same
 			// one-function wiring style): the proxy-side evaluator
 			// gets a NARROW read lookup — in_progress assignee facts
@@ -2170,6 +2177,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// SAME (post-matcher-wrap) chain — the escalation park's
 				// subscriber wake rides the matcher (2026-12-13 incident).
 				boardGenerationStore.SetEventPublisher(boardPub)
+				// The D6 hang's manager wake rides the SAME chain (the
+				// 2026-12-14 incident: the sweep's session_hung event fans
+				// out through the subscription matcher).
+				boardSessionHungStore.SetEventPublisher(boardPub)
 			}
 			// Design 0076 §3/§7: the wake delivery worker (the
 			// ask_notify_worker shape) — a 30s pass over every board
