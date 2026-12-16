@@ -98,3 +98,19 @@ worktree; it was never referenced by this suite). It carries NO secret material 
 but it is out of scope, unreviewed, and security-sensitive-adjacent — removed from the tip by this
 follow-up commit. Provenance flagged for the reviewer; the worktree should be audited for other
 strays before merge.
+
+## Appendix — the APPROVED handoff (final verification, 2026-12-16)
+
+CI on the final head 7b9633fc5: ALL 30 CHECKS GREEN (Lint green after the CHANGELOG heading dedupe,
+the full race suite green after the held-channel fix, review / review GREEN, coverage-delta green,
+SDK live canaries green, all build/manifest lanes green) — the pre-existing red classes
+(pod-sandbox pi env, repolint duplicate headings, review-lane 429s) all cleared or fixed upstream of
+this tip. AI review: APPROVED at the EXACT final head 7b9633fc5 (the earlier CHANGES_REQUESTED at
+6c031d6d0 was the held-channel race finding — fixed by 1174bd26d), mergeable_state=clean, NOT merged
+(the charter's never-self-merge discipline — the orchestrator owns the merge decision).
+
+NOTE for the orchestrator: a SECOND session under the shared agentic-actor-coder identity worked
+this task in parallel in this worktree (the held-snapshot race fix in 1174bd26d, the worklog
+accuracy correction 7b9633fc5, and the stray scripts/gh_app_token.sh sweep casualty of unknown
+provenance — removed at 0e520838d and flagged). No force-pushes; every push linear; the claim and
+the branch are coherent at the tip. PR: https://github.com/lenaxia/LLMSafeSpaces/pull/2372
