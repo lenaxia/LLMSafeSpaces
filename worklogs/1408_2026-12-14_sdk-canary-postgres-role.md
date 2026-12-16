@@ -183,3 +183,50 @@ PR remains open, **never self-merged** — hand-off at APPROVED.
 The charter's SDK Integration criterion now has its long-run record: green with 808/0 job canaries (MCP suite 169/0) and
 a FATAL-free postgres log on PR #2341's two runs (2026-12-14), and green again on the
 post-merge-truth PR #2358's head (2026-12-15) — the gate has held across three runs on two heads.
+
+---
+
+## 2026-12-16 leg: PR #2358 MERGED — the merge truth, the lane green on main, the shipped guard's first live catch, and the squash's second COORDINATE-row residue
+
+**PR #2358 MERGED 2026-12-16T07:24:25Z as `b98ed50df`** (squash of head `ef3997476`, 3 APPROVED
+rounds). The 2026-12-15 record above ends "PR remains open, never self-merged — hand-off at
+APPROVED"; the merge is the reviewer's act that followed it. This leg records the merged-tree
+truth on three facts that record could not yet see:
+
+1. **The lane's fourth green run — first on the merged main tree.** Run `49706756927` @
+   `13092dc89` (push 03:03:39Z), SDK Integration job `153126669275` **success**
+   (03:23:43→03:31:49Z): the role-pinned gate + authenticated pre-flight live on main, zero
+   role-root FATALs. The charter's verification deliverable is now green on two PR heads (#2341
+   x2, #2358) AND the merged tree.
+
+2. **The shipped guard's first live catch.** Main's next completed run `49743508902` @
+   `1b5b0ac9b` (07:24:50Z) is RED at Lint (`FAIL changelog duplicate-version-heading check`) and
+   both Test jobs (`TestRepolint_ChangelogNoDuplicatedVersionHeadings`,
+   `TestRepolintBinary_InvokesNewRules` — the live-tree pins). Bisected by heading count per
+   commit and reproduced with the shipped binary at a tip worktree: the 07:23–07:24Z merge train
+   stacked the CHANGELOG version-heading block TWICE — `a93183e21` (#2365's squash) took it
+   194→387 headings, then `8b1ec31b8` (#2366's squash) 387→773; the tip measures **773 headings /
+   193 duplicated texts / 579 duplicate heading lines** (the shipped check renders the first 10
+   + "... and 569 more", leading with `## [0.44.49] - 2026-12-15` x4 at :977–:980). The
+   `ae6990ffd` pattern re-created by two squashes in one train; every inter-train run was
+   concurrency-cancelled, so `49743508902` is the first full main-tree check that could see it —
+   and the guard the 12-14 audit asked for caught it at 07:26:42Z. The SDK Integration job in
+   that run was SKIPPED (0s, upstream red) — the lane is NOT red; its four-green record stands.
+
+3. **Residue #2: the squash resurrected this task's COORDINATE row.** The approved head
+   `ef3997476` carried the row fully corrected (libpq-accurate gate rationale + the disposition
+   tail); the squash `b98ed50df` shipped the PRE-disposition row instead (the false "FAILS the
+   container if init env is ever lost" fragment + a stale "lane-green CI verification in flight
+   on the PR" tail) — alongside the CORRECT ci.yml comment, pin-file header, and worklog
+   (verified: main's worklog 1408 is byte-identical to `ef3997476`'s; the row is not). The
+   `caaa524a1` pattern again — the conflict resolution that stacked both sides on 12-14, this
+   time inside the squash itself. This leg restores the corrected row and extends its tail with
+   the merge truth.
+
+**Disposition:** the CHANGELOG stack's repair belongs to the squashing lanes — entry relocation
+PR #2370 (tsk-quaint-lumber-snorts; its head still measures the stack), release-bot compounding
+class PR #2373 (tsk-lunar-bunker-thirsts); the review lane already classifies main's red as
+pre-existing/not-diff-related for docs legs (#2371's review did so explicitly). This leg's delta:
+worklogs/1408 (this section) + the COORDINATE row restore. No code, no ci.yml, no CHANGELOG.md
+edit — a leg edit there would collide with the owning lanes' in-flight repair.
+
