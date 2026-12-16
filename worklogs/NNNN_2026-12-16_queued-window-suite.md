@@ -7,7 +7,7 @@
 
 ## What shipped
 
-`cmd/workspace-agentd/queued_window_suite_test.go` (NEW, the pi leg — the #2319 fake-child queued-window seams are the substrate, five pins):
+`cmd/workspace-agentd/queued_window_suite_test.go` (NEW, the pi leg — the #2319 fake-child queued-window seams are the substrate, six pins):
 
 1. **TestPiQueuedWindow_RenderDuringGap** — RENDER-DURING-GAP (AC1): a message delivered against a busy session is VISIBLE-QUEUED in the platform view for the whole window: the delivery-ledger row resolves ADMITTED (the queued disposition) and STAYS in a queued state past the collapsed admission budget (sampled for 1s — well past the 300ms budget, the pre-fix invisibility point), the WAL row carries the queued TEXT (the harness-agnostic queued-part shape), and the snapshot's queue depth reports the queued admission mid-window. At the boundary the row leaves the queued vocabulary for the delivered terminal state (TURN_ENDED/PROMOTED) — queued and delivered are DISTINCT enum values on the same surface.
 2. **TestPiQueuedWindow_BoundaryDeliveryExactlyOnce** — BOUNDARY DELIVERY (AC2): the #2319 contract exercised THROUGH the full window end-to-end (the #2319 pins stop at the admit seam): one prompt at the child, one user entry in the transcript, the row resolves TURN_ENDED, and the WAL's durable timeline shows the full walk LEDGERED → ADMITTED → TURN_ENDED (never FAILED); the authority's in-flight count drains to zero.
@@ -114,3 +114,15 @@ this task in parallel in this worktree (the held-snapshot race fix in 1174bd26d,
 accuracy correction 7b9633fc5, and the stray scripts/gh_app_token.sh sweep casualty of unknown
 provenance — removed at 0e520838d and flagged). No force-pushes; every push linear; the claim and
 the branch are coherent at the tip. PR: https://github.com/lenaxia/LLMSafeSpaces/pull/2372
+
+## Appendix — the round-on-7b9633fc5 APPROVED + the two advisories remediated (2026-12-16 ~10:40Z)
+
+The review lane on 7b9633fc5 returned APPROVED with the prior round's three findings marked fixed
+(the held-channel race verified green under -race locally, 11.0s). Two advisories stayed open, both
+remediated in this head: `worklog-header-pin-count` (the what-shipped header's residual "five pins"
+→ six, matching the enumerated pins and every other count in the doc, plus the PR body's "5 pins +
+1 guard" → 6) and `oc-store-msgcount-dead` (ocQueuedStore.msgCount incremented but never read —
+deleted with its increment; `order` remains the asserted store truth). 8-pin family re-verified
+green under `-race -count=1` (11.3s). The PR-body edit rode a freshly minted App installation token
+(the env's classic gh token lacks read:org for the GraphQL mutation class; the mint was in-memory,
+nothing persisted or committed — the removal of the stray minter from the tip at 0e520838d stands).

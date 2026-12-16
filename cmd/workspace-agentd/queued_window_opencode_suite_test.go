@@ -42,10 +42,9 @@ import (
 // ocQueuedStore is the fake's message-store truth: keyed by messageID
 // (the pinned upsert semantics), preserving arrival order.
 type ocQueuedStore struct {
-	mu       sync.Mutex
-	order    []string // user message texts in arrival order
-	seen     map[string]string
-	msgCount int
+	mu    sync.Mutex
+	order []string // user message texts in arrival order
+	seen  map[string]string
 }
 
 // ocQueuedFakeServer is the busy opencode server: the V1 message POST
@@ -90,7 +89,6 @@ func newOcQueuedFakeServer(t *testing.T) *ocQueuedFakeServer {
 		if _, dup := f.store.seen[body.MessageID]; !dup {
 			f.store.seen[body.MessageID] = text
 			f.store.order = append(f.store.order, text)
-			f.store.msgCount++
 		}
 		f.store.mu.Unlock()
 		// The busy window: the response is HELD server-side until the
