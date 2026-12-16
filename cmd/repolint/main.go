@@ -543,24 +543,29 @@ func runMergeConflictMarkers(root string) int {
 }
 
 // runChangelogDuplicateVersionHeadings fails when CHANGELOG.md carries
-// the same `## [` version heading more than once. The failure mode is
-// proven: the rebase that produced PR #2341's merged head resolved the
-// CHANGELOG conflict by stacking BOTH sides — ~9k duplicate heading
-// lines merged to main on 2026-12-14, and the release bot's compounding
-// edits grew them to ~96k headings within hours. Docs-only corruption
-// every code test passed; see pkg/repolint/merge_conflict_markers.go
-// for the scope rationale.
+// the same `##` heading line more than once — version headings AND the
+// release template's `## Placeholder` state (the 2026-12-16 extension:
+// the bracket-less Placeholder class stacked invisible under the old
+// `## [`-only matcher, doubling on every squash-merge — 2,048 → 4,096 →
+// 8,192 across the #2365/#2366 merges — until the file carried ~8k junk
+// headings after the link-reference block). The failure mode is proven:
+// the rebase that produced PR #2341's merged head resolved the CHANGELOG
+// conflict by stacking BOTH sides — ~9k duplicate heading lines merged
+// to main on 2026-12-14, and the release bot's compounding edits grew
+// them to ~96k headings within hours. Docs-only corruption every code
+// test passed; see pkg/repolint/merge_conflict_markers.go for the scope
+// rationale.
 func runChangelogDuplicateVersionHeadings(root string) int {
-	rep, err := repolint.ChangelogDuplicateVersionHeadingsCheck(root)
+	rep, err := repolint.ChangelogDuplicateHeadingsCheck(root)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-version-heading check: %v\n", err)
+		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-heading check: %v\n", err)
 		return 1
 	}
 	if !rep.OK() {
-		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-version-heading check:\n%s", rep.String())
+		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-heading check:\n%s", rep.String())
 		return 1
 	}
-	fmt.Println("ok    CHANGELOG.md carries no duplicated version headings")
+	fmt.Println("ok    CHANGELOG.md carries no duplicated `##` headings (version or template)")
 	return 0
 }
 

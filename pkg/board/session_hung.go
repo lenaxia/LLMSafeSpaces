@@ -200,5 +200,13 @@ func (s *SessionHungStore) RecordSessionHung(ctx context.Context, workspaceID st
 	if s.publisher != nil && evt.ID != "" {
 		s.publisher(evt)
 	}
-	return SessionHungOutcome{Acted: true, TaskID: taskID, ShortID: shortID, ProjectID: projectID}, nil
+	// Acted reports the PUBLISH truth, not the resolve truth: a dedup
+	// no-op landed nothing on any subscriber, and the sweep's log line
+	// must never claim "wake published" when nothing published (the
+	// 2026-12-14 defect class — lying log lines — must not re-enter
+	// through this seam; the cross-replica path is REAL: the per-replica
+	// sweep cooldowns are in-memory while the window bucket is shared
+	// DB state). Acted=false covers the no-claim no-op AND the dedup
+	// re-record; the session identity still resolved either way.
+	return SessionHungOutcome{Acted: evt.ID != "", TaskID: taskID, ShortID: shortID, ProjectID: projectID}, nil
 }
