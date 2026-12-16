@@ -110,3 +110,85 @@ func TestMergeConflictMarkersCheck_RepoTree(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, rep.OK(), "shared ledgers must carry no unresolved conflict markers: %s", rep)
 }
+
+// The exact shape PR #2341's merged head shipped to main on 2026-12-14:
+// the botched post-approval rebase resolved the CHANGELOG conflict by
+// stacking BOTH sides' bullets — and re-added version headings that
+// already existed, 12097 headings in 20693 lines (189 distinct heading
+// texts duplicated) on the corrupted head ae6990ffd.
+const stackedHeadingsFixture = `# Changelog
+
+## [Unreleased]
+
+### Fixed — the honest thing
+
+- body one
+## [0.44.45] — 2026-12-13
+
+### Fixed
+
+- original bullets
+## [0.44.45] — 2026-12-13
+
+### Fixed
+
+- the rebase's SECOND copy of the same release
+## [0.44.45] — 2026-12-13
+
+### Fixed
+
+- a third stacked copy
+`
+
+func TestChangelogDuplicateVersionHeadingsCheck_DetectsStackedHeadings(t *testing.T) {
+	dir := t.TempDir()
+	writeLedger(t, dir, "CHANGELOG.md", stackedHeadingsFixture)
+	rep, err := ChangelogDuplicateVersionHeadingsCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, rep.OK(), "stacked duplicate version headings must fail")
+	assert.Len(t, rep.Violations, 2, "the 2nd and 3rd copies are the violations; the 1st stands")
+	assert.Contains(t, rep.String(), "duplicate version heading")
+	assert.Contains(t, rep.String(), "#2341", "report cites the originating incident")
+}
+
+func TestChangelogDuplicateVersionHeadingsCheck_CleanChangelog(t *testing.T) {
+	dir := t.TempDir()
+	writeLedger(t, dir, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n### Fixed\n- body\n\n## [0.44.45] — 2026-12-13\n\n### Fixed\n- body\n")
+	rep, err := ChangelogDuplicateVersionHeadingsCheck(dir)
+	require.NoError(t, err)
+	assert.True(t, rep.OK(), "one heading per release passes: %s", rep)
+}
+
+func TestChangelogDuplicateVersionHeadingsCheck_FencedQuotingIsNotAViolation(t *testing.T) {
+	// A changelog legitimately QUOTING a heading inside a fenced code
+	// block (the documentation of THIS rule will do exactly that) must
+	// not trip the scan — fences are quoted text, not live markup.
+	dir := t.TempDir()
+	writeLedger(t, dir, "CHANGELOG.md", "## [0.44.45] — 2026-12-13\n\nbody\n\n```\n## [0.44.45] — 2026-12-13\n```\n")
+	rep, err := ChangelogDuplicateVersionHeadingsCheck(dir)
+	require.NoError(t, err)
+	assert.True(t, rep.OK(), "fenced heading quotations are not live headings: %s", rep)
+}
+
+func TestChangelogDuplicateVersionHeadingsCheck_MissingChangelogIsNotAnError(t *testing.T) {
+	dir := t.TempDir() // no CHANGELOG.md
+	rep, err := ChangelogDuplicateVersionHeadingsCheck(dir)
+	require.NoError(t, err)
+	assert.True(t, rep.OK(), "a fresh tree without a changelog is not a violation")
+}
+
+// The live-tree guard the PR #2341 post-merge audit asked for by name:
+// the repository's own CHANGELOG must carry no duplicated `## [` version
+// heading. Green on the post-janitor main (194 headings, 0 duplicated);
+// red the moment a rebase stacks a heading block again. Born-red
+// verified against the corrupted merged head ae6990ffd's actual
+// CHANGELOG (189 duplicated heading texts → 11907 violations — the
+// per-line check counts every re-add beyond the first occurrence:
+// 12097 headings − 190 distinct texts).
+func TestRepolint_ChangelogNoDuplicatedVersionHeadings(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	require.NoError(t, err)
+	rep, err := ChangelogDuplicateVersionHeadingsCheck(root)
+	require.NoError(t, err)
+	assert.True(t, rep.OK(), "CHANGELOG.md must carry one `## [` heading per release: %s", rep)
+}

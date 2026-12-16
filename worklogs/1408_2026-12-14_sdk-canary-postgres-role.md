@@ -63,10 +63,10 @@ Two layers in ci.yml's `sdk-canary` job:
 
 | Run | Head | SDK Integration job | role-root FATALs | Gate line | Canaries |
 |---|---|---|---|---|---|
-| 49313300619 (pull_request) | `5cdb8c25f` | 151752274378 | **0** (was 91/job) | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **169 passed, 0 failed** (was 26 passed, 1 failed) |
-| 49319753099 (workflow_dispatch, same head) | `5cdb8c25f` | 151776305297 | **0** | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **169 passed, 0 failed** |
+| 49313300619 (pull_request) | `5cdb8c25f` | 151752274378 | **0** (was 91/job) | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **job total 808 passed / 0 failed** (MCP canary suite **169/0**, was 26 passed/1 failed — the suite that killed the day's 13 red jobs) |
+| 49319753099 (workflow_dispatch, same head) | `5cdb8c25f` | 151776305297 | **0** | `postgres verified-ready (authenticated as llmsafespaces) after probe 1` | **job total 808 passed / 0 failed** (MCP canary suite 169/0) |
 
-Both runs' SDK Integration lane **success** (the 169/0 includes the MCP canary that killed all 13 of today's reds — my head carries main's `35bfe32ab` scanner fix). PR: **#2341**.
+Both runs' SDK Integration lane **success** (the MCP suite's 169/0 includes the canary that killed all 13 of today's reds — my head carries main's `35bfe32ab` scanner fix). PR: **#2341**.
 
 Note on the charter's "re-run of a previously-red head" option, honestly scoped: the previously-red PR heads (slot-gate, s8-3-nudge, agent-config …) each carry the PRE-fix MCP scanner in their own trees, so re-running those refs re-fails their own MCP canary regardless of this lane's gate — their red was their tree's bug, cured only by rebasing onto main. The 2+ stable green runs on this head are the deliverable's alternate (and sufficient) demonstration.
 
@@ -74,7 +74,7 @@ Note on the charter's "re-run of a previously-red head" option, honestly scoped:
 
 1. **Role-root signature root-caused with evidence** — MET: 13/13 red jobs today failed at the MCP canary `tools/list: EOF reading response` (26/1), NOT at postgres boot; the 91 FATALs/job run boot→teardown at the exact `--health-interval 5s` cadence from the unauthenticated `--health-cmd pg_isready` probe (pg_isready names the container's OS user `root` in its startup packet); the POSTGRES_* init env was intact (initdb completed 12:14:01, role llmsafespaces created, API + 26 suites ran against it).
 2. **Health gate on a verified-ready postgres** — MET: service `--health-cmd "pg_isready -U llmsafespaces -d llmsafespaces"` + `--health-start-period 30s` + `--health-retries 10`, PLUS the explicit authenticated pre-flight step (`psql SELECT 1` as llmsafespaces, fail-loud, before `Run DB migrations`) — migrations and every canary now run behind a proven role+db+password contract.
-3. **Lane green, stable across 2+ runs** — MET (table above): two success runs on the PR head, both 169/0 with a clean (FATAL-free) postgres log.
+3. **Lane green, stable across 2+ runs** — MET (table above): two success runs on the PR head, both job-total 808/0 canaries (MCP suite 169/0) with a clean (FATAL-free) postgres log.
 4. **Born-red pin** — MET: `pkg/repolint/sdk_canary_pg_health_gate_test.go` structural yaml.v3 pins — RED on the pre-fix config (both tests, run before the ci.yml change), GREEN post-fix; reverting to bare pg_isready, dropping --health-start-period, deleting/moving the pre-flight gate, or dropping the POSTGRES_USER/POSTGRES_DB wiring reddens them.
 
 ---
@@ -100,3 +100,86 @@ post-merge bot assigns the sequential number; COORDINATE.md row updated to match
 thrice-spelled anonymous job-shape struct in the pin helpers collapsed into one named
 `sdkCanaryJobShape` type. No shipped behavior changed; both pins re-verified green after the
 rewordings and the rename.
+
+---
+
+## Post-merge disposition (2026-12-15): the 20:50Z CHANGES_REQUESTED audit on the merged head — the rebase residue, and the Correction note's scope claim corrected
+
+The 2026-12-14 20:31:46Z merge of PR #2341 carried a head the final APPROVED round never saw. The
+approved head was `7a6cb86a2` (reviewed 17:37Z: "all three carried advisories verified fixed ... the
+`NNNN_` worklog sentinel with no stale `1408_` references"); a further rebase onto main@`ae2941d1e`
+(producing `ae6990ffd`) landed between that review and the merge, and its CHANGELOG/COORDINATE
+conflict resolution STACKED both sides instead of taking the reworded side:
+
+- **CHANGELOG.md**: the merged tree carried BOTH the pre-correction bullet (the false "FAILS the
+  container if the POSTGRES_* init env is ever lost" claim) AND its corrected twin — a
+  self-contradicting duplicate pair at :974/:976; plus ~9k stacked duplicate `## [` version headings
+  (12097 at the head — the re-add of the release-bot heading block the conflict carried on both
+  sides). The release bot's compounding edits then took main's CHANGELOG to ~96,769 headings before
+  the 22:48Z janitor commit (`45017cd48`, "collapse the stacked duplicate headers") restored
+  structure: main is now 194 headings / 0 duplicates.
+- **COORDINATE.md**: the merged tree kept the PRE-correction row (false fragment + the `1408_`
+  reference); the reworded row was dropped. (The `1408_` reference is valid TODAY — the post-merge
+  bot assigned exactly that number to this worklog — but the false fragment stood.)
+- **ci.yml + pin-file header**: the rewordings SURVIVED the rebase (the audit verified them sound),
+  as did the gate itself, both born-red pins, and the `sdkCanaryJobShape` rename.
+
+The audit's three findings, dispositioned on the post-merge-truth PR (branch
+`fix/sdk-canary-post-merge-truth` off main@`a5395f6a8`):
+
+1. `changelog-heading-explosion` — the dedupe already landed on main (`45017cd48`); the audit's
+   missing piece was the guard. Added `pkg/repolint.ChangelogDuplicateVersionHeadingsCheck` (wired
+   into `cmd/repolint` + the Lint job): any repeated `^## [` heading text in CHANGELOG.md (outside
+   fences) is a failure. BORN-RED on the genuine artifact: the corrupted merged head's CHANGELOG
+   yields **11,907 violations** (12097 headings − 190 distinct texts), report citing #2341; clean
+   main (194/0) and this PR's tree pass. Fixture-pinned and live-tree-pinned
+   (`TestRepolint_ChangelogNoDuplicatedVersionHeadings`) per the audit's fix cost.
+2. `ci-862-pg-health-cmd-lost-env-claim` — the stale false bullet DELETED from CHANGELOG.md (the
+   corrected bullet stands); the COORDINATE row's false fragment reworded to the libpq-accurate
+   rationale.
+3. `coordinate-stale-worklog-ref` — the `1408_` reference is correct post-numbering (see above);
+   the row's reword keeps it.
+
+**Correction-note scope claim corrected (this note's purpose):** the Correction section above says
+the claim "appeared in the §fix bullet above, the ci.yml service comment, the CHANGELOG bullet, the
+pin-file header comment, the COORDINATE.md row, and the PR body; all reworded in the follow-up
+commit." That was TRUE at the reviewed head `7a6cb86a2` and FALSE at the merged head `ae6990ffd`:
+the intervening rebase preserved only the ci.yml-comment and pin-file-header rewordings, stacking
+the stale CHANGELOG bullet and the stale row back alongside their corrected twins. The PR body's
+"the rewording landed in the ... CHANGELOG bullet, ... COORDINATE.md row" claim likewise held only
+at the reviewed head. The merge shipped the residue; this disposition removes it.
+
+Charter impact: none of the four acceptance criteria are touched — the lane root-cause, the
+health-gate + authenticated pre-flight, the two-green-run verification, and the born-red pins all
+landed and were verified on the merged head (the audit re-confirmed them sound). This leg is the
+docs-truth cleanup the audit requested.
+
+---
+
+## Post-merge-truth PR verification (2026-12-15): PR #2358 — all lanes green, review APPROVED, hand-off
+
+The disposition landed as **PR #2358** (`fix/sdk-canary-post-merge-truth` off main@`a5395f6a8`,
+head `ed5f89098`): stale false bullet deleted, COORDINATE row reworded,
+`ChangelogDuplicateVersionHeadingsCheck` born-red + wired, this worklog's disposition note.
+
+CI on the PR head (run 49631666019, all 35 non-skip checks **pass**, 0 fail):
+
+| Evidence | Value |
+|---|---|
+| SDK Integration (live API canaries), job 152869039156 | **pass** 8m10s — **job total 808 passed / 0 failed** (Go 245 / Python 200 / TypeScript 194 / MCP canary suite **169/0** — the suite that killed all 13 of the red day's jobs at 26 passed/1 failed); **0 role-root FATALs** (was 91/job); `postgres verified-ready (authenticated as llmsafespaces) after probe 1` |
+| Lint, job 152854147193 | **pass** 6m29s — `ok  CHANGELOG.md carries no duplicated version headings` (the new guard, live) |
+| review / review | **pass** 11m16s |
+| Frontend / Test full+short / govulncheck / Trivy / gitleaks / ABI / coverage 71.6% | pass |
+
+**Review: APPROVED at 2026-12-15 19:59:16Z on head `ed5f89098`** (verdict approve, zero
+merge-gating findings). The reviewer independently re-verified the born-red magnitude on the
+genuine artifact (11,907 violations = 12,097 − 190 distinct, report citing #2341), the janitor
+commit `45017cd48` (96,769 pre-janitor headings collapsed), and the merge commit. One advisory
+docs-truth finding recorded (`mcmt-185-violation-count-docs-truth`): the pin's evidence comment
+misstated the born-red count as "189 violations" (the count of duplicated TEXTS, not the check's
+per-line violations = 11,907) — corrected in the follow-up commit with the arithmetic spelled out.
+PR remains open, **never self-merged** — hand-off at APPROVED.
+
+The charter's SDK Integration criterion now has its long-run record: green with 808/0 job canaries (MCP suite 169/0) and
+a FATAL-free postgres log on PR #2341's two runs (2026-12-14), and green again on the
+post-merge-truth PR #2358's head (2026-12-15) — the gate has held across three runs on two heads.
