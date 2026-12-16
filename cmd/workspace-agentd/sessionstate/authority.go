@@ -335,6 +335,14 @@ type Authority struct {
 	cursor   *seqCursor
 	limiter  *sessionLimiter
 
+	// Lane-tear correlation (lane_tear.go, the 2026-12-14 incident):
+	// the owning pod's per-lane identity mint and the unmatched-tear
+	// register the re-establishment leg pairs against.
+	laneMu       sync.Mutex
+	laneSeq      uint64
+	tearSeq      uint64
+	pendingTears []*laneTearRecord
+
 	ledger  *deliveryLedger
 	deliver *deliveryDriver
 

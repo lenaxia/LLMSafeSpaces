@@ -966,16 +966,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The wake (the escalation is unchanged — notify-only stays notify-only; the wake is additive)**: when the sweep's `workspace.alert/session_hung` fires, `escalateHungs` now ALSO publishes a manager-facing wake through a new narrow seam (`SessionHungWaker`, the `QuietBoardLookup` one-function wiring style — the proxy handler never holds the board service). The app-side adapter resolves the hung session's LIVE claimed in_progress story workspace-scoped (the `RecordGenerationUnhealthy` resolution shape: `claim_token` present, not paused, not parked, not event-waiting) and records ONE board event (`pkg/board/session_hung.go` — `ActionSessionHung`, item kind task) carrying the session identity, the hang metrics (`oldest_busy_seconds`, `last_progress_seconds`, `busy_ages`), and the claim's story (`task_id` + `short_id`), then publishes it post-commit on the SAME publisher chain story transitions ride. A session holding no claim (a user chat, a parked row) has no story to ride — no board event; the SSE alert remains that session's surface. No task state changes: no park, no stage move, no attempt burn.
 - **The fan-out (#2311 semantics, for free)**: the subscription vocabulary gains `session_hung` for tasks (opt-in filter; the closed vocabulary stays closed); the matcher classifies the event and mints the story wake — direct task subscribers (filter-governed) AND the containing epic's and project's subscribers (the hierarchical fan-out, ungated by their lifecycle filters), one wake per subscriber via the mint dedup. The wake record + delivered body gain a rendered `detail` line (writer-owned wording, compose-verbatim): `hung worker session ses-…: busy 7354s, no message progress 7388s (policy notify-only — stop or resume the workspace session manually)` — the manager reads the session identity and the metrics without a board read. The event id is deterministic per (task, claim, 30-minute window bucket) — concurrent replica sweeps dedup to ONE event, and a persistent hang's per-cooldown re-alert re-wakes its subscribers (the SSE alert's re-fire cadence, mirrored) instead of going silent after the first notification.
 - **Surface parity**: the agentd MCP `watch_board` tool description + the `events` parameter schema and the OpenAPI subscription-create description enumerate the task vocabulary's new names (and the previously unrecorded `generation_unhealthy` — drift repaired in the same breath). Pins: the matcher's story-identity + hang-facts body pin, the epic/project fan-out pin, the direct-filter governs pin, the non-task acked-unread pin (born-red — the classify case is the mint), the handler's one-wake-per-escalation pin (born-red — pre-fix the waker is never called; the notify-only log is the only trace), the unwired-inert + failure-degrades arms, the BoardSuite SQL pins (claim resolution, dedup window, no-claim no-op, wire refusals), and the detail-render pin (born-red — pre-fix the body carried the story identity but not the metrics).
+- **The incident**: the agentd↔API usagestream lane tore mid-turn (`protocol error: incomplete envelope: unexpected EOF` at 21:22:38.574Z — the exact death instant of two worker sessions) and the API side logged it while THE POD THAT OWNED THE STREAM logged NOTHING (agentd: 71KB/460 lines in 14h, zero stream/EOF lines). The pod that owned the connection was blind to its own failure; diagnosis required cross-pod log correlation.
+- **The fix**: the ABI Events lane (the Authority's own streaming surface, `cmd/workspace-agentd/sessionstate`) now interrogates every lane at open and exit. Every tear — a vanished peer (request-context cancellation, the server-side end of the wire's envelope-EOF tear), a failed `Send` against a dead connection, or an authority-side fanout drop — logs ONE ERROR (`sessionstate: ABI lane torn — streaming connection ended mid-lane`) carrying the lane identity (`lane_id` minted per connection, `peer`, `mode`, `since`), the protocol error VERBATIM (the server's own observation, never re-labeled), the affected sessions (the session ids whose frames the lane actually delivered, capped + counted), the reconnect expectation (the protocol-determined posture: ring-resume expected / snapshot-first fallback expected, from the cursor's servability in the design-0069 replay ring), and the pair's `lane_event_id`.
+- **The correlated pair (AC2)**: the tear registers in the unmatched-tear register; when a lane re-opens from the same peer host (redials change the TCP port, not the pod) within the window, its open logs `sessionstate: ABI lane re-established after tear` with the SAME `lane_event_id`, the torn lane's id, and the ACTUAL reconnect outcome (resume honored — ring replay from cursor / snapshot-first fallback / fresh subscribe). One tear, one pair — never a storm.
+- **Born-red pins** (`lane_tear_test.go`): the injected tear (client ctx cancel mid-lane — the incident class) produces the ERROR pair; every leg red on the pre-fix tree (the owning pod's silence, reproduced), green post-fix. The pre-fix-silence leg is pinned explicitly (the 14-hour blind pod reddens on regression), plus the one-tear-one-ERROR pin and the torn-at-birth cursor-0 caught-up-resume expectation pin. Suite: `go test ./cmd/workspace-agentd/sessionstate/` green (34s), `-race` on the stream slices green, `go build ./...` + `go vet` clean.
 
 ### Fixed — #2348 r2: the pi lock-file write — the target dir becomes the /tmp discipline (0770+setgid+sticky)
 
 
 ## [0.44.49] - 2026-12-15
 ## [0.44.49] - 2026-12-15
+## [0.44.49] - 2026-12-15
+## [0.44.49] - 2026-12-15
 
 ### Fixed — #2348 the 0.44.47 pi models incident: the config links owned by the uid-1000 supervisor (fs.protected_symlinks)
 
 
+## [0.44.48] - 2026-12-15
+## [0.44.48] - 2026-12-15
 ## [0.44.48] - 2026-12-15
 ## [0.44.48] - 2026-12-15
 
@@ -990,6 +998,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ## [Unreleased]
+## [Unreleased]
+## [Unreleased]
 
 ### Added — the harness-behavior contract spec: the abstracted harness interface's expected behaviors enumerated as a testable design doc (tsk-robust-kelp-endures)
 
@@ -1000,6 +1010,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — the slot gate's live findings r2: the review lane holds its lease, a terminal row never mints a worker, phantom claims are reaped (tsk-fragrant-textile-loses)
 
 
+## [0.44.47] - 2026-12-14
+## [0.44.47] - 2026-12-14
 ## [0.44.47] - 2026-12-14
 ## [0.44.47] - 2026-12-14
 ### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
@@ -1015,6 +1027,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — the board slot gate: in_use never exceeds worker_slots — the claim-time hard gate restored, parked rows release their slot, lapsed leases never occupy or resurrect, story-pause removes claim candidacy (tsk-fragrant-textile-loses)
 
 
+## [0.44.45] - 2026-12-14
+## [0.44.45] - 2026-12-14
 ## [0.44.45] - 2026-12-14
 ## [0.44.45] - 2026-12-14
 
@@ -1036,6 +1050,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.44] - 2026-12-14
 ## [0.44.44] - 2026-12-14
+## [0.44.44] - 2026-12-14
+## [0.44.44] - 2026-12-14
 
 ### Fixed — provider 429s get a first line of defense: the harness bridges wait out retryable 429s and never render a 429 turn completed-empty (tsk-regal-rodeo-pricks)
 
@@ -1043,6 +1059,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — pi sessions duplicated user messages under redelivery: the delivery key now rides the send and the response-lost class keeps it (tsk-sober-roast-tints)
 
 ### Added — `make demo`: one command to a running platform, ending at a browser URL and the persistence moment (#2305, tsk-rival-auction-rushes)
+## [0.44.43] - 2026-12-12
+## [0.44.43] - 2026-12-12
 ## [0.44.43] - 2026-12-12
 ## [0.44.43] - 2026-12-12
 
@@ -1067,6 +1085,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.42] - 2026-12-12
 ## [0.44.42] - 2026-12-12
+## [0.44.42] - 2026-12-12
+## [0.44.42] - 2026-12-12
 
 ### Fixed — the phantom-busy class: sessions whose turns died with the pod stayed busy forever (the absent-from-statusz half of the stuck-busy heal)
 
@@ -1076,7 +1096,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.41] - 2026-12-11
 ## [0.44.41] - 2026-12-11
+## [0.44.41] - 2026-12-11
+## [0.44.41] - 2026-12-11
 
+## [0.44.40] - 2026-12-11
+## [0.44.40] - 2026-12-11
 ## [0.44.40] - 2026-12-11
 ## [0.44.40] - 2026-12-11
 
@@ -1107,6 +1131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.39] - 2026-12-11
 ## [0.44.39] - 2026-12-11
+## [0.44.39] - 2026-12-11
+## [0.44.39] - 2026-12-11
 
 ### Fixed — #2273 the delivery key rides message metadata, not the prompt text (the #2257 marker's token cost, UX leak, and optimistic-match break)
 
@@ -1125,10 +1151,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.38] - 2026-12-10
 ## [0.44.38] - 2026-12-10
+## [0.44.38] - 2026-12-10
+## [0.44.38] - 2026-12-10
 
 ### Fixed — #2276 the 0.44.36 history incident: the registry factory's AdapterV1 wrap + the 2.x page-size/cursor seam
 
 
+## [0.44.37] - 2026-12-10
+## [0.44.37] - 2026-12-10
 ## [0.44.37] - 2026-12-10
 ## [0.44.37] - 2026-12-10
 
@@ -1138,6 +1168,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — #2261 pi file uploads + the control-socket harness parity gate (the fourth "unwired on pi" gap, closed with its class)
 
 
+## [0.44.36] - 2026-12-10
+## [0.44.36] - 2026-12-10
 ## [0.44.36] - 2026-12-10
 ## [0.44.36] - 2026-12-10
 
@@ -1150,10 +1182,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.35] - 2026-12-09
 ## [0.44.35] - 2026-12-09
+## [0.44.35] - 2026-12-09
+## [0.44.35] - 2026-12-09
 
 ### Fixed — ROLLBACK: opencode runtime pin 2.4.5 → 1.18.35 — the 0.44.34 release shipped a binary the API could not talk to (the 405 incident)
 
 
+## [0.44.34] - 2026-12-09
+## [0.44.34] - 2026-12-09
 ## [0.44.34] - 2026-12-09
 ## [0.44.34] - 2026-12-09
 
@@ -1169,6 +1205,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed — board: #2151 lane 4b — frontend truth re-sourcing: the busy flight reads session_presence, an API presence watcher emits the deltas, the gate bridge demotes, the lease tightens to 30s
 
 
+## [0.44.33] - 2026-12-08
+## [0.44.33] - 2026-12-08
 ## [0.44.33] - 2026-12-08
 ## [0.44.33] - 2026-12-08
 
@@ -1191,10 +1229,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.32] - 2026-12-07
 ## [0.44.32] - 2026-12-07
+## [0.44.32] - 2026-12-07
+## [0.44.32] - 2026-12-07
 
 
 ### Fixed — #2223 — the busy-latch inversion (why the badge persists after the turn ends) + the pi provider false alarm
 
+## [0.44.31] - 2026-12-07
+## [0.44.31] - 2026-12-07
 ## [0.44.31] - 2026-12-07
 ## [0.44.31] - 2026-12-07
 
@@ -1203,9 +1245,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.30] - 2026-12-07
 ## [0.44.30] - 2026-12-07
+## [0.44.30] - 2026-12-07
+## [0.44.30] - 2026-12-07
 
 ### Fixed — pi: #2208 r2 — the ACT send route's first-turn bootstrap (the v0.44.29 live-verification finding) + the pump's gated join
 
+## [0.44.29] - 2026-12-07
+## [0.44.29] - 2026-12-07
 ## [0.44.29] - 2026-12-07
 ## [0.44.29] - 2026-12-07
 
@@ -1224,6 +1270,8 @@ Residuals (observed, filed to their lanes, not fixed here): the hub's drop-on-sl
 
 ## [0.44.28] - 2026-12-07
 ## [0.44.28] - 2026-12-07
+## [0.44.28] - 2026-12-07
+## [0.44.28] - 2026-12-07
 
 ### Added — the worked-pattern catalog teaches the prelim-story pattern: requirements before filing, design stories gating + patching implementation (tsk-primal-vignette-covers)
 
@@ -1235,11 +1283,15 @@ The first v3 soak's single hard-gate failure was the soak worker's OWN row: wedg
 
 ## [0.44.27] - 2026-12-06
 ## [0.44.27] - 2026-12-06
+## [0.44.27] - 2026-12-06
+## [0.44.27] - 2026-12-06
 
 ### Fixed — agentd: #2151 lane 7 — the harness store's zombie tool parts now settle (the #1342 orphan sweep learns to write)
 
 Durable part rows in the opencode harness store are written when a tool starts and only settled by the tool's own end; when the harness process dies mid-tool (OOM, crash, operator restart), nothing ever wrote terminal state. The #1342 orphan sweep folded synthetic aborts into the agentd projection ONLY — never back to the store — so every store reader kept rendering the part as running forever (the phantom-spinner class: transcript render, `/session/:id/message` pages, `session_read`, the message-evidence walks). The #1342 read-time repair fixes only the served page, in memory. agentd now runs a bounded zombie sweep (`cmd/workspace-agentd/harness_zombie_sweep.go`): it settles stuck-running tool parts the LIVE `/session/status` registry proves turnless, writing terminal state (`error` / "harness restart" — the shared vocabulary) through the harness's own part-update API (`PATCH /session/:sid/message/:mid/part/:pid`), which persists the row AND publishes the part-updated event so the projection fold converges too. Safety is strict by construction: the registry is read first and any fetch error aborts the sweep; only an explicit `idle` registry entry or absence proves turnless (busy/retry/error/compacting and unknown values are conservatively live — a skipped session costs one interval, a false abort costs a live turn); only parts older than 1h are candidates; every candidate is re-read immediately before the write (the body is built from the fresh read — no stale-snapshot downgrade). Bounded: 50-message pages × 100 per session, 250 writes per sweep, a 10-minute sweep deadline, session enumeration grown until a partial page proves completeness (`GET /session` silently caps at 100 rows), and a trigger debounce. Wakes: boot (reseed-ladder retry), every harness generation boundary (both topologies' child-start hooks — a harness restart is when zombies are born), and a 6h interval — holding #2151's "zombies repaired at boot + ≤24h" contract with a 4x margin. New metrics: `llmsafespaces_harness_zombie_sweeps_total{reason,outcome}`, `llmsafespaces_harness_zombie_parts_total{disposition}`. The live backlog on the evidence pod was repaired by the landed code: 70 aged running parts across 56 sessions → 0 (70 rows now carry `error: "harness restart"`; only live turns' in-flight parts remain).
 
+## [0.44.26] - 2026-12-06
+## [0.44.26] - 2026-12-06
 ## [0.44.26] - 2026-12-06
 ## [0.44.26] - 2026-12-06
 
@@ -1295,6 +1347,8 @@ Parent #2164 scope 7, the adversarial design review's missed-consumer list item 
 Option-independent (no flag, no lane ordering; stacked on lane 1 only because the presence surface lives there). Two busy vocabularies disagreed on the same pod: the statusz registry floor counted `busy`/`retry`/`error`/`compacting` as live while MCP `session_metadata` counted `busy`/`retry` only and the pi presence row counted `busy` only — a harness session in `error` read BUSY on statusz and NOT-busy on `session_metadata` (two agentd surfaces, opposite answers for one session). **The fix is ONE table** (`cmd/workspace-agentd/session_status_vocab.go`, the #1574 "one definition, every view" discipline applied to the raw-status plane): a raw `/session/status` value is live turn activity iff the harness has NOT declared the turn ended — only `idle` declares a turn ended; `retry` is backoff inside a running turn, `error` is a turn tearing down (the #1722 wire observation: the abort's clear burst is `session.error` then `session.status idle`, ~30ms apart — pre-idle, not post-turn), `compacting` is a turn. Unknown values are never busy evidence. **All consumers read the table**: the statusz registry floor (session_tracker.go:848), the tracker's SSE marks (session_tracker.go:599), the sessionstate LiveBusy settle-gate seeds (sessionstate_wiring.go:89), MCP `session_metadata`'s busy flag (mcp_tools.go:1501) and the four other MCP busy sites (mcp_tools.go:1002/1626/1691/2025 — delete-guard, compact, omitted-id resolution, send_message label), and the presence row's pi-leg state mapping (board_presence_publisher.go:265, `mid_turn` ⇔ live-turn — a retrying/erroring/compacting worker no longer publishes idle while its turn is live). The floor/tracker/settle answers are byte-identical (they already held this mapping — the unification direction was decided by the surfaces that had audited their conservatism); `registrySaysBusy` is deleted. **Born-red pin P-D9** (`session_status_vocab_test.go`): one table-driven row per status value drives the three production surfaces (the `cachedState` render behind `/v1/statusz`, the real `mcpSessionMetadata` tool, and `piPresenceTickOnce`'s published wire row) and asserts ONE answer — verified red on the lane-1 base (error/compacting split floor∥metadata; retry/error/compacting split presence) before the fix; a content pin holds the table itself to the pinned mapping. Review round 1 added the four-site leg (`TestPin_D9_MCPBusySitesFollowTheTable`): the four non-metadata MCP busy sites (delete-guard, omitted-id resolution, compact, send_message label) each driven through its real tool path per LIVE row — a revert to busy/retry-only at any of them now fails its error/compacting rows. Deliberately untouched, disclosed in the worklog: the orphaned-tool repair's own error-is-terminal semantics (adapter.go — comment corrected where it falsely claimed to mirror the tracker) and the drain gate's not-idle (agrees with the table on every known value, stricter on unknowns by its own conservatism).
 ## [0.44.25] - 2026-12-05
 ## [0.44.25] - 2026-12-05
+## [0.44.25] - 2026-12-05
+## [0.44.25] - 2026-12-05
 
 ### Fixed — agentd: #2162 — the pi bridge stripped the response envelope — every pi command decoded as success:false (the session-create "unknown error")
 
@@ -1303,12 +1357,16 @@ The third and final failure behind the pi workspace's session-create 500s (after
 
 ## [0.44.24] - 2026-12-05
 ## [0.44.24] - 2026-12-05
+## [0.44.24] - 2026-12-05
+## [0.44.24] - 2026-12-05
 
 ### Fixed — agentd: #2161 — pi ConfigWriter marker killed every Apply on the read-only container root (pi session-create 500s, round 2)
 
 With #2150's panic fix live (v0.44.23), the pi workspace's session create still returned 500 — now as `internal_error: session_create_failed (pi command get_state failed: unknown error)`: the API reached the pi adapter and the pod's pi child, but pi answered `get_state` with `success:false` (empty error) because it ran with ZERO provider config. Root cause: the pi ConfigWriter's unresolvable-model marker defaulted BESIDE the agent dir — the controller mounts the pi agent dir at a volume root (`/pi-agent`) whose parent is `/`, the read-only container root, and `os.Remove` on a RO mount returns EROFS even for nonexistent paths — so `renderLocked`'s final marker step failed and EVERY Apply errored (boot normalize, every secrets resync — the API's `agentpush ... apply_failed` warnings, relay injection). The four config files render before the marker, but callers treat the error as failed materialization: `models.json`/`settings.json` never landed, and pi fails commands with a bare `success:false`.
 
 
+## [0.44.23] - 2026-12-05
+## [0.44.23] - 2026-12-05
 ## [0.44.23] - 2026-12-05
 ## [0.44.23] - 2026-12-05
 
@@ -1324,12 +1382,16 @@ The frontend `/compact` slash command (the context-limit banner's own instructio
 
 ## [0.44.22] - 2026-12-05
 ## [0.44.22] - 2026-12-05
+## [0.44.22] - 2026-12-05
+## [0.44.22] - 2026-12-05
 
 ### Fixed — relay: #2141 v4 — the aged-arg sufficiency fix (user-voice tool logs, head caps, fabricated-transcript scrub, response-side detector)
 
 The #2142 window-2 hot-patch went live 2026-12-04 04:30Z and the fabricated-transcript class persisted: 20 sessions / 58 fabricated parts across 5 workspaces in 19 hours, first emission 5 minutes after the patch, both glm-5.3 and glm-5.3-flash affected, runaways to 132KB ending in loop exit (`error=Aborted`). Correlated failing requests carried 30-264 rendered bullets in 1.7-2.1MB bodies plus 9+ self-authored fabricated turns re-entering context — failure tracks BULLET MASS + CONTEXT SCALE + self-authored exemplars, not merely exemplar starvation (the v3 restructure preserved ~full payload mass, ~150 B/call saved, in the model's own assistant voice — the most imitable form possible). v4 changes what the history LOOKS like, not just how much stays raw:
 
 
+## [0.44.21] - 2026-12-04
+## [0.44.21] - 2026-12-04
 ## [0.44.21] - 2026-12-04
 ## [0.44.21] - 2026-12-04
 
@@ -1376,6 +1438,8 @@ Live evidence (issue #2124, workspace 6a15f9c5): provider 429s killed board-spaw
 
 ## [0.44.20] - 2026-12-02
 ## [0.44.20] - 2026-12-02
+## [0.44.20] - 2026-12-02
+## [0.44.20] - 2026-12-02
 
 ### Fixed — board: the lease ladder's post-#2100 prod regressions — the #2044 orbit cap trips, first-observation renewals, paused rows, renewal auditability
 
@@ -1393,10 +1457,14 @@ The lease-ladder's heartbeat-orbit budget (#2044, `NoAdvanceHeartbeatCap`, defau
 
 ## [0.44.19] - 2026-11-20
 ## [0.44.19] - 2026-11-20
+## [0.44.19] - 2026-11-20
+## [0.44.19] - 2026-11-20
 
 ### Changed — runtime: opencode freeze-pin 1.18.15 → 1.18.35
 
 
+## [0.44.18] - 2026-11-20
+## [0.44.18] - 2026-11-20
 ## [0.44.18] - 2026-11-20
 ## [0.44.18] - 2026-11-20
 
@@ -1448,6 +1516,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.17] - 2026-11-18
 ## [0.44.17] - 2026-11-18
+## [0.44.17] - 2026-11-18
+## [0.44.17] - 2026-11-18
 
 ### Fixed — board: the portrait rail layout re-applies STRUCTURALLY on rotation — CSS md-authority over focus widths, rotation clocks, snap-position ownership (owner report #3, 2026-11-17 second occurrence: the symptom survived the .16 event-delivered guard)
 
@@ -1463,6 +1533,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.16] - 2026-11-17
 ## [0.44.16] - 2026-11-17
+## [0.44.16] - 2026-11-17
+## [0.44.16] - 2026-11-17
 
 ### Fixed — board: the portrait rail swipes again — the app-wide touch-pan suppression lifted (v0.44.15 owner report, 2026-11-16)
 
@@ -1470,6 +1542,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Fixed — refresh-compute dead on .15 (and start stalled): a CRD-skewed legacy-harness backfill starves the workspace phase machine (owner report 2026-11-16; start-path confirmation 2026-11-17)
 
 
+## [0.44.15] - 2026-11-16
+## [0.44.15] - 2026-11-16
 ## [0.44.15] - 2026-11-16
 ## [0.44.15] - 2026-11-16
 
@@ -1528,10 +1602,14 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.14] - 2026-11-14
 ## [0.44.14] - 2026-11-14
+## [0.44.14] - 2026-11-14
+## [0.44.14] - 2026-11-14
 
 ### Fixed — the post-v3 parseable-loss class: generalized destination-injection recovery (issue #2030, PR #2032)
 
 
+## [0.44.13] - 2026-11-14
+## [0.44.13] - 2026-11-14
 ## [0.44.13] - 2026-11-14
 ## [0.44.13] - 2026-11-14
 
@@ -1568,6 +1646,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.12] - 2026-11-10
 ## [0.44.12] - 2026-11-10
+## [0.44.12] - 2026-11-10
+## [0.44.12] - 2026-11-10
 
 ### Fixed — the 2026-11-09 OOM incident: restart churn, log storms, queued-message ordering (PR #2011)
 
@@ -1602,12 +1682,16 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.11] - 2026-10-30
 ## [0.44.11] - 2026-10-30
+## [0.44.11] - 2026-10-30
+## [0.44.11] - 2026-10-30
 
 ### Added — "How the sprint board works": a help drawer on the board (owner ruling 2026-10-30, tsk-glassy-shovel-feels)
 
 ### Changed — the Task Board is the Sprint Board; tasks are stories in every human-facing surface (owner ruling 2026-10-30, tsk-orient-lantern-speeds)
 
 
+## [0.44.10] - 2026-10-30
+## [0.44.10] - 2026-10-30
 ## [0.44.10] - 2026-10-30
 ## [0.44.10] - 2026-10-30
 
@@ -1623,6 +1707,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.9] - 2026-10-30
 ## [0.44.9] - 2026-10-30
+## [0.44.9] - 2026-10-30
+## [0.44.9] - 2026-10-30
 
 ### Added — gate-script worked patterns: a source doc shipped in the agentd image, materialized at boot, pointed at by the tool description (owner ruling 2026-10-29, tsk-arctic-wardrobe-verifies)
 
@@ -1636,6 +1722,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ### Fixed — board-worker spawns return identity immediately; the charter delivery is detached (the 2026-10-29 post-0.44.8 live-fire)
 
+## [0.44.8] - 2026-10-29
+## [0.44.8] - 2026-10-29
 ## [0.44.8] - 2026-10-29
 ## [0.44.8] - 2026-10-29
 
@@ -1662,6 +1750,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.7] - 2026-10-29
 ## [0.44.7] - 2026-10-29
+## [0.44.7] - 2026-10-29
+## [0.44.7] - 2026-10-29
 
 ### Changed — the EXISTING sidebar Workers group is provenance-populated with real nesting; worker provenance on the session list payload (rulings 6+7, 2026-10-28 owner rulings, tsk-polished-finch-paints)
 
@@ -1681,6 +1771,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.6] - 2026-10-27
 ## [0.44.6] - 2026-10-27
+## [0.44.6] - 2026-10-27
+## [0.44.6] - 2026-10-27
 
 ### Added — abiclient seq-resume + usagestream billing closure: the design-0069 consumer half (L3 windows 1–2 closed, window 3 measured-unaddressed)
 
@@ -1696,10 +1788,14 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.5] - 2026-10-27
 ## [0.44.5] - 2026-10-27
+## [0.44.5] - 2026-10-27
+## [0.44.5] - 2026-10-27
 
 ### Added — board file-backed CRUD: bodyFile/patchFile/planFile, board_validate_file, auto-cleanup (design 0070)
 
 
+## [0.44.4] - 2026-10-27
+## [0.44.4] - 2026-10-27
 ## [0.44.4] - 2026-10-27
 ## [0.44.4] - 2026-10-27
 
@@ -1714,10 +1810,14 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.3] - 2026-10-26
 ## [0.44.3] - 2026-10-26
+## [0.44.3] - 2026-10-26
+## [0.44.3] - 2026-10-26
 
 ### Fixed — board: bounce re-dispatch + halt/resume directives ride the live V1 delivery route (#1959 follow-up, #755)
 
 
+## [0.44.2] - 2026-10-26
+## [0.44.2] - 2026-10-26
 ## [0.44.2] - 2026-10-26
 ## [0.44.2] - 2026-10-26
 
@@ -1744,6 +1844,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (a bounce is an iteration, not a failure). #1958's episode-unique RunIDs hold
   across bounce rounds (pinned).
 
+## [0.41.0] - 2026-10-23
+## [0.41.0] - 2026-10-23
 ## [0.41.0] - 2026-10-23
 ## [0.41.0] - 2026-10-23
 
@@ -1783,6 +1885,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.44.1] - 2026-10-25
 ## [0.44.1] - 2026-10-25
+## [0.44.1] - 2026-10-25
+## [0.44.1] - 2026-10-25
 
 ### Fixed — board: episode-unique workflow RunIDs for worker claims (#1957)
 
@@ -1800,6 +1904,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (talos-ops-prod#2854).
 
 
+## [0.44.0] - 2026-10-25
+## [0.44.0] - 2026-10-25
 ## [0.44.0] - 2026-10-25
 ## [0.44.0] - 2026-10-25
 ### Fixed — board: creation into terminal epics refuses loud (#1948)
@@ -3099,6 +3205,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.43.0] - 2026-10-25
 ## [0.43.0] - 2026-10-25
+## [0.43.0] - 2026-10-25
+## [0.43.0] - 2026-10-25
 
 ### Added — generalized stage-persona claim-then-spawn (owner directive 2026-10-24; #1941)
 
@@ -3133,6 +3241,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.42.0] - 2026-10-24
 ## [0.42.0] - 2026-10-24
+## [0.42.0] - 2026-10-24
+## [0.42.0] - 2026-10-24
 
 ### Changed — Task Board: auto-review defaults flipped to on (owner ruling 2026-10-24)
 
@@ -3152,6 +3262,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - OpenAPI `BoardConfig` documents the new defaults; the Settings
   pre-data display fallbacks match the new floor.
 
+## [0.40.1] - 2026-10-21
+## [0.40.1] - 2026-10-21
 ## [0.40.1] - 2026-10-21
 ## [0.40.1] - 2026-10-21
 
@@ -3231,6 +3343,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   also hoists provider ref mutations out of state updaters so StrictMode's
   double-invoked updaters stay pure and resolves staging maps at commit.
 
+## [0.40.0] - 2026-10-21
+## [0.40.0] - 2026-10-21
 ## [0.40.0] - 2026-10-21
 ## [0.40.0] - 2026-10-21
 
@@ -3595,6 +3709,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.39.0] - 2026-10-19
 ## [0.39.0] - 2026-10-19
+## [0.39.0] - 2026-10-19
+## [0.39.0] - 2026-10-19
 
 ### Added — Automation: routine triggers can target other workspaces, owner-scoped (#1729)
 
@@ -3825,6 +3941,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.38.1] - 2026-10-18
 ## [0.38.1] - 2026-10-18
+## [0.38.1] - 2026-10-18
+## [0.38.1] - 2026-10-18
 
 ### Fixed — Platform-upgrade blast-radius contract pinned + rollout kill-tests (#1724)
 
@@ -4000,6 +4118,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.38.0] - 2026-10-17
 ## [0.38.0] - 2026-10-17
+## [0.38.0] - 2026-10-17
+## [0.38.0] - 2026-10-17
 
 ### Fixed — Light color scheme contrast (user-facing)
 
@@ -4120,6 +4240,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.37.0] - 2026-10-11
 ## [0.37.0] - 2026-10-11
+## [0.37.0] - 2026-10-11
+## [0.37.0] - 2026-10-11
 
 ### Added — auth completion
 
@@ -4158,6 +4280,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   writes guarded — caught live by the v0.36.0 release run, completed
   through a reviewer-caught second frame.
 
+## [0.36.0] - 2026-10-11
+## [0.36.0] - 2026-10-11
 ## [0.36.0] - 2026-10-11
 ## [0.36.0] - 2026-10-11
 
@@ -4216,6 +4340,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.35.0] - 2026-10-09
 ## [0.35.0] - 2026-10-09
+## [0.35.0] - 2026-10-09
+## [0.35.0] - 2026-10-09
 
 ### Added — mechanical disk-space recovery (#1601, #1642)
 
@@ -4271,6 +4397,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.20] - 2026-10-08
 ## [0.34.20] - 2026-10-08
+## [0.34.20] - 2026-10-08
+## [0.34.20] - 2026-10-08
 
 ### Added — session archiving (#1627)
 
@@ -4309,6 +4437,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.19] - 2026-10-07
 ## [0.34.19] - 2026-10-07
+## [0.34.19] - 2026-10-07
+## [0.34.19] - 2026-10-07
 
 ### Fixed — the sidebar swipe/back-gesture conflict (#1623/#1626)
 
@@ -4326,6 +4456,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   on-device verification rides the production rollout with revert as
   the escape hatch).
 
+## [0.34.18] - 2026-10-07
+## [0.34.18] - 2026-10-07
 ## [0.34.18] - 2026-10-07
 ## [0.34.18] - 2026-10-07
 
@@ -4348,6 +4480,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   of silently wedging a worker on a never-syncing informer (#1551's
   defect-1 structural close).
 
+## [0.34.17] - 2026-10-06
+## [0.34.17] - 2026-10-06
 ## [0.34.17] - 2026-10-06
 ## [0.34.17] - 2026-10-06
 
@@ -4389,6 +4523,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.16] - 2026-10-02
 ## [0.34.16] - 2026-10-02
+## [0.34.16] - 2026-10-02
+## [0.34.16] - 2026-10-02
 
 ### Features — dev-preview header configuration (design 0062, #1600/#1583)
 
@@ -4406,6 +4542,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   override after r1 remediation — GitHub's multi-day pull_request
   event failure blocked the r2 review on four PR carriers.
 
+## [0.34.15] - 2026-10-02
+## [0.34.15] - 2026-10-02
 ## [0.34.15] - 2026-10-02
 ## [0.34.15] - 2026-10-02
 
@@ -4428,6 +4566,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (the disproven event-tie hypothesis, now guarded green), plus the
   trigger source-pin.
 
+## [0.34.14] - 2026-10-02
+## [0.34.14] - 2026-10-02
 ## [0.34.14] - 2026-10-02
 ## [0.34.14] - 2026-10-02
 
@@ -4462,6 +4602,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   request-time as `env_secrets`/`api_key`). No chart consumer filters
   by reason today.
 
+## [0.34.13] - 2026-10-01
+## [0.34.13] - 2026-10-01
 ## [0.34.13] - 2026-10-01
 ## [0.34.13] - 2026-10-01
 
@@ -4500,6 +4642,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - **Verified live** against workspace `d8bed486` (the 301 reproduced
   in-cluster pre-fix; root-cause chain documented in the PR worklog).
 
+## [0.34.12] - 2026-10-01
+## [0.34.12] - 2026-10-01
 ## [0.34.12] - 2026-10-01
 ## [0.34.12] - 2026-10-01
 
@@ -4551,6 +4695,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.11] - 2026-09-29
 ## [0.34.11] - 2026-09-29
+## [0.34.11] - 2026-09-29
+## [0.34.11] - 2026-09-29
 
 ### Fixed — global-default secrets reach existing workspaces (#1597)
 
@@ -4579,6 +4725,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   on loaded hosts (absolute wall threshold replaced with a same-run
   measured serialized baseline — the load-robust discriminator).
 
+## [0.34.10] - 2026-09-27
+## [0.34.10] - 2026-09-27
 ## [0.34.10] - 2026-09-27
 ## [0.34.10] - 2026-09-27
 
@@ -4617,6 +4765,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.9] - 2026-09-26
 ## [0.34.9] - 2026-09-26
+## [0.34.9] - 2026-09-26
+## [0.34.9] - 2026-09-26
 
 ### Fixed — the busy-truth cluster, part 1 (PR #1578)
 
@@ -4640,6 +4790,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   session is never busy (terminal veto, lift-pinned — a new turn re-marks).
   ABI contract updated: consumers read busy, never recompute it.
 
+## [0.34.8] - 2026-09-25
+## [0.34.8] - 2026-09-25
 ## [0.34.8] - 2026-09-25
 ## [0.34.8] - 2026-09-25
 
@@ -4719,6 +4871,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.7] - 2026-09-22
 ## [0.34.7] - 2026-09-22
+## [0.34.7] - 2026-09-22
+## [0.34.7] - 2026-09-22
 
 ### Features — saved prompts and slash commands (#1496/#1499, PRs #1502/#1503/#1509)
 
@@ -4789,6 +4943,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.6] - 2026-09-20
 ## [0.34.6] - 2026-09-20
+## [0.34.6] - 2026-09-20
+## [0.34.6] - 2026-09-20
 
 ### Fixes — activating the v0.34.5 origin-provenance feature (#1488, #1489)
 
@@ -4850,6 +5006,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   guards against any double-trigger. First run on the new slot delivered
   results in the owner's morning window as designed.
 
+## [0.34.5] - 2026-09-19
+## [0.34.5] - 2026-09-19
 ## [0.34.5] - 2026-09-19
 ## [0.34.5] - 2026-09-19
 
@@ -4915,6 +5073,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.4] - 2026-09-19
 ## [0.34.4] - 2026-09-19
+## [0.34.4] - 2026-09-19
+## [0.34.4] - 2026-09-19
 
 ### Fixes — routine fire follow-up ledger (#1452–#1458, #1467)
 
@@ -4968,6 +5128,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.3] - 2026-09-18
 ## [0.34.3] - 2026-09-18
+## [0.34.3] - 2026-09-18
+## [0.34.3] - 2026-09-18
 
 ### Fixes — routine fire resilience
 
@@ -4982,6 +5144,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   surface, prompt growth, session-create retry leg, pre-script retry
   leg, lifecycle consolidation, interpreter environment).
 
+## [0.34.2] - 2026-09-18
+## [0.34.2] - 2026-09-18
 ## [0.34.2] - 2026-09-18
 ## [0.34.2] - 2026-09-18
 
@@ -5001,6 +5165,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.34.1] - 2026-09-18
 ## [0.34.1] - 2026-09-18
+## [0.34.1] - 2026-09-18
+## [0.34.1] - 2026-09-18
 
 ### Fixes — scheduler
 
@@ -5015,6 +5181,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   Store integration test pins the FK semantics; nightly R4d covers the
   delete route end to end.
 
+## [0.34.0] - 2026-09-18
+## [0.34.0] - 2026-09-18
 ## [0.34.0] - 2026-09-18
 ## [0.34.0] - 2026-09-18
 
@@ -5050,6 +5218,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.33.2] - 2026-09-18
 ## [0.33.2] - 2026-09-18
+## [0.33.2] - 2026-09-18
+## [0.33.2] - 2026-09-18
 
 ### Fixes — agent prompts
 
@@ -5065,6 +5235,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   workflow_create tool surface; a registered nightly e2e (echo-upstream
   rows, happy + unhappy) pins it end to end.
 
+## [0.33.1] - 2026-09-17
+## [0.33.1] - 2026-09-17
 ## [0.33.1] - 2026-09-17
 ## [0.33.1] - 2026-09-17
 
@@ -5112,6 +5284,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   records (recursive 4 KiB cap), and byte-identical legacy defaults.
   Implementation follows.
 
+## [0.33.0] - 2026-09-17
+## [0.33.0] - 2026-09-17
 ## [0.33.0] - 2026-09-17
 ## [0.33.0] - 2026-09-17
 
@@ -5209,6 +5383,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.32.1] - 2026-09-17
 ## [0.32.1] - 2026-09-17
+## [0.32.1] - 2026-09-17
+## [0.32.1] - 2026-09-17
 
 ### Fixes — webhook triggers were unreachable at their advertised URL
 
@@ -5241,6 +5417,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.32.0] - 2026-09-16
 ## [0.32.0] - 2026-09-16
+## [0.32.0] - 2026-09-16
+## [0.32.0] - 2026-09-16
 
 ### Features — agentd automation tools (trigger_* / workflow_*)
 
@@ -5269,6 +5447,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.31.0] - 2026-09-16
 ## [0.31.0] - 2026-09-16
+## [0.31.0] - 2026-09-16
+## [0.31.0] - 2026-09-16
 
 ### Features — cross-session management + user timezone
 
@@ -5295,6 +5475,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.30.1] - 2026-09-15
 ## [0.30.1] - 2026-09-15
+## [0.30.1] - 2026-09-15
+## [0.30.1] - 2026-09-15
 
 ### Fixes — agentd
 
@@ -5315,6 +5497,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   the result). Prompt InputSchema description carries the no-return
   line too, pinned alongside the 11 tool-description assertions.
 
+## [0.30.0] - 2026-09-14
+## [0.30.0] - 2026-09-14
 ## [0.30.0] - 2026-09-14
 ## [0.30.0] - 2026-09-14
 
@@ -5365,6 +5549,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.29.1] - 2026-09-12
 ## [0.29.1] - 2026-09-12
+## [0.29.1] - 2026-09-12
+## [0.29.1] - 2026-09-12
 
 ### Fixes — post-0.29.0 correctness hotfixes
 
@@ -5395,6 +5581,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   configured — nil-adapter requests now return a typed 503 instead of
   the raw legacy-proxy fallback).
 
+## [0.29.0] - 2026-09-11
+## [0.29.0] - 2026-09-11
 ## [0.29.0] - 2026-09-11
 ## [0.29.0] - 2026-09-11
 
@@ -5431,6 +5619,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.28.2] - 2026-09-10
 ## [0.28.2] - 2026-09-10
+## [0.28.2] - 2026-09-10
+## [0.28.2] - 2026-09-10
 
 ### Fixed (outbox stranded as error pills — Connect unary ack misparse)
 - The outbox deliverer's hand-rolled Connect client parsed unary
@@ -5448,6 +5638,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.28.1] - 2026-09-10
 ## [0.28.1] - 2026-09-10
+## [0.28.1] - 2026-09-10
+## [0.28.1] - 2026-09-10
 
 ### Fixed (#1313 — outbox delivery poll window matched to V1 timing)
 - The outbox's pollToCompletion window was 10 seconds (designed for
@@ -5457,6 +5649,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   10 seconds. Window now 3.5 minutes (exceeds the admitter's 3-minute
   timeout).
 
+## [0.28.0] - 2026-09-10
+## [0.28.0] - 2026-09-10
 ## [0.28.0] - 2026-09-10
 ## [0.28.0] - 2026-09-10
 
@@ -5480,6 +5674,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.27.9] - 2026-09-10
 ## [0.27.9] - 2026-09-10
+## [0.27.9] - 2026-09-10
+## [0.27.9] - 2026-09-10
 
 ### Fixed (#1313 completion — history reads from the V1 store)
 - The adapter's history reads now use the V1 store
@@ -5492,6 +5688,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.27.8] - 2026-09-10
 ## [0.27.8] - 2026-09-10
+## [0.27.8] - 2026-09-10
+## [0.27.8] - 2026-09-10
 
 ### Fixed (#1313 follow-up — V1 admission timeout caused duplicate messages)
 - The V1 admission timeout was 10s (designed for V2 steer's fast
@@ -5502,6 +5700,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   Timeout increased to 3 minutes; the admitter already runs in a
   goroutine so nothing blocks.
 
+## [0.27.7] - 2026-09-10
+## [0.27.7] - 2026-09-10
 ## [0.27.7] - 2026-09-10
 ## [0.27.7] - 2026-09-10
 
@@ -5526,6 +5726,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.27.6] - 2026-09-09
 ## [0.27.6] - 2026-09-09
+## [0.27.6] - 2026-09-09
+## [0.27.6] - 2026-09-09
 
 ### Fixed (#1310 — opencode writes config; the 0.27.5 symlink pointed at a read-only mount)
 - **XDG config COPY not symlink**: opencode WRITES to
@@ -5546,6 +5748,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   platform config is authoritative at boot; user configs belong in the
   other XDG candidates opencode layers on top.
 
+## [0.27.5] - 2026-09-09
+## [0.27.5] - 2026-09-09
 ## [0.27.5] - 2026-09-09
 ## [0.27.5] - 2026-09-09
 
@@ -5585,6 +5789,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.27.4] - 2026-09-06
 ## [0.27.4] - 2026-09-06
+## [0.27.4] - 2026-09-06
+## [0.27.4] - 2026-09-06
 
 ### Fixed (the fleet-wide "Model unavailable" — provider credentials never usable on fresh pods)
 - **The auth store was unwritable by opencode** — the boot-time relay
@@ -5606,6 +5812,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.27.3] - 2026-09-06
 ## [0.27.3] - 2026-09-06
+## [0.27.3] - 2026-09-06
+## [0.27.3] - 2026-09-06
 
 ### Fixed
 - **Sessions stuck BUSY after the turn** — a 240s post-turn capture
@@ -5623,6 +5831,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   crash/suspend replay re-runs the right model, not the default.
   SwitchModel's pre-existing wrong wire key fixed in passing.
 
+## [0.27.2] - 2026-09-05
+## [0.27.2] - 2026-09-05
 ## [0.27.2] - 2026-09-05
 ## [0.27.2] - 2026-09-05
 
@@ -5649,6 +5859,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ## [0.27.1] - 2026-09-05
 ## [0.27.1] - 2026-09-05
+## [0.27.1] - 2026-09-05
+## [0.27.1] - 2026-09-05
 
 ### Fixed (the #1288 prompt-triplication incident)
 - **Cross-attempt admission dedup** — the outbox retry ladder (10s
@@ -5666,6 +5878,8 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   stall escalation (pinned: fsync'd STALLED state, wake-once,
   stalled-entries gauge).
 
+## [0.27.0] - 2026-09-05
+## [0.27.0] - 2026-09-05
 ## [0.27.0] - 2026-09-05
 ## [0.27.0] - 2026-09-05
 
@@ -5728,6 +5942,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - AC-4-lite (a bind racing a pod-delete mid-apply does not survive the
   recreate) — documented known-fail, US-70.3 durability question.
 
+## [0.26.0] - 2026-08-31
+## [0.26.0] - 2026-08-31
 ## [0.26.0] - 2026-08-31
 ## [0.26.0] - 2026-08-31
 
@@ -5801,6 +6017,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.25.7] - 2026-08-29
 ## [0.25.7] - 2026-08-29
+## [0.25.7] - 2026-08-29
+## [0.25.7] - 2026-08-29
 
 ### Fixed
 
@@ -5816,6 +6034,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   sidecar path always has (files 0640 via the shared gid 1000).
   Existing pods need recreation to land the fixed modes.
 
+## [0.25.6] - 2026-08-29
+## [0.25.6] - 2026-08-29
 ## [0.25.6] - 2026-08-29
 ## [0.25.6] - 2026-08-29
 
@@ -5843,6 +6063,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   end_turn; failed steps idle too; tool finishes ignored); sessions
   are indexed AT CREATION — the platform owns session CRUD.
 
+## [0.25.5] - 2026-08-29
+## [0.25.5] - 2026-08-29
 ## [0.25.5] - 2026-08-29
 ## [0.25.5] - 2026-08-29
 
@@ -5874,6 +6096,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.25.4] - 2026-08-29
 ## [0.25.4] - 2026-08-29
+## [0.25.4] - 2026-08-29
+## [0.25.4] - 2026-08-29
 
 ### Fixed
 
@@ -5902,6 +6126,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   detached context cannot expire inside the await loop and masquerade as
   a transport ambiguity.
 
+## [0.25.3] - 2026-08-29
+## [0.25.3] - 2026-08-29
 ## [0.25.3] - 2026-08-29
 ## [0.25.3] - 2026-08-29
 
@@ -5937,6 +6163,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.25.2] - 2026-08-28
 ## [0.25.2] - 2026-08-28
+## [0.25.2] - 2026-08-28
+## [0.25.2] - 2026-08-28
 
 ### Fixed
 
@@ -5958,6 +6186,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   asserted one-shot (second boot unwraps directly) and the no-session
   degrade is asserted non-silent.
 
+## [0.25.1] - 2026-08-27
+## [0.25.1] - 2026-08-27
 ## [0.25.1] - 2026-08-27
 ## [0.25.1] - 2026-08-27
 
@@ -5991,6 +6221,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   no-active-session and password-reset boots asserting user providers
   materialize, and jwt wiring retained as an interference guard.
 
+## [0.25.0] - 2026-08-27
+## [0.25.0] - 2026-08-27
 ## [0.25.0] - 2026-08-27
 ## [0.25.0] - 2026-08-27
 
@@ -6050,6 +6282,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.24.0] - 2026-08-27
 ## [0.24.0] - 2026-08-27
+## [0.24.0] - 2026-08-27
+## [0.24.0] - 2026-08-27
 
 ### Added
 
@@ -6086,6 +6320,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - **Docs (#1089)**: README-LLM/OpenAPI reference synced to
   post-epic-1032 reality.
 
+## [0.23.0] - 2026-08-27
+## [0.23.0] - 2026-08-27
 ## [0.23.0] - 2026-08-27
 ## [0.23.0] - 2026-08-27
 
@@ -6160,6 +6396,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.22.0] - 2026-08-27
 ## [0.22.0] - 2026-08-27
+## [0.22.0] - 2026-08-27
+## [0.22.0] - 2026-08-27
 
 ### Added
 
@@ -6192,6 +6430,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.21.4] - 2026-08-26
 ## [0.21.4] - 2026-08-26
+## [0.21.4] - 2026-08-26
+## [0.21.4] - 2026-08-26
 
 ### Fixed
 
@@ -6204,6 +6444,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   reads as the zero value) in ListBases/GetBase, pinned by sqlmock
   regression tests using the incident's exact row shape.
 
+## [0.21.3] - 2026-08-26
+## [0.21.3] - 2026-08-26
 ## [0.21.3] - 2026-08-26
 ## [0.21.3] - 2026-08-26
 
@@ -6223,6 +6465,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.21.2] - 2026-08-26
 ## [0.21.2] - 2026-08-26
+## [0.21.2] - 2026-08-26
+## [0.21.2] - 2026-08-26
 
 ### Fixed
 
@@ -6236,6 +6480,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   real cross-uid reproduction (init-fs as uid 1000/gid 1000, the
   materialize write probed as uid 2000/gid 1000 via test re-exec).
 
+## [0.21.1] - 2026-08-26
+## [0.21.1] - 2026-08-26
 ## [0.21.1] - 2026-08-26
 ## [0.21.1] - 2026-08-26
 
@@ -6253,6 +6499,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   TestPlatformInit_AgentdVolumeMountedEverywhere (both modes, init +
   main containers).
 
+## [0.21.0] - 2026-08-26
+## [0.21.0] - 2026-08-26
 ## [0.21.0] - 2026-08-26
 ## [0.21.0] - 2026-08-26
 
@@ -6317,6 +6565,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.20.1] - 2026-08-21
 ## [0.20.1] - 2026-08-21
+## [0.20.1] - 2026-08-21
+## [0.20.1] - 2026-08-21
 
 ### Fixed
 
@@ -6331,6 +6581,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (never coupled to DeliveryTimeout). Verified 25× -race with zero
   failures and zero races (baseline flaked 2–4/25).
 
+## [0.20.0] - 2026-08-21
+## [0.20.0] - 2026-08-21
 ## [0.20.0] - 2026-08-21
 ## [0.20.0] - 2026-08-21
 
@@ -6362,6 +6614,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.19.2] - 2026-08-21
 ## [0.19.2] - 2026-08-21
+## [0.19.2] - 2026-08-21
+## [0.19.2] - 2026-08-21
 
 ### Fixed
 
@@ -6377,6 +6631,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.19.1] - 2026-08-21
 ## [0.19.1] - 2026-08-21
+## [0.19.1] - 2026-08-21
+## [0.19.1] - 2026-08-21
 
 ### Fixed
 
@@ -6390,6 +6646,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   `form-action 'self'` (token-boundary test-pinned — the extension
   cannot leak to app responses).
 
+## [0.19.0] - 2026-08-21
+## [0.19.0] - 2026-08-21
 ## [0.19.0] - 2026-08-21
 ## [0.19.0] - 2026-08-21
 
@@ -6440,6 +6698,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.18.0] - 2026-08-20
 ## [0.18.0] - 2026-08-20
+## [0.18.0] - 2026-08-20
+## [0.18.0] - 2026-08-20
 
 ### Added
 
@@ -6462,6 +6722,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - **US-2 pod-spec sidecar invariants restored (#982)**: tests lost in the
   #980 squash, re-established.
 
+## [0.17.0] - 2026-08-20
+## [0.17.0] - 2026-08-20
 ## [0.17.0] - 2026-08-20
 ## [0.17.0] - 2026-08-20
 
@@ -6487,6 +6749,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.16.1] - 2026-08-20
 ## [0.16.1] - 2026-08-20
+## [0.16.1] - 2026-08-20
+## [0.16.1] - 2026-08-20
 
 ### Fixed
 
@@ -6502,6 +6766,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (POST /queue/:id/retry re-arms the same entry) and a pre-redelivery
   transcript check that collapses the dominant duplicate-turn source.
 
+## [0.16.0] - 2026-08-20
+## [0.16.0] - 2026-08-20
 ## [0.16.0] - 2026-08-20
 ## [0.16.0] - 2026-08-20
 
@@ -6548,6 +6814,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   toolchains are managed by mise (the tenant runtime manager) in the
   base image. Docs now describe the one-image reality.
 
+## [0.15.12] - 2026-08-19
+## [0.15.12] - 2026-08-19
 ## [0.15.12] - 2026-08-19
 ## [0.15.12] - 2026-08-19
 
@@ -6597,6 +6865,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.15.11] - 2026-08-17
 ## [0.15.11] - 2026-08-17
+## [0.15.11] - 2026-08-17
+## [0.15.11] - 2026-08-17
 
 ### Fixed
 
@@ -6612,6 +6882,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   suite structurally, and a full-pipeline e2e pins the object through
   handler → adapter → backend.
 
+## [0.15.10] - 2026-08-17
+## [0.15.10] - 2026-08-17
 ## [0.15.10] - 2026-08-17
 ## [0.15.10] - 2026-08-17
 
@@ -6660,6 +6932,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.15.9] - 2026-08-16
 ## [0.15.9] - 2026-08-16
+## [0.15.9] - 2026-08-16
+## [0.15.9] - 2026-08-16
 
 ### Fixed
 
@@ -6685,6 +6959,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - `buildAgentd` e2e test timeout 120s → 240s (cold-cache go build under
   `-race` on loaded CI runners exceeded it; spurious suite failures).
 
+## [0.15.8] - 2026-08-16
+## [0.15.8] - 2026-08-16
 ## [0.15.8] - 2026-08-16
 ## [0.15.8] - 2026-08-16
 
@@ -6731,6 +7007,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.15.7] - 2026-08-15
 ## [0.15.7] - 2026-08-15
+## [0.15.7] - 2026-08-15
+## [0.15.7] - 2026-08-15
 
 ### Changed
 
@@ -6756,6 +7034,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   file. Found on v0.15.6 the moment the platform opengist server got an
   auto-apply rule — the first MCP binding this cluster ever had.
 
+## [0.15.6] - 2026-08-15
+## [0.15.6] - 2026-08-15
 ## [0.15.6] - 2026-08-15
 ## [0.15.6] - 2026-08-15
 
@@ -6818,6 +7098,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.15.5] - 2026-08-14
 ## [0.15.5] - 2026-08-14
+## [0.15.5] - 2026-08-14
+## [0.15.5] - 2026-08-14
 
 ### Fixed
 
@@ -6855,6 +7137,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   release ships the logging needed to diagnose it on the next occurrence.
 - #854: the tenant Go runtime image still pins Go 1.20.5 (follow-up).
 
+## [0.15.4] - 2026-08-14
+## [0.15.4] - 2026-08-14
 ## [0.15.4] - 2026-08-14
 ## [0.15.4] - 2026-08-14
 
@@ -6899,6 +7183,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - Makefile `release-tag` accepts semver pre-release suffixes (e.g.
   `0.15.4-rc.1`).
 
+## [0.15.4-rc.1] - 2026-08-13
+## [0.15.4-rc.1] - 2026-08-13
 ## [0.15.4-rc.1] - 2026-08-13
 ## [0.15.4-rc.1] - 2026-08-13
 
@@ -6964,6 +7250,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 
 ## [0.15.3] - 2026-08-13
 ## [0.15.3] - 2026-08-13
+## [0.15.3] - 2026-08-13
+## [0.15.3] - 2026-08-13
 
 ### Fixed
 
@@ -6977,6 +7265,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   forever. Both scanners raised to 16MB. Regression tests verified to
   fail on revert.
 
+## [0.15.2] - 2026-08-12
+## [0.15.2] - 2026-08-12
 ## [0.15.2] - 2026-08-12
 ## [0.15.2] - 2026-08-12
 
@@ -6995,6 +7285,8 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   causing phantom busy counts and incorrect restart gating. The cycle
   now calls `prune(activeIDs)` at the top of each run.
 
+## [0.15.1] - 2026-08-12
+## [0.15.1] - 2026-08-12
 ## [0.15.1] - 2026-08-12
 ## [0.15.1] - 2026-08-12
 
@@ -7025,6 +7317,8 @@ Both V2 endpoints (`/api/session/:id/prompt` and `/api/session/:id/interrupt`)
 are gone — they return 200/204 from a catch-all stub but execute nothing.
 Confirmed via source diff of anomalyco/opencode v1.15.12 vs v1.18.10.
 
+## [0.15.0] - 2026-08-12
+## [0.15.0] - 2026-08-12
 ## [0.15.0] - 2026-08-12
 ## [0.15.0] - 2026-08-12
 
@@ -7090,6 +7384,8 @@ changelog entries below for details. Key user-facing fixes:
 
 ## [0.14.6] - 2026-08-12
 ## [0.14.6] - 2026-08-12
+## [0.14.6] - 2026-08-12
+## [0.14.6] - 2026-08-12
 
 ### Fixed
 
@@ -7099,6 +7395,8 @@ changelog entries below for details. Key user-facing fixes:
   the response, crashing with "Cannot read properties of null". Fixed to
   return `[]`.
 
+## [0.14.5] - 2026-08-12
+## [0.14.5] - 2026-08-12
 ## [0.14.5] - 2026-08-12
 ## [0.14.5] - 2026-08-12
 
@@ -7111,6 +7409,8 @@ changelog entries below for details. Key user-facing fixes:
   event was never received and the session appeared stuck busy forever.
   Fixed by adding SSE watch to all three read-path handlers.
 
+## [0.14.4] - 2026-08-12
+## [0.14.4] - 2026-08-12
 ## [0.14.4] - 2026-08-12
 ## [0.14.4] - 2026-08-12
 
@@ -7146,6 +7446,8 @@ changelog entries below for details. Key user-facing fixes:
 
 - **Adapter cross-cutting regressions (#740, #741)** — all adapter handler paths now enforce workspace readiness, connection limits, session limits, metering, quota, activity tracking.
 
+## [0.14.3] - 2026-08-11
+## [0.14.3] - 2026-08-11
 ## [0.14.3] - 2026-08-11
 ## [0.14.3] - 2026-08-11
 
@@ -7211,6 +7513,8 @@ changelog entries below for details. Key user-facing fixes:
 
 ## [0.14.2] - 2026-08-11
 ## [0.14.2] - 2026-08-11
+## [0.14.2] - 2026-08-11
+## [0.14.2] - 2026-08-11
 
 ### Changed
 
@@ -7228,6 +7532,8 @@ changelog entries below for details. Key user-facing fixes:
     from the shadow marker only (best-effort).
   - **`ForceAbortSession`** (Epic 44 admin escape hatch) is retained.
 
+## [0.14.1] - 2026-08-11
+## [0.14.1] - 2026-08-11
 ## [0.14.1] - 2026-08-11
 ## [0.14.1] - 2026-08-11
 
@@ -7304,6 +7610,8 @@ changelog entries below for details. Key user-facing fixes:
 
 ## [0.14.0] - 2026-08-11
 ## [0.14.0] - 2026-08-11
+## [0.14.0] - 2026-08-11
+## [0.14.0] - 2026-08-11
 
 ### Added
 
@@ -7353,6 +7661,8 @@ changelog entries below for details. Key user-facing fixes:
 
 ## [0.13.1] - 2026-08-10
 ## [0.13.1] - 2026-08-10
+## [0.13.1] - 2026-08-10
+## [0.13.1] - 2026-08-10
 
 ### Fixed
 
@@ -7367,6 +7677,8 @@ changelog entries below for details. Key user-facing fixes:
   create forms now open in the detail pane instead of a modal, matching
   the edit flow.
 
+## [0.13.0] - 2026-08-10
+## [0.13.0] - 2026-08-10
 ## [0.13.0] - 2026-08-10
 ## [0.13.0] - 2026-08-10
 
@@ -7399,6 +7711,8 @@ changelog entries below for details. Key user-facing fixes:
 
 ## [0.12.1] - 2026-08-09
 ## [0.12.1] - 2026-08-09
+## [0.12.1] - 2026-08-09
+## [0.12.1] - 2026-08-09
 
 ### Fixed
 
@@ -7411,6 +7725,8 @@ changelog entries below for details. Key user-facing fixes:
   non-UUID string IDs, causing silent DB insert failures. All IDs now use
   `uuid.New().String()`.
 
+## [0.12.0] - 2026-08-09
+## [0.12.0] - 2026-08-09
 ## [0.12.0] - 2026-08-09
 ## [0.12.0] - 2026-08-09
 
@@ -7431,6 +7747,8 @@ changelog entries below for details. Key user-facing fixes:
   tag from `store_integration_test.go`. Tests compile in every CI run
   (catching SQL drift) and skip gracefully when PG is unavailable.
 
+## [0.11.0] - 2026-08-09
+## [0.11.0] - 2026-08-09
 ## [0.11.0] - 2026-08-09
 ## [0.11.0] - 2026-08-09
 
@@ -7478,6 +7796,8 @@ changelog entries below for details. Key user-facing fixes:
   (`0 * * * *` at 12:30 returned 13:30 instead of 13:00). robfix/cron
   gives the correct result.
 
+## [0.10.0] - 2026-08-09
+## [0.10.0] - 2026-08-09
 ## [0.10.0] - 2026-08-09
 ## [0.10.0] - 2026-08-09
 
@@ -7536,6 +7856,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.9.1] - 2026-08-08
 ## [0.9.1] - 2026-08-08
+## [0.9.1] - 2026-08-08
+## [0.9.1] - 2026-08-08
 
 ### Added — Epic 64: Triggers & Workflows UX v2
 
@@ -7586,6 +7908,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 - **Hash idempotency implemented** — `computeHashDedupKey(body, ts)` derives
   dedup key from `sha256(body + 5min-window)`. Was a stub returning empty.
 
+## [0.9.0] - 2026-08-08
+## [0.9.0] - 2026-08-08
 ## [0.9.0] - 2026-08-08
 ## [0.9.0] - 2026-08-08
 
@@ -7642,6 +7966,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.13] - 2026-08-07
 ## [0.8.13] - 2026-08-07
+## [0.8.13] - 2026-08-07
+## [0.8.13] - 2026-08-07
 
 ### Fixed
 
@@ -7657,6 +7983,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.12] - 2026-08-07
 ## [0.8.12] - 2026-08-07
+## [0.8.12] - 2026-08-07
+## [0.8.12] - 2026-08-07
 
 ### Added
 
@@ -7666,6 +7994,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the platform owner. Backward compatible (nullable + backfill from
   config scope/org_id). Two partial indexes for billing queries.
 
+## [0.8.11] - 2026-08-07
+## [0.8.11] - 2026-08-07
 ## [0.8.11] - 2026-08-07
 ## [0.8.11] - 2026-08-07
 
@@ -7694,6 +8024,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.10] - 2026-08-05
 ## [0.8.10] - 2026-08-05
+## [0.8.10] - 2026-08-05
+## [0.8.10] - 2026-08-05
 
 ### Added
 
@@ -7710,6 +8042,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.9] - 2026-08-05
 ## [0.8.9] - 2026-08-05
+## [0.8.9] - 2026-08-05
+## [0.8.9] - 2026-08-05
 
 ### Fixed
 
@@ -7721,6 +8055,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `KebabMenu`): flips above when no room below, clamps horizontally, caps
   height with scroll. Repositions on scroll/resize.
 
+## [0.8.8] - 2026-08-05
+## [0.8.8] - 2026-08-05
 ## [0.8.8] - 2026-08-05
 ## [0.8.8] - 2026-08-05
 
@@ -7750,6 +8086,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.7] - 2026-08-04
 ## [0.8.7] - 2026-08-04
+## [0.8.7] - 2026-08-04
+## [0.8.7] - 2026-08-04
 
 ### Fixed
 
@@ -7771,6 +8109,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.6] - 2026-08-04
 ## [0.8.6] - 2026-08-04
+## [0.8.6] - 2026-08-04
+## [0.8.6] - 2026-08-04
 
 ### Added
 
@@ -7784,6 +8124,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.5] - 2026-08-03
 ## [0.8.5] - 2026-08-03
+## [0.8.5] - 2026-08-03
+## [0.8.5] - 2026-08-03
 
 ### Added
 
@@ -7794,6 +8136,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   sets it as the workspace runtime — leveraging the controller's existing
   image-ref passthrough, so no controller or CRD change is needed.
 
+## [0.8.4] - 2026-08-03
+## [0.8.4] - 2026-08-03
 ## [0.8.4] - 2026-08-03
 ## [0.8.4] - 2026-08-03
 
@@ -7809,6 +8153,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.3] - 2026-08-03
 ## [0.8.3] - 2026-08-03
+## [0.8.3] - 2026-08-03
+## [0.8.3] - 2026-08-03
 
 ### Fixed
 
@@ -7822,6 +8168,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `pod_bootstrap.go` precedent for swallowed-error observability gaps) plus a
   handler-level regression test and an app-level wiring guard.
 
+## [0.8.2] - 2026-08-03
+## [0.8.2] - 2026-08-03
 ## [0.8.2] - 2026-08-03
 ## [0.8.2] - 2026-08-03
 
@@ -7841,6 +8189,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.8.1] - 2026-08-03
 ## [0.8.1] - 2026-08-03
+## [0.8.1] - 2026-08-03
+## [0.8.1] - 2026-08-03
 
 ### Changed
 
@@ -7853,6 +8203,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   replace `apiToken`. Helm chart: `appCredentials.secretName` replaces
   `secretKeyRef`. 7 dispatcher tests (happy + error paths + caching).
 
+## [0.8.0] - 2026-08-02
+## [0.8.0] - 2026-08-02
 ## [0.8.0] - 2026-08-02
 ## [0.8.0] - 2026-08-02
 
@@ -7937,6 +8289,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.7.1] - 2026-08-02
 ## [0.7.1] - 2026-08-02
+## [0.7.1] - 2026-08-02
+## [0.7.1] - 2026-08-02
 
 ### Fixed
 
@@ -7950,6 +8304,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `adminMcpHandler.SetAudit` (was silently dropping all platform-admin MCP
   audit events).
 
+## [0.7.0] - 2026-08-02
+## [0.7.0] - 2026-08-02
 ## [0.7.0] - 2026-08-02
 ## [0.7.0] - 2026-08-02
 
@@ -8002,6 +8358,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.6.0] - 2026-07-30
 ## [0.6.0] - 2026-07-30
+## [0.6.0] - 2026-07-30
+## [0.6.0] - 2026-07-30
 
 ### Added
 
@@ -8041,6 +8399,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   requires JWT auth (not API key), binding JSON tag mismatch, schema version
   bump, rate-limit burst threshold.
 
+## [0.5.5] - 2026-07-25
+## [0.5.5] - 2026-07-25
 ## [0.5.5] - 2026-07-25
 ## [0.5.5] - 2026-07-25
 
@@ -8096,6 +8456,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.5.4] - 2026-07-23
 ## [0.5.4] - 2026-07-23
+## [0.5.4] - 2026-07-23
+## [0.5.4] - 2026-07-23
 
 ### Fixed
 
@@ -8104,6 +8466,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `sdks/python/dist/`. The TypeScript npm job failed because v0.5.2 was
   manually published without build output. Both fixed.
 
+## [0.5.2] - 2026-07-23
+## [0.5.2] - 2026-07-23
 ## [0.5.2] - 2026-07-23
 ## [0.5.2] - 2026-07-23
 
@@ -8120,6 +8484,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.5.1] - 2026-07-23
 ## [0.5.1] - 2026-07-23
+## [0.5.1] - 2026-07-23
+## [0.5.1] - 2026-07-23
 
 ### Fixed
 
@@ -8134,6 +8500,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   claiming the gesture before the OS can engage back-nav. Applies to both
   `AppShell` (chat) and `PortalLayout` (admin/orgs portals).
 
+## [0.5.0] - 2026-07-23
+## [0.5.0] - 2026-07-23
 ## [0.5.0] - 2026-07-23
 ## [0.5.0] - 2026-07-23
 
@@ -8166,6 +8534,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.4.5] - 2026-07-22
 ## [0.4.5] - 2026-07-22
+## [0.4.5] - 2026-07-22
+## [0.4.5] - 2026-07-22
 
 ### Fixed
 
@@ -8186,6 +8556,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
 
 ## [0.4.4] - 2026-07-22
 ## [0.4.4] - 2026-07-22
+## [0.4.4] - 2026-07-22
+## [0.4.4] - 2026-07-22
 
 ### Fixed
 
@@ -8201,6 +8573,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the hast tree by default, but the component override adds them at
   render time so they always reach the DOM.
 
+## [0.4.3] - 2026-07-22
+## [0.4.3] - 2026-07-22
 ## [0.4.3] - 2026-07-22
 ## [0.4.3] - 2026-07-22
 
@@ -8231,6 +8605,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   treated as release blockers. Both fixes add the appropriate name
   exclusion to the gate's jq filter.
 
+## [0.4.2] - 2026-07-22
+## [0.4.2] - 2026-07-22
 ## [0.4.2] - 2026-07-22
 ## [0.4.2] - 2026-07-22
 
@@ -8265,6 +8641,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   explicitly (in-progress or failed), so it never observes its own
   check. This is what makes the v0.4.2 release cuttable cleanly.
 
+## [0.4.1] - 2026-07-21
+## [0.4.1] - 2026-07-21
 ## [0.4.1] - 2026-07-21
 ## [0.4.1] - 2026-07-21
 
@@ -8318,6 +8696,8 @@ to firing DAG workflows or scripts — they directly embody agent routines
   annotation without blocking. The base inherits Debian's CVE backlog;
   failing on every bookworm CVE would prevent any release from shipping.
 
+## [0.4.0] - 2026-07-19
+## [0.4.0] - 2026-07-19
 ## [0.4.0] - 2026-07-19
 ## [0.4.0] - 2026-07-19
 
@@ -8669,6 +9049,8 @@ All 50 gaps are resolved: 38 Fixed, 12 Accepted, 0 Open.
 
 ## [0.3.0] - 2026-07-11
 ## [0.3.0] - 2026-07-11
+## [0.3.0] - 2026-07-11
+## [0.3.0] - 2026-07-11
 
 Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
 
@@ -8775,13 +9157,21 @@ Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
 
 ## [0.2.2] - 2026-07-07
 ## [0.2.2] - 2026-07-07
+## [0.2.2] - 2026-07-07
+## [0.2.2] - 2026-07-07
 
+## [0.2.1] - 2026-07-06
+## [0.2.1] - 2026-07-06
 ## [0.2.1] - 2026-07-06
 ## [0.2.1] - 2026-07-06
 
 ## [0.2.0] - 2026-07-06
 ## [0.2.0] - 2026-07-06
+## [0.2.0] - 2026-07-06
+## [0.2.0] - 2026-07-06
 
+## [0.1.0] - 2026-07-04
+## [0.1.0] - 2026-07-04
 ## [0.1.0] - 2026-07-04
 ## [0.1.0] - 2026-07-04
 
@@ -8801,6 +9191,4102 @@ Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
 [0.2.1]: https://github.com/lenaxia/LLMSafeSpaces/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lenaxia/LLMSafeSpaces/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lenaxia/LLMSafeSpaces/releases/tag/v0.1.0
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
+## Placeholder
 ## Placeholder
 ## Placeholder
 ## Placeholder
