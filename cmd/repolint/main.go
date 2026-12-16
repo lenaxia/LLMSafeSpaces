@@ -156,6 +156,7 @@ func main() {
 	failures += runGinSetMode(root)
 	failures += runMergeConflictMarkers(root)
 	failures += runChangelogDuplicateVersionHeadings(root)
+	failures += runChangelogDuplicateHeaders(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
 	failures += runAgentIDPrefix(root)
@@ -560,6 +561,28 @@ func runChangelogDuplicateVersionHeadings(root string) int {
 		return 1
 	}
 	fmt.Println("ok    CHANGELOG.md carries no duplicated version headings")
+	return 0
+}
+
+// runChangelogDuplicateHeaders fails when any CHANGELOG.md version
+// heading appears more than once outside a fenced code block. The
+// failure mode is proven: PR #2344's post-approval rewrite shipped a
+// CHANGELOG with every version header 256× to main on 2026-12-14 —
+// docs-only corruption every code test passed, caught only by
+// post-merge review; main was repaired by 45017cd48's header collapse.
+// See pkg/repolint/changelog_duplicate_headers.go for the scope
+// rationale.
+func runChangelogDuplicateHeaders(root string) int {
+	rep, err := repolint.ChangelogDuplicateHeadersCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog-duplicate-header check: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog-duplicate-header check:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    every CHANGELOG.md version header appears exactly once")
 	return 0
 }
 
