@@ -1,6 +1,6 @@
 module github.com/lenaxia/llmsafespaces
 
-go 1.26.11
+go 1.26.12
 
 require (
 	cloud.google.com/go/kms v1.31.0
