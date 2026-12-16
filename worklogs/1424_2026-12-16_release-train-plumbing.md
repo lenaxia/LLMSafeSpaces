@@ -1,0 +1,82 @@
+# release.yml: the npm first-publish E404 and the post-re-tag release 422 — both late-stage registry failures now fail loudly with remediation (lookup-then-create-or-update + registry-state classification)
+
+- **Task**: tsk-lunar-bunker-thirsts
+- **Date**: 2026-12-16
+- **Worker**: orient-toolbar-pearls
+- **Status**: code + born-red pins complete; token rotation is an owner-side action (runbooked in README-LLM §15 — see §6)
+
+## 1. Provenance
+
+Evidence (2026-12-14, release v0.44.47, run 49390556829): two late-stage failures blocked a train whose images/chart had already published:
+
+| # | symptom | bare error |
+|---|---|---|
+| 1 | npm SDK publish PUT | `'@llmsafespaces/sdk@0.44.47' is not in this registry` (E404) — the NPM_TOKEN cannot exercise the publish path; npm reports a publish PUT the token cannot exercise with **E404, never 401/403** |
+| 2 | GitHub Release creation, after the tag was deleted and re-pushed for a lint re-run | `HTTP 422: Validation Failed` — a manual API call had to complete the release |
+
+## 2. Mechanism (npm leg)
+
+npm's publish PUT takes one of two paths, and a token defect on either produces the IDENTICAL bare 404:
+
+- **Existing package**: `@llmsafespaces/sdk` IS on the registry (`npm view` → `0.40.1` verified from the sandbox, 2026-12-16). A token that cannot see/write it gets the masquerading 404 (#1918's original finding).
+- **First-publish path**: a NEW package under `@llmsafespaces` needs **package-creation rights** — a scope-level grant on the granular token. A token scoped to individual packages cannot exercise this path; npm again answers E404 "is not in this registry".
+
+The preflight (added in #1918) hard-fails on an invisible package — correct for the existing-package case, but a FALSE POSITIVE for a genuine first publish (npm cannot list a package that does not exist, and exposes **no introspection endpoint that proves creation rights**). And since 2026-12-11 the runner's npm-10 stopped registering `access ls-packages` (the regression skip added for v0.44.39), so on v0.44.47 the preflight silently skipped and the PUT's bare 404 was the only signal.
+
+## 3. Mechanism (release leg)
+
+The #1918 re-run guard probes with `gh release view` — which resolves `/releases/tags/{tag}`, matching only PUBLISHED releases. In the delete-and-re-tag flow two states read as "missing" to that probe while `POST /releases` 422s (Validation Failed / `already_exists`):
+
+1. a **DRAFT** release with the same tag_name (drafts are not published → the tags/{tag} endpoint misses them);
+2. a release object that **outlived its deleted tag**.
+
+Probe says missing → bare create → 422 → job red, attach step never runs.
+
+## 4. Fix
+
+### npm leg (`publish-typescript-sdk`)
+
+- **Preflight classifies registry presence first**: `npm view @llmsafespaces/sdk version` (unauthenticated metadata read) → `REGISTRY_STATE=existing|first-publish`.
+  - `existing` + invisible in ls-packages → loud mis-scope error (unchanged #1918 text).
+  - `first-publish` + invisible → EXPECTED: loud banner naming the package-creation requirement, **exit 0** — the publish PUT is the only true test (no positive pre-proof exists in npm's API).
+  - Auth-fail detection unchanged (works on both paths).
+- **Publish step wrapped** (last loud gate when the preflight is regression-skipped): any `not in this registry` signature is classified via the same presence probe and converted into the matching remediation — `::error::` naming package-creation rights, BOTH fix paths (scope-level granular grant, or pre-create the package), `NPM_TOKEN`, and the re-run; non-E404 failures stay loud without a false E404 diagnosis.
+- **sdk-outcome** warning text names both fix paths.
+
+### release leg (`create-release`)
+
+**Lookup-then-create-or-update**, idempotent across BOTH retry shapes:
+
+- Authoritative probe: the REST release LIST — `gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | select(.tag_name == "v…") | "\(.id) \(.draft)"'` — drafts included, no dependency on the git tag's existence.
+- Existing release → update in place; `draft: true` → **also published** (`--draft=false`) — this workflow never creates drafts deliberately, a draft with our tag is leftover state from a partial attempt.
+- No release → `gh release create --verify-tag`; on failure, re-lookup: release exists NOW → recover through the update path (422 race or invisible draft); 3 attempts; unrecoverable → exit 1 LOUD with the post-re-tag remediation (`git ls-remote --tags origin refs/tags/v…`, re-push or `workflow_dispatch`, re-run).
+- The #1918 same-tag re-run contract preserved: probe-before-create, edit-before-create, `--verify-tag`, `--clobber` on upload.
+
+## 5. Born-red pins (TDD: written first, run RED against the pre-fix tree)
+
+| pin | what it executes | born-red evidence |
+|---|---|---|
+| `pkg/repolint/release_first_publish_loudness_test.go` | the REAL publish step's run block vs a stub npm replaying the VERBATIM v0.44.47 404 text; stub pins `npm publish --access public` + `npm view @llmsafespaces/sdk version` argv | pre-fix: exit 1, zero remediation markers; post-fix: first-publish → `::error::` + `package-creation` + `NPM_TOKEN` + `pre-create`; existing-invisible → mis-scope text; clean publish stays silent-green |
+| `pkg/repolint/release_retag_idempotent_test.go` | the REAL create step's run block vs a stub gh playing the release state machine per case (the stub runs the script's own `--jq` filter through REAL jq end-to-end) | pre-fix: post-re-tag-422-draft exits 1 bare; post-fix: recovers via list lookup + `--draft=false` edit with the loud narrative; create-lost-race recovers; unrecoverable failure exits 1 LOUD (`git ls-remote` text) |
+| `TestReleaseWorkflow_NpmPreflightScriptBehavior` (extended) | the REAL preflight block; stub npm extended to play `view` + a `first-publish` case | pre-fix: first-publish case → mis-scoped ERROR exit 1 (the false-positive); post-fix: exit 0, no `::error::`, banner present |
+| `TestReleaseWorkflow_CreateReleaseReRunIdempotent` (extended) | structural: the REST release-list lookup and `--draft=false` are REQUIRED legs of the guard | pre-fix: both assertions red; post-fix green; view-probe/edit-order/`--verify-tag`/`--clobber` invariants preserved |
+
+**A/B on the same pins** (release.yml only reverted to `HEAD`, test files held fixed):
+
+```
+pre-fix : 4 pins FAIL — 32 failing assertions (TestReleaseWorkflow_NpmPublishLoudRemediation,
+          _NpmPreflightScriptBehavior, _CreateReleasePostReTagIdempotent, _CreateReleaseReRunIdempotent)
+post-fix: ok  github.com/lenaxia/llmsafespaces/pkg/repolint  6.544s
+full pkg/repolint suite: ok 38.304s; gofmt clean; go vet clean
+```
+
+## 6. The token-rights fix itself — owner-side, runbooked
+
+The npm token cannot be rotated from this workspace: minting a replacement requires the npmjs.com account (no npm credentials exist in the sandbox; `NPM_TOKEN` is a write-only repo secret). The package is NOT absent (0.40.1 published), so pre-creation is unnecessary — the fix is the **granular-token regrant**: Read-and-write on the whole `@llmsafespaces` scope (scope-level grants carry package-creation for new packages), update the repo secret, `gh run rerun`. Runbooked verbatim in README-LLM §15 ("Registry credentials for the SDK legs — npm token rights") and emitted automatically by the new remediation text on the next red leg — the next train either goes green or fails LOUDLY with the same instructions, never bare.
+
+## 7. Notes
+
+- The publish leg stays **fail-soft** (`continue-on-error`, #1918) — the loudness is in the log/annotation surface, the release conclusion stays owned by the container artifacts.
+- `npm view` is unauthenticated for public packages — the classification cannot itself fail on a dead token (by design; auth-fail detection stays with `access ls-packages`).
+- The retag stub validates the script's jq filter shape (`select(.tag_name ==`) AND applies it through real jq — a respelled filter fails the stub's argv pin.
+- No release train was cut or re-run for this task (workers never cut trains); live verification lands on the next tagged release.

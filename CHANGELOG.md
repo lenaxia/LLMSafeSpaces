@@ -297,6 +297,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **#2168 — the class fix at the resolver** (`pkg/agent/harnessrouter.go` + `api/internal/handlers/resolver_host.go`): the incident (workspace `08d4585f`, 2026-12-05) was a born-unbound workspace's pre-bind adapter-routed first touch (sidebar/SSE/models on the fresh chat page) caching the unbound row's default-harness read for the 60s TTL; the first session create then performed the bind-once `""`→`"pi"` write and dispatched through that STALE cache — the opencode adapter burned its retry chain against the pi bridge (34.15s of `POST /session` 404s), converging exactly at TTL expiry (+61s). The file-header invariant "the harness is immutable after create, so the cache never serves a stale switched value" was false for born-unbound workspaces: the bind-at-first-session IS a create-time transition. The fix: the `HarnessLookup` contract now distinguishes BORN-UNBOUND ("" — dispatch the default harness, NEVER cache: every pre-bind touch re-reads live, so the bind transition cannot be masked — ANY adapter-routed route's first post-bind touch resolves the current harness) from BOUND values (cache 60s, unchanged), discriminated in `GetWorkspaceHarness` via the `AnnotationHarnessUnbound` marker (legacy marker-less empty-harness rows stay bound-opencode, cacheable — pre-S5 parity). The lookup itself was already a live REST GET (no informer at HEAD; the review's "informer miss" framing named the class).
 - **#2168 — fail-closed instead of fail-open-to-default**: lookup errors and lazy adapter-construction failures now surface the typed `HarnessUnresolvedError` (fast, retryable, correctly attributed) via a `failedAdapter` carrying the verdict through every dispatch method — replacing the default-harness dispatch that produced wrong-harness 404 cascades (the same burn with worse attribution; the #2150 post-fix arm). The old fail-open rationale ("an apiserver hiccup must not take down the opencode hot path") was illusory: the per-call pod-IP resolution reads the same apiserver, so the hot path was already failing when the harness lookup errored. Failures are never negatively cached. Deliberate posture change at the seam, pins rewritten with the rationale (review Am. 6).
 - **#2169 — the materialize password read's topology** (`cmd/workspace-agentd/secrets.go`): `/sandbox-cfg/password` is 0600 uid-1000 (installed by the uid-1000 platform-init); in sidecar mode (mandatory for pi) materialize runs as the uid-2000 sidecar, where the file is unreadable cross-uid — the platform MCP entry stamped DISABLED on every sidecar pod, and on pi pods nothing re-stamped it (`ensureBootPiConfig` took no password): the platform MCP surface, the ONLY heartbeat source for board claims on pi (0073 §3.4 — pi claims ride the heartbeat floor), never landed. Fix: `resolveMaterializePassword()` resolves the credential **file-first** (the uid-1000/single-container doctrine, behavior byte-identical — the env is unset there), **sidecar ENV channel on failure** (`AGENTD_SIDECAR_PASSWORD`, the controller-wired credential from the same Secret — the sidecar's documented credential delivery; no file modes widened, no read relaxed), original error when neither resolves (the disabled-stamp + warn arm is preserved). Harness-blind by construction: the resolution is keyed on pod topology, never harness — pinned across `AGENTD_HARNESS` values (the Am. 7 read-parity pin). The pi side's MCP entry routing (`WithPlatformMCPEntry`, `ensureBootPiConfig(password)`) is #2167's in-flight lane; the seams compose (their materialize arm adopts this resolver at rebase — COORDINATE.md).
+- **CHANGELOG hygiene (drive-by, pre-existing main corruption)**: the #2358 duplicate-version-heading guard fails on PRISTINE main (579 stacked duplicate `## [` headings accumulated from release-train bot edits — the file the release machinery parses) — collapsed mechanically to one heading per version block, zero content change; the guard is green again.
 - **Born-red pins**: `TestHarnessRouter_BindTransitionResolvesCurrentHarness` (the incident in miniature, the transition injected at the Lookup seam — RED at HEAD: the post-bind create routed the cached default) + `TestHarnessRouter_UnboundNotCached` + the rewritten `TestHarnessRouter_LookupFailureFailsClosed` / `TestHarnessRouter_LazyConstructionFailureFailsClosed` (RED at HEAD: the default adapter absorbed the call) + `TestResolverHost_GetWorkspaceHarness_LookupContract` (the born-unbound case RED at HEAD: served "opencode") + `TestApplyPreBootRelay_SidecarEnvPasswordStampsCredentialedEntry` (RED under the no-fallback mutant: the entry stamped disabled) + the parity/preserved-arm pins (`TestResolveAgentPasswordFrom_HarnessBlind`, `_FileChannelWins`, `_NoChannelErrors`, `TestApplyPreBootRelay_NoCredentialChannel_StillStampsDisabled`).
 - **The gap (born-red pinned)**: `workflow_execute.go` issued raw opencode HTTP at five sites (session create, the blocking agent turn, the detached board-worker charter dispatch, the A8 registry gate, session delete). On a pi pod the agent addr is the supervise-pi bridge serving only `/v1/pi/*` — every opencode-shaped call 404s and ANY workflow/routine/trigger DAG with an agent node failed `session_create_failed` before a prompt was delivered. Workflows are first-class on every workspace (trigger fires target the workspace pod).
 - **The seam extension**: `SessionSendAgent` + `AgentNames` land on `agent.SeamClient` per its own rule (anything a new consumer needs lands on the interface), with `AgentTurn`/`TurnTokens`/`TurnPart` as pass-through parity material. Two typed verdicts join `pkg/agent/errors.go`: `HTTPStatusError` (the status-bearing form of the platform's documented ErrHTTPStatus-wrapping contract) and `ErrTurnUnparseable` (the leg-10 drift class → the executor's `script_output_invalid`, never phantom output). The executor's wire-parse helpers are deleted — the wire knowledge moved into the arms (Rule 12).
@@ -975,16 +976,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.49] - 2026-12-15
-## [0.44.49] - 2026-12-15
-## [0.44.49] - 2026-12-15
-## [0.44.49] - 2026-12-15
 
 ### Fixed — #2348 the 0.44.47 pi models incident: the config links owned by the uid-1000 supervisor (fs.protected_symlinks)
 
 
-## [0.44.48] - 2026-12-15
-## [0.44.48] - 2026-12-15
-## [0.44.48] - 2026-12-15
 ## [0.44.48] - 2026-12-15
 
 
@@ -997,9 +992,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [Unreleased]
-## [Unreleased]
-## [Unreleased]
-## [Unreleased]
 
 ### Added — the harness-behavior contract spec: the abstracted harness interface's expected behaviors enumerated as a testable design doc (tsk-robust-kelp-endures)
 
@@ -1010,9 +1002,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — the slot gate's live findings r2: the review lane holds its lease, a terminal row never mints a worker, phantom claims are reaped (tsk-fragrant-textile-loses)
 
 
-## [0.44.47] - 2026-12-14
-## [0.44.47] - 2026-12-14
-## [0.44.47] - 2026-12-14
 ## [0.44.47] - 2026-12-14
 ### Added — #2309 surface parity closure: the parity matrix, the contract drift pins, the TS SDK adopt method, and the recorded amendment (design 0078 §8, tsk-crimson-larkspur-rockets)
 
@@ -1027,9 +1016,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — the board slot gate: in_use never exceeds worker_slots — the claim-time hard gate restored, parked rows release their slot, lapsed leases never occupy or resurrect, story-pause removes claim candidacy (tsk-fragrant-textile-loses)
 
 
-## [0.44.45] - 2026-12-14
-## [0.44.45] - 2026-12-14
-## [0.44.45] - 2026-12-14
 ## [0.44.45] - 2026-12-14
 
 ### Fixed — the session-view resume's busy/streaming truth is two-legged: the provider lease + the pod's live fold (#2326)
@@ -1049,9 +1035,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.44] - 2026-12-14
-## [0.44.44] - 2026-12-14
-## [0.44.44] - 2026-12-14
-## [0.44.44] - 2026-12-14
 
 ### Fixed — provider 429s get a first line of defense: the harness bridges wait out retryable 429s and never render a 429 turn completed-empty (tsk-regal-rodeo-pricks)
 
@@ -1059,9 +1042,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — pi sessions duplicated user messages under redelivery: the delivery key now rides the send and the response-lost class keeps it (tsk-sober-roast-tints)
 
 ### Added — `make demo`: one command to a running platform, ending at a browser URL and the persistence moment (#2305, tsk-rival-auction-rushes)
-## [0.44.43] - 2026-12-12
-## [0.44.43] - 2026-12-12
-## [0.44.43] - 2026-12-12
 ## [0.44.43] - 2026-12-12
 
 ### Fixed — the runaway fire-storm: workflow-run failures never auto-disabled the trigger (the P1 from the 2026-12-12 automation live exercise) (#2296)
@@ -1084,9 +1064,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.42] - 2026-12-12
-## [0.44.42] - 2026-12-12
-## [0.44.42] - 2026-12-12
-## [0.44.42] - 2026-12-12
 
 ### Fixed — the phantom-busy class: sessions whose turns died with the pod stayed busy forever (the absent-from-statusz half of the stuck-busy heal)
 
@@ -1095,13 +1072,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.41] - 2026-12-11
-## [0.44.41] - 2026-12-11
-## [0.44.41] - 2026-12-11
-## [0.44.41] - 2026-12-11
 
-## [0.44.40] - 2026-12-11
-## [0.44.40] - 2026-12-11
-## [0.44.40] - 2026-12-11
 ## [0.44.40] - 2026-12-11
 
 
@@ -1130,9 +1101,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — #2258 pi sessions get the session mesh: send_message / subscribe_session resolve the caller identity through the harness-neutral MCP choke point (no plugin dependency)
 
 ## [0.44.39] - 2026-12-11
-## [0.44.39] - 2026-12-11
-## [0.44.39] - 2026-12-11
-## [0.44.39] - 2026-12-11
 
 ### Fixed — #2273 the delivery key rides message metadata, not the prompt text (the #2257 marker's token cost, UX leak, and optimistic-match break)
 
@@ -1150,16 +1118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.38] - 2026-12-10
-## [0.44.38] - 2026-12-10
-## [0.44.38] - 2026-12-10
-## [0.44.38] - 2026-12-10
 
 ### Fixed — #2276 the 0.44.36 history incident: the registry factory's AdapterV1 wrap + the 2.x page-size/cursor seam
 
 
-## [0.44.37] - 2026-12-10
-## [0.44.37] - 2026-12-10
-## [0.44.37] - 2026-12-10
 ## [0.44.37] - 2026-12-10
 
 ### Fixed — fleet lifecycle + upload parity + armed-restart deadline
@@ -1168,9 +1130,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed — #2261 pi file uploads + the control-socket harness parity gate (the fourth "unwired on pi" gap, closed with its class)
 
 
-## [0.44.36] - 2026-12-10
-## [0.44.36] - 2026-12-10
-## [0.44.36] - 2026-12-10
 ## [0.44.36] - 2026-12-10
 
 ### Fixed — opencode 2.4.5: the complete V1→V2 wire port (#2255, the permanent 405 fix)
@@ -1181,16 +1140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.35] - 2026-12-09
-## [0.44.35] - 2026-12-09
-## [0.44.35] - 2026-12-09
-## [0.44.35] - 2026-12-09
 
 ### Fixed — ROLLBACK: opencode runtime pin 2.4.5 → 1.18.35 — the 0.44.34 release shipped a binary the API could not talk to (the 405 incident)
 
 
-## [0.44.34] - 2026-12-09
-## [0.44.34] - 2026-12-09
-## [0.44.34] - 2026-12-09
 ## [0.44.34] - 2026-12-09
 
 ### Changed — #2252 harness-neutral secret delivery core + opencode 2.4.5 (the V1→V2 port) + pi env-class delivery + the SSH-key belt + pi manual compaction
@@ -1205,9 +1158,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed — board: #2151 lane 4b — frontend truth re-sourcing: the busy flight reads session_presence, an API presence watcher emits the deltas, the gate bridge demotes, the lease tightens to 30s
 
 
-## [0.44.33] - 2026-12-08
-## [0.44.33] - 2026-12-08
-## [0.44.33] - 2026-12-08
 ## [0.44.33] - 2026-12-08
 
 ### Fixed — pi: #2226 file-class secrets delivered + #2227 session metadata + #2222 turn auto-resume + pi 1.8.0
@@ -1228,31 +1178,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [0.44.32] - 2026-12-07
-## [0.44.32] - 2026-12-07
-## [0.44.32] - 2026-12-07
-## [0.44.32] - 2026-12-07
 
 
 ### Fixed — #2223 — the busy-latch inversion (why the badge persists after the turn ends) + the pi provider false alarm
 
-## [0.44.31] - 2026-12-07
-## [0.44.31] - 2026-12-07
-## [0.44.31] - 2026-12-07
 ## [0.44.31] - 2026-12-07
 
 
 ### Fixed — pi: #2219 — user messages never render (parts-less user rows), tool bodies render header-only, and the compact tool's busy-path lie (the claret-persimmon findings)
 
 ## [0.44.30] - 2026-12-07
-## [0.44.30] - 2026-12-07
-## [0.44.30] - 2026-12-07
-## [0.44.30] - 2026-12-07
 
 ### Fixed — pi: #2208 r2 — the ACT send route's first-turn bootstrap (the v0.44.29 live-verification finding) + the pump's gated join
 
-## [0.44.29] - 2026-12-07
-## [0.44.29] - 2026-12-07
-## [0.44.29] - 2026-12-07
 ## [0.44.29] - 2026-12-07
 
 ### Fixed — pi: #2208 — the two live user-facing defects — stuck-busy sessions and first-turn message loss (the 2026-12-07 forensics, workspace 08d4585f)
@@ -1269,9 +1207,6 @@ Residuals (observed, filed to their lanes, not fixed here): the hub's drop-on-sl
 
 
 ## [0.44.28] - 2026-12-07
-## [0.44.28] - 2026-12-07
-## [0.44.28] - 2026-12-07
-## [0.44.28] - 2026-12-07
 
 ### Added — the worked-pattern catalog teaches the prelim-story pattern: requirements before filing, design stories gating + patching implementation (tsk-primal-vignette-covers)
 
@@ -1282,17 +1217,11 @@ Residuals (observed, filed to their lanes, not fixed here): the hub's drop-on-sl
 The first v3 soak's single hard-gate failure was the soak worker's OWN row: wedged at 20:10:58Z through the user-wait it declared at 19:25:38Z. The victims scan always excluded flagged rows (`NOT t.pending_input`) — but the wait never reached the scan intact. The production chain (reconstructed and pinned): the worker declares `board_wait{waitOn=user}`; the sweep's pendingCoupling RESUME half (#2127) consults the harness ask registry, sees no asks (a declared wait waits on the OWNER — the registry cannot see that), and "resumes" the row — clearing `pending_input`/`wait_on`/`wait_reason` and re-arming the lease. The stage half of the coupling got its declared-reason guard in #2127 r2; the resume half never did. The re-armed lease is the soak's own "reclaimed-as-wedged 45 minutes into a documented owner-wait" arithmetic (19:25:38 + the 2700s `LeaseDuration` = the 20:10:50 lapse the wedge landed on, one sweep later, through the v2 silence verdict).
 
 ## [0.44.27] - 2026-12-06
-## [0.44.27] - 2026-12-06
-## [0.44.27] - 2026-12-06
-## [0.44.27] - 2026-12-06
 
 ### Fixed — agentd: #2151 lane 7 — the harness store's zombie tool parts now settle (the #1342 orphan sweep learns to write)
 
 Durable part rows in the opencode harness store are written when a tool starts and only settled by the tool's own end; when the harness process dies mid-tool (OOM, crash, operator restart), nothing ever wrote terminal state. The #1342 orphan sweep folded synthetic aborts into the agentd projection ONLY — never back to the store — so every store reader kept rendering the part as running forever (the phantom-spinner class: transcript render, `/session/:id/message` pages, `session_read`, the message-evidence walks). The #1342 read-time repair fixes only the served page, in memory. agentd now runs a bounded zombie sweep (`cmd/workspace-agentd/harness_zombie_sweep.go`): it settles stuck-running tool parts the LIVE `/session/status` registry proves turnless, writing terminal state (`error` / "harness restart" — the shared vocabulary) through the harness's own part-update API (`PATCH /session/:sid/message/:mid/part/:pid`), which persists the row AND publishes the part-updated event so the projection fold converges too. Safety is strict by construction: the registry is read first and any fetch error aborts the sweep; only an explicit `idle` registry entry or absence proves turnless (busy/retry/error/compacting and unknown values are conservatively live — a skipped session costs one interval, a false abort costs a live turn); only parts older than 1h are candidates; every candidate is re-read immediately before the write (the body is built from the fresh read — no stale-snapshot downgrade). Bounded: 50-message pages × 100 per session, 250 writes per sweep, a 10-minute sweep deadline, session enumeration grown until a partial page proves completeness (`GET /session` silently caps at 100 rows), and a trigger debounce. Wakes: boot (reseed-ladder retry), every harness generation boundary (both topologies' child-start hooks — a harness restart is when zombies are born), and a 6h interval — holding #2151's "zombies repaired at boot + ≤24h" contract with a 4x margin. New metrics: `llmsafespaces_harness_zombie_sweeps_total{reason,outcome}`, `llmsafespaces_harness_zombie_parts_total{disposition}`. The live backlog on the evidence pod was repaired by the landed code: 70 aged running parts across 56 sessions → 0 (70 rows now carry `error: "harness restart"`; only live turns' in-flight parts remain).
 
-## [0.44.26] - 2026-12-06
-## [0.44.26] - 2026-12-06
-## [0.44.26] - 2026-12-06
 ## [0.44.26] - 2026-12-06
 
 ### Changed — design 0073 lane 4 (§11, the flag flip): the staged default-on rollout — `LLMSAFESPACES_BOARD_PRESENCE_PUBLISHER` and `board.ladderV3` flip default ON
@@ -1346,9 +1275,6 @@ Parent #2164 scope 7, the adversarial design review's missed-consumer list item 
 
 Option-independent (no flag, no lane ordering; stacked on lane 1 only because the presence surface lives there). Two busy vocabularies disagreed on the same pod: the statusz registry floor counted `busy`/`retry`/`error`/`compacting` as live while MCP `session_metadata` counted `busy`/`retry` only and the pi presence row counted `busy` only — a harness session in `error` read BUSY on statusz and NOT-busy on `session_metadata` (two agentd surfaces, opposite answers for one session). **The fix is ONE table** (`cmd/workspace-agentd/session_status_vocab.go`, the #1574 "one definition, every view" discipline applied to the raw-status plane): a raw `/session/status` value is live turn activity iff the harness has NOT declared the turn ended — only `idle` declares a turn ended; `retry` is backoff inside a running turn, `error` is a turn tearing down (the #1722 wire observation: the abort's clear burst is `session.error` then `session.status idle`, ~30ms apart — pre-idle, not post-turn), `compacting` is a turn. Unknown values are never busy evidence. **All consumers read the table**: the statusz registry floor (session_tracker.go:848), the tracker's SSE marks (session_tracker.go:599), the sessionstate LiveBusy settle-gate seeds (sessionstate_wiring.go:89), MCP `session_metadata`'s busy flag (mcp_tools.go:1501) and the four other MCP busy sites (mcp_tools.go:1002/1626/1691/2025 — delete-guard, compact, omitted-id resolution, send_message label), and the presence row's pi-leg state mapping (board_presence_publisher.go:265, `mid_turn` ⇔ live-turn — a retrying/erroring/compacting worker no longer publishes idle while its turn is live). The floor/tracker/settle answers are byte-identical (they already held this mapping — the unification direction was decided by the surfaces that had audited their conservatism); `registrySaysBusy` is deleted. **Born-red pin P-D9** (`session_status_vocab_test.go`): one table-driven row per status value drives the three production surfaces (the `cachedState` render behind `/v1/statusz`, the real `mcpSessionMetadata` tool, and `piPresenceTickOnce`'s published wire row) and asserts ONE answer — verified red on the lane-1 base (error/compacting split floor∥metadata; retry/error/compacting split presence) before the fix; a content pin holds the table itself to the pinned mapping. Review round 1 added the four-site leg (`TestPin_D9_MCPBusySitesFollowTheTable`): the four non-metadata MCP busy sites (delete-guard, omitted-id resolution, compact, send_message label) each driven through its real tool path per LIVE row — a revert to busy/retry-only at any of them now fails its error/compacting rows. Deliberately untouched, disclosed in the worklog: the orphaned-tool repair's own error-is-terminal semantics (adapter.go — comment corrected where it falsely claimed to mirror the tracker) and the drain gate's not-idle (agrees with the table on every known value, stricter on unknowns by its own conservatism).
 ## [0.44.25] - 2026-12-05
-## [0.44.25] - 2026-12-05
-## [0.44.25] - 2026-12-05
-## [0.44.25] - 2026-12-05
 
 ### Fixed — agentd: #2162 — the pi bridge stripped the response envelope — every pi command decoded as success:false (the session-create "unknown error")
 
@@ -1356,18 +1282,12 @@ The third and final failure behind the pi workspace's session-create 500s (after
 
 
 ## [0.44.24] - 2026-12-05
-## [0.44.24] - 2026-12-05
-## [0.44.24] - 2026-12-05
-## [0.44.24] - 2026-12-05
 
 ### Fixed — agentd: #2161 — pi ConfigWriter marker killed every Apply on the read-only container root (pi session-create 500s, round 2)
 
 With #2150's panic fix live (v0.44.23), the pi workspace's session create still returned 500 — now as `internal_error: session_create_failed (pi command get_state failed: unknown error)`: the API reached the pi adapter and the pod's pi child, but pi answered `get_state` with `success:false` (empty error) because it ran with ZERO provider config. Root cause: the pi ConfigWriter's unresolvable-model marker defaulted BESIDE the agent dir — the controller mounts the pi agent dir at a volume root (`/pi-agent`) whose parent is `/`, the read-only container root, and `os.Remove` on a RO mount returns EROFS even for nonexistent paths — so `renderLocked`'s final marker step failed and EVERY Apply errored (boot normalize, every secrets resync — the API's `agentpush ... apply_failed` warnings, relay injection). The four config files render before the marker, but callers treat the error as failed materialization: `models.json`/`settings.json` never landed, and pi fails commands with a bare `success:false`.
 
 
-## [0.44.23] - 2026-12-05
-## [0.44.23] - 2026-12-05
-## [0.44.23] - 2026-12-05
 ## [0.44.23] - 2026-12-05
 
 ### Fixed — agent: #2150 — HarnessRouter nil-Factory panic — the first non-default harness (pi) 500s on session create
@@ -1381,18 +1301,12 @@ The frontend `/compact` slash command (the context-limit banner's own instructio
 
 
 ## [0.44.22] - 2026-12-05
-## [0.44.22] - 2026-12-05
-## [0.44.22] - 2026-12-05
-## [0.44.22] - 2026-12-05
 
 ### Fixed — relay: #2141 v4 — the aged-arg sufficiency fix (user-voice tool logs, head caps, fabricated-transcript scrub, response-side detector)
 
 The #2142 window-2 hot-patch went live 2026-12-04 04:30Z and the fabricated-transcript class persisted: 20 sessions / 58 fabricated parts across 5 workspaces in 19 hours, first emission 5 minutes after the patch, both glm-5.3 and glm-5.3-flash affected, runaways to 132KB ending in loop exit (`error=Aborted`). Correlated failing requests carried 30-264 rendered bullets in 1.7-2.1MB bodies plus 9+ self-authored fabricated turns re-entering context — failure tracks BULLET MASS + CONTEXT SCALE + self-authored exemplars, not merely exemplar starvation (the v3 restructure preserved ~full payload mass, ~150 B/call saved, in the model's own assistant voice — the most imitable form possible). v4 changes what the history LOOKS like, not just how much stays raw:
 
 
-## [0.44.21] - 2026-12-04
-## [0.44.21] - 2026-12-04
-## [0.44.21] - 2026-12-04
 ## [0.44.21] - 2026-12-04
 
 ### Fixed — the 2026-12-03 board reliability wave + the #2141 relay emission-corruption root fix + the #2140 dependency clears
@@ -1437,9 +1351,6 @@ Live evidence (issue #2124, workspace 6a15f9c5): provider 429s killed board-spaw
 
 
 ## [0.44.20] - 2026-12-02
-## [0.44.20] - 2026-12-02
-## [0.44.20] - 2026-12-02
-## [0.44.20] - 2026-12-02
 
 ### Fixed — board: the lease ladder's post-#2100 prod regressions — the #2044 orbit cap trips, first-observation renewals, paused rows, renewal auditability
 
@@ -1456,16 +1367,10 @@ The lease-ladder's heartbeat-orbit budget (#2044, `NoAdvanceHeartbeatCap`, defau
 
 
 ## [0.44.19] - 2026-11-20
-## [0.44.19] - 2026-11-20
-## [0.44.19] - 2026-11-20
-## [0.44.19] - 2026-11-20
 
 ### Changed — runtime: opencode freeze-pin 1.18.15 → 1.18.35
 
 
-## [0.44.18] - 2026-11-20
-## [0.44.18] - 2026-11-20
-## [0.44.18] - 2026-11-20
 ## [0.44.18] - 2026-11-20
 
 ### Fixed — board: #2100 due-marking dead in prod — P1 rebaseline-at-observation + loud /exchange artifacts; P2 store-native worker presence transport behind `LLMSAFESPACES_BOARD_PRESENCEV2` (default on)
@@ -1515,9 +1420,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.17] - 2026-11-18
-## [0.44.17] - 2026-11-18
-## [0.44.17] - 2026-11-18
-## [0.44.17] - 2026-11-18
 
 ### Fixed — board: the portrait rail layout re-applies STRUCTURALLY on rotation — CSS md-authority over focus widths, rotation clocks, snap-position ownership (owner report #3, 2026-11-17 second occurrence: the symptom survived the .16 event-delivered guard)
 
@@ -1532,9 +1434,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.16] - 2026-11-17
-## [0.44.16] - 2026-11-17
-## [0.44.16] - 2026-11-17
-## [0.44.16] - 2026-11-17
 
 ### Fixed — board: the portrait rail swipes again — the app-wide touch-pan suppression lifted (v0.44.15 owner report, 2026-11-16)
 
@@ -1542,9 +1441,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Fixed — refresh-compute dead on .15 (and start stalled): a CRD-skewed legacy-harness backfill starves the workspace phase machine (owner report 2026-11-16; start-path confirmation 2026-11-17)
 
 
-## [0.44.15] - 2026-11-16
-## [0.44.15] - 2026-11-16
-## [0.44.15] - 2026-11-16
 ## [0.44.15] - 2026-11-16
 
 ### Added — board: event-driven due-marking — turn-end(no-advance) enters the quiet arms within one sweep (issue #2065, epic #2061; #2066 folded)
@@ -1601,16 +1497,10 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Fixed — board leases are suspension-aware: a suspended workspace freezes its claims instead of burning them to escalation (2026-11-13/14 recurring incident, tsk-heavy-textile-plumbs)
 
 ## [0.44.14] - 2026-11-14
-## [0.44.14] - 2026-11-14
-## [0.44.14] - 2026-11-14
-## [0.44.14] - 2026-11-14
 
 ### Fixed — the post-v3 parseable-loss class: generalized destination-injection recovery (issue #2030, PR #2032)
 
 
-## [0.44.13] - 2026-11-14
-## [0.44.13] - 2026-11-14
-## [0.44.13] - 2026-11-14
 ## [0.44.13] - 2026-11-14
 
 ### Fixed — the glm-5.3 tool-call tiling runaway: aged-arg compaction v3 renders prior tool usage as lossless markdown (issue #1949, PR follow-up to #1954)
@@ -1645,9 +1535,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.12] - 2026-11-10
-## [0.44.12] - 2026-11-10
-## [0.44.12] - 2026-11-10
-## [0.44.12] - 2026-11-10
 
 ### Fixed — the 2026-11-09 OOM incident: restart churn, log storms, queued-message ordering (PR #2011)
 
@@ -1681,18 +1568,12 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.11] - 2026-10-30
-## [0.44.11] - 2026-10-30
-## [0.44.11] - 2026-10-30
-## [0.44.11] - 2026-10-30
 
 ### Added — "How the sprint board works": a help drawer on the board (owner ruling 2026-10-30, tsk-glassy-shovel-feels)
 
 ### Changed — the Task Board is the Sprint Board; tasks are stories in every human-facing surface (owner ruling 2026-10-30, tsk-orient-lantern-speeds)
 
 
-## [0.44.10] - 2026-10-30
-## [0.44.10] - 2026-10-30
-## [0.44.10] - 2026-10-30
 ## [0.44.10] - 2026-10-30
 
 ### Added — the workspace event bus is ARMED for production: controller flags + sidecar env + helm values (design 0072 rollout wiring, tsk-weathered-urn-ambles)
@@ -1705,9 +1586,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Fixed — trigger delete/update 500s on a live-listed trigger: transient store faults now retried, logged, and correctly classified (2026-10-30 live-fire, tsk-swarthy-bloom-triumphs)
 
 
-## [0.44.9] - 2026-10-30
-## [0.44.9] - 2026-10-30
-## [0.44.9] - 2026-10-30
 ## [0.44.9] - 2026-10-30
 
 ### Added — gate-script worked patterns: a source doc shipped in the agentd image, materialized at boot, pointed at by the tool description (owner ruling 2026-10-29, tsk-arctic-wardrobe-verifies)
@@ -1722,9 +1600,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 ### Fixed — board-worker spawns return identity immediately; the charter delivery is detached (the 2026-10-29 post-0.44.8 live-fire)
 
-## [0.44.8] - 2026-10-29
-## [0.44.8] - 2026-10-29
-## [0.44.8] - 2026-10-29
 ## [0.44.8] - 2026-10-29
 
 ### Added — the board's session refs click straight through to the session (owner ruling 2026-10-29, tsk-teal-vocalist-orders)
@@ -1749,9 +1624,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.7] - 2026-10-29
-## [0.44.7] - 2026-10-29
-## [0.44.7] - 2026-10-29
-## [0.44.7] - 2026-10-29
 
 ### Changed — the EXISTING sidebar Workers group is provenance-populated with real nesting; worker provenance on the session list payload (rulings 6+7, 2026-10-28 owner rulings, tsk-polished-finch-paints)
 
@@ -1770,9 +1642,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.6] - 2026-10-27
-## [0.44.6] - 2026-10-27
-## [0.44.6] - 2026-10-27
-## [0.44.6] - 2026-10-27
 
 ### Added — abiclient seq-resume + usagestream billing closure: the design-0069 consumer half (L3 windows 1–2 closed, window 3 measured-unaddressed)
 
@@ -1787,16 +1656,10 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.5] - 2026-10-27
-## [0.44.5] - 2026-10-27
-## [0.44.5] - 2026-10-27
-## [0.44.5] - 2026-10-27
 
 ### Added — board file-backed CRUD: bodyFile/patchFile/planFile, board_validate_file, auto-cleanup (design 0070)
 
 
-## [0.44.4] - 2026-10-27
-## [0.44.4] - 2026-10-27
-## [0.44.4] - 2026-10-27
 ## [0.44.4] - 2026-10-27
 
 ### Fixed — board bounce re-dispatch: phrase→raw resolution through the WHOLE bounce path (#1959 root cause 2, PR #1967)
@@ -1809,16 +1672,10 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.3] - 2026-10-26
-## [0.44.3] - 2026-10-26
-## [0.44.3] - 2026-10-26
-## [0.44.3] - 2026-10-26
 
 ### Fixed — board: bounce re-dispatch + halt/resume directives ride the live V1 delivery route (#1959 follow-up, #755)
 
 
-## [0.44.2] - 2026-10-26
-## [0.44.2] - 2026-10-26
-## [0.44.2] - 2026-10-26
 ## [0.44.2] - 2026-10-26
 
 ### Fixed — Test hygiene + one client classification: the three release-blocking race families de-flaked (v0.44.1 pipeline abort + PR #1958 red/green pair on identical heads)
@@ -1844,9 +1701,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (a bounce is an iteration, not a failure). #1958's episode-unique RunIDs hold
   across bounce rounds (pinned).
 
-## [0.41.0] - 2026-10-23
-## [0.41.0] - 2026-10-23
-## [0.41.0] - 2026-10-23
 ## [0.41.0] - 2026-10-23
 
 ### Added — board dispatch durability + stage-machine hardening (the #1832 lane)
@@ -1884,9 +1738,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 
 
 ## [0.44.1] - 2026-10-25
-## [0.44.1] - 2026-10-25
-## [0.44.1] - 2026-10-25
-## [0.44.1] - 2026-10-25
 
 ### Fixed — board: episode-unique workflow RunIDs for worker claims (#1957)
 
@@ -1904,9 +1755,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (talos-ops-prod#2854).
 
 
-## [0.44.0] - 2026-10-25
-## [0.44.0] - 2026-10-25
-## [0.44.0] - 2026-10-25
 ## [0.44.0] - 2026-10-25
 ### Fixed — board: creation into terminal epics refuses loud (#1948)
 
@@ -3204,9 +3052,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   sessions' kind='session' verdicts stay invisible to the bypass.
 
 ## [0.43.0] - 2026-10-25
-## [0.43.0] - 2026-10-25
-## [0.43.0] - 2026-10-25
-## [0.43.0] - 2026-10-25
 
 ### Added — generalized stage-persona claim-then-spawn (owner directive 2026-10-24; #1941)
 
@@ -3240,9 +3085,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   order-insensitive (set compare).
 
 ## [0.42.0] - 2026-10-24
-## [0.42.0] - 2026-10-24
-## [0.42.0] - 2026-10-24
-## [0.42.0] - 2026-10-24
 
 ### Changed — Task Board: auto-review defaults flipped to on (owner ruling 2026-10-24)
 
@@ -3262,9 +3104,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - OpenAPI `BoardConfig` documents the new defaults; the Settings
   pre-data display fallbacks match the new floor.
 
-## [0.40.1] - 2026-10-21
-## [0.40.1] - 2026-10-21
-## [0.40.1] - 2026-10-21
 ## [0.40.1] - 2026-10-21
 
 ### Fixed — v0.40.0 regression: user-stream session events carry the phrase id (#1817, #1821 piece 1)
@@ -3343,9 +3182,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   also hoists provider ref mutations out of state updaters so StrictMode's
   double-invoked updaters stay pure and resolves staging maps at commit.
 
-## [0.40.0] - 2026-10-21
-## [0.40.0] - 2026-10-21
-## [0.40.0] - 2026-10-21
 ## [0.40.0] - 2026-10-21
 
 ### Changed — trust `ai-workflows-propagation[bot]` for AI review + slash commands (#1810)
@@ -3708,9 +3544,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   total); the REST contract documents the classes and gates.
 
 ## [0.39.0] - 2026-10-19
-## [0.39.0] - 2026-10-19
-## [0.39.0] - 2026-10-19
-## [0.39.0] - 2026-10-19
 
 ### Added — Automation: routine triggers can target other workspaces, owner-scoped (#1729)
 
@@ -3940,9 +3773,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   `helm/MONITORING-OPERATIONAL.md`.
 
 ## [0.38.1] - 2026-10-18
-## [0.38.1] - 2026-10-18
-## [0.38.1] - 2026-10-18
-## [0.38.1] - 2026-10-18
 
 ### Fixed — Platform-upgrade blast-radius contract pinned + rollout kill-tests (#1724)
 
@@ -4117,9 +3947,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   scroll-away-holds / explicit-resume-that-follows / stream-end-settle.
 
 ## [0.38.0] - 2026-10-17
-## [0.38.0] - 2026-10-17
-## [0.38.0] - 2026-10-17
-## [0.38.0] - 2026-10-17
 
 ### Fixed — Light color scheme contrast (user-facing)
 
@@ -4239,9 +4066,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   fields inline in the same step.
 
 ## [0.37.0] - 2026-10-11
-## [0.37.0] - 2026-10-11
-## [0.37.0] - 2026-10-11
-## [0.37.0] - 2026-10-11
 
 ### Added — auth completion
 
@@ -4280,9 +4104,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   writes guarded — caught live by the v0.36.0 release run, completed
   through a reviewer-caught second frame.
 
-## [0.36.0] - 2026-10-11
-## [0.36.0] - 2026-10-11
-## [0.36.0] - 2026-10-11
 ## [0.36.0] - 2026-10-11
 
 ### Fixed — auth hardening (audit #1649)
@@ -4339,9 +4160,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   session for an hour.
 
 ## [0.35.0] - 2026-10-09
-## [0.35.0] - 2026-10-09
-## [0.35.0] - 2026-10-09
-## [0.35.0] - 2026-10-09
 
 ### Added — mechanical disk-space recovery (#1601, #1642)
 
@@ -4396,9 +4214,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   so shipped binaries don't embed the vulnerable stdlib (#1636).
 
 ## [0.34.20] - 2026-10-08
-## [0.34.20] - 2026-10-08
-## [0.34.20] - 2026-10-08
-## [0.34.20] - 2026-10-08
 
 ### Added — session archiving (#1627)
 
@@ -4436,9 +4251,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   implementation should have found.
 
 ## [0.34.19] - 2026-10-07
-## [0.34.19] - 2026-10-07
-## [0.34.19] - 2026-10-07
-## [0.34.19] - 2026-10-07
 
 ### Fixed — the sidebar swipe/back-gesture conflict (#1623/#1626)
 
@@ -4456,9 +4268,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   on-device verification rides the production rollout with revert as
   the escape hatch).
 
-## [0.34.18] - 2026-10-07
-## [0.34.18] - 2026-10-07
-## [0.34.18] - 2026-10-07
 ## [0.34.18] - 2026-10-07
 
 ### Fixed — the queued hardening set
@@ -4480,9 +4289,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   of silently wedging a worker on a never-syncing informer (#1551's
   defect-1 structural close).
 
-## [0.34.17] - 2026-10-06
-## [0.34.17] - 2026-10-06
-## [0.34.17] - 2026-10-06
 ## [0.34.17] - 2026-10-06
 
 ### Features — list_models tool, self-correcting call_with_model failures, credential-declared vision metadata (#1624)
@@ -4522,9 +4328,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   comment sharpening).
 
 ## [0.34.16] - 2026-10-02
-## [0.34.16] - 2026-10-02
-## [0.34.16] - 2026-10-02
-## [0.34.16] - 2026-10-02
 
 ### Features — dev-preview header configuration (design 0062, #1600/#1583)
 
@@ -4542,9 +4345,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   override after r1 remediation — GitHub's multi-day pull_request
   event failure blocked the r2 review on four PR carriers.
 
-## [0.34.15] - 2026-10-02
-## [0.34.15] - 2026-10-02
-## [0.34.15] - 2026-10-02
 ## [0.34.15] - 2026-10-02
 
 ### Fixed — the strict-flip counters made trustworthy (#1614/#1615)
@@ -4566,9 +4366,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   (the disproven event-tie hypothesis, now guarded green), plus the
   trigger source-pin.
 
-## [0.34.14] - 2026-10-02
-## [0.34.14] - 2026-10-02
-## [0.34.14] - 2026-10-02
 ## [0.34.14] - 2026-10-02
 
 ### Fixed — agentd restart-storm defenses (the 2026-10-01 incident) (#1613)
@@ -4602,9 +4399,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   request-time as `env_secrets`/`api_key`). No chart consumer filters
   by reason today.
 
-## [0.34.13] - 2026-10-01
-## [0.34.13] - 2026-10-01
-## [0.34.13] - 2026-10-01
 ## [0.34.13] - 2026-10-01
 
 ### Fixed — relay staging un-break: the SSL 301 that made the raw-key fallback permanent (#1611)
@@ -4642,9 +4436,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - **Verified live** against workspace `d8bed486` (the 301 reproduced
   in-cluster pre-fix; root-cause chain documented in the PR worklog).
 
-## [0.34.12] - 2026-10-01
-## [0.34.12] - 2026-10-01
-## [0.34.12] - 2026-10-01
 ## [0.34.12] - 2026-10-01
 
 ### Fixed — the API's pre-handler body buffering (SR-6's root, PR #1608)
@@ -4694,9 +4485,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### Docs — designs 0062 (dev-preview headers) and 0063 (ACP spike) merged
 
 ## [0.34.11] - 2026-09-29
-## [0.34.11] - 2026-09-29
-## [0.34.11] - 2026-09-29
-## [0.34.11] - 2026-09-29
 
 ### Fixed — global-default secrets reach existing workspaces (#1597)
 
@@ -4725,9 +4513,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   on loaded hosts (absolute wall threshold replaced with a same-run
   measured serialized baseline — the load-robust discriminator).
 
-## [0.34.10] - 2026-09-27
-## [0.34.10] - 2026-09-27
-## [0.34.10] - 2026-09-27
 ## [0.34.10] - 2026-09-27
 
 ### Fixed — the busy-truth cluster, part 2: wedged-turn recovery (#1584, #1586)
@@ -4764,9 +4549,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   held out of this train pending owner sign-off.
 
 ## [0.34.9] - 2026-09-26
-## [0.34.9] - 2026-09-26
-## [0.34.9] - 2026-09-26
-## [0.34.9] - 2026-09-26
 
 ### Fixed — the busy-truth cluster, part 1 (PR #1578)
 
@@ -4790,9 +4572,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   session is never busy (terminal veto, lift-pinned — a new turn re-marks).
   ABI contract updated: consumers read busy, never recompute it.
 
-## [0.34.8] - 2026-09-25
-## [0.34.8] - 2026-09-25
-## [0.34.8] - 2026-09-25
 ## [0.34.8] - 2026-09-25
 
 ### Fixed — the relay arming root cause and incident closure (#1546/#1548, design 0061)
@@ -4870,9 +4649,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 ### E2E — sidecar upload rows un-skip (design 0060 PR4, #1524)
 
 ## [0.34.7] - 2026-09-22
-## [0.34.7] - 2026-09-22
-## [0.34.7] - 2026-09-22
-## [0.34.7] - 2026-09-22
 
 ### Features — saved prompts and slash commands (#1496/#1499, PRs #1502/#1503/#1509)
 
@@ -4942,9 +4718,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
 - **#1519** — Triggers update-path workflow-existence contract: PATCH retargeting to a nonexistent or cross-owner workflowId now answers the named 400 "target workflow not found" (create parity), not the opaque 500 (store FK) or silent persist (cross-owner) of the pre-fix asymmetry. The check fires on the post-patch merged view inside the mapping-touching block — de-opt patches on stored ghosts 400 too; non-mapping patches stay editable.
 
 ## [0.34.6] - 2026-09-20
-## [0.34.6] - 2026-09-20
-## [0.34.6] - 2026-09-20
-## [0.34.6] - 2026-09-20
 
 ### Fixes — activating the v0.34.5 origin-provenance feature (#1488, #1489)
 
@@ -5006,9 +4779,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   guards against any double-trigger. First run on the new slot delivered
   results in the owner's morning window as designed.
 
-## [0.34.5] - 2026-09-19
-## [0.34.5] - 2026-09-19
-## [0.34.5] - 2026-09-19
 ## [0.34.5] - 2026-09-19
 
 ### Features — agent-to-agent messaging provenance (#1465, PR #1469)
@@ -5072,9 +4842,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   follow-up work.
 
 ## [0.34.4] - 2026-09-19
-## [0.34.4] - 2026-09-19
-## [0.34.4] - 2026-09-19
-## [0.34.4] - 2026-09-19
 
 ### Fixes — routine fire follow-up ledger (#1452–#1458, #1467)
 
@@ -5127,9 +4894,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   both now settle-bounded before asserting (test-only).
 
 ## [0.34.3] - 2026-09-18
-## [0.34.3] - 2026-09-18
-## [0.34.3] - 2026-09-18
-## [0.34.3] - 2026-09-18
 
 ### Fixes — routine fire resilience
 
@@ -5144,9 +4908,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   surface, prompt growth, session-create retry leg, pre-script retry
   leg, lifecycle consolidation, interpreter environment).
 
-## [0.34.2] - 2026-09-18
-## [0.34.2] - 2026-09-18
-## [0.34.2] - 2026-09-18
 ## [0.34.2] - 2026-09-18
 
 ### Fixes — fire observability + security
@@ -5164,9 +4925,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   captured-success content and failure-cause visibility end to end.
 
 ## [0.34.1] - 2026-09-18
-## [0.34.1] - 2026-09-18
-## [0.34.1] - 2026-09-18
-## [0.34.1] - 2026-09-18
 
 ### Fixes — scheduler
 
@@ -5181,9 +4939,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   Store integration test pins the FK semantics; nightly R4d covers the
   delete route end to end.
 
-## [0.34.0] - 2026-09-18
-## [0.34.0] - 2026-09-18
-## [0.34.0] - 2026-09-18
 ## [0.34.0] - 2026-09-18
 
 ### Features — automation (design 0059: trigger input mapping)
@@ -5217,9 +4972,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   fire (no instance echo) on the unhappy leg.
 
 ## [0.33.2] - 2026-09-18
-## [0.33.2] - 2026-09-18
-## [0.33.2] - 2026-09-18
-## [0.33.2] - 2026-09-18
 
 ### Fixes — agent prompts
 
@@ -5235,9 +4987,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   workflow_create tool surface; a registered nightly e2e (echo-upstream
   rows, happy + unhappy) pins it end to end.
 
-## [0.33.1] - 2026-09-17
-## [0.33.1] - 2026-09-17
-## [0.33.1] - 2026-09-17
 ## [0.33.1] - 2026-09-17
 
 ### Fixes — workflows
@@ -5284,9 +5033,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   records (recursive 4 KiB cap), and byte-identical legacy defaults.
   Implementation follows.
 
-## [0.33.0] - 2026-09-17
-## [0.33.0] - 2026-09-17
-## [0.33.0] - 2026-09-17
 ## [0.33.0] - 2026-09-17
 
 ### Features — secrets
@@ -5382,9 +5128,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   persistence row added to the integration suite.
 
 ## [0.32.1] - 2026-09-17
-## [0.32.1] - 2026-09-17
-## [0.32.1] - 2026-09-17
-## [0.32.1] - 2026-09-17
 
 ### Fixes — webhook triggers were unreachable at their advertised URL
 
@@ -5416,9 +5159,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   advertised-but-uncallable class caught in review).
 
 ## [0.32.0] - 2026-09-16
-## [0.32.0] - 2026-09-16
-## [0.32.0] - 2026-09-16
-## [0.32.0] - 2026-09-16
 
 ### Features — agentd automation tools (trigger_* / workflow_*)
 
@@ -5446,9 +5186,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   could otherwise mix the DTO spelling into the identity check).
 
 ## [0.31.0] - 2026-09-16
-## [0.31.0] - 2026-09-16
-## [0.31.0] - 2026-09-16
-## [0.31.0] - 2026-09-16
 
 ### Features — cross-session management + user timezone
 
@@ -5474,9 +5211,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   pod-side channel nightly.
 
 ## [0.30.1] - 2026-09-15
-## [0.30.1] - 2026-09-15
-## [0.30.1] - 2026-09-15
-## [0.30.1] - 2026-09-15
 
 ### Fixes — agentd
 
@@ -5497,9 +5231,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   the result). Prompt InputSchema description carries the no-return
   line too, pinned alongside the 11 tool-description assertions.
 
-## [0.30.0] - 2026-09-14
-## [0.30.0] - 2026-09-14
-## [0.30.0] - 2026-09-14
 ## [0.30.0] - 2026-09-14
 
 ### Features — agent self-management (PR #1364)
@@ -5548,9 +5279,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   dispatch row + leg-10 parse-site drift pins (#1312).
 
 ## [0.29.1] - 2026-09-12
-## [0.29.1] - 2026-09-12
-## [0.29.1] - 2026-09-12
-## [0.29.1] - 2026-09-12
 
 ### Fixes — post-0.29.0 correctness hotfixes
 
@@ -5581,9 +5309,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   configured — nil-adapter requests now return a typed 503 instead of
   the raw legacy-proxy fallback).
 
-## [0.29.0] - 2026-09-11
-## [0.29.0] - 2026-09-11
-## [0.29.0] - 2026-09-11
 ## [0.29.0] - 2026-09-11
 
 ### Epic 71 — input & delivery robustness, waves 0-2 (issues #1310/#1311/#1312/#1315/#1316)
@@ -5618,9 +5343,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   corruption controls — the contract's failure modes are executable.
 
 ## [0.28.2] - 2026-09-10
-## [0.28.2] - 2026-09-10
-## [0.28.2] - 2026-09-10
-## [0.28.2] - 2026-09-10
 
 ### Fixed (outbox stranded as error pills — Connect unary ack misparse)
 - The outbox deliverer's hand-rolled Connect client parsed unary
@@ -5637,9 +5359,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   drift from the wire again.
 
 ## [0.28.1] - 2026-09-10
-## [0.28.1] - 2026-09-10
-## [0.28.1] - 2026-09-10
-## [0.28.1] - 2026-09-10
 
 ### Fixed (#1313 — outbox delivery poll window matched to V1 timing)
 - The outbox's pollToCompletion window was 10 seconds (designed for
@@ -5649,9 +5368,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   10 seconds. Window now 3.5 minutes (exceeds the admitter's 3-minute
   timeout).
 
-## [0.28.0] - 2026-09-10
-## [0.28.0] - 2026-09-10
-## [0.28.0] - 2026-09-10
 ## [0.28.0] - 2026-09-10
 
 ### Breaking: adapter split (#1314) + V1 delivery complete (#1313)
@@ -5673,9 +5389,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   caused EACCES).
 
 ## [0.27.9] - 2026-09-10
-## [0.27.9] - 2026-09-10
-## [0.27.9] - 2026-09-10
-## [0.27.9] - 2026-09-10
 
 ### Fixed (#1313 completion — history reads from the V1 store)
 - The adapter's history reads now use the V1 store
@@ -5687,9 +5400,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   reads from the same store it writes to.
 
 ## [0.27.8] - 2026-09-10
-## [0.27.8] - 2026-09-10
-## [0.27.8] - 2026-09-10
-## [0.27.8] - 2026-09-10
 
 ### Fixed (#1313 follow-up — V1 admission timeout caused duplicate messages)
 - The V1 admission timeout was 10s (designed for V2 steer's fast
@@ -5700,9 +5410,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   Timeout increased to 3 minutes; the admitter already runs in a
   goroutine so nothing blocks.
 
-## [0.27.7] - 2026-09-10
-## [0.27.7] - 2026-09-10
-## [0.27.7] - 2026-09-10
 ## [0.27.7] - 2026-09-10
 
 ### Fixed (#1313 - V2 steer delivery drops MCP tools; switch to V1)
@@ -5725,9 +5432,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   before returning the session to the frontend (bounded 10s).
 
 ## [0.27.6] - 2026-09-09
-## [0.27.6] - 2026-09-09
-## [0.27.6] - 2026-09-09
-## [0.27.6] - 2026-09-09
 
 ### Fixed (#1310 — opencode writes config; the 0.27.5 symlink pointed at a read-only mount)
 - **XDG config COPY not symlink**: opencode WRITES to
@@ -5748,9 +5452,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   platform config is authoritative at boot; user configs belong in the
   other XDG candidates opencode layers on top.
 
-## [0.27.5] - 2026-09-09
-## [0.27.5] - 2026-09-09
-## [0.27.5] - 2026-09-09
 ## [0.27.5] - 2026-09-09
 
 ### Fixed (the model registry never ingested provider config — #1300)
@@ -5788,9 +5489,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   post-DNAT constraint).
 
 ## [0.27.4] - 2026-09-06
-## [0.27.4] - 2026-09-06
-## [0.27.4] - 2026-09-06
-## [0.27.4] - 2026-09-06
 
 ### Fixed (the fleet-wide "Model unavailable" — provider credentials never usable on fresh pods)
 - **The auth store was unwritable by opencode** — the boot-time relay
@@ -5811,9 +5509,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   the production symlink shape).
 
 ## [0.27.3] - 2026-09-06
-## [0.27.3] - 2026-09-06
-## [0.27.3] - 2026-09-06
-## [0.27.3] - 2026-09-06
 
 ### Fixed
 - **Sessions stuck BUSY after the turn** — a 240s post-turn capture
@@ -5831,9 +5526,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   crash/suspend replay re-runs the right model, not the default.
   SwitchModel's pre-existing wrong wire key fixed in passing.
 
-## [0.27.2] - 2026-09-05
-## [0.27.2] - 2026-09-05
-## [0.27.2] - 2026-09-05
 ## [0.27.2] - 2026-09-05
 
 ### Fixed (the live-render wire mismatch)
@@ -5858,9 +5550,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   three unhappy paths), mutation-verified.
 
 ## [0.27.1] - 2026-09-05
-## [0.27.1] - 2026-09-05
-## [0.27.1] - 2026-09-05
-## [0.27.1] - 2026-09-05
 
 ### Fixed (the #1288 prompt-triplication incident)
 - **Cross-attempt admission dedup** — the outbox retry ladder (10s
@@ -5878,9 +5567,6 @@ The 2026-11-17 incident class, closed end-to-end: `helm upgrade` never upgrades 
   stall escalation (pinned: fsync'd STALLED state, wake-once,
   stalled-entries gauge).
 
-## [0.27.0] - 2026-09-05
-## [0.27.0] - 2026-09-05
-## [0.27.0] - 2026-09-05
 ## [0.27.0] - 2026-09-05
 
 The V2-delivery validation release: the US-70 delivery pool ran fully green
@@ -5942,9 +5628,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - AC-4-lite (a bind racing a pod-delete mid-apply does not survive the
   recreate) — documented known-fail, US-70.3 durability question.
 
-## [0.26.0] - 2026-08-31
-## [0.26.0] - 2026-08-31
-## [0.26.0] - 2026-08-31
 ## [0.26.0] - 2026-08-31
 
 ### Changed (breaking — read before upgrading)
@@ -6016,9 +5699,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
    workspaces upgrade free at resume.
 
 ## [0.25.7] - 2026-08-29
-## [0.25.7] - 2026-08-29
-## [0.25.7] - 2026-08-29
-## [0.25.7] - 2026-08-29
 
 ### Fixed
 
@@ -6034,9 +5714,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   sidecar path always has (files 0640 via the shared gid 1000).
   Existing pods need recreation to land the fixed modes.
 
-## [0.25.6] - 2026-08-29
-## [0.25.6] - 2026-08-29
-## [0.25.6] - 2026-08-29
 ## [0.25.6] - 2026-08-29
 
 ### Fixed
@@ -6063,9 +5740,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   end_turn; failed steps idle too; tool finishes ignored); sessions
   are indexed AT CREATION — the platform owns session CRUD.
 
-## [0.25.5] - 2026-08-29
-## [0.25.5] - 2026-08-29
-## [0.25.5] - 2026-08-29
 ## [0.25.5] - 2026-08-29
 
 ### Fixed
@@ -6095,9 +5769,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   find. Refreshed on a bounded cadence from the delivery worker.
 
 ## [0.25.4] - 2026-08-29
-## [0.25.4] - 2026-08-29
-## [0.25.4] - 2026-08-29
-## [0.25.4] - 2026-08-29
 
 ### Fixed
 
@@ -6126,9 +5797,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   detached context cannot expire inside the await loop and masquerade as
   a transport ambiguity.
 
-## [0.25.3] - 2026-08-29
-## [0.25.3] - 2026-08-29
-## [0.25.3] - 2026-08-29
 ## [0.25.3] - 2026-08-29
 
 ### Fixed
@@ -6162,9 +5830,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   against pristine upstream 1.18.15.
 
 ## [0.25.2] - 2026-08-28
-## [0.25.2] - 2026-08-28
-## [0.25.2] - 2026-08-28
-## [0.25.2] - 2026-08-28
 
 ### Fixed
 
@@ -6186,9 +5851,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   asserted one-shot (second boot unwraps directly) and the no-session
   degrade is asserted non-silent.
 
-## [0.25.1] - 2026-08-27
-## [0.25.1] - 2026-08-27
-## [0.25.1] - 2026-08-27
 ## [0.25.1] - 2026-08-27
 
 ### Fixed
@@ -6221,9 +5883,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   no-active-session and password-reset boots asserting user providers
   materialize, and jwt wiring retained as an interference guard.
 
-## [0.25.0] - 2026-08-27
-## [0.25.0] - 2026-08-27
-## [0.25.0] - 2026-08-27
 ## [0.25.0] - 2026-08-27
 
 ### Added
@@ -6281,9 +5940,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   weekly single-container kind workflow.
 
 ## [0.24.0] - 2026-08-27
-## [0.24.0] - 2026-08-27
-## [0.24.0] - 2026-08-27
-## [0.24.0] - 2026-08-27
 
 ### Added
 
@@ -6320,9 +5976,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - **Docs (#1089)**: README-LLM/OpenAPI reference synced to
   post-epic-1032 reality.
 
-## [0.23.0] - 2026-08-27
-## [0.23.0] - 2026-08-27
-## [0.23.0] - 2026-08-27
 ## [0.23.0] - 2026-08-27
 
 ### Added
@@ -6395,9 +6048,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   expectedPaths dropped; PACKAGES claims corrected.
 
 ## [0.22.0] - 2026-08-27
-## [0.22.0] - 2026-08-27
-## [0.22.0] - 2026-08-27
-## [0.22.0] - 2026-08-27
 
 ### Added
 
@@ -6429,9 +6079,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   and history pagination (`#1039 #1040 #1041`).
 
 ## [0.21.4] - 2026-08-26
-## [0.21.4] - 2026-08-26
-## [0.21.4] - 2026-08-26
-## [0.21.4] - 2026-08-26
 
 ### Fixed
 
@@ -6444,9 +6091,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   reads as the zero value) in ListBases/GetBase, pinned by sqlmock
   regression tests using the incident's exact row shape.
 
-## [0.21.3] - 2026-08-26
-## [0.21.3] - 2026-08-26
-## [0.21.3] - 2026-08-26
 ## [0.21.3] - 2026-08-26
 
 ### Fixed
@@ -6464,9 +6108,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   creationTimestamp.
 
 ## [0.21.2] - 2026-08-26
-## [0.21.2] - 2026-08-26
-## [0.21.2] - 2026-08-26
-## [0.21.2] - 2026-08-26
 
 ### Fixed
 
@@ -6480,9 +6121,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   real cross-uid reproduction (init-fs as uid 1000/gid 1000, the
   materialize write probed as uid 2000/gid 1000 via test re-exec).
 
-## [0.21.1] - 2026-08-26
-## [0.21.1] - 2026-08-26
-## [0.21.1] - 2026-08-26
 ## [0.21.1] - 2026-08-26
 
 ### Fixed
@@ -6499,9 +6137,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   TestPlatformInit_AgentdVolumeMountedEverywhere (both modes, init +
   main containers).
 
-## [0.21.0] - 2026-08-26
-## [0.21.0] - 2026-08-26
-## [0.21.0] - 2026-08-26
 ## [0.21.0] - 2026-08-26
 
 ### Added
@@ -6564,9 +6199,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   the fix.
 
 ## [0.20.1] - 2026-08-21
-## [0.20.1] - 2026-08-21
-## [0.20.1] - 2026-08-21
-## [0.20.1] - 2026-08-21
 
 ### Fixed
 
@@ -6581,9 +6213,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (never coupled to DeliveryTimeout). Verified 25× -race with zero
   failures and zero races (baseline flaked 2–4/25).
 
-## [0.20.0] - 2026-08-21
-## [0.20.0] - 2026-08-21
-## [0.20.0] - 2026-08-21
 ## [0.20.0] - 2026-08-21
 
 ### Added
@@ -6613,9 +6242,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   1s-granular timestamp ties.
 
 ## [0.19.2] - 2026-08-21
-## [0.19.2] - 2026-08-21
-## [0.19.2] - 2026-08-21
-## [0.19.2] - 2026-08-21
 
 ### Fixed
 
@@ -6630,9 +6256,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   of killing the package.
 
 ## [0.19.1] - 2026-08-21
-## [0.19.1] - 2026-08-21
-## [0.19.1] - 2026-08-21
-## [0.19.1] - 2026-08-21
 
 ### Fixed
 
@@ -6646,9 +6269,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   `form-action 'self'` (token-boundary test-pinned — the extension
   cannot leak to app responses).
 
-## [0.19.0] - 2026-08-21
-## [0.19.0] - 2026-08-21
-## [0.19.0] - 2026-08-21
 ## [0.19.0] - 2026-08-21
 
 ### Added
@@ -6697,9 +6317,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   per-session queue cap across API replicas (atomic check-and-push).
 
 ## [0.18.0] - 2026-08-20
-## [0.18.0] - 2026-08-20
-## [0.18.0] - 2026-08-20
-## [0.18.0] - 2026-08-20
 
 ### Added
 
@@ -6723,9 +6340,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   #980 squash, re-established.
 
 ## [0.17.0] - 2026-08-20
-## [0.17.0] - 2026-08-20
-## [0.17.0] - 2026-08-20
-## [0.17.0] - 2026-08-20
 
 ### Added
 
@@ -6748,9 +6362,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   config, router, agentd-tool, and pod-builder layers.
 
 ## [0.16.1] - 2026-08-20
-## [0.16.1] - 2026-08-20
-## [0.16.1] - 2026-08-20
-## [0.16.1] - 2026-08-20
 
 ### Fixed
 
@@ -6766,9 +6377,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (POST /queue/:id/retry re-arms the same entry) and a pre-redelivery
   transcript check that collapses the dominant duplicate-turn source.
 
-## [0.16.0] - 2026-08-20
-## [0.16.0] - 2026-08-20
-## [0.16.0] - 2026-08-20
 ## [0.16.0] - 2026-08-20
 
 ### Added
@@ -6814,9 +6422,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   toolchains are managed by mise (the tenant runtime manager) in the
   base image. Docs now describe the one-image reality.
 
-## [0.15.12] - 2026-08-19
-## [0.15.12] - 2026-08-19
-## [0.15.12] - 2026-08-19
 ## [0.15.12] - 2026-08-19
 
 ### Fixed
@@ -6864,9 +6469,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   under CPU storm.
 
 ## [0.15.11] - 2026-08-17
-## [0.15.11] - 2026-08-17
-## [0.15.11] - 2026-08-17
-## [0.15.11] - 2026-08-17
 
 ### Fixed
 
@@ -6882,9 +6484,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   suite structurally, and a full-pipeline e2e pins the object through
   handler → adapter → backend.
 
-## [0.15.10] - 2026-08-17
-## [0.15.10] - 2026-08-17
-## [0.15.10] - 2026-08-17
 ## [0.15.10] - 2026-08-17
 
 ### Fixed
@@ -6931,9 +6530,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   in CI; `CANARY_NO_CONTROLLER=1` env truth replaces phase inference.
 
 ## [0.15.9] - 2026-08-16
-## [0.15.9] - 2026-08-16
-## [0.15.9] - 2026-08-16
-## [0.15.9] - 2026-08-16
 
 ### Fixed
 
@@ -6959,9 +6555,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - `buildAgentd` e2e test timeout 120s → 240s (cold-cache go build under
   `-race` on loaded CI runners exceeded it; spurious suite failures).
 
-## [0.15.8] - 2026-08-16
-## [0.15.8] - 2026-08-16
-## [0.15.8] - 2026-08-16
 ## [0.15.8] - 2026-08-16
 
 ### Fixed
@@ -7006,9 +6599,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   when unstamped).
 
 ## [0.15.7] - 2026-08-15
-## [0.15.7] - 2026-08-15
-## [0.15.7] - 2026-08-15
-## [0.15.7] - 2026-08-15
 
 ### Changed
 
@@ -7034,9 +6624,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   file. Found on v0.15.6 the moment the platform opengist server got an
   auto-apply rule — the first MCP binding this cluster ever had.
 
-## [0.15.6] - 2026-08-15
-## [0.15.6] - 2026-08-15
-## [0.15.6] - 2026-08-15
 ## [0.15.6] - 2026-08-15
 
 ### Changed
@@ -7097,9 +6684,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
     deployments (admin-customized values are preserved).
 
 ## [0.15.5] - 2026-08-14
-## [0.15.5] - 2026-08-14
-## [0.15.5] - 2026-08-14
-## [0.15.5] - 2026-08-14
 
 ### Fixed
 
@@ -7137,9 +6721,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   release ships the logging needed to diagnose it on the next occurrence.
 - #854: the tenant Go runtime image still pins Go 1.20.5 (follow-up).
 
-## [0.15.4] - 2026-08-14
-## [0.15.4] - 2026-08-14
-## [0.15.4] - 2026-08-14
 ## [0.15.4] - 2026-08-14
 
 ### Fixed
@@ -7183,9 +6764,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
 - Makefile `release-tag` accepts semver pre-release suffixes (e.g.
   `0.15.4-rc.1`).
 
-## [0.15.4-rc.1] - 2026-08-13
-## [0.15.4-rc.1] - 2026-08-13
-## [0.15.4-rc.1] - 2026-08-13
 ## [0.15.4-rc.1] - 2026-08-13
 
 ### Fixed
@@ -7249,9 +6827,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   (zero additional API calls).
 
 ## [0.15.3] - 2026-08-13
-## [0.15.3] - 2026-08-13
-## [0.15.3] - 2026-08-13
-## [0.15.3] - 2026-08-13
 
 ### Fixed
 
@@ -7265,9 +6840,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   forever. Both scanners raised to 16MB. Regression tests verified to
   fail on revert.
 
-## [0.15.2] - 2026-08-12
-## [0.15.2] - 2026-08-12
-## [0.15.2] - 2026-08-12
 ## [0.15.2] - 2026-08-12
 
 ### Fixed
@@ -7285,9 +6857,6 @@ F1–F5, under `OPENCODE_V2_DELIVERY=1` + `AGENTD_STATE_AUTHORITY=1`, gVisor,
   causing phantom busy counts and incorrect restart gating. The cycle
   now calls `prune(activeIDs)` at the top of each run.
 
-## [0.15.1] - 2026-08-12
-## [0.15.1] - 2026-08-12
-## [0.15.1] - 2026-08-12
 ## [0.15.1] - 2026-08-12
 
 ### Fixed
@@ -7317,9 +6886,6 @@ Both V2 endpoints (`/api/session/:id/prompt` and `/api/session/:id/interrupt`)
 are gone — they return 200/204 from a catch-all stub but execute nothing.
 Confirmed via source diff of anomalyco/opencode v1.15.12 vs v1.18.10.
 
-## [0.15.0] - 2026-08-12
-## [0.15.0] - 2026-08-12
-## [0.15.0] - 2026-08-12
 ## [0.15.0] - 2026-08-12
 
 ### Summary
@@ -7383,9 +6949,6 @@ changelog entries below for details. Key user-facing fixes:
 - Reasoning content silently dropped (#750)
 
 ## [0.14.6] - 2026-08-12
-## [0.14.6] - 2026-08-12
-## [0.14.6] - 2026-08-12
-## [0.14.6] - 2026-08-12
 
 ### Fixed
 
@@ -7395,9 +6958,6 @@ changelog entries below for details. Key user-facing fixes:
   the response, crashing with "Cannot read properties of null". Fixed to
   return `[]`.
 
-## [0.14.5] - 2026-08-12
-## [0.14.5] - 2026-08-12
-## [0.14.5] - 2026-08-12
 ## [0.14.5] - 2026-08-12
 
 ### Fixed
@@ -7409,9 +6969,6 @@ changelog entries below for details. Key user-facing fixes:
   event was never received and the session appeared stuck busy forever.
   Fixed by adding SSE watch to all three read-path handlers.
 
-## [0.14.4] - 2026-08-12
-## [0.14.4] - 2026-08-12
-## [0.14.4] - 2026-08-12
 ## [0.14.4] - 2026-08-12
 
 ### Fixed
@@ -7446,9 +7003,6 @@ changelog entries below for details. Key user-facing fixes:
 
 - **Adapter cross-cutting regressions (#740, #741)** — all adapter handler paths now enforce workspace readiness, connection limits, session limits, metering, quota, activity tracking.
 
-## [0.14.3] - 2026-08-11
-## [0.14.3] - 2026-08-11
-## [0.14.3] - 2026-08-11
 ## [0.14.3] - 2026-08-11
 
 ### Fixed
@@ -7512,9 +7066,6 @@ changelog entries below for details. Key user-facing fixes:
   and session route mapping.
 
 ## [0.14.2] - 2026-08-11
-## [0.14.2] - 2026-08-11
-## [0.14.2] - 2026-08-11
-## [0.14.2] - 2026-08-11
 
 ### Changed
 
@@ -7532,9 +7083,6 @@ changelog entries below for details. Key user-facing fixes:
     from the shadow marker only (best-effort).
   - **`ForceAbortSession`** (Epic 44 admin escape hatch) is retained.
 
-## [0.14.1] - 2026-08-11
-## [0.14.1] - 2026-08-11
-## [0.14.1] - 2026-08-11
 ## [0.14.1] - 2026-08-11
 
 ### Fixed
@@ -7609,9 +7157,6 @@ changelog entries below for details. Key user-facing fixes:
   S-CRED-CRUD.
 
 ## [0.14.0] - 2026-08-11
-## [0.14.0] - 2026-08-11
-## [0.14.0] - 2026-08-11
-## [0.14.0] - 2026-08-11
 
 ### Added
 
@@ -7660,9 +7205,6 @@ changelog entries below for details. Key user-facing fixes:
   opencode agent.
 
 ## [0.13.1] - 2026-08-10
-## [0.13.1] - 2026-08-10
-## [0.13.1] - 2026-08-10
-## [0.13.1] - 2026-08-10
 
 ### Fixed
 
@@ -7677,9 +7219,6 @@ changelog entries below for details. Key user-facing fixes:
   create forms now open in the detail pane instead of a modal, matching
   the edit flow.
 
-## [0.13.0] - 2026-08-10
-## [0.13.0] - 2026-08-10
-## [0.13.0] - 2026-08-10
 ## [0.13.0] - 2026-08-10
 
 ### Added
@@ -7710,9 +7249,6 @@ changelog entries below for details. Key user-facing fixes:
   `spec.suspend=true` now honored in Pending + Creating phases.
 
 ## [0.12.1] - 2026-08-09
-## [0.12.1] - 2026-08-09
-## [0.12.1] - 2026-08-09
-## [0.12.1] - 2026-08-09
 
 ### Fixed
 
@@ -7725,9 +7261,6 @@ changelog entries below for details. Key user-facing fixes:
   non-UUID string IDs, causing silent DB insert failures. All IDs now use
   `uuid.New().String()`.
 
-## [0.12.0] - 2026-08-09
-## [0.12.0] - 2026-08-09
-## [0.12.0] - 2026-08-09
 ## [0.12.0] - 2026-08-09
 
 ### Fixed — Completing items 1-7
@@ -7747,9 +7280,6 @@ changelog entries below for details. Key user-facing fixes:
   tag from `store_integration_test.go`. Tests compile in every CI run
   (catching SQL drift) and skip gracefully when PG is unavailable.
 
-## [0.11.0] - 2026-08-09
-## [0.11.0] - 2026-08-09
-## [0.11.0] - 2026-08-09
 ## [0.11.0] - 2026-08-09
 
 ### Added — Remaining Epic 64 items
@@ -7796,9 +7326,6 @@ changelog entries below for details. Key user-facing fixes:
   (`0 * * * *` at 12:30 returned 13:30 instead of 13:00). robfix/cron
   gives the correct result.
 
-## [0.10.0] - 2026-08-09
-## [0.10.0] - 2026-08-09
-## [0.10.0] - 2026-08-09
 ## [0.10.0] - 2026-08-09
 
 ### Changed — Breaking: Triggers as Routines
@@ -7855,9 +7382,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   tool-use) are captured, not just concatenated text.
 
 ## [0.9.1] - 2026-08-08
-## [0.9.1] - 2026-08-08
-## [0.9.1] - 2026-08-08
-## [0.9.1] - 2026-08-08
 
 ### Added — Epic 64: Triggers & Workflows UX v2
 
@@ -7908,9 +7432,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
 - **Hash idempotency implemented** — `computeHashDedupKey(body, ts)` derives
   dedup key from `sha256(body + 5min-window)`. Was a stub returning empty.
 
-## [0.9.0] - 2026-08-08
-## [0.9.0] - 2026-08-08
-## [0.9.0] - 2026-08-08
 ## [0.9.0] - 2026-08-08
 
 ### Added — Epic 64: Triggers & Workflows
@@ -7965,9 +7486,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the API server.
 
 ## [0.8.13] - 2026-08-07
-## [0.8.13] - 2026-08-07
-## [0.8.13] - 2026-08-07
-## [0.8.13] - 2026-08-07
 
 ### Fixed
 
@@ -7982,9 +7500,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   for `canMutateScope` cross-org limitation.
 
 ## [0.8.12] - 2026-08-07
-## [0.8.12] - 2026-08-07
-## [0.8.12] - 2026-08-07
-## [0.8.12] - 2026-08-07
 
 ### Added
 
@@ -7994,9 +7509,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the platform owner. Backward compatible (nullable + backfill from
   config scope/org_id). Two partial indexes for billing queries.
 
-## [0.8.11] - 2026-08-07
-## [0.8.11] - 2026-08-07
-## [0.8.11] - 2026-08-07
 ## [0.8.11] - 2026-08-07
 
 ### Added
@@ -8023,9 +7535,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   "Workspace Images" unreachable without rotating to landscape.
 
 ## [0.8.10] - 2026-08-05
-## [0.8.10] - 2026-08-05
-## [0.8.10] - 2026-08-05
-## [0.8.10] - 2026-08-05
 
 ### Added
 
@@ -8041,9 +7550,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   org-admin portal.
 
 ## [0.8.9] - 2026-08-05
-## [0.8.9] - 2026-08-05
-## [0.8.9] - 2026-08-05
-## [0.8.9] - 2026-08-05
 
 ### Fixed
 
@@ -8055,9 +7561,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `KebabMenu`): flips above when no room below, clamps horizontally, caps
   height with scroll. Repositions on scroll/resize.
 
-## [0.8.8] - 2026-08-05
-## [0.8.8] - 2026-08-05
-## [0.8.8] - 2026-08-05
 ## [0.8.8] - 2026-08-05
 
 ### Fixed
@@ -8085,9 +7588,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `resolveConfigByHash` (member → org → platform scope loop).
 
 ## [0.8.7] - 2026-08-04
-## [0.8.7] - 2026-08-04
-## [0.8.7] - 2026-08-04
-## [0.8.7] - 2026-08-04
 
 ### Fixed
 
@@ -8108,9 +7608,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   setting now renders as a dropdown of Ready configs instead of freeform text.
 
 ## [0.8.6] - 2026-08-04
-## [0.8.6] - 2026-08-04
-## [0.8.6] - 2026-08-04
-## [0.8.6] - 2026-08-04
 
 ### Added
 
@@ -8123,9 +7620,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   existing policy API (`PUT /orgs/:id/policies/default_runtime`).
 
 ## [0.8.5] - 2026-08-03
-## [0.8.5] - 2026-08-03
-## [0.8.5] - 2026-08-03
-## [0.8.5] - 2026-08-03
 
 ### Added
 
@@ -8136,9 +7630,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   sets it as the workspace runtime — leveraging the controller's existing
   image-ref passthrough, so no controller or CRD change is needed.
 
-## [0.8.4] - 2026-08-03
-## [0.8.4] - 2026-08-03
-## [0.8.4] - 2026-08-03
 ## [0.8.4] - 2026-08-03
 
 ### Fixed
@@ -8151,9 +7642,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   fixed by granting it; #639's logging made this one visible). Accept both 201
   and 204 as success.
 
-## [0.8.3] - 2026-08-03
-## [0.8.3] - 2026-08-03
-## [0.8.3] - 2026-08-03
 ## [0.8.3] - 2026-08-03
 
 ### Fixed
@@ -8168,9 +7656,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `pod_bootstrap.go` precedent for swallowed-error observability gaps) plus a
   handler-level regression test and an app-level wiring guard.
 
-## [0.8.2] - 2026-08-03
-## [0.8.2] - 2026-08-03
-## [0.8.2] - 2026-08-03
 ## [0.8.2] - 2026-08-03
 
 ### Fixed
@@ -8188,9 +7673,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   Files (MOTD). Frontend groups extensions by type.
 
 ## [0.8.1] - 2026-08-03
-## [0.8.1] - 2026-08-03
-## [0.8.1] - 2026-08-03
-## [0.8.1] - 2026-08-03
 
 ### Changed
 
@@ -8203,9 +7685,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   replace `apiToken`. Helm chart: `appCredentials.secretName` replaces
   `secretKeyRef`. 7 dispatcher tests (happy + error paths + caching).
 
-## [0.8.0] - 2026-08-02
-## [0.8.0] - 2026-08-02
-## [0.8.0] - 2026-08-02
 ## [0.8.0] - 2026-08-02
 
 ### Added
@@ -8288,9 +7767,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   transitive reachability; serial-only calls remain allowed.
 
 ## [0.7.1] - 2026-08-02
-## [0.7.1] - 2026-08-02
-## [0.7.1] - 2026-08-02
-## [0.7.1] - 2026-08-02
 
 ### Fixed
 
@@ -8304,9 +7780,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `adminMcpHandler.SetAudit` (was silently dropping all platform-admin MCP
   audit events).
 
-## [0.7.0] - 2026-08-02
-## [0.7.0] - 2026-08-02
-## [0.7.0] - 2026-08-02
 ## [0.7.0] - 2026-08-02
 
 ### Added
@@ -8357,9 +7830,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   matching production HttpOnly cookie behavior.
 
 ## [0.6.0] - 2026-07-30
-## [0.6.0] - 2026-07-30
-## [0.6.0] - 2026-07-30
-## [0.6.0] - 2026-07-30
 
 ### Added
 
@@ -8399,9 +7869,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   requires JWT auth (not API key), binding JSON tag mismatch, schema version
   bump, rate-limit burst threshold.
 
-## [0.5.5] - 2026-07-25
-## [0.5.5] - 2026-07-25
-## [0.5.5] - 2026-07-25
 ## [0.5.5] - 2026-07-25
 
 ### Fixed
@@ -8455,9 +7922,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   GHSA-r28c-9q8g-f849 (path traversal, HIGH).
 
 ## [0.5.4] - 2026-07-23
-## [0.5.4] - 2026-07-23
-## [0.5.4] - 2026-07-23
-## [0.5.4] - 2026-07-23
 
 ### Fixed
 
@@ -8466,9 +7930,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   `sdks/python/dist/`. The TypeScript npm job failed because v0.5.2 was
   manually published without build output. Both fixed.
 
-## [0.5.2] - 2026-07-23
-## [0.5.2] - 2026-07-23
-## [0.5.2] - 2026-07-23
 ## [0.5.2] - 2026-07-23
 
 ### Added
@@ -8482,9 +7943,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   unchecked exception hierarchy. A live contract test validates the
   `/message` blocking + JSON assumption against a real workspace.
 
-## [0.5.1] - 2026-07-23
-## [0.5.1] - 2026-07-23
-## [0.5.1] - 2026-07-23
 ## [0.5.1] - 2026-07-23
 
 ### Fixed
@@ -8500,9 +7958,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   claiming the gesture before the OS can engage back-nav. Applies to both
   `AppShell` (chat) and `PortalLayout` (admin/orgs portals).
 
-## [0.5.0] - 2026-07-23
-## [0.5.0] - 2026-07-23
-## [0.5.0] - 2026-07-23
 ## [0.5.0] - 2026-07-23
 
 ### Added
@@ -8533,9 +7988,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
     release pipelines (OIDC, no stored tokens) run on `v*.*.*` tags.
 
 ## [0.4.5] - 2026-07-22
-## [0.4.5] - 2026-07-22
-## [0.4.5] - 2026-07-22
-## [0.4.5] - 2026-07-22
 
 ### Fixed
 
@@ -8555,9 +8007,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the cap and re-expand the menu.
 
 ## [0.4.4] - 2026-07-22
-## [0.4.4] - 2026-07-22
-## [0.4.4] - 2026-07-22
-## [0.4.4] - 2026-07-22
 
 ### Fixed
 
@@ -8573,9 +8022,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   the hast tree by default, but the component override adds them at
   render time so they always reach the DOM.
 
-## [0.4.3] - 2026-07-22
-## [0.4.3] - 2026-07-22
-## [0.4.3] - 2026-07-22
 ## [0.4.3] - 2026-07-22
 
 ### Fixed
@@ -8605,9 +8051,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   treated as release blockers. Both fixes add the appropriate name
   exclusion to the gate's jq filter.
 
-## [0.4.2] - 2026-07-22
-## [0.4.2] - 2026-07-22
-## [0.4.2] - 2026-07-22
 ## [0.4.2] - 2026-07-22
 
 ### Fixed
@@ -8641,9 +8084,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   explicitly (in-progress or failed), so it never observes its own
   check. This is what makes the v0.4.2 release cuttable cleanly.
 
-## [0.4.1] - 2026-07-21
-## [0.4.1] - 2026-07-21
-## [0.4.1] - 2026-07-21
 ## [0.4.1] - 2026-07-21
 
 ### Added
@@ -8696,9 +8136,6 @@ to firing DAG workflows or scripts — they directly embody agent routines
   annotation without blocking. The base inherits Debian's CVE backlog;
   failing on every bookworm CVE would prevent any release from shipping.
 
-## [0.4.0] - 2026-07-19
-## [0.4.0] - 2026-07-19
-## [0.4.0] - 2026-07-19
 ## [0.4.0] - 2026-07-19
 
 ### Added
@@ -9048,9 +8485,6 @@ All 50 gaps are resolved: 38 Fixed, 12 Accepted, 0 Open.
   (legitimate path).
 
 ## [0.3.0] - 2026-07-11
-## [0.3.0] - 2026-07-11
-## [0.3.0] - 2026-07-11
-## [0.3.0] - 2026-07-11
 
 Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
 
@@ -9156,23 +8590,11 @@ Network hardening sweep + KMS-backed master KEK foundation + Go security bump.
   not just RFC1918 + link-local.
 
 ## [0.2.2] - 2026-07-07
-## [0.2.2] - 2026-07-07
-## [0.2.2] - 2026-07-07
-## [0.2.2] - 2026-07-07
 
-## [0.2.1] - 2026-07-06
-## [0.2.1] - 2026-07-06
-## [0.2.1] - 2026-07-06
 ## [0.2.1] - 2026-07-06
 
 ## [0.2.0] - 2026-07-06
-## [0.2.0] - 2026-07-06
-## [0.2.0] - 2026-07-06
-## [0.2.0] - 2026-07-06
 
-## [0.1.0] - 2026-07-04
-## [0.1.0] - 2026-07-04
-## [0.1.0] - 2026-07-04
 ## [0.1.0] - 2026-07-04
 
 [0.39.0]: https://github.com/lenaxia/LLMSafeSpaces/compare/v0.38.1...v0.39.0
