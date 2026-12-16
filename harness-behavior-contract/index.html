@@ -1,0 +1,3625 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A Kubernetes-first platform for running AI agents in isolated, persistent workspaces. Documentation for operators, contributors, and integrators.">
+      
+      
+      
+        <link rel="canonical" href="https://lenaxia.github.io/LLMSafeSpaces/harness-behavior-contract/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>The harness-behavior contract — every expected behavior at the abstracted harness interface, enumerated and testable - LLMSafeSpaces</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../css/timeago.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#the-harness-behavior-contract-every-expected-behavior-at-the-abstracted-harness-interface-enumerated-and-testable" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="LLMSafeSpaces" class="md-header__button md-logo" aria-label="LLMSafeSpaces" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5zm0 6c1.4 0 2.8 1.1 2.8 2.5V11c.6 0 1.2.6 1.2 1.3v3.5c0 .6-.6 1.2-1.3 1.2H9.2c-.6 0-1.2-.6-1.2-1.3v-3.5c0-.6.6-1.2 1.2-1.2V9.5C9.2 8.1 10.6 7 12 7m0 1.2c-.8 0-1.5.5-1.5 1.3V11h3V9.5c0-.8-.7-1.3-1.5-1.3"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            LLMSafeSpaces
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              The harness-behavior contract — every expected behavior at the abstracted harness interface, enumerated and testable
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/lenaxia/LLMSafeSpaces" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lenaxia/LLMSafeSpaces
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href=".." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../getting-started/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../user/signing-in/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  User Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../operator/installation/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Operator Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../architecture/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../api/rest/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  API Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../contributing/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Contributing
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../reference/helm-values/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="LLMSafeSpaces" class="md-nav__button md-logo" aria-label="LLMSafeSpaces" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5zm0 6c1.4 0 2.8 1.1 2.8 2.5V11c.6 0 1.2.6 1.2 1.3v3.5c0 .6-.6 1.2-1.3 1.2H9.2c-.6 0-1.2-.6-1.2-1.3v-3.5c0-.6.6-1.2 1.2-1.2V9.5C9.2 8.1 10.6 7 12 7m0 1.2c-.8 0-1.5.5-1.5 1.3V11h3V9.5c0-.8-.7-1.3-1.5-1.3"/></svg>
+
+    </a>
+    LLMSafeSpaces
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/lenaxia/LLMSafeSpaces" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    lenaxia/LLMSafeSpaces
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../getting-started/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_2" id="__nav_2_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/concepts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Concepts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user/signing-in/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Signing In (password / passkey / SSO)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user/account-recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Account Recovery (verify email / reset password)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../user/dev-preview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dev Preview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operator Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operator Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/storage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Storage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/networking/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Networking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security Hardening
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/runtime-environments/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runtime Environments
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/multi-tenant/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Multi-tenant Isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/oidc-sso/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    OIDC SSO
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/inference-relay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Inference Relay Fleet
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/agentd-delivery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agentd Delivery (Image Volume)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/pi-overlay/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pi Overlay (Second Harness)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/image-factory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Image Factory (Base Lifecycle)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/upgrading/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/runbook/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Runbook
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operator/gvisor-benchmark/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gVisor Overhead Benchmark
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../architecture/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5" id="__nav_5_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/components/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Components
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/lifecycle/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Workspace Lifecycle
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/secrets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secret Management
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/threat-model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Threat Model
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/rest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    REST
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/authentication/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Authentication
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MCP Server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/sdks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    SDKs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../contributing/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_7" id="__nav_7_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contributing
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development Workflow
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Engineering Rules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/worklogs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Worklogs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/docs-maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docs Maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/helm-values/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Helm Values
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/crds/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CRDs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Tools
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/changelog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Changelog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#0-purpose-and-method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0. Purpose and method
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="0. Purpose and method">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#01-why-this-document-exists" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0.1 Why this document exists
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#02-the-meta-rule-behavior-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0.2 The meta-rule (behavior 0)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#03-how-to-read-a-behavior-entry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0.3 How to read a behavior entry
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#04-the-test-tiers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0.4 The test tiers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#1-the-interface-under-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. The interface under contract
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1. The interface under contract">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#11-the-two-harness-legs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.1 The two harness legs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#12-the-four-seam-levels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.2 The four seam levels
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#13-cross-cutting-contract-the-embedding-obligation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.3 Cross-cutting contract: the embedding obligation
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-the-behaviors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. The behaviors
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="2. The behaviors">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#b1-sendsettle-totality-every-send-produces-a-settle-or-a-typed-failure-never-silence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B1 — Send/settle totality: every Send produces a settle or a typed failure — never silence
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b2-typed-failure-fidelity-every-failure-is-diagnosable-verbatim-reason-zero-part-repair-partial-preservation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B2 — Typed-failure fidelity: every failure is diagnosable — verbatim reason, zero-part repair, partial preservation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b3-status-truth-busystate-transitions-propagate-to-the-platform-truth-within-a-bounded-window-across-spawn-restore-restart-reconnect" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B3 — Status truth: busy/state transitions propagate to the platform truth within a bounded window — across spawn, restore, restart, reconnect
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-n-200-reach-the-final-turn-no-halt-no-stall-no-loss-status-truth-holding-across-the-whole-chain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B4 — Long-chain endurance: N sequential agent turns with tool calls (N ≥ 200) reach the final turn — no halt, no stall, no loss, status truth holding across the whole chain
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b5-compaction-completion-when-the-context-compacts-the-compaction-completes-the-session-continues-coherently-history-reflects-it-no-silent-truncation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B5 — Compaction completion: when the context compacts, the compaction COMPLETES — the session continues coherently, history reflects it, no silent truncation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-the-current-live-state-including-busy-truth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B6 — Stream integrity: SSE/event delivery survives a forced disconnect — reconnect restores the CURRENT live state, including busy truth
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b7-lifecycle-edge-recovery-pod-restart-mid-turn-harness-upgrade-mid-session-claim-re-drive-mid-chain-each-edges-documented-recovery-holds-and-is-observed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B7 — Lifecycle-edge recovery: pod restart mid-turn, harness upgrade mid-session, claim re-drive mid-chain — each edge's documented recovery HOLDS and is observed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b8-history-completeness-no-silent-truncation-on-any-read-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B8 — History completeness: no silent truncation on any read path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#29-the-render-seam-l4-the-per-behavior-arms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.9 The render seam (L4): the per-behavior arms
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-ownership-map-the-one-glance-version" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Ownership map (the one-glance version)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-the-2026-12-14-traceability-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. The 2026-12-14 traceability table
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4. The 2026-12-14 traceability table">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#41-the-complete-2026-12-1314-inventory-all-sixteen-classes-the-owner-directives-numbering" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.1 The complete 2026-12-13/14 inventory — all SIXTEEN classes (the owner directive's numbering)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-contract-governance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Contract governance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-the-test-matrix-executable-suite-per-behavior-per-tier" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. The test matrix (executable suite per behavior, per tier)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-non-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Non-goals
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="the-harness-behavior-contract-every-expected-behavior-at-the-abstracted-harness-interface-enumerated-and-testable">The harness-behavior contract — every expected behavior at the abstracted harness interface, enumerated and testable<a class="headerlink" href="#the-harness-behavior-contract-every-expected-behavior-at-the-abstracted-harness-interface-enumerated-and-testable" title="Permanent link">&para;</a></h1>
+<p><strong>Status:</strong> Accepted (2026-12-16) — the behavior-level contract for the harness seam; the executable suites implement it (§6)
+<strong>Date:</strong> 2026-12-16
+<strong>Epic:</strong> Harness-behavior contract: real-LLM behavioral tests at the abstracted harness interface (<code>prj-ethereal-porcupine-endures</code>)
+<strong>Story:</strong> tsk-robust-kelp-endures (this document) · tsk-glassy-sitar-snorts · tsk-tidal-stallion-sings · tsk-sacred-corridor-pricks · tsk-torrid-poncho-verifies · tsk-ivory-musket-generates
+<strong>Affects:</strong> <code>pkg/agent</code> (Adapter + SeamClient seams), <code>pkg/session</code> (contract types), <code>pkg/abi</code> (the 5-op wire ABI), <code>cmd/workspace-agentd</code> (supervisor + sessionstate authority), <code>api/internal</code> (proxy/SSE/eventbroker/board), <code>pkg/board</code> (drive/outbox/claims), <code>local/test.sh</code> (credential pattern)
+<strong>Failure frame:</strong> the 2026-12-14 incident class — workers dying silently (empty turns, mid-turn stalls, envelope tears, wedged busy-state, lost compactions)</p>
+<hr />
+<h2 id="0-purpose-and-method">0. Purpose and method<a class="headerlink" href="#0-purpose-and-method" title="Permanent link">&para;</a></h2>
+<h3 id="01-why-this-document-exists">0.1 Why this document exists<a class="headerlink" href="#01-why-this-document-exists" title="Permanent link">&para;</a></h3>
+<p>The 2026-12-14 incident class was not one bug; it was a <strong>property of the seam</strong>: workers died — produced empty turns, stalled mid-turn, tore wire envelopes, latched busy-state, lost compactions — and <strong>no surface anywhere said so</strong>. Every one of those deaths crossed at least one of the four seam levels below while carrying a shape that unit pins accepted — and the 2026-12-13 render drift proved a FOURTH seam the backend never sees: the opencode 2.4.5 <code>filePath</code>→<code>path</code> rename rendered a write tool call WITHOUT its input while every backend seam stayed green (#2318). The repo already holds shape-level pins (fixture matrices, golden wires, parity gates); what it held NOTHING of was <strong>behavior over time</strong>: no test called against a real LLM through a real harness session and asserted what must be true <em>afterwards</em>.</p>
+<p>This document is the missing contract. It enumerates the abstracted harness interface's expected behaviors as numbered, testable statements — for EACH harness leg (pi, opencode) at EACH seam level (adapter in-process, agentd supervisor, cluster workspace, PLUS the render seam — the frontend's own translation layer, the fourth level, which the #2318 class proved is a seam of its own) — with, per behavior: the observable assertion, the owning seam layer, the failure class it pins (mapped to the 2026-12-14 incidents, ALL SIXTEEN classes, §4.1), and the test tier that exercises it.</p>
+<h3 id="02-the-meta-rule-behavior-0">0.2 The meta-rule (behavior 0)<a class="headerlink" href="#02-the-meta-rule-behavior-0" title="Permanent link">&para;</a></h3>
+<blockquote>
+<p><strong>B0 — Never silence.</strong> Every behavior below is a restatement of one meta-contract: a worker's death is always OBSERVABLE at some seam level, within a bounded window, as a typed fact — never as the absence of a fact. "Silence" (an empty turn, a stuck state, a swallowed frame, a vanished compaction) is itself the failure. This is the #2313 contract (the provider-error-turn-surfacing closure: every Send produces a settle or a typed failure — never silence) restated at behavior level and generalized to the whole seam.</p>
+</blockquote>
+<h3 id="03-how-to-read-a-behavior-entry">0.3 How to read a behavior entry<a class="headerlink" href="#03-how-to-read-a-behavior-entry" title="Permanent link">&para;</a></h3>
+<p>Each behavior (B1–B8) carries:</p>
+<ul>
+<li><strong>Statement</strong> — the single testable sentence.</li>
+<li><strong>Pinned failure class</strong> — the 2026-12-14 incident class (§4's IC-x ids) and the concrete precedent instance(s) in this repo's history.</li>
+<li><strong>The leg × level cell matrix</strong> — the core cells are one row per harness leg × each of the three EXECUTION seam levels (L1–L3). Each cell names: the <strong>observable assertion</strong> (what a test asserts against that level's truth surface), the <strong>owning layer</strong> (the code that must make it hold), the <strong>failure class</strong> it pins there, and the <strong>test tier(s)</strong> that exercise it. The FOURTH level — the render seam (L4) — is enumerated per behavior in §2.9 (the render arms), because its owning layer is the frontend, not the harness seam.</li>
+<li><strong>Bounds</strong> — every window a behavior promises is bounded and parameterized; a behavior without a bound is not testable and does not belong in this contract.</li>
+</ul>
+<p>Assertions are expressed against <strong>truth surfaces</strong>, never internals — the #1127 lesson stated once here: production adapters are wrapped, and seam assertions fail silently through wrappers, so the assertion lives on the interface at the level that owns it.</p>
+<h3 id="04-the-test-tiers">0.4 The test tiers<a class="headerlink" href="#04-the-test-tiers" title="Permanent link">&para;</a></h3>
+<p>Defined by tsk-ivory-musket-generates (the tier lanes); restated here because every behavior cites them:</p>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Name</th>
+<th>Where it runs</th>
+<th>Credentials</th>
+<th>What it is for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Tier 1</strong></td>
+<td>mocked, per-PR</td>
+<td>CI on every PR; <code>make harness-behavior-tier1</code></td>
+<td>none (deterministic mocks/fakes)</td>
+<td>Shape + logic + state-machine behavior, reproducible and cheap; the regression wall</td>
+</tr>
+<tr>
+<td><strong>Tier 2</strong></td>
+<td>real-LLM nightly</td>
+<td><code>.github/workflows/harness-behavior-nightly.yml</code>; <code>make harness-behavior-tier2</code></td>
+<td><code>LLM_BASE_URL</code>/<code>LLM_API_KEY</code>/<code>LLM_MODEL</code> (the <code>local/test.sh</code> credential pattern)</td>
+<td>The behaviors that only a REAL LLM + REAL harness session can exercise: long chains, compaction, reconnect under live streams — budget-capped (turns/tokens/wall-time) with loud exceed-failure and diagnostic-dump artifacts</td>
+</tr>
+<tr>
+<td><strong>Tier 3</strong></td>
+<td>real-LLM pre-release gate</td>
+<td>the release workflow, BEFORE any tag-consuming step; <code>make harness-behavior-tier3</code></td>
+<td>same pattern</td>
+<td>The full battery gates every release train; the 2026-12-14 class must fail the train pre-publish, not surface post-release</td>
+</tr>
+<tr>
+<td>local</td>
+<td>any tier, ad hoc</td>
+<td>any credentialed pod (this workspace)</td>
+<td>same pattern</td>
+<td>The pod runs all tiers via the same make targets; cred-less lanes SKIP loudly — a SKIP is never a pass</td>
+</tr>
+</tbody>
+</table>
+<p>Every tier-2/tier-3 suite carries the SKIP flag for cred-less lanes (<code>test.sh</code> pattern): absent credentials produce a <strong>loud, typed skip</strong> — never a silent green.</p>
+<hr />
+<h2 id="1-the-interface-under-contract">1. The interface under contract<a class="headerlink" href="#1-the-interface-under-contract" title="Permanent link">&para;</a></h2>
+<h3 id="11-the-two-harness-legs">1.1 The two harness legs<a class="headerlink" href="#11-the-two-harness-legs" title="Permanent link">&para;</a></h3>
+<p>The harness vocabulary is the ONE registry (<code>pkg/agent/harness_registry.go</code> — the single declarative source every consumer derives from; a third harness adds one entry and its package, nothing else). This contract pins the two in-tree legs:</p>
+<table>
+<thead>
+<tr>
+<th>Leg</th>
+<th>Runtime shape</th>
+<th>Delivery shape</th>
+<th>Settle witness</th>
+<th>Compaction verb</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>pi</strong> (<code>pkg/agent/pi</code>)</td>
+<td>one child process per live session (<code>pi --mode rpc</code>), supervised; transcript is the durable <code>.jsonl</code> witness</td>
+<td>prompt write → subscribe → <strong>settle</strong>: <code>agent_settled</code> is the ONLY idle transition (<code>agent_end</code> is not completion — retries resume); queued input persists at the NEXT turn boundary</td>
+<td><code>agent_settled</code> / the transcript tail</td>
+<td>synchronous summarization RPC (the response arrives only after the summarization LLM turn); busy sessions answer <code>scheduled</code> (the boundary watcher fires at the turn's end)</td>
+</tr>
+<tr>
+<td><strong>opencode</strong> (<code>pkg/agent/opencode</code>)</td>
+<td>ONE multi-session server process; sessions are records (they survive the process)</td>
+<td>V1 synchronous POST (<code>/session/:id/message</code> returns the finished message); the V2 queue route is DEAD on the 1.18.x floor (#1959)</td>
+<td>the synchronous response / <code>session.updated</code> SSE stream</td>
+<td>the summarize route queues server-side and completes at the turn boundary (the promise keeps itself)</td>
+</tr>
+</tbody>
+</table>
+<p>The legs differ deliberately in the cells below; the contract holds the SAME behaviors against both, with per-leg witnesses.</p>
+<h3 id="12-the-four-seam-levels">1.2 The four seam levels<a class="headerlink" href="#12-the-four-seam-levels" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Name</th>
+<th>What runs there</th>
+<th>The truth surfaces a test asserts against</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>L1</strong></td>
+<td>adapter in-process</td>
+<td><code>pkg/agent.Adapter</code> (design 0049 §4.6) driven in-process against the leg's adapter (<code>pkg/agent/pi</code>, <code>pkg/agent/opencode</code>); <code>pkg/agent.SeamClient</code> (the pod-side MCP tools' harness-keyed seam); <code>pkg/session</code> contract types (Message/Event/SendOpts/TurnFailure); <code>pkg/agent/provider429.go</code> (the ONE classifier + policy + retry loop)</td>
+<td>adapter return values and typed errors (<code>session.Message</code> with its Error/<code>ErrCode*</code> markers, <code>ErrSeamUnsupported</code>, <code>UnresolvedModelError</code>); <code>CountMessages</code>; the transcript-hygiene repair output</td>
+</tr>
+<tr>
+<td><strong>L2</strong></td>
+<td>agentd supervisor</td>
+<td><code>cmd/workspace-agentd</code>: child-process supervision (spawn/restore/release fleet), the pod-local session-state authority (<code>cmd/workspace-agentd/sessionstate</code> — seq assignment, reseeded projection, stamped snapshot + ordered fanout, durable seq cursor, the authenticated ABI surface), the statusz tracker + the ONE busy vocabulary (<code>session_status_vocab.go</code>), the delivery ladder/outbox + keyed admission, boot/restart machinery, the control socket (+ the parity gate)</td>
+<td>the ABI surface (<code>Events(StreamFrame)</code>, <code>GetSnapshot(SessionSnapshot)</code> incl. <code>BusyComponents</code>, <code>Deliver(DeliveryAck)</code>, <code>GetDeliveryStatus(DeliveryStatus)</code>, <code>Act(ActionResult)</code>); statusz + <code>statuses</code> busy truth; <code>ReseedNotice</code> (boot / generation-change / stall-wake); the control socket's method ledger</td>
+</tr>
+<tr>
+<td><strong>L3</strong></td>
+<td>cluster workspace</td>
+<td>the API server (proxy handlers, the SSE fold + eventbroker replay ring — design 0069/0072, the busy snapshot, the session_index + phantom-busy heal), the controller (pod lifecycle, PVC persistence, the Workspace CRD conditions), the board (drive, outbox/wake ladder, claim leases, slot gate)</td>
+<td>REST reads (<code>GET session</code>, history, statuses); the SSE stream (frames + <code>whileAway</code> folds + <code>resync</code>); the busy snapshot; session_index reconciliation output; board claim/lease rows + <code>board_health</code> conditions</td>
+</tr>
+<tr>
+<td><strong>L4</strong></td>
+<td>render seam</td>
+<td>the FRONTEND's translation of the API surfaces into UI: <code>frontend/src/components/chat/MessagePart.tsx</code> + <code>MessageBubble.tsx</code> (the transcript part renderer — a tool part's input keys are read HERE, not where the wire put them), the session-view busy/streaming truth (<code>frontend/src/providers/SessionActivityProvider.tsx</code> — the two-legged busy badge: provider lease + the pod's live fold, PR #2247 lane 4b), the history/compaction/turn render</td>
+<td>rendered component output (vitest pins: <code>MessagePart.toolInputMatrix.test.tsx</code>, <code>MessagePart.test.tsx</code>, <code>SessionActivityProvider.*.test.tsx</code>) + the session-view e2e matrices (#2326/#2334). The level's REASON TO EXIST: a wire-shape rename the backend never notices — opencode 2.4.5 renamed the write tool's input key <code>filePath</code>→<code>path</code> and every L1–L3 seam stayed green while the UI rendered the tool call without its input (#2318, the 2026-12-13 incident). A render-seam failure is INVISIBLE to all three execution levels</td>
+</tr>
+</tbody>
+</table>
+<p>A behavior holds when it holds at EVERY level its cells cover — including L4 where the behavior renders (§2.9 enumerates the per-behavior render arms). A level may not observe everything (opencode has no per-session child to witness; pi has no server-side queue to witness) — the cell states the leg's honest witness, never a fiction; an unreadable witness degrades conservatively before any busy classification is consulted (the ONE-vocabulary rule, §B3).</p>
+<h3 id="13-cross-cutting-contract-the-embedding-obligation">1.3 Cross-cutting contract: the embedding obligation<a class="headerlink" href="#13-cross-cutting-contract-the-embedding-obligation" title="Permanent link">&para;</a></h3>
+<p>A third harness complies with this contract by implementing the SAME behaviors over its own translation — the turn-failure rule is ONE classifier applied where each adapter translates its wire into <code>pkg/session</code>'s contract, the delivery core is EMBEDDED not re-implemented (<code>pkg/agentd/delivery</code>, design 0075 §6 story 5 — the third-harness proof drives the embedding contract end-to-end), and the control socket's method set is gated across harnesses by the parity gate (a method added tomorrow is gated tomorrow; a deliberate absence must be LEDGERED with a reason — today exactly two: <code>vitals</code> on pi, <code>harness_status</code> on opencode). This document's behaviors are the property-level twin of those structural gates.</p>
+<hr />
+<h2 id="2-the-behaviors">2. The behaviors<a class="headerlink" href="#2-the-behaviors" title="Permanent link">&para;</a></h2>
+<p>Incident-class ids (§4 has the full traceability): <strong>IC-1</strong> empty turns · <strong>IC-2</strong> mid-turn stalls · <strong>IC-3</strong> envelope tears · <strong>IC-4</strong> wedged busy-state · <strong>IC-5</strong> lost compactions · <strong>IC-0</strong> the meta-class (silence).</p>
+<hr />
+<h3 id="b1-sendsettle-totality-every-send-produces-a-settle-or-a-typed-failure-never-silence">B1 — Send/settle totality: every Send produces a settle or a typed failure — never silence<a class="headerlink" href="#b1-sendsettle-totality-every-send-produces-a-settle-or-a-typed-failure-never-silence" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> For every harness leg, every <code>Send</code> (synchronous or async-enqueued) either <strong>settles</strong> — the assistant's completed response exists and is projectable — or <strong>fails TYPED</strong>, with the failure class enumerated below. There is no third outcome: no send returns-and-is-never-heard-from-again, no turn ends without a settle witness or a typed failure marker, and no in-flight send outlives its caller's budget in silence.</p>
+<p><strong>Pinned failure class.</strong> IC-0 (silence) + IC-1. Precedent instances: the 2026-12-13 pi redelivery storm (one send, SIX transcript user entries — the settle-wait outlived the admission budget, the ack was lost while the bytes were already in the child's stdin, and the blind oracle re-drove past it); the 2026-12-13 zero-part turns (four completed-empty assistant turns recorded with clean stop reasons while the sidecar carried the verbatim 429 — lease-quiet, burned attempts, empty failure overlays, none diagnosable from the session surface).</p>
+<p><strong>Bounds.</strong> The settle window is the leg's delivery budget (pi: the admission + settle budget the bridge already enforces; opencode: the V1 synchronous response window). Failure classes are CLOSED-ENUM per leg at L1: <code>provider_error</code> (verbatim reason), <code>aborted</code> (user-abort — never overwritten by the zero-part repair), partial-stream (<code>PartialTurnReason</code> with content preserved), response-lost (pi's written-but-unacknowledged class — the dedupe key is KEPT for exactly this class so at-least-once delivery survives), <code>seam_unsupported</code> (a verb the leg never had — typed, loud, worded with the harness name), provider-429-exhausted (bounded: 5 attempts by default, env <code>LLMSAFESPACES_PROVIDER429MAXATTEMPTS</code>; the failed turn carries the LAST verbatim provider error first + attempts-made). A retry re-issues the IDENTICAL request (same text, same model, same dedupe key, same in-flight turn context — no charter re-entry, no new platform-level delivery).</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td><code>Adapter.Send</code> against the real pi child returns either a non-empty projectable <code>session.Message</code> or a typed error from the closed set above; a sent prompt that is acknowledged-then-lost (<code>piResponseLostError</code>) resolves ADMITTED with the dedupe key retained (a re-drive no-ops at the bridge); zero attempts end in an unmarked turn</td>
+<td><code>pkg/agent/pi</code> adapter (deliver→settle gate over <code>agent_settled</code>), <code>pkg/session</code> contract</td>
+<td>IC-0, IC-1</td>
+<td>Tier 1 (real child, mocked provider) + Tier &#8532; (live provider in the chain suites)</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td><code>Adapter.Send</code> (V1) returns the finished message verbatim or a typed error; the DEAD V2 queue route is never silently used (SendAsync's remaining-caller ledger holds); a provider rejection surfaces as a failed-with-reason turn, never a completed-empty one</td>
+<td><code>pkg/agent/opencode</code> adapter + <code>pkg/agent/provider429.go</code></td>
+<td>IC-0, IC-1</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>A delivery through the supervisor's admission path produces EXACTLY ONE transcript entry under redelivery (the keyed admission: <code>harnessMessageID</code> stable across ladder attempts and terminus re-arms, generation-scoped so a crashed queue cannot silently swallow a re-drive); every admission attempt is ledgered (admitted / retried / failed-typed) — the ledger has no unknown-forever rows</td>
+<td><code>cmd/workspace-agentd</code> admission watch + the ladder/outbox terminus</td>
+<td>IC-0 (the redelivery storm)</td>
+<td>Tier 1 (the 2257-class repro suite) + Tier &#8532; (ladder under live turns)</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same totality through the loopback: every admitted delivery ends admitted / retried / failed-typed; a child-server restart mid-delivery re-drives ONCE under the generation-scoped key, never duplicates (opencode dedupes server-side; the platform key makes the re-drive idempotent)</td>
+<td><code>cmd/workspace-agentd</code> + <code>pkg/agent/opencode</code> loopback</td>
+<td>IC-0</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The API/board view of a sent message shows the send as in-flight → delivered-or-failed within the bounded window; a board wake's POST is attempted exactly-once-per-lease (the cross-replica attempt lease; a crashed holder's lease lapses with TTL and the retry re-drives), and a failed forward is NEVER acked terminal</td>
+<td><code>pkg/board</code> wake worker + API proxy</td>
+<td>IC-0 (the silently-lost wake class)</td>
+<td>Tier 1 (store-level lease pins) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same: the platform's transcript/session_index reflects every sent message exactly once; the busy-gated usagestream consumer's fold lands the turn-end even when no user SSE consumer is attached (the claim-scoped ungated lane) — a board-only workspace loses no turn-end</td>
+<td>API proxy + usagestream lane + session_index</td>
+<td>IC-0</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Existing pins that carry parts of this today:</strong> <code>cmd/workspace-agentd/admission_redelivery_2257_test.go</code> (the keyed-admission matrix), <code>pkg/agent/provider429_test.go</code> + <code>provider429_golden_test.go</code> (the classifier + the never-empty-turn rule across failure kinds), the wake attempt-lease pin (<code>api/internal/app/board_subscription_matcher_test.go</code> <code>TestBoardWakeWorker_AttemptLeaseSerializesReplicas</code>), the usagestream claim-scoped lane pins (<code>api/internal/app/board_2118_pins_test.go</code>). <strong>The suites that complete it:</strong> the long-chain suite (B4) asserts totality ACROSS a whole chain; the compaction and reconnect suites re-assert it under their edges.</p>
+<hr />
+<h3 id="b2-typed-failure-fidelity-every-failure-is-diagnosable-verbatim-reason-zero-part-repair-partial-preservation">B2 — Typed-failure fidelity: every failure is diagnosable — verbatim reason, zero-part repair, partial preservation<a class="headerlink" href="#b2-typed-failure-fidelity-every-failure-is-diagnosable-verbatim-reason-zero-part-repair-partial-preservation" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> When a turn fails, the transcript surface carries a FAILED-WITH-REASON turn: an assistant message with no parts is a failed turn (<code>ErrCodeProviderError</code>), the reason is the observed provider error VERBATIM when one exists (the gateway's own words are the diagnosis) and the canonical zero-part/partial reason when not, a mid-stream break preserves the partial content PLUS the structured marker, and a user abort (<code>ErrCodeAborted</code>) is never overwritten by any repair. No failure kind renders as a silent empty turn.</p>
+<p><strong>Pinned failure class.</strong> IC-1 (empty turns), IC-3 (envelope tears — the torn stream's partial preservation arm). Precedent instance: the 2026-12-13 incident (four zero-part turns, clean stop reasons, verbatim <code>429 "No deployments available"</code> visible only in sidecar logs).</p>
+<p><strong>Bounds.</strong> The repair is applied at transcript-translation time (where the leg's wire becomes <code>pkg/session.Message</code>), so the bound is immediate — no window; the assertion is that the COMPLETED turn state can never be the unmarked-empty shape.</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td>A provider failure inside a pi turn yields <code>Message.Error{ErrCodeProviderError, verbatim-or-canonical}</code>; a stream broken mid-turn yields partial content + <code>PartialTurnReason</code>; <code>ErrCodeAborted</code> survives every repair; a whitespace-only verbatim degrades to the canonical reason (never an empty reason string)</td>
+<td><code>pkg/agent/pi</code> translation + <code>pkg/session/turnfailure.go</code></td>
+<td>IC-1, IC-3</td>
+<td>Tier 1 (golden failure-kind matrix — all kinds: 429 capacity, 429 free-limit, 5xx, mid-stream break) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td>Same matrix against opencode's wire (<code>session.error</code> markers, the finish-<code>unknown</code> stream-death shape); zero arms in the matrix render a completed-empty turn</td>
+<td><code>pkg/agent/opencode</code> translation + <code>pkg/session/turnfailure.go</code></td>
+<td>IC-1, IC-3</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>The sessionstate projection of a failed turn carries the typed failure (the event stream + snapshot show failed-with-reason, not busy-then-nothing); the stall watchdog's wake (<code>ReseedReasonStallWake</code>) on a turn whose promotion never landed produces a LOUD escalation (stalled-entries/wake-failure alerts), never a quiet reseed-into-silence</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> + the stall watchdog</td>
+<td>IC-1, IC-2</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same: the authority's projection + the ONE busy vocabulary classify <code>error</code> as PRE-idle (the mark survives until idle evidence lands — the conservative posture), and the settle gate clears ONLY against authority idle proof</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> + <code>session_status_vocab.go</code></td>
+<td>IC-1, IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The API transcript render of a failed turn shows the failure (the frontend's zero-part translation pins: input rides, failure marker renders); the board failure overlay is never EMPTY (the 2026-12-13 shape — a story failed with an empty overlay is a contract violation)</td>
+<td>API transcript handlers + frontend translation pins + board failure evidence</td>
+<td>IC-1</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same observable at the API surface</td>
+<td>same</td>
+<td>IC-1</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Existing pins:</strong> <code>pkg/agent/pi/turnfailure_pins_test.go</code> + <code>pkg/agent/opencode/turnfailure_pins_test.go</code> (the zero-part/partial matrix over all failure kinds — born-red), <code>pkg/session/turnfailure_test.go</code> (the canonical-reason + abort-preservation contract), the breaker decision pins, the <code>TestGoldenFixtureMatrix_ToolInputAlwaysRides</code> input-integrity family. <strong>Completing suite:</strong> B4's chain (failures inside a long chain are individually typed AND the chain continues or ends typed).</p>
+<hr />
+<h3 id="b3-status-truth-busystate-transitions-propagate-to-the-platform-truth-within-a-bounded-window-across-spawn-restore-restart-reconnect">B3 — Status truth: busy/state transitions propagate to the platform truth within a bounded window — across spawn, restore, restart, reconnect<a class="headerlink" href="#b3-status-truth-busystate-transitions-propagate-to-the-platform-truth-within-a-bounded-window-across-spawn-restore-restart-reconnect" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> The platform's session-status view matches the harness's ACTUAL state at every sampled point of a session's life, within a bounded propagation window per transition, across every lifecycle edge (spawn, restore, restart, reconnect). One busy definition per input plane: a raw status value means live turn activity iff the harness has NOT declared the turn ended — only <code>idle</code> declares a turn ended (<code>busy</code>/<code>retry</code>/<code>error</code>/<code>compacting</code> are all in-flight); every surface that classifies a raw value reads the ONE table; a value the table does not know is never busy evidence; an UNREADABLE witness degrades conservatively (never idle-by-default) before the table is consulted.</p>
+<p><strong>Pinned failure class.</strong> IC-4 (wedged busy-state). Precedent instances: the #1573 tracker/projection divergence; D9 (three vocabularies, opposite answers for one session); the 2026-08-15 phantom-busy class (design 0050 — orphaned busy flags surviving process death forever, the perpetually-busy workaround era); the #2363 deferred-restart gauge TOCTOU (busy→idle between observation and partition parked the gauge past every budget); the 2026-12-14 pod-restart claim resurrection (a lapsed lease extended by a blind heartbeat).</p>
+<p><strong>Bounds.</strong> Propagation window: parameterized per edge, default ≤ one authority/statusz interval + the settle gate's bound; the harness-upgrade edge uses the generation boundary as its window edge; the boot window is the boot-epoch grace (a pre-boot-anchored busy inside the grace is KEPT — an OOM restart must not read as idle).</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td>The adapter's status readback reflects the child's actual phase (busy during a turn incl. compaction-turns; idle only after <code>agent_settled</code>-equivalent evidence); no phase renders as not-busy while a turn is in flight</td>
+<td><code>pkg/agent/pi</code> (statuses busy truth)</td>
+<td>IC-4</td>
+<td>Tier 1 (real child, scripted turns) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td>Same against the server's session registry — including the record-vs-alive distinction (<code>/session</code> returns DB records that survive death; the adapter's status NEVER conflates them)</td>
+<td><code>pkg/agent/opencode</code></td>
+<td>IC-4 (the design-0050 circular-truth class)</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>The statusz floor + the authority projection + <code>session_metadata</code> + the presence row give the SAME answer for the same session at the same instant (the ONE-vocabulary rule); the floor respects the pending-ask carve-out; the settle gate clears only against authority idle proof; a child death mid-turn produces idle-or-error truth within the boot-epoch convergence bound, never latched busy</td>
+<td><code>cmd/workspace-agentd/session_tracker.go</code> + <code>session_status_vocab.go</code> + <code>sessionstate</code> authority</td>
+<td>IC-4</td>
+<td>Tier 1 (the D9-matrix pins, the boot-epoch convergence family) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same: the SSE tracker's marks compose with the registry floor under one definition; a server restart's stale marks are reset at the generation boundary (the generation-change busy reset — the old registry's marks are exactly as fictional as the dead process)</td>
+<td>same + the generation reset</td>
+<td>IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The API busy snapshot + session_index match the pod's truth within the window at every sampled point across spawn → busy → settled → restart → restore; the phantom-busy heal clears an absent-session phantom (pre-boot anchor + healthy + authoritative → cleared + idle event) and KEEPS a live resumed turn (the live-turn never-idle guard); a lapsed lease never resurrects through a heartbeat/advisory (the claim-token guard: "the claim lapsed — re-read")</td>
+<td>API proxy handlers (busy snapshot, phantom heal) + pkg/board heartbeat/lease rules</td>
+<td>IC-4, IC-2 (the gauge class)</td>
+<td>Tier 1 (store/handler pins) + Tier 2 (the status-propagation edge matrix, real restarts) + Tier 3</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same matrix; the reconnect edge additionally asserts busy truth restored from CURRENT state (→ B6)</td>
+<td>same</td>
+<td>IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Existing pins:</strong> <code>cmd/workspace-agentd/session_status_vocab_test.go</code> (<code>TestPin_D9_OneBusyAnswerPerStatusValue</code>, the P-D9 matrix), the reconcile-heal family (<code>api/internal/handlers/proxy_reconcile_state_test.go</code>: <code>TestReconcileSessionState_HealsAbsentPhantomBusy</code> / <code>_BootWindowFreshKept</code> / <code>_UnknownAnchorKept</code> / the no-op arms), <code>cmd/workspace-agentd/busy_settle_1722_test.go</code>, the slot-gate lapsed-lease pins (<code>pkg/board/slot_gate_live_pins_test.go</code>). <strong>Completing suite:</strong> the status-propagation edge matrix (tsk-torrid-poncho-verifies) — <code>HarnessStatusPropagationEdges</code>.</p>
+<hr />
+<h3 id="b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-n-200-reach-the-final-turn-no-halt-no-stall-no-loss-status-truth-holding-across-the-whole-chain">B4 — Long-chain endurance: N sequential agent turns with tool calls (N ≥ 200) reach the final turn — no halt, no stall, no loss, status truth holding across the whole chain<a class="headerlink" href="#b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-n-200-reach-the-final-turn-no-halt-no-stall-no-loss-status-truth-holding-across-the-whole-chain" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Driving a real session through a scripted task requiring ≥200 agent turns and ≥100 tool calls (file edits, greps, computations — a synthetic codebase task sized to force the depth) reaches the final turn with the task's end-condition met: every turn settles or fails typed (B1/B2 hold at every turn), the turn ledger is COMPLETE (no lost/unaccounted turns), status truth holds at every sampled point (B3 across the whole chain), and a mid-chain no-progress window FAILS the run loudly with a diagnostic dump (state, ledger, last events) — a halt can never pass silently.</p>
+<p><strong>Pinned failure class.</strong> IC-2 (mid-turn stalls), IC-0. Precedent instances: the 2026-12-14 mid-chain halts invisible to every test; the design-0050 starvation chain (progressing turns killed by ambiguous evidence); the #2363 gauge limbo (a wedge invisible to the force path's own evidence).</p>
+<p><strong>Bounds.</strong> N (default 200), tool-call density (default ≥100), per-turn budget, TOTAL wall-time budget, and the no-progress timeout (parameterized; a configurable wall of no ledger-progress mid-chain = FAIL + dump). All budgets are loud-exceed (the run fails on exceed, never truncates quietly).</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td>A ≥200-turn driven conversation against the real pi child + real LLM completes the end-condition; every turn's settle/failure is typed; the transcript's turn count equals the drive's ledger count</td>
+<td><code>pkg/agent/pi</code> adapter endurance (the deliver→settle loop at depth)</td>
+<td>IC-2</td>
+<td>Tier 2 (nightly) + Tier 3 (gate); 20-turn mocked smoke variant Tier 1</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td>Same against the real opencode server</td>
+<td><code>pkg/agent/opencode</code> adapter</td>
+<td>IC-2</td>
+<td>Tier 2 + Tier 3; smoke Tier 1</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>Across the chain: the authority's seq/event stream is gapless per session (the seq assignment contract), every turn's busy→idle transition lands within the window, the fleet never wedges (the deferred-restart gauge clears within its budget under a genuinely progressing chain), and child recycle/release mid-chain re-attaches without losing the ledger</td>
+<td><code>cmd/workspace-agentd</code> supervision + authority + gauge</td>
+<td>IC-2, IC-4</td>
+<td>Tier 2 + Tier 3</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same; the single-server process survives the whole chain (memory bounded, no event-loop starvation false-fires — the corroborated-watchdog rule)</td>
+<td>same</td>
+<td>IC-2</td>
+<td>Tier 2 + Tier 3</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The board view across the chain: claim lease renewals ride live progress (observed-active deferrals), every turn-end lands the board fold (the ungated claim-scoped lane) even with no user stream attached, and the session_index's final count converges to <code>CountMessages</code> ground truth</td>
+<td>pkg/board + API + session_index</td>
+<td>IC-2, IC-0</td>
+<td>Tier 2 + Tier 3</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same</td>
+<td>same</td>
+<td>IC-2, IC-0</td>
+<td>Tier 2 + Tier 3</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Completing suite:</strong> <code>HarnessLongchainEndurance</code> (tsk-glassy-sitar-snorts) — the ≥200-turn suites + the 20-turn mocked smoke; born-red on the injected mid-chain halt.</p>
+<hr />
+<h3 id="b5-compaction-completion-when-the-context-compacts-the-compaction-completes-the-session-continues-coherently-history-reflects-it-no-silent-truncation">B5 — Compaction completion: when the context compacts, the compaction COMPLETES — the session continues coherently, history reflects it, no silent truncation<a class="headerlink" href="#b5-compaction-completion-when-the-context-compacts-the-compaction-completes-the-session-continues-coherently-history-reflects-it-no-silent-truncation" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> A compaction — requested mid-turn (the worker compacting itself), at the turn boundary (scheduled), or triggered by context pressure — COMPLETES: the session continues (the next turn runs), the post-compaction session references pre-compaction context coherently (a probe turn asserts the task-relevant pre-compaction facts remain retrievable), the compaction is observable as a typed event/history record (<code>MessageCompaction</code> / <code>MESSAGE_TYPE_COMPACTION</code> with started/completed), and the compaction's call NEVER reports failure for a compaction that actually completed (the platform's budget must be sized to the summarization turn, not to a probe).</p>
+<p><strong>Pinned failure class.</strong> IC-5 (lost compactions). Precedent instances: the 2026-12-11 pi compact call-budget incident (pi's compact COMPLETED 3 seconds after the platform declared it failed at 502 — three call-path budgets sized for probes on a 57s summarization turn); the pre-1346 busy refusal (a worker compacting ITSELF always failed — "retry when the current turn ends" is advice a worker inside the turn cannot act on); the OOM-restart context-fill cycle (the compaction request was the user trying to clear a full context).</p>
+<p><strong>Bounds.</strong> The compaction completion window is sized to the summarization turn (parameterized; the 1373 budgets are the floor), the scheduled disposition fires within one turn boundary, and the completion event lands within the same bound. A compaction that does NOT complete is a typed failure at B1/B2 — never silence.</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td>The compact verb on a busy session answers <code>scheduled</code> (the promise is real — the boundary watcher fires at turn end) and the compaction COMPLETES with the typed <code>compaction</code> transcript record; the call budget exceeds the live summarization turn (a completed-but-declared-failed compact is a red assertion); post-compaction probe turn retrieves pre-compaction facts</td>
+<td><code>pkg/agent/pi</code> compact arm + budget sizing</td>
+<td>IC-5</td>
+<td>Tier 1 (fake child, scripted timing) + Tier &#8532; (real context-fill task past the threshold)</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td>The summarize route queues server-side and completes at the boundary; the session continues coherently; the compaction event is observable; no silent history truncation (the pre-compaction facts probe)</td>
+<td><code>pkg/agent/opencode</code> summarize arm</td>
+<td>IC-5</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>The authority projects the compaction as a typed turn (compacting is BUSY under the ONE vocabulary for its whole duration); the compact loop's orchestration (busy → scheduled → boundary fire → completion event) is observed end-to-end; a restart mid-compaction resumes-or-fails TYPED (never a half-compaction silently presented as history)</td>
+<td><code>cmd/workspace-agentd/sessionstate/compact_loop.go</code> + the wiring</td>
+<td>IC-5, IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same projection contract</td>
+<td>same</td>
+<td>IC-5</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The API history after compaction contains the compaction record AND the task-relevant pre-compaction facts remain retrievable (the cursor-walk read never serves a silently truncated transcript — B8's rule at the compaction edge); the session_index count reflects the compaction's history rewrite</td>
+<td>API history + session_index</td>
+<td>IC-5</td>
+<td>Tier &#8532; (the real threshold crossing)</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same</td>
+<td>same</td>
+<td>IC-5</td>
+<td>Tier &#8532;</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Completing suite:</strong> <code>HarnessCompactionCompletion</code> (tsk-tidal-stallion-sings) — completion + coherent continuation + the probe turn; born-red on an injected compaction-abort.</p>
+<hr />
+<h3 id="b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-the-current-live-state-including-busy-truth">B6 — Stream integrity: SSE/event delivery survives a forced disconnect — reconnect restores the CURRENT live state, including busy truth<a class="headerlink" href="#b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-the-current-live-state-including-busy-truth" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Forcing the stream down mid-turn and reconnecting restores the CURRENT state — busy/settled truth matching the harness's actual state, not a replay of stale events; events missed during the gap are accounted (the fold/replay contract); torn or malformed frames are counted and typed, never silently swallowed; and repeated disconnect/reconnect cycles (5×) hold the contract. A presented cursor the replica cannot honor emits <code>resync</code> — the silent empty replay is impossible by construction.</p>
+<p><strong>Pinned failure class.</strong> IC-3 (envelope tears), IC-4 (stale busy after reconnect). Precedent instances: the owner-observed opencode reconnect staleness ("not properly reconnect its sse stream to show busy status" — the session-view resume class); the P0 client-ahead silent-empty replay (a cursor from an id space the replica never wrote served an empty replay); the mid-turn kill surfacing partial results / orphaned tool calls; the eventbus message-integrity class (reconnect replays serving messages out of order).</p>
+<p><strong>Bounds.</strong> Reconnect convergence within one reconnect budget (parameterized); the replay ring's bounds are the design-0069 cap (1024 frames / 16 MiB byte budget, newest always retained); 5× cycles bounded total.</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td>A torn/undecodable bridge payload is classified: nothing-projectable = dropped + counted; a decode failure of a payload that CLAIMED to be projectable = wire drift, logged + counted, never fatal, never silently swallowed; the adapter's own stream (deliver→settle) resumes after a transport break without duplicating the prompt (the generation-scoped key)</td>
+<td><code>pkg/agent/pi</code> bridge + the sessionstate EventParser contract</td>
+<td>IC-3</td>
+<td>Tier 1 (corrupt-frame fixtures) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td>Same over opencode's SSE vocabulary (<code>session.updated</code> envelopes, suffix-tolerant parse, malformed events bucketed + counted — the envelope-shape drift never vanishes from the counters)</td>
+<td><code>pkg/agent/opencode</code> parse layer</td>
+<td>IC-3</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>The authority's ordered fanout survives a forced subscriber disconnect: re-attach replays in order from the durable seq cursor (no gaps, no re-ordering); the snapshot presented at re-attach is the CURRENT projection (busy truth included); a mid-turn disconnect+re-attach shows busy (the live-turn never-idle guard)</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> (fanout + cursor)</td>
+<td>IC-3, IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same</td>
+<td>same</td>
+<td>IC-3, IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The API SSE stream: force-disconnect mid-turn → reconnect delivers CURRENT busy truth (snapshot-first), missed events are folded/<code>whileAway</code>-accounted, an unhonored cursor emits <code>resync</code> (never a silent empty replay), 5× cycles hold, and the stream's death does not latch busy (the phantom heal + epoch convergence close the loop)</td>
+<td>API eventbroker (replay ring, <code>Events.since</code>) + proxy handlers</td>
+<td>IC-3, IC-4</td>
+<td>Tier 1 (mocked live-stream server) + Tier &#8532; (real turns across real disconnects)</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same — including the matrix over return shapes (session switch / route change / full reconnect) asserting busy + live streaming after the return</td>
+<td>same</td>
+<td>IC-3, IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Existing pins:</strong> the ring/<code>since</code>/resync family (<code>api/internal/services/eventbroker/user_broker_test.go</code>, <code>api/internal/services/eventbroker/message_integrity_test.go</code>, <code>cmd/workspace-agentd/sessionstate/replay_test.go</code>, <code>pkg/abi/abiclient/client_resume_test.go</code>), the corrupt-frame counting pins, the session-view-resume e2e matrix (stale-authority kill mid-turn → busy + streaming after return, with the false-green guard). <strong>Completing suite:</strong> <code>HarnessSSEReconnectBusyTruth</code> (tsk-sacred-corridor-pricks) — forced mid-turn/mid-tool-call/idle disconnect timings × both legs × 5 cycles; born-red on the stale-busy-after-reconnect shape.</p>
+<hr />
+<h3 id="b7-lifecycle-edge-recovery-pod-restart-mid-turn-harness-upgrade-mid-session-claim-re-drive-mid-chain-each-edges-documented-recovery-holds-and-is-observed">B7 — Lifecycle-edge recovery: pod restart mid-turn, harness upgrade mid-session, claim re-drive mid-chain — each edge's documented recovery HOLDS and is observed<a class="headerlink" href="#b7-lifecycle-edge-recovery-pod-restart-mid-turn-harness-upgrade-mid-session-claim-re-drive-mid-chain-each-edges-documented-recovery-holds-and-is-observed" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Each lifecycle edge has a DOCUMENTED recovery, and the recovery is what happens:</p>
+<ul>
+<li><strong>Pod restart mid-turn.</strong> pi: the durable <code>.jsonl</code> tail is the witness (the interruption produces NO events — the stream's death IS the interruption); the durable-tail classifier detects the interrupted turn and re-drives from the last persisted point (turn auto-resume). opencode: the wire event (finish <code>unknown</code>, no <code>session.error</code>) triggers the turn-resume supervisor's single re-prompt. BOTH legs: the orphan sweep folds in-flight tool parts as honestly aborted (<code>harness restart</code> — the UI renders honestly, the agent's next turn knows the tool died); the authority reseeds at boot (<code>ReseedReasonBoot</code>) from the store reader (no store → fail LOUD, never trust stale memory); the boot-epoch grace keeps a genuinely-live resumed turn busy; board-side, a restored session's heartbeat NEVER resurrects a lapsed claim (the claim-token guard answers "the claim lapsed — re-read").</li>
+<li><strong>Harness upgrade mid-session.</strong> The generation boundary is the edge: the generation change reseeds the authority (<code>ReseedReasonGenerationChange</code>), resets the busy registry (the old marks are exactly as fictional as the dead process), folds pre-generation turns as honestly dead, and orders new-generation events AFTER the buffered flush; the reload seam is harness-keyed (opencode: dispose aborts in-flight streams, sessions persist in SQLite; pi: honest no-op <code>{harness:"pi", disposed:false}</code> — config re-resolves at need, no blanket child restart cuts in-flight turns for nothing); the delivery core's derived rev is recomputed over the delta that actually lands.</li>
+<li><strong>Claim re-drive mid-chain.</strong> A re-driven claim re-enters under a FRESH claim token (the claim-token guard); the delivery ladder's keys are generation-scoped (a stale key can never silently swallow a message into a dead queue); a wake attempted under a live attempt-lease never double-drives; a lapsed lease never occupies a slot; the in-flight turn context survives the re-drive or fails typed — the chain's ledger stays complete (B4's rule at the edge).</li>
+</ul>
+<p><strong>Pinned failure class.</strong> IC-2 + IC-4 + IC-0. Precedent instances: #2222 gap 4 (a pi mid-turn pod restart lost the turn forever — user's prompt, no response, no events); the 2026-12-14 pod-restart session-restore resurrection (stories holding 3–4 simultaneous claims incl. dead sessions from the prior pod); the #2363 restart-gauge limbo; the #1342 restart-mid-turn class (orphaned tool parts).</p>
+<p><strong>Bounds.</strong> The re-drive/reseed is observed within the boot-epoch grace + one authority interval; the upgrade boundary completes within the generation-change window; the claim re-drive resolves (minted / refused-loud / re-read) within one drive sweep.</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td>Kill the child mid-turn → the durable-tail classifier produces the re-drive decision (continue/complete-typed per the tail taxonomy) against the REAL transcript file; no re-drive decision ever depends on in-memory-only state</td>
+<td><code>pkg/agent/pi/turntail.go</code></td>
+<td>IC-2</td>
+<td>Tier 1 (real files, scripted kills) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td>Kill the server mid-generation → the finish-<code>unknown</code>-no-error shape triggers exactly ONE re-prompt; a second occurrence does not loop (the supervisor's bounded re-arm)</td>
+<td><code>pkg/agent/opencode</code> turn-resume supervisor</td>
+<td>IC-2</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>Pod restart mid-turn: boot reseed from the store, orphan sweep folds in-flight parts (<code>harness restart</code>), boot-epoch convergence clears the pre-boot phantom and keeps the live resumed turn, the fleet re-adopts WITHOUT resurrecting pre-restart claims/leases</td>
+<td><code>cmd/workspace-agentd</code> boot + <code>sessionstate</code> + supervision</td>
+<td>IC-2, IC-4</td>
+<td>Tier 1 (restart integration pins) + Tier 2 (real pod restarts in the edge matrix) + Tier 3</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same; the generation-change arms (reseed + busy reset + event ordering) verified at the reload boundary</td>
+<td>same</td>
+<td>IC-2, IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The full edge across the cluster: pod recreated against the same PVC → sessions restore → status truth holds (B3's matrix) → claims/leases reconcile WITHOUT resurrection (lapsed leases stay lapsed; live claims keep their tokens) → the board's ledger is unpolluted</td>
+<td>controller + API + pkg/board reconcile</td>
+<td>IC-2, IC-4</td>
+<td>Tier 1 (store pins) + Tier 2 (real restarts) + Tier 3</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same; the upgrade edge additionally asserts sessions persist across the dispose (SQLite records) and every restored session re-attaches on demand</td>
+<td>same + the reload seam</td>
+<td>IC-2, IC-4</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Completing suite:</strong> the status-propagation edge matrix (tsk-torrid-poncho-verifies) — <code>HarnessStatusPropagationEdges</code> parametrized over spawn/restore/restart/re-claim/upgrade × busy/settled/failed; born-red on the ledger-pollution shape.</p>
+<hr />
+<h3 id="b8-history-completeness-no-silent-truncation-on-any-read-path">B8 — History completeness: no silent truncation on any read path<a class="headerlink" href="#b8-history-completeness-no-silent-truncation-on-any-read-path" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Every history/ledger read is COMPLETE: a cursored store walk reads to the EMPTY page (a big session silently truncated to the first page is impossible — the #987 class: one-shot reads made the delivery oracle falsely prove absence → duplicate re-sends); pagination cursors surface their end explicitly; the snapshot/reseed path never serves a projection shorter than the store's truth without a typed notice; and every consumer that must count (the session_index rebuild, the delivery oracle, the compaction probe) counts over the full walk.</p>
+<p><strong>Pinned failure class.</strong> IC-0/IC-5 adjacent (silent truncation as a loss shape). Precedent instance: the root-cause-3 store-cursor one-page read (big sessions silently truncated; #987's oracle falsely proved absence).</p>
+<p><strong>Bounds.</strong> The walk is bounded (cursor-walk ceiling) — exceeding the bound is LOUD, never silent truncation.</p>
+<table>
+<thead>
+<tr>
+<th>Leg × level</th>
+<th>Observable assertion</th>
+<th>Owning layer</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pi × L1</td>
+<td>The transcript read path walks the FULL session file (the FILE surface — never a one-shot RPC page); a multi-thousand-turn transcript reads complete; the read-turn-tail classifier consumes the walked tail</td>
+<td><code>pkg/agent/pi</code> transcript/turn-tail reads</td>
+<td>IC-5</td>
+<td>Tier 1 (large-file fixtures)</td>
+</tr>
+<tr>
+<td>opencode × L1</td>
+<td>The history read walks every page to the empty page (bounded); the count oracle never sees a prefix</td>
+<td><code>pkg/agent/opencode</code> history reads</td>
+<td>IC-5</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td>pi × L2</td>
+<td>The authority's reseed reads the store cursor to completion; the durable seq cursor never regresses behind the store's truth silently (a shortfall is a typed <code>ReseedNotice</code>/error, not a shorter projection)</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> (store reader + cursor)</td>
+<td>IC-5</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td>opencode × L2</td>
+<td>Same</td>
+<td>same</td>
+<td>IC-5</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td>pi × L3</td>
+<td>The API transcript/history serving walks cursors to the end; the session_index rebuild converges to <code>CountMessages</code> ground truth (the #1481/#754 rule) on a large session</td>
+<td>API history + session_index</td>
+<td>IC-5</td>
+<td>Tier 1 + Tier &#8532; (large real chains from B4)</td>
+</tr>
+<tr>
+<td>opencode × L3</td>
+<td>Same</td>
+<td>same</td>
+<td>IC-5</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Existing pins:</strong> the pagination/cursor-walk pins (<code>api/internal/handlers/proxy_history_pagination_test.go</code>, <code>api/internal/handlers/paginate_contract_history_test.go</code>, the opencode verify-delivery cursor walk <code>pkg/agent/opencode/verifydelivery_test.go</code>), the delivery-oracle completeness pins, <code>CountMessages</code>-on-the-interface (the #1127 lesson). <strong>Completing suites:</strong> B4's chain supplies the large-session fixture for the L3 arms.</p>
+<h3 id="29-the-render-seam-l4-the-per-behavior-arms">2.9 The render seam (L4): the per-behavior arms<a class="headerlink" href="#29-the-render-seam-l4-the-per-behavior-arms" title="Permanent link">&para;</a></h3>
+<p>The render seam is a SEAM, not a surface: it owns its own translation (the part-shape vocabulary the frontend keys on), it fails in its own way (a backend-invisible rename renders broken UI while every execution seam stays green — the #2318 class), and it recovers in its own way (a reconnect restores the badge from CURRENT truth, not a stale snapshot). Each behavior's render arm:</p>
+<table>
+<thead>
+<tr>
+<th>Behavior</th>
+<th>pi × L4</th>
+<th>opencode × L4</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>B1</strong> send/settle totality</td>
+<td>the sent user message renders EXACTLY ONCE (the redelivery storm's six transcript entries RENDERED = the incident shape; the dedupe lands before render)</td>
+<td>same (the loopback's keyed upsert)</td>
+<td>the #2319 dup-delivery pins + the render-side part-key pins</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B2</strong> typed-failure fidelity</td>
+<td>a failed turn renders the failure marker + verbatim reason; a zero-part turn NEVER renders as a normal completion; partial content renders with the marker; <code>ErrCodeAborted</code> renders as aborted, never overwritten</td>
+<td>same over opencode's wire shapes</td>
+<td><code>MessagePart.test.tsx</code>'s failure-render arms + the zero-part translation pins</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B3</strong> status truth</td>
+<td>the busy badge reflects live truth under the two-legged contract (provider lease + the pod's live fold; lease TTL 30s — the ≤35s worst-case heal; a stale channel reads honest-unknown, never stale-true)</td>
+<td>same</td>
+<td>the <code>SessionActivityProvider</code> pin families (<code>resyncBusy</code>, <code>busySnapshot</code>, <code>confirmBusy</code>, <code>sseStaleness</code>, the lane-4b matrix) + the e2e resume matrix (#2326/#2334)</td>
+<td>Tier 1 (component/e2e) + Tier &#8532; (real turns render across real edges)</td>
+</tr>
+<tr>
+<td><strong>B4</strong> long-chain endurance</td>
+<td>every settled turn of the chain renders in order (no lost turn visible in the UI — B1/B3's arms at chain depth)</td>
+<td>same</td>
+<td>follows B1/B3's render pins</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B5</strong> compaction completion</td>
+<td>the compaction renders as a typed history record — never a silent gap in the transcript</td>
+<td>same</td>
+<td>the compaction-record render arm</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B6</strong> stream integrity</td>
+<td>reconnect restores the busy/streaming badge from CURRENT truth + live streaming resumes after return (the stale-authority-kill e2e matrix)</td>
+<td>same</td>
+<td>the session-view resume e2e matrix (#2326/#2334) + <code>resyncBusy</code></td>
+<td>Tier 1 + Tier &#8532; (real disconnects)</td>
+</tr>
+<tr>
+<td><strong>B7</strong> lifecycle-edge recovery</td>
+<td>an orphaned in-flight tool part renders HONESTLY ABORTED (<code>harness restart</code> — the UI renders the fold; the agent's next turn knows the tool died)</td>
+<td>same</td>
+<td>the orphan-sweep render arm</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B8</strong> history completeness</td>
+<td>history renders COMPLETE — pagination walks to the empty page in the UI, no silently truncated transcript</td>
+<td>same</td>
+<td>the pagination render arm</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The level's own regression family:</strong> <code>MessagePart.toolInputMatrix.test.tsx</code> + <code>MessagePart.test.tsx</code> — the tool-input matrix over BOTH generations of the input shape (1.x <code>filePath</code> / 2.4.5 <code>path</code>), born from #2318: a harness drift that renames a render-facing key renders RED here first, by construction. A harness upgrade that changes a render-facing shape is a B7 upgrade-edge whose L4 arm is THIS matrix.</p>
+<hr />
+<h2 id="3-ownership-map-the-one-glance-version">3. Ownership map (the one-glance version)<a class="headerlink" href="#3-ownership-map-the-one-glance-version" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Behavior</th>
+<th>pi leg owner (L1 / L2 / L3)</th>
+<th>opencode leg owner (L1 / L2 / L3)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>B1 send/settle totality</td>
+<td><code>pkg/agent/pi</code> bridge / agentd admission+ladder / board wake lease</td>
+<td><code>pkg/agent/opencode</code> V1+loopback / agentd admission / proxy+usagestream lane</td>
+</tr>
+<tr>
+<td>B2 typed-failure fidelity</td>
+<td>pi translation + turnfailure / authority projection / transcript+board render</td>
+<td>opencode translation + turnfailure / authority + vocab / same</td>
+</tr>
+<tr>
+<td>B3 status truth</td>
+<td>pi statuses / tracker+vocab+authority / busy snapshot+phantom heal+leases</td>
+<td>opencode registry (record-vs-alive) / tracker+generation reset / same</td>
+</tr>
+<tr>
+<td>B4 long-chain endurance</td>
+<td>pi deliver→settle at depth / supervision+gauge / board folds+index</td>
+<td>opencode at depth / single-server endurance / same</td>
+</tr>
+<tr>
+<td>B5 compaction completion</td>
+<td>pi compact arm+budget / compact loop / history+index</td>
+<td>opencode summarize / projection / same</td>
+</tr>
+<tr>
+<td>B6 stream integrity</td>
+<td>pi bridge parse / fanout+cursor / eventbroker ring+proxy</td>
+<td>opencode SSE parse / same / same</td>
+</tr>
+<tr>
+<td>B7 lifecycle-edge recovery</td>
+<td>turntail / boot+orphan+epoch / controller+board reconcile</td>
+<td>turn-resume supervisor / generation arms / same+reload</td>
+</tr>
+<tr>
+<td>B8 history completeness</td>
+<td>transcript file walk / reseed cursor / API cursor walk+index</td>
+<td>paged history walk / same / same</td>
+</tr>
+</tbody>
+</table>
+<p>The L4 render arms' owning layer is the frontend (<code>MessagePart</code>/<code>MessageBubble</code> + <code>SessionActivityProvider</code>) — one row per behavior in §2.9.</p>
+<hr />
+<h2 id="4-the-2026-12-14-traceability-table">4. The 2026-12-14 traceability table<a class="headerlink" href="#4-the-2026-12-14-traceability-table" title="Permanent link">&para;</a></h2>
+<p>Every incident class maps to ≥1 behavior; every behavior names its class.</p>
+<table>
+<thead>
+<tr>
+<th>Incident class (2026-12-14 family)</th>
+<th>Concrete precedent instance(s)</th>
+<th>Pinned by behaviors</th>
+<th>Completing suite(s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>IC-0</strong> — workers dying silently (the meta-class: absence of signal)</td>
+<td>the 2026-12-13 pi redelivery storm (six copies, lost acks, re-drives past a blind oracle); the silently-lost board wake; the #987 one-page truncation</td>
+<td>B0 (meta), B1, B4 (ledger), B8</td>
+<td>all suites (each asserts totality/ledger)</td>
+</tr>
+<tr>
+<td><strong>IC-1</strong> — empty turns</td>
+<td>the 2026-12-13 zero-part turns (four completed-empty turns; verbatim 429 only in sidecar logs; empty failure overlays)</td>
+<td>B1 (never-completed-empty), B2 (typed+verbatim+partial)</td>
+<td>longchain (per-turn), compaction, tier-1 failure-kind matrices</td>
+</tr>
+<tr>
+<td><strong>IC-2</strong> — mid-turn stalls</td>
+<td>the 2026-12-14 mid-chain halts invisible to tests; design-0050 starvation false-fires; the #2363 gauge limbo; #2222 gap 4 (pi restart lost the turn)</td>
+<td>B3 (window + gauge), B4 (no-progress timeout), B7 (each edge's recovery)</td>
+<td>longchain, status-propagation edges</td>
+</tr>
+<tr>
+<td><strong>IC-3</strong> — envelope tears</td>
+<td>torn/malformed frames (silent empty replay; out-of-order replay; orphaned tool parts; partial-stream death)</td>
+<td>B2 (partial preservation), B6 (counted+typed frames, fold/replay, resync)</td>
+<td>sse-reconnect (timings × legs × cycles)</td>
+</tr>
+<tr>
+<td><strong>IC-4</strong> — wedged busy-state</td>
+<td>#1573 divergence; D9 three-vocabulary split; the 2026-08-15 phantom-busy era (design 0050); the 2026-12-14 claim resurrection; stale busy after reconnect</td>
+<td>B3 (ONE vocabulary, bounded propagation, no latched busy), B6 (busy truth restored on reconnect), B7 (generation reset)</td>
+<td>status-propagation, sse-reconnect</td>
+</tr>
+<tr>
+<td><strong>IC-5</strong> — lost compactions</td>
+<td>the 2026-12-11 compact 502-after-success; the pre-1346 self-compact refusal; silent history truncation (#987)</td>
+<td>B5 (completion + coherence + observable events), B8 (no silent truncation)</td>
+<td>compaction, longchain (large-session fixture)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="41-the-complete-2026-12-1314-inventory-all-sixteen-classes-the-owner-directives-numbering">4.1 The complete 2026-12-13/14 inventory — all SIXTEEN classes (the owner directive's numbering)<a class="headerlink" href="#41-the-complete-2026-12-1314-inventory-all-sixteen-classes-the-owner-directives-numbering" title="Permanent link">&para;</a></h3>
+<p>Every class maps to its contract behavior(s), the seam level(s) that own it, the tier that exercises it, and the shipped fix (with its citation) or the open reference:</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Class</th>
+<th>Concrete instance</th>
+<th>Behavior(s)</th>
+<th>Level(s)</th>
+<th>Tier</th>
+<th>Shipped fix / open ref</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Provider-capacity 429s surfaced as empty turns</td>
+<td>the 2026-12-13 zero-part turns (<code>429 No deployments</code> verbatim only in sidecar logs)</td>
+<td>B1, B2</td>
+<td>L1 (classifier+retry), L2 (admission), L4 (never renders completed-empty)</td>
+<td>T1 (+T&#8532; live)</td>
+<td>#2313 (failed-turn surfacing) + #2314 (the bridges' 429 defense)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Mid-turn stalls / hung-busy for hours</td>
+<td>busy=true, zero progress; D6 flagged notify-only</td>
+<td>B3, B4</td>
+<td>L2 (stall watchdog + the ONE vocabulary), L3 (the gauge), L4 (badge truth)</td>
+<td>T&#8532;</td>
+<td>the stall watchdog (<code>ReseedReasonStallWake</code>) in-tree; #2363 (the gauge class); the notify-only escalation remains open (→ class 12)</td>
+</tr>
+<tr>
+<td>3</td>
+<td>agentd↔API envelope tears</td>
+<td><code>incomplete envelope: unexpected EOF</code> severing the lane mid-turn (delivery loss)</td>
+<td>B6 — pinned at the agentd↔API seam, not only the client SSE seam</td>
+<td>L2↔L3 wire; L4 (torn-frame render)</td>
+<td>T1</td>
+<td>OPEN — #2367 (the class issue; the lane-tear logging fix chartered on a sibling lane, not yet merged); the counted+typed torn-frame rule (B6) is the contract that catches it</td>
+</tr>
+<tr>
+<td>4</td>
+<td>in_review lease-wedge on a timer</td>
+<td>merged-and-approved stories terminalized while parked in in_review (board_wait refuses from in_review — BY DESIGN; the worker parks on subscribe_board + the orchestrator wake)</td>
+<td>B7 (the claim re-drive + lease-liveness arms)</td>
+<td>L3 (board leases)</td>
+<td>T1</td>
+<td>the orchestrator's 2026-12-14 inventory observation (the charter's own class list; the in_review refusal re-verified live during this story's own 2026-12-16 hand-off); the shipped machinery: design 0073's lease ladder + #2339's lease-liveness; the timer-terminalization class pinned by B7 — open charter for the park ergonomics</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Claim-token mismatch + phantom claims</td>
+<td>charter token ≠ live claim token; unresolvable sessions</td>
+<td>B3 (no phantoms; the claim-token guard: a lapsed claim never resurrects through a heartbeat/advisory)</td>
+<td>L3 (board claims/leases)</td>
+<td>T1</td>
+<td>#2339 (the claim-token mismatch reap)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Dispatch-vs-done race</td>
+<td>a worker minted 2m36s after done settled</td>
+<td>B3 (status truth AT CLAIM TIME)</td>
+<td>L3 (board drive)</td>
+<td>T1</td>
+<td>#2339 (among the slot-gate fixes, the 0.44.47 notes)</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Duplicate user-message delivery</td>
+<td>one send → six transcript entries, each aborting the in-flight turn</td>
+<td>B1 (exactly-once), B7 (redelivery under restart)</td>
+<td>L1 (the dedupe key), L2 (keyed admission), L4 (renders once)</td>
+<td>T1</td>
+<td>#2319 (dedupe by harness message id at the admit boundary) + #2260 (keyed dedup at the admitter seam — the fix closing issue #2257)</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Session-view busy-state loss after click-away/reconnect</td>
+<td>stale snapshot, not live truth</td>
+<td>B6 (reconnect restores CURRENT busy truth)</td>
+<td>L4 (the badge's two-legged truth), L3 (the fold)</td>
+<td>T1</td>
+<td>#2326 + #2334 (the session-view resume + round-1 remediation)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Tool-part render degradation on harness drift</td>
+<td>opencode 2.4.5 renamed <code>filePath</code>→<code>path</code> — the write tool rendered WITHOUT its input</td>
+<td>B2's render arm + the L4 LEVEL ITSELF (§1.2, §2.9)</td>
+<td><strong>L4 only</strong> (every execution seam green; the UI wrong)</td>
+<td>T1</td>
+<td>#2318 (+ worklog 1392 / #2345) — <code>MessagePart.toolInputMatrix.test.tsx</code> pins BOTH shape generations</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Compaction never completing / silent truncation</td>
+<td>the 2026-12-11 502-after-success; the pre-#2248 self-compact refusal (worklog 1346 documents the era); #987 truncation</td>
+<td>B5, B8</td>
+<td>L1 (budgets), L2 (projection), L3 (history), L4 (no silent gap)</td>
+<td>T1 + T&#8532;</td>
+<td>#2282 (the compact call budget) + #2248 (the self-compact scheduled boundary)</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Secrets-apply cross-uid poisoning</td>
+<td>one foreign file starved the whole batch incl. credential rotation</td>
+<td>ADJACENT SEAM (config delivery) — covered by #2331's pins; cited here, NOT re-specced</td>
+<td>L2 (the config apply path)</td>
+<td>T1</td>
+<td>#2331 (per-file fail-soft + quarantine escalation + healthz/CRD surfacing)</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Notification gaps</td>
+<td>project/epic subscriptions not firing story events; D6 escalation notify-only never waking the manager</td>
+<td>ADJACENT PLATFORM — the fan-out fix shipped; the D6-wake gap chartered separately</td>
+<td>L3 (board subscriptions)</td>
+<td>T1</td>
+<td>#2311 (hierarchical subscription fan-out); the D6-wake gap OPEN (<code>fix/d6-escalation-manager-wake</code>)</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Five slot-gate findings</td>
+<td>oversubscription / restart ledger pollution / pause candidacy / claim-token mismatch (+ lease-liveness)</td>
+<td>B3 (no phantoms; slot truth)</td>
+<td>L3 (the slot gate)</td>
+<td>T1</td>
+<td>#2339 (the slot gate, deployed) — <code>slot_gate_live_pins_test.go</code> pins every class</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Deferred-restart gauge TOCTOU</td>
+<td>busy→idle between observation and partition parked the gauge past every budget</td>
+<td>B3, B7 (status truth across pod restart)</td>
+<td>L2↔L3</td>
+<td>T1 + T&#8532;</td>
+<td>#2361 (the gauge fix) + #2363 (the post-fix greens ledger — 3/3 main greens banked)</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Symlink fs.protected_symlinks</td>
+<td>config links owned by uid-1000</td>
+<td>ADJACENT SEAM — cited, not re-specced</td>
+<td>L2 (config delivery)</td>
+<td>T1</td>
+<td>#2349/#2348 (+ r2 #2352, the class nets #2353)</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Release-train plumbing</td>
+<td>npm publish 404 on package creation; GitHub Release 422 after re-tag</td>
+<td>ADJACENT CI SEAM — chartered separately</td>
+<td>none (CI)</td>
+<td>n/a</td>
+<td>OPEN — #2368 (the class issue; chartered separately)</td>
+</tr>
+</tbody>
+</table>
+<p>Classes 11/12/15/16 are the ADJACENT seams: this contract does not re-spec them — their fixes carry their own pins and charters — and they appear here because traceability is the acceptance bar: the behavior contract's boundary is the harness seam, and the inventory's honesty requires naming what sits outside that boundary and where its evidence lives.</p>
+<hr />
+<h2 id="5-contract-governance">5. Contract governance<a class="headerlink" href="#5-contract-governance" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>This document is the vocabulary.</strong> A behavior ID (B0–B8) cited in a suite's name, doc-comment, or failure message means THIS entry; amending a behavior happens here, in a PR, with the affected suites' born-red evidence re-run.</li>
+<li><strong>Born-red discipline.</strong> Every new suite demonstrates red on its incident shape: the injected halt (B4), the injected compaction-abort (B5), the stale-busy-after-reconnect shape (B6), the ledger-pollution shape (B7). A suite that has never been red against its class pins nothing.</li>
+<li><strong>Real where it matters.</strong> Tier &#8532; suites call against a REAL LLM through a REAL harness session (the real pi child / the real opencode server), because the 2026-12-14 class lived exactly where mocks are honest and reality is not. Tier 1 keeps the same assertions deterministic where determinism is possible (real child + scripted provider, corrupt-frame fixtures, scripted kills).</li>
+<li><strong>Budgets are acceptance-critical.</strong> Every tier-&#8532; run carries turn/token/wall-time caps with loud exceed-failure and uploads the diagnostic dump on failure (state, ledger, last events). A runaway must fail cheap and diagnosable, never drain the gateway.</li>
+<li><strong>A SKIP is never a pass.</strong> The <code>local/test.sh</code> credential pattern (<code>LLM_BASE_URL</code>/<code>LLM_API_KEY</code>/<code>LLM_MODEL</code>) with the loud-skip flag governs cred-less lanes everywhere.</li>
+<li><strong>Bounds are part of the contract.</strong> A behavior's windows (propagation, settle, compaction completion, no-progress, reconnect) are parameterized constants owned by the suites; changing a bound is a contract amendment (rule 1), not a test tweak.</li>
+</ol>
+<hr />
+<h2 id="6-the-test-matrix-executable-suite-per-behavior-per-tier">6. The test matrix (executable suite per behavior, per tier)<a class="headerlink" href="#6-the-test-matrix-executable-suite-per-behavior-per-tier" title="Permanent link">&para;</a></h2>
+<p>Tier targets are wired by tsk-ivory-musket-generates: <code>make harness-behavior-tier1</code> (per-PR CI) · <code>make harness-behavior-tier2</code> (nightly) · <code>make harness-behavior-tier3</code> (release gate). Local = the same targets on a credentialed pod.</p>
+<table>
+<thead>
+<tr>
+<th>Behavior</th>
+<th>Tier 1 (mocked, per-PR)</th>
+<th>Tier 2 (real-LLM nightly)</th>
+<th>Tier 3 (real-LLM release gate)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>B1</strong> send/settle totality</td>
+<td><code>cmd/workspace-agentd/admission_redelivery_2257_test.go</code> (keyed admission + generation scope, both legs' constructions); <code>pkg/agent/provider429_test.go</code> (+ golden) — the identical-request retry + typed exhaustion; the wake attempt-lease pins (<code>pkg/board</code>); the usagestream lane pins (<code>api/internal/app/board_2118_pins_test.go</code>)</td>
+<td>B1 asserted per-turn inside <code>HarnessLongchainEndurance</code> (every turn settles-or-typed)</td>
+<td>same, in the gate battery</td>
+</tr>
+<tr>
+<td><strong>B2</strong> typed-failure fidelity</td>
+<td>the zero-part/partial translation matrix (pi + opencode, all failure kinds — born-red); <code>pkg/session/turnfailure_test.go</code> (canonical reasons, abort preservation); breaker decision pins; the frontend failure-render pins</td>
+<td>failure kinds exercised live inside the chain + compaction suites (a live 429/5xx episode fails typed and the chain continues or ends typed)</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B3</strong> status truth</td>
+<td><code>session_status_vocab</code> P-D9 matrix; boot-epoch convergence family; <code>busy_settle_1722</code>; the phantom-heal mutation matrix; slot-gate lapsed-lease pins</td>
+<td><strong><code>HarnessStatusPropagationEdges</code></strong> (tsk-torrid-poncho-verifies): spawn/restore/restart/re-claim/upgrade × busy/settled/failed, real restarts, bounded windows, no phantom claims</td>
+<td>same, gate battery</td>
+</tr>
+<tr>
+<td><strong>B4</strong> long-chain endurance</td>
+<td>the 20-turn mocked smoke variant of <code>HarnessLongchainEndurance</code> (deterministic script, both legs)</td>
+<td><strong><code>HarnessLongchainEndurance</code></strong> (tsk-glassy-sitar-snorts): ≥200 turns + ≥100 tool calls, ledger completeness, no-progress timeout + dump, wall-time budget</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B5</strong> compaction completion</td>
+<td>compact-arm pins with the fake child (scheduled disposition, budget floor) + the authority projection pins</td>
+<td><strong><code>HarnessCompactionCompletion</code></strong> (tsk-tidal-stallion-sings): real threshold crossing, completion + coherent continuation + probe turn, observable events</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B6</strong> stream integrity</td>
+<td>the 0069 ring/<code>since</code>/resync family + <code>api/internal/services/eventbroker/message_integrity_test.go</code>; corrupt-frame fixture pins (pi bridge + opencode parse); the session-view-resume e2e matrix (stale-authority kill)</td>
+<td><strong><code>HarnessSSEReconnectBusyTruth</code></strong> (tsk-sacred-corridor-pricks): forced disconnect (mid-turn / mid-tool-call / idle) × both legs × 5 cycles, current-state restore, fold accounting</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B7</strong> lifecycle-edge recovery</td>
+<td><code>pkg/agent/pi/turntail</code> taxonomy pins (real files, scripted kills); the opencode turn-resume supervisor pins; the reseed generation-change orphan-sweep pins (<code>cmd/workspace-agentd/sessionstate/authority_orphan_sweep_test.go</code> <code>TestReseedGenerationChange_SweepsRunningToolPartsAborted</code> and siblings); restart integration pins; <code>cmd/workspace-agentd/control_socket_parity_gate_test.go</code> (the harness-parity backstop); <code>cmd/workspace-agentd/third_harness_proof_test.go</code> (the embedding proof — the contract survives a new leg)</td>
+<td>the edge legs inside <strong><code>HarnessStatusPropagationEdges</code></strong> (real pod restarts, real re-claims)</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B8</strong> history completeness</td>
+<td>cursor-walk regression pins (store + API); <code>CountMessages</code>-ground-truth convergence pins; reseed-cursor shortfall pins</td>
+<td>large-session arms fed by B4's chains (index convergence over a ≥200-turn transcript)</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>L4</strong> render arms (§2.9)</td>
+<td>the per-behavior render pins: the #2319 dup-delivery + part-key pins (B1); <code>MessagePart.test.tsx</code>'s failure-render arms (B2); the <code>SessionActivityProvider</code> two-legged-truth matrix (B3); the compaction-record render (B5); the session-view resume e2e matrix #2326/#2334 (B6); the orphan-sweep render (B7); the pagination render (B8); the drift probe <code>MessagePart.toolInputMatrix.test.tsx</code> over both input-shape generations (B2/L4)</td>
+<td>B6's real-disconnect render arm rides the sse-reconnect suite's client surface; B3's arms render live inside the status-propagation suite's client view</td>
+<td>same, gate battery</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Suite placement:</strong> the real-LLM suites live under <code>tests/harness/</code> with one package per suite (each leg parametrized inside), SKIP-flagged on absent <code>LLM_*</code> credentials; the mocked per-PR variants and the existing pin families stay in their owning packages (the seams they pin). The tier lanes (tsk-ivory-musket-generates) wire the make targets + the nightly workflow (budget caps, artifact upload) + the pre-tag release gate.</p>
+<hr />
+<h2 id="7-non-goals">7. Non-goals<a class="headerlink" href="#7-non-goals" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>No new runtime behavior.</strong> This document pins EXISTING designed behavior and names the suites that prove it over time; where a behavior's pin reveals a live defect, the defect is filed and fixed in its own story (the way B3's family already caught the mint-level attach defect on a green head).</li>
+<li><strong>No third harness.</strong> The registry + embedding + parity gates make the THIRD harness's compliance mechanical (one entry, one package, the embedding contract); this contract's behaviors apply to it by construction, not by new enumeration.</li>
+<li><strong>No shape re-pinning.</strong> Fixture matrices, golden wires, and the parity gates already own shapes; this contract owns BEHAVIOR OVER TIME and defers to them for shape.</li>
+</ul>
+
+
+
+
+
+
+
+  
+    
+  
+  
+    
+  
+
+
+  <aside class="md-source-file">
+    
+      
+  <span class="md-source-file__fact">
+    <span class="md-icon" title="Last update">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
+    </span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 16, 2026 07:23:05 UTC"><span class="timeago" datetime="2026-12-16T07:23:05+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 16, 2026 07:23:05 UTC">2026-12-16</span>
+  </span>
+
+    
+    
+      
+  <span class="md-source-file__fact">
+    <span class="md-icon" title="Created">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14.47 15.08 11 13V7h1.5v5.25l3.08 1.83c-.41.28-.79.62-1.11 1m-1.39 4.84c-.36.05-.71.08-1.08.08-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8c0 .37-.03.72-.08 1.08.69.1 1.33.32 1.92.64.1-.56.16-1.13.16-1.72 0-5.5-4.5-10-10-10S2 6.5 2 12s4.47 10 10 10c.59 0 1.16-.06 1.72-.16-.32-.59-.54-1.23-.64-1.92M18 15v3h-3v2h3v3h2v-3h3v-2h-3v-3z"/></svg>
+    </span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 16, 2026 07:23:05 UTC"><span class="timeago" datetime="2026-12-16T07:23:05+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 16, 2026 07:23:05 UTC">2026-12-16</span>
+  </span>
+
+    
+    
+    
+  </aside>
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/lenaxia/LLMSafeSpaces" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.sections", "navigation.tabs", "navigation.indexes", "navigation.top", "navigation.tracking", "toc.follow", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../js/timeago.min.js"></script>
+      
+        <script src="../js/timeago_mkdocs_material.js"></script>
+      
+    
+  </body>
+</html>
