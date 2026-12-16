@@ -1644,23 +1644,90 @@ jobs:
           EOF
           cat release-notes.md >> release-body.md
 
-          # #1918 (finding 2): re-run idempotent. A re-run of this job
-          # (gh run rerun --failed, or any retry) executes against the
-          # SAME tag; the unguarded create below 422'd with
-          # `Release.tag_name already exists` on the v0.41.0 re-run and
-          # the attach step after it never ran — the release shipped
-          # with ZERO assets. Probe first: update notes in place when
-          # the release exists, create fresh otherwise.
-          if gh release view "v${VERSION}" >/dev/null 2>&1; then
-            echo "Release v${VERSION} already exists — updating notes in place (re-run idempotency, #1918)."
-            gh release edit "v${VERSION}" \
-              --title "v${VERSION}" \
-              --notes-file release-body.md
-          else
-            gh release create "v${VERSION}" \
-              --title "v${VERSION}" \
+          # #1918 (finding 2) + 2026-12-14 (v0.44.47 run 49390556829):
+          # lookup-then-create-or-update, idempotent across BOTH retry
+          # shapes. The original re-run guard (probe `gh release view` →
+          # edit, else create) covered the same-tag re-run; the
+          # delete-and-re-tag flow (tag deleted for a lint re-run, then
+          # re-pushed) exposed release states the view probe cannot see
+          # while the bare create 422s (Validation Failed /
+          # already_exists): a DRAFT release with the same tag_name (`gh
+          # release view` resolves /releases/tags/{tag}, which matches
+          # only PUBLISHED releases) and a release object that outlived
+          # its deleted tag. The authoritative lookup is the REST release
+          # LIST (drafts included) matched on tag_name; an existing
+          # release completes in place (a DRAFT is also published — this
+          # workflow never creates drafts deliberately, so a draft with
+          # our tag is leftover state from a partial attempt); a create
+          # failure is classified and re-enters the update path if the
+          # release exists NOW, otherwise exits LOUDLY with the
+          # post-re-tag remediation — never a bare 422.
+          TAG="v${VERSION}"
+          release_state() {
+            # --paginate: a repo with >100 releases (this one) has old tags
+            # beyond page 1, and the workflow_dispatch re-release flow
+            # targets exactly those — a page-1-capped lookup would miss,
+            # the create would 422, and the error would misdiagnose "NO
+            # release present" (review round 0, release-list-page1-cap).
+            # --jq applies per page; head -n 1 keeps the first match.
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"${TAG}\") | \"\(.id) \(.draft)\"" \
+              | head -n 1
+          }
+          update_release() {
+            state="$1"
+            draft="${state##* }"
+            if [ "${draft}" = "true" ]; then
+              echo "::warning::release ${TAG} exists as a DRAFT (post-re-tag state, v0.44.47 run 49390556829 — a bare create here 422s with Validation Failed/already_exists). Completing it in place: notes updated + draft published."
+              gh release edit "${TAG}" \
+                --title "${TAG}" \
+                --notes-file release-body.md \
+                --draft=false
+            else
+              echo "Release ${TAG} already exists — updating notes in place (re-run idempotency, #1918)."
+              gh release edit "${TAG}" \
+                --title "${TAG}" \
+                --notes-file release-body.md
+            fi
+          }
+          released=0
+          for attempt in 1 2 3; do
+            STATE=$(release_state || true)
+            if [ -n "${STATE}" ]; then
+              # A failing completion edit must never be swallowed into a
+              # green step: a DRAFT left unpublished or notes left stale is
+              # the v0.44.47 incomplete-release state, silent (review
+              # round 0, retag-edit-failure-swallowed).
+              update_release "${STATE}" || { echo "::error::gh release edit failed for ${TAG} — the release was not completed in place (notes not updated; a DRAFT stays unpublished/invisible) — check the GitHub API status and re-run this job."; exit 1; }
+              released=1
+              break
+            fi
+            if CREATE_OUT=$(gh release create "${TAG}" \
+              --title "${TAG}" \
               --notes-file release-body.md \
-              --verify-tag
+              --verify-tag 2>&1); then
+              echo "Release ${TAG} created."
+              released=1
+              break
+            fi
+            echo "${CREATE_OUT}"
+            STATE=$(release_state || true)
+            if [ -n "${STATE}" ]; then
+              # The create lost a race (or hit the draft the
+              # /releases/tags view lookup cannot see): the release
+              # exists NOW — recover through the update path instead of
+              # dying on the bare 422.
+              echo "::warning::gh release create failed but release ${TAG} exists NOW (422 Validation Failed / already-exists race, or a draft the tags/{tag} view lookup cannot see) — recovered via the update path (lookup-then-create-or-update)."
+              update_release "${STATE}" || { echo "::error::gh release edit failed for ${TAG} during post-create recovery — the release was not completed in place (notes not updated; a DRAFT stays unpublished/invisible) — check the GitHub API status and re-run this job."; exit 1; }
+              released=1
+              break
+            fi
+            echo "::warning::gh release create failed (attempt ${attempt}/3) and no release exists for ${TAG} — retrying."
+            sleep 2
+          done
+          if [ "${released}" -ne 1 ]; then
+            echo "::error::gh release create failed 3x with NO release present for ${TAG} — post-re-tag remediation: verify the tag exists on the remote (git ls-remote --tags origin refs/tags/${TAG}); a tag deleted and re-pushed mid-run leaves this job racing a dead ref — re-push the tag or trigger this workflow via workflow_dispatch (tag input), then re-run this job."
+            exit 1
           fi
 
       - name: Attach SBOM + relay binaries to release
@@ -1755,6 +1822,21 @@ jobs:
         run: |
           set -euo pipefail
           cd sdks/typescript
+          # Registry-state classification FIRST (unauthenticated metadata
+          # read — a public package's version list needs no token):
+          # @llmsafespaces/sdk present vs absent decides what the
+          # ls-packages result MEANS. A package absent from the registry
+          # can never appear in the listing (npm cannot list what does
+          # not exist — v0.44.47 run 49390556829 published into exactly
+          # this ambiguity and the PUT 404'd bare), so invisibility there
+          # is the EXPECTED first-publish state, not a mis-scope.
+          if npm view @llmsafespaces/sdk version >/dev/null 2>&1; then
+            REGISTRY_STATE=existing
+            echo "registry state: @llmsafespaces/sdk exists (latest published: $(npm view @llmsafespaces/sdk version 2>/dev/null))"
+          else
+            REGISTRY_STATE=first-publish
+            echo "registry state: @llmsafespaces/sdk ABSENT — FIRST-PUBLISH path (needs package-creation rights on the @llmsafespaces scope)"
+          fi
           if ! ACCESS=$(npm access ls-packages --json 2>&1); then
             if printf '%s' "$ACCESS" | grep -q "not a valid access command"; then
               # The npm-10 runner regression (observed 2026-12-11: v0.44.39's
@@ -1766,6 +1848,9 @@ jobs:
               # scope/permission pre-proof is lost on this npm shape.
               echo "::warning::npm access ls-packages is unavailable on this runner's npm — skipping the auth preflight (the publish itself fails loudly on a dead token)."
               echo "$ACCESS"
+              if [ "$REGISTRY_STATE" = "first-publish" ]; then
+                echo "::warning::FIRST-PUBLISH path (@llmsafespaces/sdk absent from the registry) — publishing a NEW package needs package-creation rights on the @llmsafespaces scope; the publish step fails LOUDLY with the remediation text if the token lacks them."
+              fi
             else
               echo "$ACCESS"
               echo "::error::npm auth preflight FAILED — NPM_TOKEN is missing, expired, or revoked (#1918)."
@@ -1775,6 +1860,16 @@ jobs:
           else
             PERM=$(printf '%s' "$ACCESS" | jq -r '."@llmsafespaces/sdk" // "missing"')
             if [ -z "$PERM" ] || [ "$PERM" = "missing" ]; then
+              if [ "$REGISTRY_STATE" = "first-publish" ]; then
+                # Expected: npm cannot list a package that does not exist
+                # yet — on this path the listing proves nothing about the
+                # token either way, and npm exposes no introspection
+                # endpoint that proves package-creation rights, so the
+                # preflight passes and the publish PUT below is the only
+                # true test (it fails LOUDLY with the remediation on E404).
+                echo "::warning::@llmsafespaces/sdk is ABSENT from the registry (FIRST-PUBLISH path, v0.44.47 run 49390556829): the ls-packages invisibility is EXPECTED and proves nothing about the token — package-creation rights on the @llmsafespaces scope cannot be positively pre-proven, so the publish PUT below is the only true test and fails LOUDLY with the remediation if the token lacks them."
+                exit 0
+              fi
               echo "$ACCESS"
               echo "::error::NPM_TOKEN cannot see @llmsafespaces/sdk — mis-scoped (#1918)."
               echo "::error::Fix: regenerate the token with Read-and-write access to the @llmsafespaces scope (or the whole account), update the repo-level NPM_TOKEN secret, re-run this job."
@@ -1789,8 +1884,43 @@ jobs:
           fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - name: Publish to npm
-        run: cd sdks/typescript && npm publish --access public
+      - name: Publish to npm (E404 → loud remediation, never a bare 404)
+        # v0.44.47 run 49390556829 (2026-12-14): the publish PUT 404'd with
+        # `'@llmsafespaces/sdk@0.44.47' is not in this registry` — npm
+        # answers a publish PUT the token cannot exercise with E404, NOT
+        # E403, so a bare `npm publish` failure reads like a missing
+        # package. Two token defects produce that identical bare error:
+        # the token cannot see/write an EXISTING package (mis-scope), or
+        # the package is ABSENT — the FIRST-PUBLISH path — and the token
+        # lacks package-creation rights on the @llmsafespaces scope. When
+        # the preflight cannot prove auth (the npm-10 `access ls-packages`
+        # runner regression, 2026-12-11) this wrapper is the LAST loud
+        # gate: any `not in this registry` signature is classified (via
+        # the same `npm view` presence probe the preflight uses) and
+        # converted into the matching remediation text before exiting red.
+        # Fail-soft leg — the red is surfaced distinctly by sdk-outcome
+        # (#1918).
+        run: |
+          set -uo pipefail
+          cd sdks/typescript
+          if PUBLISH_OUT=$(npm publish --access public 2>&1); then
+            echo "${PUBLISH_OUT}"
+            echo "npm publish OK."
+            exit 0
+          fi
+          echo "${PUBLISH_OUT}"
+          if printf '%s' "${PUBLISH_OUT}" | grep -q "not in this registry"; then
+            if npm view @llmsafespaces/sdk version >/dev/null 2>&1; then
+              echo "::error::npm publish E404 on PUT while @llmsafespaces/sdk EXISTS in the registry — NPM_TOKEN cannot see or write the package (npm deliberately answers unauthorized publish PUTs with 404, #1918)."
+              echo "::error::Fix: regenerate the repo-level NPM_TOKEN with Read-and-write on @llmsafespaces/sdk — for a granular token grant the WHOLE @llmsafespaces scope (scope-level grants also carry package-creation for new packages), update the repo secret, then re-run this job."
+            else
+              echo "::error::npm publish E404 on PUT while @llmsafespaces/sdk is ABSENT from the registry — this is the FIRST-PUBLISH path and NPM_TOKEN lacks package-creation rights for the @llmsafespaces scope (v0.44.47, run 49390556829)."
+              echo "::error::Fix (either path): (1) regenerate NPM_TOKEN as a granular token with Read-and-write granted to the @llmsafespaces SCOPE — a scope-level grant includes creating NEW packages in the scope; or (2) pre-create the package by publishing an initial version with a rights-holding token. Then update the repo-level NPM_TOKEN secret and re-run this job."
+            fi
+          else
+            echo "::error::npm publish failed (non-registry-404) — see the raw output above; for dead-token guidance see the preflight step's NPM_TOKEN remediation (#1918)."
+          fi
+          exit 1
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -1834,7 +1964,7 @@ jobs:
             fail=1
           fi
           if [ "$NPM_RESULT" != "success" ]; then
-            echo "::warning::publish-typescript-sdk result: ${NPM_RESULT} — @llmsafespaces/sdk did NOT ship in this release. Container artifacts are unaffected (fail-soft legs, #1918). E404 on publish PUT = dead NPM_TOKEN (npm hides unauthorized packages as 404): rotate the repo-level NPM_TOKEN secret (Read-and-write, @llmsafespaces scope), then re-run this job."
+            echo "::warning::publish-typescript-sdk result: ${NPM_RESULT} — @llmsafespaces/sdk did NOT ship in this release. Container artifacts are unaffected (fail-soft legs, #1918). E404 on publish PUT = the NPM_TOKEN cannot exercise the publish (npm hides unauthorized packages AND an uncreatable first-publish as 404): regenerate the token with Read-and-write on the @llmsafespaces scope (scope-level grants carry package-creation) or pre-create the package, update the repo-level NPM_TOKEN secret, then re-run this job."
             fail=1
           fi
           if [ "$fail" -eq 0 ]; then

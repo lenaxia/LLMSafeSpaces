@@ -53,16 +53,30 @@ func TestReleaseWorkflow_NpmPreflightScriptBehavior(t *testing.T) {
 	const canonicalFilter = `."@llmsafespaces/sdk" // "missing"`
 
 	stubNpm := `#!/usr/bin/env bash
-# Test stub: pins the invocation shape, plays the registry per $PREFLIGHT_CASE.
+# Test stub: pins the invocation shapes, plays the registry per $PREFLIGHT_CASE.
 set -u
-[ "$1 $2 $3" = "access ls-packages --json" ] || { echo "stub npm: unexpected argv: $*" >&2; exit 64; }
-case "${PREFLIGHT_CASE:-}" in
-  auth-fail)  echo "stub npm: E404 registry says no" >&2; exit 1 ;;
-  invisible)  echo '{}' ;;
-  read-only)  echo '{"@llmsafespaces/sdk":"read-only"}' ;;
-  ok)         echo '{"@llmsafespaces/sdk":"read-write"}' ;;
-  garbage)    echo 'not-json-at-all' ;;
-  *)          echo "stub npm: unknown PREFLIGHT_CASE '$PREFLIGHT_CASE'" >&2; exit 64 ;;
+case "$1" in
+  access)
+    [ "$2 $3" = "ls-packages --json" ] || { echo "stub npm: unexpected argv: $*" >&2; exit 64; }
+    case "${PREFLIGHT_CASE:-}" in
+      auth-fail)    echo "stub npm: E404 registry says no" >&2; exit 1 ;;
+      invisible)    echo '{}' ;;
+      read-only)    echo '{"@llmsafespaces/sdk":"read-only"}' ;;
+      ok)           echo '{"@llmsafespaces/sdk":"read-write"}' ;;
+      garbage)      echo 'not-json-at-all' ;;
+      first-publish) echo '{}' ;;
+      *)            echo "stub npm: unknown PREFLIGHT_CASE '$PREFLIGHT_CASE'" >&2; exit 64 ;;
+    esac ;;
+  view)
+    [ "$2" = "@llmsafespaces/sdk" ] && [ "$3" = "version" ] || { echo "stub npm: unexpected view argv: $*" >&2; exit 64; }
+    case "${PREFLIGHT_CASE:-}" in
+      # first-publish: the package is ABSENT from the registry — npm view
+      # 404s (this is the v0.44.47 ambiguity the classification exists for).
+      first-publish) echo "npm error code E404" >&2; exit 1 ;;
+      auth-fail|invisible|read-only|ok|garbage) echo "0.40.1" ;;
+      *) echo "stub npm: unknown PREFLIGHT_CASE '$PREFLIGHT_CASE'" >&2; exit 64 ;;
+    esac ;;
+  *) echo "stub npm: unexpected argv: $*" >&2; exit 64 ;;
 esac
 `
 	stubJq := `#!/usr/bin/env bash
@@ -107,6 +121,19 @@ fi
 		{name: "read-only token", caseEnv: "read-only", wantExit: 1, wantOut: []string{"read-only", "read-write"}},
 		{name: "ok", caseEnv: "ok", wantExit: 0, wantOut: []string{"preflight OK"}, notWantOut: []string{"::error::"}},
 		{name: "garbage registry output fails closed", caseEnv: "garbage", wantExit: -1, notWantOut: []string{"preflight OK"}},
+		{
+			// 2026-12-14 (v0.44.47 run 49390556829) case: the package is
+			// ABSENT from the registry — the ls-packages invisibility is
+			// EXPECTED, so the preflight must NOT hard-fail with the
+			// mis-scoped error (a false positive that would block a valid
+			// first publish); it must emit the first-publish banner naming
+			// package-creation rights and let the publish PUT be the test.
+			name:       "first-publish (package absent): banner, not a false mis-scope error",
+			caseEnv:    "first-publish",
+			wantExit:   0,
+			wantOut:    []string{"FIRST-PUBLISH", "package-creation"},
+			notWantOut: []string{"::error::", "mis-scoped"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

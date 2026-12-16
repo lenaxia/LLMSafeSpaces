@@ -1684,6 +1684,24 @@ The release sequence, end to end. Every step is the orchestrator's; workers neve
 4. **One atomic ops-prod PR.** GitRepository ref → `vX.Y.Z`, the four semver image tags (api, controller, frontend, relay-router — the runtime-base image is NOT among them: it versions on its own CalVer `YYYY.MM.x` train, `base-image.yml`/design 0053 D5), BOTH delivery-overlay digests (`agentdDelivery`, `opencodeDelivery` — pinned from the release job's printed block), and provenance comments naming the release run. One PR, one merge — never a partial bump.
 5. **Verify prod.** `/livez` on the production endpoint after Flux reconciles; anything else is not a verify.
 
+### Registry credentials for the SDK legs — npm token rights
+
+The TypeScript SDK publish (`release.yml` → `publish-typescript-sdk`) is a fail-soft leg (#1918), but a red leg still means the SDK did not ship. The repo-level `NPM_TOKEN` secret must satisfy TWO distinct rights, and npm reports BOTH defects as the same bare `E404 … is not in this registry` on the publish PUT (never 401/403):
+
+1. **Write access to the existing package.** `@llmsafespaces/sdk` exists on the registry; the token must be able to see and write it.
+2. **Package-creation rights for the scope.** Publishing a NEW package under `@llmsafespaces` requires a scope-level grant — a granular token scoped to individual packages cannot exercise the first-publish path, and its PUT 404s exactly like a mis-scope (v0.44.47, run 49390556829).
+
+**Fix (owner action, either path):**
+
+- Regenerate the granular token on npmjs.com with **Read-and-write on the `@llmsafespaces` scope** (a scope-level grant includes creating new packages in the scope), update the repo-level `NPM_TOKEN` secret, then `gh run rerun <run> --failed`.
+- Or **pre-create the package**: publish an initial version with a rights-holding token so subsequent PUTs take the existing-package path.
+
+npm exposes no endpoint that positively pre-proves creation rights, so the pipeline is shaped around it: the preflight classifies registry presence (`npm view @llmsafespaces/sdk`) BEFORE the `npm access ls-packages` probe — invisibility over an EXISTING package is a loud mis-scope error (#1918 text), invisibility over an ABSENT package is the expected first-publish state (banner + proceed) — and the publish step converts every `not in this registry` signature into the matching remediation text before exiting red (the last loud gate when the npm-10 `access ls-packages` runner regression skips the preflight, 2026-12-11). A bare 404 should never be the first signal again; pinned by `pkg/repolint/release_first_publish_loudness_test.go` + `release_npm_preflight_script_test.go`.
+
+### GitHub Release creation is idempotent across delete-and-re-tag flows
+
+`create-release` is **lookup-then-create-or-update**: the authoritative probe is the REST release LIST (`gh api "repos/${GITHUB_REPOSITORY}/releases"`, drafts included) matched on tag_name — `gh release view` resolves `/releases/tags/{tag}`, which matches only PUBLISHED releases, so it misses the two post-re-tag states that 422 the bare create (Validation Failed / already_exists): a DRAFT with the same tag_name, and a release that outlived its deleted tag. Existing releases complete in place (a draft is also published — `--draft=false`); a create 422 re-enters the update path (3 attempts); an unrecoverable failure exits LOUDLY with the post-re-tag remediation (`git ls-remote --tags origin refs/tags/v…`, re-push the tag or trigger via `workflow_dispatch`, re-run the job). The #1918 same-tag re-run contract (probe → edit-in-place, `--verify-tag`, `--clobber` on asset upload) is preserved and extended; pinned by `pkg/repolint/release_retag_idempotent_test.go` + the extended `TestReleaseWorkflow_CreateReleaseReRunIdempotent`.
+
 ---
 
 ## Multi-Tenant OIDC SSO
