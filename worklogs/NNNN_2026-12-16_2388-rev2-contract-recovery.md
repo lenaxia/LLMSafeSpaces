@@ -47,3 +47,18 @@ sandbox survived; the work did not reach the repo.
   the epic's remaining stories, not this restoration.
 - Any content edit to the recovered document: a restoration that edits
   is not a restoration. The review lane owns content findings.
+
+## The one content edit the review lane forced (round r1)
+
+The AI review of the landing head found the recovered document's
+`delivery.async_queue` absence citing **#1959 as "the CLOSED SEV1"** at
+three sites (:73, :111, :359) — but the repo's own pins attribute that
+SEV1 to **#755** (`pkg/agent/opencode/adapter.go:556`, the DEPRECATED
+SendAsync comment; `api/internal/app/board_worker_comms.go:27`), with
+#1959 the root-cause trigger. The worker's own review-r0 round had
+already made this exact re-point (per the sandbox reflog); the
+uncommitted restoration predated it. Re-pointed the three sites to the
+`adapter.go:556` convention: #755 primary, #1959 kept as the paired
+root-cause reference. Four sites total now read `#755`-primary
+(:73, :111, :150, :359).
+
