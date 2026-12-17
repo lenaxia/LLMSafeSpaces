@@ -1,10 +1,44 @@
 # Worklog: the SessionPropagation TLA+ model proves the #2319 contract at the protocol level — the queued window, the generation-scoped ledger reset, the reconnect replay across the 2026-12-15 tear, all machine-checked born-red
 
 - **Date:** 2026-12-17
-- **Task:** tsk-dapper-carousel-drills (claim token c36b99ce-b8c5-4db5-b64e-8a5c8327f3d0)
+- **Session:** the record leg (claim `c36b99ce-b8c5-4db5-b64e-8a5c8327f3d0`) wrote the model + record; the completion leg (claim `35ba242c…`) re-verified green as deposited; the salvage-verification leg (claim `e58e595d-6259-4b6f-bd0b-66f4b77015f0`) ran the matrix to 14 first-hand passes, triaged CI, was swept mid-run (see Blockers), and drove PR #2405 to APPROVED
+- **Task:** tsk-dapper-carousel-drills
 - **Branch:** `spec/tla-sessionprop-queued-window` (off `origin/main` — rebased onto `df5841bb8` at session start; main had moved 1 commit)
 - **Worktree:** `/workspace/wt-tla-sessionprop`
 - **Status:** Complete — the deliverable is the extended `spec/tla/SessionPropagation.tla` + `spec/tla/MC_SessionPropagation.cfg` (TLC complete exploration, no errors), the updated `spec/tla/README.md` (the invariant/class mapping, the modeling premises, the coverage profile, the born-red matrix, the new state count), CHANGELOG [Unreleased], this worklog, and the COORDINATE row. Handed to the review lane — never self-merge.
+
+---
+
+## Key Decisions
+
+- **Inherit, don't restart** — the deposition pointer was a different lane (verified first-hand, below); the real inherited state was the worktree's uncommitted model, verified green AS DEPOSITED, no model text touched by any verification leg.
+- **The three planes compose onto the pre-existing payload/settle/replay model** — the queued window (`AdmitPrompt` → ledger QUEUED row → boundary flush), the generation-scoped ledger (`Execute` bump + clear, `RedriveStale` re-drive), the reconnect replay (`TearStream` whole-window drop, `ReplayTorn` since-cursor re-queue) — each plane's contract an invariant or temporal property born-red under its targeted mutation.
+- **Born-red discipline with layered passes** — TLC halts at the first violated invariant it evaluates, so multi-invariant mutants are re-run with proven-red invariants stripped from the cfg (the documented layering in the README matrix footnote).
+- **The bounds are the environment assumptions** — `MaxRestarts`/`MaxTears` (the B6 bounded-ladder mirror), the whole-window tear shape (the since-cursor premise), `StateConstraint == nextId < 3 /\ nextMsg < 3` — each documented in the module header, what keeps the liveness claims checkable and the space TLC-complete.
+
+## Blockers
+
+- **The supervisor's failure sweep ate the salvage-verification leg's claim mid-run** (18:59:11Z, failure_count 2→4→6, attempts 2→3): the 14-way parallel TLC battery read as board silence; the row re-queued to `backlog` with cooldown, the `e58e595d` claim died, and the stage move to `in_review` was REFUSED by the guard (no enumerated session-level path from `backlog` — the engine owns those claims). Residue left for the re-dispatched worker: the charter description's SALVAGE CORRECTION patch, this record, PR #2405 APPROVED on the final head.
+
+## Tests Run
+
+- The green control: TLC 1.8.0 complete exploration on the committed model — 479,162 generated / 56,613 distinct, depth 27, no errors, 11 safety invariants + 4 temporal properties (6 branches) green (run three times across three sessions, identical numbers).
+- The born-red matrix: 14 first-hand passes in `/tmp/spmut` (1 green control + 13 red) — every target invariant reddened where the README matrix claims, including the MutG 4-pass temporal ladder (`PostBumpRedriveDelivers` RED at 210,603 states) and the MutR both-sides-of-the-halt check (`ApplyMonotone` then `FeConsistent`); table in this file's leg sections and in `spec/tla/README.md`. Nothing stray committed (scratch under `/tmp` only).
+
+## Next Steps
+
+- The reviewer/orchestrator's merge of PR #2405 (APPROVED by the automated review on the final head `5a8f1e85c`, advisory findings only — both fixed post-verdict in the record); never self-merge by the worker.
+- The post-merge bot assigns this worklog's number (the NNNN sentinel).
+- The re-dispatched worker (if the row re-opens before merge): inherit PR #2405, move the stage to `in_review` with it as evidence.
+
+## Files Modified
+
+- `spec/tla/SessionPropagation.tla` (+535/−58) — the three planes, the invariants, the liveness chain, the premises (inherited, verified as deposited).
+- `spec/tla/MC_SessionPropagation.cfg` (+8) — the 11 invariants + 4 properties + the bound.
+- `spec/tla/README.md` — the invariant/class mapping, the premises, the TLC-complete state space, the coverage profile, the born-red matrix.
+- `CHANGELOG.md` — the [Unreleased] entry.
+- `COORDINATE.md` — the task row.
+- `worklogs/NNNN_2026-12-17_tla-sessionprop-queued-window.md` — this record.
 
 ---
 

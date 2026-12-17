@@ -16,8 +16,8 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropaga
 ```
 
 (TLC 1.8.0; both configs bound the state space via `StateConstraint` —
-SprintBoard `now < 3 /\ nextToken < 7`, SessionPropagation `nextId < 3` —
-for finite complete checking.)
+SprintBoard `now < 3 /\ nextToken < 7`, SessionPropagation
+`nextId < 3 /\ nextMsg < 3` — for finite complete checking.)
 
 ## SprintBoard.tla — the orchestration engine
 
