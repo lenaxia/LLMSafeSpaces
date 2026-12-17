@@ -69,12 +69,16 @@ const (
 	fpPersonaPre         = "persona.pre"
 	fpPersonaPost        = "persona.post"
 	fpPhantomPre         = "phantom.pre"
-	fpDispatchPre        = "dispatch.pre"
-	fpPendingPre         = "pending.pre"
-	fpRC2Pre             = "rc2.pre"
-	fpRC3Pre             = "rc3.pre"
-	fpRC4Pre             = "rc4.pre"
-	fpWatermarkPre       = "watermark.pre"
+	// fpResumePre fires before the chain reconcile's scan (the
+	// kill-test seam: a fault here aborts only its phase; the next
+	// sweep converges).
+	fpResumePre    = "resume.pre"
+	fpDispatchPre  = "dispatch.pre"
+	fpPendingPre   = "pending.pre"
+	fpRC2Pre       = "rc2.pre"
+	fpRC3Pre       = "rc3.pre"
+	fpRC4Pre       = "rc4.pre"
+	fpWatermarkPre = "watermark.pre"
 	// fpNudgeReclaimCommit fires immediately BEFORE the #2129
 	// delivery-failure fallback's commit — a fault here rolls the
 	// overlay back exactly as a failed COMMIT would (the deferred
@@ -214,6 +218,33 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 		return res, err
 	}
 	res.PhantomReaps = reaped
+
+	// --- the lease→session→claim-token chain reconcile (the 2026-12-15
+	// dispatch-starvation fix) --------------------------------------------
+	// A live claim whose owning session shows NO live-process evidence
+	// is a stale lease holder: the session-index existence vouch that
+	// protected it does not survive a refresh (the index is control-
+	// plane state and the boot reseed re-attests every historical
+	// session), the ladder is lapse-keyed and never sees a live lease,
+	// and the slot gate counts the ghost for the lease lifetime. Reaped
+	// here — BEFORE the pending coupling and the dispatch drive, so the
+	// resume edge's first sweep performs reap-then-feed (deliverable 2:
+	// the starved window must never re-open) — the row converges through
+	// the ordinary machinery (RC1 reclaim → drive re-claim through the
+	// gate).
+	if err := s.failAt(ctx, fpResumePre); err != nil {
+		return res, err
+	}
+	resumeReaps, resumedWS, err := s.rcResumeReconcile(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.ResumeReaps = resumeReaps
+	for _, rws := range resumedWS {
+		slog.InfoContext(ctx, "board: workspace resumed — the chain reconcile runs before the dispatch re-opens (the resume edge)",
+			"workspace_id", rws.id, "frozen_for_seconds", int64(rws.frozenFor.Seconds()),
+			"resume_reaps", resumeReaps)
+	}
 
 	// --- pending-input coupling (worker origin) ------------------------
 	if err := s.failAt(ctx, fpPendingPre); err != nil {

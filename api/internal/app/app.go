@@ -1828,6 +1828,18 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// phase cache — nil-safe and honest (an unseen workspace
 				// is never frozen; today's semantics).
 				board.WithSuspendSource(newBoardSuspendSource(proxyHandler.GetAllKnownPhases)),
+				// The lease→session→claim-token chain reconcile (the
+				// 2026-12-15 dispatch-starvation fix, resume_reconcile.go):
+				// the live-process leg over the resolver host's wsstate
+				// ACTIVE set — the pod's own "this session has a live
+				// process" memory (admission + TTL + the boot-epoch
+				// converge pass). The resolver host is constructed before
+				// this point and its store swaps forward on the Redis
+				// wiring, so the accessor closure reads the FINAL store at
+				// call time. A dark leg (Ping failure, unwired store)
+				// skips the arm's reaps — never a mass-depose on an
+				// outage; a nil source would render the arm inert.
+				board.WithSessionLiveSource(newBoardSessionLiveSource(resolverHost.State)),
 				// The salvage-prefer terminal (the claim wait lifecycle,
 				// §5): the two worker-claim exhaustion sites probe the
 				// lane's leftover work through this source — the same
