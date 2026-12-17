@@ -4,7 +4,7 @@
 - **Task:** tsk-tonal-shanty-tramps (epic: Live-observed platform defects 2026-12-13, `prj-heavy-mint-pearls`)
 - **Branch:** `fix/wrapup-reviewer-dispatch` (off `origin/main` @ 83147ecc3 — fetched at session start; worktree created from origin/main because the pre-provisioned worktree was absent)
 - **Worktree:** `/workspace/wt-wrapup-dispatch`
-- **Status:** Complete — diagnosed with live fleet evidence, fixed at the dispatch layer, born-red pins red→green, CHANGELOG [Unreleased] + this worklog + the COORDINATE row. PR open; hand off at APPROVED — never self-merge.
+- **Status:** Complete — diagnosed with live fleet evidence, fixed at the dispatch layer, born-red pins red→green, CHANGELOG [Unreleased] + this worklog + the COORDINATE row. **PR #2390 open; hand off at APPROVED — never self-merge.**
 
 ---
 
