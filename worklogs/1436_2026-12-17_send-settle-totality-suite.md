@@ -184,3 +184,39 @@ first-hand rather than restarted or re-derived:
 
 Handoff: the board row re-asserted at `in_review` with the PR as the
 evidence artifact; never self-merge.
+
+## Second salvage-verification leg (successor session t2, the pushed head `a18f53224`)
+
+The row returned to `in_progress` after the attempts-cap deposition; the
+token-claimed successor re-verified the inherited state first-hand
+(the pointer treated as a starting point, never as verified truth):
+
+- **The pointer checked against reality**: worktree HEAD ==
+  `origin/test/send-settle-totality` tip == PR 2403's `headRefOid`
+  (`a18f53224` — the suite commit `a6c5b7a2f` plus the two docs-only
+  worklog legs); working tree clean; `origin/main` unmoved
+  (`33fbbe09c`) — no rebase needed.
+- **The full matrix re-run**: 44 totality cells + the 4 named
+  success-path arms PASS on the pushed head (50 `--- PASS` lines with
+  `-v`, zero failures).
+- **The born-red A/B REPRODUCED again** (fresh scratch worktree off
+  the head, never committed, removed after): the same
+  `AttachTurnFailure`-to-identity mutation → EXACTLY the four
+  `empty_turn_silence_born_red` cells FAIL with the same
+  `B1 VIOLATION — send produced SILENCE` text, all 40 other cells
+  green; restore → green. The suite's discrimination of the silence
+  class is stable across independent reproductions.
+- **`make harness-behavior-tier1` re-run end-to-end**: every family
+  green including the B1 sendsettle leg.
+- **CI delta on the pushed head**: the original run on the suite code
+  (50025629598, 09:55) is ALL SUCCESS; the re-run triggered by the two
+  docs-only worklog legs (50121046594, 18:02) COMPLETED `success` with
+  exactly one failed job — `SDK Integration (live API canaries)` —
+  which the workflow declares `continue-on-error: true` (non-blocking
+  by design, "non-blocking while the workspace-creating scenarios are
+  being fixed"), and which PASSED on byte-identical code in the 09:55
+  run: a flake in the known-flaky non-blocking lane, not a regression.
+  Every blocking check green on both runs.
+
+Handoff: the board row moved to `in_review` with the PR as the
+evidence artifact; never self-merge.
