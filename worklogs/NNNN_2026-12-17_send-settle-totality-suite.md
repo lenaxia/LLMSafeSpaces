@@ -1,0 +1,144 @@
+# Worklog: the B1 send/settle totality suite (tsk-modest-wolfhound-indicates)
+
+The harness-behavior contract's B1 is the interface's FIRST contract —
+every Send produces a settle or a typed failure, never silence (#2313
+restated at behavior level) — and its coverage was partial at the SUITE
+level: the #2314 pins cover the 429 retry, the #2319 family covers the
+exactly-once, the breaker covers the parking — but no suite walked the
+FULL failure taxonomy through the interface asserting totality. This
+landing is that suite.
+
+## What lands
+
+1. **`tests/harness/sendsettle`** — the B1 suite (`HarnessSendSettleTotality`
+   + `HarnessSendSettleSuccessPath`), ONE implementation parameterized by
+   the harness handle (the REV-2 architecture rule: the assertions are
+   written once and run across both in-tree harness legs; the legs differ
+   only in the scripted double their handle constructs, which lives in the
+   adapter packages — never a suite-local fake, per
+   `tests/harness/README.md`'s construction note).
+
+   - **The taxonomy** (the L1 closed enum + the born-red class, 11 rows):
+     provider 429 capacity (the incident's verbatim
+     `429 "No deployments available… Try again in 300 seconds"`), 429
+     free-limit (quota — fail fast even when the graceful retry is ON),
+     provider 5xx, mid-stream break, partial-stream death (content
+     preserved + the typed marker), timeout, auth failure, unknown, and
+     the empty-turn silence class (the 2026-12-13 shape — no verbatim
+     exists; the ONE classifier repairs it into the canonical typed
+     failure).
+   - **The matrix**: 11 classes × 2 legs (pi, opencode) × 2 retry
+     policies (graceful retry ON: the bounded 3-attempt policy with an
+     injectable clock; OFF: the single-attempt shape) = 44 cells, each
+     asserting: settle-or-typed (a `classifyOutcome` totality
+     classifier: settled = Error nil + non-empty parts + the output
+     riding; typed = the structured provider_error with the expected
+     verbatim-or-canonical reason, exhaustion cells carrying
+     verbatim-first + attempts-made via `agent.ExhaustedText`; SILENCE =
+     the completed-empty turn — the B1 violation), the same-request
+     evidence (every attempt re-issues the IDENTICAL prompt/body), the
+     notice count, and the recorded waits (retry ON: the instructed
+     300s wait then the identical re-issue lands as a normal completion,
+     2×300s under exhaustion; quota fail-fasts with zero waits even when
+     ON; retry OFF: one attempt, zero waits, typed).
+   - **The totality invariant, exhaustive**: a ledger accumulates every
+     cell's outcome and the closing assertion walks the full matrix —
+     zero silence, no unmarked turn; a red names every silent cell.
+   - **The success path**, named: both legs × both policies settle with
+     the output (non-empty projectable parts carrying the scripted
+     answer).
+
+2. **The per-harness doubles, landed where the translation lives** —
+   `pkg/agent/pi.ScriptedHarness` (a `Transport` over a scripted session
+   dir: the .jsonl entries chained, the command envelopes, the per-run
+   event script ending in `agent_settled`, the computed `get_entries`
+   with the durable since-cursor semantics — the same shapes the
+   in-package fixture transport carries, as an EXPORTED constructor) and
+   `pkg/agent/opencode.ScriptedHarness` (the opencode 1.18.x V1 wire
+   over an httptest server: the `/api/info` HTML catch-all that pins the
+   V1 dialect, the auth gate, the message route scripted per attempt,
+   plus an `Adapter()` constructor wiring the REAL resolution path).
+   Both accept the SAME five-field `ScriptedTurn` vocabulary
+   (Text/Verbatim/ZeroPart/Partial/PartialText); each translates it into
+   its own wire — the adapters' domain. Both files ride the
+   `//go:build integration` tag (the cross-package shared-harness
+   convention — `pkg/agent/opencode/integration_harness.go` precedent),
+   so no test scaffolding compiles into production builds.
+
+3. **The tag-off lane skips loudly** — the suite package carries an
+   untagged stub (`tagoff_skip_test.go`, `//go:build !integration`)
+   whose single test skips NAMING the tag and the tagged run command:
+   a build that excludes the doubles is a typed skip, never silent-green
+   (the same loud-skip semantics the credential-absent lanes carry).
+
+4. **The battery + the home** — `make harness-behavior-tier1`'s B1 leg
+   gained the sendsettle line (`-tags integration`, `-timeout 600s`);
+   `tests/harness/README.md` carries the suite row (the first LANDED
+   row — the suite is mocked and deterministic, so it rides the tier-1
+   per-PR battery rather than the tier-2/3 credential lanes).
+
+## Assumptions (rule 7) and their validation
+
+| # | Assumption | Validation |
+|---|---|---|
+| 1 | The adapters' Send paths translate every injected failure class into the typed contract (the in-package pins say so per-kind; the SUITE needed the end-to-end walk) | The 44-cell matrix runs green on the landed tree first-hand (`go test -tags integration ./tests/harness/sendsettle/`) |
+| 2 | The retry loop's exhaustion annotation composes `ExhaustedText` in BOTH policies' typed outcomes (retry OFF exhausts after attempt 1 — `attempt >= max` fires immediately) | Traced through `pkg/agent/provider429.go` `SendWith429Retry` and asserted exactly (the off-arm 429-capacity reason IS the verbatim + `after 1 attempts`) |
+| 3 | Quota 429s fail fast under BOTH policies (the classifier's `reQuota` verdict is non-retryable — the graceful retry must not engage) | The free-limit cells assert attempts=1 + zero waits + zero notices under retry ON |
+| 4 | The pi ring/cursor path survives the scripted retry (attempt 2's historyPage delta chains from attempt 1's cursor) | The retry-lands cell passes — the linear-extension preconditions (cursor==leaf, chained delta, tail==leaf) hold on the scripted files |
+| 5 | The `integration` build tag is the right gate for exported test doubles | `go test ./...` untagged skips all-gated directories silently (verified in a scratch module) — no CI breakage; the explicit-pattern lanes carry the tag; the stub makes the skip loud |
+| 6 | The in-package pins keep passing alongside the new doubles (no name collisions, no behavior drift) | `go vet -tags integration` on both adapter packages + the full in-package suites re-run green (below) |
+
+## Born-red (the acceptance criterion: the historically-silent class reddens)
+
+The born-red leg is the `empty_turn_silence_born_red` row — the
+2026-12-13 incident's shape (the provider answers with a clean record
+and NO content; the pre-fix tree rendered completed-empty turns).
+Verified by mutation A/B on a scratch worktree (never committed):
+
+- **Mutation**: `pkg/session/turnfailure.go`'s `AttachTurnFailure` (the
+  ONE zero-part classifier both adapters feed) reverted to `return m`.
+- **Red arm**: `go test -tags integration ./tests/harness/sendsettle/`
+  fails EXACTLY the four empty-turn cells (both legs × both policies):
+  `suite_test.go:562: B1 VIOLATION — send produced SILENCE:
+  completed-empty assistant turn (the 2026-12-13 silence shape)`.
+- **Precision**: all 40 other cells stay green under the mutation (the
+  error-marker shapes ride the adapters' own stopReason/error-object
+  paths, not the zero-part repair) — the suite discriminates the
+  silence class, it does not just fail everywhere.
+- **Green arm**: the landed tree passes the full 48-cell run.
+
+## Verification (first-hand, this head)
+
+- `go test -tags integration -count=1 -timeout 300s ./tests/harness/sendsettle/`
+  → `ok … 0.049s` — 44 matrix cells + 4 success-path arms, all PASS.
+- `gofmt -l` clean on the three new files; `go vet -tags integration`
+  clean on `./tests/harness/sendsettle/`, `./pkg/agent/pi/`,
+  `./pkg/agent/opencode/`.
+- The in-package suites unaffected: `go test ./pkg/agent/pi/
+  ./pkg/agent/opencode/ ./pkg/session/` green (18.5s on the opencode
+  leg).
+- `make harness-behavior-tier1` end-to-end: green including the new B1
+  sendsettle leg (`ok … 0.051s`).
+- Untagged `go test ./tests/harness/sendsettle/` → the loud typed skip
+  naming the tag (never an error, never silent-green).
+- **Pre-existing, observed, NOT this landing's regression** (rule 5
+  honesty): `go test -tags integration ./pkg/agent/opencode/` (whole
+  package, no `OPENCODE_BINARY` env) hangs in the real-binary
+  origin-plugin legs (`TestOriginPlugin_InjectsCallingSessionID`) and
+  times out — verified pre-existing on a PRISTINE HEAD worktree (same
+  timeout without any of this landing's files present). CI runs those
+  legs env-gated and `-run`-scoped (ci.yml:774); the bare local whole-
+  package tagged run was never a supported lane. Unchanged here; the
+  tagged whole-package run is not part of any battery.
+- Untagged `go test ./tests/harness/sendsettle/` → the loud typed skip
+  naming the tag (never an error, never silent-green).
+
+## Deliberately not done here
+
+- The L2/L3 arms of B1's interface-level assertion (keyed admission
+  exactly-once, the ladder's ledger, the wake attempt-lease) — the
+  #2257/#2319 pin families own them at their seams; this suite owns the
+  L1 totality walk the contract's tier-1 column lacked.
+- The tier-2/3 lane wiring (the nightly workflow, the release gate) —
+  the tier-lanes story's scope; this suite is deterministic and rides
+  the tier-1 battery.
