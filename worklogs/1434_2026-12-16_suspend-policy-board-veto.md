@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-16
 **Session:** tsk-fuzzy-whistle-recants (worktree `/workspace/wt-suspend-policy`, branch `fix/suspend-policy-board-veto`)
-**Status:** Complete — session-2 re-verified on the 0.44.52 tip (rebase leg below); PR open, hand off at APPROVED — never self-merge
+**Status:** Complete — session-5 re-verified on the post-#2380 tip (rebase + review-r0 fixes below); PR #2399 open, hand off at APPROVED — never self-merge
 
 ---
 
@@ -120,6 +120,27 @@ Re-armed live claim (token match; the 04:53Z in_review move stands; the row's fa
 
 Disposition: the five reds are infrastructure/main-carried with first-hand log evidence recorded above; a re-roll rides the next push (the session-4 record commit retriggers the full matrix on the final head — the rerun doubles as the transient reds' re-roll, per the wt-429 sibling's "the rerun result reaches the wrap-up reviewer" posture). Worker gate for the reviewer: criteria walk pending (the four ACs are evidenced by the PR body's deliverable section + this run's Board-suite-PG green; flags intentionally left for the wrap-up reviewer per the house division — "wrap-up reviewer walks the criteria flags next, then the claim holder moves done").
 
+## Session 5 leg (2026-12-17T08:00–09:00Z): rebase onto the post-#2380 main, review-r0's three findings addressed, born-red re-proven on the new shape
+
+Re-armed (token match, lease live). The row's salvage pointer (PR 2396 / `spec/tla-sprintboard-slot-gate` / d388ed8f9) verified and found MIS-POINTED: PR 2396 belongs to tsk-merry-reservoir-loses (the SprintBoard TLA lane — its commits are all merry-reservoir work), not this task. The REAL inherited state is PR 2399 on `fix/suspend-policy-board-veto` — head 3b8b12e74 matched the local branch exactly; nothing to redo, nothing restarted.
+
+**The rebase**: main moved to `df5841bb8` (PR #2380's merge — the vite CVE fix AND the D6 escalation wake). The PR flipped CONFLICTING on the shared ledgers only: `CHANGELOG.md` [Unreleased] unioned (main's vite + D6 entries kept verbatim, mine appended after; single-`[Unreleased]`-heading invariant held, zero markers). Everything else auto-merged. The rebase hook renumbered the worklog NNNN → 1433.
+
+**The Trivy red clears with the rebase**: the main-carried `vite CVE-2026-140097` (session-4's red #1) rode PR #2380 — merged into main above this branch's base; the rebase pulls the fixed lockfile into the PR's Trivy scan.
+
+**The Test-full-suite red classified first-hand**: `TestReadyz_RefusedPortNotReady_HoldsBootWindow` (cmd/workspace-agentd readyz boot-window) failed once in CI run 49984710748; the test passes 5/5 locally with zero delta-relevant code near it — a runner-timing flake, not main-carried and not delta-carried.
+
+**Review round 0 (github-actions bot, CHANGES_REQUESTED on 3b8b12e74) — all three findings addressed:**
+1. **robustness (rule:4) phase_active.go:359** — the veto's early return skipped the Active steady-state tail (`maybeResetConsecutiveFailures`, `accumulateActiveSeconds`, `setStorageBytes`, `checkAgentHealth`, `maybeEnrichAgentStatus`) on EVERY vetoed reconcile, creating a long-lived unmonitored/un-metriced Active state (idle-past-threshold + pending rows, potentially held for hours). FIXED: the deferred path now falls THROUGH to the tail — health checks (incl. the unreachable-pod restart repair downstream) keep running, active-seconds keep accruing, and the deferral condition rides the tail's existing `Status().Update` (no early return, no separate write; the tail's return is the same RequeueAfter the old path returned directly). NEW regression pin `TestIdleSuspendDeferredStillRunsHealthCheckAndAccruesActiveSeconds` asserts the phase/condition/requeue contract still holds AND `LastHealthCheckAt` + `ConsecutiveHealthFailures` advanced AND the `WorkspaceActiveSecondsTotal` counter delta > 0 across a vetoed reconcile. Probe served by the health_test.go house httptest pattern (package-level `agentdAdminPort`/`agentdPort` overridden with cleanup restore) — environment-independent by construction.
+2. **style (rule:4) router.go:1305** — the `registerInternalClusterRoutes` insertion split the pre-existing stacked comment, stranding the `registerWorkspaceRoutes` doc paragraphs as the new function's doc. FIXED per the review's first option: the new function + its doc moved ABOVE the stranded block — main's stacked block restored byte-for-byte (the pre-existing stranding quirk is main-carried, not mine to fix here), the new unit self-contained.
+3. **style (rule:4) board_pending_client.go:164** — the fetch comment claimed a "Detached context" immune to reconcile cancellation, but `context.WithTimeout(ctx, …)` derives from the caller's ctx. FIXED: the comment now states the real contract — client-timeout bounding; cancellation DOES abort the fetch (benign: ok=false defers); concurrent reconciles share the TTL cache entry, not the fetch call.
+
+**Born-red re-proven on the new shape**: `git stash push -- controller/internal/workspace/phase_active.go` (reverting only the fall-through, keeping the new pin) ⇒ `TestIdleSuspendDeferredStillRunsHealthCheckAndAccruesActiveSeconds` FAIL ("the deferred reconcile must still run the health check — the veto must not blind monitoring" — the early return's blind tail); hook restored ⇒ GREEN. The original born-red family (TestIdleSuspendDeferredByPendingBoardWork / TestIdleSuspendDefersWhenBoardSourceUnavailable) re-verified green earlier on this base by session-2's method.
+
+**The shared-DB collision (environment, first-hand observed)**: this sandbox now runs a live PG on the suite's fallback DSN port (5433) — the suite no longer skips locally, and ANOTHER worker's suite (wt-resume-reconcile, seen live via `ps`) truncates the same shared `llmsafespaces_test` DB concurrently: my first `pkg/board` run failed 2/4 subtests with `epics_project_id_fkey` 23503 (a concurrent TRUNCATE CASCADE removed the just-seeded project mid-test). Not a code defect — CI's migrated-PG lane is isolated per-run and green. Verified first-hand on an ISOLATED schema clone (pg_dump -s of llmsafespaces_test into a fresh DB, template-clone blocked by the live stack's 16 sessions): **PendingCountsSuite 4/4 PASS**. Clone dropped after.
+
+**Tests Run (all fresh on the rebased + fixed tree)**: 14/14 veto+client family (`TestIdleSuspend*` 7 + `TestManualSuspendOverridesBoardVeto` + `TestCachedBoardPending*` 6); 7/7 handler pins; full regression — `./controller/internal/workspace/` ok 73.8s, `./controller/internal/controller/` ok, `./api/internal/server/` ok, `./pkg/apis/llmsafespaces/v1/` ok, `./pkg/board/` ok (unit + suite on the isolated clone); `go build` clean, `go vet` clean on six packages, `gofmt -l` empty (one import-order fix after the pin's import edit).
+
 ## Files Modified
 
 - `pkg/board/pending_counts.go` (NEW — engine seam: `WorkspacePendingWork` + `PendingWorkForWorkspace`)
@@ -138,4 +159,4 @@ Disposition: the five reds are infrastructure/main-carried with first-hand log e
 - `pkg/apis/llmsafespaces/v1/workspace_types.go` (condition type + reasons)
 - `CHANGELOG.md` ([Unreleased] entry)
 - `COORDINATE.md` (session row)
-- `worklogs/1433_2026-12-16_suspend-policy-board-veto.md` (NEW — this file)
+- `worklogs/1434_2026-12-16_suspend-policy-board-veto.md` (NEW — this file; renumbered NNNN→1433 by session-5's rebase hook, then 1433→1434 past main's repolint claim on the 33fbbe09c rebase)
