@@ -454,11 +454,22 @@ func TestBoardSubscriptionWakeSurface_ClassMatrix(t *testing.T) {
 
 					dMinted0, dDups0 := boardSubWakeMinted.Value(), boardSubWakeMintDups.Value()
 					h.pub(matrixKindEvent(kd.k))
+					// The barrier: a classified event on an EDGE-LESS entity —
+					// the serial drainer reaches its consult only after the
+					// matrix event's FULL handle completed (all the per-edge
+					// mints, the terminal sweep), so the record set and the
+					// mint/dup arithmetic below are ORDERED:
+					// requireRecordCount alone settles on the FIRST mint,
+					// while the overlapping edges' collapsed mints (the
+					// counted dups) may still be in flight.
+					h.pub(stageEventFor("evt-barrier", "task-2", "in_progress", "in_review"))
+					awaitConsults(t, h.db, 2)
 
 					if len(arm.subscribers) == 0 {
 						// The zero arm: no subscriber ⇒ no enqueue — the
-						// consult ran (ONE indexed read) and minted nothing.
-						awaitConsults(t, h.db, 1)
+						// consult ran (ONE indexed read) and minted nothing
+						// (the barrier's consult mints nothing either —
+						// task-2 is edge-less; the await ordered both).
 						assert.Empty(t, h.records(t), "no subscriber ⇒ no wake record")
 						assert.Equal(t, int64(0), boardSubWakeMinted.Value()-dMinted0, "nothing minted")
 						assert.Equal(t, int64(0), boardSubWakeMintDups.Value()-dDups0, "nothing deduped")
@@ -466,10 +477,18 @@ func TestBoardSubscriptionWakeSurface_ClassMatrix(t *testing.T) {
 					}
 					requireWakeSet(t, h, kd.k, arm.subscribers,
 						"every subscribed subscriber woke exactly once, with the story's identity")
-					assert.Equal(t, int64(len(arm.subscribers)), boardSubWakeMinted.Value()-dMinted0,
-						"one CREATED mint per subscriber")
-					assert.Equal(t, int64(arm.extraMintDups), boardSubWakeMintDups.Value()-dDups0,
-						"the overlapping edges' collapsed mints are the counted dups")
+					// The counters are the drainer's OWN bookkeeping — minted/dups
+					// tick AFTER the record is visible (the add follows the Mint
+					// return), so a settled record count does not imply settled
+					// counters (CI caught exactly this window on the overlapping
+					// arms). The arithmetic converges — one event per cell mints
+					// exactly this set, never more — so the Eventually anchors it
+					// without masking a real regression.
+					require.Eventually(t, func() bool {
+						return boardSubWakeMinted.Value()-dMinted0 == int64(len(arm.subscribers)) &&
+							boardSubWakeMintDups.Value()-dDups0 == int64(arm.extraMintDups)
+					}, 3*time.Second, 5*time.Millisecond,
+						"one CREATED mint per subscriber; the overlapping edges' collapsed mints are the counted dups")
 					requireEdgeSurvival(t, h, kd.k, arm, preEpic, preProject)
 
 					// The delivery leg: ONE POST per subscriber (the wake

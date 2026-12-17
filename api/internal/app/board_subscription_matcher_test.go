@@ -966,16 +966,24 @@ func TestBoardWakeWorker_DeadSubscriberDropsLoudly(t *testing.T) {
 		return len(recs) == 1 && recs[0].Status == boardsubwake.StatusExpired && recs[0].Drop == boardsubwake.DropDeadSubscriber
 	}, 3*time.Second, 10*time.Millisecond, "the dead-subscriber record terminalizes expired immediately (no backoff burn)")
 
+	// The loud warn (never a silent drop) — the detached delivery
+	// goroutine books the outcome in a FIXED chain: the record's
+	// terminal Drop → the subscriber's edge delete → the warn. The
+	// terminal state is observable while the rest of the chain is
+	// still in flight — CI caught BOTH trailing immediate reads racing
+	// it on the loaded -race suite (the dropped counter AND the warn
+	// read zero with the terminal already visible). The warn itself is
+	// the anchor: warn-visible ⇒ the edge delete already ran (it
+	// precedes the warn in the same goroutine).
+	require.Eventually(t, func() bool { return h.lg.warnsContaining("provably dead subscriber") > 0 },
+		3*time.Second, 5*time.Millisecond, "the loss is LOUD")
+
 	// The subscriber's EVERY board edge dropped (a dead session takes
-	// no wake-up turns ever again): assert via the second record's
-	// delivery pass — the drop fires on every dead delivery.
+	// no wake-up turns ever again) — read behind the warn anchor.
 	h.db.mu.Lock()
 	dropped := h.db.subscriberDrops["ses-alpha"]
 	h.db.mu.Unlock()
 	assert.GreaterOrEqual(t, dropped, 1, "the dead subscriber's every board edge dropped")
-
-	// The loud warn (never a silent drop).
-	assert.Greater(t, h.lg.warnsContaining("provably dead subscriber"), 0, "the loss is LOUD")
 	assert.Equal(t, 0, h.sender.inboxCount("ses-alpha"), "nothing lands into a dead session")
 }
 
