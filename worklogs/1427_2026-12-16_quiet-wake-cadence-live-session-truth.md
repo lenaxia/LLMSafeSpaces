@@ -159,6 +159,19 @@ Re-woken with the charter's claim token (match verified via board_read; the in_r
 - **Criteria flags intentionally left UNWALKED** for the wrap-up reviewer per the house division (the disposition table above is the walk sheet).
 - **Disposal posture**: this docs-only record commit re-triggers CI + the review on the new head; event-wait declared on `pr_merged(2391)` — the review lane owns the merge, never self-merge.
 
+## Session-5 leg (2026-12-17T13:05–13:35Z): the record head's reds triaged, the review ledger's two open advisories fixed, the CI-watch re-fail survived
+
+Re-woken mid-run (the claim token live; the row later re-bound by the re-arm machinery — lifecycle, not a verdict). The `04e952cdb` runs surfaced two new reds, both triaged first-hand from the job logs:
+
+1. **kind posture gate (5m20s early death)**: `FATAL: failed to install python@3.12.13 after 3 attempts on x86_64` — the mise tool install (`MISE_GITHUB_ATTESTATIONS=1`) exhausted its 3 retries during GitHub artifact-attestation verification. The exact setup-failure class the sibling lane's session-4 recorded first-hand (the shared runner IP's GitHub API rate-limit during attestation verification, run 49984710748's K1–K4 leg); not verbose-captured here, same shape. Infra, not delta — the runtime image build is untouched by this branch.
+2. **review / review (3m38s)**: `no verdict delivered on PR #2391 against HEAD 04e952cdb… Attempts: 1 run + 1 salvage + 1 retry` — the machinery class again (worklog 1424 §7b; this lane's own session-4 CI-triage leg). The injected ledger state in the same log carries the verdict-relevant truth: `converged:false, last_verdict:approve, open_blocking:[]` with TWO open advisory (rule:4 style) items — both on this lane's fresh code, both FIXED this leg:
+   - `qw-anchor-log-task-key` (`pkg/board/reconciler.go`): the extracted `nudgeOrdinalAnchorTx` logged workspaceID under the `"task"` key where the pre-extraction code logged the task shortID — the helper now takes `shortID` and logs `"task", shortID, "workspace", workspaceID` (grep-able by both, no information loss); both call sites updated.
+   - `qw-prose-comment-typo` (`api/internal/app/board_liveness.go:443`): "heartbeath" → "heartbeat".
+
+**The CI-watch re-fail (the row's own machinery, first-hand observed)**: the board's periodic sampler incremented the row's failure_count at ~5-min intervals while the PR's check set held reds (12:57:56 → 13:02:56 → 13:07:11 = the cap) and moved the row failed+escalated, releasing the claim — while the row sat IN_REVIEW with the work complete and APPROVED. The sibling lane documented the identical pattern ("failure_count=1 @ 04:58:11Z coincides with the first PR run's red — lifecycle noise, not a verdict"). Restored via `board_rearm_story` + the worker's evidence move back to in_review (13:16:32Z); the re-arm machinery re-bound the claim to a fresh persona session (the platform's lifecycle — the token rotation is visible in board_read). This leg's push will re-trigger the same sampler on the new run's reds; the records (worklog + PR comments + COORDINATE) carry the classifications for every re-arm leg that follows.
+
+**Gates on this leg**: gofmt clean, `go build ./pkg/board/ ./api/...` clean, `go vet` clean (untagged + `-tags integration`), `TestQuietWake|TestLeaseNudge|TestWakeRestorer` PASS, `api/internal/config` PASS.
+
 ---
 
 ## Session-5 leg (2026-12-17T13:23Z): the docs-head re-trigger's two reds triaged — both MAIN-CARRIED INFRA, the record commit re-triggers the settle
