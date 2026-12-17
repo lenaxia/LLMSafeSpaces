@@ -80,6 +80,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	agentd "github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -418,7 +419,15 @@ func (s *harnessZombieSweeper) sweepOnce(ctx context.Context, reason string) boo
 // a partial page proves completeness (a full page means the list was
 // truncated, so a bigger limit is fetched — each retry subsumes the
 // previous). Bounded by zombieSweepSessionListCap.
+//
+// Dual-stack (#2392): a 2.x-pinned client pages GET /api/session —
+// the {data, cursor} envelope makes exhaustion OBSERVABLE (an empty
+// cursor.next ends the walk; V1's silent cap is what the limit-growth
+// discipline above works around). The V1 arm stays byte-identical.
 func (s *harnessZombieSweeper) listAllSessions(ctx context.Context) ([]agentd.SessionInfo, error) {
+	if s.client.serverGenerationV2() {
+		return s.listAllSessionsV2(ctx)
+	}
 	limit := zombieSweepSessionListStart
 	for {
 		resp, err := s.client.doRequest(ctx, "/session?limit="+strconv.Itoa(limit))
@@ -455,6 +464,59 @@ func (s *harnessZombieSweeper) listAllSessions(ctx context.Context) ([]agentd.Se
 			// 10k-cap — the request itself must never exceed the cap.
 			limit = zombieSweepSessionListCap
 		}
+	}
+}
+
+// listAllSessionsV2 is listAllSessions' 2.x arm: the cursor-paginated
+// GET /api/session walk. The envelope carries {data, cursor.next};
+// an EMPTY next cursor is the observable exhaustion signal that ends
+// the walk (the SessionListPageV2 shape's documented contract — the
+// opaque base64 blob rides back as ?cursor=, URL-escaped). Bounded by
+// the same session-count cap as the V1 arm: a runaway cursor walk
+// (a server that never returns an empty next) stops at
+// zombieSweepSessionListCap sessions and the surplus rides the next
+// interval — the V1 discipline, restated for a cursor protocol.
+func (s *harnessZombieSweeper) listAllSessionsV2(ctx context.Context) ([]agentd.SessionInfo, error) {
+	var out []agentd.SessionInfo
+	cursor := ""
+	for {
+		path := (&opencode.DialectV2{}).SessionListPath()
+		if cursor != "" {
+			path += "?cursor=" + url.QueryEscape(cursor)
+		}
+		resp, err := s.client.doRequest(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("GET /api/session: status %d", resp.StatusCode)
+		}
+		var page struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+			Cursor struct {
+				Next string `json:"next"`
+			} `json:"cursor"`
+		}
+		decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &page)
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return nil, fmt.Errorf("GET /api/session: decode: %w", decodeErr)
+		}
+		for i := range page.Data {
+			out = append(out, agentd.SessionInfo{ID: page.Data[i].ID})
+		}
+		if len(out) >= zombieSweepSessionListCap {
+			log.Warn("zombie sweep: session list hit the enumeration cap — surplus sessions ride the next interval",
+				zap.Int("count", len(out)), zap.Int("cap", zombieSweepSessionListCap))
+			return out, nil
+		}
+		if page.Cursor.Next == "" {
+			return out, nil
+		}
+		cursor = page.Cursor.Next
 	}
 }
 

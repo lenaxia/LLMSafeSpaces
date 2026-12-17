@@ -418,13 +418,21 @@ func (c *OpenCodeClient) ModelContextLimit(ctx context.Context, modelID, provide
 	return 0
 }
 
-// GetSessionStatuses calls GET /session/status on the local opencode and
-// returns the harness live-turn registry: session ID → status type
-// ("idle", "busy", "retry", ...). #1672: the event-fed tracker misses
-// turns that start inside SSE recycle/backoff gaps — this registry is
-// the live truth the platform's own status consumers (session_metadata,
-// the drain gate, the orphaned-tool repair) already read.
+// GetSessionStatuses calls the harness live-turn registry: session ID →
+// status type ("idle", "busy", "retry", ...). #1672: the event-fed
+// tracker misses turns that start inside SSE recycle/backoff gaps —
+// this registry is the live truth the platform's own status consumers
+// (session_metadata, the drain gate, the orphaned-tool repair) already
+// read. Dual-stack: a 2.x-pinned client reads GET /api/session/active
+// (the presence-only busy map — only running sessions appear, absence
+// = idle; the pkg/agent/opencode twin's discipline, client_245.go
+// getSessionStatusesV2 — the type word carries verbatim so a future
+// value degrades safe, never a manufactured idle); the V1 arm
+// GET /session/status stays byte-identical.
 func (c *OpenCodeClient) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
+	if c.serverGenerationV2() {
+		return c.getSessionStatusesV2(ctx)
+	}
 	resp, err := c.doRequest(ctx, "/session/status")
 	if err != nil {
 		return nil, err
@@ -448,6 +456,20 @@ func (c *OpenCodeClient) GetSessionStatuses(ctx context.Context) (map[string]str
 		result[id] = info.Type
 	}
 	return result, nil
+}
+
+// getSessionStatusesV2 is GetSessionStatuses' 2.x arm: the active map
+// (GET /api/session/active) rendered in the registry's shape —
+// presence-only busy truth, so the arm IS GetSessionActiveMap (its
+// "busy" mapping is the one-vocabulary rule every
+// sessionStatusSaysBusy/reachedTurnlessVerdict consumer reads; the
+// richer five-value distinctions re-derive from session.execution.*
+// events). Before this arm, every direct GetSessionStatuses caller
+// (compact.go's busy gate, the MCP tools' registry reads) hit the V1
+// route on 2.x workspaces and read the 2.x server's HTML error page
+// as a decode failure (#2392).
+func (c *OpenCodeClient) getSessionStatusesV2(ctx context.Context) (map[string]string, error) {
+	return c.GetSessionActiveMap(ctx)
 }
 
 // GetSessionActiveMap calls GET /api/session/active — the 2.x busy
