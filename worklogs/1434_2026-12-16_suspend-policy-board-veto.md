@@ -179,6 +179,17 @@ Dispatched fresh on the row the session-7 leg had just moved in_review (12:10:58
 - **Review + CI state re-verified live**: round-1 APPROVED at `dcf4178f1` (findings none) stands as the latest review; the docs head `c82d73ed3` carries its own fresh CI run (in-flight at leg time — 11/22 completed green at 12:14Z, the settlement watched below); PR OPEN, mergeable.
 - **The in_review disposition stands** (evidenceUrl PR #2399 already recorded by session-7) — no new stage write needed; the four criteria flags remain the wrap-up reviewer's move (the manager_surface_only refusal verified by session-7). This record is the only delta; never self-merge.
 
+## Session 9 leg (2026-12-17T12:55–13:10Z): the fifth dispatch — re-armed row re-verified, round-2 APPROVED at the final head, CI 48/48 settled, in_review re-asserted
+
+The row re-served in_progress at 12:52:55Z (failure_count 0, token match, lease live to 13:37:56Z) — a lifecycle re-arm after the session-7/8 in_review handoff, not a verdict. The verify-not-redo duty, everything first-hand:
+
+- **The salvage pointer re-affirmed FOREIGN (fifth independent verification)**: PR 2396 read live — title is the TLA SprintBoard r2 spec lane (tsk-merry-reservoir-loses), its commits are that lane's worklog legs, head has moved to `49e31838c9`. Nothing for this task there; the REAL inherited state is **PR #2399 @ `638eafd6a` == local HEAD == origin** (ls-remote fresh), sessions 1–8 intact, nothing restarted.
+- **Review state: round-2 APPROVED at the EXACT final head** — the github-actions bot approved `638eafd6a` (the session-8 record itself) at 12:28:08Z with findings none, on top of round-1's APPROVED at `dcf4178f1` (10:22:48Z). The approval walks the pushed tip, including every docs record.
+- **CI on `638eafd6a` settled: 48/48 check-runs, ZERO failed** (39 success, 9 skipped, none in-flight) — every lane green at the final head incl. Board suite (PG — the PendingCountsSuite FK-seed fix), full-suite race detector, -short coverage, Lint, Coverage delta, SDK contract, ABI schema, envtest, posture gate, govulncheck, gitleaks, all 22 platform builds; main unmoved at `33fbbe09c` (merge-base == main tip, PR mergeable_state clean — no rebase drift).
+- **The pin families re-run first-hand on the final tree** (all `-count=1`): 14/14 veto+client family (incl. the round-0-approved fall-through pin and the owner-override pin), 7/7 handler pins, `pkg/board` seam unit green; `PendingCountsSuite` skips locally per its documented `TEST_DATABASE_URL` contract and is green in CI's migrated-PG lane.
+- **Born-red A/B re-proven first-hand**: `git checkout origin/main -- controller/internal/workspace/phase_active.go` (zero veto hooks — the incident shape) ⇒ `TestIdleSuspendDeferredByPendingBoardWork` AND `TestIdleSuspendDeferredStillRunsHealthCheckAndAccruesActiveSeconds` both FAIL; HEAD restored ⇒ GREEN, `git status` clean. Deliverable-4's contract holds on the final tree.
+- **The in_review disposition RE-ASSERTED** (`board_move_stage` in_progress → in_review, evidenceUrl PR #2399) — the work is approved+green at the exact head; the four criteria flags remain the wrap-up reviewer's move (manager_surface_only refusal verified by session-7). Never self-merge.
+
 ## Files Modified
 
 - `pkg/board/pending_counts.go` (NEW — engine seam: `WorkspacePendingWork` + `PendingWorkForWorkspace`)
