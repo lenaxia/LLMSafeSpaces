@@ -208,6 +208,18 @@ type RouterConfig struct {
 	// server-side.
 	InternalLLMProvidersHandler *handlers.InternalLLMProvidersHandler
 
+	// InternalBoardPendingHandler, when non-nil, registers the
+	// cluster-internal GET
+	// /api/v1/internal/workspaces/:workspaceID/board-pending endpoint the
+	// controller polls to drive the idle-suspend BOARD VETO
+	// (tsk-fuzzy-whistle-recants): pending non-terminal rows veto the
+	// AUTOMATIC idle-suspend. Same auth contract as
+	// InternalOrgStatusHandler (mandatory X-Internal-Token, fail-closed 403
+	// when unset). Returns pending-work counts only — never secrets, never
+	// row contents. Nil (board not wired) ⇒ the route is unregistered and
+	// the controller's 404 contract decodes as an empty board.
+	InternalBoardPendingHandler *handlers.InternalBoardPendingHandler
+
 	// PodBootstrapHandler, when non-nil, registers POST /internal/v1/pod-bootstrap
 	// — the secretless credential injection endpoint (Epic 35). The workspace
 	// init container presents a projected SA token; the handler validates it via
@@ -852,22 +864,11 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		emailAdmin.POST("/test", cfg.EmailHandler.TestSend)
 	}
 
-	// US-43.19 / D20: cluster-internal org-status endpoint polled by the
-	// workspace controller. NOT behind AuthMiddleware (the controller has no
-	// user identity); gated by a mandatory X-Internal-Token shared-secret
-	// header (fail-closed 403 when unset). An optional API NetworkPolicy adds
-	// L3/L4 defense-in-depth.
-	if cfg.InternalOrgStatusHandler != nil {
-		router.GET("/api/v1/internal/orgs/:orgID/status", cfg.InternalOrgStatusHandler.GetOrgStatus)
-	}
-
-	// US-72.3 (design 0058 §4.1): cluster-internal decrypted-provider
-	// endpoint polled by the controller's relay staging. NOT behind
-	// AuthMiddleware; gated by the mandatory X-Internal-Token shared
-	// secret (fail-closed 403 when unset) — see handler docs.
-	if cfg.InternalLLMProvidersHandler != nil {
-		router.GET("/api/v1/internal/workspaces/:workspaceID/llm-providers", cfg.InternalLLMProvidersHandler.GetLLMProviders)
-	}
+	// US-43.19 / D20 (org-status), US-72.3 (decrypted providers), and
+	// tsk-fuzzy-whistle-recants (board-pending counts): the cluster-internal
+	// controller-polled endpoints mount in registerInternalClusterRoutes
+	// (funlen) — same mounting point, same auth contracts.
+	registerInternalClusterRoutes(router, cfg)
 
 	registerInternalPodRoutes(router, cfg)
 
@@ -1301,6 +1302,27 @@ func registerAuthRoutes(rg *gin.RouterGroup, services interfaces.Services, insta
 // idGroup (which has AuthMiddleware + WorkspaceAccessMiddleware inherited
 // from its parent).
 //
+// registerInternalClusterRoutes mounts the cluster-internal endpoints the
+// WORKSPACE CONTROLLER polls (the controller has no user identity, so these
+// are NOT behind AuthMiddleware — the mandatory X-Internal-Token shared
+// secret, fail-closed 403 when unset, is the load-bearing control).
+func registerInternalClusterRoutes(router *gin.Engine, cfg RouterConfig) {
+	// US-43.19 / D20: org-status (drives org-level suspension).
+	if cfg.InternalOrgStatusHandler != nil {
+		router.GET("/api/v1/internal/orgs/:orgID/status", cfg.InternalOrgStatusHandler.GetOrgStatus)
+	}
+	// US-72.3 (design 0058 §4.1): decrypted-provider credentials (relay
+	// staging). Returns credential material — must never be ingress-exposed.
+	if cfg.InternalLLMProvidersHandler != nil {
+		router.GET("/api/v1/internal/workspaces/:workspaceID/llm-providers", cfg.InternalLLMProvidersHandler.GetLLMProviders)
+	}
+	// tsk-fuzzy-whistle-recants: board-pending counts (drives the
+	// idle-suspend veto). Counts only, never row contents.
+	if cfg.InternalBoardPendingHandler != nil {
+		router.GET("/api/v1/internal/workspaces/:workspaceID/board-pending", cfg.InternalBoardPendingHandler.GetBoardPending)
+	}
+}
+
 // All routes require authentication (the group already has auth middleware applied).
 //
 // proxyHandler may be nil; it is only used to trigger the optional

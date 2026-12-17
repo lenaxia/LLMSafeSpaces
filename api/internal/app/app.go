@@ -516,6 +516,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var roleSvc *role.Service
 	var agentRoleHandler *handlers.AgentRoleHandler
 	var internalLLMProvidersHandler *handlers.InternalLLMProvidersHandler
+	var internalBoardPendingHandler *handlers.InternalBoardPendingHandler
 	var auditHandler *handlers.AuditHandler
 	var platformAdminHandler *handlers.PlatformAdminHandler
 	var internalOrgStatusHandler *handlers.InternalOrgStatusHandler
@@ -2074,6 +2075,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				healthOpts = append(healthOpts, board.WithModelProbeSource(boardModelProbeSrc))
 			}
 			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
+			// tsk-fuzzy-whistle-recants: the idle-suspend veto's counts
+			// source — the board Service's PendingWorkForWorkspace exposed
+			// on the cluster-internal endpoint (same auth contract as the
+			// org-status endpoint). Nil boardPool ⇒ handler stays nil ⇒ the
+			// route is unregistered and the controller's 404 contract
+			// decodes as an empty board (pre-fix semantics).
+			internalBoardPendingHandler = handlers.NewInternalBoardPendingHandler(boardSvc)
 			go func() {
 				for {
 					select {
@@ -2385,6 +2393,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		PlatformAdminHandler:            platformAdminHandler,
 		InternalOrgStatusHandler:        internalOrgStatusHandler,
 		InternalLLMProvidersHandler:     internalLLMProvidersHandler,
+		InternalBoardPendingHandler:     internalBoardPendingHandler,
 		PodBootstrapHandler:             podBootstrapHandler,
 		PodWorkspaceRenameHandler:       podWorkspaceRenameHandler,
 		PodAutomationHandler:            podAutomationHandler,

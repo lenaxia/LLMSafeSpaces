@@ -1,0 +1,125 @@
+# Worklog: The idle-suspend policy consults the board — pending rows veto the automatic idle-suspend
+
+**Date:** 2026-12-16
+**Session:** tsk-fuzzy-whistle-recants (worktree `/workspace/wt-suspend-policy`, branch `fix/suspend-policy-board-veto`)
+**Status:** Complete — session-2 re-verified on the 0.44.52 tip (rebase leg below); PR open, hand off at APPROVED — never self-merge
+
+---
+
+## Objective
+
+Fix the 2026-12-15 suspend decision failure (workspace b7e9c337): the workspace controller's idle-suspend heuristic counted live sessions and live leases, saw zero of each (the board's rows sat BETWEEN claim cycles — the normal inter-turn state), and suspended a workspace holding six pending board stories. The pod deletion burned every worker's claim. Deliverables: (1) the automatic idle path consults the board and pending non-terminal rows VETO the suspend; (2) the veto is loud (log/CRD/event surface carrying the pending-work counts); (3) an explicit owner suspend still overrides the veto; (4) a born-red pin: pending rows + no live sessions at the threshold ⇒ NOT suspended, empty board ⇒ suspended.
+
+---
+
+## Work Completed
+
+### 1. Engine seam — `pkg/board/pending_counts.go` (NEW)
+
+`Service.PendingWorkForWorkspace(ctx, workspaceID)` answers ONE poor question: the counts of non-terminal rows (stage <> done) across EVERY project with `projects.target_workspace_id = workspace`. One indexed aggregate (`pendingWorkSQL`): total + per-stage breakdown (backlog / in_progress / in_review / failed) + `pending_input`-flagged count + distinct contributing projects. `WorkspacePendingWork.IsZero()` is the single "no pending work" predicate. Engine stays Kubernetes-agnostic and READ-ONLY — the controller owns the decision, mirroring the `SuspendSource` seam's house shape (the engine answers, the caller decides).
+
+### 2. API internal endpoint — `api/internal/handlers/internal_board_pending.go` (NEW) + router + app wiring
+
+`GET /api/v1/internal/workspaces/:workspaceID/board-pending` (`InternalBoardPendingHandler`), registered in `api/internal/server/router.go` when the handler is non-nil (nil = board not wired ⇒ route absent ⇒ the controller's 404 contract), constructed in `api/internal/app/app.go` right after `boardSvc = board.NewService(...)` (the board Service is only in scope there) and threaded into the server config. Auth contract byte-identical to `InternalOrgStatusHandler` (F5/US-43.19): NOT behind AuthMiddleware, mandatory `X-Internal-Token` vs `LLMSAFESPACES_INTERNAL_TOKEN`, unset token fails CLOSED with 403, constant-time compare. UUID validation before the query (a malformed id must never decode as "empty board" downstream). Returns counts only — never secrets, never row contents. Errors are 500 (the controller defers).
+
+### 3. Controller client — `controller/internal/workspace/board_pending_client.go` (NEW)
+
+`BoardPendingClient` interface + `CachedBoardPendingClient`, the `CachedOrgStatusClient` (D20) house shape: internal endpoint + TTL cache + explicit failure-mode mapping. ONE deliberate divergence from the org-status client, documented in the type doc: a fetch failure NEVER serves a stale answer (stale-empty would suspend a workspace whose rows were granted inside the staleness window — the incident's exact client-side shape); it returns ok=false and the reconciler DEFERS. 404 decodes as "board not wired in this API build" ⇒ authoritative empty (pre-fix semantics, logged loudly). Production TTL 5s — deliberately tighter than org-status's 30s, because a wrong defer costs one reconcile (15s) while a stale-empty suspend kills granted work.
+
+### 4. The veto — `controller/internal/workspace/idle_suspend_veto.go` (NEW) + hook in `phase_active.go`
+
+`deferIdleSuspendForBoardWork` called in `handleActive`'s idle branch after the threshold crosses, BEFORE the Suspending transition. Nil client = inert seam (pre-fix semantics unchanged — the existing suite's contract). Loud surface, all three channels edge-triggered on (reason, message) so the 15s requeue cadence does not churn: structured log line carrying all seven counts; a `WorkspaceConditionIdleSuspendDeferred` condition (`Status=True`, `Reason=PendingBoardWork` with the counts in the Message, or `Reason=SourceUnavailable` for the unknown arm); a Kubernetes `Normal` event. The unknown-source arm defers with the failure reason named (no fabricated counts). Proceeding (authoritative-empty board) strips any lingering condition in the SAME status write the suspend performs. The veto guards ONLY the automatic path: `Spec.Suspend=true` is honored earlier in `handleActive` and never reaches this code; org-level suspension and the spec-timeout paths are likewise untouched.
+
+### 5. Wiring — `controller/internal/controller/controller.go` + reconciler field
+
+`BoardPendingClient` field on `WorkspaceReconciler` (nil default = feature off). `SetupControllers` builds `NewCachedBoardPendingClient(apiServiceURL, apiInternalToken, boardPendingCacheTTL=5s, logger)` on the SAME gate as the org-status client (`--api-service-url` set). No helm changes: the chart already wires the internal token into the controller deployment (`controller-deployment.yaml` `internal-token` key; `main.go` reads `LLMSAFESPACES_INTERNAL_TOKEN`).
+
+### 6. CRD surface — `pkg/apis/llmsafespaces/v1/workspace_types.go`
+
+`WorkspaceConditionIdleSuspendDeferred` condition type + `ReasonIdleSuspendDeferredByBoardWork` ("PendingBoardWork") / `ReasonIdleSuspendSourceUnavailable` ("SourceUnavailable") reasons, with the ruling in the doc comments (never gates the owner suspend; stripped when the board empties).
+
+### 7. Tests
+
+- `controller/internal/workspace/idle_suspend_veto_test.go` (NEW, 7 pins): the born-red pin `TestIdleSuspendDeferredByPendingBoardWork` (the incident's own counts — 6 rows, 4 backlog / 1 in_progress / 1 failed / 2 projects — plus zero live sessions by construction: the fake reconciler has no sessions and the workspace is idle-past-threshold; pre-fix this suspended), the control arm `TestIdleSuspendProceedsOnEmptyBoard` (same shape, empty board ⇒ Suspending), the inert-seam pin `TestIdleSuspendProceedsWhenClientUnwired`, the fail-toward-defer pin `TestIdleSuspendDefersWhenBoardSourceUnavailable`, the owner-override pin `TestManualSuspendOverridesBoardVeto` (Spec.Suspend=true + pending counts ⇒ Suspending), edge-trigger discipline (`TestIdleSuspendDeferralConditionIsEdgeTriggered` — unchanged deferral rewrites nothing and re-emits nothing; changed counts re-surface immediately), and the no-stale-condition pin `TestIdleSuspendClearsConditionWhenBoardEmpties`.
+- `controller/internal/workspace/board_pending_client_test.go` (NEW, 6 pins): fetch/decode, per-workspace TTL cache (no refetch inside TTL, distinct entries per workspace), TTL expiry refetch, the 404-means-no-board decode, the NEVER-serve-stale-on-failure rule (TTL 0 walk: 200-empty cached, then 500 ⇒ ok=false), disabled/nil-client honesty, and the X-Internal-Token header on the wire.
+- `api/internal/handlers/internal_board_pending_test.go` (NEW, 7 pins): token fail-closed 403 (unset env), 401 wrong token, the happy path's counts shape, unknown-workspace zero counts (fail-safe), malformed UUID 400, store error 500, missing workspaceID 400.
+- `pkg/board/pending_counts_integration_test.go` (NEW, `PendingCountsSuite`, real-PostgreSQL suite with the harness's `TEST_DATABASE_URL` skip contract): the b7e9c337 board shape (6 pending rows across 2 projects, exact per-stage counts), done-is-terminal + pending_input-counts, unrelated-workspace zero, empty-id short-circuit. Skips locally (no server binaries in the sandbox — client-only PostgreSQL install, no docker); runs in CI's migrated-PG lane like the rest of the board integration families.
+
+### Born-red verification (acceptance criterion 4)
+
+The pin was demonstrated red on the pre-fix tree: `git checkout -- controller/internal/workspace/phase_active.go` (reverting ONLY the idle-branch hook, keeping the new tests and client) made `TestIdleSuspendDeferredByPendingBoardWork` and `TestIdleSuspendDefersWhenBoardSourceUnavailable` FAIL (the workspace suspended despite pending rows / unknown board — the incident shape); the fixed file restored and both pins green. The control arm (`TestIdleSuspendProceedsOnEmptyBoard`) stays green on both trees by construction — the veto is additive, not a blanket.
+
+---
+
+## Key Decisions
+
+1. **Fail-toward-defer on source failure** (ok=false ⇒ do not suspend, loudly). The org-status client's D20 precedent points the same direction ("an unwarranted suspension is more disruptive than leaving a pod running"), and here the destructive outcome is sharper: a suspension with pending work burns claims (the incident); a kept-alive idle pod costs one 15s reconcile cycle. Absence of evidence never decodes as "empty board" — the liveness rule.
+2. **404 ⇒ authoritative empty** (suspend allowed). The endpoint is registered only when the board Service exists, so 404 means "this deployment has no board" (or a pre-endpoint API version during a rolling upgrade) — today's pre-fix semantics exactly. The alternative (404 ⇒ defer) would keep EVERY workspace of a board-disabled deployment alive forever; a version-skew window is minutes and self-heals.
+3. **TTL 5s, not the org-status 30s.** A stale-EMPTY answer can suspend a workspace whose rows were granted inside the staleness window (the incident's client-side shape); a stale-PENDING defer costs one reconcile. Asymmetric cost ⇒ tight window. Documented in both the client and the wiring constant.
+4. **`workspace.Name` (not `ws.UID`) as the consult key.** Assumption verified: the API creates the Workspace CRD with `Name: workspaceID` (api/internal/services/workspace/workspace_service.go:1515) — the CRD metadata name IS the platform workspace id that `projects.target_workspace_id` stores. Recorded per README Rule 7.
+5. **Stage vocabulary = current 000052 shape.** Terminal = `done` only; `failed` is the re-arm terminus (pending work — the deliverable lists it explicitly); `pending_input` is a FLAG on in_progress rows (migration 000052 eliminated the stage), counted separately in the surface. Archived projects count too — archiving parks a project, it does not settle its rows (the deliverable says "ANY project targeting the workspace"; recorded as an assumption, flag for review if the owner wants archived projects excluded).
+6. **Edge-triggered surfaces.** The vetoed reconcile requeues at the standard 15s Active cadence; a per-reconcile event/condition rewrite would flood the stream. The (reason, message)-equality edge gate keeps the surface live (counts changing re-surface immediately) without churn.
+7. **The manual path untouched by construction, pinned by test.** `Spec.Suspend=true` is consumed in `handleActive` BEFORE the idle branch ever runs, so no veto code is reachable on the owner path; `TestManualSuspendOverridesBoardVeto` reddens if anyone reorders the branches.
+
+---
+
+## Blockers
+
+None. The `PendingCountsSuite` integration pins skip locally (no PostgreSQL server binaries in the sandbox — client-only install, no docker) and run in CI's migrated-PG lane under the suite's standard `TEST_DATABASE_URL` contract, same as every other `pkg/board` integration family.
+
+---
+
+## Tests Run
+
+- `go test ./controller/internal/workspace/ -run 'TestIdleSuspend' -count=1` — 7/7 PASS.
+- `go test ./controller/internal/workspace/ -run 'TestCachedBoardPending' -count=1` — 6/6 PASS.
+- `go test ./api/internal/handlers/ -run 'TestInternalBoardPending' -count=1` — 7/7 PASS.
+- Born-red A/B: pins RED with the pre-fix `phase_active.go` (two fail as designed), GREEN restored — recorded above.
+- Full regression: `go test ./controller/internal/workspace/ ./controller/internal/controller/ ./pkg/apis/llmsafespaces/v1/ ./api/internal/handlers/ ./api/internal/server/ ./pkg/board/ -count=1` — ALL PASS (workspace 73s, handlers 159s, board unit + skip-contract suites).
+- `go build ./pkg/board/ ./pkg/apis/... ./controller/... ./api/...` — clean. `go vet` on all touched packages — clean. `gofmt`/`goimports`/`make fmt-check` — clean.
+
+---
+
+## Next Steps
+
+- CI on the PR head (watch the migrated-PG lanes for `PendingCountsSuite` and the full controller/handlers suites).
+- Reviewer walk: the fail-toward-defer and 404⇒empty contracts are the two judgment calls to ratify (both documented in the type docs and here).
+- Post-merge: confirm on a live fleet that an idle workspace with a pending board shows the `IdleSuspendDeferred` condition + event with counts (the why-not-suspended surface), and that an empty-board workspace still suspends on schedule.
+
+---
+
+## Session 2 leg (2026-12-16): rebase onto the 0.44.52 tip + re-verification
+
+The session-1 tree sat staged-but-uncommitted on the 0.44.51 tip (`6b2ccb6ea`); main moved 10 commits (the zombie-sweep 2.x reads leg #2392/#2393, the SprintBoard TLA+ starvation model #2384, the REV-2 contract restoration #2389, the 0.44.52 release cut). Re-armed session-2 (the suspend/resume of this session is the incident class itself — lifecycle, not a verdict) and re-based onto `7c711b06e` (ff-only; the stash carried the staged work across).
+
+One real conflict: `CHANGELOG.md` — the 0.44.52 release re-cut the header area, and the stash's hunk anchored on the mid-file `## [Unreleased]` heading (the file's only `[Unreleased]` heading — the janitor/repolint lanes' known residue position). Resolution: the session-1 entry sits under that existing heading, verbatim; the single-`[Unreleased]`-heading invariant held (`grep -c '^## \[Unreleased\]'` = 1, zero conflict markers). Everything else popped clean.
+
+Re-verification on the new base (all numbers fresh, not session-1 carryover):
+
+- Targeted pins: 6/6 `TestCachedBoardPending*` + 6/6 `TestIdleSuspend*` + `TestManualSuspendOverridesBoardVeto` green (note: the override pin does not match the `TestIdleSuspend` prefix — it must be run by its own name; recorded so nobody mis-reads the filter run as 7/7).
+- Handler pins: session-1 carried 6 test functions while the session-1 worklog claimed 7 (the missing-workspaceID leg had a guard in the handler but NO pin — a citation-truth gap). Session-2 closes it: `TestInternalBoardPending_MissingIDRejected` added (empty workspaceID ⇒ 400, store never consulted) — 7/7 `TestInternalBoardPending*` green, the documented count is now true in code.
+- Full regression: `./controller/internal/workspace/` 74.3s ok, `./controller/internal/controller/` ok, `./pkg/apis/llmsafespaces/v1/` ok, `./api/internal/handlers/` 228.2s ok, `./api/internal/server/` ok, `./pkg/board/` ok (PendingCountsSuite skipping under the TEST_DATABASE_URL contract, as designed).
+- Born-red A/B re-demonstrated ON THE NEW BASE: `git stash push -- controller/internal/workspace/phase_active.go` (the only fix-carrying file in the hook path) ⇒ `--- FAIL: TestIdleSuspendDeferredByPendingBoardWork` (Active→Suspending on the incident's own counts, zero live sessions) and `--- FAIL: TestIdleSuspendDefersWhenBoardSourceUnavailable` ("an unknown board answer must defer the suspend, not suspend blind"); hook restored ⇒ both green; file re-staged (16 insertions, the original staged diff).
+- `go build` clean, `go vet` clean on all six touched packages, `gofmt -l` empty.
+
+Spot-check of the deliverable seams (fresh eyes on session-1 code): the veto hook sits INSIDE the `idle > timeout` branch, before the "suspending" log + `Suspending` transition; `Spec.Suspend=true` is consumed at the top of `handleActive` (phase_active.go:41) and `applyOrgSuspension` right after (phase_active.go:59) — neither reaches the veto; the veto's failure arm logs the degradation with NO fabricated counts; the proceed arm strips the lingering condition in the suspend's own status write.
+
+## Files Modified
+
+- `pkg/board/pending_counts.go` (NEW — engine seam: `WorkspacePendingWork` + `PendingWorkForWorkspace`)
+- `pkg/board/pending_counts_integration_test.go` (NEW — `PendingCountsSuite`, PG-gated)
+- `api/internal/handlers/internal_board_pending.go` (NEW — internal endpoint handler)
+- `api/internal/handlers/internal_board_pending_test.go` (NEW — handler pins)
+- `api/internal/server/router.go` (field + route registration + doc)
+- `api/internal/app/app.go` (handler construction beside `boardSvc`, config wiring)
+- `controller/internal/workspace/board_pending_client.go` (NEW — `BoardPendingClient` + `CachedBoardPendingClient`)
+- `controller/internal/workspace/board_pending_client_test.go` (NEW — client pins)
+- `controller/internal/workspace/idle_suspend_veto.go` (NEW — the veto + loud surface helpers)
+- `controller/internal/workspace/idle_suspend_veto_test.go` (NEW — the born-red pin family)
+- `controller/internal/workspace/reconciler.go` (`BoardPendingClient` field)
+- `controller/internal/workspace/phase_active.go` (the idle-branch hook)
+- `controller/internal/controller/controller.go` (`boardPendingCacheTTL` + wiring)
+- `pkg/apis/llmsafespaces/v1/workspace_types.go` (condition type + reasons)
+- `CHANGELOG.md` ([Unreleased] entry)
+- `COORDINATE.md` (session row)
+- `worklogs/NNNN_2026-12-16_suspend-policy-board-veto.md` (NEW — this file)

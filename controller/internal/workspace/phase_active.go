@@ -342,6 +342,22 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 		if lastActivity != nil {
 			idle := time.Since(lastActivity.Time)
 			if idle > time.Duration(timeout)*time.Second {
+				// tsk-fuzzy-whistle-recants (2026-12-15 b7e9c337): the idle
+				// heuristic counts sessions/leases and is BLIND to pending
+				// board work — it suspended a workspace holding six pending
+				// stories that were merely between claim cycles. Before the
+				// automatic suspend fires, consult the board: pending
+				// non-terminal rows VETO the idle-suspend (the idle timer
+				// defers while work is pending), loudly. The explicit owner
+				// suspend above is NOT gated by this consult — the veto
+				// guards the automatic path only.
+				if r.deferIdleSuspendForBoardWork(ctx, workspace, idle, time.Duration(timeout)*time.Second) {
+					if err := r.Status().Update(ctx, workspace); err != nil {
+						recordStatusUpdateConflictOnError("handleActive_idle_veto", err)
+						return ctrl.Result{}, err
+					}
+					return ctrl.Result{RequeueAfter: requeueActive}, nil
+				}
 				logger.Info("Workspace idle timeout exceeded; suspending",
 					"lastActivity", lastActivity, "idle", idle, "timeout", time.Duration(timeout)*time.Second)
 				workspace.Status.Phase = v1.WorkspacePhaseSuspending
