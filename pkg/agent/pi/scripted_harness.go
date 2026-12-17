@@ -220,7 +220,7 @@ func (h *ScriptedHarness) attachAfterKill(sessionID string) int {
 	return n
 }
 
-// attachWitnessPrompt is the synthetic observation recorded at each
+// AttachWitnessPrompt is the synthetic observation recorded at each
 // restart-shaped re-attach (not a real prompt — the seam's own
 // record).
 const AttachWitnessPrompt = "\x00attach-after-kill"
@@ -248,7 +248,7 @@ func (h *ScriptedHarness) sessionFilePath(sessionID string) string {
 
 // appendEntries appends JSONL records to the session file (creating it).
 func (h *ScriptedHarness) appendEntries(sessionID string, lines ...string) error {
-	if err := os.MkdirAll(h.dir, 0o755); err != nil {
+	if err := os.MkdirAll(h.dir, 0o750); err != nil {
 		return err
 	}
 	path := h.sessionFilePath(sessionID)
@@ -464,7 +464,7 @@ func (h *ScriptedHarness) runScriptedTurn(sessionID, prompt string, ev *scripted
 	// The run-start persist: the user entry lands DURABLY before any
 	// assistant work (message-types.md: assistant "pending" messages
 	// are the only non-persisted kind).
-	if !(died && unlogged) {
+	if !died || !unlogged {
 		if err := h.appendUserEntry(sessionID, prompt); err != nil {
 			return "", err
 		}
