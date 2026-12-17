@@ -68,6 +68,15 @@ None. TLC runs complete locally in seconds; no external dependencies.
 
 - The PR is handed to the review lane at APPROVED — never self-merge (owner directive).
 - The mutation scratch copies live under `/tmp/gb-mut` and are NOT committed — the matrix is reproducible from the README's mutation table.
+- The task moved to in_review with the evidence URL (PR #2398); the acceptance-criteria flags are the reviewer's to walk at → done (ruling 2026-10-27 — no self-certification).
+
+## CI as-of-handoff (PR #2398, head 5d2f9f4a3)
+
+- **GREEN**: Lint (4m59s) · Board suite (PG) — **the generation-health pins + the chaos chain, the breaker's own production behavior family — 1m45s PASS on this head** · Harness ABI schema (4m17s) · Frontend unit+typecheck+e2e (8m11s) · Build Frontend · Gitleaks · Detect docs-only change.
+- **PENDING at handoff**: Test (-short, with coverage), Test (full suite, race detector), govulncheck (Go vulns) — the change is spec/docs-only (zero .go files), these are routine gates the review lane walks.
+- **The two red checks, pre-explained for the reviewer**:
+  - `Trivy (multi-language + config)` FAIL — the finding is `vite CVE-2026-140097` (CRITICAL) in `frontend/package-lock.json`, a dependency file this change never touches; the SAME check is **failure on origin/main head 7c711b06e** (run completed 2026-12-17T03:02:25Z, verified via the commit check-runs API). Inherited pre-existing red, owned by the govuln lane (the #2344 saga's class) — not introduced here.
+  - `review / review` FAIL at the "Verify review submitted" step — the fresh-PR state of the review lane's own gate (no AI review posted yet at check time); the machinery class the release-train worklog (1424 §7b) recorded verbatim on #2373. It re-arms when the review posts.
 
 ## Verification summary
 
