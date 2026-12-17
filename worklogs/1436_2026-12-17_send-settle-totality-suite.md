@@ -130,8 +130,6 @@ Verified by mutation A/B on a scratch worktree (never committed):
   legs env-gated and `-run`-scoped (ci.yml:774); the bare local whole-
   package tagged run was never a supported lane. Unchanged here; the
   tagged whole-package run is not part of any battery.
-- Untagged `go test ./tests/harness/sendsettle/` → the loud typed skip
-  naming the tag (never an error, never silent-green).
 
 ## Deliberately not done here
 
@@ -256,6 +254,57 @@ point, never as verified truth):
   detection gate's fast-path shape on a `*.md`-only delta, no code on
   the run; the PR Review workflow re-run on the same push (50127374240)
   COMPLETED `success` and the review decision stayed APPROVED.
+
+Handoff: the board row moved to `in_review` with the PR as the
+evidence artifact; never self-merge.
+
+## Fourth salvage-verification leg (successor session t4, the pushed head `28bfe3abcd8d`)
+
+The row returned to `in_progress` under a fresh salvage claim; the
+token-claimed successor re-verified the inherited state first-hand
+(the pointer as the starting point, never as verified truth):
+
+- **The pointer checked against reality**: worktree HEAD ==
+  `origin/test/send-settle-totality` tip == PR 2403's `headRefOid`
+  (`28bfe3abcd8d` — the suite commit `a6c5b7a2f` plus the three
+  docs-only worklog legs); working tree clean; `origin/main` unmoved
+  (`33fbbe09c`) — no rebase needed.
+- **The carried-open advisory finding FIXED in this commit**: the
+  reviews at `a18f53224`, `d250089d9`, and `28bfe3abcd8d` all carried
+  one open `style` item (`worklog-dup-verify-bullet`) — the untagged
+  loud-skip verification bullet appeared twice (lines 122-123 and
+  133-134). This docs-only commit deletes the duplicate — the
+  ledger's stated fix cost, applied; no code change, no waiver
+  needed.
+- **The full matrix re-run first-hand on the pushed head**:
+  `go test -tags integration -count=1 ./tests/harness/sendsettle/` →
+  the 44 totality cells + the 4 named success-path arms all PASS
+  (`ok … 0.050s`); the untagged lane emits the loud typed skip
+  (`ok … 0.003s`); `gofmt -l` clean; `go vet -tags integration` clean
+  on the sendsettle suite and both adapter packages.
+- **The born-red A/B REPRODUCED a fourth time** (fresh scratch
+  worktree off the head, never committed, removed after): the
+  `AttachTurnFailure`-to-identity mutation → EXACTLY 4 subtest FAIL —
+  the four `empty_turn_silence_born_red` cells (both legs × both
+  policies), each with `B1 VIOLATION — send produced SILENCE:
+  completed-empty assistant turn (the 2026-12-13 silence shape)` —
+  plus the parent ledger assertion's FAIL (the closing zero-silence
+  check accounting for the four red cells — expected). ZERO other
+  cells redden: the suite still DISCRIMINATES the silence class,
+  four independent reproductions, byte-identical red set each time.
+- **The canary non-blocking declaration re-confirmed first-hand**:
+  the sole non-SUCCESS job on the head's CI rollup is
+  `SDK Integration (live API canaries)` (run 50129928615, failed
+  19:07:28); `.github/workflows/ci.yml:884` declares the job
+  `continue-on-error: true` ("non-blocking while the
+  workspace-creating scenarios are being fixed ... flip to false so
+  the canary gates merges") — the known-flaky, explicitly
+  non-gating lane. Every blocking check SUCCESS.
+- **PR 2403 state at leg start**: OPEN, MERGEABLE, reviewDecision
+  APPROVED with FOUR approving reviews — the latest submitted at the
+  exact pushed head `28bfe3abcd8d`. This leg's docs-only push will
+  re-trigger the PR Review workflow; the code files stay byte-
+  identical to that reviewed head.
 
 Handoff: the board row moved to `in_review` with the PR as the
 evidence artifact; never self-merge.
