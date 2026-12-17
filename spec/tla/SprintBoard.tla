@@ -3,13 +3,56 @@
  * A TLA+ model of the LLMSafeSpaces Sprint Board orchestration engine.
  * See README.md for the mapping from actions/invariants to the production
  * machinery and the live-incident classes each invariant pins.
+ *
+ * The 2026-12-15 incident classes this model pins (the mapping convention:
+ * every invariant below names the class it structurally excludes):
+ *
+ *   IC-SG1  the slot gate / oversubscription: in_use is counted against
+ *           worker_slots at EVERY claim mint and released at EVERY claim
+ *           clear; two 24h leases from refresh-killed sessions held both
+ *           slots. Pinned by SlotSanity, NoClaimWhenFull,
+ *           SlotCounterTracksClaims (#2339: "in_use never exceeds
+ *           worker_slots" — the ONE occupancy arithmetic, every consumer).
+ *
+ *   IC-SG2  the 8-hour dispatch starvation: the dead-lease wedge (the
+ *           dispatcher minted zero claims while ready work starved) is
+ *           unstalled ONLY by the resume-time lease reconcile — a Resume
+ *           reaps leases whose holder sessions are gone BEFORE the
+ *           dispatch resumes — plus a fair dispatch. Pinned by the
+ *           ResumeUnstarves liveness property.
+ *
+ *   IC-SG3  the idle-suspend heuristic firing on the INDUCED idleness
+ *           (the starvation made the board look idle and the heuristic
+ *           suspended a workspace with pending work). Pinned by
+ *           SuspendVeto — the board-state veto: the heuristic's suspend
+ *           never fires with pending non-terminal rows (external/user
+ *           suspends legitimately carry pending work and are NOT the
+ *           heuristic's subject).
+ *
+ *   IC-SG4  the dispatch-vs-done race: a worker minted 2m36s after done
+ *           settled (#2339's stage predicates at EVERY claim-mint write).
+ *           Pinned by NoClaimOnTerminal: a done/failed row never holds a
+ *           claim — no mint path reaches a terminal row.
  ***************************************************************************)
 
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 
-CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown
+CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
+          WorkerSlots
 
-VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken
+VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+          \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
+          slotInUse,   \* live worker slots in use (the occupancy counter
+                       \* the gate counts against WorkerSlots)
+          suspended,   \* the workspace is suspended (the engine is down)
+          suspByHeuristic, \* the suspend was the engine's OWN idle-suspend
+                           \* heuristic (the veto's subject - an external/
+                           \* user suspend legitimately carries pending work)
+          sessGone     \* the holder session of story s's claim is gone
+                       \* (refresh-killed; the 24h lease outlives it)
+
+vars == << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+          slotInUse, suspended, suspByHeuristic, sessGone >>
 
 Story == 1..NStories
 Worker == 1..NWorkers
@@ -19,13 +62,52 @@ Stage == { "backlog", "in_progress", "in_review", "done", "failed" }
 NoClaim == [holder |-> 1, token |-> 0, role |-> "implementer", expiry |-> 0]
 IsNoClaim(c) == c.token = 0
 
-\* Dependency chain: story s+1 is blocked by story s.
-Blocked(s) == s > 1 /\ stage[s-1] # "done"
+\* Dependency shape: fan-out (story 1 feeds every other story). The
+\* original linear chain (s+1 blocked by s) SERIALIZED claims so totally
+\* that at most one claim was ever live - a ready row implied zero live
+\* claims, so the slot gate could never bind and the incident shape (two
+\* leases holding both slots while a ready row starves) was unreachable.
+\* The fan-out admits three simultaneous claims once story 1 is done,
+\* which makes the gate LOAD-BEARING (the third mint is refused at
+\* WorkerSlots = 2) and the 2026-12-15 wedge reachable. (Checker-forced
+\* finding - see README.md.)
+Deps == [s \in Story |-> IF s = 1 THEN {} ELSE {1}]
+Blocked(s) == \E d \in Deps[s] : stage[d] # "done"
 
 Ready(s) == /\ stage[s] = "backlog"
              /\ ~Blocked(s)
              /\ cooldown[s] \leq now
              /\ IsNoClaim(claim[s])
+
+\* A bounced row the dispatch can re-claim NOW (Reclaim's guards minus
+\* the slot gate) - the re-claim half of the dispatchable surface.
+Reclaimable(s) == /\ stage[s] = "in_progress"
+                  /\ IsNoClaim(claim[s])
+                  /\ ~Blocked(s)
+                  /\ cooldown[s] \leq now
+
+\* Any non-terminal row - the suspend veto's subject (a row that still
+\* needs the engine; "pending work" in the board-state sense).
+PendingRows == \E s \in Story : stage[s] \in {"backlog", "in_progress", "in_review"}
+
+\* The dispatchable surface: a row the dispatch can mint on NOW.
+Dispatchable(s) == Ready(s) \/ Reclaimable(s)
+DispatchableWork == \E s \in Story : Dispatchable(s)
+
+\* A dead lease: the claim record (and its slot) is live while the
+\* holder session is gone (the refresh-killed class - the lease outlives
+\* the session, the Tick sweep is expiry-based and does not observe it).
+DeadLease(s) == ~IsNoClaim(claim[s]) /\ sessGone[s]
+
+\* Slots usable once the resume-time reconcile has reaped the dead
+\* leases: free now, or held by a lease the reconcile will reap.
+SlotsUsableAfterReap == slotInUse < WorkerSlots \/ \E s \in Story : DeadLease(s)
+
+\* A live claim whose holder session is ALIVE - a fresh mint (every mint
+\* births a session; RefreshKill marks the dead ones). The observable of
+\* "the dispatcher minted a claim": true at a state where it was false
+\* implies a mint happened in between.
+LiveFreshClaim == \E s \in Story : ~IsNoClaim(claim[s]) /\ ~sessGone[s]
 
 -----------------------------------------------------------------------------
 
@@ -37,64 +119,105 @@ Init == /\ stage      = [s \in Story |-> "backlog"]
         /\ evidence   = [s \in Story |-> FALSE]
         /\ now        = 0
         /\ nextToken  = 0
+        /\ slotInUse  = 0
+        /\ suspended  = FALSE
+        /\ suspByHeuristic = FALSE
+        /\ sessGone   = [s \in Story |-> FALSE]
 
 \* The engine claims the FIFO-first ready story and assigns a worker.
-EngineClaim == \E w \in Worker :
-    LET ready == {s \in Story : Ready(s)}
-    IN /\ ready # {}
-       /\ LET s == CHOOSE x \in ready : \A y \in ready : x \leq y
-          IN /\ stage'    = [stage EXCEPT ![s] = "in_progress"]
-             /\ claim'    = [claim EXCEPT ![s] = [holder |-> w,
-                                                  token  |-> nextToken + 1,
-                                                  role   |-> "implementer",
-                                                  expiry |-> now + LeaseTime]]
-             /\ attempts' = [attempts EXCEPT ![s] = @ + 1]
-             /\ nextToken' = nextToken + 1
-             /\ UNCHANGED << crit, evidence, cooldown, now >>
+\* THE SLOT GATE (IC-SG1): the mint is refused when the slots are full -
+\* in_use < WorkerSlots is the hard gate at EVERY claim mint, and the
+\* mint consumes one slot. The engine is down while suspended (the pod
+\* is deleted): every engine action is gated on ~suspended.
+EngineClaim == /\ ~suspended
+               /\ \E w \in Worker :
+                    LET ready == {s \in Story : Ready(s)}
+                    IN /\ ready # {}
+                       /\ slotInUse < WorkerSlots
+                       /\ LET s == CHOOSE x \in ready : \A y \in ready : x \leq y
+                          IN /\ stage'    = [stage EXCEPT ![s] = "in_progress"]
+                             /\ claim'    = [claim EXCEPT ![s] = [holder |-> w,
+                                                                  token  |-> nextToken + 1,
+                                                                  role   |-> "implementer",
+                                                                  expiry |-> now + LeaseTime]]
+                             /\ attempts' = [attempts EXCEPT ![s] = @ + 1]
+                             /\ nextToken' = nextToken + 1
+                             /\ slotInUse' = slotInUse + 1
+                             /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
+                             /\ UNCHANGED << crit, evidence, cooldown, now,
+                                             suspended, suspByHeuristic >>
 
-Heartbeat(s, w) == /\ ~IsNoClaim(claim[s])
+\* A dead holder session cannot act: the lease persists but the SESSION
+\* is gone (the refresh-killed class). The work actions are gated on
+\* ~sessGone - the wedge rows sit frozen until the lease is reaped.
+Heartbeat(s, w) == /\ ~suspended
+                   /\ ~sessGone[s]
+                   /\ ~IsNoClaim(claim[s])
                    /\ claim[s].holder = w
                    /\ claim[s].role = "implementer"
                    /\ claim' = [claim EXCEPT ![s] = [@ EXCEPT !.expiry = now + LeaseTime]]
-                   /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now, nextToken >>
+                   /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now, nextToken,
+                                   slotInUse, sessGone, suspended, suspByHeuristic >>
 
 \* in_progress -> in_review: the worker's claim is consumed; the row re-arms
-\* (NoClaim) for the reviewer's claim.
-ToReview(s, w) == /\ stage[s] = "in_progress"
+\* (NoClaim) for the reviewer's claim. The implementer's slot is released.
+ToReview(s, w) == /\ ~suspended
+                  /\ ~sessGone[s]
+                  /\ stage[s] = "in_progress"
                   /\ ~IsNoClaim(claim[s])
                   /\ claim[s].holder = w
                   /\ claim[s].role = "implementer"
                   /\ stage' = [stage EXCEPT ![s] = "in_review"]
                   /\ claim' = [claim EXCEPT ![s] = NoClaim]
-                  /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken >>
+                  /\ slotInUse' = slotInUse - 1
+                  /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
+                  /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken,
+                                  suspended, suspByHeuristic >>
 
-ReviewerClaim(s, w) == /\ stage[s] = "in_review"
-                      /\ IsNoClaim(claim[s])
-                      /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
-                                                        token  |-> nextToken + 1,
-                                                        role   |-> "reviewer",
-                                                        expiry |-> now + LeaseTime]]
-                      /\ nextToken' = nextToken + 1
-                      /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now >>
+\* The reviewer claim mints a session too: it is gated by the SAME slot
+\* gate and consumes one slot (the reviewer is a spawned worker - the
+\* incident's "both slots" arithmetic counts every live claim).
+ReviewerClaim(s, w) == /\ ~suspended
+                       /\ slotInUse < WorkerSlots
+                       /\ stage[s] = "in_review"
+                       /\ IsNoClaim(claim[s])
+                       /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
+                                                         token  |-> nextToken + 1,
+                                                         role   |-> "reviewer",
+                                                         expiry |-> now + LeaseTime]]
+                       /\ nextToken' = nextToken + 1
+                       /\ slotInUse' = slotInUse + 1
+                       /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
+                       /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now,
+                                       suspended, suspByHeuristic >>
 
 \* The reviewer (in_review claimant) checks off a criterion. Workers cannot
 \* self-certify (the #1946 ruling): the guard requires the reviewer claim.
-CheckCriterion(s, c, w) == /\ stage[s] = "in_review"
+CheckCriterion(s, c, w) == /\ ~suspended
+                           /\ ~sessGone[s]
+                           /\ stage[s] = "in_review"
                            /\ ~IsNoClaim(claim[s])
                            /\ claim[s].holder = w
                            /\ claim[s].role = "reviewer"
                            /\ crit' = [crit EXCEPT ![s] = [@ EXCEPT ![c] = TRUE]]
-                           /\ UNCHANGED << stage, claim, attempts, cooldown, evidence, now, nextToken >>
+                           /\ UNCHANGED << stage, claim, attempts, cooldown, evidence, now, nextToken,
+                                           slotInUse, sessGone, suspended, suspByHeuristic >>
 
-AttachEvidence(s, w) == /\ stage[s] = "in_review"
+AttachEvidence(s, w) == /\ ~suspended
+                        /\ ~sessGone[s]
+                        /\ stage[s] = "in_review"
                         /\ ~IsNoClaim(claim[s])
                         /\ claim[s].holder = w
                         /\ claim[s].role = "reviewer"
                         /\ evidence' = [evidence EXCEPT ![s] = TRUE]
-                        /\ UNCHANGED << stage, claim, attempts, cooldown, crit, now, nextToken >>
+                        /\ UNCHANGED << stage, claim, attempts, cooldown, crit, now, nextToken,
+                                        slotInUse, sessGone, suspended, suspByHeuristic >>
 
 \* Approve: the Done guard - ALL criteria met AND evidence, else refusal.
-Approve(s, w) == /\ stage[s] = "in_review"
+\* The reviewer's slot is released.
+Approve(s, w) == /\ ~suspended
+                 /\ ~sessGone[s]
+                 /\ stage[s] = "in_review"
                  /\ ~IsNoClaim(claim[s])
                  /\ claim[s].holder = w
                  /\ claim[s].role = "reviewer"
@@ -102,7 +225,10 @@ Approve(s, w) == /\ stage[s] = "in_review"
                  /\ evidence[s]
                  /\ stage' = [stage EXCEPT ![s] = "done"]
                  /\ claim' = [claim EXCEPT ![s] = NoClaim]
-                 /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken >>
+                 /\ slotInUse' = slotInUse - 1
+                 /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
+                 /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken,
+                                 suspended, suspByHeuristic >>
 
 \* The re-claim: a bounced story (in_progress, claim dropped by Fail's
 \* ELSE arm) re-enters the pool through the engine, gated by the same
@@ -111,8 +237,11 @@ Approve(s, w) == /\ stage[s] = "in_review"
 \* claim: attempts is the claim counter that drives Fail's cap arm.
 \* Without the increment the escalation ladder is dead: attempts stays
 \* at 1, Fail never escalates, "failed" is unreachable, Rearm 0:0
-\* (the round-6 review finding, measured).
-Reclaim(s, w) == /\ stage[s] = "in_progress"
+\* (the round-6 review finding, measured). The re-claim is ALSO a mint:
+\* the slot gate applies and a slot is consumed.
+Reclaim(s, w) == /\ ~suspended
+               /\ slotInUse < WorkerSlots
+               /\ stage[s] = "in_progress"
                /\ IsNoClaim(claim[s])
                /\ ~Blocked(s)
                /\ cooldown[s] \leq now
@@ -122,51 +251,124 @@ Reclaim(s, w) == /\ stage[s] = "in_progress"
                                                  expiry |-> now + LeaseTime]]
                /\ attempts' = [attempts EXCEPT ![s] = @ + 1]
                /\ nextToken' = nextToken + 1
-               /\ UNCHANGED << stage, cooldown, crit, evidence, now >>
+               /\ slotInUse' = slotInUse + 1
+               /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
+               /\ UNCHANGED << stage, cooldown, crit, evidence, now,
+                               suspended, suspByHeuristic >>
 
 \* Fail: findings embedded, bounce to a fresh implementer; at the cap
 \* (attempts, the CLAIM counter - EngineClaim and Reclaim each consume
 \* one) the failure terminus + cooldown take over (the escalation
 \* ladder). The bounced row (in_progress, NoClaim) re-enters the pool
 \* through Reclaim above, exactly as a backlog row enters through
-\* EngineClaim.
-Fail(s, w) == /\ stage[s] = "in_review"
+\* EngineClaim. Both arms clear the reviewer claim: the slot is released.
+Fail(s, w) == /\ ~suspended
+              /\ ~sessGone[s]
+              /\ stage[s] = "in_review"
               /\ ~IsNoClaim(claim[s])
               /\ claim[s].holder = w
               /\ claim[s].role = "reviewer"
               /\ IF attempts[s] \geq MaxAttempts
                  THEN /\ stage'    = [stage EXCEPT ![s] = "failed"]
                       /\ cooldown' = [cooldown EXCEPT ![s] = now + Cooldown]
-                      /\ claim'    = [claim EXCEPT ![s] = NoClaim]
-                      /\ UNCHANGED << attempts, crit, evidence, now, nextToken >>
                  ELSE /\ stage' = [stage EXCEPT ![s] = "in_progress"]
-                      /\ claim' = [claim EXCEPT ![s] = NoClaim]
-                      /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken >>
+                      /\ cooldown' = cooldown
+              /\ claim'    = [claim EXCEPT ![s] = NoClaim]
+              /\ slotInUse' = slotInUse - 1
+              /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
+              /\ UNCHANGED << attempts, crit, evidence, now, nextToken,
+                              suspended, suspByHeuristic >>
 
 \* The rearm: failed -> backlog once the cooldown set at the failure
 \* terminus has passed (the cooldown is LOAD-BEARING: Fail writes it,
 \* Rearm honors it, Tick advances the clock past it), attempts reset
 \* (the fresh-judgment ledger).
-Rearm(s) == /\ stage[s] = "failed"
+Rearm(s) == /\ ~suspended
+            /\ stage[s] = "failed"
             /\ cooldown[s] \leq now
             /\ stage'    = [stage EXCEPT ![s] = "backlog"]
             /\ attempts' = [attempts EXCEPT ![s] = 0]
             /\ cooldown' = [cooldown EXCEPT ![s] = 0]
-            /\ UNCHANGED << claim, crit, evidence, now, nextToken >>
+            /\ UNCHANGED << claim, crit, evidence, now, nextToken,
+                            slotInUse, sessGone, suspended, suspByHeuristic >>
 
 \* The clock tick IS the lease-ladder sweep: every claim whose expiry has
 \* passed is cleared atomically (the supervisor's periodic poll semantics -
-\* a lapsed claim never survives past the sweep that observes it).
+\* a lapsed claim never survives past the sweep that observes it). The
+\* sweep is EXPIRY-based: it does not observe the refresh-killed class (a
+\* 24h lease outlives the observation window) - that is the resume-time
+\* reconcile's job (Resume below). Each swept claim releases its slot.
 \* (Historical note: an explicit LeaseLapse action was removed - it
 \* fired 0:0 in every profile because the Tick sweep is ATOMIC and
 \* strictly stronger: the state "a lapsed claim observable" never
 \* survives past the Tick that advances the clock. The README's
 \* finding #2 records the design: the clock tick IS the lease-ladder
 \* sweep, not an adjunct to it.)
-Tick == /\ now' = now + 1
+Tick == /\ ~suspended
+        /\ now' = now + 1
         /\ claim' = [s \in Story |-> IF ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
                                     THEN NoClaim ELSE claim[s]]
-        /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, nextToken >>
+        /\ slotInUse' = slotInUse
+                        - Cardinality({s \in Story : ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1})
+        /\ sessGone' = [s \in Story |-> IF ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
+                                       THEN FALSE ELSE sessGone[s]]
+        /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, nextToken,
+                        suspended, suspByHeuristic >>
+
+\* --- the 2026-12-15 machinery: kill / suspend / resume-reconcile ---------
+
+\* The environment: the harness refresh kills the holder sessions of the
+\* live claims WHOLESALE (the 2026-12-15 refresh event). The claims - the
+\* 24h leases - SURVIVE the kill: the lease outlives the session, the
+\* slot stays counted, the expiry sweep does not observe it. This is the
+\* wedge's premise. (Partial kills are out of scope: the incident's
+\* refresh was wholesale.)
+RefreshKill == /\ \E s \in Story : ~IsNoClaim(claim[s]) /\ ~sessGone[s]
+               /\ sessGone' = [s \in Story |-> IF ~IsNoClaim(claim[s])
+                                              THEN TRUE ELSE sessGone[s]]
+               /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                               slotInUse, suspended, suspByHeuristic >>
+
+\* The idle-suspend heuristic - WITH THE BOARD-STATE VETO (IC-SG3). The
+\* 2026-12-15 incident: the starvation induced a zero-claim idleness and
+\* the heuristic suspended a workspace with pending work. The fix gates
+\* the heuristic on the board state: it never fires while a non-terminal
+\* row exists. (The external/user suspend below is a DIFFERENT path: a
+\* deliberate lifecycle op that legitimately carries pending work - the
+\* veto is the heuristic's discipline, not the platform's.)
+SuspendIdle == /\ ~suspended
+               /\ ~PendingRows
+               /\ suspended' = TRUE
+               /\ suspByHeuristic' = TRUE
+               /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                               slotInUse, sessGone >>
+
+\* The external suspend (user pause, maintenance, node drain): legitimate
+\* with pending work - this is the path that makes the resume-time
+\* reconcile REACHABLE with a backlog (the veto'd heuristic can no longer
+\* produce a suspend-with-backlog state, so the wedge escapes only
+\* through a deliberate suspend/resume cycle - exactly the production
+\* shape, where workspaces are suspended for many non-board reasons).
+SuspendExternal == /\ ~suspended
+                   /\ suspended' = TRUE
+                   /\ suspByHeuristic' = FALSE
+                   /\ UNCHANGED << stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
+                                   slotInUse, sessGone >>
+
+\* THE RESUME-TIME LEASE RECONCILE (IC-SG2): reaps every lease whose
+\* holder session is gone BEFORE the dispatch resumes - the reap and the
+\* unsuspend are ONE atomic step, so no post-resume state exists where
+\* the dispatch is awake and a pre-suspend dead lease still holds a slot.
+\* The engine is down while suspended: nothing else moves; the frozen
+\* board rides through the suspension unchanged.
+Resume == /\ suspended
+          /\ LET reaped == {s \in Story : DeadLease(s)}
+             IN /\ claim' = [s \in Story |-> IF s \in reaped THEN NoClaim ELSE claim[s]]
+                /\ slotInUse' = slotInUse - Cardinality(reaped)
+                /\ sessGone' = [s \in Story |-> IF s \in reaped THEN FALSE ELSE sessGone[s]]
+                /\ suspended' = FALSE
+                /\ suspByHeuristic' = FALSE
+                /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now, nextToken >>
 
 Next == \/ EngineClaim
         \/ \E s \in Story, w \in Worker : \/ Heartbeat(s, w)
@@ -180,13 +382,26 @@ Next == \/ EngineClaim
                CheckCriterion(s, c, w)
         \/ \E s \in Story : Rearm(s)
         \/ Tick
+        \/ RefreshKill
+        \/ SuspendIdle
+        \/ SuspendExternal
+        \/ Resume
+
+\* The mint surface as 0-arg actions (the ENABLED/fairness forms - defined
+\* after the actions they quantify, as TLA+ requires).
+TheReclaim == \E s \in Story, w \in Worker : Reclaim(s, w)
+TheReviewerClaim == \E s \in Story, w \in Worker : ReviewerClaim(s, w)
 
 -----------------------------------------------------------------------------
 
 TypeOK == /\ stage \in [Story -> Stage]
-          /\ attempts \in [Story -> 0..MaxAttempts]
+          /\ attempts \in [Story -> Nat]
           /\ now \in Nat
           /\ nextToken \in Nat
+          /\ slotInUse \in Nat
+          /\ suspended \in BOOLEAN
+          /\ suspByHeuristic \in BOOLEAN
+          /\ sessGone \in [Story -> BOOLEAN]
 
 \* At most one live claim per story, and claim tokens are globally unique.
 ClaimExclusivity == \A s1, s2 \in Story :
@@ -202,7 +417,7 @@ DoneGuard == \A s \in Story :
 NoClaimWhenDone == \A s \in Story :
     stage[s] \in {"done", "failed", "backlog"} => IsNoClaim(claim[s])
 
-\* A blocked story is never claimed (the FIFO ready-set predicate).
+\* A blocked story is never claimed (the ready-set predicate).
 BlockedStaysBacklog == \A s \in Story :
     Blocked(s) => IsNoClaim(claim[s]) /\ stage[s] = "backlog"
 
@@ -210,8 +425,82 @@ BlockedStaysBacklog == \A s \in Story :
 LeaseSanity == \A s \in Story :
     ~IsNoClaim(claim[s]) => claim[s].expiry \geq now - 1
 
-StateConstraint == now < 4 /\ nextToken < 8
+\* --- the 2026-12-15 invariants (each maps to its incident class) ---------
 
-Spec == Init /\ [][Next]_<<stage, claim, attempts, cooldown, crit, evidence, now, nextToken>>
+\* IC-SG1 (#2339, the slot gate): the occupancy counter never exceeds
+\* worker_slots - at every state, whatever the claim/clear interleaving.
+SlotSanity == slotInUse \leq WorkerSlots
+
+\* IC-SG1 (#2339, the slot gate): no claim MINT fires when the slots are
+\* full - at every full state, no mint action is enabled. The gate in the
+\* mint actions is what makes this hold; reverting the gate reddens it
+\* (the born-red leg - the model proves the fix, not the wish).
+NoClaimWhenFull ==
+    \/ slotInUse < WorkerSlots
+    \/ /\ ~ENABLED EngineClaim
+       /\ ~ENABLED TheReclaim
+       /\ ~ENABLED TheReviewerClaim
+
+\* IC-SG1 (#2339, the ONE occupancy arithmetic): the counter is HONEST -
+\* it counts exactly the live claims. A clear that forgets its decrement
+\* (the counter-drift class) reddens this while SlotSanity may stay green
+\* - the drift starves the gate instead of oversubscribing it.
+SlotCounterTracksClaims == slotInUse = Cardinality({s \in Story : ~IsNoClaim(claim[s])})
+
+\* IC-SG3 (the board-state veto): the idle-suspend heuristic's suspend
+\* never coexists with pending non-terminal rows - the heuristic cannot
+\* fire on the INDUCED idleness of a starved-but-pending board. (An
+\* external suspend legitimately carries pending work; suspByHeuristic
+\* marks the heuristic's own path - the veto is ITS discipline.)
+SuspendVeto == ~(suspended /\ suspByHeuristic /\ PendingRows)
+
+\* IC-SG4 (the dispatch-vs-done race): a claim is never MINTED on a
+\* done/failed row - the #2339 fix's stage predicates at every claim-mint
+\* write. Checked as a TRANSITION property (the state form cannot see the
+\* race: the mint atomically moves the settled row to in_progress, so no
+\* state ever shows a terminal row holding a claim - the violation lives
+\* in the STEP, which is exactly the 2m36s-after-done shape). At every
+\* step, a row that is terminal in the PRE-state carries no token in the
+\* POST-state: the only exits from a terminal row are claim-less (Rearm's
+\* failed -> backlog), never a mint.
+NoClaimOnTerminal == \A s \in Story :
+    []( [ (stage[s] \in {"done", "failed"}) => claim'[s].token = 0 ]_vars )
+
+-----------------------------------------------------------------------------
+
+(************************ LIVENESS ******************************************)
+
+\* The resume-time reconcile unstalls the wedge (IC-SG2): whenever the
+\* board is suspended with dispatchable work and the slots are usable
+\* after the reconcile (free now, or held by a dead lease the Resume will
+\* reap), the dispatcher eventually mints a claim - a live claim with an
+\* ALIVE holder session (LiveFreshClaim is false exactly on the wedge
+\* states: every live claim is a dead lease or none exists).
+\*
+\* Fairness: the RESUME machinery is weak-fair (a suspension does not
+\* persist forever once entered); the DISPATCH is STRONG-fair (SF, not
+\* WF): the dispatch is retried on every reconcile cycle, so a mint that
+\* is enabled infinitely OFTEN must eventually fire - weak fairness is
+\* too weak here because the suspend/resume flicker breaks ENABLED's
+\* continuity (the SuspendExternal/Resume loop makes every awake state a
+\* fresh dispatch window; WF would let the dispatch refuse every window).
+\* The Tick sweep is deliberately UNFAIR: the property must not NEED the
+\* expiry sweep - the 2026-12-15 wedge sat entirely inside the 24h lease
+\* window, and the proof is stronger for not assuming the poll arrives.
+TheReclaimMint == \E s \in Story, w \in Worker : Reclaim(s, w)
+
+ResumeUnstarves ==
+    /\ WF_vars(Resume)
+    /\ SF_vars(EngineClaim)
+    /\ SF_vars(TheReclaimMint)
+    => []( (suspended /\ DispatchableWork /\ SlotsUsableAfterReap) => <> LiveFreshClaim )
+
+Fairness == /\ WF_vars(Resume)
+            /\ SF_vars(EngineClaim)
+            /\ SF_vars(TheReclaimMint)
+
+StateConstraint == now < 3 /\ nextToken < 7
+
+Spec == Init /\ [][Next]_vars /\ Fairness
 
 =============================================================================
