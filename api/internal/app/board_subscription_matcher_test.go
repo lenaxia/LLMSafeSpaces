@@ -320,7 +320,7 @@ func newMatcherHarness(t *testing.T) *matcherHarness {
 	db := newFakeMatcherDB()
 	lg := &recordingLogger{}
 	spy := &v1Spy{}
-	m := newBoardSubscriptionMatcher(boardSubscriptionMatcherDeps{
+	m := newBoardSubscriptionMatcher(context.Background(), boardSubscriptionMatcherDeps{
 		Next:    spy.publisher,
 		DB:      db,
 		Outbox:  outbox,

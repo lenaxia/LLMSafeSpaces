@@ -294,7 +294,15 @@ type boardSubscriptionMatcherDeps struct {
 	Logger  boardSubLogger
 }
 
-func newBoardSubscriptionMatcher(d boardSubscriptionMatcherDeps) *boardSubscriptionMatcher {
+// newBoardSubscriptionMatcher wires the matcher over the wrapped leg.
+// ctx is the drainer's parent scope (the caller's boot/app context) and
+// MUST be non-nil — drain derives every per-event handle budget from it
+// and WithTimeout(nil) panics. The ctx rides the drain call, not the
+// struct (contextcheck): the drainer is a process-lifetime goroutine
+// whose budgets derive from the boot scope captured at spawn. Returns
+// nil when any wire is missing (the install arms nothing rather than
+// arming a broken chain).
+func newBoardSubscriptionMatcher(ctx context.Context, d boardSubscriptionMatcherDeps) *boardSubscriptionMatcher {
 	if d.Next == nil || d.DB == nil || d.Outbox == nil || d.Latches == nil {
 		return nil
 	}
@@ -310,7 +318,7 @@ func newBoardSubscriptionMatcher(d boardSubscriptionMatcherDeps) *boardSubscript
 		latches: d.Latches,
 		logger:  lg,
 	}
-	go m.drain()
+	go m.drain(ctx)
 	return m
 }
 
@@ -347,8 +355,7 @@ func boardSubLoggerWarn(lg boardSubLogger, msg string, args ...any) {
 // drain is the single drainer (per-project order preserved through the
 // single channel; runs for the process lifetime — the v1 leg's drainer
 // has no shutdown either).
-func (m *boardSubscriptionMatcher) drain() {
-	ctx := context.Background()
+func (m *boardSubscriptionMatcher) drain(ctx context.Context) {
 	for evt := range m.events {
 		hctx, cancel := context.WithTimeout(ctx, boardSubHandleBudget)
 		m.handle(hctx, evt)

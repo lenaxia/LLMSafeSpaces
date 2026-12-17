@@ -159,6 +159,57 @@ func TestChangelogDuplicateVersionHeadingsCheck_CleanChangelog(t *testing.T) {
 	assert.True(t, rep.OK(), "one heading per release passes: %s", rep)
 }
 
+// placeholderRunFixture is the 2026-12-16 corruption shape: the release
+// template's bracket-less `## Placeholder` heading — invisible to the
+// original `## [`-only matcher — stacked N-deep after the
+// link-reference block, doubling on every squash-merge (2,048 → 4,096 →
+// 8,192 across the #2365/#2366 merges) while every lint lane stayed
+// green.
+const placeholderRunFixture = `# Changelog
+
+## [0.44.50] - 2026-12-15
+
+### Fixed
+
+- body
+
+[0.44.50]: https://example.com/compare
+## Placeholder
+## Placeholder
+## Placeholder
+`
+
+// TestChangelogDuplicateHeadingsCheck_DetectsThePlaceholderRun (born-red
+// against the shipped guard): the bracket-less template heading is a
+// `##` heading like any other — a repeated run fails the BROAD check the
+// runner now uses, while the narrow version-only matcher it superseded
+// stays blind (the regression's exact posture).
+func TestChangelogDuplicateHeadingsCheck_DetectsThePlaceholderRun(t *testing.T) {
+	dir := t.TempDir()
+	writeLedger(t, dir, "CHANGELOG.md", placeholderRunFixture)
+
+	broad, err := ChangelogDuplicateHeadingsCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, broad.OK(), "a stacked Placeholder run must fail the broad check")
+	assert.Len(t, broad.Violations, 2, "the 2nd and 3rd Placeholder copies are the violations")
+	assert.Contains(t, broad.String(), "Placeholder")
+
+	narrow, err := ChangelogDuplicateVersionHeadingsCheck(dir)
+	require.NoError(t, err)
+	assert.True(t, narrow.OK(), "the superseded `## [`-only matcher stays blind — the regression's exact posture, pinned so the blind spot is documented, never re-armed")
+}
+
+// TestChangelogDuplicateHeadingsCheck_SinglePlaceholderPasses: ONE
+// Placeholder is the release template's legitimate working state — the
+// guard fails on the RUN, never on the template itself.
+func TestChangelogDuplicateHeadingsCheck_SinglePlaceholderPasses(t *testing.T) {
+	dir := t.TempDir()
+	writeLedger(t, dir, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n### Fixed\n- body\n\n[0.44.45]: https://example.com/compare\n## Placeholder\n")
+	rep, err := ChangelogDuplicateHeadingsCheck(dir)
+	require.NoError(t, err)
+	assert.True(t, rep.OK(), "a single template Placeholder passes: %s", rep)
+}
+
 func TestChangelogDuplicateVersionHeadingsCheck_FencedQuotingIsNotAViolation(t *testing.T) {
 	// A changelog legitimately QUOTING a heading inside a fenced code
 	// block (the documentation of THIS rule will do exactly that) must
