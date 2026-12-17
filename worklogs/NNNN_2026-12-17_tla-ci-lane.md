@@ -91,4 +91,4 @@ None. The lane is verified locally end-to-end; the PR rides the standard CI matr
 - `README.md` (the Development "TLA+ model checking" subsection)
 - `CHANGELOG.md` ([Unreleased] entry)
 - `COORDINATE.md` (this task's row)
-- `worklogs/1432_2026-12-17_tla-ci-lane.md` (NEW — this file)
+- `worklogs/NNNN_2026-12-17_tla-ci-lane.md` (NEW — this file; the NNNN_ sentinel per the pre-commit gate — the post-merge bot assigns the real number)
