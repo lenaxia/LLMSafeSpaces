@@ -27,7 +27,7 @@
 
 ## Next Steps
 
-- The reviewer/orchestrator's merge of PR #2405 (APPROVED by the automated review on the final head `5a8f1e85c`, advisory findings only — both fixed post-verdict in the record); never self-merge by the worker.
+- The reviewer/orchestrator's merge of PR #2405 — APPROVED round 2 on the final head `664fa108c` with ZERO open findings (the reviewer verified both round-0 advisory fixes first-hand and confirmed the model files byte-identical, so the TLC verification carries over); all gating checks green (the sole red, the SDK live-API canary, is a non-gating 429 rate-limit on the shared login, environmental); never self-merge by the worker.
 - The post-merge bot assigns this worklog's number (the NNNN sentinel).
 - The re-dispatched worker (if the row re-opens before merge): inherit PR #2405, move the stage to `in_review` with it as evidence.
 
