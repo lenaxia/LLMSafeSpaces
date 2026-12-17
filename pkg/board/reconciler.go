@@ -3301,7 +3301,7 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 // unanchored silence (the no-evidence floor). Shared by the ladder's
 // stamp (stampLadderNudgeTx) and the quiet-threshold wake's stamp
 // (quiet_wake.go) — the anchor's one read, both sentinels' anchor.
-func (s *Service) nudgeOrdinalAnchorTx(ctx context.Context, tx pgx.Tx, workspaceID, assignee string) *int64 {
+func (s *Service) nudgeOrdinalAnchorTx(ctx context.Context, tx pgx.Tx, workspaceID, shortID, assignee string) *int64 {
 	if !s.ladderV3Active(ctx, workspaceID) {
 		return nil
 	}
@@ -3317,7 +3317,7 @@ func (s *Service) nudgeOrdinalAnchorTx(ctx context.Context, tx pgx.Tx, workspace
 		workspaceID, PresenceHarnessOpencode, assignee).Scan(&a); qerr != nil &&
 		!errors.Is(qerr, pgx.ErrNoRows) {
 		slog.WarnContext(ctx, "board: nudge ordinal anchor consult failed (unanchored sentinel — the no-evidence floor)",
-			"task", workspaceID, "assignee", assignee, "err", qerr.Error())
+			"task", shortID, "workspace", workspaceID, "assignee", assignee, "err", qerr.Error())
 		return nil
 	}
 	return a
@@ -3350,7 +3350,7 @@ func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool
 		return false
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	anchor := s.nudgeOrdinalAnchorTx(ctx, tx, pn.v.ws, pn.v.assignee)
+	anchor := s.nudgeOrdinalAnchorTx(ctx, tx, pn.v.ws, pn.v.shortID, pn.v.assignee)
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET nudge_id=$2, nudged_at=now(), nudge_reaction_seq=$4,
 			lease_expires_at=GREATEST(lease_expires_at, now()+make_interval(secs=>$3::float8)),

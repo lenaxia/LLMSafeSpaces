@@ -285,7 +285,7 @@ func (s *Service) stampQuietWakeTx(ctx context.Context, pn outboundNudge, thresh
 	// the delivery (the markNudge doctrine — an anchor that precedes
 	// its sentinel can only err false-alive). NULL is the honest
 	// unmeasured ordinal (the no-evidence floor).
-	anchor := s.nudgeOrdinalAnchorTx(ctx, tx, pn.v.ws, pn.v.assignee)
+	anchor := s.nudgeOrdinalAnchorTx(ctx, tx, pn.v.ws, pn.v.shortID, pn.v.assignee)
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET nudge_id=$2, nudged_at=now(), nudge_reaction_seq=$3, updated_at=now()
 		WHERE id=$1 AND stage='in_progress' AND NOT pending_input

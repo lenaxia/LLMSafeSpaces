@@ -449,7 +449,7 @@ func leaseNudgeText(shortID string, p board.NudgePayload) string {
 		// The quiet-threshold wake (the 2026-12-16 starvation leg): a
 		// turn-idle holder between turns — the wake IS the continue
 		// instruction (the session's own transcript carries its
-		// context; there is no restart, no re-claim, no heartbeath
+		// context; there is no restart, no re-claim, no heartbeat
 		// choreography to satisfy first — an idle session receives
 		// this message as its next turn's opening).
 		fmt.Fprintf(&b, "BOARD QUIET WAKE: your claim on task %s has gone quiet — your last turn ended and the claim is still yours. "+
