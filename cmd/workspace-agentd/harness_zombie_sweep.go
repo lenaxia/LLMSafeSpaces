@@ -505,6 +505,17 @@ func (s *harnessZombieSweeper) listAllSessionsV2(ctx context.Context) ([]agentd.
 		if decodeErr != nil {
 			return nil, fmt.Errorf("GET /api/session: decode: %w", decodeErr)
 		}
+		// The ambiguous-page guard: an EMPTY page that still claims more
+		// rows (cursor.next non-empty) would never grow `out`, so the
+		// row cap below never fires and the walk spins to the sweep's
+		// context budget on every attempt (the V1 arm terminates
+		// structurally on a partial page; the cursor arm needs the
+		// explicit shape). A server that answers this shape is LYING
+		// about the enumeration — the strict-sweep posture treats it as
+		// a loud ambiguous read, never a repair over a half-read store.
+		if len(page.Data) == 0 && page.Cursor.Next != "" {
+			return nil, fmt.Errorf("GET /api/session: ambiguous page — empty data with a non-empty cursor.next (never repaired on an ambiguous read)")
+		}
 		for i := range page.Data {
 			out = append(out, agentd.SessionInfo{ID: page.Data[i].ID})
 		}
@@ -522,7 +533,21 @@ func (s *harnessZombieSweeper) listAllSessionsV2(ctx context.Context) ([]agentd.
 
 // sweepSession walks one turnless session's transcript pages and
 // settles every aged running tool part it finds.
+//
+// Dual-stack (#2392 r1): a 2.x-pinned client walks the 2.x read route
+// (GET /api/session/{id}/message — the {data, cursor} envelope) and the
+// re-read rides GET /api/session/{id}/message/{mid}; the SETTLE write
+// (the part PATCH) has NO 2.x route by the port decision (the
+// portRoutes no-equivalent row) — on a 2.x server the write is
+// REFUSED (the server's 404 on the dead V1 part route) and counted
+// patch_failed, so the net is honest about the boundary: zombies are
+// DETECTED and the settle gap stays LOUD in the metrics (never a
+// silent ok). The V1 arm stays byte-identical.
 func (s *harnessZombieSweeper) sweepSession(ctx context.Context, sessionID string, now time.Time, stats *zombieSweepStats) {
+	if s.client.serverGenerationV2() {
+		s.sweepSessionV2(ctx, sessionID, now, stats)
+		return
+	}
 	stats.sessionsWalked++
 	cursor := ""
 	for page := 0; page < zombieSweepPageBudget; page++ {
@@ -656,8 +681,153 @@ func (s *harnessZombieSweeper) settlePart(ctx context.Context, sessionID string,
 	)
 }
 
+// sweepSessionV2 is sweepSession's 2.x arm: the walk pages
+// GET /api/session/{id}/message (the {data, cursor} envelope — an
+// empty cursor.next is the observable exhaustion signal; V1's
+// X-Next-Cursor header is gone). The 2.x message row carries the parts
+// under `content` (no parts array, no per-part messageID/sessionID —
+// both derive from the row and the walk's session); the tool part's
+// age witness is the PART-level time.created (the 2.x state object has
+// no time — the portRoutes row). The candidate logic (the age belt,
+// the start-missing belt, the write budget, the settle call) is the
+// shared V1 code path over the mapped rows.
+func (s *harnessZombieSweeper) sweepSessionV2(ctx context.Context, sessionID string, now time.Time, stats *zombieSweepStats) {
+	stats.sessionsWalked++
+	cursor := ""
+	for page := 0; page < zombieSweepPageBudget; page++ {
+		if ctx.Err() != nil {
+			return
+		}
+		path := (&opencode.DialectV2{}).SessionMessagePath(sessionID) + "?limit=" + strconv.Itoa(zombieSweepPageSize)
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		resp, err := s.client.doRequest(ctx, path)
+		if err != nil {
+			log.Debug("zombie sweep: session page fetch failed — session skipped (next sweep retries)",
+				zap.String("sessionID", sessionID), zap.Error(err))
+			return
+		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			log.Debug("zombie sweep: session page fetch refused — session skipped",
+				zap.String("sessionID", sessionID), zap.Int("status", resp.StatusCode))
+			return
+		}
+		var doc struct {
+			Data   []zombieSweepMessageV2 `json:"data"`
+			Cursor struct {
+				Next string `json:"next"`
+			} `json:"cursor"`
+		}
+		decodeErr := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &doc)
+		next := doc.Cursor.Next
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			log.Warn("zombie sweep: session page decode failed — session skipped (next sweep retries)",
+				zap.String("sessionID", sessionID), zap.Error(decodeErr))
+			return
+		}
+		if len(doc.Data) == 0 {
+			return
+		}
+		for mi := range doc.Data {
+			parts := doc.Data[mi].parts(sessionID)
+			for pi := range parts {
+				p := &parts[pi]
+				if p.Type != "tool" || p.State == nil || p.State.Status != "running" {
+					continue
+				}
+				if p.ID == "" || p.MessageID == "" {
+					continue // wire drift — unaddressable, leave to the read-time repair
+				}
+				if p.State.Time.Start <= 0 {
+					// Belt fail-closed: a zero/missing created stamp cannot
+					// PROVE age. Never a candidate; read-time repair owns it.
+					stats.startMissing++
+					zombieSweepMetrics.parts.WithLabelValues("start_missing").Inc()
+					continue
+				}
+				if now.Sub(time.UnixMilli(p.State.Time.Start)) < zombieSweepMinAge {
+					stats.young++
+					zombieSweepMetrics.parts.WithLabelValues("young").Inc()
+					continue
+				}
+				stats.candidates++
+				if stats.settled+stats.patchFailed+stats.rereadConflicts >= zombieSweepWriteBudget {
+					log.Warn("zombie sweep: write budget spent — sweep finishing early",
+						zap.String("sessionID", sessionID))
+					return
+				}
+				s.settlePart(ctx, sessionID, p, now, stats)
+			}
+		}
+		if next == "" {
+			return
+		}
+		cursor = next
+	}
+	log.Warn("zombie sweep: page budget exhausted — deep tail left to the read-time repair (bounded by design)",
+		zap.String("sessionID", sessionID))
+}
+
+// zombieSweepMessageV2 is one GET /api/session/{id}/message row: the
+// 2.x message carries its parts under `content`, and the tool part's
+// timestamps live at the part level (time.created) — not in the state.
+type zombieSweepMessageV2 struct {
+	ID      string              `json:"id"`
+	Content []zombieSweepPartV2 `json:"content"`
+}
+
+// zombieSweepPartV2 is one content item of a 2.x message row (only the
+// tool arm is interesting to the sweep; text/reasoning rows map to
+// inert parts the candidate filter skips).
+type zombieSweepPartV2 struct {
+	Type  string                `json:"type"`
+	ID    string                `json:"id"`
+	Tool  string                `json:"name"`
+	State *zombieSweepToolState `json:"state"`
+	Time  struct {
+		Created int64 `json:"created"`
+	} `json:"time"`
+}
+
+// parts maps the 2.x row into the sweep's shared V1-shaped part
+// vocabulary: messageID derives from the row, sessionID from the walk.
+func (m zombieSweepMessageV2) parts(sessionID string) []zombieSweepPart {
+	out := make([]zombieSweepPart, 0, len(m.Content))
+	for _, c := range m.Content {
+		p := zombieSweepPart{
+			Type:      c.Type,
+			ID:        c.ID,
+			SessionID: sessionID,
+			MessageID: m.ID,
+			Tool:      c.Tool,
+		}
+		if c.State != nil {
+			state := *c.State
+			// The 2.x age witness is the part-level time.created; map it
+			// into the state's Time.Start so the shared age belt reads
+			// ONE vocabulary.
+			if state.Time.Start == 0 {
+				state.Time.Start = c.Time.Created
+			}
+			p.State = &state
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 // readPart fetches one message by ID and returns the part by ID.
+// Dual-stack (#2392 r1): the 2.x arm reads GET /api/session/{id}/
+// message/{mid} (the {data} envelope, the part under content — the
+// fresh-state re-read closes the stale-snapshot race on 2.x too); the
+// V1 arm stays byte-identical.
 func (s *harnessZombieSweeper) readPart(ctx context.Context, sessionID, messageID, partID string) (*zombieSweepPart, bool, error) {
+	if s.client.serverGenerationV2() {
+		return s.readPartV2(ctx, sessionID, messageID, partID)
+	}
 	resp, err := s.client.doRequest(ctx, "/session/"+sessionID+"/message/"+messageID)
 	if err != nil {
 		return nil, false, err
@@ -675,6 +845,36 @@ func (s *harnessZombieSweeper) readPart(ctx context.Context, sessionID, messageI
 	for i := range msg.Parts {
 		if msg.Parts[i].ID == partID {
 			return &msg.Parts[i], true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// readPartV2 is readPart's 2.x arm: GET /api/session/{id}/message/{mid}
+// answers {data: {id, content}} — the part is located in content and
+// mapped through the row (messageID from the row, the age witness from
+// the part-level time.created).
+func (s *harnessZombieSweeper) readPartV2(ctx context.Context, sessionID, messageID, partID string) (*zombieSweepPart, bool, error) {
+	resp, err := s.client.doRequest(ctx, (&opencode.DialectV2{}).SessionMessagePath(sessionID)+"/"+messageID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, false, fmt.Errorf("GET /api/session/%s/message/%s returned %d: %s",
+			sessionID, messageID, resp.StatusCode, string(b))
+	}
+	var doc struct {
+		Data zombieSweepMessageV2 `json:"data"`
+	}
+	if err := decodeStrict(io.LimitReader(resp.Body, zombieSweepBodyCap), &doc); err != nil {
+		return nil, false, fmt.Errorf("GET /api/session/%s/message/%s: decode: %w", sessionID, messageID, err)
+	}
+	parts := doc.Data.parts(sessionID)
+	for i := range parts {
+		if parts[i].ID == partID {
+			return &parts[i], true, nil
 		}
 	}
 	return nil, false, nil

@@ -61,3 +61,43 @@ gate, the MCP registry reads — never dispatched).
 - The sweep/client/compact/tracker families green.
 - The full `cmd/workspace-agentd` suite green (the background run in
   the PR's CI carries the authoritative record).
+
+## The r1 round (the review's findings folded — the honest scope)
+
+The AI review of the r0 head caught the over-claim: the sweep's
+per-session WALK and the SETTLE write still rode V1 routes — on oc
+2.4.5 the walk read the SPA page as a decode Warn (per-session skip)
+and the settle PATCH has NO 2.x route (the portRoutes no-equivalent
+row). The r0 headline ("the repair net is live again") was wrong: the
+net would have COMPLETED with zero settles — a silent-dead net
+reporting ok, worse than the loud abort. Folded:
+
+1. **The walk port** — `sweepSessionV2` pages
+   `GET /api/session/{id}/message` (the {data, cursor} envelope): the
+   2.x row carries parts under `content` with the part-level
+   `time.created` as the age witness (the 2.x state has no time); the
+   messageID derives from the row. `readPartV2` gives the settle's
+   fresh-state re-read its 2.x arm. The candidate logic (age belt,
+   start-missing belt, write budget) is the shared V1 code path over
+   the mapped rows.
+2. **The honest settle boundary, PINNED** — the settle write itself
+   has no 2.x route: the write attempt hits the dead V1 part route,
+   is REFUSED, and counts `patch_failed` (Warn + the metric) — the
+   zombie is DETECTED, the gap stays LOUD, never a silent ok. The pin
+   asserts exactly this: candidates detected, patch_failed=1,
+   settled=0, the part honestly stays running (the boot reconcile +
+   the read-time repair own the convergence until the tracked 2.x
+   settle redesign).
+3. **The ambiguous-page guard** — an empty page claiming a non-empty
+   `cursor.next` never grows the enumeration and would spin to the
+   sweep's context budget (the V1 arm terminates structurally on a
+   partial page; the cursor arm needed the explicit shape). Now a
+   loud ambiguous-read error. Mutation-teeth verified first-hand: on
+   the r0 code the pin hangs to the test timeout; on the guard it
+   aborts on the first lying page.
+4. **The claims corrected** — the GetSessionStatuses arm is DEFENSIVE
+   completion (zero reachable callers today — every production caller
+   dispatches at its own bridge; the r0 comment claimed otherwise);
+   the born-red pin is the WALK pin (the abort pin is the new arm's
+   contract pin, born-green on pre-fix source where the sweep aborted
+   earlier at the dead V1 list).

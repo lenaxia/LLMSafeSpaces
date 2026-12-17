@@ -426,9 +426,9 @@ func (c *OpenCodeClient) ModelContextLimit(ctx context.Context, modelID, provide
 // read. Dual-stack: a 2.x-pinned client reads GET /api/session/active
 // (the presence-only busy map — only running sessions appear, absence
 // = idle; the pkg/agent/opencode twin's discipline, client_245.go
-// getSessionStatusesV2 — the type word carries verbatim so a future
-// value degrades safe, never a manufactured idle); the V1 arm
-// GET /session/status stays byte-identical.
+// getSessionStatusesV2); the V1 arm GET /session/status stays
+// byte-identical. The 2.x arm is defensive completeness (zero
+// reachable callers today — see getSessionStatusesV2's note).
 func (c *OpenCodeClient) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
 	if c.serverGenerationV2() {
 		return c.getSessionStatusesV2(ctx)
@@ -464,10 +464,12 @@ func (c *OpenCodeClient) GetSessionStatuses(ctx context.Context) (map[string]str
 // "busy" mapping is the one-vocabulary rule every
 // sessionStatusSaysBusy/reachedTurnlessVerdict consumer reads; the
 // richer five-value distinctions re-derive from session.execution.*
-// events). Before this arm, every direct GetSessionStatuses caller
-// (compact.go's busy gate, the MCP tools' registry reads) hit the V1
-// route on 2.x workspaces and read the 2.x server's HTML error page
-// as a decode failure (#2392).
+// events). DEFENSIVE arm-completion: zero reachable callers today —
+// every production caller dispatches at its own bridge (the seam's
+// construction-time pin, or fetchLiveTurnRegistry's explicit
+// generation split); the arm exists so the method's own contract
+// cannot silently diverge from its 2.x twin (#2392 r1 review's
+// docs-truth finding).
 func (c *OpenCodeClient) getSessionStatusesV2(ctx context.Context) (map[string]string, error) {
 	return c.GetSessionActiveMap(ctx)
 }
