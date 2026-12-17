@@ -73,8 +73,12 @@ the whole chain:
 
 - **The slot gate (IC-SG1).** `slotInUse` counts live STORY-claim slots; the
   dispatch's mints (EngineClaim, Reclaim) are gated on
-  `slotInUse < WorkerSlots` and consume one; every story-claim clear
-  (ToReview, both Fail arms, the Tick sweep, the Resume reap) releases one.
+  `slotInUse < WorkerSlots` and consume one; every IMPLEMENTER-slot clear
+  releases one — ToReview releases the implementer's slot at review entry,
+  and the Tick sweep and the Resume reap release each swept IMPLEMENTER
+  lease's slot (the reviewer claim holds NO slot, so its clears — Approve,
+  both Fail arms — touch no slot arithmetic; the bounced row re-claims
+  THROUGH the gate).
   The reviewer mint is NOT gated and consumes NO slot: per #2339's decided
   ruling (`pkg/board/slots.go:27-31`, deliverable 3) reviewer claims are
   WORKSPACE FLEET members, never project-slot members — the fleet counter is
