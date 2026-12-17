@@ -381,6 +381,16 @@ func (h *ProxyHandler) state() wsstate.Store {
 	return h.host().State()
 }
 
+// StateStore is the exported accessor for the live-vs-restored truth
+// legs' active-set consult (app wiring — the board live source reads
+// the wsstate ACTIVE set per workspace; one SMEMBERS per distinct
+// workspace per read). Returns the nil-safe unconfigured shape (the
+// in-memory store is installed unconditionally by the boot; a nil
+// store reads as an empty set — honest absence).
+func (h *ProxyHandler) StateStore() wsstate.Store {
+	return h.state()
+}
+
 // --- Adapter resolver bridges (US-65.4 infrastructure) ---
 //
 // The ResolverHost resolves pod IPs and passwords — the live resolution

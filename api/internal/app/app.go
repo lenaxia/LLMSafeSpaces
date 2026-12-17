@@ -1738,6 +1738,20 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			boardLivenessHub.SetBusySource(func(workspaceID, harnessSessionID string) (bool, bool) {
 				return proxyHandler.UsageStream().DerivedBusy(workspaceID, harnessSessionID)
 			})
+			// The live-vs-restored truth legs (the 2026-12-16
+			// dead-session-claim-holder leg): the watcher's phase cache
+			// (Suspending/Suspended ⇒ the restored class) and the wsstate
+			// ACTIVE set (the 30m-TTL, boot-epoch-converged live memory).
+			// Late-bound like the busy source — construction order stays
+			// free; a nil leg is honest absence.
+			boardLivenessHub.SetLiveLegs(proxyHandler.GetAllKnownPhases, func(ctx context.Context, workspaceID string) map[string]bool {
+				ids := proxyHandler.StateStore().GetActiveSessions(ctx, workspaceID)
+				set := make(map[string]bool, len(ids))
+				for _, id := range ids {
+					set[id] = true
+				}
+				return set
+			})
 			// S4 (design 0072): the nudge ladder's decisions publish
 			// onto the per-workspace event bus — the API's FIRST bus
 			// producer. The knob is ONE POSTURE with the controller's
@@ -1815,7 +1829,20 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// SAME hub, same purity (the GetTask wire's net-new
 				// assigneeQuietSeconds/assigneeBusySeconds fields).
 				board.WithQuietSource(boardLivenessHub),
-				board.WithNudgeSender(newBoardNudger(boardScopeFor(boardPool), boardSender, boardLeaseBus)),
+				// The live-vs-restored truth surface (the 2026-12-16
+				// dead-session-claim-holder leg): the SAME hub answers
+				// live/restored/gone per assignee — the board rows'
+				// assigneeLiveState field, and the wake-to-restored
+				// contract's truth source. The derivation's two platform
+				// legs are late-bound beside the busy source below.
+				board.WithLiveSource(boardLivenessHub),
+				board.WithNudgeSender(newBoardNudger(boardScopeFor(boardPool), boardSender, boardLeaseBus,
+					// The wake-to-restored contract (board_wake_restore.go):
+					// a wake whose target is restored-but-not-running either
+					// resumes it (restore-from-PVC via the spawner's own
+					// activator, then deliver) or fails LOUDLY with the
+					// resume remediation — never the bare not-found.
+					newBoardWakeRestorer(proxyHandler.GetAllKnownPhases, boardActivator))),
 				// S4: the ladder's renew/wedge/reclaim decisions project
 				// onto the workspace streams post-commit (nil-receiver
 				// safe: unarmed = inert, the ladder unchanged).
@@ -3241,6 +3268,20 @@ func fanOutTimezonePush(ctx context.Context, pusher handlers.TimezonePusher, lis
 // deploy would ride the engine's built-in defaults). The env→struct
 // leg is pinned in config's TestBoardEnvOverrides_R6; the struct→
 // engine leg is pinned in TestBoardEngineConfig_DeadClaimGraceWired.
+
+// quietWakeThresholdOf maps the loader's quiet-wake knob onto the
+// engine's cadence: <=0 at the loader is the explicit DISABLE (the
+// engine's negative posture); unset (zero — the engine's own default
+// 15m applies inside the engine) cannot happen through this mapper
+// because the loader defaults the knob to 900, so zero here means an
+// EXPLICIT zero — disabled.
+func quietWakeThresholdOf(seconds int) time.Duration {
+	if seconds <= 0 {
+		return -time.Second
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 	return board.EngineConfig{
 		AttemptsCap:   cfg.Board.AttemptsCap,
@@ -3257,6 +3298,13 @@ func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 		// escape-deposable and the spawn-death scan may mint its
 		// failed fire; <=0 falls back to the engine's 5m default.
 		DeadClaimGrace: time.Duration(cfg.Board.DeadClaimGraceSeconds) * time.Second,
+		// The quiet-threshold wake's cadence (the 2026-12-16
+		// starvation leg) — a claim holder quiet this long gets a
+		// CONTINUE nudge, INDEPENDENT of the lease TTL. <=0 at the
+		// loader is the explicit DISABLE, passed through as negative
+		// (the engine's disabled posture); unset (zero) rides the
+		// engine's 15m default.
+		QuietWakeThreshold: quietWakeThresholdOf(cfg.Board.QuietWakeSeconds),
 		// #2128: the fresh-due-mark renewal veto's window — the
 		// observation plane's trailing-frame lag bound. <=0 keeps
 		// the engine guard DISABLED (pre-#2128 behavior verbatim,

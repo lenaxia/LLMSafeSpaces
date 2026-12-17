@@ -222,6 +222,17 @@ type Task struct {
 	// per read (quiet.go's decorate pass, beside the busy pass).
 	AssigneeQuietSeconds *int `json:"assigneeQuietSeconds,omitempty"`
 	AssigneeBusySeconds  *int `json:"assigneeBusySeconds,omitempty"`
+	// AssigneeLiveState (derived, read-edge only — the 2026-12-16
+	// live-vs-restored truth surface): the assignee session's
+	// operational state — "live" (positive evidence a wake reaches a
+	// live process), "restored" (PVC-persisted metadata, no attested
+	// live process — the compute-refresh class; a wake to it must
+	// resume-or-fail-LOUD, never the bare not-found), or "gone" (the
+	// index row tombstoned). Absent = unknown (the ref never
+	// resolved — index lag, degraded consult): unknown never labels.
+	// Never stored: a property of NOW, sampled per read (live.go's
+	// decorate pass, beside the busy/quiet passes).
+	AssigneeLiveState string `json:"assigneeLiveState,omitempty"`
 	// ImplementerSession is the #1959 bounce-consumer identity: the
 	// session that moved the row to in_review — the ORIGINAL worker the
 	// ruling's bounce re-dispatches. Captured at the forward exit
@@ -612,6 +623,7 @@ type HeartbeatResult struct {
 type SweepResult struct {
 	Dispatched         int `json:"dispatched"`           // §4.4 sweep-backstop drive
 	Reclaims           int `json:"reclaims"`             // RC1
+	QuietWakes         int `json:"quiet_wakes"`          // the quiet-threshold wake (the 2026-12-16 starvation leg)
 	PhantomReaps       int `json:"phantom_reaps"`        // claim-ledger integrity: phantom owners reaped (phantom_reap.go)
 	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
 	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)

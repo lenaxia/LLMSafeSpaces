@@ -649,6 +649,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
 		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		QuietWakeSeconds          int  `mapstructure:"quietWakeSeconds"`
 		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
 		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
 		PresenceV2                bool `mapstructure:"presenceV2"`
@@ -732,6 +733,7 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
 		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
 		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		QuietWakeSeconds          int  `mapstructure:"quietWakeSeconds"`
 		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
 		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
 		PresenceV2                bool `mapstructure:"presenceV2"`

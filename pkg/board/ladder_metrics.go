@@ -93,6 +93,15 @@ const (
 	// named source and an audit row is a bug class, not a posture (the
 	// 90+min silent busy-hold read as zero rows anywhere).
 	LadderV3DefersMetricName = "board_ladder_v3_defers_total"
+	// QuietWakesMetricName — the quiet-threshold wake's fired sentinels
+	// (the 2026-12-16 starvation leg): CONTINUE nudges armed because a
+	// claim holder's worker activity crossed QuietWakeThreshold,
+	// INDEPENDENT of the lease TTL. Forensic value: when the deployed
+	// lease stretches (the 24h lease-TTL change) the lease ladder's
+	// nudge cadence silently stretches with it — this counter is the
+	// surface that answers "were the turn-idle workers woken?" from
+	// one scrape, whatever the lease says.
+	QuietWakesMetricName = "board_quiet_wakes_total"
 )
 
 var (
@@ -124,6 +133,11 @@ var (
 	ladderFreshDueMarkGuard = promauto.NewCounter(prometheus.CounterOpts{
 		Name: LadderFreshDueMarkGuardMetricName,
 		Help: "Board ladder fresh-due-mark vetoes fired (#2128): lease-due, sentinel-less rows whose due-mark stamp is younger than DueMarkObservationLag had movement/busy renewal evidence zeroed (the observation plane trails reality by ~1s — a parking turn's trailing frames still read as liveness inside the window) and fell through to the quiet arms. The counterfactual scrape for the v0.44.20 probe-B shape: pre-fix, the masking ladderRenew silently erased the fresh due-mark and deferred the park's nudge by a full lease window (45m) with no nudge and no event until the deferred lapse.",
+	})
+
+	quietWakesFired = promauto.NewCounter(prometheus.CounterOpts{
+		Name: QuietWakesMetricName,
+		Help: "Quiet-threshold wakes fired — CONTINUE sentinels armed on worker-activity quiet past QuietWakeThreshold, independent of the lease TTL (the 2026-12-16 starvation leg: the lease ladder's nudge cadence had silently stretched to the 24h lease).",
 	})
 
 	heartbeatNoAdvanceCycles = promauto.NewCounter(prometheus.CounterOpts{
@@ -216,3 +230,7 @@ func LadderV3Escalations() *prometheus.CounterVec { return ladderV3Escalations }
 // LadderV3Defers exposes the v3 R4 deferral counter (by source) for
 // tests and dashboards.
 func LadderV3Defers() *prometheus.CounterVec { return ladderV3Defers }
+
+// QuietWakesCounter exposes the quiet-threshold wake's fired counter
+// for tests and dashboards — the accessor pattern above.
+func QuietWakesCounter() prometheus.Counter { return quietWakesFired }
