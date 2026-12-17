@@ -58,3 +58,13 @@ The task's deliverable (`docs/harness-behavior-contract.md`) had already reached
 ## Blockers
 
 None. Hand-off: PR open → review lane → APPROVED (never self-merge); the epic's remaining executable-suite stories (tsk-glassy-sitar-snorts, tsk-tidal-stallion-sings, tsk-sacred-corridor-pricks, tsk-torrid-poncho-verifies, tsk-ivory-musket-generates) are unaffected by this correction — the suites' B2 render-arm row already points at the chartered pins.
+
+## Hand-off addendum (2026-12-17, the post-recovery turn)
+
+- **Rebase onto the moved main**: origin/main gained `df5841bb8` (the D6-wake's review-round PR #2380 squash) while the lane sat; the rev-3 commit replayed cleanly (no CHANGELOG conflict — our entry rides the top of [0.44.52], main's restored D6 entry preserved at its [0.44.51] slot); the rebased head `0a5905af3` force-with-lease-pushed over the pre-rebase `31d73dcd2` (same content, new parent).
+- **Citation re-check post-rebase**: the D6-wake citation stays `#2365` (the original PR; #2380 is its review round) — row 12 verified against main's CHANGELOG/commit trail before the rebase.
+- **The stage move executed**: `board_move_stage → in_review` with evidenceUrl = PR #2397 (the claim-token guard passed; the lease extended to 07:29Z).
+- **CI green on the rebased head**: Lint, govulncheck, review/review, Gitleaks, Trivy, docs-only-detection all PASS; every build/test lane SKIPs (docs-only). PR #2397 is MERGEABLE.
+- **Live instance of class 5's shape (recorded, not blocking)**: `subscribe_board(story/tsk-robust-kelp-endures)` returned 404 `session "f8745aa707c042d48255259c8589e9ce" not found` — the platform-injected session identity is unresolvable by the subscription surface (the auto-resume note flagged a platform infra event this turn). The in_review wake machinery + the orchestrator drive the verdict regardless; the D6 manager-facing wake (#2365) now covers the hung-worker case this session class lived in. The wait declaration itself is refused from in_review BY DESIGN (the doc's own §4.1 row 4) — no board_wait declared.
+
+**Status: in_review — awaiting the review lane's verdict (APPROVED → merge; never self-merge).**
