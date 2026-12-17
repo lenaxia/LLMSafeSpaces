@@ -62,10 +62,26 @@ func (s *PendingCountsSuite) TearDownSuite() {
 	}
 }
 
+// seedWorkspace inserts the workspaces row a targeting project's FK
+// (projects_target_workspace_id_fkey, the real migrated schema's
+// constraint) requires. Synthetic UUIDs must exist here BEFORE any
+// project references them — CI's migrated-PG lane caught the missing
+// seed on the first PR run.
+func (s *PendingCountsSuite) seedWorkspace(wsID string) {
+	ctx := context.Background()
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO workspaces (id, user_id, name, namespace, created_at, updated_at)
+		VALUES ($1::uuid, 'user-pending', 'ws-pending-' || substr($1::text, 1, 8), 'default', now(), now())
+		ON CONFLICT (id) DO NOTHING`,
+		wsID)
+	s.Require().NoError(err, "the workspace row must exist (projects_target_workspace_id_fkey target)")
+}
+
 // seedTargetingProject inserts a project targeting wsID and one epic under
 // it (tasks reference (epic_id, project_id)); returns both ids.
 func (s *PendingCountsSuite) seedTargetingProject(wsID, name string) (projectID, epicID string) {
 	ctx := context.Background()
+	s.seedWorkspace(wsID)
 	s.Require().NoError(s.pool.QueryRow(ctx, `
 		INSERT INTO projects (short_id, user_id, name, target_workspace_id)
 		VALUES ('prj-' || substr(md5(random()::text) || md5(random()::text), 1, 8), 'user-pending', $1, $2::uuid)

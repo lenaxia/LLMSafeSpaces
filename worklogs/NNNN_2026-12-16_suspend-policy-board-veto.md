@@ -104,6 +104,8 @@ Re-verification on the new base (all numbers fresh, not session-1 carryover):
 
 Spot-check of the deliverable seams (fresh eyes on session-1 code): the veto hook sits INSIDE the `idle > timeout` branch, before the "suspending" log + `Suspending` transition; `Spec.Suspend=true` is consumed at the top of `handleActive` (phase_active.go:41) and `applyOrgSuspension` right after (phase_active.go:59) — neither reaches the veto; the veto's failure arm logs the degradation with NO fabricated counts; the proceed arm strips the lingering condition in the suspend's own status write.
 
+Session-2 correction (caught by CI's migrated-PG lane on the first PR run): `PendingCountsSuite` seeded projects against SYNTHETIC workspace UUIDs — the real migrated schema enforces `projects_target_workspace_id_fkey` (SQLSTATE 23503), so all three seeding subtests failed in the `pkg/board` kill-tests lane while skipping locally (no PG server in the sandbox — exactly the skip contract's blind spot). Fix: the suite now seeds the `workspaces` row (`ON CONFLICT (id) DO NOTHING`, the listflag_2309 house pattern) before any project references it. The ENGINE seam was never wrong — the query shape held; the TEST's seed violated the FK. CI is the only lane that can exercise this suite (no server binaries locally); the fix rides CI's green.
+
 ## Files Modified
 
 - `pkg/board/pending_counts.go` (NEW — engine seam: `WorkspacePendingWork` + `PendingWorkForWorkspace`)
