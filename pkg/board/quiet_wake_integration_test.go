@@ -87,7 +87,7 @@ func (f *fakeQuietSource) AssigneeQuiet(_ context.Context, refs []string) map[st
 // quiet-wake threshold (the arm's own knob — positive values pass
 // through; negative is the pre-fix disabled posture).
 func (s *BoardSuite) pinQuietRecon(threshold time.Duration, quiet board.AssigneeQuietSource,
-	nudger *fakeNudger, suspended map[string]bool) *board.Reconciler {
+	nudger *fakeNudger, suspended map[string]bool, extra ...board.Option) *board.Reconciler {
 	cfg := s.cfg
 	cfg.QuietWakeThreshold = threshold
 	opts := []board.Option{
@@ -103,6 +103,7 @@ func (s *BoardSuite) pinQuietRecon(threshold time.Duration, quiet board.Assignee
 		src := &fakeSuspendSource{set: suspended}
 		opts = append(opts, board.WithSuspendSource(src))
 	}
+	opts = append(opts, extra...)
 	return board.NewReconciler(s.pool, cfg, opts...)
 }
 
@@ -303,7 +304,11 @@ func (s *BoardSuite) TestPin_QW_F_DeliveryFailureReclaimsClaim() {
 		assignee: {QuietSeconds: quietMinutes(20)},
 	}}
 	nudger := &fakeNudger{err: errors.New("POST /session/x/message: session not found (RESTORED — compute refresh)")}
-	recon := s.pinQuietRecon(15*time.Minute, quiet, nudger, nil)
+	var leaseEvents []board.LeaseEvent
+	recon := s.pinQuietRecon(15*time.Minute, quiet, nudger, nil,
+		board.WithLeaseEventSink(func(_ context.Context, ev board.LeaseEvent) {
+			leaseEvents = append(leaseEvents, ev)
+		}))
 	s.quietSweep(recon)
 
 	t := s.reloadTask(c.TaskID)
@@ -321,4 +326,12 @@ func (s *BoardSuite) TestPin_QW_F_DeliveryFailureReclaimsClaim() {
 		`SELECT payload::text FROM board_events WHERE item_id=$1 AND action='reclaim' ORDER BY created_at DESC LIMIT 1`,
 		c.TaskID).Scan(&payload))
 	s.Contains(payload, "compute refresh", "the verbatim delivery cause rides the reclaim audit row (the LOUD leg)")
+	// The reclaim projects onto the lease-event observation plane (the
+	// 2026-10-30 invisible-reclaim contract): the quiet arm's re-arms
+	// reach the sink — the pod-side lease-reclaimed WARN included —
+	// exactly like the ladder's own.
+	s.Require().Len(leaseEvents, 1, "exactly one lease event projects for the failed wake's reclaim")
+	s.Equal(board.LeaseEventReclaimed, leaseEvents[0].Kind)
+	s.Equal(board.ReclaimReasonDeliveryFailed, leaseEvents[0].Reason)
+	s.Equal(c.TaskID, leaseEvents[0].TaskID, "the projection names the reclaimed row")
 }

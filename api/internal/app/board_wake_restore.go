@@ -42,12 +42,10 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
@@ -153,14 +151,14 @@ func (r *boardWakeRestorer) workspaceSuspended(workspaceID string) bool {
 // boardWakeLoudError wraps a wake-delivery failure with the
 // restored-session truth and the resume remediation — the contract
 // the evidence demanded ("never the bare not-found"). The wrap carries
-// the original error (%w) so every downstream classification
-// (isProvablyDeadSession, errors.Is) chains through it.
+// the original error UNCONDITIONALLY (%w) so every downstream
+// classification chains through it — errors.Is for the sentinel
+// not-found AND errors.As for every other typed verdict (the V1 wire's
+// HTTPStatusError 404/410 — isProvablyDeadSession's second
+// provably-dead shape included).
 func boardWakeLoudError(sessionID, remediation string, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	if errors.Is(cause, agent.ErrSessionNotFound) {
-		return fmt.Errorf("board wake: session %s could not be woken — %s (cause: %w)", sessionID, remediation, cause)
-	}
-	return fmt.Errorf("board wake: session %s could not be woken — %s (cause: %v)", sessionID, remediation, cause)
+	return fmt.Errorf("board wake: session %s could not be woken — %s (cause: %w)", sessionID, remediation, cause)
 }

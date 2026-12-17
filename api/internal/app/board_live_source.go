@@ -103,8 +103,15 @@ func (h *boardLivenessHub) LiveAssignees(ctx context.Context, refs []string) map
 	}
 
 	legs := h.liveLegs()
+	// ONE consult per call, never per row (the polled read path's N+1
+	// rule): the suspension set is ONE phase-map pass over the whole
+	// cluster, and the ACTIVE set is ONE Redis SMEMBERS per DISTINCT
+	// workspace (the per-call cache below) — a 50-row feed pays one of
+	// each per workspace, not fifty.
+	suspended := legs.suspendSet()
+	activeCache := make(map[string]map[string]bool)
 	for _, row := range rows {
-		if state, labeled := legs.classify(ctx, h, row); labeled {
+		if state, labeled := legs.classify(ctx, h, row, suspended, activeCache); labeled {
 			out[row.ref] = state
 		}
 	}
@@ -113,8 +120,8 @@ func (h *boardLivenessHub) LiveAssignees(ctx context.Context, refs []string) map
 
 // liveLegs snapshots the derivation's platform legs (one read per
 // live call — the seams' call hygiene: the phase cache is an in-memory
-// read; the ACTIVE set is one Redis SMEMBERS per distinct workspace,
-// consulted lazily per row).
+// read; the ACTIVE set is one Redis SMEMBERS per distinct workspace
+// PER CALL, cached by the caller).
 func (h *boardLivenessHub) liveLegs() boardLiveLegs {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -152,15 +159,17 @@ func (l boardLiveLegs) suspendSet() map[string]bool {
 // label). POSITIVE evidence only, in precedence order: tombstoned →
 // gone; unindexed → unknown; suspended → restored; busy → live; ACTIVE
 // set → live; else → restored (indexed, workspace running, no live
-// evidence — the compute-refresh class).
-func (l boardLiveLegs) classify(ctx context.Context, h *boardLivenessHub, row sessionIndexRow) (string, bool) {
+// evidence — the compute-refresh class). The consults arrive PRE-
+// RESOLVED (the suspended set + the per-call ACTIVE-set cache): the
+// per-row N+1 is LiveAssignees's problem, solved once per call there —
+// classify consults the cache, never the platform legs directly.
+func (l boardLiveLegs) classify(ctx context.Context, h *boardLivenessHub, row sessionIndexRow, suspended map[string]bool, activeCache map[string]map[string]bool) (string, bool) {
 	if row.deleted {
 		return board.AssigneeLiveStateGone, true
 	}
 	if !row.present {
 		return "", false // unindexed: unknown (never a fabricated label)
 	}
-	suspended := l.suspendSet()
 	if suspended[row.workspaceID] {
 		// The pod is torn down; the session is PVC-persisted
 		// metadata until resume (the resume-to-wake class).
@@ -172,7 +181,11 @@ func (l boardLiveLegs) classify(ctx context.Context, h *boardLivenessHub, row se
 		}
 	}
 	if l.active != nil {
-		set := l.active(ctx, row.workspaceID)
+		set, cached := activeCache[row.workspaceID]
+		if !cached {
+			set = l.active(ctx, row.workspaceID)
+			activeCache[row.workspaceID] = set
+		}
 		if set[row.rawID] || (row.phrase != "" && set[row.phrase]) {
 			return board.AssigneeLiveStateLive, true
 		}

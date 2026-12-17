@@ -191,11 +191,21 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	// dead-claim reaping this leg composes with the resume-time
 	// reconcile), so a compute-refresh-dead claim holder never
 	// outlives its first quiet wake.
-	quietWakes, err := s.quietWakePass(ctx)
+	quietWakes, quietEvents, err := s.quietWakePass(ctx)
 	if err != nil {
 		return res, err
 	}
 	res.QuietWakes = quietWakes
+	// POST-PASS projection (the ladder's post-commit discipline, the
+	// 2026-10-30 invisible-reclaim class): the pass's stamps and
+	// delivery-failure reclaims are independent short transactions —
+	// already durable when the pass returns — so their lease events
+	// project HERE, before any fault seam. A committed quiet-arm
+	// reclaim reaches the lease-event plane (the pod-side
+	// lease-reclaimed WARN included) exactly like the ladder's own.
+	for _, ev := range quietEvents {
+		s.emitLease(ctx, ev)
+	}
 	if err := s.failAt(ctx, fpQuietWakePost); err != nil {
 		return res, err
 	}

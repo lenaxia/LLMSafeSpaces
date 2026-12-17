@@ -35,7 +35,12 @@ func TestBoardAutomationWiring_1698(t *testing.T) {
 // boardEngineConfigOf, app.go's board wiring — so the knob an
 // operator tunes actually arms the dead-claim escape and the
 // spawn-death scan (the r2 finding: a documented knob riding the
-// engine default is a no-op surface).
+// engine default is a no-op surface). The quiet-threshold wake's
+// cadence (LLMSAFESPACES_BOARD_QUIETWAKESECONDS, the 2026-12-16
+// starvation leg) rides the same pin with its OWN mapping contract:
+// 900→15m, and an explicit zero/negative maps to the DISABLE posture
+// (-1s) — never the engine's default clamp, because the loader
+// defaults the knob to 900 so a zero here can only be deliberate.
 func TestBoardEngineConfig_DeadClaimGraceWired(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Board.DeadClaimGraceSeconds = 450
@@ -48,5 +53,19 @@ func TestBoardEngineConfig_DeadClaimGraceWired(t *testing.T) {
 	cfg.Board.DeadClaimGraceSeconds = 0
 	if got := boardEngineConfigOf(cfg).DeadClaimGrace; got != 0 {
 		t.Fatalf("zero must pass through to the engine's default clamp: %v", got)
+	}
+	// The quiet-wake knob's mapping legs (the review round's pin): the
+	// 900→15m production mapping, then the disable postures.
+	cfg.Board.QuietWakeSeconds = 900
+	if got := boardEngineConfigOf(cfg).QuietWakeThreshold; got != 900*time.Second {
+		t.Fatalf("the deploy knob must reach the engine (900s = 15m): QuietWakeThreshold=%v", got)
+	}
+	cfg.Board.QuietWakeSeconds = 0
+	if got := boardEngineConfigOf(cfg).QuietWakeThreshold; got != -time.Second {
+		t.Fatalf("an explicit zero maps to the DISABLE posture, not the engine default: QuietWakeThreshold=%v", got)
+	}
+	cfg.Board.QuietWakeSeconds = -5
+	if got := boardEngineConfigOf(cfg).QuietWakeThreshold; got != -time.Second {
+		t.Fatalf("a negative maps to the DISABLE posture: QuietWakeThreshold=%v", got)
 	}
 }
