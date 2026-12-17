@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.44.52] - 2026-12-17
 
+### Changed — the harness-behavior contract pins the empty-turn class at the RENDER seam: the owner's #2385 mechanism correction incorporated (rev 3, tsk-robust-kelp-endures)
+
+- **The correction applied (`docs/harness-behavior-contract.md` rev 3):** the IC-1 'empty turn' class's mechanism is RENDER-SIDE, not delivery-side — the error-bearing assistant messages (provider 429s, `model_switch` events) were DELIVERED and PERSISTED verbatim (zero parts + `pkg/session.Message.Error`, deliberately not a PartType); the frontend `transformHistory` dropped them (`frontend/src/api/messages.ts`: no `error` field on `ContractMessage`, the `.filter(parts.length > 0)` valve, the user/assistant type valve dropping `model_switch` unconditionally); the live SSE surfaced the errors, history reloads erased them. The delivery-loss hypothesis is WITHDRAWN (the envelope-tear class IC-3 remains distinct).
+- **The contract re-pointed:** the class's OWNING assertion is now B2's L4 history-preservation arm — the history transform must preserve error-bearing messages + `model_switch` events, and the history error bubble must match the live SSE error surface; applied at the B1/B2 statements + interface assertions + pinned-class mechanism notes, §1.2's L4 row (the `transformHistory` valve named the level's component), §2.9's B2 render arm, §4's IC-1 row, §4.1 row 1 (L4 OWNS), §5 rule 2 (the born-red history-reload error-drop shape), and §6's B2 + L4 suite rows. The render-side fix is chartered as tsk-western-tiara-rambles (the owner's proposed fix verbatim). Doc-only: no runtime code/tests touched.
+
 ### Fixed — the zombie sweep's 2.x reads: the stranded-busy repair net sees the oc 2.4.5 fleet again (#2392, #2393)
 
 - **The live bug** — since the oc 2.4.5 upgrade, every 2.x workspace logged `zombie sweep: session list unread — sweep aborted` (~3/min): the sweep's enumeration read hit the dead V1 route (the 2.x server's SPA catch-all answers 200 + HTML), so the stranded-busy repair net was fully dead on the upgraded fleet — turns that die mid-flight strand busy with NOTHING converging them until a pod bounce (the owner's "workers randomly stopping" report, live).
