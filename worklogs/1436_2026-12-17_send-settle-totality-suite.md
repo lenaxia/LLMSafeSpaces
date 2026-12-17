@@ -308,3 +308,53 @@ token-claimed successor re-verified the inherited state first-hand
 
 Handoff: the board row moved to `in_review` with the PR as the
 evidence artifact; never self-merge.
+
+## Fifth salvage-verification leg (successor session t5, the pushed head `a1c792f1e`)
+
+The row returned to `in_progress` under the exhaustion-salvage claim;
+the token-claimed successor re-verified the inherited state first-hand
+(the pointer as the starting point, never as verified truth):
+
+- **The pointer checked against reality**: worktree HEAD ==
+  `origin/test/send-settle-totality` tip == PR 2403's `headRefOid`
+  (`a1c792f1e` — the suite commit `a6c5b7a2f` plus the four docs-only
+  worklog legs); working tree clean; `origin/main` unmoved
+  (`33fbbe09c`) — no rebase needed.
+- **The full matrix re-run first-hand on the pushed head**:
+  `go test -tags integration -count=1 -timeout 300s -v
+  ./tests/harness/sendsettle/` → 50 `--- PASS` lines (the 44 totality
+  cells + the 4 named success-path arms + the two parents), ZERO
+  `--- FAIL` (`ok … 0.049s`); the untagged lane emits the loud typed
+  skip naming the tag.
+- **The born-red A/B REPRODUCED a fifth time** (fresh scratch
+  worktree off the head, never committed, removed after): the
+  `AttachTurnFailure`-to-identity mutation → EXACTLY 4 subtest FAIL —
+  the four `empty_turn_silence_born_red` cells (both legs × both
+  policies) — plus the parent ledger assertion's FAIL (the closing
+  zero-silence check accounting for the four red cells), each with
+  `suite_test.go:562: B1 VIOLATION — send produced SILENCE:
+  completed-empty assistant turn (the 2026-12-13 silence shape)`;
+  44 subtests stay green (the 40 other matrix cells + the 4 success
+  arms — the success path correctly never rides the zero-part
+  repair): five independent reproductions, byte-identical red set
+  each time.
+- **The gates re-run**: `make harness-behavior-tier1` end-to-end green
+  including the B1 sendsettle line (`ok … 0.047s`); `gofmt -l` clean
+  on the new files; `go vet -tags integration` clean on the sendsettle
+  suite and both adapter packages.
+- **PR 2403 CI completed on the exact pushed head `a1c792f1e`**: the
+  rollup (run 50150357239/50150357225/50150357820) finished with
+  EVERY blocking check SUCCESS first-hand — `Test (-short, with
+  coverage)` pass (19m11s), `Test (full suite, race detector)` pass
+  (16m30s), `review / review` pass, Lint, govulncheck, Trivy, Gitleaks,
+  the Board suite, the Harness ABI freeze gate, the Origin plugin pin,
+  both Frontend builds — and reviewDecision APPROVED (FIVE approving
+  reviews). The sole non-SUCCESS job is `SDK Integration (live API
+  canaries)` (fail, 1m46s) — the job `.github/workflows/ci.yml:884`
+  declares `continue-on-error: true` (non-blocking while the
+  workspace-creating scenarios are being fixed), the known-flaky
+  non-gating lane that PASSED on byte-identical code in the suite-
+  commit run (50025629598).
+
+Handoff: the board row moved to `in_review` with the PR as the
+evidence artifact; never self-merge.
