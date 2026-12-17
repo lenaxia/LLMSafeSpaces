@@ -27,9 +27,9 @@
 
 ## Next Steps
 
-- The reviewer/orchestrator's merge of PR #2405 — APPROVED round 2 on the final head `664fa108c` with ZERO open findings (the reviewer verified both round-0 advisory fixes first-hand and confirmed the model files byte-identical, so the TLC verification carries over); all gating checks green (the sole red, the SDK live-API canary, is a non-gating 429 rate-limit on the shared login, environmental); never self-merge by the worker.
+- The reviewer/orchestrator's merge of PR #2405 — APPROVED through round 3 on the final head `29c897167` with ZERO open findings (rounds 1–2 verified the two round-0 advisory fixes on `5a8f1e85c`/`664fa108c`; round 3 re-confirmed on `29c897167` with the proof artifacts byte-identical, so the TLC verification carries over); all gating checks green (the sole red, the SDK live-API canary, is a non-gating 429 rate-limit on the shared login, environmental); never self-merge by the worker.
 - The post-merge bot assigns this worklog's number (the NNNN sentinel).
-- The re-dispatched worker (if the row re-opens before merge): inherit PR #2405, move the stage to `in_review` with it as evidence.
+- The re-dispatched worker: DONE — the row re-opened after the sweep, the re-dispatch minted the claim and moved `in_review` at 20:48:52Z with PR #2405 as evidence (the hand-off leg section below records the acts).
 
 ## Files Modified
 
@@ -292,3 +292,33 @@ below, after the verification, and states it as performed:
   leg's residue for it: the description patch (below), the accurate
   record, and PR #2405 with a review verdict in flight on the head.
   Hand-off at APPROVED — never self-merge.
+
+---
+
+## The hand-off leg (claim `dbd38ec3…`, the re-dispatched worker — the residue closed)
+
+The sweep's residue landed exactly as the section above handed it off: the re-dispatch minted this leg's
+claim (`dbd38ec3-4497-49c9-8f0d-8b28251d36eb`) and the row moved to `in_review` at 20:48:52Z bundled with
+it — verified first-hand via `board_read` before any other act (the stage cell that two earlier legs wrote
+"ahead of the act" now states a performed act). This leg's own acts, all first-hand:
+
+- **The TLC green control re-run (4th independent session/run)**: 479,162 generated /
+  **56,613 distinct states**, depth 27, 0 on queue, **"Model checking completed. No error has been
+  found."** (42s), 6 temporal branches, fp estimates 1.3e-9 / 1.5e-9 — identical numbers, the committed
+  model untouched.
+- **PR #2405 verified first-hand** via the GitHub App API: open, `mergeable`, remote head `29c897167` ==
+  the local tree (`git ls-remote` confirmed — the record commits `664fa108c`/`29c897167` both pushed,
+  nothing unpushed).
+- **The verdict verified first-hand**: the round-3 review APPROVED the FINAL head `29c897167` at
+  20:08:24Z — "None open", basis: the proof artifacts byte-identical to `664fa108c` where the green run
+  and MutG born-red control were first-hand verified, evidence carries over (rounds 1–2 on
+  `5a8f1e85c`/`664fa108c` are the trail behind it).
+- **CI on the final head verified first-hand**: every build/test/security lane green; the sole red is the
+  documented non-gating `SDK Integration (live API canaries)` 429 (the shared-login rate limit,
+  environmental).
+- **All four acceptance criteria checked off** on the row (the #1946 scoped grant: claim-carrying worker,
+  own claimed row, `setCriteriaMet`).
+- **The COORDINATE row's status cell updated** to the completed hand-off truth — the "the move passes to
+  the re-dispatched worker" residue is closed by the worker it passed to.
+
+Remaining: the orchestrator's merge of PR #2405 — hand-off at APPROVED, never self-merge.
