@@ -109,6 +109,24 @@ func TestWakeRestorer_NotFoundOnRunningWorkspaceIsLoudWithRemediation(t *testing
 	assert.Equal(t, 0, sender.sends, "no blind re-send on a running workspace's not-found")
 }
 
+// The typed HTTP verdict — isProvablyDeadSession's SECOND provably-dead
+// shape (the V1 wire's 404/410, the HTTPStatusError) — CHAINS through
+// the LOUD wrap too: boardWakeLoudError wraps unconditionally (%w), so
+// every downstream errors.As holds, not just the sentinel not-found.
+func TestWakeRestorer_HttpStatusVerdictChainsThroughLoudWrap(t *testing.T) {
+	restorer := newBoardWakeRestorer(activePhases("ws-http"), nil)
+	err := restorer.recoverNudge(context.Background(), "lease nudge", &fakeRestoreSender{},
+		"user", "ws-http", "ses-teared", "the sentinel",
+		&agent.HTTPStatusError{Op: "send", Status: 404, Body: `{"error":"session not found"}`})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "indexed-but-not-running", "the restored truth is on the error")
+	assert.Contains(t, err.Error(), "resume the workspace", "the remediation is on the error")
+	var httpErr *agent.HTTPStatusError
+	require.True(t, errors.As(err, &httpErr), "the typed 404/410 verdict chains through the wrap (errors.As)")
+	assert.Equal(t, 404, httpErr.Status, "the verdict's status survives the wrap")
+	assert.ErrorIs(t, err, agent.ErrHTTPStatus, "the typed-verdict sentinel chains too")
+}
+
 // The resume leg: a suspended workspace's wake RESUMES it
 // (restore-from-PVC) and delivers — success is the wake landing.
 func TestWakeRestorer_SuspendedWorkspaceResumesThenDelivers(t *testing.T) {

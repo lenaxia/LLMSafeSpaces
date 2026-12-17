@@ -3,27 +3,42 @@
 
 package board
 
-// quiet_wake.go — the quiet-threshold wake (the 2026-12-16 starvation
-// leg, deliverable 1): the board nudges a claim holder after N minutes
-// of turn-idleness — INDEPENDENT of the lease TTL.
+// quiet_wake.go — the quiet-threshold wake: the board nudges a claim
+// holder after N minutes of turn-idleness — INDEPENDENT of the lease
+// TTL.
 //
-// The incident shape: seven worker sessions completed turns and went
-// idle 13–28 minutes; their next turns never started. The lease
-// ladder's arms all key on lease-DUE rows (the rc1 victim scan:
-// lease_expires_at < now()), so when the deployed lease stretched to
-// 24h the ladder's nudge cadence silently stretched to ONE DAY — a
-// turn-idle worker starved for hours. The event-driven due-mark
-// (#2061) closes the gap only when turn-end events flow; the fleet
-// incident proved that lane cannot be the only wake.
+// Provenance, re-diagnosed (2026-12-16 — the closure record in worklog
+// 1427): the incident this arm was chartered on — seven workers idle
+// 13–28 minutes, next turns never started — was NOT a wake-cadence
+// gap. The code proves the cadence was never lease-keyed: the
+// event-driven due-mark (#2061) marks a turn-idle holder's lease DUE
+// at turn end (the next sweep nudges through the ladder's quiet
+// arms), and NudgeMeasureWindow (#2100) decouples the park→nudge→
+// verdict latency from LeaseDuration. The fleet transcripts carry the
+// incident-window lease-nudges: the sessions WOKE and their turns
+// died to provider failures (the 429/stream-tear class), returning
+// EMPTY — the response-resilience gap, owned upstream (#2359's filed
+// class). The 24h lease-TTL interaction is a NON-issue.
 //
-// This pass is the missing third lane: a claim holder (in_progress,
-// live lease, holding a claim) whose WORKER activity has been quiet
-// past QuietWakeThreshold receives a CONTINUE sentinel — same nudger
-// seam, same stamp discipline, same delivery-failure reclaim — keyed
-// on the quiet clock (the #2047 AssigneeQuietSource), never on the
-// lease. The lease itself is NEVER written here: the wake is
-// independent of the lease TTL in both directions (it neither waits
-// for expiry nor extends/renews the window).
+// What this pass owns is the lane the due-mark cannot: a turn-end
+// event that never lands (the torn-lane class — the same tear family
+// the incident's 429s live in — or a harness that stops emitting)
+// leaves a claimed row on its CLAIM-time lease, invisible to the
+// ladder until expiry (24h deployed), while the presence feed's quiet
+// clock still sees the idleness. A claim holder (in_progress, live
+// lease, holding a claim) whose WORKER activity has been quiet past
+// QuietWakeThreshold receives a CONTINUE sentinel — same nudger seam,
+// same stamp discipline, same delivery-failure reclaim — keyed on the
+// quiet clock (the #2047 AssigneeQuietSource), never on the lease.
+// The pass also composes over the upstream empty-turn class: an empty
+// turn leaves no progress evidence and no due-mark, so the holder
+// re-enters this candidate set one threshold later and receives a
+// FRESH sentinel (the re-wake cadence below) until work resumes or
+// the delivery failure reclaims the dead claim — the nudge repeats at
+// the quiet cadence instead of going silent until the lease lapses.
+// The lease itself is NEVER written here: the wake is independent of
+// the lease TTL in both directions (it neither waits for expiry nor
+// extends/renews the window).
 //
 // The quiet clock's honesty is inherited from the seam (#2047):
 // unknown (nil QuietSeconds) NEVER alerts — fail toward silence. A
@@ -70,8 +85,7 @@ const quietWakeScanLimit = 64
 // due-mark's server-side predicate discipline).
 const quietWakeCandidatesSQL = `
 	SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text,'null'), COALESCE(t.short_id,''), COALESCE(t.assignee_session,''),
-		COALESCE(p.target_workspace_id::text,''), t.failure_count,
-		COALESCE(t.nudge_reaction_seq::text,'null')
+		COALESCE(p.target_workspace_id::text,''), t.failure_count
 	FROM tasks t
 	JOIN projects p ON p.id = t.project_id
 	JOIN epics e ON e.id = t.epic_id
@@ -94,11 +108,6 @@ type quietWakeCandidate struct {
 	assignee                      string
 	ws                            string
 	failures                      int32
-	// nudgeReactionSeq carries the PREVIOUS sentinel's ordinal anchor
-	// at scan time — observability only (the fresh stamp reads its own
-	// anchor); the string form matches the victim scan's COALESCE
-	// shape.
-	nudgeReactionSeq string
 }
 
 // quietWakePass is the quiet-threshold wake's sweep step: scan the
@@ -108,20 +117,26 @@ type quietWakeCandidate struct {
 // threshold), the quiet seam is unwired (unknown never alerts — no
 // seam means nothing is provably quiet), or the nudger is unwired (a
 // wake without a delivery seam is a phantom sentinel — never armed).
-func (s *Service) quietWakePass(ctx context.Context) (int, error) {
+// quietWakePass returns the wakes' count AND the pass's lease events
+// (the delivery-failure reclaims' LeaseEventReclaimed among them) —
+// the caller projects them post-pass (the ladder's post-commit
+// projection discipline: a committed reclaim is never invisible on
+// the observation plane).
+func (s *Service) quietWakePass(ctx context.Context) (int, []LeaseEvent, error) {
 	threshold := s.cfg.quietWakeThresholdOrDefault()
 	if threshold <= 0 || s.quietSrc == nil || s.nudger == nil {
-		return 0, nil
+		return 0, nil, nil
 	}
 	candidates, err := s.scanQuietWakeCandidates(ctx, threshold)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	wakes := s.filterQuietWakeCandidates(ctx, candidates, threshold)
 	if len(wakes) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
-	return s.dispatchQuietWakes(ctx, wakes, threshold), nil
+	applied, events := s.dispatchQuietWakes(ctx, wakes, threshold)
+	return applied, events, nil
 }
 
 // scanQuietWakeCandidates reads the candidate scan (bounded; ordering
@@ -137,7 +152,7 @@ func (s *Service) scanQuietWakeCandidates(ctx context.Context, threshold time.Du
 	for rows.Next() {
 		var c quietWakeCandidate
 		if err := rows.Scan(&c.id, &c.project, &c.episode, &c.shortID, &c.assignee,
-			&c.ws, &c.failures, &c.nudgeReactionSeq); err != nil {
+			&c.ws, &c.failures); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, c)
@@ -188,10 +203,15 @@ func (s *Service) filterQuietWakeCandidates(ctx context.Context, candidates []qu
 // the response arm reads committed state — then deliver; a delivery
 // failure takes the delivery-failure reclaim, the dead-claim reaping
 // this leg shares with the ladder). Bounded concurrency, the ladder's
-// shape.
-func (s *Service) dispatchQuietWakes(ctx context.Context, wakes []quietWakeCandidate, threshold time.Duration) int {
+// shape. A reclaim's LeaseEvent is COLLECTED (never dropped on a
+// no-op emit) and returned for the caller's post-pass projection —
+// the ladder's own mirror (deliverLadderNudges), the 2026-10-30
+// invisible-reclaim contract: a committed reclaim must reach the
+// lease-event plane, the pod-side lease-reclaimed WARN included.
+func (s *Service) dispatchQuietWakes(ctx context.Context, wakes []quietWakeCandidate, threshold time.Duration) (int, []LeaseEvent) {
 	applied := 0
 	var mu sync.Mutex
+	var events []LeaseEvent
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, boardNudgeDeliveryConcurrency)
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
@@ -217,14 +237,20 @@ func (s *Service) dispatchQuietWakes(ctx context.Context, wakes []quietWakeCandi
 				// wall-clock path — the delivery-failure reclaim (the
 				// LOUD cause rides the audit row; a dead session's
 				// claim ends here instead of stalling until re-arm).
-				s.reclaimFailedNudgeTx(ctx, pn, sys, err, func(ev LeaseEvent) {})
+				// The reclaim's lease event is collected, not dropped:
+				// Sweep projects it post-pass (the ladder's mirror).
+				s.reclaimFailedNudgeTx(ctx, pn, sys, err, func(ev LeaseEvent) {
+					mu.Lock()
+					defer mu.Unlock()
+					events = append(events, ev)
+				})
 				return
 			}
 			s.recordNudgeDeliveredTx(ctx, pn, sys)
 		}(c)
 	}
 	wg.Wait()
-	return applied
+	return applied, events
 }
 
 // victim renders the candidate as the shared nudge machinery's victim

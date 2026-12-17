@@ -52,8 +52,16 @@ func TestHubLiveAssignees_TruthTable(t *testing.T) {
 	hub.SetBusySource(func(workspaceID, sessionID string) (bool, bool) {
 		return busy[sessionID], true
 	})
-	hub.SetLiveLegs(func() map[string]string { return phases },
-		func(_ context.Context, workspaceID string) map[string]bool { return activeSet })
+	// Invocation-count fakes (the read path's N+1 rule): ONE phase-map
+	// pass per LiveAssignees call and ONE ACTIVE-set consult per
+	// DISTINCT workspace per call — the counts never scale with rows.
+	phaseCalls := 0
+	activeCalls := map[string]int{}
+	hub.SetLiveLegs(func() map[string]string { phaseCalls++; return phases },
+		func(_ context.Context, workspaceID string) map[string]bool {
+			activeCalls[workspaceID]++
+			return activeSet
+		})
 
 	refs := []string{"ses_live_raw", "restored-kettle-resumes", "ses_gone_raw", "ses-never-indexed"}
 	answers := hub.LiveAssignees(ctx, refs)
@@ -65,6 +73,8 @@ func TestHubLiveAssignees_TruthTable(t *testing.T) {
 		"the tombstoned index row is gone (the #1850/1882 verdict)")
 	_, known := answers["ses-never-indexed"]
 	assert.False(t, known, "an unindexed session is UNKNOWN (absent — never a fabricated label)")
+	assert.Equal(t, 1, phaseCalls, "ONE phase-map pass per LiveAssignees call, never per row")
+	assert.Equal(t, map[string]int{ws: 1}, activeCalls, "ONE ACTIVE-set consult per distinct workspace per call, never per row")
 
 	// The busy leg attests live past the ACTIVE set.
 	busy["ses_restored_raw"] = true
@@ -79,6 +89,13 @@ func TestHubLiveAssignees_TruthTable(t *testing.T) {
 	answers3 := hub.LiveAssignees(ctx, []string{"restored-kettle-resumes"})
 	assert.Equal(t, board.AssigneeLiveStateRestored, answers3["restored-kettle-resumes"],
 		"a suspended workspace's indexed sessions are restored (resume-to-wake)")
+	assert.Equal(t, 3, phaseCalls, "three calls, three phase-map passes — the count never scales with rows")
+	// One ACTIVE-set consult TOTAL across all three calls: calls 2 and
+	// 3 short-circuit BEFORE the ACTIVE leg (busy attests live in call
+	// 2; the suspension flips the class in call 3) — the precedence
+	// order is the N+1 guard's own bound, and the per-call pin above
+	// is the dedupe contract.
+	assert.Equal(t, 1, activeCalls[ws], "the ACTIVE leg consults once — calls 2/3 short-circuit (busy, then suspension) before it")
 }
 
 // TestHubLiveAssignees_UnwiredLegsDegradeToUnknown pins the inert

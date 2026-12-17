@@ -141,14 +141,16 @@ const (
 	// always-on visibility the liveness seam's own contract demands
 	// ("the degraded state must be VISIBLE — a gauge/counter").
 	ConsultDegradedMetricName = "board_assignee_consult_degraded_total"
-	// QuietWakesMetricName — the quiet-threshold wake's fired sentinels
-	// (the 2026-12-16 starvation leg): CONTINUE nudges armed because a
-	// claim holder's worker activity crossed QuietWakeThreshold,
-	// INDEPENDENT of the lease TTL. Forensic value: when the deployed
-	// lease stretches (the 24h lease-TTL change) the lease ladder's
-	// nudge cadence silently stretches with it — this counter is the
-	// surface that answers "were the turn-idle workers woken?" from
-	// one scrape, whatever the lease says.
+	// QuietWakesMetricName — the quiet-threshold wake's fired sentinels:
+	// CONTINUE nudges armed because a claim holder's worker activity
+	// crossed QuietWakeThreshold, INDEPENDENT of the lease TTL. The
+	// arm covers the lane the #2061 due-mark cannot (a turn-end event
+	// that never lands leaves the row on its CLAIM-time lease,
+	// invisible to the ladder until expiry) and composes over the
+	// upstream empty-turn class (an empty turn re-enters the candidate
+	// set one threshold later — a fresh sentinel, never silent).
+	// Forensic value: this counter answers "were the turn-idle workers
+	// woken?" from one scrape, whatever the lease says.
 	QuietWakesMetricName = "board_quiet_wakes_total"
 )
 
@@ -190,7 +192,7 @@ var (
 
 	quietWakesFired = promauto.NewCounter(prometheus.CounterOpts{
 		Name: QuietWakesMetricName,
-		Help: "Quiet-threshold wakes fired — CONTINUE sentinels armed on worker-activity quiet past QuietWakeThreshold, independent of the lease TTL (the 2026-12-16 starvation leg: the lease ladder's nudge cadence had silently stretched to the 24h lease).",
+		Help: "Quiet-threshold wakes fired — CONTINUE sentinels armed on worker-activity quiet past QuietWakeThreshold, independent of the lease TTL (covers the lost-turn-end-evidence lane the due-mark cannot, and re-sentinels a holder whose turns die empty at the quiet cadence).",
 	})
 
 	heartbeatNoAdvanceCycles = promauto.NewCounter(prometheus.CounterOpts{

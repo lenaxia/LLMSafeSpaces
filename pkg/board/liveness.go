@@ -230,7 +230,8 @@ type NudgePayload struct {
 const NudgeReasonHeartbeatLapse = "heartbeat_lapse"
 
 // NudgeReasonQuietWake is the quiet-threshold wake's arm attribution
-// (the 2026-12-16 starvation leg): the sentinel was armed because the
+// (the 2026-12-16 incident's turn-idle wake arm): the sentinel was
+// armed because the
 // claim holder's WORKER activity has been quiet past QuietWakeThreshold
 // — a turn-idle worker between turns, INDEPENDENT of the lease TTL.
 // The harness-side sentinel and any bus projection distinguish "your

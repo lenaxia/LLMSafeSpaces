@@ -117,18 +117,23 @@ type EngineConfig struct {
 	// (≈ 2¼ h of presence-only orbiting on the 45 m lease before the
 	// verdict — the same epoch-scale bound as boardBusyRenewCap).
 	NoAdvanceHeartbeatCap int
-	// QuietWakeThreshold is the quiet-threshold wake's cadence (the
-	// 2026-12-16 starvation leg): a claim holder whose last WORKER
-	// activity has been quiet for this long receives a CONTINUE nudge
-	// — INDEPENDENT of the lease TTL. The lease ladder only sees rows
-	// whose lease is DUE; when the deployed lease stretches (the 24h
-	// lease-TTL change), the ladder's nudge cadence silently stretched
-	// with it and turn-idle workers starved for hours. The quiet wake
-	// runs on the WORKER-activity quiet clock instead: idle past the
-	// threshold, the holder is nudged to continue (the session's own
-	// transcript carries its context), the wake re-fires every
-	// threshold interval while the idleness lasts, and the row's lease
-	// is never read, shortened, or extended by the arm. A mid-turn
+	// QuietWakeThreshold is the quiet-threshold wake's cadence: a claim
+	// holder whose last WORKER activity has been quiet for this long
+	// receives a CONTINUE nudge — INDEPENDENT of the lease TTL (both
+	// directions: the ladder's own nudge cadence is already decoupled
+	// from the lease — the #2061 due-mark marks a turn-idle holder DUE
+	// at turn end and NudgeMeasureWindow (#2100) decouples the
+	// park→nudge→verdict latency — so the 2026-12-16 starvation was
+	// the empty-turn RESPONSE class, not a cadence gap; see the
+	// quiet_wake.go header for the re-diagnosis). This arm covers the
+	// lane the due-mark cannot: a turn-end event that never lands
+	// leaves the claimed row on its CLAIM-time lease, invisible to the
+	// ladder until expiry, while the WORKER-activity quiet clock still
+	// sees the idleness. Idle past the threshold, the holder is nudged
+	// to continue (the session's own transcript carries its context),
+	// the wake re-fires every threshold interval while the idleness
+	// lasts, and the row's lease is never read, shortened, or extended
+	// by the arm. A mid-turn
 	// attestation (the derived-busy truth) holds the session — a
 	// frame-silent mid-tool-call worker is ALIVE, never woken
 	// (the 2026-10-29 ruling); unknown quiet never alerts (fail toward
