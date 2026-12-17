@@ -169,6 +169,16 @@ The four acceptance criteria's evidence walk (for the reviewer's flag pass):
 3. **Owner override** — `Spec.Suspend=true` consumed before the idle branch ever runs (phase_active.go:41), pinned by `TestManualSuspendOverridesBoardVeto` (reddens on any branch reorder).
 4. **Born-red pin** — `TestIdleSuspendDeferredByPendingBoardWork` demonstrated RED on the pre-fix tree in three independent legs (sessions 1, 2, and 5's shapes) and GREEN on the final tree (session-6 re-proof); the control arm `TestIdleSuspendProceedsOnEmptyBoard` green on both trees — the empty-board workspace still suspends.
 
+## Session 8 leg (2026-12-17T12:12–12:20Z): the dispatched verification leg — the hand-off re-verified first-hand, born-red re-proven on the final tree, nothing restarted
+
+Dispatched fresh on the row the session-7 leg had just moved in_review (12:10:58Z stage-enter, lease live to 12:55:59Z, token match — a lifecycle re-serve, not a verdict). The charter's duty on an inherited hand-off is VERIFY, not redo:
+
+- **The salvage pointer re-affirmed FOREIGN (fourth independent verification)**: PR 2396 read live — title carries tsk-merry-reservoir-loses, head `f1625e681f0a` is that lane's leg-12 TLA verification record. The REAL inherited state is **PR #2399 on `fix/suspend-policy-board-veto` at `c82d73ed3` == local HEAD == origin** (ls-remote fresh) — sessions 1–7 intact, nothing restarted, nothing re-derived.
+- **The pin families re-run first-hand on the final tree** (all `-count=1`, no cache): 14/14 veto+client family (`TestIdleSuspend*` 7 incl. the round-1-approved fall-through pin + `TestManualSuspendOverridesBoardVeto` + `TestCachedBoardPending*` 6), 7/7 handler pins (`InternalBoardPending*`), `pkg/board` seam unit green.
+- **Born-red re-proven first-hand on the final tree, the strongest arm**: `git checkout origin/main -- controller/internal/workspace/phase_active.go` (the no-veto shape — the incident itself) ⇒ `TestIdleSuspendDeferredByPendingBoardWork` AND `TestIdleSuspendDeferredStillRunsHealthCheckAndAccruesActiveSeconds` both FAIL (the workspace suspends on the incident's own counts; the deferred reconcile blinds monitoring); `git checkout HEAD --` restored ⇒ GREEN, `git status` clean. Deliverable-4's contract holds: pending rows + no live sessions at the threshold ⇒ NOT suspended; empty board ⇒ suspended (control arm green on both trees).
+- **Review + CI state re-verified live**: round-1 APPROVED at `dcf4178f1` (findings none) stands as the latest review; the docs head `c82d73ed3` carries its own fresh CI run (in-flight at leg time — 11/22 completed green at 12:14Z, the settlement watched below); PR OPEN, mergeable.
+- **The in_review disposition stands** (evidenceUrl PR #2399 already recorded by session-7) — no new stage write needed; the four criteria flags remain the wrap-up reviewer's move (the manager_surface_only refusal verified by session-7). This record is the only delta; never self-merge.
+
 ## Files Modified
 
 - `pkg/board/pending_counts.go` (NEW — engine seam: `WorkspacePendingWork` + `PendingWorkForWorkspace`)
