@@ -142,3 +142,45 @@ Verified by mutation A/B on a scratch worktree (never committed):
 - The tier-2/3 lane wiring (the nightly workflow, the release gate) —
   the tier-lanes story's scope; this suite is deterministic and rides
   the tier-1 battery.
+
+## Salvage-verification leg (successor session, the pushed head)
+
+The lane reached the attempts cap holding this pushed state
+(exhaustion-salvage: branch `test/send-settle-totality`, PR 2403, head
+`a6c5b7a2f1da`). The successor session inherited — and verified
+first-hand rather than restarted or re-derived:
+
+- **The salvage pointer checked against reality**: local worktree HEAD
+  == `a6c5b7a2f1da` == `origin/test/send-settle-totality` tip == PR
+  2403's `headRefOid`; working tree clean; `origin/main` unmoved
+  (`33fbbe09c` is an ancestor — no rebase needed).
+- **The full matrix re-run on the landed head**: `go test -tags
+  integration -count=1 ./tests/harness/sendsettle/` → all 44 totality
+  cells + the 4 named success-path arms PASS (`ok … 0.045s`).
+- **The born-red A/B REPRODUCED independently** (scratch worktree off
+  the head, never committed, removed after): `session.AttachTurnFailure`
+  mutated to the identity → EXACTLY the four
+  `empty_turn_silence_born_red` cells FAIL with `B1 VIOLATION — send
+  produced SILENCE: completed-empty assistant turn (the 2026-12-13
+  silence shape)` and all 40 other cells stay green — byte-identical to
+  this worklog's mutation-A record above; restore → green.
+- **The gates re-run**: `make harness-behavior-tier1` end-to-end green
+  including the sendsettle line (`ok … 0.049s`); `gofmt -l` clean;
+  `go vet` clean tagged + untagged on the touched packages.
+- **PR 2403 state at handoff**: OPEN, MERGEABLE, reviewDecision
+  APPROVED, every status check SUCCESS (CI `Test (-short, with
+  coverage)`, `Test (full suite, race detector)`, Lint, the security
+  scans, the build matrix) on `a6c5b7a2f1da` — repo main is not
+  protected, so the approval carries.
+- **Acceptance criteria, evidenced on the pushed head** (the four
+  board flags stay reviewer-walked — ruling 2026-10-27, no worker
+  self-certification): (1) the taxonomy matrix, zero silence — the
+  ledger assertion walks 11×2×2 cells, the A/B shows it discriminates;
+  (2) the success path asserted — `TestHarnessSendSettleSuccessPath` +
+  the `success_settles_with_output` rows; (3) the retry-policy
+  interactions — every class × `retry_on`/`retry_off` with per-policy
+  attempts/notices/waits/reason expectations; (4) both legs + born-red —
+  the pi and opencode legs and the reproduced empty-turn red.
+
+Handoff: the board row re-asserted at `in_review` with the PR as the
+evidence artifact; never self-merge.
