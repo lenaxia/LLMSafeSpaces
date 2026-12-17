@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+#
+# spec/tla/run-tlc-lane.sh — the TLC model-checking lane.
+#
+# Runs EVERY MC_*.cfg in spec/tla/ against its module with a pinned tla2tools
+# build, and enforces the state-space bounds in spec/tla/models.tsv. Exit 1 on
+# any failure; every failure mode is loud:
+#
+#   1. TLC nonzero exit           — invariant/property violation (12), config
+#                                   error (151), wall-clock guard (124), crash
+#   2. no clean-completion line   — TLC reported any Error; exit codes are
+#                                   belt, output parsing is braces (TLC 1.8.0
+#                                   exits 0 on some config errors, so the lane
+#                                   parses the summary line, never trusts rc alone)
+#   3. distinct-state drift       — a model's state space changed: the run's
+#                                   distinct count must equal models.tsv's
+#                                   `distinct` column (docs-current: update the
+#                                   TSV + README table in the same PR)
+#   4. state-space bound exceeded — distinct > max_distinct: the model outgrew
+#                                   its documented bound
+#   5. silent mass-pruning        — the CONSTRAINT pruned more candidates than
+#                                   max_prunes allows: the bound is masking the
+#                                   space (silently incomplete exploration),
+#                                   not bounding it
+#   6. unbounded model            — an MC_*.cfg with no CONSTRAINT line, a
+#                                   model missing from models.tsv, or a stale
+#                                   row for a deleted model: every MC_*.cfg
+#                                   must bound its state space, no exceptions
+#
+# Local run (same lane CI runs):  make tla   — or —  spec/tla/run-tlc-lane.sh
+#
+# Environment overrides (all optional):
+#   TLA2TOOLS_VERSION      release tag to fetch        (default v1.8.0)
+#   TLA2TOOLS_SHA256       the jar's pinned sha256     (see below)
+#   TLA2TOOLS_JAR          pre-fetched jar path        (default spec/tla/tla2tools.jar)
+#   TLA_OUT_DIR            output dir for logs/scratch (default spec/tla/out)
+#   TLA_MODEL_TIMEOUT_SECS per-model wall-clock guard  (default 600)
+#   TLA_JAVA_OPTS          JVM options                 (default -Xmx4g -XX:+UseParallelGC)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+TLA2TOOLS_VERSION="${TLA2TOOLS_VERSION:-v1.8.0}"
+TLA2TOOLS_SHA256="${TLA2TOOLS_SHA256:-b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7}"
+TLA2TOOLS_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA2TOOLS_VERSION}/tla2tools.jar"
+JAR_PATH="${TLA2TOOLS_JAR:-${SCRIPT_DIR}/tla2tools.jar}"
+# Everything downstream runs TLC with the scratch dir as cwd (TLC resolves
+# -config <name>.cfg and the module files against its cwd), so the dirs the
+# lane passes by path must be absolute.
+OUT_DIR="$(mkdir -p "${TLA_OUT_DIR:-${SCRIPT_DIR}/out}" && cd "${TLA_OUT_DIR:-${SCRIPT_DIR}/out}" && pwd)"
+MODEL_TIMEOUT_SECS="${TLA_MODEL_TIMEOUT_SECS:-600}"
+JAVA_OPTS="${TLA_JAVA_OPTS:--Xmx4g -XX:+UseParallelGC}"
+BOUNDS_TSV="${SCRIPT_DIR}/models.tsv"
+
+FAILURES=0
+
+die() { echo "LANE ERROR: $*" >&2; exit 1; }
+
+jar_ok() {
+	local jar="$1"
+	[ -f "$jar" ] && echo "${TLA2TOOLS_SHA256}  ${jar}" | sha256sum --check --status >/dev/null 2>&1
+}
+
+fetch_jar() {
+	if jar_ok "$JAR_PATH"; then
+		echo "[jar] ${JAR_PATH} already present, sha256 verified (${TLA2TOOLS_VERSION})"
+		return
+	fi
+	echo "[jar] downloading tla2tools ${TLA2TOOLS_VERSION} -> ${JAR_PATH}"
+	mkdir -p "$(dirname "$JAR_PATH")"
+	curl --fail --silent --show-error --retry 3 --location --output "${JAR_PATH}.tmp" "$TLA2TOOLS_URL" \
+		|| die "could not download tla2tools.jar (${TLA2TOOLS_URL})"
+	mv "${JAR_PATH}.tmp" "$JAR_PATH"
+	jar_ok "$JAR_PATH" || die "downloaded tla2tools.jar failed its sha256 pin (${TLA2TOOLS_SHA256}) — refusing to run an unpinned checker"
+	echo "[jar] sha256 verified"
+}
+
+# run_model <model> <expected_distinct> <max_distinct> <max_prunes>
+run_model() {
+	local model="$1" expected="$2" max_distinct="$3" max_prunes="$4"
+	local module="${model#MC_}"
+	local scratch="${OUT_DIR}/${model}.run"
+	local out="${OUT_DIR}/${model}.tlc.log"
+	local cfg="${SCRIPT_DIR}/${model}.cfg"
+	local rc=0 summary distinct fires evals prunes problems=""
+
+	rm -rf "$scratch" "$out"
+	mkdir -p "${scratch}/states"
+	cp "${SCRIPT_DIR}"/*.tla "$cfg" "$scratch/"
+
+	echo "--- ${model}: TLC ${TLA2TOOLS_VERSION}, bound ${max_distinct} distinct (expected ${expected}), prune allowance ${max_prunes}"
+
+	# cwd = the scratch dir: TLC resolves -config <name>.cfg and the module
+	# files against its cwd, so the run must happen where the copies live.
+	if ! (cd "$scratch" && timeout "$MODEL_TIMEOUT_SECS" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
+		-nowarning -coverage 1 -metadir "states" \
+		-config "${model}.cfg" "$module") >"$out" 2>&1; then
+		rc=$?
+	fi
+
+	# 1+2: the checker must exit clean AND say so. Parse the output; never
+	# trust the exit code alone (TLC exits 0 on some config errors).
+	summary="$(grep -E '^[0-9,]+ states generated, [0-9,]+ distinct states found' "$out" | tail -1 || true)"
+	if [ "$rc" -ne 0 ]; then
+		problems+="
+    TLC exited rc=${rc} (12 = invariant/property violation, 151 = config error, 124 = wall-clock guard)"
+		problems+="
+    last lines:
+$(tail -5 "$out" | sed 's/^/      /')"
+	fi
+	if ! grep -q "No error has been found." "$out"; then
+		problems+="
+    TLC did not report 'Model checking completed. No error has been found.' — the run has errors"
+	fi
+	if [ -z "$summary" ]; then
+		problems+="
+    could not parse a TLC summary line — output kept at ${out}"
+	fi
+
+	# 3+4: the state-space bounds.
+	if [ -n "$summary" ]; then
+		distinct="$(sed -E 's/^[0-9,]+ states generated, ([0-9,]+) distinct states found.*/\1/' <<<"$summary" | tr -d ',')"
+		if [ "$distinct" -ne "$expected" ]; then
+			problems+="
+    state count drifted: run found ${distinct} distinct states, models.tsv documents ${expected} — update models.tsv AND the README table in the same PR"
+		fi
+		if [ "$distinct" -gt "$max_distinct" ]; then
+			problems+="
+    STATE-SPACE BOUND EXCEEDED: ${distinct} distinct states > bound ${max_distinct} — the model outgrew its documented bound"
+		fi
+		echo "    ${summary}"
+	else
+		distinct=""
+	fi
+
+	# 5: silent mass-pruning. The CONSTRAINT's coverage line "fires:evals"
+	# counts how many candidate states the constraint admitted vs evaluated;
+	# pruned = evals - fires. Over the allowance, the bound masks the space.
+	if ! grep -qE '^[[:space:]]*CONSTRAINT' "$cfg"; then
+		problems+="
+    ${model}.cfg declares no CONSTRAINT — the state space is unbounded; every MC_*.cfg must bound it"
+	fi
+	local cov
+	cov="$(grep -E 'StateConstraint.*>: *[0-9]+:[0-9]+' "$out" | tail -1 || true)"
+	if [ -n "$cov" ]; then
+		read -r fires evals <<<"$(sed -E 's/.*>: *([0-9]+):([0-9]+).*/\1 \2/' <<<"$cov")"
+		prunes=$((evals - fires))
+		echo "    constraint coverage: admitted ${fires} / evaluated ${evals} candidates (pruned ${prunes}, allowance ${max_prunes})"
+		if [ "$prunes" -gt "$max_prunes" ]; then
+			problems+="
+    silent mass-pruning: the CONSTRAINT pruned ${prunes} candidates > allowance ${max_prunes} — the bound is masking the state space, exploration is silently incomplete"
+		fi
+	elif grep -qE '^[[:space:]]*CONSTRAINT' "$cfg"; then
+		problems+="
+    no StateConstraint coverage line although ${model}.cfg declares a CONSTRAINT — cannot verify the prune bound (broken -coverage output?)"
+	fi
+
+	if [ -n "$problems" ]; then
+		echo "    FAIL:${problems}"
+		FAILURES=$((FAILURES + 1))
+		return 1
+	fi
+
+	echo "    PASS (${distinct} distinct states, within bounds)"
+	rm -rf "$scratch"
+	return 0
+}
+
+# Cross-check: every MC_*.cfg must have a bounds row; every row must have a
+# live MC_*.cfg. A new model without a row fails; a stale row fails.
+check_model_set() {
+	local model
+	while read -r model _; do
+		[ -n "$model" ] || continue
+		[ -f "${SCRIPT_DIR}/${model}.cfg" ] || die "models.tsv row '${model}' has no ${model}.cfg — remove the stale row"
+		[ -f "${SCRIPT_DIR}/${model#MC_}.tla" ] || die "models.tsv row '${model}' has no matching module ${model#MC_}.tla (MC_<Model>.cfg ↔ <Model>.tla)"
+	done < <(grep -vE '^(#|$)' "$BOUNDS_TSV")
+
+	local cfg base
+	for cfg in "${SCRIPT_DIR}"/MC_*.cfg; do
+		base="$(basename "$cfg" .cfg)"
+		if ! grep -vE '^(#|$)' "$BOUNDS_TSV" | awk -v b="$base" '$1 == b { found=1 } END { exit !found }'; then
+			die "${base}.cfg has no models.tsv row — add one (its clean-run distinct count) before the lane can check it"
+		fi
+	done
+	echo "[set] $(grep -cvE '^(#|$)' "$BOUNDS_TSV") model(s) in models.tsv, $(find "$SCRIPT_DIR" -maxdepth 1 -name 'MC_*.cfg' | wc -l) MC_*.cfg file(s) — matched"
+}
+
+main() {
+	local start
+	start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	mkdir -p "$OUT_DIR"
+	echo "TLC model-checking lane — start ${start}"
+
+	check_model_set
+	fetch_jar
+
+	# Walk the bounds table; run every model. A missing live cfg dies inside
+	# check_model_set, so the read here is safe.
+	local model expected max_distinct max_prunes
+	while read -r model expected max_distinct max_prunes; do
+		[ -n "$model" ] || continue
+		run_model "$model" "$expected" "$max_distinct" "$max_prunes" || true
+	done < <(grep -vE '^(#|$)' "$BOUNDS_TSV")
+
+	local end
+	end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	echo
+	echo "TLC model-checking lane — end ${end}"
+	if [ "$FAILURES" -gt 0 ]; then
+		echo "LANE FAILURE: ${FAILURES} model(s) failed — see ${OUT_DIR}/ for the full TLC logs"
+		exit 1
+	fi
+	echo "LANE PASS: all models clean, state-space bounds verified"
+}
+
+main

@@ -19,6 +19,55 @@ java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropaga
 SprintBoard `now < 3 /\ nextToken < 7`, SessionPropagation `nextId < 3` —
 for finite complete checking.)
 
+## The CI lane — the checks are a gate, not a manual ritual
+
+The `java -cp tla2tools.jar …` invocations above were run BY HAND until
+2026-12-17 — and a manually-run model rots silently: nothing reddens when an
+edit breaks an invariant or blows the bounded state space. The models are now
+machine-checked in CI:
+
+- **The lane** — `.github/workflows/tla-model-checking.yml` triggers on every
+  PR touching `spec/tla/**` (or the workflow itself), nightly on all models
+  against `main` (cron `23 2 * * *`, slotted away from the repo's other cron
+  lanes), and on demand (`workflow_dispatch`). Superseded PR runs cancel;
+  scheduled runs complete — they are the "models never rot" backstop. TLC logs
+  (and any violation traces) upload as CI artifacts on a red lane.
+- **The check** — `spec/tla/run-tlc-lane.sh` runs EVERY `MC_*.cfg` against its
+  module with **tla2tools v1.8.0, pinned by a committed sha256** (downloaded
+  from the tlaplus release and verified before use — a repainted release
+  asset cannot inject a checker). The same script is the local entry point
+  (`make tla`), so CI checks exactly what a developer can check.
+- **Every failure mode is loud** — TLC nonzero exit (12 = invariant/property
+  violation, 151 = config error, 124 = wall-clock guard), a missing "No error
+  has been found." line, or an unparseable summary line all fail the lane
+  (TLC 1.8.0 exits 0 on some config errors, so the lane parses the output and
+  never trusts the exit code alone).
+- **The state-space bounds are enforced, not just documented** —
+  `spec/tla/models.tsv` pins, per model, three machine-checked numbers
+  (mirroring the state-count table above):
+
+  | Model | `distinct` (current) | `max_distinct` (hard bound) | `max_prunes` (allowance) |
+  |---|---|---|---|
+  | `MC_SprintBoard` | 30,103 | 40,000 | 26,000 |
+  | `MC_SessionPropagation` | 1,002 | 1,400 | 1,800 |
+
+  - `distinct` drift (a run's count ≠ the documented count) = the docs are
+    stale — update the TSV row AND this README table in the same PR; the lane
+    is red until they agree.
+  - `max_distinct` exceeded = the model outgrew its documented bound (~30%
+    headroom over current) — the exploration is no longer what the review
+    approved. Raising it is a deliberate, reviewed diff.
+  - `max_prunes` exceeded = the `StateConstraint` pruned more candidates than
+    the allowance (the constraint's coverage `fires:evals` line, minus) — the
+    bound is MASKING the state space instead of bounding it, i.e. the
+    exploration is silently incomplete, the exact failure this machinery
+    exists to prevent (~2× the current prune count: SprintBoard 12,678,
+    SessionPropagation 914).
+- **The model set is closed and every model is bounded** — every `MC_*.cfg`
+  must have a `models.tsv` row and every row a live cfg + module; a cfg
+  without a `CONSTRAINT` line is an unbounded model and fails the lane before
+  any check runs. A new model without a bounds row cannot sneak into CI.
+
 ## SprintBoard.tla — the orchestration engine
 
 Models the engine as built: the stage machine (`backlog → in_progress →
