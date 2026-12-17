@@ -305,6 +305,8 @@ Incident-class ids (§4 has the full traceability): **IC-1** empty turns · **IC
 
 **Completing suite:** the status-propagation edge matrix (tsk-torrid-poncho-verifies) — `HarnessStatusPropagationEdges` parametrized over spawn/restore/restart/re-claim/upgrade × busy/settled/failed; ONE implementation over the handle; born-red on the ledger-pollution shape.
 
+**The WORK-continuation leg (2026-12-16 owner directive, "what about recovery after a restart while mid work?"):** `tests/harness/restartmidwork` (tsk-linear-balcony-waits) — a session killed mid-task (step K of S) restores from its persisted transcript and CONTINUES the work: the first post-restore write is step K+1, never 1 (the re-charter class), never K (the duplication class); the transcript is the state source (the attach witness reads steps 1..K from the FILE; the restart edge is LOGGED); the multi-restart chain still reaches the end-condition; the four failure modes (context loss / duplication / re-charter / unlogged restart) are pinned arm-contrast born-red over the scripted double. Status truth is B3's suite; THIS leg is the work.
+
 ---
 
 ### B8 — History completeness: no silent truncation on any read path

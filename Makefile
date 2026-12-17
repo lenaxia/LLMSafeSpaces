@@ -725,6 +725,8 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestClassifyTurnTail'
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/sessionstate/ -run 'TestReseed'
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness'
+	@echo "-- B7 work-continuation: the restart-mid-work recovery suite's mocked legs (the continuation + the born-red failure-mode matrix)"
+	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
 	@echo "== tier 1 battery complete =="
