@@ -6,7 +6,7 @@ Formal models of the platform's two core distributed mechanisms, written and
 | Model | States | Verified |
 |---|---|---|
 | `SprintBoard.tla` | 30,103 distinct | 10 safety invariants + 1 transition-safety property + 1 liveness property |
-| `SessionPropagation.tla` | 1,002 distinct | 5 safety invariants + 2 liveness properties |
+| `SessionPropagation.tla` | 56,613 distinct | 11 safety invariants + 4 temporal properties |
 
 Run them:
 
@@ -162,6 +162,12 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
 **idempotent consumer** → the frontend projection. Plus the restart machinery
 (arm → execute) and the corroboration poll.
 
+The #2319 extension adds the PROMPT plane and the STREAM plane: the queued
+window (admission → ledger row → boundary flush), the generation-scoped
+delivery ledger (reset on every restart), and the reconnect replay across a
+stream tear. The #2319 contract is PROVEN at the protocol level, not just
+pin-tested: every piece below is born-red under its mutation.
+
 | Property | The incident class it pins |
 |---|---|
 | `NoBusyInversion` (safety) | the aggregator never reports idle while the child is busy — the #2223 busy-inversion shape is structurally excluded by the settle contract |
@@ -170,6 +176,14 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
 | `FeConsistent` (safety) | the projection always matches the **highest-id consumed** event's payload — a stale low-id event applying after a higher-id one (the out-of-order consumer, or the pre-#2257 re-apply) reverts the frontend view; checked as an INVARIANT, never a CONSTRAINT (a constraint silently prunes the violating states — the `feconsistent-masked` review finding) |
 | `ArmedResolves` (liveness) | an armed restart cannot persist forever — the 05:14 armed-but-not-executed marker class |
 | `QueueDrainsNewWork` (liveness) | the effectful pipeline drains; retries churn idempotently |
+| `QueuedVisibility` (safety) | **the queued-window plane (#2319)** — a message waiting in the window ALWAYS has a live "queued" truth row in the current generation's ledger, and no row claims queued after its key left the window: the render-during-gap invariant. The pre-#2319 blindness — the admission's settle-wait outliving its budget INSIDE the window, the row going FAILED (a dead row, not a queued truth) — has no mintable state (mutation MutQ writes the failed row and reddens this + TypeOK) |
+| `LedgerScoped` (safety) | **the generation ledger (#2319's bridgeDedupeState)** — every row in the live ledger was minted by the CURRENT generation: the restart bump resets the ledger, so no old-gen row survives observable |
+| `LedgerWellFormed` (safety) | **the ledger row is the delivery truth** — one row per key (the six-copy row-shape), `queued ⇔ the key awaits the boundary`, `delivered ⇔ the key has landed in the current generation`. A rewrite that re-admits a live key (MutK) or a flush that leaves the row queued reddens this |
+| `ExactlyOnceWithinGeneration` (safety) | **#2319's six-copy delivery class** — no key lands twice within one generation; across generations the key MAY land again (the generation-scoped reset IS the contract — PostBumpRedriveDelivers obligates the re-landing). The keyed-admission no-op is the guard; mutation MutK (the duplicate re-admitted instead of no-op'd) reddens this |
+| `OrderAcrossWindow` (safety) | **the owner's multi-turn order-preservation assertion** — the landing log is strictly increasing in each landing's window-arrival stamp within a generation: the queued window spanning 2+ turns delivers in ARRIVAL order, whether the window accumulated across one boundary or many (the flush lands the queue position-for-position; mutation MutF, the reverse-order flush, reddens this) |
+| `ApplyMonotone` (safety) | **the FIFO id contract extends across tears (#2275 over the reconnect)** — the consumer's apply log is strictly id-increasing; the tear+replay machinery (whole-window drop, deliveries halted while down, since-cursor re-queue, FIFO Deliver) preserves the order. Mutation MutR (highest-id-first consume) reddens this exactly as it reddens FeConsistent |
+| `NoLossAcrossTear` (liveness) | **the 2026-12-15 incident class (the ABI Events lane torn mid-stream)** — every minted event is EVENTUALLY APPLIED: the tear may drop the in-flight window, but the replay ring retains it and the reconnect (WF over ReplayTorn, the bounded-tears premise) re-queues it; the silent-drop mutant (MutT — the reconnect that discards torn) reddens this |
+| `PostBumpRedriveDelivers` (liveness) | **the bridgeDedupeState contract's teeth** — every key admitted in an older generation and not yet landed in the current one EVENTUALLY LANDS: the reset ledger means the re-drive is never behind a retained key; a stale key can never swallow a post-respawn re-drive (the LOST-message anti-pattern). Mutation MutG — the bump that does NOT clear the ledger — leaves the stale key permanently behind the retained row and reddens this together with LedgerScoped |
 
 ### The four findings the checker forced out
 
@@ -208,13 +222,111 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
    round-6 coverage profile pins the ladder live: Reclaim 144:144, Fail
    104:504, Rearm 15:48, over 1,520 distinct states.
 
+### The #2319 extension: the queued window, the generation-scoped ledger, the reconnect replay
+
+The #2319 contract (exactly-once per harness message id, generation-scoped
+ledger, queued-window render) was pin-tested at the suite level; this model
+proves it at the PROTOCOL level. Three planes, composed onto the pre-existing
+payload/settle/replay model:
+
+**Plane 1 — the queued window** (`pi_bridge.go` /
+`queued_window_suite_test.go`): a prompt arriving against a BUSY child enters
+the delivery ledger in the QUEUED state — the queued flag RIDES the ledger row
+(the harness-agnostic LEDGERED/ADMITTED shape both legs serve) — so the
+platform view renders the queued truth for the WHOLE window
+(`QueuedVisibility`). At the boundary (`agent_settled`) the whole window
+flushes as user entries in ARRIVAL order (the window is a FIFO queue; a
+re-drive re-arrives at its wake-retry position), each landing appending
+`(gen, key, seq)` to the landing log — exactly-once per harness message id
+within the generation (`ExactlyOnceWithinGeneration`), across as many turns as
+the window spans (`OrderAcrossWindow`).
+
+**Plane 2 — the generation-scoped ledger** (`pi_bridge_dedupe.go`,
+`bridgeDedupeState`): a child restart bumps the generation and CLEARS the
+ledger (`dedupeLedgerFor` resets on any generation change) — a stale key can
+never swallow a post-respawn re-drive. `LedgerScoped` pins the scope;
+`LedgerWellFormed` pins the row shape; `PostBumpRedriveDelivers` is the
+contract's teeth (liveness): every old-generation key not yet landed in the
+current generation EVENTUALLY LANDS, via the wake layer's re-drive
+(`RedriveStale`) re-admitting it into the reset ledger.
+
+**Plane 3 — the reconnect replay** (the 2026-12-15 tear — the ABI Events lane
+torn mid-stream): a stream tear drops the WHOLE in-flight window (every
+delivered-but-unapplied event — the lane's frames die with the connection);
+the broker's replay ring retains them; the reconnect re-queues from the
+cursor BEFORE new work flows. `NoLossAcrossTear`: every minted event is
+eventually applied. `ApplyMonotone`: the apply log stays FIFO-id-ordered
+ACROSS tears.
+
+#### Modeling premises (the bounds are the environment assumptions)
+
+- **Disruptions are BOUNDED**: at most `MaxRestarts` child restarts and
+  `MaxTears` stream tears per behavior — unbounded disruption starves every
+  protocol; the production mirror is the B6 contract's bounded
+  disconnect/reconnect cycles. These bounds are what make the liveness claims
+  checkable (the same role the lostIds one-loss bound plays for the ack
+  retry).
+- **The tear is WHOLE-WINDOW**: everything in flight drops together. A
+  partial-drop tear would let the consumer apply a high id ahead of a torn
+  low one — an artifact the production stream cannot produce (the replay ring
+  serves since-cursor).
+- **Deliveries HALT while the stream is down** (`streamUp`): no new frame
+  crosses a dead lane; the reconnect replays before new work flows — the
+  since-cursor discipline.
+- **The prompt plane models the WINDOW path**: prompts arrive against a busy
+  child (the idle-session direct-execution path is the trivial no-window
+  case, out of scope). The dedupe key IS the harness message id (one id
+  space per plane: event ids from `nextId`, prompt keys from `nextMsg`).
+
+#### TLC-complete state space
+
+`StateConstraint == nextId < 3 /\ nextMsg < 3` bounds both id spaces (event
+ids and prompt keys 1..2); generations are bounded by `MaxRestarts = 1` (the
+Arm/Execute counters decrement in the actions); the arrival-stamp counter
+`qSeq` moves only with bounded admissions and resets on the bump. The result:
+**56,613 distinct states, depth 27, complete exploration, no errors** (up
+from 1,002 pre-#2319). Every action fires over the complete space — the
+two 0:N rows are fingerprint-redundant PURE STUTTERS, not dead code:
+
+`AgentStart` 7,316:56,676 · `AgentEnd` 0:56,676 (the diagnostic event — pure
+stutter by definition, the same documented shape as SprintBoard's Heartbeat) ·
+`AgentSettled` 5,633:29,061 · `EmitTurnEnd` 581:56,676 · `Deliver` 720:24,007 ·
+`LoseAck` 1,466:16,950 · `Redeliver` 1,578:33,900 · `Consume` 2,170:33,448 ·
+`AdmitPrompt` 4,485:29,061 · `DedupeNoOp` 0:71,157 (the duplicate-collapse —
+a pure stutter BY CONSTRUCTION, that being the fix's semantics; MutK replaces
+it with a re-admission and reddens ExactlyOnceWithinGeneration — the 0-count
+is the no-op, not a dead action) · `RedriveStale` 14,355:18,084 (the most-
+fired action — the re-drive obligation is heavily exercised) ·
+`TearStream` 6,041:18,934 · `ReplayTorn` 1,233:18,871 · `Arm` 4,509:4,517 ·
+`Execute` 4,509:4,510 · `PollReconcile` 2,016:7,046.
+
+#### Born-red: the six-mutation matrix (all RED, complete exploration)
+
+| Mutation | The reverted fix | Result |
+|---|---|---|
+| MutG | the Execute bump does NOT clear the ledger | `LedgerScoped` **VIOLATED** (old-gen rows observable); layered re-run: `LedgerWellFormed` **VIOLATED**; layered re-run: `PostBumpRedriveDelivers` **VIOLATED** (the retained row permanently hides the stale key from the re-drive's selectable set — the silent-swallow shape verbatim); layered re-run: `QueuedVisibility` **VIOLATED** (the retained queued row outlives its window) |
+| MutK | the duplicate key re-admitted instead of no-op'd | `LedgerWellFormed` **VIOLATED** (a second row mints after the flush re-opens the key); layered re-run: `ExactlyOnceWithinGeneration` **VIOLATED** — the ledger-row uniqueness alone is NOT the guard; the keyed admission is |
+| MutQ | the admission writes a FAILED row (the pre-#2319 blindness) | `TypeOK` **VIOLATED**; layered re-run: `LedgerWellFormed` **VIOLATED**; layered re-run: `QueuedVisibility` **VIOLATED** — the failed row is the dead-row render, the exact incident shape |
+| MutF | the boundary flush lands the window in REVERSE order | `OrderAcrossWindow` **VIOLATED** |
+| MutR | the consumer consumes highest-id-first (unordered) | `ApplyMonotone` **VIOLATED** (and `FeConsistent` reddens the same way — the two pins share the guard) |
+| MutT | the reconnect silently DISCARDS the torn window | `NoLossAcrossTear` **VIOLATED** (temporal) — the counter-example is the torn event never re-applied: the loss the incident class forbids |
+
+(The layered re-runs exist because TLC halts at the FIRST violated invariant
+per run; each pass strips the already-proven-red invariants so the deeper
+violations surface. The mutation targets — the ones the new model exists to
+prove — are the temporal properties and the plane invariants: all six hit.)
+
 ## Scope notes
 
 - Small bounded models (the `CONSTRAINT` in each `.cfg` bounds the state
   space; the ack loss is bounded once per id by `lostIds`); the shapes are the
   production ones, the bounds keep TLC's exploration complete.
 - `SessionPropagation` models one session/child; the aggregator and poll are
-  per-session cells in production, composable.
+  per-session cells in production, composable. The #2319 extension's bounds
+  (MaxEventId/MaxMsgId = 2, MaxRestarts/MaxTears = 1) keep the window spans,
+  the restart bump, and the tear/reconnect cycle all reachable in the
+  complete space — the 2-key bound is what makes the six-copy class,
+  the multi-turn order contract, and the cross-tear FIFO checkable at all.
 - The #2257 fix semantics modeled here (no-op-as-ack) is the *target* the
   in-flight idempotency epic implements; the pre-fix system is the model
   WITHOUT the `ackedIds` guard — reproducing the starvation lasso above.
