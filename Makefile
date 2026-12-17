@@ -709,10 +709,11 @@ release-tag:
 # tests/harness/) wire as those suites land (tsk-ivory-musket-generates).
 harness-behavior-tier1:
 	@echo "== harness-behavior tier 1: the per-behavior mocked pin families =="
-	@echo "-- B1 send/settle totality: the 2257 admission-redelivery family + the 2118 usagestream lane pins + the provider-429 exhaustion"
+	@echo "-- B1 send/settle totality: the 2257 admission-redelivery family + the 2118 usagestream lane pins + the provider-429 exhaustion + the sendsettle taxonomy suite"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPiRedeliveryAfterAnsweredTurnNoOps|TestAdmission'
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/app/ -run 'TestPin_2118'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/ -run 'TestProvider429'
+	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/sendsettle/
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
 	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family"
