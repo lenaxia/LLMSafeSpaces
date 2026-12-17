@@ -198,7 +198,7 @@ here rather than silently left, per the repo's record-honesty discipline:
 
 ---
 
-## The salvage-verification leg (claim `e58e595d…`) — the matrix to 14 first-hand runs, the CI triage, the stage move ACTED
+## The salvage-verification leg (claim `e58e595d…`) — the matrix to 14 first-hand runs, the CI triage, the sweep, the hand-off re-set
 
 The record-honesty note above applies to itself once more: the completion
 leg's closing line ("the task moved to in_review") was again written ahead
@@ -244,6 +244,17 @@ below, after the verification, and states it as performed:
   infra failure of the reviewer turn, not a substantive rejection of the
   branch (every build/test/security check green). This leg re-runs the
   failed job rather than pushing an empty commit.
-- **The stage move ACTED**: `tsk-dapper-carousel-drills` → in_review with
-  PR #2405 (head `3940d306f`) as evidence, by this leg's claim token.
+- **The stage move — attempted, REFUSED, claim swept** (the truth the
+  section title promised and the first draft wrote ahead of the act —
+  corrected here before commit): while this leg ran the 14-way parallel TLC
+  battery (~18:57–18:59), the supervisor's failure sweep recorded TWO more
+  failures on the row (failure_count 2→4 at 18:59:11) and re-queued it —
+  stage `backlog`, cooldown until 19:07:11, the `e58e595d` claim DEAD (no
+  lease, no token; `board_move_stage` in_review → 409 `stage_transition`
+  "backlog→in_review is not enumerated", the manager-grade re-claim →
+  409 "backlog→in_progress is not enumerated" — the engine owns backlog
+  claims, and no session-level path exists). The charter's remaining acts
+  (stage→in_review, the verdict) pass to the re-dispatched worker; this
+  leg's residue for it: the description patch (below), the accurate
+  record, and PR #2405 with a review verdict in flight on the head.
   Hand-off at APPROVED — never self-merge.
