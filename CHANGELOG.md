@@ -1039,6 +1039,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — the vite RCE CVE-2026-140097 Trivy gate cleared (vite 8.1.6 → 8.1.7, rides PR #2380, tsk-gusty-henna-remembers)
+
+- **The CVE**: vite/vite-plus remote code execution via the `__vite-browser-external` virtual module (CRITICAL; fixed in 8.3.7/8.2.5/8.1.7/7.3.8/6.4.6), published into the Trivy DB between the last green scan and the 2026-12-16T21:51Z run — main and every open PR went red simultaneously (main's Security scan run 49901395850 fails identically; the CVE-2026-112366 picomatch pattern of a mid-day DB disclosure turning the fleet red).
+- **The fix (per the `.trivyignore` policy — fix when a fixed release exists; ignores are for no-fix advisories only)**: vite `^8.1.6` → `^8.1.7`, the MINIMAL fixed release on the same patch line as the declared floor (the #1828 bump pattern), not the 8.4.4 latest; the lockfile rides (the bundled rolldown bindings re-pin 1.1.5 → 1.1.8 with the patch release). Build-time devDependency only — the frontend image ships the built `dist/` into nginx, so the vulnerable module never executes at runtime either way.
+- **Verified locally**: `npm run build` (tsc -b + vite build) and the frontend unit suite green on 8.1.7 before the push.
+
 
 ### Added — the D6 escalation's manager-facing wake: a hung worker's story wakes its subscribers on the subscription surface (the 2026-12-14 incident)
 
