@@ -351,21 +351,29 @@ func (r *WorkspaceReconciler) handleActive(ctx context.Context, workspace *v1.Wo
 				// defers while work is pending), loudly. The explicit owner
 				// suspend above is NOT gated by this consult — the veto
 				// guards the automatic path only.
-				if r.deferIdleSuspendForBoardWork(ctx, workspace, idle, time.Duration(timeout)*time.Second) {
+				deferred := r.deferIdleSuspendForBoardWork(ctx, workspace, idle, time.Duration(timeout)*time.Second)
+				if !deferred {
+					logger.Info("Workspace idle timeout exceeded; suspending",
+						"lastActivity", lastActivity, "idle", idle, "timeout", time.Duration(timeout)*time.Second)
+					workspace.Status.Phase = v1.WorkspacePhaseSuspending
 					if err := r.Status().Update(ctx, workspace); err != nil {
-						recordStatusUpdateConflictOnError("handleActive_idle_veto", err)
+						recordStatusUpdateConflictOnError("handleActive_idle", err)
 						return ctrl.Result{}, err
 					}
-					return ctrl.Result{RequeueAfter: requeueActive}, nil
+					return ctrl.Result{}, nil
 				}
-				logger.Info("Workspace idle timeout exceeded; suspending",
-					"lastActivity", lastActivity, "idle", idle, "timeout", time.Duration(timeout)*time.Second)
-				workspace.Status.Phase = v1.WorkspacePhaseSuspending
-				if err := r.Status().Update(ctx, workspace); err != nil {
-					recordStatusUpdateConflictOnError("handleActive_idle", err)
-					return ctrl.Result{}, err
-				}
-				return ctrl.Result{}, nil
+				// DEFERRED (pending board work, or the board answer was
+				// unavailable): fall through to the steady-state tail below.
+				// The veto introduces a NEW long-lived Active state
+				// (idle-past-threshold + pending board rows) and that state
+				// must stay monitored and metriced — the health probe (and
+				// its unreachable-pod restart repair downstream) keeps
+				// running and active-seconds keep accruing while the
+				// deferral holds. The deferral condition the consult
+				// recorded rides the tail's existing Status().Update — no
+				// early return, no separate write. The tail's return is
+				// the same RequeueAfter the vetoed path used to return
+				// directly, so the next consult cadence is unchanged.
 			}
 		}
 	}

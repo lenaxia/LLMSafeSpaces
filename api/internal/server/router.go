@@ -1296,12 +1296,6 @@ func registerAuthRoutes(rg *gin.RouterGroup, services interfaces.Services, insta
 	})
 }
 
-// registerWorkspaceRoutes registers the workspace List/Create routes on rg
-// (no :id, intentionally bypassing WorkspaceAccessMiddleware — List is scoped
-// per-user in the service, Create has no target yet) and every /:id route on
-// idGroup (which has AuthMiddleware + WorkspaceAccessMiddleware inherited
-// from its parent).
-//
 // registerInternalClusterRoutes mounts the cluster-internal endpoints the
 // WORKSPACE CONTROLLER polls (the controller has no user identity, so these
 // are NOT behind AuthMiddleware — the mandatory X-Internal-Token shared
@@ -1323,6 +1317,12 @@ func registerInternalClusterRoutes(router *gin.Engine, cfg RouterConfig) {
 	}
 }
 
+// registerWorkspaceRoutes registers the workspace List/Create routes on rg
+// (no :id, intentionally bypassing WorkspaceAccessMiddleware — List is scoped
+// per-user in the service, Create has no target yet) and every /:id route on
+// idGroup (which has AuthMiddleware + WorkspaceAccessMiddleware inherited
+// from its parent).
+//
 // All routes require authentication (the group already has auth middleware applied).
 //
 // proxyHandler may be nil; it is only used to trigger the optional

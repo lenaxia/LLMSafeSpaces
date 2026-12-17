@@ -161,9 +161,12 @@ func (c *CachedBoardPendingClient) GetBoardPendingWork(ctx context.Context, work
 }
 
 func (c *CachedBoardPendingClient) fetch(ctx context.Context, workspaceID string) (*BoardPendingWork, error) {
-	// Detached context: a single reconcile's cancellation must not abort a
-	// fetch shared across concurrent reconciles of the same workspace.
-	// Bounded by the httpClient Timeout.
+	// Bounded fetch: the httpClient Timeout caps a single fetch's duration.
+	// The context DERIVES from the caller's (not detached), so a canceled
+	// reconcile DOES abort its own in-flight fetch — benign by contract: the
+	// failure maps to ok=false and the veto DEFERS (fail toward defer).
+	// Concurrent reconciles of the same workspace share the TTL cache entry,
+	// not this fetch call.
 	fetchCtx, cancel := context.WithTimeout(ctx, c.httpClient.Timeout)
 	defer cancel()
 

@@ -5,14 +5,23 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 
+	"github.com/lenaxia/llmsafespaces/controller/internal/metrics"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	v1 "github.com/lenaxia/llmsafespaces/pkg/apis/llmsafespaces/v1"
 )
 
@@ -275,4 +284,69 @@ func TestIdleSuspendClearsConditionWhenBoardEmpties(t *testing.T) {
 	require.Equal(t, v1.WorkspacePhaseSuspending, ws.Status.Phase)
 	require.Nil(t, idleSuspendDeferredCondition(ws),
 		"the deferral condition must not outlive the suspend it deferred")
+}
+
+// TestIdleSuspendDeferredStillRunsHealthCheckAndAccruesActiveSeconds pins
+// the review-r0 robustness contract: the deferred reconcile FALLS THROUGH
+// to handleActive's steady-state tail. The veto introduces a new long-lived
+// Active state (idle-past-threshold + pending board rows — potentially
+// held for hours by a workspace with queued work) and that state must stay
+// monitored and metriced: the health probe keeps running (its unreachable-
+// pod restart repair downstream), the active-seconds billing counter keeps
+// accruing, and the deferral condition rides the tail's existing status
+// write. Pre-fix the early return went dark on ALL of these for as long as
+// the veto held.
+func TestIdleSuspendDeferredStillRunsHealthCheckAndAccruesActiveSeconds(t *testing.T) {
+	// The probe target: an httptest server serving an UNHEALTHY canned
+	// response (the health_test.go house pattern) — the port override
+	// keeps the pin environment-independent (a live agentd on the real
+	// admin port must never decide this pin's outcome).
+	opencode.Register()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := &httptest.Server{
+		Listener: listener,
+		Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(agentd.StatuszResponse{Healthy: false})
+		})},
+	}
+	server.Start()
+	t.Cleanup(server.Close)
+	_, portStr, _ := net.SplitHostPort(server.Listener.Addr().String())
+	agentdPortForTest, _ := strconv.Atoi(portStr)
+	origAdminPort := agentdAdminPort
+	origAgentdPort := agentdPort
+	agentdAdminPort = agentdPortForTest
+	agentdPort = agentdPortForTest
+	t.Cleanup(func() {
+		agentdAdminPort = origAdminPort
+		agentdPort = origAgentdPort
+	})
+
+	r := reconcilerFor(t)
+	ws := idleVetoFixture(t, r, "ws-veto-fallthrough")
+	ws.Status.PodIP = "127.0.0.1" // the probe's target — the test server above
+	r.BoardPendingClient = &stubBoardPendingClient{counts: incidentCounts(), ok: true}
+
+	activeBefore := testutil.ToFloat64(metrics.WorkspaceActiveSecondsTotal.WithLabelValues(
+		ws.Name, ws.Labels["user-id"], ws.Spec.Runtime, string(ws.Spec.SecurityLevel)))
+
+	res, err := r.handleActive(context.Background(), ws)
+	require.NoError(t, err)
+
+	// The veto's own contract still holds — deferred, loud, requeueing.
+	require.Equal(t, v1.WorkspacePhaseActive, ws.Status.Phase)
+	require.NotNil(t, idleSuspendDeferredCondition(ws))
+	require.Greater(t, res.RequeueAfter, time.Duration(0))
+
+	// ...AND the steady-state tail ran: the health probe executed against
+	// the pod IP and active seconds accrued.
+	require.NotNil(t, ws.Status.LastHealthCheckAt,
+		"the deferred reconcile must still run the health check — the veto must not blind monitoring")
+	require.Equal(t, int32(1), ws.Status.ConsecutiveHealthFailures,
+		"the probe ran and recorded its result (the canned unhealthy body — one failure, below the restart threshold)")
+	activeAfter := testutil.ToFloat64(metrics.WorkspaceActiveSecondsTotal.WithLabelValues(
+		ws.Name, ws.Labels["user-id"], ws.Spec.Runtime, string(ws.Spec.SecurityLevel)))
+	require.Greater(t, activeAfter, activeBefore,
+		"the deferred reconcile must still accrue active-seconds — the veto must not starve billing metrics")
 }

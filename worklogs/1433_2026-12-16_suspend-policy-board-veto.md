@@ -138,4 +138,4 @@ Disposition: the five reds are infrastructure/main-carried with first-hand log e
 - `pkg/apis/llmsafespaces/v1/workspace_types.go` (condition type + reasons)
 - `CHANGELOG.md` ([Unreleased] entry)
 - `COORDINATE.md` (session row)
-- `worklogs/NNNN_2026-12-16_suspend-policy-board-veto.md` (NEW — this file)
+- `worklogs/1433_2026-12-16_suspend-policy-board-veto.md` (NEW — this file)
