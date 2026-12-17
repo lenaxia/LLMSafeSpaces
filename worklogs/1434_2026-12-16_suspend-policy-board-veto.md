@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-16
 **Session:** tsk-fuzzy-whistle-recants (worktree `/workspace/wt-suspend-policy`, branch `fix/suspend-policy-board-veto`)
-**Status:** Complete — session-5 re-verified on the post-#2380 tip (rebase + review-r0 fixes below); PR #2399 open, hand off at APPROVED — never self-merge
+**Status:** Complete — review round-1 APPROVED at the final head dcf4178f1 (zero findings), CI 48/48 green on the head, row handed off at in_review (evidence PR #2399) — never self-merge
 
 ---
 
@@ -150,6 +150,24 @@ Session-6 re-arm verification of the inherited state: the remote branch sat at `
 - **Born-red A/B re-demonstrated ON THE FINAL TREE**: `git checkout 86d69da87 -- controller/internal/workspace/phase_active.go` (the early-return shape — session-5's pre-fix state, preserved in the rebase's parent commit) ⇒ `--- FAIL: TestIdleSuspendDeferredStillRunsHealthCheckAndAccruesActiveSeconds` ("the deferred reconcile must still run the health check — the veto must not blind monitoring"); `git checkout HEAD --` restored ⇒ GREEN.
 - **Fresh evidence on the final tree**: 14/14 veto+client family (`TestIdleSuspend*` 7 + `TestManualSuspendOverridesBoardVeto` + `TestCachedBoardPending*` 6, incl. the new fall-through pin), 7/7 handler pins, full regression ok (`controller/internal/workspace/` 73.2s, `controller/internal/controller/`, `pkg/apis/llmsafespaces/v1/`, `api/internal/server/`, `pkg/board/` unit, `api/internal/handlers/` 119.2s), `go build` + `go vet` (six packages) + `gofmt -l` clean.
 - **The push**: the review-r0 fix commit + this record ride CI together — the full matrix re-triggers on the new head, doubling as the session-4 transient reds' re-roll on the current main ancestry (the Trivy vite-CVE red stays cleared by the #2380 lockfile fix already in the ancestry).
+
+## Session 7 leg (2026-12-17T12:08–12:35Z): the round-1 APPROVED + 48/48 CI settlement verified first-hand, the row re-moved in_review with evidence — the hand-off leg
+
+Re-armed fresh claim (token match, lease live to 12:53Z; the dispatcher re-served the row in_progress with failure_count 0, attempts 1 — lifecycle re-arm, not a verdict). The inherited state verified BEFORE anything was redone:
+
+- **The charter's salvage pointer re-affirmed FOREIGN first-hand** (third independent verification): PR 2396's head f1625e681f0a and its commit log are tsk-merry-reservoir-loses' SprintBoard-TLA verification legs — nothing on that lane belongs to this deliverable. The REAL inherited state is PR #2399 on `fix/suspend-policy-board-veto` at `dcf4178f1` == local HEAD == origin (remote-tracking ref fresh) — sessions 1–6's work intact, nothing restarted.
+- **REVIEW ROUND 1 (github-actions bot, APPROVED on dcf4178f1 @ 10:22:48Z)**: findings NONE — "All three round-0 findings verified fixed at this head (see ledger `status=fixed` lines)". The approval walks the EXACT pushed tip.
+- **CI settlement on dcf4178f1, checked via the commit's check-runs API**: 48/48 check-runs, ZERO failed, ZERO pending/queued. Every session-4 red confirmed cleared at the final head, each a named lane: Trivy pass (the vite CVE stays cured by #2380's lockfile in the ancestry), review/review PASS (the owner-side verdict-delivery refusal class did NOT recur — round 1's APPROVED verdict itself was delivered), SDK Integration PASS (the 429 canary class did not recur), Workspace lifecycle (kind K1–K4) PASS (the runner-IP rate-limit setup failure re-rolled clean), Build Relay Proxy arm64 PASS (the cache-reset transient re-rolled clean). The deliverable's evidence lanes all green AGAIN on the final head: Board suite (PG) (the PendingCountsSuite FK-seed fix validated in the migrated-PG lane at the final tree), Test full-suite race detector + Test -short coverage + Lint + Coverage delta + all 22 per-platform builds + envtest + posture gate + govulncheck + gitleaks + SDK contract + ABI freeze + origin freeze.
+- **PR posture**: OPEN, MERGEABLE, mergeStateStatus CLEAN; main unmoved at 33fbbe09c (merge-base == origin/main tip — no rebase, the PR rides the current main).
+- **The worker route's AC self-certification correctly REFUSED** (`manager_surface_only`): `board_update_story` setCriteriaMet with my claim token 409s — "criteria-met recording is the reviewer-persona claim's scoped grant (issue #1946)". The guard is right: per the ruling 2026-10-27 division, story workers stay refused from self-certifying; the four criteria flags remain the wrap-up reviewer's move (the session-4 recorded division: "wrap-up reviewer walks the criteria flags next, then the claim holder moves done"). The AC evidence itself stands in the PR body + this worklog + CI (all four deliverable criteria evidenced below).
+- **The forward write LANDED**: `board_move_stage` in_progress → in_review with evidenceUrl = PR #2399 (requestId a3f1c2d4-0000-4000-8000-7f2b9e0a5c11) — the row now sits in_review at the APPROVED head, the disposition handed to the reviewer. Never self-merge.
+
+The four acceptance criteria's evidence walk (for the reviewer's flag pass):
+
+1. **The veto consults the board** — `pkg/board/pending_counts.go` engine seam + `internal_board_pending.go` endpoint + `board_pending_client.go` controller client + the `phase_active.go` idle-branch hook; pinned by `TestIdleSuspendDeferredByPendingBoardWork` (the incident's own 6-row counts) and the fall-through pin.
+2. **The veto is loud** — the structured log line + `WorkspaceConditionIdleSuspendDeferred` (reasons `PendingBoardWork`/`SourceUnavailable`, counts in the message) + the k8s event, edge-triggered; pinned by `TestIdleSuspendDeferralConditionIsEdgeTriggered` + `TestIdleSuspendClearsConditionWhenBoardEmpties`.
+3. **Owner override** — `Spec.Suspend=true` consumed before the idle branch ever runs (phase_active.go:41), pinned by `TestManualSuspendOverridesBoardVeto` (reddens on any branch reorder).
+4. **Born-red pin** — `TestIdleSuspendDeferredByPendingBoardWork` demonstrated RED on the pre-fix tree in three independent legs (sessions 1, 2, and 5's shapes) and GREEN on the final tree (session-6 re-proof); the control arm `TestIdleSuspendProceedsOnEmptyBoard` green on both trees — the empty-board workspace still suspends.
 
 ## Files Modified
 
