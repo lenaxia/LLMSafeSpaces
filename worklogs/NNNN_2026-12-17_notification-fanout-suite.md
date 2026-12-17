@@ -43,7 +43,9 @@ in-flight work. What was inherited, verified, and what changed:
 ## What lands
 
 `api/internal/app/board_subscription_wake_surface_test.go` — 8 test
-functions, 74 top-level+subtest runs, against the documented semantics
+functions, 67 top-level+subtest runs (8 top-level + 59 subtests:
+45 matrix cells + 5 BodyIdentity + 3 DedupeStorms + 3 MissedWakeArms
++ 3 SubscriberSideArms), against the documented semantics
 (design 0076 §3/§5/§6/§7/§8; spec 000050's flag-not-a-stage episode;
 the D6 wake's #2365 shape):
 
