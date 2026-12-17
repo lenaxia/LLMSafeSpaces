@@ -220,3 +220,42 @@ token-claimed successor re-verified the inherited state first-hand
 
 Handoff: the board row moved to `in_review` with the PR as the
 evidence artifact; never self-merge.
+
+## Third salvage-verification leg (successor session t3, the pushed head `d250089d9`)
+
+The row returned to `in_progress` once more; the token-claimed successor
+re-verified the inherited state first-hand (the pointer as the starting
+point, never as verified truth):
+
+- **The pointer checked against reality**: worktree HEAD ==
+  `origin/test/send-settle-totality` tip == PR 2403's `headRefOid`
+  (`d250089d9` — the suite commit `a6c5b7a2f` plus the three docs-only
+  worklog legs); working tree clean; `origin/main` unmoved
+  (`33fbbe09c`) — no rebase needed.
+- **The full matrix re-run on the pushed head**: `go test -tags
+  integration -count=1 ./tests/harness/sendsettle/` → the 44 totality
+  cells + the 4 named success-path arms all PASS (`ok … 0.050s`).
+- **The born-red A/B REPRODUCED a third time** (fresh scratch worktree
+  at the suite commit, never committed, removed after): the
+  `AttachTurnFailure`-to-identity mutation → EXACTLY 4 FAIL — the four
+  `empty_turn_silence_born_red` cells (both legs × both policies), each
+  with `B1 VIOLATION — send produced SILENCE: completed-empty assistant
+  turn (the 2026-12-13 silence shape)` — and EXACTLY 44 PASS (the 40
+  other matrix cells + the 4 success arms stay green under the
+  mutation): the suite still DISCRIMINATES the silence class, three
+  independent reproductions, byte-identical red set each time.
+- **The gates re-run**: `make harness-behavior-tier1` end-to-end green
+  including the B1 sendsettle line (`ok … 0.047s`); `gofmt -l` clean;
+  `go vet -tags integration` clean on the sendsettle suite and both
+  adapter packages.
+- **PR 2403 state at handoff**: OPEN, MERGEABLE, reviewDecision
+  APPROVED (three approving reviews), `headRefOid d250089d9`. The
+  substantive CI on the suite-code commit `a6c5b7a2f` (run 50025629598)
+  is `success` first-hand. The CI run triggered by the latest docs-only
+  push (50127373526 on `d250089d9`) is `cancelled` — the docs-only
+  detection gate's fast-path shape on a `*.md`-only delta, no code on
+  the run; the PR Review workflow re-run on the same push (50127374240)
+  COMPLETED `success` and the review decision stayed APPROVED.
+
+Handoff: the board row moved to `in_review` with the PR as the
+evidence artifact; never self-merge.
