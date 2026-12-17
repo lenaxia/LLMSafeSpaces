@@ -392,3 +392,62 @@ candidates, not review rows. The lane's artifact — PR 2403, APPROVED
 at its head with zero open findings once this correction lands — is
 complete regardless of the row's stage; the orchestrator's
 re-dispatch performs the bookkeeping flip. Never self-merge.
+
+## Seventh salvage-verification leg (successor session t7, head `485fb808f`)
+
+The row returned to `in_progress` under a fresh charter claim (the
+claim token the sixth leg recorded as the missing piece for the
+worker-grade flip); the token-claimed successor re-verified the
+inherited state first-hand (the pointer as the starting point, never
+as verified truth):
+
+- **The pointer checked against reality**: worktree HEAD ==
+  `origin/test/send-settle-totality` tip == PR 2403's `headRefOid`
+  (`485fb808f` — the suite commit `a6c5b7a2f` plus the five docs-only
+  worklog legs); working tree clean; `origin/main` unmoved
+  (`33fbbe09c` is an ancestor) — no rebase needed.
+- **The full matrix re-run first-hand on the pushed head**:
+  `go test -tags integration -count=1 -timeout 300s -v
+  ./tests/harness/sendsettle/` → 50 `--- PASS` lines (the 44 totality
+  cells + the 4 named success-path arms + the two parents), ZERO
+  `--- FAIL` (`ok … 0.114s`); the untagged lane emits the loud typed
+  skip naming the tag (`ok … 0.003s`).
+- **The born-red A/B REPRODUCED a seventh time** (fresh scratch
+  worktree at the head, never committed, removed after): the
+  `AttachTurnFailure`-to-identity mutation → EXACTLY 4 subtest FAIL —
+  the four `empty_turn_silence_born_red` cells (both legs × both
+  policies), each with `suite_test.go:562: B1 VIOLATION — send
+  produced SILENCE: completed-empty assistant turn (the 2026-12-13
+  silence shape)` — plus the parent ledger assertion's FAIL (the
+  closing zero-silence check accounting for the four red cells, the
+  leg-4-recorded shape); ZERO other subtests redden: the suite still
+  DISCRIMINATES the silence class, seven independent reproductions,
+  byte-identical red set each time.
+- **The gates re-run**: `make harness-behavior-tier1` end-to-end
+  green including the B1 sendsettle line (`ok … 0.107s`); `gofmt -l`
+  clean on the four suite/double files; `go vet -tags integration`
+  clean on the sendsettle suite and both adapter packages.
+- **PR 2403 state at this leg**: OPEN, MERGEABLE, reviewDecision
+  APPROVED with SEVEN approving reviews — the latest submitted at the
+  exact pushed head `485fb808f` (21:25:32Z); the PR Review workflow
+  run on `485fb808f` COMPLETED `success`. CI run 50160004344 on the
+  same head: every blocking check observed `pass` at leg time (Test
+  -short with coverage, Test full suite race detector, Lint,
+  govulncheck, Trivy, Gitleaks, the Board suite, the Harness ABI
+  freeze gate, the Origin plugin pin, SDK Contract Tests, and the
+  build matrix incl. both controller arms except the queued amd64
+  build) with three jobs still pending at push time —
+  `Build Controller (linux/amd64)` (queued), `Coverage delta (vs
+  merge-base)` (informational, the supersede-catch shape), and
+  `SDK Integration (live API canaries)` (the ci.yml:884
+  continue-on-error non-gating lane). The code files are byte-
+  identical to the seven-times-reviewed head; this leg's push is
+  docs-only (this worklog section).
+- **The flip, performed**: unlike legs 1–6 (deposed before the flip
+  could ride a live claim), this leg holds the fresh charter claim —
+  the row is moved to `in_review` with PR 2403 as the evidence
+  artifact, per the sixth leg's recorded gap. Never self-merge: the
+  orchestrator owns the merge.
+
+Handoff: the board row at `in_review`; PR 2403 APPROVED at its head
+with zero open findings; the lane's deliverable complete.
