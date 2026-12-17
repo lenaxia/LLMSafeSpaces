@@ -93,11 +93,14 @@ run_model() {
 
 	# cwd = the scratch dir: TLC resolves -config <name>.cfg and the module
 	# files against its cwd, so the run must happen where the copies live.
-	if ! (cd "$scratch" && timeout "$MODEL_TIMEOUT_SECS" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
+	# rc capture: `if ! cmd; then rc=$?` captures the NEGATED status (always
+	# 0 inside the then-branch) — the failure rc would be lost and a nonzero
+	# exit after a clean summary line would pass the lane. `|| rc=$?` keeps
+	# the real status (and is -e-safe).
+	rc=0
+	(cd "$scratch" && timeout "$MODEL_TIMEOUT_SECS" java $JAVA_OPTS -cp "$JAR_PATH" tlc2.TLC \
 		-nowarning -coverage 1 -metadir "states" \
-		-config "${model}.cfg" "$module") >"$out" 2>&1; then
-		rc=$?
-	fi
+		-config "${model}.cfg" "$module") >"$out" 2>&1 || rc=$?
 
 	# 1+2: the checker must exit clean AND say so. Parse the output; never
 	# trust the exit code alone (TLC exits 0 on some config errors).
@@ -168,13 +171,23 @@ $(tail -5 "$out" | sed 's/^/      /')"
 }
 
 # Cross-check: every MC_*.cfg must have a bounds row; every row must have a
-# live MC_*.cfg. A new model without a row fails; a stale row fails.
+# live MC_*.cfg; every row's numeric columns must be integers. A new model
+# without a row fails; a stale row fails; a MALFORMED number fails — [ "100"
+# -gt "40O0" ] errors (rc 2) and the `if` silently skips the check, i.e. a
+# malformed TSV row would disable the bounds enforcement for that model
+# while the lane printed PASS. The bounds are load-bearing; their inputs
+# must be loud, never skipped.
 check_model_set() {
-	local model
-	while read -r model _; do
+	local model distinct max_distinct max_prunes col
+	while read -r model distinct max_distinct max_prunes; do
 		[ -n "$model" ] || continue
 		[ -f "${SCRIPT_DIR}/${model}.cfg" ] || die "models.tsv row '${model}' has no ${model}.cfg — remove the stale row"
 		[ -f "${SCRIPT_DIR}/${model#MC_}.tla" ] || die "models.tsv row '${model}' has no matching module ${model#MC_}.tla (MC_<Model>.cfg ↔ <Model>.tla)"
+		for col in "$distinct" "$max_distinct" "$max_prunes"; do
+			case "$col" in
+			''|*[!0-9]*) die "models.tsv row '${model}': columns must be non-negative integers, got '${col}' — a malformed value would silently disable the drift/bound/prune checks" ;;
+			esac
+		done
 	done < <(grep -vE '^(#|$)' "$BOUNDS_TSV")
 
 	local cfg base
