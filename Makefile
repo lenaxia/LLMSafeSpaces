@@ -700,23 +700,31 @@ release-tag:
 
 # harness-behavior-tier1: the REV-2 contract's tier-1 battery (§6's
 # mocked per-PR column) — the per-behavior pin families in their owning
-# packages, run as ONE named gate. The tier-2/3 lanes
-# (harness-behavior-tier2/3: the real-LLM suites under tests/harness/)
-# wire as those suites land (tsk-ivory-musket-generates).
+# packages, run as ONE named gate. Every -run alternative was verified
+# against a real test func on the landed head (the r0 review caught a
+# half-dead pattern — TestMessageIntegrity matched nothing while the
+# leg stayed green on its other alternative; the r1 rule: every named
+# family's own tests must appear in the leg's -v output). The tier-2/3
+# lanes (harness-behavior-tier2/3: the real-LLM suites under
+# tests/harness/) wire as those suites land (tsk-ivory-musket-generates).
 harness-behavior-tier1:
 	@echo "== harness-behavior tier 1: the per-behavior mocked pin families =="
 	@echo "-- B1 send/settle totality: the 2257 admission-redelivery family + the 2118 usagestream lane pins + the provider-429 exhaustion"
-	$(GOTEST) -count=1 ./cmd/workspace-agentd/ -run 'TestPiRedeliveryAfterAnsweredTurnNoOps|TestAdmission'
-	$(GOTEST) -count=1 ./api/internal/app/ -run 'TestPin_2118'
-	$(GOTEST) -count=1 ./pkg/agent/ -run 'TestProvider429'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPiRedeliveryAfterAnsweredTurnNoOps|TestAdmission'
+	$(GOTEST) -count=1 -timeout 600s ./api/internal/app/ -run 'TestPin_2118'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/ -run 'TestProvider429'
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons"
-	$(GOTEST) -count=1 ./pkg/session/ -run 'TestTurnFailure'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
 	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family"
-	$(GOTEST) -count=1 ./cmd/workspace-agentd/ -run 'TestPin_D9|TestCachedState'
-	@echo "-- B6 stream integrity: the eventbroker message-integrity + user-broker ring family"
-	$(GOTEST) -count=1 ./api/internal/services/eventbroker/ -run 'TestMessageIntegrity|TestUserBroker'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_D9|TestCachedState'
+	@echo "-- B5 compaction completion: the seam compact-arm pins (the declared dispositions + the benign-verdict vocabulary)"
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestSeamClient_CompactionCapable|TestSeamClient_SessionSummarize|TestBridgeSessionClient_CompactRidesTheSlowDoer'
+	@echo "-- B6 stream integrity: the eventbroker SSE-replay-ordering + user-broker ring family"
+	$(GOTEST) -count=1 -timeout 600s ./api/internal/services/eventbroker/ -run 'TestSSEReplayOrdering|TestUserBroker'
 	@echo "-- B7 lifecycle-edge recovery: the pi turntail taxonomy + the sessionstate reseed family + the parity gates + the third-harness embedding proof"
-	$(GOTEST) -count=1 ./pkg/agent/pi/ -run 'TestClassifyTurnTail'
-	$(GOTEST) -count=1 ./cmd/workspace-agentd/sessionstate/ -run 'TestReseed'
-	$(GOTEST) -count=1 ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestClassifyTurnTail'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/sessionstate/ -run 'TestReseed'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness'
+	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins"
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
 	@echo "== tier 1 battery complete =="

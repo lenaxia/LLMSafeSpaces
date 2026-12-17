@@ -49,3 +49,23 @@ discipline documented.
   2.4.5 fleet).
 - Remaining: the four real-LLM suites + the tier-2/3 lanes — the
   charters above.
+
+## The r1 round (the review's findings folded)
+
+The r0 review caught a half-dead pattern — `TestMessageIntegrity`
+matched no test on this head (the §6-named file's test is
+`TestSSEReplayOrdering`), so the B6 leg stayed green on its other
+alternative while silently skipping the message-integrity family: the
+silent-partial-green class, subtler than the r0 fix (the empty-match
+legs were VISIBLE as `[no tests to run]`; a half-match is invisible).
+Folded:
+
+1. The B6 pattern re-pointed to `TestSSEReplayOrdering|TestUserBroker`
+   — mechanically verified: `-v` shows the named test PASSING in the
+   leg's own output.
+2. The two unwired §6 families added as legs (the advisory): B5's
+   compact-arm pins (`TestSeamClient_CompactionCapable|…SessionSummarize|…CompactRidesTheSlowDoer`,
+   7 pins) and B8's CountMessages cursor-walk convergence pins
+   (`TestAdapter_CountMessages`, 4 pins) — the battery now covers the
+   full §6 tier-1 column's Go families.
+3. `-timeout 600s` on every leg (the README-LLM hard rule).
