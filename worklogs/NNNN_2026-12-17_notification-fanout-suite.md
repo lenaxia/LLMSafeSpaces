@@ -278,6 +278,40 @@ precision, not incidental redness.
 - The scratch worktree was removed after the mutation leg
   (`git worktree remove --force`).
 
+## The collision + the CI leg (honesty first, again)
+
+While this attempt's re-verification was running, the platform
+respawned the task's worker session (the row's failure_count ticked at
+12:19:26Z; the new session surfaced ~12:20) — and BOTH sessions fixed
+the same CI-caught flake class in the same worktree, concurrently:
+
+- **The first head's CI (run 50050300068, bb7b6196d) failed on exactly
+  the ordering holes**: `Test (-short)` red on
+  `ClassMatrix/stage_changed/overlapping/one` (the dup delta),
+  `Test (full, -race)` red on
+  `ClassMatrix/session_hung/overlapping/many` (the minted delta) AND
+  on the PRE-EXISTING `TestBoardWakeWorker_DeadSubscriberDropsLoudly`
+  (both the `subscriberDrops` counter and the warn read ZERO with the
+  record's terminal already visible — the detached delivery
+  goroutine's chain is Drop → edge delete → warn, and the sibling
+  test file's trailing immediate reads race it under load).
+- **The collision**: this attempt's uncommitted barrier edit vanished
+  mid-session (reverted by the sibling's working-tree writes), then
+  re-appeared inside the sibling's own uncommitted fix — the surface
+  file gained BOTH the barrier (kept) and a `require.Eventually` on
+  the mint/dup deltas; the matcher file gained a warn-anchor
+  `require.Eventually` (its `dropped` read left immediate — CI had
+  PROVEN that read can see zero; incomplete). Resolved by adopting
+  the UNION: the barrier + the delta-Eventually (no masking — the
+  condition is the exact final state), the warn anchor, and the
+  `dropped` read moved BEHIND the warn (warn-visible ⇒ the edge
+  delete already ran). Committed as 4dea88733 with the collision
+  documented; the docs-only 25598685b's message had narrated the
+  barrier ahead of its tree — the code leg landed here.
+- Post-union verification: the subscription+worker families
+  `-count=5 -race` green; the full package solo green (51s); vet +
+  gofmt clean.
+
 ## Deliberately not done here
 
 - The REST/MCP subscription SURFACE pins (route dispatch, guards, SDK
