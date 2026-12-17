@@ -137,6 +137,16 @@ type boardLivenessHub struct {
 	// INERT — Busy stays false and the ladder runs today's semantics.
 	// Read under mu (set once at wiring, before the first sweep).
 	busyFn boardBusySource
+
+	// livePhases / liveActive are the live-vs-restored truth legs
+	// (board_live_source.go — the 2026-12-16 dead-session-claim-holder
+	// leg): the watcher's phase cache (Suspending/Suspended ⇒ the
+	// restored class) and the wsstate ACTIVE set (live evidence).
+	// nil (unwired) is honest absence — suspends nothing, attests
+	// nothing live. Read under mu (set once at wiring, before the
+	// first read).
+	livePhases boardWorkspacePhases
+	liveActive boardActiveSessions
 }
 
 // boardBusySource answers "is this session mid-turn (derived busy)?" —
@@ -435,6 +445,20 @@ func leaseNudgeText(shortID string, p board.NudgePayload) string {
 	})
 	var b strings.Builder
 	b.WriteString(text)
+	if p.Reason == board.NudgeReasonQuietWake {
+		// The quiet-threshold wake (the 2026-12-16 starvation leg): a
+		// turn-idle holder between turns — the wake IS the continue
+		// instruction (the session's own transcript carries its
+		// context; there is no restart, no re-claim, no heartbeath
+		// choreography to satisfy first — an idle session receives
+		// this message as its next turn's opening).
+		fmt.Fprintf(&b, "BOARD QUIET WAKE: your claim on task %s has gone quiet — your last turn ended and the claim is still yours. "+
+			"CONTINUE: resume your task now (your own transcript carries your context — assess your current state, never restart). "+
+			"If there is more work, keep working; if the work is done, move the stage (board_move_stage with your claimToken); "+
+			"if you cannot complete it, declare it failed with a reason; if you are waiting on an external event or a user decision, say so (board_wait) "+
+			"so the board parks the row instead of waking it again.", shortID)
+		return b.String()
+	}
 	fmt.Fprintf(&b, "BOARD LEASE NUDGE: your claim on task %s has gone quiet. "+
 		"First RESPOND (call board_heartbeat once, with your claimToken) to confirm you are active — "+
 		"respond before running any long command so the wedge clock clears. "+
@@ -457,12 +481,13 @@ func leaseNudgeText(shortID string, p board.NudgePayload) string {
 // transaction — before the slot write, long before delivery; the
 // markNudge doctrine survives at the store, where every replica and
 // every restart can answer it).
-func newBoardNudger(scope boardScopeResolver, sender boardV1Sender, bus *boardLeaseEventbus) board.NudgeSender {
+func newBoardNudger(scope boardScopeResolver, sender boardV1Sender, bus *boardLeaseEventbus, restore *boardWakeRestorer) board.NudgeSender {
 	return func(ctx context.Context, sessionID string, p board.NudgePayload) error {
 		userID, workspaceID, err := scope(ctx, p.TaskID)
 		if err != nil {
 			return fmt.Errorf("board: lease nudge scope: %w", err)
 		}
+		text := leaseNudgeText(p.TaskShortID, p)
 		// The bus leg: publish nudged onto the workspace stream — the
 		// consumer group composes and delivers the sentinel (at-least-
 		// once; a redelivered sentinel is a benign duplicate, the
@@ -476,7 +501,14 @@ func newBoardNudger(scope boardScopeResolver, sender boardV1Sender, bus *boardLe
 				return nil // in the group's hands
 			}
 		}
-		return deliverBoardTextV1(ctx, sender, "lease nudge", userID, workspaceID, sessionID,
-			leaseNudgeText(p.TaskShortID, p), boardV1FastFail)
+		err = deliverBoardTextV1(ctx, sender, "lease nudge", userID, workspaceID, sessionID, text, boardV1FastFail)
+		if err == nil {
+			return nil
+		}
+		// The wake-to-restored contract (board_wake_restore.go): a
+		// failed delivery either resumes the target (restore-from-PVC,
+		// then deliver) or fails LOUDLY with the remediation — never
+		// the bare not-found that stranded the 2026-12-16 claim rows.
+		return restore.recoverNudge(ctx, "lease nudge", sender, userID, workspaceID, sessionID, text, err)
 	}
 }

@@ -147,7 +147,7 @@ func TestLeaseNudger_DeliversSentinelAndRecordsNoMark(t *testing.T) {
 	// nudge id; the hub holds no per-nudge state.
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "user-1", "ws-1", nil }
-	nudger := newBoardNudger(scope, sender, nil)
+	nudger := newBoardNudger(scope, sender, nil, nil)
 
 	p := board.NudgePayload{NudgeID: "n-1", TaskID: "task-9", TaskShortID: "tsk-x"}
 	err := nudger(context.Background(), "ses_worker", p)
@@ -164,7 +164,7 @@ func TestLeaseNudger_DeliversSentinelAndRecordsNoMark(t *testing.T) {
 func TestLeaseNudger_ScopeErrorIsTheSeamError(t *testing.T) {
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "", "", context.DeadlineExceeded }
-	nudger := newBoardNudger(scope, sender, nil)
+	nudger := newBoardNudger(scope, sender, nil, nil)
 	err := nudger(context.Background(), "ses_worker", board.NudgePayload{NudgeID: "n-2", TaskID: "t"})
 	require.Error(t, err, "a nudge that could not be attempted reports it (the engine's wall-clock fall-back keys on this)")
 	assert.Zero(t, sender.count())
@@ -438,7 +438,7 @@ func TestIntegrationLeaseLiveness_ProductionWiring_BusyWorkerNeverWedges(t *test
 	// The PRODUCTION nudger composition (scope resolver + V1 sender +
 	// the hub's send-mark), wrapped only to count: the ordinal question
 	// the wedge verdict answers needs the mark the real sender records.
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil, nil)
 	var nudges atomicInt
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),
@@ -1018,7 +1018,7 @@ func TestPinLeaseLiveness_ProductionWiring_ParkedClaimIsNudgedAtFirstExpiry(t *t
 
 	// The PRODUCTION nudger composition (scope resolver + V1 sender +
 	// the hub's send-mark), wrapped only to count.
-	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil)
+	prodNudger := newBoardNudger(boardScopeFor(pool), &recordingV1Sender{}, nil, nil)
 	var nudges atomicInt
 	recon := board.NewReconciler(pool, cfg,
 		board.WithLivenessSource(hub),

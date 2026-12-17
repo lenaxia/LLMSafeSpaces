@@ -311,6 +311,7 @@ type Config struct {
 	//   LLMSAFESPACES_BOARD_ENABLED             ("true" | unset; default true — the engine dark-runs harmlessly with zero projects)
 	//   LLMSAFESPACES_BOARD_ATTEMPTSCAP         (default 3 — the (N+1)th claim attempt escalates to pending_input)
 	//   LLMSAFESPACES_BOARD_LEASESECONDS        (default 2700 — the death-detector window, 000050: movement renews, quiet gets the nudge ladder; wall-clock only bounds the provably-gone case)
+	//   LLMSAFESPACES_BOARD_QUIETWAKESECONDS    (default 900 — the quiet-threshold wake's cadence, the 2026-12-16 starvation leg: a claim holder quiet this long gets a CONTINUE nudge, INDEPENDENT of the lease TTL; <=0 disables)
 	//   LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS (default 5400 — #2043 two-clock split: the worker-anchored progress clock's staleness bound; past it, observation evidence cannot renew — the row takes the quiet arms; nil progress lapses immediately)
 	//   LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP (default 3 — #2044 heartbeat-orbit budget: K presence-only heartbeat responses before the wedge verdict owns the row)
 	//   LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS
@@ -347,6 +348,15 @@ type Config struct {
 		// engine honors any positive value so integration pins can run
 		// sub-floor windows — the 200ms LeaseDuration precedent).
 		NudgeMeasureWindowSeconds int `mapstructure:"nudgeMeasureWindowSeconds"`
+		// The quiet-threshold wake's cadence (seconds) — the 2026-12-16
+		// starvation leg: a claim holder whose worker activity has been
+		// quiet this long receives a CONTINUE nudge, INDEPENDENT of
+		// leaseSeconds. Default 900 (~15m); <=0 DISABLES the arm (the
+		// inert posture — the due-mark's lag=0 disabled shape). The
+		// decoupling is the fix's whole point: the lease ladder only
+		// sees due rows, so a stretched lease silently stretched the
+		// nudge cadence with it.
+		QuietWakeSeconds int `mapstructure:"quietWakeSeconds"`
 		// #2124 dead-claim grace (seconds): how long a provably-dead
 		// claimant (no session record) can hold a claim past its
 		// mint-anchored expiry against the dead-claim depose escape
@@ -610,6 +620,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.enabled", true)
 	v.SetDefault("board.attemptsCap", 3)
 	v.SetDefault("board.leaseSeconds", 2700)
+	v.SetDefault("board.quietWakeSeconds", 900)
 	// #2043: the progress clock's staleness bound — 2 lease windows
 	// (one nudge-measurement window + one response-grace window).
 	v.SetDefault("board.heartbeatLapseSeconds", 5400)
@@ -1090,6 +1101,9 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW"); ok {
 		config.Board.NudgeMeasureWindowSeconds = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_QUIETWAKESECONDS"); ok {
+		config.Board.QuietWakeSeconds = n
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS"); ok {
 		config.Board.DeadClaimGraceSeconds = n
