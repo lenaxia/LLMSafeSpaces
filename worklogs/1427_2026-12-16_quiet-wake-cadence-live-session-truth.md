@@ -119,6 +119,15 @@ First-hand from this workspace's session index (session_read over the 2026-12-16
 
 Read together: the wake DELIVERY works (zero-part assistant entries are turn STARTS that died before any content — no delivered user message precedes them in the retained transcript pages, itself consistent with the tear class), the RESPONSE dies to the provider 429 class and produces silence with NO board-side surfacing (no tool call ever fires, so the failure-surfacing never sees a failure to report). This is the diagnostic evidence for the upstream pi filing (#2359's class): the agentic loop must survive provider failures — retry, park, or surface loudly — never terminate into a zero-part turn.
 
+## CI triage on the rebased heads (2026-12-17, run 50035291286 @ 75994e458 → run 50047501432 @ 4027a6b9c)
+
+The first push's CI (75994e458): 15/17 green — Board suite (PG) PASS (the QW integration pins green in CI's Postgres lane), Lint/Frontend/Trivy/govulncheck/Gitleaks/secrets-integration/Coverage-delta all pass. Two reds:
+
+1. **Test (full suite, race detector)** — ONE failure, `TestBoardWakeWorker_DeadSubscriberDropsLoudly` (`board_subscription_matcher_test.go:975/978`, "0 is not greater than or equal to 1"). Classification (first-hand): NOT a diff regression — the test and its subject (`board_subscription_matcher*.go`, the boardsubwake wake worker) are main-carried (#2380/#2365), absent from this branch's diff; the test passes locally `-race -count=10` (1.37s); main's own concurrent full-suite job on the same content (33fbbe09c, run 50035359829, started 10:49:15Z — one minute after this PR's job) PASSED while the PR's failed — load-dependent timing. Root cause: the `subscriberDrops` counter read and the `provably dead subscriber` warn assertion ran UNGUARDED after the record's terminal `Eventually`, but both side effects ride the DELIVERY GOROUTINE — the terminal record does not prove they landed; under race-run load the unguarded read observed 0. FIXED as a ride-along (4027a6b9c): both assertions folded into the `Eventually` (the test's own 3s/10ms cadence; `recordingLogger.warnsContaining` is mutex-guarded, the db read takes `h.db.mu`).
+2. **review / review** — the check failed at its own "Verify review submitted" step (12m2s on 75994e458) with NO review posted (the reviews list still ends at the three pre-rebase CHANGES_REQUESTED rounds on 1aed4baee/3b612f709; the check-run output.summary is empty) — the review-lane machinery class, the worklog 1424 §7b precedent (the step concluded failure despite the review state; a re-triggered run came clean). The 4027a6b9c push re-triggers the review on the new head; the verdict on the five fixed findings lands with that run.
+
+Push 4027a6b9c = the flake-guard ride-along only (test-only, 12+/8−).
+
 ## Acceptance-criteria disposition (the re-scoped contract)
 
 | Criterion | Disposition |
