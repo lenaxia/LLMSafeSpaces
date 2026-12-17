@@ -349,12 +349,46 @@ the token-claimed successor re-verified the inherited state first-hand
   (16m30s), `review / review` pass, Lint, govulncheck, Trivy, Gitleaks,
   the Board suite, the Harness ABI freeze gate, the Origin plugin pin,
   both Frontend builds — and reviewDecision APPROVED (FIVE approving
-  reviews). The sole non-SUCCESS job is `SDK Integration (live API
-  canaries)` (fail, 1m46s) — the job `.github/workflows/ci.yml:884`
-  declares `continue-on-error: true` (non-blocking while the
-  workspace-creating scenarios are being fixed), the known-flaky
-  non-gating lane that PASSED on byte-identical code in the suite-
-  commit run (50025629598).
+  reviews). Two non-SUCCESS jobs, neither blocking:
+  `SDK Integration (live API canaries)` (fail, 1m46s) — the job
+  `.github/workflows/ci.yml:884` declares `continue-on-error: true`
+  (non-blocking while the workspace-creating scenarios are being
+  fixed), the known-flaky non-gating lane that PASSED on
+  byte-identical code in the suite-commit run (50025629598); and
+  `Coverage delta (vs merge-base)` (`cancelled`) — the informational
+  coverage job ("Nothing needs this job" per its ci.yml comment),
+  caught by the supersede cancellation when the NEXT head's push
+  landed: a cancellation artifact of the docs-only relay, not a
+  check result. The run-level conclusion reads `cancelled` for the
+  same supersede reason; every BLOCKING check inside it is
+  `success`.
 
 Handoff: the board row moved to `in_review` with the PR as the
 evidence artifact; never self-merge.
+
+## Sixth salvage-verification leg (successor session t6, head `d6d1062be`)
+
+The sixth review (submitted at the fifth leg's head `d6d1062be`,
+21:02:50, verdict APPROVED) carried one `docs-truth` finding against
+the fifth leg's CI bullet above — the word "sole": run 50150357239
+had TWO non-SUCCESS jobs, the non-gating canary failure AND the
+informational `Coverage delta (vs merge-base)` job caught `cancelled`
+by the supersede cancellation. This commit applies the reviewer's
+stated fix verbatim (the bullet now names both jobs and the run-level
+`cancelled` supersede artifact); code files stay byte-identical to
+the reviewed head. PR 2403 at leg start: OPEN, MERGEABLE, SIX
+reviews, the latest APPROVED at `d6d1062be` exactly.
+
+Board-row reality (recorded for the next reader): the row deposed at
+20:43:26 while leg 4 held it (the attempts cap reached mid-watch —
+CI observation on `a1c792f1e` — with the lease not yet at its
+recorded expiry), landed in `backlog` with a cooldown that rolled
+forward an hour on expiry (now 22:15:26Z, attempts reset to 0 by the
+fresh-judgment ledger). The worker-grade in_review flip needs a
+fresh charter claim (a claimed row's forward write); a claimless
+backlog→in_review/in_progress move is refused by the stage machine
+("not enumerated") — by design, backlog rows are re-dispatch
+candidates, not review rows. The lane's artifact — PR 2403, APPROVED
+at its head with zero open findings once this correction lands — is
+complete regardless of the row's stage; the orchestrator's
+re-dispatch performs the bookkeeping flip. Never self-merge.
