@@ -151,9 +151,14 @@ architecture rule); the suite pins the SURFACE.
 
 ## Salvage-inherited defects fixed (test-only, ordering)
 
-The inherited suite's async arms had four ordering defects. All four
-are flake/race classes in the TEST, not in the production surface;
-each was reproduced first-hand, fixed, and re-measured:
+The inherited suite's async arms had FIVE ordering defects — four
+caught and fixed in the salvage pass, the fifth surfaced in THIS
+attempt's re-verification leg of the pushed head (the salvage pass's
+own 10/10 `-race` run had missed it: the flake window is narrow, and
+the matrix cells' hole sat behind the storm arm's fix, not inside
+it). All five are flake/race classes in the TEST, not in the
+production surface; each was reproduced first-hand, fixed, and
+re-measured:
 
 1. **A data race** (`-race` caught it): `FlatOnlyBornRed` read
    `flatOnlyConsultDB.lastDirect` unlocked behind an
@@ -162,7 +167,7 @@ each was reproduced first-hand, fixed, and re-measured:
    observables are unordered. Fix: a locked `lastDirectRows()`
    accessor read behind `require.Eventually` (the wrapper's own
    observation is the anchor). Pre-fix: intermittent FAIL +
-   `WARNING: DATA RACE`; post-fix 10/10 `-race` green.
+   `WARNING: DATA RACE`; post-fix green.
 2. **The mint-level storm's dup arithmetic raced the drainer**:
    `requireRecordCount(2)` settles on publish 1's records (both
    subscribers already exist) while publishes 2–5 are still queued —
@@ -187,6 +192,31 @@ each was reproduced first-hand, fixed, and re-measured:
    observe it between the two, then read zero warns. Fix: the warn
    is the anchor (`require.Eventually(warnsContaining("consult
    failed") > 0)`); the counter read behind it is then final.
+5. **The class matrix's dup arithmetic raced the drainer (found in
+   THIS attempt's re-verification of the pushed head)**: the matrix
+   cells' mint/dup delta asserts ran behind `requireRecordCount`
+   alone — which settles on the FIRST mint (the overlapping
+   subscriber's record exists) while the SAME subscriber's remaining
+   edge mints (the collapsed, counted dups) were still in flight;
+   under `-race` load the `dups == 2` assert read early (a
+   full-suite `-count=5 -race` run reproduced it:
+   `ClassMatrix/pending_input …/overlapping/one` red on the dup
+   delta, delta 1 ≠ 2). The salvage pass had fixed this class for
+   the STORM arm (defect 2) but the matrix cells kept the
+   unanchored shape — the prior suite-level "10/10 `-race`"
+   verification number was premature (that run happened to pass).
+   Fix: the SAME barrier pattern applied to EVERY matrix cell — a
+   classified edge-less entity event (`evt-barrier` on task-2)
+   published after the matrix event, `awaitConsults(2)`: the serial
+   drainer reaches the barrier's consult only after the matrix
+   event's FULL handle (all the per-edge mints, the terminal
+   sweep), ordering the record set, both deltas, and the survival
+   asserts for every cell (the zero arm's separate `awaitConsults(1)`
+   folded into the same anchor). The mutation table's discrimination
+   is untouched: every mutated site's red path still triggers after
+   the barrier settles (the consult still runs under mutation A;
+   the sweep still fires under mutation E; the deltas still
+   mismatch under B2/C).
 
 The worker-side arms needed no fixes: `boardWakeWorker.pass` is
 fully synchronous (expiry + delivery + sweep complete before it
@@ -225,8 +255,19 @@ precision, not incidental redness.
 
 - `go vet ./internal/app/` clean; `gofmt -l` clean on the file.
 - The suite: `go test ./internal/app/ -run TestBoardSubscriptionWakeSurface
-  -count=1` → `ok … ~1.8s` — 20/20 solo non-race runs, 10/10 `-race`
-  runs (post-fix), 6/6 batch non-race.
+  -count=1` → `ok … ~1.8s` — 20/20 solo non-race runs, 6/6 batch
+  non-race.
+- The RE-VERIFICATION leg (on the pushed head bb7b6196d, before the
+  fifth fix): the full suite `-count=5 -race` reproduced the
+  matrix-cell flake once (`ClassMatrix/pending_input …/overlapping/one`
+  — the dup delta read 1, expected 2); the isolated `ClassMatrix`
+  filter `-count=3 -race` green (the flake needs the full suite's
+  load plus the settled-on-first-mint window — an ordering hole,
+  not a rate failure).
+- The suite post-fifth-fix: `-count=1` → `ok … ~1.7s`; 20/20 solo
+  non-race; `-count=5 -race` green and `-count=10 -race` green (the
+  number the salvage pass had claimed, now actually true); the full
+  package `go test ./internal/app/ -count=1` green in 51s.
 - The full package: `go test ./internal/app/ -count=1 -v` → `ok … 51s`,
   4 consecutive verbose greens (one earlier full-package FAIL
   reproduced only while a SECOND `go test` process ran concurrently
