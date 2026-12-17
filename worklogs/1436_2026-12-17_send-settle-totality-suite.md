@@ -443,11 +443,33 @@ as verified truth):
   continue-on-error non-gating lane). The code files are byte-
   identical to the seven-times-reviewed head; this leg's push is
   docs-only (this worklog section).
-- **The flip, performed**: unlike legs 1–6 (deposed before the flip
-  could ride a live claim), this leg holds the fresh charter claim —
-  the row is moved to `in_review` with PR 2403 as the evidence
-  artifact, per the sixth leg's recorded gap. Never self-merge: the
-  orchestrator owns the merge.
+- **The flip attempted and REFUSED — the deposition struck mid-leg**:
+  the row was deposed at 22:41:56Z (the attempts cap — this leg's
+  charter claim was attempt #3; the recorded lease still had ~40 min
+  to run) while the leg was mid-verification, before this leg's
+  docs-only push landed; the worker-grade in_progress→in_review move
+  therefore returned 409 `stage_transition` (`backlog→in_review is
+  not enumerated in the machine`), and the post-cooldown (23:13:56Z)
+  manager-grade re-claim attempt (backlog→in_progress, claimless)
+  returned the same guard — a backlog row is a re-dispatch candidate,
+  exactly the sixth leg's recorded mechanics. The cooldown rolled
+  forward an hour on expiry (now 2026-12-18T00:13:56Z) with attempts
+  reset to 0 by the fresh-judgment ledger. The seventh leg's earlier
+  draft recorded the flip as performed; this bullet replaces that
+  claim with the refusal record — the leg's other bullets (all
+  first-hand run results) stand unchanged.
+- **The eighth review (22:48:49Z, at this leg's pushed head
+  `853eca6c2`) posted APPROVED with zero findings** ("Nothing open
+  remains"), verifying the leg's claims first-hand and confirming the
+  superseded run 50160004344's blocking checks completed `success`
+  (incl. the queued `Build Controller (linux/amd64)`) before the
+  supersede cancellation caught only the informational
+  `Coverage delta` and the non-gating canary jobs.
 
-Handoff: the board row at `in_review`; PR 2403 APPROVED at its head
-with zero open findings; the lane's deliverable complete.
+Handoff: PR 2403 APPROVED at `853eca6c2` (eight approving reviews,
+zero open findings); the board row sits in `backlog` (cooling until
+2026-12-18T00:13:56Z, attempts reset) awaiting the orchestrator's
+re-dispatch — the re-dispatch performs the bookkeeping in_review flip
+(the sixth leg's recorded gap, unresolvable from a worker session by
+design); the adjudication packet is delivered to the orchestrator
+session; never self-merge.
