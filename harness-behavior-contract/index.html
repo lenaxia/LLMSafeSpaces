@@ -23,7 +23,7 @@
     
     
       
-        <title>The Harness-Behavior Contract - LLMSafeSpaces</title>
+        <title>The harness-behavior contract — every expected behavior at the abstracted harness interface, enumerated and testable - LLMSafeSpaces</title>
       
     
     
@@ -76,7 +76,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#the-harness-behavior-contract" class="md-skip">
+        <a href="#the-harness-behavior-contract-every-expected-behavior-at-the-abstracted-harness-interface-enumerated-and-testable" class="md-skip">
           Skip to content
         </a>
       
@@ -110,7 +110,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              The Harness-Behavior Contract
+              The harness-behavior contract — every expected behavior at the abstracted harness interface, enumerated and testable
             
           </span>
         </div>
@@ -2125,33 +2125,22 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#1-the-seam-levels-where-behaviors-live-and-are-tested" class="md-nav__link">
+  <a href="#0-purpose-and-method" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. The seam levels (where behaviors live and are tested)
+        0. Purpose and method
       
     </span>
   </a>
   
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#2-the-behavior-contract-the-enumerated-testable-behaviors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        2. The behavior contract (the enumerated, testable behaviors)
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="2. The behavior contract (the enumerated, testable behaviors)">
+    <nav class="md-nav" aria-label="0. Purpose and method">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#b1-sendsettle-every-send-produces-a-settle-or-a-typed-failure-never-silence" class="md-nav__link">
+  <a href="#01-why-this-document-exists" class="md-nav__link">
     <span class="md-ellipsis">
       
-        B1 — Send/settle: every send produces a settle or a typed failure — never silence
+        0.1 Why this document exists
       
     </span>
   </a>
@@ -2159,10 +2148,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#b2-sendsettle-exactly-once-one-send-one-transcript-entry-one-effect-under-redelivery" class="md-nav__link">
+  <a href="#02-the-meta-rule-behavior-0" class="md-nav__link">
     <span class="md-ellipsis">
       
-        B2 — Send/settle exactly-once: one send → one transcript entry → one effect, under redelivery
+        0.2 The meta-rule (behavior 0)
       
     </span>
   </a>
@@ -2170,10 +2159,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#b3-status-truth-the-platforms-session-status-view-matches-the-harnesss-actual-state-at-every-sampled-point" class="md-nav__link">
+  <a href="#03-the-architecture-rule-one-behavior-list-one-suite-the-adapters-translate" class="md-nav__link">
     <span class="md-ellipsis">
       
-        B3 — Status truth: the platform's session-status view matches the harness's actual state at every sampled point
+        0.3 The architecture rule: ONE behavior list, ONE suite, the adapters translate
       
     </span>
   </a>
@@ -2181,10 +2170,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-reach-the-final-turn-without-halt" class="md-nav__link">
+  <a href="#04-how-to-read-a-behavior-entry" class="md-nav__link">
     <span class="md-ellipsis">
       
-        B4 — Long-chain endurance: N sequential agent turns with tool calls reach the final turn without halt
+        0.4 How to read a behavior entry
       
     </span>
   </a>
@@ -2192,76 +2181,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#b5-compaction-completes-when-the-context-compacts-it-completes-and-the-session-continues-coherently" class="md-nav__link">
+  <a href="#05-the-test-tiers" class="md-nav__link">
     <span class="md-ellipsis">
       
-        B5 — Compaction completes: when the context compacts, it completes and the session continues coherently
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-current-truth" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        B6 — Stream integrity: SSE/event delivery survives a forced disconnect — reconnect restores CURRENT truth
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#b7-queued-window-integrity-messages-queued-against-a-busy-session-render-during-the-gap-deliver-exactly-once-at-the-boundary-survive-reconnectsrestarts-preserve-order" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        B7 — Queued-window integrity: messages queued against a busy session render during the gap, deliver exactly-once at the boundary, survive reconnects/restarts, preserve order
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#b8-model-resolution-an-unresolvable-model-fails-loudly-at-the-writer-and-the-spawner-never-a-silent-fallback" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        B8 — Model resolution: an unresolvable model fails loudly at the writer and the spawner — never a silent fallback
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#b9-the-board-lifecycle-the-stage-machines-arbitration-is-starvation-free-and-slot-truthful" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        B9 — The board lifecycle: the stage machine's arbitration is starvation-free and slot-truthful
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#b10-historylive-symmetry-the-live-streams-error-surface-and-the-history-render-agree-on-whether-a-turn-failed" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        B10 — History/live symmetry: the live stream's error surface and the history render agree on whether a turn failed
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#b11-breaker-policy-safety-no-unclassified-turn-the-parking-precedes-the-terminus-the-ladder-terminates" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        B11 — Breaker policy safety: no unclassified turn; the parking precedes the terminus; the ladder terminates
+        0.5 The test tiers
       
     </span>
   </a>
@@ -2274,10 +2197,187 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#3-the-capability-flags-the-flag-vocabulary" class="md-nav__link">
+  <a href="#1-the-interface-under-contract" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. The capability flags (the flag vocabulary)
+        1. The interface under contract
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1. The interface under contract">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#11-the-harness-handle-and-the-adapters-translation-inventory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.1 The harness handle and the adapters' translation inventory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#12-the-four-seam-levels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.2 The four seam levels
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#13-the-capability-flag-vocabulary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.3 The capability-flag vocabulary
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#14-cross-cutting-contract-the-embedding-obligation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1.4 Cross-cutting contract: the embedding obligation
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-the-behaviors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. The behaviors
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="2. The behaviors">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#b1-sendsettle-totality-every-send-produces-a-settle-or-a-typed-failure-never-silence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B1 — Send/settle totality: every Send produces a settle or a typed failure — never silence
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b2-typed-failure-fidelity-every-failure-is-diagnosable-verbatim-reason-zero-part-repair-partial-preservation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B2 — Typed-failure fidelity: every failure is diagnosable — verbatim reason, zero-part repair, partial preservation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b3-status-truth-busystate-transitions-propagate-to-the-platform-truth-within-a-bounded-window-across-spawn-restore-restart-reconnect" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B3 — Status truth: busy/state transitions propagate to the platform truth within a bounded window — across spawn, restore, restart, reconnect
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-n-200-reach-the-final-turn-no-halt-no-stall-no-loss-status-truth-holding-across-the-whole-chain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B4 — Long-chain endurance: N sequential agent turns with tool calls (N ≥ 200) reach the final turn — no halt, no stall, no loss, status truth holding across the whole chain
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b5-compaction-completion-when-the-context-compacts-the-compaction-completes-the-session-continues-coherently-history-reflects-it-no-silent-truncation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B5 — Compaction completion: when the context compacts, the compaction COMPLETES — the session continues coherently, history reflects it, no silent truncation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-the-current-live-state-including-busy-truth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B6 — Stream integrity: SSE/event delivery survives a forced disconnect — reconnect restores the CURRENT live state, including busy truth
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b7-lifecycle-edge-recovery-pod-restart-mid-turn-harness-upgrade-mid-session-claim-re-drive-mid-chain-each-edges-documented-recovery-holds-and-is-observed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B7 — Lifecycle-edge recovery: pod restart mid-turn, harness upgrade mid-session, claim re-drive mid-chain — each edge's documented recovery HOLDS and is observed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b8-history-completeness-no-silent-truncation-on-any-read-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B8 — History completeness: no silent truncation on any read path
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#29-the-render-seam-l4-the-per-behavior-arms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2.9 The render seam (L4): the per-behavior arms
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-the-harness-behavior-matrix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. The harness × behavior matrix
       
     </span>
   </a>
@@ -2285,10 +2385,38 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#4-the-failure-mode-traceability-the-complete-2026-12-1315-inventory-all-16-classes" class="md-nav__link">
+  <a href="#4-the-2026-12-14-traceability-table" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4. The failure-mode traceability (the complete 2026-12-13/15 inventory — all 16 classes)
+        4. The 2026-12-14 traceability table
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4. The 2026-12-14 traceability table">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#41-the-complete-2026-12-1314-inventory-all-sixteen-classes-the-owner-directives-numbering" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.1 The complete 2026-12-13/14 inventory — all SIXTEEN classes (the owner directive's numbering)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-contract-governance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Contract governance
       
     </span>
   </a>
@@ -2296,10 +2424,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#5-the-three-run-tiers" class="md-nav__link">
+  <a href="#6-the-test-matrix-executable-suite-per-behavior-per-tier" class="md-nav__link">
     <span class="md-ellipsis">
       
-        5. The three run tiers
+        6. The test matrix (executable suite per behavior, per tier)
       
     </span>
   </a>
@@ -2307,21 +2435,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#6-the-formal-layer-tla" class="md-nav__link">
+  <a href="#7-non-goals" class="md-nav__link">
     <span class="md-ellipsis">
       
-        6. The formal layer (TLA+)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#7-the-maintenance-contract" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        7. The maintenance contract
+        7. Non-goals
       
     </span>
   </a>
@@ -2348,352 +2465,1074 @@
   
 
 
-<h1 id="the-harness-behavior-contract">The Harness-Behavior Contract<a class="headerlink" href="#the-harness-behavior-contract" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> DESIGN — the enumerated behavior contract for the abstracted harness interface (pkg/agent seam: pi + opencode), the test matrix that pins each behavior, and the three-tier validation architecture.</p>
-<p><strong>Origin:</strong> the 2026-12-13/15 incident (the fleet-eats-its-own-workers class) — every behavior here traces to a failure that shipped because no test exercised it.</p>
-<p><strong>Architecture (owner directive 2026-12-16):</strong> ONE set of expected behaviors, run across ALL harnesses; the harness agent interface handles the translation; capability FLAGS turn features on/off per harness; the framework carries MINIMAL TO NO harness-specific code. The per-harness translation lives in the adapters (pkg/agent/pi, pkg/agent/opencode). A new harness complies by implementing the interface + declaring its flags — zero framework changes.</p>
+<h1 id="the-harness-behavior-contract-every-expected-behavior-at-the-abstracted-harness-interface-enumerated-and-testable">The harness-behavior contract — every expected behavior at the abstracted harness interface, enumerated and testable<a class="headerlink" href="#the-harness-behavior-contract-every-expected-behavior-at-the-abstracted-harness-interface-enumerated-and-testable" title="Permanent link">&para;</a></h1>
+<p><strong>Status:</strong> Accepted (2026-12-16, rev 1 — merged as PR #2364) — <strong>REVISED rev 2, same day, per the owner's ARCHITECTURE DIRECTIVE of 2026-12-16 (supersedes any per-leg framing)</strong>: the behaviors are enumerated HARNESS-AGNOSTICALLY — ONE list, interface-level assertions (§2); capability differences are FLAGS (§1.3); the matrix is harness × behavior (§3), not per-harness test files. The executable suites implement it (§6).
+<strong>Date:</strong> 2026-12-16 (rev 2)
+<strong>Epic:</strong> Harness-behavior contract: real-LLM behavioral tests at the abstracted harness interface (<code>prj-ethereal-porcupine-endures</code>)
+<strong>Story:</strong> tsk-robust-kelp-endures (this document) · tsk-glassy-sitar-snorts · tsk-tidal-stallion-sings · tsk-sacred-corridor-pricks · tsk-torrid-poncho-verifies · tsk-ivory-musket-generates
+<strong>Affects:</strong> <code>pkg/agent</code> (Adapter + SeamClient seams), <code>pkg/session</code> (contract types), <code>pkg/abi</code> (the 5-op wire ABI), <code>cmd/workspace-agentd</code> (supervisor + sessionstate authority), <code>api/internal</code> (proxy/SSE/eventbroker/board), <code>pkg/board</code> (drive/outbox/claims), <code>local/test.sh</code> (credential pattern)
+<strong>Failure frame:</strong> the 2026-12-14 incident class — workers dying silently (empty turns, mid-turn stalls, envelope tears, wedged busy-state, lost compactions)</p>
 <hr />
-<h2 id="1-the-seam-levels-where-behaviors-live-and-are-tested">1. The seam levels (where behaviors live and are tested)<a class="headerlink" href="#1-the-seam-levels-where-behaviors-live-and-are-tested" title="Permanent link">&para;</a></h2>
+<h2 id="0-purpose-and-method">0. Purpose and method<a class="headerlink" href="#0-purpose-and-method" title="Permanent link">&para;</a></h2>
+<h3 id="01-why-this-document-exists">0.1 Why this document exists<a class="headerlink" href="#01-why-this-document-exists" title="Permanent link">&para;</a></h3>
+<p>The 2026-12-14 incident class was not one bug; it was a <strong>property of the seam</strong>: workers died — produced empty turns, stalled mid-turn, tore wire envelopes, latched busy-state, lost compactions — and <strong>no surface anywhere said so</strong>. Every one of those deaths crossed at least one of the four seam levels below while carrying a shape that unit pins accepted — and the 2026-12-13 render drift proved a FOURTH seam the backend never sees: the opencode 2.4.5 <code>filePath</code>→<code>path</code> rename rendered a write tool call WITHOUT its input while every backend seam stayed green (#2318). The repo already holds shape-level pins (fixture matrices, golden wires, parity gates); what it held NOTHING of was <strong>behavior over time</strong>: no test called against a real LLM through a real harness session and asserted what must be true <em>afterwards</em>.</p>
+<p>This document is the missing contract. It enumerates the abstracted harness interface's expected behaviors as numbered, testable statements — <strong>one harness-agnostic list</strong> (the owner's ARCHITECTURE DIRECTIVE of 2026-12-16: ONE set of expected behaviors, run across ALL harnesses; the harness agent interface handles the translation; the guarantee is consistent behavior for all harnesses AT THE INTERFACE) — with, per behavior: the observable assertion, the owning seam layer, the failure class it pins (mapped to the 2026-12-14 incidents, ALL SIXTEEN classes, §4.1), the capability-flag bindings (§1.3), and the test tier that exercises it.</p>
+<p><strong>The charter-coverage note.</strong> The charter's original bar ("≥6 behaviors × 2 harness legs × 3 seam levels") is delivered by this reframing, not abandoned by it: 9 behaviors (B0–B8) × the 2 in-tree harnesses (the §3 matrix) × 4 seam levels (the per-behavior level-ownership tables + §2.9) — the per-leg CELL framing of rev 1 is superseded per the directive, while the coverage stays total and the harness-specific truth survives as declared flags and adapter witnesses, never as per-leg assertions in the framework.</p>
+<h3 id="02-the-meta-rule-behavior-0">0.2 The meta-rule (behavior 0)<a class="headerlink" href="#02-the-meta-rule-behavior-0" title="Permanent link">&para;</a></h3>
+<blockquote>
+<p><strong>B0 — Never silence.</strong> Every behavior below is a restatement of one meta-contract: a worker's death is always OBSERVABLE at some seam level, within a bounded window, as a typed fact — never as the absence of a fact. "Silence" (an empty turn, a stuck state, a swallowed frame, a vanished compaction) is itself the failure. This is the #2313 contract (the provider-error-turn-surfacing closure: every Send produces a settle or a typed failure — never silence) restated at behavior level and generalized to the whole seam.</p>
+</blockquote>
+<h3 id="03-the-architecture-rule-one-behavior-list-one-suite-the-adapters-translate">0.3 The architecture rule: ONE behavior list, ONE suite, the adapters translate<a class="headerlink" href="#03-the-architecture-rule-one-behavior-list-one-suite-the-adapters-translate" title="Permanent link">&para;</a></h3>
+<p>The owner directive (2026-12-16) is a framing rule, and everything below is shaped by it:</p>
+<ol>
+<li><strong>The framework carries minimal to no harness-specific code.</strong> The behaviors B0–B8 are asserted over the ABSTRACT interface (<code>pkg/agent.Adapter</code> + <code>pkg/session</code> contract types + <code>pkg/abi</code> + the agentd/API/board surfaces) — never over a harness's internals. A harness name appears in this contract only as a <strong>declared flag value</strong> (§1.3) or an <strong>adapter witness</strong> (the per-harness translation notes), never as an assertion the framework makes.</li>
+<li><strong>The per-harness translation lives in the ADAPTERS</strong> (<code>pkg/agent/pi</code>, <code>pkg/agent/opencode</code> — their job, not the framework's). The adapters translate the harness's wire into <code>pkg/session</code>'s contract; the ONE turn-failure classifier, the ONE busy vocabulary, the delivery ladder, the authority's projection are all harness-agnostic code the adapters FEED, not re-implement.</li>
+<li><strong>Capability differences are FLAGS.</strong> Every harness-specific assertion becomes a capability flag (§1.3). Flag off = the behavior arm is skipped AND the capability is DOCUMENTED as absent (in the registry, in the suite's typed skip output) — never silently untested. Flag on = the arm is exercised; where the witness SHAPE differs (not the capability), the flag binds the witness the suite reads.</li>
+<li><strong>The behavior suite is ONE implementation parameterized by a harness handle.</strong> The handle is the registered harness id (the ONE registry, <code>pkg/agent/harness_registry.go</code>); the suite drives spawn/send/settle/restore/compact through the interface; the harness handle selects the adapter and reads its flag declarations. A new harness complies by implementing the interface + declaring its flags — zero framework changes (mechanically enforced by <code>cmd/workspace-agentd/control_socket_parity_gate_test.go</code> and <code>cmd/workspace-agentd/third_harness_proof_test.go</code>).</li>
+</ol>
+<h3 id="04-how-to-read-a-behavior-entry">0.4 How to read a behavior entry<a class="headerlink" href="#04-how-to-read-a-behavior-entry" title="Permanent link">&para;</a></h3>
+<p>Each behavior (B1–B8) carries:</p>
+<ul>
+<li><strong>Statement</strong> — the single testable sentence, harness-agnostic.</li>
+<li><strong>Interface-level assertion</strong> — what a test asserts against the interface's truth surfaces, phrased so the SAME assertion runs for every harness (the ONE implementation's assertion).</li>
+<li><strong>Pinned failure class</strong> — the 2026-12-14 incident class (§4's IC-x ids) and the concrete precedent instance(s) in this repo's history.</li>
+<li><strong>Bounds</strong> — every window a behavior promises is bounded and parameterized; a behavior without a bound is not testable and does not belong in this contract.</li>
+<li><strong>Seam-level ownership</strong> — the harness-agnostic table: for each level (L1–L3 execution, L4 render in §2.9), the code that must make the behavior hold there and the tier that exercises it. The levels are the SAME for every harness — that is the point of the abstraction.</li>
+<li><strong>Adapter translation witnesses</strong> — the per-harness honest witness for the behavior's evidence (the adapter's job); each difference is a declared flag binding in §1.3's registry.</li>
+<li><strong>Capability flags</strong> — which §1.3 entries the behavior reads; the default is UNIVERSAL (no flag needed).</li>
+</ul>
+<p>Assertions are expressed against <strong>truth surfaces</strong>, never internals — the #1127 lesson stated once here: production adapters are wrapped, and seam assertions fail silently through wrappers, so the assertion lives on the interface at the level that owns it.</p>
+<h3 id="05-the-test-tiers">0.5 The test tiers<a class="headerlink" href="#05-the-test-tiers" title="Permanent link">&para;</a></h3>
+<p>Defined by tsk-ivory-musket-generates (the tier lanes); restated here because every behavior cites them:</p>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Name</th>
+<th>Where it runs</th>
+<th>Credentials</th>
+<th>What it is for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Tier 1</strong></td>
+<td>mocked, per-PR</td>
+<td>CI on every PR; <code>make harness-behavior-tier1</code></td>
+<td>none (deterministic mocks/fakes)</td>
+<td>Shape + logic + state-machine behavior, reproducible and cheap; the regression wall</td>
+</tr>
+<tr>
+<td><strong>Tier 2</strong></td>
+<td>real-LLM nightly</td>
+<td><code>.github/workflows/harness-behavior-nightly.yml</code>; <code>make harness-behavior-tier2</code></td>
+<td><code>LLM_BASE_URL</code>/<code>LLM_API_KEY</code>/<code>LLM_MODEL</code> (the <code>local/test.sh</code> credential pattern)</td>
+<td>The behaviors that only a REAL LLM + REAL harness session can exercise: long chains, compaction, reconnect under live streams — budget-capped (turns/tokens/wall-time) with loud exceed-failure and diagnostic-dump artifacts</td>
+</tr>
+<tr>
+<td><strong>Tier 3</strong></td>
+<td>real-LLM pre-release gate</td>
+<td>the release workflow, BEFORE any tag-consuming step; <code>make harness-behavior-tier3</code></td>
+<td>same pattern</td>
+<td>The full battery gates every release train; the 2026-12-14 class must fail the train pre-publish, not surface post-release</td>
+</tr>
+<tr>
+<td>local</td>
+<td>any tier, ad hoc</td>
+<td>any credentialed pod (this workspace)</td>
+<td>same pattern</td>
+<td>The pod runs all tiers via the same make targets; cred-less lanes SKIP loudly — a SKIP is never a pass</td>
+</tr>
+</tbody>
+</table>
+<p>Every tier-2/tier-3 suite carries the SKIP flag for cred-less lanes (<code>test.sh</code> pattern): absent credentials produce a <strong>loud, typed skip</strong> — never a silent green. The SAME loud-skip semantics govern flag-off arms (§1.3): a skipped arm names its flag.</p>
+<hr />
+<h2 id="1-the-interface-under-contract">1. The interface under contract<a class="headerlink" href="#1-the-interface-under-contract" title="Permanent link">&para;</a></h2>
+<h3 id="11-the-harness-handle-and-the-adapters-translation-inventory">1.1 The harness handle and the adapters' translation inventory<a class="headerlink" href="#11-the-harness-handle-and-the-adapters-translation-inventory" title="Permanent link">&para;</a></h3>
+<p>The harness vocabulary is the ONE registry (<code>pkg/agent/harness_registry.go</code> — the single declarative source every consumer derives from; a third harness adds one entry and its package, nothing else). The interface under contract is the framework's surface: <code>pkg/agent.Adapter</code> (sessions, messaging, history, <code>Capabilities()</code>), <code>pkg/agent.SeamClient</code> (the pod-side MCP tools' harness-keyed seam), <code>pkg/session</code> contract types (Message/Event/SendOpts/TurnFailure), <code>pkg/abi</code> (the 5-op wire ABI), and the agentd/API/board surfaces of §1.2. The two in-tree harnesses are ADAPTERS of that interface — the table below is their translation inventory (the witnesses they feed the framework), not a framework split:</p>
+<table>
+<thead>
+<tr>
+<th>Harness</th>
+<th>Runtime shape (the adapter's supervision burden)</th>
+<th>Delivery shape (the adapter's translation)</th>
+<th>Settle witness (what the adapter reads)</th>
+<th>Compaction translation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>pi</strong> (<code>pkg/agent/pi</code>)</td>
+<td>one child process per live session (<code>pi --mode rpc</code>), supervised; transcript is the durable <code>.jsonl</code> witness</td>
+<td>prompt write → subscribe → settle; queued input persists at the NEXT turn boundary</td>
+<td><code>agent_settled</code> is the ONLY idle transition (<code>agent_end</code> is not completion — retries resume)</td>
+<td>synchronous summarization RPC (the response arrives only after the summarization LLM turn); busy sessions answer <code>scheduled</code> (the boundary watcher fires at the turn's end)</td>
+</tr>
+<tr>
+<td><strong>opencode</strong> (<code>pkg/agent/opencode</code>)</td>
+<td>ONE multi-session server process; sessions are records (they survive the process)</td>
+<td>V1 synchronous POST (<code>/session/:id/message</code> returns the finished message); the V2 queue route is DEAD on the 1.18.x floor (#755, CLOSED SEV1 — and #1959's root cause)</td>
+<td>the synchronous response / <code>session.updated</code> SSE stream</td>
+<td>the summarize route queues server-side and completes at the turn boundary (the promise keeps itself)</td>
+</tr>
+</tbody>
+</table>
+<p>The guarantee the directive demands: <strong>consistent behavior for all harnesses AT THE INTERFACE</strong>. The legs differ deliberately in HOW they satisfy it — those differences are exactly the §1.3 registry's entries, and NOTHING else. The contract holds the SAME behaviors against both.</p>
+<h3 id="12-the-four-seam-levels">1.2 The four seam levels<a class="headerlink" href="#12-the-four-seam-levels" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
 <th>Level</th>
-<th>Layer</th>
-<th>The failure classes that live there</th>
+<th>Name</th>
+<th>What runs there</th>
+<th>The truth surfaces a test asserts against</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>L1 — Adapter</strong></td>
-<td>pkg/agent/pi, pkg/agent/opencode (the in-process seam)</td>
-<td>send/settle, stream integrity, harness drift (the 2.4.5 key-rename class)</td>
+<td><strong>L1</strong></td>
+<td>adapter in-process</td>
+<td>the harness's adapter (<code>pkg/agent/&lt;harness&gt;</code>) driven in-process against the real harness process; <code>pkg/agent.SeamClient</code>; <code>pkg/session</code> contract types (Message/Event/SendOpts/TurnFailure); <code>pkg/agent/provider429.go</code> (the ONE classifier + policy + retry loop)</td>
+<td>adapter return values and typed errors (<code>session.Message</code> with its Error/<code>ErrCode*</code> markers, <code>ErrSeamUnsupported</code>, <code>UnresolvedModelError</code>); <code>CountMessages</code>; the transcript-hygiene repair output</td>
 </tr>
 <tr>
-<td><strong>L2 — Supervisor</strong></td>
-<td>cmd/workspace-agentd (agentd: the bridge, session-state, the breaker, the ledger)</td>
-<td>generation-scoped dedupe, envelope tears, status propagation, claim-token integrity</td>
+<td><strong>L2</strong></td>
+<td>agentd supervisor</td>
+<td><code>cmd/workspace-agentd</code>: child-process/server supervision (spawn/restore/release fleet), the pod-local session-state authority (<code>cmd/workspace-agentd/sessionstate</code> — seq assignment, reseeded projection, stamped snapshot + ordered fanout, durable seq cursor, the authenticated ABI surface), the statusz tracker + the ONE busy vocabulary (<code>session_status_vocab.go</code>), the delivery ladder/outbox + keyed admission, boot/restart machinery, the control socket (+ the parity gate)</td>
+<td>the ABI surface (<code>Events(StreamFrame)</code>, <code>GetSnapshot(SessionSnapshot)</code> incl. <code>BusyComponents</code>, <code>Deliver(DeliveryAck)</code>, <code>GetDeliveryStatus(DeliveryStatus)</code>, <code>Act(ActionResult)</code>); statusz + <code>statuses</code> busy truth; <code>ReseedNotice</code> (boot / generation-change / stall-wake); the control socket's method ledger</td>
 </tr>
 <tr>
-<td><strong>L3 — Platform</strong></td>
-<td>API + board engine + frontend</td>
-<td>the slot gate, the lease lifecycle, the wedge, the suspend veto, the history render</td>
+<td><strong>L3</strong></td>
+<td>cluster workspace</td>
+<td>the API server (proxy handlers, the SSE fold + eventbroker replay ring — design 0069/0072, the busy snapshot, the session_index + phantom-busy heal), the controller (pod lifecycle, PVC persistence, the Workspace CRD conditions), the board (drive, outbox/wake ladder, claim leases, slot gate)</td>
+<td>REST reads (<code>GET session</code>, history, statuses); the SSE stream (frames + <code>whileAway</code> folds + <code>resync</code>); the busy snapshot; session_index reconciliation output; board claim/lease rows + <code>board_health</code> conditions</td>
 </tr>
 <tr>
-<td><strong>L4 — Render</strong></td>
-<td>frontend/src (MessagePart, MessageBubble, transformHistory)</td>
-<td>the history-vs-live asymmetry, error-bearing message drops, model_switch visibility</td>
+<td><strong>L4</strong></td>
+<td>render seam</td>
+<td>the FRONTEND's translation of the API surfaces into UI: <code>frontend/src/components/chat/MessagePart.tsx</code> + <code>MessageBubble.tsx</code> (the transcript part renderer — a tool part's input keys are read HERE, not where the wire put them), the session-view busy/streaming truth (<code>frontend/src/providers/SessionActivityProvider.tsx</code> — the two-legged busy badge: provider lease + the pod's live fold, PR #2247 lane 4b), the history/compaction/turn render</td>
+<td>rendered component output (vitest pins: <code>MessagePart.toolInputMatrix.test.tsx</code>, <code>MessagePart.test.tsx</code>, <code>SessionActivityProvider.*.test.tsx</code>) + the session-view e2e matrices (#2326/#2334). The level's REASON TO EXIST: a wire-shape rename the backend never notices — opencode 2.4.5 renamed the write tool's input key <code>filePath</code>→<code>path</code> and every L1–L3 seam stayed green while the UI rendered the tool call without its input (#2318, the 2026-12-13 incident). A render-seam failure is INVISIBLE to all three execution levels</td>
 </tr>
 </tbody>
 </table>
-<h2 id="2-the-behavior-contract-the-enumerated-testable-behaviors">2. The behavior contract (the enumerated, testable behaviors)<a class="headerlink" href="#2-the-behavior-contract-the-enumerated-testable-behaviors" title="Permanent link">&para;</a></h2>
-<h3 id="b1-sendsettle-every-send-produces-a-settle-or-a-typed-failure-never-silence">B1 — Send/settle: every send produces a settle or a typed failure — never silence<a class="headerlink" href="#b1-sendsettle-every-send-produces-a-settle-or-a-typed-failure-never-silence" title="Permanent link">&para;</a></h3>
+<p>A behavior holds when it holds at EVERY level its ownership table covers — including L4 where the behavior renders (§2.9 enumerates the per-behavior render arms). A level may not observe everything for a given harness (opencode has no per-session child to witness; pi has no server-side queue to witness) — the behavior's translation-witness note states the harness's honest witness, never a fiction; an unreadable witness degrades conservatively before any busy classification is consulted (the ONE-vocabulary rule, B3).</p>
+<h3 id="13-the-capability-flag-vocabulary">1.3 The capability-flag vocabulary<a class="headerlink" href="#13-the-capability-flag-vocabulary" title="Permanent link">&para;</a></h3>
+<p>The directive's mechanism: <strong>capability differences are FLAGS that turn features on/off per harness</strong>. This section defines the vocabulary every suite and this contract read.</p>
+<p><strong>What a flag is.</strong> A flag is a named value the harness DECLARES — a witness binding (how the harness satisfies an interface assertion) or an on/off capability (whether an arm exists at all). Flags are declared at the harness's registration point: the ONE registry's entry (<code>HarnessSpec</code>, <code>pkg/agent/harness_registry.go</code> — the vocabulary home the registry already centralizes) extended with the declaration the suites read; the field's landing is part of the suite-lane wiring (tsk-ivory-musket-generates), not a runtime change this document makes. Flags are STRINGS, namespaced by domain (<code>witness.*</code>, <code>resume.*</code>, <code>process.*</code>, <code>compaction.*</code>, <code>delivery.*</code>, <code>render.*</code>, <code>control_socket.*</code>).</p>
+<p><strong>Semantics.</strong></p>
 <ul>
-<li><strong>Assertion:</strong> for every Send through the interface, the session's transcript eventually contains EITHER the turn's output OR a typed failure (never a zero-part silence).</li>
-<li><strong>Owning layer:</strong> L1 (the adapter) + L2 (the bridge).</li>
-<li><strong>Pinned failure class:</strong> the provider-429 empty turns (2026-12-13 waves 1–2); the render-side drop (#2385 — L4).</li>
-<li><strong>Tier:</strong> mocked per-PR (the fake-child seams); real-LLM nightly.</li>
+<li><strong>UNIVERSAL is the default.</strong> The behaviors B0–B8 are interface-level; every harness satisfies every behavior. A flag exists ONLY where the harness genuinely lacks an arm (an on/off capability — OFF means the arm is skipped, loudly) or satisfies it through a different honest witness (a binding — the suite reads the declared witness, never a harness guess).</li>
+<li><strong>Flag OFF = skipped AND documented absent.</strong> A suite reaching a flag-off arm emits a loud typed skip NAMING the flag, and the capability's absence is recorded in the registry table below (with its citation). Never silently untested; never a fake arm.</li>
+<li><strong>Flag ON/bound = exercised as declared.</strong> The suite drives the interface; the adapter delivers the arm; the declared witness is what the assertion reads.</li>
+<li><strong>A difference not in the registry is a defect.</strong> A suite encountering an assertion it can only express harness-specifically WITHOUT a registry entry files the gap; the entry lands here by PR (governance rule 7). The registry is exhaustive by construction — that is how "the framework carries minimal to no harness-specific code" stays true.</li>
+<li><strong>Relation to <code>pkg/session.Capability</code>.</strong> The session-level advertisement (<code>CapSteer</code>/<code>CapQueue</code>/<code>CapRewind</code>/<code>CapFork</code>/<code>CapStash</code>/<code>CapDiff</code>/<code>CapReasoning</code> — <code>pkg/session/session.go</code>, what adapters' <code>Capabilities()</code> return and clients render/hide) is a DIFFERENT axis: it says what a session OFFERS; the flags say how a harness SATISFIES this contract. A flag may reference a session capability (e.g. the queue-capability divergence between the two adapters below is real and observable) but the vocabularies stay separate.</li>
 </ul>
-<h3 id="b2-sendsettle-exactly-once-one-send-one-transcript-entry-one-effect-under-redelivery">B2 — Send/settle exactly-once: one send → one transcript entry → one effect, under redelivery<a class="headerlink" href="#b2-sendsettle-exactly-once-one-send-one-transcript-entry-one-effect-under-redelivery" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> redelivery of the same harness message id (any number of times, across re-drive storms, concurrent duplicate Delivers, mid-delivery child restarts) produces exactly one prompt, one user entry, one effect — generation-scoped (a child restart bumps the generation and legitimately re-delivers).</li>
-<li><strong>Owning layer:</strong> L2 (the bridge ledger, the generation-scoped dedupe).</li>
-<li><strong>Pinned failure class:</strong> the 2026-12-13 six-copy delivery (the outbox terminus re-arm redriving past the blind oracle).</li>
-<li><strong>Tier:</strong> mocked per-PR (the #2319 fake-child seams); real-LLM nightly.</li>
-</ul>
-<h3 id="b3-status-truth-the-platforms-session-status-view-matches-the-harnesss-actual-state-at-every-sampled-point">B3 — Status truth: the platform's session-status view matches the harness's actual state at every sampled point<a class="headerlink" href="#b3-status-truth-the-platforms-session-status-view-matches-the-harnesss-actual-state-at-every-sampled-point" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> across spawn/restore/restart/re-claim/upgrade × busy/settled/failed, the platform view (the API projection, the frontend) equals the harness's actual state within a bounded window.</li>
-<li><strong>Owning layer:</strong> L2 (the aggregator) + L3 (the projection) + L4 (the render).</li>
-<li><strong>Pinned failure class:</strong> the deferred-restart gauge TOCTOU (#2363); the busy inversion (#2223); the wedged busy-state (2026-12-15).</li>
-<li><strong>Tier:</strong> mocked per-PR; real-LLM gate.</li>
-</ul>
-<h3 id="b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-reach-the-final-turn-without-halt">B4 — Long-chain endurance: N sequential agent turns with tool calls reach the final turn without halt<a class="headerlink" href="#b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-reach-the-final-turn-without-halt" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> N ≥ 200 turns with ≥ 100 tool calls complete with the end-condition met; per-turn ledger completeness (no lost turns); a mid-chain no-progress timeout FAILS loudly with a diagnostic dump.</li>
-<li><strong>Owning layer:</strong> L1 + L2 (the whole chain).</li>
-<li><strong>Pinned failure class:</strong> the mid-chain stalls (2026-12-14/15 — the hour-long advanced=false turns).</li>
-<li><strong>Tier:</strong> real-LLM nightly + gate; a 20-turn mocked smoke per-PR.</li>
-</ul>
-<h3 id="b5-compaction-completes-when-the-context-compacts-it-completes-and-the-session-continues-coherently">B5 — Compaction completes: when the context compacts, it completes and the session continues coherently<a class="headerlink" href="#b5-compaction-completes-when-the-context-compacts-it-completes-and-the-session-continues-coherently" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> the compaction event starts and completes (observable); the post-compaction turn references the pre-compaction context coherently (a probe turn asserts the retained facts); no silent truncation.</li>
-<li><strong>Owning layer:</strong> L1 (the harness's compaction) + L2.</li>
-<li><strong>Pinned failure class:</strong> untested today — the owner's question ("does compaction properly get completed when called?").</li>
-<li><strong>Tier:</strong> real-LLM nightly + gate.</li>
-</ul>
-<h3 id="b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-current-truth">B6 — Stream integrity: SSE/event delivery survives a forced disconnect — reconnect restores CURRENT truth<a class="headerlink" href="#b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-current-truth" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> a forced mid-turn disconnect + reconnect delivers the CURRENT state (busy truth, not stale replay); missed events are accounted (the fold/replay contract); 5× cycles hold.</li>
-<li><strong>Owning layer:</strong> L2 (the lane) + L3 (the SSE delivery) + L4 (the render).</li>
-<li><strong>Pinned failure class:</strong> the owner-observed stale-busy-after-reconnect; the 2026-12-15 envelope tear (the agentd↔API lane severing mid-turn — delivery loss).</li>
-<li><strong>Tier:</strong> mocked per-PR; real-LLM gate.</li>
-</ul>
-<h3 id="b7-queued-window-integrity-messages-queued-against-a-busy-session-render-during-the-gap-deliver-exactly-once-at-the-boundary-survive-reconnectsrestarts-preserve-order">B7 — Queued-window integrity: messages queued against a busy session render during the gap, deliver exactly-once at the boundary, survive reconnects/restarts, preserve order<a class="headerlink" href="#b7-queued-window-integrity-messages-queued-against-a-busy-session-render-during-the-gap-deliver-exactly-once-at-the-boundary-survive-reconnectsrestarts-preserve-order" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> queued messages render as QUEUED during the gap (visible, distinguishable from delivered); the boundary delivery is exactly-once; the queue survives a stream tear and a child restart (zero loss, zero duplication); three queued messages deliver in order; multi-turn accumulation behaves per documented semantics.</li>
-<li><strong>Owning layer:</strong> L2 (the queue) + L4 (the queued render).</li>
-<li><strong>Pinned failure class:</strong> the queued-window blindness (the 2026-12-13 oracle) — SHIPPED (#2372, release 0.44.51).</li>
-<li><strong>Tier:</strong> mocked per-PR (the fake-child seams); real-LLM nightly.</li>
-</ul>
-<h3 id="b8-model-resolution-an-unresolvable-model-fails-loudly-at-the-writer-and-the-spawner-never-a-silent-fallback">B8 — Model resolution: an unresolvable model fails loudly at the writer and the spawner — never a silent fallback<a class="headerlink" href="#b8-model-resolution-an-unresolvable-model-fails-loudly-at-the-writer-and-the-spawner-never-a-silent-fallback" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> a configured model that cannot resolve against the harness catalog fails the render LOUDLY (typed error naming the id + the available catalog); the spawner pre-flight refuses the spawn with a typed wait_reason; a render-vs-image catalog disagreement surfaces.</li>
-<li><strong>Owning layer:</strong> L1 (the writer) + L2 (the spawner).</li>
-<li><strong>Pinned failure class:</strong> the wave-1 silent omission (the settings.json omission landing dead workers).</li>
-<li><strong>Tier:</strong> mocked per-PR.</li>
-</ul>
-<h3 id="b9-the-board-lifecycle-the-stage-machines-arbitration-is-starvation-free-and-slot-truthful">B9 — The board lifecycle: the stage machine's arbitration is starvation-free and slot-truthful<a class="headerlink" href="#b9-the-board-lifecycle-the-stage-machines-arbitration-is-starvation-free-and-slot-truthful" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> in_use ≤ worker_slots at every state; the resume-time reconcile reaps stale leases BEFORE the dispatch resumes; the suspend veto (a suspend never fires with pending non-terminal rows); a Claim never mints on a terminal row; the review lane holds its lease (a merged-and-approved row never terminalizes on a timer).</li>
-<li><strong>Owning layer:</strong> L3 (the board engine).</li>
-<li><strong>Pinned failure class:</strong> the 8-hour dispatch starvation + the suspend (2026-12-15); the in_review lease-wedge (12 escalations, 2026-12-14/15).</li>
-<li><strong>Tier:</strong> TLA+ (the formal proof — SprintBoard extension) + the burst pins per-PR.</li>
-</ul>
-<h3 id="b10-historylive-symmetry-the-live-streams-error-surface-and-the-history-render-agree-on-whether-a-turn-failed">B10 — History/live symmetry: the live stream's error surface and the history render agree on whether a turn failed<a class="headerlink" href="#b10-historylive-symmetry-the-live-streams-error-surface-and-the-history-render-agree-on-whether-a-turn-failed" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> an error-bearing assistant message (any provider failure) renders in BOTH the live stream and the history reload (as the visible error bubble); model_switch renders as a system divider; the two views never disagree.</li>
-<li><strong>Owning layer:</strong> L4 (the transform + the render).</li>
-<li><strong>Pinned failure class:</strong> #2385 (the 8 provider_error messages + 2 model_switch rendered as nothing on reload — the owner's own session).</li>
-<li><strong>Tier:</strong> mocked per-PR (the verbatim-payload fixture).</li>
-</ul>
-<h3 id="b11-breaker-policy-safety-no-unclassified-turn-the-parking-precedes-the-terminus-the-ladder-terminates">B11 — Breaker policy safety: no unclassified turn; the parking precedes the terminus; the ladder terminates<a class="headerlink" href="#b11-breaker-policy-safety-no-unclassified-turn-the-parking-precedes-the-terminus-the-ladder-terminates" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong>Assertion:</strong> every zero-part turn increments the counter carrying a cause; the breaker parks before the escalation terminus; the cooldown/escalate ladder terminates (no infinite loop).</li>
-<li><strong>Owning layer:</strong> L2 (the breaker).</li>
-<li><strong>Pinned failure class:</strong> the 2026-12-14 empty-turn wave (the policy unexercised).</li>
-<li><strong>Tier:</strong> TLA+ (the GenerationBreaker model) + the unit pins.</li>
-</ul>
-<hr />
-<h2 id="3-the-capability-flags-the-flag-vocabulary">3. The capability flags (the flag vocabulary)<a class="headerlink" href="#3-the-capability-flags-the-flag-vocabulary" title="Permanent link">&para;</a></h2>
-<p>Universal behaviors (B1–B3, B9, B10 — every harness, no flags). Capability-gated behaviors:</p>
+<p><strong>The registry</strong> (the exhaustive difference set for the two in-tree harnesses; every entry's witness/absence verified in-tree):</p>
 <table>
 <thead>
 <tr>
 <th>Flag</th>
-<th>Behavior</th>
+<th>What it gates</th>
 <th>pi</th>
 <th>opencode</th>
+<th>Absence/shape documentation</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>compaction</code></td>
-<td>B5</td>
-<td>✓</td>
-<td>✓</td>
+<td><code>witness.settle</code></td>
+<td>the settle evidence B1/B3's arms read (the ONLY idle-transition proof)</td>
+<td><code>agent_settled</code> async event (the transcript tail as durable witness)</td>
+<td>the V1 synchronous response / <code>session.updated</code> SSE</td>
+<td>both present — a binding, not an absence</td>
 </tr>
 <tr>
-<td><code>queued_window.render_during_gap</code></td>
-<td>B7 (the render-during-gap leg)</td>
-<td>✓ (delivery-time persistence — the #2319 contract)</td>
-<td>✓</td>
+<td><code>witness.transcript_tail</code></td>
+<td>the durable turn evidence a restart re-drives from (B7)</td>
+<td>the durable <code>.jsonl</code> transcript tail</td>
+<td>the server's SQLite session records (they survive the process)</td>
+<td>both present — a binding</td>
 </tr>
 <tr>
-<td><code>stream.reconnect_replay</code></td>
-<td>B6 (the missed-event replay leg)</td>
-<td>✓</td>
-<td>✓</td>
+<td><code>resume.evidence</code></td>
+<td>the mid-turn interruption classifier (B7)</td>
+<td><code>jsonl_tail</code> (the durable-tail classifier, <code>pkg/agent/pi/turntail.go</code>)</td>
+<td><code>wire_unknown</code> (the finish-<code>unknown</code>-no-error shape → the single re-prompt)</td>
+<td>both present — a binding</td>
 </tr>
 <tr>
-<td><code>model.resolution_catalog</code></td>
-<td>B8 (the catalog-claim leg)</td>
-<td>✓</td>
-<td>✓</td>
+<td><code>process.model</code></td>
+<td>the endurance arms (B4): what survives the chain</td>
+<td><code>child_per_session</code> (recycle/release re-attach is the bounded edge)</td>
+<td><code>multi_session_server</code> (single-process endurance: memory bounded, no event-loop starvation false-fires)</td>
+<td>both present — a binding</td>
+</tr>
+<tr>
+<td><code>compaction.scheduling</code></td>
+<td>how a busy-session compact behaves (B5)</td>
+<td><code>scheduled_at_boundary</code> (the boundary watcher answers <code>scheduled</code>; the promise is real)</td>
+<td><code>server_side_queue</code> (the summarize route queues server-side; the promise keeps itself)</td>
+<td>both present — a binding</td>
+</tr>
+<tr>
+<td><code>delivery.async_queue</code></td>
+<td>the <code>SendAsync</code> arm (B1's dead-route-never-silently-used assertion)</td>
+<td>n/a (pi delivers through the bridge's admission path)</td>
+<td><strong>OFF</strong> — the V2 queue route is DEAD on the 1.18.x floor; every call 404s</td>
+<td>#755 (the CLOSED SEV1; #1959's root cause) — SendAsync's remaining-caller ledger is the enforcement; the arm is skipped and the absence cited</td>
+</tr>
+<tr>
+<td><code>render.tool_input_keys</code></td>
+<td>the L4 tool-part input shape (§2.9; B2's render arm)</td>
+<td>pi's tool-part shapes (no rename on record)</td>
+<td><code>path</code> (2.4.5+), <code>filePath</code> (1.x) — BOTH generations pinned</td>
+<td>#2318 — <code>MessagePart.toolInputMatrix.test.tsx</code> pins BOTH; a drift reddens L4 first</td>
+</tr>
+<tr>
+<td><code>control_socket.vitals</code></td>
+<td>the control socket's <code>vitals</code> method (L2 parity)</td>
+<td><strong>OFF</strong> — "pi is multi-child: no single child vitals; busy evidence is the aggregator's"</td>
+<td>on</td>
+<td>the parity gate's LEDGERED absence (<code>cmd/workspace-agentd/control_socket_parity_gate_test.go</code>:80)</td>
+</tr>
+<tr>
+<td><code>control_socket.harness_status</code></td>
+<td>the control socket's <code>harness_status</code> method (L2 parity)</td>
+<td>on</td>
+<td><strong>OFF</strong> — "opencode's statusz derivation is the inline HTTP+SSE path — no driver aggregator"</td>
+<td>the parity gate's LEDGERED absence (<code>cmd/workspace-agentd/control_socket_parity_gate_test.go</code>:87)</td>
+</tr>
+<tr>
+<td>session-capability advertisement (reference)</td>
+<td>what <code>Capabilities()</code> returns to clients (the OTHER axis)</td>
+<td>steer + queue + reasoning</td>
+<td>queue + reasoning (+ diff when the differ is wired; steer supported upstream but not exposed; rewind/fork/stash not implemented upstream)</td>
+<td>in-code, <code>pkg/agent/pi/adapter.go:774</code> / <code>pkg/agent/opencode/adapter.go:1530</code> — cited as the divergence EXAMPLE, not a contract flag</td>
 </tr>
 </tbody>
 </table>
-<p>Flag-off semantics: the behavior is <strong>skipped and DOCUMENTED as absent</strong> in the harness's capability manifest — never silently untested. A new harness declares its flags at registration; the suite runs the universal set + the flagged set.</p>
+<p><strong>The third-harness rule.</strong> A new harness complies with this contract by: registering its vocabulary entry (one registry line) + implementing the interface + declaring its flags in this registry + embedding the delivery core (<code>pkg/agentd/delivery</code>, design 0075 §6 story 5 — the third-harness proof drives the embedding contract end-to-end) — zero framework changes. The parity gate keeps the control socket's method set gated across harnesses (a method added tomorrow is gated tomorrow; a deliberate absence must be LEDGERED with a reason — today exactly the two rows above); <code>third_harness_proof_test</code> proves the behaviors hold over the embedding. This document's behaviors are the property-level twin of those structural gates.</p>
+<h3 id="14-cross-cutting-contract-the-embedding-obligation">1.4 Cross-cutting contract: the embedding obligation<a class="headerlink" href="#14-cross-cutting-contract-the-embedding-obligation" title="Permanent link">&para;</a></h3>
+<p>Kept from rev 1 verbatim in spirit: a third harness complies by implementing the SAME behaviors over its own translation — the turn-failure rule is ONE classifier applied where each adapter translates its wire into <code>pkg/session</code>'s contract, the delivery core is EMBEDDED not re-implemented, and the control socket's method set is parity-gated across harnesses. §1.3's registry + §3's matrix are the operational form of that obligation.</p>
 <hr />
-<h2 id="4-the-failure-mode-traceability-the-complete-2026-12-1315-inventory-all-16-classes">4. The failure-mode traceability (the complete 2026-12-13/15 inventory — all 16 classes)<a class="headerlink" href="#4-the-failure-mode-traceability-the-complete-2026-12-1315-inventory-all-16-classes" title="Permanent link">&para;</a></h2>
+<h2 id="2-the-behaviors">2. The behaviors<a class="headerlink" href="#2-the-behaviors" title="Permanent link">&para;</a></h2>
+<p>Incident-class ids (§4 has the full traceability): <strong>IC-1</strong> empty turns · <strong>IC-2</strong> mid-turn stalls · <strong>IC-3</strong> envelope tears · <strong>IC-4</strong> wedged busy-state · <strong>IC-5</strong> lost compactions · <strong>IC-0</strong> the meta-class (silence).</p>
+<hr />
+<h3 id="b1-sendsettle-totality-every-send-produces-a-settle-or-a-typed-failure-never-silence">B1 — Send/settle totality: every Send produces a settle or a typed failure — never silence<a class="headerlink" href="#b1-sendsettle-totality-every-send-produces-a-settle-or-a-typed-failure-never-silence" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> For every harness implementing the interface, every <code>Send</code> (synchronous or async-enqueued) either <strong>settles</strong> — the assistant's completed response exists and is projectable — or <strong>fails TYPED</strong>, with the failure class enumerated below. There is no third outcome: no send returns-and-is-never-heard-from-again, no turn ends without a settle witness or a typed failure marker, and no in-flight send outlives its caller's budget in silence.</p>
+<p><strong>Interface-level assertion.</strong> Driving the interface's send path for harness H, at every level that owes the truth: (a) the outcome resolves to settled-or-typed — zero unmarked turns; (b) a redelivery of the same logical message (same dedupe key, stable across ladder attempts and terminus re-arms, generation-scoped) is a NO-OP — exactly one transcript user entry; &copy; every admission attempt is ledgered admitted/retried/failed-typed — no unknown-forever rows; (d) a failed platform forward is never acked terminal; (e) the async-queue arm (where declared ON) never silently rides a dead route.</p>
+<p><strong>Pinned failure class.</strong> IC-0 (silence) + IC-1. Precedent instances: the 2026-12-13 pi redelivery storm (one send, SIX transcript user entries — the settle-wait outlived the admission budget, the ack was lost while the bytes were already in the child's stdin, and the blind oracle re-drove past it); the 2026-12-13 zero-part turns (four completed-empty assistant turns recorded with clean stop reasons while the sidecar carried the verbatim 429 — lease-quiet, burned attempts, empty failure overlays, none diagnosable from the session surface).</p>
+<p><strong>Bounds.</strong> The settle window is the harness's delivery budget (the admission + settle budget the bridge enforces; the synchronous-response window where the witness is synchronous). Failure classes are CLOSED-ENUM at L1 (the adapters translate their wires into this ONE set): <code>provider_error</code> (verbatim reason), <code>aborted</code> (user-abort — never overwritten by the zero-part repair), partial-stream (<code>PartialTurnReason</code> with content preserved), response-lost (the written-but-unacknowledged class — the dedupe key is KEPT for exactly this class so at-least-once delivery survives), <code>seam_unsupported</code> (a verb the harness never had — typed, loud, worded with the harness name), provider-429-exhausted (bounded: 5 attempts by default, env <code>LLMSAFESPACES_PROVIDER429MAXATTEMPTS</code>; the failed turn carries the LAST verbatim provider error first + attempts-made). A retry re-issues the IDENTICAL request (same text, same model, same dedupe key, same in-flight turn context — no charter re-entry, no new platform-level delivery).</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter (<code>pkg/agent/&lt;harness&gt;</code>) + <code>pkg/session</code> translation</td>
+<td><code>Send</code> returns a non-empty projectable <code>session.Message</code> or a typed error from the closed set; a sent prompt that is acknowledged-then-lost resolves ADMITTED with the dedupe key retained (a re-drive no-ops at the bridge); a provider rejection surfaces as a failed-with-reason turn, never a completed-empty one</td>
+<td>Tier 1 (real harness process, scripted provider) + Tier &#8532; (live provider in the chain suites)</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd</code> admission watch + the ladder/outbox terminus</td>
+<td>under redelivery, EXACTLY ONE transcript entry per logical message (keyed, generation-scoped admission — a crashed queue cannot silently swallow a re-drive); every attempt ledgered; a supervisor restart mid-delivery re-drives ONCE under the generation-scoped key, never duplicates</td>
+<td>Tier 1 (the 2257-class repro suite) + Tier &#8532; (ladder under live turns)</td>
+</tr>
+<tr>
+<td>L3</td>
+<td><code>pkg/board</code> wake worker + API proxy + session_index + the usagestream lane</td>
+<td>the platform's transcript/session_index reflects every sent message exactly once; a board wake's POST is attempted exactly-once-per-lease (the cross-replica attempt lease; a crashed holder's lease lapses with TTL and the retry re-drives); a failed forward is NEVER acked terminal; the busy-gated usagestream consumer's fold lands the turn-end even with no user SSE consumer attached (the claim-scoped ungated lane) — a board-only workspace loses no turn-end</td>
+<td>Tier 1 (store-level lease pins) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>the sent user message renders EXACTLY ONCE</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: the deliver→settle gate over <code>agent_settled</code>; the <code>piResponseLostError</code> class (written-but-unacknowledged; the bridge keeps the dedupe key). opencode: the V1 synchronous response verbatim; SendAsync's remaining-caller ledger holds (the <code>delivery.async_queue</code> OFF arm — the dead V2 route is never silently used; #755, with #1959 its root cause).</p>
+<p><strong>Existing pins that carry parts of this today:</strong> <code>cmd/workspace-agentd/admission_redelivery_2257_test.go</code> (the keyed-admission matrix), <code>pkg/agent/provider429_test.go</code> + <code>provider429_golden_test.go</code> (the classifier + the never-empty-turn rule across failure kinds), the wake attempt-lease pin (<code>api/internal/app/board_subscription_matcher_test.go</code> <code>TestBoardWakeWorker_AttemptLeaseSerializesReplicas</code>), the usagestream claim-scoped lane pins (<code>api/internal/app/board_2118_pins_test.go</code>). <strong>The suites that complete it:</strong> the long-chain suite (B4) asserts totality ACROSS a whole chain; the compaction and reconnect suites re-assert it under their edges.</p>
+<hr />
+<h3 id="b2-typed-failure-fidelity-every-failure-is-diagnosable-verbatim-reason-zero-part-repair-partial-preservation">B2 — Typed-failure fidelity: every failure is diagnosable — verbatim reason, zero-part repair, partial preservation<a class="headerlink" href="#b2-typed-failure-fidelity-every-failure-is-diagnosable-verbatim-reason-zero-part-repair-partial-preservation" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> When a turn fails under any harness, the transcript surface carries a FAILED-WITH-REASON turn: an assistant message with no parts is a failed turn (<code>ErrCodeProviderError</code>), the reason is the observed provider error VERBATIM when one exists (the gateway's own words are the diagnosis) and the canonical zero-part/partial reason when not, a mid-stream break preserves the partial content PLUS the structured marker, and a user abort (<code>ErrCodeAborted</code>) is never overwritten by any repair. No failure kind renders as a silent empty turn — at any level, execution or render.</p>
+<p><strong>Interface-level assertion.</strong> For harness H, every failure kind in the L1 closed-enum matrix yields, at every level: the failed-with-reason turn (verbatim-or-canonical reason), partial content + marker on mid-stream break, abort preserved through every repair, whitespace-only verbatim degrading to the canonical reason (never an empty reason string) — and zero arms in the matrix render a completed-empty turn at L1 or a normal-looking completion at L4.</p>
+<p><strong>Pinned failure class.</strong> IC-1 (empty turns), IC-3 (envelope tears — the torn stream's partial preservation arm). Precedent instance: the 2026-12-13 incident (four zero-part turns, clean stop reasons, verbatim <code>429 "No deployments available"</code> visible only in sidecar logs).</p>
+<p><strong>Bounds.</strong> The repair is applied at transcript-translation time (where the harness's wire becomes <code>pkg/session.Message</code>), so the bound is immediate — no window; the assertion is that the COMPLETED turn state can never be the unmarked-empty shape.</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter translation + <code>pkg/session/turnfailure.go</code></td>
+<td>the full failure-kind matrix (429 capacity, 429 free-limit, 5xx, mid-stream break) yields the typed failure at the interface; zero arms render completed-empty</td>
+<td>Tier 1 (golden failure-kind matrix — born-red) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> + <code>session_status_vocab.go</code> + the stall watchdog</td>
+<td>the authority's projection carries the typed failure (the event stream + snapshot show failed-with-reason, not busy-then-nothing); <code>error</code> classifies as PRE-idle (the mark survives until idle evidence lands — the conservative posture); the settle gate clears ONLY against authority idle proof; the stall watchdog's wake (<code>ReseedReasonStallWake</code>) on a turn whose promotion never landed produces a LOUD escalation (stalled-entries/wake-failure alerts), never a quiet reseed-into-silence</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>API transcript handlers + board failure evidence</td>
+<td>the API transcript render of a failed turn shows the failure; the board failure overlay is never EMPTY (the 2026-12-13 shape — a story failed with an empty overlay is a contract violation)</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>the failure marker + verbatim reason render; a zero-part turn NEVER renders as a normal completion; abort renders as aborted</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: the translation arm over pi's wire (<code>session.error</code> markers; <code>piResponseLostError</code> rides the response-lost class). opencode: the same matrix over opencode's wire (<code>session.error</code> markers, the finish-<code>unknown</code> stream-death shape). Both feed the SAME ONE classifier — the matrix is written once, per-harness arms exercise it over each wire.</p>
+<p><strong>Existing pins:</strong> <code>pkg/agent/pi/turnfailure_pins_test.go</code> + <code>pkg/agent/opencode/turnfailure_pins_test.go</code> (the zero-part/partial matrix over all failure kinds — born-red), <code>pkg/session/turnfailure_test.go</code> (the canonical-reason + abort-preservation contract), the breaker decision pins, the <code>TestGoldenFixtureMatrix_ToolInputAlwaysRides</code> input-integrity family. <strong>Completing suite:</strong> B4's chain (failures inside a long chain are individually typed AND the chain continues or ends typed).</p>
+<hr />
+<h3 id="b3-status-truth-busystate-transitions-propagate-to-the-platform-truth-within-a-bounded-window-across-spawn-restore-restart-reconnect">B3 — Status truth: busy/state transitions propagate to the platform truth within a bounded window — across spawn, restore, restart, reconnect<a class="headerlink" href="#b3-status-truth-busystate-transitions-propagate-to-the-platform-truth-within-a-bounded-window-across-spawn-restore-restart-reconnect" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> The platform's session-status view matches the harness's ACTUAL state at every sampled point of a session's life, within a bounded propagation window per transition, across every lifecycle edge (spawn, restore, restart, reconnect). One busy definition per input plane: a raw status value means live turn activity iff the harness has NOT declared the turn ended — only <code>idle</code> declares a turn ended (<code>busy</code>/<code>retry</code>/<code>error</code>/<code>compacting</code> are all in-flight); every surface that classifies a raw value reads the ONE table; a value the table does not know is never busy evidence; an UNREADABLE witness degrades conservatively (never idle-by-default) before the table is consulted.</p>
+<p><strong>Interface-level assertion.</strong> For harness H, at every sampled point across spawn → busy → settled → restart → restore → reconnect: the API busy snapshot + session_index + the pod's statusz/authority/presence surfaces give the SAME answer for the same session at the same instant (the ONE-vocabulary rule), within the bounded window; a harness process death mid-turn produces idle-or-error truth within the boot-epoch convergence bound, never latched busy; a lapsed claim never resurrects through a heartbeat/advisory (the claim-token guard answers "the claim lapsed — re-read"); the record-vs-alive distinction (where the harness's store outlives its process) is never conflated into busy.</p>
+<p><strong>Pinned failure class.</strong> IC-4 (wedged busy-state). Precedent instances: the #1573 tracker/projection divergence; D9 (three vocabularies, opposite answers for one session); the 2026-08-15 phantom-busy class (design 0050 — orphaned busy flags surviving process death forever, the perpetually-busy workaround era); the #2363 deferred-restart gauge TOCTOU (busy→idle between observation and partition parked the gauge past every budget); the 2026-12-14 pod-restart claim resurrection (a lapsed lease extended by a blind heartbeat).</p>
+<p><strong>Bounds.</strong> Propagation window: parameterized per edge, default ≤ one authority/statusz interval + the settle gate's bound; the harness-upgrade edge uses the generation boundary as its window edge; the boot window is the boot-epoch grace (a pre-boot-anchored busy inside the grace is KEPT — an OOM restart must not read as idle).</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter (statuses busy truth)</td>
+<td>the adapter's status readback reflects the harness process's actual phase (busy during a turn incl. compaction-turns; idle only against the declared settle witness); the record-vs-alive distinction is never conflated</td>
+<td>Tier 1 (real harness process, scripted turns) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd</code> (<code>session_tracker.go</code> + <code>session_status_vocab.go</code> + the authority)</td>
+<td>the statusz floor + the authority projection + <code>session_metadata</code> + the presence row give the SAME answer at the same instant; the floor respects the pending-ask carve-out; the settle gate clears only against authority idle proof; a process death mid-turn converges within the boot-epoch bound; the generation boundary resets stale marks (the old registry's marks are exactly as fictional as the dead process)</td>
+<td>Tier 1 (the D9-matrix pins, the boot-epoch convergence family) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>API proxy handlers (busy snapshot, phantom heal) + <code>pkg/board</code> heartbeat/lease rules</td>
+<td>the API busy snapshot + session_index match the pod's truth within the window; the phantom-busy heal clears an absent-session phantom (pre-boot anchor + healthy + authoritative → cleared + idle event) and KEEPS a live resumed turn (the live-turn never-idle guard); a lapsed lease never resurrects</td>
+<td>Tier 1 (store/handler pins) + Tier 2 (the status-propagation edge matrix, real restarts) + Tier 3</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>the busy badge reflects live truth under the two-legged contract (provider lease + the pod's live fold; lease TTL 30s — the ≤35s worst-case heal; a stale channel reads honest-unknown, never stale-true)</td>
+<td>Tier 1 (component/e2e) + Tier &#8532; (real turns render across real edges)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: statuses busy truth over the child (the aggregator's evidence — no per-child <code>vitals</code>, the <code>control_socket.vitals</code> OFF arm). opencode: the SSE tracker's marks compose with the registry floor under one definition; <code>/session</code> returns DB records that survive death and are NEVER busy evidence by themselves.</p>
+<p><strong>Existing pins:</strong> <code>cmd/workspace-agentd/session_status_vocab_test.go</code> (<code>TestPin_D9_OneBusyAnswerPerStatusValue</code>, the P-D9 matrix), the reconcile-heal family (<code>api/internal/handlers/proxy_reconcile_state_test.go</code>: <code>TestReconcileSessionState_HealsAbsentPhantomBusy</code> / <code>_BootWindowFreshKept</code> / <code>_UnknownAnchorKept</code> / the no-op arms), <code>cmd/workspace-agentd/busy_settle_1722_test.go</code>, the slot-gate lapsed-lease pins (<code>pkg/board/slot_gate_live_pins_test.go</code>). <strong>Completing suite:</strong> the status-propagation edge matrix (tsk-torrid-poncho-verifies) — <code>HarnessStatusPropagationEdges</code>.</p>
+<hr />
+<h3 id="b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-n-200-reach-the-final-turn-no-halt-no-stall-no-loss-status-truth-holding-across-the-whole-chain">B4 — Long-chain endurance: N sequential agent turns with tool calls (N ≥ 200) reach the final turn — no halt, no stall, no loss, status truth holding across the whole chain<a class="headerlink" href="#b4-long-chain-endurance-n-sequential-agent-turns-with-tool-calls-n-200-reach-the-final-turn-no-halt-no-stall-no-loss-status-truth-holding-across-the-whole-chain" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Driving a real session through a scripted task requiring ≥200 agent turns and ≥100 tool calls (file edits, greps, computations — a synthetic codebase task sized to force the depth) reaches the final turn with the task's end-condition met: every turn settles or fails typed (B1/B2 hold at every turn), the turn ledger is COMPLETE (no lost/unaccounted turns), status truth holds at every sampled point (B3 across the whole chain), and a mid-chain no-progress window FAILS the run loudly with a diagnostic dump (state, ledger, last events) — a halt can never pass silently.</p>
+<p><strong>Interface-level assertion.</strong> For harness H: the ≥200-turn chain driven through the interface completes the end-condition; the transcript's turn count equals the drive's ledger count; every turn's busy→idle transition lands within B3's window; the seq/event stream is gapless per session (the authority's seq contract); the board view converges (claim lease renewals ride live progress — observed-active deferrals; every turn-end lands the board fold even with no user stream attached; the session_index's final count converges to <code>CountMessages</code> ground truth); a no-progress wall fails loudly with the dump.</p>
+<p><strong>Pinned failure class.</strong> IC-2 (mid-turn stalls), IC-0. Precedent instances: the 2026-12-14 mid-chain halts invisible to every test; the design-0050 starvation chain (progressing turns killed by ambiguous evidence); the #2363 gauge limbo (a wedge invisible to the force path's own evidence).</p>
+<p><strong>Bounds.</strong> N (default 200), tool-call density (default ≥100), per-turn budget, TOTAL wall-time budget, and the no-progress timeout (parameterized; a configurable wall of no ledger-progress mid-chain = FAIL + dump). All budgets are loud-exceed (the run fails on exceed, never truncates quietly).</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter's deliver→settle loop at depth</td>
+<td>the chain completes at the interface; every turn typed; the transcript count equals the ledger</td>
+<td>Tier 2 (nightly) + Tier 3 (gate); 20-turn mocked smoke variant Tier 1</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd</code> supervision + authority + the deferred-restart gauge</td>
+<td>seq gaplessness; the fleet never wedges (the gauge clears within its budget under a genuinely progressing chain); the <code>process.model</code>-declared survival arm holds (pi: child recycle/release mid-chain re-attaches without losing the ledger; opencode: the single-server process survives the whole chain — memory bounded, no event-loop starvation false-fires, the corroborated-watchdog rule)</td>
+<td>Tier 2 + Tier 3</td>
+</tr>
+<tr>
+<td>L3</td>
+<td><code>pkg/board</code> + API + session_index</td>
+<td>lease renewals ride live progress; turn-end folds land (the ungated claim-scoped lane); the index converges to <code>CountMessages</code></td>
+<td>Tier 2 + Tier 3</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>every settled turn of the chain renders in order (no lost turn visible in the UI)</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: the child recycle/release mid-chain arm (the <code>process.model</code> binding's bounded edge). opencode: the single-server endurance arm (the same binding's other face).</p>
+<p><strong>Completing suite:</strong> <code>HarnessLongchainEndurance</code> (tsk-glassy-sitar-snorts) — the ≥200-turn suites + the 20-turn mocked smoke; ONE implementation, both harnesses driven by the handle; born-red on the injected mid-chain halt.</p>
+<hr />
+<h3 id="b5-compaction-completion-when-the-context-compacts-the-compaction-completes-the-session-continues-coherently-history-reflects-it-no-silent-truncation">B5 — Compaction completion: when the context compacts, the compaction COMPLETES — the session continues coherently, history reflects it, no silent truncation<a class="headerlink" href="#b5-compaction-completion-when-the-context-compacts-the-compaction-completes-the-session-continues-coherently-history-reflects-it-no-silent-truncation" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> A compaction — requested mid-turn (the worker compacting itself), at the turn boundary (scheduled), or triggered by context pressure — COMPLETES: the session continues (the next turn runs), the post-compaction session references pre-compaction context coherently (a probe turn asserts the task-relevant pre-compaction facts remain retrievable), the compaction is observable as a typed event/history record (<code>MessageCompaction</code> / <code>MESSAGE_TYPE_COMPACTION</code> with started/completed), and the compaction's call NEVER reports failure for a compaction that actually completed (the platform's budget must be sized to the summarization turn, not to a probe).</p>
+<p><strong>Interface-level assertion.</strong> For harness H: the compact verb on a busy session answers its declared <code>compaction.scheduling</code> disposition (the promise is real — the boundary/queue fires) and the compaction COMPLETES with the typed transcript record; the call budget exceeds the live summarization turn (a completed-but-declared-failed compact is a red assertion); the authority projects the compaction as a typed turn (compacting is BUSY under the ONE vocabulary for its whole duration) and the orchestration (busy → scheduled → boundary fire → completion event) is observed end-to-end; a restart mid-compaction resumes-or-fails TYPED (never a half-compaction silently presented as history); the API history after compaction contains the record AND the task-relevant pre-compaction facts remain retrievable (the cursor-walk read never serves a silently truncated transcript — B8's rule at the compaction edge); the session_index count reflects the history rewrite.</p>
+<p><strong>Pinned failure class.</strong> IC-5 (lost compactions). Precedent instances: the 2026-12-11 pi compact call-budget incident (pi's compact COMPLETED 3 seconds after the platform declared it failed at 502 — three call-path budgets sized for probes on a 57s summarization turn); the pre-1346 busy refusal (a worker compacting ITSELF always failed — "retry when the current turn ends" is advice a worker inside the turn cannot act on); the OOM-restart context-fill cycle (the compaction request was the user trying to clear a full context).</p>
+<p><strong>Bounds.</strong> The compaction completion window is sized to the summarization turn (parameterized; the 1373 budgets are the floor), the scheduled disposition fires within one turn boundary, and the completion event lands within the same bound. A compaction that does NOT complete is a typed failure at B1/B2 — never silence.</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter's compact arm + budget sizing</td>
+<td>the declared disposition answers real; the compaction completes with the typed record; budgets exceed the live summarization turn; the probe turn retrieves pre-compaction facts</td>
+<td>Tier 1 (fake harness process, scripted timing) + Tier &#8532; (real context-fill task past the threshold)</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> (<code>compact_loop.go</code> + the wiring)</td>
+<td>the typed-turn projection; the end-to-end orchestration; the restart-mid-compaction typed resume/fail</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>API history + session_index</td>
+<td>the record in history; the facts retrievable; the index reflects the rewrite</td>
+<td>Tier &#8532; (the real threshold crossing)</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>the compaction renders as a typed history record — never a silent gap in the transcript</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: <code>scheduled_at_boundary</code> (the boundary watcher; the compact call budget sized to the summarization turn). opencode: <code>server_side_queue</code> (the promise keeps itself at the boundary).</p>
+<p><strong>Completing suite:</strong> <code>HarnessCompactionCompletion</code> (tsk-tidal-stallion-sings) — completion + coherent continuation + the probe turn; ONE implementation over the handle; born-red on an injected compaction-abort.</p>
+<hr />
+<h3 id="b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-the-current-live-state-including-busy-truth">B6 — Stream integrity: SSE/event delivery survives a forced disconnect — reconnect restores the CURRENT live state, including busy truth<a class="headerlink" href="#b6-stream-integrity-sseevent-delivery-survives-a-forced-disconnect-reconnect-restores-the-current-live-state-including-busy-truth" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Forcing the stream down mid-turn and reconnecting restores the CURRENT state — busy/settled truth matching the harness's actual state, not a replay of stale events; events missed during the gap are accounted (the fold/replay contract); torn or malformed frames are counted and typed, never silently swallowed; and repeated disconnect/reconnect cycles (5×) hold the contract. A presented cursor the replica cannot honor emits <code>resync</code> — the silent empty replay is impossible by construction.</p>
+<p><strong>Interface-level assertion.</strong> For harness H, at every level that carries a stream: a torn/undecodable payload is classified (nothing-projectable = dropped + counted; a decode failure of a payload that CLAIMED to be projectable = wire drift, logged + counted, never fatal, never silently swallowed); the adapter's own stream resumes after a transport break without duplicating the prompt (the generation-scoped key); the authority's ordered fanout survives a forced subscriber disconnect (re-attach replays in order from the durable seq cursor — no gaps, no re-ordering; the re-attach snapshot is the CURRENT projection, busy truth included; a mid-turn disconnect+re-attach shows busy — the live-turn never-idle guard); the API SSE stream force-disconnected mid-turn and reconnected delivers CURRENT busy truth (snapshot-first), missed events are folded/<code>whileAway</code>-accounted, an unhonored cursor emits <code>resync</code> (never a silent empty replay), 5× cycles hold, and the stream's death does not latch busy (the phantom heal + epoch convergence close the loop).</p>
+<p><strong>Pinned failure class.</strong> IC-3 (envelope tears), IC-4 (stale busy after reconnect). Precedent instances: the owner-observed opencode reconnect staleness ("not properly reconnect its sse stream to show busy status" — the session-view resume class); the P0 client-ahead silent-empty replay (a cursor from an id space the replica never wrote served an empty replay); the mid-turn kill surfacing partial results / orphaned tool calls; the eventbus message-integrity class (reconnect replays serving messages out of order).</p>
+<p><strong>Bounds.</strong> Reconnect convergence within one reconnect budget (parameterized); the replay ring's bounds are the design-0069 cap (1024 frames / 16 MiB byte budget, newest always retained); 5× cycles bounded total.</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter's parse layer (+ <code>pkg/session</code>'s EventParser contract)</td>
+<td>the corrupt-frame classification + counting; the no-duplicate resume</td>
+<td>Tier 1 (corrupt-frame fixtures) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> (fanout + cursor)</td>
+<td>ordered replay from the durable cursor; current-projection re-attach; the never-idle guard mid-turn</td>
+<td>Tier 1 + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>API eventbroker (replay ring, <code>Events.since</code>) + proxy handlers</td>
+<td>snapshot-first reconnect; fold accounting; <code>resync</code> on unhonored cursors; 5× cycles; no busy latch on stream death</td>
+<td>Tier 1 (mocked live-stream server) + Tier &#8532; (real turns across real disconnects)</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>reconnect restores the busy/streaming badge from CURRENT truth + live streaming resumes after return</td>
+<td>Tier 1 + Tier &#8532; (real disconnects)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: the bridge payload parse (suffix-tolerant decode of pi's envelope vocabulary) + the deliver→settle transport-break resume. opencode: the SSE vocabulary parse (<code>session.updated</code> envelopes, suffix-tolerant parse, malformed events bucketed + counted — envelope-shape drift never vanishes from the counters). NOTE: the agentd↔API envelope-tear class (class 3, §4.1) is pinned HERE — at the L2↔L3 wire, not only the client SSE seam.</p>
+<p><strong>Existing pins:</strong> the ring/<code>since</code>/resync family (<code>api/internal/services/eventbroker/user_broker_test.go</code>, <code>api/internal/services/eventbroker/message_integrity_test.go</code>, <code>cmd/workspace-agentd/sessionstate/replay_test.go</code>, <code>pkg/abi/abiclient/client_resume_test.go</code>), the corrupt-frame counting pins, the session-view-resume e2e matrix (stale-authority kill mid-turn → busy + streaming after return, with the false-green guard). <strong>Completing suite:</strong> <code>HarnessSSEReconnectBusyTruth</code> (tsk-sacred-corridor-pricks) — forced mid-turn/mid-tool-call/idle disconnect timings × both harnesses × 5 cycles; born-red on the stale-busy-after-reconnect shape.</p>
+<hr />
+<h3 id="b7-lifecycle-edge-recovery-pod-restart-mid-turn-harness-upgrade-mid-session-claim-re-drive-mid-chain-each-edges-documented-recovery-holds-and-is-observed">B7 — Lifecycle-edge recovery: pod restart mid-turn, harness upgrade mid-session, claim re-drive mid-chain — each edge's documented recovery HOLDS and is observed<a class="headerlink" href="#b7-lifecycle-edge-recovery-pod-restart-mid-turn-harness-upgrade-mid-session-claim-re-drive-mid-chain-each-edges-documented-recovery-holds-and-is-observed" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Each lifecycle edge has a DOCUMENTED recovery, and the recovery is what happens:</p>
+<ul>
+<li><strong>Pod restart mid-turn.</strong> The harness's declared <code>resume.evidence</code> classifies the interruption and re-drives from the last persisted point (turn auto-resume) — pi: the durable <code>.jsonl</code> tail is the witness (the interruption produces NO events — the stream's death IS the interruption; the tail classifier produces the continue/complete-typed decision, never depending on in-memory-only state); opencode: the wire event (finish <code>unknown</code>, no <code>session.error</code>) triggers the turn-resume supervisor's single re-prompt (a second occurrence does not loop — the bounded re-arm). BOTH harnesses: the orphan sweep folds in-flight tool parts as honestly aborted (<code>harness restart</code> — the UI renders honestly, the agent's next turn knows the tool died); the authority reseeds at boot (<code>ReseedReasonBoot</code>) from the store reader (no store → fail LOUD, never trust stale memory); the boot-epoch grace keeps a genuinely-live resumed turn busy; board-side, a restored session's heartbeat NEVER resurrects a lapsed claim (the claim-token guard answers "the claim lapsed — re-read").</li>
+<li><strong>Harness upgrade mid-session.</strong> The generation boundary is the edge: the generation change reseeds the authority (<code>ReseedReasonGenerationChange</code>), resets the busy registry (the old marks are exactly as fictional as the dead process), folds pre-generation turns as honestly dead, and orders new-generation events AFTER the buffered flush; the reload seam is harness-keyed (opencode: dispose aborts in-flight streams, sessions persist in SQLite; pi: honest no-op <code>{harness:"pi", disposed:false}</code> — config re-resolves at need, no blanket child restart cuts in-flight turns for nothing); the delivery core's derived rev is recomputed over the delta that actually lands.</li>
+<li><strong>Claim re-drive mid-chain.</strong> A re-driven claim re-enters under a FRESH claim token (the claim-token guard); the delivery ladder's keys are generation-scoped (a stale key can never silently swallow a message into a dead queue); a wake attempted under a live attempt-lease never double-drives; a lapsed lease never occupies a slot; the in-flight turn context survives the re-drive or fails typed — the chain's ledger stays complete (B4's rule at the edge).</li>
+</ul>
+<p><strong>Interface-level assertion.</strong> For harness H at each edge: the recovery is OBSERVED at the declared witness (restart: the re-drive decision from the <code>resume.evidence</code> classifier; upgrade: the generation-change arms; re-drive: the fresh-token re-entry), the authority's reseed/orphan/epoch arms hold, and the cluster reconcile restores sessions + status truth (B3's matrix) WITHOUT resurrecting pre-restart claims/leases — lapsed leases stay lapsed; live claims keep their tokens; the board's ledger is unpolluted.</p>
+<p><strong>Pinned failure class.</strong> IC-2 + IC-4 + IC-0. Precedent instances: #2222 gap 4 (a pi mid-turn pod restart lost the turn forever — user's prompt, no response, no events); the 2026-12-14 pod-restart session-restore resurrection (stories holding 3–4 simultaneous claims incl. dead sessions from the prior pod); the #2363 restart-gauge limbo; the #1342 restart-mid-turn class (orphaned tool parts).</p>
+<p><strong>Bounds.</strong> The re-drive/reseed is observed within the boot-epoch grace + one authority interval; the upgrade boundary completes within the generation-change window; the claim re-drive resolves (minted / refused-loud / re-read) within one drive sweep.</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter's resume evidence (<code>pkg/agent/pi/turntail.go</code> / <code>pkg/agent/opencode</code>'s turn-resume supervisor)</td>
+<td>the interruption classifier produces the re-drive decision against REAL durable evidence; no decision depends on in-memory-only state; no unbounded loop</td>
+<td>Tier 1 (real files/wire shapes, scripted kills) + Tier &#8532;</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd</code> boot + <code>sessionstate</code> + supervision</td>
+<td>boot reseed from the store; orphan sweep folds in-flight parts (<code>harness restart</code>); boot-epoch convergence clears the pre-boot phantom and keeps the live resumed turn; the generation-change arms (reseed + busy reset + event ordering) verified at the reload boundary; the fleet re-adopts WITHOUT resurrecting pre-restart claims/leases</td>
+<td>Tier 1 (restart integration pins) + Tier 2 (real pod restarts in the edge matrix) + Tier 3</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>controller + API + <code>pkg/board</code> reconcile</td>
+<td>the full edge across the cluster: pod recreated against the same PVC → sessions restore → status truth holds (B3) → claims/leases reconcile WITHOUT resurrection → the ledger is unpolluted</td>
+<td>Tier 1 (store pins) + Tier 2 (real restarts) + Tier 3</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>an orphaned in-flight tool part renders HONESTLY ABORTED</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: <code>resume.evidence=jsonl_tail</code> + the <code>witness.transcript_tail=.jsonl</code> binding (the tail taxonomy over the REAL transcript file). opencode: <code>resume.evidence=wire_unknown</code> + the SQLite-records binding (sessions persist across the dispose; every restored session re-attaches on demand).</p>
+<p><strong>Completing suite:</strong> the status-propagation edge matrix (tsk-torrid-poncho-verifies) — <code>HarnessStatusPropagationEdges</code> parametrized over spawn/restore/restart/re-claim/upgrade × busy/settled/failed; ONE implementation over the handle; born-red on the ledger-pollution shape.</p>
+<hr />
+<h3 id="b8-history-completeness-no-silent-truncation-on-any-read-path">B8 — History completeness: no silent truncation on any read path<a class="headerlink" href="#b8-history-completeness-no-silent-truncation-on-any-read-path" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> Every history/ledger read is COMPLETE: a cursored store walk reads to the EMPTY page (a big session silently truncated to the first page is impossible — the #987 class: one-shot reads made the delivery oracle falsely prove absence → duplicate re-sends); pagination cursors surface their end explicitly; the snapshot/reseed path never serves a projection shorter than the store's truth without a typed notice; and every consumer that must count (the session_index rebuild, the delivery oracle, the compaction probe) counts over the full walk.</p>
+<p><strong>Interface-level assertion.</strong> For harness H: the transcript/history read path walks the FULL store (the durable surface — never a one-shot page); the authority's reseed reads the store cursor to completion (a shortfall is a typed <code>ReseedNotice</code>/error, not a shorter projection; the durable seq cursor never regresses silently); the API serving walks cursors to the end; the session_index rebuild converges to <code>CountMessages</code> ground truth (the #1481/#754 rule) on a large session; the walk is bounded and exceeding the bound is LOUD.</p>
+<p><strong>Pinned failure class.</strong> IC-0/IC-5 adjacent (silent truncation as a loss shape). Precedent instance: the root-cause-3 store-cursor one-page read (big sessions silently truncated; #987's oracle falsely proved absence).</p>
+<p><strong>Bounds.</strong> The walk is bounded (cursor-walk ceiling) — exceeding the bound is LOUD, never silent truncation.</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>the harness adapter's history/transcript reads</td>
+<td>the FULL-walk read over the declared durable surface; the count oracle never sees a prefix</td>
+<td>Tier 1 (large-file/paged fixtures)</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> (store reader + cursor)</td>
+<td>the reseed walk to completion; the typed shortfall</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>API history + session_index</td>
+<td>the cursor walk to the end; the <code>CountMessages</code> convergence on a large session</td>
+<td>Tier 1 + Tier &#8532; (large real chains from B4)</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend render (§2.9)</td>
+<td>history renders COMPLETE — pagination walks to the empty page in the UI</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> pi: the FILE surface (the durable <code>.jsonl</code> — never a one-shot RPC page; the read-turn-tail classifier consumes the walked tail). opencode: the paged history walk to the empty page (the <code>verifydelivery</code> cursor walk).</p>
+<p><strong>Existing pins:</strong> the pagination/cursor-walk pins (<code>api/internal/handlers/proxy_history_pagination_test.go</code>, <code>api/internal/handlers/paginate_contract_history_test.go</code>, the opencode verify-delivery cursor walk <code>pkg/agent/opencode/verifydelivery_test.go</code>), the delivery-oracle completeness pins, <code>CountMessages</code>-on-the-interface (the #1127 lesson). <strong>Completing suites:</strong> B4's chain supplies the large-session fixture for the L3 arms.</p>
+<h3 id="29-the-render-seam-l4-the-per-behavior-arms">2.9 The render seam (L4): the per-behavior arms<a class="headerlink" href="#29-the-render-seam-l4-the-per-behavior-arms" title="Permanent link">&para;</a></h3>
+<p>The render seam is a SEAM, not a surface: it owns its own translation (the part-shape vocabulary the frontend keys on), it fails in its own way (a backend-invisible rename renders broken UI while every execution seam stays green — the #2318 class), and it recovers in its own way (a reconnect restores the badge from CURRENT truth, not a stale snapshot). The arms are harness-agnostic assertions; the per-harness SHAPE is the <code>render.tool_input_keys</code> flag's binding (§1.3):</p>
+<table>
+<thead>
+<tr>
+<th>Behavior</th>
+<th>The interface-level render arm (every harness)</th>
+<th>Shape/flag notes</th>
+<th>Pins</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>B1</strong> send/settle totality</td>
+<td>the sent user message renders EXACTLY ONCE (the redelivery storm's six transcript entries RENDERED = the incident shape; the dedupe lands before render)</td>
+<td>the render-side part-key pins</td>
+<td>the #2319 dup-delivery pins + the render-side part-key pins</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B2</strong> typed-failure fidelity</td>
+<td>a failed turn renders the failure marker + verbatim reason; a zero-part turn NEVER renders as a normal completion; partial content renders with the marker; <code>ErrCodeAborted</code> renders as aborted, never overwritten</td>
+<td>the tool-part input shape is the <code>render.tool_input_keys</code> binding</td>
+<td><code>MessagePart.test.tsx</code>'s failure-render arms + the zero-part translation pins</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B3</strong> status truth</td>
+<td>the busy badge reflects live truth under the two-legged contract (provider lease + the pod's live fold; lease TTL 30s — the ≤35s worst-case heal; a stale channel reads honest-unknown, never stale-true)</td>
+<td>harness-agnostic (the badge reads the API's fold, not the harness)</td>
+<td>the <code>SessionActivityProvider</code> pin families (<code>resyncBusy</code>, <code>busySnapshot</code>, <code>confirmBusy</code>, <code>sseStaleness</code>, the lane-4b matrix) + the e2e resume matrix (#2326/#2334)</td>
+<td>Tier 1 (component/e2e) + Tier &#8532; (real turns render across real edges)</td>
+</tr>
+<tr>
+<td><strong>B4</strong> long-chain endurance</td>
+<td>every settled turn of the chain renders in order (no lost turn visible in the UI — B1/B3's arms at chain depth)</td>
+<td>follows B1/B3's render pins</td>
+<td>follows B1/B3's render pins</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B5</strong> compaction completion</td>
+<td>the compaction renders as a typed history record — never a silent gap in the transcript</td>
+<td>harness-agnostic</td>
+<td>the compaction-record render arm</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B6</strong> stream integrity</td>
+<td>reconnect restores the busy/streaming badge from CURRENT truth + live streaming resumes after return (the stale-authority-kill e2e matrix)</td>
+<td>harness-agnostic</td>
+<td>the session-view resume e2e matrix (#2326/#2334) + <code>resyncBusy</code></td>
+<td>Tier 1 + Tier &#8532; (real disconnects)</td>
+</tr>
+<tr>
+<td><strong>B7</strong> lifecycle-edge recovery</td>
+<td>an orphaned in-flight tool part renders HONESTLY ABORTED (<code>harness restart</code> — the UI renders the fold; the agent's next turn knows the tool died)</td>
+<td>harness-agnostic</td>
+<td>the orphan-sweep render arm</td>
+<td>Tier 1</td>
+</tr>
+<tr>
+<td><strong>B8</strong> history completeness</td>
+<td>history renders COMPLETE — pagination walks to the empty page in the UI, no silently truncated transcript</td>
+<td>harness-agnostic</td>
+<td>the pagination render arm</td>
+<td>Tier 1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The level's own regression family:</strong> <code>MessagePart.toolInputMatrix.test.tsx</code> + <code>MessagePart.test.tsx</code> — the tool-input matrix over BOTH generations of the input shape (1.x <code>filePath</code> / 2.4.5 <code>path</code>), born from #2318: a harness drift that renames a render-facing key renders RED here first, by construction. A harness upgrade that changes a render-facing shape is a B7 upgrade-edge whose L4 arm is THIS matrix.</p>
+<hr />
+<h2 id="3-the-harness-behavior-matrix">3. The harness × behavior matrix<a class="headerlink" href="#3-the-harness-behavior-matrix" title="Permanent link">&para;</a></h2>
+<p>The directive's matrix: <strong>harness × behavior, not per-harness test files</strong>. Rows are the behaviors; columns are the harnesses (the two in-tree legs + the third-harness compliance column). Each cell reads: <strong>UNIVERSAL</strong> (the behavior holds with no harness-specific arm — the framework's assertion suffices) or the flag bindings (§1.3) the harness declares. A cell NEVER names a harness-specific test file — the suites are ONE implementation per behavior (§6); the adapters' translation pins live in the adapters' packages (the adapters' job).</p>
+<table>
+<thead>
+<tr>
+<th>Behavior</th>
+<th>pi</th>
+<th>opencode</th>
+<th>a third harness H</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>B0</strong> never-silence (meta)</td>
+<td>UNIVERSAL</td>
+<td>UNIVERSAL</td>
+<td>UNIVERSAL — the meta-rule admits no flags</td>
+</tr>
+<tr>
+<td><strong>B1</strong> send/settle totality</td>
+<td>UNIVERSAL; <code>witness.settle=agent_settled</code>; <code>process.model=child_per_session</code>; <code>delivery.async_queue</code> n/a</td>
+<td>UNIVERSAL; <code>witness.settle=sync_response</code>; <code>process.model=multi_session_server</code>; <code>delivery.async_queue=OFF</code> (documented absent, #755; #1959 its root cause)</td>
+<td>UNIVERSAL; H declares its bindings</td>
+</tr>
+<tr>
+<td><strong>B2</strong> typed-failure fidelity</td>
+<td>UNIVERSAL (the ONE classifier fed by pi's wire)</td>
+<td>UNIVERSAL (the SAME classifier fed by opencode's wire)</td>
+<td>UNIVERSAL — H's translation feeds the same classifier</td>
+</tr>
+<tr>
+<td><strong>B3</strong> status truth</td>
+<td>UNIVERSAL; <code>control_socket.vitals=OFF</code> (ledgered)</td>
+<td>UNIVERSAL; <code>control_socket.harness_status=OFF</code> (ledgered)</td>
+<td>UNIVERSAL; H's ledgered absences must carry reasons</td>
+</tr>
+<tr>
+<td><strong>B4</strong> long-chain endurance</td>
+<td>UNIVERSAL; the recycle/release re-attach arm (<code>process.model</code>)</td>
+<td>UNIVERSAL; the single-server endurance arm (<code>process.model</code>)</td>
+<td>UNIVERSAL; H declares <code>process.model</code></td>
+</tr>
+<tr>
+<td><strong>B5</strong> compaction completion</td>
+<td>UNIVERSAL; <code>compaction.scheduling=scheduled_at_boundary</code></td>
+<td>UNIVERSAL; <code>compaction.scheduling=server_side_queue</code></td>
+<td>UNIVERSAL; H declares its disposition</td>
+</tr>
+<tr>
+<td><strong>B6</strong> stream integrity</td>
+<td>UNIVERSAL</td>
+<td>UNIVERSAL</td>
+<td>UNIVERSAL — stream integrity admits no harness-specific arms</td>
+</tr>
+<tr>
+<td><strong>B7</strong> lifecycle-edge recovery</td>
+<td>UNIVERSAL; <code>resume.evidence=jsonl_tail</code>; <code>witness.transcript_tail=.jsonl</code></td>
+<td>UNIVERSAL; <code>resume.evidence=wire_unknown</code>; <code>witness.transcript_tail=SQLite records</code></td>
+<td>UNIVERSAL; H declares both</td>
+</tr>
+<tr>
+<td><strong>B8</strong> history completeness</td>
+<td>UNIVERSAL</td>
+<td>UNIVERSAL</td>
+<td>UNIVERSAL</td>
+</tr>
+<tr>
+<td><strong>L4</strong> render arms (§2.9)</td>
+<td>UNIVERSAL; <code>render.tool_input_keys</code> n/a on record</td>
+<td>UNIVERSAL; <code>render.tool_input_keys=path</code> (2.4.5+; <code>filePath</code> 1.x — both pinned, #2318)</td>
+<td>UNIVERSAL; H declares its render shape</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Reading the matrix:</strong> every behavior holds for every harness (the guarantee); the flags are the ONLY per-harness vocabulary; a harness's compliance audit = its column's bindings + the §1.3 registry (exhaustive by construction). The rev-1 charter-coverage note applies: 9 behaviors × 2 in-tree harnesses here, × 4 seam levels in §2's ownership tables and §2.9.</p>
+<hr />
+<h2 id="4-the-2026-12-14-traceability-table">4. The 2026-12-14 traceability table<a class="headerlink" href="#4-the-2026-12-14-traceability-table" title="Permanent link">&para;</a></h2>
+<p>Every incident class maps to ≥1 behavior; every behavior names its class.</p>
+<table>
+<thead>
+<tr>
+<th>Incident class (2026-12-14 family)</th>
+<th>Concrete precedent instance(s)</th>
+<th>Pinned by behaviors</th>
+<th>Completing suite(s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>IC-0</strong> — workers dying silently (the meta-class: absence of signal)</td>
+<td>the 2026-12-13 pi redelivery storm (six copies, lost acks, re-drives past a blind oracle); the silently-lost board wake; the #987 one-page truncation</td>
+<td>B0 (meta), B1, B4 (ledger), B8</td>
+<td>all suites (each asserts totality/ledger)</td>
+</tr>
+<tr>
+<td><strong>IC-1</strong> — empty turns</td>
+<td>the 2026-12-13 zero-part turns (four completed-empty turns; verbatim 429 only in sidecar logs; empty failure overlays)</td>
+<td>B1 (never-completed-empty), B2 (typed+verbatim+partial)</td>
+<td>longchain (per-turn), compaction, tier-1 failure-kind matrices</td>
+</tr>
+<tr>
+<td><strong>IC-2</strong> — mid-turn stalls</td>
+<td>the 2026-12-14 mid-chain halts invisible to tests; design-0050 starvation false-fires; the #2363 gauge limbo; #2222 gap 4 (pi restart lost the turn)</td>
+<td>B3 (window + gauge), B4 (no-progress timeout), B7 (each edge's recovery)</td>
+<td>longchain, status-propagation edges</td>
+</tr>
+<tr>
+<td><strong>IC-3</strong> — envelope tears</td>
+<td>torn/malformed frames (silent empty replay; out-of-order replay; orphaned tool parts; partial-stream death)</td>
+<td>B2 (partial preservation), B6 (counted+typed frames, fold/replay, resync)</td>
+<td>sse-reconnect (timings × harnesses × cycles)</td>
+</tr>
+<tr>
+<td><strong>IC-4</strong> — wedged busy-state</td>
+<td>#1573 divergence; D9 three-vocabulary split; the 2026-08-15 phantom-busy era (design 0050); the 2026-12-14 claim resurrection; stale busy after reconnect</td>
+<td>B3 (ONE vocabulary, bounded propagation, no latched busy), B6 (busy truth restored on reconnect), B7 (generation reset)</td>
+<td>status-propagation, sse-reconnect</td>
+</tr>
+<tr>
+<td><strong>IC-5</strong> — lost compactions</td>
+<td>the 2026-12-11 compact 502-after-success; the pre-1346 self-compact refusal; silent history truncation (#987)</td>
+<td>B5 (completion + coherence + observable events), B8 (no silent truncation)</td>
+<td>compaction, longchain (large-session fixture)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="41-the-complete-2026-12-1314-inventory-all-sixteen-classes-the-owner-directives-numbering">4.1 The complete 2026-12-13/14 inventory — all SIXTEEN classes (the owner directive's numbering)<a class="headerlink" href="#41-the-complete-2026-12-1314-inventory-all-sixteen-classes-the-owner-directives-numbering" title="Permanent link">&para;</a></h3>
+<p>Every class maps to its contract behavior(s), the seam level(s) that own it, the tier that exercises it, and the shipped fix (with its citation) or the open reference. Citation state re-verified against origin/main at rev-2 time (2026-12-16): #2366/#2365/#2373 have since MERGED — rows 3/12/16 re-pointed accordingly.</p>
 <table>
 <thead>
 <tr>
 <th>#</th>
 <th>Class</th>
-<th>Behavior</th>
-<th>Seam</th>
+<th>Concrete instance</th>
+<th>Behavior(s)</th>
+<th>Level(s)</th>
 <th>Tier</th>
-<th>Fix status</th>
+<th>Shipped fix / open ref</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>1</td>
-<td>Capacity 429s → empty turns (RENDER-SIDE per #2385)</td>
-<td>B10 + B1</td>
-<td>L4 + L1</td>
-<td>mocked per-PR + gate</td>
-<td>#2314 shipped; #2385 fix chartered (tsk-western-tiara-rambles)</td>
+<td>Provider-capacity 429s surfaced as empty turns</td>
+<td>the 2026-12-13 zero-part turns (<code>429 No deployments</code> verbatim only in sidecar logs)</td>
+<td>B1, B2</td>
+<td>L1 (classifier+retry), L2 (admission), L4 (never renders completed-empty)</td>
+<td>T1 (+T&#8532; live)</td>
+<td>#2313 (failed-turn surfacing) + #2314 (the bridges' 429 defense); the pi retry-loop's upstream filing: earendil-works/pi#13219 (PR #2359, merged)</td>
 </tr>
 <tr>
 <td>2</td>
-<td>Mid-turn stalls / hung-busy</td>
-<td>B4 + B11</td>
-<td>L1+L2</td>
-<td>real-LLM nightly + gate</td>
-<td>#2335 shipped; D6-wake chartered (gusty-henna)</td>
+<td>Mid-turn stalls / hung-busy for hours</td>
+<td>busy=true, zero progress; D6 flagged notify-only</td>
+<td>B3, B4</td>
+<td>L2 (stall watchdog + the ONE vocabulary), L3 (the gauge), L4 (badge truth)</td>
+<td>T&#8532;</td>
+<td>the stall watchdog (<code>ReseedReasonStallWake</code>) in-tree; #2363 (the gauge class) + #2361 (the gauge fix); the notify-only escalation closed by #2365 (→ class 12)</td>
 </tr>
 <tr>
 <td>3</td>
-<td>agentd↔API envelope tears (delivery loss)</td>
-<td>B6</td>
-<td>L2</td>
-<td>mocked + gate</td>
-<td>tear-logging chartered (quaint-lumber)</td>
+<td>agentd↔API envelope tears</td>
+<td><code>incomplete envelope: unexpected EOF</code> severing the lane mid-turn (delivery loss)</td>
+<td>B6 — pinned at the agentd↔API seam, not only the client SSE seam</td>
+<td>L2↔L3 wire; L4 (torn-frame render)</td>
+<td>T1</td>
+<td>the logging gap CLOSED — #2366 (the owning pod logs its own lane tears at ERROR + the correlated tear/re-establishment pair, merged 2026-12-16, closing the gap issue #2367 described); #2367 stays OPEN as the class anchor for the tear-prevention/recovery arm — B6's counted+typed torn-frame rule is the contract that catches any instance</td>
 </tr>
 <tr>
 <td>4</td>
-<td>The in_review lease-wedge</td>
-<td>B9</td>
-<td>L3</td>
-<td>TLA+ + burst pins</td>
-<td>#2339 shipped (0.44.50); the follow-up #2356 open</td>
+<td>in_review lease-wedge on a timer</td>
+<td>merged-and-approved stories terminalized while parked in in_review (board_wait refuses from in_review — BY DESIGN; the worker parks on subscribe_board + the orchestrator wake)</td>
+<td>B7 (the claim re-drive + lease-liveness arms)</td>
+<td>L3 (board leases)</td>
+<td>T1</td>
+<td>the orchestrator's 2026-12-14 inventory observation (the charter's own class list; the in_review refusal re-verified live during this story's own 2026-12-16 hand-off); the shipped machinery: design 0073's lease ladder + #2339's lease-liveness; the timer-terminalization class pinned by B7 — open charter for the park ergonomics</td>
 </tr>
 <tr>
 <td>5</td>
-<td>Claim-token mismatch / phantom claims</td>
-<td>B3</td>
-<td>L2</td>
-<td>burst pins</td>
-<td>#2339 + #2356 shipped</td>
+<td>Claim-token mismatch + phantom claims</td>
+<td>charter token ≠ live claim token; unresolvable sessions</td>
+<td>B3 (no phantoms; the claim-token guard: a lapsed claim never resurrects through a heartbeat/advisory)</td>
+<td>L3 (board claims/leases)</td>
+<td>T1</td>
+<td>#2339 (the claim-token mismatch reap)</td>
 </tr>
 <tr>
 <td>6</td>
 <td>Dispatch-vs-done race</td>
-<td>B9</td>
-<td>L3</td>
-<td>burst pins</td>
-<td>#2339 shipped</td>
+<td>a worker minted 2m36s after done settled</td>
+<td>B3 (status truth AT CLAIM TIME)</td>
+<td>L3 (board drive)</td>
+<td>T1</td>
+<td>#2339 (among the slot-gate fixes, the 0.44.47 notes)</td>
 </tr>
 <tr>
 <td>7</td>
 <td>Duplicate user-message delivery</td>
-<td>B2</td>
-<td>L2</td>
-<td>mocked pins</td>
-<td>#2319 shipped (0.44.44)</td>
+<td>one send → six transcript entries, each aborting the in-flight turn</td>
+<td>B1 (exactly-once), B7 (redelivery under restart)</td>
+<td>L1 (the dedupe key), L2 (keyed admission), L4 (renders once)</td>
+<td>T1</td>
+<td>#2319 (dedupe by harness message id at the admit boundary) + #2260 (keyed dedup at the admitter seam — the fix closing issue #2257)</td>
 </tr>
 <tr>
 <td>8</td>
-<td>Busy-state loss after reconnect</td>
-<td>B6</td>
-<td>L3+L4</td>
-<td>mocked + gate</td>
-<td>#2326/#2334 shipped</td>
+<td>Session-view busy-state loss after click-away/reconnect</td>
+<td>stale snapshot, not live truth</td>
+<td>B6 (reconnect restores CURRENT busy truth)</td>
+<td>L4 (the badge's two-legged truth), L3 (the fold)</td>
+<td>T1</td>
+<td>#2326 + #2334 (the session-view resume + round-1 remediation)</td>
 </tr>
 <tr>
 <td>9</td>
-<td>Tool-render degradation on drift</td>
-<td>B10-adjacent (the render contract)</td>
-<td>L4</td>
-<td>the fixture matrix</td>
-<td>#2318 shipped</td>
+<td>Tool-part render degradation on harness drift</td>
+<td>opencode 2.4.5 renamed <code>filePath</code>→<code>path</code> — the write tool rendered WITHOUT its input</td>
+<td>B2's render arm + the L4 LEVEL ITSELF (§1.2, §2.9)</td>
+<td><strong>L4 only</strong> (every execution seam green; the UI wrong)</td>
+<td>T1</td>
+<td>#2318 (+ worklog 1392 / #2345) — <code>MessagePart.toolInputMatrix.test.tsx</code> pins BOTH shape generations; the drift class is now the <code>render.tool_input_keys</code> flag's domain (§1.3)</td>
 </tr>
 <tr>
 <td>10</td>
-<td>Compaction never completing</td>
-<td>B5</td>
-<td>L1+L2</td>
-<td>real-LLM</td>
-<td>the suite chartered</td>
+<td>Compaction never completing / silent truncation</td>
+<td>the 2026-12-11 502-after-success; the pre-#2248 self-compact refusal (worklog 1346 documents the era); #987 truncation</td>
+<td>B5, B8</td>
+<td>L1 (budgets), L2 (projection), L3 (history), L4 (no silent gap)</td>
+<td>T1 + T&#8532;</td>
+<td>#2282 (the compact call budget) + #2248 (the self-compact scheduled boundary)</td>
 </tr>
 <tr>
 <td>11</td>
-<td>Cross-uid secrets-apply poisoning</td>
-<td>adjacent (the config-delivery seam)</td>
-<td>L2</td>
-<td>#2331's pins</td>
-<td>#2331 shipped</td>
+<td>Secrets-apply cross-uid poisoning</td>
+<td>one foreign file starved the whole batch incl. credential rotation</td>
+<td>ADJACENT SEAM (config delivery) — covered by #2331's pins; cited here, NOT re-specced</td>
+<td>L2 (the config apply path)</td>
+<td>T1</td>
+<td>#2331 (per-file fail-soft + quarantine escalation + healthz/CRD surfacing)</td>
 </tr>
 <tr>
 <td>12</td>
-<td>Notification gaps (fan-out, D6)</td>
-<td>adjacent (the subscription surface)</td>
-<td>L3</td>
-<td>#2311's pins</td>
-<td>#2311 shipped; D6-wake chartered (gusty-henna)</td>
+<td>Notification gaps</td>
+<td>project/epic subscriptions not firing story events; D6 escalation notify-only never waking the manager</td>
+<td>ADJACENT PLATFORM — the fan-out fix shipped; the D6-wake gap SHIPPED as of rev 2</td>
+<td>L3 (board subscriptions)</td>
+<td>T1</td>
+<td>#2311 (hierarchical subscription fan-out) + #2365 (the D6 escalation's manager-facing wake — a hung worker's story wakes its subscribers, merged 2026-12-16)</td>
 </tr>
 <tr>
 <td>13</td>
-<td>Slot oversubscription + the ledger findings</td>
-<td>B9</td>
-<td>L3</td>
-<td>TLA+ + burst pins</td>
-<td>#2339 shipped (0.44.50)</td>
+<td>Five slot-gate findings</td>
+<td>oversubscription / restart ledger pollution / pause candidacy / claim-token mismatch (+ lease-liveness)</td>
+<td>B3 (no phantoms; slot truth)</td>
+<td>L3 (the slot gate)</td>
+<td>T1</td>
+<td>#2339 (the slot gate, deployed) — <code>slot_gate_live_pins_test.go</code> pins every class</td>
 </tr>
 <tr>
 <td>14</td>
-<td>The deferred-restart gauge TOCTOU</td>
-<td>B3</td>
-<td>L2</td>
-<td>#2363's pins</td>
-<td>#2363 shipped</td>
+<td>Deferred-restart gauge TOCTOU</td>
+<td>busy→idle between observation and partition parked the gauge past every budget</td>
+<td>B3, B7 (status truth across pod restart)</td>
+<td>L2↔L3</td>
+<td>T1 + T&#8532;</td>
+<td>#2361 (the gauge fix) + #2363 (the post-fix greens ledger — 3/3 main greens banked)</td>
 </tr>
 <tr>
 <td>15</td>
-<td>The symlink fs.protected_symlinks incident</td>
-<td>adjacent (the config-delivery seam)</td>
-<td>L2</td>
-<td>#2348's pins</td>
-<td>#2348 shipped</td>
+<td>Symlink fs.protected_symlinks</td>
+<td>config links owned by uid-1000</td>
+<td>ADJACENT SEAM — cited, not re-specced</td>
+<td>L2 (config delivery)</td>
+<td>T1</td>
+<td>#2349/#2348 (+ r2 #2352, the class nets #2353)</td>
 </tr>
 <tr>
 <td>16</td>
-<td>Release-train plumbing (npm 404, Release 422)</td>
-<td>adjacent (the CI seam)</td>
-<td>CI</td>
-<td>#2373's pins</td>
-<td>#2373 shipped</td>
+<td>Release-train plumbing</td>
+<td>npm publish 404 on package creation; GitHub Release 422 after re-tag</td>
+<td>ADJACENT CI SEAM — cited, not re-specced</td>
+<td>none (CI)</td>
+<td>n/a</td>
+<td>the fail-LOUD arm SHIPPED — #2373 (npm first-publish E404 + post-re-tag release 422 fail loudly with remediation: lookup-then-create-or-update + registry-state classification, merged 2026-12-16); #2368 stays OPEN as the class anchor for the plumbing's root cause</td>
 </tr>
 </tbody>
 </table>
-<p><strong>The coverage rule:</strong> every NEW failure class maps to a behavior + a seam + a tier before its fix ships (the traceability is the acceptance bar for the contract doc's maintenance).</p>
+<p>Classes 11/12/15/16 are the ADJACENT seams: this contract does not re-spec them — their fixes carry their own pins and charters — and they appear here because traceability is the acceptance bar: the behavior contract's boundary is the harness seam, and the inventory's honesty requires naming what sits outside that boundary and where its evidence lives.</p>
 <hr />
-<h2 id="5-the-three-run-tiers">5. The three run tiers<a class="headerlink" href="#5-the-three-run-tiers" title="Permanent link">&para;</a></h2>
+<h2 id="5-contract-governance">5. Contract governance<a class="headerlink" href="#5-contract-governance" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>This document is the vocabulary.</strong> A behavior ID (B0–B8) cited in a suite's name, doc-comment, or failure message means THIS entry; amending a behavior happens here, in a PR, with the affected suites' born-red evidence re-run.</li>
+<li><strong>Born-red discipline.</strong> Every new suite demonstrates red on its incident shape: the injected halt (B4), the injected compaction-abort (B5), the stale-busy-after-reconnect shape (B6), the ledger-pollution shape (B7). A suite that has never been red against its class pins nothing.</li>
+<li><strong>Real where it matters.</strong> Tier &#8532; suites call against a REAL LLM through a REAL harness session (the real pi child / the real opencode server — selected by the harness handle, never by a framework branch), because the 2026-12-14 class lived exactly where mocks are honest and reality is not. Tier 1 keeps the same assertions deterministic where determinism is possible (real harness process + scripted provider, corrupt-frame fixtures, scripted kills).</li>
+<li><strong>Budgets are acceptance-critical.</strong> Every tier-&#8532; run carries turn/token/wall-time caps with loud exceed-failure and uploads the diagnostic dump on failure (state, ledger, last events). A runaway must fail cheap and diagnosable, never drain the gateway.</li>
+<li><strong>A SKIP is never a pass.</strong> The <code>local/test.sh</code> credential pattern (<code>LLM_BASE_URL</code>/<code>LLM_API_KEY</code>/<code>LLM_MODEL</code>) with the loud-skip flag governs cred-less lanes everywhere — and the SAME rule governs flag-off arms: a skipped arm names its flag and cites the documented absence.</li>
+<li><strong>Bounds are part of the contract.</strong> A behavior's windows (propagation, settle, compaction completion, no-progress, reconnect) are parameterized constants owned by the suites; changing a bound is a contract amendment (rule 1), not a test tweak.</li>
+<li><strong>The flag registry is part of the vocabulary.</strong> Adding/changing/retiring a §1.3 entry is a contract amendment (rule 1): the PR carries the registry row, the evidence that the witness/absence is real in-tree, and (for a new OFF) the documented-absence citation. A harness-specific assertion found OUTSIDE the registry is a defect — file it, land the entry, keep the framework harness-blind.</li>
+</ol>
+<hr />
+<h2 id="6-the-test-matrix-executable-suite-per-behavior-per-tier">6. The test matrix (executable suite per behavior, per tier)<a class="headerlink" href="#6-the-test-matrix-executable-suite-per-behavior-per-tier" title="Permanent link">&para;</a></h2>
+<p><strong>The ONE-implementation rule (the directive, operational).</strong> Each real-LLM suite is ONE implementation parameterized by the harness handle (the registered harness id): the suite drives spawn/send/settle/restore/compact through the abstract interface, reads the harness's §1.3 declarations for witnesses, and emits a loud typed skip (naming the flag) for any flag-off arm. There are NO per-harness test files in the framework — the per-harness code that exists lives in the ADAPTERS (the translation pins below), which is the adapters' job. Tier targets are wired by tsk-ivory-musket-generates: <code>make harness-behavior-tier1</code> (per-PR CI) · <code>make harness-behavior-tier2</code> (nightly) · <code>make harness-behavior-tier3</code> (release gate). Local = the same targets on a credentialed pod.</p>
 <table>
 <thead>
 <tr>
-<th>Tier</th>
-<th>What</th>
-<th>Where</th>
-<th>When</th>
+<th>Behavior</th>
+<th>Tier 1 (mocked, per-PR)</th>
+<th>Tier 2 (real-LLM nightly)</th>
+<th>Tier 3 (real-LLM release gate)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>Tier 1 — mocked</strong></td>
-<td>Deterministic scripted-LLM variants (the fake-child seams; 20-turn smokes; disconnect cycles; the status matrix)</td>
-<td>GH CI per-PR + local</td>
-<td>Every PR, no credentials</td>
+<td><strong>B1</strong> send/settle totality</td>
+<td><code>cmd/workspace-agentd/admission_redelivery_2257_test.go</code> (keyed admission + generation scope, both harnesses' constructions); <code>pkg/agent/provider429_test.go</code> (+ golden) — the identical-request retry + typed exhaustion; the wake attempt-lease pins (<code>pkg/board</code>); the usagestream lane pins (<code>api/internal/app/board_2118_pins_test.go</code>)</td>
+<td>B1 asserted per-turn inside <code>HarnessLongchainEndurance</code> (every turn settles-or-typed)</td>
+<td>same, in the gate battery</td>
 </tr>
 <tr>
-<td><strong>Tier 2 — real-LLM nightly</strong></td>
-<td>B4 (200+ turns), B5 (compaction), B6 (reconnect ×5), B2 (real redelivery) — LLM_* secrets, <strong>budget-capped</strong> (turn/token/wall-time ceilings that fail loudly)</td>
-<td>GH nightly workflow</td>
-<td>Nightly + ad hoc from any credentialed pod</td>
+<td><strong>B2</strong> typed-failure fidelity</td>
+<td>the zero-part/partial translation matrix (pi + opencode adapters feeding the ONE classifier — all failure kinds, born-red); <code>pkg/session/turnfailure_test.go</code> (canonical reasons, abort preservation); breaker decision pins; the frontend failure-render pins</td>
+<td>failure kinds exercised live inside the chain + compaction suites (a live 429/5xx episode fails typed and the chain continues or ends typed)</td>
+<td>same</td>
 </tr>
 <tr>
-<td><strong>Tier 3 — pre-release gate</strong></td>
-<td>The full real-LLM battery</td>
-<td>The release workflow, BEFORE tag-consuming publish steps</td>
-<td>Every train — the incident classes fail the train pre-release</td>
+<td><strong>B3</strong> status truth</td>
+<td><code>session_status_vocab</code> P-D9 matrix; boot-epoch convergence family; <code>busy_settle_1722</code>; the phantom-heal mutation matrix; slot-gate lapsed-lease pins</td>
+<td><strong><code>HarnessStatusPropagationEdges</code></strong> (tsk-torrid-poncho-verifies): spawn/restore/restart/re-claim/upgrade × busy/settled/failed, real restarts, bounded windows, no phantom claims</td>
+<td>same, gate battery</td>
+</tr>
+<tr>
+<td><strong>B4</strong> long-chain endurance</td>
+<td>the 20-turn mocked smoke variant of <code>HarnessLongchainEndurance</code> (deterministic script, the handle drives both harnesses)</td>
+<td><strong><code>HarnessLongchainEndurance</code></strong> (tsk-glassy-sitar-snorts): ≥200 turns + ≥100 tool calls, ledger completeness, no-progress timeout + dump, wall-time budget</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B5</strong> compaction completion</td>
+<td>compact-arm pins with the fake harness process (declared dispositions, budget floor) + the authority projection pins</td>
+<td><strong><code>HarnessCompactionCompletion</code></strong> (tsk-tidal-stallion-sings): real threshold crossing, completion + coherent continuation + probe turn, observable events</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B6</strong> stream integrity</td>
+<td>the 0069 ring/<code>since</code>/resync family + <code>api/internal/services/eventbroker/message_integrity_test.go</code>; corrupt-frame fixture pins (pi bridge + opencode parse); the session-view-resume e2e matrix (stale-authority kill)</td>
+<td><strong><code>HarnessSSEReconnectBusyTruth</code></strong> (tsk-sacred-corridor-pricks): forced disconnect (mid-turn / mid-tool-call / idle) × the handle × 5 cycles, current-state restore, fold accounting</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B7</strong> lifecycle-edge recovery</td>
+<td><code>pkg/agent/pi/turntail</code> taxonomy pins (real files, scripted kills); the opencode turn-resume supervisor pins; the reseed generation-change orphan-sweep pins (<code>cmd/workspace-agentd/sessionstate/authority_orphan_sweep_test.go</code> <code>TestReseedGenerationChange_SweepsRunningToolPartsAborted</code> and siblings); restart integration pins; <code>cmd/workspace-agentd/control_socket_parity_gate_test.go</code> (the harness-parity backstop — §1.3's ledger enforcement); <code>cmd/workspace-agentd/third_harness_proof_test.go</code> (the embedding proof — the contract survives a new harness)</td>
+<td>the edge legs inside <strong><code>HarnessStatusPropagationEdges</code></strong> (real pod restarts, real re-claims)</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>B8</strong> history completeness</td>
+<td>cursor-walk regression pins (store + API); <code>CountMessages</code>-ground-truth convergence pins; reseed-cursor shortfall pins</td>
+<td>large-session arms fed by B4's chains (index convergence over a ≥200-turn transcript)</td>
+<td>same</td>
+</tr>
+<tr>
+<td><strong>L4</strong> render arms (§2.9)</td>
+<td>the per-behavior render pins: the #2319 dup-delivery + part-key pins (B1); <code>MessagePart.test.tsx</code>'s failure-render arms (B2); the <code>SessionActivityProvider</code> two-legged-truth matrix (B3); the compaction-record render (B5); the session-view resume e2e matrix #2326/#2334 (B6); the orphan-sweep render (B7); the pagination render (B8); the drift probe <code>MessagePart.toolInputMatrix.test.tsx</code> over both input-shape generations (B2/L4)</td>
+<td>B6's real-disconnect render arm rides the sse-reconnect suite's client surface; B3's arms render live inside the status-propagation suite's client view</td>
+<td>same, gate battery</td>
 </tr>
 </tbody>
 </table>
-<p>The budget guards are acceptance-critical: a runaway nightly cannot drain the gateway.</p>
+<p><strong>Suite placement:</strong> the real-LLM suites live under <code>tests/harness/</code> — ONE package per suite (the harness handle parametrized inside, per §6's ONE-implementation rule), SKIP-flagged on absent <code>LLM_*</code> credentials AND on flag-off arms (the skip names the flag, per §5 rule 5); the mocked per-PR variants and the existing pin families stay in their owning packages (the seams they pin — the adapters' translations and the framework's harness-agnostic machinery). The tier lanes (tsk-ivory-musket-generates) wire the make targets + the nightly workflow (budget caps, artifact upload) + the pre-tag release gate.</p>
 <hr />
-<h2 id="6-the-formal-layer-tla">6. The formal layer (TLA+)<a class="headerlink" href="#6-the-formal-layer-tla" title="Permanent link">&para;</a></h2>
-<p>The protocol/state-machine behaviors (B9's board arbitration, B2's queue/ledger protocol, B11's breaker policy) are additionally modeled in <code>spec/tla/</code> and machine-checked (TLC, complete state-space exploration):</p>
+<h2 id="7-non-goals">7. Non-goals<a class="headerlink" href="#7-non-goals" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>SprintBoard.tla</code> + the slot-gate/resume/suspend extension (tsk-merry-reservoir-loses, in review) — B9.</li>
-<li><code>SessionPropagation.tla</code> + the queued-window/generation-ledger/tear-replay extension (tsk-dapper-carousel-drills, building) — B2/B7/B6.</li>
-<li><code>GenerationBreaker.tla</code> (tsk-suave-parsley-covers, queued) — B11.</li>
-<li>The TLC CI lane (tsk-tonal-cyclone-thirsts, building) — the models stop being manual.</li>
+<li><strong>No new runtime behavior.</strong> This document pins EXISTING designed behavior and names the suites that prove it over time; where a behavior's pin reveals a live defect, the defect is filed and fixed in its own story (the way B3's family already caught the mint-level attach defect on a green head). The §1.3 registry's DECLARATION field lands with the suite lane's harness-handle wiring (tsk-ivory-musket-generates) — this document specifies the vocabulary, not the field.</li>
+<li><strong>No harness branches in the framework.</strong> The framework never names a harness; the §1.3 flags and the adapter translations are the only per-harness vocabulary, and the suites are ONE implementation per behavior over the handle.</li>
+<li><strong>No third harness.</strong> The registry + flags + embedding + parity gates make the THIRD harness's compliance mechanical (one entry, one package, declared flags, the embedding contract); this contract's behaviors apply to it by construction (§3's third column), not by new enumeration.</li>
+<li><strong>No shape re-pinning.</strong> Fixture matrices, golden wires, and the parity gates already own shapes; this contract owns BEHAVIOR OVER TIME and defers to them for shape.</li>
+<li><strong>No per-harness test files.</strong> The suites are ONE implementation per behavior (§6); a test that names a harness in the framework (outside the adapters' packages) is a directive violation, not a convention choice.</li>
 </ul>
-<p>The division: <strong>TLA+ proves the protocol properties</strong> (the state machines, the exactly-once, the starvation-freedom, the termination); <strong>the executable suites exercise the behaviors over time against real LLMs</strong>; <strong>the unit pins guard the seams per-PR</strong>. No layer substitutes for another.</p>
-<hr />
-<h2 id="7-the-maintenance-contract">7. The maintenance contract<a class="headerlink" href="#7-the-maintenance-contract" title="Permanent link">&para;</a></h2>
-<p>Every NEW failure class maps to: a behavior (this document, amended) + a seam level + a tier + a born-red test BEFORE its fix ships. The traceability table (§4) is updated in the same PR as the fix. The TLA models are re-checked in CI on every <code>spec/tla/**</code> change. The capability manifest is updated when a harness gains or loses a behavior.</p>
 
 
 
@@ -2716,7 +3555,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 16, 2026 22:07:31 UTC"><span class="timeago" datetime="2026-12-16T22:07:31+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 16, 2026 22:07:31 UTC">2026-12-16</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 17, 2026 00:01:20 UTC"><span class="timeago" datetime="2026-12-17T00:01:20+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 00:01:20 UTC">2026-12-17</span>
   </span>
 
     
