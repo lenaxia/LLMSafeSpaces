@@ -12,8 +12,9 @@
  * unclassified turn; the parking precedes the terminus; the
  * cooldown/escalate ladder terminates.
  *
- * THE INCIDENT (2026-12-13/14, the empty-turn wave — the class B11 pins
- * as "the policy unexercised"): an exhausted gateway (the relay's 429
+ * THE INCIDENT (2026-12-13/14, the empty-turn wave — the class IC-1 pins
+ * as "empty turns" under the never-silence meta-contract B0, the breaker
+ * POLICY unexercised): an exhausted gateway (the relay's 429
  * "No deployments available for selected model, Try again in 300
  * seconds", earlier the FreeUsageLimitError) turned worker generations
  * into consecutive ZERO-PART assistant turns — four in a row, sub-second,
@@ -188,14 +189,17 @@
  *
  * Production sources: cmd/workspace-agentd/board_generation_breaker.go
  * (the detection fold), pkg/board/generation_health.go (the record path
- * and ClassifyGenerationCause), #2313 + #2335, B11 of
+ * and ClassifyGenerationCause), #2313 + #2335, IC-1 + B0 of
  * docs/harness-behavior-contract.md.
  ***************************************************************************)
 
 EXTENDS Naturals
 
 CONSTANTS TripThreshold,   \* the empty-turn trip threshold (production default 3)
-          MaxAttempts,     \* the claim-attempt cap (the ladder's terminus at the cap)
+          MaxAttempts,     \* the modeled wedge ladder's attempt cap — a state-space
+                           \* bound in the sibling SprintBoard.tla's shape; production's
+                           \* default AttemptsCap is 3 (pkg/board/board.go:260), and the
+                           \* properties verified green at 3 — cap-insensitive
           MaxWindow,       \* the tick-quantized Retry-After cap (production: 1h)
           MaxDegrades      \* the bounded-gateway premise: exhaustion windows per behavior
 
@@ -468,7 +472,7 @@ TypeOK == /\ gw \in {"up", "down"}
           /\ parkedAt \in 0..MaxAttempts
           /\ now \in Nat
 
-\* B11 assertion 1 — NO UNCLASSIFIED TURN: every zero-part turn carries a
+\* PIN 1 — NO UNCLASSIFIED TURN: every zero-part turn carries a
 \* cause from the closed vocabulary; a live episode (streak > 0) always
 \* carries its classified cause; and the classifier is total over the
 \* observed universe (the OTHER arm never fires). Mutation M1 (the
@@ -484,7 +488,7 @@ NoUnclassifiedTurn == /\ lastClass # Unclassified
 \* the threshold and this RED.
 NoSilentOverflow == streak < TripThreshold
 
-\* B11 assertion 2 — THE PARKING PRECEDES THE TERMINUS: the `failed`
+\* PIN 2 — THE PARKING PRECEDES THE TERMINUS: the `failed`
 \* terminus (the wedge verdict / the refusal) never fires on an episode
 \* whose counter crossed the threshold — once the breaker sees
 \* exhaustion, its policy (park or cooldown) resolves the episode in-step,
@@ -495,7 +499,7 @@ NoSilentOverflow == streak < TripThreshold
 \* unresolved — the incident's four failed-with-empty-overlays stories.
 TerminusPrecededByPolicy == row = "failed" => streak < TripThreshold
 
-\* B11 assertion 3 (safety half) — the cooldown exit fires AT MOST ONCE
+\* PIN 3 (safety half) — the cooldown exit fires AT MOST ONCE
 \* per task, and its episode is ledgered (prior >= 1) — so the SECOND
 \* acted trip escalates (the map's cooldown->escalate override): the
 \* cooldown/escalate ladder terminates. Mutation M2 (the override
@@ -535,7 +539,7 @@ Fairness == /\ WF_vars(Tick)
 \* window releases.
 CooldownReleases == []( (row = "backlog" /\ cooldownUntil > now) => <> (cooldownUntil <= now) )
 
-\* B11 assertion 3 (liveness half), the resume leg — "a healthy
+\* PIN 3 (liveness half), the resume leg — "a healthy
 \* cause-class eventually resumes": the cooldown requeue's own product, a
 \* backlogged row, always exits the backlog — the engine re-claims it
 \* (the lifecycle resumes), or the ladder's own refusal terminalizes it.

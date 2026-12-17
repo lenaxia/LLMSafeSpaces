@@ -241,9 +241,15 @@ lease-quiet and the re-claim wedge burned an attempt per re-claim until four
 stories failed with empty overlays. **The wedge interaction** is load-bearing
 in the model: an empty turn renews no lease and mints no part, so the wedge's
 re-claim consumes an attempt WITHOUT touching the streak — the session
-persists across re-claims, the blanks keep counting across the burn, and the
-breaker's crossing (threshold 3) outruns the ladder's budget (attempts 2).
-The detection counts what the wedge cannot see.
+persists across re-claims, the blanks keep counting across the burn. The
+detection counts what the wedge cannot see. Park-before-starve does NOT rest
+on a margin between the threshold and the ladder's budget (production's
+default AttemptsCap is 3, `pkg/board/board.go:260` — the same number as the
+trip threshold); it rests on the in-step fold — the crossing applies its
+policy in the same step, so no burn reaches the terminus on a crossed
+episode. `MaxAttempts = 2` is the model's state-space bound (the sibling
+SprintBoard.tla's shape); the properties verified green at 3 (11,529
+distinct) — cap-insensitive.
 
 | Invariant | The production property it pins |
 |---|---|

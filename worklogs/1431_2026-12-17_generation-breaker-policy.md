@@ -19,14 +19,14 @@ This story delivers the formal model + the machine-check of both, plus the incid
 
 ## Work Completed
 
-### The module (`spec/tla/GenerationBreaker.tla`, NEW — 562 lines)
+### The module (`spec/tla/GenerationBreaker.tla`, NEW — 572 lines)
 
 - **The empty-turn counter**: `streak`, the per-session consecutive zero-part-turn counter, EPISODE-SCOPED (a parts-bearing turn, a policy application, or a new claim episode re-arms it) — matching the platform's observable (one acted report per claim episode either way).
 - **The cause-class classification**: `Class(v)` over the closed verbatim universe — the incident's own verbatims (`cap429_300` the "Try again in 300 seconds" 429, `cap429_45` the Retry-After echo, `quota429`, `err5xx`, `silent_empty` the 200-with-empty-body, `unresolvable`), mirroring `ClassifyGenerationCause`'s order (unresolvable outranks; only a Retry-After-carrying capacity 429 is retryable; everything else — including the silent empty completion — is `unknown`). TOTAL by construction; the model's `unclassified` arm is the error vocabulary the closed universe makes UNREACHABLE — that unreachability IS the no-silent-overflow content.
 - **The policy map**: the threshold CROSSING (streak+1 ≡ 0 mod TripThreshold) applies the map IN THE SAME STEP (the atomic detect+report+apply fold):
   - `retryable` AND first episode (`prior = 0`) → the **cooldown** requeue: backlog + the provider's window (`Window(v)`, tick-quantized, ≤ `MaxWindow`) + the claim's attempt increment ROLLED BACK (attempts preserved) + the episode ledgered (`prior' = prior + 1`);
   - persistent / unresolvable / unknown → the **escalation park**: `pending_input` with the typed condition's class (`waitCause' = cl`), the attempt count FROZEN at park time (`parkedAt' = attempts`).
-- **The wedge interaction, load-bearing**: `WedgeReclaim` consumes an attempt WITHOUT touching the streak — the session persists across re-claims, the blanks keep counting across the burn. The detection counts what the wedge cannot see; the crossing (threshold 3) outruns the ladder's budget (attempts 2).
+- **The wedge interaction, load-bearing**: `WedgeReclaim` consumes an attempt WITHOUT touching the streak — the session persists across re-claims, the blanks keep counting across the burn. The detection counts what the wedge cannot see; park-before-starve rests on the in-step fold, NOT on a threshold-vs-budget margin (production's default AttemptsCap is 3, `pkg/board/board.go:260`; the model's `MaxAttempts = 2` is a state-space bound in the sibling SprintBoard.tla's shape, the properties verified green at 3 — cap-insensitive).
 - **The environment**: the gateway degrade/heal (bounded: `MaxDegrades = 1` exhaustion window per behavior — the lostIds-style bound), the fair clock, the wedge ladder (UNFAIR — the poll's timing is the platform's), the manager's park exits (UNFAIR — a pending_input row waits for a human BY DESIGN).
 - **Module header**: the incident mapping verbatim — the 2026-12-13/14 empty-turn wave (the exhausted gateway's `429 "No deployments available for selected model, Try again in 300 seconds"`, four consecutive zero-part turns, four stories failed with empty overlays) and the wedge interaction; the production citations (`cmd/workspace-agentd/board_generation_breaker.go`, `pkg/board/generation_health.go`, #2313 + #2335).
 
@@ -89,6 +89,7 @@ The story re-armed to a fresh worker claim with the deliverable intact — the h
 - **TLC re-verified green on the rebased tree** — no drift: `MC_GenerationBreaker.cfg` → No error (30,133 generated / 8,244 distinct / depth 24, the documented state space exactly); `MC_SessionPropagation.cfg` → No error (1,002 distinct, depth 19); `MC_SprintBoard.cfg` → No error (30,103 distinct, depth 29). All 7 invariants + 4 temporal properties hold post-rebase; the sibling models match their documented counts byte-for-byte.
 - **The incident echo, live** — the review-lane `review / review` FAILURE that re-armed this story is the MODEL'S OWN INCIDENT VERBATIM: the AI review workflow died twice (05:10:01Z, 05:19:00Z) on `APIError: No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash` — the exhausted gateway's capacity 429 with the 300-second Retry-After, the `cap429_300` verbatim the classifier's retryable arm exists for. The failure verdict + the re-queue is exactly the M0-class flow the model pins (the platform never classified the turn, the wedge re-armed the story, no cause surfaced): the model documents what happens when the map is present (a typed retryable → the cooldown, not a bare re-arm). Recorded here because the PR's red review gate is now self-describing: it is the phenomenon under proof, not a defect of the deliverable.
 
+
 ## Verification summary (session 2, rebased tree)
 
 - `java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker` → **No error has been found**; 30,133 generated / **8,244 distinct** / 0 left on queue; depth 24. All 7 invariants + 4 temporal properties green.
@@ -97,3 +98,42 @@ The story re-armed to a fresh worker claim with the deliverable intact — the h
 - Born-red matrix: M0, M1 (+M1b leg isolation), M2, M4, M5 — all RED, each naming its invariant; M0's trace is the incident verbatim.
 - `MC_SessionPropagation.cfg` → No error (1,002 distinct); `MC_SprintBoard.cfg` → No error (30,103 distinct) — cross-model drift check clean on both the session-1 base (7c711b06e) and the rebased session-2 base (df5841bb8).
 - Session 1's rebase: main had moved 8 commits (to 7c711b06e); rebased clean before any work. Session 2's rebase: one more commit (df5841bb8), one CHANGELOG conflict, resolved as the union.
+
+## Tests Run
+
+- TLC on the module — every tree of this story's life (5d2f9f4a3 pre-rebase, 4bb7b2c89 post-rebase, d3c740170 the review-round-0 head, a749ec4ab the session-3 fix head on the 33fbbe09c base): `java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker` → **No error has been found**, 30,133 generated / 8,244 distinct / depth 24 — the documented state space exactly, BYTE-IDENTICAL on every tree (the finding fixes are comment/docs edits and never move it); all 7 invariants + 4 temporal properties green. The reviewer's independent reproduction matched byte-for-byte, and their cap-3 run (11,529 distinct, no errors) pins the cap-insensitivity.
+- The born-red matrix (session 1, scratch copies, none committed): M0, M1 (+M1b leg isolation), M2, M4, M5 — all RED, each naming its invariant; M0's trace is the incident verbatim.
+- Cross-model drift: `MC_SessionPropagation.cfg` → No error (1,002 distinct, depth 19); `MC_SprintBoard.cfg` → No error (30,103 distinct, depth 29) — green on every session's base (7c711b06e, df5841bb8, 33fbbe09c), zero drift.
+- CI on d3c740170: **ALL CHECKS GREEN** including `Trivy` (the vite fix rode the rebase), the Go suites, the SDK canaries, and `review / review` (the AI review posted APPROVED 07:30:53Z after the glm-5.3-flash deployment recovered from the ~2h exhausted-deployment 429).
+- The tla2tools.jar sha256 verified before this session's runs (`b6cd3c35…f68da6f7`) — matches the CI lane's pinned v1.8.0 constant (`run-tlc-lane.sh` on the ci/tla-model-checking-lane branch).
+
+## Next Steps
+
+- The PR (#2398) hands to the review lane at APPROVED — never self-merge (owner directive). The four round-0 findings are fixed in the session-3 head; the expected re-review verdict is approve with the findings marked fixed (all four are comment/docs edits; no model-semantic change — the TLC counts are byte-identical).
+- The acceptance-criteria flags are the reviewer's to walk at → done (ruling 2026-10-27 — no self-certification).
+- The M3 mutation (the report re-fire) remains described-not-run by design — the atomic fold hides the loss; the class stays pinned in production (`TestGenerationBreaker_ReportFailureRears`). A follow-up story could model the report channel explicitly if the owner wants the re-fire cadence proven.
+- The mutation scratch copies live under /tmp (not committed); the matrix is reproducible from the README's mutation table.
+
+## Files Modified
+
+- `spec/tla/GenerationBreaker.tla` (NEW, 572 lines) — the model; session 3 re-pointed the six surviving "B11" comment sites to the REV-stable anchors (IC-1 / B0 / the header's own "three pins" numbering) and corrected the MaxAttempts comment to the bound's provenance; comment-only, TLC output unchanged.
+- `spec/tla/MC_GenerationBreaker.cfg` (NEW) — the bounded config (TripThreshold 3, MaxAttempts 2, MaxWindow 2, MaxDegrades 1, `StateConstraint now <= 8 /\ prior <= 2`) + the 7 invariants + the 4 temporal properties.
+- `spec/tla/README.md` — the GenerationBreaker section (the incident mapping, the invariant/liveness-to-production tables, the state space + bounds, the coverage profile, the born-red matrix, the modeling choices); session 3 corrected the wedge-interaction prose (park-before-starve rests on the in-step fold, not a threshold-vs-budget margin; production's AttemptsCap default is 3, `pkg/board/board.go:260`, with the cap-3 green run cited).
+- `CHANGELOG.md` ([Unreleased]) — the GenerationBreaker entry; union-resolved over main's vite-CVE + D6-wake entries at the session-2 rebase; session 3 corrected the same wedge bullet.
+- `COORDINATE.md` — the story's row (the 572-line count, the corrected wedge prose, the session-3 status appended).
+- `worklogs/1431_2026-12-17_generation-breaker-policy.md` (NEW) — this worklog; session 3 deduplicated the mandated sections (the inherited in-flight edit had added them twice) and appended the session-3 addendum.
+
+## Session 3 addendum — the finding-fix leg (2026-12-17 ~09:20Z, claim 300b5158)
+
+The story re-armed a fourth time (the salvage pointer in the charter) with the deliverable pushed and the fix leg uncommitted in the worktree. Inherited and verified — nothing restarted, nothing redone:
+
+- **The salvage pointer verified, honestly.** The pointer named branch `ci/tla-model-checking-lane` + PR #2401 @ 6fe4f1f4e8f3. PR #2401 is a DIFFERENT story's lane — tsk-tonal-cyclone-thirsts, the TLC model-checking CI lane (every commit on that branch carries that story's id) — so the pointer's branch/PR row was a deposition-time cross-reference, not this story's artifact. THIS story's pushed work is PR #2398 (head d3c740170 = the worktree HEAD; CI 45 checks green; the AI review APPROVED 07:30:53Z with four advisory findings) plus the uncommitted fix leg in the worktree — exactly what the pointer's "uncommitted worktree changes were present at deposition" records. Both verified intact, then finished.
+- **The four round-0 review findings dispositioned FIXED** (the inherited uncommitted edits verified line-by-line against the review ledger):
+  - `b11-dead-citation` — the six surviving B11 sites re-pointed to the REV-stable anchors (IC-1 / B0 / the header's own "three pins" numbering); `grep -c B11 spec/tla/GenerationBreaker.tla` → 0 on this head.
+  - `maxattempts-cap-fidelity` — the tla `MaxAttempts` comment, the README wedge prose, and the CHANGELOG bullet now state production's default `AttemptsCap` is 3 (`pkg/board/board.go:260`), the model's 2 is the sibling SprintBoard-shape state-space bound, and the properties verified green at 3 (the reviewer's own run, 11,529 distinct) — cap-insensitive; park-before-starve rests on the in-step fold, not a threshold-vs-budget margin.
+  - `worklog-line-count` — the worklog and the COORDINATE row say 572, matching `wc -l` on this head (the comment edits grew the module past the round-0 568).
+  - `worklog-sections-missing` — the mandated Tests Run / Next Steps / Files Modified sections present in the mandated order; the inherited edit had added them TWICE (two parallel sets around the session-2 verification summary) — deduplicated to one set with the unique content of both merged.
+- **The PR body's stale claims corrected** (the review flagged the body too): the wedge bullet's "the crossing (threshold 3) outruns the ladder's budget (attempts 2)" replaced with the in-step-fold framing + the cap-3 citation, and the handoff's worklog filename updated (the NNNN sentinel → 1431).
+- **Rebase onto the moved main** — origin/main had gained `7935adf54` (#2395 the tier-1 battery gate) + `33fbbe09c` (the worklog-number chore) past the session-2 base `df5841bb8`; neither touches this tree's files (Makefile / tests/harness / a worklog rename); rebased clean, no conflicts, the fix leg carried through.
+- **TLC re-verified green on the session-3 head** (the rebased tree + the fix edits): 30,133 / 8,244 distinct / depth 24, byte-identical; SessionPropagation 1,002, SprintBoard 30,103 — zero drift; the jar sha256 matches the CI lane's pinned v1.8.0.
+- Pushed as one fix commit; CI watched; the story hands to the review lane at APPROVED — never self-merge.
