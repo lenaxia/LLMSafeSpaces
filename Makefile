@@ -728,6 +728,12 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness'
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
+	@echo "-- B3/B4/B5/B6 suites: the credential-free fake-harness legs (the real-LLM arms skip loudly naming the missing credential)"
+	$(GOTEST) -count=1 -timeout 900s ./tests/harness/longchain/ ./tests/harness/compaction/ ./tests/harness/statusprop/ ./tests/harness/ssereconnect/
+	@echo "-- B9-B13 fleet bounds: the 2026-12-18 incident-fix pin families"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPiPolicyFleetCap|TestAttachErrorStatus|TestSupervisorDirect|TestArchivedSetHandler|TestCharterDispatch'
+	$(GOTEST) -count=1 -timeout 300s ./pkg/board/ -run 'TestAdmissionProbe'
+	$(GOTEST) -count=1 -timeout 300s ./controller/internal/workspace/ -run 'TestPodBuilder_FleetCap'
 	@echo "== tier 1 battery complete =="
 
 # harness-behavior-tier2: the REV-2 contract's real-LLM nightly suites (§6's
