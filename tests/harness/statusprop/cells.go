@@ -27,6 +27,26 @@ func legContext(edge Edge, phase, label string) string {
 	return fmt.Sprintf("statusprop[%s/%s] %s", edge, phase, label)
 }
 
+// drivePrompt frames ONE cell's driver turn as a bounded chat turn.
+// The driver's phrase is the drive LEVER, never an assertion — the
+// contract arms read the truth AROUND the drive (busy/settle/failure
+// propagation, exactly-once), and on the REAL harness plane an
+// open-ended driver phrase is tool-work invitation: the 2026-12-18
+// live legs turned every statusprop drive into the harness's own
+// tool loop (sixteen leaked sessions, each spinning tool-call rounds
+// for minutes on the pod — the turn never settled, so no honest
+// window could hold, and the leaked rounds' deltas flooded the
+// server-global event stream every later cell's fold sampled). The
+// bounded wording drives the SAME lever on both planes (a plain
+// one-reply chat turn — live-validated 2026-12-18 on opencode 2.4.5 +
+// glm-5.3: zero tool rounds, settle in ~1-3s), and the tag keeps the
+// transcript identity the exactly-once arms count. The longchain
+// suite's bounded scripted turn is the precedent
+// (tests/harness/longchain/chain.go ChainConfig.TurnPrompt).
+func drivePrompt(tag string) string {
+	return "Reply with exactly one short word and use no tools. [" + tag + "]"
+}
+
 // The re-claim cells' claim clock (the cell scripts WHEN the re-read
 // happens relative to the busy mark — the guard's arms are clock
 // scripts over the authority's shortened CI bound, fakeLeaseBound):
@@ -52,7 +72,7 @@ func cellSpawnBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunBud
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
 	assertSpawnAtRest(ctx, t, h, s)
-	prompt := "statusprop spawn/busy: the turn's busy truth must reach the platform truth"
+	prompt := drivePrompt("statusprop spawn/busy driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseBusy, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeSpawn, "busy", "drive"), err)
 	}
@@ -63,7 +83,7 @@ func cellSpawnBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunBud
 	}
 	assertOneBusyAnswer(t, view, legContext(EdgeSpawn, "busy", "one busy answer"))
 	// Leave the world settled (cells never leave latched busy behind).
-	settleClean(ctx, t, h, s, "statusprop spawn/busy: cleanup turn", legContext(EdgeSpawn, "busy", "cleanup"))
+	settleClean(ctx, t, h, s, drivePrompt("statusprop spawn/busy cleanup turn"), legContext(EdgeSpawn, "busy", "cleanup"))
 	return fmt.Sprintf("busy truth propagated in %s (busy=%t streaming=%t in_flight=%d)",
 		WindowBusyPropagate, view.Busy, view.Streaming, view.InFlightParts), nil, nil
 }
@@ -77,7 +97,7 @@ func cellSpawnSettled(ctx context.Context, t *testing.T, h HarnessHandle, b *Run
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
 	assertSpawnAtRest(ctx, t, h, s)
-	prompt := "statusprop spawn/settled: the settle gate clears only against idle evidence"
+	prompt := drivePrompt("statusprop spawn/settled driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeSpawn, "settled", "drive"), err)
 	}
@@ -98,12 +118,19 @@ func cellSpawnFailed(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
 	assertSpawnAtRest(ctx, t, h, s)
-	prompt := "statusprop spawn/failed: the typed failure is a fact, never silence"
-	if err := h.DriveTurn(ctx, s, PhaseBusy, prompt); err != nil {
+	prompt := drivePrompt("statusprop spawn/failed driver turn")
+	// The failed phase's script — the ONE implementation's DriveTurn
+	// (hold, wait for the turn to be LIVE, abort, resolve typed). The
+	// live-wait is the abort lever's own precondition, not a courtesy:
+	// the abort of a not-yet-admitted turn is the platform's silent
+	// no-op (live-evidenced 2026-12-18 on 2.4.5 — a 200 interrupt
+	// fired 43ms before the prompt's inbox record existed; the turn
+	// then ran to NORMAL completion and the typed class never
+	// surfaced). The cell's former direct-abort shape raced the
+	// async Drive's admission on the real plane (the fake plane's
+	// instant teardown masked it).
+	if err := h.DriveTurn(ctx, s, PhaseFailed, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeSpawn, "failed", "drive"), err)
-	}
-	if err := h.Abort(ctx, s); err != nil {
-		return "", nil, fmt.Errorf("%s: abort: %w", legContext(EdgeSpawn, "failed", "abort"), err)
 	}
 	outcome, err := h.AwaitFailure(ctx, s, WindowFailureTyped)
 	if err != nil {
@@ -135,7 +162,7 @@ func cellRestoreBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	seedPrompt := "statusprop restore/busy: the seed turn (the transcript the release must survive)"
+	seedPrompt := drivePrompt("statusprop restore/busy seed driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, seedPrompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestore, "busy", "seed drive"), err)
 	}
@@ -148,7 +175,7 @@ func cellRestoreBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	}
 	assertNotBusyWithin(ctx, t, h, s, WindowSpawnAtRest, EdgeRestore, PhaseSettled,
 		legContext(EdgeRestore, "busy", "restore at rest manufactures no busy"))
-	prompt := "statusprop restore/busy: the re-attached session's turn"
+	prompt := drivePrompt("statusprop restore/busy re-drive driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseBusy, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestore, "busy", "re-drive"), err)
 	}
@@ -159,7 +186,7 @@ func cellRestoreBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	}
 	assertOneBusyAnswer(t, view, legContext(EdgeRestore, "busy", "one busy answer"))
 	assertExactlyOnce(ctx, t, h, s, seedPrompt, legContext(EdgeRestore, "busy", "release is non-destructive"))
-	settleClean(ctx, t, h, s, "statusprop restore/busy: cleanup turn", legContext(EdgeRestore, "busy", "cleanup"))
+	settleClean(ctx, t, h, s, drivePrompt("statusprop restore/busy cleanup turn"), legContext(EdgeRestore, "busy", "cleanup"))
 	// The drain-observed arm LAST (the universal arms above ran first).
 	f := h.Flags().FleetRelease
 	if !f.DrainsRuntime {
@@ -176,7 +203,7 @@ func cellRestoreSettled(ctx context.Context, t *testing.T, h HarnessHandle, b *R
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop restore/settled: the settled turn the release must survive"
+	prompt := drivePrompt("statusprop restore/settled driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestore, "settled", "drive"), err)
 	}
@@ -203,7 +230,7 @@ func cellRestoreFailed(ctx context.Context, t *testing.T, h HarnessHandle, b *Ru
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop restore/failed: the typed failure the release must survive honestly"
+	prompt := drivePrompt("statusprop restore/failed driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseFailed, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestore, "failed", "drive"), err)
 	}
@@ -261,7 +288,7 @@ func cellRestartBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop restart/busy: the turn the process death interrupts"
+	prompt := drivePrompt("statusprop restart/busy interrupt driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseBusy, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestart, "busy", "drive"), err)
 	}
@@ -273,7 +300,7 @@ func cellRestartBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	if err := h.Restore(ctx, s); err != nil {
 		return "", nil, fmt.Errorf("%s: restore: %w", legContext(EdgeRestart, "busy", "restore"), err)
 	}
-	redrive := "statusprop restart/busy: the re-driven turn (the documented recovery, observed)"
+	redrive := drivePrompt("statusprop restart/busy re-drive driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, redrive); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestart, "busy", "re-drive"), err)
 	}
@@ -288,7 +315,7 @@ func cellRestartSettled(ctx context.Context, t *testing.T, h HarnessHandle, b *R
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop restart/settled: the settled turn the restart must not disturb"
+	prompt := drivePrompt("statusprop restart/settled driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestart, "settled", "drive"), err)
 	}
@@ -314,7 +341,7 @@ func cellRestartFailed(ctx context.Context, t *testing.T, h HarnessHandle, b *Ru
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop restart/failed: the typed failure the restart must keep honest"
+	prompt := drivePrompt("statusprop restart/failed driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseFailed, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeRestart, "failed", "drive"), err)
 	}
@@ -357,7 +384,7 @@ func cellReclaimBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	}
 
 	// Arm A: the stale busy clears from evidence (never resurrected).
-	hold := "statusprop re-claim/busy: the mid-chain turn whose claim lapses"
+	hold := drivePrompt("statusprop re-claim/busy held driver turn")
 	if err := h.HoldTurn(ctx, s, hold); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeReclaim, "busy", "hold"), err)
 	}
@@ -379,7 +406,7 @@ func cellReclaimBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	// bound is not stale; the re-read must NOT clear it (the #1311
 	// freshness gate: a busy-fold landing during the store read
 	// postdates the sweep's stamp).
-	young := "statusprop re-claim/busy: the young turn the guard must hold"
+	young := drivePrompt("statusprop re-claim/busy young driver turn")
 	if err := h.HoldTurn(ctx, s, young); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeReclaim, "busy", "the young mark's hold"), err)
 	}
@@ -439,7 +466,7 @@ func cellReclaimSettled(ctx context.Context, t *testing.T, h HarnessHandle, b *R
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop re-claim/settled: the settled turn behind the lapsed claim"
+	prompt := drivePrompt("statusprop re-claim/settled driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeReclaim, "settled", "drive"), err)
 	}
@@ -456,7 +483,7 @@ func cellReclaimSettled(ctx context.Context, t *testing.T, h HarnessHandle, b *R
 	}
 	assertNotBusyWithin(ctx, t, h, s, WindowClaim, EdgeReclaim, PhaseSettled,
 		legContext(EdgeReclaim, "settled", "the lapsed claim never resurrects"))
-	redrive := "statusprop re-claim/settled: the fresh-token re-drive"
+	redrive := drivePrompt("statusprop re-claim/settled re-drive driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, redrive); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeReclaim, "settled", "re-drive"), err)
 	}
@@ -471,7 +498,7 @@ func cellReclaimFailed(ctx context.Context, t *testing.T, h HarnessHandle, b *Ru
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop re-claim/failed: the typed failure behind the lapsed claim"
+	prompt := drivePrompt("statusprop re-claim/failed driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseFailed, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeReclaim, "failed", "drive"), err)
 	}
@@ -483,7 +510,7 @@ func cellReclaimFailed(ctx context.Context, t *testing.T, h HarnessHandle, b *Ru
 	}
 	assertFailureStaysTyped(ctx, t, h, s, WindowClaim, EdgeReclaim,
 		legContext(EdgeReclaim, "failed", "the failure never resurrects"))
-	redrive := "statusprop re-claim/failed: the fresh-token re-drive"
+	redrive := drivePrompt("statusprop re-claim/failed re-drive driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, redrive); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeReclaim, "failed", "re-drive"), err)
 	}
@@ -502,7 +529,7 @@ func cellUpgradeBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop upgrade/busy: the pre-generation turn whose marks must reset"
+	prompt := drivePrompt("statusprop upgrade/busy driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseBusy, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeUpgrade, "busy", "drive"), err)
 	}
@@ -514,7 +541,7 @@ func cellUpgradeBusy(ctx context.Context, t *testing.T, h HarnessHandle, b *RunB
 	if err := h.Restore(ctx, s); err != nil {
 		return "", nil, fmt.Errorf("%s: restore: %w", legContext(EdgeUpgrade, "busy", "restore"), err)
 	}
-	post := "statusprop upgrade/busy: the post-boundary turn (ordered after the flush)"
+	post := drivePrompt("statusprop upgrade/busy post-boundary driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, post); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeUpgrade, "busy", "the coherent continuation"), err)
 	}
@@ -529,7 +556,7 @@ func cellUpgradeSettled(ctx context.Context, t *testing.T, h HarnessHandle, b *R
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop upgrade/settled: the settled turn the boundary must not disturb"
+	prompt := drivePrompt("statusprop upgrade/settled driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseSettled, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeUpgrade, "settled", "drive"), err)
 	}
@@ -541,7 +568,7 @@ func cellUpgradeSettled(ctx context.Context, t *testing.T, h HarnessHandle, b *R
 	if err := h.Restore(ctx, s); err != nil {
 		return "", nil, fmt.Errorf("%s: restore: %w", legContext(EdgeUpgrade, "settled", "restore"), err)
 	}
-	if err := h.DriveTurn(ctx, s, PhaseSettled, "statusprop upgrade/settled: the post-boundary continuation"); err != nil {
+	if err := h.DriveTurn(ctx, s, PhaseSettled, drivePrompt("statusprop upgrade/settled post-boundary driver turn")); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeUpgrade, "settled", "continuation"), err)
 	}
 	assertExactlyOnce(ctx, t, h, s, prompt, legContext(EdgeUpgrade, "settled", "the transcript survived the boundary"))
@@ -554,7 +581,7 @@ func cellUpgradeFailed(ctx context.Context, t *testing.T, h HarnessHandle, b *Ru
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn: %w", err)
 	}
-	prompt := "statusprop upgrade/failed: the typed failure the boundary must keep honest"
+	prompt := drivePrompt("statusprop upgrade/failed driver turn")
 	if err := h.DriveTurn(ctx, s, PhaseFailed, prompt); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeUpgrade, "failed", "drive"), err)
 	}
@@ -566,7 +593,7 @@ func cellUpgradeFailed(ctx context.Context, t *testing.T, h HarnessHandle, b *Ru
 	if err := h.Restore(ctx, s); err != nil {
 		return "", nil, fmt.Errorf("%s: restore: %w", legContext(EdgeUpgrade, "failed", "restore"), err)
 	}
-	if err := h.DriveTurn(ctx, s, PhaseSettled, "statusprop upgrade/failed: the post-boundary re-drive"); err != nil {
+	if err := h.DriveTurn(ctx, s, PhaseSettled, drivePrompt("statusprop upgrade/failed post-boundary re-drive driver turn")); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", legContext(EdgeUpgrade, "failed", "re-drive"), err)
 	}
 	assertExactlyOnce(ctx, t, h, s, prompt, legContext(EdgeUpgrade, "failed", "the failure's transcript survived"))
