@@ -315,6 +315,28 @@ func TestBusyTruthPin_StaleBusyAfterReconnectGoesRed(t *testing.T) {
 	}))
 }
 
+// TestBusyArmFloor_ZeroCycleHandoverGoesRed pins the real legs' arm-
+// coverage floor (the 2026-12-18 r1 review's zero-run finding): a
+// settle-arm handover with the reconnect-while-busy arm NEVER exercised
+// (zero cycles) is the born-red shape — a platform regression that
+// settles turns instantly must not green undetected while the log
+// records a 0-cycle handover — while ≥1 busy cycle greens. The floor is
+// a named helper so the red is pin-provable without driving a live pod;
+// both real legs (the adapter leg and the ABI twin) require it after
+// their cycle loops.
+func TestBusyArmFloor_ZeroCycleHandoverGoesRed(t *testing.T) {
+	err := busyArmFloorErr("the opencode adapter leg", 0)
+	require.Error(t, err, "the zero-run handover must go red")
+	assert.Contains(t, err.Error(), "ZERO cycles", "the diagnosis names the unexercised arm")
+	assert.Contains(t, err.Error(), "silent zero-run", "the diagnosis names the shape")
+	assert.Contains(t, err.Error(), "the opencode adapter leg", "the diagnosis names the leg")
+
+	for _, ran := range []int{1, 5} {
+		require.NoError(t, busyArmFloorErr("the agentd-ABI leg", ran),
+			"%d exercised cycle(s) greens — the floor pins that the arm ran, never a minimum depth beyond it", ran)
+	}
+}
+
 // ---- the scripted disconnect points (current-state restore per phase) -------
 
 // TestScriptedDisconnectPoints_RestorePerPhase drives the scripted

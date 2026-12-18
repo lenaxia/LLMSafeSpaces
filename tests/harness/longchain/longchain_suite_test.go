@@ -240,11 +240,22 @@ func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
 		require.NoError(t, err)
 
 		cfg := ChainConfig{
-			Harness:      handle,
-			UserID:       os.Getenv(EnvUserID),
-			WorkspaceID:  os.Getenv(EnvWorkspaceID),
-			Turns:        200,
-			MinToolCalls: 100,
+			Harness:     handle,
+			UserID:      os.Getenv(EnvUserID),
+			WorkspaceID: os.Getenv(EnvWorkspaceID),
+			Turns:       200,
+			// The no-tool prompt can never meet a density bound: the
+			// explicit sentinel turns the density end-condition OFF —
+			// withDefaults force-fills every other ≤0 value back to
+			// DefaultMinToolCalls, so the suite has no other way to
+			// express "no bound". The carried ledger's completion over
+			// this lane's persistent artifacts dir must not type a
+			// guaranteed LossToolDensity red the day the designed
+			// cross-night resumption reaches N (the 2026-12-18 r1
+			// review's test-integrity finding; the #2387 decision:
+			// the tool-density depth witness rides tier-1's mocked
+			// lane, which keeps its own MinToolCalls: 100 bound).
+			MinToolCalls: NoToolDensityBound,
 			SegmentTurns: 50, // ONE posted-cap segment per nightly run
 			TurnPrompt:   realTurnPrompt,
 			Budget:       Budget{NoProgress: scaleDuration(DefaultNoProgress), StatusWindow: scaleDuration(DefaultStatusWindow)},

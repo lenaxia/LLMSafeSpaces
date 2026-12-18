@@ -65,6 +65,16 @@ const (
 	DefaultPollInterval = 5 * time.Millisecond
 )
 
+// NoToolDensityBound is MinToolCalls' explicit sentinel for a chain
+// whose prompt forbids tools BY DESIGN (the real no-tool endurance
+// turn — the #2387 posted decision: the tool-density depth witness
+// rides tier-1's mocked lane): the density end-condition is off and the
+// chain's depth witness is the turn count. Only the sentinel disables
+// the bound — a zero MinToolCalls still fills DefaultMinToolCalls, so
+// a config typo can never silently drop the density bar the contract
+// states.
+const NoToolDensityBound = -1
+
 // VerdictKind is the chain's terminal disposition. VerdictPartialCarried
 // is NEVER a pass of B4: it names the carried progress and the resume
 // point; only VerdictComplete asserts the end-condition.
@@ -88,7 +98,9 @@ type ChainConfig struct {
 	WorkspaceID string
 	// Turns is the chain's N (default 200 — the contract's bar).
 	Turns int
-	// MinToolCalls is the density end-condition (default 100).
+	// MinToolCalls is the density end-condition (default 100; the
+	// explicit NoToolDensityBound sentinel disables it for a chain
+	// whose prompt forbids tools by design — the real no-tool lane).
 	MinToolCalls int
 	// SegmentTurns is one segment-run's size (default 50 — the #2387
 	// posted nightly cap; each segment-run gets a FRESH
@@ -132,7 +144,16 @@ func (c ChainConfig) withDefaults() ChainConfig {
 	if c.Turns <= 0 {
 		c.Turns = DefaultTurns
 	}
-	if c.MinToolCalls <= 0 {
+	switch {
+	case c.MinToolCalls == NoToolDensityBound:
+		// The explicit no-tool-chain sentinel: the density end-
+		// condition is off by design — a prompt that forbids tools
+		// can never meet a bound, so the carried ledger's completion
+		// would type a guaranteed LossToolDensity red the moment the
+		// designed cross-night resumption reached N (the 2026-12-18
+		// r1 review's test-integrity finding; #2387: the density
+		// witness rides tier-1's mocked lane).
+	case c.MinToolCalls <= 0:
 		c.MinToolCalls = DefaultMinToolCalls
 	}
 	if c.SegmentTurns <= 0 {
@@ -343,9 +364,13 @@ func (d *ChainDriver) RunToCompletion(ctx context.Context) (*ChainResult, error)
 
 // completeReason is the green verdict's loud wording (what held, named).
 func (d *ChainDriver) completeReason() string {
+	density := fmt.Sprintf("%d tool calls (density bound %d)", d.ledger.ToolCallTotal(), d.cfg.MinToolCalls)
+	if d.cfg.MinToolCalls == NoToolDensityBound {
+		density = fmt.Sprintf("%d tool calls (density bound off — the no-tool chain; the #2387 decision: the density witness rides tier-1's mocked lane)", d.ledger.ToolCallTotal())
+	}
 	return fmt.Sprintf(
-		"chain %s complete: %d/%d turns settled-or-typed, %d tool calls (density bound %d), transcript reconciles, status truth held across the whole chain (process.model=%s)",
-		d.cfg.ChainID, d.ledger.ResolvedCount(), d.cfg.Turns, d.ledger.ToolCallTotal(), d.cfg.MinToolCalls, d.flags.ProcessModel)
+		"chain %s complete: %d/%d turns settled-or-typed, %s, transcript reconciles, status truth held across the whole chain (process.model=%s)",
+		d.cfg.ChainID, d.ledger.ResolvedCount(), d.cfg.Turns, density, d.flags.ProcessModel)
 }
 
 // failAfterCarry carries the partial ledger BEFORE the loud failure
@@ -533,7 +558,7 @@ func (d *ChainDriver) evaluateIfComplete(ctx context.Context, runID string) (boo
 		})
 	}
 
-	if d.ledger.ToolCallTotal() < d.cfg.MinToolCalls {
+	if d.cfg.MinToolCalls >= 0 && d.ledger.ToolCallTotal() < d.cfg.MinToolCalls {
 		return true, d.dumped(runID, DumpReasonLedgerLoss, "", &LedgerLossError{
 			Kind: LossToolDensity, RunID: runID,
 			Detail: fmt.Sprintf("the chain's tool-call density is %d against the end-condition bound %d — the task did not force the depth (contract §2 B4: ≥100 tool calls)", d.ledger.ToolCallTotal(), d.cfg.MinToolCalls),

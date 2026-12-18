@@ -83,17 +83,19 @@ func (b *RunBudget) Start(run string) {
 	b.ledger = nil
 }
 
-// CheckLeg verifies the run's wall clock and the named leg's budget
-// BEFORE the leg runs; a breach returns the typed error naming the
-// cap, the value, the elapsed time, and the partial ledger.
+// CheckLeg verifies the run's wall clock BEFORE the leg runs; a breach
+// returns the typed error naming the cap, the value, the elapsed time,
+// and the partial ledger. The LEG cap is deliberately NOT checked here:
+// this check reads the RUN's cumulative clock, and comparing it against
+// the per-leg cap was the budget bug the 2026-12-18 local-spawn leg
+// caught (a 38s restore leg "breached" at the run's 1m57s cumulative
+// mark — the run's clock wearing the leg cap's name, every leg after
+// the 90th second red regardless of its own duration). The leg's own
+// bound rides the leg ctx (timeoutCtx: WithTimeout(b.Leg, scaled) — a
+// leg can never outlive its budget silently); the ledger's per-leg
+// spent column keeps the accounting honest.
 func (b *RunBudget) CheckLeg(leg string) error {
-	if err := b.check(b.Total, EnvWallTimeBudget, "run"); err != nil {
-		return err
-	}
-	if err := b.check(b.Leg, EnvLegBudget, leg); err != nil {
-		return err
-	}
-	return nil
+	return b.check(b.Total, EnvWallTimeBudget, "run ["+leg+"]")
 }
 
 func (b *RunBudget) check(cap time.Duration, env, what string) error {

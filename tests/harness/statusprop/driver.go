@@ -308,9 +308,24 @@ func assertTranscriptSurvives(ctx context.Context, t *testing.T, h HarnessHandle
 }
 
 // settleClean ends a cell's session honestly (the cleanup drive —
-// cells leave settled sessions, never latched busy).
+// cells leave settled sessions, never latched busy). The cell's own
+// driven turn resolves FIRST, through the handle's settle path: the
+// real harness plane serializes a session's turns through its inbox
+// (the 2.x queue delivery), so a cleanup drive issued over the
+// in-flight turn queues BEHIND it and its settle witness lands only
+// after BOTH turns — the restore/busy class the 2026-12-18 live leg
+// caught (the cleanup settle breached its window on the serialized
+// queue). Resolve-then-drive is the harness-honest order on both
+// planes: the fake's FinishHeldTurn is the same scripted settle its
+// clean drive arms.
 func settleClean(ctx context.Context, t *testing.T, h HarnessHandle, s SessionRef, prompt, label string) {
 	t.Helper()
+	if err := h.FinishHeldTurn(ctx, s); err != nil {
+		t.Fatalf("%s: the held turn's resolve: %v", label, err)
+	}
+	if _, err := h.AwaitSettle(ctx, s, WindowSettlePropagate); err != nil {
+		t.Fatalf("%s: the held turn's settle: %v", label, err)
+	}
 	if err := h.Drive(ctx, s, prompt); err != nil {
 		t.Fatalf("%s: cleanup drive: %v", label, err)
 	}
