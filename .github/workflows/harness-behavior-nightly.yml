@@ -42,6 +42,16 @@ jobs:
       # TestHarnessNightlyWorkflow_ArtifactsDirMatchesSuites (the
       # workflow↔suite lockstep pin).
       LONGCHAIN_ARTIFACTS_DIR: ${{ github.workspace }}/tests/harness/longchain/artifacts
+      # The REAL arms' window scale (tests/harness/statusprop/window.go's
+      # one knob): the contract's window constants are the fake plane's
+      # magnitudes; the real lane sizes them to the live turn latencies
+      # — live-measured 2026-12-18 (opencode 2.4.5 + glm-5.3, bounded
+      # one-reply turns): 1.2-2.6s typical, 5.4-6.9s tail — the unscaled
+      # 5s settle/propagate windows breach on the tail. Scale 4 (20s
+      # windows) carries the tail plus one 429 retry; every breach dump
+      # reports the scale, so a scaled run can never pass silently as
+      # unscaled.
+      STATUSPROP_WINDOW_SCALE: "4"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6

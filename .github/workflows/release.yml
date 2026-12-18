@@ -230,6 +230,11 @@ jobs:
       # lands in the workspace so the upload path below would find nothing
       # on a red run). Pinned by TestHarnessNightlyWorkflow_ArtifactsDirMatchesSuites.
       LONGCHAIN_ARTIFACTS_DIR: ${{ github.workspace }}/tests/harness/longchain/artifacts
+      # The REAL arms' window scale (tests/harness/statusprop/window.go's
+      # one knob — the tier-2 nightly's sizing rationale applies
+      # identically here: the live turn tail is 5.4-6.9s against the
+      # fake plane's 5s constants; scale 4 = 20s windows).
+      STATUSPROP_WINDOW_SCALE: "4"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
