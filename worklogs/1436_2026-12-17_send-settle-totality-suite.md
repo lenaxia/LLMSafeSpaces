@@ -473,3 +473,64 @@ re-dispatch — the re-dispatch performs the bookkeeping in_review flip
 (the sixth leg's recorded gap, unresolvable from a worker session by
 design); the adjudication packet is delivered to the orchestrator
 session; never self-merge.
+
+## Ninth salvage-verification leg (the fresh charter claim, the MERGED head `016706ce1`)
+
+The orchestrator's post-merge pointer (2026-12-17) re-dispatched the
+lane: PR 2403 is MERGED, the suite is LANDED, and the remaining work
+is the charter-match verification of the merge itself plus the
+bookkeeping flip. The row returned to `in_progress` under this leg's
+fresh charter claim (attempt #1 post-reset; the 00:13:56Z cooldown
+passed; the eighth leg's docs-truth correction stands as recorded).
+The verification ran against the MERGED tree (`origin/main` tip
+`016706ce1`, detached scratch worktree) AND the topic-branch worktree
+clean at `8896f973e` == `origin/test/send-settle-totality`:
+
+- **The merge verified element-by-element against the charter**:
+  (1) the suite file `tests/harness/sendsettle/suite_test.go` — the
+  full taxonomy, 11 entries (the success settle + 429 capacity ×2
+  shapes + 429 free-limit + 5xx + mid-stream break + partial-stream
+  death + timeout + auth + unknown + the born-red empty-turn class)
+  × 2 legs × 2 retry policies = 44 cells, the zero-silence ledger
+  closing the matrix, the verbatim reason anchors byte-identical to
+  the in-tree pins; (2) the scripted doubles landed in the adapters
+  where the translation lives — `pkg/agent/pi/scriptedharness.go` (535
+  lines) + `pkg/agent/opencode/scriptedharness.go` (233 lines), the
+  SAME five-field `ScriptedTurn` vocabulary, `//go:build integration`;
+  (3) the loud-skip pin `tagoff_skip_test.go` (`//go:build
+  !integration`, the skip names the tag + the run command); (4) the
+  tier-1 leg — `make harness-behavior-tier1` gained the sendsettle
+  line (Makefile, run with `-tags integration`); `tests/harness/
+  README.md` carries the suite row; CHANGELOG [Unreleased] carries
+  the entry; the worklog landed renumbered as `1436_`.
+- **The matrix green first-hand on both trees**: the worktree
+  (`-v`) → 50 `--- PASS` lines (44 totality cells + 4 success-path
+  arms + the two parents), ZERO silence; the merged head (non-verbose)
+  → `ok 0.047s`.
+- **The born-red A/B REPRODUCED an eighth time** (fresh scratch
+  worktree detached at `016706ce1`, never committed, removed after):
+  `session.AttachTurnFailure` → identity mutation → EXACTLY 4 FAIL —
+  the four empty-turn cells (pi/opencode × retry_on/retry_off), each
+  `B1 VIOLATION — send produced SILENCE: completed-empty assistant
+  turn (the 2026-12-13 silence shape)` — byte-identical red set to the
+  seven prior reproductions; all 40 other matrix cells + the success
+  path stay green; restore → `ok 0.047s` green.
+- **The loud-skip lane verified live**: the untagged run of the suite
+  package → `SKIP: TestSendSettleTagOffLoudSkip` naming the tag and
+  the `-tags integration` run command (never silent-green).
+- **`make harness-behavior-tier1` green end-to-end** (45s wall) on the
+  worktree incl. the B1 sendsettle leg and every other pin family —
+  the suite rides the named per-PR gate as chartered.
+- **The board bookkeeping performed under the live claim**: the four
+  acceptance criteria recorded met (first-hand evidence above), the
+  worker-grade in_progress→in_review flip with
+  evidenceUrl=https://github.com/lenaxia/llmsafespaces/pull/2403 (the
+  sixth leg's recorded gap closed by the re-dispatch — the prior
+  refusal was the deposed backlog row, not the move itself). The
+  wrap-up/done moves stay the reviewer's; never self-merge (moot —
+  merged).
+
+Handoff: the lane's deliverable is MERGED and verified against its
+charter end to end (ninth leg, first-hand); the board row sits in
+`in_review` with the evidence URL awaiting the reviewer's done move.
+
