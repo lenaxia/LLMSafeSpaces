@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
@@ -219,10 +220,27 @@ func (r *realHandle) attachFold(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("stream subscribe: %w", err)
 	}
-	fold := &streamFold{}
 	r.mu.Lock()
-	r.folds[sessionID] = fold
-	r.lastSent[sessionID] = &sentTurn{done: make(chan struct{})}
+	fold := r.folds[sessionID]
+	if fold == nil {
+		// First attach (the spawn): a fresh truth plane. A RE-attach
+		// (the restore/re-drive edge) keeps the EXISTING plane: the
+		// fold is the session's truth, not the subscription's — the
+		// landed marks survive the transport re-arm (the restore/failed
+		// class the 2026-12-18 live leg caught: a fresh fold answered
+		// status="" after the re-subscribe and the typed-mark honesty
+		// arms breached on evidence the platform HAD landed — the
+		// interrupted turn's terminal mark — before the transport
+		// re-armed).
+		fold = &streamFold{}
+		r.folds[sessionID] = fold
+	}
+	if _, ok := r.lastSent[sessionID]; !ok {
+		// The drive slot is the drive lifecycle's too: the first attach
+		// mints it; a re-attach never clobbers an in-flight Send's
+		// outcome slot (the awaiter holds the reference).
+		r.lastSent[sessionID] = &sentTurn{done: make(chan struct{})}
+	}
 	r.mu.Unlock()
 	go r.pumpFold(sessionID, events, fold)
 	return nil
@@ -231,21 +249,45 @@ func (r *realHandle) attachFold(ctx context.Context, sessionID string) error {
 // pumpFold folds the contract stream into the session's live truth.
 func (r *realHandle) pumpFold(sessionID string, events <-chan session.Event, fold *streamFold) {
 	for evt := range events {
+		// The fold is THIS session's truth: the stream surface is
+		// server-global (the V1 /event and the V2 /api/event both carry
+		// every session's frames), so a foreign session's frame never
+		// folds here — a leaked turn's deltas must never answer THIS
+		// session's busy (the cross-session contamination class the
+		// 2026-12-18 live legs caught: the phantom-busy guard sampled
+		// a dead cell's still-looping turn as ITS OWN busy truth for
+		// the whole reap window). Session-less frames stay fold-
+		// relevant: they are this subscription's own transport truth
+		// (the error carrier below), not another session's.
+		if evt.SessionID != "" && evt.SessionID != sessionID {
+			continue
+		}
 		fold.mu.Lock()
 		switch evt.Type {
 		case session.EventSessionStatus:
-			fold.lastStatus = evt.Status
-			if evt.Status != session.StatusBusy && evt.Status != session.StatusCompacting {
-				// The landed non-live status mark is the settle
-				// witness (the record's terminal truth): it clears
-				// the streaming latch. Fresh part activity is busy
-				// evidence only until the record marks the turn
-				// over — an unscaled freshness window must never
-				// outlive its own (scaled) settle window, or every
-				// real settle/failure cell deterministically
-				// breaches at the shipped defaults (D9: ONE busy
-				// answer per status value).
-				fold.lastActivity = time.Time{}
+			// D9: ONE busy answer per status VALUE — a status mark
+			// folds only when it carries a value. The valueless
+			// promotion signal (the adapters' delivered/prompted
+			// translation) is not terminal evidence: it must never
+			// clobber the live busy mark (the busy-erase class —
+			// live-probed 2026-12-18 on 2.4.5: execution.started's
+			// busy mark and inbox.delivered's valueless mark landed
+			// 50ms apart on one turn) nor clear the streaming latch
+			// mid-turn.
+			if evt.Status != "" {
+				fold.lastStatus = evt.Status
+				if evt.Status != session.StatusBusy && evt.Status != session.StatusCompacting {
+					// The landed non-live status mark is the settle
+					// witness (the record's terminal truth): it clears
+					// the streaming latch. Fresh part activity is busy
+					// evidence only until the record marks the turn
+					// over — an unscaled freshness window must never
+					// outlive its own (scaled) settle window, or every
+					// real settle/failure cell deterministically
+					// breaches at the shipped defaults (D9: ONE busy
+					// answer per status value).
+					fold.lastActivity = time.Time{}
+				}
 			}
 		case session.EventPartDelta, session.EventPartStart:
 			fold.lastActivity = time.Now()
@@ -262,11 +304,16 @@ func (r *realHandle) pumpFold(sessionID string, events <-chan session.Event, fol
 
 func (r *realHandle) Drive(ctx context.Context, s SessionRef, prompt string) error {
 	r.mu.Lock()
-	slot := r.lastSent[s.ID]
+	// ONE outcome slot PER drive: the slot pairs THIS Send's outcome
+	// with its awaiter (the "in-flight Send's outcome slot"). A
+	// session's second drive — the cells' cleanup turn, the re-drive —
+	// allocates its own slot; re-closing the resolved one is a
+	// double-close panic (the first green re-run against the live pod
+	// caught it: spawn/busy's cleanup drive raced the seed slot's
+	// close the moment the drive legs actually ran to completion).
+	slot := &sentTurn{done: make(chan struct{})}
+	r.lastSent[s.ID] = slot
 	r.mu.Unlock()
-	if slot == nil {
-		return fmt.Errorf("session %s: no drive slot (spawn must attach the fold first)", s.ID)
-	}
 	go func() {
 		msg, err := r.ad.Send(ctx, r.userID, r.wsID, s.ID, prompt, session.SendOpts{})
 		slot.mu.Lock()
@@ -513,26 +560,63 @@ func (r *realHandle) Truth(ctx context.Context, s SessionRef) (TruthView, error)
 	fold := r.folds[s.ID]
 	r.mu.Unlock()
 	v := TruthView{SessionID: s.ID, TurnCount: -1}
-	if fold != nil {
-		fold.mu.Lock()
-		live := fold.lastStatus == session.StatusBusy || fold.lastStatus == session.StatusCompacting
-		streaming := !fold.lastActivity.IsZero() && time.Since(fold.lastActivity) < streamActivityFresh
-		fold.mu.Unlock()
-		// The record-vs-alive rule at the read: busy evidence is the
-		// LIVE fold (a live status mark or fresh stream activity) —
-		// never a record-only answer. The adapter's GetSession readback
-		// cross-checks (the readback's idle is the record's idle; the
-		// live fold owns busy truth).
-		v.Busy = live || streaming
-		v.Streaming = streaming
-		if sess, err := r.ad.GetSession(ctx, r.userID, r.wsID, s.ID); err == nil && sess != nil {
-			v.Detail = fmt.Sprintf("readback_status=%s", sess.Status)
-			if sess.Status == session.StatusBusy || sess.Status == session.StatusCompacting {
-				v.Busy = true // the readback's live busy IS busy evidence
-			}
+	if fold == nil {
+		return v, nil
+	}
+	fold.mu.Lock()
+	live := fold.lastStatus == session.StatusBusy || fold.lastStatus == session.StatusCompacting
+	streaming := !fold.lastActivity.IsZero() && time.Since(fold.lastActivity) < streamActivityFresh
+	lastMark := fold.lastStatus
+	fold.mu.Unlock()
+	// The record-vs-alive rule at the read: busy evidence is the
+	// LIVE fold (a live status mark or fresh stream activity) —
+	// never a record-only answer. The adapter's GetSession readback
+	// cross-checks (the readback's idle is the record's idle; the
+	// live fold owns busy truth).
+	v.Busy = live || streaming
+	v.Streaming = streaming
+	if sess, err := r.ad.GetSession(ctx, r.userID, r.wsID, s.ID); err == nil && sess != nil {
+		v.Detail = fmt.Sprintf("readback_status=%s", sess.Status)
+		if sess.Status == session.StatusBusy || sess.Status == session.StatusCompacting {
+			v.Busy = true // the readback's live busy IS busy evidence
 		}
 	}
+	// D9's ONE busy answer at the render (#1574: busy AND the
+	// components that say why): the view's own surfaces must agree —
+	// at the real adapter seam the busy WHY is the live mark plus the
+	// fresh activity (the fake plane's in-flight/queue components do
+	// not exist here), so a busy view renders streaming=true and the
+	// BUSY status even while the mark lags the first delta; a not-busy
+	// view renders its landed terminal mark (idle/error), never a
+	// stale live mark (a mark with cold activity carries no busy
+	// answer — the record-vs-alive rule's own read — so it renders
+	// evidence-neutral rather than resurrecting busy on the Status
+	// surface).
+	if v.Busy {
+		v.Streaming = true
+		v.Status = abiStatusName(statusBusyABI)
+	} else if lastMark != "" && lastMark != session.StatusBusy && lastMark != session.StatusCompacting {
+		v.Status = abiStatusName(realFoldStatusABI(lastMark))
+	}
 	return v, nil
+}
+
+// realFoldStatusABI maps the fold's landed session.Status mark onto
+// the ABI vocabulary the driver's render/assert vocabulary reads (the
+// D9 surfaces' shared name space).
+func realFoldStatusABI(st session.Status) abiv1.SessionStatus {
+	switch st {
+	case session.StatusIdle:
+		return abiv1.SessionStatus_SESSION_STATUS_IDLE
+	case session.StatusError:
+		return abiv1.SessionStatus_SESSION_STATUS_ERROR
+	case session.StatusCompacting:
+		return abiv1.SessionStatus_SESSION_STATUS_COMPACTING
+	case session.StatusBusy:
+		return abiv1.SessionStatus_SESSION_STATUS_BUSY
+	default:
+		return abiv1.SessionStatus_SESSION_STATUS_UNSPECIFIED
+	}
 }
 
 // streamActivityFresh is the live-activity window: a stream part event
@@ -547,8 +631,27 @@ func (r *realHandle) TranscriptEntries(ctx context.Context, s SessionRef, text s
 	}
 	n := 0
 	for _, m := range hist {
-		if m.Type == session.MessageUser && m.Text == text {
+		if m.Type != session.MessageUser {
+			continue
+		}
+		// The exactly-once oracle reads the user entry from the
+		// contract's documented user-text carriers: the Text field AND
+		// its materialized PartText (the parity contract — user text
+		// rides both at creation, "exactly like the assistant arms do",
+		// because parts-based consumers drop parts-less rows). The
+		// history surfaces deliver the part carrier (live-verified
+		// 2026-12-18 on the 2.4.5 V2 store: the Text field is the
+		// constructors' creation shape, not the history reader's). One
+		// message counts ONCE whichever carrier it rides.
+		if m.Text == text {
 			n++
+			continue
+		}
+		for _, p := range m.Parts {
+			if p.Type == session.PartText && p.Text == text {
+				n++
+				break
+			}
 		}
 	}
 	return n, nil
