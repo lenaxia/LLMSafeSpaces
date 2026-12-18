@@ -240,7 +240,6 @@ func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
 		require.NoError(t, err)
 
 		cfg := ChainConfig{
-			ChainID:      fmt.Sprintf("b4-real-%s", handle),
 			Harness:      handle,
 			UserID:       os.Getenv(EnvUserID),
 			WorkspaceID:  os.Getenv(EnvWorkspaceID),
@@ -250,6 +249,19 @@ func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
 			TurnPrompt:   realTurnPrompt,
 			Budget:       Budget{NoProgress: scaleDuration(DefaultNoProgress), StatusWindow: scaleDuration(DefaultStatusWindow)},
 			ArtifactsDir: DefaultArtifactDir(),
+		}
+		if spawn != nil {
+			// The chain id carries the topology: a pod chain and a local
+			// chain are different chains (different sessions, different
+			// stores) — the carried ledger's identity must never resume
+			// across topologies (the 2026-12-18 local run resumed the
+			// pod ledger's turn 51 against the spawned harness and
+			// SessionNotFoundError'd typed — honest, but the identity
+			// should make the cross-topology resume structurally
+			// impossible, not operationally avoidable).
+			cfg.ChainID = fmt.Sprintf("b4-real-%s-local", handle)
+		} else {
+			cfg.ChainID = fmt.Sprintf("b4-real-%s", handle)
 		}
 		// The posted caps fill the zero fields (50 turns / 200K tokens
 		// / 30 min — the #2387 posted decision).
