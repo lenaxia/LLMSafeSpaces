@@ -2073,6 +2073,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			if boardModelProbeSrc != nil {
 				healthOpts = append(healthOpts, board.WithModelProbeSource(boardModelProbeSrc))
 			}
+			// E (the 2026-12-18 incident's fail-open hole): the stale-sample
+			// backstop — when the pod's pressure reporter is dead (exactly
+			// the starvation shape), the controller-polled CRD memory still
+			// answers, and a pod at/over the admit ratio defers mints.
+			if k8sClient != nil {
+				healthOpts = append(healthOpts, board.WithCRDMemoryProbe(
+					newBoardCRDMemoryProbe(k8sClient, cfg.Kubernetes.Namespace)))
+			}
 			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
 			go func() {
 				for {
