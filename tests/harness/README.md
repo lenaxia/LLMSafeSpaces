@@ -33,6 +33,32 @@ and `pkg/agent/opencode`).
   tag-consuming publish (the #2387 posted decision: fail-closed — a
   red tier-3 blocks the train).
 
+## The lane topology: LOCAL-SPAWN vs POD mode (tier 2/3)
+
+Each suite's real legs resolve a lane mode through
+`tests/harness/localspawn` (`<PREFIX>_HARNESS_SPAWN ∈ {local, pod}`;
+unset resolves **LOCAL** when the suite's pod-endpoint env is absent —
+the tier-2 nightly's pod-less default on plain runners — and **POD**
+when it is set, the explicit production-topology lane):
+
+| Suite | Spawn knob | Pod endpoint env(s) |
+|---|---|---|
+| `compaction` | `HARNESS_COMPACTION_SPAWN` | `HARNESS_COMPACTION_SEAM_URL` |
+| `ssereconnect` | `SSERECONNECT_HARNESS_SPAWN` | `SSERECONNECT_HARNESS_BASE_URL`, `SSERECONNECT_AGENTD_ABI_URL` |
+| `statusprop` | `STATUSPROP_HARNESS_SPAWN` | `STATUSPROP_HARNESS_ENDPOINT` |
+| `longchain` | `LONGCHAIN_HARNESS_SPAWN` | `LONGCHAIN_POD_IP` |
+
+The LOCAL mode spawns the REAL opencode binary (the Dockerfile-pinned
+2.4.5 release; `OPENCODE_BINARY` or PATH override for dev), writes its
+provider config from the `LLM_*` credential pattern, and points the
+SAME drivers at it — the one-implementation rule holds (no per-mode
+legs, no per-mode assertions). Absent credentials skip typed before
+any spawn. What stays pod-only (typed skips naming the platform piece):
+the ssereconnect agentd-ABI leg (the agentd boot's authority + tracker
++ admitter wiring), the pi harness arms (the supervise-pi bridge), and
+the L3 cluster arms / PVC restore / upgrade-mid-session (pod-e2e by
+design).
+
 ## Construction notes for the suite lanes (scoped, not solved here)
 
 The wiring precedent is `cmd/workspace-agentd`'s e2e envs
