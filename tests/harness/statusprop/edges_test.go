@@ -264,6 +264,17 @@ func AwaitSettleHelper(ctx context.Context, h HarnessHandle, s SessionRef, w Win
 // nothing is a DEFECT. These run without credentials — the shapes are
 // constructed directly.
 func TestHarnessStatusPropagationEdges_SkipShapes(t *testing.T) {
+	// The credential/endpoint fixtures are the ABSENT-gate shapes: the
+	// pins construct that condition explicitly, so the shapes hold on a
+	// credentialed lane too (the tier-2/3 battery runs this package
+	// WITH credentials — the live-env-dependent fixture construction
+	// dereferenced a nil gate and panicked there: a green lane must not
+	// die in its own shape pins).
+	t.Setenv(EnvHarness, "")
+	t.Setenv(EnvHarnessEndpoint, "")
+	for _, name := range CredentialEnvNames {
+		t.Setenv(name, "")
+	}
 	for _, fixture := range skipShapeFixtures() {
 		fixture := fixture
 		t.Run(fixture.Name, func(t *testing.T) {
