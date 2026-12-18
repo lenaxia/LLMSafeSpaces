@@ -197,6 +197,10 @@ type Service struct {
 	// accumulate (the born-red pin's red arm; the #1966 retainer stays
 	// the belt).
 	archiver SessionArchiver
+	// crdMemoryProbe is the E fail-open backstop (admission.go): the
+	// controller-polled CRD memory consulted ONLY when the pressure
+	// sample is absent/stale. Nil keeps today's open semantics.
+	crdMemoryProbe CRDMemoryProbe
 	// nudger delivers the lease-nudge sentinel to a quiet assignee's
 	// session. Nil = no nudge ladder (expiry with no observation falls
 	// to today's wall-clock reclaim).

@@ -111,6 +111,17 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 			{Name: "WORKSPACE_ID", Value: workspace.Name},
 			{Name: "WORKSPACE_DIR", Value: agentd.WorkspacePath},
 
+			// The C1 hard fleet cap (the 2026-12-18 incident's missing
+			// bound): the pi supervisor's attach-time cap is the ONE
+			// bound the re-attach storm cannot outgrow — the reap's
+			// activity-keyed TTLs reset on every attach, so only a count
+			// holds. The CRD's maxActiveSessions is the budget the
+			// platform already advertises (the proxy adapter enforces it
+			// adapter-side; this cap backs it inside the pod where the
+			// children actually live — the storm rode the bridge's
+			// subscribe path, which no adapter gate sees).
+			{Name: "LLMSAFESPACES_PI_CHILD_CAP", Value: strconv.FormatInt(int64(workspace.Spec.MaxActiveSessions), 10)},
+
 			// #1580: project the space's dev-preview state so agentd's
 			// dev_preview_url MCP tool fails LOUD when the space disabled
 			// it (the caller must distinguish disabled from broken) and
