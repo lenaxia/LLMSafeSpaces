@@ -673,6 +673,14 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		// The 2.x compaction pair splits its id across the frames:
+		// started carries inputID, ended carries only the summary
+		// (live-probed 2026-12-18 on 2.4.5 — the wire's own shape).
+		// The platform's contract renders ONE pair sharing the minted
+		// id, so the stream completes the pair in order: the started
+		// frame's id stamps the ended frame of the same subscription.
+		// One session per Stream, frames in order — a single cursor.
+		lastCompactionID := ""
 		for scanner.Scan() {
 			if ctx.Err() != nil {
 				return
@@ -689,6 +697,20 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 			evt, ok := translateSSEEventV2(data)
 			if !ok {
 				continue
+			}
+			if evt.Message != nil && evt.Message.Type == session.MessageCompaction {
+				switch evt.Type {
+				case session.EventMessageStart:
+					if evt.MessageID != "" {
+						lastCompactionID = evt.MessageID
+					}
+				case session.EventMessageEnd:
+					if evt.MessageID == "" && lastCompactionID != "" {
+						evt.MessageID = lastCompactionID
+						evt.Message.ID = lastCompactionID
+					}
+					lastCompactionID = ""
+				}
 			}
 			select {
 			case ch <- evt:
