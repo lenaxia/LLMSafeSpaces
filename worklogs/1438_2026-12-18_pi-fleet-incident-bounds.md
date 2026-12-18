@@ -1,8 +1,9 @@
-<!-- filename: 1438_2026-12-18_pi-fleet-incident-bounds.md (the NNNN sentinel — the merge bot assigns the real number at merge)
-     (the NNNN_* sentinels — including
-     NNNN_2026-12-17_2387-tier-lanes.md — hold no number; this file rides the same bot-assignment lane)
-     Reconcile with the bot's assignment at merge — the post-rewrite renumber-all
-     self-heals a collision. Evidence grading used throughout: MEASURED (observed,
+<!-- filename: 1438_2026-12-18_pi-fleet-incident-bounds.md (the local number is the
+     post-rewrite renumber-all's assignment — 1438, next free at commit time; the
+     merge bot assigns the canonical number at merge, and the renumber-all
+     self-heals a collision. The sibling tier-lanes worklog was renumbered the
+     same way and now rides as 1432_2026-12-17_2387-tier-lanes.md.)
+     Evidence grading used throughout: MEASURED (observed,
      pointer given) / CODE (verified in-tree at a35fe1925) / INFERRED (arithmetic
      or reasoning from measured facts, marked) / ESTIMATE (unverified magnitude) /
      UNOBSERVABLE (evidence destroyed — recorded as a limitation, never as fact). -->
@@ -125,7 +126,7 @@ None of these block the code lane; all block resume.
 5. **Rearm semantics:** A6's finding (attempts reset to 0 on re-arm) stands as designed — decide whether the incident-census consumers need a re-arm-aware counter (e.g. the preserved pre-reset count riding the rearm event is the honest episode history).
 6. **REV-2 rows:** refresh `docs/harness-behavior-contract.md` §4.1 traceability with this incident class (the orphan-leak/cap/release-transport arms) once the PR lands — the class maps to B7's lifecycle-edge rows; not done in this lane.
 7. **Wire an alert** on `agentd_board_charter_dispatch_failures_total` once a real total exists to calibrate against.
-8. **Reconcile this worklog's number** (draft-picked 1431) with the bot's assignment at merge.
+8. **Reconcile this worklog's local number** (1438 — the post-rewrite renumber-all's assignment at commit time) with the bot's canonical assignment at merge.
 
 ---
 
