@@ -39,6 +39,7 @@ const (
 
 	EnvPodIP       = "LONGCHAIN_POD_IP"
 	EnvAgentdPass  = "LONGCHAIN_AGENTD_PASSWORD"
+	EnvAgentdPort  = "LONGCHAIN_AGENTD_PORT"
 	EnvWorkspaceID = "LONGCHAIN_WORKSPACE_ID"
 	EnvUserID      = "LONGCHAIN_USER_ID"
 )

@@ -28,6 +28,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +37,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/tests/harness/localspawn"
 )
 
 // tier1Budget sizes the mocked endurance lane's budget: the ≥200 depth
@@ -162,8 +165,39 @@ func TestHarnessLongchainEndurance_Tier1Smoke(t *testing.T) {
 // invocation drives ONE posted-cap segment (the nightly shape); the
 // partial-carried verdict IS the expected green for an unfinished chain
 // — the end-condition evaluates only over the whole carried ledger.
+//
+// The lane mode (the LOCAL-SPAWN contract, tests/harness/localspawn):
+// LONGCHAIN_HARNESS_SPAWN ∈ {local, pod}; unset resolves LOCAL when
+// LONGCHAIN_POD_IP is absent and POD when it is set. The LOCAL mode
+// spawns the opencode harness and points the env contract at it
+// (LONGCHAIN_POD_IP=127.0.0.1, LONGCHAIN_AGENTD_PASSWORD=<spawn>,
+// LONGCHAIN_AGENTD_PORT=<spawn's claimed port>) — the gates and the
+// driver read the SAME envs on both topologies. The pi handle has no
+// local-mode arm (its seam surface is the supervise-pi bridge — the
+// platform process): the subtest skips LOUDLY naming the mode.
 func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
+	mode, merr := localspawn.ResolveMode("LONGCHAIN", "LONGCHAIN_POD_IP")
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	var spawn *localspawn.Server
+	if mode == localspawn.ModeLocal {
+		// The credential gate BEFORE the spawn (typed, loud): the local
+		// mode writes the spawned harness's provider config from the
+		// credential pattern — absent credentials skip the real legs,
+		// never spawn a model-blind harness.
+		if missing := localspawn.MissingCredentials(); len(missing) > 0 {
+			t.Skipf("SKIP (typed, loud — the LOCAL-SPAWN mode is the resolved lane): missing %s — the local mode spawns the harness and writes its provider config from the local/test.sh pattern; a SKIP is never a pass (§5 rule 5)", strings.Join(missing, ", "))
+		}
+		spawn = localspawn.OpenCode(t)
+		t.Setenv(EnvPodIP, "127.0.0.1")
+		t.Setenv(EnvAgentdPass, spawn.Password)
+		t.Setenv(EnvAgentdPort, strconv.Itoa(spawn.Port))
+	}
 	forBothHandles(t, func(t *testing.T, handle agent.AgentType) {
+		if spawn != nil && handle != agent.AgentTypeOpenCode {
+			t.Skipf("SKIP (typed, loud — the LOCAL-SPAWN mode is active): the local mode boots the opencode harness; the %s adapter's seam surface is the supervise-pi bridge (the platform process, not the bare pi child) — pod mode on a %s pod serves it", handle, handle)
+		}
 		if reason := realLLMSkipReason(); reason != "" {
 			t.Skipf("%s", reason)
 		}
