@@ -209,11 +209,12 @@ func openCode(t *testing.T, port int) *Server {
 	t.Logf("localspawn: opencode config written (%s): model=%s provider baseURL=%s", configPath, creds.Model, creds.BaseURL)
 
 	dataDir := filepath.Join(configDir, "data")
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		t.Fatalf("localspawn: data dir: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	//nolint:gosec // G204: binary is resolveBinary's verdict (OPENCODE_BINARY env → PATH → the Dockerfile-pinned download) — harness-controlled, never untrusted input
 	cmd := exec.CommandContext(ctx, binary, "serve",
 		"--hostname", "127.0.0.1",
 		"--port", fmt.Sprintf("%d", port),
@@ -327,7 +328,7 @@ func resolveBinary(t *testing.T) string {
 	t.Helper()
 
 	if p := strings.TrimSpace(os.Getenv("OPENCODE_BINARY")); p != "" {
-		if _, err := os.Stat(p); err == nil {
+		if _, err := os.Stat(p); err == nil { //nolint:gosec // G703: p is the operator-documented OPENCODE_BINARY switch (the spawn's own pin), not untrusted input
 			return p
 		}
 		t.Fatalf("localspawn: OPENCODE_BINARY=%q does not exist", p)
@@ -348,7 +349,7 @@ func resolveBinary(t *testing.T) string {
 		opencodeVersionPin, arch,
 	)
 	t.Logf("localspawn: downloading the Dockerfile-pinned opencode v%s ...", opencodeVersionPin)
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(cacheDir, 0o750); err != nil {
 		t.Fatalf("localspawn: cache dir: %v", err)
 	}
 	tmp := filepath.Join(cacheDir, "opencode.tar.gz")
@@ -375,6 +376,7 @@ func resolveBinary(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("localspawn: download write: %v", err)
 	}
+	//nolint:gosec // G204: tar extracts the Dockerfile-pinned release into the harness-owned cache dir; tmp/cacheDir are constructed paths, not untrusted input
 	if err := exec.CommandContext(dlCtx, "tar", "-xzf", tmp, "-C", cacheDir, "opencode").Run(); err != nil {
 		t.Fatalf("localspawn: extraction: %v", err)
 	}
@@ -382,7 +384,7 @@ func resolveBinary(t *testing.T) string {
 	if err := os.Rename(extracted, binPath); err != nil {
 		t.Fatalf("localspawn: cache rename: %v", err)
 	}
-	if err := os.Chmod(binPath, 0o755); err != nil {
+	if err := os.Chmod(binPath, 0o755); err != nil { //nolint:gosec // G302: the pinned binary must stay executable (the x-bit is the point); the cache dir is 0750 and the content is the pinned release tarball
 		t.Fatalf("localspawn: chmod: %v", err)
 	}
 	_ = os.Remove(tmp)

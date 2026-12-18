@@ -116,11 +116,11 @@ func (a *BudgetAccountant) ChargeSettled(tokens int64, ledgerTail []string) erro
 	return nil
 }
 
-// The ONE window scale knob (the statusprop window discipline's twin):
-// the REAL arms on a live pod scale the contract's parameterized
-// windows via the knob, never by editing the constants. A malformed
-// value fails LOUD — a silently-defaulted scale knob would let a
-// loosened run masquerade as the contract's bounds.
+// EnvWindowScale is the ONE window scale knob (the statusprop window
+// discipline's twin): the REAL arms on a live pod scale the contract's
+// parameterized windows via the knob, never by editing the constants.
+// A malformed value fails LOUD — a silently-defaulted scale knob would
+// let a loosened run masquerade as the contract's bounds.
 const EnvWindowScale = "LONGCHAIN_WINDOW_SCALE"
 
 // windowScale reads the scale knob (default 1 — the contract bounds'

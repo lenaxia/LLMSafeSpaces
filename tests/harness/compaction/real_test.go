@@ -249,7 +249,7 @@ type openCodeRealDriver struct {
 
 var _ sessionDriver = (*openCodeRealDriver)(nil)
 
-func newOpenCodeDriver(_ context.Context, env realLegEnv) (sessionDriver, error) {
+func newOpenCodeDriver(ctx context.Context, env realLegEnv) (sessionDriver, error) {
 	logger := zap.NewNop()
 	// The generation pin rides the ONE /api/info body-read (the #2238
 	// production discipline — cmd/workspace-agentd/server_generation.go,
@@ -262,7 +262,7 @@ func newOpenCodeDriver(_ context.Context, env realLegEnv) (sessionDriver, error)
 	// verdict pins EVERY wire call the seam client makes (each verb
 	// dispatches on the pin — loopback.go's isV2Server arms).
 	probe := opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword)
-	caps, err := probe.Capabilities(context.Background())
+	caps, err := probe.Capabilities(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("the opencode generation probe failed against the seam at %s: %w", env.SeamURL, err)
 	}
