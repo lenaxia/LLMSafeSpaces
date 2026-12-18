@@ -1,4 +1,4 @@
-<!-- filename: NNNN_2026-12-18_pi-fleet-incident-bounds.md (the NNNN sentinel — the merge bot assigns the real number at merge)
+<!-- filename: 1438_2026-12-18_pi-fleet-incident-bounds.md (the NNNN sentinel — the merge bot assigns the real number at merge)
      (the NNNN_* sentinels — including
      NNNN_2026-12-17_2387-tier-lanes.md — hold no number; this file rides the same bot-assignment lane)
      Reconcile with the bot's assignment at merge — the post-rewrite renumber-all
