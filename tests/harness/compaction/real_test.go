@@ -13,7 +13,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
-	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -250,16 +249,32 @@ type openCodeRealDriver struct {
 
 var _ sessionDriver = (*openCodeRealDriver)(nil)
 
-func newOpenCodeDriver(_ context.Context, env realLegEnv) (sessionDriver, error) {
+func newOpenCodeDriver(ctx context.Context, env realLegEnv) (sessionDriver, error) {
 	logger := zap.NewNop()
+	// The generation pin rides the ONE /api/info body-read (the #2238
+	// production discipline — cmd/workspace-agentd/server_generation.go,
+	// the same read the pod wiring latches at boot): a zero-value pin
+	// rides the 2.x-deleted V1 route group — the live 2026-12-18 run's
+	// POST /session 405 spawn (opencode 2.4.5 answers /api/info with
+	// 200 JSON {"version":"2.4.5"}; 1.18.x answers the web-app HTML
+	// shell, the SAME body-read discriminator the production latch
+	// uses). The probe is read-only and mutates no session state; the
+	// verdict pins EVERY wire call the seam client makes (each verb
+	// dispatches on the pin — loopback.go's isV2Server arms).
+	probe := opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword)
+	caps, err := probe.Capabilities(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the opencode generation probe failed against the seam at %s: %w", env.SeamURL, err)
+	}
 	adapter := opencode.NewAdapter(
 		opencode.PasswordResolver(func(context.Context, string) (string, error) { return env.SeamPassword, nil }),
 		constantPodIP("127.0.0.1"),
 		logger,
-		opencode.WithAdapterPort(agentd.AgentPort),
+		opencode.WithAdapterPort(env.SeamPort),
 	)
 	return &openCodeRealDriver{
-		seam:    opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword),
+		seam: opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword,
+			opencode.WithServerGeneration(caps.ServerGenerationV2)),
 		adapter: adapter,
 	}, nil
 }

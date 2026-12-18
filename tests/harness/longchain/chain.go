@@ -112,6 +112,19 @@ type ChainConfig struct {
 	// PollInterval is the status-truth poll cadence (default 5ms —
 	// fake-scale; the real legs let the default stand).
 	PollInterval time.Duration
+	// TurnPrompt renders ONE turn's prompt (index, total, chainID).
+	// Empty → the driver's default wording (the fake lanes' shape).
+	// The REAL-LLM legs set a BOUNDED scripted turn: an open-ended
+	// "advance the synthetic task" on a real harness is a tool-work
+	// invitation — the 2026-12-18 live leg's turn 1 ran the platform's
+	// own MCP surface for minutes (the model built chain-state files),
+	// the no-progress halt fired loud and CORRECT, and the chain never
+	// drove. The endurance the real segment measures is the CHAIN
+	// discipline at depth (settle-or-typed per turn, status truth,
+	// count reconciliation, the carried ledger) — the tool-density
+	// depth witness rides tier-1's mocked lane per the #2387 posted
+	// decision.
+	TurnPrompt func(index, total int, chainID string) string
 }
 
 // withDefaults fills the zero fields (the returned copy is what drives).
@@ -157,6 +170,11 @@ func (c ChainConfig) withDefaults() ChainConfig {
 	}
 	if c.ChainID == "" {
 		c.ChainID = fmt.Sprintf("b4-%s-n%d", c.Harness, c.Turns)
+	}
+	if c.TurnPrompt == nil {
+		c.TurnPrompt = func(index, total int, chainID string) string {
+			return fmt.Sprintf("B4 endurance turn %d/%d (chain %s): advance the synthetic task one scripted step.", index, total, chainID)
+		}
 	}
 	return c
 }
@@ -370,7 +388,7 @@ func (d *ChainDriver) driveTurn(ctx context.Context, runID string, acct *BudgetA
 	turnCtx, cancel := context.WithTimeout(ctx, d.cfg.Budget.NoProgress)
 	defer cancel()
 
-	prompt := fmt.Sprintf("B4 endurance turn %d/%d (chain %s): advance the synthetic task one scripted step.", index, d.cfg.Turns, d.cfg.ChainID)
+	prompt := d.cfg.TurnPrompt(index, d.cfg.Turns, d.cfg.ChainID)
 	msg, sendErr := d.harness.Send(turnCtx, d.cfg.UserID, d.cfg.WorkspaceID, d.chainSession, prompt,
 		session.SendOpts{DedupKey: fmt.Sprintf("%s:turn:%d", d.cfg.ChainID, index)})
 

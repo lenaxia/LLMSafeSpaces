@@ -673,6 +673,15 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		// The 2.x compaction pair splits its id across the frames:
+		// started carries inputID, ended carries only the summary
+		// (live-probed 2026-12-18 on 2.4.5 — the wire's own shape).
+		// The platform's contract renders ONE pair sharing the minted
+		// id, so the ADAPTER completes the pair in order: the cursor
+		// lives at the adapter's lifetime keyed by session (never a
+		// subscription's — a mid-pair re-subscribe, the B6 reconnect
+		// class, must still stamp the ended frame; the pi translator's
+		// process-lifetime seq is the precedent).
 		for scanner.Scan() {
 			if ctx.Err() != nil {
 				return
@@ -690,6 +699,19 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 			if !ok {
 				continue
 			}
+			if evt.Message != nil && evt.Message.Type == session.MessageCompaction {
+				switch evt.Type {
+				case session.EventMessageStart:
+					a.rememberCompactionPairID(evt.SessionID, evt.MessageID)
+				case session.EventMessageEnd:
+					if evt.MessageID == "" {
+						evt.MessageID = a.takeCompactionPairID(evt.SessionID)
+						evt.Message.ID = evt.MessageID
+					} else {
+						a.takeCompactionPairID(evt.SessionID)
+					}
+				}
+			}
 			select {
 			case ch <- evt:
 			case <-ctx.Done():
@@ -705,6 +727,35 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 	}()
 
 	return ch, nil
+}
+
+// rememberCompactionPairID records the started frame's minted id for
+// the session's open compaction pair (the #2412 evidence fix — see
+// streamV2's cursor comment). A started frame without an id records
+// nothing: the pair stays unstampable, exactly as the wire rendered it.
+func (a *Adapter) rememberCompactionPairID(sessionID, id string) {
+	if id == "" {
+		return
+	}
+	a.compactionMu.Lock()
+	defer a.compactionMu.Unlock()
+	if a.compactionPairIDs == nil {
+		a.compactionPairIDs = make(map[string]string)
+	}
+	a.compactionPairIDs[sessionID] = id
+}
+
+// takeCompactionPairID pops the session's open compaction pair id
+// ("" when none). The ended frame closes the pair — either it carried
+// its own id and the memo is dropped, or the memo stamps the ended
+// frame and the entry is consumed; either way nothing lingers past
+// the pair's end.
+func (a *Adapter) takeCompactionPairID(sessionID string) string {
+	a.compactionMu.Lock()
+	defer a.compactionMu.Unlock()
+	id := a.compactionPairIDs[sessionID]
+	delete(a.compactionPairIDs, sessionID)
+	return id
 }
 
 // translateSSEEventV2 converts one 2.x SSE frame (the JSON after
@@ -768,6 +819,47 @@ func translateSSEEventV2(data []byte) (session.Event, bool) {
 		evt.Status = session.StatusIdle
 	case "session.execution.failed":
 		evt.Status = session.StatusError
+	}
+
+	// The compaction pair: the 2.x frames ride the compaction record's
+	// OWN id (started's inputID — live-probed 2026-12-18 on 2.4.5: the
+	// same id the compact route's inbox item, the walked record, and
+	// the ended frame share) — the started/completed pair the contract
+	// renders (EventMessageStart/End over a MessageCompaction message
+	// sharing one minted id; the B5 completion arms' observable pair).
+	// The ended frame carries the final summary — the record's text.
+	switch raw.Type {
+	case "session.compaction.started", "session.compaction.ended":
+		var cd struct {
+			SessionID string `json:"sessionID"`
+			InputID   string `json:"inputID"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(raw.Data, &cd); err == nil {
+			if cd.SessionID != "" {
+				evt.SessionID = cd.SessionID
+			}
+			evt.MessageID = cd.InputID
+			msg := &session.Message{ID: cd.InputID, Type: session.MessageCompaction}
+			if raw.Type == "session.compaction.ended" && cd.Text != "" {
+				msg.Parts = []session.Part{{Type: session.PartText, Text: cd.Text}}
+			}
+			evt.Message = msg
+		}
+	case "session.compaction.delta":
+		// The delta's payload carries `text` (not `delta` — the
+		// execution-family's field name): the summary's streaming
+		// text.
+		var cd struct {
+			SessionID string `json:"sessionID"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(raw.Data, &cd); err == nil {
+			if cd.SessionID != "" {
+				evt.SessionID = cd.SessionID
+			}
+			evt.Delta = cd.Text
+		}
 	}
 
 	// Errors: the execution failure carries the reason.
@@ -837,6 +929,26 @@ func translateEventTypeV2(t string) session.EventType {
 		return session.EventPartStart
 	case "session.step.ended", "session.step.failed", "session.text.ended":
 		return session.EventPartEnd
+	case "session.compaction.started":
+		// The 2.x compaction rides its OWN event family (live-probed
+		// 2026-12-18 on 2.4.5: session.compaction.started → .delta →
+		// .ended — NOT message.start/end over the record, the V1
+		// shape). The pair maps onto the platform contract's
+		// started/completed shape: EventMessageStart/End over a
+		// MessageCompaction message sharing the record's minted id
+		// (started's inputID — the walked record's id, the pair id the
+		// B5 completion arms assert). The unmapped default would drop
+		// the frames — the compaction invisible as an observable event
+		// is the IC-5 shape the B5 suite exists to catch.
+		return session.EventMessageStart
+	case "session.compaction.ended":
+		return session.EventMessageEnd
+	case "session.compaction.delta":
+		// The summary's streaming deltas are part activity (a
+		// compaction IS a turn — the busy vocabulary's compacting
+		// row): the part-delta family, coherent with the V1
+		// translator's part-delta outputs.
+		return session.EventPartDelta
 	case "form.created":
 		return session.EventInputRequest
 	case "form.replied", "form.cancelled":

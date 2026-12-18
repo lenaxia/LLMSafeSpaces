@@ -17,10 +17,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"go.uber.org/zap"
 )
 
@@ -45,6 +48,24 @@ func envPasswordResolver(_ context.Context, _ string) (string, error) {
 	return os.Getenv(EnvAgentdPass), nil
 }
 
+// envAgentdPort resolves the harness port the real adapters dial: the
+// pod mode rides agentd.AgentPort (the pod's own harness port); the
+// LOCAL-SPAWN mode names the spawned child's claimed port through
+// LONGCHAIN_AGENTD_PORT (the spawn binds a free port, never a fixed
+// one — the port-ownership discipline). A malformed value fails LOUD —
+// a silently-defaulted port would dial a foreign server.
+func envAgentdPort() int {
+	raw := strings.TrimSpace(os.Getenv(EnvAgentdPort))
+	if raw == "" {
+		return agentd.AgentPort
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil || port <= 0 {
+		panic(fmt.Sprintf("longchain: %s=%q is malformed — the harness port must be a positive integer (loud, never a silent default)", EnvAgentdPort, raw))
+	}
+	return port
+}
+
 // newRealHarness constructs the handle's production adapter (the ONE
 // handle-selected construction site; both adapters ride the pod-local
 // agentd bridge on pkg/agentd.AgentPort — the resolvers resolve on
@@ -54,7 +75,7 @@ func newRealHarness(handle agent.AgentType) (EnduranceHarness, error) {
 	logger := zap.NewNop()
 	switch handle {
 	case agent.AgentTypeOpenCode:
-		return opencode.NewAdapter(envPasswordResolver, envPodResolver{}, logger), nil
+		return opencode.NewAdapter(envPasswordResolver, envPodResolver{}, logger, opencode.WithAdapterPort(envAgentdPort())), nil
 	case agent.AgentTypePi:
 		return pi.NewAdapter(pi.NewPodTransport(envPasswordResolver, envPodResolver{}, logger), logger), nil
 	default:

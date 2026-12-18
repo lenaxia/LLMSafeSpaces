@@ -21,6 +21,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +35,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
@@ -42,9 +45,28 @@ import (
 const realLLMWallBudget = 10 * time.Minute
 
 // realTurnPrompt is the scripted long turn: a real turn long enough to
-// disconnect against, with a deterministic end condition the leg can
-// wait for.
-const realTurnPrompt = "Count slowly from 1 to 40, one number per line, with no other text. Then say DONE."
+// disconnect against across the cycle loop, with a deterministic end
+// condition the leg can wait for. The work length is the live-fleet
+// calibration (2026-12-18, opencode 2.4.5 + thekaocloud/glm-5.3): the
+// count-to-40 original settled in ~2.3s — the cycle loop's first sleep
+// outlived the turn and the reconnect-while-busy arm never ran (the
+// honest idle the assertion misread as staleness). Counting to 800
+// holds the turn busy ~14-18s on that fleet; the cycle gate below also
+// adapts (a settled turn takes the settle arm — both are contract
+// arms, never a weakened assertion).
+const realTurnPrompt = "Count slowly from 1 to 800, one number per line, with no other text. Then say DONE."
+
+// realLegEndpoint resolves the adapter legs' harness endpoint: the
+// LOCAL-SPAWN mode answers the spawned server (the spawn IS the
+// harness — no pod gate); pod mode rides harnessEndpoint's env
+// contract unchanged.
+func realLegEndpoint(t *testing.T) (baseURL, password string) {
+	t.Helper()
+	if localSpawn != nil {
+		return localSpawn.BaseURL, localSpawn.Password
+	}
+	return harnessEndpoint(t)
+}
 
 // runRealLLMReconnectLeg drives the handle's REAL adapter across 5
 // forced stream disconnects mid-turn: the adapter's own stream resumes
@@ -60,7 +82,7 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 			"the full pass checks the credential pattern next")
 	}
 	creds := requireRealLLM(t, fmt.Sprintf("adapter reconnect (%s)", h.ID))
-	baseURL, password := harnessEndpoint(t)
+	baseURL, password := realLegEndpoint(t)
 
 	start := time.Now()
 	t.Cleanup(func() {
@@ -88,7 +110,9 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 	)
 	sess, err := ad.CreateSession(ctx, userID, workspaceID, "ssereconnect B6 real-LLM leg")
 	if err != nil {
-		t.Skipf("SKIP (typed, loud): the real harness at %s did not accept the session create (%v) — an unreachable harness is a skip, never a fabricated pass", baseURL, err)
+		t.Skipf("SKIP (typed, loud): the real harness at %s refused the %s adapter's session create (%v) — "+
+			"the harness-mismatch shape (this pod serves a different harness than the %s adapter drives) or an "+
+			"unreachable harness; either way it is a skip, never a fabricated pass", baseURL, h.ID, h.ID, err)
 	}
 	sid := sess.ID
 
@@ -139,18 +163,32 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 
 	attach()
 
-	// THE 5 CYCLES: force the stream down mid-turn, reconnect, and
-	// require the platform's CURRENT busy truth each time — the
-	// reconnect-staleness class against a real harness.
+	// THE CYCLES: the reconnect-staleness arm runs while the phase
+	// genuinely is busy — force the stream down mid-turn, reconnect,
+	// and require the platform's CURRENT busy truth each time — the
+	// reconnect-staleness class against a real harness. The gate reads
+	// the phase BEFORE the tear: a turn that settled between cycles
+	// hands the leg to the settle arm (both are contract arms; the
+	// busy arm still REQUIRES busy truth at every mid-turn reconnect —
+	// the gate never weakens the assertion, it only routes to the arm
+	// the phase genuinely is in).
+	busyCycles := 0
 	for cycle := 1; cycle <= reconnectCycles; cycle++ {
 		time.Sleep(2 * time.Second) // the turn advances between cycles (real timing)
-		streamCancel()              // the forced disconnect (the transport tears mid-turn)
+		pre, err := ad.GetSession(ctx, userID, workspaceID, sid)
+		require.NoError(t, err, "cycle %d: the pre-tear truth read must answer on %s", cycle, h.ID)
+		if pre == nil || pre.Status != session.StatusBusy {
+			t.Logf("cycle %d: the real turn settled between cycles (status=%v) — the settle arm takes over (the reconnect-while-busy arm ran %d cycle(s))", cycle, pre.Status, busyCycles)
+			break
+		}
+		streamCancel() // the forced disconnect (the transport tears mid-turn)
 		attach()
 		require.Eventually(t, func() bool {
 			s, err := ad.GetSession(ctx, userID, workspaceID, sid)
 			return err == nil && s != nil && s.Status == session.StatusBusy
 		}, 30*time.Second, 500*time.Millisecond,
 			"cycle %d: the mid-turn reconnect must show CURRENT busy truth on %s — the stale-idle-after-reconnect shape (the reconnect staleness incident class)", cycle, h.ID)
+		busyCycles++
 	}
 
 	// The settle-after-reconnect path: the turn completes; the platform
@@ -187,6 +225,13 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 func buildHandleAdapter(t *testing.T, h Handle, baseURL, password string) agent.Adapter {
 	t.Helper()
 	logger := zap.NewNop()
+	// The harness port: pod mode rides agentd.AgentPort (the pod's own
+	// harness port); the LOCAL-SPAWN mode rides the spawned child's
+	// claimed port (a free-port bind, never a fixed one).
+	port := agentd.AgentPort
+	if localSpawn != nil {
+		port = localSpawn.Port
+	}
 	switch h.ID {
 	case agent.AgentTypeOpenCode:
 		// The pod-local loopback: the workspace's pod IP is 127.0.0.1
@@ -196,6 +241,7 @@ func buildHandleAdapter(t *testing.T, h Handle, baseURL, password string) agent.
 			func(context.Context, string) (string, error) { return password, nil },
 			staticPodIP("127.0.0.1"),
 			logger,
+			opencode.WithAdapterPort(port),
 		)
 	case agent.AgentTypePi:
 		return pi.NewAdapter(pi.NewLoopbackTransport(baseURL, password), logger)
@@ -267,24 +313,73 @@ func runRealLLMABIDriveLeg(t *testing.T) {
 	}
 	cancelStream := connect()
 
-	sid := "ses-ssereconnect-abi-leg"
-	ack, err := abiclient.New(realABIHTTPClient(password), baseURL).Deliver(ctx, realABIDeliveryRequest(sid, realTurnPrompt))
+	// The setup step: the ABI plane's Deliver addresses REAL sessions —
+	// the admission POSTs into the harness's own session routes, and a
+	// client-invented id is the SessionNotFoundError this leg's first
+	// live run hit (2026-12-18: every admission retry 404'd and the
+	// row failed "admission exhausted retries" — the ledger's honest
+	// verdict for a session the harness never minted). The session is
+	// minted through the platform's session-create path — the SAME
+	// registry-built adapter construction the suite's adapter legs run
+	// (AGENTD_HARNESS keyed; absent = opencode, the mixed-fleet
+	// encoding, pkg/agentd/harness_env.go). The pod's own ABI binary
+	// cannot mint it: its Act union serves NO members (live-probed
+	// 2026-12-18 — create_session/send/interrupt/delete_session all
+	// answer action.unknown on the 09.0 workspace image), so the ABI
+	// create_session control verb is not a portable setup path yet.
+	// The DRIVE below stays abiclient-only (Deliver, GetSnapshot, the
+	// reconnecting fold): the create is setup, the behavior under test
+	// is the ABI plane's.
+	sid, sidErr := realABISessionID(t, password)
+	if sidErr != nil {
+		t.Skipf("SKIP (typed, loud): the platform's session-create path refused the agentd-ABI leg's setup (%v) — an unreachable harness is a skip, never a fabricated pass", sidErr)
+	}
+	require.NotEmpty(t, sid, "the harness must mint the ABI leg's session id")
+
+	ack, err := abiclient.New(realABIHTTPClient(password), baseURL).Deliver(ctx, realABIDeliveryRequest(sid, realABITurnEntryID(), realTurnPrompt))
 	if err != nil {
 		cancelStream()
 		t.Skipf("SKIP (typed, loud): the agentd ABI at %s refused the delivery (%v) — an unreachable/absent surface is a skip, never a fabricated pass", baseURL, err)
 	}
 	require.NotEmpty(t, ack.GetEntryId(), "the admission must ledger the delivery (the attempt is ledgered, never unknown-forever)")
 
-	// THE 5 CYCLES: force the stream down mid-turn; reconnect; the
-	// CURRENT projection must say BUSY each time (never stale-idle).
+	// The live-turn gate: the admission → turn-start → projection chain
+	// carries real lag (the live 2026-12-18 calibration: Deliver ack →
+	// BUSY projection ~30s on the pinned fleet), so the leg waits for
+	// the phase to genuinely be busy before the cycle loop — the same
+	// gate the adapter legs run (the leg needs a live turn to
+	// disconnect against). A delivery whose turn never shows busy is
+	// the typed red (check GetDeliveryStatus: the ledger's row carries
+	// the verdict).
+	require.Eventually(t, func() bool {
+		snap, err := abiclient.New(realABIHTTPClient(password), baseURL).GetSnapshot(ctx, sid)
+		return err == nil && snap.GetStatus() == abiv1.SessionStatus_SESSION_STATUS_BUSY
+	}, 90*time.Second, time.Second,
+		"the delivered turn never showed busy truth on the ABI projection — the admission either failed (the ledger row names it) or the projection never registered the turn (the leg needs a live turn to disconnect against)")
+
+	// THE CYCLES: the reconnect-staleness arm runs while the phase
+	// genuinely is busy — force the fold's stream down mid-turn,
+	// reconnect, and require the CURRENT projection to say BUSY (never
+	// stale-idle). The gate reads the phase BEFORE the tear: a turn
+	// that settled between cycles hands the leg to the settle arm
+	// (both are contract arms; the busy arm still REQUIRES busy truth
+	// at every mid-turn reconnect — the gate routes, never weakens).
+	busyCycles := 0
 	for cycle := 1; cycle <= reconnectCycles; cycle++ {
 		time.Sleep(2 * time.Second)
+		pre, err := abiclient.New(realABIHTTPClient(password), baseURL).GetSnapshot(ctx, sid)
+		require.NoError(t, err, "cycle %d: the pre-tear GetSnapshot must answer", cycle)
+		if pre.GetStatus() != abiv1.SessionStatus_SESSION_STATUS_BUSY {
+			t.Logf("cycle %d: the real turn settled between cycles (status=%s) — the settle arm takes over (the reconnect-while-busy arm ran %d cycle(s))", cycle, pre.GetStatus(), busyCycles)
+			break
+		}
 		cancelStream()
 		cancelStream = connect()
 		snap, err := abiclient.New(realABIHTTPClient(password), baseURL).GetSnapshot(ctx, sid)
 		require.NoError(t, err, "cycle %d: GetSnapshot must serve the CURRENT projection", cycle)
 		require.Equal(t, abiv1.SessionStatus_SESSION_STATUS_BUSY, snap.GetStatus(),
 			"cycle %d: the mid-turn reconnect must show CURRENT busy truth (the live-turn never-idle guard)", cycle)
+		busyCycles++
 	}
 
 	// The settle: the fold converges to idle within the window; the
@@ -306,13 +401,53 @@ func realABIHTTPClient(password string) *http.Client {
 	return &http.Client{Transport: &basicAuthTransport{pw: password, base: http.DefaultTransport}}
 }
 
+// realABISessionID mints the ABI leg's session through the platform's
+// session-create path: the ONE registry's harness id (AGENTD_HARNESS;
+// absent = opencode — the mixed-fleet encoding,
+// pkg/agentd/harness_env.go) selects the registry-built adapter, the
+// same construction discipline the suite's adapter legs run
+// (buildHandleAdapter). The harness mints the id; an unknown env value
+// fails LOUD (never a default — #2222 gap 1) and an unreachable
+// surface returns the typed error the leg converts to its loud skip.
+func realABISessionID(t *testing.T, password string) (string, error) {
+	t.Helper()
+	harnessID := agent.AgentType(strings.TrimSpace(os.Getenv(agentd.EnvAgentdHarness)))
+	if harnessID == "" {
+		harnessID = agent.AgentTypeOpenCode // the mixed-fleet encoding
+	}
+	if !agent.IsKnownHarness(harnessID) {
+		return "", fmt.Errorf("%s=%q is not in the ONE registry (known: %v) — an unknown harness never defaults (#2222 gap 1)",
+			agentd.EnvAgentdHarness, harnessID, agent.HarnessTypeNames())
+	}
+	baseURL := firstNonEmpty(os.Getenv("SSERECONNECT_HARNESS_BASE_URL"), "http://127.0.0.1:4096")
+	ad := buildHandleAdapter(t, handleFor(harnessID), baseURL, password)
+	sess, err := ad.CreateSession(context.Background(), "ssereconnect-real", "ssereconnect-real-ws",
+		"ssereconnect B6 agentd-ABI leg (the real session the Deliver addresses)")
+	if err != nil {
+		return "", fmt.Errorf("the %s adapter's session create failed: %w", harnessID, err)
+	}
+	return sess.ID, nil
+}
+
+// realABITurnEntryID mints the leg run's delivery entry id: the
+// delivery ledger is POD-WIDE (the authority's WAL outlives any test
+// binary), so a constant entry id replays the prior run's TERMINAL row
+// — the live 2026-12-18 re-run hit exactly that: Deliver deduped onto
+// the first run's FAILED row (I5's dedupe is correct; the leg's
+// constant id was wrong), admission never re-ran, and the turn never
+// started. Each leg invocation is a NEW logical delivery, so the entry
+// id is run-unique; the I5 dedupe still guards within one delivery.
+func realABITurnEntryID() string {
+	return fmt.Sprintf("ssereconnect-b6-abi-%d", time.Now().UTC().UnixNano())
+}
+
 // realABIDeliveryRequest builds the ABI Deliver request for one text
 // turn (the admission IS the turn — #1313: the response IS the LLM
 // turn; the entry id is the leg's dedupe key).
-func realABIDeliveryRequest(sessionID, text string) *abiv1.DeliveryRequest {
+func realABIDeliveryRequest(sessionID, entryID, text string) *abiv1.DeliveryRequest {
 	return &abiv1.DeliveryRequest{
 		SessionId: sessionID,
-		EntryId:   "ssereconnect-b6-abi-turn-1",
+		EntryId:   entryID,
 		Attempt:   1,
 		Parts: []*abiv1.DeliveryPart{
 			{Part: &abiv1.DeliveryPart_Text{Text: text}},

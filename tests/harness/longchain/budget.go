@@ -16,6 +16,11 @@ package longchain
 // failure, never a silent truncate.
 
 import (
+	"fmt"
+	"math"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -109,4 +114,37 @@ func (a *BudgetAccountant) ChargeSettled(tokens int64, ledgerTail []string) erro
 			Turns: a.turns, Tokens: a.tokens, Elapsed: elapsed, LedgerTail: ledgerTail}
 	}
 	return nil
+}
+
+// EnvWindowScale is the ONE window scale knob (the statusprop window
+// discipline's twin): the REAL arms on a live pod scale the contract's
+// parameterized windows via the knob, never by editing the constants.
+// A malformed value fails LOUD — a silently-defaulted scale knob would
+// let a loosened run masquerade as the contract's bounds.
+const EnvWindowScale = "LONGCHAIN_WINDOW_SCALE"
+
+// windowScale reads the scale knob (default 1 — the contract bounds'
+// own magnitudes).
+func windowScale() float64 {
+	raw := strings.TrimSpace(os.Getenv(EnvWindowScale))
+	if raw == "" {
+		return 1
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v <= 0 || math.IsNaN(v) {
+		panic(fmt.Sprintf("longchain: %s=%q is malformed — a scale must be a positive finite number (loud, never a silent default)", EnvWindowScale, raw))
+	}
+	return v
+}
+
+func scaleDuration(d time.Duration) time.Duration {
+	s := windowScale()
+	if s == 1 {
+		return d
+	}
+	scaled := time.Duration(float64(d) * s)
+	if scaled < time.Millisecond {
+		scaled = time.Millisecond
+	}
+	return scaled
 }

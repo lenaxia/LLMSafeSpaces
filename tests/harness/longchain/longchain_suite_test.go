@@ -28,6 +28,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +37,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/tests/harness/localspawn"
 )
 
 // tier1Budget sizes the mocked endurance lane's budget: the ≥200 depth
@@ -155,6 +159,22 @@ func TestHarnessLongchainEndurance_Tier1Smoke(t *testing.T) {
 	})
 }
 
+// realTurnPrompt is the REAL-LLM leg's bounded scripted turn: one
+// self-contained line, no tools, no exploration. The endurance the
+// segment measures is the chain discipline at depth — the platform's
+// settle-or-typed per turn, status truth, count reconciliation, the
+// carried ledger — never the model's improvisation on a task-less
+// prompt (the 2026-12-18 live leg's turn 1: the open-ended default
+// invited the model onto the platform's own MCP surface for minutes;
+// the no-progress halt fired loud and CORRECT, and the segment never
+// drove). The tool-density depth witness rides tier-1's mocked lane
+// per the #2387 posted decision.
+func realTurnPrompt(index, total int, chainID string) string {
+	return fmt.Sprintf(
+		"B4 endurance turn %d/%d (chain %s): reply with exactly one line — \"step %d acknowledged\" — and nothing else. Do not use tools. Do not explore. Do not read or write files.",
+		index, total, chainID, index)
+}
+
 // TestHarnessLongchainEndurance_RealLLM is the tier-2/3 leg: the SAME
 // ONE implementation against the handle's REAL adapter through the pod
 // bridge, gated by the §5-rule-5 loud skip (the LLM_* credential
@@ -162,8 +182,55 @@ func TestHarnessLongchainEndurance_Tier1Smoke(t *testing.T) {
 // invocation drives ONE posted-cap segment (the nightly shape); the
 // partial-carried verdict IS the expected green for an unfinished chain
 // — the end-condition evaluates only over the whole carried ledger.
+//
+// The lane mode (the LOCAL-SPAWN contract, tests/harness/localspawn):
+// LONGCHAIN_HARNESS_SPAWN ∈ {local, pod}; unset resolves LOCAL when
+// LONGCHAIN_POD_IP is absent and POD when it is set. The LOCAL mode
+// spawns the opencode harness and points the env contract at it
+// (LONGCHAIN_POD_IP=127.0.0.1, LONGCHAIN_AGENTD_PASSWORD=<spawn>,
+// LONGCHAIN_AGENTD_PORT=<spawn's claimed port>) — the gates and the
+// driver read the SAME envs on both topologies. The pi handle has no
+// local-mode arm (its seam surface is the supervise-pi bridge — the
+// platform process): the subtest skips LOUDLY naming the mode.
 func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
+	mode, merr := localspawn.ResolveMode("LONGCHAIN", "LONGCHAIN_POD_IP")
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	var spawn *localspawn.Server
+	if mode == localspawn.ModeLocal {
+		// The credential gate BEFORE the spawn (typed, loud): the local
+		// mode writes the spawned harness's provider config from the
+		// credential pattern — absent credentials skip the real legs,
+		// never spawn a model-blind harness.
+		if missing := localspawn.MissingCredentials(); len(missing) > 0 {
+			t.Skipf("SKIP (typed, loud — the LOCAL-SPAWN mode is the resolved lane): missing %s — the local mode spawns the harness and writes its provider config from the local/test.sh pattern; a SKIP is never a pass (§5 rule 5)", strings.Join(missing, ", "))
+		}
+		spawn = localspawn.OpenCode(t)
+		t.Setenv(EnvPodIP, "127.0.0.1")
+		t.Setenv(EnvAgentdPass, spawn.Password)
+		t.Setenv(EnvAgentdPort, strconv.Itoa(spawn.Port))
+	}
 	forBothHandles(t, func(t *testing.T, handle agent.AgentType) {
+		if spawn != nil && handle != agent.AgentTypeOpenCode {
+			t.Skipf("SKIP (typed, loud — the LOCAL-SPAWN mode is active): the local mode boots the opencode harness; the %s adapter's seam surface is the supervise-pi bridge (the platform process, not the bare pi child) — pod mode on a %s pod serves it", handle, handle)
+		}
+		// The #2175 wrong-arm guard (the compaction suite's gate — the
+		// pod seam serves ONE harness per pod): the pi adapter against
+		// an opencode pod 405s at spawn — a typed RED noise shape, not
+		// an honest leg. The gate skips naming the knob, the pod's
+		// resolved harness, and the refused leg's handle (absent =
+		// opencode, the mixed-fleet encoding).
+		if handle != agent.AgentTypeOpenCode {
+			podHarness := strings.TrimSpace(os.Getenv(agentd.EnvAgentdHarness))
+			if podHarness == "" {
+				podHarness = string(agent.AgentTypeOpenCode)
+			}
+			if podHarness != string(handle) {
+				t.Skipf("SKIP (typed, loud): harness mismatch — this pod's harness is %q (%s=%q, absent = opencode) but this leg drives %q — the pod seam serves ONE harness per pod (the #2175 wrong-arm class); run the %s leg on a %s pod (a SKIP is never a pass)",
+					podHarness, agentd.EnvAgentdHarness, os.Getenv(agentd.EnvAgentdHarness), handle, handle, handle)
+			}
+		}
 		if reason := realLLMSkipReason(); reason != "" {
 			t.Skipf("%s", reason)
 		}
@@ -173,15 +240,28 @@ func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
 		require.NoError(t, err)
 
 		cfg := ChainConfig{
-			ChainID:      fmt.Sprintf("b4-real-%s", handle),
 			Harness:      handle,
 			UserID:       os.Getenv(EnvUserID),
 			WorkspaceID:  os.Getenv(EnvWorkspaceID),
 			Turns:        200,
 			MinToolCalls: 100,
 			SegmentTurns: 50, // ONE posted-cap segment per nightly run
-			Budget:       Budget{NoProgress: DefaultNoProgress, StatusWindow: DefaultStatusWindow},
+			TurnPrompt:   realTurnPrompt,
+			Budget:       Budget{NoProgress: scaleDuration(DefaultNoProgress), StatusWindow: scaleDuration(DefaultStatusWindow)},
 			ArtifactsDir: DefaultArtifactDir(),
+		}
+		if spawn != nil {
+			// The chain id carries the topology: a pod chain and a local
+			// chain are different chains (different sessions, different
+			// stores) — the carried ledger's identity must never resume
+			// across topologies (the 2026-12-18 local run resumed the
+			// pod ledger's turn 51 against the spawned harness and
+			// SessionNotFoundError'd typed — honest, but the identity
+			// should make the cross-topology resume structurally
+			// impossible, not operationally avoidable).
+			cfg.ChainID = fmt.Sprintf("b4-real-%s-local", handle)
+		} else {
+			cfg.ChainID = fmt.Sprintf("b4-real-%s", handle)
 		}
 		// The posted caps fill the zero fields (50 turns / 200K tokens
 		// / 30 min — the #2387 posted decision).

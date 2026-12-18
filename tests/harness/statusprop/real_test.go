@@ -20,6 +20,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
+	"github.com/lenaxia/llmsafespaces/tests/harness/localspawn"
 	"go.uber.org/zap"
 )
 
@@ -619,6 +620,14 @@ func (r *realHandle) ReclaimEvidence(ctx context.Context, s SessionRef) (bool, e
 // real handle for the env-named harness (the tier-2 lane's pod serves
 // ONE harness per run — the env NAMES the handle, the registry
 // validates it, the adapters translate).
+//
+// The lane mode (the LOCAL-SPAWN contract, tests/harness/localspawn):
+// STATUSPROP_HARNESS_SPAWN ∈ {local, pod}; unset resolves LOCAL when
+// STATUSPROP_HARNESS_ENDPOINT is absent and POD when it is set. The
+// LOCAL mode drives the registry-built opencode adapter against the
+// spawned harness — which binds agentd.AgentPort (the registry
+// factories carry no port override: the pod wiring constraint the
+// handle check enforces holds on BOTH topologies).
 func TestHarnessStatusPropagationEdges_RealLLM(t *testing.T) {
 	if testing.Short() {
 		skipLoud(t, SkipReason{
@@ -629,9 +638,40 @@ func TestHarnessStatusPropagationEdges_RealLLM(t *testing.T) {
 		})
 	}
 	arm := "real-llm/full-matrix"
-	env, reason := resolveRealHarness(arm)
-	if reason != nil {
-		skipLoud(t, *reason)
+	mode, merr := localspawn.ResolveMode("STATUSPROP", "STATUSPROP_HARNESS_ENDPOINT")
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	var env *realEnvHarness
+	if mode == localspawn.ModeLocal {
+		// The credential gate BEFORE the spawn (typed, loud): the local
+		// mode writes the spawned harness's provider config from the
+		// credential pattern — absent credentials skip the real arms,
+		// never spawn a model-blind harness.
+		if missing := localspawn.MissingCredentials(); len(missing) > 0 {
+			skipLoud(t, SkipReason{
+				Kind:     SkipKindCredential,
+				Missing:  missing,
+				Arm:      arm,
+				Citation: "the LOCAL-SPAWN mode spawns the opencode harness and writes its provider config from the local/test.sh credential pattern (LLM_BASE_URL/LLM_API_KEY/LLM_MODEL) — absent credentials skip, never spawn a model-blind harness",
+			})
+		}
+		// The LOCAL-SPAWN mode: the registry-built opencode adapter
+		// against the spawned harness (the agent-port topology — the
+		// registry factories ride agentd.AgentPort on every topology).
+		spawn := localspawn.OpenCodeOnAgentPort(t)
+		env = &realEnvHarness{
+			id:       agent.AgentTypeOpenCode,
+			endpoint: "127.0.0.1",
+			port:     spawn.Port,
+			password: spawn.Password,
+		}
+	} else {
+		resolved, reason := resolveRealHarness(arm)
+		if reason != nil {
+			skipLoud(t, *reason)
+		}
+		env = resolved
 	}
 	h, err := newRealHandle(env)
 	if err != nil {
