@@ -6,7 +6,9 @@ package compaction
 import (
 	"context"
 	"fmt"
+	neturl "net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
@@ -102,6 +104,15 @@ const (
 type realLegEnv struct {
 	SeamURL      string
 	SeamPassword string
+	// SeamPort is the harness port the TYPED ADAPTER arm dials (the
+	// Watch/GetHistory arm — adapter.go's constantPodIP + WithAdapterPort
+	// construction). Pod mode rides agentd.AgentPort (the pod's own
+	// harness port); the LOCAL-SPAWN mode names the spawned child's
+	// claimed port — a split topology (the seam on one server, the
+	// adapter on another) is the false-evidence shape the 2026-12-18
+	// local run hit: the watch walked the POD while the compaction ran
+	// on the spawn.
+	SeamPort int
 }
 
 // legSkip is the loud typed skip: it NAMES what is missing.
@@ -170,7 +181,13 @@ func resolveSeamEndpoint(getenv func(string) string) (realLegEnv, error) {
 	if pw == "" {
 		return realLegEnv{}, fmt.Errorf("%s is empty and the agent password file is empty", envSeamPassword)
 	}
-	return realLegEnv{SeamURL: url, SeamPassword: pw}, nil
+	port := agentd.AgentPort
+	if u, err := neturl.Parse(url); err == nil && u.Port() != "" {
+		if p, perr := strconv.Atoi(u.Port()); perr == nil && p > 0 {
+			port = p
+		}
+	}
+	return realLegEnv{SeamURL: url, SeamPassword: pw, SeamPort: port}, nil
 }
 
 // realLegEnvFrom resolves the endpoint AFTER realLegSkip returned nil

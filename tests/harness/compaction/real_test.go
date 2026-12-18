@@ -13,7 +13,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
-	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -271,7 +270,7 @@ func newOpenCodeDriver(_ context.Context, env realLegEnv) (sessionDriver, error)
 		opencode.PasswordResolver(func(context.Context, string) (string, error) { return env.SeamPassword, nil }),
 		constantPodIP("127.0.0.1"),
 		logger,
-		opencode.WithAdapterPort(agentd.AgentPort),
+		opencode.WithAdapterPort(env.SeamPort),
 	)
 	return &openCodeRealDriver{
 		seam: opencode.NewLoopbackClient(env.SeamURL, env.SeamPassword,
