@@ -764,9 +764,14 @@ export function MessagePart({ part, isUser, isStreaming }: Props) {
   }
 
   if (part.type === "error" && part.text) {
+    // #2385: THE shared error bubble — the live SSE surface (ChatPage's
+    // sessionErrors on contract ERROR events) and the history surface
+    // (transformHistory's synthesized error part) render through this
+    // one branch, so the two views cannot drift on whether a turn
+    // failed. data-testid="message-error" pins the history render test.
     return (
-      <div className="my-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2">
-        <p className="text-sm text-destructive">{part.text}</p>
+      <div data-testid="message-error" className="my-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
+        <p className="text-sm">{part.text}</p>
       </div>
     );
   }

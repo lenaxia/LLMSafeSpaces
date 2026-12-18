@@ -273,10 +273,24 @@ export interface MessagePart {
 
 export interface Message {
   id: string;
-  role: "user" | "assistant";
+  // #2385: "system" is the model_switch divider role — transformHistory
+  // maps contract model_switch messages to a lightweight system line
+  // (systemText) instead of dropping them; it never reaches a chat bubble.
+  role: "user" | "assistant" | "system";
   parts: MessagePart[];
   createdAt?: string;
   modelID?: string;
+  // #2385: the message-level turn failure (pkg/session.Message.Error on
+  // the wire — the adapter carries it by design). Mapped through
+  // transformHistory so a dead turn renders the error bubble instead of
+  // vanishing; the synthesized error part carries the user-facing text,
+  // this field carries the structured (code, message) verbatim. Absent
+  // on healthy messages.
+  error?: { code?: string; message?: string };
+  // #2385: system-divider text — the model_switch rendering ("Switched
+  // model: a → b"). Set only on role "system" messages, which MessageList
+  // renders as a divider, never a bubble.
+  systemText?: string;
 }
 
 export interface SendMessageRequest {
