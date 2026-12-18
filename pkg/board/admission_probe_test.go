@@ -70,6 +70,45 @@ func TestAdmissionProbe_OpenWithoutProbe(t *testing.T) {
 	require.False(t, deferred)
 }
 
+func TestAdmissionProbe_ProbeDeadlineFailsOpen(t *testing.T) {
+	// The fail-HANG guard: the mint sites consult the backstop while
+	// HOLDING the workspace's fleet advisory lock and open row-locked
+	// transactions, and the CRD client carries no client-side timeout —
+	// a probe with no deadline under a degraded API server stalls every
+	// mint for the workspace. The budget must turn a hung probe into a
+	// fail-OPEN verdict within the bound: the probe here blocks until
+	// its ctx is canceled (the hung-GET shape) and the consult still
+	// returns — open, tightly.
+	s := bareProbeService(t, func(ctx context.Context, ws string) (int64, int64, bool) {
+		<-ctx.Done() // block until the budget cancels us — the degraded-API-server shape
+		return 0, 0, false
+	})
+	start := time.Now()
+	deferred, _ := s.admissionDeferred(context.Background(), "ws-1")
+	elapsed := time.Since(start)
+	require.False(t, deferred, "a probe that outlives the budget fails OPEN (never closed, never hung)")
+	require.Less(t, elapsed, crdMemoryProbeBudget+5*time.Second,
+		"the consult returned within the budget's scheduling margin — the mint site's lock hold is bounded, not indefinite")
+	require.GreaterOrEqual(t, elapsed, crdMemoryProbeBudget-time.Second,
+		"the budget actually gated the call (the probe was given its full window before the open verdict)")
+}
+
+// TestAdmissionProbe_ProbeDeadlineDoesNotConsumeLateAnswers pins the
+// deadline's freshness direction: an answer that arrives AFTER the
+// budget fired must not defer — a verdict assembled from a stale-timed
+// read is exactly the stale-sample class the backstop exists to answer.
+func TestAdmissionProbe_ProbeDeadlineDoesNotConsumeLateAnswers(t *testing.T) {
+	s := bareProbeService(t, func(ctx context.Context, ws string) (int64, int64, bool) {
+		<-ctx.Done()
+		// The budget fired mid-flight; the transport still handed back
+		// bytes (the client-side race). Report them — the consult's
+		// ctx check owns the verdict.
+		return 95, 100, true
+	})
+	deferred, _ := s.admissionDeferred(context.Background(), "ws-1")
+	require.False(t, deferred, "an answer the budget disowned is stale by definition — fail open")
+}
+
 func TestAdmissionProbe_FreshSampleAlwaysWins(t *testing.T) {
 	// A healthy pressure sample is the primary verdict: the probe is
 	// the stale-sample backstop, never a second opinion. A pod at 95%
