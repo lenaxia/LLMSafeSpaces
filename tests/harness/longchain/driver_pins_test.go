@@ -281,6 +281,63 @@ func TestPostedCaps_PinTheDecision(t *testing.T) {
 	assert.Equal(t, DefaultMinToolCalls, 100)
 }
 
+// ---- the density end-condition (the no-tool lane) ------------------
+
+// TestEndCondition_NoToolChainCompletes pins the real no-tool lane's
+// completion shape (the 2026-12-18 r1 review's test-integrity finding):
+// the real leg's prompt forbids tools by design (realTurnPrompt — the
+// #2387 posted decision: the tool-density depth witness rides THIS
+// mocked lane), so its config carries the NoToolDensityBound sentinel —
+// the chain completes on the turn count, and the carried ledger's
+// designed cross-night resumption never types the guaranteed
+// LossToolDensity red on a lane documented green-by-design at
+// completion. The born-red twin proves the sentinel load-bearing: the
+// SAME no-tool chain under the default bound types the LossToolDensity
+// red — a bound, once present, still catches a low-density chain loud.
+func TestEndCondition_NoToolChainCompletes(t *testing.T) {
+	noTool := func(fh *FakeHarness) { fh.ToolsPerTurn = func(int) int { return 0 } }
+	forBothHandles(t, func(t *testing.T, handle agent.AgentType) {
+		d, _, _ := newTestDriver(t, handle, func(cfg *ChainConfig, fh *FakeHarness) {
+			cfg.Turns = 30
+			cfg.MinToolCalls = NoToolDensityBound
+			cfg.SegmentTurns = 30
+			cfg.Budget = testBudget(30, 2*time.Second, 500*time.Millisecond)
+			noTool(fh)
+		})
+		res, err := d.RunToCompletion(context.Background())
+		require.NoError(t, err, "reason: %s", res.Reason)
+		assert.Equal(t, VerdictComplete, res.Verdict, "reason: %s", res.Reason)
+		assert.True(t, res.ReachedFinalTurn)
+		assert.True(t, res.EndConditionMet)
+		assert.Equal(t, 30, res.Ledger.Count())
+		assert.Zero(t, res.Ledger.ToolCallTotal(),
+			"the no-tool chain's depth witness is the turn count, never a density bound")
+		assert.Contains(t, res.Reason, "density bound off",
+			"the green wording names the off-bound (no silent semantics drift)")
+		require.NoError(t, res.Ledger.Complete(res.RunID))
+	})
+
+	// The born-red twin: the same no-tool chain under the DEFAULT
+	// density bound — the guaranteed red the real leg's old config
+	// carried the day its persistent carried ledger completed.
+	forBothHandles(t, func(t *testing.T, handle agent.AgentType) {
+		d, _, _ := newTestDriver(t, handle, func(cfg *ChainConfig, fh *FakeHarness) {
+			cfg.Turns = 30
+			cfg.SegmentTurns = 30
+			cfg.Budget = testBudget(30, 2*time.Second, 500*time.Millisecond)
+			noTool(fh)
+		})
+		res, err := d.RunToCompletion(context.Background())
+		require.Error(t, err, "a no-tool chain under a density bound can never complete honestly")
+		var loss *LedgerLossError
+		require.ErrorAs(t, err, &loss)
+		assert.Equal(t, LossToolDensity, loss.Kind)
+		assert.Equal(t, VerdictFailed, res.Verdict)
+		require.NotEmpty(t, res.DumpPath)
+		assert.Equal(t, DumpReasonLedgerLoss, readDump(t, res.DumpPath).Reason)
+	})
+}
+
 // ---- the carried ledger (the #2387 reconciliation mechanics) ------
 
 // TestCarriedLedger_ResumeAcrossSegments drives the SAME chain across
