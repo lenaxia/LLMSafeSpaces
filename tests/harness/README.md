@@ -10,10 +10,10 @@ and `pkg/agent/opencode`).
 
 | Package | Behavior | The suite | State |
 |---|---|---|---|
-| `tests/harness/longchain` | B4 | `HarnessLongchainEndurance` — ≥200 turns + ≥100 tool calls, ledger completeness, no-progress timeout + dump | queued (tsk-glassy-sitar-snorts) |
-| `tests/harness/compaction` | B5 | `HarnessCompactionCompletion` — real threshold crossing, completion + coherent continuation, observable events | queued (tsk-tidal-stallion-sings) |
-| `tests/harness/statusprop` | B3 | `HarnessStatusPropagationEdges` — spawn/restore/restart/re-claim/upgrade × busy/settled/failed | queued (tsk-torrid-poncho-verifies) |
-| `tests/harness/ssereconnect` | B6 | `HarnessSSEReconnectBusyTruth` — forced disconnect (mid-turn / mid-tool-call / idle) × the handle × 5 cycles, current-state restore, fold accounting | queued (tsk-sacred-corridor-pricks) |
+| `tests/harness/longchain` | B4 | `HarnessLongchainEndurance` — ≥200 turns + ≥100 tool calls, ledger completeness, no-progress timeout + dump | **landed** (the ≥200 depth witness rides tier-1's mocked lane per the #2387 posted budget; real-LLM legs run one posted-cap segment per invocation, ledger carried, `partial_carried` typed)
+| `tests/harness/compaction` | B5 | `HarnessCompactionCompletion` — real threshold crossing, completion + coherent continuation, observable events | **landed** (born-red ×8 incl. the 2026-12-11 502-after-success shape; per-witness arms: `scheduled_at_boundary` / `server_side_queue`)
+| `tests/harness/statusprop` | B3 | `HarnessStatusPropagationEdges` — spawn/restore/restart/re-claim/upgrade × busy/settled/failed | **landed** (15-cell matrix, contract-owned windows, no-phantom-busy-after-reap, D9 fold; real arms typed-skip naming the L3 scope)
+| `tests/harness/ssereconnect` | B6 | `HarnessSSEReconnectBusyTruth` — forced disconnect (mid-turn / mid-tool-call / idle) × the handle × 5 cycles, current-state restore, fold accounting | **landed** (three-surface restore, fold conservation, the 2026-12-18 storm leg; real legs cred-gated)
 
 ## The run discipline (the tiers)
 
