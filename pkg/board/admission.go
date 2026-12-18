@@ -33,6 +33,7 @@ package board
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
@@ -45,10 +46,16 @@ import (
 // deferred=false is the common case and consults nothing further; a
 // deferred verdict carries the reason the mint site logs and (on the
 // manual lever) surfaces.
-func (s *Service) admissionDeferred(workspaceID string) (bool, string) {
+//
+// E (the 2026-12-18 incident's fail-open hole): a nil sample — the
+// reporter dead or absent, exactly the incident's shape (the push seam
+// starved first and the gate opened) — first consults the CRD memory
+// probe (crdMemoryDeferred) before opening. A fresh sample always wins
+// (the probe is the stale-sample backstop, never a second opinion).
+func (s *Service) admissionDeferred(ctx context.Context, workspaceID string) (bool, string) {
 	sample := s.ActivePressure(workspaceID)
 	if sample == nil {
-		return false, "" // no sample (or stale past the TTL): silence heals — admission open
+		return s.crdMemoryDeferred(ctx, workspaceID)
 	}
 	if sample.Pressured() {
 		return true, "pod under resource pressure (" + sample.Summary() + ")"
@@ -57,6 +64,45 @@ func (s *Service) admissionDeferred(workspaceID string) (bool, string) {
 		return true, sample.SpawnAdmissionReason()
 	}
 	return false, ""
+}
+
+// crdMemoryAdmitRatio is the fallback's admit mark — the pressure
+// latch's own 0.90-enter mark (§5.1: one admission verdict per
+// workspace, one ratio vocabulary).
+const crdMemoryAdmitRatio = 0.90
+
+// CRDMemoryProbe reports the target workspace pod's cgroup memory from
+// the controller-polled CRD status (MemoryUsedBytes/MemoryTotalBytes —
+// out-of-band from the pod's own pressure reporter): used bytes, limit
+// bytes, ok. ok=false on ANY failure (CRD unreadable, no memory
+// fields) — the backstop must never close the gate on its own failure.
+type CRDMemoryProbe func(ctx context.Context, workspaceID string) (usedBytes, totalBytes int64, ok bool)
+
+// WithCRDMemoryProbe installs the fail-open backstop (E): consulted
+// ONLY when the pressure sample is absent/stale. Production wires the
+// API's Workspace CR read; tests construct the probe directly.
+func WithCRDMemoryProbe(p CRDMemoryProbe) Option {
+	return func(s *Service) { s.crdMemoryProbe = p }
+}
+
+// crdMemoryDeferred is the stale-sample backstop: a pod at/over the
+// admit ratio defers with a LOUD reason (the charter's never-silent
+// deferral discipline — the mint site's logAdmissionDeferral carries
+// it). No probe, a probe miss, or an unreadable ratio keeps today's
+// open semantics.
+func (s *Service) crdMemoryDeferred(ctx context.Context, workspaceID string) (bool, string) {
+	if s.crdMemoryProbe == nil {
+		return false, ""
+	}
+	used, total, ok := s.crdMemoryProbe(ctx, workspaceID)
+	if !ok || total <= 0 {
+		return false, ""
+	}
+	if float64(used)/float64(total) < crdMemoryAdmitRatio {
+		return false, ""
+	}
+	pct := int(float64(used) / float64(total) * 100) //nolint:gosec // G115: the ratio is 0..~1+; the int is display-only
+	return true, fmt.Sprintf("pod memory at %d%% of limit (CRD status fallback — the pressure sample is absent/stale; the reporter may be starved)", pct)
 }
 
 // logAdmissionDeferral is the guard's NEVER-SILENT rule (#2265 M3, §5.4):
@@ -79,7 +125,7 @@ func (s *Service) admissionDeferredForProject(ctx context.Context, tx pgx.Tx, pr
 	if err := tx.QueryRow(ctx, `SELECT target_workspace_id::text FROM projects WHERE id=$1`, projectID).Scan(&ws); err != nil || ws == "" {
 		return false
 	}
-	deferred, reason := s.admissionDeferred(ws)
+	deferred, reason := s.admissionDeferred(ctx, ws)
 	if deferred {
 		s.logAdmissionDeferral(ctx, ws, projectID, taskID, reason)
 	}

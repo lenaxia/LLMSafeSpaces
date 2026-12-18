@@ -38,6 +38,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -267,10 +268,21 @@ func (b *piBridge) handleSessionRoutes(w http.ResponseWriter, r *http.Request) {
 // CreateSession contract is spawn-with-id, identical here).
 func (b *piBridge) handleSessionCreate(w http.ResponseWriter, r *http.Request, id string) {
 	if _, err := b.sup.policy.Attach(r.Context(), id); err != nil {
-		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeJSONBridge(w, attachErrorStatus(err), map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSONBridge(w, http.StatusCreated, map[string]any{"ok": true, "sessionID": id})
+}
+
+// attachErrorStatus maps policy attach failures to HTTP verdicts: the
+// fleet-cap refusal is retryable saturation (429 — the caller backs off
+// and retries when a child frees; the C1 cap is the incident's missing
+// bound), everything else is the honest 502.
+func attachErrorStatus(err error) int {
+	if errors.Is(err, ErrPiFleetCapReached) {
+		return http.StatusTooManyRequests
+	}
+	return http.StatusBadGateway
 }
 
 // handleSessionRemove unlinks the persisted file and releases the
@@ -359,7 +371,7 @@ func (b *piBridge) handleSessionRPC(w http.ResponseWriter, r *http.Request, id s
 	// is the honest retryable verdict (the #2257 at-least-once leg).
 	handle, err := b.sup.policy.Attach(r.Context(), id)
 	if err != nil {
-		writeJSONBridge(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeJSONBridge(w, attachErrorStatus(err), map[string]any{"error": err.Error()})
 		return
 	}
 	if key != "" {
