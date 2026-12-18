@@ -770,6 +770,47 @@ func translateSSEEventV2(data []byte) (session.Event, bool) {
 		evt.Status = session.StatusError
 	}
 
+	// The compaction pair: the 2.x frames ride the compaction record's
+	// OWN id (started's inputID — live-probed 2026-12-18 on 2.4.5: the
+	// same id the compact route's inbox item, the walked record, and
+	// the ended frame share) — the started/completed pair the contract
+	// renders (EventMessageStart/End over a MessageCompaction message
+	// sharing one minted id; the B5 completion arms' observable pair).
+	// The ended frame carries the final summary — the record's text.
+	switch raw.Type {
+	case "session.compaction.started", "session.compaction.ended":
+		var cd struct {
+			SessionID string `json:"sessionID"`
+			InputID   string `json:"inputID"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(raw.Data, &cd); err == nil {
+			if cd.SessionID != "" {
+				evt.SessionID = cd.SessionID
+			}
+			evt.MessageID = cd.InputID
+			msg := &session.Message{ID: cd.InputID, Type: session.MessageCompaction}
+			if raw.Type == "session.compaction.ended" && cd.Text != "" {
+				msg.Parts = []session.Part{{Type: session.PartText, Text: cd.Text}}
+			}
+			evt.Message = msg
+		}
+	case "session.compaction.delta":
+		// The delta's payload carries `text` (not `delta` — the
+		// execution-family's field name): the summary's streaming
+		// text.
+		var cd struct {
+			SessionID string `json:"sessionID"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(raw.Data, &cd); err == nil {
+			if cd.SessionID != "" {
+				evt.SessionID = cd.SessionID
+			}
+			evt.Delta = cd.Text
+		}
+	}
+
 	// Errors: the execution failure carries the reason.
 	if props.Error != "" {
 		evt.Error = &session.Error{Message: props.Error}
@@ -837,6 +878,26 @@ func translateEventTypeV2(t string) session.EventType {
 		return session.EventPartStart
 	case "session.step.ended", "session.step.failed", "session.text.ended":
 		return session.EventPartEnd
+	case "session.compaction.started":
+		// The 2.x compaction rides its OWN event family (live-probed
+		// 2026-12-18 on 2.4.5: session.compaction.started → .delta →
+		// .ended — NOT message.start/end over the record, the V1
+		// shape). The pair maps onto the platform contract's
+		// started/completed shape: EventMessageStart/End over a
+		// MessageCompaction message sharing the record's minted id
+		// (started's inputID — the walked record's id, the pair id the
+		// B5 completion arms assert). The unmapped default would drop
+		// the frames — the compaction invisible as an observable event
+		// is the IC-5 shape the B5 suite exists to catch.
+		return session.EventMessageStart
+	case "session.compaction.ended":
+		return session.EventMessageEnd
+	case "session.compaction.delta":
+		// The summary's streaming deltas are part activity (a
+		// compaction IS a turn — the busy vocabulary's compacting
+		// row): the part-delta family, coherent with the V1
+		// translator's part-delta outputs.
+		return session.EventPartDelta
 	case "form.created":
 		return session.EventInputRequest
 	case "form.replied", "form.cancelled":
