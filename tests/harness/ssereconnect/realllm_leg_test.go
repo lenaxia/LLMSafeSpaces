@@ -316,12 +316,26 @@ func runRealLLMABIDriveLeg(t *testing.T) {
 	}
 	require.NotEmpty(t, sid, "the harness must mint the ABI leg's session id")
 
-	ack, err := abiclient.New(realABIHTTPClient(password), baseURL).Deliver(ctx, realABIDeliveryRequest(sid, realTurnPrompt))
+	ack, err := abiclient.New(realABIHTTPClient(password), baseURL).Deliver(ctx, realABIDeliveryRequest(sid, realABITurnEntryID(), realTurnPrompt))
 	if err != nil {
 		cancelStream()
 		t.Skipf("SKIP (typed, loud): the agentd ABI at %s refused the delivery (%v) — an unreachable/absent surface is a skip, never a fabricated pass", baseURL, err)
 	}
 	require.NotEmpty(t, ack.GetEntryId(), "the admission must ledger the delivery (the attempt is ledgered, never unknown-forever)")
+
+	// The live-turn gate: the admission → turn-start → projection chain
+	// carries real lag (the live 2026-12-18 calibration: Deliver ack →
+	// BUSY projection ~30s on the pinned fleet), so the leg waits for
+	// the phase to genuinely be busy before the cycle loop — the same
+	// gate the adapter legs run (the leg needs a live turn to
+	// disconnect against). A delivery whose turn never shows busy is
+	// the typed red (check GetDeliveryStatus: the ledger's row carries
+	// the verdict).
+	require.Eventually(t, func() bool {
+		snap, err := abiclient.New(realABIHTTPClient(password), baseURL).GetSnapshot(ctx, sid)
+		return err == nil && snap.GetStatus() == abiv1.SessionStatus_SESSION_STATUS_BUSY
+	}, 90*time.Second, time.Second,
+		"the delivered turn never showed busy truth on the ABI projection — the admission either failed (the ledger row names it) or the projection never registered the turn (the leg needs a live turn to disconnect against)")
 
 	// THE CYCLES: the reconnect-staleness arm runs while the phase
 	// genuinely is busy — force the fold's stream down mid-turn,
@@ -395,13 +409,25 @@ func realABISessionID(t *testing.T, password string) (string, error) {
 	return sess.ID, nil
 }
 
+// realABITurnEntryID mints the leg run's delivery entry id: the
+// delivery ledger is POD-WIDE (the authority's WAL outlives any test
+// binary), so a constant entry id replays the prior run's TERMINAL row
+// — the live 2026-12-18 re-run hit exactly that: Deliver deduped onto
+// the first run's FAILED row (I5's dedupe is correct; the leg's
+// constant id was wrong), admission never re-ran, and the turn never
+// started. Each leg invocation is a NEW logical delivery, so the entry
+// id is run-unique; the I5 dedupe still guards within one delivery.
+func realABITurnEntryID() string {
+	return fmt.Sprintf("ssereconnect-b6-abi-%d", time.Now().UTC().UnixNano())
+}
+
 // realABIDeliveryRequest builds the ABI Deliver request for one text
 // turn (the admission IS the turn — #1313: the response IS the LLM
 // turn; the entry id is the leg's dedupe key).
-func realABIDeliveryRequest(sessionID, text string) *abiv1.DeliveryRequest {
+func realABIDeliveryRequest(sessionID, entryID, text string) *abiv1.DeliveryRequest {
 	return &abiv1.DeliveryRequest{
 		SessionId: sessionID,
-		EntryId:   "ssereconnect-b6-abi-turn-1",
+		EntryId:   entryID,
 		Attempt:   1,
 		Parts: []*abiv1.DeliveryPart{
 			{Part: &abiv1.DeliveryPart_Text{Text: text}},
