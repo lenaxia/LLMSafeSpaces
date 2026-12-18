@@ -68,6 +68,25 @@ func realLegEndpoint(t *testing.T) (baseURL, password string) {
 	return harnessEndpoint(t)
 }
 
+// busyArmFloorErr is the reconnect-while-busy arm's coverage floor (the
+// 2026-12-18 r1 review's zero-run finding): the legs' premise is a turn
+// long enough to disconnect against (realTurnPrompt's count-to-800
+// calibration holds the turn busy ~14-18s on the pinned fleet), so a
+// leg that hands to the settle arm with the busy arm never exercised
+// (ZERO cycles) is not the honest settle arm — it is the silent
+// zero-run shape: a platform regression that settles turns instantly
+// would green undetected while the log records a 0-cycle handover. The
+// floor reds LOUD naming the premise; if the fleet settles faster than
+// the first cycle's read, recalibrate the turn length (the floor never
+// weakens the busy arm's per-cycle assertions — it pins that the arm
+// ran).
+func busyArmFloorErr(leg string, busyCycles int) error {
+	if busyCycles >= 1 {
+		return nil
+	}
+	return fmt.Errorf("%s: the reconnect-while-busy arm (B6's core arm) ran ZERO cycles — the turn settled before the first pre-tear read, so the leg greened without ever exercising reconnect-mid-turn (the silent zero-run the floor exists to catch); the leg's premise is a turn long enough to disconnect against (the realTurnPrompt calibration), so this is a loud red, never a silent green", leg)
+}
+
 // runRealLLMReconnectLeg drives the handle's REAL adapter across 5
 // forced stream disconnects mid-turn: the adapter's own stream resumes
 // after each transport break without duplicating the prompt (the
@@ -190,6 +209,12 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 			"cycle %d: the mid-turn reconnect must show CURRENT busy truth on %s — the stale-idle-after-reconnect shape (the reconnect staleness incident class)", cycle, h.ID)
 		busyCycles++
 	}
+
+	// The arm-coverage floor (the r1 review's zero-run finding): the
+	// busy arm is B6's core arm — a settle-arm handover with ZERO busy
+	// cycles is the silent zero-run shape, loud-red'd here, never a
+	// green.
+	require.NoError(t, busyArmFloorErr(fmt.Sprintf("the %s adapter leg", h.ID), busyCycles))
 
 	// The settle-after-reconnect path: the turn completes; the platform
 	// reads idle; the response arrived through the deliver→settle gate.
@@ -381,6 +406,12 @@ func runRealLLMABIDriveLeg(t *testing.T) {
 			"cycle %d: the mid-turn reconnect must show CURRENT busy truth (the live-turn never-idle guard)", cycle)
 		busyCycles++
 	}
+
+	// The arm-coverage floor (the r1 review's zero-run finding): the
+	// busy arm is B6's core arm — a settle-arm handover with ZERO busy
+	// cycles is the silent zero-run shape, loud-red'd here, never a
+	// green.
+	require.NoError(t, busyArmFloorErr("the agentd-ABI leg", busyCycles))
 
 	// The settle: the fold converges to idle within the window; the
 	// resume/resync taps recorded the reconnect shapes.
