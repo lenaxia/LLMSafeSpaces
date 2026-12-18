@@ -1,0 +1,60 @@
+# Harness Behavior Nightly — the REV-2 contract's tier-2 battery
+# (docs/harness-behavior-contract.md §6): the real-LLM suites under
+# tests/harness/ (ONE package per behavior suite, the harness handle
+# parameterized inside). Budget caps (turns/tokens/wall-time — the #2387
+# posted decision) fail LOUDLY inside the suites; the diagnostic dumps ride
+# the artifact upload below. Credential discipline: the suites SKIP loudly
+# naming the credential when absent (governance rule 5 — a skip is never a
+# pass), so this workflow is safe to schedule before secrets exist; a red
+# (non-skip) leg is a real failure.
+name: Harness Behavior Nightly (tier 2)
+
+on:
+  schedule:
+    # Nightly 04:00 UTC — clear of e2e-nightly's slot.
+    - cron: "0 4 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-behavior-nightly
+  cancel-in-progress: false
+
+jobs:
+  tier2:
+    name: Tier 2 (real-LLM suites)
+    if: github.repository == 'lenaxia/LLMSafeSpaces'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      # The local/test.sh credential pattern (LLM_* with the OPENAI_* repo
+      # secrets as the source); a missing value is the suites' skip trigger,
+      # never a workflow failure.
+      LLM_BASE_URL: ${{ secrets.OPENAI_API_BASE }}
+      LLM_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      LLM_MODEL: ${{ vars.LLM_MODEL || 'default' }}
+      # The diagnostic-dump dir the suites write into: longchain's
+      # DefaultArtifactDir honors this env, and without it the dumps land
+      # in os.TempDir() — a path the upload step below never sees, so every
+      # red run would lose its dumps. Pinned by
+      # TestHarnessNightlyWorkflow_ArtifactsDirMatchesSuites (the
+      # workflow↔suite lockstep pin).
+      LONGCHAIN_ARTIFACTS_DIR: ${{ github.workspace }}/tests/harness/longchain/artifacts
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run the tier-2 battery
+        run: make harness-behavior-tier2
+      - name: Upload diagnostic dumps (budget breaches, no-progress dumps)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-tier2-dumps
+          path: |
+            tests/harness/**/artifacts/
+          if-no-files-found: ignore

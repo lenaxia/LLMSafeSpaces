@@ -207,6 +207,46 @@ jobs:
         # passes in ~75s.
         run: go test -timeout 1500s -race -count=1 ./...
 
+  # The REV-2 contract's tier-3 gate (the #2387 posted decision): the
+  # real-LLM harness-behavior battery runs FAIL-CLOSED before the image
+  # builds consume the version — a red tier-3 blocks the train. The suites'
+  # real-LLM legs SKIP loudly naming the credential when the secrets are
+  # absent (governance rule 5 — a skip is never a pass, but a skip is also
+  # not a red: the gate exists for the behaviors only a real LLM can
+  # exercise; wiring real credentials is the train operator's lever).
+  # Deliberately needs ONLY lint: it runs in parallel with the test jobs
+  # and gates the builds via the needs chains below.
+  harness-tier3:
+    name: Harness behavior tier 3 (fail-closed gate)
+    needs: [lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      LLM_BASE_URL: ${{ secrets.OPENAI_API_BASE }}
+      LLM_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      LLM_MODEL: ${{ vars.LLM_MODEL || 'default' }}
+      # The diagnostic-dump dir the suites write into (longchain's
+      # DefaultArtifactDir honors this env; the os.TempDir fallback never
+      # lands in the workspace so the upload path below would find nothing
+      # on a red run). Pinned by TestHarnessNightlyWorkflow_ArtifactsDirMatchesSuites.
+      LONGCHAIN_ARTIFACTS_DIR: ${{ github.workspace }}/tests/harness/longchain/artifacts
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Run the tier-3 gate battery
+        run: make harness-behavior-tier3
+      - name: Upload diagnostic dumps (budget breaches, no-progress dumps)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-tier3-dumps
+          path: |
+            tests/harness/**/artifacts/
+          if-no-files-found: ignore
+
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
     needs: [lint]
@@ -253,7 +293,7 @@ jobs:
   # commit is tested before any image is published.
   build-api:
     name: Build API (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -356,7 +396,7 @@ jobs:
 
   build-controller:
     name: Build Controller (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -485,7 +525,7 @@ jobs:
 
   build-frontend:
     name: Build Frontend (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -590,7 +630,7 @@ jobs:
   # absent; discovered via a ghcr 404 during the ops bump).
   build-agentd:
     name: Build Agentd (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -748,7 +788,7 @@ jobs:
   # absent; discovered via a ghcr 404 during the ops bump).
   build-opencode:
     name: Build Opencode (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -906,7 +946,7 @@ jobs:
   # printed in the piDelivery values block.
   build-pi:
     name: Build Pi (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1091,7 +1131,7 @@ jobs:
 
   build-relay-router:
     name: Build Relay Router (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -1194,7 +1234,7 @@ jobs:
 
   build-relay-proxy:
     name: Build Relay Proxy (${{ matrix.platform }})
-    needs: [verify-changelog, prepare, test, test-full, frontend-test]
+    needs: [verify-changelog, prepare, test, test-full, frontend-test, harness-tier3]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read

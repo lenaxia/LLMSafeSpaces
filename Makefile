@@ -729,3 +729,31 @@ harness-behavior-tier1:
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
 	@echo "== tier 1 battery complete =="
+
+# harness-behavior-tier2: the REV-2 contract's real-LLM nightly suites (§6's
+# tier-2 column — tests/harness/, ONE package per suite, the harness handle
+# parameterized inside per the ONE-implementation rule). Credentials ride the
+# local/test.sh pattern (LLM_BASE_URL/LLM_API_KEY/LLM_MODEL — the suite SKIPs
+# loudly naming the credential when absent: governance rule 5, a skip is never
+# a pass). Budget caps (turns/tokens/wall-time — the #2387 posted decision)
+# fail LOUDLY inside the suites naming the cap, the run, and the partial
+# ledger — never a silent truncate. The nightly workflow
+# (.github/workflows/harness-behavior-nightly.yml) is this target's caller.
+harness-behavior-tier2:
+	@echo "== harness-behavior tier 2: the real-LLM suites =="
+	@echo "-- B3 status truth: the spawn/restore/restart/re-claim/upgrade × busy/settled/failed edge matrix"
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/statusprop/
+	@echo "-- B4 long-chain endurance: the ≥200-turn ledger + no-progress dump"
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/longchain/
+	@echo "-- B5 compaction completion: the real threshold crossing + coherent continuation"
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/compaction/
+	@echo "-- B6 stream integrity: the forced-disconnect × 5-cycle matrix + fold accounting"
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/ssereconnect/
+	@echo "== tier 2 battery complete =="
+
+# harness-behavior-tier3: the fail-closed pre-release gate battery (the #2387
+# posted decision: a red tier-3 BLOCKS the train — release.yml's build jobs
+# need this job). Same suites as tier-2; the gate lives in the release
+# workflow's needs chain, not here.
+harness-behavior-tier3: harness-behavior-tier2
+	@echo "== tier 3 gate battery complete (fail-closed: a red above blocks the train) =="
