@@ -1,0 +1,19 @@
+{
+ "series": "kube_deployment_status_ready_replicas",
+ "promql": "kube_deployment_status_ready_replicas{namespace=\"llmsafespaces\"}",
+ "step": "30s",
+ "incident_window": {
+  "start": "2026-10-17T05:30:00Z",
+  "end": "2026-10-17T06:30:00Z",
+  "status": "success",
+  "num_series": 0,
+  "result": []
+ },
+ "control_window": {
+  "start": "2026-10-17T04:00:00Z",
+  "end": "2026-10-17T05:00:00Z",
+  "status": "success",
+  "num_series": 0,
+  "result": []
+ }
+}
