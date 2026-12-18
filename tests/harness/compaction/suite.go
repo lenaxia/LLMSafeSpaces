@@ -154,11 +154,23 @@ type walkAccounting interface {
 // declared the turn ended — only idle declares it; unknown values are
 // never busy evidence. The suite mirrors the table because it reads
 // raw words through the driver; the answer is THE decision, everywhere.
+//
+// The "running" row is the 2.x dialect's presence word (live-probed
+// 2026-12-18, opencode 2.4.5): the 2.x arm of GetSessionStatuses
+// renders GET /api/session/active — PRESENCE-ONLY, "a session present
+// in the map is running" (client_245.go's portRoutes row) — and the
+// entry's wire type IS "running". Without the row the suite classified
+// a genuinely-live steered turn as unknown → never busy evidence, and
+// the scheduled arm could not pass on a 2.x pod at any turn latency
+// (the live RED: status stayed "" only because the relay-throttled
+// turn went live outside the window; the first live-probe saw
+// "running" at t=1s and the vocabulary still refused it).
 var statusVocabulary = map[string]bool{
 	"busy":       true,
 	"retry":      true,
 	"error":      true,
 	"compacting": true,
+	"running":    true, // the 2.x presence map's live word (GET /api/session/active)
 	"idle":       false,
 }
 
