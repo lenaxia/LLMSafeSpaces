@@ -22,6 +22,7 @@ var charterDispatchFailures = promauto.NewCounter(prometheus.CounterOpts{
 	Help: "Board-worker charter deliveries that failed AFTER the spawn " +
 		"(the session exists, the worker never started; the lease-lapse " +
 		"ladder owns convergence and the reclaim trail records the cycle). " +
-		"The 2026-12-18 incident ran ~480 of these as log-only warns while " +
-		"the container OOM-crash-looped.",
+		"The 2026-12-18 incident fired this class continuously (bursts of " +
+		"~4 per 15s in the observed log window) as log-only warns; the " +
+		"total was never counted — this counter exists so it now is.",
 })
