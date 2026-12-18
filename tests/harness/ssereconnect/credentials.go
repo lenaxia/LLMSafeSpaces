@@ -26,11 +26,17 @@ type Credentials struct {
 }
 
 // CredentialsFromEnv resolves the credential triple exactly as
-// local/test.sh does (the LLM_* names, the OPENAI_* fallbacks).
+// local/test.sh does (the LLM_* names, the OPENAI_* fallbacks — the
+// Model leg's fallback is OPENAI_DEFAULT_MODEL, the same fallback the
+// sibling suites honor).
 func CredentialsFromEnv() Credentials {
 	baseURL := firstNonEmpty(os.Getenv("LLM_BASE_URL"), os.Getenv("OPENAI_API_BASE"))
 	apiKey := firstNonEmpty(os.Getenv("LLM_API_KEY"), os.Getenv("OPENAI_API_KEY"))
-	return Credentials{BaseURL: baseURL, APIKey: apiKey, Model: os.Getenv("LLM_MODEL")}
+	return Credentials{
+		BaseURL: baseURL,
+		APIKey:  apiKey,
+		Model:   firstNonEmpty(os.Getenv("LLM_MODEL"), os.Getenv("OPENAI_DEFAULT_MODEL")),
+	}
 }
 
 // Missing returns the missing credential NAMES in the pattern's order —

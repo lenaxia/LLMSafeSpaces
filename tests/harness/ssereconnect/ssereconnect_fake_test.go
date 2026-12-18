@@ -400,3 +400,29 @@ func TestScriptedDisconnectPoints_RestorePerPhase(t *testing.T) {
 		})
 	}
 }
+
+// TestCredentialsFromEnv_HonorsTestSHFallbacks pins the local/test.sh
+// fallback resolution for the whole credential triple — the Model leg
+// dropped OPENAI_DEFAULT_MODEL while the sibling suites honored it
+// (contradicting this file's own parity claim): a lane armed via the
+// fallback loud-skipped ssereconnect where statusprop and compaction
+// ran. The triple resolves as ONE pattern or the skip discipline
+// disagrees between suites on the same lane.
+func TestCredentialsFromEnv_HonorsTestSHFallbacks(t *testing.T) {
+	t.Setenv("LLM_BASE_URL", "")
+	t.Setenv("OPENAI_API_BASE", "https://testsh-base-fallback.example")
+	t.Setenv("LLM_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "testsh-key-fallback")
+	t.Setenv("LLM_MODEL", "")
+	t.Setenv("OPENAI_DEFAULT_MODEL", "testsh-model-fallback")
+
+	c := CredentialsFromEnv()
+	assert.Equal(t, "https://testsh-base-fallback.example", c.BaseURL, "the BaseURL leg honors the local/test.sh OPENAI_API_BASE fallback")
+	assert.Equal(t, "testsh-key-fallback", c.APIKey, "the APIKey leg honors the local/test.sh OPENAI_API_KEY fallback")
+	assert.Equal(t, "testsh-model-fallback", c.Model, "the Model leg honors the local/test.sh OPENAI_DEFAULT_MODEL fallback (parity with statusprop + compaction)")
+
+	// The LLM_* name wins when both layers are set (the pattern's
+	// precedence: an explicit override beats the OPENAI_* fallback).
+	t.Setenv("LLM_MODEL", "llm-model-primary")
+	assert.Equal(t, "llm-model-primary", CredentialsFromEnv().Model, "an explicit LLM_MODEL beats the OPENAI_DEFAULT_MODEL fallback")
+}
