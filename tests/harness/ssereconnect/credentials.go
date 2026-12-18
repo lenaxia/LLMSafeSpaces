@@ -99,7 +99,8 @@ func firstNonEmpty(vals ...string) string {
 // password the controller wires for BOTH harnesses — pi_bridge.go's
 // readBridgePasswordEnv precedent). A leg that cannot reach the surface
 // skips loudly naming the knob — an unreachable harness is a skip, never
-// a fabricated pass.
+// a fabricated pass. (The LOCAL-SPAWN mode's endpoint resolution lives
+// in the leg's test file — realLegEndpoint wraps this pod-mode contract.)
 func harnessEndpoint(t *testing.T) (baseURL, password string) {
 	t.Helper()
 	baseURL = firstNonEmpty(os.Getenv("SSERECONNECT_HARNESS_BASE_URL"), "http://127.0.0.1:4096")

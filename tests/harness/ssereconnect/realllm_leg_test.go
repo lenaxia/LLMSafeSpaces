@@ -56,6 +56,18 @@ const realLLMWallBudget = 10 * time.Minute
 // arms, never a weakened assertion).
 const realTurnPrompt = "Count slowly from 1 to 800, one number per line, with no other text. Then say DONE."
 
+// realLegEndpoint resolves the adapter legs' harness endpoint: the
+// LOCAL-SPAWN mode answers the spawned server (the spawn IS the
+// harness — no pod gate); pod mode rides harnessEndpoint's env
+// contract unchanged.
+func realLegEndpoint(t *testing.T) (baseURL, password string) {
+	t.Helper()
+	if localSpawn != nil {
+		return localSpawn.BaseURL, localSpawn.Password
+	}
+	return harnessEndpoint(t)
+}
+
 // runRealLLMReconnectLeg drives the handle's REAL adapter across 5
 // forced stream disconnects mid-turn: the adapter's own stream resumes
 // after each transport break without duplicating the prompt (the
@@ -70,7 +82,7 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 			"the full pass checks the credential pattern next")
 	}
 	creds := requireRealLLM(t, fmt.Sprintf("adapter reconnect (%s)", h.ID))
-	baseURL, password := harnessEndpoint(t)
+	baseURL, password := realLegEndpoint(t)
 
 	start := time.Now()
 	t.Cleanup(func() {
@@ -213,6 +225,13 @@ func runRealLLMReconnectLeg(t *testing.T, h Handle) {
 func buildHandleAdapter(t *testing.T, h Handle, baseURL, password string) agent.Adapter {
 	t.Helper()
 	logger := zap.NewNop()
+	// The harness port: pod mode rides agentd.AgentPort (the pod's own
+	// harness port); the LOCAL-SPAWN mode rides the spawned child's
+	// claimed port (a free-port bind, never a fixed one).
+	port := agentd.AgentPort
+	if localSpawn != nil {
+		port = localSpawn.Port
+	}
 	switch h.ID {
 	case agent.AgentTypeOpenCode:
 		// The pod-local loopback: the workspace's pod IP is 127.0.0.1
@@ -222,6 +241,7 @@ func buildHandleAdapter(t *testing.T, h Handle, baseURL, password string) agent.
 			func(context.Context, string) (string, error) { return password, nil },
 			staticPodIP("127.0.0.1"),
 			logger,
+			opencode.WithAdapterPort(port),
 		)
 	case agent.AgentTypePi:
 		return pi.NewAdapter(pi.NewLoopbackTransport(baseURL, password), logger)
