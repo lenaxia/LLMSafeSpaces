@@ -38,6 +38,9 @@ func (s *Service) GetTask(ctx context.Context, taskID, shortIDOrID string) (*Tas
 	// #2047: …and the quiet/busy-seconds surface (quiet.go) — the
 	// GetTask wire's net-new fields, same re-derived-per-read posture.
 	s.decorateAssigneeQuiet(ctx, t)
+	// The 2026-12-16 live-vs-restored truth surface (live.go) — the
+	// same re-derived-per-read posture.
+	s.decorateAssigneeLive(ctx, t)
 	return t, nil
 }
 
@@ -98,6 +101,9 @@ func (s *Service) ListTasks(ctx context.Context, projectID string, stage, failed
 	// #2047: …and one batched quiet question (the feed's quiet/busy
 	// seconds ride the same single pass).
 	s.decorateAssigneeQuiet(ctx, scanned...)
+	// The 2026-12-16 live-vs-restored truth surface (live.go) — one
+	// batched question on the feed, beside the quiet pass.
+	s.decorateAssigneeLive(ctx, scanned...)
 	for _, t := range scanned {
 		if proj == nil || proj.ID != t.ProjectID {
 			p, perr := s.store.resolveProject(ctx, s.q(), "", t.ProjectID)
@@ -677,6 +683,9 @@ func (s *Service) SearchTasks(ctx context.Context, userID, q string, filters Sea
 	// #2047: …and the same quiet pass (a search hit's quiet/busy
 	// seconds tell the same truth a list row's do).
 	s.decorateAssigneeQuiet(ctx, scanned...)
+	// The 2026-12-16 live-vs-restored truth surface (live.go) — the
+	// same truth a list row's carries.
+	s.decorateAssigneeLive(ctx, scanned...)
 	for _, t := range scanned {
 		res.Results = append(res.Results, *t)
 	}

@@ -117,6 +117,30 @@ type EngineConfig struct {
 	// (≈ 2¼ h of presence-only orbiting on the 45 m lease before the
 	// verdict — the same epoch-scale bound as boardBusyRenewCap).
 	NoAdvanceHeartbeatCap int
+	// QuietWakeThreshold is the quiet-threshold wake's cadence: a claim
+	// holder whose last WORKER activity has been quiet for this long
+	// receives a CONTINUE nudge — INDEPENDENT of the lease TTL (both
+	// directions: the ladder's own nudge cadence is already decoupled
+	// from the lease — the #2061 due-mark marks a turn-idle holder DUE
+	// at turn end and NudgeMeasureWindow (#2100) decouples the
+	// park→nudge→verdict latency — so the 2026-12-16 starvation was
+	// the empty-turn RESPONSE class, not a cadence gap; see the
+	// quiet_wake.go header for the re-diagnosis). This arm covers the
+	// lane the due-mark cannot: a turn-end event that never lands
+	// leaves the claimed row on its CLAIM-time lease, invisible to the
+	// ladder until expiry, while the WORKER-activity quiet clock still
+	// sees the idleness. Idle past the threshold, the holder is nudged
+	// to continue (the session's own transcript carries its context),
+	// the wake re-fires every threshold interval while the idleness
+	// lasts, and the row's lease is never read, shortened, or extended
+	// by the arm. A mid-turn
+	// attestation (the derived-busy truth) holds the session — a
+	// frame-silent mid-tool-call worker is ALIVE, never woken
+	// (the 2026-10-29 ruling); unknown quiet never alerts (fail toward
+	// silence, #1685). Zero (unset) clamps to the default (15m);
+	// negative disables the arm (the inert posture — the lease ladder
+	// owns every row again, today's semantics verbatim).
+	QuietWakeThreshold time.Duration
 	// DueMarkObservationLag bounds the fresh-due-mark renewal veto
 	// (#2128, probe B on v0.44.20: park 05:23:13.2 → due-mark
 	// 05:23:13.5 → sweep renewed 05:23:13.887, +45m, no nudge): the
@@ -333,6 +357,21 @@ func (c EngineConfig) nudgeMeasureWindowOrDefault() time.Duration {
 		return 10 * time.Minute
 	}
 	return c.NudgeMeasureWindow
+}
+
+// quietWakeThresholdOrDefault renders the validated quiet-threshold
+// wake cadence (the hand-built-config posture: an unset config must
+// never collapse the arm to zero — a zero-threshold would fire every
+// sweep). Zero (unset) = the 15m default; negative = the explicit OFF
+// posture (0, the inert arm).
+func (c EngineConfig) quietWakeThresholdOrDefault() time.Duration {
+	if c.QuietWakeThreshold < 0 {
+		return 0
+	}
+	if c.QuietWakeThreshold == 0 {
+		return 15 * time.Minute
+	}
+	return c.QuietWakeThreshold
 }
 
 // deadClaimGraceOrDefault renders the validated #2124 dead-claim grace

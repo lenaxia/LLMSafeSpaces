@@ -209,6 +209,17 @@ type NudgePayload struct {
 // evidenced progress in N minutes" in every surface the payload feeds.
 const NudgeReasonHeartbeatLapse = "heartbeat_lapse"
 
+// NudgeReasonQuietWake is the quiet-threshold wake's arm attribution
+// (the 2026-12-16 incident's turn-idle wake arm): the sentinel was
+// armed because the
+// claim holder's WORKER activity has been quiet past QuietWakeThreshold
+// — a turn-idle worker between turns, INDEPENDENT of the lease TTL.
+// The harness-side sentinel and any bus projection distinguish "your
+// turn ended and the claim is idle — CONTINUE" (this reason, the
+// between-turns wake) from the heartbeat-lapse arm's "you have not
+// evidenced progress" shape.
+const NudgeReasonQuietWake = "quiet_wake"
+
 // NudgeSender delivers one sentinel nudge. An error means delivery
 // could not be attempted (bounce/transport) — the engine then treats
 // the nudge arm as unavailable this sweep and falls to wall-clock; a

@@ -215,6 +215,12 @@ type Service struct {
 	// edge (#2047 — quiet.go). Nil = inert: rows render unknown (nil
 	// fields), never a fabricated quiet figure.
 	quietSrc AssigneeQuietSource
+	// liveSrc answers "is this assignee session live, restored-but-not-
+	// running, or gone" for the read edge's live-vs-restored truth
+	// surface (live.go — the 2026-12-16 dead-session-claim-holder leg).
+	// Nil = inert: rows render unknown (the omitted field), never a
+	// fabricated label.
+	liveSrc AssigneeLiveSource
 	// leaseEvents projects the ladder's post-commit decisions (design
 	// 0072 S4 — the observation plane). Nil = inert (nothing is
 	// projected; the ladder itself is unchanged).

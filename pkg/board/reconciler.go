@@ -58,9 +58,10 @@ const boardNudgeDeliveryConcurrency = 8
 
 // Failpoint names (the kill-test fault seams).
 const (
-	fpSpawnScanPre = "spawnscan.pre"
-	fpRC1Pre       = "rc1.pre"
-	fpRC1Post      = "rc1.post"
+	fpSpawnScanPre  = "spawnscan.pre"
+	fpRC1Pre        = "rc1.pre"
+	fpRC1Post       = "rc1.post"
+	fpQuietWakePost = "quietwake.post" // the quiet-threshold wake's post-pass fault (the pins observe the pass in isolation)
 	// fpPresenceDueMarkPre fires before the v3 due-mark scan's guarded
 	// UPDATE (0073 §3.5, lane 2) — the kill-test seam for the
 	// store-native leg's write (a fault here aborts the sweep before
@@ -178,6 +179,34 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	res.Reclaims = reclaims
 	if err := s.failAt(ctx, fpRC1Post); err != nil {
+		return res, err
+	}
+
+	// --- the quiet-threshold wake (the 2026-12-16 starvation leg) ------
+	// AFTER the RC1 ladder (its exact complement: candidates hold LIVE
+	// leases the ladder's victim scan excludes). Each wake stamps the
+	// sentinel slot in its own short transaction and delivers OUTSIDE
+	// any sweep transaction — the #2129 ordering, per sentinel. A
+	// delivery failure reclaims through the ladder's own arm (the
+	// dead-claim reaping this leg composes with the resume-time
+	// reconcile), so a compute-refresh-dead claim holder never
+	// outlives its first quiet wake.
+	quietWakes, quietEvents, err := s.quietWakePass(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.QuietWakes = quietWakes
+	// POST-PASS projection (the ladder's post-commit discipline, the
+	// 2026-10-30 invisible-reclaim class): the pass's stamps and
+	// delivery-failure reclaims are independent short transactions —
+	// already durable when the pass returns — so their lease events
+	// project HERE, before any fault seam. A committed quiet-arm
+	// reclaim reaches the lease-event plane (the pod-side
+	// lease-reclaimed WARN included) exactly like the ladder's own.
+	for _, ev := range quietEvents {
+		s.emitLease(ctx, ev)
+	}
+	if err := s.failAt(ctx, fpQuietWakePost); err != nil {
 		return res, err
 	}
 
@@ -2989,8 +3018,10 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 				// Delivery could not be attempted (bounce/transport):
 				// undecidable this sweep — the honest wall-clock path,
 				// never a phantom nudge state claiming a sentinel that
-				// never landed. The overlay clears OUR stamp only.
-				s.reclaimFailedNudgeTx(ctx, pn, sys, func(ev LeaseEvent) {
+				// never landed. The overlay clears OUR stamp only. The
+				// verbatim cause rides the audit row (the LOUD-failure
+				// discipline — boundedCause).
+				s.reclaimFailedNudgeTx(ctx, pn, sys, err, func(ev LeaseEvent) {
 					mu.Lock()
 					defer mu.Unlock()
 					events = append(events, ev)
@@ -3003,6 +3034,53 @@ func (s *Service) deliverLadderNudges(ctx context.Context, outbound []outboundNu
 	}
 	wg.Wait()
 	return applied, events
+}
+
+// nudgeOrdinalAnchorTx reads the assignee's presence reaction_seq AT
+// STAMP TIME, inside the stamp's own short transaction — BEFORE the
+// slot write and long before the delivery (the markNudge doctrine: an
+// anchor that precedes its sentinel can only err false-alive, and a
+// tool call in the anchor-to-delivery gap is genuine activity anyway —
+// bounded at one measure window). NULL (no authority row — a session
+// that never published, a consult failure, or a v2 workspace) is the
+// honest unmeasured ordinal: the v3 reaction rung never evaluates an
+// unanchored silence (the no-evidence floor). Shared by the ladder's
+// stamp (stampLadderNudgeTx) and the quiet-threshold wake's stamp
+// (quiet_wake.go) — the anchor's one read, both sentinels' anchor.
+func (s *Service) nudgeOrdinalAnchorTx(ctx context.Context, tx pgx.Tx, workspaceID, shortID, assignee string) *int64 {
+	if !s.ladderV3Active(ctx, workspaceID) {
+		return nil
+	}
+	var a *int64
+	if qerr := tx.QueryRow(ctx, `
+		SELECT sp.reaction_seq FROM session_presence sp
+		WHERE sp.workspace_id=$1::uuid AND sp.harness=$2
+		  AND (sp.session_id=$3
+		       OR sp.session_id IN (SELECT si.session_id FROM session_index si
+		                            WHERE si.workspace_id=$1::text
+		                              AND lower(si.short_id)=lower($3)
+		                              AND si.deleted_at IS NULL))`,
+		workspaceID, PresenceHarnessOpencode, assignee).Scan(&a); qerr != nil &&
+		!errors.Is(qerr, pgx.ErrNoRows) {
+		slog.WarnContext(ctx, "board: nudge ordinal anchor consult failed (unanchored sentinel — the no-evidence floor)",
+			"task", shortID, "workspace", workspaceID, "assignee", assignee, "err", qerr.Error())
+		return nil
+	}
+	return a
+}
+
+// boundedCause caps a delivery-failure cause's text for the audit
+// row's payload (the diagnostic excerpt discipline — 512 bytes, the
+// same bound the wake worker's ledger uses).
+func boundedCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if len(msg) > 512 {
+		return msg[:512]
+	}
+	return msg
 }
 
 // stampLadderNudgeTx commits the delivery-time nudge slot: nudge_id,
@@ -3018,35 +3096,7 @@ func (s *Service) stampLadderNudgeTx(ctx context.Context, pn outboundNudge) bool
 		return false
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// The v3 ordinal anchor (0073 §3.4, lane 2): read the assignee's
-	// presence reaction_seq AT STAMP TIME, in the stamp's OWN short
-	// transaction — BEFORE the slot write and long before the delivery
-	// (the markNudge doctrine: an anchor that precedes its sentinel can
-	// only err false-alive, and a tool call in the anchor-to-delivery
-	// gap is genuine activity anyway — bounded at one measure window).
-	// The #2129 stamp-first ordering is UNCHANGED: the anchor rides the
-	// same committed-before-delivery transaction as the slot. NULL
-	// (no authority row — a session that never published, a consult
-	// failure) is the honest unmeasured ordinal: the v3 reaction rung
-	// never evaluates an unanchored silence (the no-evidence floor).
-	var anchor *int64
-	if s.ladderV3Active(ctx, pn.v.ws) {
-		var a *int64
-		if qerr := tx.QueryRow(ctx, `
-			SELECT sp.reaction_seq FROM session_presence sp
-			WHERE sp.workspace_id=$1::uuid AND sp.harness=$2
-			  AND (sp.session_id=$3
-			       OR sp.session_id IN (SELECT si.session_id FROM session_index si
-			                            WHERE si.workspace_id=$1::text
-			                              AND lower(si.short_id)=lower($3)
-			                              AND si.deleted_at IS NULL))`,
-			pn.v.ws, PresenceHarnessOpencode, pn.v.assignee).Scan(&a); qerr != nil &&
-			!errors.Is(qerr, pgx.ErrNoRows) {
-			slog.WarnContext(ctx, "board: nudge ordinal anchor consult failed (unanchored sentinel — the no-evidence floor)",
-				"task", pn.v.shortID, "err", qerr.Error())
-		}
-		anchor = a
-	}
+	anchor := s.nudgeOrdinalAnchorTx(ctx, tx, pn.v.ws, pn.v.shortID, pn.v.assignee)
 	tag, err := tx.Exec(ctx, `
 		UPDATE tasks SET nudge_id=$2, nudged_at=now(), nudge_reaction_seq=$4,
 			lease_expires_at=GREATEST(lease_expires_at, now()+make_interval(secs=>$3::float8)),
@@ -3109,8 +3159,12 @@ func (s *Service) recordNudgeDeliveredTx(ctx context.Context, pn outboundNudge, 
 // on OUR sentinel id so it only reclaims the row this pass stamped.
 // A guard miss (0 rows) means a concurrent writer already converged
 // the row — most commonly the worker's own response clearing the slot
-// between the failed send and this write: nothing to do.
-func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sys Actor, emit func(LeaseEvent)) {
+// between the failed send and this write: nothing to do. cause rides
+// the audit row's payload (the LOUD-failure discipline, the
+// 2026-12-16 live-vs-restored leg: a wake that died on a
+// restored-but-not-running session leaves its VERBATIM cause on the
+// trail, not just a warn log line).
+func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sys Actor, cause error, emit func(LeaseEvent)) {
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure reclaim tx failed (row lapses to next sweep)",
@@ -3144,7 +3198,8 @@ func (s *Service) reclaimFailedNudgeTx(ctx context.Context, pn outboundNudge, sy
 	evt, err := recordEventTx(ctx, tx, pn.v.project, "reconciler:reclaim:"+pn.v.id+":"+pn.v.episode, "reclaim",
 		"task", pn.v.id, sys,
 		map[string]any{"task_id": pn.v.id, "failure_count": pn.v.failures + 1,
-			"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+			"last_attempt_failed": true, "last_failure_at": time.Now().UTC(),
+			"cause": boundedCause(cause)})
 	if err != nil {
 		slog.WarnContext(ctx, "board: nudge delivery-failure event failed (row lapses to next sweep)",
 			"task", pn.v.shortID, "err", err.Error())

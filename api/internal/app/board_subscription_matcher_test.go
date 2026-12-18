@@ -968,14 +968,18 @@ func TestBoardWakeWorker_DeadSubscriberDropsLoudly(t *testing.T) {
 
 	// The subscriber's EVERY board edge dropped (a dead session takes
 	// no wake-up turns ever again): assert via the second record's
-	// delivery pass — the drop fires on every dead delivery.
-	h.db.mu.Lock()
-	dropped := h.db.subscriberDrops["ses-alpha"]
-	h.db.mu.Unlock()
-	assert.GreaterOrEqual(t, dropped, 1, "the dead subscriber's every board edge dropped")
-
-	// The loud warn (never a silent drop).
-	assert.Greater(t, h.lg.warnsContaining("provably dead subscriber"), 0, "the loss is LOUD")
+	// delivery pass — the drop fires on every dead delivery. The drop
+	// counter and the loud warn ride the DELIVERY GOROUTINE, not the
+	// record's terminal write, so both are awaited here: the terminal
+	// record alone does not prove the side effects landed (the CI-load
+	// flake: an unguarded read raced the goroutine and saw 0 — the
+	// 2026-12-17 full-suite race run).
+	require.Eventually(t, func() bool {
+		h.db.mu.Lock()
+		dropped := h.db.subscriberDrops["ses-alpha"]
+		h.db.mu.Unlock()
+		return dropped >= 1 && h.lg.warnsContaining("provably dead subscriber") > 0
+	}, 3*time.Second, 10*time.Millisecond, "the dead subscriber's every board edge dropped (the loss is LOUD — warn + drop counter both landed)")
 	assert.Equal(t, 0, h.sender.inboxCount("ses-alpha"), "nothing lands into a dead session")
 }
 
