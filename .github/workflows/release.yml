@@ -225,6 +225,11 @@ jobs:
       LLM_BASE_URL: ${{ secrets.OPENAI_API_BASE }}
       LLM_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       LLM_MODEL: ${{ vars.LLM_MODEL || 'default' }}
+      # The diagnostic-dump dir the suites write into (longchain's
+      # DefaultArtifactDir honors this env; the os.TempDir fallback never
+      # lands in the workspace so the upload path below would find nothing
+      # on a red run). Pinned by TestHarnessNightlyWorkflow_ArtifactsDirMatchesSuites.
+      LONGCHAIN_ARTIFACTS_DIR: ${{ github.workspace }}/tests/harness/longchain/artifacts
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
