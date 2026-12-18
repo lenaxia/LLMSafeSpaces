@@ -677,10 +677,11 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 		// started carries inputID, ended carries only the summary
 		// (live-probed 2026-12-18 on 2.4.5 — the wire's own shape).
 		// The platform's contract renders ONE pair sharing the minted
-		// id, so the stream completes the pair in order: the started
-		// frame's id stamps the ended frame of the same subscription.
-		// One session per Stream, frames in order — a single cursor.
-		lastCompactionID := ""
+		// id, so the ADAPTER completes the pair in order: the cursor
+		// lives at the adapter's lifetime keyed by session (never a
+		// subscription's — a mid-pair re-subscribe, the B6 reconnect
+		// class, must still stamp the ended frame; the pi translator's
+		// process-lifetime seq is the precedent).
 		for scanner.Scan() {
 			if ctx.Err() != nil {
 				return
@@ -701,15 +702,14 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 			if evt.Message != nil && evt.Message.Type == session.MessageCompaction {
 				switch evt.Type {
 				case session.EventMessageStart:
-					if evt.MessageID != "" {
-						lastCompactionID = evt.MessageID
-					}
+					a.rememberCompactionPairID(evt.SessionID, evt.MessageID)
 				case session.EventMessageEnd:
-					if evt.MessageID == "" && lastCompactionID != "" {
-						evt.MessageID = lastCompactionID
-						evt.Message.ID = lastCompactionID
+					if evt.MessageID == "" {
+						evt.MessageID = a.takeCompactionPairID(evt.SessionID)
+						evt.Message.ID = evt.MessageID
+					} else {
+						a.takeCompactionPairID(evt.SessionID)
 					}
-					lastCompactionID = ""
 				}
 			}
 			select {
@@ -727,6 +727,35 @@ func (a *Adapter) streamV2(ctx context.Context, c *Client) (<-chan session.Event
 	}()
 
 	return ch, nil
+}
+
+// rememberCompactionPairID records the started frame's minted id for
+// the session's open compaction pair (the #2412 evidence fix — see
+// streamV2's cursor comment). A started frame without an id records
+// nothing: the pair stays unstampable, exactly as the wire rendered it.
+func (a *Adapter) rememberCompactionPairID(sessionID, id string) {
+	if id == "" {
+		return
+	}
+	a.compactionMu.Lock()
+	defer a.compactionMu.Unlock()
+	if a.compactionPairIDs == nil {
+		a.compactionPairIDs = make(map[string]string)
+	}
+	a.compactionPairIDs[sessionID] = id
+}
+
+// takeCompactionPairID pops the session's open compaction pair id
+// ("" when none). The ended frame closes the pair — either it carried
+// its own id and the memo is dropped, or the memo stamps the ended
+// frame and the entry is consumed; either way nothing lingers past
+// the pair's end.
+func (a *Adapter) takeCompactionPairID(sessionID string) string {
+	a.compactionMu.Lock()
+	defer a.compactionMu.Unlock()
+	id := a.compactionPairIDs[sessionID]
+	delete(a.compactionPairIDs, sessionID)
+	return id
 }
 
 // translateSSEEventV2 converts one 2.x SSE frame (the JSON after
