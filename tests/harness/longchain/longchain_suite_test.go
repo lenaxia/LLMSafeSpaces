@@ -159,6 +159,22 @@ func TestHarnessLongchainEndurance_Tier1Smoke(t *testing.T) {
 	})
 }
 
+// realTurnPrompt is the REAL-LLM leg's bounded scripted turn: one
+// self-contained line, no tools, no exploration. The endurance the
+// segment measures is the chain discipline at depth — the platform's
+// settle-or-typed per turn, status truth, count reconciliation, the
+// carried ledger — never the model's improvisation on a task-less
+// prompt (the 2026-12-18 live leg's turn 1: the open-ended default
+// invited the model onto the platform's own MCP surface for minutes;
+// the no-progress halt fired loud and CORRECT, and the segment never
+// drove). The tool-density depth witness rides tier-1's mocked lane
+// per the #2387 posted decision.
+func realTurnPrompt(index, total int, chainID string) string {
+	return fmt.Sprintf(
+		"B4 endurance turn %d/%d (chain %s): reply with exactly one line — \"step %d acknowledged\" — and nothing else. Do not use tools. Do not explore. Do not read or write files.",
+		index, total, chainID, index)
+}
+
 // TestHarnessLongchainEndurance_RealLLM is the tier-2/3 leg: the SAME
 // ONE implementation against the handle's REAL adapter through the pod
 // bridge, gated by the §5-rule-5 loud skip (the LLM_* credential
@@ -231,7 +247,8 @@ func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
 			Turns:        200,
 			MinToolCalls: 100,
 			SegmentTurns: 50, // ONE posted-cap segment per nightly run
-			Budget:       Budget{NoProgress: DefaultNoProgress, StatusWindow: DefaultStatusWindow},
+			TurnPrompt:   realTurnPrompt,
+			Budget:       Budget{NoProgress: scaleDuration(DefaultNoProgress), StatusWindow: scaleDuration(DefaultStatusWindow)},
 			ArtifactsDir: DefaultArtifactDir(),
 		}
 		// The posted caps fill the zero fields (50 turns / 200K tokens
