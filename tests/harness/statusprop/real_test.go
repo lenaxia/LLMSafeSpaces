@@ -234,10 +234,26 @@ func (r *realHandle) pumpFold(sessionID string, events <-chan session.Event, fol
 		switch evt.Type {
 		case session.EventSessionStatus:
 			fold.lastStatus = evt.Status
+			if evt.Status != session.StatusBusy && evt.Status != session.StatusCompacting {
+				// The landed non-live status mark is the settle
+				// witness (the record's terminal truth): it clears
+				// the streaming latch. Fresh part activity is busy
+				// evidence only until the record marks the turn
+				// over — an unscaled freshness window must never
+				// outlive its own (scaled) settle window, or every
+				// real settle/failure cell deterministically
+				// breaches at the shipped defaults (D9: ONE busy
+				// answer per status value).
+				fold.lastActivity = time.Time{}
+			}
 		case session.EventPartDelta, session.EventPartStart:
 			fold.lastActivity = time.Now()
 		case session.EventError:
 			fold.lastStatus = session.StatusError
+			// The typed failure's terminal mark ends the turn the
+			// same way a settle does (B2: the failure IS the turn's
+			// end) — clear the streaming latch with it.
+			fold.lastActivity = time.Time{}
 		}
 		fold.mu.Unlock()
 	}
@@ -635,4 +651,74 @@ func TestHarnessStatusPropagationEdges_RealLLM(t *testing.T) {
 		}
 	}
 	t.Logf("%s", report.Render())
+}
+
+// stubTruthAdapter answers the Truth readback with a settled idle
+// record — the record arm of the cross-check (the fold owns the busy
+// truth under test; the readback must never ADD busy here, and the
+// record's idle is exactly the state a settle witness leaves).
+type stubTruthAdapter struct {
+	agent.Adapter
+}
+
+func (stubTruthAdapter) GetSession(context.Context, string, string, string) (*session.Session, error) {
+	return &session.Session{Status: session.StatusIdle}, nil
+}
+
+// TestRealHandle_TruthBusyClearsAfterSettleWitness pins the settle
+// witness's latch clear: fresh stream activity is busy evidence, but a
+// landed non-live status mark is the record's terminal witness — the
+// streaming latch must clear WITH it. Without the clear, the unscaled
+// 10s freshness window outlives the scaled 3–5s settle windows and
+// every real-LLM settle/failure cell deterministically breaches at the
+// shipped defaults (the tier-2 arms could not pass their own windows).
+func TestRealHandle_TruthBusyClearsAfterSettleWitness(t *testing.T) {
+	r := &realHandle{
+		ad:       stubTruthAdapter{},
+		userID:   "statusprop-suite",
+		wsID:     "ws-statusprop",
+		logger:   zap.NewNop(),
+		folds:    map[string]*streamFold{},
+		lastSent: map[string]*sentTurn{},
+	}
+	s := SessionRef{ID: "ses-settle-witness"}
+	fold := &streamFold{}
+	r.folds[s.ID] = fold
+	ctx := context.Background()
+
+	// Mid-turn: the busy mark + fresh part activity ARE busy evidence.
+	activity := make(chan session.Event, 4)
+	activity <- session.Event{Type: session.EventSessionStatus, Status: session.StatusBusy}
+	activity <- session.Event{Type: session.EventPartStart}
+	activity <- session.Event{Type: session.EventPartDelta}
+	close(activity)
+	r.pumpFold(s.ID, activity, fold)
+
+	view, err := r.Truth(ctx, s)
+	if err != nil {
+		t.Fatalf("the mid-turn truth read failed: %v", err)
+	}
+	if !view.Busy || !view.Streaming {
+		t.Fatalf("fresh part activity must read busy (live turn activity IS busy evidence): busy=%t streaming=%t", view.Busy, view.Streaming)
+	}
+
+	// The settle witness lands (the record's idle mark): the streaming
+	// latch clears with it and the truth answers not-busy inside its
+	// own settle window — the answer the real settle cells await.
+	witness := make(chan session.Event, 1)
+	witness <- session.Event{Type: session.EventSessionStatus, Status: session.StatusIdle}
+	close(witness)
+	r.pumpFold(s.ID, witness, fold)
+
+	fold.mu.Lock()
+	cleared := fold.lastActivity.IsZero()
+	fold.mu.Unlock()
+	if !cleared {
+		t.Fatal("the landed idle mark must clear the streaming latch — fresh activity older than the witness is the record's history, not busy evidence")
+	}
+	if _, err := AwaitTruth(ctx, WindowSettlePropagate, EdgeScript, PhaseSettled, "real-handle-pin",
+		func() (TruthView, error) { return r.Truth(ctx, s) },
+		func(v TruthView) bool { return v.NotBusy() }); err != nil {
+		t.Fatalf("the truth must answer not-busy inside %s once the settle witness landed: %v", WindowSettlePropagate.Name, err)
+	}
 }
