@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/tests/harness/localspawn"
 )
 
@@ -197,6 +198,22 @@ func TestHarnessLongchainEndurance_RealLLM(t *testing.T) {
 	forBothHandles(t, func(t *testing.T, handle agent.AgentType) {
 		if spawn != nil && handle != agent.AgentTypeOpenCode {
 			t.Skipf("SKIP (typed, loud — the LOCAL-SPAWN mode is active): the local mode boots the opencode harness; the %s adapter's seam surface is the supervise-pi bridge (the platform process, not the bare pi child) — pod mode on a %s pod serves it", handle, handle)
+		}
+		// The #2175 wrong-arm guard (the compaction suite's gate — the
+		// pod seam serves ONE harness per pod): the pi adapter against
+		// an opencode pod 405s at spawn — a typed RED noise shape, not
+		// an honest leg. The gate skips naming the knob, the pod's
+		// resolved harness, and the refused leg's handle (absent =
+		// opencode, the mixed-fleet encoding).
+		if handle != agent.AgentTypeOpenCode {
+			podHarness := strings.TrimSpace(os.Getenv(agentd.EnvAgentdHarness))
+			if podHarness == "" {
+				podHarness = string(agent.AgentTypeOpenCode)
+			}
+			if podHarness != string(handle) {
+				t.Skipf("SKIP (typed, loud): harness mismatch — this pod's harness is %q (%s=%q, absent = opencode) but this leg drives %q — the pod seam serves ONE harness per pod (the #2175 wrong-arm class); run the %s leg on a %s pod (a SKIP is never a pass)",
+					podHarness, agentd.EnvAgentdHarness, os.Getenv(agentd.EnvAgentdHarness), handle, handle, handle)
+			}
 		}
 		if reason := realLLMSkipReason(); reason != "" {
 			t.Skipf("%s", reason)
