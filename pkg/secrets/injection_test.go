@@ -91,9 +91,9 @@ func TestBuildWorkspaceBatch_CrossTenantIsolation(t *testing.T) {
 
 	s1, err := svc.CreateSecret(ctx, "user-1", sess1, nil, CreateSecretRequest{
 		Name:     "private",
-		Type:     SecretTypeAPIKey,
+		Type:     SecretTypeEnvSecret,
 		Value:    "user1-key",
-		Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Metadata: json.RawMessage(`{"var_name":"PRIVATE"}`),
 	})
 	require.NoError(t, err)
 	_, err = svc.SetBindings(ctx, "user-1", "ws-user1", []string{s1.ID})

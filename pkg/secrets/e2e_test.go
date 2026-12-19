@@ -6,21 +6,29 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
 
 // TestE2E_FullSecretLifecycle exercises the complete flow:
 // register → init keys → login (unlock DEK) → create secrets → bind → inject → rotate → verify
+//
+// Post-sunset (US-44.9), the LLM credential is an llm-provider secret and
+// is delivered through the credential tier, not the user_secrets tier
+// (loadWorkspaceRows filters llm-provider rows out of the latter), so the
+// test seeds a matching user-scope credential binding encrypted under the
+// owner's DEK — the same rows a real llm-provider bind produces.
 func TestE2E_FullSecretLifecycle(t *testing.T) {
 	keyStore := newMockKeyStore()
 	dekCache := newMockDEKCache()
 	keySvc := NewKeyService(keyStore, dekCache)
 	keySvc.SetAPIKeyStore(nil, &recordingProvider{})
 	secretStore := newMockSecretStore()
+	credStore := &mockCredentialStore{}
 	svc := NewSecretService(keySvc, &builderTestStore{
 		SecretStore:       secretStore,
-		CredentialStore:   &mockCredentialStore{},
+		CredentialStore:   credStore,
 		fakeRevisionStore: &fakeRevisionStore{},
 	})
 	ctx := context.Background()
@@ -43,10 +51,14 @@ func TestE2E_FullSecretLifecycle(t *testing.T) {
 	}
 
 	// === Phase 3: Create secrets of all types ===
+	// The LLM credential migrates from the removed api-key type to
+	// llm-provider (docs/migration/api-key-to-llm-provider.md): the value
+	// is JSON-encoded LLMProviderData.
+	const llmSecretValue = `{"apiKey":"sk-ant-api03-xxx","kind":"anthropic","slug":"anthropic","model":"claude-sonnet-4-20250514"}`
 	llmSecret, err := svc.CreateSecret(ctx, userID, sessionID, nil, CreateSecretRequest{
 		Name:     "anthropic-prod",
-		Type:     SecretTypeAPIKey,
-		Value:    `{"apiKey":"sk-ant-api03-xxx","kind":"anthropic","slug":"anthropic","model":"claude-sonnet-4-20250514"}`,
+		Type:     SecretTypeLLMProvider,
+		Value:    llmSecretValue,
 		Metadata: json.RawMessage(`{"kind":"anthropic","slug":"anthropic"}`),
 	})
 	if err != nil {
@@ -110,6 +122,29 @@ func TestE2E_FullSecretLifecycle(t *testing.T) {
 		t.Fatalf("SetBindings: %v", err)
 	}
 
+	// Seed the credential tier with the owner-scope binding the real
+	// llm-provider delivery path reads: the provider JSON encrypted under
+	// the owner's DEK. Without it the batch would silently drop the LLM
+	// credential (the user_secrets tier filters llm-provider rows).
+	ownerDEK, _, err := svc.keys.GetDEKServerSide(ctx, userID)
+	if err != nil {
+		t.Fatalf("GetDEKServerSide: %v", err)
+	}
+	llmCipher, err := EncryptSecret(ownerDEK, []byte(llmSecretValue))
+	if err != nil {
+		t.Fatalf("EncryptSecret(llm-provider): %v", err)
+	}
+	credStore.bindings = append(credStore.bindings, CredentialBinding{
+		ID:         llmSecret.ID,
+		OwnerType:  "user",
+		OwnerID:    userID,
+		Kind:       "anthropic",
+		Slug:       "anthropic",
+		Ciphertext: llmCipher,
+		Version:    1,
+		SourceType: "auto",
+	})
+
 	bindings, err := svc.GetBindings(ctx, userID, workspaceID)
 	if err != nil {
 		t.Fatalf("GetBindings: %v", err)
@@ -138,9 +173,14 @@ func TestE2E_FullSecretLifecycle(t *testing.T) {
 			t.Errorf("Secret %s (%s) has empty plaintext", s.Name, s.Type)
 		}
 		switch s.Name {
-		case "anthropic-prod":
-			if s.Type != SecretTypeAPIKey {
-				t.Errorf("Wrong type for anthropic-prod: %s", s.Type)
+		case "anthropic":
+			// The llm-provider credential delivers through the credential
+			// tier, named by the decrypted provider's slug.
+			if s.Type != SecretTypeLLMProvider {
+				t.Errorf("Wrong type for anthropic: %s", s.Type)
+			}
+			if !strings.Contains(s.Plaintext, "sk-ant-api03-xxx") {
+				t.Errorf("Provider plaintext missing the API key: %s", s.Plaintext)
 			}
 		case "github-deploy-key":
 			if s.Type != SecretTypeSSHKey {
