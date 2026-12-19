@@ -5,6 +5,17 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.54] - 2026-12-19
+
+### Added — the coverage closure: the real-failure reproducer, the no-pin arms, the PTY surface, the L4 render arms (#2417)
+
+- **The real-failure reproducer (`tests/harness/stubrelay/`)** — the tier-2/3 unhappy arms now reproduce the recorded failure classes as REAL harness failures: a scripted OpenAI-compatible relay injected at the provider boundary of a spawned harness (credential-free — the stub is the provider). Seven arms, all HELD with born-red evidence: the IC-1 429 burst (recovery + the sustained wall — the durable record carries the verbatim 429 in `retry.error.message`), the IC-1b zero-part clean-stop completion (the zero-part repair caught it: typed `provider_error` at Send and on history), the IC-2 real mid-turn stall (the no-progress dump naming cap/run/ledger), the IC-3 SIGKILL tear, the IC-4 wedged busy (converged to idle, never latched), and the **B9 completing arm** — the fleet cap under a live storm: evict-before-refuse, the count never exceeded, a live subscription through eviction (#1627), all-busy → 429 naming the cap class at the live bridge wire.
+- **B5 closed** — the restart-mid-compaction arm pinned: opencode resumes by construction (the server-side queue keeps itself, verified both generations); **pi's restart silent-loss window (10 min, process-local queue) is reported as a defect for a design decision** — pinned as a documented gap structured to flip red when fixed.
+- **B7 closed** — the `wire_unknown` resume supervisor's bounded re-arm pinned on the 2.x trigger shape, born-red by mutation (cooldown/cap neutralization reds the assertions); the `running`-word follow-up closed as a traced false alarm (three-surface trace).
+- **The PTY terminal surface pinned** — 13 tier-1 pins over the real handler + real WS upgrades (Epic 14 / US-14.2): ticket attach, input→output verbatim, resize, clean death; exec failure as exit-1, mid-stream tear with slot release, expired/single-use/stale-phase tickets, ownership mismatch refusing exec pre-stream, 429 limits.
+- **The L4 render arms** — two user-facing frontend defects fixed: zero-part turns no longer silently dropped (the typed failure envelope renders "Turn aborted"/"Turn failed" + verbatim reason; 6/7 born-red) and the compaction record no longer absorbed into the message list (a typed record card; 5/6 born-red); the orphaned tool part's honest-abort render pinned green.
+- The tier-2 battery carries the real-failure lane (credential-free) with the #2415 aggregate discipline preserved.
+
 ## [0.44.53] - 2026-12-18
 
 ### Fixed — the pi-fleet incident's bounds: the 2026-12-18 OOM crash-loop's five mechanisms (#2409, worklog 1438)
