@@ -38,6 +38,29 @@ import (
 // ledger (#2387); a window breach fails LOUDLY with the sampled truth
 // tail (B0's typed absence).
 
+// legFleetJanitor is the optional handle hook the driver defers after
+// EVERY leg (F1's fix, the 2026-12-19 rev-2 real-LLM verification): a
+// fleet-capped harness (pi: child-per-session against the C1 hard cap
+// — the workspace's maxActiveSessions) accumulates idle-but-recently-
+// commanded children across the 15-cell matrix — 15 cells × the
+// per-leg sessions vs cap 5 saturated the fleet and the late legs 429'd
+// mid-matrix ("spawn: create session: pi fleet cap reached"). The
+// per-leg release (the supervisor drain — non-destructive, the
+// transcript survives, attach-on-demand re-spawns) frees the child at
+// leg end so the LRU never saturates. The deferred call runs on failed
+// and skipped legs too (Goexit runs defers). Handles without a fleet
+// (the tier-1 fakes are fleet-free by construction) may still implement
+// the hook to exercise the driver contract; handles that implement
+// nothing release nothing.
+type legFleetJanitor interface {
+	ReleaseLegSessions(ctx context.Context) error
+}
+
+// legReleaseBound bounds one leg's janitor pass (the graceful release
+// ladder is bounded per child; a hung release is logged, never wedges
+// the matrix).
+const legReleaseBound = 30 * time.Second
+
 // MatrixReport is one run's leg inventory (the printed outcome per
 // cell — the reviewer's map and the budget dump's rows).
 type MatrixReport struct {
@@ -106,6 +129,18 @@ func HarnessStatusPropagationEdges(ctx context.Context, t *testing.T, h HarnessH
 			}
 			legCtx, cancel := timeoutCtx(ctx, &budget)
 			defer cancel()
+			// F1's per-leg release (legFleetJanitor): deferred so failed
+			// and skipped legs release too — the fleet stays cool across
+			// the whole matrix, not just until the first red.
+			if j, ok := h.(legFleetJanitor); ok {
+				defer func() {
+					jctx, jcancel := context.WithTimeout(context.WithoutCancel(ctx), legReleaseBound)
+					defer jcancel()
+					if rerr := j.ReleaseLegSessions(jctx); rerr != nil {
+						t.Logf("leg %s: the per-leg fleet release failed (%v) — the fleet may stay hot; the next leg's spawn names it", name, rerr)
+					}
+				}()
+			}
 			note, skip, err := cell.run(legCtx, t, h, &budget)
 			spent := time.Since(started)
 			if err != nil {
