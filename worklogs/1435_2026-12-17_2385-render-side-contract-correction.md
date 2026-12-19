@@ -92,3 +92,13 @@ The re-drive arrived as predicted: a fresh orchestrator dispatch minted a new cl
 - **The review round**: the carried APPROVED (`0a5905af3`) predates the renumber + this leg; the push re-fires `pull_request: synchronize` for a fresh verdict at the final head (the review lane is pull_request-event-only — a re-push is the round-bringer, per the recovery leg's documented lever). The deliverable's substance is unchanged by this leg (one §6 citation cell + the records).
 
 **Status: in_review on the rebased head — the review lane's fresh verdict governs the merge (never self-merge).**
+
+## Review r1 remediation leg (2026-12-19, the update-merge freshness pass)
+
+The update merge of origin/main (16ee053db + 0986d6ccc) landed PR #2417 — the render-side fix this rev charters as pending — so the review lane's r1 (run on the merged head 0986d6ccc) filed ONE docs-truth finding: the doc's present-tense drop-valve/chartered/born-red claims at :3/:18/:86/:164/:179/:342/:390/:394/:418/:434/:441 contradict the tree they ride on (a suite author following §5 rule 2 would write born-red pins that are born-green).
+
+**Verified first-hand against the merged tree before fixing:** `ContractMessage` carries the `error` field (`frontend/src/api/messages.ts:36`), the `.filter((m) => m.parts.length > 0)` valve is GONE — replaced by the zero-part/envelope-preserving valve (`messages.ts:124–131`, the row returns null only when `!envelope && !zeroPart`), the preservation pins are green (`messages.test.ts:215`, `:234`), the history error bubble renders via `TurnFailureMarker` (`MessageBubble.tsx:171`), and #2417 is merged on main (ef6087938). The `model_switch` arm alone remains open — `messages.ts` has NO `model_switch` reference at all (the type valve still drops it), verified by grep.
+
+**The fix (the reviewer's stated cost):** a rev-3 addendum — the status header gains the ADDENDUM block naming the landed state and its citations, and all eleven sites are re-pointed (in place, keeping the original rev-3 wording as the correction's history): the landed arms now cite #2417's code/pin anchors, born-red is stated as demonstrated-pre-#2417, and ONLY the `model_switch` preservation arm remains chartered under tsk-western-tiara-rambles.
+
+**Status:** re-pushed for the re-review round — the verdict on the new head governs the merge.
