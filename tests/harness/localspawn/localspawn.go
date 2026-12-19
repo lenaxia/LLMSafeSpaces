@@ -115,6 +115,22 @@ func CredentialsFromEnv() Credentials {
 	}
 }
 
+// BinaryAvailable reports whether a real harness binary is resolvable
+// WITHOUT the pinned-download lane (the OPENCODE_BINARY switch or a
+// PATH binary). It is the stub-relay arms' availability gate: those
+// arms' provider IS the stub relay (LLM_* credentials are minted from
+// the stub, never consulted), so the ONLY environmental prerequisite is
+// the real harness binary itself — an absent binary skips the arm LOUDLY
+// naming the gate, never blocks it on credentials the arm does not need.
+func BinaryAvailable() bool {
+	if p := strings.TrimSpace(os.Getenv("OPENCODE_BINARY")); p != "" {
+		_, err := os.Stat(p) //nolint:gosec // G703: the operator-documented OPENCODE_BINARY switch, not untrusted input
+		return err == nil
+	}
+	_, err := exec.LookPath("opencode")
+	return err == nil
+}
+
 // MissingCredentials names the absent credential vars (the loud skip's
 // payload — governance rule 5: a SKIP is never a pass).
 func MissingCredentials() []string {
@@ -165,7 +181,23 @@ type Server struct {
 // generation verdict.
 func OpenCode(t *testing.T) *Server {
 	t.Helper()
-	return openCode(t, 0)
+	return openCode(t, 0, "")
+}
+
+// OpenCodeWithConfigDir spawns the real opencode binary over a CALLER-
+// OWNED config/data dir (the real-failure arms' re-attach shape: the
+// IC-3 process-tear arm kills the child mid-stream and boots a SECOND
+// child over the SAME dir — the session records are the durable witness
+// that must survive the process, the witness.transcript_tail binding's
+// SQLite face). The credential pattern, the claimed port, the health
+// and generation probes are byte-identical to OpenCode — only the state
+// root differs.
+func OpenCodeWithConfigDir(t *testing.T, dir string) *Server {
+	t.Helper()
+	if strings.TrimSpace(dir) == "" {
+		t.Fatal("localspawn: OpenCodeWithConfigDir needs a config dir — a silent TempDir would fork the durable witness the re-attach arm asserts against")
+	}
+	return openCode(t, 0, dir)
 }
 
 // OpenCodeOnAgentPort spawns the harness bound to agentd.AgentPort —
@@ -175,12 +207,14 @@ func OpenCode(t *testing.T) *Server {
 // never a steal, never a silent foreign-server substitution.
 func OpenCodeOnAgentPort(t *testing.T) *Server {
 	t.Helper()
-	return openCode(t, agentPortConst)
+	return openCode(t, agentPortConst, "")
 }
 
 // openCode is the spawn body: port 0 claims a free port; a fixed port
-// binds the requested one (busy = loud failure).
-func openCode(t *testing.T, port int) *Server {
+// binds the requested one (busy = loud failure). configDirOverride
+// empty = a fresh TempDir (the pre-existing behavior, byte-identical);
+// non-empty = the caller's dir (MkdirAll'd — the shared witness root).
+func openCode(t *testing.T, port int, configDirOverride string) *Server {
 	t.Helper()
 
 	creds := CredentialsFromEnv()
@@ -205,7 +239,12 @@ func openCode(t *testing.T, port int) *Server {
 	}
 	binary := resolveBinary(t)
 	password := randomPassword()
-	configDir := t.TempDir()
+	configDir := configDirOverride
+	if configDir == "" {
+		configDir = t.TempDir()
+	} else if err := os.MkdirAll(configDir, 0o750); err != nil {
+		t.Fatalf("localspawn: config dir: %v", err)
+	}
 
 	configPath := writeRelayConfig(t, configDir, creds)
 	t.Logf("localspawn: opencode config written (%s): model=%s provider baseURL=%s", configPath, creds.Model, creds.BaseURL)
@@ -319,6 +358,27 @@ func (s *Server) Stop() {
 	case <-time.After(5 * time.Second):
 		_ = s.cmd.Process.Kill()
 	}
+}
+
+// Pid is the spawned child's process id (the real-failure arms' process
+// access: the IC-3 tear arm SIGKILLs the harness mid-stream — the REAL
+// process death, not a simulated one).
+func (s *Server) Pid() int {
+	if s == nil || s.cmd == nil || s.cmd.Process == nil {
+		return 0
+	}
+	return s.cmd.Process.Pid
+}
+
+// Kill SIGKILLs the spawned child — the recorded IC-3-adjacent class's
+// REAL process tear (mid-stream, no graceful ladder). The reaping is
+// Stop's (the cleanup's Wait — a double Wait on the same cmd is an
+// exec error, so the corpse is reaped exactly once).
+func (s *Server) Kill() {
+	if s == nil || s.cmd == nil || s.cmd.Process == nil {
+		return
+	}
+	_ = s.cmd.Process.Kill() // SIGKILL — the tear is the point
 }
 
 // resolveBinary resolves the opencode binary: OPENCODE_BINARY env →

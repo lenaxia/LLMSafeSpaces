@@ -730,6 +730,8 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
 	@echo "-- B3/B4/B5/B6 suites: the credential-free fake-harness legs (the real-LLM arms skip loudly naming the missing credential)"
 	$(GOTEST) -count=1 -timeout 900s ./tests/harness/longchain/ ./tests/harness/compaction/ ./tests/harness/statusprop/ ./tests/harness/ssereconnect/
+	@echo "-- the REV-2 real-failure lane: the stub-relay wire pins (the scripted provider's own shapes — the arms' gate)"
+	$(GOTEST) -count=1 -timeout 300s ./tests/harness/stubrelay/
 	@echo "-- B9-B13 fleet bounds: the 2026-12-18 incident-fix pin families"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPiPolicyFleetCap|TestAttachErrorStatus|TestSupervisorDirect|TestArchivedSetHandler|TestCharterDispatch'
 	$(GOTEST) -count=1 -timeout 300s ./pkg/board/ -run 'TestAdmissionProbe'
@@ -749,6 +751,9 @@ harness-behavior-tier2:
 	@echo "== harness-behavior tier 2: the real-LLM suites =="
 	@fail=0; \
 	{ \
+	echo "-- the REV-2 real-failure lane: the stub-relay arms (the REAL harness + the scripted stub provider — the recorded failure classes reproduced for REAL; gated on the stub's own availability, never on LLM_* credentials)"; \
+	$(GOTEST) -count=1 -timeout 600s ./tests/harness/stubrelay/ || fail=1; \
+	$(GOTEST) -tags integration -count=1 -timeout 1800s ./tests/harness/sendsettle/ -run 'TestHarnessSendSettleTotality_RealEmptyCompletionStubRelay' || fail=1; \
 	echo "-- B3 status truth: the spawn/restore/restart/re-claim/upgrade × busy/settled/failed edge matrix"; \
 	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/statusprop/ || fail=1; \
 	echo "-- B4 long-chain endurance: the ≥200-turn ledger + no-progress dump"; \
