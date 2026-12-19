@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On opencode 2.4.5 pods the walk's compaction record rendered as `MessageSystem` and `session.compaction.started/.ended/.delta` fell to the unknown-drop default — compaction happened but the platform never saw it. Now: the typed record with its `summary`, the started/ended pair over the shared minted id (live-probed on the pod), deltas → part-delta; the pair id completes across frames; the stream-local cursor is adapter-lifetime and session-keyed (the B6 mid-pair re-subscribe class, born-red pinned).
 
+### Changed — the `api-key` secret type is sunset (creation removed on 2026-12-19)
+
+- New `api-key` secrets can no longer be created; creation attempts return 400 with the migration pointer (`docs/migration/api-key-to-llm-provider.md`). Existing rows remain functional. **Migrate**: LLM API credentials → `llm-provider` (hot-reloadable, structured provider config); other API keys → `env-secret` (Epic 44's session-aware restart defers to idle). The test surface migrated with it — the sunset is pinned born-red at four levels (the handler, both type enumerations, the app tests).
+
 ### Added — the REV-2 tier-2/3 harness-behavior suites: the contract is executable end-to-end (#2410, #2412)
 
 - **Four suites under `tests/harness/`** (ONE implementation each, parameterized by the harness handle over the ONE registry — a third harness registering tomorrow is driven automatically): `longchain` (B4: the ≥200-turn depth witness rides tier-1's mocked lane per the #2387 posted budget — 50 turns / 200K tokens / 30 min wall per harness per nightly run; real-LLM segments carry the ledger, `partial_carried` typed and loud), `compaction` (B5: born-red ×9 incl. the 2026-12-11 502-after-success shape; per-witness arms `scheduled_at_boundary` / `server_side_queue`), `statusprop` (B3: the 15-cell edge matrix, contract-owned windows, no-phantom-busy-after-reap, the D9 fold), `ssereconnect` (B6: the 5-cycle forced-disconnect matrix, fold conservation — every emitted event ends in exactly one terminal disposition — and the 2026-12-18 storm leg).
