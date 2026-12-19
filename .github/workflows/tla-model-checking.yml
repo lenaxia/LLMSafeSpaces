@@ -1,0 +1,78 @@
+name: TLA model checking
+
+# Machine-checks the TLA+ models in spec/tla/ (see spec/tla/README.md).
+#
+# Why a separate lane: the two models are the machine-checked pins of the
+# platform's core distributed mechanisms (claim-token exclusivity, the settle
+# contract, idempotent delivery). They were previously run BY HAND
+# (`java -cp tla2tools.jar …`) — a manually-run model rots silently: nothing
+# reddens when an edit breaks an invariant or blows the bounded state space.
+# This lane makes TLC a CI gate with the same failure semantics as any other
+# test: any invariant/property violation, config error, or state-space bound
+# breach fails loudly (spec/tla/run-tlc-lane.sh parses TLC's output — TLC 1.8.0
+# exits 0 on some config errors, so exit codes alone are not sufficient).
+#
+# The checker is supply-chain pinned: tla2tools v1.8.0 downloaded from the
+# tlaplus release and verified against a committed sha256 before use — a
+# repainted release asset cannot inject a checker.
+#
+# State-space bounds: every MC_*.cfg must declare a CONSTRAINT that bounds its
+# exploration; spec/tla/models.tsv pins the current distinct-state counts and
+# the hard bounds. A model whose exploration exceeds its bound fails the lane
+# loudly instead of completing a silently-pruned (incomplete) exploration.
+#
+# Triggers:
+#   - pull_request touching spec/tla/** (or this workflow file) — all models
+#   - nightly (schedule) — all models, main
+#   - workflow_dispatch — manual re-run
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'spec/tla/**'
+      - '.github/workflows/tla-model-checking.yml'
+  schedule:
+    # Nightly on all models; slot chosen away from the other cron lanes
+    # (envtest/mutation 0 4, security-scan 0 6, e2e-nightly 17 9).
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+# Superseded PR runs are cancelled; scheduled/dispatch runs on main run to
+# completion (they are the "models never rot" backstop).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  tlc:
+    name: TLC — all MC_*.cfg models
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # The lane script owns everything: jar download + sha256 pin, all
+      # MC_*.cfg runs, bounds enforcement (models.tsv), loud failures. The
+      # same script is the local entry point (`make tla`), so CI checks
+      # exactly what a developer can check.
+      - name: Run TLC model checks (pinned tla2tools, bounds enforced)
+        run: spec/tla/run-tlc-lane.sh
+
+      # TLC logs (and any violation traces) survive a red lane for diagnosis.
+      - name: Upload TLC outputs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tlc-outputs
+          path: spec/tla/out/
+          if-no-files-found: error
+          retention-days: 7

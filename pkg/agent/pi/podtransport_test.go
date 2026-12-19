@@ -75,6 +75,11 @@ func TestPodTransport_ResolveErrors(t *testing.T) {
 	_, err = tr.Session(context.Background(), "u", "ws", "s1")
 	require.ErrorContains(t, err, "apiserver down")
 
+	// Fresh memo: sub-case 1 resolved and memoized ws's password, and
+	// the memo is keyed by workspaceID — without the reset the swap
+	// below would be masked by the memo hit (the resolver identity is
+	// part of the transport's observable behavior under test).
+	tr.pwMemo = newPwMemo()
 	tr.pw = func(context.Context, string) (string, error) {
 		return "", errors.New("secret gone")
 	}

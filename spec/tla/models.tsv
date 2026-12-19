@@ -1,0 +1,22 @@
+# spec/tla/models.tsv — the state-space bounds table.
+# Machine-enforced by spec/tla/run-tlc-lane.sh (the CI lane: .github/workflows/tla-model-checking.yml);
+# the numbers are mirrored (with the rationale) in spec/tla/README.md.
+#
+# Columns (whitespace-separated):
+#   model         the MC_*.cfg stem AND the TLC module name (MC_<Model>.cfg ↔ <Model>.tla)
+#   distinct      CURRENT distinct-state count from a clean TLC run. The lane FAILS if the
+#                 run's count differs from this — any change to a model's state space must
+#                 update this row and the README table in the same PR (docs drift is red).
+#   max_distinct  HARD state-space bound: the lane FAILS if distinct > max_distinct. This is
+#                 the "exploration exceeds the bound" tripwire (~30% headroom over current).
+#                 Raising it is a deliberate, reviewed act (the diff shows it).
+#   max_prunes    HARD allowance on candidates the CONSTRAINT silently pruned per run
+#                 (coverage "fires:evals" → evals − fires; evals can slightly exceed the
+#                 generated count on liveness-checking models). Mass-pruning means the
+#                 StateConstraint is masking the state space instead of bounding it — the
+#                 exploration would be silently incomplete. ~2× the current prune count.
+#
+# model                     distinct  max_distinct  max_prunes
+MC_SprintBoard              56263     74000         58000
+MC_SessionPropagation       56613     75000        147000
+MC_GenerationBreaker        8244      11000         3200

@@ -456,6 +456,23 @@ design/                  # Architecture and design docs (0021_evolution-v2.md is
 go test -timeout 90s -race ./...
 ```
 
+### TLA+ model checking
+
+The platform's two core distributed mechanisms (the SprintBoard orchestration
+engine and session-state propagation) are pinned by TLA+ models in `spec/tla/`,
+machine-checked with TLC (complete bounded state-space exploration). A CI lane
+runs every model on PRs touching `spec/tla/**` and nightly on all models; any
+invariant/property violation or state-space bound breach fails the build loudly
+(`.github/workflows/tla-model-checking.yml`; the bounds live in
+`spec/tla/models.tsv`). The current state counts and the model invariants are
+documented in `spec/tla/README.md`.
+
+Run the same checks locally:
+
+```bash
+make tla
+```
+
 ### Local end-to-end on kind
 
 ```bash

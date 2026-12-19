@@ -2073,6 +2073,15 @@ board:
   # observation lag). <=0 disables the guard (pre-#2128 behavior, the
   # rollback lever). Sub-second on purpose — the seam is sub-second.
   dueMarkObservationLagMs: 1000
+  # #2402: the resume-time lease reconcile's evidence grace in seconds
+  # (ResumeReconcileGrace on the board engine config) — how long a live
+  # claim's owning session may show NO live-process evidence before the
+  # sweep reaps the refresh-ghost lease (the 2026-12-15
+  # dispatch-starvation fix: a refresh-killed session's index row
+  # persists, so session-existence alone must never vouch a claim).
+  # Loader default 300 (the 5m phantom-reap bound); <=0 disables the
+  # arm entirely (the born-red control — the pre-fix starved world).
+  resumeReconcileGraceSeconds: 300
   # #2100 store-native evidence transport — the ENGINE half's switch:
   # false makes the API derive no advance store-side (the emitter's
   # declared flag is trusted verbatim). The AGENTD half (ungated

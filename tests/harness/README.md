@@ -15,6 +15,7 @@ and `pkg/agent/opencode`).
 | `tests/harness/compaction` | B5 | `HarnessCompactionCompletion` — real threshold crossing, completion + coherent continuation, observable events | **landed** (born-red ×8 incl. the 2026-12-11 502-after-success shape; per-witness arms: `scheduled_at_boundary` / `server_side_queue`) |
 | `tests/harness/statusprop` | B3 | `HarnessStatusPropagationEdges` — spawn/restore/restart/re-claim/upgrade × busy/settled/failed | **landed** (15-cell matrix, contract-owned windows, no-phantom-busy-after-reap, D9 fold; real arms typed-skip naming the L3 scope) |
 | `tests/harness/ssereconnect` | B6 | `HarnessSSEReconnectBusyTruth` — forced disconnect (mid-turn / mid-tool-call / idle) × the handle × 5 cycles, current-state restore, fold accounting | **landed** (three-surface restore, fold conservation, the 2026-12-18 storm leg; real legs cred-gated) |
+| `tests/harness/restartmidwork` | B7 (the WORK-continuation leg) | `TestHarnessRestartMidWorkRecovery` + the born-red matrix — kill at K of S → restore → the task CONTINUES from the restored state (the transcript-as-source, the multi-restart chain, the four failure modes pinned arm-contrast) | **landed** (tsk-linear-balcony-waits) — the mocked arm per-PR (tier-1), the real-LLM arm tier-2/3 (the production stack; SKIP names the flag) |
 
 ## The run discipline (the tiers)
 

@@ -50,3 +50,29 @@ func TestBoardEngineConfig_DeadClaimGraceWired(t *testing.T) {
 		t.Fatalf("zero must pass through to the engine's default clamp: %v", got)
 	}
 }
+
+// TestBoardEngineConfig_ResumeReconcileGraceWired (#2402 review r1):
+// the resume-time lease reconcile's evidence grace must reach the
+// ENGINE through the ONE production construction site, or the
+// lease→session→claim-token chain reconcile ships permanently
+// disabled in exactly the deployment that starved (the 2026-12-15
+// incident) while the integration pins — which arm the grace by hand
+// — still pass. The env→struct leg is pinned in config's
+// TestBoardEnvOverrides_R6 (LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS);
+// this pin holds the struct→engine leg (the DeadClaimGraceWired
+// precedent) AND the production literal: the loader default arms 300s
+// (5m — the phantom-reap bound), pinned in config's defaults.
+func TestBoardEngineConfig_ResumeReconcileGraceWired(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Board.ResumeReconcileGraceSeconds = 900
+	if got := boardEngineConfigOf(cfg).ResumeReconcileGrace; got != 900*time.Second {
+		t.Fatalf("the deploy knob must reach the engine: ResumeReconcileGrace=%v", got)
+	}
+	// Zero passes through untouched — the engine's <=0 DISABLES the
+	// arm entirely (the born-red control, pinned in pkg/board); the
+	// disabled posture must stay reachable from hand-built configs.
+	cfg.Board.ResumeReconcileGraceSeconds = 0
+	if got := boardEngineConfigOf(cfg).ResumeReconcileGrace; got != 0 {
+		t.Fatalf("zero must pass through to the engine's disabled posture: %v", got)
+	}
+}
