@@ -4,7 +4,9 @@
 package localspawn
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -101,5 +103,33 @@ func TestCredentialsFromEnv_Fallbacks(t *testing.T) {
 	}
 	if creds.Model != "" {
 		t.Fatalf("no model fallback set: %+v", creds)
+	}
+}
+
+// The stub-relay arms' availability gate must consult resolveBinary's
+// resolution order (the r1 review's stubrelay-gate-never-executes-in-ci
+// finding): the pinned-cache lane a prior download left behind counts as
+// available — a gate that refuses the cache lane skips the arms in
+// lanes that provision exactly that way, and the headline real-failure
+// coverage never executes. Env and PATH must MISS here for the verdicts
+// to be the cache lane's own: OPENCODE_BINARY is emptied, PATH is a
+// binary-less dir (LookPath can only miss there), and the cache is
+// redirected at a fresh temp dir.
+func TestBinaryAvailable_AcceptsThePinnedCacheLane(t *testing.T) {
+	t.Setenv("OPENCODE_BINARY", "")
+	t.Setenv("PATH", t.TempDir()) // no binaries in it: the PATH lane misses deterministically
+	orig := pinnedBinaryCacheDir
+	cache := t.TempDir()
+	pinnedBinaryCacheDir = func() string { return cache }
+	t.Cleanup(func() { pinnedBinaryCacheDir = orig })
+
+	if BinaryAvailable() {
+		t.Fatal("a cold cache with no OPENCODE_BINARY and no PATH binary must refuse — the gate is the arms' loud-skip verdict, not an always-yes")
+	}
+	if err := os.WriteFile(filepath.Join(cache, fmt.Sprintf("opencode-%s", opencodeVersionPin)), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("cache write: %v", err)
+	}
+	if !BinaryAvailable() {
+		t.Fatal("the gate must accept the pinned-cache binary — resolveBinary's own provisioning lane (the cache a prior download leaves behind)")
 	}
 }
