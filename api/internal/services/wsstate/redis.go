@@ -451,6 +451,14 @@ func (s *RedisStore) GetActiveSessions(ctx context.Context, workspaceID string) 
 	return members
 }
 
+// Ping reports the backend's connection health (the interface contract:
+// a caller whose decision depends on the difference between an empty set
+// and a DARK evidence leg gates on this — an error means "cannot ask",
+// never "no sessions").
+func (s *RedisStore) Ping(ctx context.Context) error {
+	return s.client.Ping(ctx).Err()
+}
+
 // GetActiveSessionBusySince returns the busy-episode anchor stamps for
 // the workspace's active set (the phantom-busy heal's input — see the
 // Store interface doc). A member of the active set with NO hash field

@@ -1,0 +1,51 @@
+{
+  "_comment": "Golden contract history for the #2385 pin (history silently drops error-bearing assistant messages and model_switch events). This is the JSON the API's GET /workspaces/:id/sessions/:id/message serves around a dead turn: the 2026-12-16 incident (session surging-lavender-feels, #2385) — the provider rejected every generation with 429s, the transcript stopped at the last completed tool call, and eight error-bearing assistant messages plus two model_switch events were invisible in the frontend. The error-bearing assistant message is the VERBATIM wire payload from the issue (byte-faithful id/createdAt/error); the surrounding user/tool/model_switch rows are redacted or constructed to fixture scale (fromModel/toModel ride the contract's dedicated message fields, not parts).",
+  "messages": [
+    {
+      "id": "msg_user_fixture1",
+      "type": "user",
+      "createdAt": "2026-12-16T21:13:30.000Z",
+      "parts": [
+        { "type": "text", "text": "continue the refactor" }
+      ]
+    },
+    {
+      "id": "a7224ea8",
+      "type": "assistant",
+      "createdAt": "2026-12-16T21:13:34.963Z",
+      "parts": [
+        {
+          "type": "tool",
+          "id": "call_codemode_fixture1",
+          "tool": {
+            "callId": "call_codemode_fixture1",
+            "name": "codemode",
+            "input": { "code": "return 'fixture'" },
+            "output": "fixture",
+            "state": {
+              "status": "completed",
+              "startedAt": "2026-12-16T21:13:34.970Z",
+              "completedAt": "2026-12-16T21:13:35.100Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "dd4383c2",
+      "type": "assistant",
+      "createdAt": "2026-12-16T21:13:46.042Z",
+      "error": {
+        "code": "provider_error",
+        "message": "429: {\"message\":\"No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash. ...\",\"type\":\"None\",\"param\":\"None\",\"code\":\"429\"}"
+      }
+    },
+    {
+      "id": "e1760b54",
+      "type": "model_switch",
+      "createdAt": "2026-12-16T21:19:04.073Z",
+      "fromModel": { "id": "glm-5.3-flash", "provider": "opencode" },
+      "toModel": { "id": "glm-5.3", "provider": "opencode" }
+    }
+  ]
+}

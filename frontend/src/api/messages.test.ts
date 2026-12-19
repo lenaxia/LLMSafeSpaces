@@ -194,15 +194,90 @@ describe("transformHistory", () => {
         parts: [{ type: "file_change", fileChange: {} }], // has parts but... wait, file_change IS displayable
       },
       {
-        id: "msg_2",
-        type: "assistant",
-        parts: [], // empty parts
+        id: "msg_3",
+        type: "user",
+        parts: [], // user messages with no displayable parts drop
       },
     ];
     const result = transformHistory(raw);
-    // msg_1 has file_change part (displayable), msg_2 has no parts (filtered)
+    // msg_1 has file_change part (displayable); msg_3 (user, no parts) drops.
     expect(result).toHaveLength(1);
     expect(result[0]!.id).toBe("msg_1");
+  });
+
+  // B2 (contract §2.9): a zero-part assistant turn NEVER renders as a
+  // normal completion — the 2026-12-13 IC-1 class at the render seam.
+  // The translation keeps the turn and marks it with the canonical
+  // zero-part failure (mirroring pkg/session.AttachTurnFailure's output)
+  // when the wire carried no envelope. This pin REPLACES the old
+  // silent-drop expectation: dropping the turn was the silent-gap shape
+  // (four completed-empty turns, the diagnosis only in sidecar logs).
+  it("keeps a zero-part assistant turn as a marked failed turn (never a clean completion)", () => {
+    const raw = [
+      {
+        id: "msg_zero",
+        type: "assistant",
+        parts: [],
+      },
+    ];
+    const result = transformHistory(raw);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.id).toBe("msg_zero");
+    expect(result[0]!.error).toEqual({
+      code: "provider_error",
+      message: "generation produced no content (empty assistant turn)",
+    });
+  });
+
+  // B2: the wire's own envelope rides VERBATIM — never overwritten, and
+  // the abort marker (code "aborted") is preserved as aborted.
+  it("threads the turn-failure envelope verbatim (aborted stays aborted)", () => {
+    const raw = [
+      {
+        id: "msg_abort",
+        type: "assistant",
+        parts: [],
+        error: { code: "aborted", message: "assistant turn aborted" },
+      },
+      {
+        id: "msg_prov",
+        type: "assistant",
+        parts: [{ type: "text", text: "partial content" }],
+        error: { code: "provider_error", message: '429 "No deployments available"' },
+      },
+    ];
+    const result = transformHistory(raw);
+    expect(result).toHaveLength(2);
+    expect(result[0]!.error).toEqual({ code: "aborted", message: "assistant turn aborted" });
+    expect(result[1]!.error).toEqual({ code: "provider_error", message: '429 "No deployments available"' });
+    expect(result[1]!.parts).toEqual([{ type: "text", text: "partial content" }]);
+  });
+
+  // B5 (contract §2.9): the compaction record renders as a TYPED
+  // history record — the translation keeps it (never a silent gap) as a
+  // typed compaction part carrying the record's summary.
+  it("keeps a compaction record as a typed compaction part (both wire shapes)", () => {
+    const walked2x = transformHistory([
+      {
+        id: "msg_c1",
+        type: "compaction",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        parts: [{ type: "text", text: "## Objective\n\nThe turn folded." }],
+      },
+    ]);
+    expect(walked2x).toHaveLength(1);
+    expect(walked2x[0]!.parts).toEqual([{ type: "compaction", text: "## Objective\n\nThe turn folded." }]);
+    // The V1 CompactionMessage shape: message-level text, no parts.
+    const v1 = transformHistory([
+      { id: "msg_c2", type: "compaction", text: "summary of the earlier turns" },
+    ]);
+    expect(v1).toHaveLength(1);
+    expect(v1[0]!.parts).toEqual([{ type: "compaction", text: "summary of the earlier turns" }]);
+    // A summary-less record still renders as the typed record — never a
+    // silent gap (the IC-5 invisible-record shape).
+    const bare = transformHistory([{ id: "msg_c3", type: "compaction" }]);
+    expect(bare).toHaveLength(1);
+    expect(bare[0]!.parts).toEqual([{ type: "compaction", text: "" }]);
   });
 });
 

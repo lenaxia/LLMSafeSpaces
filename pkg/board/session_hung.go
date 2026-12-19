@@ -114,6 +114,15 @@ func (s *SessionHungStore) SetEventPublisher(p EventPublisher) {
 	s.publisher = p
 }
 
+// PublisherInstalled reports whether the post-commit publish hook is
+// wired (the boot-wiring pin's acceptance edge: the store's publisher
+// MUST be non-nil on the real New→Run path — New()'s eager evaluation
+// runs before proxyHandler.Start() mounts the SSE broker and installs
+// nothing; the Run() post-Start re-install is what arms the fan-out).
+func (s *SessionHungStore) PublisherInstalled() bool {
+	return s != nil && s.publisher != nil
+}
+
 // sessionHungDetail renders the wake's detail line (the compose reads
 // it verbatim — the subscriber learns the session identity and the
 // metrics without a board read). The writer owns the wording.
@@ -200,5 +209,13 @@ func (s *SessionHungStore) RecordSessionHung(ctx context.Context, workspaceID st
 	if s.publisher != nil && evt.ID != "" {
 		s.publisher(evt)
 	}
-	return SessionHungOutcome{Acted: true, TaskID: taskID, ShortID: shortID, ProjectID: projectID}, nil
+	// Acted reports the PUBLISH truth, not the resolve truth: a dedup
+	// no-op landed nothing on any subscriber, and the sweep's log line
+	// must never claim "wake published" when nothing published (the
+	// 2026-12-14 defect class — lying log lines — must not re-enter
+	// through this seam; the cross-replica path is REAL: the per-replica
+	// sweep cooldowns are in-memory while the window bucket is shared
+	// DB state). Acted=false covers the no-claim no-op AND the dedup
+	// re-record; the session identity still resolved either way.
+	return SessionHungOutcome{Acted: evt.ID != "", TaskID: taskID, ShortID: shortID, ProjectID: projectID}, nil
 }

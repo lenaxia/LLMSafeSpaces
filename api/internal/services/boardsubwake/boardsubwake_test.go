@@ -33,7 +33,7 @@ func sampleRecord(subscriber, eventID string) Record {
 		Key:           RecordKey(subscriber, eventID),
 		Subscriber:    subscriber,
 		EventID:       eventID,
-		Event:         "stage_changed",
+		Event:         "failed",
 		EntityKind:    "task",
 		EntityID:      "task-1",
 		EntityShortID: "tsk-one",
