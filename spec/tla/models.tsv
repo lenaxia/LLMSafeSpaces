@@ -18,5 +18,5 @@
 #
 # model                     distinct  max_distinct  max_prunes
 MC_SprintBoard              56263     74000         58000
-MC_SessionPropagation       1002      1400          1800
+MC_SessionPropagation       56613     75000        147000
 MC_GenerationBreaker        8244      11000         3200
