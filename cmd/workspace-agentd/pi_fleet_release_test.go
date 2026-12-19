@@ -27,6 +27,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +44,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd/delivery"
 )
 
 // fleetPlatformFake answers the platform's pod-identity archived-set
@@ -588,4 +590,160 @@ func TestSidecarPiBranchWiresArchivedRelease(t *testing.T) {
 	opencodeArm := text[elseIdx:]
 	require.NotContains(t, opencodeArm, "runArchivedReleaseLoop", "the opencode branch never starts the release loop")
 	require.NotContains(t, opencodeArm, "setArchivedReleaseHook", "the opencode branch never installs the release hook")
+}
+
+// --- C2: the supervisor-direct release (the 2026-12-18 deadlock breaker) ---
+
+// The incident's arithmetic: the sidecar loop's releases route through
+// the bridge mux of the container that was saturating — every release
+// POST timed out, the 115 archived children stayed attached, and the
+// fleet froze at the limit. C2 adds the supervisor-direct leg: the
+// health pass pulls the archived set from the user mux and releases
+// each id through the POLICY (the process that owns the children), no
+// bridge round-trip. The pins hold the endpoint's auth/shape, the
+// direct leg's release behavior over the real env-seam transport, and
+// the idempotent overlap posture.
+
+// releaseRecordingPolicy is the piProcessPolicy stub that records
+// Release calls (the direct leg's observable).
+type releaseRecordingPolicy struct {
+	mu       sync.Mutex
+	released []string
+}
+
+func (p *releaseRecordingPolicy) Attach(ctx context.Context, sessionID string) (piSessionHandle, error) {
+	return nil, errors.New("stub policy: no attach")
+}
+func (p *releaseRecordingPolicy) Release(sessionID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.released = append(p.released, sessionID)
+}
+func (p *releaseRecordingPolicy) Snapshot() harnessStatusSnapshot { return harnessStatusSnapshot{} }
+func (p *releaseRecordingPolicy) ReconcileDir()                   {}
+func (p *releaseRecordingPolicy) HealthPoll(ctx context.Context)  {}
+func (p *releaseRecordingPolicy) ReapIdle(now time.Time) int      { return 0 }
+func (p *releaseRecordingPolicy) Shutdown(ctx context.Context) error {
+	return nil
+}
+
+func (p *releaseRecordingPolicy) releasedSet() map[string]bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]bool, len(p.released))
+	for _, id := range p.released {
+		out[id] = true
+	}
+	return out
+}
+
+// seedArchivedSetCache plants the shared cache the endpoint serves
+// (package-level state — restored on cleanup so no pin leaks into the
+// suite's other lanes).
+func seedArchivedSetCache(t *testing.T, set map[string]bool) {
+	t.Helper()
+	archivedSetCacheMu.Lock()
+	origVal, origAt, origFetched := archivedSetCacheVal, archivedSetCacheAt, archivedSetCacheFetchedAt
+	archivedSetCacheVal = set
+	archivedSetCacheAt = time.Now()
+	archivedSetCacheFetchedAt = time.Now()
+	archivedSetCacheMu.Unlock()
+	t.Cleanup(func() {
+		archivedSetCacheMu.Lock()
+		archivedSetCacheVal, archivedSetCacheAt, archivedSetCacheFetchedAt = origVal, origAt, origFetched
+		archivedSetCacheMu.Unlock()
+	})
+}
+
+func TestArchivedSetHandlerAuthAndShape(t *testing.T) {
+	seedArchivedSetCache(t, map[string]bool{"s-archived": true, "s-live": false})
+	h := archivedSetHandler("pw", "ctl-pw")
+
+	// No credential: the §D1 gate refuses.
+	r := httptest.NewRequest(http.MethodGet, piArchivedSetURLPath, nil)
+	w := httptest.NewRecorder()
+	h(w, r)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+
+	// Authenticated: the archived ids only (s-live rides as false).
+	r = httptest.NewRequest(http.MethodGet, piArchivedSetURLPath, nil)
+	r.SetBasicAuth(agentd.AuthUsername, "pw")
+	w = httptest.NewRecorder()
+	h(w, r)
+	require.Equal(t, http.StatusOK, w.Code)
+	var ids []string
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ids))
+	require.Equal(t, []string{"s-archived"}, ids)
+}
+
+func TestSupervisorDirectReleasesArchivedChildren(t *testing.T) {
+	// The user-mux fake: the §D1-gated archived-set endpoint (the sidecar
+	// stand-in the supervisor pulls from).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != agentd.AuthUsername || pass != "pw" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != piArchivedSetURLPath {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]string{"s-archived-1", "s-archived-2"})
+	}))
+	defer srv.Close()
+
+	t.Setenv(delivery.PullAddrEnvVar, strings.TrimPrefix(srv.URL, "http://"))
+	t.Setenv(delivery.CredentialEnvVar, "pw")
+
+	stub := &releaseRecordingPolicy{}
+	sup := &piSupervisor{
+		log:    zap.NewNop(),
+		policy: stub,
+		agg:    newPiStateAggregator(),
+	}
+
+	sup.releaseArchivedDirect(context.Background())
+	require.Eventually(t, func() bool {
+		set := stub.releasedSet()
+		return set["s-archived-1"] && set["s-archived-2"]
+	}, 10*time.Second, 50*time.Millisecond,
+		"the direct leg released the archived set through the policy")
+
+	// The detached pass's single-flight: a second immediate call while
+	// the first is draining (or just after) is suppressed or a no-op —
+	// either way the observable is idempotent (the same ids, no
+	// duplication beyond the at-least-once contract).
+	sup.releaseArchivedDirect(context.Background())
+	require.Eventually(t, func() bool {
+		set := stub.releasedSet()
+		return set["s-archived-1"] && set["s-archived-2"]
+	}, 10*time.Second, 50*time.Millisecond)
+}
+
+func TestSupervisorDirectDegradesSilentlyWithoutMux(t *testing.T) {
+	// No sidecar (single-container mode): the pull fails inside its
+	// budget and the pass is a quiet no-op — the sidecar loop remains.
+	t.Setenv(delivery.PullAddrEnvVar, "127.0.0.1:1") // nothing listens
+	t.Setenv(delivery.CredentialEnvVar, "pw")
+
+	stub := &releaseRecordingPolicy{}
+	sup := &piSupervisor{
+		log:    zap.NewNop(),
+		policy: stub,
+		agg:    newPiStateAggregator(),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		sup.releaseArchivedDirect(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the degraded pull must return inside its bound, not block the health pass")
+	}
+	require.Empty(t, stub.released, "nothing released without a serving mux")
 }

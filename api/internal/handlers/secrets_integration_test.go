@@ -26,8 +26,10 @@ import (
 func TestHandler_E2E_CreateListGetDeleteRoundTrip(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
-	// Create
-	createBody := `{"name":"e2e-secret","type":"api-key","value":"sk-e2e-test-key","metadata":{"kind":"openai","slug":"openai","model":"gpt-4o"}}`
+	// Create — llm-provider (the openai-kind fixture's post-sunset shape;
+	// the api-key type was removed on 2026-12-19). The provider config is
+	// structured value JSON; metadata is optional and empty.
+	createBody := `{"name":"e2e-secret","type":"llm-provider","value":"{\"kind\":\"openai\",\"slug\":\"openai\",\"apiKey\":\"sk-e2e-test-key\",\"default\":\"openai/gpt-4o\"}","metadata":{}}`
 	cReq := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(createBody))
 	cReq.Header.Set("Content-Type", "application/json")
 	cw := httptest.NewRecorder()
@@ -138,7 +140,7 @@ func TestHandler_E2E_BindingFullCycle(t *testing.T) {
 	// Create 2 secrets
 	ids := make([]string, 2)
 	for i, name := range []string{"bind-a", "bind-b"} {
-		body := `{"name":"` + name + `","type":"api-key","value":"v","metadata":{"kind":"x","slug":"x"}}`
+		body := `{"name":"` + name + `","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"v\"}","metadata":{}}`
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -212,21 +214,28 @@ func TestHandler_CreateSecret_AllTypesViaHTTP(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
 	tests := []struct {
-		name     string
-		body     string
-		wantCode int
+		name       string
+		body       string
+		wantCode   int
+		wantErrSub string // when non-empty, the 400 body must carry this reason
 	}{
-		{"api-key", `{"name":"llm","type":"api-key","value":"sk-123","metadata":{"kind":"anthropic","slug":"anthropic"}}`, 201},
-		{"ssh-key", `{"name":"ssh","type":"ssh-key","value":"key-data","metadata":{"key_type":"ed25519","host":"github.com"}}`, 201},
-		{"git-credential", `{"name":"git","type":"git-credential","value":"ghp_xxx","metadata":{"host":"github.com"}}`, 201},
-		{"secret-file", `{"name":"file","type":"secret-file","value":"cert","metadata":{"mount_path":"app/cert.pem"}}`, 201},
-		{"env-secret", `{"name":"env","type":"env-secret","value":"postgres://...","metadata":{"var_name":"DB_URL"}}`, 201},
-		{"invalid-type", `{"name":"bad","type":"nope","value":"x"}`, 400},
-		{"ssh-no-metadata", `{"name":"ssh2","type":"ssh-key","value":"x"}`, 400},
-		{"file-no-path", `{"name":"file2","type":"secret-file","value":"x","metadata":{"other":"y"}}`, 400},
-		{"env-no-var", `{"name":"env2","type":"env-secret","value":"x","metadata":{"other":"y"}}`, 400},
-		{"empty-name", `{"name":"","type":"api-key","value":"x"}`, 400},
-		{"missing-value", `{"name":"novalue","type":"api-key"}`, 400},
+		// The api-key cell migrated to llm-provider (the anthropic-kind
+		// fixture's post-sunset shape): valid types create, refusing none.
+		{"llm-provider", `{"name":"llm","type":"llm-provider","value":"{\"kind\":\"anthropic\",\"slug\":\"anthropic\",\"apiKey\":\"sk-123\"}","metadata":{}}`, 201, ""},
+		// The born-red cell: the api-key type was removed ON 2026-12-19
+		// (docs/migration/api-key-to-llm-provider.md). Creating one now is
+		// refused with 400 and the sunset reason — the removal's contract pin.
+		{"api-key-sunset-400", `{"name":"legacy","type":"api-key","value":"sk-123","metadata":{"kind":"anthropic","slug":"anthropic"}}`, 400, "removed on 2026-12-19"},
+		{"ssh-key", `{"name":"ssh","type":"ssh-key","value":"key-data","metadata":{"key_type":"ed25519","host":"github.com"}}`, 201, ""},
+		{"git-credential", `{"name":"git","type":"git-credential","value":"ghp_xxx","metadata":{"host":"github.com"}}`, 201, ""},
+		{"secret-file", `{"name":"file","type":"secret-file","value":"cert","metadata":{"mount_path":"app/cert.pem"}}`, 201, ""},
+		{"env-secret", `{"name":"env","type":"env-secret","value":"postgres://...","metadata":{"var_name":"DB_URL"}}`, 201, ""},
+		{"invalid-type", `{"name":"bad","type":"nope","value":"x"}`, 400, ""},
+		{"ssh-no-metadata", `{"name":"ssh2","type":"ssh-key","value":"x"}`, 400, ""},
+		{"file-no-path", `{"name":"file2","type":"secret-file","value":"x","metadata":{"other":"y"}}`, 400, ""},
+		{"env-no-var", `{"name":"env2","type":"env-secret","value":"x","metadata":{"other":"y"}}`, 400, ""},
+		{"empty-name", `{"name":"","type":"llm-provider","value":"x"}`, 400, ""},
+		{"missing-value", `{"name":"novalue","type":"llm-provider"}`, 400, ""},
 	}
 
 	for _, tt := range tests {
@@ -238,6 +247,9 @@ func TestHandler_CreateSecret_AllTypesViaHTTP(t *testing.T) {
 
 			if w.Code != tt.wantCode {
 				t.Errorf("Expected %d, got %d: %s", tt.wantCode, w.Code, w.Body.String())
+			}
+			if tt.wantErrSub != "" && !bytes.Contains(w.Body.Bytes(), []byte(tt.wantErrSub)) {
+				t.Errorf("Expected body to contain %q, got: %s", tt.wantErrSub, w.Body.String())
 			}
 		})
 	}
@@ -251,7 +263,7 @@ func TestHandler_ConcurrentRequests(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		go func(idx int) {
 			name := string(rune('a'+idx)) + "-concurrent"
-			body := `{"name":"` + name + `","type":"api-key","value":"v` + name + `","metadata":{"kind":"x","slug":"x"}}`
+			body := `{"name":"` + name + `","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"v` + name + `\"}","metadata":{}}`
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
