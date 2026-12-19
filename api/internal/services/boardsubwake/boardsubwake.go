@@ -112,7 +112,7 @@ type Record struct {
 
 	Subscriber    string `json:"subscriber"`
 	EventID       string `json:"eventID"` // the stable event id (the dedup key end to end)
-	Event         string `json:"event"`   // the vocabulary name (stage_changed, done, drained, …)
+	Event         string `json:"event"`   // the wake-set name (failed, question, gaps, done, completed, …)
 	EntityKind    string `json:"entityKind"`
 	EntityID      string `json:"entityID"`      // canonical uuid
 	EntityShortID string `json:"entityShortID"` // display address (the agent-facing short id)

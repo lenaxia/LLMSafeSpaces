@@ -146,3 +146,37 @@ None. The lane is verified locally end-to-end; the PR rides the standard CI matr
 - **The round-9 review failure audited — a platform model cooldown, NOT a work verdict**: the review run the 17:01Z push triggered (run 50108674692, job 154499447762, failed 4m46s at its "Verify review submitted" step) delivered an APIError comment 17:07:44Z: "APIError: No deployments available for selected model, Try again in 300 seconds … model=glm-5.3-flash, cooldown_list=[…]" — the reviewer's model was in cooldown, the round never produced a verdict; PR #2401 `reviewDecision` stays APPROVED (round 8 at `faf7b8acd`, 16:59:40Z). The same machinery-failure class the session-5 leg recorded (the no-verdict run cured by re-triggering); the cure here = this leg's push (the synchronize event re-arms the review on the new head).
 - **First-hand re-proof at this exact tree** (pre-push): a real `make tla` — LANE PASS 25s wall (jar sha256 verified, tla2tools v1.8.0; set cross-check `2 model(s) in models.tsv, 2 MC_*.cfg file(s) — matched`; MC_SprintBoard 80,718 generated / 30,103 distinct (expected 30103, bound 40000), coverage 75,204/87,882 (prunes 12,678 ≤ 26,000), "No error has been found."; MC_SessionPropagation 6,849 generated / 1,002 distinct (expected 1002, bound 1400), coverage 5,962/6,876 (prunes 914 ≤ 1,800), clean); pin suite `go test ./spec/tla/ -count=1` → ok 1.003s; `bash -n` clean.
 - **The stage moves in_progress → in_review on this leg** (evidence = PR #2401 round-8 APPROVED at `faf7b8acd` + the SIXTH consecutive green TLC run at `f56876cd7` (run 50108673641, PASS 17s) + all four acceptance criteria met on the row; review round 10 re-triggers on this push). Hand off at APPROVED — never self-merge.
+
+## Adoption leg (2026-12-19, the orphaned-PR adoption lane)
+
+The authoring session went offline with the PR APPROVED (3×) at head 1b570d27a
+— authored against the two-model world. Adopted: merged origin/main —
+COORDINATE.md (main's merged records + this lane's row appended),
+CHANGELOG.md (main's top-[Unreleased] restructure taken; the TLC-lane entry
+appended beneath it).
+
+### THE MERGE RECONCILE — the #2396/#2398 model landings incorporated
+
+While this lane was in flight, main landed (a) PR #2396 — the SprintBoard r2
+reconcile (the reviewer-slot ruling: fleet members not slot members, the reap
+idealization, the wrapper dedup) — which GREW the SprintBoard model's state
+space (the r2 shape: 56,263 distinct vs the lane's pinned 30,103), and (b) PR
+#2398 — the GenerationBreaker model, a THIRD MC_*.cfg the lane must bound. The
+lane's own machine-enforced rules caught both (the drift gate and the
+no-row gate fired exactly as designed — the born-red teeth work):
+
+- `MC_GenerationBreaker` row added from a clean run at this tree: 8,244
+  distinct / max 11,000 / prunes 1,588 / allowance 3,200 (the measured
+  constraint coverage 29,590 fired : 31,178 evaluated). The README bounds
+  table mirrored.
+- `MC_SprintBoard` row re-pinned to the r2 model's CURRENT truth: 56,263
+  distinct / max 74,000 / prunes 28,674 / allowance 58,000 (the measured
+  coverage 172,806 : 201,480). The README bounds table mirrored. (The
+  drift failure was the lane working: the run found 56,263 vs the
+  documented 30,103 — the r2 model's state space outgrew the pre-r2 pin,
+  and the 40,000 bound tripwired.)
+- `MC_SessionPropagation` unchanged (1,002 distinct, PASS).
+
+`bash spec/tla/run-tlc-lane.sh` at this tree: **LANE PASS — all 3 models
+clean, state-space bounds verified** (SprintBoard 56,263 / SessionPropagation
+1,002 / GenerationBreaker 8,244, every prune within allowance).

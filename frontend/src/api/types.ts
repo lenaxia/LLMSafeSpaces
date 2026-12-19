@@ -273,10 +273,27 @@ export interface MessagePart {
 
 export interface Message {
   id: string;
-  role: "user" | "assistant";
+  // #2385: "system" is the model_switch divider role — transformHistory
+  // maps contract model_switch messages to a lightweight system line
+  // (systemText) instead of dropping them; it never reaches a chat bubble.
+  role: "user" | "assistant" | "system";
   parts: MessagePart[];
   createdAt?: string;
   modelID?: string;
+  /**
+   * The turn-failure envelope (contract §2.9 B2's L4 render seam): the
+   * typed failure the backend classifier attaches to a failed turn
+   * (pkg/session/turnfailure.go) — code "provider_error" for the
+   * provider/generation layer, code "aborted" for the user-abort marker
+   * (never overwritten by the zero-part repair). The transcript renders
+   * the failure marker + the verbatim reason from it; a zero-part turn
+   * NEVER renders as a normal completion.
+   */
+  error?: { code: string; message: string };
+  // #2385: system-divider text — the model_switch rendering ("Switched
+  // model: a → b"). Set only on role "system" messages, which MessageList
+  // renders as a divider, never a bubble.
+  systemText?: string;
 }
 
 export interface SendMessageRequest {

@@ -276,7 +276,7 @@ func (s *Service) DeclareWait(ctx context.Context, actor Actor, taskID, shortIDO
 
 	ew := &eventWriter{svc: s, projectID: p.ID, requestID: requestID, action: "wait", itemKind: "task", itemID: t.ID, actor: actor}
 	_, dup, err := ew.run(ctx, func(tx pgx.Tx) (map[string]any, error) {
-		return s.declareWaitTx(ctx, tx, actor, t.ID, waitOn, waitReason, condition)
+		return s.declareWaitTx(ctx, tx, actor, t.ID, waitOn, waitReason, condition, &ew.extra)
 	})
 	if err != nil {
 		return nil, err
@@ -296,7 +296,7 @@ func (s *Service) DeclareWait(ctx context.Context, actor Actor, taskID, shortIDO
 // posture): stage, token, and the wait-state guards re-run against the
 // fresh row, then the typed write + the deterministic wait events land
 // in the same transaction.
-func (s *Service) declareWaitTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, waitOn, waitReason, condition string) (map[string]any, error) {
+func (s *Service) declareWaitTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, waitOn, waitReason, condition string, pendingEvents *[]Event) (map[string]any, error) {
 	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
@@ -334,10 +334,19 @@ func (s *Service) declareWaitTx(ctx context.Context, tx pgx.Tx, actor Actor, tas
 		}
 		// Today's flag audit, byte-identical (same deterministic id,
 		// same payload): ON CONFLICT DO NOTHING keeps it inert against
-		// the alias's own write for this episode.
-		if _, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
-			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"}); err != nil {
+		// the alias's own write for this episode. The committed event
+		// rides post-commit publication (§4.6): a question must REACH
+		// the event plane to wake the story's subscribers — a discarded
+		// recordEventTx result commits a row nobody hears (the wake's
+		// silent hole; the e2e pin's first CI exposure). A replayed id
+		// (no row, no view) publishes nothing.
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
+		if err != nil {
 			return nil, err
+		}
+		if pendingEvents != nil {
+			*pendingEvents = append(*pendingEvents, flagEvt)
 		}
 		if cur.WaitOn == WaitOnEvent {
 			// Conversion: the event-wait ended at the flag — audited so
