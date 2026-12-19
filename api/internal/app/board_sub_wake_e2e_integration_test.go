@@ -55,17 +55,26 @@ package app
 // TokenReview — the established board_manager_e2e posture) plus
 // Postgres itself (TEST_DATABASE_URL, testharness.New's skip contract).
 //
-// The five pinned legs:
+// The five pinned legs (the subtests, in order):
 //
-//	(1) THE WAKE SHAPE (§6): the sentinel line parses as the typed
-//	    payload {mode "board-wake", entity, entityId (the short id),
-//	    from, to, actor {kind, session}, eventId} — json.Unmarshal'd and
-//	    field-asserted, never substring-matched — and the prose line
+//	(1) THE #2258 LEG — the pi session subscribes through the REAL MCP
+//	    surface: the header-bearing connection resolves to a live
+//	    session and the wire carries the RESOLVED id as the subscriber
+//	    (the pre-seam surface refused with 'no caller identity'); the
+//	    board section carries the armed edge.
+//	(2) THE WAKE (2026-12-13's ONE semantics, end to end): a PROGRESS
+//	    move (the in_review entry) mints nothing for anyone; the worker
+//	    parks the story on a USER QUESTION (the pending_input flag-op —
+//	    the exception class) and exactly ONE wake lands in the pi
+//	    session's transcript with §6's shape — the sentinel line parses
+//	    as the typed payload {mode "board-wake", entity, entityId (the
+//	    short id), to, actor {kind, session}, eventId}, json.Unmarshal'd
+//	    and field-asserted, never substring-matched; the prose line
 //	    states the advisory contract naming the event id ("a repeat of
-//	    this id is a redelivery — ignore it"). The provenance grammar's
-//	    own parser (pkg/session/agentmessage) must degrade this to plain
-//	    text — the additive-v1 forward-compat posture.
-//	(2) THE REDELIVERY (§7.1): the same wake body + the same stable
+//	    this id is a redelivery — ignore it"); the provenance grammar's
+//	    own parser (pkg/session/agentmessage) degrades it to plain text
+//	    (the additive-v1 forward-compat posture).
+//	(3) THE REDELIVERY (§7.1): the same wake body + the same stable
 //	    event id as the send's dedup key, re-POSTed after the successful
 //	    first delivery — the admission's bounded recent-key ledger
 //	    no-ops it (a clean 200/handled envelope, the child NEVER
@@ -73,18 +82,16 @@ package app
 //	    carries exactly ONE wake. Plus the worker's own last-mile retry
 //	    (the record reset to pending-pre-ack, the pass re-POSTs,
 //	    at-least-once) landing the same no-op.
-//	(3) THE PARITY LEG: the same subscribe from an opencode session —
+//	(4) THE PARITY LEG: the same subscribe from an opencode session —
 //	    the origin-plugin identity path (lsp_injected_session riding the
 //	    args, no header) — answers byte-identically (the same platform
 //	    row, the same verbatim pass-through), and a distinct opencode
 //	    session's edge arms the same way.
-//	(4) THE TERMINAL LEG: a →done transition wakes every remaining edge,
-//	    deletes them, and a replayed move event mints NOTHING (no edges
-//	    AND the mint dedup).
-//	(5) THE #2258 LEG: the pi-shaped header-bearing connection resolves
-//	    to a live session and the wire carries the RESOLVED id as the
-//	    subscriber — the pre-seam surface refused with 'no caller
-//	    identity'.
+//	(5) THE TERMINAL LEG: the human answers via the manager-grade move
+//	    (the flag-clear — progress, no wake), the story moves to
+//	    in_review (progress, no wake), and the →done transition wakes
+//	    every remaining edge, deletes them, and a replayed move event
+//	    mints NOTHING (no edges AND the mint dedup).
 //
 // Runs against TEST_DATABASE_URL (skips when unreachable — the
 // testharness contract) and needs the Go toolchain to compile the child
@@ -570,6 +577,7 @@ func newBswE2E(t *testing.T) *bswE2E {
 	b.POST("/epics/:id/activate", podH.BoardEpicActivate)
 	b.POST("/epics/:id/tasks", podH.BoardCreateTask)
 	b.POST("/tasks/move-stage", podH.BoardMoveStage)
+	b.POST("/tasks/:id/move-stage", podH.BoardManagerMoveStage) // the manager-grade move (#1832 WS2): the pending_input exits' only serviceable surface
 	b.POST("/subscriptions", podH.BoardSubscribe)
 	b.GET("/subscriptions", podH.BoardListSubscriptions)
 	b.DELETE("/subscriptions", podH.BoardUnsubscribeByEntity)
@@ -611,6 +619,7 @@ func newBswE2E(t *testing.T) *bswE2E {
 		matcher: matcher, worker: worker, sender: sender, v1leg: v1leg,
 		api: api, child: child,
 	}
+
 	e.createBoard(t)
 	return e
 }
@@ -678,19 +687,45 @@ func (e *bswE2E) moveStage(t *testing.T, toStage, evidenceURL string) board.Task
 	return task
 }
 
+// managerMoveStage drives the MANAGER-grade move route (§ tasks/:id/move-stage,
+// BoardManagerMoveStage — #1832 WS2). 000050: a pending_input EXIT is a
+// human or manager decision — the worker surface is denied by the very
+// guard this flow exercises — and the flag-clear's re-claim branch
+// mints the fresh worker token the forward moves need.
+func (e *bswE2E) managerMoveStage(t *testing.T, toStage string) board.Task {
+	t.Helper()
+	code, body := bswAPIPost(t, e.api.URL,
+		"/internal/v1/automation/board/tasks/"+e.task.ID+"/move-stage",
+		map[string]any{
+			"toStage": toStage,
+		})
+	require.Equal(t, http.StatusOK, code, "manager move-stage → %s: %s", toStage, string(body))
+	var task board.Task
+	require.NoError(t, json.Unmarshal(body, &task))
+	return task
+}
+
+// lastTaskEvent reads the story's newest row of one action — the
+// stable event id (the row's own id: the dedup key end to end) and the
+// exact committed actor/payload the wake renders.
+func (e *bswE2E) lastTaskEvent(t *testing.T, action string) board.Event {
+	t.Helper()
+	var evt board.Event
+	err := e.pool.QueryRow(context.Background(), `
+		SELECT id, project_id, item_kind, item_id, action, actor, payload, created_at
+		FROM board_events WHERE item_id=$1 AND action=$2
+		ORDER BY created_at DESC LIMIT 1`, e.task.ID, action).
+		Scan(&evt.ID, &evt.ProjectID, &evt.ItemKind, &evt.ItemID, &evt.Action, &evt.Actor, &evt.Payload, &evt.CreatedAt)
+	require.NoError(t, err, "the %s row must exist", action)
+	return evt
+}
+
 // lastMoveEvent reads the story's newest move_stage row — the stable
 // event id (the row's own id: the dedup key end to end) and the exact
 // committed actor/payload the wake renders.
 func (e *bswE2E) lastMoveEvent(t *testing.T) board.Event {
 	t.Helper()
-	var evt board.Event
-	err := e.pool.QueryRow(context.Background(), `
-		SELECT id, project_id, item_kind, item_id, action, actor, payload, created_at
-		FROM board_events WHERE item_id=$1 AND action='move_stage'
-		ORDER BY created_at DESC LIMIT 1`, e.task.ID).
-		Scan(&evt.ID, &evt.ProjectID, &evt.ItemKind, &evt.ItemID, &evt.Action, &evt.Actor, &evt.Payload, &evt.CreatedAt)
-	require.NoError(t, err)
-	return evt
+	return e.lastTaskEvent(t, "move_stage")
 }
 
 // records lists the outbox's every record (all statuses).
@@ -784,32 +819,22 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		assert.Equal(t, e.task.ShortID, listOut.Board[0].EntityID)
 	})
 
-	// (2) THE WAKE — the worker moves the stage; exactly ONE wake lands
-	// with §6's shape.
-	t.Run("worker moves the stage and exactly one wake lands", func(t *testing.T) {
-		task := e.moveStage(t, "in_review", "")
-		assert.Equal(t, "in_review", task.Stage)
+	// (2) THE WAKE — the worker parks the story on a USER QUESTION (the
+	// pending_input flag-op); exactly one wake lands with §6's shape.
+	// The ONE semantics pinned end to end on the way there: a progress
+	// move (in_review entry) wakes NOBODY — the exception (the
+	// question) wakes the story's subscriber.
+	t.Run("worker parks on a question and exactly one wake lands", func(t *testing.T) {
+		// PROGRESS NEVER WAKES: the in_review entry mints no record for
+		// anyone (stage_changed is excluded by design; the auto-reviewer
+		// owns in_review and the worker handoff arrives as a message).
+		move := e.moveStage(t, "in_review", "")
+		assert.Equal(t, "in_review", move.Stage)
 
-		// The matcher minted exactly one record (async drainer).
-		var evt board.Event
-		require.Eventually(t, func() bool {
-			recs := e.records(t)
-			if len(recs) != 1 {
-				return false
-			}
-			return recs[0].Subscriber == bswPiSub
-		}, 10*time.Second, 100*time.Millisecond, "one stage change mints exactly one wake record")
-		evt = e.lastMoveEvent(t)
-		rec, ok := e.findRecord(t, bswPiSub, evt.ID)
-		require.True(t, ok, "the record's event id is the committed row's id")
-		assert.Equal(t, board.SubEventStageChanged, rec.Event)
-		assert.Equal(t, "in_progress", rec.From)
-		assert.Equal(t, "in_review", rec.To)
-		assert.Equal(t, board.SubEntityTask, rec.EntityKind)
-		assert.Equal(t, e.task.ShortID, rec.EntityShortID)
-		assert.Equal(t, "user", rec.ActorKind)
-		assert.Equal(t, bswWorker, rec.ActorSession, "the worker's session attribution rides the record")
-		assert.Equal(t, bswOwner, rec.OwnerUserID)
+		moveEvt := e.lastMoveEvent(t)
+		require.Never(t, func() bool { return len(e.records(t)) > 0 },
+			2*time.Second, 100*time.Millisecond,
+			"a progress stage move must mint NO wake (the 2026-12-13 exclusion, end to end)")
 
 		// The bus leg (the armed posture): the stage event landed on the
 		// workspace stream — the wrapped leg never starved behind the
@@ -817,12 +842,37 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		entries := streamEntries(t, e.h.Miniredis().Addr(), bswWorkspace)
 		found := false
 		for _, ent := range entries {
-			if ent["topic"] == "task."+e.task.ID+".stage_changed" && ent[eventbus.FieldBoardEventID] == evt.ID {
+			if ent["topic"] == "task."+e.task.ID+".stage_changed" && ent[eventbus.FieldBoardEventID] == moveEvt.ID {
 				found = true
 			}
 		}
 		assert.True(t, found, "the stage change must publish task.%s.stage_changed on the bus stream", e.task.ID)
 		assert.Equal(t, 0, e.v1leg.count(), "the v1 leg stays retired while the bus answers")
+
+		// THE QUESTION: the worker parks the story on a user-wait (the
+		// move_stage alias → pending_input; every flag-set stamps
+		// wait_on='user') — the exception class.
+		task := e.moveStage(t, "pending_input", "")
+		assert.Equal(t, "in_review", task.Stage, "pending_input is a flag, not a stage — the row keeps its stage")
+		evt := e.lastTaskEvent(t, "pending_input_flag")
+
+		// The matcher minted exactly one record (async drainer) — the
+		// story's own subscriber (the question exception also propagates
+		// to containing-entity subscribers; none are armed here).
+		require.Eventually(t, func() bool {
+			recs := e.records(t)
+			return len(recs) == 1 && recs[0].Subscriber == bswPiSub
+		}, 10*time.Second, 100*time.Millisecond, "the question mints exactly one wake record")
+		rec, ok := e.findRecord(t, bswPiSub, evt.ID)
+		require.True(t, ok, "the record's event id is the committed flag row's id")
+		assert.Equal(t, "question", rec.Event)
+		assert.Equal(t, "", rec.From)
+		assert.Equal(t, "question", rec.To)
+		assert.Equal(t, board.SubEntityTask, rec.EntityKind)
+		assert.Equal(t, e.task.ShortID, rec.EntityShortID)
+		assert.Equal(t, "user", rec.ActorKind)
+		assert.Equal(t, bswWorker, rec.ActorSession, "the worker's session attribution rides the record")
+		assert.Equal(t, bswOwner, rec.OwnerUserID)
 
 		// THE DELIVERY: the worker's pass drives the real sender chain
 		// into the child's bridge and the pi session's transcript.
@@ -839,15 +889,14 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		assert.Equal(t, "board-wake", payload["mode"])
 		assert.Equal(t, "task", payload["entity"])
 		assert.Equal(t, e.task.ShortID, payload["entityId"])
-		assert.Equal(t, "in_progress", payload["from"])
-		assert.Equal(t, "in_review", payload["to"])
+		assert.Equal(t, "question", payload["to"])
 		assert.Equal(t, map[string]any{"kind": "user", "session": bswWorker}, payload["actor"])
 		assert.Equal(t, evt.ID, payload["eventId"])
-		assert.Len(t, payload, 7, "exactly the charter's fields ride the sentinel")
+		assert.Len(t, payload, 6, "exactly the charter's fields ride the sentinel (a question wake carries no from)")
 
 		// The prose line: the advisory contract stated plainly, naming the
 		// event id (the consumer-side dedup belt).
-		assert.Contains(t, wake, "BOARD WAKE: task "+e.task.ShortID+" moved in_progress → in_review (by "+bswWorker+").")
+		assert.Contains(t, wake, "BOARD WAKE: task "+e.task.ShortID+" question (by "+bswWorker+").")
 		assert.Contains(t, wake, "No reply required unless you want to act on it. Event id: "+evt.ID+
 			" (a repeat of this id is a redelivery — ignore it).")
 
@@ -958,15 +1007,50 @@ func TestBoardSubWakeE2E(t *testing.T) {
 		assert.Equal(t, bswOcSub, subOut["attributed_session"])
 	})
 
-	// (5) THE TERMINAL LEG — a →done transition wakes every remaining
-	// edge, deletes them, and a replayed move mints nothing.
+	// (5) THE TERMINAL LEG — the human answers the question (the
+	// flag-clear: progress, no wake), the story moves on (in_review:
+	// progress, no wake), and the →done transition wakes every
+	// remaining edge, deletes them, and a replayed move mints nothing.
 	t.Run("done wakes and removes the edge", func(t *testing.T) {
+		// THE ANSWER: the flag-clear (pending_input exit) wakes NOBODY —
+		// the answer is progress, exactly as the question was the
+		// exception. The exit rides the MANAGER surface (000050: a
+		// pending_input exit is a human/manager decision — the worker
+		// surface is denied by the very guard this flow exercises). The
+		// exit's branches key on the ROW's identity: present → the
+		// re-claim mint; none → the honest backlog degrade (the dead
+		// worker is never re-nudged). THIS harness spawns no worker (the
+		// claim mint stamps the assignee at spawn; no spawner is wired),
+		// so the identity-less exit takes the BACKLOG branch and the
+		// worker re-claims fresh — the platform's own 000050 contract.
+		recordsBefore := len(e.records(t))
+		answer := e.managerMoveStage(t, "in_progress")
+		assert.Equal(t, board.StageBacklog, answer.Stage,
+			"the identity-less manager exit takes the backlog branch (the re-claim mint is the assignee-stamped shape)")
+		require.Never(t, func() bool { return len(e.records(t)) > recordsBefore },
+			2*time.Second, 100*time.Millisecond,
+			"the flag-clear (the answer) must mint NO wake — progress never wakes")
+
+		// The worker re-claims the unparked row: a FRESH claim token and
+		// a live in_progress row for the forward moves.
+		fresh, err := e.svc.ClaimNext(context.Background(), bswWorker, bswWorkspace)
+		require.NoError(t, err, "the unparked row re-claims")
+		require.Equal(t, e.task.ID, fresh.TaskID)
+		e.claim = fresh
+
+		// Progress again: the in_review entry wakes nobody.
+		_ = e.moveStage(t, "in_review", "")
+		require.Never(t, func() bool { return len(e.records(t)) > recordsBefore },
+			2*time.Second, 100*time.Millisecond,
+			"the in_review entry must mint NO wake — progress never wakes")
+
+		// The terminal move.
 		task := e.moveStage(t, "done", "https://example.com/evidence/bswe2e")
 		assert.Equal(t, "done", task.Stage)
 		evt := e.lastMoveEvent(t)
 
-		// Both subscribers mint (the done refinement wakes edges listing
-		// either done or stage_changed), then the edges are GONE.
+		// Both subscribers mint (the done terminal wakes every remaining
+		// edge — the story's OWN edges only), then the edges are GONE.
 		require.Eventually(t, func() bool {
 			_, piOK := e.findRecord(t, bswPiSub, evt.ID)
 			_, ocOK := e.findRecord(t, bswOcSub, evt.ID)
