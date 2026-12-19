@@ -137,17 +137,20 @@ The two concrete drop seams (**CODE** anchors):
 1. **Whole-sweep transaction abort.** `rc1Reclaims` runs the entire sweep — every victim's
    decide+write — inside **one** transaction (`pkg/board/reconciler.go:597-602`: `tx` opened
    at the top, `defer tx.Rollback`), and the write half propagates the first renewal error
-   straight up (`reconciler.go:922`, `return 0, rerr`). One failed `applyRenewTx` (lock
+   straight up (`reconciler.go:921-924`, `return 0, rerr`). One failed `applyRenewTx` (lock
    contention, statement timeout, connection drop) aborts the pass — **every** renewal,
    nudge, and reclaim decision in that sweep is discarded. The next sweep re-decides
    (self-healing), but under sustained PG contention passes fail repeatedly, the effective
    renewal rate drops, and leases lapse spuriously. There is no retry, no backoff, no
    typed counter: the failure is a log line. **INFERRED** (the load-coupling) from the
-   CODE shape + the sandbox's own shared-PG contention diagnosis precedent (worklog 1441:
-   flakes that "never reproduce alone").
+   CODE shape + the sandbox's own shared-DB pollution diagnosis precedent (worklog 1441's
+   gates leg: flaky first-run shapes that reproduced on a pristine `origin/main` worktree
+   and vanished on clean-state reruns of both trees — "shared-DB pollution from this
+   sandbox's earlier deadlocked runs, not this change").
 2. **Evidence-consult failure degrades to evidence-absence.** The decision arms consult the
    presence/liveness/busy sources (`AssigneeQuietSource`, `AssigneeBusySource`,
-   `AssigneeLiveSource` — `pkg/board/{quiet.go,busy.go,liveness.go}`); the house posture is
+   `AssigneeLivenessSource` — `pkg/board/{quiet.go,busy.go,liveness.go}`; the
+   `AssigneeLiveSource` seam joins them with lane W's re-land); the house posture is
    nil/unknown = inert or unknown-quiet-never-alerts (#2047 fail-toward-silence,
    #1685). Under load a degraded consult (relay stall, Redis stall, hub backlog) reads as
    **no evidence**, which routes the victim to the quiet arms — a healthy mid-turn worker
@@ -245,9 +248,10 @@ post-landing; only the manual wake is proven).
 
 **Mechanism.** The #2348 incident (0.44.47: every pi-harness pod lost its model dropdown —
 `fs.protected_symlinks` denied uid-1000 reads through uid-2000-owned config links in the
-world-writable-sticky `/pi-agent`) was fixed in two trains (**MEASURED**, the talos-ops-prod
-roll history): **v0.44.49** — the uid-1000-owned config links (`0c0b728a`) and **v0.44.50** —
-the r2 pi lock-file fix, the /tmp-discipline target dir (`c91d408b`). The residual gap is
+world-writable-sticky `/pi-agent`) was fixed in two trains (**MEASURED**, the CHANGELOG +
+   git history): **v0.44.49** — the uid-1000-owned config links (`41fe1daba`, PR #2349) and
+   **v0.44.50** — the r2 pi lock-file fix, the /tmp-discipline target dir (`6d043d895`, PR
+   #2352). The residual gap is
 the **verification boundary**, not the root cause:
 
 1. **The flash leg's attach was probe-validated; the glm-5.3 leg was not.** The
@@ -749,7 +753,8 @@ too, and the two designs compose (A narrows, B repairs what A cannot).
   body); the branch is the re-land's source tree.
 - #1505 (force semantics, owner binding), #1507 (the gate removal record),
   #761 (the original drain gate) — class 6's boundary; §6 amends only the silence.
-- #2348 + v0.44.49 (`0c0b728a`) + v0.44.50 (`c91d408b`) — class 5's fix boundary
+- #2348 + v0.44.49 (`41fe1daba`, #2349) + v0.44.50 (`6d043d895`, #2352) — class 5's fix
+  boundary
   (talos-ops-prod roll history); `probe-2307-model-tier/tsk-valued-recital-wiggles-observed-model.md`
   — the flash leg's MATCH.
 - #2416 (`docs/testing/bug-to-pin-procedure.md`) — every pin in §3: tier, born-red proof,
