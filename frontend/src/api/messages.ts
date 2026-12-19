@@ -8,6 +8,7 @@ interface ContractMessage {
   id: string;
   type: string;
   createdAt?: string;
+  text?: string;
   parts?: Array<{
     type: string;
     id?: string;
@@ -35,15 +36,56 @@ interface ContractMessage {
     };
   }>;
   model?: { id?: string; provider?: string };
+  // The turn-failure envelope (pkg/session.Message.Error on the wire):
+  // code "provider_error" | "aborted" + the verbatim reason.
+  error?: { code?: string; message?: string } | null;
+}
+
+// ZERO_PART_TURN_REASON mirrors pkg/session.ZeroPartTurnReason (the ONE
+// classifier's canonical reason, turnfailure.go): the frontend render
+// seam owns its own translation (contract §2.9) and its last-line
+// defense — an assistant turn that arrives with ZERO parts must never
+// render as a normal completion, envelope or not. The backend adapters
+// mark the shape (AttachTurnFailure); when the envelope is missing
+// (upstream drift), the translation marks it here so the transcript
+// renders the failure instead of a clean empty completion.
+const ZERO_PART_TURN_REASON = "generation produced no content (empty assistant turn)";
+
+// compactionRecordText reads a compaction record's summary from BOTH
+// wire shapes: the walked 2.x record (one PartText part — the #2412
+// evidence fix's shape) and the V1 CompactionMessage (message-level
+// text, no parts). A summary-less record still renders as the typed
+// record (the header is the record) — never a silent gap.
+function compactionRecordText(m: ContractMessage): string {
+  const partText = (m.parts ?? [])
+    .filter((p) => p.type === "text" && p.text)
+    .map((p) => p.text!)
+    .join("\n");
+  return partText || m.text || "";
 }
 
 export function transformHistory(raw: ContractMessage[]): Message[] {
   return raw
-    .filter((m) => m.type === "user" || m.type === "assistant")
-    .map((m) => ({
-      id: m.id,
-      role: m.type as "user" | "assistant",
-      parts: (m.parts ?? []).filter((p) => {
+    .filter((m) => m.type === "user" || m.type === "assistant" || m.type === "compaction")
+    .map((m): Message | null => {
+      // B5 (contract §2.9): the compaction renders as a TYPED history
+      // record — never silently absorbed into the message list, never a
+      // silent gap. The record rides type "compaction" (the contract's
+      // MessageCompaction output; the #2412 fix keeps the 2.x record
+      // MessageCompaction-shaped, NOT MessageSystem).
+      if (m.type === "compaction") {
+        return {
+          id: m.id,
+          role: "assistant",
+          parts: [{ type: "compaction", text: compactionRecordText(m) }],
+          createdAt: m.createdAt || undefined,
+        };
+      }
+      const rawParts = m.parts ?? [];
+      const envelope = m.error?.code || m.error?.message
+        ? { code: m.error!.code ?? "", message: m.error!.message ?? "" }
+        : undefined;
+      const parts = rawParts.filter((p) => {
         if (p.type === "tool") return true;
         if (p.type === "text" && p.text) return true;
         if (p.type === "reasoning" && p.reasoning) return true;
@@ -75,11 +117,26 @@ export function transformHistory(raw: ContractMessage[]): Message[] {
           return { type: "file_notice", id: p.id, text: fileNoticeText(p.custom.data) ?? "" };
         }
         return p;
-      }),
-      createdAt: m.createdAt || undefined,
-      modelID: m.model?.id ?? undefined,
-    }))
-    .filter((m) => m.parts.length > 0);
+      });
+      // B2 (contract §2.9): a zero-part assistant turn NEVER renders as
+      // a normal completion (the 2026-12-13 IC-1 class at the render
+      // seam). The turn is kept — with its envelope verbatim when the
+      // backend marked it (the abort marker is never overwritten), else
+      // with the canonical zero-part marker mirroring the classifier.
+      const zeroPart = m.type === "assistant" && rawParts.length === 0;
+      if (parts.length === 0 && !envelope && !zeroPart) {
+        return null;
+      }
+      return {
+        id: m.id,
+        role: m.type as "user" | "assistant",
+        parts,
+        ...(envelope || zeroPart ? { error: envelope ?? { code: "provider_error", message: ZERO_PART_TURN_REASON } } : {}),
+        createdAt: m.createdAt || undefined,
+        modelID: m.model?.id ?? undefined,
+      };
+    })
+    .filter((m): m is Message => m !== null);
 }
 
 export interface HistoryPage {
