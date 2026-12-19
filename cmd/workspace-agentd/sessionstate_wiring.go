@@ -615,6 +615,16 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 		// windows; empty entries are skipped by the auth gate.
 		Passwords: []string{controlPlanePassword, password},
 		Logger:    log,
+		// F3: the Deliver path registers the delivery-addressed session
+		// in the projection's set (the same join the pi leg wires — a
+		// session the projection has never seen must answer GetSnapshot
+		// from the delivery ack onward).
+		RegisterDeliverySession: func(sessionID string) {
+			if authority == nil {
+				return
+			}
+			authority.RegisterDeliverySession(sessionID)
+		},
 		// #1817/#1821 piece 1: contract frames leave keyed by the
 		// phrase (harness id additive) — the frontend fold's join.
 		IDTranslator: emissionIDTranslator,

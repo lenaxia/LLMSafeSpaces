@@ -948,6 +948,16 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 		// windows (same posture as the opencode leg).
 		Passwords: []string{controlPlanePassword, password},
 		Logger:    log,
+		// F3: the Deliver path registers the delivery-addressed session
+		// in the projection's set (bridge-minted sessions never enter it
+		// from the file-scan reseed or the pump's event fold — no
+		// transcript file until the first prompt).
+		RegisterDeliverySession: func(sessionID string) {
+			if authority == nil {
+				return
+			}
+			authority.RegisterDeliverySession(sessionID)
+		},
 		// #1817/#1821 piece 1: contract frames leave keyed by the
 		// phrase — the same emission translator, both legs.
 		IDTranslator: emissionIDTranslator,
