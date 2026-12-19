@@ -90,11 +90,14 @@ func TestE2E_MasterKey_FullLifecycle(t *testing.T) {
 	}
 
 	// === Phase 3: Create a secret (uses the cached DEK) ===
+	// env-secret: the round-trip below pins the plaintext verbatim, and
+	// env-secret has no value-shape validation (the api-key type this
+	// fixture used was removed on 2026-12-19).
 	created, err := secretSvc.CreateSecret(ctx, userID, sessionID, nil, CreateSecretRequest{
 		Name:     "e2e-master-key-secret",
-		Type:     SecretTypeAPIKey,
+		Type:     SecretTypeEnvSecret,
 		Value:    "sk-super-secret-value-that-must-be-encrypted",
-		Metadata: json.RawMessage(`{"kind":"test","slug":"test"}`),
+		Metadata: json.RawMessage(`{"var_name":"E2E_MASTER_KEY"}`),
 	})
 	if err != nil {
 		t.Fatalf("CreateSecret: %v", err)

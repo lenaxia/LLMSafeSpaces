@@ -193,7 +193,7 @@ func TestE2E_APIKey_CreateWithDecryptAccess_SecretsOperationSucceeds(t *testing.
 	}
 
 	resp = doPost(t, client, base+"/api/v1/secrets",
-		`{"name":"e2e-secret","type":"api-key","value":"sk-test-123","metadata":{"kind":"test","slug":"test"}}`, apiKeyResp.Key)
+		`{"name":"e2e-secret","type":"llm-provider","value":"{\"kind\":\"test\",\"slug\":\"test\",\"apiKey\":\"sk-test-123\"}","metadata":{}}`, apiKeyResp.Key)
 	if resp.StatusCode != 201 {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
