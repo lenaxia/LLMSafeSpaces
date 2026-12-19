@@ -277,6 +277,16 @@ export interface Message {
   parts: MessagePart[];
   createdAt?: string;
   modelID?: string;
+  /**
+   * The turn-failure envelope (contract §2.9 B2's L4 render seam): the
+   * typed failure the backend classifier attaches to a failed turn
+   * (pkg/session/turnfailure.go) — code "provider_error" for the
+   * provider/generation layer, code "aborted" for the user-abort marker
+   * (never overwritten by the zero-part repair). The transcript renders
+   * the failure marker + the verbatim reason from it; a zero-part turn
+   * NEVER renders as a normal completion.
+   */
+  error?: { code: string; message: string };
 }
 
 export interface SendMessageRequest {

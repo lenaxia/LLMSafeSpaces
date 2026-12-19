@@ -24,6 +24,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -265,6 +266,85 @@ func TestV2TurnResume_InboxUserAdmissionStampsTakeoverClock(t *testing.T) {
 	s := newTurnResumeSupervisor(p)
 	feedV2(t, s, v2UserPrompt, v2Cut)
 	assert.Equal(t, 1, p.count("ses_a"))
+}
+
+// TestV2TurnResume_SecondOccurrenceDoesNotLoop is the §2 B7 recovery
+// edge's bounded re-arm, pinned ON THE 2.x TRIGGER (the arm 2.x
+// actually fires on — the persistent cut's session.execution.failed
+// terminus; the V1-shaped budget sweep is Test1732_TurnResume_Hourly-
+// BudgetBoundsHotLoop over the enum leg): the incident class is the
+// persistently-severed provider — every resumed turn is cut again, and
+// a supervisor that re-fired on every occurrence would hot-loop
+// resumes into a dead provider forever. The bounded re-arm holds:
+//
+//  1. the first persistent cut fires ONE resume (the idempotent id
+//     derived from that turn's step-terminal ledger);
+//  2. the supervisor's own resume lands as a 2.x inbox admission (the
+//     takeover clock's single-flight shape), and the RESUMED turn's
+//     fresh cut — a NEW ledger id, a NEW execution.failed — inside the
+//     cooldown does NOT fire: a second occurrence does not loop;
+//  3. cuts spaced past the cooldown admit exactly ResumeHourlyCap
+//     resumes per rolling hour; the next cut past the cooldown still
+//     does not fire (the hourly cap — no hot loop);
+//  4. the rolling-hour ledger ages out, and the budget re-arms.
+func TestV2TurnResume_SecondOccurrenceDoesNotLoop(t *testing.T) {
+	// stepCut is one persistent-cut occurrence: the provider-class step
+	// terminal (the fresh ledger id THIS turn carries) followed by the
+	// execution.failed terminus.
+	stepCut := func(ledgerID string) []string {
+		return []string{
+			fmt.Sprintf(`{"type":"session.step.failed","data":{"sessionID":"ses_a","assistantMessageID":%q,"error":{"type":"provider.invalid-output","message":"OpenAI Chat stream ended without finish_reason","status":200}}}`, ledgerID),
+			v2ExecFail,
+		}
+	}
+
+	p := &fakeResumePrompter{}
+	s := newTurnResumeSupervisor(p)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+
+	// (1) the first persistent cut: fire once, id from that turn's ledger.
+	feedV2(t, s, append([]string{v2UserPrompt}, stepCut("msg_5")...)...)
+	require.Equal(t, 1, p.count("ses_a"), "sanity: the first persistent cut fires the single re-prompt")
+	require.Equal(t, []string{"msg_resume_5"}, p.ids())
+
+	// (2) the supervisor's OWN resume lands as an inbox admission (the
+	// single-flight shape — the re-prompt is a user-class prompt), then
+	// the RESUMED turn is cut again: a fresh step-terminal ledger
+	// (msg_12) and a fresh execution.failed INSIDE the cooldown. The
+	// second occurrence must NOT loop.
+	now = now.Add(time.Second)
+	feedV2(t, s, v2UserPrompt)
+	now = now.Add(29 * time.Second)
+	feedV2(t, s, stepCut("msg_12")...)
+	assert.Equal(t, 1, p.count("ses_a"),
+		"a second occurrence inside the cooldown does not fire — the bounded re-arm (the incident's loop class)")
+	assert.Equal(t, []string{"msg_resume_5"}, p.ids(),
+		"no new fire carried the resumed turn's ledger id — nothing fired at all")
+
+	// (3) the hourly cap: cuts spaced past the cooldown admit exactly
+	// ResumeHourlyCap total per rolling hour, then hold.
+	for _, ledger := range []string{"msg_20", "msg_30"} {
+		now = now.Add(ResumeCooldown + time.Second)
+		feedV2(t, s, stepCut(ledger)...)
+	}
+	assert.Equal(t, ResumeHourlyCap, p.count("ses_a"), "the cooldown-spaced cuts admit up to the hourly cap (first fire + the two spaced cuts)")
+	now = now.Add(ResumeCooldown + time.Second)
+	feedV2(t, s, stepCut("msg_50")...)
+	assert.Equal(t, ResumeHourlyCap, p.count("ses_a"),
+		"the hourly cap holds — a persistently-cut provider cannot hot-loop resumes past ResumeHourlyCap per hour")
+
+	// (4) the rolling-hour ledger ages out; the budget re-arms.
+	now = now.Add(time.Hour + time.Minute)
+	feedV2(t, s, stepCut("msg_40")...)
+	assert.Equal(t, ResumeHourlyCap+1, p.count("ses_a"), "the aged-out ledger re-arms the budget — the bound is a rolling hour, never a permanent lockout")
+
+	// every fired resume derived its id from ITS OWN turn's step
+	// terminal — the idempotency key tracks the interrupted turn, so
+	// the 2.x inbox dedupes a re-drive of the SAME turn while distinct
+	// cuts stay distinct.
+	assert.Equal(t, []string{"msg_resume_5", "msg_resume_20", "msg_resume_30", "msg_resume_40"}, p.ids(),
+		"each fire's idempotent id derives from that occurrence's step-terminal ledger")
 }
 
 // ---------------------------------------------------------------------------
