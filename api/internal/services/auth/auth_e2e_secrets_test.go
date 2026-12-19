@@ -121,8 +121,10 @@ func TestE2E_RealAuth_SecretCRUD(t *testing.T) {
 	token := loginResp.Token
 
 	// === Create secret (THIS is what failed with BUG 2) ===
+	// llm-provider: the openai-kind fixture's post-sunset shape (the
+	// api-key type was removed on 2026-12-19).
 	resp = doPost(t, client, base+"/api/v1/secrets",
-		`{"name":"my-key","type":"api-key","value":"sk-secret-123","metadata":{"kind":"openai","slug":"openai"}}`, token)
+		`{"name":"my-key","type":"llm-provider","value":"{\"kind\":\"openai\",\"slug\":\"openai\",\"apiKey\":\"sk-secret-123\"}","metadata":{}}`, token)
 	if resp.StatusCode != 201 {
 		body := make([]byte, 512)
 		n, _ := resp.Body.Read(body)

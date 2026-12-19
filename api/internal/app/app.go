@@ -102,7 +102,17 @@ type App struct {
 	boardPresenceWatchdog *boardPresenceWatchdog     // design 0073 lane 1: the presence publisher's health arm (channel-down + ceiling)
 	boardModelProbe       *boardModelProbe           // 2026-12-13 incident: the workspace model health probe (default_model line)
 	boardPool             *pgxpool.Pool              // #1698: pgx pool for the board engine; closed on shutdown
-	canarySvc             *canary.Service            // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
+	// The publisher-chain install pieces (the D6 wake's round-2 wiring
+	// fix): New() evaluates BoardEventPublisher BEFORE proxyHandler.Start()
+	// mounts the SSE broker — nil — so the construction-time install
+	// skipped; Run() re-installs post-Start through these fields.
+	boardSvc              *board.Service
+	boardSubWakeStore     *boardsubwake.Service
+	boardSubRegistry      *board.SubscriptionStore
+	boardSubRedis         *redis.Client
+	boardGenerationStore  *board.GenerationStore
+	boardSessionHungStore *board.SessionHungStore
+	canarySvc             *canary.Service // epic-71 / 0c: metrics-only canary probe runner; nil when the knob is off
 	invitationsHandler    *handlers.InvitationsHandler
 	emailService          *emailsvc.Service
 	emailHandler          *handlers.EmailHandler
@@ -311,6 +321,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	// wake worker wire inside the board block below.
 	var boardSubWakeStore *boardsubwake.Service
 	var boardSubRedis *redis.Client
+	// The publisher-chain install pieces (the D6 wake's round-2 wiring
+	// fix) — function-level so New()'s struct literal can reach them and
+	// Run()'s post-Start re-install can consult the same instances:
+	// New() evaluates BoardEventPublisher BEFORE proxyHandler.Start()
+	// mounts the SSE broker (nil — the construction-time install
+	// skips); Run() re-installs post-Start.
+	var boardSvc *board.Service
+	var boardSubRegistry *board.SubscriptionStore
+	var boardGenerationStore *board.GenerationStore
+	var boardSessionHungStore *board.SessionHungStore
 	// #2152 (the ask-notification outbox): declared before the cache
 	// block that constructs it (Redis-side, the inbox's construction);
 	// the delivery worker wires after the board block.
@@ -1701,7 +1721,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// story wake through it. Constructed here (move-together with
 			// the liveness hub wiring); the event publisher installs in the
 			// S6 block below (the post-matcher-wrap chain).
-			boardSessionHungStore := board.NewSessionHungStore(boardPool)
+			boardSessionHungStore = board.NewSessionHungStore(boardPool)
 			proxyHandler.SetSessionHungWaker(newSessionHungWaker(boardSessionHungStore))
 			// The #2047 silent-worker arm's board seam (the same
 			// one-function wiring style): the proxy-side evaluator
@@ -1783,7 +1803,6 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// BEFORE the Service is constructed (the reconciler rides
 			// the same opts); the closure reads this variable at call
 			// time — boot-complete by then.
-			var boardSvc *board.Service
 			spawnOpts := []board.Option{
 				board.WithLivenessSource(boardLivenessHub),
 				// RC-C S2 (badge honesty + busy TTL): the read edge's
@@ -2054,6 +2073,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			if boardModelProbeSrc != nil {
 				healthOpts = append(healthOpts, board.WithModelProbeSource(boardModelProbeSrc))
 			}
+			// E (the 2026-12-18 incident's fail-open hole): the stale-sample
+			// backstop — when the pod's pressure reporter is dead (exactly
+			// the starvation shape), the controller-polled CRD memory still
+			// answers, and a pod at/over the admit ratio defers mints.
+			if k8sClient != nil {
+				healthOpts = append(healthOpts, board.WithCRDMemoryProbe(
+					newBoardCRDMemoryProbe(k8sClient, cfg.Kubernetes.Namespace)))
+			}
 			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
 			go func() {
 				for {
@@ -2084,7 +2111,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// The empty-turn circuit breaker's store (the 2026-12-13
 			// incident arm): the claim-holder parking — installed beside
 			// the presence store, the same move-together wiring.
-			boardGenerationStore := board.NewGenerationStore(boardPool)
+			boardGenerationStore = board.NewGenerationStore(boardPool)
 			// The seam rides the RECONCILER's service — the sweep is the
 			// pendingCoupling's only caller, and the reconciler owns its
 			// own Service instance (boardSvc above is the event-driven
@@ -2120,7 +2147,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// admission, whichever surface armed the edge). Created whenever
 			// the board engine is on (the surfaces' route gating — the wake
 			// machinery below arms its extra legs on Redis).
-			boardSubRegistry := board.NewSubscriptionStore(boardPool)
+			boardSubRegistry = board.NewSubscriptionStore(boardPool)
 			// §4.6 SSE live feed (#1699 gap 4): committed board events
 			// fan out on the user + workspace channels as board.event.
 			// Fail-open by construction — nil publisher (no broker)
@@ -2132,55 +2159,22 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// verbatim otherwise (and per-event on any publish
 			// failure).
 			if boardPub := boardBusPublisherOrV1(boardBusPub, boardV1Publisher); boardPub != nil {
-				// Design 0076 §3: the board-subscription matcher WRAPS the
-				// installed chain (works in BOTH bus postures — armed and
-				// unarmed; no new consumer group): every committed row the
-				// SSE/bus plane sees, the matcher sees too, through a
-				// bounded hand-off (256, drop-loud). Post-commit observer
-				// only — engine-dark deployments (no publisher) get no
-				// matcher, exactly as they get no SSE plane.
-				if boardSubWakeStore != nil {
-					// The ONE shared registry store (the surfaces' store —
-					// the hoisted instance above: the matcher wrap and the
-					// surfaced arms share it, so the subscribe-time latch
-					// observer rides every admission).
-					boardSubMatcherDB := newBoardSubMatcherDB(boardSubRegistry, boardPool)
-					boardSubLatches := newBoardFlipLatches(boardSubRedis)
-					boardSubRegistry.SetSubscribeObserver(boardSubscriptionLatchInit(boardSubMatcherDB, boardSubLatches, log))
-					subMatcher := newBoardSubscriptionMatcher(boardSubscriptionMatcherDeps{
-						Next:    boardPub,
-						DB:      boardSubMatcherDB,
-						Outbox:  boardSubWakeStore,
-						Latches: boardSubLatches,
-						Logger:  log,
-					})
-					if subMatcher != nil {
-						// The boot latch reconciliation (§5b): initialize
-						// missing flip latches from the entities' current
-						// state — init-if-absent, never clobbering a live
-						// latch. Bounded, best-effort (a failure warns; the
-						// lazy evaluation initializes on first sight).
-						go func() {
-							rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-							defer cancel()
-							if err := subMatcher.ReconcileLatches(rctx); err != nil {
-								log.Warn("board: subscription flip-latch boot reconciliation did not finish (lazy initialization covers it)", "error", err.Error())
-							}
-						}()
-						boardPub = subMatcher.Publisher()
-						log.Info("board: subscription matcher wired onto the event publisher chain (design 0076)")
-					}
-				}
-				boardSvc.SetEventPublisher(boardPub)
-				boardReconciler.SetEventPublisher(boardPub)
-				// The breaker's platform arm publishes its audit event on the
-				// SAME (post-matcher-wrap) chain — the escalation park's
-				// subscriber wake rides the matcher (2026-12-13 incident).
-				boardGenerationStore.SetEventPublisher(boardPub)
-				// The D6 hang's manager wake rides the SAME chain (the
-				// 2026-12-14 incident: the sweep's session_hung event fans
-				// out through the subscription matcher).
-				boardSessionHungStore.SetEventPublisher(boardPub)
+				// Design 0076 §3: the matcher wrap + the four-consumer
+				// install live in installBoardSubscriptionMatcherChain —
+				// ALSO called from Run() after proxyHandler.Start() mounts
+				// the SSE broker (the production boot's New()-time
+				// evaluation is broker-less and returns nil; the round-2
+				// review's wiring finding).
+				installBoardSubscriptionMatcherChain(ctx, boardMatcherInstallDeps{
+					boardSubWakeStore:     boardSubWakeStore,
+					boardSubRegistry:      boardSubRegistry,
+					boardSubRedis:         boardSubRedis,
+					boardPool:             boardPool,
+					boardSvc:              boardSvc,
+					boardReconciler:       boardReconciler,
+					boardGenerationStore:  boardGenerationStore,
+					boardSessionHungStore: boardSessionHungStore,
+				}, boardPub, log)
 			}
 			// Design 0076 §3/§7: the wake delivery worker (the
 			// ask_notify_worker shape) — a 30s pass over every board
@@ -2478,10 +2472,126 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		emailHandler:          emailHandler,
 		emailVerifyHandler:    emailVerifyHandler,
 		dekCacheClient:        dekCacheClient,
+		boardSvc:              boardSvc,
+		boardSubWakeStore:     boardSubWakeStore,
+		boardSubRegistry:      boardSubRegistry,
+		boardSubRedis:         boardSubRedis,
+		boardGenerationStore:  boardGenerationStore,
+		boardSessionHungStore: boardSessionHungStore,
 		shutdownCh:            make(chan struct{}),
 		ctx:                   ctx,
 		cancel:                cancel,
 	}, nil
+}
+
+// boardMatcherInstallDeps carries the pieces the publisher-chain
+// install touches: the matcher's registry/redis/pool inputs and the
+// four post-commit consumers. New() builds it from its construction
+// locals; Run() builds the identical shape from the SAME instances
+// (hoisted to App fields) after proxyHandler.Start() mounts the SSE
+// broker.
+type boardMatcherInstallDeps struct {
+	boardSubWakeStore     *boardsubwake.Service
+	boardSubRegistry      *board.SubscriptionStore
+	boardSubRedis         *redis.Client
+	boardPool             *pgxpool.Pool
+	boardSvc              *board.Service
+	boardReconciler       *board.Reconciler
+	boardGenerationStore  *board.GenerationStore
+	boardSessionHungStore *board.SessionHungStore
+}
+
+// installBoardSubscriptionMatcherChain wraps the given event publisher
+// with the design-0076 board-subscription matcher and installs the
+// chain on the four post-commit consumers (the engine, the reconciler,
+// the generation-health store, and the D6 session-hung store — the
+// session-hung store is reached through the App receiver).
+//
+// Called from TWO boot legs (the round-2 review's production wiring
+// fix): New() passes the construction-time posture (the bus-armed
+// publisher or the v1 leg — nil when the SSE broker is unmounted, which
+// is EVERY production construction: the broker mounts inside
+// proxyHandler.Start(), so the eager BoardEventPublisher evaluation
+// returned nil and this install skipped for the life of the process —
+// the D6 wake and every board event projection were dead on the wire
+// while the escalation logged "published"); Run() re-evaluates AFTER
+// Start() and calls this with the now-live publisher. Idempotent by
+// construction: the setters replace, the latch observer re-arms, the
+// reconciliation is init-if-absent and best-effort.
+func installBoardSubscriptionMatcherChain(ctx context.Context, deps boardMatcherInstallDeps, boardPub board.EventPublisher, log *logger.Logger) {
+	if boardPub == nil {
+		return
+	}
+	if deps.boardSubWakeStore != nil {
+		// The ONE shared registry store (the surfaces' store — the
+		// matcher wrap and the surfaced arms share it, so the
+		// subscribe-time latch observer rides every admission).
+		boardSubMatcherDB := newBoardSubMatcherDB(deps.boardSubRegistry, deps.boardPool)
+		boardSubLatches := newBoardFlipLatches(deps.boardSubRedis)
+		deps.boardSubRegistry.SetSubscribeObserver(boardSubscriptionLatchInit(boardSubMatcherDB, boardSubLatches, log))
+		subMatcher := newBoardSubscriptionMatcher(ctx, boardSubscriptionMatcherDeps{
+			Next:    boardPub,
+			DB:      boardSubMatcherDB,
+			Outbox:  deps.boardSubWakeStore,
+			Latches: boardSubLatches,
+			Logger:  log,
+		})
+		if subMatcher != nil {
+			// The boot latch reconciliation (§5b): initialize missing
+			// flip latches from the entities' current state —
+			// init-if-absent, never clobbering a live latch. Bounded,
+			// best-effort (a failure warns; the lazy evaluation
+			// initializes on first sight).
+			go func() {
+				rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				if err := subMatcher.ReconcileLatches(rctx); err != nil {
+					log.Warn("board: subscription flip-latch boot reconciliation did not finish (lazy initialization covers it)", "error", err.Error())
+				}
+			}()
+			boardPub = subMatcher.Publisher()
+			log.Info("board: subscription matcher wired onto the event publisher chain (design 0076)")
+		}
+	}
+	deps.boardSvc.SetEventPublisher(boardPub)
+	deps.boardReconciler.SetEventPublisher(boardPub)
+	// The breaker's platform arm publishes its audit event on the
+	// SAME (post-matcher-wrap) chain — the escalation park's
+	// subscriber wake rides the matcher (2026-12-13 incident).
+	deps.boardGenerationStore.SetEventPublisher(boardPub)
+	// The D6 hang's manager wake rides the SAME chain (the 2026-12-14
+	// incident: the sweep's session_hung event fans out through the
+	// subscription matcher).
+	deps.boardSessionHungStore.SetEventPublisher(boardPub)
+}
+
+// installBoardEventChainPostStart re-runs the publisher-chain install
+// AFTER proxyHandler.Start() has mounted the SSE broker (Run()'s boot
+// order — Start runs after New()'s eager evaluation, so the
+// construction-time install ran against a nil publisher and skipped).
+// The re-evaluation sees the mounted broker and arms the chain. The
+// bus posture stays as constructed (the stamp sink rode the spawn
+// options at construction; re-arming the bus mid-process is not
+// attempted) — the v1 point-to-point leg is the documented fallback
+// posture and carries the full fan-out.
+func (a *App) installBoardEventChainPostStart() {
+	if a.proxyHandler == nil || a.boardPool == nil || a.boardSvc == nil {
+		return
+	}
+	boardPub := a.proxyHandler.BoardEventPublisher(a.boardPool, a.logger)
+	if boardPub == nil {
+		return
+	}
+	installBoardSubscriptionMatcherChain(a.ctx, boardMatcherInstallDeps{
+		boardSubWakeStore:     a.boardSubWakeStore,
+		boardSubRegistry:      a.boardSubRegistry,
+		boardSubRedis:         a.boardSubRedis,
+		boardPool:             a.boardPool,
+		boardSvc:              a.boardSvc,
+		boardReconciler:       a.boardReconciler,
+		boardGenerationStore:  a.boardGenerationStore,
+		boardSessionHungStore: a.boardSessionHungStore,
+	}, boardPub, a.logger)
 }
 
 func (a *App) Run() error {
@@ -2634,6 +2744,16 @@ func (a *App) Run() error {
 		_ = a.services.Stop()
 		return fmt.Errorf("failed to start proxy handler: %w", err)
 	}
+
+	// The board event publisher chain installs HERE (the round-2 review's
+	// production wiring fix): Start() just mounted the SSE broker, and
+	// New()'s eager BoardEventPublisher evaluation ran BEFORE that mount —
+	// nil — so the construction-time install skipped and every board
+	// event projection (story transitions, the D6 session-hung wake) was
+	// dead on the wire for the life of the process while the escalation
+	// logged "published". The re-evaluation sees the mounted broker and
+	// installs the matcher-wrapped chain.
+	a.installBoardEventChainPostStart()
 
 	// US-70.3: start the secrets-delivery reconcile loop after the K8s
 	// client and services are up. The immediate first pass heals

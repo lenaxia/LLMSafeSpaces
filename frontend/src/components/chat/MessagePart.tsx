@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize from "rehype-sanitize";
-import { Brain, Check, Copy, Wrench, Server, ExternalLink, AlertCircle } from "lucide-react";
+import { Brain, Check, Copy, Wrench, Server, ExternalLink, AlertCircle, History } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useUserSetting } from "../../hooks/useUserSettings";
 import { useNow } from "../../hooks/useNow";
@@ -778,6 +778,28 @@ export function MessagePart({ part, isUser, isStreaming }: Props) {
     return (
       <div className="my-1.5 rounded-md border border-border bg-muted/30 px-3 py-2">
         <p className="text-xs text-muted-foreground">{part.text}</p>
+      </div>
+    );
+  }
+
+  // B5 (contract §2.9): the compaction renders as a TYPED history
+  // record — a distinct record card (header + the record's summary),
+  // never silently absorbed into the assistant text flow and never a
+  // silent gap in the transcript. The record's summary is content (the
+  // compacted context's own words, #2412's evidence fix); a summary-less
+  // record still renders the typed header (the record is the header —
+  // the IC-5 invisible-record shape must not re-enter through an empty
+  // summary).
+  if (part.type === "compaction") {
+    return (
+      <div data-testid="compaction-record" className="my-1.5 rounded-md border border-border bg-muted/30 px-3 py-2">
+        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <History className="h-3.5 w-3.5 flex-shrink-0" />
+          <span>Context compacted — earlier history was summarised</span>
+        </div>
+        {part.text && (
+          <div className="mt-1 text-xs text-muted-foreground whitespace-pre-wrap break-words">{part.text}</div>
+        )}
       </div>
     );
   }

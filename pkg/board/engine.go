@@ -205,7 +205,7 @@ func (s *Service) TaskStart(ctx context.Context, actor Actor, taskID, shortIDOrI
 	// floor — replaces the anonymous Pressured() check; the loud 409
 	// carries the guard's reason string, and the decision is logged,
 	// never silent). The task stays backlog-ready either way.
-	if deferred, reason := s.admissionDeferred(p.TargetWorkspaceID); deferred {
+	if deferred, reason := s.admissionDeferred(ctx, p.TargetWorkspaceID); deferred {
 		s.logAdmissionDeferral(ctx, p.TargetWorkspaceID, p.ID, t.ID, reason)
 		return nil, &GuardError{Code: GuardBackpressure, Detail: "the target workspace defers new claims (" + reason + ") — the task stays ready; retry when admission clears"}
 	}
@@ -520,7 +520,7 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	if err != nil {
 		return nil, "", "", err
 	}
-	if deferred, reason := s.admissionDeferred(targetWS); deferred {
+	if deferred, reason := s.admissionDeferred(ctx, targetWS); deferred {
 		s.logAdmissionDeferral(ctx, targetWS, projectID, taskID, reason)
 		return nil, "memory_deferred", projectID, nil
 	}

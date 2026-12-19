@@ -883,6 +883,19 @@ func translateV2Message(m V2Message) session.Message {
 		}
 	case "assistant":
 		sm.Type = session.MessageAssistant
+	case "compaction":
+		// The 2.x compaction record (live-probed 2026-12-18 on 2.4.5:
+		// the walk carries {"type":"compaction","status":"completed",
+		// "summary":"## Objective..."}) — the V1 translate's own
+		// info.type="compaction" row's twin. The summary IS the
+		// record's text: the B5 suite's completion.record arm reads
+		// the record's summary through the contract walk, and a
+		// compaction rendered as MessageSystem is the IC-5 invisible-
+		// record shape the suite exists to catch.
+		sm.Type = session.MessageCompaction
+		if m.Summary != "" {
+			sm.Parts = []session.Part{{Type: session.PartText, Text: m.Summary}}
+		}
 	default:
 		sm.Type = session.MessageSystem
 	}

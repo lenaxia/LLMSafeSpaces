@@ -96,7 +96,9 @@ func TestE2E_RealHTTPServer(t *testing.T) {
 	assertStatus(t, resp, 401, "bad token")
 
 	// === Phase 2: Create secret ===
-	body := `{"name":"anthropic-key","type":"api-key","value":"sk-ant-api03-real-secret","metadata":{"kind":"anthropic","slug":"anthropic"}}`
+	// llm-provider: the anthropic-kind fixture's post-sunset shape (the
+	// api-key type was removed on 2026-12-19).
+	body := `{"name":"anthropic-key","type":"llm-provider","value":"{\"kind\":\"anthropic\",\"slug\":\"anthropic\",\"apiKey\":\"sk-ant-api03-real-secret\"}","metadata":{}}`
 	resp = post(t, c, base+"/api/v1/secrets", body, token)
 	assertStatus(t, resp, 201, "create")
 	var created struct {
@@ -107,6 +109,15 @@ func TestE2E_RealHTTPServer(t *testing.T) {
 	readJSON(t, resp, &created)
 	if created.ID == "" || created.Name != "anthropic-key" {
 		t.Fatalf("Create response wrong: %+v", created)
+	}
+
+	// Born-red pin: creating an api-key NOW is refused with the sunset
+	// reason (docs/migration/api-key-to-llm-provider.md).
+	legacyBody := `{"name":"legacy-new","type":"api-key","value":"sk-too-late","metadata":{"kind":"anthropic","slug":"anthropic"}}`
+	resp = post(t, c, base+"/api/v1/secrets", legacyBody, token)
+	assertStatus(t, resp, 400, "post-sunset api-key create")
+	if respBody := readBody(t, resp); !bytes.Contains(respBody, []byte("removed on 2026-12-19")) {
+		t.Fatalf("Post-sunset api-key create must name the sunset date, got: %s", respBody)
 	}
 
 	// === Phase 3: Value never in GET response ===
