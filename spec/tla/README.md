@@ -5,7 +5,7 @@ Formal models of the platform's three core distributed mechanisms, written and
 
 | Model | States | Verified |
 |---|---|---|
-| `SprintBoard.tla` | 30,103 distinct | 10 safety invariants + 1 transition-safety property + 1 liveness property |
+| `SprintBoard.tla` | 56,263 distinct | 10 safety invariants + 1 transition-safety property + 1 liveness property |
 | `SessionPropagation.tla` | 1,002 distinct | 5 safety invariants + 2 liveness properties |
 | `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
 
@@ -34,15 +34,17 @@ its session, the idle-suspend heuristic with its board-state veto (and the
 external suspend that legitimately bypasses it), and the resume-time lease
 reconcile. The escalation ladder is LIVE and measured: attempts counts
 CLAIMS (EngineClaim and Reclaim each consume one), Fail's cap arm fires
-(1,085:3,600 over 30,103 states), `"failed"` is reachable, `Rearm` fires
-(109:192), and the cooldown is load-bearing (Fail writes it, Rearm honors
-it, Tick advances the clock past it). Every action fires — the one delete
-was the redundant `LeaseLapse` (0:0 in every profile: the Tick sweep is
-atomic and strictly stronger). `Heartbeat` shows 0:1,887 in the profile —
-fingerprint-redundant, not dead: a lease renewed to `now + LeaseTime` is
-indistinguishable from the same claim minted at `now`, so every renewal
-lands on an already-reachable state (the identical reading holds on the
-pre-extension model: 0:452 there).
+(1,526:12,576 over 56,263 states), `"failed"` is reachable, `Rearm` fires
+(133:240), and the cooldown is load-bearing (Fail writes it, Rearm honors
+it, Tick advances the clock past it). Every action fires into NEW distinct
+states — the one delete was the redundant `LeaseLapse` (0:0 in every
+profile: the Tick sweep is atomic and strictly stronger). `Heartbeat` is
+LIVE in the r2 profile (168:3,963): the ungated reviewer mint (the r2
+fleet-member ruling, below) gives lease renewals fresh reachable
+successors. In the v1 gating shape it read 0:1,887 — fingerprint-redundant,
+not dead: a lease renewed to `now + LeaseTime` was indistinguishable from
+the same claim minted at `now`, so every renewal landed on an
+already-reachable state (0:452 on the pre-extension model).
 
 | Invariant | The production property it pins |
 |---|---|
@@ -52,8 +54,8 @@ pre-extension model: 0:452 there).
 | `BlockedStaysBacklog` | dependency-blocked stories are never claimed (the ready-set predicate) |
 | `LeaseSanity` | lapsed claims are cleared by the sweep that observes them — **modeling finding:** the clock tick had to BE the lease-ladder sweep (the supervisor's periodic poll); a purely async lapse leaves stale claims observable |
 | `SlotSanity` | **IC-SG1** — the occupancy counter never exceeds `worker_slots`, at every state, under every claim/clear interleaving (#2339: "in_use never exceeds worker_slots") |
-| `NoClaimWhenFull` | **IC-SG1** — at every full state no mint is enabled: the gate's dispatch-refusal is structural. Checked via `ENABLED` over the whole mint surface (EngineClaim, Reclaim, ReviewerClaim — the reviewer mint is a spawn too and counts against the same slots) |
-| `SlotCounterTracksClaims` | **IC-SG1** — the counter is HONEST: it equals the live-claim count (the ONE occupancy arithmetic, every consumer). A clear that forgets its decrement reddens THIS while SlotSanity may stay green — the drift starves the gate instead of oversubscribing it |
+| `NoClaimWhenFull` | **IC-SG1** — at every full state no STORY-claim mint is enabled: the gate's dispatch-refusal is structural. Checked via `ENABLED` over the story-claim mint surface (EngineClaim, Reclaim); the reviewer mint is NOT in the surface — per #2339's decided ruling (`pkg/board/slots.go:27-31`: "REVIEWER CLAIMS ARE NOT PROJECT-SLOT MEMBERS") a reviewer mint consumes workspace FLEET capacity, a different composable counter, and legitimately fires when the project slots are full |
+| `SlotCounterTracksClaims` | **IC-SG1** — the counter is HONEST: it equals the live STORY-claim count (the ONE occupancy arithmetic, every consumer; the fleet members ride the workspace counter, #2339 deliverable 3). A clear that forgets its decrement reddens THIS while SlotSanity may stay green — the drift starves the gate instead of oversubscribing it |
 | `SuspendVeto` | **IC-SG3** — the idle-suspend heuristic's suspend never coexists with pending non-terminal rows: the heuristic cannot fire on the INDUCED idleness of a starved-but-pending board. `suspByHeuristic` marks the heuristic's own path — an external/user suspend legitimately carries pending work and is NOT the veto's subject |
 
 Plus the transition-safety property:
@@ -67,16 +69,25 @@ Plus the transition-safety property:
 The 2026-12-15 incident: an 8-hour dispatch starvation — two 24h leases from
 refresh-killed sessions held both slots, the dispatcher minted zero claims,
 and the idle-suspend heuristic then fired on the INDUCED idleness. The fix
-(#2339's slot gate + the resume-reconcile story) needed a proof that the
+(#2339's slot gate + the sweep-cadence phantom reap) needed a proof that the
 class is structurally impossible, not just patched. The model now carries
 the whole chain:
 
-- **The slot gate (IC-SG1).** `slotInUse` counts live slots; EVERY mint
-  (EngineClaim, Reclaim, ReviewerClaim) is gated on `slotInUse < WorkerSlots`
-  and consumes one; EVERY claim clear (ToReview, Approve, both Fail arms, the
-  Tick sweep, the Resume reap) releases one. `SlotSanity` bounds the counter,
-  `NoClaimWhenFull` pins the refusal, `SlotCounterTracksClaims` pins the
-  arithmetic's honesty.
+- **The slot gate (IC-SG1).** `slotInUse` counts live STORY-claim slots; the
+  dispatch's mints (EngineClaim, Reclaim) are gated on
+  `slotInUse < WorkerSlots` and consume one; every IMPLEMENTER-slot clear
+  releases one — ToReview releases the implementer's slot at review entry,
+  and the Tick sweep and the Resume reap release each swept IMPLEMENTER
+  lease's slot (the reviewer claim holds NO slot, so its clears — Approve,
+  both Fail arms — touch no slot arithmetic; the bounced row re-claims
+  THROUGH the gate).
+  The reviewer mint is NOT gated and consumes NO slot: per #2339's decided
+  ruling (`pkg/board/slots.go:27-31`, deliverable 3) reviewer claims are
+  WORKSPACE FLEET members, never project-slot members — the fleet counter is
+  a different, composable cell out of this per-project arithmetic.
+  `SlotSanity` bounds the counter, `NoClaimWhenFull` pins the refusal (over
+  the story-mint surface), `SlotCounterTracksClaims` pins the arithmetic's
+  honesty.
 - **The refresh kill + the wedge (IC-SG2's premise).** `RefreshKill` is the
   environment's wholesale session kill: the claim — the 24h lease — SURVIVES
   the kill (`sessGone[s] = TRUE` while the claim record lives), the slot stays
@@ -91,10 +102,19 @@ the whole chain:
   REACHABLE with a backlog (the veto'd heuristic can no longer produce a
   suspend-with-backlog state, so a wedged board escapes only through a
   deliberate suspend/resume cycle — exactly the production shape).
-- **The resume-time lease reconcile (IC-SG2).** `Resume` reaps every lease
-  whose holder session is gone BEFORE the dispatch resumes — the reap and the
-  unsuspend are ONE atomic step, so no post-resume state exists where the
-  dispatch is awake and a pre-suspend dead lease still holds a slot.
+- **The resume-time lease reconcile (IC-SG2) — the model IDEALIZES the
+  sweep-cadence reap.** `Resume` reaps every lease whose holder session is
+  gone BEFORE the dispatch resumes: the reap and the unsuspend are ONE atomic
+  step. Production has no atomic resume-time reconcile: the phantom reap runs
+  on sweep cadence, skips frozen workspaces while suspended, and reaps on the
+  FIRST sweep after resume (`pkg/board/phantom_reap.go:57-59,163-168`), and
+  the drive re-enters the scan after resume (`pkg/board/reconciler.go:1950-1953`).
+  The model collapses that sweep delay into the resume instant. What the
+  proof pins is the CLASS: the wedge is unrecoverable only if nothing ever
+  reaps — the slot gate (no mint while a dead lease holds the slot, so the
+  starvation cannot WORSEN) plus a reap that converges (the first
+  post-resume sweep) together exclude it; the interim a real deployment
+  waits through is exactly the gate's domain.
 - **The starvation-freedom liveness (IC-SG2).** `ResumeUnstarves`: whenever
   the board is suspended with dispatchable work and the slots are usable
   after the reconcile (free now, or held by a dead lease the Resume will
@@ -139,22 +159,25 @@ exploration):
 
 | Mutation | The reverted fix | Result |
 |---|---|---|
-| M1a | the slot gate deleted from all three mints | `SlotSanity` **VIOLATED** (two claims oversubscribe the single slot) |
-| M1b | the slot gate deleted from all three mints | `NoClaimWhenFull` **VIOLATED** (a mint enabled at a full state) — note `SlotCounterTracksClaims` stays green under M1: the counter arithmetic is not the gate |
+| M1a | the slot gate deleted from the dispatch's story-claim mints (EngineClaim, Reclaim) | `SlotSanity` **VIOLATED** (two claims oversubscribe the single slot) |
+| M1b | the slot gate deleted from the dispatch's story-claim mints (EngineClaim, Reclaim) | `NoClaimWhenFull` **VIOLATED** (a mint enabled at a full state) — note `SlotCounterTracksClaims` stays green under M1: the counter arithmetic is not the gate |
 | M2 | the Resume reap emptied (`reaped == {}`) | `ResumeUnstarves` **VIOLATED** — the counter-example IS the incident verbatim: story 2 claimed → `RefreshKill` (session dead, lease survives, slot held) → suspend → Resume-without-reap → story 3 ready, zero mints forever |
 | M3 | `~PendingRows` deleted from `SuspendIdle` | `SuspendVeto` **VIOLATED** — the heuristic suspends with pending rows (the induced-idleness firing) |
-| M4 | the ready-set stage predicate deleted (`stage[s] # "in_progress"`) | `NoClaimOnTerminal` **VIOLATED** — the dispatch mints on a done row (the 2m36s-after-done race); the state-form terminal hygiene stays green under M4, which is why the pin is a transition property |
+| M4 | the ready-set stage predicate deleted (the dispatch's stale read: its ready set computes `~Blocked(s) /\ cooldown[s] \leq now /\ IsNoClaim(claim[s])` with no stage clause) | `NoClaimOnTerminal` **VIOLATED** — the dispatch mints on a done row (the 2m36s-after-done race); the state-form terminal hygiene stays green under M4, which is why the pin is a transition property |
 | M5 | ToReview's slot decrement forgotten | `SlotCounterTracksClaims` **VIOLATED** — the counter-drift class (the gate starves instead of oversubscribing) |
 
-### The coverage profile (30,103 distinct states, TLC complete)
+### The coverage profile (56,263 distinct states, TLC complete)
 
-`EngineClaim` 352:1,324 · `Heartbeat` 0:1,887 (fingerprint-redundant — see
-above; identical reading on the pre-extension model: 0:452) · `ToReview`
-386:1,887 · `ReviewerClaim` 435:2,730 · `CheckCriterion` 1,182:7,200 ·
-`AttachEvidence` 183:3,600 · `Approve` 135:450 · `Reclaim` 603:3,443 ·
-`Fail` 1,085:3,600 · `Rearm` 109:192 · `Tick` 3,472:16,237 ·
-`RefreshKill` 5,487:10,974 · `SuspendIdle` 3:3 · `SuspendExternal`
-15,050:16,237 · `Resume` 1,620:18,117.
+`EngineClaim` 517:2,284 · `Heartbeat` 168:3,963 · `ToReview` 498:3,963 ·
+`ReviewerClaim` 742:6,578 · `CheckCriterion` 3,388:25,152 ·
+`AttachEvidence` 421:12,576 · `Approve` 212:1,572 · `Reclaim` 729:8,107 ·
+`Fail` 1,526:12,576 · `Rearm` 133:240 · `Tick` 6,205:29,373 ·
+`RefreshKill` 10,587:33,078 · `SuspendIdle` 3:3 · `SuspendExternal`
+28,130:29,373 · `Resume` 3,003:32,641. Every action fires into NEW distinct
+states — the v1 profile's `Heartbeat` fingerprint-redundancy (0:1,887 there;
+0:452 pre-extension) was an artifact of the v1 reviewer-gating shape and is
+retired with it: with the reviewer mint ungated, renewals reach fresh
+successors (168 distinct).
 
 ## SessionPropagation.tla — state propagation
 
@@ -356,5 +379,7 @@ the record path), #2313 + #2335.
   occupancy counter is per-board, `worker_slots` is board config), composable
   the same way. The wedge shapes modeled — the refresh kill, the external
   suspend with pending work, the resume-time reap — are the 2026-12-15
-  incident's own coordinate system; the veto'd heuristic and the atomic
-  reap-then-unsuspend are the fix's semantics, now proven.
+  incident's own coordinate system; the veto'd heuristic is the fix's
+  discipline, and the resume reap is the model's atomic IDEALIZATION of
+  production's first-sweep-after-resume phantom reap (the gate covers the
+  interim — see the reconcile section above).
