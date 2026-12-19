@@ -273,7 +273,10 @@ export interface MessagePart {
 
 export interface Message {
   id: string;
-  role: "user" | "assistant";
+  // #2385: "system" is the model_switch divider role — transformHistory
+  // maps contract model_switch messages to a lightweight system line
+  // (systemText) instead of dropping them; it never reaches a chat bubble.
+  role: "user" | "assistant" | "system";
   parts: MessagePart[];
   createdAt?: string;
   modelID?: string;
@@ -287,6 +290,10 @@ export interface Message {
    * NEVER renders as a normal completion.
    */
   error?: { code: string; message: string };
+  // #2385: system-divider text — the model_switch rendering ("Switched
+  // model: a → b"). Set only on role "system" messages, which MessageList
+  // renders as a divider, never a bubble.
+  systemText?: string;
 }
 
 export interface SendMessageRequest {
