@@ -194,15 +194,63 @@ describe("transformHistory", () => {
         parts: [{ type: "file_change", fileChange: {} }], // has parts but... wait, file_change IS displayable
       },
       {
-        id: "msg_2",
-        type: "assistant",
-        parts: [], // empty parts
+        id: "msg_3",
+        type: "user",
+        parts: [], // user messages with no displayable parts drop
       },
     ];
     const result = transformHistory(raw);
-    // msg_1 has file_change part (displayable), msg_2 has no parts (filtered)
+    // msg_1 has file_change part (displayable); msg_3 (user, no parts) drops.
     expect(result).toHaveLength(1);
     expect(result[0]!.id).toBe("msg_1");
+  });
+
+  // B2 (contract §2.9): a zero-part assistant turn NEVER renders as a
+  // normal completion — the 2026-12-13 IC-1 class at the render seam.
+  // The translation keeps the turn and marks it with the canonical
+  // zero-part failure (mirroring pkg/session.AttachTurnFailure's output)
+  // when the wire carried no envelope. This pin REPLACES the old
+  // silent-drop expectation: dropping the turn was the silent-gap shape
+  // (four completed-empty turns, the diagnosis only in sidecar logs).
+  it("keeps a zero-part assistant turn as a marked failed turn (never a clean completion)", () => {
+    const raw = [
+      {
+        id: "msg_zero",
+        type: "assistant",
+        parts: [],
+      },
+    ];
+    const result = transformHistory(raw);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.id).toBe("msg_zero");
+    expect(result[0]!.error).toEqual({
+      code: "provider_error",
+      message: "generation produced no content (empty assistant turn)",
+    });
+  });
+
+  // B2: the wire's own envelope rides VERBATIM — never overwritten, and
+  // the abort marker (code "aborted") is preserved as aborted.
+  it("threads the turn-failure envelope verbatim (aborted stays aborted)", () => {
+    const raw = [
+      {
+        id: "msg_abort",
+        type: "assistant",
+        parts: [],
+        error: { code: "aborted", message: "assistant turn aborted" },
+      },
+      {
+        id: "msg_prov",
+        type: "assistant",
+        parts: [{ type: "text", text: "partial content" }],
+        error: { code: "provider_error", message: '429 "No deployments available"' },
+      },
+    ];
+    const result = transformHistory(raw);
+    expect(result).toHaveLength(2);
+    expect(result[0]!.error).toEqual({ code: "aborted", message: "assistant turn aborted" });
+    expect(result[1]!.error).toEqual({ code: "provider_error", message: '429 "No deployments available"' });
+    expect(result[1]!.parts).toEqual([{ type: "text", text: "partial content" }]);
   });
 });
 
