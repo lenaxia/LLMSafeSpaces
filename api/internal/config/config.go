@@ -369,6 +369,18 @@ type Config struct {
 		// a sub-second masking seam, so the knob is ms-grained unlike
 		// the seconds-class lease knobs.
 		DueMarkObservationLagMs int `mapstructure:"dueMarkObservationLagMs"`
+		// ResumeReconcileGraceSeconds arms the lease→session→claim-token
+		// chain reconcile's evidence grace (ResumeReconcileGrace on the
+		// board engine config): how long a live claim's owning session may
+		// show NO live-process evidence before the sweep reaps the
+		// refresh-ghost lease and re-feeds the row. Default 300 (the 5m
+		// phantom-reap bound — the same "how long may a live claim's owner
+		// show no evidence" question). <=0 DISABLES the arm entirely (the
+		// born-red control — the disabled posture is the pre-fix starved
+		// world, pinned in pkg/board; the review r1 wiring fix exists so
+		// the arm runs in PRODUCTION by default, not only in integration
+		// pins that arm it by hand).
+		ResumeReconcileGraceSeconds int `mapstructure:"resumeReconcileGraceSeconds"`
 		// PresenceV2 arms the store-native evidence transport (#2100,
 		// design Phase 2): ungated turn-end emission + store-side
 		// advance derivation — the file-artifact class stops being
@@ -606,6 +618,12 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.nudgeMeasureWindowSeconds", 600)
 	v.SetDefault("board.deadClaimGraceSeconds", 300)
 	v.SetDefault("board.dueMarkObservationLagMs", 1000)
+	// #2402 (the 2026-12-15 dispatch-starvation fix): the resume-time
+	// lease reconcile's evidence grace — the loader arms the 5m
+	// phantom-reap bound by default so the chain reconcile runs in
+	// production (the review r1 finding: an engine knob with no deploy
+	// surface is a silent no-op; <=0 here stays the disable lever).
+	v.SetDefault("board.resumeReconcileGraceSeconds", 300)
 	v.SetDefault("board.presenceV2", true)
 	// 0073 §11 lane 4: default ON — the staged default-on rollout (the
 	// pinned flip order held in the landings; the per-workspace
@@ -1078,6 +1096,9 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS"); ok {
 		config.Board.DueMarkObservationLagMs = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS"); ok {
+		config.Board.ResumeReconcileGraceSeconds = n
 	}
 	if v, ok := envBool("LLMSAFESPACES_BOARD_PRESENCEV2"); ok {
 		config.Board.PresenceV2 = v
