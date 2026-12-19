@@ -197,6 +197,10 @@ type Service struct {
 	// accumulate (the born-red pin's red arm; the #1966 retainer stays
 	// the belt).
 	archiver SessionArchiver
+	// crdMemoryProbe is the E fail-open backstop (admission.go): the
+	// controller-polled CRD memory consulted ONLY when the pressure
+	// sample is absent/stale. Nil keeps today's open semantics.
+	crdMemoryProbe CRDMemoryProbe
 	// nudger delivers the lease-nudge sentinel to a quiet assignee's
 	// session. Nil = no nudge ladder (expiry with no observation falls
 	// to today's wall-clock reclaim).
@@ -205,6 +209,19 @@ type Service struct {
 	// freeze seam, suspend.go): RC1 freezes those claims, the choke
 	// point grants nothing into them. Nil = inert (today's semantics).
 	suspended SuspendSource
+	// frozenMu/frozenSeen remember the frozen set across sweeps so the
+	// chain reconcile observes the frozen→running transitions (the
+	// resume edge, resume_reconcile.go — the reconciler's own sweep
+	// memory, the watermark's class). Never a scheduler.
+	frozenMu   sync.Mutex
+	frozenSeen map[string]time.Time
+	// sessionLive answers which sessions in a workspace have a LIVE
+	// process right now (the pod's own registry — the wsstate ACTIVE
+	// set in production): the chain reconcile's live-process leg
+	// (resume_reconcile.go). Nil = the arm is inert (pinned) — without
+	// the leg the check would false-reap live workers in
+	// presence-publisher-off deployments.
+	sessionLive SessionLiveSource
 	// busySrc answers "is this assignee mid-turn right now?" for the
 	// read edge (RC-C S2 badge honesty + the busy TTL — busy.go). Nil
 	// = inert: nothing is ever reported busy; claimed rows render

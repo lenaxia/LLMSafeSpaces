@@ -709,10 +709,11 @@ release-tag:
 # tests/harness/) wire as those suites land (tsk-ivory-musket-generates).
 harness-behavior-tier1:
 	@echo "== harness-behavior tier 1: the per-behavior mocked pin families =="
-	@echo "-- B1 send/settle totality: the 2257 admission-redelivery family + the 2118 usagestream lane pins + the provider-429 exhaustion"
+	@echo "-- B1 send/settle totality: the 2257 admission-redelivery family + the 2118 usagestream lane pins + the provider-429 exhaustion + the sendsettle taxonomy suite"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPiRedeliveryAfterAnsweredTurnNoOps|TestAdmission'
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/app/ -run 'TestPin_2118'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/ -run 'TestProvider429'
+	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/sendsettle/
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
 	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family"
@@ -729,4 +730,52 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
+	@echo "-- B3/B4/B5/B6 suites: the credential-free fake-harness legs (the real-LLM arms skip loudly naming the missing credential)"
+	$(GOTEST) -count=1 -timeout 900s ./tests/harness/longchain/ ./tests/harness/compaction/ ./tests/harness/statusprop/ ./tests/harness/ssereconnect/
+	@echo "-- the REV-2 real-failure lane: the stub-relay wire pins (the scripted provider's own shapes — the arms' gate)"
+	$(GOTEST) -count=1 -timeout 300s ./tests/harness/stubrelay/
+	@echo "-- B9-B13 fleet bounds: the 2026-12-18 incident-fix pin families"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPiPolicyFleetCap|TestAttachErrorStatus|TestSupervisorDirect|TestArchivedSetHandler|TestCharterDispatch'
+	$(GOTEST) -count=1 -timeout 300s ./pkg/board/ -run 'TestAdmissionProbe'
+	$(GOTEST) -count=1 -timeout 300s ./controller/internal/workspace/ -run 'TestPodBuilder_FleetCap'
 	@echo "== tier 1 battery complete =="
+
+# harness-behavior-tier2: the REV-2 contract's real-LLM nightly suites (§6's
+# tier-2 column — tests/harness/, ONE package per suite, the harness handle
+# parameterized inside per the ONE-implementation rule). Credentials ride the
+# local/test.sh pattern (LLM_BASE_URL/LLM_API_KEY/LLM_MODEL — the suite SKIPs
+# loudly naming the credential when absent: governance rule 5, a skip is never
+# a pass). Budget caps (turns/tokens/wall-time — the #2387 posted decision)
+# fail LOUDLY inside the suites naming the cap, the run, and the partial
+# ledger — never a silent truncate. The nightly workflow
+# (.github/workflows/harness-behavior-nightly.yml) is this target's caller.
+harness-behavior-tier2:
+	@echo "== harness-behavior tier 2: the real-LLM suites =="
+	@fail=0; \
+	{ \
+	echo "-- the REV-2 real-failure lane: the stub-relay arms (the REAL harness + the scripted stub provider — the recorded failure classes reproduced for REAL; gated on the stub's own availability, never on LLM_* credentials)"; \
+	$(GOTEST) -count=1 -timeout 600s ./tests/harness/stubrelay/ || fail=1; \
+	$(GOTEST) -tags integration -count=1 -timeout 1800s ./tests/harness/sendsettle/ -run 'TestHarnessSendSettleTotality_RealEmptyCompletionStubRelay' || fail=1; \
+	echo "-- the agentd IC-1 admission arm: the REAL harness + the REAL admission stack against the recorded provider-429 shapes (the lane's fifth stub-relay arm — the tier-1 battery's selector family is mocked-only)"; \
+	$(GOTEST) -count=1 -timeout 900s ./cmd/workspace-agentd/ -run 'TestAdmissionReal429StubRelay' || fail=1; \
+	echo "-- B3 status truth: the spawn/restore/restart/re-claim/upgrade × busy/settled/failed edge matrix"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/statusprop/ || fail=1; \
+	echo "-- B4 long-chain endurance: the ≥200-turn ledger + no-progress dump"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/longchain/ || fail=1; \
+	echo "-- B5 compaction completion: the real threshold crossing + coherent continuation"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/compaction/ || fail=1; \
+	echo "-- B6 stream integrity: the forced-disconnect × 5-cycle matrix + fold accounting"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/ssereconnect/ || fail=1; \
+	} ; \
+	if [ $$fail -ne 0 ]; then \
+	echo "== tier 2 battery RED: at least one suite failed — every suite's verdict is above (a red battery is still red, never at the cost of blinding the rest) =="; \
+	exit 1; \
+	fi; \
+	echo "== tier 2 battery complete =="
+
+# harness-behavior-tier3: the fail-closed pre-release gate battery (the #2387
+# posted decision: a red tier-3 BLOCKS the train — release.yml's build jobs
+# need this job). Same suites as tier-2; the gate lives in the release
+# workflow's needs chain, not here.
+harness-behavior-tier3: harness-behavior-tier2
+	@echo "== tier 3 gate battery complete (fail-closed: a red above blocks the train) =="

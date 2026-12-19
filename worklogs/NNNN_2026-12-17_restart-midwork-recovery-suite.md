@@ -149,3 +149,36 @@ continues to TASK COMPLETE with no redo.
   adapter) — the suite's ONE-implementation structure takes the second
   harness as a new world constructor; landed here for pi per the task
   charter, the opencode world is a follow-up under the same suite.
+
+## Adoption leg (2026-12-19, the orphaned-PR adoption lane)
+
+The authoring session went offline with the PR APPROVED at head 5d749f7a.
+Adopted: merged origin/main — COORDINATE.md (main's merged records + this
+lane's row appended), CHANGELOG.md (main's top-[Unreleased] restructure taken;
+this PR's entry appended beneath it), tests/harness/README.md (main's four
+landed-suite rows kept verbatim + this PR's restartmidwork row appended — both
+sides' rows preserved per the merge rule).
+
+### THE MERGE RECONCILE — the #2403/#2417 scripted-double landing incorporated
+
+While this PR was in flight, main landed the B1 send/settle suite's OWN
+integration-tagged double (`pkg/agent/pi/scriptedharness.go` — the
+ScriptedTurn/ArmTurns model the B1/B5/B6 suites arm per attempt). This PR's
+suite ships its OWN untagged double (`pkg/agent/pi/scripted_harness.go` — the
+transcript-derived continuation world ScriptTask/ScriptedTask/ the four
+mutants the restart-mid-work contract needs), and the two files' package-level
+names collide in the integration build (golangci's build-tags integration):
+`ScriptedHarness` + `NewScriptedHarness` redeclared.
+
+The reconcile: this PR's double RENAMED — `ScriptedHarness` →
+`RestartScriptedHarness`, `NewScriptedHarness` → `NewRestartScriptedHarness`
+(the only two colliding package-level identifiers, verified by symbol diff
+against main's file; every other name is disjoint) — with the restartmidwork
+suite's call site and doc references updated. Both doubles now coexist by
+build tag: main's integration-tagged double serves the landed B1/B5/B6 suites'
+integration legs untouched; this PR's untagged double serves the tier-1
+restart-mid-work legs (per-PR CI) AND the tier-2/3 real-LLM legs ride the
+same untagged file's cred-gated arms. Charter unchanged; the suite green
+against the merged main (`go test ./tests/harness/restartmidwork` +
+`./pkg/agent/pi` green; `go vet -tags integration` clean; golangci
+--new-from-rev origin/main 0 issues).

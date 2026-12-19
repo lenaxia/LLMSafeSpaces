@@ -1067,7 +1067,7 @@ func intsEqual(a, b []int) bool {
 func newMockedPiWorld(t *testing.T, cfg suiteCfg) *world {
 	t.Helper()
 	dir := t.TempDir()
-	h := pi.NewScriptedHarness(dir)
+	h := pi.NewRestartScriptedHarness(dir)
 	h.ScriptTask(pi.ScriptedTask{
 		Steps:             cfg.steps,
 		Charter:           "restart-midwork",

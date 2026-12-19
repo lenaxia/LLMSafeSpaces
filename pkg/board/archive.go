@@ -56,6 +56,15 @@ const (
 	ArchiveReasonExhausted = "attempts_exhausted"
 	// ArchiveReasonWedge: the reconciler's wedge verdict ended the claim.
 	ArchiveReasonWedge = "wedge_verdict"
+	// ArchiveReasonDeposed: a lapsed claim was deposed/requeued (the rc1
+	// wall-clock lapse arm or the DeposeTask lever) and the deposed
+	// session drained. The 2026-12-18 incident's orphan leak: the
+	// requeue arms released nothing pod-side, so every lapse cycle
+	// leaked one ~90 MiB child — the fleet grew with CUMULATIVE
+	// failures under caps that bound only CONCURRENT claims. Same
+	// release leg as the wedge arm; the census guard protects a session
+	// still holding a live claim elsewhere.
+	ArchiveReasonDeposed = "claim_deposed"
 	// ArchiveReasonSettle: an anchored review task settled with its
 	// subject (doneCascade / completeReviewTask).
 	ArchiveReasonSettle = "review_settle"

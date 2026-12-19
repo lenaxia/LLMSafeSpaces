@@ -126,9 +126,9 @@ type scriptedTranscriptEntry struct {
 	Text     string
 }
 
-// ScriptedHarness is the scripted pi runtime. Construct with
-// NewScriptedHarness; arm the task with ScriptTask.
-type ScriptedHarness struct {
+// RestartScriptedHarness is the scripted pi runtime. Construct with
+// NewRestartScriptedHarness; arm the task with ScriptTask.
+type RestartScriptedHarness struct {
 	mu   sync.Mutex
 	dir  string
 	task ScriptedTask
@@ -146,10 +146,10 @@ type ScriptedHarness struct {
 	observations []ScriptedObservation
 }
 
-// NewScriptedHarness constructs the harness over sessionDir (a real
+// NewRestartScriptedHarness constructs the harness over sessionDir (a real
 // directory; the caller owns its lifecycle — t.TempDir()).
-func NewScriptedHarness(sessionDir string) *ScriptedHarness {
-	return &ScriptedHarness{
+func NewRestartScriptedHarness(sessionDir string) *RestartScriptedHarness {
+	return &RestartScriptedHarness{
 		dir:         sessionDir,
 		live:        map[string]bool{},
 		killed:      map[string]bool{},
@@ -158,7 +158,7 @@ func NewScriptedHarness(sessionDir string) *ScriptedHarness {
 }
 
 // ScriptTask arms the task semantics (call before Spawn).
-func (h *ScriptedHarness) ScriptTask(t ScriptedTask) {
+func (h *RestartScriptedHarness) ScriptTask(t ScriptedTask) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.task = t
@@ -168,7 +168,7 @@ func (h *ScriptedHarness) ScriptTask(t ScriptedTask) {
 // dies before its next run; a run already past its user-entry persist
 // (the mid-turn arm — see KillMidTurn) never persists an assistant
 // message. The transcript survives.
-func (h *ScriptedHarness) Kill(sessionID string) {
+func (h *RestartScriptedHarness) Kill(sessionID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.live, sessionID)
@@ -180,7 +180,7 @@ func (h *ScriptedHarness) Kill(sessionID string) {
 // dies before any assistant message — the exact durable shape
 // classifyTurnTail reads as INTERRUPTED (tail = user entry). The
 // transcript survives.
-func (h *ScriptedHarness) KillMidTurn(sessionID string) {
+func (h *RestartScriptedHarness) KillMidTurn(sessionID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pendingKill[sessionID] = true
@@ -188,7 +188,7 @@ func (h *ScriptedHarness) KillMidTurn(sessionID string) {
 
 // Observations returns the recorded runs (the seam witness), oldest
 // first.
-func (h *ScriptedHarness) Observations() []ScriptedObservation {
+func (h *RestartScriptedHarness) Observations() []ScriptedObservation {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]ScriptedObservation, len(h.observations))
@@ -202,7 +202,7 @@ func (h *ScriptedHarness) Observations() []ScriptedObservation {
 // killed session), so the witness count IS the restart count. Each
 // Kill (and each KillMidTurn death) is one edge the suite restores
 // over.
-func (h *ScriptedHarness) RestartCount(sessionID string) int {
+func (h *RestartScriptedHarness) RestartCount(sessionID string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.attachAfterKill(sessionID)
@@ -210,7 +210,7 @@ func (h *ScriptedHarness) RestartCount(sessionID string) int {
 
 // attachAfterKill counts the attach-after-kill edges served for the
 // session (the restarts the harness SAW). Internal; caller holds mu.
-func (h *ScriptedHarness) attachAfterKill(sessionID string) int {
+func (h *RestartScriptedHarness) attachAfterKill(sessionID string) int {
 	n := 0
 	for _, o := range h.observations {
 		if o.SessionID == sessionID && o.Prompt == AttachWitnessPrompt {
@@ -242,12 +242,12 @@ func resolveSessionFilePath(dir, sessionID string) string {
 // sessionFilePath resolves the session's .jsonl (creating the file
 // name when absent — the <timestamp>_<id>.jsonl shape). Delegates to
 // the shared resolver (one copy of the name-shape knowledge).
-func (h *ScriptedHarness) sessionFilePath(sessionID string) string {
+func (h *RestartScriptedHarness) sessionFilePath(sessionID string) string {
 	return resolveSessionFilePath(h.dir, sessionID)
 }
 
 // appendEntries appends JSONL records to the session file (creating it).
-func (h *ScriptedHarness) appendEntries(sessionID string, lines ...string) error {
+func (h *RestartScriptedHarness) appendEntries(sessionID string, lines ...string) error {
 	if err := os.MkdirAll(h.dir, 0o750); err != nil {
 		return err
 	}
@@ -268,7 +268,7 @@ func (h *ScriptedHarness) appendEntries(sessionID string, lines ...string) error
 // readTranscript reads the session file's entries (the scripted
 // agent's state source — the REAL file, the same surface
 // OpenSessionFile serves).
-func (h *ScriptedHarness) readTranscript(sessionID string) ([]scriptedTranscriptEntry, string, error) {
+func (h *RestartScriptedHarness) readTranscript(sessionID string) ([]scriptedTranscriptEntry, string, error) {
 	path := h.sessionFilePath(sessionID)
 	f, err := os.Open(path) //nolint:gosec // G304: the transport-resolved session file
 	if err != nil {
@@ -375,7 +375,7 @@ func stepsOf(texts []string) []int {
 // scriptedAnswer decides the run's reply from the TRANSCRIPT (the
 // restored child's state source) and the prompt. Returns the reply
 // text and the step performed (0 = none).
-func (h *ScriptedHarness) scriptedAnswer(sessionID, prompt string, texts []string) (string, int) {
+func (h *RestartScriptedHarness) scriptedAnswer(sessionID, prompt string, texts []string) (string, int) {
 	h.mu.Lock()
 	task := h.task
 	h.mu.Unlock()
@@ -453,7 +453,7 @@ func stepOfPrompt(prompt string) (int, bool) {
 // events. A pending mid-turn death persists the user entry and dies
 // instead. Returns the reply ("" when the run died) and the error the
 // stream carries on death.
-func (h *ScriptedHarness) runScriptedTurn(sessionID, prompt string, ev *scriptedEvents) (string, error) {
+func (h *RestartScriptedHarness) runScriptedTurn(sessionID, prompt string, ev *scriptedEvents) (string, error) {
 	h.mu.Lock()
 	died := h.pendingKill[sessionID]
 	unlogged := h.task.MutantUnlogged
@@ -504,7 +504,7 @@ func (h *ScriptedHarness) runScriptedTurn(sessionID, prompt string, ev *scripted
 // step's own instruction entry persisting is exactly the shape the
 // post-restore continuation must see as NOT done. Caller does not
 // hold mu.
-func (h *ScriptedHarness) transcriptTexts(sessionID string) []string {
+func (h *RestartScriptedHarness) transcriptTexts(sessionID string) []string {
 	entries, _, err := h.readTranscript(sessionID)
 	if err != nil {
 		return nil
@@ -521,7 +521,7 @@ func (h *ScriptedHarness) transcriptTexts(sessionID string) []string {
 func transcriptTexts(in []string) []string { return in }
 
 // record stamps one observation (the attach witness included).
-func (h *ScriptedHarness) record(sessionID, prompt string, texts []string, step int) {
+func (h *RestartScriptedHarness) record(sessionID, prompt string, texts []string, step int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.observations = append(h.observations, ScriptedObservation{
@@ -536,7 +536,7 @@ func (h *ScriptedHarness) record(sessionID, prompt string, texts []string, step 
 // recordAttachWitness stamps the restart-shaped re-attach observation:
 // what the restored child saw IN THE TRANSCRIPT at re-attach (the
 // transcript-as-source record — the child carries no task memory).
-func (h *ScriptedHarness) recordAttachWitness(sessionID string, texts []string) {
+func (h *RestartScriptedHarness) recordAttachWitness(sessionID string, texts []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.observations = append(h.observations, ScriptedObservation{
@@ -552,7 +552,7 @@ func (h *ScriptedHarness) recordAttachWitness(sessionID string, texts []string) 
 // --- the real-format entry writers -------------------------------------------
 
 // scriptedSeq is the file-scoped entry-id counter (per session).
-func (h *ScriptedHarness) nextEntryID(sessionID string) string {
+func (h *RestartScriptedHarness) nextEntryID(sessionID string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	entries, _, err := h.readTranscript(sessionID)
@@ -562,7 +562,7 @@ func (h *ScriptedHarness) nextEntryID(sessionID string) string {
 	return fmt.Sprintf("e%d", len(entries)+1)
 }
 
-func (h *ScriptedHarness) appendUserEntry(sessionID, text string) error {
+func (h *RestartScriptedHarness) appendUserEntry(sessionID, text string) error {
 	id := h.nextEntryID(sessionID)
 	parent := h.leafID(sessionID)
 	parentJSON := "null"
@@ -575,7 +575,7 @@ func (h *ScriptedHarness) appendUserEntry(sessionID, text string) error {
 	return h.appendEntries(sessionID, entry)
 }
 
-func (h *ScriptedHarness) appendAssistantEntry(sessionID, text string) error {
+func (h *RestartScriptedHarness) appendAssistantEntry(sessionID, text string) error {
 	id := h.nextEntryID(sessionID)
 	parent := h.leafID(sessionID)
 	parentJSON := "null"
@@ -588,7 +588,7 @@ func (h *ScriptedHarness) appendAssistantEntry(sessionID, text string) error {
 	return h.appendEntries(sessionID, entry)
 }
 
-func (h *ScriptedHarness) leafID(sessionID string) string {
+func (h *RestartScriptedHarness) leafID(sessionID string) string {
 	_, leaf, err := h.readTranscript(sessionID)
 	if err != nil {
 		return ""
@@ -656,11 +656,11 @@ func (e *scriptedEvents) settle(reply string) {
 
 // --- the Transport implementation --------------------------------------------
 
-var _ Transport = (*ScriptedHarness)(nil)
+var _ Transport = (*RestartScriptedHarness)(nil)
 
 // sessionClient is one attached session's RPC surface.
 type scriptedSessionClient struct {
-	h         *ScriptedHarness
+	h         *RestartScriptedHarness
 	sessionID string
 	ev        *scriptedEvents
 }
@@ -748,7 +748,7 @@ func (e *responseLostError) Error() string {
 func (e *responseLostError) Unwrap() error { return e.cause }
 
 // stateData renders get_state's data payload.
-func (h *ScriptedHarness) stateData(sessionID string) map[string]any {
+func (h *RestartScriptedHarness) stateData(sessionID string) map[string]any {
 	h.mu.Lock()
 	_, live := h.live[sessionID]
 	h.mu.Unlock()
@@ -801,7 +801,7 @@ func scriptedEntriesPayload(entries []scriptedTranscriptEntry) []map[string]any 
 	return out
 }
 
-func (h *ScriptedHarness) Session(ctx context.Context, userID, workspaceID, sessionID string) (SessionClient, error) {
+func (h *RestartScriptedHarness) Session(ctx context.Context, userID, workspaceID, sessionID string) (SessionClient, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
@@ -825,7 +825,7 @@ func (h *ScriptedHarness) Session(ctx context.Context, userID, workspaceID, sess
 	return &scriptedSessionClient{h: h, sessionID: sessionID, ev: &scriptedEvents{}}, nil
 }
 
-func (h *ScriptedHarness) CreateSession(ctx context.Context, userID, workspaceID, sessionID string) (SessionClient, error) {
+func (h *RestartScriptedHarness) CreateSession(ctx context.Context, userID, workspaceID, sessionID string) (SessionClient, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
 	}
@@ -837,11 +837,11 @@ func (h *ScriptedHarness) CreateSession(ctx context.Context, userID, workspaceID
 	return &scriptedSessionClient{h: h, sessionID: sessionID, ev: &scriptedEvents{}}, nil
 }
 
-func (h *ScriptedHarness) Control(ctx context.Context, userID, workspaceID string) (SessionClient, error) {
+func (h *RestartScriptedHarness) Control(ctx context.Context, userID, workspaceID string) (SessionClient, error) {
 	return &scriptedSessionClient{h: h, sessionID: "", ev: &scriptedEvents{}}, nil
 }
 
-func (h *ScriptedHarness) ListSessionFiles(ctx context.Context, userID, workspaceID string) ([]SessionFileMeta, error) {
+func (h *RestartScriptedHarness) ListSessionFiles(ctx context.Context, userID, workspaceID string) ([]SessionFileMeta, error) {
 	matches, err := filepath.Glob(filepath.Join(h.dir, "*.jsonl"))
 	if err != nil {
 		return nil, err
@@ -863,7 +863,7 @@ func (h *ScriptedHarness) ListSessionFiles(ctx context.Context, userID, workspac
 	return out, nil
 }
 
-func (h *ScriptedHarness) OpenSessionFile(ctx context.Context, userID, workspaceID, sessionID string) (io.ReadCloser, error) {
+func (h *RestartScriptedHarness) OpenSessionFile(ctx context.Context, userID, workspaceID, sessionID string) (io.ReadCloser, error) {
 	path := h.sessionFilePath(sessionID)
 	f, err := os.Open(path) //nolint:gosec // G304: the transport-resolved session file
 	if err != nil {
@@ -875,7 +875,7 @@ func (h *ScriptedHarness) OpenSessionFile(ctx context.Context, userID, workspace
 	return f, nil
 }
 
-func (h *ScriptedHarness) RemoveSessionFile(ctx context.Context, userID, workspaceID, sessionID string) error {
+func (h *RestartScriptedHarness) RemoveSessionFile(ctx context.Context, userID, workspaceID, sessionID string) error {
 	h.mu.Lock()
 	delete(h.live, sessionID)
 	h.mu.Unlock()
@@ -886,7 +886,7 @@ func (h *ScriptedHarness) RemoveSessionFile(ctx context.Context, userID, workspa
 	return os.Remove(path) //nolint:gosec // G304: the transport-resolved session file
 }
 
-func (h *ScriptedHarness) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
+func (h *RestartScriptedHarness) Release(ctx context.Context, userID, workspaceID, sessionID string) error {
 	// Stop the child; KEEP the persisted .jsonl (#2265 M1).
 	h.mu.Lock()
 	delete(h.live, sessionID)
