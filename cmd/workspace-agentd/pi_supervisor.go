@@ -48,6 +48,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -265,6 +266,10 @@ type piSupervisor struct {
 	log    *zap.Logger
 	policy piProcessPolicy
 	agg    *piStateAggregator
+	// archivedDirect is the C2 supervisor-direct release pass's
+	// single-flight guard (pi_fleet_release.go): a drain is already
+	// running detached — the next health pass skips its pull.
+	archivedDirect atomic.Bool
 	// cfg is the spawn contract (binary/dir/env) — S5's bridge reads
 	// it for the ephemeral control child; the policies keep their own
 	// copies for the session children.
@@ -715,6 +720,14 @@ func (sup *piSupervisor) healthPass(ctx context.Context) {
 			zap.Int("children_live", sup.agg.liveChildren()),
 			zap.Int("child_cap", sup.childCap))
 	}
+	// C2: the supervisor-direct archived-set release — the incident's
+	// deadlock breaker. The sidecar loop's releases route through THIS
+	// container's bridge mux, which starves under exactly the
+	// saturation the releases exist to relieve (115 archived children,
+	// every release POST timing out, the fleet frozen at the limit).
+	// This leg releases through the policy — the process that owns the
+	// children — with no bridge round-trip.
+	sup.releaseArchivedDirect(ctx)
 	pollCtx, cancel := context.WithTimeout(ctx, sup.pollEvery+sup.pollTimeout)
 	defer cancel()
 	sup.policy.HealthPoll(pollCtx)

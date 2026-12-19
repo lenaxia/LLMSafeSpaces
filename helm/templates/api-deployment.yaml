@@ -194,6 +194,11 @@ spec:
             # (ms; <=0 disables the guard — pre-#2128 behavior).
             - name: LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS
               value: {{ dig "dueMarkObservationLagMs" 1000 .Values.board | quote }}
+            # #2402: the resume-time lease reconcile's evidence grace
+            # (seconds; <=0 disables the arm entirely — the born-red
+            # control, the pre-fix starved world).
+            - name: LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS
+              value: {{ dig "resumeReconcileGraceSeconds" 300 .Values.board | quote }}
             # #2100: the store-native evidence transport's engine-side
             # kill-switch (the agentd half reads the same env).
             - name: LLMSAFESPACES_BOARD_PRESENCEV2

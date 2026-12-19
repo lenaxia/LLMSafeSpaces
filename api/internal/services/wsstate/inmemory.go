@@ -208,6 +208,13 @@ func (s *InMemoryStore) TouchActiveSessions(ctx context.Context, workspaceID str
 	// Intentionally empty — no TTL to refresh.
 }
 
+// Ping reports the store's liveness: the in-memory store is process-local
+// and always alive (nil) — the honest answer for a backend that cannot be
+// dark.
+func (s *InMemoryStore) Ping(ctx context.Context) error {
+	return nil
+}
+
 // --- Deleted-session tombstones ---
 
 func (s *InMemoryStore) MarkSessionDeleted(ctx context.Context, workspaceID, sessionID string) {

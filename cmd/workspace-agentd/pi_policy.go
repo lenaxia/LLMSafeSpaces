@@ -48,6 +48,29 @@ import (
 // surface it, the per-session policy never produces it).
 var errPiBusySwitch = errors.New("pi single-process policy: active session is busy; switch_session blocked")
 
+// ErrPiFleetCapReached is the C1 hard-fleet-cap refusal: the fleet is
+// at cap and every child is busy or recently commanded, so a NEW attach
+// has no room and no evictable victim. The bridge maps it to 429 — the
+// caller retries when a child frees (attach-on-demand, the #1627
+// reversible contract: the refused session re-spawns on the next
+// attach). This is the 2026-12-18 incident's missing bound: the reap's
+// TTLs are activity-keyed and every pod boot's re-attach storm resets
+// every clock, so the ONLY bound a re-attach cannot outgrow is a
+// COUNT. Armed from LLMSAFESPACES_PI_CHILD_CAP (the workspace's
+// maxActiveSessions rides it); a direct construction (cap 0) keeps
+// today's unlimited semantics.
+var ErrPiFleetCapReached = errors.New("pi fleet cap reached: every child busy or recently commanded; no evictable victim")
+
+// piCapEvictQuietWindow protects the prompt race at eviction time: a
+// child commanded within this window may be between the prompt's
+// arrival and its first transcript write (not yet busy, the settle
+// contract cannot see it) — killing it mid-prompt loses the turn. The
+// reap's idleTTL is too long for a cap eviction (a fleet of recently
+// active children would refuse), so the cap uses its own short window:
+// children idle longer than this are evictable even if a command
+// landed recently.
+const piCapEvictQuietWindow = 30 * time.Second
+
 // piSessionHandle is one addressable platform session under a policy.
 type piSessionHandle interface {
 	// Call issues one RPC command against the session's process,
@@ -528,14 +551,30 @@ func (p *processPerSessionPolicy) childCount() int {
 // The spawn pins --session-id, so a respawn after crash RESUMES the
 // persisted session (validated: messageCount and entries survive
 // kill -9 + respawn).
+//
+// C1: a NEW attach at the hard fleet cap first evicts idle victims
+// (makeRoomLocked); a fleet of all-busy or all-recently-commanded
+// children refuses with ErrPiFleetCapReached — the cap is the one
+// bound the re-attach storm cannot outgrow (the incident's leak rode
+// activity-keyed TTLs that every attach resets).
 func (p *processPerSessionPolicy) Attach(_ context.Context, sessionID string) (piSessionHandle, error) {
 	if sessionID == "" {
 		return nil, errors.New("pi per-session policy: empty session id")
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	s, ok := p.children[sessionID]
+	var evicted []*supervisedPiChild
 	if !ok {
+		var refused bool
+		evicted, refused = p.makeRoomLocked()
+		if refused {
+			p.mu.Unlock()
+			p.log.Warn("pi fleet cap: attach refused — every child busy or recently commanded",
+				zap.String("session", sessionID),
+				zap.Int("cap", p.reap.childCap),
+				zap.Duration("quiet_window", piCapEvictQuietWindow))
+			return nil, ErrPiFleetCapReached
+		}
 		cfg := p.base
 		cfg.SessionID = sessionID
 		cfg.Ephemeral = false
@@ -551,9 +590,106 @@ func (p *processPerSessionPolicy) Attach(_ context.Context, sessionID string) (p
 		s.start()
 	}
 	if !s.waitLive() {
+		p.mu.Unlock()
+		p.stopEvicted(sessionID, evicted) //nolint:contextcheck // G118: deliberate — same detached-ladder discipline as the return path above
 		return nil, fmt.Errorf("pi per-session policy: session %q supervisor exited", sessionID)
 	}
+	p.mu.Unlock()
+	p.stopEvicted(sessionID, evicted) //nolint:contextcheck // G118: deliberate — the victims' graceful ladders run detached OFF the attach path (the caller's ctx dies with the request; the ladder owns its fresh background context via stop's own discipline, the Release leg's shape)
 	return s, nil
+}
+
+// makeRoomLocked enforces the hard fleet cap at attach (C1): when the
+// fleet is at cap, non-busy children past the quiet window are evicted
+// — never-commanded first, then oldest-commanded, then oldest-attached,
+// with a deterministic id tie-break (the reap's diffable-drain
+// discipline) — until one slot is free for the caller's spawn. The
+// victims leave the map UNDER the lock (the serialization point: two
+// racing attaches cannot both evict the same child) and their graceful
+// stops run AFTER the unlock (Release's discipline: never hold the
+// policy lock across the ~15s ladder). The busy truth is the
+// aggregator's settle contract (busySessions) read under the policy
+// lock — the same under-lock consult the reap's re-read establishes as
+// safe; a fleet of all-busy children refuses rather than killing a
+// mid-turn for capacity.
+func (p *processPerSessionPolicy) makeRoomLocked() ([]*supervisedPiChild, bool) {
+	fleetCap := p.reap.childCap
+	if fleetCap <= 0 || len(p.children) < fleetCap {
+		return nil, false
+	}
+	busy := p.agg.busySessions()
+	now := time.Now()
+	type capVictim struct {
+		id    string
+		child *supervisedPiChild
+		cmdAt time.Time
+		attAt time.Time
+	}
+	victims := make([]capVictim, 0, len(p.children))
+	for id, s := range p.children {
+		if busy[id] {
+			continue // an in-flight turn is never killed for capacity
+		}
+		cmdAt := s.lastCommandTime()
+		if !cmdAt.IsZero() && now.Sub(cmdAt) < piCapEvictQuietWindow {
+			continue // the prompt-race guard: a recently commanded child may be mid-prompt
+		}
+		victims = append(victims, capVictim{id, s, cmdAt, s.attachTime()})
+	}
+	sort.Slice(victims, func(i, j int) bool {
+		a, b := victims[i], victims[j]
+		if !a.cmdAt.IsZero() || !b.cmdAt.IsZero() {
+			if a.cmdAt.IsZero() != b.cmdAt.IsZero() {
+				return a.cmdAt.IsZero() // never-commanded children evict first
+			}
+			if !a.cmdAt.Equal(b.cmdAt) {
+				return a.cmdAt.Before(b.cmdAt)
+			}
+		}
+		if !a.attAt.Equal(b.attAt) {
+			return a.attAt.Before(b.attAt)
+		}
+		return a.id < b.id
+	})
+	need := len(p.children) - fleetCap + 1
+	if len(victims) < need {
+		return nil, true // every child busy or quiet-window protected: refuse
+	}
+	out := make([]*supervisedPiChild, 0, need)
+	for _, v := range victims[:need] {
+		delete(p.children, v.id)
+		p.remembered[v.id] = true
+		p.sessionEpochs[v.id] = v.child.Generation()
+		out = append(out, v.child)
+	}
+	return out, false
+}
+
+// stopEvicted runs the evicted children's graceful ladder OFF the
+// policy lock, in the background (the map removal above already
+// serialized the eviction — no new attach can reach the victims; the
+// ladder's ~15s worst case must not stall the caller's attach). The
+// originating session id rides the log line so the eviction is
+// attributable ("s-three's attach evicted s-one").
+func (p *processPerSessionPolicy) stopEvicted(requested string, victims []*supervisedPiChild) {
+	if len(victims) == 0 {
+		return
+	}
+	go func() {
+		var wg sync.WaitGroup
+		for _, v := range victims {
+			wg.Add(1)
+			go func(v *supervisedPiChild) {
+				defer wg.Done()
+				p.log.Info("pi fleet cap: evicted idle child (LRU; re-attach on demand)",
+					zap.String("requested_session", requested),
+					zap.String("session", v.sessionOf()),
+					zap.Time("last_command", v.lastCommandTime()))
+				v.stop(context.Background(), 10*time.Second)
+			}(v)
+		}
+		wg.Wait()
+	}()
 }
 
 // Release stops the session's child; the aggregator cell stays as the

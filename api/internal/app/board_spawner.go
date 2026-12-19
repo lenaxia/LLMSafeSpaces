@@ -46,6 +46,23 @@ import (
 // trailer's opening line (the wait-lifecycle block below the arm
 // trailers is shared by both arms — see TestCharterPrompt_Renders-
 // WaitLifecycle).
+//
+// PersonaCharterInline (the 2026-12-16 wrap-up-dispatch finding) is
+// the DEGRADE exception to the compose-no-behavior rule: the harness
+// could not load the role's agent (the A8 refusal — the pi leg has no
+// named-agent registry at all; an opencode pod's registry can be
+// stale), so there is no system prompt to ride and the charter carries
+// the persona's behavior INLINE — for review-lane claims the pinned
+// verdict-channel charter (DefaultReviewerRoleSystemPrompt /
+// DefaultWrapUpReviewerRoleSystemPrompt, the same prose the platform
+// seeds into the built-in roles). The degrade must NEVER render the
+// implementer loop on the review lane: a worker charter there is the
+// idle-hold defect class itself (the 2026-12-14/15 incident — every
+// verify-and-close row held its reviewer claim with an
+// implementer-chartered session that could not review, until the
+// orchestrator manual-minted). The role preamble still renders (the
+// reviewer knows which role it stands in for) and the dispatch drops
+// the agent key (boardSpawnRequest).
 func boardCharterPrompt(c *board.Claim) string {
 	var b strings.Builder
 	stage := c.Stage
@@ -87,6 +104,19 @@ func boardCharterPrompt(c *board.Claim) string {
 	// the bounce re-dispatch message uses, so the original implementer
 	// sees byte-equivalent findings whether re-dispatched or replaced.
 	b.WriteString(board.RenderVerdictChain(c.VerdictChain))
+	// PersonaCharterInline: the degrade's inline charter block sits
+	// between the task body and the persona trailer — the pinned
+	// verdict-channel prose, honestly named as the degrade it is (the
+	// role's system prompt could not ride; this prose IS the role's
+	// charter for this episode). Review lane only: the implementer
+	// lane's degrade (Persona=nil) renders the worker charter verbatim.
+	if c.Persona != nil && c.PersonaCharterInline {
+		fmt.Fprintf(&b, "NOTE: the workspace harness could not load the '%s' role's agent (agent_not_found — the harness\n", c.Persona.Label())
+		b.WriteString("registry does not carry it), so the role's charter is carried INLINE below: this prose IS the\n")
+		b.WriteString("role's charter for this episode, not a substitute for it.\n\n")
+		b.WriteString(boardPersonaInlineCharter(c))
+		b.WriteString("\n\n")
+	}
 	// #1947 (probe 2, live evidence): a persona-bearing charter closes
 	// on the PERSONA's outcome — never the implementer loop. The shipped
 	// trailer ("Work the task to completion … move the task to in_review
@@ -166,6 +196,33 @@ func boardRunID(c *board.Claim) string {
 	return fmt.Sprintf("%s-%s-%d", c.TaskID, stageTag, time.Now().UnixNano())
 }
 
+// boardPersonaInlineCharter renders the degrade's inline behavior
+// prose for a PersonaCharterInline claim: the pinned verdict-channel
+// charter of the claim's lane — the wrap-up judgment charter for a
+// wrapup row, the story reviewer's verdict-channel charter for an
+// in_review row (the same prose the platform seeds into the built-in
+// roles, so the degraded episode runs the role's OWN charter, not an
+// invented substitute). Only review-lane claims set the flag; the
+// wrapup check leads anyway (belt for any future caller).
+func boardPersonaInlineCharter(c *board.Claim) string {
+	if c.Task != nil && c.Task.Kind == board.TaskKindWrapup {
+		return board.DefaultWrapUpReviewerRoleSystemPrompt
+	}
+	return board.DefaultReviewerRoleSystemPrompt
+}
+
+// boardClaimIsReviewLane reports whether the claim's spawned session
+// performs the REVIEW (an in_review row, or a wrapup row) — the lane
+// whose A8 degrade must carry the verdict-channel charter inline. The
+// implementer lane (in_progress) keeps the worker-charter degrade: the
+// task body + implementer loop IS the working charter there.
+func boardClaimIsReviewLane(c *board.Claim) bool {
+	if c.Stage == board.StageInReview {
+		return true
+	}
+	return c.Task != nil && c.Task.Kind == board.TaskKindWrapup
+}
+
 // boardSpawnRequest builds the dispatch the spawner wires into
 // executor.Execute — extracted so the regression site itself (#1957:
 // the RunID reaching the wire) is pinnable without the k8s/HTTP seams.
@@ -182,12 +239,16 @@ func boardRunID(c *board.Claim) string {
 // is the board's layered context and composes no behavior. A claim
 // with no resolvable role (persona-less, or the defensive empty-role
 // shape) dispatches with NO agent key — byte-identical to pre-persona.
+// The A8 degrade's PersonaCharterInline arm also drops the agent key
+// (the harness refused it) while KEEPING the persona preamble — the
+// charter carries the verdict-channel prose inline instead
+// (boardPersonaInlineCharter).
 func boardSpawnRequest(c *board.Claim) *apiwf.NodeExecRequest {
 	spec := map[string]any{
 		"prompt":  boardCharterPrompt(c),
 		"session": "new", // fresh-charter, preserved: the worker's session outlives the dispatch turn (R9)
 	}
-	if c.Persona != nil && c.Persona.RoleID != "" {
+	if c.Persona != nil && c.Persona.RoleID != "" && !c.PersonaCharterInline {
 		spec["agent"] = c.Persona.RoleID
 	}
 	// The model key (design 0077 §5.1 step 2): the claim's RESOLVED ref
@@ -211,18 +272,41 @@ func boardSpawnRequest(c *board.Claim) *apiwf.NodeExecRequest {
 
 // boardSpawnRequestPersonalessRetry builds the DEGRADED re-dispatch for
 // a spawn the pod rejected with agentd's A8 agent_not_found (the
-// referenced role never materialized in that pod's opencode registry —
-// a role created after the pod's bootstrap, or a stale tmpfs). The
-// claim renders PERSONA-LESS (the charter's persona arm and the
-// agent key both drop — byte-identical to a pre-persona spawn), and
-// the RunID carries a fresh "-np" suffix: #1957's mux keys charter
-// delivery on the (workflow, run) pair and silently DROPS a re-used
-// key, so the degraded dispatch must never re-use the rejected
-// episode's RunID. One-shot by construction — the degraded spec
-// carries no agent key, so it cannot agent_not_found again.
+// referenced role never materialized in that pod's harness agent
+// registry — a role created after the pod's bootstrap, a stale tmpfs,
+// or the PI leg's permanent no-registry verdict). The RunID carries a
+// fresh "-np" suffix: #1957's mux keys charter delivery on the
+// (workflow, run) pair and silently DROPS a re-used key, so the
+// degraded dispatch must never re-use the rejected episode's RunID.
+// One-shot by construction — the degraded spec carries no agent key,
+// so it cannot agent_not_found again.
+//
+// The 2026-12-16 wrap-up-dispatch finding LANE-SPLITS the degraded
+// charter. The implementer lane keeps the byte-identical pre-finding
+// shape: the claim renders PERSONA-LESS (the charter's persona arm and
+// the agent key both drop — the task body + implementer loop is the
+// working charter on in_progress). The REVIEW lane (in_review rows,
+// wrapup rows) keeps the persona and flips PersonaCharterInline: the
+// agent key drops (the harness refused it) but the charter carries the
+// pinned verdict-channel charter INLINE — because a persona-less
+// WORKER charter on the review lane is the idle-hold defect class
+// itself: the spawned session holds the reviewer claim chartered with
+// the IMPLEMENTER loop ("move the task to in_review" — already behind
+// it), records no verdict, and the row idle-holds its claim + fleet
+// slot until the ladder churns it to the wedge terminus (the
+// 2026-12-14/15 incident: every verify-and-close row manual-minted by
+// the orchestrator). The degrade arm's original healing promise
+// ("the next pod bootstrap materializes the role and the next episode
+// heals") never fires on the pi leg — no bootstrap can materialize a
+// registry the harness does not have — so the degraded episode must be
+// able to do the work, not just await a heal that cannot come.
 func boardSpawnRequestPersonalessRetry(c *board.Claim) *apiwf.NodeExecRequest {
 	degraded := *c
-	degraded.Persona = nil
+	if boardClaimIsReviewLane(&degraded) {
+		degraded.PersonaCharterInline = true
+	} else {
+		degraded.Persona = nil
+	}
 	req := boardSpawnRequest(&degraded)
 	req.RunID += "-np"
 	return req
@@ -308,20 +392,30 @@ func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins
 				resp.ErrorCode, resp.Detail)
 		}
 		// A8 degrade (owner ruling posture: never a silently role-less
-		// worker): the pod's opencode registry lacks the referenced
-		// role's agent (stale bootstrap — the role vocabulary is
-		// delivered at pod boot), and agentd's pre-validation refused
-		// the dispatch instead of letting opencode silently fall back
-		// to the build agent. Degrade ONCE to the persona-less
-		// dispatch (warn-logged; the stored ref stays visible in the
-		// config view; the next pod bootstrap materializes the role
-		// and the next episode heals). Without this the episode would
-		// churn: re-arm re-claims, re-resolves the persona api-side
-		// (the role exists there), and re-dispatches into the same
-		// rejection forever — the reviewerless-review trap.
+		// worker): the pod's harness agent registry lacks the referenced
+		// role's agent (a stale bootstrap — the role vocabulary is
+		// delivered at pod boot — or the PI leg's permanent no-registry
+		// verdict: pi has no named-agent registry at all, so EVERY
+		// persona dispatch renders agent_not_found BY CONSTRUCTION),
+		// and agentd's pre-validation refused the dispatch instead of
+		// letting opencode silently fall back to the build agent.
+		// Degrade ONCE (warn-logged; the stored ref stays visible in
+		// the config view; an opencode pod heals on its next
+		// bootstrap). Without this the episode would churn: re-arm
+		// re-claims, re-resolves the persona api-side (the role exists
+		// there), and re-dispatches into the same rejection forever —
+		// the reviewerless-review trap.
+		//
+		// The 2026-12-16 wrap-up-dispatch finding: the degrade is
+		// LANE-SPLIT (boardSpawnRequestPersonalessRetry) — the review
+		// lane degrades to the inline verdict-channel charter (a
+		// persona-less WORKER charter there is the idle-hold defect
+		// class: the 2026-12-14/15 incident's every verify-and-close
+		// row), the implementer lane keeps the worker-charter degrade.
 		if resp.SessionID == "" && resp.ErrorCode == agentd.ErrorCodeAgentNotFound && c.Persona != nil {
-			slog.WarnContext(ctx, "board: spawn: role agent not materialized in the workspace pod (A8 agent_not_found) — degrading to a persona-less dispatch",
-				"workspaceID", c.WorkspaceID, "taskId", c.TaskID, "roleId", c.Persona.RoleID, "detail", resp.Detail)
+			slog.WarnContext(ctx, "board: spawn: role agent not materialized in the workspace pod (A8 agent_not_found) — degrading the dispatch (review lane carries the verdict charter inline)",
+				"workspaceID", c.WorkspaceID, "taskId", c.TaskID, "roleId", c.Persona.RoleID,
+				"reviewLane", boardClaimIsReviewLane(c), "detail", resp.Detail)
 			resp, err = executor.Execute(ctx, c.WorkspaceID, podIP, boardSpawnRequestPersonalessRetry(c))
 			if err != nil {
 				return "", fmt.Errorf("board: spawn dispatch: %w", err)

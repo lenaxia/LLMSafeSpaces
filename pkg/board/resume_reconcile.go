@@ -1,0 +1,459 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package board
+
+import (
+	"context"
+	"log/slog"
+	"time"
+)
+
+// resume_reconcile.go — the lease→session→claim-token chain reconcile
+// (the 2026-12-15 dispatch-starvation incident, tsk-open-moonlight-strolls;
+// the #2356 phantom-reap generalized off the session-existence vouch).
+//
+// THE INCIDENT (the charter's evidence, mechanism CONFIRMED by the
+// instrumented reproduction pinned in resume_reconcile_integration_test.go):
+//
+//	A compute refresh killed every worker session in the workspace but
+//	killed NONE of their claims' leases (24h TTL, minted ~07:2x). Three
+//	arms each declined to converge the ghost claims, and together they
+//	starved the dispatcher for ~8 hours:
+//
+//	  1. THE LADDER IS LAPSE-KEYED: rc1Reclaims' victim scan reads
+//	     `lease_expires_at < now()` — a LIVE lease is invisible to every
+//	     quiet/nudge/wedge arm. The ghost claims never entered the victim
+//	     set, so no sentinel was ever armed against them.
+//	  2. THE PHANTOM REAP'S VOUCH IS SESSION-EXISTENCE: the session index
+//	     is control-plane state — its rows PERSIST across a pod recreation
+//	     (and the harness store's boot reseed re-attests every historical
+//	     session), so a refresh-killed session still "resolves". The reap
+//	     declined; the ghost kept its slot.
+//	  3. THE SLOT GATE COUNTED THE GHOSTS: slotOccupancyWhere counts
+//	     `lease_expires_at >= now()` — the ghosts occupied the project's
+//	     worker_slots for the whole lease lifetime. The dispatch drive
+//	     no-minted (the quiet gate) every 30s sweep.
+//
+//	And the amplifier: the induced idleness fired the idle-suspend
+//	heuristic. While suspended the drive SKIPS the workspace, the freeze
+//	RENEWS the ghost leases forever, and the phantom reap SKIPS frozen
+//	workspaces — so a workspace with a FREE slot (the 15:1x observation:
+//	1/2 in use) still minted nothing for hours. The suspension did not
+//	cause the starvation; it entombed it.
+//
+// THE FIX — match the CHAIN, not session-existence. A live claim is a
+// STALE LEASE HOLDER when its owning session shows NO live-process
+// evidence binding it to the claim:
+//
+//	lease  : the row's live claim (stage, token, live lease, non-pending)
+//	session: the assignee identity (index row OR phrase form)
+//	token  : the session's claim-directed evidence that it is WORKING
+//	         THIS claim or is a LIVE process able to continue it:
+//	           - a FRESH presence row in a WORKING state
+//	             (mid_turn/suspended_ask — a turn attestation IS a live
+//	             process; the #2100 ruling), OR
+//	           - membership in the workspace's LIVE session set
+//	             (SessionLiveSource — the pod's own process registry:
+//	             the wsstate ACTIVE set, admission + TTL + the
+//	         boot-epoch converge pass, so a refresh-killed session's
+//	             stale entry is cleared by evidence, not by hope).
+//
+// Session-index EXISTENCE is deliberately NOT evidence: that is the
+// exact vouch the incident defeated (the charter's "not session-
+// existence alone"). Fresh idle/unknown presence beats are likewise NOT
+// evidence: the boot reseed publishes unknown/idle beats for every
+// historical session from the SAME live agentd, so a fresh non-working
+// row attests the POD, never the SESSION. An ARMED sentinel (nudge_id
+// set) is skipped — the ladder owns that episode (no second writer on a
+// row the quiet arms are actively converging). A frozen workspace is
+// skipped — the freeze owns it (the phantom reap's own posture).
+//
+// WHAT THIS ARM IS NOT: it is not the wake machinery. A session that is
+// LIVE (in the set) but idle between turns is the quiet-wake's
+// constituency — its claim is NEVER reaped here; the chain holds (the
+// session can continue the claim). The known fault window is the
+// SessionLiveSource's own TTL: a live-but-idle session past the ACTIVE
+// set's recovery window with no working presence and no armed sentinel
+// has no live evidence and converges here — depose-or-lapse with the
+// work preserved on the workspace (the deliverable rides the tree; the
+// row re-feeds through the ordinary machinery). That is the honest
+// no-live-evidence posture, the same one the live-vs-restored read-edge
+// derivation documents.
+//
+// ORDERING (deliverable 2): the arm runs in the sweep BEFORE the
+// pending coupling and the dispatch drive — reap, then feed. On
+// workspace resume (the frozen→running transition this arm observes)
+// the SAME sweep performs the reap and then re-opens the dispatch: the
+// starved window must never re-open. The resume edge is logged
+// explicitly (deliverable 3): reaped leases with session, story, and
+// mint age, then the post-reconcile slot state per affected workspace.
+//
+// SAFETY VALVE: ResumeReconcileGrace <= 0 disables the arm entirely —
+// the born-red control (the disabled posture is the pre-fix world, the
+// starved window, pinned). The default grace is the phantom reap's own
+// 5m: the same "how long may a live claim's owner show no evidence"
+// bound, riding the claim-mint clock (last_progress_at — the exact
+// grace proxy phantom_reap.go already standardized; the persona
+// re-arm's in-place mint makes stage_entered_at unusable, review r1).
+
+// SessionLiveSource answers "which sessions in this workspace have a
+// LIVE process right now?" — the pod's own operational registry (the
+// production adapter reads the wsstate ACTIVE set: admission on live
+// contact, the auto-recovery TTL, the boot-epoch converge pass that
+// clears a proven-restarted pod's stale entries). One batched question
+// per workspace per sweep (the call-hygiene rule: in-memory or one
+// store read, never a Kubernetes round trip). Absent from the answer =
+// no live-process evidence (the honest reading — absence of evidence
+// never decodes as life, liveness.go's discipline).
+//
+// NIL = INERT: the arm requires the live-process leg. Without it the
+// chain check would false-reap live workers in deployments with the
+// presence publisher off (no working-state rows to vouch them) — the
+// AssigneeLivenessSource house pattern: every guarantee holds at nil,
+// and nil means the reconcile reduces to the phantom reap's existing
+// behavior byte-identically.
+//
+// AN ERROR IS DARK: a source that cannot answer returns an error and
+// the arm SKIPS its reaps for that workspace this sweep (the suspend
+// source's mirror rule — "a broken source must not freeze the fleet's
+// leases forever" becomes "a broken source must not depose the fleet's
+// claims on a dark leg"). An outage must never read fleet-wide
+// "no session is alive".
+type SessionLiveSource interface {
+	LiveSessions(ctx context.Context, workspaceID string) (map[string]bool, error)
+}
+
+// WithSessionLiveSource installs the chain check's live-process leg
+// (the app's wsstate-backed adapter). Nil (or absent) = the arm is
+// inert (pinned).
+func WithSessionLiveSource(src SessionLiveSource) Option {
+	return func(s *Service) { s.sessionLive = src }
+}
+
+// resumeVictim is one scanned stale-lease candidate (the sibling arms'
+// unlocked-scan + guarded-write shape).
+type resumeVictim struct {
+	id, project, episode, stage string
+	failures                    int32
+	shortID, assignee           string
+	ws                          string
+	mintAgeSecs                 float64
+}
+
+// mintAge renders the scan's mint-age seconds (the claim-mint clock —
+// last_progress_at, the phantom arm's grace proxy) as a duration.
+func (v resumeVictim) mintAge() time.Duration {
+	return time.Duration(v.mintAgeSecs * float64(time.Second))
+}
+
+// resumedWorkspace is one observed frozen→running transition (the
+// resume edge's log record).
+type resumedWorkspace struct {
+	id        string
+	frozenFor time.Duration
+	// reaps is THIS workspace's own reap count from the same pass
+	// (the resume log's per-workspace honesty — review r1: stamping
+	// the sweep-wide counter on every resumed line misattributed the
+	// fleet's reaps to workspaces that reaped none).
+	reaps int
+}
+
+// rcResumeReconcile reaps live claims whose lease→session→claim-token
+// chain is broken (the owning session shows no live-process evidence).
+// Runs in the sweep's RC1 lease family, AFTER the phantom reap and
+// BEFORE the pending coupling + dispatch drive — the reap-then-feed
+// ordering (deliverable 2). Returns the number of reaps that landed
+// and the resumed workspaces observed this pass (the resume edge).
+func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspace, error) {
+	grace := s.cfg.resumeReconcileGraceOrDefault()
+	if grace <= 0 || s.sessionLive == nil {
+		// The disabled posture (the born-red control) or the unwired
+		// live leg: the reconcile is inert — the phantom reap's own
+		// behavior stands byte-identically.
+		return 0, nil, nil
+	}
+	frozen := s.suspendSnapshot(ctx)
+	resumed := s.observeFrozenTransitions(frozen)
+
+	fresh := s.cfg.presenceFreshnessOrDefault().Seconds()
+	rows, err := s.q().Query(ctx, `
+		SELECT t.id, t.project_id, COALESCE(t.lease_expires_at::text, 'null'), t.failure_count,
+			COALESCE(t.short_id,''), COALESCE(t.assignee_session,''),
+			COALESCE(p.target_workspace_id::text,''), t.stage,
+			EXTRACT(EPOCH FROM (now() - COALESCE(t.last_progress_at, t.stage_entered_at))),
+			EXISTS (
+				SELECT 1 FROM session_presence sp
+				WHERE sp.workspace_id = p.target_workspace_id
+				  AND (sp.session_id = t.assignee_session
+				       OR sp.session_id IN (SELECT si2.session_id FROM session_index si2
+				                            WHERE si2.workspace_id = p.target_workspace_id::text
+				                              AND lower(si2.short_id) = lower(t.assignee_session)))
+				  AND sp.state IN ('mid_turn','suspended_ask')
+				  AND sp.published_at > now() - make_interval(secs=>$2::float8)
+			)
+		FROM tasks t
+		JOIN projects p ON p.id = t.project_id
+		WHERE t.stage IN ('in_progress','in_review')
+		  AND t.claim_token IS NOT NULL
+		  AND COALESCE(t.assignee_session,'') <> ''
+		  AND NOT t.pending_input
+		  AND t.lease_expires_at >= now()
+		  -- THE MINT-AGE GRACE (the claim-mint clock, phantom_reap.go's
+		  -- standard): a just-minted claim is never reaped for its own
+		  -- spawn→stamp→register window.
+		  AND COALESCE(t.last_progress_at, t.stage_entered_at) < now() - make_interval(secs=>$1::float8)
+		  -- NO ARMED SENTINEL: a nudged episode is the ladder's — the
+		  -- quiet arms own its verdict (no second writer).
+		  AND t.nudge_id IS NULL
+		  AND p.target_workspace_id IS NOT NULL`,
+		grace.Seconds(), fresh)
+	if err != nil {
+		return 0, resumed, err
+	}
+	var candidates []resumeVictim
+	workingPresence := map[string]bool{} // task id → the assignee showed a fresh working-state row
+	for rows.Next() {
+		var v resumeVictim
+		var working bool
+		if err := rows.Scan(&v.id, &v.project, &v.episode, &v.failures, &v.shortID, &v.assignee,
+			&v.ws, &v.stage, &v.mintAgeSecs, &working); err != nil {
+			rows.Close()
+			return 0, resumed, err
+		}
+		candidates = append(candidates, v)
+		workingPresence[v.id] = working
+	}
+	rows.Close()
+
+	// THE CHAIN CHECK: resolve each candidate's identity forms (the raw
+	// harness id + the #1756 phrase) and ask the live-process leg once
+	// per workspace (the call-hygiene rule). The identity resolution is
+	// DB-side (the index maps phrase → raw id); the live consult is the
+	// seam's. A session is LIVE when EITHER form is in the set; the
+	// presence working-state row vouches independently.
+	liveByWS := map[string]map[string]bool{}
+	wsDark := map[string]bool{}      // workspaces whose live leg is DARK this sweep (no reaps ride it)
+	phraseRaw := map[string]string{} // phrase ref → raw session id (per scan)
+	var victims []resumeVictim
+	for _, v := range candidates {
+		if frozen[v.ws] {
+			continue // the freeze owns the episode (the phantom posture)
+		}
+		if workingPresence[v.id] {
+			continue // claim-directed evidence: a fresh working-state attestation
+		}
+		live, ok := liveByWS[v.ws]
+		if !ok {
+			l, err := s.sessionLive.LiveSessions(ctx, v.ws)
+			if err != nil {
+				// DARK: cannot ask is not "no session is alive" — the
+				// suspend-source honesty rule's mirror. No reap rides a
+				// dark leg; the next sweep retries (the loud gauge is the
+				// adapter's).
+				slog.WarnContext(ctx, "board: resume reconcile live leg DARK — no reaps this sweep",
+					"workspace_id", v.ws, "err", err.Error())
+				wsDark[v.ws] = true
+				liveByWS[v.ws] = map[string]bool{}
+				continue
+			}
+			if l == nil {
+				l = map[string]bool{}
+			}
+			liveByWS[v.ws] = l
+			live = l
+		}
+		if wsDark[v.ws] {
+			continue
+		}
+		raw := s.resolveAssigneeRaw(ctx, v.ws, v.assignee)
+		if raw != v.assignee {
+			phraseRaw[v.assignee] = raw
+		}
+		if live[v.assignee] || (raw != v.assignee && live[raw]) {
+			continue // live-process evidence: the session can continue the claim
+		}
+		victims = append(victims, v)
+	}
+	if len(victims) == 0 {
+		return 0, resumed, nil
+	}
+
+	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
+	applied := 0
+	// THE SLOT-STATE LOG'S SCOPE (review r1): count reaps where they
+	// LAND — per workspace, in the write loop — so a multi-workspace
+	// sweep's slot-state line carries that workspace's OWN reap count
+	// (stamping the sweep-wide counter on every workspace was a
+	// misattribution), and only a workspace whose reap LANDED logs the
+	// slot state (a scan hit whose guarded write raced a concurrent
+	// writer is converged by them, not touched by this pass).
+	wsReaped := map[string]int{}
+	for _, v := range victims {
+		tx, err := s.store.pool.Begin(ctx)
+		if err != nil {
+			return applied, resumed, err
+		}
+		// The guarded write re-checks the CLAIM-IDENTITY subset of the
+		// scan's predicates (the sibling arms' discipline): a concurrent
+		// stage move, re-claim, or identity change between scan and
+		// write yields 0 rows — converged by them. The scan-only
+		// predicates (the grace, the live-evidence consults) are the
+		// sweep's own milliseconds window.
+		tag, err := tx.Exec(ctx, `
+			UPDATE tasks SET
+				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
+				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
+				wait_on=NULL, wait_reason=NULL,
+				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
+				cooldown_until=now()+make_interval(secs=>$3::float8)
+			WHERE id=$1 AND stage IN ('in_progress','in_review')
+			  AND NOT pending_input
+			  AND claim_token IS NOT NULL AND assignee_session=$2
+			  AND lease_expires_at >= now()`,
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, resumed, err
+		}
+		if tag.RowsAffected() == 0 {
+			_ = tx.Rollback(ctx)
+			continue // raced a concurrent writer: converged by them
+		}
+		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:resume:"+v.id+":"+v.episode,
+			"reclaim", "task", v.id, sys,
+			map[string]any{"task_id": v.id, "stage": v.stage,
+				"reason":              ReclaimReasonStaleLease,
+				"assignee":            v.assignee,
+				"mint_age_seconds":    int64(v.mintAge().Seconds()),
+				"failure_count":       v.failures + 1,
+				"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return applied, resumed, err
+		}
+		if err := s.commitPublishing(ctx, tx, evt); err != nil {
+			return applied, resumed, err
+		}
+		s.emitLease(ctx, LeaseEvent{
+			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
+			Assignee: v.assignee, Reason: ReclaimReasonStaleLease, FailureCount: v.failures + 1,
+		})
+		staleLeaseReaps.Inc()
+		slog.WarnContext(ctx, "board: stale lease reaped — the lease→session→claim-token chain is broken (the owning session shows no live-process evidence; the dispatch re-feeds)",
+			"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
+			"workspace_id", v.ws, "assignee", v.assignee,
+			"mint_age_seconds", int64(v.mintAge().Seconds()), "failure_count", v.failures+1)
+		applied++
+		wsReaped[v.ws]++
+	}
+
+	// THE RESUME EDGE'S OBSERVABILITY (deliverable 3): for each
+	// workspace the pass reaped IN, log the post-reconcile slot state
+	// — the panel's own arithmetic (slotOccupancyWhere) per project,
+	// so the log answers "what does the gate read now" without a UI
+	// trip. Scope is reaped-only by construction: the unsuspend leg's
+	// resumed workspaces are absent here (their gate arithmetic is
+	// unchanged by this pass — the reaped workspaces are the ones the
+	// gate re-opens for), and each line's `reaped` count is that
+	// workspace's own.
+	for ws, n := range wsReaped {
+		s.logResumeSlotState(ctx, ws, n)
+	}
+	// The resume log's reaps are per-workspace too (the same honesty
+	// rule): a resumed workspace that reaped nothing logs 0, never the
+	// sweep's fleet-wide count.
+	for i := range resumed {
+		resumed[i].reaps = wsReaped[resumed[i].id]
+	}
+	return applied, resumed, nil
+}
+
+// resolveAssigneeRaw resolves a #1756 phrase assignee ref to its raw
+// session id (the identity forms' belt; the live set is keyed on raw
+// ids). The ref itself resolves unchanged when no phrase row exists.
+func (s *Service) resolveAssigneeRaw(ctx context.Context, ws, ref string) string {
+	var raw string
+	err := s.q().QueryRow(ctx, `
+		SELECT si.session_id FROM session_index si
+		WHERE si.workspace_id = $1::text AND si.deleted_at IS NULL
+		  AND lower(si.short_id) = lower($2::text)
+		LIMIT 1`, ws, ref).Scan(&raw)
+	if err != nil {
+		return ref
+	}
+	return raw
+}
+
+// logResumeSlotState logs the post-reconcile slot state for one
+// workspace (the gate's own arithmetic per project — the health
+// panel's numbers, verbatim, so the resume log carries the proof the
+// gate re-opened).
+func (s *Service) logResumeSlotState(ctx context.Context, ws string, reaped int) {
+	rows, err := s.q().Query(ctx, `
+		SELECT p.id, COALESCE(p.short_id,''), p.worker_slots,
+		       (SELECT count(*) FROM tasks ts
+		        WHERE ts.project_id = p.id AND `+slotOccupancyWhere+`)
+		FROM projects p
+		WHERE p.target_workspace_id = $1::uuid AND p.status='active'`, ws)
+	if err != nil {
+		return // the log is best-effort; the reap already landed
+	}
+	defer rows.Close()
+	type slotRow struct {
+		project, shortID string
+		inUse, slots     int
+	}
+	var slots []slotRow
+	for rows.Next() {
+		var r slotRow
+		if err := rows.Scan(&r.project, &r.shortID, &r.slots, &r.inUse); err == nil {
+			slots = append(slots, r)
+		}
+	}
+	attrs := []any{"workspace_id", ws, "reaped", reaped}
+	for _, r := range slots {
+		attrs = append(attrs, "slot_"+r.shortID, r.inUse)
+		attrs = append(attrs, "slots_"+r.shortID, r.slots)
+	}
+	slog.InfoContext(ctx, "board: resume reconcile slot state — the post-reconcile gate arithmetic", attrs...)
+}
+
+// observeFrozenTransitions tracks the frozen-set across sweeps on the
+// reconciler's own Service instance and returns this pass's
+// frozen→running transitions (the resume edge). One entry per
+// workspace: the first sweep it was seen frozen (the resume log's
+// frozen-for duration). The state is the reconciler's own — the same
+// class as the watermark (a sweep-side memory, never a scheduler).
+func (s *Service) observeFrozenTransitions(frozen map[string]bool) []resumedWorkspace {
+	s.frozenMu.Lock()
+	defer s.frozenMu.Unlock()
+	if s.frozenSeen == nil {
+		s.frozenSeen = map[string]time.Time{}
+	}
+	var resumed []resumedWorkspace
+	for ws, since := range s.frozenSeen {
+		if !frozen[ws] {
+			resumed = append(resumed, resumedWorkspace{id: ws, frozenFor: time.Since(since)})
+			delete(s.frozenSeen, ws)
+		}
+	}
+	for ws := range frozen {
+		if _, ok := s.frozenSeen[ws]; !ok {
+			s.frozenSeen[ws] = time.Now()
+		}
+	}
+	return resumed
+}
+
+// resumeReconcileGraceOrDefault renders the chain reconcile's evidence
+// grace. <= 0 DISABLES the arm entirely (the born-red control — the
+// disabled posture is the pre-fix world, pinned); the default clamp is
+// NOT applied here so the disabled posture stays reachable from
+// hand-built configs. Production arms the 5m default through the
+// config loader (board.resumeReconcileGraceSeconds →
+// boardEngineConfigOf — the review r1 wiring fix; DefaultEngineConfig
+// remains the test/hand-built helper).
+func (c EngineConfig) resumeReconcileGraceOrDefault() time.Duration {
+	return c.ResumeReconcileGrace
+}

@@ -322,3 +322,30 @@ it — verified first-hand via `board_read` before any other act (the stage cell
   the re-dispatched worker" residue is closed by the worker it passed to.
 
 Remaining: the orchestrator's merge of PR #2405 — hand-off at APPROVED, never self-merge.
+
+## Adoption leg (2026-12-19, the orphaned-PR adoption lane)
+
+The authoring session went offline with the PR APPROVED (3×) at head
+0a0951433. Adopted: merged origin/main — COORDINATE.md (main's merged records
++ this lane's tsk-dapper-carousel-drills row appended), CHANGELOG.md (main's
+top-[Unreleased] restructure taken; the SessionPropagation entry appended
+beneath it), spec/tla/README.md (main's #2398 GenerationBreaker section +
+#2401's CI-lane docs kept; this PR's SessionPropagation section — the
+56,613-distinct queued-window model and the #2319 extension section — carried
+in; the header table, the StateConstraint note, and the lane's models.tsv
+bounds table re-pinned to the merged model's truth).
+
+### THE MERGE RECONCILE — the #2401 TLC-lane landing incorporated
+
+While this PR was in flight, main landed the TLC CI lane (#2401) — the lane's
+models.tsv pins SessionPropagation at 1,002 distinct (the pre-queued-window
+model). This PR's queued-window proof GROWS the model: a clean run at the
+merged tree measures 56,613 distinct (479,162 generated, depth 27), constraint
+coverage 406,466 fired : 479,575 evaluated (73,109 pruned). The lane's drift
+gate would fail on every subsequent run until the docs caught up:
+
+- `MC_SessionPropagation` row re-pinned: 56,613 distinct / max 75,000 /
+  prunes 73,109 / allowance 147,000. The README bounds table mirrored.
+- `bash spec/tla/run-tlc-lane.sh` at this tree: **LANE PASS — all 3 models
+  clean** (SprintBoard 56,263 / SessionPropagation 56,613 /
+  GenerationBreaker 8,244).

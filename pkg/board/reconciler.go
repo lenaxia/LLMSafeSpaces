@@ -69,12 +69,16 @@ const (
 	fpPersonaPre         = "persona.pre"
 	fpPersonaPost        = "persona.post"
 	fpPhantomPre         = "phantom.pre"
-	fpDispatchPre        = "dispatch.pre"
-	fpPendingPre         = "pending.pre"
-	fpRC2Pre             = "rc2.pre"
-	fpRC3Pre             = "rc3.pre"
-	fpRC4Pre             = "rc4.pre"
-	fpWatermarkPre       = "watermark.pre"
+	// fpResumePre fires before the chain reconcile's scan (the
+	// kill-test seam: a fault here aborts only its phase; the next
+	// sweep converges).
+	fpResumePre    = "resume.pre"
+	fpDispatchPre  = "dispatch.pre"
+	fpPendingPre   = "pending.pre"
+	fpRC2Pre       = "rc2.pre"
+	fpRC3Pre       = "rc3.pre"
+	fpRC4Pre       = "rc4.pre"
+	fpWatermarkPre = "watermark.pre"
 	// fpNudgeReclaimCommit fires immediately BEFORE the #2129
 	// delivery-failure fallback's commit — a fault here rolls the
 	// overlay back exactly as a failed COMMIT would (the deferred
@@ -214,6 +218,33 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 		return res, err
 	}
 	res.PhantomReaps = reaped
+
+	// --- the lease→session→claim-token chain reconcile (the 2026-12-15
+	// dispatch-starvation fix) --------------------------------------------
+	// A live claim whose owning session shows NO live-process evidence
+	// is a stale lease holder: the session-index existence vouch that
+	// protected it does not survive a refresh (the index is control-
+	// plane state and the boot reseed re-attests every historical
+	// session), the ladder is lapse-keyed and never sees a live lease,
+	// and the slot gate counts the ghost for the lease lifetime. Reaped
+	// here — BEFORE the pending coupling and the dispatch drive, so the
+	// resume edge's first sweep performs reap-then-feed (deliverable 2:
+	// the starved window must never re-open) — the row converges through
+	// the ordinary machinery (RC1 reclaim → drive re-claim through the
+	// gate).
+	if err := s.failAt(ctx, fpResumePre); err != nil {
+		return res, err
+	}
+	resumeReaps, resumedWS, err := s.rcResumeReconcile(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.ResumeReaps = resumeReaps
+	for _, rws := range resumedWS {
+		slog.InfoContext(ctx, "board: workspace resumed — the chain reconcile runs before the dispatch re-opens (the resume edge)",
+			"workspace_id", rws.id, "frozen_for_seconds", int64(rws.frozenFor.Seconds()),
+			"resume_reaps", rws.reaps)
+	}
 
 	// --- pending-input coupling (worker origin) ------------------------
 	if err := s.failAt(ctx, fpPendingPre); err != nil {
@@ -1111,6 +1142,16 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 		ev.FailureCount = v.failures + 1
 		leaseOut = append(leaseOut, ev)
+		// #2265 M1 parity (the 2026-12-18 orphan leak): the wedge arm
+		// drains its victim; the plain-lapse arm leaked its deposed
+		// session — one ~90 MiB child per lapse cycle, the fleet grew
+		// with cumulative failures under caps that bound only concurrent
+		// claims. The candidate rides the same census-guarded fire
+		// (below): a session holding a live claim elsewhere survives.
+		archives = append(archives, sessionArchive{
+			taskID: v.id, taskShort: v.shortID, projectID: v.project,
+			session: v.assignee, attempts: int(v.failures) + 1, reason: ArchiveReasonDeposed,
+		})
 		applied++ // r1-C5: count what landed, not what was scanned
 		// S8 (owner ruling 2026-10-30): the guarded UPDATE above proves
 		// THIS sweep ended the claim (RowsAffected>0 under the expiry
@@ -1863,7 +1904,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// in_review unclaimed (the §7 carve-out's own convergence path:
 		// THIS pass re-mints when admission clears, on the sweep
 		// cadence). Quiet deferral, LOUD log — never silent.
-		if deferred, reason := s.admissionDeferred(v.ws); deferred {
+		if deferred, reason := s.admissionDeferred(ctx, v.ws); deferred {
 			s.logAdmissionDeferral(ctx, v.ws, v.project, v.id, reason)
 			_ = tx.Rollback(ctx)
 			continue
