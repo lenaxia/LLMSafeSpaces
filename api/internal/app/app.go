@@ -1829,6 +1829,18 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				// phase cache — nil-safe and honest (an unseen workspace
 				// is never frozen; today's semantics).
 				board.WithSuspendSource(newBoardSuspendSource(proxyHandler.GetAllKnownPhases)),
+				// The lease→session→claim-token chain reconcile (the
+				// 2026-12-15 dispatch-starvation fix, resume_reconcile.go):
+				// the live-process leg over the resolver host's wsstate
+				// ACTIVE set — the pod's own "this session has a live
+				// process" memory (admission + TTL + the boot-epoch
+				// converge pass). The resolver host is constructed before
+				// this point and its store swaps forward on the Redis
+				// wiring, so the accessor closure reads the FINAL store at
+				// call time. A dark leg (Ping failure, unwired store)
+				// skips the arm's reaps — never a mass-depose on an
+				// outage; a nil source would render the arm inert.
+				board.WithSessionLiveSource(newBoardSessionLiveSource(resolverHost.State)),
 				// The salvage-prefer terminal (the claim wait lifecycle,
 				// §5): the two worker-claim exhaustion sites probe the
 				// lane's leftover work through this source — the same
@@ -3279,6 +3291,14 @@ func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 		// the engine guard DISABLED (pre-#2128 behavior verbatim,
 		// the rollback lever); the loader's default arms 1000ms.
 		DueMarkObservationLag: time.Duration(cfg.Board.DueMarkObservationLagMs) * time.Millisecond,
+		// #2402: the resume-time lease reconcile's evidence grace —
+		// how long a live claim's owning session may show NO
+		// live-process evidence before the sweep reaps the
+		// refresh-ghost lease. <=0 DISABLES the arm entirely (the
+		// born-red control, pinned in pkg/board); the loader's
+		// default arms 300s (the review r1 wiring fix — the arm must
+		// run in production, the deployment that starved).
+		ResumeReconcileGrace: time.Duration(cfg.Board.ResumeReconcileGraceSeconds) * time.Second,
 		// #2100: the store-native evidence transport — the
 		// engine-side half of the kill-switch (the agentd half reads
 		// the same env).

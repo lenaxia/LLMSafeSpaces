@@ -90,6 +90,14 @@ const (
 	// a PHANTOM — reaped (lapsed) rather than left blocking the real
 	// worker for a lease lifetime (phantom_reap.go).
 	ReclaimReasonPhantomOwner = "phantom_owner_unresolved"
+	// The chain reconcile (resume_reconcile.go, the 2026-12-15 dispatch
+	// starvation): a live claim whose owning session shows NO
+	// live-process evidence — a stale lease holder the session-index
+	// existence vouch wrongly protected (the #2356 reap generalized off
+	// the existence check). Distinct from phantom_owner_unresolved: the
+	// session RESOLVES in the index; what is missing is the
+	// lease→session→claim-token chain.
+	ReclaimReasonStaleLease = "stale_lease_owner"
 	// S5: the DEPOSED directive's manager-accelerated reclaim (depose.go)
 	// — the salvage-handoff reclaim; the pointer rides the row, the
 	// event tells the lease plane WHICH claim went away and why.

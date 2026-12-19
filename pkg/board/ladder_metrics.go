@@ -30,6 +30,13 @@ const (
 	// pollution class (the 2026-12-14 finding) is invisible unless the
 	// reap is counted.
 	PhantomReapsMetricName = "board_phantom_reaps_total"
+	// StaleLeaseReapsMetricName — stale lease claims reaped by the chain
+	// reconcile (resume_reconcile.go): a live claim whose
+	// lease→session→claim-token chain is broken (the owning session
+	// shows no live-process evidence — the session-index existence vouch
+	// is not evidence). Always-on: the 2026-12-15 dispatch-starvation
+	// class is invisible unless the reap is counted.
+	StaleLeaseReapsMetricName = "board_stale_lease_reaps_total"
 	// LadderHeartbeatLapseMetricName — renewal evidence suppressed by
 	// the heartbeat-lapse arm (#2043). Deliberately NOT a label on
 	// LeaseRenewalsMetricName: a lapse suppression is the OPPOSITE of a
@@ -114,6 +121,11 @@ var (
 	phantomReaps = promauto.NewCounter(prometheus.CounterOpts{
 		Name: PhantomReapsMetricName,
 		Help: "Phantom claims reaped (a live claim whose owning session does not resolve in the session index — the claim-ledger integrity ruling).",
+	})
+
+	staleLeaseReaps = promauto.NewCounter(prometheus.CounterOpts{
+		Name: StaleLeaseReapsMetricName,
+		Help: "Stale lease claims reaped (a live claim whose lease→session→claim-token chain is broken — the owning session shows no live-process evidence; the 2026-12-15 dispatch-starvation fix, resume_reconcile.go).",
 	})
 
 	ladderHeartbeatLapse = promauto.NewCounter(prometheus.CounterOpts{
