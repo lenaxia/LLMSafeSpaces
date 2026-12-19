@@ -56,6 +56,19 @@ type WorkspaceReconciler struct {
 	// cached (30s TTL); a lookup failure fails open (workspace keeps running).
 	OrgStatusClient OrgStatusClient
 
+	// BoardPendingClient, when non-nil, is consulted by the AUTOMATIC
+	// idle-suspend before it fires (tsk-fuzzy-whistle-recants; 2026-12-15
+	// b7e9c337): pending non-terminal board rows VETO the suspend (the idle
+	// timer defers while work is pending) and the deferral is loud
+	// (log + IdleSuspendDeferred condition + event, carrying the counts).
+	// The explicit owner suspend (Spec.Suspend) is honored BEFORE this
+	// consult — the veto guards the automatic path only. The client is nil
+	// when --api-service-url is unset (inert seam: pre-fix semantics). A
+	// lookup failure fails toward DEFER (do not suspend) — a suspension
+	// with pending work burns claims; a kept-alive idle pod costs one
+	// reconcile cycle.
+	BoardPendingClient BoardPendingClient
+
 	// WorkspaceTerminationGraceSeconds (#1507) bounds every workspace
 	// pod's graceful termination: on pod deletion kubelet SIGTERMs
 	// agentd, whose serial shutdown budget (HTTP drain 25s → bg wait 5s
