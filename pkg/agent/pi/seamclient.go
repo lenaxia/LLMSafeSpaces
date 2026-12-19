@@ -471,24 +471,12 @@ func (c *SeamBridgeClient) SessionSend(ctx context.Context, sessionID, text, mod
 	if err != nil {
 		return nil, err
 	}
-	if len(page) == 0 {
-		if aborted {
-			return nil, fmt.Errorf("pi seam send: aborted before any assistant response")
-		}
-		return &agent.SendResult{}, nil
-	}
-	last := page[len(page)-1]
-	out := &agent.SendResult{
-		MessageID: last.ID,
-		Text:      last.Text,
-	}
-	if last.Model != nil {
-		out.ModelID = last.Model.ID
-	}
-	if last.Error != nil {
-		return out, fmt.Errorf("pi seam send: %s: %s", last.Error.Code, last.Error.Message)
-	}
-	return out, nil
+	// The settle verdict is the TRANSCRIPT's (the authoritative read —
+	// the adapter Send's documented posture: a lost settle frame never
+	// fails a turn whose reply landed). The decision table below is
+	// seamSettleVerdict; its typed arms are the F2 fix (B2's fidelity:
+	// never silence — the two pre-fix &agent.SendResult{}, nil returns).
+	return seamSettleVerdict(page, settled, aborted)
 }
 
 // SessionCompactionCapable is the typed capability probe: pi HAS a
@@ -599,6 +587,73 @@ func (c *SeamBridgeClient) SessionSendAgent(ctx context.Context, sessionID, text
 		return turn, fmt.Errorf("pi agent turn %s: %s: %s", m.ID, m.Error.Code, m.Error.Message)
 	}
 	return turn, nil
+}
+
+// seamResultText is the SendResult.Text read (the synchronous seam
+// response's reply text): Message.Text first (the user/system carriers
+// hold it there), else the TEXT parts joined "\n" in wire order — the
+// opencode SendResult's shape. The join is the F2 fix (the 2026-12-19
+// rev-2 real-LLM verification): pi's assistant replies carry their text
+// in Parts with Message.Text EMPTY by the adapter's construction
+// (translateAssistantMessage builds session.AssistantMessage(id, parts, …)
+// — the transcript contract's split), so a bare `Text: last.Text` read
+// settled every pi reply as an empty string — the B5 compaction suite's
+// "fill turn settled EMPTY" red was this read, not the harness's.
+func seamResultText(m *session.Message) string {
+	if m == nil {
+		return ""
+	}
+	if m.Text != "" {
+		return m.Text
+	}
+	var texts []string
+	for _, p := range m.Parts {
+		if p.Type == session.PartText && p.Text != "" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// seamSettleVerdict is SessionSend's post-settle decision table — the
+// settle verdict comes from the TRANSCRIPT (the authoritative read; the
+// adapter Send's documented posture: a lost settle frame never fails a
+// turn whose reply landed, so stream-end-without-settle over a complete
+// reply returns that reply). The typed arms are the F2 fix (the
+// 2026-12-19 rev-2 real-LLM verification; B2's fidelity — never
+// silence): the two pre-fix `&agent.SendResult{}, nil` returns were a
+// silent empty wearing a success — every consumer (the compaction
+// suite's settle witness, the model-call tools) reads SendResult.Text
+// and a silent "" is indistinguishable from a real empty answer. The
+// arms name which no-response shape happened:
+//
+//	aborted, any page            → typed abort (pre-existing)
+//	empty page, !settled         → stream ended without agent_settled — outcome UNKNOWN
+//	empty page, settled          → the completed-empty turn class
+//	complete reply               → the authoritative read (the parts-joined text)
+//	failed turn (message error)  → the result rides + the typed error
+func seamSettleVerdict(page []session.Message, settled, aborted bool) (*agent.SendResult, error) {
+	if len(page) == 0 {
+		if aborted {
+			return nil, fmt.Errorf("pi seam send: aborted before any assistant response")
+		}
+		if !settled {
+			return nil, fmt.Errorf("pi seam send: the event stream ended without agent_settled and the transcript holds no assistant response — turn outcome unknown (never a silent empty settle)")
+		}
+		return nil, fmt.Errorf("pi seam send: settled with no assistant response on the transcript (the completed-empty turn class — never a silent empty settle)")
+	}
+	last := page[len(page)-1]
+	out := &agent.SendResult{
+		MessageID: last.ID,
+		Text:      seamResultText(&last),
+	}
+	if last.Model != nil {
+		out.ModelID = last.Model.ID
+	}
+	if last.Error != nil {
+		return out, fmt.Errorf("pi seam send: %s: %s", last.Error.Code, last.Error.Message)
+	}
+	return out, nil
 }
 
 // seamTurnText flattens one transcript message to the turn text the
