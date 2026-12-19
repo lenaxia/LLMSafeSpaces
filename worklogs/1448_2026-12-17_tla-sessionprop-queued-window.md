@@ -38,7 +38,7 @@
 - `spec/tla/README.md` — the invariant/class mapping, the premises, the TLC-complete state space, the coverage profile, the born-red matrix.
 - `CHANGELOG.md` — the [Unreleased] entry.
 - `COORDINATE.md` — the task row.
-- `worklogs/NNNN_2026-12-17_tla-sessionprop-queued-window.md` — this record.
+- `worklogs/1448_2026-12-17_tla-sessionprop-queued-window.md` — this record.
 
 ---
 
