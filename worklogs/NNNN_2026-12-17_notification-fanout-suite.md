@@ -326,3 +326,48 @@ the same CI-caught flake class in the same worktree, concurrently:
 - No production code changed — the surface shipped correct; the
   deliverable was the suite that PROVES it (and the born-red legs
   that keep it honest).
+
+## Adoption leg (2026-12-19, the orphaned-PR adoption lane)
+
+The authoring session went offline with the PR thrice-APPROVED at head 28636a1b
+(the old vocabulary). Adopted: merged origin/main — COORDINATE.md (main's merged
+records + this lane's row appended), CHANGELOG.md (main's top-[Unreleased]
+restructure taken; this PR's entry appended beneath it).
+
+### THE MERGE RECONCILE — the #2332 wake-set landing incorporated
+
+While this PR was in flight, PR #2332 (the ONE wake set) landed and RETIRED
+`stage_changed`/`drained` as wake events (progress never wakes) and made done
+LOCAL — this suite was authored against the #2311-era vocabulary and did not
+compile against the merged main (`board.SubEventStageChanged` undefined). The
+re-point, faithful to both intents (the suite's charter — fan-out, dedupe,
+identity, failure modes at the suite level, born-red — is unchanged; the pinned
+CONTRACT is now the merged one):
+
+- The class matrix's kinds re-pointed to the ONE wake set's classes: kindQuestion
+  (the user-wait exception — the pending_input_flag flag-set row),
+  kindDone (terminal — LOCAL), kindFailed (the terminus exception — propagates
+  AND sweeps), kindSessionHung (propagates), plus TWO PROGRESS cells (the
+  non-terminus stage move and the pending_input literal — zero wakes, edges
+  survive, newly pinned). 45 cells → 54 (6 kinds × 3 topologies × 3 counts).
+- Per-cell expectations now derive from matrixExpectedWakes: exceptions wake
+  every arm subscriber (the fan-out; the collapsed multi-edge mints stay the
+  counted dups); done wakes only arm.direct (the locality rule — the
+  containing-only subscribers don't wake, no collapsed dups); progress wakes
+  nobody. The zero path generalized to cover the zero-count arms AND the
+  zero-wake classes (records empty, counters zero, containing edges survive).
+- The pending-input episode INVERTED to the merged truth: the flag-set entry
+  WAKES (the question exception at the ask — identity asserted, non-terminal),
+  the exit's move_stage (the manager re-queue) and the pending_input literal are
+  PROGRESS and silent. The old contract ("the flag-set acked unread at zero
+  consult cost; the wake lands on the exit") is retired by #2332's question
+  exception, verbatim in the matcher's pending_input_flag arm.
+- done's locality asserted in the terminal-redelivery arm (ses-lone, the
+  project-only watcher, no longer wakes on done); the storm arms' waking driver
+  moved to the non-terminal question exception (a failed terminus sweeps the
+  story's edges after event one — the multi-event arms need an edge-surviving
+  wake); the born-red controls, the dedupe arithmetic (18 counted dups), the
+  overflow/consult-failure/TTL arms, the rate bound, and the body-identity leg
+  re-pointed to the waking kinds' prose verbatim.
+- The suite is GREEN against the merged main (the full api/internal/app suite
+  green, 106s, including the sibling matcher tests #2332 landed).

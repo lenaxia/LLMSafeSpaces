@@ -48,13 +48,17 @@ package app
 //	        burned while waiting, no double-POST by a second pass),
 //	        and the per-subscriber 60/h rate bound skips WITHOUT
 //	        burning an attempt (the record stays due).
-//	(5) THE CLASS MATRIX: the event kinds (stage_changed / the
-//	    pending_input pair / done / failed / the D6 session_hung) ×
-//	    the edge topologies (direct / containing / overlapping) × the
-//	    subscriber counts (zero / one / many) — every cell asserts the
-//	    wake set, the identity completeness, and the edge-survival
-//	    contract (terminal sweeps the STORY's edges only; containing
-//	    edges survive; non-terminal sweeps nothing; the D6 hang's edge
+//	(5) THE CLASS MATRIX: the ONE wake set's classes (the question
+//	    exception / done the LOCAL terminal / failed the terminus
+//	    exception / the D6 session_hung / the PROGRESS rows that never
+//	    wake — the non-terminus stage move and the pending_input
+//	    literal) × the edge topologies (direct / containing /
+//	    overlapping) × the subscriber counts (zero / one / many) —
+//	    every cell asserts the wake set, the identity completeness,
+//	    and the edge-survival contract (exceptions propagate to every
+//	    containing edge; done wakes only the story's OWN subscribers;
+//	    the terminal sweeps the STORY's edges only; containing edges
+//	    survive; progress sweeps and wakes NOTHING; the D6 hang's edge
 //	    survives so a persistent hang re-wakes next window).
 //
 // ONE implementation, harness-agnostic: the subscription surface is
@@ -139,32 +143,57 @@ func requireWakeIdentity(t *testing.T, rec boardsubwake.Record, exp wakeIdentity
 type matrixKind int
 
 const (
-	kindStageChanged matrixKind = iota
-	kindPendingInput
-	kindDone
-	kindFailed
-	kindSessionHung
+	kindQuestion     matrixKind = iota // the user-wait exception (propagates to every containing edge)
+	kindPendingInput                   // progress: the pending_input literal (never wakes)
+	kindStageMove                      // progress: a non-terminus stage move (never wakes)
+	kindDone                           // terminal: LOCAL to the subscribed entity
+	kindFailed                         // the terminus exception (propagates AND sweeps the story's edges)
+	kindSessionHung                    // the D6 manager wake (propagates)
 )
 
 // matrixKindEvent publishes the kind's committed row for task-1 (id
 // evt-1 — the dedup key every cell pins).
 func matrixKindEvent(k matrixKind) board.Event {
+	return matrixKindEventFor("evt-1", k)
+}
+
+// matrixKindEventFor publishes the kind's committed row for task-1
+// under an explicit event id (the storm arms re-id the same class).
+func matrixKindEventFor(eventID string, k matrixKind) board.Event {
 	switch k {
-	case kindStageChanged:
-		return stageEvent("evt-1", "in_progress", "in_review")
+	case kindQuestion:
+		// The user-wait exception: the worker's question parks the row
+		// with wait_on='user' — the pending_input_flag flag-set audit
+		// row (the 000050 shape) classifies as the question exception
+		// (propagating, non-terminal).
+		return board.Event{
+			ID: eventID, ProjectID: "prj-1", ItemKind: "task", ItemID: "task-1",
+			Action:    "pending_input_flag",
+			Actor:     []byte(`{"kind":"system","session_id":"ses-actor"}`),
+			Payload:   []byte(`{"task_id":"task-1","flag":true,"origin":"worker"}`),
+			CreatedAt: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC),
+		}
 	case kindPendingInput:
 		// The matcher's classification contract for a move_stage row
 		// whose resulting_stage is the pending_input literal (000050:
 		// the wire alias — the engine maps the literal to the flag
 		// pre-commit, but the classification table must still classify
-		// such a row honestly if it ever crosses the seam).
-		return stageEvent("evt-1", "in_progress", "pending_input")
+		// such a row honestly if it ever crosses the seam). PROGRESS:
+		// under the ONE wake set this row wakes NOBODY (the review-r0
+		// wake-set rule — only the two termini wake on a stage move).
+		return stageEvent(eventID, "in_progress", "pending_input")
+	case kindStageMove:
+		// PROGRESS: the ordinary stage move (in_review entry class) —
+		// never a wake (progress is never a turn; the recorded
+		// rationale: in_review entries are the auto-reviewer's, the
+		// worker handoff arrives as a message).
+		return stageEvent(eventID, "in_progress", "in_review")
 	case kindDone:
-		return stageEvent("evt-1", "in_review", "done")
+		return stageEvent(eventID, "in_review", "done")
 	case kindFailed:
-		return stageEvent("evt-1", "in_progress", "failed")
+		return stageEvent(eventID, "in_progress", "failed")
 	case kindSessionHung:
-		return sessionHungEvent("evt-1")
+		return sessionHungEvent(eventID)
 	}
 	panic("unreachable")
 }
@@ -173,6 +202,32 @@ func matrixKindEvent(k matrixKind) board.Event {
 // survival contract's input).
 func matrixKindIsTerminal(k matrixKind) bool {
 	return k == kindDone || k == kindFailed
+}
+
+// matrixKindWakes reports whether the kind's row wakes AT ALL under
+// the ONE wake set (the merged contract): the exceptions
+// (question/failed/session_hung) and the done terminus wake; the
+// progress rows (non-terminus stage moves, the pending_input literal)
+// never wake — progress is never a turn.
+func matrixKindWakes(k matrixKind) bool {
+	return k == kindQuestion || k == kindDone || k == kindFailed || k == kindSessionHung
+}
+
+// matrixExpectedWakes renders one matrix cell's expected wake set and
+// mint-dup count: the exceptions propagate to EVERY subscriber edge in
+// the arm (the fan-out — the multi-edge subscriber's collapsed mints
+// are the counted dups); the done terminal is LOCAL to the story's own
+// edges (the containing-only subscribers do NOT wake — "done wakes you
+// only on the thing you subscribed to" — and only the direct slice is
+// minted, so no collapsed dups); progress wakes nobody.
+func matrixExpectedWakes(k matrixKind, arm matrixArm) (subs []string, dups int64) {
+	if !matrixKindWakes(k) {
+		return nil, 0
+	}
+	if k == kindDone {
+		return append([]string(nil), arm.direct...), 0
+	}
+	return arm.subscribers, int64(arm.extraMintDups)
 }
 
 // wakeExpectFor builds the identity expectation for one matrix kind's
@@ -190,13 +245,12 @@ func wakeExpectFor(k matrixKind, subscriber string) wakeIdentityExpect {
 		actorSession: "ses-actor",
 	}
 	switch k {
-	case kindStageChanged:
-		base.event, base.from, base.to = board.SubEventStageChanged, "in_progress", "in_review"
-	case kindPendingInput:
-		// The literal's classified wake: the STORY-vocabulary
-		// stage_changed naming the pending_input target — non-terminal
-		// (the subscriber's edge must survive so the resume wakes).
-		base.event, base.from, base.to = board.SubEventStageChanged, "in_progress", "pending_input"
+	case kindQuestion:
+		// The question exception's wake: the flag-set row classifies
+		// as the question — the story's identity, no transition (the
+		// ask is not a stage move), the system actor attribution.
+		base.event, base.to = board.SubEventQuestion, "question"
+		base.actorKind, base.actorSession = "system", "ses-actor"
 	case kindDone:
 		base.event, base.from, base.to = board.SubEventDone, "in_review", "done"
 	case kindFailed:
@@ -227,7 +281,11 @@ const (
 // nesting is story task-1 in epic-1 in project prj-1 throughout.
 type matrixArm struct {
 	subscribers []string
-	setup       func(h *matcherHarness)
+	// direct is the subscribers holding the STORY's own edge (the
+	// done terminal's LOCAL wake set — the containing-only watchers
+	// do not wake on done, the merged contract's locality rule).
+	direct []string
+	setup  func(h *matcherHarness)
 	// extraMintDups is the expected Δ of the mint-dup expvar: the
 	// overlapping topologies consult N edges per subscriber and the
 	// {subscriber}:{eventID} dedup collapses them (each collapsed
@@ -250,12 +308,12 @@ func matrixArms(topo matrixTopology, count string) matrixArm {
 		case "zero":
 			return matrixArm{subscribers: nil, setup: containment}
 		case "one":
-			return matrixArm{subscribers: []string{"ses-direct"}, setup: func(h *matcherHarness) {
+			return matrixArm{subscribers: []string{"ses-direct"}, direct: []string{"ses-direct"}, setup: func(h *matcherHarness) {
 				containment(h)
 				h.db.addEdge("task", "task-1", "ses-direct", nil)
 			}}
 		case "many":
-			return matrixArm{subscribers: []string{"ses-a", "ses-b"}, setup: func(h *matcherHarness) {
+			return matrixArm{subscribers: []string{"ses-a", "ses-b"}, direct: []string{"ses-a", "ses-b"}, setup: func(h *matcherHarness) {
 				containment(h)
 				h.db.addEdge("task", "task-1", "ses-a", nil)
 				h.db.addEdge("task", "task-1", "ses-b", nil)
@@ -285,7 +343,7 @@ func matrixArms(topo matrixTopology, count string) matrixArm {
 		case "one":
 			// THE dedupe cell: ONE subscriber holding ALL THREE edges
 			// (story + epic + project) must wake exactly once.
-			return matrixArm{subscribers: []string{"ses-multi"}, extraMintDups: 2, setup: func(h *matcherHarness) {
+			return matrixArm{subscribers: []string{"ses-multi"}, direct: []string{"ses-multi"}, extraMintDups: 2, setup: func(h *matcherHarness) {
 				containment(h)
 				h.db.addEdge("task", "task-1", "ses-multi", nil)
 				h.db.addEdge("epic", "epic-1", "ses-multi", nil)
@@ -294,7 +352,7 @@ func matrixArms(topo matrixTopology, count string) matrixArm {
 		case "many":
 			// The mixed crowd: the overlapping subscriber beside a
 			// project-only and an epic-only watcher.
-			return matrixArm{subscribers: []string{"ses-multi", "ses-lone", "ses-epic"}, extraMintDups: 2, setup: func(h *matcherHarness) {
+			return matrixArm{subscribers: []string{"ses-multi", "ses-lone", "ses-epic"}, direct: []string{"ses-multi"}, extraMintDups: 2, setup: func(h *matcherHarness) {
 				containment(h)
 				h.db.addEdge("task", "task-1", "ses-multi", nil)
 				h.db.addEdge("epic", "epic-1", "ses-multi", nil)
@@ -429,11 +487,12 @@ func TestBoardSubscriptionWakeSurface_ClassMatrix(t *testing.T) {
 		k     matrixKind
 		users string
 	}{
-		{kindStageChanged, "stage_changed"},
-		{kindPendingInput, "pending_input (the classification contract: the literal-classified stage_changed wake)"},
-		{kindDone, "done (terminal)"},
-		{kindFailed, "failed (terminal)"},
-		{kindSessionHung, "session_hung (the D6 manager wake)"},
+		{kindQuestion, "question (the user-wait exception — propagates)"},
+		{kindPendingInput, "pending_input literal (progress — never wakes)"},
+		{kindStageMove, "stage move to in_review (progress — never wakes)"},
+		{kindDone, "done (terminal — LOCAL to the subscribed entity)"},
+		{kindFailed, "failed (the terminus exception — propagates AND sweeps)"},
+		{kindSessionHung, "session_hung (the D6 manager wake — propagates)"},
 	}
 	topos := []struct {
 		t     matrixTopology
@@ -451,6 +510,7 @@ func TestBoardSubscriptionWakeSurface_ClassMatrix(t *testing.T) {
 					arm := matrixArms(tp.t, count)
 					arm.setup(h)
 					preEpic, preProject := fakeEdgeCount(h.db, "epic-1"), fakeEdgeCount(h.db, "prj-1")
+					expected, expDups := matrixExpectedWakes(kd.k, arm)
 
 					dMinted0, dDups0 := boardSubWakeMinted.Value(), boardSubWakeMintDups.Value()
 					h.pub(matrixKindEvent(kd.k))
@@ -465,18 +525,24 @@ func TestBoardSubscriptionWakeSurface_ClassMatrix(t *testing.T) {
 					h.pub(stageEventFor("evt-barrier", "task-2", "in_progress", "in_review"))
 					awaitConsults(t, h.db, 2)
 
-					if len(arm.subscribers) == 0 {
-						// The zero arm: no subscriber ⇒ no enqueue — the
-						// consult ran (ONE indexed read) and minted nothing
-						// (the barrier's consult mints nothing either —
-						// task-2 is edge-less; the await ordered both).
-						assert.Empty(t, h.records(t), "no subscriber ⇒ no wake record")
+					if len(expected) == 0 {
+						// The zero arm AND the zero-wake classes: no
+						// enqueued wake — the consult ran (ONE indexed
+						// read) and minted nothing (a progress row wakes
+						// nobody by contract; a done terminal with no
+						// story-edge subscriber wakes nobody by the
+						// locality rule; the barrier's consult mints
+						// nothing either — task-2 is edge-less; the await
+						// ordered both). The edges survive untouched.
+						assert.Empty(t, h.records(t), "no expected wake ⇒ no wake record")
 						assert.Equal(t, int64(0), boardSubWakeMinted.Value()-dMinted0, "nothing minted")
 						assert.Equal(t, int64(0), boardSubWakeMintDups.Value()-dDups0, "nothing deduped")
+						assert.Equal(t, preEpic, fakeEdgeCount(h.db, "epic-1"), "the epic's edges survive the zero-wake class")
+						assert.Equal(t, preProject, fakeEdgeCount(h.db, "prj-1"), "the project's edges survive the zero-wake class")
 						return
 					}
-					requireWakeSet(t, h, kd.k, arm.subscribers,
-						"every subscribed subscriber woke exactly once, with the story's identity")
+					requireWakeSet(t, h, kd.k, expected,
+						"every expected subscriber woke exactly once, with the story's identity")
 					// The counters are the drainer's OWN bookkeeping — minted/dups
 					// tick AFTER the record is visible (the add follows the Mint
 					// return), so a settled record count does not imply settled
@@ -485,22 +551,22 @@ func TestBoardSubscriptionWakeSurface_ClassMatrix(t *testing.T) {
 					// exactly this set, never more — so the Eventually anchors it
 					// without masking a real regression.
 					require.Eventually(t, func() bool {
-						return boardSubWakeMinted.Value()-dMinted0 == int64(len(arm.subscribers)) &&
-							boardSubWakeMintDups.Value()-dDups0 == int64(arm.extraMintDups)
+						return boardSubWakeMinted.Value()-dMinted0 == int64(len(expected)) &&
+							boardSubWakeMintDups.Value()-dDups0 == expDups
 					}, 3*time.Second, 5*time.Millisecond,
-						"one CREATED mint per subscriber; the overlapping edges' collapsed mints are the counted dups")
+						"one CREATED mint per woken subscriber; the overlapping edges' collapsed mints are the counted dups")
 					requireEdgeSurvival(t, h, kd.k, arm, preEpic, preProject)
 
-					// The delivery leg: ONE POST per subscriber (the wake
-					// actually reaches every woken session once).
+					// The delivery leg: ONE POST per woken subscriber (the
+					// wake actually reaches every woken session once).
 					h.pass(t)
 					require.Eventually(t, func() bool {
-						for _, sub := range arm.subscribers {
+						for _, sub := range expected {
 							if h.sender.inboxCount(sub) != 1 {
 								return false
 							}
 						}
-						return h.sender.postCount() == len(arm.subscribers)
+						return h.sender.postCount() == len(expected)
 					}, 3*time.Second, 10*time.Millisecond, "one delivered message per woken subscriber")
 				})
 			}
@@ -511,13 +577,16 @@ func TestBoardSubscriptionWakeSurface_ClassMatrix(t *testing.T) {
 // --- the pending_input EPISODE (000050: the flag is not a stage) ------------
 
 // TestBoardSubscriptionWakeSurface_PendingInputEpisode pins the real
-// pending-input notification path: the flag-set row
-// (pending_input_flag) is ACKED UNREAD — the closed story vocabulary
-// carries no pending_input event name, so the matcher classifies it
-// at ZERO cost (no consult, no wake); the episode's subscriber-facing
-// wake lands on the EXIT's move_stage (the manager re-queue), carrying
-// the story identity. A story awaiting human input is quiet BY
-// CONTRACT; the answer wakes.
+// pending-input notification path under the ONE wake set: the ENTRY —
+// the worker's question, the flag-set audit row (pending_input_flag,
+// flag=true, the 000050 shape) — IS the episode's subscriber-facing
+// wake, the question exception ("a story parked on a user-wait wakes"),
+// carrying the story identity with the system actor attribution; the
+// EXIT's move_stage (the manager re-queue) is PROGRESS — never a wake
+// — and the pending_input literal (the wire alias's vocabulary row) is
+// progress too, classified honestly and silently. A story awaiting
+// human input wakes at the ASK; the answer is the subscriber's own
+// action, never a turn.
 func TestBoardSubscriptionWakeSurface_PendingInputEpisode(t *testing.T) {
 	h := newMatcherHarness(t)
 	h.db.addEdge("task", "task-1", "ses-manager", nil)
@@ -526,7 +595,9 @@ func TestBoardSubscriptionWakeSurface_PendingInputEpisode(t *testing.T) {
 	h.db.mu.Unlock()
 
 	// The ENTRY: the worker's question (the flag-set audit row — the
-	// shape stage.go publishes for the 000050 flag set).
+	// shape stage.go publishes for the 000050 flag set). The question
+	// exception WAKES: the story's subscriber learns the row needs
+	// them, wherever they watched from.
 	flagSet := board.Event{
 		ID: "evt-flag-set", ProjectID: "prj-1", ItemKind: "task", ItemID: "task-1",
 		Action:    "pending_input_flag",
@@ -534,48 +605,39 @@ func TestBoardSubscriptionWakeSurface_PendingInputEpisode(t *testing.T) {
 		Payload:   []byte(`{"task_id":"task-1","flag":true,"origin":"worker"}`),
 		CreatedAt: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC),
 	}
-	consults0 := fakeConsultCount(h.db)
 	h.pub(flagSet)
-	// The barrier: a real classified event on an EDGE-LESS entity —
-	// the serial drainer reaches it only after the flag-set's handle
-	// completed, so the asserts below are ordered (never fooled by an
-	// idle drainer, never raced by a mid-handle read).
-	h.pub(stageEventFor("evt-barrier", "task-2", "in_progress", "in_review"))
-	awaitConsults(t, h.db, consults0+1)
-	assert.Empty(t, h.records(t), "the flag-set is acked unread — no wake record")
-	assert.Equal(t, consults0+1, fakeConsultCount(h.db),
-		"ZERO consult cost: the unlisted action classified unread (the barrier's ONE consult is the only one)")
+	h.requireRecordCount(t, 1, "the question exception wakes the story's subscriber")
+	rec, ok := recordByID(t, h, "evt-flag-set")
+	require.True(t, ok, "the question wake minted")
+	requireWakeIdentity(t, rec, wakeIdentityExpect{
+		subscriber: "ses-manager", eventID: "evt-flag-set",
+		event: board.SubEventQuestion, entityKind: board.SubEntityTask,
+		entityID: "task-1", entityShort: "tsk-crimson-finch-blooms",
+		to:        "question",
+		actorKind: "system", actorSession: "ses-worker",
+	})
+	assert.Equal(t, 0, fakeTotalDeletes(h.db), "the question is non-terminal — the edge survives so the episode's end finds its subscriber")
 
 	// The EXIT: the human answered, the manager re-queues the story —
-	// a real move_stage row wakes with the story identity (the
-	// episode's notification the subscriber CAN act on).
+	// a PROGRESS stage move (neither terminus) — silent BY CONTRACT
+	// (progress is never a turn; the wake already landed at the ask).
 	h.pub(stageEvent("evt-exit", "in_progress", "backlog"))
-	h.requireRecordCount(t, 1, "the exit's move_stage wakes the subscriber")
-	rec, ok := recordByID(t, h, "evt-exit")
-	require.True(t, ok, "the exit's wake minted")
-	requireWakeIdentity(t, rec, wakeIdentityExpect{
-		subscriber: "ses-manager", eventID: "evt-exit",
-		event: board.SubEventStageChanged, entityKind: board.SubEntityTask,
-		entityID: "task-1", entityShort: "tsk-crimson-finch-blooms",
-		from: "in_progress", to: "backlog",
-		actorKind: "user", actorSession: "ses-actor",
-	})
+	h.requireRecordCount(t, 1, "the exit's move_stage is progress — no second wake")
+	_, ok = recordByID(t, h, "evt-exit")
+	require.False(t, ok, "the exit minted nothing")
 	assert.Equal(t, 0, fakeTotalDeletes(h.db), "the exit is non-terminal — the edge survives")
 
 	// And the matcher's classification CONTRACT for a move_stage row
 	// whose resulting_stage is the pending_input literal (the wire
 	// alias's vocabulary row — the engine maps the literal to the flag
 	// pre-commit, but the classification table must still classify it
-	// honestly if such a row ever crosses the seam): a stage_changed
-	// wake naming pending_input, non-terminal (pinned once, direct
-	// topology).
+	// honestly if such a row ever crosses the seam): PROGRESS — zero
+	// wakes, the edges survive (pinned once, direct topology).
 	h.pub(stageEvent("evt-pending-literal", "in_progress", "pending_input"))
-	h.requireRecordCount(t, 2, "the literal-classified wake minted")
-	rec, ok = recordByID(t, h, "evt-pending-literal")
-	require.True(t, ok, "the literal-classified wake minted")
-	exp := wakeExpectFor(kindPendingInput, "ses-manager")
-	exp.eventID = "evt-pending-literal"
-	requireWakeIdentity(t, rec, exp)
+	h.requireRecordCount(t, 1, "the literal-classified row is progress — no wake")
+	_, ok = recordByID(t, h, "evt-pending-literal")
+	require.False(t, ok, "the literal minted nothing")
+	assert.Equal(t, 0, fakeTotalDeletes(h.db), "the literal is non-terminal progress — the edge survives")
 }
 
 // --- (1) born-red: the flat-only class --------------------------------------
@@ -629,14 +691,14 @@ func TestBoardSubscriptionWakeSurface_FlatOnlyBornRed(t *testing.T) {
 		h.db.addEdge("task", "task-1", "ses-direct", nil)
 		h.db.addEdge("project", "prj-1", "ses-project", nil)
 	}
-	evt := func() board.Event { return stageEvent("evt-1", "in_progress", "in_review") }
+	evt := func() board.Event { return stageEvent("evt-1", "in_progress", "failed") }
 
 	// The REAL world: both subscribers wake, each carrying the story's
 	// identity (the fan-out).
 	hA := newMatcherHarness(t)
 	setup(hA)
 	hA.pub(evt())
-	requireWakeSet(t, hA, kindStageChanged, []string{"ses-direct", "ses-project"},
+	requireWakeSet(t, hA, kindFailed, []string{"ses-direct", "ses-project"},
 		"the real consult wakes the direct AND the containing-project subscriber")
 
 	// The FLAT-ONLY world: the same event, the same edges — the
@@ -657,7 +719,7 @@ func TestBoardSubscriptionWakeSurface_FlatOnlyBornRed(t *testing.T) {
 	// wrapper's own observation is the anchor.
 	require.Eventually(t, func() bool { return flat.lastDirectRows() == 1 },
 		3*time.Second, 5*time.Millisecond, "the flat consult returned ONLY the direct rows")
-	requireWakeSet(t, hB, kindStageChanged, []string{"ses-direct"},
+	requireWakeSet(t, hB, kindFailed, []string{"ses-direct"},
 		"the flat-only world wakes the direct subscriber")
 	assert.Equal(t, 0, recordsOf(hB, "ses-project"),
 		"the containing-project subscriber STARVES in the flat-only world — the defect the fan-out pin exists to catch")
@@ -685,12 +747,12 @@ func TestBoardSubscriptionWakeSurface_PerEdgeKeyingBornRed(t *testing.T) {
 			Key:           "ses-multi:evt-1:" + edge, // the naive key: the edge rides it
 			Subscriber:    "ses-multi",
 			EventID:       "evt-1",
-			Event:         board.SubEventStageChanged,
+			Event:         board.SubEventFailed,
 			EntityKind:    board.SubEntityTask,
 			EntityID:      "task-1",
 			EntityShortID: "tsk-crimson-finch-blooms",
 			From:          "in_progress",
-			To:            "in_review",
+			To:            "failed",
 			ActorKind:     "user",
 			ActorSession:  "ses-actor",
 			WorkspaceID:   "ws-1",
@@ -725,7 +787,7 @@ func TestBoardSubscriptionWakeSurface_PerEdgeKeyingBornRed(t *testing.T) {
 	}
 	recs := h.records(t)
 	require.Len(t, recs, 1, "ONE record despite THREE per-edge mints — the N-fold cannot exist on the real surface")
-	requireWakeIdentity(t, recs[0], wakeExpectFor(kindStageChanged, "ses-multi"))
+	requireWakeIdentity(t, recs[0], wakeExpectFor(kindFailed, "ses-multi"))
 }
 
 // --- (2)+(4) the dedupe under storms ----------------------------------------
@@ -755,7 +817,7 @@ func TestBoardSubscriptionWakeSurface_DedupeStorms(t *testing.T) {
 		dDups0 := boardSubWakeMintDups.Value()
 		const redeliveries = 5
 		for i := 0; i < redeliveries; i++ {
-			h.pub(stageEvent("evt-1", "in_progress", "in_review")) // the SAME event id, N times
+			h.pub(matrixKindEvent(kindQuestion)) // the SAME event id, N times — the question exception (non-terminal, so the edges survive every redelivery)
 		}
 		// The barrier: a classified event on an EDGE-LESS entity — the
 		// serial drainer reaches it only after ALL five handles
@@ -767,7 +829,7 @@ func TestBoardSubscriptionWakeSurface_DedupeStorms(t *testing.T) {
 		// + 2 dups), ses-lone's single edge (1 created). Publish 1: 2
 		// dups; publishes 2-5: 3+1 dups each ⇒ 2 + 4×4 = 18 total (the
 		// barrier consults but mints nothing — task-2 has no edges).
-		requireWakeSet(t, h, kindStageChanged, []string{"ses-multi", "ses-lone"},
+		requireWakeSet(t, h, kindQuestion, []string{"ses-multi", "ses-lone"},
 			"the redelivery storm minted ONE record per subscriber")
 		assert.Equal(t, int64(18), boardSubWakeMintDups.Value()-dDups0,
 			"every collapsed re-mint is a counted dup (the dedupe's observability)")
@@ -791,13 +853,13 @@ func TestBoardSubscriptionWakeSurface_DedupeStorms(t *testing.T) {
 		h.db.addEdge("project", "prj-1", "ses-lone", nil)
 
 		h.pub(stageEvent("evt-1", "in_review", "done"))
-		requireWakeSet(t, h, kindDone, []string{"ses-multi", "ses-lone"}, "the terminal wake fans out")
+		requireWakeSet(t, h, kindDone, []string{"ses-multi"}, "the terminal wake is LOCAL — only the story's own subscriber wakes")
 		require.Eventually(t, func() bool { return fakeEdgeCount(h.db, "task-1") == 0 },
 			3*time.Second, 5*time.Millisecond, "the story's edges swept")
 
 		h.pub(stageEvent("evt-1", "in_review", "done")) // the redelivered terminal event
 		awaitConsults(t, h.db, 2)
-		requireWakeSet(t, h, kindDone, []string{"ses-multi", "ses-lone"},
+		requireWakeSet(t, h, kindDone, []string{"ses-multi"},
 			"the replay minted NOTHING new — no edges AND the mint dedup hold")
 	})
 
@@ -808,7 +870,7 @@ func TestBoardSubscriptionWakeSurface_DedupeStorms(t *testing.T) {
 		h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
 		h.db.mu.Unlock()
 
-		h.pub(stageEvent("evt-1", "in_progress", "in_review"))
+		h.pub(stageEvent("evt-1", "in_progress", "failed"))
 		h.requireRecordCount(t, 1, "the wake minted")
 		h.pass(t)
 		require.Eventually(t, func() bool {
@@ -907,13 +969,13 @@ func TestBoardSubscriptionWakeSurface_MissedWakeArms(t *testing.T) {
 		// Hold the drainer INSIDE its first consult, then flood the
 		// bounded hand-off: capacity 256, so 257 queued events drop
 		// exactly one.
-		pub(stageEventFor("evt-gate", "task-1", "in_progress", "in_review"))
+		pub(matrixKindEventFor("evt-gate", kindQuestion))
 		require.Eventually(t, func() bool { return g.blockedCount() > 0 },
 			3*time.Second, 5*time.Millisecond, "the drainer is wedged in the consult")
 		dropped0 := boardSubMatcherDropped.Value()
 		const storm = 257
 		for i := 1; i <= storm; i++ {
-			pub(stageEventFor(fmt.Sprintf("evt-storm-%03d", i), "task-1", "in_progress", "in_review"))
+			pub(matrixKindEventFor(fmt.Sprintf("evt-storm-%03d", i), kindQuestion))
 		}
 		assert.Equal(t, int64(1), boardSubMatcherDropped.Value()-dropped0,
 			"exactly ONE wake dropped: the channel held 256, the 257th dropped")
@@ -952,7 +1014,7 @@ func TestBoardSubscriptionWakeSurface_MissedWakeArms(t *testing.T) {
 		g.consultErr = errors.New("registry down")
 		g.mu.Unlock()
 		fails0 := boardSubHandleFailures.Value()
-		pub(stageEventFor("evt-fail", "task-1", "in_progress", "in_review"))
+		pub(matrixKindEventFor("evt-fail", kindQuestion))
 		// The warn lands AFTER the counter increments (adjacent lines on
 		// the drainer goroutine) — the warn is the loud-drop pin's anchor;
 		// the counter read behind it is then final.
@@ -982,12 +1044,12 @@ func TestBoardSubscriptionWakeSurface_MissedWakeArms(t *testing.T) {
 			Key:           boardsubwake.RecordKey("ses-alpha", "evt-old"),
 			Subscriber:    "ses-alpha",
 			EventID:       "evt-old",
-			Event:         board.SubEventStageChanged,
+			Event:         board.SubEventQuestion,
 			EntityKind:    board.SubEntityTask,
 			EntityID:      "task-1",
 			EntityShortID: "tsk-crimson-finch-blooms",
-			From:          "in_progress",
-			To:            "in_review",
+			From:          "",
+			To:            "question",
 			WorkspaceID:   "ws-1",
 			ProjectID:     "prj-1",
 			OwnerUserID:   "user-1",
@@ -1010,7 +1072,7 @@ func TestBoardSubscriptionWakeSurface_MissedWakeArms(t *testing.T) {
 			"the lost advisory wake is LOUD (never silent — the #1844 class)")
 
 		// The edge SURVIVES the expiry: the next event wakes fine.
-		h.pub(stageEventFor("evt-next", "task-1", "in_progress", "in_review"))
+		h.pub(stageEventFor("evt-next", "task-1", "in_progress", "failed"))
 		require.Eventually(t, func() bool {
 			rec, ok := recordByID(t, h, "evt-next")
 			return ok && rec.Status == boardsubwake.StatusPending && len(h.records(t)) == 2
@@ -1077,7 +1139,7 @@ func TestBoardSubscriptionWakeSurface_SubscriberSideArms(t *testing.T) {
 		h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
 		h.db.mu.Unlock()
 
-		h.pub(stageEventFor("evt-1", "task-1", "in_progress", "in_review"))
+		h.pub(stageEventFor("evt-1", "task-1", "in_progress", "failed"))
 		h.requireRecordCount(t, 1, "the wake minted")
 
 		w.pass(context.Background()) // the delivery goroutine enters the POST and blocks at the subscriber's turn boundary
@@ -1125,7 +1187,7 @@ func TestBoardSubscriptionWakeSurface_SubscriberSideArms(t *testing.T) {
 		h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
 		h.db.mu.Unlock()
 
-		h.pub(stageEventFor("evt-1", "task-1", "in_progress", "in_review"))
+		h.pub(stageEventFor("evt-1", "task-1", "in_progress", "failed"))
 		h.requireRecordCount(t, 1, "the wake minted")
 
 		// Exhaust the subscriber's 60/h whole-burst budget.
@@ -1229,8 +1291,11 @@ func TestBoardSubscriptionWakeSurface_BodyIdentity(t *testing.T) {
 		from, to   string
 		withDetail bool
 	}{
-		{kindStageChanged, "moved in_progress → in_review", "ses-actor", "user", "ses-actor", "in_progress", "in_review", false},
-		{kindPendingInput, "moved in_progress → pending_input", "ses-actor", "user", "ses-actor", "in_progress", "pending_input", false},
+		// The waking kinds only — the progress rows (the pending_input
+		// literal, the non-terminus stage move) mint nothing under the
+		// ONE wake set and are pinned zero-wake in the class matrix and
+		// the pending-input episode.
+		{kindQuestion, "question", "ses-actor", "system", "ses-actor", "", "question", false},
 		{kindDone, "moved in_review → done", "ses-actor", "user", "ses-actor", "in_review", "done", false},
 		{kindFailed, "moved in_progress → failed", "ses-actor", "user", "ses-actor", "in_progress", "failed", false},
 		{kindSessionHung, "session_hung", "system", "system", "", "", "", true},

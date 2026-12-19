@@ -377,34 +377,61 @@ func setupSecretService(t *testing.T) (*SecretService, *mockSecretStore, string)
 
 // --- Tests ---
 
-// TestSecretService_CreateSecret_LLMProvider_Legacy documents the OLD (broken)
-// behavior: storing an LLM key as api-key type with provider in metadata.
-// This test exists to prove the old path still works for backward compat with
-// any existing api-key secrets already in the database; new code should use
-// SecretTypeLLMProvider instead (see TestSecretService_CreateSecret_LLMProvider_Correct).
+// TestSecretService_CreateSecret_LLMProvider_Legacy documents the pre-sunset
+// api-key row shape: storing an LLM key as api-key type with provider in
+// metadata. The api-key type was removed on 2026-12-19 (US-44.9) — new
+// api-key creation is refused by the gate (pinned below and in
+// api_key_sunset_test.go) — but EXISTING api-key rows remain functional
+// (docs/migration/api-key-to-llm-provider.md), so this test seeds the
+// legacy row directly through the store and verifies the read path.
 func TestSecretService_CreateSecret_LLMProvider_Legacy(t *testing.T) {
-	svc, _, sessionID := setupSecretService(t)
+	svc, store, sessionID := setupSecretService(t)
 	ctx := context.Background()
 
-	resp, err := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name:  "my-anthropic-key",
+	// A pre-sunset api-key row, seeded as if created before 2026-12-19.
+	legacyRow := &UserSecret{
+		UserID:     "user-1",
+		Name:       "my-anthropic-key",
+		Type:       SecretTypeAPIKey,
+		Ciphertext: []byte("legacy-ciphertext-not-decryptable-here"),
+		KeyVersion: 1,
+		Metadata:   json.RawMessage(`{"kind": "anthropic", "slug": "anthropic"}`),
+	}
+	if err := store.CreateSecret(ctx, legacyRow); err != nil {
+		t.Fatalf("seed legacy api-key row: %v", err)
+	}
+
+	resp, err := svc.GetSecret(ctx, "user-1", legacyRow.ID)
+	if err != nil {
+		t.Fatalf("GetSecret(legacy api-key row) failed: %v", err)
+	}
+	if resp.Name != "my-anthropic-key" {
+		t.Errorf("Expected name 'my-anthropic-key', got '%s'", resp.Name)
+	}
+	if resp.Type != SecretTypeAPIKey {
+		t.Errorf("Expected type api-key (existing rows stay functional), got %s", resp.Type)
+	}
+	if resp.ID == "" {
+		t.Error("Expected non-empty ID")
+	}
+
+	// The removal contract: the gate refuses NEW api-key creation with the
+	// sunset reason naming the migration targets.
+	_, err = svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
+		Name:  "new-after-sunset",
 		Type:  SecretTypeAPIKey,
 		Value: "sk-ant-api03-secret-key",
 		Metadata: json.RawMessage(`{"kind": "anthropic",
 		"slug": "anthropic"}`),
 	})
-	if err != nil {
-		t.Fatalf("CreateSecret failed: %v", err)
+	if err == nil {
+		t.Fatal("Post-sunset api-key creation must be refused, got nil")
 	}
-
-	if resp.Name != "my-anthropic-key" {
-		t.Errorf("Expected name 'my-anthropic-key', got '%s'", resp.Name)
+	if !strings.Contains(err.Error(), "removed on 2026-12-19") {
+		t.Errorf("Sunset error must pin the removal date, got: %v", err)
 	}
-	if resp.Type != SecretTypeAPIKey {
-		t.Errorf("Expected type api-key, got %s", resp.Type)
-	}
-	if resp.ID == "" {
-		t.Error("Expected non-empty ID")
+	if !strings.Contains(err.Error(), "migrate to llm-provider") {
+		t.Errorf("Sunset error must name the migration target, got: %v", err)
 	}
 }
 
@@ -727,22 +754,20 @@ func TestSecretService_CreateSecret_DuplicateName(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name:  "my-key",
-		Type:  SecretTypeAPIKey,
-		Value: "value1",
-		Metadata: json.RawMessage(`{"kind": "openai",
-		"slug": "openai"}`),
+		Name:     "my-key",
+		Type:     SecretTypeEnvSecret,
+		Value:    "value1",
+		Metadata: json.RawMessage(`{"var_name": "MY_KEY"}`),
 	})
 	if err != nil {
 		t.Fatalf("First create failed: %v", err)
 	}
 
 	_, err = svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name:  "my-key",
-		Type:  SecretTypeAPIKey,
-		Value: "value2",
-		Metadata: json.RawMessage(`{"kind": "openai",
-		"slug": "openai"}`),
+		Name:     "my-key",
+		Type:     SecretTypeEnvSecret,
+		Value:    "value2",
+		Metadata: json.RawMessage(`{"var_name": "MY_KEY"}`),
 	})
 	if err == nil {
 		t.Error("Duplicate name should fail")
@@ -761,9 +786,10 @@ func TestSecretService_CreateSecret_NoSession(t *testing.T) {
 	_ = keySvc.InitializeUserKeysServerKEK(ctx, "user-1", "server_kek")
 
 	_, err := svc.CreateSecret(ctx, "user-1", "no-session", nil, CreateSecretRequest{
-		Name:  "test",
-		Type:  SecretTypeAPIKey,
-		Value: "val",
+		Name:     "test",
+		Type:     SecretTypeEnvSecret,
+		Value:    "val",
+		Metadata: json.RawMessage(`{"var_name":"TEST"}`),
 	})
 	if err == nil {
 		t.Error("CreateSecret without active session should fail")
@@ -775,11 +801,10 @@ func TestSecretService_GetSecret(t *testing.T) {
 	ctx := context.Background()
 
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name:  "test-secret",
-		Type:  SecretTypeAPIKey,
-		Value: "secret-value",
-		Metadata: json.RawMessage(`{"kind": "openai",
-		"slug": "openai"}`),
+		Name:     "test-secret",
+		Type:     SecretTypeEnvSecret,
+		Value:    "secret-value",
+		Metadata: json.RawMessage(`{"var_name": "TEST_SECRET"}`),
 	})
 
 	resp, err := svc.GetSecret(ctx, "user-1", created.ID)
@@ -806,7 +831,7 @@ func TestSecretService_ListSecrets(t *testing.T) {
 	ctx := context.Background()
 
 	svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "key-1", Type: SecretTypeAPIKey, Value: "v1", Metadata: json.RawMessage(`{"kind":"a","slug":"a"}`),
+		Name: "key-1", Type: SecretTypeEnvSecret, Value: "v1", Metadata: json.RawMessage(`{"var_name":"KEY_ONE"}`),
 	})
 	svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
 		Name: "key-2", Type: SecretTypeEnvSecret, Value: "v2", Metadata: json.RawMessage(`{"var_name":"DB_URL"}`),
@@ -826,7 +851,7 @@ func TestSecretService_UpdateSecret(t *testing.T) {
 	ctx := context.Background()
 
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "updatable", Type: SecretTypeAPIKey, Value: "old-value", Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "updatable", Type: SecretTypeEnvSecret, Value: "old-value", Metadata: json.RawMessage(`{"var_name":"UPDATABLE"}`),
 	})
 
 	err := svc.UpdateSecret(ctx, "user-1", sessionID, nil, created.ID, UpdateSecretRequest{
@@ -867,7 +892,7 @@ func TestSecretService_DeleteIsForceRevoke(t *testing.T) {
 	ctx := context.Background()
 
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "deletable", Type: SecretTypeAPIKey, Value: "val", Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "deletable", Type: SecretTypeEnvSecret, Value: "val", Metadata: json.RawMessage(`{"var_name":"DELETABLE"}`),
 	})
 
 	affected, err := svc.ForceRevokeSecret(ctx, "user-1", created.ID)
@@ -900,7 +925,7 @@ func TestSecretService_DecryptSecretValue(t *testing.T) {
 
 	originalValue := "sk-super-secret-key-12345"
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "decrypt-test", Type: SecretTypeAPIKey, Value: originalValue, Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "decrypt-test", Type: SecretTypeEnvSecret, Value: originalValue, Metadata: json.RawMessage(`{"var_name":"DECRYPT_TEST"}`),
 	})
 
 	plaintext, err := svc.DecryptSecretValue(ctx, "user-1", sessionID, nil, created.ID)
@@ -917,7 +942,7 @@ func TestSecretService_SetAndGetBindings(t *testing.T) {
 	ctx := context.Background()
 
 	s1, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "key-1", Type: SecretTypeAPIKey, Value: "v1", Metadata: json.RawMessage(`{"kind":"a","slug":"a"}`),
+		Name: "key-1", Type: SecretTypeEnvSecret, Value: "v1", Metadata: json.RawMessage(`{"var_name":"KEY_ONE"}`),
 	})
 	s2, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
 		Name: "key-2", Type: SecretTypeEnvSecret, Value: "v2", Metadata: json.RawMessage(`{"var_name":"X"}`),
@@ -953,7 +978,7 @@ func TestSecretService_AuditLogging(t *testing.T) {
 
 	// Create a secret (generates audit entry)
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "audited", Type: SecretTypeAPIKey, Value: "v", Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "audited", Type: SecretTypeEnvSecret, Value: "v", Metadata: json.RawMessage(`{"var_name":"AUDITED"}`),
 	})
 
 	// Update (generates audit entry)
@@ -990,7 +1015,7 @@ func TestSecretService_DeleteSecret_CascadesBindings(t *testing.T) {
 	ctx := context.Background()
 
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "bound-secret", Type: SecretTypeAPIKey, Value: "v", Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "bound-secret", Type: SecretTypeEnvSecret, Value: "v", Metadata: json.RawMessage(`{"var_name":"BOUND"}`),
 	})
 
 	// Bind to workspace
@@ -1575,10 +1600,12 @@ func TestSecretService_G28_BindingsSurviveNoPodState(t *testing.T) {
 
 	// Create two secrets — one LLM provider, one env-secret — covering
 	// the two materialization paths the bootstrap endpoint must handle.
+	// The LLM credential is an llm-provider secret post-sunset (the
+	// api-key type was removed on 2026-12-19).
 	s1, err := svc.CreateSecret(ctx, userID, sessionID, nil, CreateSecretRequest{
 		Name:     "openai-key",
-		Type:     SecretTypeAPIKey,
-		Value:    "sk-test-g28",
+		Type:     SecretTypeLLMProvider,
+		Value:    `{"kind":"openai","slug":"openai","apiKey":"sk-test-g28"}`,
 		Metadata: json.RawMessage(`{"kind":"openai","slug":"openai"}`),
 	})
 	if err != nil {

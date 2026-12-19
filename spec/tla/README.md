@@ -1,23 +1,25 @@
-# Sprint Board & Session-Propagation TLA+ Models
+# Sprint Board, Session-Propagation & Generation-Breaker TLA+ Models
 
-Formal models of the platform's two core distributed mechanisms, written and
+Formal models of the platform's three core distributed mechanisms, written and
 **machine-checked with TLC** (complete state-space exploration, no errors):
 
 | Model | States | Verified |
 |---|---|---|
 | `SprintBoard.tla` | 30,103 distinct | 10 safety invariants + 1 transition-safety property + 1 liveness property |
 | `SessionPropagation.tla` | 1,002 distinct | 5 safety invariants + 2 liveness properties |
+| `GenerationBreaker.tla` | 8,244 distinct | 7 safety invariants + 4 liveness properties |
 
 Run them:
 
 ```sh
 java -cp tla2tools.jar tlc2.TLC -config MC_SprintBoard.cfg SprintBoard
 java -cp tla2tools.jar tlc2.TLC -config MC_SessionPropagation.cfg SessionPropagation
+java -cp tla2tools.jar tlc2.TLC -config MC_GenerationBreaker.cfg GenerationBreaker
 ```
 
-(TLC 1.8.0; both configs bound the state space via `StateConstraint` —
-SprintBoard `now < 3 /\ nextToken < 7`, SessionPropagation `nextId < 3` —
-for finite complete checking.)
+(TLC 1.8.0; each config bounds the state space via `StateConstraint` —
+SprintBoard `now < 3 /\ nextToken < 7`, SessionPropagation `nextId < 3`,
+GenerationBreaker `now <= 8 /\ prior <= 2` — for finite complete checking.)
 
 ## SprintBoard.tla — the orchestration engine
 
@@ -207,6 +209,137 @@ emission (payload snapshotted at emit time) → FIFO at-least-once delivery →
    escalates at `MaxAttempts`, and `Rearm` honors the cooldown. The
    round-6 coverage profile pins the ladder live: Reclaim 144:144, Fail
    104:504, Rearm 15:48, over 1,520 distinct states.
+
+## GenerationBreaker.tla — the empty-turn circuit breaker's policy
+
+Models the breaker as built: the agentd-side detection fold (the per-session
+streak of consecutive zero-part turns, threshold-crossing observed) and the
+platform-side cause-class-to-policy map (#2335's delta — the charter's
+"#2315 contract" citation resolves there) that routes a tripped claim:
+
+- **retryable** (a capacity 429 WITH a Retry-After signal) on the FIRST
+  episode → the **cooldown** requeue — backlog, the provider's window on the
+  task, the claim's attempt increment rolled back, the engine re-claims after
+  the window;
+- **persistent** (exhaustion recurring after a cooldown episode),
+  **unresolvable** (a bad model/config id), and **unknown** (everything else —
+  the bare quota-429, the 5xx, the silent empty completion) → the
+  **escalation park** — pending_input with the typed
+  `provider/generation unhealthy: <cause>` condition, the claim lifecycle
+  SUSPENDED (attempts stop burning).
+
+The classifier mirrors `ClassifyGenerationCause`'s order (unresolvable
+outranks; only a Retry-After-carrying capacity 429 is retryable) and is TOTAL
+over the observed verbatim universe — the model's `unclassified` arm is the
+error vocabulary that the closed universe makes unreachable; that
+unreachability IS the no-silent-overflow content.
+
+The 2026-12-14 incident mapping (the module header carries it verbatim): an
+exhausted gateway turned worker generations into consecutive zero-part turns
+— the session surface rendered them completed-empty, so the board saw only
+lease-quiet and the re-claim wedge burned an attempt per re-claim until four
+stories failed with empty overlays. **The wedge interaction** is load-bearing
+in the model: an empty turn renews no lease and mints no part, so the wedge's
+re-claim consumes an attempt WITHOUT touching the streak — the session
+persists across re-claims, the blanks keep counting across the burn. The
+detection counts what the wedge cannot see. Park-before-starve does NOT rest
+on a margin between the threshold and the ladder's budget (production's
+default AttemptsCap is 3, `pkg/board/board.go:260` — the same number as the
+trip threshold); it rests on the in-step fold — the crossing applies its
+policy in the same step, so no burn reaches the terminus on a crossed
+episode. `MaxAttempts = 2` is the model's state-space bound (the sibling
+SprintBoard.tla's shape); the properties verified green at 3 (11,529
+distinct) — cap-insensitive.
+
+| Invariant | The production property it pins |
+|---|---|
+| `NoUnclassifiedTurn` | every zero-part turn carries a cause from the closed vocabulary; a live episode always carries its classified cause; the classifier is total over the observed universe — no turn is ever lost unclassified (the B0 restated) |
+| `NoSilentOverflow` | the streak never reaches the trip threshold unresolved — every crossing is met by the policy map in the same step (the atomic fold: detect + report + apply is one step; the production report is best-effort with an at-least-once re-fire, pinned by the breaker decision pins, and the re-trip is an idempotent no-op) |
+| `TerminusPrecededByPolicy` | the `failed` terminus (the wedge verdict / the refusal) never fires on an episode whose counter crossed the threshold — the breaker's policy resolves the exhausted episode BEFORE any burn can reach the terminus: the breaker parks before the platform starves |
+| `CooldownOnce` | the cooldown exit fires at most once per task and its episode is ledgered (`prior ≥ 1`) — the second acted trip escalates: the cooldown/escalate ladder terminates (no infinite cooldown loop) |
+| `ParkedWaitsOnUser` | a parked row always carries its typed cause — never a bare park (the escalation's own diagnosis) |
+| `ParkSuspendsBurn` | a parked row's attempt count is frozen at the park-time value — attempts stop burning the moment the breaker escalates |
+| `TypeOK` | the state typing (streak, cdTaken, prior natural; attempts within the ladder's bounds; the row in the lifecycle set) |
+
+| Liveness (under fairness) | The production property it pins |
+|---|---|
+| `CooldownReleases` | a cooldown window is bounded (≤ `MaxWindow`) and the clock is fair — the window always releases: the cooldown is a pause, never a dead end |
+| `BacklogResumes` | a backlogged row always exits the backlog — the engine re-claims it (the lifecycle resumes) or the ladder's own refusal terminalizes it: **a healthy cause-class eventually resumes** — the cooldown never strands the row |
+| `ClaimedProgress` | a claimed row always eventually exits the claimed state — the breaker's policies never wedge a claim in place |
+| `ExhaustionTerminates` | from a second-episode claimed state under the exhausted gateway (`cdTaken = 1`), the row eventually parks (the map's escalate arm — the second trip cannot cooldown again), completes (the gateway healed), or terminuses (the wedge's own budget): **under persistent exhaustion the ESCALATION is the terminus** |
+
+**The fairness contract.** WF on the system's own cadence (Tick, EmptyTurn,
+HealthyTurn, EngineClaim, Complete); the ENVIRONMENT is unfair — the gateway
+may stay down forever (persistent exhaustion), the wedge ladder may burn
+whenever it likes, the manager may never answer a park — so it can delay
+every outcome but never force a bad one. No liveness property claims a park
+resolves (pending_input waits for a human BY DESIGN).
+
+### State space and bounds
+
+`MC_GenerationBreaker.cfg`: `TripThreshold = 3` (production's
+`LLMSAFESPACES_BOARD_EMPTYTURNBREAKERTHRESHOLD` default), `MaxAttempts = 2`
+(the ladder's terminus at the cap), `MaxWindow = 2` (the tick-quantized
+Retry-After windows — production parses the provider's own seconds and caps
+at 1h), `MaxDegrades = 1` (the bounded-gateway premise — one exhaustion
+window per behavior, the lostIds-style environment bound that keeps the
+exploration complete), `StateConstraint now <= 8 /\ prior <= 2`. One row, one
+session: the breaker is per-session and the policy per-task; the project-slot
+cooldown and the multi-row pool are SprintBoard.tla's lane. The exploration
+is COMPLETE: 30,133 states generated, **8,244 distinct**, depth 24, no
+errors — every invariant and every temporal property green, in ~2s.
+
+### The coverage profile (8,244 distinct states, TLC complete)
+
+`Degrade` 19:56 · `Heal` 937:3,416 · `Tick` 168:8,431 · `EngineClaim`
+207:842 · `EmptyTurn` 936:10,350 · `HealthyTurn` 54:1,711 · `Complete`
+1,710:1,711 · `WedgeReclaim` 1,593:1,717 · `WedgeTerminus` 1,701:1,719 ·
+`ResumePark` 306:612 · `RequeuePark` 612:612. Every action fires; the ladder
+is live (the `failed` terminus reachable — `TerminusPrecededByPolicy` has
+teeth), the park and both of its exits reachable.
+
+### Born-red: the model proves the fix, not the wish
+
+Each mutation was applied to a scratch copy (none committed), re-checked with
+TLC (same config, complete exploration), and reverted:
+
+| Mutation | The reverted fix | Result |
+|---|---|---|
+| M0 | the breaker's platform arm absent — the crossing applies NO policy (the pre-#2313 system) | `NoSilentOverflow` **VIOLATED** (the streak grows past the threshold) and `TerminusPrecededByPolicy` **VIOLATED** — the counter-example IS the incident verbatim: degrade → claim → 3 empty turns (streak 3, no policy) → the wedge re-claims (attempts 2) → the terminus, `row = "failed"` with the episode unresolved — the four failed-with-empty-overlays stories, reproduced |
+| M1 | the silent-empty class dropped from the classifier (falls to the OTHER arm) | `NoUnclassifiedTurn` **VIOLATED** — on the classifier-totality conjunct (the universe is no longer covered), and with the totality conjunct isolated out, the turn-carries-cause leg also REDS on the first silent empty turn (`lastClass = "unclassified"`) — the incident's silent shape lost |
+| M2 | the cooldown arm loses its first-episode guard (the map's cooldown→escalate override deleted) | `CooldownOnce` **VIOLATED** — a recurring retryable 429 cooldown-loops forever: the trace shows the second re-claim tripping into a SECOND cooldown (`cdTaken = 2`) — the infinite cooldown loop the ladder exists to preclude |
+| M4 | the park without its typed cause (`waitCause' = "none"`) | `ParkedWaitsOnUser` **VIOLATED** — the bare park |
+| M5 | the wedge burn not refusing parked rows (the lifecycle suspension dropped) | `ParkSuspendsBurn` **VIOLATED** — attempts burn under the park |
+
+M3 (the report-failure re-fire dropped) is DESCRIBED, not mutation-run: a
+lost report strands the episode below the platform, and the model's atomic
+fold deliberately hides the loss — the class is pinned in production by the
+breaker decision pins (`cmd/workspace-agentd/board_generation_breaker_test.go`:
+the re-fire on report failure, the idempotent per-episode platform arm).
+
+### Modeling choices (documented abstractions, not shortcuts)
+
+- **The trip is ATOMIC with the threshold-crossing observation** (detect +
+  report + apply-policy is one step). The production report is best-effort
+  with an at-least-once re-fire (a failed POST re-arms; the next observation
+  re-reports; the platform arm is idempotent per claim episode — a re-trip is
+  an ON CONFLICT no-op). The atomic fold is the honest cadence abstraction
+  (the report is sub-second, the poll is not).
+- **The streak is EPISODE-SCOPED**: a parts-bearing turn, a policy
+  application, or a new claim episode re-arms it. The platform's observable
+  is identical to the per-session streak that persists across re-claims (one
+  acted report per episode either way — the re-fire contract's whole point);
+  the absolute count rides the ledger payload only.
+- **The `failed` terminus is reachable ONLY through the wedge ladder's own
+  budget** (the plain-hang path with zero empty turns, or a post-requeue
+  refusal) — the reviewer-verdict ladder is SprintBoard.tla's lane. Its
+  reachability is what makes `TerminusPrecededByPolicy` meaningful: the
+  terminus EXISTS in the model, and the breaker's policy still precedes it on
+  every exhausted episode.
+
+Production sources: `cmd/workspace-agentd/board_generation_breaker.go` (the
+detection fold), `pkg/board/generation_health.go` (`ClassifyGenerationCause`,
+the record path), #2313 + #2335.
 
 ## Scope notes
 
