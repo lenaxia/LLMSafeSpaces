@@ -159,3 +159,20 @@ after it)" is FALSE as of this leg — recorded honestly here:
   the entry properly headed, verified single-occurrence).
 - The COORDINATE row's disposition updated to match (the "no pushes after"
   claim replaced by this leg's record).
+
+## §14 — the second merge leg + the row-duplicate repair (2026-12-19, the adoption lane, recorded per the r4 finding)
+
+- **The second merge leg**: merge 9a4c21063 (origin/main at the #2376/#2382
+  squash tips) — its COORDINATE conflict resolution RE-INTRODUCED the stale
+  pre-repair tsk-quaint-lumber-snorts row beside the corrected adoption row
+  (the third zombie-class recurrence in this story: main's landed rows always
+  re-appear on merge unless the resolution explicitly drops them; the r3
+  finding verified main=1 vs head=2).
+- **The repairs**: 1260bb41c (the stale row's first drop attempt — the
+  CHANGELOG's doubled blank line before `### Fixed — #2348 r2` removed; the
+  row-drop assertion aborted, the row survived), then 2d3ee77dc (the row
+  ACTUALLY dropped — the corrected adoption-leg row is the single
+  quaint-lumber record, id occurrence count = 1 matching main; the in-row
+  second citation reworded to the story-title form so the count holds).
+- The row's disposition extended to cover this leg (the second merge leg +
+  both repair commits).
