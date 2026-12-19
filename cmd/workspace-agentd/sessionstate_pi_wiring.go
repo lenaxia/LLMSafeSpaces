@@ -311,6 +311,26 @@ func contractEventToABI(e session.Event) *abiv1.Event {
 // PendingInputs is an authoritative empty (§1.5: pi has no in-band
 // question/permission surface — nil error, never an unknown-set
 // signal). Every read records into the [Am. 12] health tracker.
+//
+// THE F4 RULING (the 2026-12-19 rev-2 real-LLM verification): every
+// read here is FILE-SCAN — the transcript reads ride
+// Adapter.GetHistoryFromFile (the persisted .jsonl, same active-branch
+// translation), never the attach-on-demand GetHistory. The pre-fix
+// GetHistory reads attached children at evidence time and competed with
+// the delivery fleet for the C1 cap slots: under saturation the attach
+// refused, the read failed, the [Am. 12] health gate closed the WHOLE
+// ABI surface (Deliver and GetSnapshot 503'd — "pi session-state
+// authority degraded (store reader failing): pi fleet cap reached",
+// b7/busy-samples.log), and the delivery ladder's evidence reads stalled
+// its rows at ADMITTED. A read path that costs the truth surface its
+// availability under load is a design defect, not a load shape; the
+// read never competes now. THE OPEN DESIGN QUESTION this ruling leaves:
+// the C1 cap's SCOPE — today every transport.Session attach (suite
+// drivers, MCP tools, the admitter's own Send) shares one fleet budget;
+// if a future consumer needs attach-class reads under saturation, the
+// cap needs a reserved/secondary pool, not a read-path bypass (the
+// bypass here is possible because the bytes live on the PVC — an
+// attach-class read has no such escape and must budget for refusal).
 type piStoreReader struct {
 	seam *piAuthoritySeam
 }
@@ -371,7 +391,9 @@ func (r piStoreReader) MessagePresence(ctx context.Context, sessionID string, me
 	for _, id := range messageIDs {
 		present[id] = false
 	}
-	msgs, err := r.seam.adapter.GetHistory(ctx, "", "", sessionID)
+	// F4: the file-scan read — never the attach-on-demand GetHistory
+	// (the ruling rides the piStoreReader head comment).
+	msgs, err := r.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID)
 	if err != nil {
 		r.seam.health.record(err)
 		return nil, err
@@ -394,7 +416,9 @@ func (r piStoreReader) MessagePresence(ctx context.Context, sessionID string, me
 // persisted transcript — the ordinals' durable anchor, never a process
 // counter.
 func (r piStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
-	msgs, err := r.seam.adapter.GetHistory(ctx, "", "", sessionID)
+	// F4: the file-scan read — never the attach-on-demand GetHistory
+	// (the ruling rides the piStoreReader head comment).
+	msgs, err := r.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID)
 	if err != nil {
 		r.seam.health.record(err)
 		return 0, 0, err
