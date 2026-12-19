@@ -65,6 +65,11 @@ export function extractMessageText(parts: MessagePart[]): string {
         return `[Tool: ${part.text}]${error}${input}${output}`;
       }
       if (part.type === "error" && part.text) return part.text;
+      if (part.type === "compaction") {
+        // The typed compaction record rides the copy text too — a
+        // silent loss in the copy line is the #730 class's shape.
+        return part.text ? `[Compaction]\n${part.text}` : "[Compaction]";
+      }
       return "";
     })
     .filter(Boolean)
@@ -89,6 +94,34 @@ function formatTimestamp(iso: string, now: number): string {
   if (isToday) return timeStr;
 
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ", " + timeStr;
+}
+
+// TurnFailureMarker (contract §2.9 B2 — typed-failure fidelity's L4
+// render arm): a failed turn renders the failure marker + the VERBATIM
+// reason — a zero-part turn never renders as a normal completion, and
+// ErrCodeAborted renders as ABORTED, never overwritten into a provider
+// failure (the marker's label keys on the envelope's code, not on the
+// turn's shape). The reason rides the envelope verbatim (the gateway's
+// own words are the diagnosis — the 2026-12-13 incident: `429 No
+// deployments` visible only in sidecar logs while four empty turns
+// rendered clean).
+export function turnFailureLabel(code: string): string {
+  if (code === "aborted") return "Turn aborted";
+  return "Turn failed";
+}
+
+function TurnFailureMarker({ error }: { error: { code: string; message: string } }) {
+  return (
+    <div
+      data-testid="turn-failure"
+      className="my-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2"
+    >
+      <p className="text-sm font-medium text-destructive">{turnFailureLabel(error.code)}</p>
+      {error.message && (
+        <p className="mt-1 text-xs text-destructive/90 whitespace-pre-wrap break-words">{error.message}</p>
+      )}
+    </div>
+  );
 }
 
 export function MessageBubble({ message, isStreaming, modelName }: Props) {
@@ -130,6 +163,12 @@ export function MessageBubble({ message, isStreaming, modelName }: Props) {
         {message.parts.map((part, i) => (
           <MessagePartComponent key={i} part={part} isUser={isUser} isStreaming={isStreaming} />
         ))}
+
+        {/* B2 (§2.9): the turn-failure envelope renders AFTER the parts —
+            partial content renders WITH the marker (the partial-stream
+            death shape keeps both), and a zero-part turn renders ONLY
+            the marker (never a clean empty completion). */}
+        {!isUser && message.error && <TurnFailureMarker error={message.error} />}
 
         <div className={cn(
           "flex items-center justify-between gap-2",

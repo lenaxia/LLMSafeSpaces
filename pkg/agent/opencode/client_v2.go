@@ -283,7 +283,7 @@ func (c *Client) InterruptV2(ctx context.Context, sessionID string) (bool, error
 //     (closer to the legacy nested shape than 1.18.10's flat V1 shape)
 type V2Message struct {
 	ID   string `json:"id"`
-	Type string `json:"type"` // user | assistant | system
+	Type string `json:"type"` // user | assistant | system | compaction
 	Time struct {
 		Created   int64 `json:"created"`
 		Completed int64 `json:"completed,omitempty"`
@@ -303,6 +303,14 @@ type V2Message struct {
 	// idle items carry the turn-end outcome ("succeeded" | "failed" |
 	// "interrupted"); compaction items carry their own type field.
 	Outcome string `json:"outcome,omitempty"`
+
+	// The compaction record's own fields (live-probed 2026-12-18 on
+	// 2.4.5: {"type":"compaction","id","time","status":"completed",
+	// "reason":"manual","model",...,"summary":"## Objective..."}) —
+	// the summary IS the compaction record's content.
+	Status  string `json:"status,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 // V2ModelInMessage is the model attribution on a V2 assistant message.
