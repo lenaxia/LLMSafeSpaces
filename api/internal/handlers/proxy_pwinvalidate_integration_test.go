@@ -5,7 +5,8 @@ package handlers
 
 // proxy_pwinvalidate_integration_test.go — the integration pin of the
 // workspace-password memo × the phase-change invalidation (the
-// b7e9c337 N+1 PR's round-0 review, pwmemo-invalidation-bypass): the
+// b7e9c337 N+1 PR's round-0 review, pwmemo-invalidation-bypass; the
+// round-1 review tightened it to the PRODUCTION wrapper shape): the
 // pi transport's walk-level password memo MUST die on the SAME
 // invalidation path that clears the wsstate shared cache — the
 // controller deletes and regenerates the password secret under the
@@ -13,12 +14,12 @@ package handlers
 // memoized old credential would serve ≤TTL of stale-credential 401s
 // exactly where the pre-memo resolution picked the fresh one up.
 //
-// The full production chain is exercised with no bridge HTTP: with the
-// pod resolver answering "" (no pod), resolve() consults the password
-// leg FIRST (memoizing on success) before failing at the
-// no-running-pod leg — a counting resolver observes memo hits and
-// invalidation drops through handler.invalidateCaches → HarnessRouter →
-// pi Adapter → PodTransport.pwMemo.
+// The full production chain is exercised — handler.invalidateCaches →
+// systemnotices.Wrap(noticingAdapter) → HarnessRouter → pi Adapter →
+// PodTransport.pwMemo — with no bridge HTTP: with the pod resolver
+// answering "" (no pod), resolve() consults the password leg FIRST
+// (memoizing on success) before failing at the no-running-pod leg — a
+// counting resolver observes memo hits and invalidation drops.
 
 import (
 	"context"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/systemnotices"
 )
 
 func TestProxyHandler_InvalidateCaches_DropsAdapterPasswordMemo(t *testing.T) {
@@ -47,7 +49,16 @@ func TestProxyHandler_InvalidateCaches_DropsAdapterPasswordMemo(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	handler, herr := NewProxyHandler(k8smocks.NewMockKubernetesClient(), &testLogger{}, "default", nil, router)
+	// The EXACT production wiring shape (app.go): the handler's
+	// adapter is systemnotices.Wrap(harnessRouter, …) — NOT the raw
+	// router. noticingAdapter embeds the agent.Adapter interface, so
+	// the structural assertion below would silently fail at this
+	// wrapper without its explicit InvalidatePassword forward (the
+	// #1127 lesson). The pin drives the wrapped shape; a nil usage
+	// source makes the decorator a pass-through (the disk-pressure
+	// seam is not under test here).
+	handler, herr := NewProxyHandler(k8smocks.NewMockKubernetesClient(), &testLogger{}, "default", nil,
+		systemnotices.Wrap(router, nil))
 	require.NoError(t, herr)
 
 	// Seed the shared cache the way a proxied request would, so the
