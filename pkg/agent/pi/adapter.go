@@ -107,6 +107,17 @@ func (a *Adapter) Admission429Budget() time.Duration {
 // seam (and the systemnotices wrapper type-asserts nothing: it embeds).
 var _ agent.Adapter = (*Adapter)(nil)
 
+// InvalidatePassword forwards the workspace-password invalidation to
+// the transport when it carries the memo (PodTransport — the
+// phase-change invalidation hook; see PodTransport.InvalidatePassword).
+// The loopback transport holds no memo — the structural assertion
+// no-ops there.
+func (a *Adapter) InvalidatePassword(workspaceID string) {
+	if inv, ok := a.transport.(interface{ InvalidatePassword(workspaceID string) }); ok {
+		inv.InvalidatePassword(workspaceID)
+	}
+}
+
 // NewAdapter constructs the pi adapter over one workspace transport
 // seam. The transport is per-workspace by construction (S5 wiring);
 // sharing one adapter across workspaces is legal only when the
