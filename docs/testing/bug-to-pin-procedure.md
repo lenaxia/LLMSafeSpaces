@@ -136,7 +136,7 @@ Rules that hold at every tier:
 | `git add -A` pushed host-side files | **Explicit paths only.** Always. |
 | The test matched nothing (`-run` pattern half-dead) while the leg stayed green | **Every named battery family's tests must appear in the leg's `-v` output** (the r1 rule — check the battery's own run). |
 | Two heavy suites ran concurrently → timing pins flaked | **One suite at a time; rerun a failed suite in isolation before investigating.** |
-| `go test ./cmd/workspace-agentd/` fails on the dev host (host-env collisions) | **Known pre-existing failures are proven on a pristine worktree once, then skipped by name** — and the skip list is documented in the runbook. |
+| `go test ./cmd/workspace-agentd/` fails on the dev host (host-env collisions) | **Known pre-existing failures are proven on a pristine worktree once, then skipped by name** — the skip list lives in §8 below. |
 | The tail truncated the evidence (a 0.09s detail lost) | **`tee` to a file; never `| tail` a failing leg.** |
 | The ambient `GH_TOKEN` went invalid mid-session | **`env -u GH_TOKEN` on every gh call; the keyring auth is the fallback.** Never paste tokens; never echo captured secrets. |
 | A driver reported a workspace "deleted" that was intact | **Cluster-side facts come from your own kubectl** — verify driver claims against the cluster before acting on them. |
@@ -160,6 +160,37 @@ Rules that hold at every tier:
   doesn't declare): the registry row lands with the fix (governance rule 7) — the suite
   reading the new flag is the pin.
 
+---
+
+
+---
+
+## 8. The dev-host skip list (proven pre-existing failures only)
+
+Failure families proven pre-existing on a **pristine worktree** (reproduced identically at
+the base commit — never assume; the stash/worktree proof is the entry fee) get skipped by
+name so the host's env collisions don't mask real regressions. **A newly-proven failure
+family is ADDED HERE with its pristine-worktree citation** — an undocumented skip is the
+exact failure this list exists to prevent.
+
+Current families (all `cmd/workspace-agentd`, all host-env collisions with the
+parent-wins env semantics; worklog 1438 §A8 carries the full proof):
+
+- `TestPiRefreshEnv_AppliesDeltaToChildEnv`
+- `TestPiRefreshEnv_EmptyDeltaIsRevocation`
+- `TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades`
+- `TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev`
+- `TestPiSupervisor_SetSpawnEnvStores`
+- `TestPiChildCmd_ParentWinsOnDeltaConflict`
+
+The skip invocation:
+
+```bash
+go test -skip 'TestPiRefreshEnv|TestPiSupervisor_SetSpawnEnvStores|TestPiChildCmd_ParentWins' ./cmd/workspace-agentd/
+```
+
+CI is the arbiter for these — the named families pass on clean runners; the skips are a
+host-side dev convenience only.
 ---
 
 ## 7. The definition of done (checklist)
