@@ -113,17 +113,22 @@ var _ Transport = (*PodTransport)(nil)
 // UI pinned every session busy.
 //
 // The memo is keyed by workspaceID and makes the resolution
-// walk-level: the password is per-workspace constant (it changes only
-// through the rotation/restart-generation flow — the restart lands the
-// new credential; it never rotates mid-walk), so one resolution per
-// walk — or per TTL window — is correct.
+// walk-level: the password is per-workspace constant in the steady
+// state, so one resolution per walk — or per TTL window — is correct.
 //
-// Rotation semantics: a rotated password is picked up within
-// pwMemoTTL (≤5m). That bound sits ON TOP of the layers beneath — the
-// wsstate Redis cache carries its own 1h TTL and the K8s Secret is the
-// source of truth — so this memo shortens nothing and adds a bounded
-// ≤5m pickup window after a rotation; the restart-generation flow
-// remains the rotation's carrier, not any mid-walk refresh.
+// Rotation semantics: the controller deletes and regenerates the
+// password secret under the SAME workspaceID (the Failed recycle and
+// the lost-secret heal), and the API's phase-change path
+// (ProxyHandler.invalidateCaches → wsstate InvalidateAll →
+// InvalidatePassword, US-45.4) clears the shared cache so per-replica
+// staleness cannot survive a transition. The memo rides the SAME hook:
+// InvalidatePassword (wired through HarnessRouter.InvalidatePassword)
+// drops the workspace's entry alongside the wsstate DEL, so a rotated
+// credential is served on the FIRST post-invalidation resolution — no
+// ≤TTL window of stale-credential 401s, and the operator's phase-change
+// lever reaches this layer too. The TTL is the FAILURE-SAFE backstop
+// for paths that never see an invalidation event, not the rotation
+// mechanism.
 //
 // Deadline discipline (the (b) leg of the cascade): with the memo, the
 // fall-through happens ONCE per walk — a cache-miss/failure path is
@@ -161,16 +166,45 @@ func (m *pwMemo) get(workspaceID string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.byWS[workspaceID]
-	if !ok || time.Now().After(e.expires) {
+	if !ok {
+		return "", false
+	}
+	if time.Now().After(e.expires) {
+		// Evict on sight: expired credential bytes leave process
+		// memory (the wsstate layer beneath removes expired bytes via
+		// the Redis TTL; this layer never lets them outlive their
+		// window).
+		delete(m.byWS, workspaceID)
 		return "", false
 	}
 	return e.pw, true
 }
 
 func (m *pwMemo) put(workspaceID, pw string) {
+	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.byWS[workspaceID] = pwEntry{pw: pw, expires: time.Now().Add(m.ttl)}
+	m.byWS[workspaceID] = pwEntry{pw: pw, expires: now.Add(m.ttl)}
+	// Opportunistic eviction sweep: expired entries (and their
+	// credential bytes) leave memory here rather than persisting until
+	// the same workspace happens to be touched again — the map stays
+	// bounded by the live workspace set across the API process
+	// lifetime. O(n) over the workspace set, paid once per successful
+	// resolution (once per TTL window per workspace).
+	for id, e := range m.byWS {
+		if id != workspaceID && now.After(e.expires) {
+			delete(m.byWS, id)
+		}
+	}
+}
+
+// invalidate drops the workspace's memoized password regardless of
+// freshness — the rotation/phase-change invalidation hook (the
+// PodTransport.InvalidatePassword leg of ProxyHandler.invalidateCaches).
+func (m *pwMemo) invalidate(workspaceID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.byWS, workspaceID)
 }
 
 // workspacePassword resolves the workspace password through the memo:
@@ -192,6 +226,26 @@ func (t *PodTransport) workspacePassword(ctx context.Context, workspaceID string
 		t.pwMemo.put(workspaceID, pw)
 	}
 	return pw, nil
+}
+
+// InvalidatePassword drops the workspace's memoized password — the
+// rotation/phase-change invalidation hook. The controller deletes and
+// regenerates the password secret under the SAME workspaceID
+// (controller/internal/workspace/secrets.go — the Failed recycle and
+// the lost-secret heal), and the API's phase-change path
+// (ProxyHandler.invalidateCaches → wsstate InvalidateAll →
+// InvalidatePassword) clears the shared cache exactly so per-replica
+// staleness cannot survive a transition (US-45.4). The memo rides the
+// same hook: a memoized OLD credential dies here instead of serving
+// ≤pwMemoTTL of 401s against a pod holding the rotated one — where the
+// pre-memo per-call resolution picked the fresh credential up on its
+// next call. Wired through ProxyHandler.invalidateCaches (structural
+// assertion) → HarnessRouter.InvalidatePassword (all constructed
+// adapters) → this.
+func (t *PodTransport) InvalidatePassword(workspaceID string) {
+	if t.pwMemo != nil {
+		t.pwMemo.invalidate(workspaceID)
+	}
 }
 
 // target is one resolved bridge endpoint: base URL + basic-auth

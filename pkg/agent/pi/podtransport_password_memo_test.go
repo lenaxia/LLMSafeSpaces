@@ -25,6 +25,7 @@ package pi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -102,6 +103,123 @@ func sessionIDFromPath(p string) string {
 	return strings.TrimSuffix(p, "/file")
 }
 
+// --- the round-1 review pins: eviction + the invalidation hook -------------
+
+// TestPwMemo_ExpiredEntryEvicted pins the eviction discipline (the
+// pwmemo-no-eviction review finding): expired entries — and their
+// credential bytes — leave process memory at expiry, via the get-path
+// evict-on-sight AND the put-path opportunistic sweep; the map never
+// grows without bound with workspace churn.
+func TestPwMemo_ExpiredEntryEvicted(t *testing.T) {
+	m := newPwMemo()
+	m.ttl = 10 * time.Millisecond
+	m.put("ws-a", "pw-a")
+	m.put("ws-b", "pw-b")
+	require.Len(t, m.byWS, 2)
+
+	// get-path: an expired entry is evicted on sight.
+	time.Sleep(20 * time.Millisecond)
+	_, ok := m.get("ws-a")
+	require.False(t, ok, "expired entry answers a miss")
+	require.Len(t, m.byWS, 1, "the expired entry was evicted from the map, not left to rot")
+
+	// put-path: the sweep evicts the OTHER expired entry too.
+	m.put("ws-c", "pw-c")
+	require.Len(t, m.byWS, 1, "the opportunistic sweep dropped ws-b's expired bytes")
+	require.Contains(t, m.byWS, "ws-c")
+}
+
+// basicAuthPassword decodes a captured "Basic ..." header value into
+// its password part (§D1-safe: compared in memory, never printed).
+func basicAuthPassword(t *testing.T, header string) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(header, "Basic "))
+	require.NoError(t, err)
+	_, pw, _ := strings.Cut(string(raw), ":")
+	return pw
+}
+
+// TestPodTransport_PasswordMemo_InvalidateSurfacesRotation pins the
+// rotation hook end-to-end (the pwmemo-invalidation-bypass review
+// finding): a memoized OLD credential, once invalidated, is gone — the
+// next resolution consults the resolver and the WIRE carries the
+// rotated credential (the bridge sees the new basic-auth password).
+func TestPodTransport_PasswordMemo_InvalidateSurfacesRotation(t *testing.T) {
+	var gotAuth atomic.Value // the bridge-captured basic-auth credential
+	var fileHits atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/pi/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"sessions":[{"id":"sess-1","name":"sess-1.jsonl","sizeBytes":8}]}`)
+	})
+	mux.HandleFunc("/v1/pi/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		fileHits.Add(1)
+		gotAuth.Store(r.Header.Get("Authorization"))
+		fmt.Fprint(w, `{"type":"session","id":"sess-1","timestamp":"2026-12-19T00:00:00Z"}`+"\n")
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	calls := &atomic.Int64{}
+	current := &atomic.Value{}
+	current.Store("pre-rotation-password")
+	tr := NewPodTransport(func(context.Context, string) (string, error) {
+		calls.Add(1)
+		return current.Load().(string), nil
+	}, staticPodResolver{ip: "127.0.0.1"}, nil)
+	var port int
+	_, err := fmt.Sscanf(srv.URL[strings.LastIndex(srv.URL, ":")+1:], "%d", &port)
+	require.NoError(t, err)
+	tr.port = port
+	a := NewAdapter(tr, nil)
+
+	// Walk 1: the pre-rotation credential resolves once and rides the wire.
+	_, err = a.ListSessions(context.Background(), "u", "ws-rotate")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, calls.Load())
+	require.Equal(t, "pre-rotation-password", basicAuthPassword(t, gotAuth.Load().(string)))
+
+	// Rotation: the controller regenerates the secret under the SAME
+	// workspaceID; the phase-change path invalidates.
+	current.Store("rotated-password")
+	tr.InvalidatePassword("ws-rotate")
+
+	// Walk 2: the memo is cold — the resolver is consulted again and
+	// the rotated credential rides the wire (never the stale one).
+	_, err = a.ListSessions(context.Background(), "u", "ws-rotate")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, calls.Load(),
+		"invalidation drops the memoized old credential — the next resolution re-consults the resolver")
+	require.Equal(t, "rotated-password", basicAuthPassword(t, gotAuth.Load().(string)),
+		"the bridge sees the rotated credential — no ≤TTL window of stale-credential 401s")
+
+	// A second invalidation without a rotation is a no-op on the wire
+	// (drop-then-resolve-memoize semantics, not a per-call resolution).
+	tr.InvalidatePassword("ws-rotate")
+	_, err = a.ListSessions(context.Background(), "u", "ws-rotate")
+	require.NoError(t, err)
+	require.EqualValues(t, 3, calls.Load(), "each walk after an invalidation resolves exactly once")
+	require.Equal(t, "rotated-password", basicAuthPassword(t, gotAuth.Load().(string)))
+}
+
+// TestAdapter_InvalidatePassword_ForwardsToTransport pins the adapter
+// leg of the hook: the pi adapter forwards to a memo-carrying transport
+// (and would no-op on one without the hook — the loopback arm).
+func TestAdapter_InvalidatePassword_ForwardsToTransport(t *testing.T) {
+	tr, cr, _ := memoWalkBridge(t, 1)
+	a := NewAdapter(tr, nil)
+
+	_, err := a.ListSessions(context.Background(), "u", "ws-fwd")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, cr.calls.Load())
+
+	a.InvalidatePassword("ws-fwd")
+	_, err = a.ListSessions(context.Background(), "u", "ws-fwd")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, cr.calls.Load(),
+		"the adapter forwards the invalidation — the transport's memo is cold")
+}
+
 // TestAdapter_Walk_ResolvesPasswordOnce is the born-red N+1 pin: the
 // walk performs ONE password resolution for N sessions. The production
 // victim was 789 sessions × resolve (Redis GET each, K8s Secret GET on
@@ -141,10 +259,11 @@ func TestAdapter_Walk_FailedResolutionSurfacesOnce(t *testing.T) {
 // --- the memo's own semantics ---------------------------------------------
 
 // TestPodTransport_PasswordMemo_TTLExpiryResolvesAgain pins the
-// rotation-safety window: the memo is TTL-bounded, so after expiry the
-// resolver is consulted again — a rotated password is picked up within
-// pwMemoTTL (documented on pwMemoTTL; the restart-generation flow is
-// the rotation's carrier, the TTL is the pickup bound).
+// failure-safe backstop: the memo is TTL-bounded, so even a workspace
+// whose invalidation event was never observed re-resolves within
+// pwMemoTTL — the bound can never pin a credential forever (the
+// rotation MECHANISM is the phase-change invalidation hook; the TTL is
+// the backstop, documented on pwMemoTTL).
 func TestPodTransport_PasswordMemo_TTLExpiryResolvesAgain(t *testing.T) {
 	tr, cr, _ := memoWalkBridge(t, 1)
 	tr.pwMemo.ttl = 10 * time.Millisecond
