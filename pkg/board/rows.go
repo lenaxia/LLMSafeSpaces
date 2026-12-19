@@ -630,6 +630,7 @@ type SweepResult struct {
 	Dispatched         int `json:"dispatched"`           // §4.4 sweep-backstop drive
 	Reclaims           int `json:"reclaims"`             // RC1
 	PhantomReaps       int `json:"phantom_reaps"`        // claim-ledger integrity: phantom owners reaped (phantom_reap.go)
+	ResumeReaps        int `json:"resume_reaps"`         // the chain reconcile: stale lease holders reaped (resume_reconcile.go)
 	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
 	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)
 	DriftDone          int `json:"drift_done"`           // RC2 merged, criteria met
