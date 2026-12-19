@@ -1,33 +1,42 @@
-// Issue #2385 render pins — the history path must render the dead turn:
-// the 429 error bubble (visible, unmistakable) and the model_switch as a
-// lightweight system divider. Born-red: the pre-fix transform dropped both
-// messages, so neither testid existed in the history render.
+// Issue #2385 render pins — the history path must render the dead turn
+// and the model_switch. Born-red: the pre-fix transform dropped both
+// messages, so neither rendered in the history path.
 //
-// Live/history symmetry (fix point 5): the history error bubble and the
-// live SSE error surface (ChatPage's sessionErrors → the part.type
-// "error" branch in MessagePart) must render through the SAME styling —
-// asserted here by class equality between the two shapes.
-import { describe, expect, it } from "vitest";
+// Behavior-merge note (2026-12-19, the #2417 supersession): the failed
+// turn renders through the LANDED B2 arm — MessageBubble's
+// TurnFailureMarker (data-testid="turn-failure", "Turn failed" + the
+// verbatim reason), keyed on the envelope transformHistory threads onto
+// Message.error. The original ⚠️ sessionErrorText bubble and its
+// live/history class-equality pin were dropped in the merge: landing
+// both render arms would double-render every failed turn, and the
+// landed marker is the authoritative shape (MessageBubble.turnFailure.
+// test.tsx holds its dedicated pins). What remains #2385's own delta
+// here: the whole fixture renders through the REAL render path — the
+// verbatim 429 visible via the marker, the model_switch divider, the
+// dead turn's neighbors intact — never a silent gap.
+import { describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import { render } from "../../test/utils";
 import { MessageList } from "./MessageList";
 import { transformHistory } from "../../api/messages";
 import fixture2385 from "../../api/history-error-modelswitch.fixture.json";
-import type { Message } from "../../api/types";
+
+const FIXED_NOW = new Date("2026-12-16T21:30:00Z").getTime();
+
+vi.mock("../../hooks/useNow", () => ({
+  useNow: () => FIXED_NOW,
+}));
 
 describe("#2385 history render — the dead turn is visible", () => {
-  it("renders the verbatim 429 as a visible error bubble in the history path", () => {
+  it("renders the verbatim 429 through the landed turn-failure marker — never a silent gap", () => {
     render(<MessageList messages={transformHistory(fixture2385.messages)} />);
-    const bubble = screen.getByTestId("message-error");
-    expect(bubble).toBeVisible();
-    // The live-stream error surface's styling language (destructive border
-    // + tint) — the same classes the SSE sessionErrors bubble renders.
-    expect(bubble.className).toContain("border-destructive/30");
-    expect(bubble.className).toContain("bg-destructive/10");
-    expect(bubble.className).toContain("text-destructive");
-    expect(bubble.textContent).toContain("⚠️");
-    expect(bubble.textContent).toContain("No deployments available for selected model");
-    expect(bubble.textContent).toContain("glm-5.3-flash");
+    const marker = screen.getByTestId("turn-failure");
+    expect(marker).toBeVisible();
+    // The landed marker's label + the VERBATIM gateway reason (the
+    // diagnosis the 2026-12-16 incident lost).
+    expect(marker.textContent).toContain("Turn failed");
+    expect(marker.textContent).toContain("No deployments available for selected model");
+    expect(marker.textContent).toContain("glm-5.3-flash");
   });
 
   it("renders model_switch as a lightweight system divider", () => {
@@ -43,26 +52,5 @@ describe("#2385 history render — the dead turn is visible", () => {
     // span) — match the name, not the composite line.
     expect(screen.getByText(/codemode/)).toBeInTheDocument();
     expect(screen.getByText("continue the refactor")).toBeInTheDocument();
-  });
-
-  it("the history error bubble and the live SSE error bubble agree — same surface, same classes", () => {
-    // The live shape (ChatPage sessionErrors on a contract ERROR event):
-    const live: Message[] = [
-      {
-        id: "live-error-1",
-        role: "assistant",
-        parts: [{ type: "error", text: "⚠️ The provider rate-limited this workspace — retrying shortly" }],
-      },
-    ];
-    // The history shape (the #2385 transform of the verbatim 429 payload):
-    const history = transformHistory(fixture2385.messages);
-    const { unmount: unmountLive } = render(<MessageList messages={live} />);
-    const liveBubble = screen.getByTestId("message-error");
-    unmountLive();
-    render(<MessageList messages={history} />);
-    const historyBubble = screen.getByTestId("message-error");
-    // Same branch of MessagePart renders both — the two views cannot drift.
-    expect(historyBubble.className).toBe(liveBubble.className);
-    expect(historyBubble.getAttribute("data-testid")).toBe(liveBubble.getAttribute("data-testid"));
   });
 });

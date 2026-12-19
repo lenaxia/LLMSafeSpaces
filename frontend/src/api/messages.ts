@@ -1,7 +1,6 @@
 import { api, getRaw } from "./client";
 import { fileNoticeText } from "./fileNotices";
-import { sessionErrorText } from "../lib/sessionErrorText";
-import type { Message, MessagePart, SendMessageRequest } from "./types";
+import type { Message, SendMessageRequest } from "./types";
 
 // ContractMessage is the wire shape from the API's GetHistory endpoint
 // when the Adapter is wired (US-65.4). Mirrors pkg/session.Message.
@@ -11,6 +10,7 @@ export interface ContractMessage {
   id: string;
   type: string;
   createdAt?: string;
+  text?: string;
   parts?: Array<{
     type: string;
     id?: string;
@@ -38,76 +38,59 @@ export interface ContractMessage {
     };
   }>;
   model?: { id?: string; provider?: string };
-  // #2385: the message-level turn failure (pkg/session.Message.Error —
-  // contract_gen.go marshals it as `error` by design; the part union is
-  // capped at 5 forever, design 0049 §4.1 rule 1, so errors ride THIS
-  // field, never a part). It was typed out of existence here before:
-  // an assistant message whose only payload is an error has EMPTY parts
-  // BY DESIGN (the turn failed before anything rendered), and the
-  // parts-length filter then dropped the whole message — the transcript
-  // stopped at its last tool call and every 429 became a silent gap
-  // (the 2026-12-16 incident: 8 provider_error messages + 2
-  // model_switch, zero rendered).
-  error?: { code?: string; message?: string };
-  // model_switch endpoints (contract ModelRef) — the divider text's
-  // two models. They ride dedicated message fields, not parts.
+  // The turn-failure envelope (pkg/session.Message.Error on the wire):
+  // code "provider_error" | "aborted" + the verbatim reason.
+  // #2385 context: contract_gen.go marshals it as `error` by design; the
+  // part union is capped at 5 forever (design 0049 §4.1 rule 1), so
+  // errors ride THIS field, never a part. It was typed out of existence
+  // here once: an assistant message whose only payload is an error has
+  // EMPTY parts BY DESIGN (the turn failed before anything rendered) and
+  // the parts-length filter then dropped the whole message — every 429
+  // became a silent gap (the 2026-12-16 incident). #2417's landed B2 arm
+  // already keeps and MARKS that turn (below); #2385's remaining delta
+  // here is the model_switch disposition.
+  error?: { code?: string; message?: string } | null;
+  // #2385: model_switch endpoints (contract ModelRef) — the divider
+  // text's two models. They ride dedicated message fields, not parts.
   fromModel?: { id?: string; provider?: string };
   toModel?: { id?: string; provider?: string };
-  // Documented-drop message shapes (shell/agent_switch/compaction/system)
-  // — typed so fixtures against the full wire shape stay honest.
-  text?: string;
+  // #2385: documented-drop message shapes (shell/agent_switch/system) —
+  // typed so fixtures against the full wire shape stay honest.
   command?: string;
   exitCode?: number;
   fromAgent?: string;
   toAgent?: string;
 }
 
-// --- The #2385 keep-list: a DOCUMENTED CONTRACT, not a patch ---
-//
-// transformHistory is the single choke point BOTH history paths share
-// (getHistory — useChatStream's fallback path; getHistoryPage — the
-// infinite-query hot path, useMessageHistory), so the survival set is
-// enumerated here, once, with a written disposition for every
-// MessageType the frozen ABI can emit (frontend/src/abi contract_pb.ts,
-// the same generated enum ChatPage consumes):
-//
-//   USER         survives with displayable parts (dropped only when it
-//                has no parts and no error — nothing to show)
-//   ASSISTANT    survives with displayable parts OR an error — the #2385
-//                fix point: empty parts BECAUSE the turn failed are kept
-//                and synthesized into the error bubble part
-//   MODEL_SWITCH survives as a system divider (role "system" +
-//                systemText) — model changes are attributable in the
-//                transcript, never silently swallowed
-//   SHELL        dropped today — the frontend has no shell-entry
-//                surface (documented drop, not an accident)
-//   AGENT_SWITCH dropped today — the frontend has no agent-switch
-//                surface (documented drop, not an accident)
-//   COMPACTION   dropped today — compaction surfaces via the session's
-//                context banner, not the transcript
-//   SYSTEM       dropped today — contract system notes have no frontend
-//                surface yet
-//
-// messages.2385.test.ts walks the generated ABI enum against this
-// table and the transform's actual fates: a message type added to the
-// contract without a disposition here (and a fate in the switch below)
-// reddens the contract test.
+// ZERO_PART_TURN_REASON mirrors pkg/session.ZeroPartTurnReason (the ONE
+// classifier's canonical reason, turnfailure.go): the frontend render
+// seam owns its own translation (contract §2.9) and its last-line
+// defense — an assistant turn that arrives with ZERO parts must never
+// render as a normal completion, envelope or not. The backend adapters
+// mark the shape (AttachTurnFailure); when the envelope is missing
+// (upstream drift), the translation marks it here so the transcript
+// renders the failure instead of a clean empty completion.
+const ZERO_PART_TURN_REASON = "generation produced no content (empty assistant turn)";
 
-// The synthesizer: ONE error shape at the transcript surface — the same
-// sessionErrorText mapping the live SSE surface (ChatPage's
-// sessionErrors, contract ERROR events) renders. Live and history are
-// two views of one failure and must agree on whether and why a turn
-// died; the shared mapping makes drift impossible (#2385 fix point 5).
-function errorBubblePart(error: NonNullable<ContractMessage["error"]>): MessagePart {
-  return {
-    type: "error",
-    text: `⚠️ ${sessionErrorText(error.code ?? "", error.message ?? "")}`,
-  };
+// compactionRecordText reads a compaction record's summary from BOTH
+// wire shapes: the walked 2.x record (one PartText part — the #2412
+// evidence fix's shape) and the V1 CompactionMessage (message-level
+// text, no parts). A summary-less record still renders as the typed
+// record (the header is the record) — never a silent gap.
+function compactionRecordText(m: ContractMessage): string {
+  const partText = (m.parts ?? [])
+    .filter((p) => p.type === "text" && p.text)
+    .map((p) => p.text!)
+    .join("\n");
+  return partText || m.text || "";
 }
 
-// model_switch → the system divider. The models ride the contract's
-// dedicated message fields (fromModel/toModel), not parts; a missing
-// endpoint is rendered as unknown rather than invented.
+// model_switch → the system divider (#2385). The models ride the
+// contract's dedicated message fields (fromModel/toModel), not parts; a
+// missing endpoint is rendered as unknown rather than invented. The pi
+// leg records only the to-side (pkg/agent/pi translate.go maps
+// model_change through ModelSwitchMessage(id, nil, to)), so every
+// endpoint shape must divide honestly.
 function modelSwitchDivider(m: ContractMessage): Message {
   const from = m.fromModel?.id;
   const to = m.toModel?.id;
@@ -125,72 +108,120 @@ function modelSwitchDivider(m: ContractMessage): Message {
   };
 }
 
+// --- The #2385 keep-list: a DOCUMENTED CONTRACT, not a patch ---
+//
+// transformHistory is the single choke point BOTH history paths share
+// (getHistory — useChatStream's fallback path; getHistoryPage — the
+// infinite-query hot path, useMessageHistory), so the survival set is
+// enumerated here, once, with a written disposition for every
+// MessageType the frozen ABI can emit (frontend/src/abi contract_pb.ts,
+// the same generated enum ChatPage consumes):
+//
+//   USER         survives with displayable parts (dropped only when it
+//                has no parts and no error — nothing to show)
+//   ASSISTANT    survives with displayable parts OR the turn-failure
+//                envelope — empty parts BECAUSE the turn failed are kept
+//                with the envelope verbatim (#2417's landed B2 arm), and
+//                the unmarked zero-part shape is MARKED here (never a
+//                clean empty completion); MessageBubble renders the
+//                turn-failure marker + the verbatim reason from
+//                Message.error
+//   MODEL_SWITCH survives as a system divider (role "system" +
+//                systemText) — model changes are attributable in the
+//                transcript, never silently swallowed (#2385)
+//   COMPACTION   survives as the TYPED compaction record (#2417's landed
+//                B5 arm — the record card, never absorbed, never a
+//                silent gap)
+//   SHELL        dropped today — the frontend has no shell-entry
+//                surface (documented drop, not an accident)
+//   AGENT_SWITCH dropped today — the frontend has no agent-switch
+//                surface (documented drop, not an accident)
+//   SYSTEM       dropped today — contract system notes have no frontend
+//                surface yet
+//
+// messages.2385.test.ts walks the generated ABI enum against this
+// table and the transform's actual fates: a message type added to the
+// contract without a disposition here (and a fate in the transform)
+// reddens the contract test.
+
 export function transformHistory(raw: ContractMessage[]): Message[] {
   return raw
+    .filter((m) => m.type === "user" || m.type === "assistant" || m.type === "compaction" || m.type === "model_switch")
     .map((m): Message | null => {
-      // The keep-list (see the contract block above): model_switch is
-      // the divider; user/assistant map their parts; everything else is
-      // a documented drop.
+      // B5 (contract §2.9): the compaction renders as a TYPED history
+      // record — never silently absorbed into the message list, never a
+      // silent gap. The record rides type "compaction" (the contract's
+      // MessageCompaction output; the #2412 fix keeps the 2.x record
+      // MessageCompaction-shaped, NOT MessageSystem).
+      if (m.type === "compaction") {
+        return {
+          id: m.id,
+          role: "assistant",
+          parts: [{ type: "compaction", text: compactionRecordText(m) }],
+          createdAt: m.createdAt || undefined,
+        };
+      }
+      // #2385: model_switch is the system divider (see the keep-list
+      // above) — attributable in the transcript, never a chat bubble.
       if (m.type === "model_switch") {
         return modelSwitchDivider(m);
       }
-      if (m.type === "user" || m.type === "assistant") {
-        const parts: MessagePart[] = (m.parts ?? []).filter((p) => {
-          if (p.type === "tool") return true;
-          if (p.type === "text" && p.text) return true;
-          if (p.type === "reasoning" && p.reasoning) return true;
-          if (p.type === "file_change") return true;
-          // #1307: file parts ride the Custom valve (kind "file") — keep
-          // them so the omission notice is user-visible instead of a
-          // silent gap.
-          if (p.type === "custom" && p.custom?.kind === "file") return true;
-          return false;
-        }).map((p) => {
-          if (p.type === "tool" && p.tool) {
-            const toolName = p.tool.name ?? "";
-            return {
-              type: "tool_use" as const,
-              id: p.id,
-              text: toolName,
-              toolCallId: p.tool.callId,
-              toolState: p.tool.state?.status ?? "",
-              input: p.tool.input,
-              toolOutput: typeof p.tool.output === "string" ? p.tool.output : undefined,
-              toolError: p.tool.state?.error || undefined,
-              toolStartedAt: p.tool.state?.startedAt,
-            };
-          }
-          if (p.type === "reasoning") {
-            return { type: "reasoning", text: p.reasoning ?? "" };
-          }
-          if (p.type === "custom" && p.custom?.kind === "file") {
-            return { type: "file_notice", id: p.id, text: fileNoticeText(p.custom.data) ?? "" };
-          }
-          return p;
-        });
-        // #2385, the TOTAL rule: a surviving message carrying an error
-        // ALWAYS gets the bubble, appended AFTER its real parts — the
-        // empty-parts dead turn (the 429 shape) becomes the bubble and
-        // nothing else; the partial-stream death shape keeps its content
-        // AND its failure marker. The contract only emits message-level
-        // errors on assistant messages, but the rule is total on purpose:
-        // an error that survived the transform can never render as a
+      const rawParts = m.parts ?? [];
+      const envelope = m.error?.code || m.error?.message
+        ? { code: m.error!.code ?? "", message: m.error!.message ?? "" }
+        : undefined;
+      const parts = rawParts.filter((p) => {
+        if (p.type === "tool") return true;
+        if (p.type === "text" && p.text) return true;
+        if (p.type === "reasoning" && p.reasoning) return true;
+        if (p.type === "file_change") return true;
+        // #1307: file parts ride the Custom valve (kind "file") — keep
+        // them so the omission notice is user-visible instead of a
         // silent gap.
-        if (m.error) parts.push(errorBubblePart(m.error));
-        return {
-          id: m.id,
-          role: m.type,
-          parts,
-          createdAt: m.createdAt || undefined,
-          modelID: m.model?.id ?? undefined,
-          error: m.error,
-        };
+        if (p.type === "custom" && p.custom?.kind === "file") return true;
+        return false;
+      }).map((p) => {
+        if (p.type === "tool" && p.tool) {
+          const toolName = p.tool.name ?? "";
+          return {
+            type: "tool_use" as const,
+            id: p.id,
+            text: toolName,
+            toolCallId: p.tool.callId,
+            toolState: p.tool.state?.status ?? "",
+            input: p.tool.input,
+            toolOutput: typeof p.tool.output === "string" ? p.tool.output : undefined,
+            toolError: p.tool.state?.error || undefined,
+            toolStartedAt: p.tool.state?.startedAt,
+          };
+        }
+        if (p.type === "reasoning") {
+          return { type: "reasoning", text: p.reasoning ?? "" };
+        }
+        if (p.type === "custom" && p.custom?.kind === "file") {
+          return { type: "file_notice", id: p.id, text: fileNoticeText(p.custom.data) ?? "" };
+        }
+        return p;
+      });
+      // B2 (contract §2.9): a zero-part assistant turn NEVER renders as
+      // a normal completion (the 2026-12-13 IC-1 class at the render
+      // seam). The turn is kept — with its envelope verbatim when the
+      // backend marked it (the abort marker is never overwritten), else
+      // with the canonical zero-part marker mirroring the classifier.
+      const zeroPart = m.type === "assistant" && rawParts.length === 0;
+      if (parts.length === 0 && !envelope && !zeroPart) {
+        return null;
       }
-      return null; // shell, agent_switch, compaction, system — documented drops
+      return {
+        id: m.id,
+        role: m.type as "user" | "assistant",
+        parts,
+        ...(envelope || zeroPart ? { error: envelope ?? { code: "provider_error", message: ZERO_PART_TURN_REASON } } : {}),
+        createdAt: m.createdAt || undefined,
+        modelID: m.model?.id ?? undefined,
+      };
     })
-    .filter((m): m is Message =>
-      m !== null && (m.role === "system" || m.parts.length > 0),
-    );
+    .filter((m): m is Message => m !== null);
 }
 
 export interface HistoryPage {

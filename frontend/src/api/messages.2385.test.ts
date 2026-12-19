@@ -4,14 +4,22 @@
 // its last tool call. The wire was correct (pkg/session.Message.Error +
 // contract_gen.go:228); the loss was entirely in transformHistory.
 //
-// These pins are born-red: against the pre-fix transform, the golden
-// fixture (history-error-modelswitch.fixture.json — the verbatim 429
-// payload from the issue) loses the error message and the model_switch,
-// and every test here fails.
+// Behavior-merge note (2026-12-19, the #2417 supersession): #2417's
+// landed B2 arm already fixed the ERROR half of #2385 — the envelope
+// threads verbatim through transformHistory onto Message.error, the
+// zero-part turn is kept and MARKED, and MessageBubble renders the
+// turn-failure marker + the verbatim reason. The error PART synthesis
+// this file originally pinned (⚠️ sessionErrorText bubbles) was dropped
+// in the merge — it would double-render every failed turn alongside the
+// landed marker. What remains #2385's own delta and is pinned here:
+// the MODEL_SWITCH divider, the keep-list survival CONTRACT (the ABI
+// walk + disposition-vs-fate cross-check, extended to the landed B2/B5
+// arms), and the error-class matrix re-pointed at the landed envelope
+// semantics. The golden fixture (the verbatim 429 wire payload from the
+// issue) still drives the pins.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { transformHistory, messagesApi } from "./messages";
 import fixture2385 from "./history-error-modelswitch.fixture.json";
-import { sessionErrorText } from "../lib/sessionErrorText";
 import { MessageType } from "../abi/llmsafespaces/abi/v1/contract_pb";
 import { getEnv } from "../env";
 import type { ContractMessage } from "./messages";
@@ -31,27 +39,27 @@ function assistantWithError(error: NonNullable<ContractMessage["error"]>, extra?
 }
 
 describe("transformHistory — #2385 golden fixture (error-bearing assistant + model_switch)", () => {
-  it("keeps the error-bearing assistant message and maps the error onto the view", () => {
+  it("keeps the error-bearing assistant message with its envelope verbatim (the landed B2 arm)", () => {
     const result = transformHistory(fixture2385.messages);
     const dead = result.find((m) => m.id === "dd4383c2");
     expect(dead).toBeDefined();
     expect(dead!.role).toBe("assistant");
-    // The error rides the view type (fix point 1: no longer typed out of
-    // existence), verbatim — the gateway's own words are the diagnosis.
+    // The error rides the view type (no longer typed out of existence),
+    // VERBATIM — the gateway's own words are the diagnosis; MessageBubble
+    // renders them in the turn-failure marker (MessageBubble.
+    // turnFailure.test.tsx holds that render arm; MessageList.2385.test.
+    // tsx renders the whole fixture through it).
     expect(dead!.error).toEqual({
       code: "provider_error",
       message: VERBATIM_429,
     });
-    // Fix point 2: empty parts are kept because the turn FAILED — the
-    // message carries the synthesized error part instead of vanishing.
-    expect(dead!.parts).toHaveLength(1);
-    expect(dead!.parts[0]!.type).toBe("error");
-    expect(dead!.parts[0]!.text).toContain("⚠️");
-    expect(dead!.parts[0]!.text).toContain("No deployments available for selected model");
-    expect(dead!.parts[0]!.text).toContain("glm-5.3-flash");
+    // The dead turn carries NO synthesized error part — the failure
+    // marker is the render seam's job (the landed B2 arm), not the
+    // transform's. A zero-part turn arrives as a zero-part message.
+    expect(dead!.parts).toHaveLength(0);
   });
 
-  it("keeps the model_switch as a system divider with both models", () => {
+  it("keeps the model_switch as a system divider with both models (#2385)", () => {
     const result = transformHistory(fixture2385.messages);
     const sw = result.find((m) => m.id === "e1760b54");
     expect(sw).toBeDefined();
@@ -82,14 +90,17 @@ describe("transformHistory — #2385 golden fixture (error-bearing assistant + m
 // the frozen ABI (frontend/src/abi/.../contract_pb.ts, the same generated
 // enum ChatPage consumes) can emit has an explicit disposition here. A
 // future message type added to the contract without updating this table
-// (and the transform) reddens these tests.
+// (and the transform) reddens these tests. Dispositions reflect the
+// MERGED behavior: #2417's landed B2 arm (error-bearing + zero-part
+// assistant turns kept and marked) and B5 arm (the typed compaction
+// record) plus #2385's model_switch divider.
 const KEEP_LIST_DISPOSITIONS: Record<string, string> = {
   USER: "survives with displayable parts (dropped only when it has no parts and no error)",
-  ASSISTANT: "survives with displayable parts OR an error — the #2385 fix point: empty parts BECAUSE the turn failed are kept",
+  ASSISTANT: "survives with displayable parts OR the turn-failure envelope — empty parts BECAUSE the turn failed are kept with the envelope verbatim, and the unmarked zero-part shape is MARKED (never a clean empty completion)",
   MODEL_SWITCH: "survives as a system divider (role system + systemText) — model changes are attributable in the transcript",
+  COMPACTION: "survives as the TYPED compaction record (the B5 render arm) — never absorbed, never a silent gap",
   SHELL: "dropped today — the frontend has no shell-entry surface (documented drop, not an accident)",
   AGENT_SWITCH: "dropped today — the frontend has no agent-switch surface (documented drop, not an accident)",
-  COMPACTION: "dropped today — compaction surfaces via the session's context banner, not the transcript",
   SYSTEM: "dropped today — contract system notes have no frontend surface yet",
 };
 
@@ -130,8 +141,7 @@ describe("#2385 keep-list survival contract — every contract MessageType has a
     expect(dispositionOf("USER")).toContain("dropped only when it has no parts and no error");
   });
 
-  it("assistant: survives with parts; survives EMPTY parts when an error rides (#2385); drops empty parts without error", () => {
-    expect(dispositionOf("ASSISTANT")).toContain("OR an error");
+  it("assistant: survives with parts; survives EMPTY parts when an error rides; the UNMARKED zero-part shape is kept and MARKED, never dropped (the landed B2 arm)", () => {
     const withParts = transformHistory([
       { id: "a1", type: "assistant", parts: [{ type: "text", text: "hi" }] },
     ]);
@@ -141,11 +151,19 @@ describe("#2385 keep-list survival contract — every contract MessageType has a
     ]);
     expect(deadTurn).toHaveLength(1);
     expect(deadTurn[0]!.error).toBeDefined();
+    // The drift shape (no envelope — upstream lost the marker): still
+    // never a clean empty completion — the transform marks it with the
+    // canonical reason mirroring the ONE classifier (#2417's landed arm;
+    // the old drop WAS the dishonest render).
     const cleanEmpty = transformHistory([{ id: "a2", type: "assistant", parts: [] }]);
-    expect(cleanEmpty).toHaveLength(0);
+    expect(cleanEmpty).toHaveLength(1);
+    expect(cleanEmpty[0]!.error).toEqual({
+      code: "provider_error",
+      message: "generation produced no content (empty assistant turn)",
+    });
   });
 
-  it("model_switch: survives as a system divider", () => {
+  it("model_switch: survives as a system divider (#2385)", () => {
     expect(dispositionOf("MODEL_SWITCH")).toContain("system divider");
     const result = transformHistory([
       {
@@ -175,17 +193,29 @@ describe("#2385 keep-list survival contract — every contract MessageType has a
     expect(bare[0]!.systemText).toBe("Model switched");
   });
 
-  it("shell, agent_switch, compaction, system: dropped today, by documented disposition", () => {
+  it("shell, agent_switch, system: dropped today, by documented disposition", () => {
     const raw: ContractMessage[] = [
-      { id: "s1", type: "shell", parts: [], command: "ls", exitCode: 0 } as unknown as ContractMessage,
-      { id: "s2", type: "agent_switch", fromAgent: "pi", toAgent: "opencode" } as unknown as ContractMessage,
-      { id: "s3", type: "compaction", text: "compacted" } as unknown as ContractMessage,
-      { id: "s4", type: "system", text: "note" } as unknown as ContractMessage,
+      { id: "s1", type: "shell", command: "ls", exitCode: 0 },
+      { id: "s2", type: "agent_switch", fromAgent: "pi", toAgent: "opencode" },
+      { id: "s4", type: "system", text: "note" },
     ];
     expect(transformHistory(raw)).toHaveLength(0);
-    for (const key of ["SHELL", "AGENT_SWITCH", "COMPACTION", "SYSTEM"]) {
+    for (const key of ["SHELL", "AGENT_SWITCH", "SYSTEM"]) {
       expect(dispositionOf(key)).toContain("dropped today");
     }
+  });
+
+  it("compaction: survives as the TYPED record (the landed B5 arm — the old documented drop is superseded)", () => {
+    const result = transformHistory([
+      { id: "c1", type: "compaction", parts: [{ type: "text", text: "the summary" }] },
+      { id: "c2", type: "compaction", text: "the v1 summary" },
+      { id: "c3", type: "compaction" },
+    ]);
+    expect(result).toHaveLength(3);
+    expect(result.every((m) => m.parts[0]!.type === "compaction")).toBe(true);
+    expect(result[0]!.parts[0]!.text).toBe("the summary");
+    expect(result[1]!.parts[0]!.text).toBe("the v1 summary");
+    expect(result[2]!.parts[0]!.text).toBe("");
   });
 
   it("the transform's actual fates agree with the documented dispositions (survive/drop) for every type", () => {
@@ -198,6 +228,7 @@ describe("#2385 keep-list survival contract — every contract MessageType has a
       USER: { id: "c-user", type: "user", parts: [{ type: "text", text: "x" }] },
       ASSISTANT: { id: "c-assistant", type: "assistant", parts: [{ type: "text", text: "x" }] },
       MODEL_SWITCH: { id: "c-model_switch", type: "model_switch", fromModel: { id: "a" }, toModel: { id: "b" } },
+      COMPACTION: { id: "c-compaction", type: "compaction", parts: [{ type: "text", text: "x" }] },
     };
     const keys = Object.values(MessageType)
       .filter((v): v is number => typeof v === "number")
@@ -220,68 +251,73 @@ describe("#2385 keep-list survival contract — every contract MessageType has a
 // Strengthening 3 (adjudication 2026-12-16): the pins are parametrized over
 // the ERROR CLASSES the adapter can emit — the enumeration source is the
 // adapter's own error surface (pkg/session/turnfailure.go: provider_error,
-// aborted) plus the total rule that ANY error.code must surface.
+// aborted). Re-pointed at the landed B2 semantics: every shape SURVIVES
+// with its envelope threaded verbatim onto Message.error (normalized to
+// both strings — the marker renders whatever the envelope carries); no
+// part is synthesized (the marker is the render seam's job). The empty
+// error object is the drift shape: the zero-part rule marks it with the
+// canonical reason.
+const ZERO_PART_REASON = "generation produced no content (empty assistant turn)";
 const ERROR_CLASS_MATRIX: Array<{
   name: string;
   error: NonNullable<ContractMessage["error"]>;
-  expectText: string;
+  expectEnvelope: { code: string; message: string };
 }> = [
   {
     name: "provider_error with the verbatim 429 (the #2385 incident shape)",
     error: { code: "provider_error", message: VERBATIM_429 },
-    expectText: "No deployments available for selected model",
+    expectEnvelope: { code: "provider_error", message: VERBATIM_429 },
   },
   {
     name: "provider_error with the canonical zero-part reason (AttachTurnFailure)",
-    error: { code: "provider_error", message: "generation produced no content (empty assistant turn)" },
-    expectText: "generation produced no content (empty assistant turn)",
+    error: { code: "provider_error", message: ZERO_PART_REASON },
+    expectEnvelope: { code: "provider_error", message: ZERO_PART_REASON },
   },
   {
     name: "provider_error with the canonical partial reason (AttachPartialTurnFailure)",
     error: { code: "provider_error", message: "generation ended early — stream broke mid-turn (partial content preserved)" },
-    expectText: "stream broke mid-turn",
+    expectEnvelope: { code: "provider_error", message: "generation ended early — stream broke mid-turn (partial content preserved)" },
   },
   {
     name: "aborted turn (ErrCodeAborted — not a provider failure)",
     error: { code: "aborted", message: "user aborted the turn" },
-    expectText: "user aborted the turn",
+    expectEnvelope: { code: "aborted", message: "user aborted the turn" },
   },
   {
     name: "unknown/other code rides verbatim (any error.code must surface)",
     error: { code: "something_new", message: "mystery failure" },
-    expectText: "mystery failure",
+    expectEnvelope: { code: "something_new", message: "mystery failure" },
   },
   {
-    name: "message-only (no code)",
+    name: "message-only (no code) — the empty code normalizes, the reason stays verbatim",
     error: { message: "only the message" },
-    expectText: "only the message",
+    expectEnvelope: { code: "", message: "only the message" },
   },
   {
     name: "code-only (no message) — the code is the last honest text",
     error: { code: "provider_error" },
-    expectText: "provider_error",
+    expectEnvelope: { code: "provider_error", message: "" },
   },
   {
-    name: "empty error object falls back to the generic failure line",
+    name: "empty error object = the drift shape — the zero-part rule marks it, never a clean completion",
     error: {},
-    expectText: "The agent hit an unexpected error",
+    expectEnvelope: { code: "provider_error", message: ZERO_PART_REASON },
   },
 ];
 
-describe("#2385 error-class matrix — every adapter error shape survives as the bubble", () => {
-  it.each(ERROR_CLASS_MATRIX)("$name", ({ error, expectText }) => {
+describe("#2385 error-class matrix — every adapter error shape survives with its envelope", () => {
+  it.each(ERROR_CLASS_MATRIX)("$name", ({ error, expectEnvelope }) => {
     const result = transformHistory([assistantWithError(error)]);
     expect(result).toHaveLength(1);
     const m = result[0]!;
     expect(m.role).toBe("assistant");
-    expect(m.error).toEqual(error);
-    expect(m.parts).toHaveLength(1);
-    expect(m.parts[0]!.type).toBe("error");
-    expect(m.parts[0]!.text).toMatch(/^⚠️ /);
-    expect(m.parts[0]!.text).toContain(expectText);
+    expect(m.error).toEqual(expectEnvelope);
+    // No synthesized part: the marker comes from MessageBubble (the
+    // landed B2 render arm), keyed on Message.error.
+    expect(m.parts).toHaveLength(0);
   });
 
-  it("partial-stream death shape: parts are preserved AND the error part rides after them", () => {
+  it("partial-stream death shape: parts are preserved AND the envelope threads (the marker renders alongside the content)", () => {
     const result = transformHistory([
       {
         id: "msg_partial",
@@ -291,35 +327,27 @@ describe("#2385 error-class matrix — every adapter error shape survives as the
       },
     ]);
     expect(result).toHaveLength(1);
-    expect(result[0]!.parts).toHaveLength(2);
+    expect(result[0]!.parts).toHaveLength(1);
     expect(result[0]!.parts[0]!.type).toBe("text");
     expect(result[0]!.parts[0]!.text).toBe("partial answer before the break");
-    expect(result[0]!.parts[1]!.type).toBe("error");
-    expect(result[0]!.parts[1]!.text).toContain("stream broke mid-turn");
+    expect(result[0]!.error).toEqual({ code: "provider_error", message: "stream broke mid-turn" });
   });
 
-  it("the total rule: a surviving message with an error ALWAYS gets the bubble (contract only emits errors on assistant messages)", () => {
+  it("the total rule: a surviving message with an error keeps it (contract only emits errors on assistant messages)", () => {
     const result = transformHistory([
       { id: "u_err", type: "user", parts: [], error: { code: "aborted", message: "aborted before send" } },
     ]);
     expect(result).toHaveLength(1);
-    expect(result[0]!.parts[0]!.type).toBe("error");
-  });
-
-  it("the bubble text mapping is the SHARED live-surface mapping (sessionErrorText)", () => {
-    // Live/history symmetry (fix point 5): the same (code, message) through
-    // the shared mapping must yield the same text both surfaces render.
-    expect(sessionErrorText("provider_error", VERBATIM_429)).toContain("No deployments available");
-    const bubble = transformHistory([assistantWithError({ code: "provider_error", message: VERBATIM_429 })])[0]!;
-    expect(bubble.parts[0]!.text).toBe(`⚠️ ${sessionErrorText("provider_error", VERBATIM_429)}`);
+    expect(result[0]!.error).toEqual({ code: "aborted", message: "aborted before send" });
+    expect(result[0]!.parts).toHaveLength(0);
   });
 });
 
-// Strengthening 4 (adjudication 2026-12-16) + fix point 4: BOTH history
-// paths share transformHistory — neither may lose the errors. getHistory
-// is the non-paginated fallback (useChatStream), getHistoryPage the
-// infinite-query hot path (useMessageHistory).
-describe("#2385 both history paths preserve the errors", () => {
+// Strengthening 4 (adjudication 2026-12-16): BOTH history paths share
+// transformHistory — neither may lose the errors or the model_switch.
+// getHistory is the non-paginated fallback (useChatStream), getHistoryPage
+// the infinite-query hot path (useMessageHistory).
+describe("#2385 both history paths preserve the errors + the model_switch", () => {
   beforeEach(() => {
     vi.mocked(getEnv).mockReturnValue({ apiBaseUrl: "http://api.test" });
   });
@@ -328,11 +356,10 @@ describe("#2385 both history paths preserve the errors", () => {
     vi.restoreAllMocks();
   });
 
-  function expectFixtureSurvival(history: Array<{ id: string; error?: unknown; parts: Array<{ type: string }>; role?: string }>) {
+  function expectFixtureSurvival(history: Array<{ id: string; error?: unknown; role?: string }>) {
     const dead = history.find((m) => m.id === "dd4383c2");
     expect(dead, "the verbatim 429 message must survive").toBeDefined();
-    expect(dead!.error).toBeDefined();
-    expect(dead!.parts.some((p) => p.type === "error")).toBe(true);
+    expect(dead!.error).toEqual({ code: "provider_error", message: VERBATIM_429 });
     const sw = history.find((m) => m.id === "e1760b54");
     expect(sw, "the model_switch must survive").toBeDefined();
     expect(sw!.role).toBe("system");

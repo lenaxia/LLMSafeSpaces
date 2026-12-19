@@ -280,13 +280,16 @@ export interface Message {
   parts: MessagePart[];
   createdAt?: string;
   modelID?: string;
-  // #2385: the message-level turn failure (pkg/session.Message.Error on
-  // the wire — the adapter carries it by design). Mapped through
-  // transformHistory so a dead turn renders the error bubble instead of
-  // vanishing; the synthesized error part carries the user-facing text,
-  // this field carries the structured (code, message) verbatim. Absent
-  // on healthy messages.
-  error?: { code?: string; message?: string };
+  /**
+   * The turn-failure envelope (contract §2.9 B2's L4 render seam): the
+   * typed failure the backend classifier attaches to a failed turn
+   * (pkg/session/turnfailure.go) — code "provider_error" for the
+   * provider/generation layer, code "aborted" for the user-abort marker
+   * (never overwritten by the zero-part repair). The transcript renders
+   * the failure marker + the verbatim reason from it; a zero-part turn
+   * NEVER renders as a normal completion.
+   */
+  error?: { code: string; message: string };
   // #2385: system-divider text — the model_switch rendering ("Switched
   // model: a → b"). Set only on role "system" messages, which MessageList
   // renders as a divider, never a bubble.
