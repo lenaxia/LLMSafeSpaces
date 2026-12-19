@@ -258,6 +258,40 @@ spec:
                         token_expired / router reject reasons) ride
                         degradedReason. Absent on pre-US-72.4 runtimes
                         and flag-off pods.
+                    configConflicts:
+                      type: array
+                      description: |
+                        Typed agent-config per-file conflicts mirrored
+                        from agentd's healthz (2026-12-13 incident): a
+                        foreign-owned or hostile file at one of the
+                        harness's config paths (the shared sticky-bit
+                        agent dir) the platform writer could not
+                        replace — each entry names the file, the
+                        original path of the foreign file, the reason
+                        class (cross_uid_unreplaceable | write_failed),
+                        and where the uid-1000 quarantine escalation
+                        moved the user's file. Empty means converged.
+                      items:
+                        type: object
+                        required: [file, path, reason]
+                        properties:
+                          file:
+                            type: string
+                            description: The managed config file name
+                              (e.g. settings.json).
+                          path:
+                            type: string
+                            description: The absolute harness read
+                              coordinate the conflict was detected at —
+                              the original location of the foreign file.
+                          reason:
+                            type: string
+                            description: The closed reason class.
+                          quarantinedTo:
+                            type: string
+                            description: Where the uid-1000 escalation
+                              moved the foreign file (the user's bytes
+                              are preserved); empty while unresolved.
                 agentSupervisor:
                   type: object
                   description: |

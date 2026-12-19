@@ -61,6 +61,21 @@ func (s *supervisorStatusStore) legacyScrubHealth() *agentd.LegacyScrubHealth {
 	return s.last.LegacyScrub
 }
 
+// linkConflicts mirrors the supervisor's boot config-link pass's typed
+// conflicts (#2348 — the foreign_link_unfollowable class): the store
+// caches the control-socket status poll, so the sidecar's healthz can
+// merge the set into HealthzResponse.configConflicts exactly as it
+// mirrors the scrub report. Nil until the first successful poll or
+// when the supervisor recorded none — no evidence is not a conflict.
+func (s *supervisorStatusStore) linkConflicts() []agentd.AgentConfigConflict {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == nil {
+		return nil
+	}
+	return s.last.ConfigLinkConflicts
+}
+
 // spawnEnvHealth projects the cached supervisor status into the healthz
 // spawn-env field.
 func (s *supervisorStatusStore) spawnEnvHealth() *agentd.SpawnEnvHealth {

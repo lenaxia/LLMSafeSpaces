@@ -42,6 +42,30 @@ func piZeroPartEntry(id, stopReason, errorMessage string) piEntry {
 	return e
 }
 
+// piPartialEntry builds one persisted assistant entry the partial-
+// stream-death shapes carry: content WAS emitted (a text block rode
+// the stream deltas) and then the stream broke — pi's durable failure
+// marker (stopReason=error + errorMessage) lands on the PARTIAL
+// message.
+func piPartialEntry(id, stopReason, errorMessage string) piEntry {
+	ts := time.Date(2026, 12, 13, 9, 0, 30, 0, time.UTC)
+	e := piEntry{
+		ID:        id,
+		Timestamp: ts.Format(time.RFC3339Nano),
+		Message: &piAgentMessage{
+			Role:       "assistant",
+			Content:    json.RawMessage(`[{"type":"text","text":"partial answer so far"}]`),
+			Model:      "glm-5.3-flash",
+			Provider:   "fixture",
+			StopReason: stopReason,
+		},
+	}
+	if errorMessage != "" {
+		e.Message.ErrorMessage = errorMessage
+	}
+	return e
+}
+
 // TestTranslateAssistant_ZeroPartCleanStop_FailsWithReason is the
 // incident's born-red pin: the gateway answered an exhausted backend
 // with an empty completion, pi persisted content=[] stopReason=stop,
@@ -74,18 +98,29 @@ func TestTranslateAssistant_TurnFailureKinds(t *testing.T) {
 		kind       string
 		stopReason string
 		errMsg     string
+		partial    bool   // the partial-stream-death shape: content WAS emitted
 		wantText   string // exact verbatim, "" = canonical reason
 	}{
-		{"429_capacity_error_marker", "error", capacity429, capacity429},
-		{"429_capacity_silent_empty", "stop", "", session.ZeroPartTurnReason},
-		{"429_freelimit_error_marker", "error", freeLimit429, freeLimit429},
-		{"429_freelimit_silent_empty", "stop", "", session.ZeroPartTurnReason},
-		{"5xx_error_marker", "error", "provider 500", "provider 500"},
-		{"midstream_break_error_marker", "error", "terminated", "terminated"},
+		{"429_capacity_error_marker", "error", capacity429, false, capacity429},
+		{"429_capacity_silent_empty", "stop", "", false, session.ZeroPartTurnReason},
+		{"429_freelimit_error_marker", "error", freeLimit429, false, freeLimit429},
+		{"429_freelimit_silent_empty", "stop", "", false, session.ZeroPartTurnReason},
+		{"5xx_error_marker", "error", "provider 500", false, "provider 500"},
+		{"midstream_break_error_marker", "error", "terminated", false, "terminated"},
+		// The partial-stream-death kind (design review refinement 2):
+		// content emitted, then the stream died — pi's durable failure
+		// marker (stopReason=error + the verbatim) rides ON the partial
+		// message; the transcript keeps the parts AND the failure.
+		{"partial_stream_death", "error", capacity429, true, capacity429},
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {
-			e := piZeroPartEntry("t-"+tc.kind, tc.stopReason, tc.errMsg)
+			var e piEntry
+			if tc.partial {
+				e = piPartialEntry("t-"+tc.kind, tc.stopReason, tc.errMsg)
+			} else {
+				e = piZeroPartEntry("t-"+tc.kind, tc.stopReason, tc.errMsg)
+			}
 			m := translateAssistantMessage(&e, e.Message, map[string]*piAgentMessage{})
 			if m.Error == nil {
 				t.Fatalf("kind %s rendered as a silent empty turn: %+v", tc.kind, m)
@@ -95,6 +130,9 @@ func TestTranslateAssistant_TurnFailureKinds(t *testing.T) {
 			}
 			if m.Error.Message != tc.wantText {
 				t.Fatalf("kind %s: reason %q, want %q", tc.kind, m.Error.Message, tc.wantText)
+			}
+			if tc.partial && len(m.Parts) == 0 {
+				t.Fatalf("kind %s: the partial content must be PRESERVED, not dropped", tc.kind)
 			}
 		})
 	}
@@ -152,5 +190,26 @@ func TestTranslateEntries_ZeroPartTailSurfacesFailure(t *testing.T) {
 	last := msgs[len(msgs)-1]
 	if last.Error == nil || !strings.Contains(last.Error.Message, "empty assistant turn") {
 		t.Fatalf("tail rendered completed-empty: %+v", last)
+	}
+}
+
+// TestTranslateAssistant_PartialStreamDeath_PartsPreservedWithVerbatim
+// pins the AC's partial-stream contract on the pi leg: content emitted,
+// stream death mid-turn — the turn carries the partial content PLUS the
+// failure marker with the verbatim reason (pi's durable stopReason=error
+// marker rides the partial message; the repair never overwrites it and
+// the parts are never dropped).
+func TestTranslateAssistant_PartialStreamDeath_PartsPreservedWithVerbatim(t *testing.T) {
+	const midStream = `429 "No deployments available for selected model, Try again in 300 seconds. Passed model=glm-5.3-flash"`
+	e := piPartialEntry("p1", "error", midStream)
+	m := translateAssistantMessage(&e, e.Message, map[string]*piAgentMessage{})
+	if len(m.Parts) != 1 || !strings.Contains(m.Parts[0].Text, "partial answer so far") {
+		t.Fatalf("partial content lost: %+v", m.Parts)
+	}
+	if m.Error == nil || m.Error.Code != session.ErrCodeProviderError {
+		t.Fatalf("partial-stream death rendered WITHOUT a failure marker: %+v", m.Error)
+	}
+	if m.Error.Message != midStream {
+		t.Fatalf("verbatim lost: %q", m.Error.Message)
 	}
 }

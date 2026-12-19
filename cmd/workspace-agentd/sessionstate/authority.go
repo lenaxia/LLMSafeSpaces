@@ -135,9 +135,12 @@ type Config struct {
 	// nothing dialect-specific.
 	Admitter Admitter
 	// AdmitterTimeout bounds one synchronous V1 admission (#1313: the
-	// response IS the LLM turn, 30-120s). Zero ⇒ the 3-minute default.
-	// Injectable so the #1315 incident repro can drive the hung-turn
-	// window without wall-clock waits.
+	// response IS the LLM turn, 30-120s). Zero ⇒ the 3-minute default
+	// WIDENED by the admitter's provider-429 retry wait reserve
+	// (Admission429Budgeter — the instructed wait is part of the same
+	// admission's contract). Injectable so the #1315 incident repro can
+	// drive the hung-turn window without wall-clock waits; an explicit
+	// value is used verbatim (the operator owns the whole window).
 	AdmitterTimeout time.Duration
 	// AnswerTimeout (#1396) bounds one ANSWER_QUESTION forward. The
 	// forward targets the harness ask registry and completes in
@@ -331,6 +334,14 @@ type Authority struct {
 	reseedMu sync.Mutex
 	cursor   *seqCursor
 	limiter  *sessionLimiter
+
+	// Lane-tear correlation (lane_tear.go, the 2026-12-14 incident):
+	// the owning pod's per-lane identity mint and the unmatched-tear
+	// register the re-establishment leg pairs against.
+	laneMu       sync.Mutex
+	laneSeq      uint64
+	tearSeq      uint64
+	pendingTears []*laneTearRecord
 
 	ledger  *deliveryLedger
 	deliver *deliveryDriver

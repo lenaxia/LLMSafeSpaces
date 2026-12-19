@@ -92,7 +92,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       # repolint catches the failure modes that have caused production
@@ -249,7 +249,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       # helm is required by chart_test.go (helm/...). Without
@@ -341,7 +341,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download PR coverage profile
@@ -481,7 +481,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       # helm is required by chart_test.go — without it the tests skip silently.
@@ -499,6 +499,56 @@ jobs:
           # 1500s (2026-12-08): match release.yml — cmd/workspace-agentd
           # outgrew the 600s per-package race ceiling (see release.yml note).
           go test -timeout 1500s -race -count=1 ./...
+
+  # The generation-health PG pins (tsk-warped-nectar-rushes, PR #2335):
+  # the breaker's platform arm (the cause-class-to-policy map's SQL
+  # behaviors) and the AC8 cross-layer chaos chain are `//go:build
+  # integration` suites that SKIP silently wherever no PG server exists
+  # — sandboxes included. No CI job ran any PG-backed go suite outside
+  # pkg/secrets and the SDK canary, so these pins never executed
+  # anywhere. This job runs exactly these new suites (a scoped subtest
+  # filter — the BoardSuite's 58 legacy files are NOT activated) so the
+  # pins are real: the chaos test's dead-gateway injection asserts the
+  # full chain (failed turns with reason → breaker trip at 3 → store
+  # SQL applying the map → probe DEGRADED → zero attempt burn → the
+  # subscriber wake with the story identity).
+  board-generation-suite:
+    name: Board suite (PG) — generation-health pins + chaos chain
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: llmsafespaces_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpass
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Run DB migrations
+        run: |
+          go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+          migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
+
+      - name: Generation-health BoardSuite pins (the breaker's platform arm)
+        run: go test -tags integration -timeout 600s -count=1 -run 'TestBoardSuite/TestGenerationUnhealthy' ./pkg/board/
+
+      - name: The AC8 cross-layer chaos chain (dead gateway → breaker → store → probe → wake)
+        run: go test -tags integration -timeout 600s -count=1 -run 'TestGenerationChaos' ./cmd/workspace-agentd/
 
   frontend-test:
     name: Frontend (unit + typecheck + e2e)
@@ -758,7 +808,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - uses: actions/setup-node@v6
@@ -851,11 +901,31 @@ jobs:
           POSTGRES_PASSWORD: changeme
         ports:
           - 5432:5432
+        # 2026-12-14 triage (tsk-spatial-deckhand-invokes): the bare
+        # `--health-cmd pg_isready` probes as the container's OS user
+        # (root — pg_isready names the current user in its startup
+        # packet when no -U is given), logging one `FATAL: role "root"
+        # does not exist` per probe (91 in job 151632485391) — the
+        # noise that read as "postgres boots failing" in the lane
+        # triage. The role-pinned probe (-U/-d = the initdb contract
+        # POSTGRES_USER/POSTGRES_DB above) is FATAL-free once the role
+        # exists and names the gate's intent — NOT a lost-env catcher:
+        # libpq's internal_ping answers PQPING_OK for any SQLSTATE
+        # except 57P03, so a probe of a lost-init-env postgres
+        # (role-not-exists, SQLSTATE 28000) still exits 0, bare or
+        # role-pinned alike. --health-start-period gives initdb's
+        # temp-server window (socket-only, TCP-refused) headroom on
+        # slow runners without burning the retry budget. The genuine
+        # init-contract catcher is the step-level authenticated gate
+        # (psql SELECT 1 below): pg_isready never completes auth, so
+        # only the psql probe PROVES role+db+password before anything
+        # runs against the server.
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U llmsafespaces -d llmsafespaces"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+          --health-start-period 30s
       valkey:
         image: valkey/valkey:7
         ports:
@@ -870,7 +940,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - uses: actions/setup-node@v6
@@ -885,6 +955,28 @@ jobs:
       - name: Build API server
         working-directory: ${{ github.workspace }}
         run: go build -o /tmp/llmsafespaces-api ./api/cmd/api/
+
+      # The verified-ready postgres gate: a FULL authentication (psql
+      # completes what pg_isready's startup packet never finishes —
+      # the role+db+password contract initdb builds from the env
+      # above) before migrations and the canaries execute. Fail-loud
+      # with the container state on a broken contract.
+      - name: Wait for postgres (authenticated health gate)
+        working-directory: ${{ github.workspace }}
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          fi
+          for i in $(seq 1 30); do
+            if PGPASSWORD=changeme psql -h localhost -p 5432 -U llmsafespaces -d llmsafespaces -Atc 'SELECT 1' >/dev/null 2>&1; then
+              echo "postgres verified-ready (authenticated as llmsafespaces) after probe ${i}"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres never accepted an authenticated connection after 60s (role/db/password contract broken) — dumping service container state" >&2
+          docker ps -a --format '{{.Names}}: {{.Status}}' >&2 || true
+          exit 1
 
       - name: Run DB migrations
         working-directory: ${{ github.workspace }}

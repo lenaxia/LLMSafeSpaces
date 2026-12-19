@@ -104,6 +104,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,6 +113,7 @@ import (
 	"sync"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agent/configdelivery"
 )
 
 // relayProviderID is the models.json provider id the relay renders under.
@@ -175,6 +177,11 @@ const renderManifestFile = ".llmsafespaces-render.json"
 const (
 	receiptAbsent    = "absent"
 	receiptUnmanaged = "unmanaged"
+	// receiptConflict marks an entry whose write was refused this
+	// render (the typed conflict class: cross-uid unreplaceable, or
+	// the write-failed class). The landed check reports it as Torn —
+	// honest: the render's bytes did NOT land where pi reads.
+	receiptConflict = "conflict"
 )
 
 // piConfigFileNames are the files this writer renders that pi (the
@@ -185,6 +192,22 @@ var piConfigFileNames = [5]string{"models.json", "auth.json", "mcp.json", "setti
 
 // ConfigWriterOption configures a ConfigWriter at construction.
 type ConfigWriterOption func(*ConfigWriter)
+
+// WithConfigStore arms the cross-uid delivery discipline (the
+// 2026-12-13 incident fix, pkg/agent/configdelivery): the writer's
+// file writes route through the store. A store with a target dir
+// arms the symlink-delivery farm (Apply writes ONLY the
+// sidecar-owned targets; the harness-dir paths become links — cross-
+// uid unlink contention becomes structurally impossible); a flat
+// store keeps today's coordinate and applies per-entry fail-soft +
+// the quarantine escalation (defense in depth). The store's
+// escalator is the uid-1000 supervisor side. Without this option the
+// writer constructs its own flat store over dir (no escalation) —
+// same-uid single-container behavior plus the typed conflict
+// surface.
+func WithConfigStore(store *configdelivery.Store) ConfigWriterOption {
+	return func(w *ConfigWriter) { w.store = store }
+}
 
 // WithAdminPromptPath sets the path to the admin-configured system prompt
 // file (written by the agentd bootstrap subcommand). The writer reads it
@@ -305,6 +328,14 @@ type ConfigWriter struct {
 	// paths
 	adminPromptPath  string
 	warnPathOverride string
+
+	// store is the cross-uid delivery discipline every file write
+	// routes through (configdelivery.Store). Armed with a target dir
+	// it is the symlink-delivery farm (writes land sidecar-owned,
+	// never in the user-writable harness dir); flat otherwise. Never
+	// nil after construction (NewConfigWriter installs a flat store
+	// over dir when WithConfigStore is absent).
+	store *configdelivery.Store
 }
 
 // NewConfigWriter creates the writer over a pi agent directory and seeds
@@ -319,6 +350,22 @@ func NewConfigWriter(dir string, opts ...ConfigWriterOption) *ConfigWriter {
 	w := &ConfigWriter{dir: dir, relayAPIKey: defaultRelayAPIKey}
 	for _, opt := range opts {
 		opt(w)
+	}
+	if w.store == nil {
+		// Default: the flat discipline over the harness dir itself —
+		// today's write coordinate, plus the per-entry fail-soft and
+		// typed conflict surface (no escalation: a same-uid writer
+		// needs none; a cross-uid caller arms WithConfigStore with an
+		// escalator-bearing store).
+		w.store = configdelivery.NewStore(dir, "", nil)
+	}
+	// The managed set is the writer's whole rendered surface: the
+	// five pi-read files, plus the in-dir model-resolution marker
+	// (the default warn coordinate — an overridden warn path is
+	// outside the farm's reach and stays a direct write).
+	w.store.Manage(piConfigFileNames[:]...)
+	if w.warnPathOverride == "" {
+		w.store.Manage(modelResolutionWarningFile)
 	}
 	w.loadExisting()
 	w.loadAdminPrompt()
@@ -351,6 +398,18 @@ func (w *ConfigWriter) HasRelay() bool {
 // (each individual file write is atomic; there is no cross-file
 // transaction — the same class as the opencode writer, whose atomicity
 // unit is the merge+write under the lock, not a filesystem transaction).
+//
+// Per-entry conflict doctrine (2026-12-13 incident): a file write that
+// is refused (the cross-uid class: a foreign-owned settings.json in
+// the shared sticky dir) is NOT a render error — the entry is
+// isolated into a typed agent.ConfigFileConflict on the store,
+// every other entry still lands, and Apply returns
+// *agent.ConfigApplyError (errors.Is: agent.ErrConfigEntryConflict)
+// with restartRequired still truthful for what DID land. The sources
+// are NOT rolled back on that class: the level-triggered retry must
+// re-render the SAME intent for the conflicted entry or the entry
+// can never converge (the incident's whole-batch rollback is exactly
+// the starvation being fixed). Build/marshal errors keep the rollback.
 func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -419,6 +478,13 @@ func (w *ConfigWriter) Apply(in agent.AgentConfigInput) (bool, error) {
 	// callers work unmodified; contributes no restart.
 
 	if err := w.renderLocked(); err != nil {
+		var conflictErr *agent.ConfigApplyError
+		if errors.As(err, &conflictErr) {
+			// Partial landing: the typed conflict set rides out unwrapped
+			// (errors.Is → ErrConfigEntryConflict), restartRequired stays
+			// truthful, and the sources stay merged — the retry converges.
+			return restart, err
+		}
 		w.restoreLocked(prev)
 		return false, fmt.Errorf("pi config writer Apply: render: %w", err)
 	}
@@ -834,43 +900,84 @@ func (w *ConfigWriter) renderLocked() error {
 
 	// #nosec G301 -- 0755 matches pi's own agent-dir default (the
 	// runtime uid must traverse it); config files inside carry 0640/0660.
+	// Flat mode only: the farm's writes land in the store's OWN target
+	// dir (created by the store with 0750); the harness dir itself is
+	// never a write coordinate when the farm is armed.
 	if err := os.MkdirAll(w.dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", w.dir, err)
 	}
 
 	// The write plan pairs each file's action with its manifest
-	// receipt, so the manifest and the writes cannot disagree.
+	// receipt, so the manifest and the writes cannot disagree. Names,
+	// not paths: the store resolves the write coordinate (the
+	// sidecar-owned target in farm mode — never the user-writable
+	// harness path).
 	plan := []struct {
 		name   string
-		path   string
 		data   []byte
 		action fileAction
 		perm   os.FileMode
 	}{
-		{"models.json", w.modelsPath(), modelJSONBytes, modelAct, 0o640},
-		{"auth.json", w.authPath(), authJSONBytes, authAct, 0o660},
-		{"mcp.json", w.mcpPath(), mcpJSONBytes, mcpAct, 0o640},
-		{"settings.json", w.settingsPath(), settingsJSONBytes, settingsAct, 0o640},
+		{"models.json", modelJSONBytes, modelAct, 0o640},
+		{"auth.json", authJSONBytes, authAct, 0o660},
+		{"mcp.json", mcpJSONBytes, mcpAct, 0o640},
+		{"settings.json", settingsJSONBytes, settingsAct, 0o640},
 	}
 	receipts := make(map[string]string, len(piConfigFileNames))
+	// Per-entry fail-soft (the 2026-12-13 incident doctrine): one
+	// refused entry NEVER fails the whole render — the entry folds
+	// into the typed conflict ledger, the receipt marks it, and every
+	// other entry still lands (the App credential in auth.json must
+	// not starve behind a settings.json it never needed).
+	conflicted := false
+	markerConflicted := false
 	for _, f := range plan {
-		if err := w.applyFile(f.path, f.data, f.action, f.perm); err != nil {
-			return err
+		if err := w.applyFile(f.name, f.data, f.action, f.perm); err != nil {
+			var conflictErr *agent.ConfigApplyError
+			if !errors.As(err, &conflictErr) {
+				return err
+			}
+			conflicted = true
+			receipts[f.name] = receiptConflict
+			continue
 		}
 		receipts[f.name] = receiptFor(f.data, f.action)
 	}
+	promptApplied := false
 	if err := w.writePromptFile(); err != nil {
-		return err
+		var conflictErr *agent.ConfigApplyError
+		if !errors.As(err, &conflictErr) {
+			return err
+		}
+		conflicted = true
+	} else {
+		promptApplied = true
 	}
-	if w.adminPrompt == "" {
+	if !promptApplied {
+		receipts["APPEND_SYSTEM.md"] = receiptConflict
+	} else if w.adminPrompt == "" {
 		receipts["APPEND_SYSTEM.md"] = receiptAbsent
 	} else {
 		receipts["APPEND_SYSTEM.md"] = hashReceipt([]byte(w.adminPrompt))
 	}
 	if err := w.writeModelResolutionMarker(providerSet); err != nil {
+		// The marker is platform-internal observability; a refused write
+		// folds into the ledger like any entry (loud, retried) but must
+		// not fail the render.
+		var conflictErr *agent.ConfigApplyError
+		if !errors.As(err, &conflictErr) {
+			return err
+		}
+		markerConflicted = true
+	}
+	conflicted = conflicted || markerConflicted
+	if err := w.writeRenderManifest(receipts); err != nil {
 		return err
 	}
-	return w.writeRenderManifest(receipts)
+	if conflicted {
+		return &agent.ConfigApplyError{Conflicts: w.store.Conflicts()}
+	}
+	return nil
 }
 
 // verifyClaimedModelLocked is the no-silent-fallback contract
@@ -995,6 +1102,33 @@ func (w *ConfigWriter) ConfigLandedWhereRead() agent.ConfigLandedState {
 	sort.Strings(state.Torn)
 	state.Landed = len(state.Torn) == 0
 	return state
+}
+
+// ConfigApplyConflicts implements agent.ConfigConflictReporter: the
+// current typed conflict ledger off the delivery store — the ensure
+// pass's records (a foreign file at a link path, a refused quarantine)
+// plus the last apply's per-entry records. healthz renders the
+// warning lines and the structured field the controller mirrors into
+// the Workspace's SecretsDelivery surface; silence here on a live
+// conflict is the pre-fix behavior and is pinned red. Read-only and
+// safe for concurrent use (the store's own lock; never the writer's
+// render lock).
+func (w *ConfigWriter) ConfigApplyConflicts() []agent.ConfigFileConflict {
+	return w.store.Conflicts()
+}
+
+// EnsureConfigDelivery implements agent.ConfigDeliveryEnsurer: the
+// (idempotent) link-farm pass — every managed harness path must be a
+// symlink to our sidecar-owned target, a pre-existing real file there
+// is quarantined (escalating cross-uid) and replaced, and every
+// unresolved case returns as a typed, surfaced conflict. Boot calls
+// it once before the first Apply; the batch pipeline calls it before
+// every Apply so a boot-time conflict — the uid-1000 supervisor side
+// is not up yet when the sidecar boots — converges on the first
+// resync instead of persisting until the next container restart.
+// Flat mode (no target dir) is a no-op returning nil.
+func (w *ConfigWriter) EnsureConfigDelivery() []agent.ConfigFileConflict {
+	return w.store.Ensure()
 }
 
 // Compile-time optional-observability assertions (#2192 Am. 10): the
@@ -1320,25 +1454,31 @@ func (w *ConfigWriter) resolveModelLocked(providerSet []providerEntry) (provider
 // writePromptFile renders APPEND_SYSTEM.md (never SYSTEM.md — see the
 // package comment). Empty source removes the file: absence is pi's
 // no-append default, and a stale file would keep injecting a cleared
-// prompt.
+// prompt. Routed through the store: the entry write carries the
+// per-entry fail-soft + conflict discipline (a quarantined prompt
+// file converges; a refused write is a typed conflict, never a
+// whole-render failure).
 func (w *ConfigWriter) writePromptFile() error {
-	path := w.appendSystemPath()
 	if w.adminPrompt == "" {
-		return removeIfExists(path)
+		return w.store.RemoveEntry("APPEND_SYSTEM.md")
 	}
-	return atomicWrite(path, []byte(w.adminPrompt), 0o640)
+	return w.store.WriteEntry("APPEND_SYSTEM.md", []byte(w.adminPrompt), 0o640)
 }
 
 // writeModelResolutionMarker maintains the unresolvable-model marker
 // inside the agent dir (warnPath's default): written when the model
 // source is set but unresolvable against this render's provider set;
 // removed when the selection resolves or no selection exists
-// (stale-marker hygiene, applyWorkspaceConfig parity).
+// (stale-marker hygiene, applyWorkspaceConfig parity). When the
+// marker's coordinate is the in-dir default it rides the store's
+// managed set (a farm link + the conflict discipline); an overridden
+// path is outside the farm and stays a direct write.
 func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) error {
 	path := w.warnPath()
 	if path == "" {
 		return nil
 	}
+	inDir := path == w.store.HarnessPath(modelResolutionWarningFile)
 	if w.model == "" {
 		// No model source: the marker is removed ONLY on an explicit
 		// clear claim this lifetime — the one no-source state that is
@@ -1354,12 +1494,18 @@ func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) e
 		// pi-bootstamp-clears-failedclaim-marker). The materialize chain
 		// owns the deliberate removals (applyModel success, and
 		// applyFallbackModel when nothing is substituted).
-		if w.modelCleared {
-			return removeIfExists(path)
+		if !w.modelCleared {
+			return nil
 		}
-		return nil
+		if inDir {
+			return w.store.RemoveEntry(modelResolutionWarningFile)
+		}
+		return removeIfExists(path)
 	}
 	if _, _, ok := w.resolveModelLocked(providerSet); ok {
+		if inDir {
+			return w.store.RemoveEntry(modelResolutionWarningFile)
+		}
 		return removeIfExists(path)
 	}
 	payload, err := json.Marshal(struct {
@@ -1368,17 +1514,26 @@ func (w *ConfigWriter) writeModelResolutionMarker(providerSet []providerEntry) e
 	if err != nil {
 		return nil // non-fatal: only the user-visible warning is lost
 	}
+	if inDir {
+		return w.store.WriteEntry(modelResolutionWarningFile, payload, 0o640)
+	}
 	return atomicWrite(path, payload, 0o640)
 }
 
 // --- path helpers -------------------------------------------------------
 
-func (w *ConfigWriter) modelsPath() string       { return filepath.Join(w.dir, "models.json") }
-func (w *ConfigWriter) authPath() string         { return filepath.Join(w.dir, "auth.json") }
-func (w *ConfigWriter) mcpPath() string          { return filepath.Join(w.dir, "mcp.json") }
-func (w *ConfigWriter) settingsPath() string     { return filepath.Join(w.dir, "settings.json") }
-func (w *ConfigWriter) appendSystemPath() string { return filepath.Join(w.dir, "APPEND_SYSTEM.md") }
-func (w *ConfigWriter) manifestPath() string     { return filepath.Join(w.dir, renderManifestFile) }
+// The loadExisting read paths go through the store's ReadPath: the
+// TARGET side in farm mode (a uid that cannot follow the link —
+// fs.protected_symlinks: a foreign-owned link in the world-writable
+// sticky agent dir — still seeds its sources correctly), the harness
+// path in flat mode as always. Writes never touch these accessors
+// (renderLocked routes through the store's write coordinate).
+func (w *ConfigWriter) modelsPath() string       { return w.store.ReadPath("models.json") }
+func (w *ConfigWriter) authPath() string         { return w.store.ReadPath("auth.json") }
+func (w *ConfigWriter) mcpPath() string          { return w.store.ReadPath("mcp.json") }
+func (w *ConfigWriter) settingsPath() string     { return w.store.ReadPath("settings.json") }
+func (w *ConfigWriter) appendSystemPath() string { return w.store.ReadPath("APPEND_SYSTEM.md") }
+func (w *ConfigWriter) manifestPath() string     { return w.store.InternalPath(renderManifestFile) }
 func (w *ConfigWriter) warnPath() string {
 	if w.warnPathOverride != "" {
 		return w.warnPathOverride
@@ -1389,17 +1544,22 @@ func (w *ConfigWriter) warnPath() string {
 	return filepath.Join(w.dir, modelResolutionWarningFile)
 }
 
-// applyFile enacts one fileAction: fileWrite atomically replaces the
-// file with bytes at perm; fileRemove removes it; fileLeave touches
-// nothing.
-func (w *ConfigWriter) applyFile(path string, data []byte, action fileAction, perm os.FileMode) error {
+// applyFile enacts one fileAction on the named entry, routed through
+// the delivery store: fileWrite atomically replaces the TARGET with
+// bytes at perm; fileRemove removes the target (absence is the
+// delete); fileLeave touches nothing. The store owns the write
+// coordinate (sidecar-owned target in farm mode — the user-writable
+// harness path is never an Apply write coordinate) and the per-entry
+// conflict discipline (typed conflict + escalation + one retry,
+// never a whole-render failure).
+func (w *ConfigWriter) applyFile(name string, data []byte, action fileAction, perm os.FileMode) error {
 	switch action {
 	case fileLeave:
 		return nil
 	case fileRemove:
-		return removeIfExists(path)
+		return w.store.RemoveEntry(name)
 	default:
-		return atomicWrite(path, data, perm)
+		return w.store.WriteEntry(name, data, perm)
 	}
 }
 
@@ -1411,34 +1571,15 @@ func removeIfExists(path string) error {
 }
 
 // atomicWrite writes data to a temp file in path's directory, then
-// renames it into place (readers never observe a partial file; rename
-// is atomic on POSIX, same-mount via same-dir temp).
+// renames it into place. Delegates to the shared discipline
+// (configdelivery.AtomicWrite — one write helper across both harness
+// writers, same-dir temp + rename, same error shapes) for the two
+// direct-write sites that ride the store's coordinates without the
+// per-entry conflict machinery (the render manifest and an
+// overridden warn path): a failure there is a render failure, not a
+// quarantine candidate.
 func atomicWrite(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".pi-config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename temp to target: %w", err)
-	}
-	return nil
+	return configdelivery.AtomicWrite(path, data, perm)
 }
 
 // --- providers source conversion -----------------------------------------
@@ -1513,4 +1654,22 @@ func sortProviders(entries []providerEntry) {
 
 func sortModels(models []providerSourceModel) {
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+}
+
+// EnsureSupervisorLinkFarm runs the LINKS-ONLY farm pass for a pi
+// agent dir (#2348, the 0.44.47 models incident's follow-through):
+// the supervisor (uid 1000 — the harness's own uid) owns the links in
+// the world-writable sticky agent dir, because fs.protected_symlinks
+// allows exactly the dir owner and the link's owner to follow a
+// symlink there — a uid-2000-created link is permanently unreadable
+// for the harness. The pass manages the writer's whole file surface
+// (the five pi-read files + the in-dir model-resolution marker, the
+// NewConfigWriter default) and creates/replaces the links as THIS
+// process's uid. It never writes targets (the sidecar's render is the
+// only writer — the 0750 target dir's integrity property) and never
+// applies config: the caller discards the writer.
+func EnsureSupervisorLinkFarm(store *configdelivery.Store) []agent.ConfigFileConflict {
+	store.Manage(piConfigFileNames[:]...)
+	store.Manage(modelResolutionWarningFile)
+	return store.Ensure()
 }

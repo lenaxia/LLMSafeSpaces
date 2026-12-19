@@ -113,7 +113,14 @@ func structMap(r moveStageResult) map[string]any {
 // persona for a persona-bearing ENTRY (→in_review today); non-nil, the
 // transition mints the persona claim in the same statement set and the
 // returned nudge spawns the persona worker post-commit.
-func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig) (moveStageResult, nudge, error) {
+// nolint:gocyclo — the stage machine's arbitration is one transactional
+// unit: the enumerated-transition table, the token/pause/pending_input
+// guards, and the slot gate share the locked row-read; extracting guards
+// into helpers would scatter the locking discipline across call sites
+// without reducing the decision count (the complexity is the transition
+// table's inherent shape). The unit is pinned by the guard-routed test
+// suite (stage machine + slot-gate burst pins).
+func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskID, toStage, evidenceURL string, entryPersona *PersonaConfig) (moveStageResult, nudge, error) { //nolint:gocyclo
 	cur, err := s.store.taskForUpdate(ctx, tx, taskID)
 	if err != nil {
 		return moveStageResult{}, nudge{}, err
@@ -318,8 +325,39 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if cur.Paused {
 			return res, nudge{}, &GuardError{Code: GuardPaused, Detail: "the task is paused — the bounce re-claim refuses until resume"}
 		}
-		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, bounceImplementer(cur), actor)
-		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != bounceImplementer(cur) {
+		// SLOT GATE (slots.go): the bounce re-claim is a story-claim mint —
+		// it consumes a project slot and passes the gate like every other
+		// mint site. Over-cap is a LOUD refusal (this is a live human
+		// decision — the reviewer's directive is never silently swallowed):
+		// the row stays in_review with its reviewer claim intact, and the
+		// bounce re-fires when a story completes and frees a slot.
+		blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
+		if gerr != nil {
+			return res, nudge{}, gerr
+		}
+		if blocked {
+			slog.WarnContext(ctx, "board: bounce re-claim refused — slot gate (the row stays in_review; the bounce re-fires when a slot frees)",
+				"task_id", taskID, "project_id", cur.ProjectID, "workspace_id", gateWS)
+			return res, nudge{}, &GuardError{Code: GuardBackpressure, Detail: "the project is at its worker_slots — the bounce re-claim refuses until a story completes and frees a slot (the row stays in_review; retry when a claim completes)"}
+		}
+		// The dead-implementer fallback (the review-lane lease-hold
+		// ruling): a re-claim minted for a PROVABLY dead implementer is a
+		// workerless claim — its lease lapses through the full ladder and
+		// the row wedge-terminalizes on a timer (the 2026-12-14 finding's
+		// exact production shape). A gone target falls back to the fresh
+		// spawn arm: a born-alive worker serves the re-claim.
+		imp := bounceImplementer(cur)
+		origImp := imp
+		if imp != "" {
+			var bws string
+			if serr := tx.QueryRow(ctx, `SELECT COALESCE(target_workspace_id::text,'') FROM projects WHERE id=$1`, cur.ProjectID).Scan(&bws); serr == nil && s.bounceImplementerGone(ctx, bws, imp) {
+				slog.WarnContext(ctx, "board: bounce implementer is provably dead — the re-claim falls back to a fresh worker spawn (never a workerless claim on a timer)",
+					"task_id", taskID, "implementer", imp)
+				imp = ""
+			}
+		}
+		resulting, postNudge, err = s.bounceTx(ctx, tx, taskID, imp, actor)
+		if err == nil && cur.AssigneeSession != "" && cur.AssigneeSession != origImp {
 			s.collectArchiveCandidate(&postNudge, cur.ID, cur.ShortID, cur.ProjectID, cur.AssigneeSession, cur.Attempts, ArchiveReasonBounce)
 		}
 
@@ -383,6 +421,23 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		reclaimDeferred := false
 		if toStage == StageInProgress && cur.AssigneeSession != "" {
 			reclaimDeferred = s.admissionDeferredForProject(ctx, tx, cur.ProjectID, cur.ID)
+			if !reclaimDeferred {
+				// SLOT GATE (slots.go): the resume re-claim is a story-claim
+				// mint. Blocked ⇒ the BACKLOG branch — the honest degrade the
+				// admission deferral already owns: the flag still clears (the
+				// human exit lands), the row parks ready, and the drive
+				// re-claims when a slot frees. Never a mint over a full
+				// project; the decision is logged, never silent.
+				blocked, gateWS, gerr := s.storyClaimGateTx(ctx, tx, cur.ProjectID)
+				if gerr != nil {
+					return res, nudge{}, gerr
+				}
+				if blocked {
+					slog.WarnContext(ctx, "board: pending resume re-claim deferred — slot gate (the row parks ready; the drive re-claims when a slot frees)",
+						"task_id", cur.ID, "project_id", cur.ProjectID, "workspace_id", gateWS)
+					reclaimDeferred = true
+				}
+			}
 		}
 		if toStage == StageInProgress && cur.AssigneeSession != "" && !reclaimDeferred {
 			resulting, reclaimed, postNudge, err = s.exitPendingReclaim(ctx, tx, actor, cur)
@@ -682,6 +737,66 @@ func bounceImplementer(cur *Task) string {
 	return ""
 }
 
+// bounceImplementerGone reports whether the bounce's re-dispatch target
+// is PROVABLY dead — the review-lane lease-hold ruling's wedge-feeder
+// close (the 2026-12-14 finding): a bounce re-claim minted for a DEAD
+// implementer is a workerless claim nobody can serve; its lease lapses
+// through the full ladder (nudge → sentinel → wedge) and the row
+// terminalizes on a timer — the exact production shape (a merged,
+// reviewer-approved story failed purely on lease bookkeeping, then
+// auto-re-queued). When the target is provably gone the bounce falls
+// back to the fresh-implementer spawn arm (bounceTx with "") — a
+// BORN-ALIVE worker serves the re-claim and closes the work.
+//
+// Provably dead means the platform's own death evidence:
+//   - the session_index's durable death mark (#1882 — every
+//     platform-initiated delete writes it; a death-marked phrase still
+//     resolves through LookupSessionIDByPhrase, so the raw id is checked
+//     for BOTH identity forms), or
+//   - the pod's record truth (the #2124 AssigneeDeathSource seam, when
+//     installed) reporting the record gone.
+//
+// An UNREGISTERED ref (no row at all) is NOT dead — resolution never
+// makes an id unaddressable (#1663), and the #1959 legacy retain
+// semantics keep their pinned shape for pre-registry rows. A consult
+// error degrades to not-dead (the re-dispatch proceeds; the ladder
+// still owns a genuinely-dead target's convergence).
+func (s *Service) bounceImplementerGone(ctx context.Context, ws, ref string) bool {
+	if ws == "" || ref == "" {
+		return false
+	}
+	raw := ref
+	if shortid.IsShortIDForm(ref) {
+		var err error
+		raw, err = LookupSessionIDByPhrase(ctx, s.q(), ws, ref)
+		if err != nil || raw == "" {
+			return false // degraded posture: the ref stays addressable (#1663)
+		}
+	}
+	var marked bool
+	if err := s.q().QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM session_index si
+			WHERE si.workspace_id = $1
+			  AND si.deleted_at IS NOT NULL
+			  AND (si.session_id = $2 OR lower(si.short_id) = lower($3)))`,
+		ws, raw, ref).Scan(&marked); err != nil {
+		slog.WarnContext(ctx, "board: bounce implementer death-mark consult failed — keeping the re-dispatch target",
+			"implementer", ref, "err", err.Error())
+		return false
+	}
+	if marked {
+		return true
+	}
+	if s.death != nil {
+		gone, err := s.death.SessionRecordGone(ctx, raw)
+		if err == nil && gone {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveImplementerRef maps a PHRASE-form implementer identity to the
 // raw harness id (#1959c — the consumption-side resolution feeding both
 // raw-keyed bounce consumers; see redispatchBounce). Raw/legacy refs
@@ -748,13 +863,13 @@ func (s *Service) bounceTx(ctx context.Context, tx pgx.Tx, taskID, implementer s
 			assignee_session=$4, claim_incremented_attempts=false, claim_persona=NULL,
 			pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 			nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0
-		WHERE id=$1 AND NOT paused`,
+		WHERE id=$1 AND stage='in_review' AND NOT paused`,
 		taskID, token, s.cfg.LeaseDuration.Seconds(), assignee)
 	if err != nil {
 		return "", nudge{}, err
 	}
 	if tag.RowsAffected() == 0 {
-		return "", nudge{}, &GuardError{Code: GuardStage, Detail: "row is terminal — the write is a no-op (RC5)"}
+		return "", nudge{}, &GuardError{Code: GuardStage, Detail: "row moved, paused, or terminal — the write is a no-op (RC5; a done/failed row never mints a worker, the 2026-12-14 dispatch-race finding)"}
 	}
 	if implementer != "" {
 		return StageInProgress, nudge{taskID: taskID, token: token, redispatch: implementer}, nil
@@ -782,7 +897,7 @@ func (s *Service) exitPendingReclaim(ctx context.Context, tx pgx.Tx, actor Actor
 			claim_token=$2, lease_expires_at=now()+make_interval(secs=>$3::float8), last_progress_at=now(),
 			assignee_session=NULL, implementer_session=NULL, claim_incremented_attempts=false, claim_persona=NULL, attempts=0,
 			failure_count=0, last_attempt_failed=false, last_failure_at=NULL
-		WHERE id=$1 AND pending_input`,
+		WHERE id=$1 AND pending_input AND stage NOT IN ('done','failed')`,
 		cur.ID, token, s.cfg.LeaseDuration.Seconds())
 	if err != nil {
 		return "", false, nudge{}, err
@@ -849,6 +964,20 @@ const heartbeatFutureTolerance = 2 * time.Minute
 // reconciler). At the cap the response DECLINES (slot armed, lease
 // frozen) and the next lapse lands the wedge verdict. Requires the
 // matching claim token; #1847 rejects a far-future declared stamp.
+//
+// LEASE LIVENESS (the 2026-12-14 pod-restart ruling, slots.go): the
+// response arm and the advisory arrival BOTH require a LIVE lease —
+// renewals extend live leases only; they never resurrect a lapsed
+// one. A restored session (the pod restarted under it) heartbeating
+// its pre-restart charter after the lease lapsed gets the honest
+// refusal — the charter is dead, re-read — and its evidence feeds
+// nothing: no renewal, no sentinel clear, no arrival record (the
+// ladder's response-evidence rung keys on last_heartbeat_at, so a
+// recorded arrival on a lapsed row would resurrect through the
+// reconciler's belt). A lapsed claim is RC1's to reclaim; the
+// platform's own observation-driven deferrals (#2100) keep their
+// reviewed semantics — this closes the WORKER-CHANNEL resurrection
+// vector only.
 func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrID string, observedProgressAt time.Time) (HeartbeatResult, error) {
 	t, err := s.resolveTaskForActor(ctx, actor, pick(taskID, shortIDOrID))
 	if err != nil {
@@ -968,6 +1097,9 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 			busy_renews=CASE WHEN no_advance_renews < $4 THEN 0 ELSE busy_renews END
 		WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$3
 		  AND NOT pending_input AND nudge_id IS NOT NULL
+		  -- LEASE LIVENESS (slots.go): renewals extend live leases only —
+		  -- a lapsed lease is never resurrected by the worker channel.
+		  AND lease_expires_at IS NOT NULL AND lease_expires_at >= now()
 		RETURNING lease_expires_at, no_advance_renews, (nudge_id IS NULL)`,
 		t.ID, responseLeaseSeconds, actor.ClaimToken,
 		s.cfg.NoAdvanceHeartbeatCap).Scan(&lease, &postNoAdvance, &renewedSlot)
@@ -1005,21 +1137,29 @@ func (s *Service) Heartbeat(ctx context.Context, actor Actor, taskID, shortIDOrI
 			})
 		}
 	case errors.Is(err, pgx.ErrNoRows):
-		// No live nudge (or the claim raced away): record the arrival
+		// No live nudge, or the claim raced/lapsed: record the arrival
 		// — the advisory shape. The lease is NOT extended (the
-		// standing discipline stays dead); a raced claim falls through
-		// the token re-check below.
+		// standing discipline stays dead). LEASE LIVENESS (slots.go):
+		// the arrival records on a LIVE lease, or on a lapsed row
+		// carrying NO live sentinel (harmless — no renewal rung
+		// consumes a bare heartbeat; the RC-B back-fill belt keys on
+		// it). A LAPSED row with an ARMED sentinel is refused loudly:
+		// recording its arrival would hand the ladder's response rung
+		// (hbAfterNudge keys on last_heartbeat_at > nudged_at) false
+		// evidence and resurrect through the reconciler's belt. The
+		// live-lease race falls through the token re-check below.
 		lease = derefTime(t.LeaseExpiresAt)
 		progress = derefTime(t.LastProgressAt)
 		tag, terr := s.q().Exec(ctx, `
-			UPDATE tasks SET last_heartbeat_at=now(), updated_at=now()
-			WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$2 AND NOT pending_input`,
+				UPDATE tasks SET last_heartbeat_at=now(), updated_at=now()
+				WHERE id=$1 AND stage IN ('in_progress','in_review') AND claim_token=$2 AND NOT pending_input
+				  AND (nudge_id IS NULL OR (lease_expires_at IS NOT NULL AND lease_expires_at >= now()))`,
 			t.ID, actor.ClaimToken)
 		if terr != nil {
 			return HeartbeatResult{}, terr
 		}
 		if tag.RowsAffected() == 0 {
-			return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "the claim moved during the heartbeat — re-read the task (the token no longer arbitrates)"}
+			return HeartbeatResult{}, &GuardError{Code: GuardClaimToken, Detail: "the claim moved or its lease lapsed during the heartbeat — re-read the task (the token no longer arbitrates a live lease)"}
 		}
 	default:
 		return HeartbeatResult{}, err

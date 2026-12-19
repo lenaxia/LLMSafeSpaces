@@ -366,7 +366,7 @@ func TestReapObservability_BridgeStatusAndStatusz(t *testing.T) {
 	require.NotNil(t, fleet)
 	require.Equal(t, 2, fleet().Live)
 	require.Equal(t, 16, fleet().Cap)
-	handlerHz := healthzHandler(time.Now(), "", nil, nil, nil, nil, nil, fleet)
+	handlerHz := healthzHandler(time.Now(), "", nil, nil, nil, nil, nil, fleet, nil)
 	recHz := httptest.NewRecorder()
 	handlerHz(recHz, httptest.NewRequest(http.MethodGet, "/v1/healthz", nil))
 	var hz struct {

@@ -313,7 +313,15 @@ type boardSubscriptionMatcherDeps struct {
 	Logger  boardSubLogger
 }
 
-func newBoardSubscriptionMatcher(d boardSubscriptionMatcherDeps) *boardSubscriptionMatcher {
+// newBoardSubscriptionMatcher wires the matcher over the wrapped leg.
+// ctx is the drainer's parent scope (the caller's boot/app context) and
+// MUST be non-nil — drain derives every per-event handle budget from it
+// and WithTimeout(nil) panics. The ctx rides the drain call, not the
+// struct (contextcheck): the drainer is a process-lifetime goroutine
+// whose budgets derive from the boot scope captured at spawn. Returns
+// nil when any wire is missing (the install arms nothing rather than
+// arming a broken chain).
+func newBoardSubscriptionMatcher(ctx context.Context, d boardSubscriptionMatcherDeps) *boardSubscriptionMatcher {
 	if d.Next == nil || d.DB == nil || d.Outbox == nil || d.Latches == nil {
 		return nil
 	}
@@ -329,7 +337,7 @@ func newBoardSubscriptionMatcher(d boardSubscriptionMatcherDeps) *boardSubscript
 		latches: d.Latches,
 		logger:  lg,
 	}
-	go m.drain()
+	go m.drain(ctx)
 	return m
 }
 
@@ -366,8 +374,7 @@ func boardSubLoggerWarn(lg boardSubLogger, msg string, args ...any) {
 // drain is the single drainer (per-project order preserved through the
 // single channel; runs for the process lifetime — the v1 leg's drainer
 // has no shutdown either).
-func (m *boardSubscriptionMatcher) drain() {
-	ctx := context.Background()
+func (m *boardSubscriptionMatcher) drain(ctx context.Context) {
 	for evt := range m.events {
 		hctx, cancel := context.WithTimeout(ctx, boardSubHandleBudget)
 		m.handle(hctx, evt)
@@ -388,7 +395,7 @@ type wakeClassKind string
 
 const (
 	wakeNone         wakeClassKind = ""
-	wakeException    wakeClassKind = "exception"    // failed, question, gaps
+	wakeException    wakeClassKind = "exception"    // failed, question, gaps, generation_unhealthy, session_hung
 	wakeTerminal     wakeClassKind = "terminal"     // done, completed
 	wakeInterference wakeClassKind = "interference" // paused/resumed/archived/unarchived
 )
@@ -461,7 +468,11 @@ var boardSubCanonicalFrom = map[string]string{
 //     flag-op, the pendingCoupling auto-stage, the ask-loop /
 //     stuck-turn / stale-presence / drift-review parks; event-waits
 //     are worker-domain and never wake);
-//   - an epic's wrap-up verdict `gaps` (the epic asking a question).
+//   - an epic's wrap-up verdict `gaps` (the epic asking a question);
+//   - a story's `generation_unhealthy` — the breaker's ESCALATE park
+//     ONLY (the self-healing cooldown blip stays ack-unread);
+//   - a story's `session_hung` — the D6 hang's manager wake (every
+//     recorded escalation IS a hang).
 //
 // Terminal (local to the subscribed entity): a story's `done`
 // (move_stage, the review verdict's pass, the drift-done merge) and
@@ -712,6 +723,50 @@ func classifyBoardEvent(evt board.Event) boardWakeClass {
 		cls.statusTo = lifecycleStatusOf(evt)
 		cls.terminal = evt.Action == "archive_project"
 		return cls
+	case board.ActionGenerationUnhealthy:
+		if evt.ItemKind != "task" {
+			return boardWakeClass{}
+		}
+		// The empty-turn breaker's audit event (2026-12-13 incident):
+		// the subscriber-wake discipline rides the payload's applied
+		// POLICY — only the ESCALATE park wakes (persistent exhaustion;
+		// the story identity rides the payload's short_id through the
+		// mint). A self-healing cooldown blip is ACKED UNREAD — never a
+		// wake (the three-level 429 discipline: wakes fire on persistent
+		// escalation, never on a self-healing blip).
+		var row struct {
+			Policy string `json:"policy"`
+		}
+		if err := json.Unmarshal(evt.Payload, &row); err != nil || row.Policy != string(board.GenerationPolicyEscalate) {
+			return boardWakeClass{}
+		}
+		cls.event = board.SubEventGenerationUnhealthy
+		// The exception class (the amendment's post-merge joiners):
+		// persistent exhaustion is a failure wherever it happens — the
+		// wake propagates to every containing entity, filter-immune.
+		cls.class = wakeException
+		return cls
+	case board.ActionSessionHung:
+		if evt.ItemKind != "task" {
+			return boardWakeClass{}
+		}
+		// The D6 hang's manager wake (2026-12-14 incident: seven
+		// notify-only log lines, zero wakes). The sweep's audit event
+		// always wakes — every recorded escalation IS a hang (the store
+		// resolves the claim; a session with no story publishes nothing),
+		// so there is no policy branch to gate on. The story identity
+		// rides the mint (short_id); the session identity and the hang
+		// metrics ride the payload's rendered detail line. NOT terminal:
+		// the hang resolves on its own clock (resolveHungs) and the
+		// subscriber's edge must survive the wake (a persistent hang
+		// re-wakes next window).
+		cls.event = board.SubEventSessionHung
+		// The exception class: the hang is a problem the manager must
+		// act on wherever it happens — the wake propagates to every
+		// containing entity, filter-immune (NOT terminal: the hang
+		// resolves on its own clock and a persistent hang re-wakes).
+		cls.class = wakeException
+		return cls
 	default:
 		// Unknown future actions on known entities are ACKED UNREAD.
 		return boardWakeClass{}
@@ -816,6 +871,7 @@ func (m *boardSubscriptionMatcher) handle(ctx context.Context, evt board.Event) 
 			from:     from,
 			to:       pickLifecycleTo(cls),
 			actor:    actor,
+			detail:   wakeDetailOf(evt.Payload),
 		}
 		if cls.class == wakeException {
 			// "Failures and questions wake you wherever they happen":
@@ -977,6 +1033,21 @@ type wakeMintInput struct {
 	from     string
 	to       string
 	actor    boardWakeActor
+	detail   string
+}
+
+// wakeDetailOf is the payload's rendered detail line (optional): the
+// writer owns the wording, the matcher copies it verbatim onto the
+// mint (the D6 session-hung wake's session identity + hang metrics
+// ride it — the subscriber body reads them without a board read).
+func wakeDetailOf(payload []byte) string {
+	var row struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(payload, &row); err != nil {
+		return ""
+	}
+	return row.Detail
 }
 
 // mintOne composes and mints ONE wake record (the outbox's
@@ -997,6 +1068,7 @@ func (m *boardSubscriptionMatcher) mintOne(ctx context.Context, scope boardBusSc
 		To:            in.to,
 		ActorKind:     in.actor.Kind,
 		ActorSession:  in.actor.Session,
+		Detail:        in.detail,
 		WorkspaceID:   scope.workspaceID,
 		ProjectID:     evt.ProjectID,
 		OwnerUserID:   scope.owner,

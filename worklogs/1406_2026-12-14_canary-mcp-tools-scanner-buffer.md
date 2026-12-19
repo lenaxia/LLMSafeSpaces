@@ -109,3 +109,20 @@ None.
 - `go.mod` / `go.sum` — x/net v0.64.0 (+x/term, x/text transitives) for the GO-2026-7052/GO-2026-7051 fixes (review round 0)
 - `.github/workflows/security-scan.yml` — govulncheck go-version 1.26.12 (stdlib fix) (review round 0)
 - `worklogs/1406_2026-12-14_canary-mcp-tools-scanner-buffer.md` — this entry
+
+## Post-merge re-verification (2026-12-15, claim refresh after lease-lapse reclaim)
+
+The task's in_review claim lapsed at 2026-12-15T21:46:51Z and was re-claimed (worker valiant-bunker-triumphs); no new code work — this section records the fresh AC re-verification against live main, one day post-merge, so the evidence stays current at review time.
+
+- **AC1 holds on live main.** Every post-fix main run where the `SDK Integration (live API canaries)` job actually RAN is green — checked run-by-run on 2026-12-15: 49453696001, 49478768793, 49479059007, 49491668051, 49491765550, and most recently 49621248421 @ cc9403689 (job 152831232905: `=== Canary: mcp-server / mcp-tools ===` → `PASS tools/list: no error`).
+- **AC3 holds — no budget re-cross.** `go test ./pkg/repolint/ -run TestCanary_MCPToolsList_PayloadBudget -v -count=1` → PASS, `tools/list payload: 69630 bytes, 71 tools (budget 524288, canary scanner buffer 1MB)` — the payload is unchanged post-merge (69,630 bytes vs the 69,664B raw-line measurement; the pin marshals in-process, hence the small delta) and sits at ~13% of the 512KB budget; the pin is green in CI's `Test (full suite, race detector)` (job 152817036640 @ run 49621248421). Local `go build ./...` + `go vet ./...` + `go test ./...` green in sdks/canary/mcp.
+- **Visibility note for a fresh job-level check (the 12-13 lesson, recurring shape).** The newest main CI run at re-verification time — 49645494131 @ 7c07f13f6 — is RED, but at `Test (-short, with coverage)` (`TestRelayRearm_NoStackBehindDeferredKill`, cmd/workspace-agentd — a defect OUTSIDE this task's scope, filed separately); the `SDK Integration (live API canaries)` job on that run was SKIPPED downstream of that failure, NOT red. A newest-run glance must not read the skip as a regression of this fix: the most recent run where the SDK job executed (49621248421) is green on every canary. Also note the docs-only main head 8b7e5bcf3 has no CI run row at all (docs-only path filter) — the `Detect zero-run PR heads` watchdog covers that class.
+- **AC2 unchanged** — the three measurements and the spawn procedure above remain the provenance record; nothing re-measured differently.
+
+### Tests Run (re-verification, 2026-12-15)
+
+- `gh run view <id> --json jobs` sweep over the last 8 main CI runs — `SDK Integration (live API canaries)` green on every run where it executed; skipped-only on 49645494131 (upstream unrelated red)
+- `gh api .../actions/jobs/152831232905/logs` — `PASS tools/list: no error` for the mcp-tools canary
+- `gh api .../actions/jobs/152817036640/logs` — `Test (full suite, race detector)` success (payload-budget pin green in CI)
+- `cd sdks/canary/mcp && go build ./... && go vet ./... && go test ./...` — PASS
+- `go test ./pkg/repolint/ -run TestCanary_MCPToolsList_PayloadBudget -v -count=1` — PASS

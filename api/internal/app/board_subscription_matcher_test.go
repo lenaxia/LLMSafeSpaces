@@ -394,7 +394,7 @@ func newMatcherHarness(t *testing.T) *matcherHarness {
 	db := newFakeMatcherDB()
 	lg := &recordingLogger{}
 	spy := &v1Spy{}
-	m := newBoardSubscriptionMatcher(boardSubscriptionMatcherDeps{
+	m := newBoardSubscriptionMatcher(context.Background(), boardSubscriptionMatcherDeps{
 		Next:    spy.publisher,
 		DB:      db,
 		Outbox:  outbox,
@@ -504,6 +504,33 @@ func taskActionEvent(eventID, taskID, action, payload string) board.Event {
 	}
 }
 
+// generationEvent builds the empty-turn breaker's audit event (the
+// matcher's wake input — the 2026-12-13 incident shape).
+func generationEvent(eventID, policy string) board.Event {
+	return board.Event{
+		ID: eventID, ProjectID: "prj-1", ItemKind: "task", ItemID: "task-1",
+		Action:    board.ActionGenerationUnhealthy,
+		Actor:     []byte(`{"kind":"system","surface":"generation_breaker"}`),
+		Payload:   []byte(fmt.Sprintf(`{"task_id":"task-1","short_id":"tsk-crimson-finch-blooms","policy":%q,"class":"%s","cause":"provider/generation unhealthy: 429"}`, policy, map[string]string{"escalate": "unknown", "cooldown": "retryable"}[policy])),
+		CreatedAt: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC),
+	}
+}
+
+// sessionHungEvent builds the D6 sweep's audit event (the matcher's
+// wake input — the 2026-12-14 incident shape: seven notify-only log
+// lines across 2.5h, zero wakes; the payload carries the session
+// identity, the hang metrics, and the claim's story, with the rendered
+// detail line the subscriber body reads verbatim).
+func sessionHungEvent(eventID string) board.Event {
+	return board.Event{
+		ID: eventID, ProjectID: "prj-1", ItemKind: "task", ItemID: "task-1",
+		Action:    board.ActionSessionHung,
+		Actor:     []byte(`{"kind":"system","surface":"reconciler"}`),
+		Payload:   []byte(`{"task_id":"task-1","short_id":"tsk-crimson-finch-blooms","session_id":"ses-hung-worker","oldest_busy_seconds":7354,"last_progress_seconds":7388,"policy":"notify_only","detail":"hung worker session ses-hung-worker: busy 7354s, no message progress 7388s (notify-only)"}`),
+		CreatedAt: time.Date(2026, 12, 14, 19, 0, 0, 0, time.UTC),
+	}
+}
+
 func projectEvent(action, to string) board.Event {
 	return board.Event{
 		ID: "evt-" + action, ProjectID: "prj-1", ItemKind: "project", ItemID: "prj-1",
@@ -603,6 +630,160 @@ func TestBoardSubscriptionMatcher_ProgressNeverWakes(t *testing.T) {
 }
 
 // --- (b) THE duplicate-event pin (#2257 simulated) -------------------------------
+
+// TestBoardSubscriptionMatcher_GenerationUnhealthyEscalateWakesWithStoryIdentity:
+// the breaker's ESCALATE park wakes the task's subscribers with the
+// story identity (the short id on the record AND the delivered body) —
+// the AC's "subscriber wakes with story identity" leg.
+func TestBoardSubscriptionMatcher_GenerationUnhealthyEscalateWakesWithStoryIdentity(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-alpha", nil)
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+
+	h.pub(generationEvent("gen-esc-1", "escalate"))
+
+	h.requireRecordCount(t, 1, "the escalation park mints exactly one wake record")
+	rec := h.records(t)[0]
+	assert.Equal(t, board.SubEventGenerationUnhealthy, rec.Event)
+	assert.Equal(t, "tsk-crimson-finch-blooms", rec.EntityShortID, "the story identity rides the record")
+	assert.Equal(t, "ses-alpha", rec.Subscriber)
+
+	// The delivered body names the story (the identity the orchestrator
+	// reads) and the park shape.
+	h.pass(t)
+	require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 1 }, 3*time.Second, 10*time.Millisecond)
+	h.sender.mu.Lock()
+	text := h.sender.inbox["ses-alpha"][0]
+	h.sender.mu.Unlock()
+	assert.Contains(t, text, "tsk-crimson-finch-blooms")
+	assert.Contains(t, text, board.SubEventGenerationUnhealthy)
+}
+
+// TestBoardSubscriptionMatcher_GenerationUnhealthyCooldownStaysQuiet:
+// the self-healing cooldown blip is ACKED UNREAD — no consult, no
+// record, no delivery (the three-level 429 discipline: wakes fire on
+// persistent escalation, never on a self-healing blip).
+func TestBoardSubscriptionMatcher_GenerationUnhealthyCooldownStaysQuiet(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-alpha", nil)
+
+	h.pub(generationEvent("gen-cool-1", "cooldown"))
+	h.pass(t)
+
+	h.requireRecordCount(t, 0, "a self-healing cooldown blip never wakes")
+	assert.Equal(t, 0, h.db.consults, "the blip is acked unread — zero matcher cost")
+	assert.Equal(t, 0, h.sender.postCount(), "nothing delivered")
+}
+
+// TestBoardSubscriptionMatcher_SessionHungWakesWithStoryIdentityAndHangFacts:
+// the D6 sweep's audit event wakes the story's subscribers with the
+// story identity AND the hang facts (the record's detail renders
+// verbatim — the subscriber reads the hung session and the metrics
+// without a board read). The 2026-12-14 incident's ask: the escalation
+// must WAKE the manager, not log.
+func TestBoardSubscriptionMatcher_SessionHungWakesWithStoryIdentityAndHangFacts(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-alpha", nil)
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+
+	h.pub(sessionHungEvent("d6-hung-1"))
+
+	h.requireRecordCount(t, 1, "the hang escalation mints exactly one wake record")
+	rec := h.records(t)[0]
+	assert.Equal(t, board.SubEventSessionHung, rec.Event)
+	assert.Equal(t, "tsk-crimson-finch-blooms", rec.EntityShortID, "the story identity rides the record")
+	assert.Equal(t, "ses-alpha", rec.Subscriber)
+	assert.Equal(t, "hung worker session ses-hung-worker: busy 7354s, no message progress 7388s (notify-only)", rec.Detail, "the hang facts ride the record verbatim")
+
+	// The delivered body names the story, the event, the hung session,
+	// and the metrics — everything a manager needs to act, no board read.
+	h.pass(t)
+	require.Eventually(t, func() bool { return h.sender.inboxCount("ses-alpha") == 1 }, 3*time.Second, 10*time.Millisecond)
+	h.sender.mu.Lock()
+	text := h.sender.inbox["ses-alpha"][0]
+	h.sender.mu.Unlock()
+	assert.Contains(t, text, "BOARD WAKE: task tsk-crimson-finch-blooms session_hung (by system).")
+	assert.Contains(t, text, "ses-hung-worker")
+	assert.Contains(t, text, "7354")
+	assert.Contains(t, text, "7388")
+}
+
+// TestBoardSubscriptionMatcher_SessionHungFansOutToContainingEdges: the
+// #2311 fan-out semantics — an epic/project watch is a watch of its
+// stories, so the hang wake rides the story's identity to the containing
+// epic's AND project's subscribers (the events filter does not gate the
+// story vocabulary), while the multi-edge subscriber receives exactly
+// ONE wake (the mint dedup, the direct edge's record first).
+func TestBoardSubscriptionMatcher_SessionHungFansOutToContainingEdges(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-direct", nil)
+	h.db.addEdge("epic", "epc-1", "ses-epic", nil)
+	h.db.addEdge("project", "prj-1", "ses-project", nil)
+	h.db.taskEpic["task-1"] = "epc-1"
+	h.db.taskProject["task-1"] = "prj-1"
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+
+	h.pub(sessionHungEvent("d6-hung-2"))
+
+	h.requireRecordCount(t, 3, "one wake per subscriber — direct, epic, project")
+	shorts := map[string]string{}
+	for _, rec := range h.records(t) {
+		shorts[rec.Subscriber] = rec.EntityShortID
+		assert.Equal(t, board.SubEventSessionHung, rec.Event)
+		assert.Equal(t, "task", rec.EntityKind, "the wake's entity context is the STORY, never the containing entity")
+	}
+	assert.Equal(t, "tsk-crimson-finch-blooms", shorts["ses-epic"], "the epic subscriber wakes with the story identity")
+	assert.Equal(t, "tsk-crimson-finch-blooms", shorts["ses-project"], "the project subscriber wakes with the story identity")
+
+	h.pass(t)
+	require.Eventually(t, func() bool {
+		return h.sender.inboxCount("ses-direct") == 1 && h.sender.inboxCount("ses-epic") == 1 && h.sender.inboxCount("ses-project") == 1
+	}, 3*time.Second, 10*time.Millisecond)
+	assert.Equal(t, 3, h.sender.postCount())
+}
+
+// TestBoardSubscriptionMatcher_SessionHungFilterGovernsDirectEdge:
+// session_hung joined the EXCEPTION class on main after the amendment
+// (a hang is a problem you must act on wherever it happens), so a
+// direct story edge that opted OUT via the events filter still wakes —
+// the filter may narrow terminals and interference, never exceptions
+// (the charter sentence). The containing epic's subscriber wakes with
+// the story identity either way.
+func TestBoardSubscriptionMatcher_SessionHungExceptionNeverExcludable(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("task", "task-1", "ses-done-only", []string{board.SubEventDone})
+	h.db.addEdge("epic", "epc-1", "ses-epic", nil)
+	h.db.taskEpic["task-1"] = "epc-1"
+	h.db.shorts["task:task-1"] = "tsk-crimson-finch-blooms"
+
+	h.pub(sessionHungEvent("d6-hung-3"))
+
+	h.requireRecordCount(t, 2, "the exception bypasses the direct edge's filter; the epic edge wakes too")
+	subs := map[string]bool{}
+	for _, rec := range h.records(t) {
+		subs[rec.Subscriber] = true
+		assert.Equal(t, board.SubEventSessionHung, rec.Event)
+	}
+	assert.True(t, subs["ses-done-only"] && subs["ses-epic"],
+		"the done-only edge CANNOT opt out of the exception class; the epic edge wakes")
+}
+
+// TestBoardSubscriptionMatcher_SessionHungNonTaskAckedUnread: a
+// session_hung row on any other item kind attests nothing — acked
+// unread, zero matcher cost (the classify discipline).
+func TestBoardSubscriptionMatcher_SessionHungNonTaskAckedUnread(t *testing.T) {
+	h := newMatcherHarness(t)
+	h.db.addEdge("epic", "epc-1", "ses-epic", nil)
+
+	evt := sessionHungEvent("d6-hung-4")
+	evt.ItemKind = "epic"
+	evt.ItemID = "epc-1"
+	h.pub(evt)
+	h.pass(t)
+
+	h.requireRecordCount(t, 0, "a non-task session_hung row never wakes")
+	assert.Equal(t, 0, h.db.consults, "acked unread — zero matcher cost")
+}
 
 func TestBoardSubscriptionMatcher_DuplicateEventNoSecondWake(t *testing.T) {
 	t.Run("re-run the matcher — the mint dedup blocks the second record", func(t *testing.T) {

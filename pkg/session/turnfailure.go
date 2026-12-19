@@ -43,6 +43,17 @@ const (
 	// gateways answer an exhausted backend with a 200 and an empty
 	// body rather than the failure).
 	ZeroPartTurnReason = "generation produced no content (empty assistant turn)"
+
+	// PartialTurnReason is the canonical turn-failure reason for the
+	// PARTIAL-stream death shape: content was emitted and the stream
+	// broke mid-turn. The contract (design review refinement 2): the
+	// turn carries the partial content PLUS a structured failure
+	// marker — never a silent truncation. The verbatim provider error
+	// rides when the harness recorded it; the canonical reason covers
+	// the shapes where the failure verdict lived on a turn-end record
+	// (the harness's own outcome vocabulary) with no error text on the
+	// message.
+	PartialTurnReason = "generation ended early — stream broke mid-turn (partial content preserved)"
 )
 
 // TurnFailureReason picks the transcript's failure reason: the observed
@@ -75,5 +86,40 @@ func AttachTurnFailure(m Message, verbatim string) Message {
 		return m
 	}
 	m.Error = &Error{Code: ErrCodeProviderError, Message: TurnFailureReason(verbatim)}
+	return m
+}
+
+// hasNonWhitespace reports whether verbatim carries any real text
+// (whitespace-only counts as absent — same rule as TurnFailureReason).
+func hasNonWhitespace(verbatim string) bool {
+	for _, r := range verbatim {
+		if r != ' ' && r != '\t' && r != '\n' && r != '\r' {
+			return true
+		}
+	}
+	return false
+}
+
+// AttachPartialTurnFailure returns m marked as a FAILED-WITH-REASON
+// turn while PRESERVING its parts: the partial-stream death shape —
+// content was emitted, then the stream broke mid-turn, and the failure
+// verdict lived somewhere the message's own error field never caught
+// (a turn-end outcome record, a finish marker). The transcript keeps
+// the partial content AND the structured failure marker; the verbatim
+// provider error rides when observed, else the canonical partial
+// reason. Pure — callers reassign. The rule never fires on zero-part
+// messages (that shape is AttachTurnFailure's contract — a partial
+// marker on an empty turn would lie about content existing) and never
+// overwrites an existing error (the abort marker and an already-
+// attached failure are preserved verbatim).
+func AttachPartialTurnFailure(m Message, verbatim string) Message {
+	if m.Type != MessageAssistant || len(m.Parts) == 0 || m.Error != nil {
+		return m
+	}
+	reason := PartialTurnReason
+	if hasNonWhitespace(verbatim) {
+		reason = verbatim
+	}
+	m.Error = &Error{Code: ErrCodeProviderError, Message: reason}
 	return m
 }

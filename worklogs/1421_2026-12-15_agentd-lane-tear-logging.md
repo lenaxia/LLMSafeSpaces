@@ -1,0 +1,86 @@
+# Worklog: the 2026-12-14 usagestream lane tear — the owning pod logs its own lane tears at ERROR (the correlated tear/re-establishment pair)
+
+**Date:** 2026-12-15
+**Task:** tsk-quaint-lumber-snorts
+**Branch:** `fix/agentd-lane-tear-logging` (from `origin/main` @ 13092dc89, rebased onto origin/main at start)
+**Worktree:** `/workspace/wt-agentd-tear-log`
+**Status:** Complete — born-red demonstrated on the pre-fix tree (all three pins red with the incident's silence), green post-fix; sessionstate suite green, build/vet clean, race-clean on the stream slices.
+
+---
+
+## Objective
+
+Owner evidence (the 2026-12-14 incident): the agentd↔API usagestream lane tore mid-turn (`protocol error: incomplete envelope: unexpected EOF` at 21:22:38.574Z — the exact death instant of two worker sessions) and the API side logged it while THE POD THAT OWNED THE STREAM logged NOTHING (agentd: 71KB/460 lines in 14h, zero stream/EOF lines). The pod that owned the connection was blind to its own failure; diagnosis required cross-pod log correlation.
+
+Deliverables:
+1. agentd logs its own lane tears at ERROR with: the lane identity, the protocol error verbatim, the affected sessions, and the reconnect outcome.
+2. The tear + reconnect are one correlated log pair (an event id linking tear and re-establishment).
+3. Born-red pin: an injected lane tear produces the agentd ERROR pair; pre-fix silence reddens it.
+
+## §1 Where the blindness lived
+
+The lane's owning surface is the ABI Events handler — `cmd/workspace-agentd/sessionstate/service.go`, `(*Authority).Events`: the connect-go server-stream handler the API's usagestream Consumer (busy-gated) and the #2118 board turn-end Lane both dial. The API side has had loud tear logs all along (`usagestream: pod stream ended` / `usagestream lane: pod stream ended — reconnecting (claim still held)`); the server side had NONE — all three exit paths were silent:
+
+- `ctx.Done()` → `return nil` — the vanished peer (net/http cancels the request context when the connection dies; the server-side end of the wire's `protocol error: incomplete envelope: unexpected EOF` — that string is the CLIENT's read-side label, connect-go `envelope.go:338`; a server-streaming call never reads envelopes, so the owning pod's honest observation of the same tear is the context cancellation or the `Send` error);
+- `!ok` (frames channel closed) — the authority dropped the lane's subscriber (fanout backpressure, `fanoutLocked`'s M3.4 slow-consumer drop);
+- `stream.Send(f)` error — the write against a dead connection.
+
+## §2 The fix (`lane_tear.go` NEW, `service.go` Events rewired, `authority.go` fields)
+
+**Lane identity at open** (`newLane`): per-connection `lane_id` (`abi-lane-%04d`, per-boot counter), `peer` (host:port as the server observed it, from `connect.Request.Peer()`), `mode` (`snapshot`|`resume`), `since` (a resume's presented cursor).
+
+**Delivery tally** (`delivered`, called only after `Send` returns nil — a failed Send may not have reached the wire): last delivered seq (the stamped snapshot's AtSeq is the fresh subscriber's FIRST cursor — abiclient resumes from the fold's Seq even when only the snapshot folded), frame count, and the affected-sessions set: the distinct wire session ids whose frames this lane actually delivered, capped at 32 with an overflow count (never a wall of text, never a silent truncation). Snapshot frames carry the pod-wide session set, not per-session traffic, and never enter the tally.
+
+**The tear ERROR** (`tear`): ONE line, `sessionstate: ABI lane torn — streaming connection ended mid-lane`, at ERROR, from the pod that owns the connection, with:
+
+- `lane_event_id` — the pair's id, minted at tear (`lane-tear-<unixmilli>-<counter>`, per-boot unique, sortable, greppable);
+- `lane_id`, `peer`, `mode`, `since` — the lane identity;
+- `protocol_error` — the server's own observation VERBATIM (`context canceled` / the Send error / the authority-drop reason), never re-labeled;
+- `affected_sessions` + `affected_session_count` — the sessions riding the torn lane;
+- `last_seq`, `frames_sent` — the delivery tally (the reconnect's cursor);
+- `reconnect_expectation` — the reconnect outcome's protocol-determined posture at tear time: the reconnecting consumer is never cursorless (abiclient re-presents the fold's Seq on every redial once seeded), and the design-0069 resume path honors a cursor inside the replay ring's servable range (`low-water <= cursor <= seq`) and falls back snapshot-first outside it — `ring-resume expected — cursor N within the replay ring` / `snapshot-first fallback expected — cursor N outside the replay ring`.
+
+**The correlated pair (AC2)**: the tear registers in the unmatched-tear register (`pendingTears`, capped at 8, 60s window); when a lane re-opens from the same peer HOST within the window (match by host, not addr:port — every redial is a fresh TCP connection; the port differs, the pod does not), its open logs `sessionstate: ABI lane re-established after tear` with the SAME `lane_event_id`, the torn lane's id (`reconnected_lane`), and the ACTUAL reconnect outcome — `resume honored — ring replay from cursor N` / `snapshot-first fallback — cursor N unservable` / `fresh subscribe — snapshot-first (no cursor presented)`. Oldest-first matching; a healthy open with no pending tear logs nothing (the pre-fix posture for healthy lanes is correct — only the tear was the blindness). One tear, one pair — never a storm (pinned).
+
+**Honesty notes, recorded in the file's header**: the same-host matcher is a heuristic, said plainly (a same-host consumer opening an unrelated lane inside the window can claim the pair; the one-API-pod-per-workspace topology plus the small window keeps the false-pair rate negligible); cross-pod tears (the agentd pod itself dying) remain invisible to the dying pod — a process that is gone cannot log; those belong to the API side's logs and kubernetes events, the same division of labor as before. What is fixed is the incident class: a LIVING owning pod that saw nothing. Shutdown tears log the same ERROR (honest: the lane did tear; the API reconnects and resyncs by the protocol's own rules).
+
+## §3 The born-red pins (`lane_tear_test.go` NEW)
+
+- `TestPin_LaneTear_OwningPodLogsTheErrorPair` — the incident class injected: fresh subscribe → snapshot received → two worker sessions' frames delivered (`sess-worker-alpha`, `sess-worker-beta`) → client ctx canceled mid-lane. Leg 1 asserted: ERROR `ABI lane torn` with the verbatim `protocol_error:context canceled`, both affected sessions, `last_seq` = the torn lane's final delivered seq, `reconnect_expectation` containing `ring-resume`, the minted `lane_event_id`. Leg 2: the consumer's own redial (resume from one seq behind — the realistic mid-turn cursor; a fully-caught-up cursor streams zero frames and connect-go never flushes headers, which is why the pin resumes from `lastSeq-1`), asserting the SAME `lane_event_id`, the outcome `resume honored — ring replay from cursor`, and the new lane naming the torn one.
+- `TestPin_LaneTear_PreFixSilenceReddens` — the 14-hour blind pod as an explicit regression pin: the tear ERROR must ARRIVE (pre-fix this poll times out), and exactly once (one tear, one ERROR — the pair is not a storm).
+- `TestPin_LaneTear_TornAtBirth_ExpectsCaughtUpResume` — a lane torn before any seq'd frame: no affected sessions, expectation `ring-resume expected — cursor 0 within the replay ring` (the caught-up empty-replay resume is the honest protocol answer — the snapshot's AtSeq cursor is servable).
+
+**Born-red demonstrated on the pre-fix tree** (the test compiled against the un-fixed code and ran): all three pins RED with `no error log containing "lane torn" arrived within 5s (the owning pod went blind again — the pin is red)` — the incident's silence, reproduced. Post-fix: all three GREEN. Tear-leg field evidence from the green run: `lane_id:abi-lane-0001`, `protocol_error:context canceled`, `affected_sessions:[sess-worker-alpha sess-worker-beta]`, `last_seq:2`, `reconnect_expectation:ring-resume expected — cursor 2 within the replay ring`, `lane_event_id:lane-tear-1797402221095-0001`; re-establishment leg: same `lane_event_id`, `outcome:resume honored — ring replay from cursor 1`, `reconnected_lane:abi-lane-0001`.
+
+## §4 Verification
+
+- `go test ./cmd/workspace-agentd/sessionstate/` — full package GREEN (34s).
+- `go test -race` on the stream slices (`TestPin_LaneTear*`, Events/auth/StreamSince/Authority-stream families) — GREEN.
+- `go build ./...`, `go vet ./cmd/workspace-agentd/...` — clean; `gofmt -l` on the package — clean.
+- The wiring/integration slices that mount the ABI surface (`TestBoardTurnWiring|TestAdmission|TestPermissionAskBound|TestBusyOverlay|TestProvider429|TestResyncSecrets|TestSeamRouting|TestBootstrap` in `cmd/workspace-agentd`) — GREEN.
+- Counterpart packages (untouched, wire-level sanity): `api/internal/services/usagestream`, `pkg/abi/abiclient` — GREEN.
+- Pre-fix red / post-fix green A/B banked in §3.
+
+## §5 Design decisions recorded
+
+1. **Level split**: tear = ERROR (the incident's demand), re-establishment = INFO (a successful reconnect must not page; the pair is linked by the shared `lane_event_id`, and the tear line alone already carries the reconnect OUTCOME's expectation per deliverable 1's field list).
+2. **Verbatim discipline**: the server never sees the client's literal string (`protocol error: incomplete envelope: unexpected EOF` is the client-side read label — connect-go envelope.go:338); the owning pod logs ITS OWN observation verbatim. Each pod logs its own end of the tear; the pair is correlated agentd-side, the API side's pre-existing tear logs remain the cross-pod complement.
+3. **No metrics/expvar added**: the deliverables are log-shaped; the tear ERROR is the record. Scope kept tight.
+4. **No wire change**: the correlation is host+window matched on the server; no protocol change to EventsRequest or headers.
+
+## §6 CI verification (PR #2366, run 49736003959, worker triage 06:38–07:05Z)
+
+Everything diff-relevant GREEN on the PR head: Lint, Harness ABI schema (buf lint + freeze gate + codegen freshness), Test (-short, coverage), Board suite (PG), Frontend, Origin plugin freeze pin, secrets/trivy/govulncheck/gitleaks — and, within the full-suite race job itself, the diff's own packages: `cmd/workspace-agentd ok 689.015s` + `cmd/workspace-agentd/sessionstate ok 57.477s` under the race detector.
+
+Two reds, both triaged not-this-diff (PR comment https://github.com/lenaxia/LLMSafeSpaces/pull/2366#issuecomment-7762545989 carries the full stack):
+
+1. **`TestBoardWakeWorker_DeadSubscriberDropsLoudly`** (`api/internal/app/board_subscription_matcher_test.go:859`, an 0.01s async subscriber-drop counter test): the A/B stack — the diff touches ONLY `cmd/workspace-agentd/sessionstate/*` (the api test binary byte-equivalent to main's); main's equivalent job **success** (run 49739604056, job 153224998165, concluded 07:05Z); local `-count=3` green 3/3; failure signature ("0" is not >= "1" on the async drop counter) = the missed-tick flake class. Worker rerun infra-blocked (App installation lacks actions:write — 403 on the job-rerun endpoint); the rerun belongs to the orchestrator/owner lane.
+2. **`review / review` exit 1, no verdict delivered**: the reviewer's model leg down (`APIError: No deployments available for selected model glm-5.3-flash … Try again in 300 seconds`) — the documented review-bot infra-failure class, not a verdict on the code; the triage comment's event re-arms the review.
+
+## §7 Hand-off state
+
+Stage **in_review** (evidenceUrl = PR #2366; the stage transition renewed the lease). The claim parks on the wrap-up reviewer's verdict walk — criteria flags are the reviewer's move; never self-merge; hand off at APPROVED. AC evidence in one place:
+
+- **AC1** — tear leg at ERROR with the four fields (§3's field-level run evidence).
+- **AC2** — the pair: `lane_event_id` shared verbatim across tear + re-establishment; `reconnected_lane` + ACTUAL `outcome` on the second leg.
+- **AC3** — born-red demonstrated on the pre-fix tree (§3), green post-fix; the silence leg pinned explicitly.

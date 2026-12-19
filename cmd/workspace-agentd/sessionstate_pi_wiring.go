@@ -445,6 +445,20 @@ type piAdmitter struct {
 	seam *piAuthoritySeam
 }
 
+// Admission429Budget reports the pi adapter's provider-429 retry wait
+// reserve (the sessionstate.Admission429Budgeter seam): the delivery
+// driver widens the DEFAULT admission budget by it so an instructed
+// wait (the incident's "Try again in 300 seconds") fits INSIDE the
+// admission's deadline — the pi leg's Admit reaches the retry loop
+// through adapter.Send (SendWith429Retry) under the SAME ctx, so the
+// wait must fit the window that ctx carries (PR #2314 review r3).
+func (a piAdmitter) Admission429Budget() time.Duration {
+	if a.seam == nil || a.seam.adapter == nil {
+		return 0 // degraded/test construction: no retry loop reachable
+	}
+	return a.seam.adapter.Admission429Budget()
+}
+
 func (a piAdmitter) Admit(ctx context.Context, sessionID, messageID, text, model string, since time.Time) (string, error) {
 	if text == "" {
 		return "", errors.New("pi admit: empty text")

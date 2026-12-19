@@ -48,6 +48,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -107,6 +108,30 @@ func runSupervisePiCommand(_ []string) int {
 	// fails loudly for an unmounted tree (pi has no PATH-lookup legacy:
 	// pins are mandatory, scoping §2.3).
 	verifyPiOverlayAtBoot()
+
+	// The 0.44.47 models incident's fix (#2348, the #2331
+	// follow-up): the /pi-agent config links are OWNED by THIS
+	// uid-1000 process. The kernel's fs.protected_symlinks rule — in
+	// the emptyDir's world-writable STICKY /pi-agent, only the dir
+	// owner (root) or the LINK's owner may follow a symlink — made
+	// the uid-2000 sidecar's links permanently unreadable for the pi
+	// children (models.json EACCES → get_available_models: [] → no
+	// model dropdown, unresolvable default model). This boot step
+	// runs BEFORE any child spawns and is LINKS-ONLY by design:
+	// newPiConfigWriter constructs the pi writer whose supervisor-mode
+	// store-ensure CREATES the links as this uid (the sidecar's
+	// deferred store never did) — but NO Apply ever runs here, so the
+	// uid-1000 side never writes the sidecar-owned render targets
+	// (the target dir stays 0750: the credential-bearing targets are
+	// replaceable by exactly one uid — the sidecar's; the supervisor's
+	// stamp would only duplicate the sidecar's startup-probe-gated
+	// render). The children that spawn below read their config
+	// through links they are allowed to follow.
+	piBootConflicts := ensurePiSupervisorConfigLinks()
+	// The conflicts ride the control socket's status seam (the
+	// legacyScrubSnapshot pattern) to the sidecar's healthz mirror —
+	// the supervisor's store is otherwise local to this boot step.
+	supervisorLinkConflicts.Store(&piBootConflicts)
 
 	// #2261 (design 0060 §4.3/§9.2 — supervise_opencode.go:98's
 	// construction, verbatim): the uid-1000 destination scrub + the
@@ -241,6 +266,10 @@ type piSupervisor struct {
 	log    *zap.Logger
 	policy piProcessPolicy
 	agg    *piStateAggregator
+	// archivedDirect is the C2 supervisor-direct release pass's
+	// single-flight guard (pi_fleet_release.go): a drain is already
+	// running detached — the next health pass skips its pull.
+	archivedDirect atomic.Bool
 	// cfg is the spawn contract (binary/dir/env) — S5's bridge reads
 	// it for the ephemeral control child; the policies keep their own
 	// copies for the session children.
@@ -558,6 +587,16 @@ func (p *piSupervisorProc) RefreshFiles() (filesRev string, filesReason string) 
 	return p.sup.coreOrInit().OnResync()
 }
 
+// QuarantineForeignFile is the control-socket agent_config_quarantine
+// body on a pi pod (the 2026-12-13 incident's cross-uid escalation):
+// THIS uid-1000 process renames the foreign file blocking one of the
+// sidecar writer's /pi-agent config paths into .agentd-quarantine/
+// and reports the destination — the writer side never gains
+// foreign-file rights; the two uids cooperate instead of deadlocking.
+func (p *piSupervisorProc) QuarantineForeignFile(path string) (string, error) {
+	return quarantineForeignFile(path)
+}
+
 // piEnvDefault reads env with a default; empty means the default.
 func piEnvDefault(name, def string) string {
 	if v := os.Getenv(name); v != "" {
@@ -681,6 +720,14 @@ func (sup *piSupervisor) healthPass(ctx context.Context) {
 			zap.Int("children_live", sup.agg.liveChildren()),
 			zap.Int("child_cap", sup.childCap))
 	}
+	// C2: the supervisor-direct archived-set release — the incident's
+	// deadlock breaker. The sidecar loop's releases route through THIS
+	// container's bridge mux, which starves under exactly the
+	// saturation the releases exist to relieve (115 archived children,
+	// every release POST timing out, the fleet frozen at the limit).
+	// This leg releases through the policy — the process that owns the
+	// children — with no bridge round-trip.
+	sup.releaseArchivedDirect(ctx)
 	pollCtx, cancel := context.WithTimeout(ctx, sup.pollEvery+sup.pollTimeout)
 	defer cancel()
 	sup.policy.HealthPoll(pollCtx)

@@ -4649,8 +4649,13 @@ paths:
       description: |
         A rename cascades the materialized display inheritance
         (project_name on epics/tasks) in one transaction. NOTE: `tags`
-        REPLACE the set when provided — send the full set. Retargeting
-        requires a workspace the owning user can access (403 otherwise).
+        REPLACE the set when provided — send the full set. Workspace
+        retargeting is REFUSED on every surface (403 workspace_binding)
+        — ruling #1747, amended 2026-12-13 (issue #2309, design 0078):
+        a project's target workspace is bound structurally, and
+        adoption (adoptBoardProject) is the single legal retarget path,
+        orphan-only. Sending the project's own current
+        target_workspace_id (or omitting it) is the legal no-op.
       operationId: updateBoardProject
       parameters:
         - $ref: "#/components/parameters/BoardProjectId"
@@ -14405,10 +14410,15 @@ components:
         narrows the wake set only — it may drop terminals (done,
         completed) or lifecycle interference (paused/resumed/
         archived/unarchived), NEVER the exceptions (failed, question,
-        gaps). Admission set per kind (story/task: failed, question,
-        done; epic: failed, question, gaps, completed, paused,
+        gaps, generation_unhealthy, session_hung — the breaker's
+        escalation park and the D6 hung-worker wake propagate
+        filter-immune). Admission set per kind (story/task: failed,
+        question, done, generation_unhealthy, session_hung; epic:
+        failed, question, gaps, completed, paused,
         resumed, archived, unarchived; project: failed, question,
         gaps, completed, paused, resumed, archived, unarchived).
+        Progress never wakes: stage_changed and drained are retired
+        as wake events and refuse loudly as filter names.
       required: [entity, entityId, sessionId]
       properties:
         entity:
@@ -14422,7 +14432,7 @@ components:
           type: array
           items:
             type: string
-          description: Optional narrowing filter over the wake set (default = all) — exceptions (failed/question/gaps) are never excludable
+          description: Optional narrowing filter over the wake set (default = all) — exceptions (failed/question/gaps/generation_unhealthy/session_hung) are never excludable
         sessionId:
           type: string
           description: The subscriber — the session whose thread the wakes land in (its 3-word phrase or raw harness id)
@@ -14595,6 +14605,7 @@ components:
           description: Omitted keeps existing; a rename cascades the materialized display inheritance
         targetWorkspaceId:
           type: string
+          description: Omitted or unchanged keeps the binding; a CHANGED value refuses (403 workspace_binding) — the #1747 amendment (2026-12-13, issue #2309): adoption is the single legal retarget path.
         workerSlots:
           type: integer
           minimum: 1

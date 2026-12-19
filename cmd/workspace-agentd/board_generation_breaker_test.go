@@ -103,15 +103,26 @@ func TestGenerationBreaker_ResetOnPartsTurn(t *testing.T) {
 	}
 }
 
-// The breaker fires ONCE per episode (no per-empty-turn spam).
-func TestGenerationBreaker_FiresOncePerEpisode(t *testing.T) {
+// The breaker fires at every threshold CROSSING — the claim-episode
+// boundary: the platform's audit event is deterministic per claim
+// episode and its row guards no-op a repeat inside one episode, while a
+// NEW episode (the cooldown requeue re-claimed the story) must re-report
+// for the persistence rule to escalate. A once-per-latch breaker goes
+// silent across re-claims of a still-dead gateway (no parts-bearing
+// turn ever re-arms it) — the second episode's exhaustion never
+// surfaces and the burn loop runs on (the chaos chain's first real
+// execution caught exactly that).
+func TestGenerationBreaker_FiresAtEveryThresholdCrossing(t *testing.T) {
 	sink := &fakeGenerationSink{}
 	b := newBreakerForTest(t, 3, sink)
 	for i := 0; i < 6; i++ {
 		b.observeAssistantTurn("s1", 0, "")
 	}
-	if len(sink.calls) != 1 {
-		t.Fatalf("reports: %d (want 1 per episode)", len(sink.calls))
+	if len(sink.calls) != 2 {
+		t.Fatalf("reports: %d (want one per threshold crossing)", len(sink.calls))
+	}
+	if sink.calls[0].consecutive != 3 || sink.calls[1].consecutive != 6 {
+		t.Fatalf("crossings: %+v (want streaks 3 and 6)", sink.calls)
 	}
 }
 

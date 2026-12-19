@@ -40,6 +40,12 @@ type serverDeps struct {
 	resolvedAdminToken string
 	startedAt          time.Time
 	agentConfigWriter  agent.AgentConfigWriter
+	// supervisorLinkConflicts (#2348) mirrors the supervise-pi boot
+	// link pass's typed conflicts into healthz's configConflicts: the
+	// supervisor's OWN healthz reads the process global, the SIDECAR's
+	// healthz reads the control-socket status mirror — one field, both
+	// topologies, the same CRD surface.
+	supervisorLinkConflicts func() []agentd.AgentConfigConflict
 
 	// restarter, when non-nil, is the health-watchdog's restart path.
 	// Single-container mode leaves it nil (the loop falls back to
@@ -648,6 +654,10 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 	// the supervisor presents the workspace password (the uid-1000
 	// carve-out credential), never agentdPassword.
 	userMux.HandleFunc("/v1/spawn-env", spawnEnvHandler(deps.password, deps.controlPlanePassword, secretsEnvPathFromEnv()))
+	// C2's source end: the platform's archived session set (the
+	// supervisor-direct release pull; §D1 Basic pair, same gate as the
+	// spawn pullers).
+	userMux.HandleFunc(piArchivedSetURLPath, archivedSetHandler(deps.password, deps.controlPlanePassword))
 
 	// R2b (#1165): the file-class pull endpoint — staged manifest +
 	// canonical bytes, same §D1 gate. The uid-1000 supervisor delivers
@@ -1029,7 +1039,46 @@ func healthzRoute(deps serverDeps) http.HandlerFunc {
 			warnPath = modelWarnPathFromEnv()
 		}
 	}
-	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps), piChildFleetSnapshotFor(deps))
+	return healthzHandler(deps.startedAt, warnPath, deps.spawnEnvSnapshot, deps.pendingApply.snapshot, relayLivenessSnapshotFor(deps.relayLiveness), legacyScrubHealthSnapshot(deps), supervisorSnapshotFor(deps), piChildFleetSnapshotFor(deps), agentConfigConflictSnapshotFor(deps))
+}
+
+// agentConfigConflictSnapshotFor derives healthz's agent-config
+// conflict snapshot from three sources, one field: the runtime
+// AgentConfigWriter's reporter (a type-assert — the
+// ConfigLandedReporter discipline, never a concrete construction; no
+// evidence is not a conflict, and a live conflict on a reporting
+// writer is NEVER silence), the SIDECAR topology's control-socket
+// status mirror (deps.supervisorLinkConflicts — wired by
+// applySidecarStatusMirrors, the legacyScrub pattern), and the
+// supervisor's own process global (#2348: the boot link pass's
+// foreign_link_unfollowable class — otherwise boot-log-only).
+func agentConfigConflictSnapshotFor(deps serverDeps) func() []agentd.AgentConfigConflict {
+	return func() []agentd.AgentConfigConflict {
+		var out []agentd.AgentConfigConflict
+		// #2348: the supervise-pi boot link pass's conflicts (the
+		// foreign_link_unfollowable class). The SUPERVISOR's own
+		// healthz reads the global (set at its boot); the SIDECAR's
+		// healthz carries the same set through the
+		// supervisorStatusStore mirror (the legacyScrub pattern,
+		// applySidecarStatusMirrors) — deps.supervisorStatus.
+		if linkConflicts := deps.supervisorLinkConflicts; linkConflicts != nil {
+			out = append(out, linkConflicts()...)
+		} else if cs := supervisorLinkConflicts.Load(); cs != nil {
+			out = append(out, *cs...)
+		}
+		reporter, ok := deps.agentConfigWriter.(agent.ConfigConflictReporter)
+		if ok {
+			for _, c := range reporter.ConfigApplyConflicts() {
+				out = append(out, agentd.AgentConfigConflict{
+					File:          c.File,
+					Path:          c.Path,
+					Reason:        string(c.Reason),
+					QuarantinedTo: c.QuarantinedTo,
+				})
+			}
+		}
+		return out
+	}
 }
 
 // piChildFleetSnapshotFor renders the healthz child-fleet line from

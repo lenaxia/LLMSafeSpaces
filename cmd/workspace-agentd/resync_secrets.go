@@ -195,6 +195,27 @@ func resyncSecretsHandler(d resyncDeps) http.HandlerFunc {
 				_ = json.NewEncoder(w).Encode(map[string]string{"status": "failed", "reason": resyncReasonApplyFailed, "error": pErr.Error()})
 				return
 			}
+			// 2026-12-13 layer 2: the agent-config writer's typed
+			// per-file conflicts — same doctrine as the materialize
+			// partial above (the other entries' state holds; the
+			// response is a typed, loud failure so the level-triggered
+			// retry keeps converging the conflicted entry — with the
+			// uid-1000 quarantine escalation available on this pass,
+			// one retry is the usual convergence). The conflicts array
+			// names each file, its reason class, and where a
+			// quarantined foreign file landed.
+			if len(outcome.conflicts) > 0 {
+				pErr := fmt.Errorf("agent-config conflict: %s", conflictSummary(outcome.conflicts))
+				log.Error("resync-secrets: agent-config entries conflicted", zap.Error(pErr))
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":    "failed",
+					"reason":    resyncReasonApplyFailed,
+					"error":     pErr.Error(),
+					"conflicts": outcome.conflicts,
+				})
+				return
+			}
 			if bf.Revision != nil {
 				// I4: the reported rev is the anchor the apply produced —
 				// never the server-advertised value alone. A stuck anchor

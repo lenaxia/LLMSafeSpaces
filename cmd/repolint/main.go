@@ -155,6 +155,8 @@ func main() {
 	failures += runHarnessEnumDrift(root)
 	failures += runGinSetMode(root)
 	failures += runMergeConflictMarkers(root)
+	failures += runChangelogDuplicateHeadings(root)
+	failures += runChangelogDuplicateHeaders(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
 	failures += runAgentIDPrefix(root)
@@ -537,6 +539,55 @@ func runMergeConflictMarkers(root string) int {
 		return 1
 	}
 	fmt.Println("ok    no unresolved merge-conflict markers in the shared ledgers")
+	return 0
+}
+
+// runChangelogDuplicateHeadings fails when CHANGELOG.md carries
+// the same `##` heading line more than once — version headings AND the
+// release template's `## Placeholder` state (the 2026-12-16 extension:
+// the bracket-less Placeholder class stacked invisible under the old
+// `## [`-only matcher, doubling on every squash-merge — 2,048 → 4,096 →
+// 8,192 across the #2365/#2366 merges — until the file carried ~8k junk
+// headings after the link-reference block). The failure mode is proven:
+// the rebase that produced PR #2341's merged head resolved the CHANGELOG
+// conflict by stacking BOTH sides — ~9k duplicate heading lines merged
+// to main on 2026-12-14, and the release bot's compounding edits grew
+// them to ~96k headings within hours. Docs-only corruption every code
+// test passed; see pkg/repolint/merge_conflict_markers.go for the scope
+// rationale.
+func runChangelogDuplicateHeadings(root string) int {
+	rep, err := repolint.ChangelogDuplicateHeadingsCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-heading check: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog duplicate-heading check:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    CHANGELOG.md carries no duplicated `##` headings (version or template)")
+	return 0
+}
+
+// runChangelogDuplicateHeaders fails when any CHANGELOG.md version
+// heading appears more than once outside a fenced code block. The
+// failure mode is proven: PR #2344's post-approval rewrite shipped a
+// CHANGELOG with every version header 256× to main on 2026-12-14 —
+// docs-only corruption every code test passed, caught only by
+// post-merge review; main was repaired by 45017cd48's header collapse.
+// See pkg/repolint/changelog_duplicate_headers.go for the scope
+// rationale.
+func runChangelogDuplicateHeaders(root string) int {
+	rep, err := repolint.ChangelogDuplicateHeadersCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog-duplicate-header check: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  changelog-duplicate-header check:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    every CHANGELOG.md version header appears exactly once")
 	return 0
 }
 

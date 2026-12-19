@@ -140,3 +140,125 @@ func MergeConflictMarkersCheck(root string) (MergeConflictMarkersReport, error) 
 	}
 	return MergeConflictMarkersReport{Violations: violations}, nil
 }
+
+// ChangelogDuplicateVersionHeadingsReport lists the duplicated `##`
+// headings in CHANGELOG.md (version headings AND the release template's
+// `## Placeholder` state — the 2026-12-16 extension's bracket-less
+// blindness class).
+type ChangelogDuplicateVersionHeadingsReport struct {
+	Violations []string
+}
+
+func (r ChangelogDuplicateVersionHeadingsReport) OK() bool { return len(r.Violations) == 0 }
+
+func (r ChangelogDuplicateVersionHeadingsReport) String() string {
+	if r.OK() {
+		return "ok: CHANGELOG.md carries no duplicated version headings"
+	}
+	var b strings.Builder
+	b.WriteString("duplicated `##` headings in CHANGELOG.md (the release machinery parses this file — a heading block stacked N-deep makes the Keep-a-Changelog structure non-functional and compounds on every bot edit):\n")
+	shown := r.Violations
+	if len(shown) > 10 {
+		shown = shown[:10]
+	}
+	for _, v := range shown {
+		fmt.Fprintf(&b, "  - %s\n", v)
+	}
+	if extra := len(r.Violations) - len(shown); extra > 0 {
+		fmt.Fprintf(&b, "  - ... and %d more duplicated heading(s)\n", extra)
+	}
+	b.WriteString("keep ONE `## [version]` heading per release and ONE `## Placeholder` template state — collapse duplicates, bullets beneath, never re-add a heading that already exists in the file.\n")
+	b.WriteString("Originating incident: 2026-12-14 — the rebase that produced PR #2341's merged head resolved the CHANGELOG conflict by stacking BOTH sides, shipping ~9k duplicate `## [` heading lines to main; the release bot's compounding edits grew main's CHANGELOG to ~96k headings within hours before a janitor commit collapsed them.\n")
+	b.WriteString("2026-12-16 extension (PR #2365's review round): the guard matched `## [` only, so the release template's `## Placeholder` headings — which carry NO bracket — stacked invisible: every squash-merge DOUBLED the run (2,048 → 4,096 → 8,192 across #2365/#2366's merges) until the file carried ~8k junk headings after the link-reference block. Any repeated `^## ` heading text now fails, version or template.\n")
+	return b.String()
+}
+
+// changelogHeading matches a Keep-a-Changelog top-level heading flush-left:
+// version headings (`## [Unreleased]`, `## [0.44.47] — …`) AND the
+// release template's working state (`## Placeholder`) — the 2026-12-16
+// extension's whole point: a heading with no bracket is invisible to the
+// version-only matcher, and the Placeholder run is exactly how the
+// corruption compounds.
+var changelogHeading = regexp.MustCompile(`^## `)
+
+// changelogVersionHeading retains the narrower matcher for callers that
+// want version headings only (kept exported-shape stable for the tests).
+var changelogVersionHeading = regexp.MustCompile(`^## \[`)
+
+// ChangelogDuplicateHeadingsCheck fails when any `^## ` heading text
+// repeats in CHANGELOG.md, outside fenced code blocks (a quotation of
+// the incident is quoted text, not live markup). Scope is CHANGELOG.md
+// only — the one ledger the release notes are minted from and the one
+// the release bot appends headings to; COORDINATE.md rows and worklogs
+// legitimately repeat text.
+func ChangelogDuplicateHeadingsCheck(root string) (ChangelogDuplicateVersionHeadingsReport, error) {
+	data, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ChangelogDuplicateVersionHeadingsReport{}, nil // a fresh tree without a changelog is not a violation
+		}
+		return ChangelogDuplicateVersionHeadingsReport{}, fmt.Errorf("read CHANGELOG.md: %w", err)
+	}
+	firstLine := map[string]int{}
+	var violations []string
+	inFence := false
+	for i, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if isFenceToggle(line) {
+			inFence = !inFence
+			continue
+		}
+		if inFence || !changelogHeading.MatchString(line) {
+			continue
+		}
+		text := strings.TrimSpace(line)
+		if prev, dup := firstLine[text]; dup {
+			violations = append(violations, fmt.Sprintf("CHANGELOG.md:%d: duplicate heading %q (first at line %d)", i+1, text, prev))
+			continue
+		}
+		firstLine[text] = i + 1
+	}
+	return ChangelogDuplicateVersionHeadingsReport{Violations: violations}, nil
+}
+
+// ChangelogDuplicateVersionHeadingsCheck fails when any `^## [` version
+// heading text repeats in CHANGELOG.md, outside fenced code blocks (a
+// quotation of the incident is quoted text, not live markup). Scope is
+// CHANGELOG.md only — the one ledger the release notes are minted from
+// and the one the release bot appends version headings to; COORDINATE.md
+// rows and worklogs legitimately repeat text.
+//
+// Superseded by ChangelogDuplicateHeadingsCheck (the same scan over ALL
+// `^## ` headings — the `## [`-only matcher could not see the bracket-less
+// `## Placeholder` template run); kept because it is exported and its
+// pins document the original incident class. The lint runner runs the
+// broad check.
+func ChangelogDuplicateVersionHeadingsCheck(root string) (ChangelogDuplicateVersionHeadingsReport, error) {
+	data, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ChangelogDuplicateVersionHeadingsReport{}, nil // a fresh tree without a changelog is not a violation
+		}
+		return ChangelogDuplicateVersionHeadingsReport{}, fmt.Errorf("read CHANGELOG.md: %w", err)
+	}
+	firstLine := map[string]int{}
+	var violations []string
+	inFence := false
+	for i, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if isFenceToggle(line) {
+			inFence = !inFence
+			continue
+		}
+		if inFence || !changelogVersionHeading.MatchString(line) {
+			continue
+		}
+		text := strings.TrimSpace(line)
+		if prev, dup := firstLine[text]; dup {
+			violations = append(violations, fmt.Sprintf("CHANGELOG.md:%d: duplicate version heading %q (first at line %d)", i+1, text, prev))
+			continue
+		}
+		firstLine[text] = i + 1
+	}
+	return ChangelogDuplicateVersionHeadingsReport{Violations: violations}, nil
+}

@@ -467,6 +467,19 @@ func (a *managedProcAdapter) Restart(reason string, graceSeconds int) (bool, boo
 // opencode's.
 func (a *managedProcAdapter) SupervisorName() string { return "supervise-opencode" }
 
+// QuarantineForeignFile is the control-socket agent_config_quarantine
+// body on an opencode pod (the 2026-12-13 incident's cross-uid
+// escalation): THIS uid-1000 process renames the foreign file blocking
+// one of the sidecar writer's config paths into .agentd-quarantine/.
+// The production opencode topology cannot hit the cross-uid class
+// (integrity by mount — /agentd-config is workspace-RO), but the
+// escalation is harness-neutral: the flat/single-container shapes and
+// any future shared-dir topology get the same cooperative remedy, and
+// the class pins run the SAME method against both arms.
+func (a *managedProcAdapter) QuarantineForeignFile(path string) (string, error) {
+	return quarantineForeignFile(path)
+}
+
 // State reports child pid/state/restart count for hello/status.
 func (a *managedProcAdapter) State() (pid int, state string, restarts int, lastRestartAt time.Time) {
 	p := a.p.pid()

@@ -250,3 +250,71 @@ func TestAuthorityPublishNotice_FansOutPartEndFrame(t *testing.T) {
 		}
 	}
 }
+
+// TestOpencodeAdmit_InstructedWaitCappedAtMaxWait: a pathological
+// instructed interval ("Try again in 3600 seconds") waits the policy's
+// MaxWait cap — and the NOTICE says the wait the loop will actually
+// take (one honest wait, one honest notice). The cap keeps the loop's
+// worst case — and the admission budget the driver widens the default
+// window by (Admission429Budget) — finite.
+func TestOpencodeAdmit_InstructedWaitCappedAtMaxWait(t *testing.T) {
+	const verbatim = `429 "No deployments available for selected model, Try again in 3600 seconds"`
+	h := newAdmit429Harness(t, func(n int) (int, string) {
+		if n == 1 {
+			return http.StatusOK, admit429ErrWire("m_err", verbatim)
+		}
+		return http.StatusOK, admit429OKWire("m_ok")
+	})
+	orig := agentAddrAtomic.Load()
+	defer agentAddrAtomic.Store(orig)
+	agentAddrAtomic.Store(h.server.URL)
+
+	policy, waits := fake429Policy(5)
+	var notices []*abiv1.Part
+	o := opencodeAdmitter{password: "pw", policy429: policy,
+		notice429: func(_ string, p *abiv1.Part) { notices = append(notices, p) }}
+	id, err := o.Admit(context.Background(), "ses_429", "msg_1", "the golden prompt", "", time.Time{})
+	if err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	if id != "m_ok" {
+		t.Fatalf("admitted id: %q, want m_ok", id)
+	}
+	if len(h.posts) != 2 {
+		t.Fatalf("posts: %d, want 2", len(h.posts))
+	}
+	if h.posts[0] != h.posts[1] {
+		t.Fatalf("bodies drifted: %q vs %q — the IDENTICAL body must be re-POSTed", h.posts[0], h.posts[1])
+	}
+	if len(*waits) != 1 || (*waits)[0] != 600*time.Second {
+		t.Fatalf("waits: %v, want exactly [600s] — the cap, not the instructed 3600s", *waits)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("notices: %d, want 1", len(notices))
+	}
+	if want := agent.NoticePartABI(1, 5, 600*time.Second, verbatim).GetText(); notices[0].GetText() != want {
+		t.Fatalf("notice must say the ACTUAL wait:\n got: %s\nwant: %s", notices[0].GetText(), want)
+	}
+}
+
+// TestOpencodeAdmitter_Admission429Budget: the budget the delivery
+// driver widens the DEFAULT admission window by (the
+// sessionstate.Admission429Budgeter seam) reflects the policy the
+// admitter's loop actually runs under — nil policy = the env-resolved
+// default; an explicit policy is authoritative; the disable lever has
+// no waits.
+func TestOpencodeAdmitter_Admission429Budget(t *testing.T) {
+	if got := (opencodeAdmitter{}).Admission429Budget(); got != 40*time.Minute {
+		t.Fatalf("nil policy budget: %v, want the env-resolved default 4 × 600s = 40m", got)
+	}
+	p, _ := fake429Policy(3)
+	p.MaxWait = 50 * time.Second
+	p.BackoffCap = 60 * time.Second
+	if got := (opencodeAdmitter{policy429: p}).Admission429Budget(); got != 2*60*time.Second {
+		t.Fatalf("explicit policy budget: %v, want 2 × 60s (the ceiling is the larger of MaxWait/BackoffCap)", got)
+	}
+	pd := &agent.Provider429Policy{MaxAttempts: 0}
+	if got := (opencodeAdmitter{policy429: pd}).Admission429Budget(); got != 0 {
+		t.Fatalf("disable lever budget: %v, want 0 (a single attempt has no waits)", got)
+	}
+}

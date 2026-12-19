@@ -222,6 +222,22 @@ func (r *WorkspaceReconciler) checkAgentHealth(ctx context.Context, ws *v1.Works
 			RelayRevision:  relayRevisionOf(healthResp.Relay),
 		}
 	}
+	// 2026-12-13 incident: the typed agent-config per-file conflict set
+	// rides the SAME SecretsDelivery surface (layer 2's "loud" half):
+	// a foreign-owned or hostile file at one of the harness's config
+	// paths is never silence — the structured entries name the file,
+	// the ORIGINAL path of the quarantined foreign file, the reason
+	// class, and where the user's file now lives. Evidence rule: only a
+	// live scrape's field counts (a conflicts-only scrape still
+	// constructs the surface above; scrape failures cleared it).
+	if len(healthResp.ConfigConflicts) > 0 {
+		if ws.Status.SecretsDelivery == nil {
+			ws.Status.SecretsDelivery = &v1.SecretsDeliveryStatus{}
+		}
+		ws.Status.SecretsDelivery.ConfigConflicts = configConflictsFromHealthz(healthResp.ConfigConflicts)
+	} else if ws.Status.SecretsDelivery != nil {
+		ws.Status.SecretsDelivery.ConfigConflicts = nil
+	}
 	// US-72.6 (design 0058 §8): the one-time legacy-key scrub report →
 	// the LegacyKeysScrubbed condition (+ the exactly-once event).
 	r.mirrorLegacyScrub(ctx, ws, healthResp.LegacyScrub)
@@ -415,6 +431,26 @@ func relayRevisionOf(relay *agentd.RelayHealth) string {
 // versionRe excludes ";" (PR #909 review round — `\S+` captured "1.18.10;")
 // and warningsRe extracts the suffix as structured data. Warning copy MUST
 // NOT contain semicolons (agentd-side renderer contract).
+// configConflictsFromHealthz converts agentd's healthz conflict slice
+// to the CRD wire shape (field-for-field — the twin types are the
+// layer boundary, the pkg/agentd → pkg/apis seam the repolint CRD
+// drift check pins SecretsDeliveryStatus against).
+func configConflictsFromHealthz(in []agentd.AgentConfigConflict) []v1.AgentConfigDeliveryConflict {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]v1.AgentConfigDeliveryConflict, 0, len(in))
+	for _, c := range in {
+		out = append(out, v1.AgentConfigDeliveryConflict{
+			File:          c.File,
+			Path:          c.Path,
+			Reason:        c.Reason,
+			QuarantinedTo: c.QuarantinedTo,
+		})
+	}
+	return out
+}
+
 func appendAgentWarnings(msg string, warnings []string) string {
 	if len(warnings) == 0 {
 		return msg

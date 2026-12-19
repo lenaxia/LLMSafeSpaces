@@ -71,6 +71,13 @@ type controlStatus struct {
 	// uid-1000 supervisor runs the scrub; the sidecar's healthz mirror
 	// reads it from this status field). Nil until the boot scrub fires.
 	LegacyScrub *agentd.LegacyScrubHealth `json:"-"`
+	// #2348: the supervisor's boot config-link pass's typed conflicts
+	// (the foreign_link_unfollowable class — links at harness paths the
+	// harness uid cannot follow; unresolvable in-process, surfaced by
+	// the sidecar's healthz mirror into the SAME configConflicts field
+	// the CRD mirror reads). Nil/empty = no evidence (never silence
+	// when the set is non-empty).
+	ConfigLinkConflicts []agentd.AgentConfigConflict `json:"-"`
 	// #1776: the supervisor's LIFETIME crash-respawn attribution. A
 	// pre-#1776 supervisor omits the wire fields — zero values, which
 	// the poller reads as no evidence (never a miscount).
@@ -181,35 +188,37 @@ func (c *controlClient) Status(ctx context.Context) (*controlStatus, error) {
 // locally-declared test struct cannot catch a typo in this table).
 func decodeControlStatus(res map[string]any) (*controlStatus, error) {
 	raw := struct {
-		ChildPID         int                       `json:"child_pid"`
-		ChildState       string                    `json:"child_state"`
-		Restarts         int                       `json:"restarts"`
-		LastRestartAt    string                    `json:"last_restart_at"`
-		SpawnedRev       string                    `json:"spawned_rev"`
-		SpawnEnvDegraded bool                      `json:"spawn_env_degraded"`
-		SpawnEnvReason   string                    `json:"spawn_env_reason"`
-		FilesRev         string                    `json:"files_rev"`
-		SpawnFilesReason string                    `json:"spawn_files_reason"`
-		LegacyScrub      *agentd.LegacyScrubHealth `json:"legacy_scrub"`
-		CrashRestarts    int                       `json:"crash_restarts"`
-		LastCrashReason  string                    `json:"last_crash_reason"`
-		LastCrashAt      string                    `json:"last_crash_at"`
+		ChildPID            int                          `json:"child_pid"`
+		ChildState          string                       `json:"child_state"`
+		Restarts            int                          `json:"restarts"`
+		LastRestartAt       string                       `json:"last_restart_at"`
+		SpawnedRev          string                       `json:"spawned_rev"`
+		SpawnEnvDegraded    bool                         `json:"spawn_env_degraded"`
+		SpawnEnvReason      string                       `json:"spawn_env_reason"`
+		FilesRev            string                       `json:"files_rev"`
+		SpawnFilesReason    string                       `json:"spawn_files_reason"`
+		LegacyScrub         *agentd.LegacyScrubHealth    `json:"legacy_scrub"`
+		ConfigLinkConflicts []agentd.AgentConfigConflict `json:"config_link_conflicts"`
+		CrashRestarts       int                          `json:"crash_restarts"`
+		LastCrashReason     string                       `json:"last_crash_reason"`
+		LastCrashAt         string                       `json:"last_crash_at"`
 	}{}
 	if err := json.Unmarshal(mustMarshal(res), &raw); err != nil {
 		return nil, fmt.Errorf("control socket: status decode: %w", err)
 	}
 	st := &controlStatus{
-		ChildPID:         raw.ChildPID,
-		ChildState:       raw.ChildState,
-		Restarts:         raw.Restarts,
-		SpawnedRev:       raw.SpawnedRev,
-		SpawnEnvDegraded: raw.SpawnEnvDegraded,
-		SpawnEnvReason:   raw.SpawnEnvReason,
-		FilesRev:         raw.FilesRev,
-		SpawnFilesReason: raw.SpawnFilesReason,
-		LegacyScrub:      raw.LegacyScrub,
-		CrashRestarts:    raw.CrashRestarts,
-		LastCrashReason:  raw.LastCrashReason,
+		ChildPID:            raw.ChildPID,
+		ChildState:          raw.ChildState,
+		Restarts:            raw.Restarts,
+		SpawnedRev:          raw.SpawnedRev,
+		SpawnEnvDegraded:    raw.SpawnEnvDegraded,
+		SpawnEnvReason:      raw.SpawnEnvReason,
+		FilesRev:            raw.FilesRev,
+		SpawnFilesReason:    raw.SpawnFilesReason,
+		LegacyScrub:         raw.LegacyScrub,
+		ConfigLinkConflicts: raw.ConfigLinkConflicts,
+		CrashRestarts:       raw.CrashRestarts,
+		LastCrashReason:     raw.LastCrashReason,
 	}
 	if raw.LastRestartAt != "" {
 		t, err := time.Parse(time.RFC3339, raw.LastRestartAt)
@@ -317,6 +326,28 @@ func (c *controlClient) RefreshFiles(ctx context.Context) (*RefreshFilesResult, 
 	out := &RefreshFilesResult{}
 	_ = json.Unmarshal(mustMarshal(res), out)
 	return out, nil
+}
+
+// QuarantineAgentConfig invokes the agent_config_quarantine method —
+// the 2026-12-13 incident's cross-uid escalation: the uid-1000
+// supervisor side moves the foreign-owned file blocking one of the
+// AgentConfigWriter's config paths into the harness dir's
+// .agentd-quarantine/ subtree, answering with the destination (the
+// conflict record surfaces both the original path and where the
+// user's file now lives). The method_unknown error class is the
+// mixed-fleet semantics of a pre-capability supervisor binary: the
+// caller records the typed conflict, surfaces it, and retries the
+// next pass — never silently swallows it.
+func (c *controlClient) QuarantineAgentConfig(ctx context.Context, path string) (string, error) {
+	res, err := c.call(ctx, "agent_config_quarantine", map[string]any{"path": path})
+	if err != nil {
+		return "", err
+	}
+	dest, _ := res["quarantinedTo"].(string)
+	if dest == "" {
+		return "", fmt.Errorf("agent_config_quarantine: supervisor answered without a quarantine destination")
+	}
+	return dest, nil
 }
 
 // UploadApply invokes the design-0060 upload_apply method: the

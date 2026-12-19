@@ -841,7 +841,7 @@ func (s *BoardSuite) TestPin_V3_FlagOff_TodaysGraphVerbatim() {
 	s.Greater(s.rawLeaseRemaining(taskID2), time.Second, "no presence due-mark under v3-off")
 	s.expireLease(taskID)
 	s.v3Sweep(recon)
-	s.Equal(1, nudger.count(), "the v2 no-evidence rung nudged the lapsed row")
+	s.Equal(1, nudger.countFor(taskID), "the v2 no-evidence rung nudged the lapsed row (scoped: taskID2's live lease shares this sweep's database)")
 	s.rawNudgeAnchorIsNil(taskID, "the v2 stamp writes no ordinal anchor")
 	for _, e := range s.boardEventsOf(taskID) {
 		s.NotEqual("defer", e.Action, "no v3 deferral under the flag-off graph")

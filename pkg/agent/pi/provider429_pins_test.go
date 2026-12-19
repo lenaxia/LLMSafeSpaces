@@ -318,3 +318,71 @@ func TestAdapterSend_Provider429_FailedAttemptStaysFailedInTheTranscript(t *test
 		t.Fatalf("pin user entries: %d, want 2 (the same request, re-issued)", pinUsers)
 	}
 }
+
+// TestAdapterSend_Provider429_InstructedWaitCappedAtMaxWait: a
+// pathological instructed interval ("Try again in 3600 seconds") waits
+// the policy's MaxWait cap — and the NOTICE says the wait the loop will
+// actually take (one honest wait, one honest notice; the same
+// discipline SendWith429Retry pins at the unit level). The cap keeps
+// the policy's worst case — and the delivery driver's admission budget
+// (the Admission429Budget seam) — finite.
+func TestAdapterSend_Provider429_InstructedWaitCappedAtMaxWait(t *testing.T) {
+	const verbatim = `429 "No deployments available for selected model, Try again in 3600 seconds"`
+	ft := newFixtureTransport(t)
+	attempts := 0
+	ft.assistantReply = func(n int) map[string]any {
+		attempts = n
+		if n == 1 {
+			return pi429AssistantEntry(verbatim)
+		}
+		return nil // the recorded success
+	}
+	policy, waits := piFake429Policy(5)
+	var notices []session.Part
+	ad := NewAdapter(ft, nil,
+		With429Policy(policy),
+		With429NoticeSink(func(_ string, p session.Part) { notices = append(notices, p) }),
+	)
+	msg, err := ad.Send(context.Background(), "", "", fixtureSessionID, "the golden prompt", session.SendOpts{})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("prompt attempts: %d, want 2 (the capped retry re-issued once)", attempts)
+	}
+	if len(*waits) != 1 || (*waits)[0] != 600*time.Second {
+		t.Fatalf("waits: %v, want exactly [600s] — the cap, not the instructed 3600s", *waits)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("notices: %d, want 1", len(notices))
+	}
+	if want := "provider rate-limited — retrying in 600s (attempt 2/5): " + verbatim; notices[0].Text != want {
+		t.Fatalf("notice must say the ACTUAL wait:\n got: %s\nwant: %s", notices[0].Text, want)
+	}
+	if msg.Error != nil || len(msg.Parts) == 0 {
+		t.Fatalf("the capped retry did not land as a normal completion: %+v", msg)
+	}
+}
+
+// TestAdapter_Admission429Budget: the budget the board-path delivery
+// driver widens the DEFAULT admission window by (the
+// sessionstate.Admission429Budgeter seam) reflects the policy the send
+// actually runs under — nil policy = the env-resolved default; an
+// explicit policy is authoritative. The budget query and the loop must
+// never disagree about the bound in force.
+func TestAdapter_Admission429Budget(t *testing.T) {
+	ft := newFixtureTransport(t)
+	if got := NewAdapter(ft, nil).Admission429Budget(); got != 40*time.Minute {
+		t.Fatalf("nil policy budget: %v, want the env-resolved default 4 × 600s = 40m", got)
+	}
+	p, _ := piFake429Policy(3)
+	p.MaxWait = 50 * time.Second
+	p.BackoffCap = 60 * time.Second
+	if got := NewAdapter(ft, nil, With429Policy(p)).Admission429Budget(); got != 2*60*time.Second {
+		t.Fatalf("explicit policy budget: %v, want 2 × 60s (the ceiling is the larger of MaxWait/BackoffCap)", got)
+	}
+	pd := &agent.Provider429Policy{MaxAttempts: 0}
+	if got := NewAdapter(ft, nil, With429Policy(pd)).Admission429Budget(); got != 0 {
+		t.Fatalf("disable lever budget: %v, want 0 (a single attempt has no waits)", got)
+	}
+}

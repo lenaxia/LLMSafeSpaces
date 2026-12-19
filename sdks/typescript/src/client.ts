@@ -10,6 +10,7 @@ import {
 import type {
   ActivateWorkspaceResponse,
   BoardProject,
+  BoardProjectAdoptRequest,
   BoardProjectCreateRequest,
   BoardProjectUpdateRequest,
   BoardEpic,
@@ -1037,6 +1038,18 @@ class BoardAPI {
 
   resumeProject(id: string, req: BoardLifecycleRequest = {}) {
     return this.client.request<BoardProject>("POST", `/me/projects/${id}/resume`, req);
+  }
+
+  /**
+   * #2309 (design 0078 §4, the #1747 amendment): adopt an ORPHANED
+   * project (source workspace deleted) into a live workspace you own —
+   * the ONE legal workspace-retarget path. A live or suspended source
+   * refuses (403 workspace_binding); a live claim refuses (409
+   * claim_live); the write is transactional, audited, and idempotent
+   * by requestId.
+   */
+  adoptProject(id: string, req: BoardProjectAdoptRequest) {
+    return this.client.request<BoardProject>("POST", `/me/projects/${id}/adopt`, req);
   }
 
   importPlan(projectId: string, req: BoardPlanRequest) {

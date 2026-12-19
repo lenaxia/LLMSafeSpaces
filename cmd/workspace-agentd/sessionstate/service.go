@@ -79,14 +79,19 @@ func (a *Authority) auth(next http.Handler) http.Handler {
 //     "resume not honored, apply the stamp's discard rule"; anything
 //     else means "replaying from your cursor".
 func (a *Authority) Events(ctx context.Context, req *connect.Request[abiv1.EventsRequest], stream *connect.ServerStream[abiv1.StreamFrame]) error {
+	// Lane identity at open (lane_tear.go — the 2026-12-14 incident:
+	// the pod that owns the stream must never be blind to its own lane
+	// tears again).
+	lane := a.newLane(req)
 	var frames <-chan *abiv1.StreamFrame
 	var cancel func()
+	var resumed bool
 	if since := req.Msg.Since; since != nil {
-		f, _, c, err := a.StreamSince(ctx, *since)
+		f, r, c, err := a.StreamSince(ctx, *since)
 		if err != nil {
 			return connect.NewError(connect.CodeInternal, err)
 		}
-		frames, cancel = f, c
+		frames, resumed, cancel = f, r, c
 	} else {
 		f, c, err := a.Stream(ctx)
 		if err != nil {
@@ -95,17 +100,34 @@ func (a *Authority) Events(ctx context.Context, req *connect.Request[abiv1.Event
 		frames, cancel = f, c
 	}
 	defer cancel()
+	// The re-establishment leg's pairing check (the actual reconnect
+	// outcome — resume honored / snapshot-first fallback / fresh
+	// subscribe — is known the moment the subscription exists).
+	a.laneOpened(lane, resumed)
 	for {
 		select {
 		case <-ctx.Done():
+			// The vanished peer (or server shutdown): the server-side
+			// end of the wire's "protocol error: incomplete envelope:
+			// unexpected EOF" tear — logged verbatim by the pod that
+			// owns the connection, paired to the reconnect by the
+			// minted lane_event_id.
+			lane.tear(a, ctx.Err().Error())
 			return nil
 		case f, ok := <-frames:
 			if !ok {
+				// The authority dropped this lane's subscriber (fanout
+				// backpressure) — the stream ends mid-lane.
+				lane.tear(a, "lane subscriber dropped by the authority (fanout backpressure)")
 				return nil
 			}
 			if err := stream.Send(f); err != nil {
+				// The write against a vanished peer: the Send error IS
+				// the server's protocol error — logged verbatim.
+				lane.tear(a, err.Error())
 				return err
 			}
+			lane.delivered(f)
 		}
 	}
 }

@@ -23,17 +23,30 @@ func TestSecretService_CreateSecret_AllTypes(t *testing.T) {
 		errMatch string
 	}{
 		{
-			name: "api-key with metadata",
+			name: "llm-provider with metadata",
 			req: CreateSecretRequest{
-				Name: "openai", Type: SecretTypeAPIKey, Value: "sk-123",
+				Name: "openai", Type: SecretTypeLLMProvider, Value: `{"kind":"openai","slug":"openai","apiKey":"sk-123"}`,
 				Metadata: json.RawMessage(`{"kind":"openai","slug":"openai","model":"gpt-4"}`),
 			},
 		},
 		{
-			name: "api-key without metadata (optional)",
+			name: "llm-provider without metadata (optional)",
 			req: CreateSecretRequest{
-				Name: "bare-llm", Type: SecretTypeAPIKey, Value: "sk-456",
+				Name: "bare-llm", Type: SecretTypeLLMProvider, Value: `{"kind":"openai","slug":"openai","apiKey":"sk-456"}`,
 			},
+		},
+		{
+			// The born-red pin (US-44.9): the api-key type was removed ON
+			// 2026-12-19 — new creation is refused with the sunset reason
+			// naming the migration targets
+			// (docs/migration/api-key-to-llm-provider.md).
+			name: "api-key after sunset is refused",
+			req: CreateSecretRequest{
+				Name: "legacy-new", Type: SecretTypeAPIKey, Value: "sk-789",
+				Metadata: json.RawMessage(`{"kind":"openai","slug":"openai"}`),
+			},
+			wantErr:  true,
+			errMatch: "removed on 2026-12-19",
 		},
 		{
 			name: "ssh-key valid",
@@ -137,8 +150,8 @@ func TestSecretService_ConcurrentAccess(t *testing.T) {
 			defer wg.Done()
 			name := "concurrent-" + string(rune('a'+idx))
 			_, errs[idx] = svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-				Name: name, Type: SecretTypeAPIKey, Value: "val",
-				Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+				Name: name, Type: SecretTypeEnvSecret, Value: "val",
+				Metadata: json.RawMessage(`{"var_name":"CONCURRENT"}`),
 			})
 		}(i)
 	}
@@ -180,8 +193,8 @@ func TestSecretService_EncryptionIsolation(t *testing.T) {
 
 	// User 1 creates a secret
 	created, err := svc.CreateSecret(ctx, "user-1", "sess-1", nil, CreateSecretRequest{
-		Name: "private", Type: SecretTypeAPIKey, Value: "user1-secret-key",
-		Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "private", Type: SecretTypeEnvSecret, Value: "user1-secret-key",
+		Metadata: json.RawMessage(`{"var_name":"PRIVATE"}`),
 	})
 	if err != nil {
 		t.Fatalf("CreateSecret failed: %v", err)
@@ -205,8 +218,8 @@ func TestSecretService_UpdatePreservesEncryption(t *testing.T) {
 	ctx := context.Background()
 
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "rotate-test", Type: SecretTypeAPIKey, Value: "original",
-		Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "rotate-test", Type: SecretTypeEnvSecret, Value: "original",
+		Metadata: json.RawMessage(`{"var_name":"ROTATE_TEST"}`),
 	})
 
 	// Get ciphertext before update
@@ -236,8 +249,8 @@ func TestSecretService_BindingMultipleWorkspaces(t *testing.T) {
 
 	// Create one secret
 	created, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "shared-key", Type: SecretTypeAPIKey, Value: "v",
-		Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "shared-key", Type: SecretTypeEnvSecret, Value: "v",
+		Metadata: json.RawMessage(`{"var_name":"SHARED"}`),
 	})
 
 	// Bind to multiple workspaces
@@ -262,12 +275,12 @@ func TestSecretService_RebindReplacesExisting(t *testing.T) {
 	ctx := context.Background()
 
 	s1, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "key-1", Type: SecretTypeAPIKey, Value: "v1",
-		Metadata: json.RawMessage(`{"kind":"a","slug":"a"}`),
+		Name: "key-1", Type: SecretTypeEnvSecret, Value: "v1",
+		Metadata: json.RawMessage(`{"var_name":"KEY_ONE"}`),
 	})
 	s2, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "key-2", Type: SecretTypeAPIKey, Value: "v2",
-		Metadata: json.RawMessage(`{"kind":"b","slug":"b"}`),
+		Name: "key-2", Type: SecretTypeEnvSecret, Value: "v2",
+		Metadata: json.RawMessage(`{"var_name":"KEY_TWO"}`),
 	})
 
 	// Bind both

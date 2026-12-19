@@ -102,6 +102,53 @@ func TestBoardTools_PatternDocPointerPins(t *testing.T) {
 	}
 }
 
+// TestBoardTools_ListProjectsScopeAndProvenanceDrift — #2309's EXTERNAL
+// surface drift pin (design 0078 §8). The agentd strict-args/dispatch
+// tests pin the agent seam's closed scope enum
+// (cmd/workspace-agentd's TestBoardListProjects_CatalogShape); this pin
+// asserts the EXTERNAL tool's schema from the owner side:
+//   - no `scope` property may appear — R7 keeps this surface
+//     user-scoped by construction (the API key IS the owner; the closed
+//     workspace|user enum is the agent seam's vocabulary, and the
+//     generic forbidden-key pin above carries the same refusal for
+//     every tool);
+//   - the description carries the read-edge provenance contract
+//     (target_workspace_name + target_workspace_orphaned) whose loss
+//     would strand the orphan state the #2309 flag exists to surface,
+//     and the no-leak guarantee;
+//   - board_adopt_project's description keeps the #1747 amendment
+//     reference (amended 2026-12-13, issue #2309) — the ruling text is
+//     the surface's guard vocabulary, not decoration — and its schema
+//     stays destination-required (the owner surface has no ambient
+//     workspace; contrast the agent seam's stamped destination).
+func TestBoardTools_ListProjectsScopeAndProvenanceDrift(t *testing.T) {
+	assert.NotContains(t, boardListProjectsTool.Description, "scope=",
+		"the external tool documents no scope switcher — R7 user-level (the enum vocabulary is the agent seam's)")
+	props, err := json.Marshal(boardListProjectsTool.InputSchema.Properties)
+	require.NoError(t, err)
+	assert.NotContains(t, string(props), `"scope"`,
+		"the external board_list_projects schema must not carry a scope property — the owner surface is user-scoped by construction")
+	assert.Contains(t, boardListProjectsTool.Description, "target_workspace_name",
+		"the provenance column must stay documented on the owner surface (the orphan state is only recoverable if visible)")
+	assert.Contains(t, boardListProjectsTool.Description, "target_workspace_orphaned",
+		"the orphan marker must stay documented on the owner surface")
+	assert.Contains(t, boardListProjectsTool.Description, "R7",
+		"the user-scoped (no-leak) ruling reference must stay")
+
+	assert.Contains(t, boardAdoptProjectTool.Description, "amended 2026-12-13",
+		"the #1747 amendment date must stay in the adopt tool's description (design 0078 §11)")
+	assert.Contains(t, boardAdoptProjectTool.Description, "issue #2309",
+		"the amendment's issue reference must stay in the adopt tool's description")
+	assert.Contains(t, boardAdoptProjectTool.Description, "board_update_project refuses workspace retargeting",
+		"the retarget closure (the amendment's C1 leg) must stay stated on the adopt tool")
+	adoptRequired, err := json.Marshal(boardAdoptProjectTool.InputSchema.Required)
+	require.NoError(t, err)
+	assert.Contains(t, string(adoptRequired), "target_workspace_id",
+		"the destination is REQUIRED on the owner surface — it has no ambient workspace (contrast the agent seam's stamped destination)")
+	assert.Contains(t, string(adoptRequired), "project_id",
+		"the adopted project is REQUIRED on the owner surface")
+}
+
 // TestBoardTools_NoClaimTokenParams: the design withholds claim tokens
 // from external actors (§4.3b — "no claim/heartbeat here"; §4.7: "no
 // owner surface delivers these"). No board_* tool schema may carry a
@@ -239,7 +286,7 @@ func boardAllowCases() []boardToolCase {
 				"tags": []any{"beta"}, "request_id": "req-e1"},
 			mock: func(m *MockAPIClient) {
 				m.On("BoardCreateEpic", mock.Anything, "prj-aaaa1111", BoardEpicBody{
-					Title: "E1", Outcome: "ship", Tags: []string{"beta"}, RequestID: "req-e1",
+					Title: "E1", Outcome: "ship", Tags: strPtr([]string{"beta"}), RequestID: "req-e1",
 				}).Return(`{"short_id":"epc-bbbb2222"}`, nil)
 			},
 		},
@@ -977,6 +1024,55 @@ func TestBoardTools_TaskTagsClearWire(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"tags":[]`)
 	b, err = json.Marshal(BoardStoryBody{Title: "x"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), `"tags"`)
+}
+
+// TestBoardTools_EpicTagsClearArm (#2343 round-3): the epic twin of
+// TaskTagsClear. Service.UpdateEpic is patch-safe now (absence keeps),
+// so the MCP tier is the ONLY remaining surface that must still deliver
+// the explicit clear, and the shipped board_update_item description +
+// docs row promise "tsk-/epc-: omitted keeps, [] clears". An explicit
+// empty tags array on an EPIC update must reach the client as a PRESENT
+// empty slice (wire "tags":[] → the engine's clear arm), while an
+// OMITTED tags key reaches it as nil (keep) — mirroring the story arm's
+// presence-aware pointer. Pre-fix (a plain []string behind
+// stringSliceArg) the []-spelling collapsed to nil and the keep arm
+// silently fired — the silent-no-op class #2343 fixes, one tier over.
+func TestBoardTools_EpicTagsClearArm(t *testing.T) {
+	empty := []string{}
+	m := &MockAPIClient{}
+	m.On("BoardUpdateEpic", mock.Anything, "epc-bbbb2222", BoardEpicBody{Tags: &empty}).
+		Return(`{"short_id":"epc-bbbb2222","tags":[]}`, nil).Once()
+	h := &handlers{client: m, timeout: 30 * time.Second}
+	res, err := callBoardTool(t, h, "board_update_item",
+		map[string]any{"item_id": "epc-bbbb2222", "tags": []any{}})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.IsError, "explicit [] must ride to the wire: %s", boardResultText(res))
+	m.AssertExpectations(t)
+
+	m2 := &MockAPIClient{}
+	m2.On("BoardUpdateEpic", mock.Anything, "epc-bbbb2222", BoardEpicBody{Title: "x"}).
+		Return(`{"short_id":"epc-bbbb2222"}`, nil).Once()
+	h2 := &handlers{client: m2, timeout: 30 * time.Second}
+	res2, err := callBoardTool(t, h2, "board_update_item",
+		map[string]any{"item_id": "epc-bbbb2222", "title": "x"})
+	require.NoError(t, err)
+	require.NotNil(t, res2)
+	assert.False(t, res2.IsError, boardResultText(res2))
+	m2.AssertExpectations(t) // no Tags pointer: omission keeps
+}
+
+// TestBoardTools_EpicTagsClearWire: the wire carries the distinction —
+// a present-empty epic tags pointer serializes "tags":[]; nil omits
+// the key.
+func TestBoardTools_EpicTagsClearWire(t *testing.T) {
+	empty := []string{}
+	b, err := json.Marshal(BoardEpicBody{Tags: &empty})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"tags":[]`)
+	b, err = json.Marshal(BoardEpicBody{Title: "x"})
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), `"tags"`)
 }

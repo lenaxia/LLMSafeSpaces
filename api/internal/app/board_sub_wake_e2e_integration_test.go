@@ -538,7 +538,7 @@ func newBswE2E(t *testing.T) *bswE2E {
 	matcherDB := newBoardSubMatcherDB(registry, pool)
 	latches := newBoardFlipLatches(h.Redis())
 	registry.SetSubscribeObserver(boardSubscriptionLatchInit(matcherDB, latches, slogNop()))
-	matcher := newBoardSubscriptionMatcher(boardSubscriptionMatcherDeps{
+	matcher := newBoardSubscriptionMatcher(context.Background(), boardSubscriptionMatcherDeps{
 		Next:    boardPub,
 		DB:      matcherDB,
 		Outbox:  outbox,

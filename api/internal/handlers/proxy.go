@@ -167,6 +167,14 @@ type ProxyHandler struct {
 	busyAlerts   map[string]time.Time
 	busyAlertsMu sync.Mutex
 
+	// sessionHungWaker (SetSessionHungWaker; guarded by
+	// sessionHungWakerMu) is the D6 escalation's manager-facing wake
+	// seam — the same late-bound, one-function style as
+	// quietBoardLookup below. Nil = inert (the notify-only log is
+	// then the only surface, the pre-2026-12-14 shape).
+	sessionHungWaker   SessionHungWaker
+	sessionHungWakerMu sync.RWMutex
+
 	// quietBoardLookup (SetQuietBoardLookup; guarded by
 	// quietBoardLookupMu) is the #2047 silent-worker arm's narrow board
 	// seam: the in_progress assignee facts per workspace, wired by

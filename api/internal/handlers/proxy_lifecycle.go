@@ -646,6 +646,16 @@ func (h *ProxyHandler) escalateHungs(workspaceIDs []string) {
 		if h.sessionAlerts != nil {
 			h.sessionAlerts.RecordAlert(wid, oldestSession(sz.BusyAges), "session_hung", sz.OldestBusySeconds)
 		}
+		// The manager-facing wake (2026-12-14 incident: seven notify-only
+		// log lines, zero wakes — a human reading the log line was the
+		// design's missing dependency). The wake rides the subscription/
+		// event surface — the claim's story, fanned out to the containing
+		// epic's and project's subscribers by the matcher's existing
+		// #2311 semantics. Notify-only policy UNCHANGED: the wake is
+		// advisory, nothing acts on the hung session here. Best-effort +
+		// bounded (a wedged board degrades to the log, never wedges the
+		// sweep); unwired seam / no claim = the alert remains the surface.
+		h.publishSessionHungWake(wid, oldestSession(sz.BusyAges), sz)
 		h.logger.Warn("D6 escalation: session hung (notify-only)",
 			"workspaceID", wid, "oldestBusySeconds", sz.OldestBusySeconds, "lastProgressSeconds", sz.LastProgressSeconds)
 	}

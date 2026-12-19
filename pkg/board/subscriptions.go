@@ -42,24 +42,39 @@ const (
 // 2026-12-13 owner design session's replacement of the per-kind closed
 // sets): "Failures and questions wake you wherever they happen; done
 // wakes you only on the thing you subscribed to." Exceptions (failed,
-// question, gaps) propagate upward through every containing entity and
-// can never be excluded by the events filter; terminals (done,
-// completed) are local to the subscribed entity; interference
-// (paused/resumed/archived/unarchived) fires at the entity's own edge.
-// stage_changed and drained are RETIRED as wake events — progress
-// never wakes (the recorded rationale: in_review entries, new-story
-// filings, event-wait declarations and stage moves are progress the
-// subscriber does not need a turn for).
+// question, gaps, generation_unhealthy, session_hung) propagate upward
+// through every containing entity and can never be excluded by the
+// events filter; terminals (done, completed) are local to the
+// subscribed entity; interference (paused/resumed/archived/unarchived)
+// fires at the entity's own edge. stage_changed and drained are RETIRED
+// as wake events — progress never wakes (the recorded rationale:
+// in_review entries, new-story filings, event-wait declarations and
+// stage moves are progress the subscriber does not need a turn for).
 const (
-	SubEventFailed     = "failed"     // exception: a story's failure (every terminus) or cooldown entry
-	SubEventQuestion   = "question"   // exception: a story parked on a user-wait (wait_on=user ONLY)
-	SubEventGaps       = "gaps"       // exception: an epic's wrap-up verdict recorded gaps (the epic asking)
-	SubEventDone       = "done"       // terminal: the subscribed story landed done
-	SubEventCompleted  = "completed"  // terminal: the subscribed epic/project completed
-	SubEventPaused     = "paused"     // interference: another session paused the watched entity
-	SubEventResumed    = "resumed"    // interference: another session resumed the watched entity
-	SubEventArchived   = "archived"   // interference: another session archived the watched entity
-	SubEventUnarchived = "unarchived" // interference: another session unarchived the watched entity
+	SubEventFailed   = "failed"   // exception: a story's failure (every terminus) or cooldown entry
+	SubEventQuestion = "question" // exception: a story parked on a user-wait (wait_on=user ONLY)
+	SubEventGaps     = "gaps"     // exception: an epic's wrap-up verdict recorded gaps (the epic asking)
+	// SubEventGenerationUnhealthy: the escalation-park wake (2026-12-13
+	// provider-exhaustion incident) — the breaker's ESCALATE policy's
+	// audit event, the exception class (persistent exhaustion is a
+	// failure wherever it happens; the story identity rides the mint).
+	// The self-healing cooldown blip publishes but the matcher classifies
+	// it unread (never a wake).
+	SubEventGenerationUnhealthy = "generation_unhealthy"
+	// SubEventSessionHung: the D6 hang's manager wake (2026-12-14
+	// incident) — the proxy sweep's unattended-escalation rode
+	// notify-only log lines for 2.5h while the orchestrator received
+	// zero wakes; the sweep's session_hung audit event wakes the
+	// claim's story subscribers AND the containing entities' subscribers
+	// (the exception class's propagation) with the session identity and
+	// the hang metrics on the payload.
+	SubEventSessionHung = "session_hung"
+	SubEventDone        = "done"       // terminal: the subscribed story landed done
+	SubEventCompleted   = "completed"  // terminal: the subscribed epic/project completed
+	SubEventPaused      = "paused"     // interference: another session paused the watched entity
+	SubEventResumed     = "resumed"    // interference: another session resumed the watched entity
+	SubEventArchived    = "archived"   // interference: another session archived the watched entity
+	SubEventUnarchived  = "unarchived" // interference: another session unarchived the watched entity
 )
 
 // SubscriptionTerminalEvent reports whether an event name is one of the
@@ -75,22 +90,28 @@ func SubscriptionTerminalEvent(name string) bool {
 // exception class — the propagation arms. Exceptions wake every
 // containing entity's subscribers and are NEVER excludable by the events
 // filter (the charter: the filter may only narrow the wake set, never
-// opt out of exceptions).
+// opt out of exceptions). generation_unhealthy (the breaker's ESCALATE
+// park) and session_hung (the D6 hang's manager wake) joined the class
+// on main after the amendment: a problem you must act on wakes you
+// wherever it happens.
 func SubscriptionExceptionEvent(name string) bool {
-	return name == SubEventFailed || name == SubEventQuestion || name == SubEventGaps
+	return name == SubEventFailed || name == SubEventQuestion || name == SubEventGaps ||
+		name == SubEventGenerationUnhealthy || name == SubEventSessionHung
 }
 
 // subscriptionEventVocabulary is the per-kind admission set for the
 // events filter (0071's closed-vocabulary discipline — loud, never
 // silent coercion). The wake vocabulary is ONE set across kinds; the
 // admission set is what an edge of that kind can actually receive: a
-// story edge sees its own failed/question/done; an epic edge
+// story edge sees its own failed/question/done plus the two breaker
+// exceptions (generation_unhealthy, session_hung); an epic edge
 // additionally sees its own gaps and lifecycle interference; a project
 // edge additionally sees gaps and the epic-completed terminal (both
-// propagate from contained epics). An EMPTY events array means all
+// propagate from contained epics). Exceptions never need naming — they
+// arrive on every edge, filter-immune. An EMPTY events array means all
 // events for the kind.
 var subscriptionEventVocabulary = map[string][]string{
-	SubEntityTask:    {SubEventFailed, SubEventQuestion, SubEventDone},
+	SubEntityTask:    {SubEventFailed, SubEventQuestion, SubEventDone, SubEventGenerationUnhealthy, SubEventSessionHung},
 	SubEntityEpic:    {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
 	SubEntityProject: {SubEventFailed, SubEventQuestion, SubEventGaps, SubEventCompleted, SubEventPaused, SubEventResumed, SubEventArchived, SubEventUnarchived},
 }

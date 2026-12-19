@@ -244,8 +244,24 @@ func TestReleaseWorkflow_CreateReleaseReRunIdempotent(t *testing.T) {
 	probe, edit, create := strings.Index(createRun, "gh release view"),
 		strings.Index(createRun, "gh release edit"),
 		strings.Index(createRun, "gh release create")
+	// 2026-12-14 (v0.44.47 run 49390556829) extension: the authoritative
+	// probe must be the REST release LIST lookup — `gh release view`
+	// resolves /releases/tags/{tag}, which matches only PUBLISHED
+	// releases, so a DRAFT release with the same tag_name (or a release
+	// that outlived its deleted tag in the delete-and-re-tag flow) reads
+	// as "missing" to the view probe while the create 422s (Validation
+	// Failed / already_exists). The drafts-inclusive list lookup is
+	// REQUIRED (born-red against the view-only guard); the view probe
+	// remains acceptable as an additional fast path.
+	apiProbe := strings.Index(createRun, `gh api --paginate "repos/${GITHUB_REPOSITORY}/releases`)
+	if apiProbe == -1 {
+		t.Errorf("create step has no REST release-list lookup (`gh api \"repos/${GITHUB_REPOSITORY}/releases\"`) — the view-only probe cannot see a DRAFT with the same tag_name or a release that outlived its deleted tag, so the post-re-tag create 422s bare (v0.44.47 run 49390556829)")
+	}
+	if probe == -1 && apiProbe != -1 {
+		probe = apiProbe
+	}
 	if probe == -1 {
-		t.Errorf("create step runs `gh release create` without a `gh release view` probe — on a re-run the create 422s with `Release.tag_name already exists` and the attach step never runs: zero-asset release (#1918 finding 2)")
+		t.Errorf("create step runs `gh release create` without a release-existence probe (`gh release view` or the REST release list) — on a re-run the create 422s with `Release.tag_name already exists` and the attach step never runs: zero-asset release (#1918 finding 2)")
 	}
 	if edit == -1 {
 		t.Errorf("create step has no `gh release edit` fallback — when the release already exists (re-run), notes must be updated in place instead of 422-ing (#1918 finding 2)")
@@ -255,6 +271,12 @@ func TestReleaseWorkflow_CreateReleaseReRunIdempotent(t *testing.T) {
 	}
 	if edit != -1 && edit > create {
 		t.Errorf("`gh release edit` fallback appears AFTER `gh release create` — the exists-branch must be handled before/instead of the fresh-create path textually, or a respelling silently drops the guard (#1918 finding 2)")
+	}
+	// Draft-completion leg (same extension): a leftover draft blocks the
+	// create forever unless the update path publishes it — the manual API
+	// completion the v0.44.47 incident needed must stay automated.
+	if !strings.Contains(createRun, "--draft=false") {
+		t.Errorf("create step has no draft-completion path (`gh release edit --draft=false`) — a leftover DRAFT with the same tag_name blocks the create (422 already_exists) and the release stays incomplete (v0.44.47 run 49390556829)")
 	}
 	if !strings.Contains(createRun, "--verify-tag") {
 		t.Errorf("fresh `gh release create` lost `--verify-tag` — the release must only ever cut against the pushed tag (pre-existing contract, kept through #1918)")
