@@ -5,6 +5,47 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.54] - 2026-12-19
+
+### Added — the coverage closure: the real-failure reproducer, the no-pin arms, the PTY surface, the L4 render arms (#2417)
+
+- **The real-failure reproducer (`tests/harness/stubrelay/`)** — the tier-2/3 unhappy arms now reproduce the recorded failure classes as REAL harness failures: a scripted OpenAI-compatible relay injected at the provider boundary of a spawned harness (credential-free — the stub is the provider). Seven arms, all HELD with born-red evidence: the IC-1 429 burst (recovery + the sustained wall — the durable record carries the verbatim 429 in `retry.error.message`), the IC-1b zero-part clean-stop completion (the zero-part repair caught it: typed `provider_error` at Send and on history), the IC-2 real mid-turn stall (the no-progress dump naming cap/run/ledger), the IC-3 SIGKILL tear, the IC-4 wedged busy (converged to idle, never latched), and the **B9 completing arm** — the fleet cap under a live storm: evict-before-refuse, the count never exceeded, a live subscription through eviction (#1627), all-busy → 429 naming the cap class at the live bridge wire.
+- **B5 closed** — the restart-mid-compaction arm pinned: opencode resumes by construction (the server-side queue keeps itself, verified both generations); **pi's restart silent-loss window (10 min, process-local queue) is reported as a defect for a design decision** — pinned as a documented gap structured to flip red when fixed.
+- **B7 closed** — the `wire_unknown` resume supervisor's bounded re-arm pinned on the 2.x trigger shape, born-red by mutation (cooldown/cap neutralization reds the assertions); the `running`-word follow-up closed as a traced false alarm (three-surface trace).
+- **The PTY terminal surface pinned** — 13 tier-1 pins over the real handler + real WS upgrades (Epic 14 / US-14.2): ticket attach, input→output verbatim, resize, clean death; exec failure as exit-1, mid-stream tear with slot release, expired/single-use/stale-phase tickets, ownership mismatch refusing exec pre-stream, 429 limits.
+- **The L4 render arms** — two user-facing frontend defects fixed: zero-part turns no longer silently dropped (the typed failure envelope renders "Turn aborted"/"Turn failed" + verbatim reason; 6/7 born-red) and the compaction record no longer absorbed into the message list (a typed record card; 5/6 born-red); the orphaned tool part's honest-abort render pinned green.
+- The tier-2 battery carries the real-failure lane (credential-free) with the #2415 aggregate discipline preserved.
+
+## [0.44.53] - 2026-12-18
+
+### Fixed — the pi-fleet incident's bounds: the 2026-12-18 OOM crash-loop's five mechanisms (#2409, worklog 1438)
+
+- **Orphan release on reclaim (D)** — both reclaim arms (the rc1 wall-clock lapse, the DeposeTask requeue) archived the deposed session (`ArchiveReasonDeposed`, census-guarded, deterministic per-episode event id) so the pod-side fleet-release loop drains it. The incident: 37 reclaims vs 2 session_archives in the 2.5h window — one orphan child per lapse cycle, cumulative under caps that bound only concurrent claims.
+- **The hard fleet cap at attach (C1)** — `LLMSAFESPACES_PI_CHILD_CAP` (the workspace's `maxActiveSessions`, controller-wired) enforced at attach: idle children evict LRU past a 30s prompt-race quiet window; an all-busy fleet refuses typed (`ErrPiFleetCapReached` → bridge 429; the #1627 attach-on-demand contract holds). A count is the one bound the re-attach storm cannot outgrow — the incident's 191 children rode activity-keyed TTLs that every attach reset.
+- **The supervisor-direct archived release (C2)** — the health pass pulls the archived set (`GET /v1/pi/archived-set`, the §D1 Basic pair) and releases through the policy — no bridge round-trip (the incident's deadlock: 115 archived children, every release POST timing out through the saturating container's bridge mux).
+- **The admission stale-sample backstop (E)** — a nil/stale pressure sample (the reporter dies first under saturation; the incident's gate stayed open) consults the controller-polled CRD memory at the 0.90 admit mark; a fresh sample always wins; any probe failure keeps fail-open. The probe is deadline-budgeted (2s, fail-open on disowned answers) after review.
+- **The charter-dispatch failure counter (F)** — `agentd_board_charter_dispatch_failures_total`: the storm's failure class was log-only.
+
+### Fixed — the 2.x compaction evidence was invisible (IC-5) (#2412)
+
+- On opencode 2.4.5 pods the walk's compaction record rendered as `MessageSystem` and `session.compaction.started/.ended/.delta` fell to the unknown-drop default — compaction happened but the platform never saw it. Now: the typed record with its `summary`, the started/ended pair over the shared minted id (live-probed on the pod), deltas → part-delta; the pair id completes across frames; the stream-local cursor is adapter-lifetime and session-keyed (the B6 mid-pair re-subscribe class, born-red pinned).
+
+### Changed — the `api-key` secret type is sunset (creation removed on 2026-12-19)
+
+- New `api-key` secrets can no longer be created; creation attempts return 400 with the migration pointer (`docs/migration/api-key-to-llm-provider.md`). Existing rows remain functional. **Migrate**: LLM API credentials → `llm-provider` (hot-reloadable, structured provider config); other API keys → `env-secret` (Epic 44's session-aware restart defers to idle). The test surface migrated with it — the sunset is pinned born-red at four levels (the handler, both type enumerations, the app tests).
+
+### Added — the REV-2 tier-2/3 harness-behavior suites: the contract is executable end-to-end (#2410, #2412)
+
+- **Four suites under `tests/harness/`** (ONE implementation each, parameterized by the harness handle over the ONE registry — a third harness registering tomorrow is driven automatically): `longchain` (B4: the ≥200-turn depth witness rides tier-1's mocked lane per the #2387 posted budget — 50 turns / 200K tokens / 30 min wall per harness per nightly run; real-LLM segments carry the ledger, `partial_carried` typed and loud), `compaction` (B5: born-red ×9 incl. the 2026-12-11 502-after-success shape; per-witness arms `scheduled_at_boundary` / `server_side_queue`), `statusprop` (B3: the 15-cell edge matrix, contract-owned windows, no-phantom-busy-after-reap, the D9 fold), `ssereconnect` (B6: the 5-cycle forced-disconnect matrix, fold conservation — every emitted event ends in exactly one terminal disposition — and the 2026-12-18 storm leg).
+- **The live shakeout** — the suites' real-LLM legs ran against a live opencode 2.4.5 pod: every failure root-caused (the raw client bypassed the Adapter's generation dispatch; a missing create-session step; turn-length assumptions) and fixed with born-red pins; no assertion weakened.
+- **The LOCAL-SPAWN mode** — the nightly's real-LLM legs run pod-less: the harness binary spawned locally (PATH → pinned 2.4.5 download), provider config from `LLM_*`, the platform machinery in-process (the newWiringEnv precedent). Verified green on a spawned v2.5.1 harness (126 stream events, no cluster).
+
+### Added — the tier lanes: the nightly battery + the fail-closed release gate (#2410, #2411)
+
+- `make harness-behavior-tier2` (the real-LLM nightly; credentials via the local/test.sh pattern — absent creds are the suites' loud-skip trigger, never a workflow failure) + `.github/workflows/harness-behavior-nightly.yml` (nightly cron, diagnostic-dump artifacts on failure).
+- `make harness-behavior-tier3` + the **fail-closed release gate**: all eight release image-build jobs need the `harness-tier3` job — a red tier-3 blocks the train (the #2387 posted decision).
+- The tier-1 battery names the four suites' credential-free legs + the B9–B13 fleet pin families; `harness-behavior-tier1` verified end-to-end (every named family green in the battery output).
+
 ## [0.44.52] - 2026-12-17
 
 ### Fixed — the zombie sweep's 2.x reads: the stranded-busy repair net sees the oc 2.4.5 fleet again (#2392, #2393)

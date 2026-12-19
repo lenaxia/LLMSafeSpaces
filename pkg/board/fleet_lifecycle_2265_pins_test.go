@@ -333,6 +333,138 @@ func (s *BoardSuite) TestPin_2265_AutoArchive_SweepReconverges() {
 	s.Equal(1, s.countBoardEvents(p.ID, "session_archive"))
 }
 
+// --- PIN 1b: the orphan-child leak (the 2026-12-18 incident) -----------
+
+// The incident's arithmetic: a lapsed claim's requeue released NOTHING
+// pod-side — the deposed session's pi child held its ~90 MiB RSS past
+// the reclaim, one orphan per lapse cycle, and the fleet grew to 191
+// children under a WorkerCap of 8 because the cap bounds CLAIMS while
+// the leak grew with CUMULATIVE failures. The wedge arm has drained its
+// victims since #2265 M1 (ArchiveReasonWedge); the plain-lapse arms
+// (the reconciler's rc1 reclaim and the DeposeTask requeue) must hold
+// the same parity: the deposed session archives with reason
+// claim_deposed, the census guard protecting a session that holds a
+// live claim elsewhere, and the pod-side fleet-release loop (60s,
+// idempotent, full-set-every-pass) drains the child. The charter
+// delivery failure that starts the cycle ("unexpected EOF" into a
+// saturated container) stays a warn — the LEAK is what the pins kill.
+
+// TestPin_2265_ReclaimArchivesDeposedSession — the rc1 wall-clock lapse
+// arm (the storm's main driver): a workerless lapse requeues the row
+// (failure_count=1, attempts untouched — today's contract, re-asserted)
+// AND archives the deposed session claim_deposed so the release leg
+// actually fires.
+func (s *BoardSuite) TestPin_2265_ReclaimArchivesDeposedSession() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	s.seedTask(e, "orphan", nil, false)
+
+	rec := &archiveRecorder{}
+	svc := s.fleetSvc(s.spawner.Spawn, rec.Archive)
+	recon := board.NewReconciler(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithWorkerAborter(s.aborter.Abort),
+		board.WithSessionArchiver(rec.Archive),
+		board.WithPRDriftSource(s.drift),
+		board.WithPendingInputSource(s.pending),
+		board.WithFailpoint(s.fps.fp),
+	)
+
+	c, err := svc.ClaimNext(ctx, "worker", ws)
+	s.Require().NoError(err)
+	s.Require().NotNil(c.Task)
+	deposed := "sess-" + c.ShortID
+
+	// The worker never attests (the charter-delivery-failure shape —
+	// "pi event stream: unexpected EOF"): the lease lapses.
+	_, err = s.pool.Exec(ctx,
+		`UPDATE tasks SET lease_expires_at=now()-interval '1 second' WHERE id=$1`, c.TaskID)
+	s.Require().NoError(err)
+
+	_, err = recon.Sweep(ctx)
+	s.Require().NoError(err)
+
+	// The pre-existing reclaim contract holds: requeued behind the
+	// #1813 overlay, the attempt kept for the next claim.
+	var stage string
+	var failures, attempts int
+	s.Require().NoError(s.pool.QueryRow(ctx,
+		`SELECT stage, failure_count, attempts FROM tasks WHERE id=$1`, c.TaskID).
+		Scan(&stage, &failures, &attempts))
+	s.Equal(board.StageBacklog, stage, "the lapsed claim requeued")
+	s.Equal(1, failures, "the lapse counted once")
+	s.Equal(1, attempts, "attempts untouched — the increment belongs to the next claim")
+
+	// THE FIX: the deposed session drains (claim_deposed) — without it
+	// the child leaks past the reclaim and the fleet grows per cycle.
+	s.Contains(rec.sessions(), deposed,
+		"the rc1 lapse arm must archive the deposed session")
+	var reasons []string
+	for _, call := range rec.calls {
+		if call.session == deposed {
+			reasons = append(reasons, call.reason)
+		}
+	}
+	s.Contains(reasons, board.ArchiveReasonDeposed,
+		"the archive reason names the deposal (the operator's why)")
+
+	// The audit trail: exactly one session_archive event for the episode
+	// (the deterministic id — a re-sweep writes no duplicate).
+	s.Equal(1, s.countBoardEvents(p.ID, "session_archive"))
+}
+
+// TestPin_2265_DeposeArchivesDeposedSession — the DeposeTask requeue
+// arm (the manager-facing twin): same leak, same parity, asserted
+// against the manual lever the incident's operator actually pulls.
+func (s *BoardSuite) TestPin_2265_DeposeArchivesDeposedSession() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t := s.seedTask(e, "deposed-orphan", nil, false)
+
+	msg := &fakeMessenger{}
+	lives := &fakeLiveness{}
+	rec := &archiveRecorder{}
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithWorkerAborter(s.aborter.Abort),
+		board.WithWorkerMessenger(msg.Deliver),
+		board.WithSessionArchiver(rec.Archive),
+		board.WithFailpoint(s.fps.fp),
+		board.WithRoleDirectory(personaRoleDirectory()),
+		board.WithLivenessSource(lives),
+	)
+
+	c, err := svc.ClaimNext(ctx, "worker-"+ws, ws)
+	s.Require().NoError(err)
+	s.Require().NotNil(c.Task)
+	s.Require().False(c.Escalated, "test expected a grant, got escalation")
+	deposed := "sess-" + c.ShortID
+
+	s.expireLease(t.ID)
+	lives.set(deposed, board.AssigneeObservation{Observed: true, Exists: false})
+
+	_, err = svc.DeposeTask(ctx, s.agentManager(ws, "orchestrator-depose"), "", t.ShortID, deposePtr(), "req-depose-1")
+	s.Require().NoError(err)
+
+	// THE FIX: the manual lever drains the child too.
+	s.Contains(rec.sessions(), deposed,
+		"the DeposeTask requeue must archive the deposed session")
+	var reasons []string
+	for _, call := range rec.calls {
+		if call.session == deposed {
+			reasons = append(reasons, call.reason)
+		}
+	}
+	s.Contains(reasons, board.ArchiveReasonDeposed)
+
+	// One audit event: the archive id is per-episode deterministic.
+	s.Equal(1, s.countBoardEvents(p.ID, "session_archive"))
+}
+
 // --- PIN 2: workspace admission + the project slot gate ----------------
 
 // TestPin_2265_WorkspaceAdmission_CapsTheFleet — the armed arm, three
