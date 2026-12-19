@@ -33,6 +33,14 @@ func RegisterAgentRuntime() {
 // status fetch per org per window).
 const orgStatusCacheTTL = 30 * time.Second
 
+// boardPendingCacheTTL is the freshness window for the idle-suspend veto's
+// board-pending consult (tsk-fuzzy-whistle-recants). Deliberately TIGHTER
+// than the org-status 30s: a stale-EMPTY answer would suspend a workspace
+// whose rows were granted inside the staleness window (the incident's exact
+// shape — rows between claim cycles), while a wrong defer costs one
+// reconcile cycle (15s).
+const boardPendingCacheTTL = 5 * time.Second
+
 // AgentdDelivery is the #863 image-volume agentd delivery configuration.
 // Zero value (empty Image) = legacy baked-in mode. When set, every
 // workspace pod gets a digest-pinned image volume + RO mount + sha256
@@ -70,6 +78,19 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		logger.Info("org-status suspension disabled (--api-service-url unset)")
 	}
 
+	// tsk-fuzzy-whistle-recants: the idle-suspend veto's board consult.
+	// Same gate as the org-status client (--api-service-url unset disables
+	// the feature — the inert seam keeps today's pre-fix idle semantics);
+	// a lookup failure fails toward DEFER (do not suspend), never toward
+	// killing granted work.
+	var boardPendingClient workspace.BoardPendingClient
+	if apiServiceURL != "" {
+		boardPendingClient = workspace.NewCachedBoardPendingClient(apiServiceURL, apiInternalToken, boardPendingCacheTTL, logger)
+		logger.Info("idle-suspend board veto enabled", "apiServiceURL", apiServiceURL, "cacheTTL", boardPendingCacheTTL)
+	} else {
+		logger.Info("idle-suspend board veto disabled (--api-service-url unset)")
+	}
+
 	if err := (&workspace.WorkspaceReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -80,6 +101,7 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		APIReader:                  mgr.GetAPIReader(),
 		InferenceRelayURL:          inferenceRelayURL,
 		OrgStatusClient:            orgStatusClient,
+		BoardPendingClient:         boardPendingClient,
 		DefaultRuntimeClass:        defaultRuntimeClass,
 		APIServiceURL:              apiServiceURL,
 		APIPublicURL:               apiPublicURL,
