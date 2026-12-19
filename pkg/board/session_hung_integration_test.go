@@ -98,12 +98,17 @@ func (s *BoardSuite) TestSessionHung_DeterministicEventIDPerWindow() {
 		`SELECT id FROM board_events WHERE item_id=$1 AND action=$2`, c.TaskID, board.ActionSessionHung).Scan(&firstID))
 	s.Require().True(len(firstID) > 0)
 
-	// The same window re-records: no second row, no second publish.
+	// The same window re-records: no second row, no second publish, and
+	// the outcome reports the PUBLISH truth — Acted=false (nothing landed
+	// on any subscriber; the handler must not log "wake published" for a
+	// dedup re-record — the cross-replica path is real, the per-replica
+	// sweep cooldowns are in-memory while the window bucket is shared).
 	out2, err := store.RecordSessionHung(context.Background(), ws, board.SessionHungIn{
 		SessionID: c.Task.AssigneeSession, OldestBusySeconds: 7400, LastProgressSeconds: 7500,
 	})
 	s.Require().NoError(err)
-	s.True(out2.Acted, "the claimed row still resolves (the hang persists)")
+	s.False(out2.Acted, "the dedup re-record publishes nothing — the outcome must not claim a wake that never landed")
+	s.Equal(c.TaskID, out2.TaskID, "the session identity still resolved")
 	mu.Lock()
 	got := append([]board.Event(nil), published...)
 	mu.Unlock()

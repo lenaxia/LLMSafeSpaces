@@ -77,6 +77,28 @@ type fakeZombieHarness struct {
 	// activeRequests counts GET /api/session/active hits (the V2
 	// dispatch pin's positive leg).
 	activeRequests int
+	// v1ServesHTML is the oc 2.4.5 truth: the V1 routes are dead on a
+	// 2.x server and its SPA catch-all answers them with 200 +
+	// index.html (#2392's live decode error, "invalid character '<'").
+	// When true, /session and /session/status serve that page.
+	v1ServesHTML bool
+	// apiListServesHTML breaks the 2.x LIST arm the same way (200 +
+	// HTML on /api/session — the abort pin's failure injection).
+	apiListServesHTML bool
+	// apiListRequests counts GET /api/session hits (the 2.x list
+	// walk's positive pin).
+	apiListRequests int
+	// apiMessageRequests counts GET /api/session/{sid}/message hits
+	// (the 2.x per-session walk's positive pin).
+	apiMessageRequests int
+	// apiListPageSize splits /api/session into cursor pages of this
+	// size (0 = one page). The 2.x envelope's cursor.next is the
+	// observable exhaustion signal the walk terminates on.
+	apiListPageSize int
+	// apiListAmbiguousPage serves the LYING shape on /api/session:
+	// empty data with a non-empty cursor.next — a page that claims
+	// more rows while delivering none. The guard's pin.
+	apiListAmbiguousPage bool
 	// flipOnRead simulates the harness settling a part between the
 	// sweep's page walk and its single-message re-read (partID → the
 	// terminal state the re-read must report instead).
@@ -122,6 +144,13 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/")
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/session":
+		if f.v1ServesHTML {
+			// The live 2.4.5 shape: 200 + the SPA page on dead V1
+			// routes — the decode-error class, not a status error.
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>opencode 2.x</body></html>"))
+			return
+		}
 		if f.listStatus != 0 {
 			w.WriteHeader(f.listStatus)
 			return
@@ -147,6 +176,11 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 		writeZombieJSON(w, out)
 
 	case r.Method == http.MethodGet && r.URL.Path == "/session/status":
+		if f.v1ServesHTML {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>opencode 2.x</body></html>"))
+			return
+		}
 		f.statusRequests++
 		if f.registryStatus != 0 {
 			w.WriteHeader(f.registryStatus)
@@ -173,7 +207,50 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeZombieJSON(w, map[string]any{"data": active})
 
+	case r.Method == http.MethodGet && r.URL.Path == "/api/session":
+		// The 2.x LIST arm (#2392): the {data, cursor} envelope —
+		// cursor.next is the observable exhaustion signal; the fake
+		// pages f.sessions in apiListPageSize slices with the cursor
+		// carrying the next start index (opaque to the caller).
+		f.apiListRequests++
+		if f.apiListServesHTML {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>opencode 2.x</body></html>"))
+			return
+		}
+		if f.apiListAmbiguousPage {
+			// The lying page: no rows, but a cursor that claims more.
+			writeZombieJSON(w, map[string]any{"data": []map[string]any{}, "cursor": map[string]any{"next": "spin"}})
+			return
+		}
+		start := 0
+		if c := r.URL.Query().Get("cursor"); c != "" {
+			if n, err := strconv.Atoi(c); err == nil && n >= 0 {
+				start = n
+			}
+		}
+		end := len(f.sessions)
+		if f.apiListPageSize > 0 && start+f.apiListPageSize < end {
+			end = start + f.apiListPageSize
+		}
+		page := make([]map[string]any, 0, end-start)
+		for i := start; i < end; i++ {
+			page = append(page, map[string]any{"id": f.sessions[i]})
+		}
+		next := ""
+		if end < len(f.sessions) {
+			next = strconv.Itoa(end)
+		}
+		writeZombieJSON(w, map[string]any{"data": page, "cursor": map[string]any{"next": next}})
+
 	case r.Method == http.MethodGet && isMessageListPath(rest):
+		if f.v1ServesHTML {
+			// The 2.x truth (#2392 r1): the V1 message route is dead —
+			// the SPA catch-all answers 200 + HTML.
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>opencode 2.x</body></html>"))
+			return
+		}
 		sid := pathSegment(rest, 1)
 		msgs := f.messages[sid]
 		limit := 50
@@ -203,6 +280,11 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 		writeZombieJSON(w, renderMessages(page))
 
 	case r.Method == http.MethodGet && isSingleMessagePath(rest):
+		if f.v1ServesHTML {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>opencode 2.x</body></html>"))
+			return
+		}
 		sid, mid := rest2(rest)
 		for _, m := range f.messages[sid] {
 			if m.ID != mid {
@@ -219,6 +301,15 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 
 	case r.Method == http.MethodPatch && isPartPath(rest):
+		if f.v1ServesHTML {
+			// The 2.x truth: the V1 part route is DEAD (no 2.x equivalent
+			// exists — the portRoutes no-equivalent row); a 2.x server
+			// refuses unknown non-GET routes. The sweep counts
+			// patch_failed — the LOUD honest outcome.
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+			return
+		}
 		if f.patchStatus != 0 {
 			w.WriteHeader(f.patchStatus)
 			return
@@ -252,9 +343,116 @@ func (f *fakeZombieHarness) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 
+	case r.Method == http.MethodGet && isAPIMessageListPath(r.URL.Path):
+		// The 2.x message list (#2392 r1): {data: [rows], cursor} —
+		// rows carry parts under `content` (the part-level time.created
+		// is the age witness; the state carries no time).
+		sid := apiSessionSegment(r.URL.Path, "message")
+		f.apiMessageRequests++
+		msgs := f.messages[sid]
+		limit := len(msgs)
+		if l := r.URL.Query().Get("limit"); l != "" {
+			if n, err := strconv.Atoi(l); err == nil && n >= 0 {
+				limit = n
+			}
+		}
+		start := 0
+		if c := r.URL.Query().Get("cursor"); c != "" {
+			if n, err := strconv.Atoi(c); err == nil && n >= 0 {
+				start = n
+			}
+		}
+		end := start + limit
+		if end > len(msgs) {
+			end = len(msgs)
+		}
+		rows := make([]map[string]any, 0, end-start)
+		for i := start; i < end; i++ {
+			rows = append(rows, renderMessageV2(msgs[i]))
+		}
+		next := ""
+		if end < len(msgs) {
+			next = strconv.Itoa(end)
+		}
+		writeZombieJSON(w, map[string]any{"data": rows, "cursor": map[string]any{"next": next}})
+
+	case r.Method == http.MethodGet && isAPISingleMessagePath(r.URL.Path):
+		// The 2.x single-message read: {data: row} — the settle
+		// re-read's fresh-state arm.
+		sid := apiSessionSegment(r.URL.Path, "message")
+		mid := apiMessageIDSegment(r.URL.Path)
+		for _, m := range f.messages[sid] {
+			if m.ID == mid {
+				writeZombieJSON(w, map[string]any{"data": renderMessageV2(m)})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// isAPIMessageListPath: /api/session/{sid}/message.
+func isAPIMessageListPath(path string) bool {
+	segs := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	return len(segs) == 4 && segs[0] == "api" && segs[1] == "session" && segs[3] == "message"
+}
+
+// isAPISingleMessagePath: /api/session/{sid}/message/{mid}.
+func isAPISingleMessagePath(path string) bool {
+	segs := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	return len(segs) == 5 && segs[0] == "api" && segs[1] == "session" && segs[3] == "message"
+}
+
+// apiSessionSegment returns the {sid} of an /api/session/{sid}/... path.
+func apiSessionSegment(path, after string) string {
+	segs := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(segs) >= 3 {
+		return segs[2]
+	}
+	return ""
+}
+
+// apiMessageIDSegment returns the {mid} of /api/session/{sid}/message/{mid}.
+func apiMessageIDSegment(path string) string {
+	segs := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(segs) >= 5 {
+		return segs[4]
+	}
+	return ""
+}
+
+// renderMessageV2 renders one fake message as a 2.x row: the parts
+// move under `content`, the V1 part's tool name becomes `name`, the
+// state's time moves to the part-level time.created (the 2.x state
+// carries no timestamps).
+func renderMessageV2(m fakeMessage) map[string]any {
+	content := make([]map[string]any, 0, len(m.Parts))
+	for _, p := range m.Parts {
+		c := map[string]any{
+			"type": p["type"],
+			"id":   p["id"],
+		}
+		if tool, ok := p["tool"].(string); ok {
+			c["name"] = tool
+		}
+		if state, ok := p["state"].(map[string]any); ok {
+			st := map[string]any{"status": state["status"]}
+			if input, ok := state["input"]; ok {
+				st["input"] = input
+			}
+			c["state"] = st
+			if tm, ok := state["time"].(map[string]any); ok {
+				if start, ok := tm["start"]; ok {
+					c["time"] = map[string]any{"created": start}
+				}
+			}
+		}
+		content = append(content, c)
+	}
+	return map[string]any{"id": m.ID, "content": content}
 }
 
 func writeZombieJSON(w http.ResponseWriter, v any) {
@@ -1108,4 +1306,153 @@ func TestZombieSweepRetriesUntilReachable(t *testing.T) {
 	f.mu.Unlock()
 	require.Eventually(t, func() bool { return f.patchCount("ses_retryboot", "prt_bootfail") == 1 },
 		15*time.Second, 25*time.Millisecond, "the retry ladder repairs once the harness answers")
+}
+
+// TestZombieSweepV2ListWalksTheCursorEnvelope is #2392's born-red pin:
+// the LIVE oc-2.4.5 shape — the sweep's client pinned 2.x, the V1
+// routes dead (200 + the SPA page, exactly the production decode
+// error), the 2.x list answering the {data, cursor} envelope in
+// pages. Before the 2.x list arm, listAllSessions hit the dead V1
+// route, read the HTML page as a decode failure, and the sweep
+// aborted on EVERY pass — the stranded-busy repair net fully dead on
+// the upgraded fleet (workers "randomly stop" until a pod bounce).
+// The pin asserts the repair net runs: the walk pages the envelope to
+// exhaustion, the V1 route is never touched, the turnless zombie
+// settles, the live session is never written.
+func TestZombieSweepV2ListWalksTheCursorEnvelope(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_v2a", "ses_v2b", "ses_v2c"}
+	f.active = map[string]string{"ses_v2c": "running"}
+	f.v1ServesHTML = true
+	f.apiListPageSize = 2 // three sessions → two pages (2 + 1)
+
+	oldStart := time.Now().Add(-3 * time.Hour)
+	zombieID := "prt_v2_zombie"
+	f.addRunningToolPart("ses_v2a", zombieID, oldStart, 0)
+	liveID := "prt_v2_live"
+	f.addRunningToolPart("ses_v2c", liveID, oldStart, 0)
+
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
+	// The production pin on 2.4.5: the boot generation resolution
+	// latches 2.x on the sweep's OWN client too — not just the seam.
+	client.v2Server.Store(true)
+	s := &harnessZombieSweeper{
+		client: client,
+		newSeam: func(string) agent.SeamClient {
+			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+		},
+		now: time.Now,
+	}
+
+	var reached bool
+	patchFailedDelta := zombiePartDelta(t, "patch_failed", func() {
+		reached = s.sweepOnce(context.Background(), "test")
+	})
+	require.True(t, reached,
+		"the 2.x-pinned sweep must reach the harness — the V1 routes are dead (HTML) and the 2.x list must answer")
+	assert.Equal(t, 2, f.apiListRequests,
+		"the walk pages the {data, cursor} envelope to exhaustion (2 pages of 2+1)")
+	assert.GreaterOrEqual(t, f.apiMessageRequests, 1,
+		"the per-session walk reads the 2.x message route (the V1 route is dead HTML)")
+	assert.Empty(t, f.listRequests,
+		"a 2.x-pinned sweep client NEVER touches the dead V1 /session route")
+	assert.Zero(t, f.statusRequests,
+		"a 2.x-pinned sweep never touches the dead V1 /session/status route")
+	assert.GreaterOrEqual(t, f.activeRequests, 1, "the liveness consult reads the 2.x active map")
+
+	// THE HONEST OUTCOME (#2392 r1): the zombie is DETECTED (the 2.x
+	// walk + the 2.x fresh re-read) and the settle write is REFUSED —
+	// the 2.x API has NO part-update route (the portRoutes
+	// no-equivalent row), so the write attempt hits the dead V1 part
+	// route, is refused, and is counted patch_failed — the gap stays
+	// LOUD in the metrics, never a silent ok. Zero settles until the
+	// tracked 2.x settle redesign lands.
+	assert.Equal(t, 1.0, patchFailedDelta,
+		"the settle attempt is refused and counted patch_failed — the loud honest outcome")
+	assert.Equal(t, 0, f.patchCount("ses_v2a", zombieID),
+		"no settle lands on 2.x (no part-update route exists) — the write is refused")
+	st, ok := f.partState("ses_v2a", zombieID)
+	require.True(t, ok, "part still present after the refused settle")
+	assert.Equal(t, "running", st["status"],
+		"the zombie stays running (honestly unsettled) — the boot reconcile + read-time repair own it until the settle redesign")
+	assert.Equal(t, 0, f.patchCount("ses_v2c", liveID),
+		"a session present in the active map is live — never written")
+	stRun, ok := f.partState("ses_v2c", liveID)
+	require.True(t, ok)
+	assert.Equal(t, "running", stRun["status"], "the live session's part stays running")
+}
+
+// TestZombieSweepV2ListUnreadAborts pins the abort semantic on the NEW
+// list arm (generation-neutrally with the registry leg's #1310
+// lesson): an ambiguous 2.x list read — 200 + HTML, the exact live
+// failure shape — must abort the sweep, never manufacture writes off a
+// half-read store. (This is the new arm's own contract pin — it passes
+// trivially on pre-fix source, where the sweep aborted earlier at the
+// dead V1 list; the WALK pin above is the born-red one.)
+func TestZombieSweepV2ListUnreadAborts(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_v2amb"}
+	f.active = map[string]string{}
+	f.v1ServesHTML = true
+	f.apiListServesHTML = true
+
+	oldStart := time.Now().Add(-3 * time.Hour)
+	zombieID := "prt_v2_amb"
+	f.addRunningToolPart("ses_v2amb", zombieID, oldStart, 0)
+
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
+	client.v2Server.Store(true)
+	s := &harnessZombieSweeper{
+		client: client,
+		newSeam: func(string) agent.SeamClient {
+			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+		},
+		now: time.Now,
+	}
+
+	var reached bool
+	settledDelta := zombiePartDelta(t, "settled", func() {
+		reached = s.sweepOnce(context.Background(), "test")
+	})
+	require.False(t, reached, "an ambiguous 2.x list read aborts the sweep — never a repair")
+	assert.Equal(t, 0.0, settledDelta, "no writes on an aborted sweep")
+	assert.Zero(t, f.patchCount("ses_v2amb", zombieID), "the zombie is left untouched")
+}
+
+// TestZombieSweepV2AmbiguousPageAborts pins the cursor walk's
+// ambiguous-page guard: an EMPTY page carrying a non-empty cursor.next
+// never grows the enumeration, so without the guard the walk spins to
+// the sweep's context budget on every attempt (the V1 arm terminates
+// structurally on a partial page — the cursor arm needed the explicit
+// shape). The guard converts the lying page into a loud ambiguous-read
+// error: the sweep aborts, no writes.
+func TestZombieSweepV2AmbiguousPageAborts(t *testing.T) {
+	f := newFakeZombieHarness(t)
+	f.sessions = []string{"ses_v2spin"}
+	f.active = map[string]string{}
+	f.v1ServesHTML = true
+	f.apiListAmbiguousPage = true
+
+	oldStart := time.Now().Add(-3 * time.Hour)
+	zombieID := "prt_v2_spin"
+	f.addRunningToolPart("ses_v2spin", zombieID, oldStart, 0)
+
+	client := &OpenCodeClient{password: "pw", client: &http.Client{Timeout: 5 * time.Second}}
+	client.v2Server.Store(true)
+	s := &harnessZombieSweeper{
+		client: client,
+		newSeam: func(string) agent.SeamClient {
+			return opencode.NewClient(f.srv.URL, "pw", nil, opencode.WithServerGeneration(true))
+		},
+		now: time.Now,
+	}
+
+	var reached bool
+	settledDelta := zombiePartDelta(t, "settled", func() {
+		reached = s.sweepOnce(context.Background(), "test")
+	})
+	require.False(t, reached, "a lying enumeration page aborts the sweep — never a repair")
+	assert.Equal(t, 0.0, settledDelta, "no writes on an aborted sweep")
+	assert.Zero(t, f.patchCount("ses_v2spin", zombieID), "the zombie is left untouched")
+	assert.Equal(t, 1, f.apiListRequests, "the walk aborts on the FIRST lying page — no spin")
 }

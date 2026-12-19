@@ -38,12 +38,12 @@ func (s *BoardSuite) TestSubscriptions_SubscribeGuardsAndIdempotence() {
 	// returns the SAME row (the upsert).
 	row, err := st.Subscribe(ctx, board.SubscribeInput{
 		EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-alpha",
-		Events: []string{"stage_changed"},
+		Events: []string{"failed"},
 	})
 	s.Require().NoError(err)
 	s.Equal(t1.ID, row.EntityID)
 	s.Equal("ses-alpha", row.Subscriber)
-	s.Equal([]string{"stage_changed"}, row.Events)
+	s.Equal([]string{"failed"}, row.Events)
 
 	row2, err := st.Subscribe(ctx, board.SubscribeInput{
 		EntityKind: "task", EntityID: t1.ShortID, Subscriber: "ses-alpha",
@@ -71,11 +71,33 @@ func (s *BoardSuite) TestSubscriptions_SubscribeGuardsAndIdempotence() {
 	// The closed vocabulary refuses unknown event names.
 	_, err = st.Subscribe(ctx, board.SubscribeInput{
 		EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-x",
-		Events: []string{"drained"}}) // drained is an EPIC event
+		Events: []string{"gaps"}}) // gaps is an EPIC/PROJECT term — story edges see their own failed/question/done only
 	s.Require().Error(err)
 	var guard *board.GuardError
 	s.Require().ErrorAs(err, &guard)
 	s.Equal(board.GuardInput, guard.Code)
+
+	// The RETIRED names refuse loudly everywhere (the vocabulary
+	// replacement — stage_changed and drained are progress, never
+	// wakes).
+	_, err = st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "task", EntityID: t1.ID, Subscriber: "ses-x",
+		Events: []string{"stage_changed"}})
+	s.Require().Error(err)
+	s.Require().ErrorAs(err, &guard)
+	_, err = st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-x",
+		Events: []string{"drained"}})
+	s.Require().Error(err)
+	s.Require().ErrorAs(err, &guard)
+
+	// An EPIC edge admits the exception and terminal names (the wake
+	// vocabulary is ONE set; the admission set is what that kind can
+	// receive).
+	_, err = st.Subscribe(ctx, board.SubscribeInput{
+		EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-epic-alpha",
+		Events: []string{"failed", "question", "gaps", "completed"}})
+	s.Require().NoError(err)
 
 	// Unknown kinds refuse.
 	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "tag", EntityID: t1.ID, Subscriber: "ses-x"})
@@ -176,30 +198,36 @@ func (s *BoardSuite) TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents() {
 
 	// The epicHint path (delete_task: the row is gone post-commit) —
 	// the snapshot's epic resolves without the tasks read, and the
-	// consult PRECEDES the edge drop (§8: mint the wake, THEN delete —
-	// the row's own edges are still in place at consult time). The
-	// project arm cannot resolve: its subquery reads the gone task row
-	// (deletion wakes nobody on the project tier). The arm originally
-	// dropped the edges first and never deleted the row, so the project
-	// edge always fired — a born-red #2311 pin fixed as a Rule 5
-	// drive-by from the #2307 surfaces lane (both lanes' pkg/board
-	// integration jobs red on the same assertion).
-	_, err = s.pool.Exec(ctx, `DELETE FROM tasks WHERE id=$1`, t1.ID)
+	// project arm (keyed off the gone task row's project_id) resolves
+	// nothing: DELETION WAKES NOBODY.
+	//
+	// Live-row shape, asserted honestly first: the story's own edges
+	// are dropped; the epic's and the project's still resolve (the row
+	// is alive, so the project arm fires).
+	_, err = st.DeleteEntityEdges(ctx, t1.ID)
+	s.Require().NoError(err)
+	edges, err = st.EdgesForEntity(ctx, t1.ID, "")
+	s.Require().NoError(err)
+	s.Len(edges, 2, "the LIVE task row consults its epic's AND its project's edges (its own are dropped)")
+	kindsLive := map[string]string{}
+	for _, edge := range edges {
+		kindsLive[edge.Subscriber] = edge.EntityKind
+	}
+	s.Equal("epic", kindsLive["ses-epic"])
+	s.Equal("project", kindsLive["ses-project"])
+
+	// Now make the row ACTUALLY gone (the delete_task commit removes it;
+	// the subscription edges survive the row's removal — the sweep owns
+	// strays) and consult via the hint: the epic's edges ride the hint,
+	// the project arm finds no task row and resolves nothing.
+	_, err = s.svc.DeleteTask(ctx, s.owner(), t1.ID, "", false, "")
 	s.Require().NoError(err)
 	edges, err = st.EdgesForEntity(ctx, t1.ID, e.ID)
 	s.Require().NoError(err)
-	s.Len(edges, 2, "the row's own edge + the epic's resolve via the hint; the project arm needs the gone task row")
-	kinds3 := map[string]string{}
+	s.Len(edges, 1, "the GONE task's project arm resolves nothing — the epic's edges ride the hint alone")
 	for _, edge := range edges {
-		kinds3[edge.Subscriber] = edge.EntityKind
+		s.Equal("epic", edge.EntityKind, "a deleted task's consult carries its epic only (deletion wakes nobody)")
 	}
-	s.Equal("task", kinds3["ses-story"])
-	s.Equal("epic", kinds3["ses-epic"])
-	s.NotContains(kinds3, "ses-project", "the deleted task's project arm does not fire (the row is gone)")
-
-	// The matcher's post-consult drop (the edges die with the row).
-	_, err = st.DeleteEntityEdges(ctx, t1.ID)
-	s.Require().NoError(err)
 
 	// No subscriber of ANY kind: zero edges, one indexed miss.
 	_, err = st.DeleteEntityEdges(ctx, e.ID)
@@ -209,6 +237,53 @@ func (s *BoardSuite) TestSubscriptions_ConsultResolvesEpicEdgesForTaskEvents() {
 	edges, err = st.EdgesForEntity(ctx, t1.ID, "")
 	s.Require().NoError(err)
 	s.Empty(edges)
+}
+
+// TestSubscriptions_ConsultResolvesProjectEdgesForEpicEvents pins the
+// 2026-12-13 amendment's EPIC arm: an EPIC event's consult resolves the
+// epic's own edges AND the containing project's (the epic's gaps
+// question and completed terminal reach project subscribers) — one
+// indexed statement, the same consult.
+func (s *BoardSuite) TestSubscriptions_ConsultResolvesProjectEdgesForEpicEvents() {
+	ctx := context.Background()
+	st := s.subStore()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, "active")
+	// The unwatched sibling: seedEpic's argument is a STATUS — the
+	// sibling's name is irrelevant, only its zero edges matter.
+	other := s.seedEpic(p, "active")
+
+	_, err := st.Subscribe(ctx, board.SubscribeInput{EntityKind: "epic", EntityID: e.ID, Subscriber: "ses-epic"})
+	s.Require().NoError(err)
+	_, err = st.Subscribe(ctx, board.SubscribeInput{EntityKind: "project", EntityID: p.ID, Subscriber: "ses-project"})
+	s.Require().NoError(err)
+
+	// The epic's consult carries the epic's AND the project's edges.
+	edges, err := st.EdgesForEntity(ctx, e.ID, "")
+	s.Require().NoError(err)
+	s.Len(edges, 2)
+	kinds := map[string]string{}
+	for _, edge := range edges {
+		kinds[edge.Subscriber] = edge.EntityKind
+	}
+	s.Equal("epic", kinds["ses-epic"])
+	s.Equal("project", kinds["ses-project"])
+
+	// The unwatched sibling epic consults the project's edges too (a
+	// project watch is a watch of every epic inside it).
+	edges, err = st.EdgesForEntity(ctx, other.ID, "")
+	s.Require().NoError(err)
+	s.Len(edges, 1)
+	s.Equal("project", edges[0].EntityKind)
+
+	// A project event consults its own edges only — the epic arm is
+	// inert for projects, exactly as the project arm is for epic rows
+	// resolving OTHER projects.
+	edges, err = st.EdgesForEntity(ctx, p.ID, "")
+	s.Require().NoError(err)
+	s.Len(edges, 1)
+	s.Equal("project", edges[0].EntityKind)
 }
 
 func (s *BoardSuite) TestSubscriptions_EpicFlipStateDrainPredicate() {

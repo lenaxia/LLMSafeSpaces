@@ -101,7 +101,20 @@ type Store interface {
 	// GetActiveSessions returns the IDs of all sessions currently in
 	// the workspace's active set. Returns nil for an empty/unknown
 	// workspace. Order is unspecified; callers must not rely on it.
+	// ERROR VISIBILITY (the chain reconcile's live leg): a Redis outage
+	// is indistinguishable from an empty set through this method — the
+	// implementation swallows the error — so callers that must not act
+	// on a DARK evidence leg (the resume-time lease reconcile: an
+	// outage must never read fleet-wide "no session is alive") first
+	// consult Ping below.
 	GetActiveSessions(ctx context.Context, workspaceID string) []string
+
+	// Ping reports the store's own liveness (the Redis backend's
+	// connection health; the in-memory store is always alive). A caller
+	// whose decision depends on the DIFFERENCE between "no sessions"
+	// and "cannot ask" must gate on this — an error means the
+	// evidence leg is DARK and no decision may ride it.
+	Ping(ctx context.Context) error
 
 	// ClearActiveSessions removes the workspace's entire active set.
 	// Called by InvalidateAll on phase transitions.

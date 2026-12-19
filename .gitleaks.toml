@@ -177,6 +177,19 @@ paths = [
   # Added 2026-09-24 (PR #1559 r8, adopting wt-1453's #1566 finding).
   '''local/us72_m2_e2e_test\.go''',
   '''local/us72-m2-fallback-e2e\.sh''',
+  # The stub-relay real-failure reproducers (PR #2417): a scripted
+  # OpenAI-compatible relay injected at the provider boundary of a real
+  # spawned harness — the stub IS the provider, so the family carries
+  # no credentials by construction (no provider key exists to leak).
+  # generic-api-key fires on the `session.SendOpts{DedupKey: "..."}`
+  # shape alone: the dedup keys ("ic1b-empty-completion-turn-1",
+  # "ic4-wedge-turn-1") are arbitrary per-turn idempotency labels the
+  # harness dedupes on — the #1315 admission_incident_repro_test.go
+  # class (a dedupe-key fixture tripping generic-api-key on its shape).
+  # Verified 2026-12-19 (PR #2417 r1): the working-tree scan's only
+  # findings in the family are those two lines; no credential-shaped
+  # material exists in any realfail_stubrelay_test.go.
+  '''tests/harness/[^/]+/realfail_stubrelay_test\.go''',
 ]
 
 # Allow specific regex patterns in any file. Use sparingly; prefer
