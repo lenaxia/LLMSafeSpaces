@@ -336,6 +336,10 @@ var implOnlyAllowlist = map[route]bool{
 	// secrets / TokenReview, never called by SDK or frontend clients.
 	// GET /api/v1/internal/orgs/:orgID/status — X-Internal-Token.
 	{method: "GET", path: "/api/v1/internal/orgs/:orgID/status"}: true,
+	// GET /api/v1/internal/workspaces/:workspaceID/board-pending —
+	// X-Internal-Token. tsk-fuzzy-whistle-recants: the idle-suspend veto's
+	// pending-work counts (the same internal, controller-polled family).
+	{method: "GET", path: "/api/v1/internal/workspaces/:workspaceID/board-pending"}: true,
 	// POST /internal/v1/pod-bootstrap — K8s projected SA token (TokenReview).
 	// US-70.2: contract-versioned requests negotiate conditional delivery
 	// (304 + ETag on an unchanged manifest); the route/method and the
@@ -492,22 +496,27 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		AuthorityFlipHandler:            &handlers.AuthorityFlipHandler{},
 		PlatformAdminHandler:            &handlers.PlatformAdminHandler{},
 		InternalOrgStatusHandler:        &handlers.InternalOrgStatusHandler{},
-		PodBootstrapHandler:             &handlers.PodBootstrapHandler{},
-		PodWorkspaceRenameHandler:       &handlers.PodWorkspaceRenameHandler{},
-		PodAutomationHandler:            &handlers.PodAutomationHandler{},
-		AdminMCPServersHandler:          &handlers.MCPServersHandler{},
-		OrgMCPServersHandler:            &handlers.MCPServersHandler{},
-		UserMCPServersHandler:           &handlers.MCPServersHandler{},
-		UserPromptsHandler:              handlers.NewUserPromptsHandler(nil),
-		SSOHandler:                      &handlers.SSOHandler{},
-		LoginDiscoveryHandler:           &handlers.LoginDiscoveryHandler{},
-		PasskeyHandler:                  &handlers.PasskeyHandler{},
-		UserWorkflowsHandler:            &handlers.WorkflowsHandler{},
-		OrgWorkflowsHandler:             &handlers.WorkflowsHandler{},
-		UserTriggersHandler:             &handlers.TriggersHandler{},
-		OrgTriggersHandler:              &handlers.TriggersHandler{},
-		WebhookReceiverHandler:          &handlers.WebhookReceiverHandler{},
-		BoardHandler:                    &handlers.BoardHandler{},
+		// tsk-fuzzy-whistle-recants: the board-pending counts endpoint —
+		// store is nil here; the fixture only exercises ROUTE registration
+		// (the handler's nil-store panic path is unreachable through the
+		// contract fixture, which never dispatches requests into it).
+		InternalBoardPendingHandler: &handlers.InternalBoardPendingHandler{},
+		PodBootstrapHandler:         &handlers.PodBootstrapHandler{},
+		PodWorkspaceRenameHandler:   &handlers.PodWorkspaceRenameHandler{},
+		PodAutomationHandler:        &handlers.PodAutomationHandler{},
+		AdminMCPServersHandler:      &handlers.MCPServersHandler{},
+		OrgMCPServersHandler:        &handlers.MCPServersHandler{},
+		UserMCPServersHandler:       &handlers.MCPServersHandler{},
+		UserPromptsHandler:          handlers.NewUserPromptsHandler(nil),
+		SSOHandler:                  &handlers.SSOHandler{},
+		LoginDiscoveryHandler:       &handlers.LoginDiscoveryHandler{},
+		PasskeyHandler:              &handlers.PasskeyHandler{},
+		UserWorkflowsHandler:        &handlers.WorkflowsHandler{},
+		OrgWorkflowsHandler:         &handlers.WorkflowsHandler{},
+		UserTriggersHandler:         &handlers.TriggersHandler{},
+		OrgTriggersHandler:          &handlers.TriggersHandler{},
+		WebhookReceiverHandler:      &handlers.WebhookReceiverHandler{},
+		BoardHandler:                &handlers.BoardHandler{},
 	}
 	// proxyHandler also has a conditional wiring guard (sessions,
 	// events, message, prompt, abort routes). Pass a zero-value stub

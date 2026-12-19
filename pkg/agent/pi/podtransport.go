@@ -27,6 +27,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -40,6 +41,10 @@ type PodTransport struct {
 	pw     func(ctx context.Context, workspaceID string) (string, error)
 	ip     agent.WorkspacePodResolver
 	client *http.Client
+	// pwMemo is the walk-level workspace-password memo (the
+	// b7e9c337 release-blocking fix): one resolution per walk/TTL
+	// window instead of one per transport call. See pwMemoTTL.
+	pwMemo *pwMemo
 	// slowClient carries the compact RPC (the summarization-turn
 	// command): the compact-budget doer, not the bounded 120s client —
 	// the 2026-12-11 incident class (a 57s live compaction truncated
@@ -71,6 +76,7 @@ func NewPodTransport(
 	return &PodTransport{
 		pw:     pw,
 		ip:     ip,
+		pwMemo: newPwMemo(),
 		client: &http.Client{Timeout: 120 * time.Second},
 		slowClient: &http.Client{
 			Timeout: CompactCallBudget,
@@ -90,6 +96,158 @@ func NewPodTransport(
 
 var _ Transport = (*PodTransport)(nil)
 
+// --- The walk-level workspace-password memo -------------------------------
+
+// pwMemoTTL bounds the in-process workspace-password memo (the
+// b7e9c337 release-blocking fix, 2026-12-19). The session-state
+// reconcile's phantom-busy heal enumerates the pod's sessions through
+// the pi adapter's file walk (adapter.ListSessions → ListSessionFiles
+// once + OpenSessionFile per session), and every per-session transport
+// call used to re-resolve the password through the wired resolver
+// (ResolverHost.GetPassword → wsstate GetCachedPassword → Redis GET,
+// K8s Secret GET as the fail-through): 789 sessions × 2 reads under
+// ONE shared walk deadline. Under load the Redis GETs
+// deadline-exceeded, each failure fell through to a K8s Secret GET,
+// the client-go rate limiter saturated, and the walk skipped rows —
+// the phantom-busy rows the heal exists to clear persisted, and the
+// UI pinned every session busy.
+//
+// The memo is keyed by workspaceID and makes the resolution
+// walk-level: the password is per-workspace constant in the steady
+// state, so one resolution per walk — or per TTL window — is correct.
+//
+// Rotation semantics: the controller deletes and regenerates the
+// password secret under the SAME workspaceID (the Failed recycle and
+// the lost-secret heal), and the API's phase-change path
+// (ProxyHandler.invalidateCaches → wsstate InvalidateAll →
+// InvalidatePassword, US-45.4) clears the shared cache so per-replica
+// staleness cannot survive a transition. The memo rides the SAME hook:
+// InvalidatePassword (wired through HarnessRouter.InvalidatePassword)
+// drops the workspace's entry alongside the wsstate DEL, so a rotated
+// credential is served on the FIRST post-invalidation resolution — no
+// ≤TTL window of stale-credential 401s, and the operator's phase-change
+// lever reaches this layer too. The TTL is the FAILURE-SAFE backstop
+// for paths that never see an invalidation event, not the rotation
+// mechanism.
+//
+// Deadline discipline (the (b) leg of the cascade): with the memo, the
+// fall-through happens ONCE per walk — a cache-miss/failure path is
+// walked a single time per enumeration, never per session. The wsstate
+// Redis GET keeps the go-redis client's default 3s ReadTimeout
+// (independent of the caller's context), so one worst-case Redis stall
+// fits inside the reconcile walk's 15s budget with room for the K8s
+// Secret fail-through and the walk itself.
+//
+// §D1: no credential bytes ride any log line in this layer (the
+// resolver's own warnings mask them upstream; this layer logs nothing).
+const pwMemoTTL = 5 * time.Minute
+
+// pwMemo is the per-workspace in-process password memo. Only
+// SUCCESSFUL resolutions memoize — a failure retries on the next walk
+// (the same posture as the seam client's catalog memo), which keeps
+// the fail-through-to-K8s path honest: a broken credential surfaces on
+// every walk until it heals, once per walk.
+type pwMemo struct {
+	mu   sync.Mutex
+	ttl  time.Duration
+	byWS map[string]pwEntry
+}
+
+type pwEntry struct {
+	pw      string
+	expires time.Time
+}
+
+func newPwMemo() *pwMemo {
+	return &pwMemo{ttl: pwMemoTTL, byWS: map[string]pwEntry{}}
+}
+
+func (m *pwMemo) get(workspaceID string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.byWS[workspaceID]
+	if !ok {
+		return "", false
+	}
+	if time.Now().After(e.expires) {
+		// Evict on sight: expired credential bytes leave process
+		// memory (the wsstate layer beneath removes expired bytes via
+		// the Redis TTL; this layer never lets them outlive their
+		// window).
+		delete(m.byWS, workspaceID)
+		return "", false
+	}
+	return e.pw, true
+}
+
+func (m *pwMemo) put(workspaceID, pw string) {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.byWS[workspaceID] = pwEntry{pw: pw, expires: now.Add(m.ttl)}
+	// Opportunistic eviction sweep: expired entries (and their
+	// credential bytes) leave memory here rather than persisting until
+	// the same workspace happens to be touched again — the map stays
+	// bounded by the live workspace set across the API process
+	// lifetime. O(n) over the workspace set, paid once per successful
+	// resolution (once per TTL window per workspace).
+	for id, e := range m.byWS {
+		if id != workspaceID && now.After(e.expires) {
+			delete(m.byWS, id)
+		}
+	}
+}
+
+// invalidate drops the workspace's memoized password regardless of
+// freshness — the rotation/phase-change invalidation hook (the
+// PodTransport.InvalidatePassword leg of ProxyHandler.invalidateCaches).
+func (m *pwMemo) invalidate(workspaceID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.byWS, workspaceID)
+}
+
+// workspacePassword resolves the workspace password through the memo:
+// a hit answers from the memo (zero Redis/K8s reads); a miss consults
+// the wired resolver once and memoizes the answer. Concurrent walkers
+// may race two resolutions on a cold memo — both succeed and land the
+// same value, which is harmless (no negative caching).
+func (t *PodTransport) workspacePassword(ctx context.Context, workspaceID string) (string, error) {
+	if t.pwMemo != nil {
+		if pw, ok := t.pwMemo.get(workspaceID); ok {
+			return pw, nil
+		}
+	}
+	pw, err := t.pw(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	if t.pwMemo != nil {
+		t.pwMemo.put(workspaceID, pw)
+	}
+	return pw, nil
+}
+
+// InvalidatePassword drops the workspace's memoized password — the
+// rotation/phase-change invalidation hook. The controller deletes and
+// regenerates the password secret under the SAME workspaceID
+// (controller/internal/workspace/secrets.go — the Failed recycle and
+// the lost-secret heal), and the API's phase-change path
+// (ProxyHandler.invalidateCaches → wsstate InvalidateAll →
+// InvalidatePassword) clears the shared cache exactly so per-replica
+// staleness cannot survive a transition (US-45.4). The memo rides the
+// same hook: a memoized OLD credential dies here instead of serving
+// ≤pwMemoTTL of 401s against a pod holding the rotated one — where the
+// pre-memo per-call resolution picked the fresh credential up on its
+// next call. Wired through ProxyHandler.invalidateCaches (structural
+// assertion) → HarnessRouter.InvalidatePassword (all constructed
+// adapters) → this.
+func (t *PodTransport) InvalidatePassword(workspaceID string) {
+	if t.pwMemo != nil {
+		t.pwMemo.invalidate(workspaceID)
+	}
+}
+
 // target is one resolved bridge endpoint: base URL + basic-auth
 // password.
 type target struct {
@@ -105,8 +263,15 @@ type target struct {
 // posture) enforces the same contract on this path; the resolverHost
 // the router wiring uses ignores it (namespace-scoped), so production
 // routing is unchanged.
+//
+// The password leg is memoized (workspacePassword — one resolution per
+// walk/TTL window, the b7e9c337 N+1 fix); the pod-IP leg stays
+// per-call BY DESIGN: an IP dies with its pod, and a memoized one
+// would route a restarted workspace's traffic at a corpse for the TTL
+// window. Its per-session cost is a single indexed CRD status read,
+// which is not the failing leg of the cascade.
 func (t *PodTransport) resolve(ctx context.Context, userID, workspaceID string) (target, error) {
-	pw, err := t.pw(ctx, workspaceID)
+	pw, err := t.workspacePassword(ctx, workspaceID)
 	if err != nil {
 		return target{}, fmt.Errorf("pi transport: workspace password: %w", err)
 	}

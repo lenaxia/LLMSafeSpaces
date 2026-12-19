@@ -286,10 +286,26 @@ export function MessageList({ messages, streaming, streamingBubble, trailingProm
                   <div className="flex-1 border-t border-border" />
                 </div>
               )}
-              <MemoizedBubble
-                message={msg}
-                modelName={msg.modelID ? (modelMap.get(msg.modelID) || msg.modelID.split("/").pop()) : undefined}
-              />
+              {msg.role === "system" ? (
+                // #2385: contract model_switch events render as a
+                // lightweight system divider — attributable in the
+                // transcript, never a silent drop, never a chat bubble.
+                <div
+                  data-testid="system-divider"
+                  role="separator"
+                  aria-label={msg.systemText}
+                  className="flex items-center gap-2 py-1.5 my-0.5"
+                >
+                  <div className="flex-1 border-t border-border" />
+                  <span className="text-xs text-muted-foreground whitespace-nowrap">{msg.systemText}</span>
+                  <div className="flex-1 border-t border-border" />
+                </div>
+              ) : (
+                <MemoizedBubble
+                  message={msg}
+                  modelName={msg.modelID ? (modelMap.get(msg.modelID) || msg.modelID.split("/").pop()) : undefined}
+                />
+              )}
             </Fragment>
           ))}
 

@@ -90,6 +90,20 @@ type Adapter struct {
 	// (agent.NoticePart) — the harness-agnostic contract.
 	policy429 *agent.Provider429Policy
 	notice429 agent.NoticeSink
+	// The 2.x compaction pair's minted id, held per session between the
+	// pair's frames (the #2412 evidence fix): the started frame carries
+	// inputID, the ended frame carries only the summary (live-probed
+	// 2026-12-18 on 2.4.5). The cursor lives at the ADAPTER lifetime,
+	// never a subscription's — a re-subscribe mid-pair (the B6
+	// reconnect class this repo builds suites around) must still stamp
+	// the ended frame with the started frame's id, the one-pair-one-id
+	// contract B5's pair-identity assertion pins. Entries pop when the
+	// pair closes (or the ended frame carries its own id), so the map
+	// never grows beyond the session's open pairs. The pi translator's
+	// process-lifetime seq (pkg/agent/pi/client_events.go) is the
+	// precedent.
+	compactionMu      sync.Mutex
+	compactionPairIDs map[string]string
 }
 
 // AdapterOption configures an Adapter at construction.

@@ -121,7 +121,12 @@ func TestHandler_CreateSecret_SizeExceeded_ValueTypeSweep(t *testing.T) {
 	}{
 		{secrets.SecretTypeEnvSecret, map[string]string{"var_name": "BIG_VAR"}},
 		{secrets.SecretTypeGitCredential, nil},
-		{secrets.SecretTypeAPIKey, map[string]string{"kind": "openai", "slug": "openai"}},
+		// The api-key sweep cell migrated to llm-provider: the sunset gate
+		// would refuse api-key BEFORE the size check, so the cap's
+		// size_exceeded contract needs a valid type. The over-cap value
+		// hits the cap first (validateValue checks size before the
+		// llm-provider JSON shape), preserving the sweep's contract.
+		{secrets.SecretTypeLLMProvider, map[string]string{"kind": "openai", "slug": "openai"}},
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.secretType), func(t *testing.T) {

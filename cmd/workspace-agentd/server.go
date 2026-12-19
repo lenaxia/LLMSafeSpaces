@@ -654,6 +654,10 @@ func buildUserMux(bgCtx context.Context, bgWg *sync.WaitGroup, deps serverDeps) 
 	// the supervisor presents the workspace password (the uid-1000
 	// carve-out credential), never agentdPassword.
 	userMux.HandleFunc("/v1/spawn-env", spawnEnvHandler(deps.password, deps.controlPlanePassword, secretsEnvPathFromEnv()))
+	// C2's source end: the platform's archived session set (the
+	// supervisor-direct release pull; §D1 Basic pair, same gate as the
+	// spawn pullers).
+	userMux.HandleFunc(piArchivedSetURLPath, archivedSetHandler(deps.password, deps.controlPlanePassword))
 
 	// R2b (#1165): the file-class pull endpoint — staged manifest +
 	// canonical bytes, same §D1 gate. The uid-1000 supervisor delivers

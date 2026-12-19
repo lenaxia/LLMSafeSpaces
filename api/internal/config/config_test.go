@@ -539,6 +539,110 @@ func TestConfig_Board_LadderV3_DefaultOnAndKillSwitch(t *testing.T) {
 	}
 }
 
+// TestConfig_Board_ResumeReconcileGrace_ProductionLiteral (#2402
+// review r1): the resume-time lease reconcile's evidence grace ships
+// ARMED — the loader's production literal is 300 (the 5m phantom-reap
+// bound) so the lease→session→claim-token chain reconcile runs in
+// the deployment that starved, not only in the integration pins that
+// arm the grace by hand; <=0 stays the disable lever (the born-red
+// control). The struct→engine leg is pinned in app's
+// TestBoardEngineConfig_ResumeReconcileGraceWired.
+func TestConfig_Board_ResumeReconcileGrace_ProductionLiteral(t *testing.T) {
+	path := writeMinimalConfig(t, "")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Board.ResumeReconcileGraceSeconds != 300 {
+		t.Fatalf("expected Board.ResumeReconcileGraceSeconds=300 by default (the review r1 wiring fix — the arm must run in production), got %d", cfg.Board.ResumeReconcileGraceSeconds)
+	}
+
+	// The env override reaches the knob...
+	t.Setenv("LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS", "400")
+	cfgEnv, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if cfgEnv.Board.ResumeReconcileGraceSeconds != 400 {
+		t.Fatalf("expected LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS=400 to reach the knob, got %d", cfgEnv.Board.ResumeReconcileGraceSeconds)
+	}
+
+	// ...and a non-positive env rides the disable lever: through the
+	// real Load path viper's AutomaticEnv applies the raw value, so
+	// <=0 reaches the disabled posture verbatim (the born-red control
+	// — matches the helm/values.yaml comment).
+	t.Setenv("LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS", "0")
+	cfgDis, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load with disable env: %v", err)
+	}
+	if cfgDis.Board.ResumeReconcileGraceSeconds != 0 {
+		t.Fatalf("expected LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS=0 to reach the disabled posture verbatim (the born-red control), got %d", cfgDis.Board.ResumeReconcileGraceSeconds)
+	}
+
+	// The disabled posture (<=0) stays reachable from the config file
+	// — the born-red control (the pre-fix starved world, pinned in
+	// pkg/board).
+	content := `
+server:
+  host: "127.0.0.1"
+  port: 8080
+  shutdownTimeout: 30s
+kubernetes:
+  configPath: "/kc"
+  inCluster: false
+  namespace: "ns"
+  podName: "p"
+  leaderElection:
+    enabled: true
+    leaseDuration: 15s
+    renewDeadline: 10s
+    retryPeriod: 2s
+database:
+  host: "localhost"
+  port: 5432
+  user: "u"
+  password: "p"
+  database: "d"
+  sslMode: "disable"
+  maxOpenConns: 10
+  maxIdleConns: 5
+  connMaxLifetime: 5m
+redis:
+  host: "localhost"
+  port: 6379
+  password: ""
+  db: 0
+  poolSize: 10
+auth:
+  jwtSecret: "s"
+  tokenDuration: 24h
+  apiKeyPrefix: "lsp_"
+logging:
+  level: "debug"
+  development: true
+  encoding: "console"
+board:
+  resumeReconcileGraceSeconds: 0
+`
+	f, err := os.CreateTemp("", "config-resumeoff-*.yaml")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatalf("WriteString: %v", err)
+	}
+	f.Close()
+	cfgOff, err := Load(f.Name())
+	if err != nil {
+		t.Fatalf("Load with disable: %v", err)
+	}
+	if cfgOff.Board.ResumeReconcileGraceSeconds != 0 {
+		t.Fatalf("expected resumeReconcileGraceSeconds: 0 in config to reach the disabled posture verbatim (the born-red control), got %d", cfgOff.Board.ResumeReconcileGraceSeconds)
+	}
+}
+
 // --- Canary (epic-71 / 0c) -------------------------------------------------
 
 // TestConfig_Canary_DisabledIsDefault: the knob ships off — no env, no
@@ -628,6 +732,7 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_NUDGEMEASUREWINDOW", "450")
 	t.Setenv("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS", "450")
 	t.Setenv("LLMSAFESPACES_BOARD_DUEMARKOBSERVATIONLAGMS", "250")
+	t.Setenv("LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS", "400")
 	t.Setenv("LLMSAFESPACES_BOARD_PRESENCEV2", "false")
 	t.Setenv("LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS", "77")
 	t.Setenv("LLMSAFESPACES_BOARD_FAILUREBACKOFFSECONDS", "120")
@@ -643,28 +748,29 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_WORKERSESSIONGRACESECONDS", "1800")
 
 	cfg := &Config{Board: struct {
-		Enabled                   bool `mapstructure:"enabled"`
-		AttemptsCap               int  `mapstructure:"attemptsCap"`
-		LeaseSeconds              int  `mapstructure:"leaseSeconds"`
-		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
-		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
-		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
-		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
-		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
-		PresenceV2                bool `mapstructure:"presenceV2"`
-		LadderV3                  bool `mapstructure:"ladderV3"`
-		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
-		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
-		DRRQuantum                int  `mapstructure:"drrQuantum"`
-		SweepSeconds              int  `mapstructure:"sweepSeconds"`
-		UserClaimCap              int  `mapstructure:"userClaimCap"`
-		GlobalClaimCap            int  `mapstructure:"globalClaimCap"`
-		MaxEdgesPerNode           int  `mapstructure:"maxEdgesPerNode"`
-		MaxNodesPerEpic           int  `mapstructure:"maxNodesPerEpic"`
-		WorkerCap                 int  `mapstructure:"workerCap"`
-		WorkerSessionCap          int  `mapstructure:"workerSessionCap"`
-		WorkerSessionGraceSecs    int  `mapstructure:"workerSessionGraceSeconds"`
-		LeaseEventbus             struct {
+		Enabled                     bool `mapstructure:"enabled"`
+		AttemptsCap                 int  `mapstructure:"attemptsCap"`
+		LeaseSeconds                int  `mapstructure:"leaseSeconds"`
+		HeartbeatLapseSeconds       int  `mapstructure:"heartbeatLapseSeconds"`
+		NoAdvanceHeartbeatCap       int  `mapstructure:"noAdvanceHeartbeatCap"`
+		NudgeMeasureWindowSeconds   int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		DeadClaimGraceSeconds       int  `mapstructure:"deadClaimGraceSeconds"`
+		DueMarkObservationLagMs     int  `mapstructure:"dueMarkObservationLagMs"`
+		ResumeReconcileGraceSeconds int  `mapstructure:"resumeReconcileGraceSeconds"`
+		PresenceV2                  bool `mapstructure:"presenceV2"`
+		LadderV3                    bool `mapstructure:"ladderV3"`
+		ThrottleBackoffSeconds      int  `mapstructure:"throttleBackoffSeconds"`
+		FailureBackoffSeconds       int  `mapstructure:"failureBackoffSeconds"`
+		DRRQuantum                  int  `mapstructure:"drrQuantum"`
+		SweepSeconds                int  `mapstructure:"sweepSeconds"`
+		UserClaimCap                int  `mapstructure:"userClaimCap"`
+		GlobalClaimCap              int  `mapstructure:"globalClaimCap"`
+		MaxEdgesPerNode             int  `mapstructure:"maxEdgesPerNode"`
+		MaxNodesPerEpic             int  `mapstructure:"maxNodesPerEpic"`
+		WorkerCap                   int  `mapstructure:"workerCap"`
+		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
+		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
+		LeaseEventbus               struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
 		} `mapstructure:"leaseEventbus"`
@@ -681,7 +787,8 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		cfg.Board.HeartbeatLapseSeconds != 43 ||
 		cfg.Board.NoAdvanceHeartbeatCap != 7 ||
 		cfg.Board.NudgeMeasureWindowSeconds != 450 || cfg.Board.DeadClaimGraceSeconds != 450 ||
-		cfg.Board.DueMarkObservationLagMs != 250 || cfg.Board.PresenceV2 != false ||
+		cfg.Board.DueMarkObservationLagMs != 250 || cfg.Board.ResumeReconcileGraceSeconds != 400 ||
+		cfg.Board.PresenceV2 != false ||
 		cfg.Board.ThrottleBackoffSeconds != 77 || cfg.Board.FailureBackoffSeconds != 120 || cfg.Board.DRRQuantum != 2 || cfg.Board.SweepSeconds != 15 ||
 		cfg.Board.UserClaimCap != 12 || cfg.Board.GlobalClaimCap != 96 ||
 		cfg.Board.MaxEdgesPerNode != 20 || cfg.Board.MaxNodesPerEpic != 80 ||
@@ -726,28 +833,29 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 	t.Setenv("LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP", "still-not-a-number")
 	t.Setenv("LLMSAFESPACES_BOARD_DEADCLAIMGRACESECONDS", "-1")
 	cfg := &Config{Board: struct {
-		Enabled                   bool `mapstructure:"enabled"`
-		AttemptsCap               int  `mapstructure:"attemptsCap"`
-		LeaseSeconds              int  `mapstructure:"leaseSeconds"`
-		HeartbeatLapseSeconds     int  `mapstructure:"heartbeatLapseSeconds"`
-		NoAdvanceHeartbeatCap     int  `mapstructure:"noAdvanceHeartbeatCap"`
-		NudgeMeasureWindowSeconds int  `mapstructure:"nudgeMeasureWindowSeconds"`
-		DeadClaimGraceSeconds     int  `mapstructure:"deadClaimGraceSeconds"`
-		DueMarkObservationLagMs   int  `mapstructure:"dueMarkObservationLagMs"`
-		PresenceV2                bool `mapstructure:"presenceV2"`
-		LadderV3                  bool `mapstructure:"ladderV3"`
-		ThrottleBackoffSeconds    int  `mapstructure:"throttleBackoffSeconds"`
-		FailureBackoffSeconds     int  `mapstructure:"failureBackoffSeconds"`
-		DRRQuantum                int  `mapstructure:"drrQuantum"`
-		SweepSeconds              int  `mapstructure:"sweepSeconds"`
-		UserClaimCap              int  `mapstructure:"userClaimCap"`
-		GlobalClaimCap            int  `mapstructure:"globalClaimCap"`
-		MaxEdgesPerNode           int  `mapstructure:"maxEdgesPerNode"`
-		MaxNodesPerEpic           int  `mapstructure:"maxNodesPerEpic"`
-		WorkerCap                 int  `mapstructure:"workerCap"`
-		WorkerSessionCap          int  `mapstructure:"workerSessionCap"`
-		WorkerSessionGraceSecs    int  `mapstructure:"workerSessionGraceSeconds"`
-		LeaseEventbus             struct {
+		Enabled                     bool `mapstructure:"enabled"`
+		AttemptsCap                 int  `mapstructure:"attemptsCap"`
+		LeaseSeconds                int  `mapstructure:"leaseSeconds"`
+		HeartbeatLapseSeconds       int  `mapstructure:"heartbeatLapseSeconds"`
+		NoAdvanceHeartbeatCap       int  `mapstructure:"noAdvanceHeartbeatCap"`
+		NudgeMeasureWindowSeconds   int  `mapstructure:"nudgeMeasureWindowSeconds"`
+		DeadClaimGraceSeconds       int  `mapstructure:"deadClaimGraceSeconds"`
+		DueMarkObservationLagMs     int  `mapstructure:"dueMarkObservationLagMs"`
+		ResumeReconcileGraceSeconds int  `mapstructure:"resumeReconcileGraceSeconds"`
+		PresenceV2                  bool `mapstructure:"presenceV2"`
+		LadderV3                    bool `mapstructure:"ladderV3"`
+		ThrottleBackoffSeconds      int  `mapstructure:"throttleBackoffSeconds"`
+		FailureBackoffSeconds       int  `mapstructure:"failureBackoffSeconds"`
+		DRRQuantum                  int  `mapstructure:"drrQuantum"`
+		SweepSeconds                int  `mapstructure:"sweepSeconds"`
+		UserClaimCap                int  `mapstructure:"userClaimCap"`
+		GlobalClaimCap              int  `mapstructure:"globalClaimCap"`
+		MaxEdgesPerNode             int  `mapstructure:"maxEdgesPerNode"`
+		MaxNodesPerEpic             int  `mapstructure:"maxNodesPerEpic"`
+		WorkerCap                   int  `mapstructure:"workerCap"`
+		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
+		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
+		LeaseEventbus               struct {
 			Addr     string `mapstructure:"addr"`
 			Password string `mapstructure:"password"`
 		} `mapstructure:"leaseEventbus"`

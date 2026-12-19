@@ -251,6 +251,24 @@ type EngineConfig struct {
 	// rearm-mint-stale-grace-proxy). <=0 clamps to the default at use
 	// (the DeadClaimGrace precedent). Default 5m.
 	PhantomReapGrace time.Duration
+	// ResumeReconcileGrace bounds how long a live claim's owning session
+	// may show NO live-process evidence before the chain reconcile reaps
+	// it (the lease→session→claim-token chain, resume_reconcile.go — the
+	// 2026-12-15 dispatch-starvation fix: a refresh-killed session's
+	// index row persists, so session-existence alone must never vouch a
+	// claim). The grace rides the claim-mint clock (the phantom arm's
+	// standard proxy) and covers the mint→spawn→stamp→register window
+	// plus the resume boot window (pod start + session restore + the
+	// first wake contact) — a session with a live process (the wsstate
+	// ACTIVE set) or a fresh working-state presence row vouches its
+	// claim and is never reaped. <= 0 DISABLES the arm entirely — the
+	// born-red control whose disabled posture is the pre-fix starved
+	// world (pinned); production arms the 5m default through the
+	// config loader (board.resumeReconcileGraceSeconds →
+	// boardEngineConfigOf — the review r1 wiring fix;
+	// DefaultEngineConfig remains the test/hand-built helper).
+	// Default 5m.
+	ResumeReconcileGrace time.Duration
 }
 
 // DefaultEngineConfig returns the R6 code defaults (+ the #1747
@@ -277,6 +295,7 @@ func DefaultEngineConfig() EngineConfig {
 		DeadClaimGrace:          5 * time.Minute,
 		DueMarkObservationLag:   time.Second,
 		PhantomReapGrace:        5 * time.Minute,
+		ResumeReconcileGrace:    5 * time.Minute,
 	}
 }
 

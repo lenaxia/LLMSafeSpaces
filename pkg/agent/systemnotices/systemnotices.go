@@ -195,6 +195,22 @@ type noticingAdapter struct {
 
 var _ agent.Adapter = (*noticingAdapter)(nil)
 
+// InvalidatePassword forwards the workspace-password invalidation to
+// the wrapped adapter. EXPLICIT, not left to the embedded interface:
+// agent.Adapter's method set has no InvalidatePassword, so the
+// handlers' structural assertion would fail silently through this
+// wrapper and the transports' password memo would survive every
+// phase-change invalidation — the #1127 lesson ("production adapters
+// are wrapped, and seam assertions fail silently through wrappers",
+// the same documentation pkg/agent/adapter.go carries for
+// CountMessages). With the forward, the assertion lands here and the
+// memo dies on the same invalidation path as the wsstate shared cache.
+func (n *noticingAdapter) InvalidatePassword(workspaceID string) {
+	if inv, ok := n.Adapter.(interface{ InvalidatePassword(workspaceID string) }); ok {
+		inv.InvalidatePassword(workspaceID)
+	}
+}
+
 func (n *noticingAdapter) Send(ctx context.Context, userID, workspaceID, sessionID, text string, opts session.SendOpts) (*session.Message, error) {
 	return n.Adapter.Send(ctx, userID, workspaceID, sessionID, n.withNotice(ctx, workspaceID, text), opts)
 }
