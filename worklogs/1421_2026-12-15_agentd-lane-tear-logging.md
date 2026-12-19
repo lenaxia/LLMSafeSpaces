@@ -138,3 +138,24 @@ The story re-armed to `in_progress` at 18:50:35Z (attempt 1, session copper-trin
 - lenaxia posts `/review` (OWNER association; the CLI assert passes for an admin commenter), or pushes one commit (synchronize actor = lenaxia → assert passes for admin), or merges directly (precedent: #2366 merged verdict-less at 07:23:52Z).
 
 **This leg's repair**: the §12 + COORDINATE row update landed as the FINAL docs commit (the verdict is SHA-pinned — no pushes after it); then `/review` posted as the APP identity (Rule 0b) on the final head, engaging the comment path's TOKEN mode. The verdict stays the LLM reviewer's — approve or request-changes is the reviewer's call, never self-merge. Process note banked for the platform lanes: worker legs must mint App installation tokens for ALL gh writes (Rule 0b); the lenaxia-gh-default trap is exactly what stranded this PR's review. Post-merge hygiene note: PR #2370 carries NO code — the deliverable itself is already on main via #2366 (`8b1ec31b8`) with the pins green on the merged tree (§9); this PR is the docs/CHANGELOG-repair vehicle only.
+
+## §13 — the adoption leg + the merge leg (2026-12-19, the orphaned-PR adoption lane)
+
+§12's "landed as the FINAL docs commit (the verdict is SHA-pinned — no pushes
+after it)" is FALSE as of this leg — recorded honestly here:
+
+- **The merge leg**: the authoring session went offline; the orphaned-PR
+  adoption lane merged origin/main into the branch (merge commit 37f62af1b,
+  pushed after §12's pin — the pin described the branch's own docs state, not
+  the head history's last word). The merge resolution RE-introduced four
+  already-released `[0.44.51]` entries into `[Unreleased]` (the contract-spec,
+  #2305-Phase-0, slot-gate-r2, and govuln entries — the branch's old-position
+  [Unreleased] block vs main's restructured top) — the exact duplication class
+  §12's own guard (ChangelogDuplicateHeadersCheck) cannot see (##-level only).
+- **The repair**: the four zombie entries dropped from [Unreleased] (story-id
+  occurrence counts re-pinned to match main: each released entry exactly once);
+  the lane-tear entry stays re-headed under [Unreleased] — the PR's actual
+  deliverable (the mangled headingless bullets removed from the [0.44.50] tail,
+  the entry properly headed, verified single-occurrence).
+- The COORDINATE row's disposition updated to match (the "no pushes after"
+  claim replaced by this leg's record).

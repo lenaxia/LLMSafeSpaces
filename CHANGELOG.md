@@ -134,19 +134,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The correlated pair (AC2)**: the tear registers in the unmatched-tear register; when a lane re-opens from the same peer host (redials change the TCP port, not the pod) within the window, its open logs `sessionstate: ABI lane re-established after tear` with the SAME `lane_event_id`, the torn lane's id, and the ACTUAL reconnect outcome (resume honored — ring replay from cursor / snapshot-first fallback / fresh subscribe). One tear, one pair — never a storm.
 - **Born-red pins** (`lane_tear_test.go`): the injected tear (client ctx cancel mid-lane — the incident class) produces the ERROR pair; every leg red on the pre-fix tree (the owning pod's silence, reproduced), green post-fix. The pre-fix-silence leg is pinned explicitly (the 14-hour blind pod reddens on regression), plus the one-tear-one-ERROR pin and the torn-at-birth cursor-0 caught-up-resume expectation pin. Suite: `go test ./cmd/workspace-agentd/sessionstate/` green (34s), `-race` on the stream slices green, `go build ./...` + `go vet` clean.
 
-### Added — the harness-behavior contract spec: the abstracted harness interface's expected behaviors enumerated as a testable design doc (tsk-robust-kelp-endures)
-
-
-### Added — #2305 Phase 0: the README front door (the first screen now converts a curious browser into a runner, tsk-spherical-okra-paints)
-
-
-### Fixed — the slot gate's live findings r2: the review lane holds its lease, a terminal row never mints a worker, phantom claims are reaped (tsk-fragrant-textile-loses)
-
-### Fixed — the govuln story's post-merge citation truth + the duplicate-version-header guard (tsk-inky-almanac-rambles)
-
-- **The #2344 merge's citation residue repaired:** the post-approval branch rewrite (64172f2d2→7bf60726b, 20:32:28–36Z) had doubled the whole CHANGELOG (every version header 256×, +37,059 lines) into main and resurrected the round-0-flagged stale bullet; main's header collapse (45017cd48) restored the headers but kept BOTH "the bump" bullets — the stale one (citing job 151796493646 as "the PR head's run", its head_sha 68b253ab8 rewritten away) is now deleted, the surviving citation is re-pointed to run 49386057148 / job 151997295553 on head 7bf60726b (the exact tree squash-merged to main as f7f1bc7fb — tree-identical, verified), and the two superseded runs stay as labeled history. The worklog reference in the [0.44.47] entry corrected NNNN → 1409 (the repolint-assigned number).
-- **The review-demanded pin:** `pkg/repolint` grows the duplicate-version-header check (`ChangelogDuplicateHeadersCheck` + its test family, wired into cmd/repolint as `runChangelogDuplicateHeaders`) — any CHANGELOG.md `## [ … ]` heading appearing more than once outside a fenced block is a lint failure naming the header, its count, and the #2344 incident. Born-red: the fixture reproduces the shipped stacked-header shape (3×) and fails; the live-tree pin redds the suite at the exact commit that ever doubles the ledger again.
-
 ## [0.44.55] - 2026-12-19
 
 ### Fixed — the wsstate-password N+1: the session walks' credential cascade (#2419)
