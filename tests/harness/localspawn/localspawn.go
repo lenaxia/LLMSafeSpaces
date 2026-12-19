@@ -492,15 +492,26 @@ func (s *Server) waitHealthy(t *testing.T, timeout time.Duration) {
 	t.Fatalf("localspawn: the opencode child never answered /global/health within %s — the boot is wedged (the child's log tail rides the cleanup dump)", timeout)
 }
 
-// resolveGeneration runs the ONE bounded /api/info body-read (the #2238
-// discriminator: 200 JSON carrying a version string = 2.x; anything
-// else — the 1.18.x HTML shell, a transport failure — = not-2.x, the
-// mixed-fleet posture). A boot whose generation is unreadable fails
-// LOUD: the drivers would pin V1 against an unknown binary.
+// resolveGeneration requires the /api/info verdict STABLE before the
+// spawn is declared ready: the 2.x bootstrap's route-remount window
+// answers non-200 AFTER a first 200-JSON verdict (CI run 50439209483:
+// health-green at T, one 200-JSON verdict at T, a non-200 at the
+// ADAPTER's own one-probe dispatch T+~0.1s — the resolve seam's
+// ONE-probe discipline classified v1 definitively and every arm rode
+// the deleted V1 route group into the 405). A single verdict is not
+// readiness; the STABLE verdict is: two consecutive 200-JSON reads
+// (version non-empty) separated by ≥750ms. The 1.x shapes stay
+// definitive on the FIRST read (the 200-HTML shell — the silent-200
+// trap is the 1.x line's own answer, never retried), and a transport
+// failure is a read miss (retry within the window — the child was
+// health-green a moment ago). The window closing loud is the harness
+// bug it names.
 func (s *Server) resolveGeneration(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	probe := &http.Client{Timeout: 2 * time.Second}
+	const stabilityGap = 750 * time.Millisecond
+	streak := 0
 	for time.Now().Before(deadline) {
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, s.BaseURL+"/api/info", nil)
 		if err == nil {
@@ -511,20 +522,34 @@ func (s *Server) resolveGeneration(t *testing.T) {
 				var info struct {
 					Version string `json:"version"`
 				}
-				if json.Unmarshal(body, &info) == nil && info.Version != "" {
-					s.Generation2 = true
-					s.Version = info.Version
+				if resp.StatusCode == http.StatusOK && json.Unmarshal(body, &info) == nil && info.Version != "" {
+					// A 200-JSON verdict: candidate 2.x — the stability
+					// gate (the remount window closes and STAYS closed).
+					streak++
+					if streak >= 2 {
+						s.Generation2 = true
+						s.Version = info.Version
+						return
+					}
+					time.Sleep(stabilityGap)
+					continue
+				}
+				if resp.StatusCode == http.StatusOK {
+					// 200 non-JSON (the 1.18.x HTML shell) or versionless:
+					// the 1.x line, DEFINITIVELY — the mixed-fleet posture.
+					s.Generation2 = false
+					s.Version = ""
 					return
 				}
-				// A 200 non-JSON body: the 1.x HTML shell — definitive.
-				s.Version = ""
-				return
 			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		// A read miss (non-200, transport): still inside the boot
+		// window — reset the streak and retry within the bound.
+		streak = 0
+		time.Sleep(300 * time.Millisecond)
 	}
 	s.Stop()
-	t.Fatalf("localspawn: the opencode child's /api/info never answered within %s — an unreadable boot is a harness bug, not a mixed-fleet verdict", 30*time.Second)
+	t.Fatalf("localspawn: the opencode child's /api/info never reached a stable verdict within %s — an unreadable boot is a harness bug, not a mixed-fleet verdict", 30*time.Second)
 }
 
 // randomPassword mints the spawned server's Basic credential.

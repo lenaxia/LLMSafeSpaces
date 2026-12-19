@@ -747,15 +747,22 @@ harness-behavior-tier1:
 # (.github/workflows/harness-behavior-nightly.yml) is this target's caller.
 harness-behavior-tier2:
 	@echo "== harness-behavior tier 2: the real-LLM suites =="
-	@echo "-- B3 status truth: the spawn/restore/restart/re-claim/upgrade × busy/settled/failed edge matrix"
-	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/statusprop/
-	@echo "-- B4 long-chain endurance: the ≥200-turn ledger + no-progress dump"
-	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/longchain/
-	@echo "-- B5 compaction completion: the real threshold crossing + coherent continuation"
-	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/compaction/
-	@echo "-- B6 stream integrity: the forced-disconnect × 5-cycle matrix + fold accounting"
-	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/ssereconnect/
-	@echo "== tier 2 battery complete =="
+	@fail=0; \
+	{ \
+	echo "-- B3 status truth: the spawn/restore/restart/re-claim/upgrade × busy/settled/failed edge matrix"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/statusprop/ || fail=1; \
+	echo "-- B4 long-chain endurance: the ≥200-turn ledger + no-progress dump"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/longchain/ || fail=1; \
+	echo "-- B5 compaction completion: the real threshold crossing + coherent continuation"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/compaction/ || fail=1; \
+	echo "-- B6 stream integrity: the forced-disconnect × 5-cycle matrix + fold accounting"; \
+	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/ssereconnect/ || fail=1; \
+	} ; \
+	if [ $$fail -ne 0 ]; then \
+	echo "== tier 2 battery RED: at least one suite failed — every suite's verdict is above (a red battery is still red, never at the cost of blinding the rest) =="; \
+	exit 1; \
+	fi; \
+	echo "== tier 2 battery complete =="
 
 # harness-behavior-tier3: the fail-closed pre-release gate battery (the #2387
 # posted decision: a red tier-3 BLOCKS the train — release.yml's build jobs
