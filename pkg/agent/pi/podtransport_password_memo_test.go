@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -135,4 +136,48 @@ func TestAdapter_Walk_FailedResolutionSurfacesOnce(t *testing.T) {
 		"the resolution failure surfaces (never swallowed into row shells)")
 	require.EqualValues(t, 1, cr.calls.Load(),
 		"one failed resolution per walk — the fallback path is walked once, not per session")
+}
+
+// --- the memo's own semantics ---------------------------------------------
+
+// TestPodTransport_PasswordMemo_TTLExpiryResolvesAgain pins the
+// rotation-safety window: the memo is TTL-bounded, so after expiry the
+// resolver is consulted again — a rotated password is picked up within
+// pwMemoTTL (documented on pwMemoTTL; the restart-generation flow is
+// the rotation's carrier, the TTL is the pickup bound).
+func TestPodTransport_PasswordMemo_TTLExpiryResolvesAgain(t *testing.T) {
+	tr, cr, _ := memoWalkBridge(t, 1)
+	tr.pwMemo.ttl = 10 * time.Millisecond
+	a := NewAdapter(tr, nil)
+
+	_, err := a.ListSessions(context.Background(), "u", "ws-ttl")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, cr.calls.Load(), "the first walk resolves once")
+
+	time.Sleep(20 * time.Millisecond) // past the shrunk TTL window
+	_, err = a.ListSessions(context.Background(), "u", "ws-ttl")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, cr.calls.Load(),
+		"after the TTL expires the resolver is consulted again — the memo never pins a credential forever")
+}
+
+// TestPodTransport_PasswordMemo_WorkspacesAreIsolated pins the memo
+// key: two workspaces resolve independently — no cross-workspace
+// credential bleed (the memo is keyed by workspaceID, never shared).
+func TestPodTransport_PasswordMemo_WorkspacesAreIsolated(t *testing.T) {
+	tr, cr, _ := memoWalkBridge(t, 1)
+	a := NewAdapter(tr, nil)
+
+	for _, ws := range []string{"ws-a", "ws-b"} {
+		_, err := a.ListSessions(context.Background(), "u", ws)
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 2, cr.calls.Load(),
+		"one resolution per workspace — ws-b never reuses ws-a's memoized credential")
+
+	pw, ok := tr.pwMemo.get("ws-a")
+	require.True(t, ok)
+	require.Equal(t, "test-bridge-password", pw)
+	_, ok = tr.pwMemo.get("ws-c")
+	require.False(t, ok, "an unresolved workspace has no memo entry")
 }
