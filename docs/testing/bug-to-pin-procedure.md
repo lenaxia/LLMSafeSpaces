@@ -186,8 +186,13 @@ parent-wins env semantics; worklog 1438 §A8 carries the full proof):
 The skip invocation:
 
 ```bash
-go test -skip 'TestPiRefreshEnv|TestPiSupervisor_SetSpawnEnvStores|TestPiChildCmd_ParentWins' ./cmd/workspace-agentd/
+go test -timeout 1200s -skip 'TestPiRefreshEnv_AppliesDeltaToChildEnv|TestPiRefreshEnv_EmptyDeltaIsRevocation|TestPiRefreshEnv_FailureKeepsLastGoodAndDegrades|TestPiRefreshEnv_PasswordKeyExcludedFromDerivedRev|TestPiSupervisor_SetSpawnEnvStores|TestPiChildCmd_ParentWinsOnDeltaConflict' ./cmd/workspace-agentd/
 ```
+
+The alternation enumerates each proven name EXPLICITLY — an unanchored family
+prefix (e.g. `TestPiRefreshEnv`) silently over-skips unproven members (the
+`TestPiRefreshEnv_SkewedServedRevNotTrusted` I4 pin is NOT proven
+pre-existing and must keep running).
 
 CI is the arbiter for these — the named families pass on clean runners; the skips are a
 host-side dev convenience only.
