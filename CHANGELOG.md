@@ -93,6 +93,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The real-LLM arm** — the production stack (supervise-pi + PodTransport + real pi children) against a real provider: the kill arms kill the process group (the pod-delete shape), restore spawns a NEW supervisor over the SAME session dir, the declared LLM tolerance pins the marker set's PROGRESSION (never a weaker green), the 8-minute wall budget fails loud. Skips name their flag (LLM_* creds, the pi binary, the harness port); `HARNESS_BEHAVIOR_TIER3_STRICT=1` turns every skip into a failure (fail-closed).
 - **Verified** — the mocked legs + the born-red matrix green (and -race clean) on the landing head; the pi adapter package's own suite green over the envelope change; the real-LLM leg's skip reason named (a pod whose own agentd holds the fixed harness port cannot host the lane — the nightly runner runs it for real).
 
+## [0.44.55] - 2026-12-19
+
+### Fixed — the wsstate-password N+1: the session walks' credential cascade (#2419)
+
+- **The live failure** — workspace b7e9c337's resume (789 sessions): the sessionstate reconcile's phantom-busy heal requires the pod's session enumeration → the pi count walk resolved the workspace password secret **per session** (791 × the wsstate Redis GET → deadline-exceeded under load → the K8s secret GET fallback saturating the client-go rate limiter → "context deadline exceeded") → the walk failed → the reconcile **skipped the heal rows** → the phantom busy persisted and the UI served stale latched states for every session.
+- **The fix** — the walk-level password memo (`pwMemo`): one resolution per walk/TTL window (per-workspace, 5m TTL, evict-on-expiry + opportunistic sweep), `PodTransport.InvalidatePassword(workspaceID)` wired through the full chain (`invalidateCaches` → `systemnotices.Wrap` → `HarnessRouter` → the adapter — the wrapper severance caught by review) so a rotated credential rides the phase-change invalidation hook with no TTL-stale window (the TTL is the failure-safe backstop, not the rotation mechanism). The pod-IP leg stays per-call by design (the corpse-routing semantics).
+- **Pins** — born-red (51 resolutions for a 50-session walk pre-fix → 1 post), the rotated-credential-rides-the-wire pin (the bridge decodes basic-auth), the wrapper/router/adapter forward pins, the handlers integration pin driving the exact `app.go` wiring shape, the eviction pins — all `-race` clean. Live: the real walk **791 rows, 1 resolution** (37s incl. 791 file streams); the second walk 0 additional resolutions.
+
 ## [0.44.54] - 2026-12-19
 
 ### Added — the coverage closure: the real-failure reproducer, the no-pin arms, the PTY surface, the L4 render arms (#2417)
