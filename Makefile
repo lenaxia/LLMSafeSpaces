@@ -14,6 +14,7 @@ BINARY_UNIX=$(BINARY_NAME)_unix
         helm-chart-test helm-deploy \
         openapi-validate \
         repolint repolint-build chart-sync-migrations install-hooks \
+        tla \
         relay-bin \
         abi-generate abi-lint abi-breaking abi-check abi-codegen-tools \
         check tools-install \
@@ -274,6 +275,12 @@ openapi-validate:
 # the regression cases and worklog 0098 for the originating incident.
 repolint: repolint-build
 	./bin/repolint
+
+# tla: the TLC model-checking lane (spec/tla/README.md) — the same script CI
+# runs (.github/workflows/tla-model-checking.yml): pinned tla2tools, every
+# MC_*.cfg model, state-space bounds enforced (spec/tla/models.tsv).
+tla:
+	spec/tla/run-tlc-lane.sh
 
 # repolint-build: build the repolint binary WITHOUT running checks. Used by
 # .githooks/post-rewrite, which needs the binary available even when the
