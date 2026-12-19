@@ -90,11 +90,14 @@ func TestIntegration_BindingLifecycle(t *testing.T) {
 	ids := make([]string, 3)
 	for i := 0; i < 3; i++ {
 		name := []string{"key-a", "key-b", "key-c"}[i]
-		s, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
+		s, err := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
 			Name: name, Type: SecretTypeLLMProvider,
 			Value:    `{"kind":"x","slug":"x","apiKey":"val-` + name + `"}`,
 			Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
 		})
+		if err != nil {
+			t.Fatalf("CreateSecret(%s): %v", name, err)
+		}
 		ids[i] = s.ID
 	}
 
@@ -211,10 +214,13 @@ func TestIntegration_AuditCompleteness(t *testing.T) {
 	// Create — env-secret (the generic fixture's post-sunset shape;
 	// api-key creation is refused since 2026-12-19, and the round-trip
 	// audit entries below are type-agnostic)
-	s, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
+	s, err := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
 		Name: "audit-complete", Type: SecretTypeEnvSecret, Value: "v",
 		Metadata: json.RawMessage(`{"var_name":"AUDIT_COMPLETE"}`),
 	})
+	if err != nil {
+		t.Fatalf("CreateSecret: %v", err)
+	}
 
 	// Update
 	svc.UpdateSecret(ctx, "user-1", sessionID, nil, s.ID, UpdateSecretRequest{Value: "v2"})
