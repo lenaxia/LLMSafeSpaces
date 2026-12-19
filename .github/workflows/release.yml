@@ -224,7 +224,11 @@ jobs:
     env:
       LLM_BASE_URL: ${{ secrets.OPENAI_API_BASE }}
       LLM_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      LLM_MODEL: ${{ vars.LLM_MODEL || 'default' }}
+      # Secrets are the reliable channel: the 0.44.53 train's tier-3 job env
+      # showed LLM_MODEL: default despite the repo variable being set before
+      # the run (vars-context propagation is unreliable); the SECRET channel
+      # resolved fine in the same run. Fall back to vars, then 'default'.
+      LLM_MODEL: ${{ secrets.LLM_MODEL || vars.LLM_MODEL || 'default' }}
       # The diagnostic-dump dir the suites write into (longchain's
       # DefaultArtifactDir honors this env; the os.TempDir fallback never
       # lands in the workspace so the upload path below would find nothing

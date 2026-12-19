@@ -16,9 +16,10 @@ func TestIntegration_SecretCRUD_FullStack(t *testing.T) {
 	svc, _, sessionID := setupSecretService(t)
 	ctx := context.Background()
 
-	// Create
+	// Create — llm-provider (the openai-kind fixture's post-sunset shape;
+	// the api-key type was removed on 2026-12-19).
 	created, err := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "integration-test", Type: SecretTypeAPIKey,
+		Name: "integration-test", Type: SecretTypeLLMProvider,
 		Value:    `{"apiKey":"sk-test-123","kind":"openai","slug":"openai"}`,
 		Metadata: json.RawMessage(`{"kind":"openai","slug":"openai","model":"gpt-4o"}`),
 	})
@@ -37,7 +38,7 @@ func TestIntegration_SecretCRUD_FullStack(t *testing.T) {
 	if got.Name != "integration-test" {
 		t.Errorf("Name mismatch: %s", got.Name)
 	}
-	if got.Type != SecretTypeAPIKey {
+	if got.Type != SecretTypeLLMProvider {
 		t.Errorf("Type mismatch: %s", got.Type)
 	}
 
@@ -84,12 +85,14 @@ func TestIntegration_BindingLifecycle(t *testing.T) {
 	svc, _, sessionID := setupSecretService(t)
 	ctx := context.Background()
 
-	// Create 3 secrets
+	// Create 3 secrets — llm-provider (the generic kind/slug fixture's
+	// post-sunset shape; api-key creation is refused since 2026-12-19)
 	ids := make([]string, 3)
 	for i := 0; i < 3; i++ {
 		name := []string{"key-a", "key-b", "key-c"}[i]
 		s, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-			Name: name, Type: SecretTypeAPIKey, Value: "val-" + name,
+			Name: name, Type: SecretTypeLLMProvider,
+			Value:    `{"kind":"x","slug":"x","apiKey":"val-` + name + `"}`,
 			Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
 		})
 		ids[i] = s.ID
@@ -205,10 +208,12 @@ func TestIntegration_AuditCompleteness(t *testing.T) {
 	store.audit = nil
 	store.mu.Unlock()
 
-	// Create
+	// Create — env-secret (the generic fixture's post-sunset shape;
+	// api-key creation is refused since 2026-12-19, and the round-trip
+	// audit entries below are type-agnostic)
 	s, _ := svc.CreateSecret(ctx, "user-1", sessionID, nil, CreateSecretRequest{
-		Name: "audit-complete", Type: SecretTypeAPIKey, Value: "v",
-		Metadata: json.RawMessage(`{"kind":"x","slug":"x"}`),
+		Name: "audit-complete", Type: SecretTypeEnvSecret, Value: "v",
+		Metadata: json.RawMessage(`{"var_name":"AUDIT_COMPLETE"}`),
 	})
 
 	// Update

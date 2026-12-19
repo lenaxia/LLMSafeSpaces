@@ -380,10 +380,11 @@ func TestPgE2E_FullSecretLifecycle(t *testing.T) {
 		t.Fatalf("UnlockDEK: %v", err)
 	}
 
-	// Create secret
+	// Create secret — llm-provider (the anthropic-kind fixture's
+	// post-sunset shape; api-key creation is refused since 2026-12-19)
 	created, err := svc.CreateSecret(ctx, userID, "e2e-session", nil, CreateSecretRequest{
-		Name: "pg-e2e-secret", Type: SecretTypeAPIKey,
-		Value:    `{"apiKey":"sk-real-test-key"}`,
+		Name: "pg-e2e-secret", Type: SecretTypeLLMProvider,
+		Value:    `{"apiKey":"sk-real-test-key","kind":"anthropic","slug":"anthropic"}`,
 		Metadata: json.RawMessage(`{"kind":"anthropic","slug":"anthropic"}`),
 	})
 	if err != nil {

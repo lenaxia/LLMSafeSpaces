@@ -75,7 +75,11 @@ func setupTestRouter(t *testing.T) (*gin.Engine, *secrets.SecretService, string)
 func TestHandler_CreateSecret_Success(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
-	body := `{"name":"my-key","type":"api-key","value":"sk-secret","metadata":{"kind":"openai","slug":"openai"}}`
+	// The api-key type was removed on 2026-12-19 (US-44.9); the openai-kind
+	// fixture migrates to llm-provider with structured provider data
+	// (docs/migration/api-key-to-llm-provider.md), mirroring
+	// secrets_llmprovider_test.go's create shape.
+	body := `{"name":"my-key","type":"llm-provider","value":"{\"kind\":\"openai\",\"slug\":\"openai\",\"apiKey\":\"sk-secret\",\"default\":\"openai/gpt-4o\"}","metadata":{}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -91,8 +95,35 @@ func TestHandler_CreateSecret_Success(t *testing.T) {
 	if resp.Name != "my-key" {
 		t.Errorf("Expected name 'my-key', got '%s'", resp.Name)
 	}
-	if resp.Type != secrets.SecretTypeAPIKey {
-		t.Errorf("Expected type api-key, got %s", resp.Type)
+	if resp.Type != secrets.SecretTypeLLMProvider {
+		t.Errorf("Expected type llm-provider, got %s", resp.Type)
+	}
+}
+
+// TestHandler_CreateSecret_APIKeySunset pins the born-red contract of the
+// api-key sunset (docs/migration/api-key-to-llm-provider.md): the platform
+// removed the api-key secret type ON 2026-12-19, so a NEW api-key create
+// MUST be refused with 400 and an actionable message naming the sunset date
+// and the migration targets. Existing api-key rows remain functional — the
+// read/update paths are not gated, only creation is.
+func TestHandler_CreateSecret_APIKeySunset(t *testing.T) {
+	router, _, _ := setupTestRouter(t)
+
+	body := `{"name":"legacy-new","type":"api-key","value":"sk-too-late","metadata":{"kind":"openai","slug":"openai"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 for post-sunset api-key create, got %d: %s", w.Code, w.Body.String())
+	}
+	if !bytes.Contains(w.Body.Bytes(), []byte("removed on 2026-12-19")) {
+		t.Errorf("Error must pin the sunset date, got: %s", w.Body.String())
+	}
+	if !bytes.Contains(w.Body.Bytes(), []byte("migrate to llm-provider")) {
+		t.Errorf("Error must name the migration target, got: %s", w.Body.String())
 	}
 }
 
@@ -129,7 +160,7 @@ func TestHandler_CreateSecret_MissingMetadata(t *testing.T) {
 func TestHandler_CreateSecret_Duplicate(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
-	body := `{"name":"dup","type":"api-key","value":"v1","metadata":{"kind":"x","slug":"x"}}`
+	body := `{"name":"dup","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"v1\"}","metadata":{}}`
 	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
 	req1.Header.Set("Content-Type", "application/json")
 	w1 := httptest.NewRecorder()
@@ -154,7 +185,7 @@ func TestHandler_ListSecrets(t *testing.T) {
 
 	// Create two secrets
 	for _, name := range []string{"key-1", "key-2"} {
-		body := `{"name":"` + name + `","type":"api-key","value":"v","metadata":{"kind":"x","slug":"x"}}`
+		body := `{"name":"` + name + `","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"v\"}","metadata":{}}`
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -194,7 +225,7 @@ func TestHandler_UpdateSecret(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
 	// Create
-	createBody := `{"name":"updatable","type":"api-key","value":"old","metadata":{"kind":"x","slug":"x"}}`
+	createBody := `{"name":"updatable","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"old\"}","metadata":{}}`
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(createBody))
 	createReq.Header.Set("Content-Type", "application/json")
 	cw := httptest.NewRecorder()
@@ -203,8 +234,9 @@ func TestHandler_UpdateSecret(t *testing.T) {
 	var created secrets.SecretResponse
 	json.Unmarshal(cw.Body.Bytes(), &created)
 
-	// Update
-	updateBody := `{"value":"new-value"}`
+	// Update — the llm-provider type validates the value on update too,
+	// so the new value is valid LLMProviderData JSON.
+	updateBody := `{"value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"new-value\"}"}`
 	updateReq := httptest.NewRequest(http.MethodPut, "/api/v1/secrets/"+created.ID, bytes.NewBufferString(updateBody))
 	updateReq.Header.Set("Content-Type", "application/json")
 	uw := httptest.NewRecorder()
@@ -219,7 +251,7 @@ func TestHandler_DeleteSecret(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
 	// Create
-	createBody := `{"name":"deletable","type":"api-key","value":"v","metadata":{"kind":"x","slug":"x"}}`
+	createBody := `{"name":"deletable","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"v\"}","metadata":{}}`
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(createBody))
 	createReq.Header.Set("Content-Type", "application/json")
 	cw := httptest.NewRecorder()
@@ -251,7 +283,7 @@ func TestHandler_Bindings(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
 	// Create a secret
-	createBody := `{"name":"bindable","type":"api-key","value":"v","metadata":{"kind":"x","slug":"x"}}`
+	createBody := `{"name":"bindable","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"v\"}","metadata":{}}`
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(createBody))
 	createReq.Header.Set("Content-Type", "application/json")
 	cw := httptest.NewRecorder()
@@ -291,7 +323,7 @@ func TestHandler_AuditLog(t *testing.T) {
 	router, _, _ := setupTestRouter(t)
 
 	// Create a secret (generates audit entry)
-	body := `{"name":"audited","type":"api-key","value":"v","metadata":{"kind":"x","slug":"x"}}`
+	body := `{"name":"audited","type":"llm-provider","value":"{\"kind\":\"x\",\"slug\":\"x\",\"apiKey\":\"v\"}","metadata":{}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
