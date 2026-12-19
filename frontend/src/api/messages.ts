@@ -4,7 +4,9 @@ import type { Message, SendMessageRequest } from "./types";
 
 // ContractMessage is the wire shape from the API's GetHistory endpoint
 // when the Adapter is wired (US-65.4). Mirrors pkg/session.Message.
-interface ContractMessage {
+// Exported: the #2385 keep-list contract tests type their fixtures
+// against the wire shape.
+export interface ContractMessage {
   id: string;
   type: string;
   createdAt?: string;
@@ -38,7 +40,26 @@ interface ContractMessage {
   model?: { id?: string; provider?: string };
   // The turn-failure envelope (pkg/session.Message.Error on the wire):
   // code "provider_error" | "aborted" + the verbatim reason.
+  // #2385 context: contract_gen.go marshals it as `error` by design; the
+  // part union is capped at 5 forever (design 0049 §4.1 rule 1), so
+  // errors ride THIS field, never a part. It was typed out of existence
+  // here once: an assistant message whose only payload is an error has
+  // EMPTY parts BY DESIGN (the turn failed before anything rendered) and
+  // the parts-length filter then dropped the whole message — every 429
+  // became a silent gap (the 2026-12-16 incident). #2417's landed B2 arm
+  // already keeps and MARKS that turn (below); #2385's remaining delta
+  // here is the model_switch disposition.
   error?: { code?: string; message?: string } | null;
+  // #2385: model_switch endpoints (contract ModelRef) — the divider
+  // text's two models. They ride dedicated message fields, not parts.
+  fromModel?: { id?: string; provider?: string };
+  toModel?: { id?: string; provider?: string };
+  // #2385: documented-drop message shapes (shell/agent_switch/system) —
+  // typed so fixtures against the full wire shape stay honest.
+  command?: string;
+  exitCode?: number;
+  fromAgent?: string;
+  toAgent?: string;
 }
 
 // ZERO_PART_TURN_REASON mirrors pkg/session.ZeroPartTurnReason (the ONE
@@ -64,9 +85,68 @@ function compactionRecordText(m: ContractMessage): string {
   return partText || m.text || "";
 }
 
+// model_switch → the system divider (#2385). The models ride the
+// contract's dedicated message fields (fromModel/toModel), not parts; a
+// missing endpoint is rendered as unknown rather than invented. The pi
+// leg records only the to-side (pkg/agent/pi translate.go maps
+// model_change through ModelSwitchMessage(id, nil, to)), so every
+// endpoint shape must divide honestly.
+function modelSwitchDivider(m: ContractMessage): Message {
+  const from = m.fromModel?.id;
+  const to = m.toModel?.id;
+  let systemText: string;
+  if (from && to) systemText = `Switched model: ${from} → ${to}`;
+  else if (from) systemText = `Switched model: ${from} → (unknown)`;
+  else if (to) systemText = `Switched model: ${to}`;
+  else systemText = "Model switched";
+  return {
+    id: m.id,
+    role: "system",
+    parts: [],
+    systemText,
+    createdAt: m.createdAt || undefined,
+  };
+}
+
+// --- The #2385 keep-list: a DOCUMENTED CONTRACT, not a patch ---
+//
+// transformHistory is the single choke point BOTH history paths share
+// (getHistory — useChatStream's fallback path; getHistoryPage — the
+// infinite-query hot path, useMessageHistory), so the survival set is
+// enumerated here, once, with a written disposition for every
+// MessageType the frozen ABI can emit (frontend/src/abi contract_pb.ts,
+// the same generated enum ChatPage consumes):
+//
+//   USER         survives with displayable parts (dropped only when it
+//                has no parts and no error — nothing to show)
+//   ASSISTANT    survives with displayable parts OR the turn-failure
+//                envelope — empty parts BECAUSE the turn failed are kept
+//                with the envelope verbatim (#2417's landed B2 arm), and
+//                the unmarked zero-part shape is MARKED here (never a
+//                clean empty completion); MessageBubble renders the
+//                turn-failure marker + the verbatim reason from
+//                Message.error
+//   MODEL_SWITCH survives as a system divider (role "system" +
+//                systemText) — model changes are attributable in the
+//                transcript, never silently swallowed (#2385)
+//   COMPACTION   survives as the TYPED compaction record (#2417's landed
+//                B5 arm — the record card, never absorbed, never a
+//                silent gap)
+//   SHELL        dropped today — the frontend has no shell-entry
+//                surface (documented drop, not an accident)
+//   AGENT_SWITCH dropped today — the frontend has no agent-switch
+//                surface (documented drop, not an accident)
+//   SYSTEM       dropped today — contract system notes have no frontend
+//                surface yet
+//
+// messages.2385.test.ts walks the generated ABI enum against this
+// table and the transform's actual fates: a message type added to the
+// contract without a disposition here (and a fate in the transform)
+// reddens the contract test.
+
 export function transformHistory(raw: ContractMessage[]): Message[] {
   return raw
-    .filter((m) => m.type === "user" || m.type === "assistant" || m.type === "compaction")
+    .filter((m) => m.type === "user" || m.type === "assistant" || m.type === "compaction" || m.type === "model_switch")
     .map((m): Message | null => {
       // B5 (contract §2.9): the compaction renders as a TYPED history
       // record — never silently absorbed into the message list, never a
@@ -80,6 +160,11 @@ export function transformHistory(raw: ContractMessage[]): Message[] {
           parts: [{ type: "compaction", text: compactionRecordText(m) }],
           createdAt: m.createdAt || undefined,
         };
+      }
+      // #2385: model_switch is the system divider (see the keep-list
+      // above) — attributable in the transcript, never a chat bubble.
+      if (m.type === "model_switch") {
+        return modelSwitchDivider(m);
       }
       const rawParts = m.parts ?? [];
       const envelope = m.error?.code || m.error?.message
