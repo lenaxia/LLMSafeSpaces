@@ -74,7 +74,7 @@ const wedgeConvergenceWindow = 30 * time.Second
 func requireStubRelayLane(t *testing.T, arm string) {
 	t.Helper()
 	if !localspawn.BinaryAvailable() {
-		t.Skipf("SKIP (typed, loud): the %s stub-relay arm needs the REAL opencode harness binary (OPENCODE_BINARY or an opencode on PATH) — "+
+		t.Skipf("SKIP (typed, loud): the %s stub-relay arm needs the REAL opencode harness binary (OPENCODE_BINARY, an opencode on PATH, or the pinned-cache binary a prior resolveBinary download left) — "+
 			"the arm's provider IS the in-process stub relay (LLM_* credentials are minted from the stub and set explicitly; "+
 			"the credential-pattern gates of the real-LLM legs do NOT apply here), "+
 			"so the only environmental prerequisite is the harness binary itself. A SKIP is never a pass (governance rule 5)", arm)

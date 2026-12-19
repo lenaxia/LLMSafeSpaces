@@ -115,19 +115,46 @@ func CredentialsFromEnv() Credentials {
 	}
 }
 
+// pinnedBinaryCacheDir is the pinned-download lane's cache root (the
+// integration harness's cache shape — one download per machine, every
+// later resolution reuses it). A var only for the gate pin's
+// redirection; production callers see the fixed shape.
+var pinnedBinaryCacheDir = func() string {
+	return filepath.Join(os.TempDir(), "opencode-localspawn-binaries")
+}
+
+// pinnedBinaryPath is the cache lane's binary location: the
+// Dockerfile-pinned release (opencodeVersionPin) — the file the
+// download lands in and every later resolution reuses.
+func pinnedBinaryPath() string {
+	return filepath.Join(pinnedBinaryCacheDir(), fmt.Sprintf("opencode-%s", opencodeVersionPin))
+}
+
 // BinaryAvailable reports whether a real harness binary is resolvable
-// WITHOUT the pinned-download lane (the OPENCODE_BINARY switch or a
-// PATH binary). It is the stub-relay arms' availability gate: those
-// arms' provider IS the stub relay (LLM_* credentials are minted from
-// the stub, never consulted), so the ONLY environmental prerequisite is
-// the real harness binary itself — an absent binary skips the arm LOUDLY
-// naming the gate, never blocks it on credentials the arm does not need.
+// WITHOUT a fresh download — resolveBinary's exists-NOW lanes: the
+// OPENCODE_BINARY switch, a PATH binary, or the pinned-cache binary a
+// prior resolveBinary download left behind. It is the stub-relay arms'
+// availability gate: those arms' provider IS the stub relay (LLM_*
+// credentials are minted from the stub, never consulted), so the ONLY
+// environmental prerequisite is the real harness binary itself — an
+// absent binary skips the arm LOUDLY naming the gate, never blocks it
+// on credentials the arm does not need.
+//
+// The gate deliberately does NOT pre-approve the download lane itself:
+// whether the pinned release can be fetched is a network question the
+// gate answers by fetching nothing (the spawn's own provisioning does
+// the fetch, loudly, on t.Fatalf). The tier lanes that mean to run the
+// arms export OPENCODE_BINARY (the ci.yml origin-plugin-pin job's
+// precedent) — a cold cache with no switch is the loud skip.
 func BinaryAvailable() bool {
 	if p := strings.TrimSpace(os.Getenv("OPENCODE_BINARY")); p != "" {
 		_, err := os.Stat(p) //nolint:gosec // G703: the operator-documented OPENCODE_BINARY switch, not untrusted input
 		return err == nil
 	}
-	_, err := exec.LookPath("opencode")
+	if _, err := exec.LookPath("opencode"); err == nil {
+		return true
+	}
+	_, err := os.Stat(pinnedBinaryPath()) //nolint:gosec // G703: the pinned-cache path is constructed from constants, not untrusted input
 	return err == nil
 }
 
@@ -399,9 +426,10 @@ func resolveBinary(t *testing.T) string {
 		return p
 	}
 
-	// The pinned download (runtimes/opencode/Dockerfile's ONE pin).
-	cacheDir := filepath.Join(os.TempDir(), "opencode-localspawn-binaries")
-	binPath := filepath.Join(cacheDir, fmt.Sprintf("opencode-%s", opencodeVersionPin))
+	// The pinned download (runtimes/opencode/Dockerfile's ONE pin) —
+	// the cache lane BinaryAvailable's third branch reads.
+	cacheDir := pinnedBinaryCacheDir()
+	binPath := pinnedBinaryPath()
 	if _, err := os.Stat(binPath); err == nil {
 		return binPath
 	}

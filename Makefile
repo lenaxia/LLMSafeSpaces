@@ -754,6 +754,8 @@ harness-behavior-tier2:
 	echo "-- the REV-2 real-failure lane: the stub-relay arms (the REAL harness + the scripted stub provider — the recorded failure classes reproduced for REAL; gated on the stub's own availability, never on LLM_* credentials)"; \
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/stubrelay/ || fail=1; \
 	$(GOTEST) -tags integration -count=1 -timeout 1800s ./tests/harness/sendsettle/ -run 'TestHarnessSendSettleTotality_RealEmptyCompletionStubRelay' || fail=1; \
+	echo "-- the agentd IC-1 admission arm: the REAL harness + the REAL admission stack against the recorded provider-429 shapes (the lane's fifth stub-relay arm — the tier-1 battery's selector family is mocked-only)"; \
+	$(GOTEST) -count=1 -timeout 900s ./cmd/workspace-agentd/ -run 'TestAdmissionReal429StubRelay' || fail=1; \
 	echo "-- B3 status truth: the spawn/restore/restart/re-claim/upgrade × busy/settled/failed edge matrix"; \
 	$(GOTEST) -count=1 -timeout 2400s -v ./tests/harness/statusprop/ || fail=1; \
 	echo "-- B4 long-chain endurance: the ≥200-turn ledger + no-progress dump"; \

@@ -100,21 +100,15 @@ func TestAdmissionReal429StubRelay(t *testing.T) {
 		t.Skip("SKIP (typed, loud): the stub-relay arms spawn a real harness process — the -short wall stays the mocked lanes")
 	}
 	if !localspawn.BinaryAvailable() {
-		t.Skipf("SKIP (typed, loud): the IC-1 stub-relay arm needs the REAL opencode harness binary (OPENCODE_BINARY or an opencode on PATH) — " +
+		t.Skipf("SKIP (typed, loud): the IC-1 stub-relay arm needs the REAL opencode harness binary (OPENCODE_BINARY, an opencode on PATH, or the pinned-cache binary a prior resolveBinary download left) — " +
 			"the arm's provider IS the in-process stub relay (LLM_* credentials are minted from the stub and set explicitly; " +
 			"the credential-pattern gates of the real-LLM legs do NOT apply here), " +
 			"so the only environmental prerequisite is the harness binary itself. A SKIP is never a pass (governance rule 5)")
 	}
 
-	// The stub: BOTH postures scripted per prompt gate (per-delivery
-	// determinism — one server, two deliveries, two scenarios).
+	// The stub: the recovery posture scripted per prompt gate (per-
+	// delivery determinism — one 429'd delivery, then the recovery).
 	s := stubrelay.Start(t, stubrelay.Script{
-		Gate:          real429RecoveryGate,
-		FailureCalls:  1,
-		FailureStatus: http.StatusTooManyRequests,
-		FailureBody:   real429StubErrorBody(real429Verbatim),
-	})
-	s.SetScript(stubrelay.Script{
 		Gate:          real429RecoveryGate,
 		FailureCalls:  1,
 		FailureStatus: http.StatusTooManyRequests,
