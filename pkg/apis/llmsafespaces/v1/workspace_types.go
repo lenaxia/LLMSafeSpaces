@@ -446,6 +446,15 @@ const (
 	// design 0053 §5.4). Only set when the pod carries the pi overlay
 	// wiring (PI_IMAGE_VOLUME=1).
 	WorkspaceConditionPiVerified WorkspaceConditionType = "PiVerified"
+	// WorkspaceConditionIdleSuspendDeferred (tsk-fuzzy-whistle-recants,
+	// 2026-12-15 b7e9c337) is True while the AUTOMATIC idle-suspend is
+	// vetoed by pending board work (or the board answer is unavailable):
+	// the observable why-not-suspended surface. Reason carries WHY
+	// (PendingBoardWork with the counts in Message, or SourceUnavailable);
+	// the condition is stripped when the board empties and the suspend
+	// proceeds. It never gates the explicit owner suspend — Spec.Suspend
+	// is honored regardless of board state.
+	WorkspaceConditionIdleSuspendDeferred WorkspaceConditionType = "IdleSuspendDeferred"
 	// WorkspaceConditionBootReady reports the platform boot phase
 	// (design 0051 sidecar migration, step 1): init-fs, bootstrap, and
 	// materialize as executed by the platform containers. False with
@@ -602,6 +611,12 @@ const (
 	ReasonPiVerificationFailed = "PiVerificationFailed"
 	ReasonPiOverlayMissing     = "PiOverlayMissing"
 	ReasonPiVerified           = "PiVerified"
+	// Idle-suspend veto (tsk-fuzzy-whistle-recants): why an idle workspace
+	// at its threshold did NOT suspend. PendingBoardWork carries the
+	// pending row counts in the condition Message; SourceUnavailable is
+	// the fail-toward-defer degradation (counts unknown, suspend deferred).
+	ReasonIdleSuspendDeferredByBoardWork = "PendingBoardWork"
+	ReasonIdleSuspendSourceUnavailable   = "SourceUnavailable"
 	// Design 0051 sidecar migration step 1: platform boot-phase outcomes
 	// (init-fs / bootstrap / materialize in the platform containers).
 	ReasonPlatformBootFailed = "PlatformBootFailed"
