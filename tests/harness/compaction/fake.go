@@ -56,6 +56,23 @@ type scriptedHarness struct {
 	poll        time.Duration
 	boundWait   time.Duration
 	emptyFiller bool // filler turns settle empty (the IC-1 born-red)
+
+	// The restart-mid-compaction deviations (the B5 restart arm's
+	// born-red battery). Both are deviations from the honest script —
+	// the happy script never uses them.
+	//
+	//   - silentAbandon: the server-side queue dies SILENTLY with the
+	//     scheduling driver's ctx — no typed outcome, no compaction, no
+	//     record. The declared witness ("the queue keeps itself") forbids
+	//     this: the promise keeps itself across the awaiting driver's
+	//     death, so a harness whose queue does not is the silent-loss
+	//     shape the restart runner must RED (neither resume nor typed).
+	//   - halfRecord: the dying machinery renders a HALF compaction
+	//     record into the walked history — a record with no completion
+	//     pair and no context reset, the exact "half-compaction silently
+	//     presented as history" shape B5's restart arm forbids.
+	silentAbandon bool
+	halfRecord    bool
 }
 
 // compactScript is the compaction's script: the summarization turn's
@@ -127,6 +144,20 @@ func withNeverFiringBoundary() scriptedOption {
 
 func withEmptyFillerReplies() scriptedOption {
 	return func(h *scriptedHarness) { h.emptyFiller = true }
+}
+
+// withSilentQueueAbandon arms the restart born-red: the server-side
+// queue dies silently with the scheduling driver's ctx (see the
+// silentAbandon field above).
+func withSilentQueueAbandon() scriptedOption {
+	return func(h *scriptedHarness) { h.silentAbandon = true }
+}
+
+// withHalfCompactionRecord arms the restart born-red: the dying
+// machinery renders a half compaction record into the walked history
+// (see the halfRecord field above).
+func withHalfCompactionRecord() scriptedOption {
+	return func(h *scriptedHarness) { h.halfRecord = true }
 }
 
 // --- the sessionDriver surface ---------------------------------------------
@@ -272,11 +303,31 @@ func (h *scriptedHarness) Watch(_ context.Context, sessionID string) (compaction
 // the fire waits for the harness-attested idle transition, re-confirms
 // it fresh (the stale-snapshot veto posture), and only then runs the
 // compaction — never at a running turn. The watcher exits on session
-// close or ctx cancel (bounded by its own wait bound).
+// close or ctx cancel (bounded by its own wait bound). The exit is
+// TYPED — the outcome resolves with the error, never silence — which
+// is the restart arm's honest machinery contract: a dead machinery
+// fails the queued compaction typed (production note: a PROCESS death
+// kills the goroutine before any delivery — that gap is pinned and
+// documented at the production seam, cmd/workspace-agentd's
+// compact_pi_boundary restart pins).
 func (h *scriptedHarness) runBoundaryWatcher(ctx context.Context, s *scriptedSession, out chan<- compactOutcome) {
 	deadline := time.Now().Add(h.boundWait)
 	for {
 		if s.isClosed() || ctx.Err() != nil {
+			if h.halfRecord && ctx.Err() != nil && !s.isClosed() {
+				// the born-red deviation: the dying machinery renders a
+				// HALF compaction record into the walked history — a
+				// typed record with no completion pair and no context
+				// reset (the half-compaction-as-history shape).
+				s.mu.Lock()
+				rec := session.CompactionMessage(
+					fmt.Sprintf("%s-compaction-half-%d", s.id, time.Now().UTC().UnixNano()),
+					"half compaction: the machinery died mid-record — no completion pair ever lands",
+					time.Now().UTC())
+				rec.SessionID = s.id
+				s.msgs = append(s.msgs, rec)
+				s.mu.Unlock()
+			}
 			out <- compactOutcome{Err: fmt.Errorf("the boundary watcher exited before firing (%v)", ctx.Err())}
 			return
 		}
@@ -315,19 +366,48 @@ func (h *scriptedHarness) runBoundaryWatcher(ctx context.Context, s *scriptedSes
 
 // runServerSideQueue is the server_side_queue witness's promise: the
 // queue keeps itself — the compaction completes at the turn boundary
-// with NO external driver to feed (that IS the witness).
+// with NO external driver to feed (that IS the witness). The queue's
+// lifetime is the HARNESS's, never the scheduling call's ctx: the
+// compact item is enqueued server-side (the opencode model — the
+// SQLite inbox), so the awaiting driver's death (a restart
+// mid-compaction) kills the WATCHER, not the QUEUE. The drain watches
+// the session's lifetime alone, and the compaction itself runs
+// harness-side on its own context — the restart arm's resume
+// disposition.
 func (h *scriptedHarness) runServerSideQueue(ctx context.Context, s *scriptedSession, out chan<- compactOutcome) {
 	for {
-		if s.isClosed() || ctx.Err() != nil {
-			out <- compactOutcome{Err: fmt.Errorf("the server-side queue was abandoned before draining (%v)", ctx.Err())}
+		if s.isClosed() {
+			out <- compactOutcome{Err: fmt.Errorf("the server-side queue was abandoned before draining (the session closed)")}
+			return
+		}
+		if h.silentAbandon && ctx.Err() != nil {
+			// the born-red deviation: a queue that dies silently with
+			// its driver — no typed outcome, no compaction, no record.
+			// The restart runner must RED this (neither resume nor
+			// typed — the silent loss).
 			return
 		}
 		if !s.isBusy() {
 			break // the boundary: the queue drains itself
 		}
-		sleepCtx(ctx, h.poll)
+		sleepCtx(context.WithoutCancel(ctx), h.poll)
 	}
-	res := h.runCompactionScript(ctx, s)
+	// The compaction runs harness-side — the session's lifetime, not
+	// the (possibly dead) driver's ctx. A dead driver ctx must not
+	// abort the summarization turn; that independence IS the witness.
+	// The silentAbandon deviation couples the turn back to the driver
+	// (the born-red: a queue whose compaction dies when its watcher
+	// dies, then never speaks).
+	scriptCtx := context.WithoutCancel(ctx)
+	if h.silentAbandon {
+		scriptCtx = ctx
+	}
+	res := h.runCompactionScript(scriptCtx, s)
+	if h.silentAbandon && ctx.Err() != nil {
+		// the born-red silent loss: no typed outcome, no completion —
+		// the queue died with its driver and never spoke.
+		return
+	}
 	res.Fire = &fireEvidence{Fired: true, WaitedForIdle: false, FiredWhileBusy: nil}
 	out <- res
 }
@@ -349,6 +429,16 @@ func (h *scriptedHarness) runCompactionScript(ctx context.Context, s *scriptedSe
 		s.emit(session.Event{
 			Type: session.EventError, Timestamp: now, SessionID: s.id, Error: h.compact.streamErr,
 		})
+	}
+	if h.silentAbandon {
+		// the coupled-turn deviation: the summarization turn dies when
+		// its driver dies — wait for that death (the born-red runner
+		// cancels right after the START event lands), then abort
+		// silently: the END never comes, the record never lands.
+		sleepCtx(ctx, h.compact.delay)
+		if ctx.Err() != nil {
+			return compactOutcome{}
+		}
 	}
 	if !h.compact.completes {
 		return compactOutcome{Err: errors.New("scripted compaction abort — the summarization turn died after the compaction start")}
