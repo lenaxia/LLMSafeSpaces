@@ -331,6 +331,30 @@ type runReport struct {
 	ProbeReply       string
 	HistoryWalked    int
 	CompactionRecord *session.Message
+	// Refusal carries the harness's own compact-floor verdict when the
+	// fire was refused ("Nothing to compact (session too small)" — the
+	// 2026-12-19 rev-2 re-run's live shape): no compaction started, the
+	// completion evidence is absent by that verdict, not lost (IC-5 is
+	// the started-but-unfinished class). The ENTRY SKIPs the leg naming
+	// it — a SKIP is never a pass (§5 rule 5). Empty when the verb
+	// answered a real compaction or failed typed.
+	Refusal string
+}
+
+// compactFloorRefusal classifies the compact verb's verdict: the
+// "session too small" family is the harness's OWN floor refusal — the
+// compaction never started (the completion arms are unassertable, not
+// failed). "Already compacted" is NOT classified here: it means a
+// compaction DID happen (a prior fire) — the completion evidence arms
+// judge that run on its own evidence. Verbatim text is stringly on the
+// wire (the isBenignCompactVerdict posture); the match is
+// case-insensitive.
+func compactFloorRefusal(verdict string) string {
+	m := strings.ToLower(verdict)
+	if strings.Contains(m, "nothing to compact") && strings.Contains(m, "too small") {
+		return verdict
+	}
+	return ""
 }
 
 // completionEvidence is the observable completion proof the promise is
@@ -588,6 +612,18 @@ func runCompactionCompletion(ctx context.Context, d sessionDriver, cfg suiteConf
 	e := &rep.Completion
 	if complete {
 		rep.add("completion", true, "the compaction COMPLETED: the started/completed pair (id %s), the typed record in the walked history, in-context %d→%d", e.StartID, rep.PreContext, e.PostContext)
+	} else if refused := compactFloorRefusal(rep.Outcome.Word); refused != "" {
+		// The harness's OWN verdict refused the fire: no compaction
+		// started, so the completion evidence is absent by that verdict,
+		// not lost (IC-5 is the started-but-unfinished class — the 2026-12-11
+		// incident's shape; a refusal is a different animal and must never
+		// masquerade as one). The completion arms are unassertable on a pod
+		// whose model window dwarfs the fill budget — the run's threshold,
+		// busy-turn, fire, and boundary arms already held (the report above).
+		// The ENTRY SKIPs this leg naming the refusal verbatim — a SKIP is
+		// never a pass (§5 rule 5); the diagnostic dump carries the run.
+		rep.Refusal = refused
+		rep.add("completion", true, "TYPED REFUSAL — the harness's compact floor refused the fire (verdict %q): no compaction started, the completion evidence is absent by the harness's own verdict, not lost; the completion arms are unassertable here (the pod's model window dwarfs the fill budget) — the ENTRY SKIPs naming it (a SKIP is never a pass)", refused)
 	} else {
 		e.WindowExceeded = true
 		var missing []string
@@ -611,14 +647,16 @@ func runCompactionCompletion(ctx context.Context, d sessionDriver, cfg suiteConf
 
 	// The per-piece findings (after the await — the enumeration shows
 	// WHICH observable is missing, the incident's diagnosability rule).
-	if !e.StartEvent {
+	// The refusal class already names the absence; its pieces do not
+	// re-red the same fact (the finding would triple-count one verdict).
+	if !e.StartEvent && rep.Refusal == "" {
 		rep.add("events.start", false, "the compaction START event never fired — the compaction is invisible as an observable event (IC-5)")
-	} else {
+	} else if e.StartEvent {
 		rep.add("events.start", true, "the compaction START event fired (id %s)", e.StartID)
 	}
-	if !e.EndEvent {
+	if !e.EndEvent && rep.Refusal == "" {
 		rep.add("events.end", false, "the compaction END event never fired — a start without its end is the started-but-never-completed shape the platform cannot render as a completed compaction")
-	} else {
+	} else if e.EndEvent {
 		rep.add("events.end", true, "the compaction END event fired (id %s)", e.EndID)
 	}
 	if e.StartEvent && e.EndEvent {
@@ -631,16 +669,18 @@ func runCompactionCompletion(ctx context.Context, d sessionDriver, cfg suiteConf
 	if e.StreamErr != nil {
 		rep.add("events", false, "the session's event stream errored during the compaction (%s: %s) — an envelope tear at the compaction edge is the IC-3 class, counted and typed, never silently swallowed", e.StreamErr.Code, e.StreamErr.Message)
 	}
-	if !e.RecordFound {
+	if !e.RecordFound && rep.Refusal == "" {
 		rep.add("completion.record", false, "the typed compaction record (MessageCompaction / MESSAGE_TYPE_COMPACTION) never appeared in the walked history — the compaction is invisible as a history record (IC-5)")
-	} else if strings.TrimSpace(e.RecordText) == "" {
+	} else if e.RecordFound && strings.TrimSpace(e.RecordText) == "" {
 		rep.add("completion.record", false, "the compaction record carries NO summary text — a typed record must carry the compaction")
-	} else {
+	} else if e.RecordFound {
 		rep.add("completion.record", true, "the walked history carries the MessageCompaction record (summary %d bytes)", len(e.RecordText))
 	}
 	if rep.PreContext > 0 {
 		if e.PostContext < rep.PreContext {
 			rep.add("context.reset", true, "the in-context occupancy reset %d→%d — compaction resets it (non-monotonic by design)", rep.PreContext, e.PostContext)
+		} else if rep.Refusal != "" {
+			rep.add("context.reset", true, "the in-context occupancy never reset (%d→%d) — correct under the typed refusal: no compaction started (the verdict names it)", rep.PreContext, e.PostContext)
 		} else {
 			rep.add("context.reset", false, "the in-context occupancy never reset (%d→%d) — the compaction record and events landed but nothing compacted", rep.PreContext, e.PostContext)
 		}

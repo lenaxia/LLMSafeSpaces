@@ -321,6 +321,36 @@ func TestBornRed_TurnNeverGoesLive(t *testing.T) {
 	require.True(t, settleOK, "the lagged turn's own settle must be accounted (an OK finding), never dangled:\n%s", rep.Dump())
 }
 
+// TestScriptedHarness_CompactFloorRefusal_TypedSkip pins the typed
+// refusal classification (the 2026-12-19 rev-2 re-run's live shape):
+// the compact verb answering the harness's OWN floor refusal verbatim
+// ("Nothing to compact (session too small)" — the benign family the
+// production mapping turns into silent success) with no compaction
+// started means the completion evidence is absent BY THE VERDICT, not
+// lost — the run carries the refusal (the ENTRY SKIPs naming it) and
+// the completion-family arms do NOT red the same fact three times
+// (IC-5's started-but-unfinished red is a different class). Born-red:
+// pre-classification this exact script red'd completion/events.start/
+// events.end/completion.record — the lost-compaction masquerade.
+func TestScriptedHarness_CompactFloorRefusal_TypedSkip(t *testing.T) {
+	const verdict = "Nothing to compact (session too small)"
+	h := newScriptedHarness(SchedulingScheduledAtBoundary,
+		withProbeToken("B5-TOKEN-REFUSAL"),
+		withFloorRefusal(verdict))
+	cfg := fastWindows(scriptedSuiteConfig("B5-TOKEN-REFUSAL"))
+	rep := runCompactionCompletion(context.Background(), h, cfg)
+
+	require.Equal(t, verdict, rep.Refusal, "the run must carry the harness's own refusal verdict verbatim (the ENTRY's typed-skip decision)")
+	require.Empty(t, rep.Red(), "the refusal class carries NO red — the completion-family arms do not re-red the verdict's absence (IC-5 is the started-but-unfinished class):\n%s", rep.Dump())
+	var completionOK bool
+	for _, f := range rep.Findings {
+		if f.Arm == "completion" && f.OK && strings.Contains(f.Detail, "TYPED REFUSAL") {
+			completionOK = true
+		}
+	}
+	require.True(t, completionOK, "the completion finding must name the typed refusal:\n%s", rep.Dump())
+}
+
 // TestRunner_UnknownWitnessRefusedLoudly: a driver whose declared
 // compaction.scheduling witness is not in the registry is refused
 // before ANY arm runs — the suite reads declarations, never guesses.

@@ -524,6 +524,37 @@ func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, prov
 	return nil
 }
 
+// SessionSummarizeVerdict is SessionSummarize's diagnosability twin:
+// the SAME compact verb, the verdict CARRIED instead of mapped. The
+// benign family ("Already compacted", "Nothing to compact (session too
+// small)" — isBenignCompactVerdict) means the compaction postcondition
+// already holds, so the production mapping answers success — but a
+// caller asserting a REAL compaction (the B5 scheduled_at_boundary
+// witness) must know the verb REFUSED: no compaction started, and the
+// completion evidence is absent by the harness's own verdict, not lost.
+// Returns ("compacted", nil) on a real summarization; the harness's
+// verdict VERBATIM ("Nothing to compact (session too small)", …) with
+// nil error on the benign refusals; ("", err) on every other failure.
+func (c *SeamBridgeClient) SessionSummarizeVerdict(ctx context.Context, sessionID, providerID, modelID string) (string, error) {
+	if providerID != "" || modelID != "" {
+		return "", fmt.Errorf("pi: compaction always uses the session's current model — a summarizing-model override is not a pi concept; omit model")
+	}
+	if err := validateSessionID(sessionID); err != nil {
+		return "", err
+	}
+	sc, err := c.t.Session(ctx, "", "", sessionID)
+	if err != nil {
+		return "", err
+	}
+	if _, err = call(ctx, sc, cmdCompact()); err != nil {
+		if pe, ok := err.(*piCallError); ok && isBenignCompactVerdict(err) {
+			return pe.message, nil
+		}
+		return "", err
+	}
+	return "compacted", nil
+}
+
 // --- SeamClient: workflow executor (#2176) --------------------------------
 
 // SessionSetModel applies one model ref over the bridge — pi's

@@ -47,15 +47,16 @@ type scriptedHarness struct {
 	next       int
 	sessions   map[string]*scriptedSession
 
-	compact     compactScript
-	turnDelay   time.Duration // the busy turn's live duration
-	startLag    time.Duration // the pre-busy lag (the never-live script)
-	probeToken  string
-	incoherent  bool // the probe answer drops the token (born-red)
-	neverFires  bool // the boundary watcher never fires (born-red)
-	poll        time.Duration
-	boundWait   time.Duration
-	emptyFiller bool // filler turns settle empty (the IC-1 born-red)
+	compact      compactScript
+	turnDelay    time.Duration // the busy turn's live duration
+	startLag     time.Duration // the pre-busy lag (the never-live script)
+	probeToken   string
+	incoherent   bool // the probe answer drops the token (born-red)
+	neverFires   bool // the boundary watcher never fires (born-red)
+	poll         time.Duration
+	boundWait    time.Duration
+	emptyFiller  bool   // filler turns settle empty (the IC-1 born-red)
+	floorRefusal string // the compact floor's benign refusal verdict (the typed-refusal classification pin)
 }
 
 // compactScript is the compaction's script: the summarization turn's
@@ -115,6 +116,13 @@ func withIncoherentProbe() scriptedOption {
 
 func withStartLag(d time.Duration) scriptedOption {
 	return func(h *scriptedHarness) { h.startLag = d }
+}
+
+// withFloorRefusal scripts the compact floor's benign refusal verdict —
+// the verb answers it VERBATIM with nil error (the
+// SessionSummarizeVerdict shape) and no compaction starts.
+func withFloorRefusal(verdict string) scriptedOption {
+	return func(h *scriptedHarness) { h.floorRefusal = verdict }
 }
 
 func withBoundaryWait(d time.Duration) scriptedOption {
@@ -225,6 +233,20 @@ func (h *scriptedHarness) ScheduleCompact(ctx context.Context, sessionID string)
 	s, err := h.session(sessionID)
 	if err != nil {
 		out <- compactOutcome{Err: err}
+		return out
+	}
+	// The compact-floor refusal script (the typed-refusal classification
+	// pin): the verb answers the BENIGN verdict verbatim with nil error —
+	// the exact shape SessionSummarizeVerdict hands the real driver when
+	// pi refuses at its floor ("Nothing to compact (session too small)").
+	// No compaction starts; the completion evidence is absent by the
+	// verdict, not lost.
+	if h.floorRefusal != "" {
+		out <- compactOutcome{
+			Word:   h.floorRefusal,
+			Detail: "the scripted compact floor refused",
+			Fire:   &fireEvidence{Fired: true, WaitedForIdle: true},
+		}
 		return out
 	}
 	s.mu.Lock()

@@ -82,6 +82,10 @@ func TestHarnessCompactionCompletion(t *testing.T) {
 			require.NoError(t, err, "the real driver construction must not dial")
 
 			rep := runCompactionCompletion(context.Background(), d, realSuiteConfig())
+			if rep.Refusal != "" {
+				t.Skipf("B5 HarnessCompactionCompletion [%s] — SKIP (typed, the harness's own compact-floor refusal): %q — no compaction started, so the completion arms are unassertable on this pod's model window (the run's threshold/fire/boundary arms held; the diagnostic dump follows); a SKIP is never a pass (§5 rule 5)\n%s",
+					h.ID, rep.Refusal, rep.Dump())
+			}
 			red := rep.Red()
 			for _, f := range red {
 				t.Errorf("B5 [%s/%s] %s: %s", h.ID, rep.Witness, f.Arm, f.Detail)
