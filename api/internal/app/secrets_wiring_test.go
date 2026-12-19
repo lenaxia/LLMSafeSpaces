@@ -80,7 +80,9 @@ func TestSecretsWiring_E2E(t *testing.T) {
 	wsGroup.GET("/:id/bindings", secretsHandler.GetBindings)
 
 	// === Test: Create secret ===
-	body := `{"name":"wiring-test","type":"api-key","value":"sk-wired-123","metadata":{"kind":"openai","slug":"openai"}}`
+	// llm-provider: the openai-kind fixture's post-sunset shape (the
+	// api-key type was removed on 2026-12-19).
+	body := `{"name":"wiring-test","type":"llm-provider","value":"{\"kind\":\"openai\",\"slug\":\"openai\",\"apiKey\":\"sk-wired-123\"}","metadata":{}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -94,6 +96,17 @@ func TestSecretsWiring_E2E(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &created)
 	if created.ID == "" {
 		t.Fatal("Created secret should have ID")
+	}
+
+	// Born-red pin: creating an api-key NOW is refused with the sunset
+	// reason (docs/migration/api-key-to-llm-provider.md).
+	body = `{"name":"legacy-new","type":"api-key","value":"sk-too-late","metadata":{"kind":"openai","slug":"openai"}}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !bytes.Contains(w.Body.Bytes(), []byte("removed on 2026-12-19")) {
+		t.Fatalf("Post-sunset api-key create: expected 400 naming the sunset, got %d: %s", w.Code, w.Body.String())
 	}
 
 	// === Test: List secrets ===
