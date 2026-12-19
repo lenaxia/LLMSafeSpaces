@@ -65,6 +65,11 @@ export function extractMessageText(parts: MessagePart[]): string {
         return `[Tool: ${part.text}]${error}${input}${output}`;
       }
       if (part.type === "error" && part.text) return part.text;
+      if (part.type === "compaction") {
+        // The typed compaction record rides the copy text too — a
+        // silent loss in the copy line is the #730 class's shape.
+        return part.text ? `[Compaction]\n${part.text}` : "[Compaction]";
+      }
       return "";
     })
     .filter(Boolean)

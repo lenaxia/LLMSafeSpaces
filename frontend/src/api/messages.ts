@@ -8,6 +8,7 @@ interface ContractMessage {
   id: string;
   type: string;
   createdAt?: string;
+  text?: string;
   parts?: Array<{
     type: string;
     id?: string;
@@ -50,10 +51,36 @@ interface ContractMessage {
 // renders the failure instead of a clean empty completion.
 const ZERO_PART_TURN_REASON = "generation produced no content (empty assistant turn)";
 
+// compactionRecordText reads a compaction record's summary from BOTH
+// wire shapes: the walked 2.x record (one PartText part — the #2412
+// evidence fix's shape) and the V1 CompactionMessage (message-level
+// text, no parts). A summary-less record still renders as the typed
+// record (the header is the record) — never a silent gap.
+function compactionRecordText(m: ContractMessage): string {
+  const partText = (m.parts ?? [])
+    .filter((p) => p.type === "text" && p.text)
+    .map((p) => p.text!)
+    .join("\n");
+  return partText || m.text || "";
+}
+
 export function transformHistory(raw: ContractMessage[]): Message[] {
   return raw
-    .filter((m) => m.type === "user" || m.type === "assistant")
+    .filter((m) => m.type === "user" || m.type === "assistant" || m.type === "compaction")
     .map((m): Message | null => {
+      // B5 (contract §2.9): the compaction renders as a TYPED history
+      // record — never silently absorbed into the message list, never a
+      // silent gap. The record rides type "compaction" (the contract's
+      // MessageCompaction output; the #2412 fix keeps the 2.x record
+      // MessageCompaction-shaped, NOT MessageSystem).
+      if (m.type === "compaction") {
+        return {
+          id: m.id,
+          role: "assistant",
+          parts: [{ type: "compaction", text: compactionRecordText(m) }],
+          createdAt: m.createdAt || undefined,
+        };
+      }
       const rawParts = m.parts ?? [];
       const envelope = m.error?.code || m.error?.message
         ? { code: m.error!.code ?? "", message: m.error!.message ?? "" }

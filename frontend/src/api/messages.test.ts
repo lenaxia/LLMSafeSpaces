@@ -252,6 +252,33 @@ describe("transformHistory", () => {
     expect(result[1]!.error).toEqual({ code: "provider_error", message: '429 "No deployments available"' });
     expect(result[1]!.parts).toEqual([{ type: "text", text: "partial content" }]);
   });
+
+  // B5 (contract §2.9): the compaction record renders as a TYPED
+  // history record — the translation keeps it (never a silent gap) as a
+  // typed compaction part carrying the record's summary.
+  it("keeps a compaction record as a typed compaction part (both wire shapes)", () => {
+    const walked2x = transformHistory([
+      {
+        id: "msg_c1",
+        type: "compaction",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        parts: [{ type: "text", text: "## Objective\n\nThe turn folded." }],
+      },
+    ]);
+    expect(walked2x).toHaveLength(1);
+    expect(walked2x[0]!.parts).toEqual([{ type: "compaction", text: "## Objective\n\nThe turn folded." }]);
+    // The V1 CompactionMessage shape: message-level text, no parts.
+    const v1 = transformHistory([
+      { id: "msg_c2", type: "compaction", text: "summary of the earlier turns" },
+    ]);
+    expect(v1).toHaveLength(1);
+    expect(v1[0]!.parts).toEqual([{ type: "compaction", text: "summary of the earlier turns" }]);
+    // A summary-less record still renders as the typed record — never a
+    // silent gap (the IC-5 invisible-record shape).
+    const bare = transformHistory([{ id: "msg_c3", type: "compaction" }]);
+    expect(bare).toHaveLength(1);
+    expect(bare[0]!.parts).toEqual([{ type: "compaction", text: "" }]);
+  });
 });
 
 // Design 0050 D5 (#896): the elapsed badge's start time must survive
