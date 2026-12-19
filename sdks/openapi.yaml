@@ -14385,7 +14385,7 @@ components:
           type: array
           items:
             type: string
-          description: The per-kind closed event filter (empty = all events for the kind)
+          description: The narrowing filter over the ONE wake set (empty = all). Exceptions (failed/question/gaps) can never be excluded; terminals (done/completed) and lifecycle interference may be narrowed away
         created_at:
           type: string
           format: date-time
@@ -14404,12 +14404,21 @@ components:
       type: object
       description: |
         The subscribe body. `sessionId` is the SUBSCRIBER (the session
-        the wakes land in — a phrase or raw id). `events` narrows the
-        wake set to the per-kind closed vocabulary (story/task:
-        stage_changed, done, failed, generation_unhealthy,
-        session_hung; epic: paused, resumed, archived,
-        unarchived, drained, completed; project: paused, resumed,
-        archived, unarchived).
+        the wakes land in — a phrase or raw id). ONE semantics:
+        "Failures and questions wake you wherever they happen; done
+        wakes you only on the thing you subscribed to." `events`
+        narrows the wake set only — it may drop terminals (done,
+        completed) or lifecycle interference (paused/resumed/
+        archived/unarchived), NEVER the exceptions (failed, question,
+        gaps, generation_unhealthy, session_hung — the breaker's
+        escalation park and the D6 hung-worker wake propagate
+        filter-immune). Admission set per kind (story/task: failed,
+        question, done, generation_unhealthy, session_hung; epic:
+        failed, question, gaps, completed, paused,
+        resumed, archived, unarchived; project: failed, question,
+        gaps, completed, paused, resumed, archived, unarchived).
+        Progress never wakes: stage_changed and drained are retired
+        as wake events and refuse loudly as filter names.
       required: [entity, entityId, sessionId]
       properties:
         entity:
@@ -14423,7 +14432,7 @@ components:
           type: array
           items:
             type: string
-          description: Optional per-kind event filter (default = all events for the kind)
+          description: Optional narrowing filter over the wake set (default = all) — exceptions (failed/question/gaps/generation_unhealthy/session_hung) are never excludable
         sessionId:
           type: string
           description: The subscriber — the session whose thread the wakes land in (its 3-word phrase or raw harness id)

@@ -489,19 +489,19 @@ func TestBoardREST_SubscribeIdempotentUpsert(t *testing.T) {
 	r, subs, _, _ := newSubscriptionTestRig(t)
 
 	w := doBoardREST(t, r, http.MethodPost, "/api/v1/me/board/subscriptions",
-		`{"entity":"epic","entityId":"epc-bronze-otter-leaps","sessionId":"amber-falcon-naps","events":["drained","completed"]}`)
+		`{"entity":"epic","entityId":"epc-bronze-otter-leaps","sessionId":"amber-falcon-naps","events":["gaps","completed"]}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var first map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
 
 	w = doBoardREST(t, r, http.MethodPost, "/api/v1/me/board/subscriptions",
-		`{"entity":"epic","entityId":"epc-bronze-otter-leaps","sessionId":"amber-falcon-naps","events":["drained"]}`)
+		`{"entity":"epic","entityId":"epc-bronze-otter-leaps","sessionId":"amber-falcon-naps","events":["gaps"]}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var second map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &second))
 
 	assert.Equal(t, first["id"], second["id"], "re-subscribe upserts the same row, never a duplicate")
-	assert.Equal(t, []any{"drained"}, second["events"], "the event set updates")
+	assert.Equal(t, []any{"gaps"}, second["events"], "the event set updates")
 	assert.Len(t, subs.rows, 1, "one edge, not two")
 }
 
@@ -564,10 +564,20 @@ func TestBoardREST_SubscribeGuards(t *testing.T) {
 	assert.Equal(t, beforeResolve, subs.calls["resolve_entity"], "the vocabulary refusal precedes the entity consult")
 	assert.Equal(t, beforeSub, subs.calls["subscribe"], "nothing registered on refused vocabulary")
 
-	// An epic-only event on a task refuses with the kind's own vocabulary.
+	// An epic/project-only event on a task refuses with the kind's own
+	// vocabulary (gaps is not a story-edge term — story edges see their
+	// own failed/question/done only).
 	w = doBoardREST(t, r, http.MethodPost, "/api/v1/me/board/subscriptions",
-		`{"entity":"task","entityId":"tsk-amber-falcon-glides","sessionId":"amber-falcon-naps","events":["drained"]}`)
+		`{"entity":"task","entityId":"tsk-amber-falcon-glides","sessionId":"amber-falcon-naps","events":["gaps"]}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "not in the task subscription vocabulary")
+
+	// The RETIRED names refuse loudly (the vocabulary replacement:
+	// stage_changed/drain are progress, never wakes).
+	w = doBoardREST(t, r, http.MethodPost, "/api/v1/me/board/subscriptions",
+		`{"entity":"epic","entityId":"epc-bronze-otter-leaps","sessionId":"amber-falcon-naps","events":["drained"]}`)
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "not in the epic subscription vocabulary")
 
 	// sessionId is REQUIRED on POST (a wake edge lands in a session; a
 	// REST caller is a human, not a wake target).
