@@ -330,6 +330,23 @@ type Claim struct {
 	// session is chartered as. nil = the default worker charter
 	// (byte-identical to today's spawn).
 	Persona *PersonaConfig `json:"persona,omitempty"`
+	// PersonaCharterInline (the 2026-12-16 wrap-up-dispatch finding):
+	// the harness CANNOT carry the referenced role's agent — agentd's
+	// A8 pre-validation refused the dispatch (the pi leg has no
+	// named-agent registry at all, so the verdict is permanent there;
+	// an opencode pod's registry can be stale until its next
+	// bootstrap) — so the dispatch drops the agent key and the CHARTER
+	// carries the persona's behavior inline instead: for review-lane
+	// claims (in_review rows, wrapup rows) the pinned verdict-channel
+	// charter (DefaultReviewerRoleSystemPrompt /
+	// DefaultWrapUpReviewerRoleSystemPrompt) rides the prompt, and the
+	// spawned session can actually perform the review. Never set by
+	// the engine: the spawner's A8 degrade arm sets it on the degraded
+	// dispatch copy only. Without it the degrade renders the
+	// implementer loop on the review lane — the idle-hold defect class
+	// (the session holds the reviewer claim with no verdict-channel
+	// behavior; the row sits until the ladder churns it away).
+	PersonaCharterInline bool `json:"personaCharterInline,omitempty"`
 	// Model (design 0077 §5.1 step 1) is the claim's RESOLVED story
 	// model — the chain's winner, live-checked against the workspace
 	// catalog at the attach (claimModelFor). nil = byte-identical
