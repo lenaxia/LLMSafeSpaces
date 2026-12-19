@@ -21,20 +21,32 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
+// sessionHungRecorder is the adapter's narrow store seam (test-fakeable
+// — the mapping pin exercises the outcome translation without a pool;
+// the production implementation is the board.SessionHungStore).
+type sessionHungRecorder interface {
+	RecordSessionHung(ctx context.Context, workspaceID string, in board.SessionHungIn) (board.SessionHungOutcome, error)
+}
+
 // sessionHungWaker is the production seam implementation.
 type sessionHungWaker struct {
-	store *board.SessionHungStore
+	store sessionHungRecorder
 }
 
 // newSessionHungWaker builds the D6 wake seam over the shared store.
-func newSessionHungWaker(store *board.SessionHungStore) handlers.SessionHungWaker {
+func newSessionHungWaker(store sessionHungRecorder) handlers.SessionHungWaker {
 	return &sessionHungWaker{store: store}
 }
 
 // WakeSessionHung implements handlers.SessionHungWaker: the store
 // resolves the claim, records the event, and publishes it post-commit;
-// the outcome maps onto the handler's view (Published ⇔ the wake rode a
-// story; the story short id is what the wake names).
+// the outcome maps onto the handler's view. The mapping is the honest
+// log line's contract: Published ⇔ the store's Acted ⇔ the event
+// LANDED on the subscription surface (the store reports publish truth —
+// a dedup re-record is Acted=false, never "published"), and the story
+// short id is what the wake names. The handler logs "manager wake
+// published" ONLY on Published=true — a false positive here would be
+// the exact lying-log class the 2026-12-14 incident exists to fix.
 func (w *sessionHungWaker) WakeSessionHung(ctx context.Context, workspaceID string, wake handlers.SessionHungWake) (handlers.SessionHungWakeOutcome, error) {
 	out, err := w.store.RecordSessionHung(ctx, workspaceID, board.SessionHungIn{
 		SessionID:           wake.SessionID,

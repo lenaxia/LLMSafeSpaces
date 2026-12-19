@@ -1030,6 +1030,11 @@ func dispatchAgentMessageDetached(password, sessionID, agentName, prompt, workfl
 	dedupeKey := workflowAgentMessageKey(workflowID, nodeID, runID)
 	_, err := seamClientWithPassword(password).SessionSendAgent(ctx, sessionID, prompt, agentName, dedupeKey)
 	if err != nil {
+		// F (the 2026-12-18 storm's invisible leg): the failure class is
+		// counted, not just logged — the incident's warns fired
+		// continuously in bursts of ~4 per 15s (observed log window) and
+		// the total was never counted.
+		charterDispatchFailures.Inc()
 		slog.Warn("board: worker charter dispatch failed (lease-lapse heals)", "session", sessionID, "err", err.Error())
 		return
 	}

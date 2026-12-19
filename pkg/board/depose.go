@@ -112,6 +112,7 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 	// transaction for the post-commit DEPOSED directive (the UPDATE
 	// nulls the row's copy); failureCountAfter feeds the lease event.
 	var deposedSession string
+	var deposedAttempts int
 	var requeued bool
 	var failureCountAfter int32
 	// deadClaimEscape records whether the in_progress arm took the
@@ -127,6 +128,7 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			return nil, err
 		}
 		deposedSession = cur.AssigneeSession
+		deposedAttempts = cur.Attempts
 		switch cur.Stage {
 		case StageDone:
 			return nil, &GuardError{Code: GuardDone, Detail: "done is immutable — nothing to depose"}
@@ -262,6 +264,18 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 		// #2046: the audited seam — the delivery writes its "directive"
 		// event (task, session, outcome) like every cascade.
 		s.deliverDeposedDirective(ctx, p.ID, t.ID, t.ShortID, deposedSession)
+		// #2265 M1 parity (the 2026-12-18 orphan leak): the wedge arm
+		// drains its victim post-commit; the depose requeue must not
+		// leak the deposed session's pod-side child. The census guard
+		// (archiveSessions) protects a session holding a live claim
+		// elsewhere; the attempt count is the pre-write row's (the id's
+		// episode anchor — a later claim's increment never re-runs this).
+		if deposedSession != "" {
+			s.archiveSessions(ctx, []sessionArchive{{
+				taskID: t.ID, taskShort: t.ShortID, projectID: p.ID,
+				session: deposedSession, attempts: deposedAttempts, reason: ArchiveReasonDeposed,
+			}})
+		}
 		// The requeued row is claimable now (subject to its cooldown):
 		// feed the dispatch drive.
 		s.pokeDrive(p.ID)

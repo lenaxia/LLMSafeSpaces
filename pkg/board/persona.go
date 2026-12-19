@@ -357,7 +357,7 @@ func (s *Service) personaClaimMintTx(ctx context.Context, tx pgx.Tx, taskID, sta
 		WHERE t.id = $1`, taskID).Scan(&ws); err != nil {
 		return "", err
 	}
-	if deferred, reason := s.admissionDeferred(ws); deferred {
+	if deferred, reason := s.admissionDeferred(ctx, ws); deferred {
 		slog.WarnContext(ctx, "board: persona claim mint deferred — spawn admission guard (the row sits in_review unclaimed; the reconciler re-mints when admission clears)",
 			"task_id", taskID, "workspace_id", ws, "reason", reason)
 		return "", nil

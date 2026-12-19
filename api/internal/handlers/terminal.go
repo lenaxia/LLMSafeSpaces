@@ -46,6 +46,14 @@ var parameterScheme = func() *runtime.Scheme {
 	return s
 }()
 
+// newExecExecutor is bridgeExec's exec-transport seam — the one
+// K8s-network dependency of the terminal bridge. Production wires
+// remotecommand.NewSPDYExecutor (the same mechanism kubectl exec uses,
+// US-14.2); the WS-lifecycle pins (terminal_ws_test.go) substitute a
+// scripted remotecommand.Executor so the documented upgrade → ticket →
+// bridge → exit contract is executable tier-1 without a SPDY server.
+var newExecExecutor = remotecommand.NewSPDYExecutor
+
 // TicketResponse is returned by POST /terminal/ticket.
 type TicketResponse struct {
 	Ticket    string    `json:"ticket"`
@@ -380,7 +388,7 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 			TTY:     true,
 		}, runtime.NewParameterCodec(parameterScheme))
 
-	exec, err := remotecommand.NewSPDYExecutor(h.restConfig, http.MethodPost, execReq.URL())
+	exec, err := newExecExecutor(h.restConfig, http.MethodPost, execReq.URL())
 	if err != nil {
 		msg := TerminalMessage{Type: "error", Message: "exec setup failed"}
 		data, _ := json.Marshal(msg)
