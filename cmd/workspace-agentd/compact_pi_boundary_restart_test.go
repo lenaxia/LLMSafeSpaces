@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,7 +78,11 @@ func waitFor(bound time.Duration, cond func() bool) {
 // re-schedules, and the fresh compact completes at the boundary.
 func TestPiBoundaryCompact_ProcessDeathLosesTheQueueSilently(t *testing.T) {
 	st := &staticStatus{m: map[string]string{"s1": "busy"}}
-	var fired int
+	// atomic: the fire closures run on the watcher goroutine (the
+	// schedule spawns one; the pins read the count from the test
+	// goroutine) — a plain int is a data race under -race (CI caught
+	// exactly that on r1: write in pollOnce's fire, read in waitFor).
+	var fired atomic.Int32
 	// The death stand-in: a watcher whose whole life is bounded — it
 	// exits on its own timeout and releases the slot. On a REAL process
 	// death not even the exit happens (the goroutine dies mid-poll,
@@ -85,7 +90,7 @@ func TestPiBoundaryCompact_ProcessDeathLosesTheQueueSilently(t *testing.T) {
 	w := piBoundaryWatcher{
 		status:  st.read,
 		fresh:   (&staticStatus{m: map[string]string{"s1": "idle"}}).read,
-		fire:    func(context.Context) error { fired++; return nil },
+		fire:    func(context.Context) error { fired.Add(1); return nil },
 		poll:    5 * time.Millisecond,
 		timeout: 30 * time.Millisecond,
 	}
@@ -104,7 +109,7 @@ func TestPiBoundaryCompact_ProcessDeathLosesTheQueueSilently(t *testing.T) {
 	// verdict anywhere. The compaction silently never happens.
 	st.set(map[string]string{"s1": "idle"})
 	time.Sleep(150 * time.Millisecond) // many polls' worth of a watcher that no longer exists
-	require.Equal(t, 0, fired,
+	require.Equal(t, int32(0), fired.Load(),
 		"THE GAP: the idle transition the queue was armed for arrived after the machinery's death — and nothing fired, nothing failed typed, nothing recorded. The scheduled compact was lost silently (the B5 restart clause's resumes-or-fails-TYPED arm does not hold for pi's pre-fire window; never-a-half-compaction-as-history does hold — nothing was presented)")
 
 	// The arm that DOES hold: a fresh compact re-schedules cleanly (the
@@ -113,14 +118,14 @@ func TestPiBoundaryCompact_ProcessDeathLosesTheQueueSilently(t *testing.T) {
 	w2 := piBoundaryWatcher{
 		status:  st.read,
 		fresh:   (&staticStatus{m: map[string]string{"s1": "idle"}}).read,
-		fire:    func(context.Context) error { fired++; return nil },
+		fire:    func(context.Context) error { fired.Add(1); return nil },
 		poll:    5 * time.Millisecond,
 		timeout: 2 * time.Second,
 	}
 	require.True(t, schedulePiBoundaryCompact(context.Background(), "s1", w2),
 		"the freed slot re-schedules — a post-restart compact queues fresh (the dedup registry's process-local truth)")
-	waitFor(2*time.Second, func() bool { return fired == 1 })
-	require.Equal(t, 1, fired, "the post-restart compact fires exactly once at the fresh-confirmed idle (the dead watcher's queue never fired — this fire is the re-schedule's)")
+	waitFor(2*time.Second, func() bool { return fired.Load() == 1 })
+	require.Equal(t, int32(1), fired.Load(), "the post-restart compact fires exactly once at the fresh-confirmed idle (the dead watcher's queue never fired — this fire is the re-schedule's)")
 	waitFor(500*time.Millisecond, func() bool { return !piBoundaryCompactQueued("s1") })
 	require.False(t, piBoundaryCompactQueued("s1"), "the re-queue's slot frees after the fire — no slot leaks into the next test")
 }
