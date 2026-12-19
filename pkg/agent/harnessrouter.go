@@ -358,6 +358,32 @@ func (h *HarnessRouter) ListSessions(ctx context.Context, userID, workspaceID st
 	return h.adapterFor(ctx, workspaceID).ListSessions(ctx, userID, workspaceID)
 }
 
+// InvalidatePassword drops the workspace's memoized credentials on
+// EVERY constructed harness adapter — the phase-change invalidation
+// hook (ProxyHandler.invalidateCaches asserts its adapter to this
+// shape structurally; see PodTransport.InvalidatePassword for the memo
+// layer). Per harness TYPE, not per currently-bound workspace: the pi
+// transport's memo is keyed by workspaceID and shared across the
+// harness's adapter, so a same-ID rotation must clear it regardless of
+// which harness the workspace is bound to right now. Adapters that
+// hold no memo (loopback, the opencode arm) fail the structural
+// assertion and no-op. Structural, not an agent.Adapter method: the
+// invalidation hook is one transport layer's cache discipline, and
+// widening the Adapter interface for it would tax every implementation.
+func (h *HarnessRouter) InvalidatePassword(workspaceID string) {
+	h.mu.RLock()
+	adapters := make([]Adapter, 0, len(h.adapters))
+	for _, a := range h.adapters {
+		adapters = append(adapters, a)
+	}
+	h.mu.RUnlock()
+	for _, a := range adapters {
+		if inv, ok := a.(interface{ InvalidatePassword(workspaceID string) }); ok {
+			inv.InvalidatePassword(workspaceID)
+		}
+	}
+}
+
 func (h *HarnessRouter) CountMessages(ctx context.Context, userID, workspaceID, sessionID string) (int, error) {
 	return h.adapterFor(ctx, workspaceID).CountMessages(ctx, userID, workspaceID, sessionID)
 }

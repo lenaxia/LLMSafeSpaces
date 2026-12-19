@@ -154,6 +154,21 @@ func (h *ProxyHandler) connectionCount(workspaceID string) int {
 func (h *ProxyHandler) invalidateCaches(ctx context.Context, workspaceID string) {
 	h.state().InvalidateAll(ctx, workspaceID)
 
+	// The adapter transports memoize resolved passwords in-process
+	// (pkg/agent/pi PodTransport.pwMemo — the b7e9c337 walk-N+1 fix).
+	// The phase-change invalidation must clear that layer too, or a
+	// same-ID rotation (Failed → secret deleted + regenerated, the
+	// lost-secret heal) serves the OLD credential from the memo for up
+	// to its TTL — the exact per-replica staleness InvalidateAll's
+	// InvalidatePassword leg exists to kill (US-45.4). Structural, not
+	// an agent.Adapter method: the hook is one transport layer's cache
+	// discipline (the opencode arm holds no memo) — the router fans it
+	// out to every constructed adapter, and adapters without the hook
+	// no-op on the failed assertion.
+	if inv, ok := h.adapter.(interface{ InvalidatePassword(workspaceID string) }); ok {
+		inv.InvalidatePassword(workspaceID)
+	}
+
 	if h.sessionParents != nil {
 		h.sessionParents.invalidate(workspaceID)
 	}
