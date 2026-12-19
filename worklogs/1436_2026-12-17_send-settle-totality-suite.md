@@ -534,3 +534,49 @@ Handoff: the lane's deliverable is MERGED and verified against its
 charter end to end (ninth leg, first-hand); the board row sits in
 `in_review` with the evidence URL awaiting the reviewer's done move.
 
+## Tenth salvage-verification leg (the fresh charter claim 2026-12-19, the verification reproduced)
+
+The row was deposed again after the ninth leg (the 2026-12-19T10:24Z
+failure, criteria reverted unmet, stage back to `in_progress`); the
+orchestrator's standing pointer re-dispatched the same remaining work
+(VERIFY the merge against the charter, then the bookkeeping under the
+live claim). This leg inherited the pushed state (branch tip
+`6a78e708e` — docs-only past the merge, the suite code byte-identical
+to `016706ce1`) and re-verified first-hand in the re-created worktree
+`/workspace/wt-send-settle`:
+
+- **The matrix green first-hand**: `go test -tags integration -v
+  ./tests/harness/sendsettle/` → 44 totality cell PASSes (11 classes ×
+  2 legs × 2 retry policies) + the 4 success-path arms + both parents,
+  ZERO FAIL; the ledger's closing walk confirms every leg × class ×
+  policy cell resolved (`len(ledger) == legs × taxonomy × 2`).
+- **The loud-skip lane live**: the untagged verbose run → `--- SKIP:
+  TestSendSettleTagOffLoudSkip` naming the tag and the `-tags
+  integration` run command.
+- **The born-red A/B REPRODUCED a ninth time** (scratch worktree
+  detached at `016706ce1`, mutation never committed, reverted after):
+  `session.AttachTurnFailure` → identity → EXACTLY 4 FAIL, the four
+  empty-turn cells (pi/opencode × retry_on/retry_off), each `B1
+  VIOLATION — send produced SILENCE: completed-empty assistant turn
+  (the 2026-12-13 silence shape)`, the ledger red `B1 totality
+  violated on 4/44 matrix cells — SILENCE:` naming every silent cell;
+  all 40 other cells + the success path stay green (the suite
+  DISCRIMINATES the silence class); restore → ok (0.054s) green.
+- **The tier-1 gate green end-to-end**: `make harness-behavior-tier1`
+  incl. the B1 sendsettle leg (`ok 0.053s`) and every other pin
+  family.
+- **The charter elements confirmed at the merged tree**: the suite
+  file `tests/harness/sendsettle/suite_test.go` (the taxonomy + the
+  zero-silence ledger + the verbatim anchors byte-identical to the
+  in-tree pins), the scripted doubles `pkg/agent/pi/scriptedharness.go`
+  + `pkg/agent/opencode/scriptedharness.go` (integration-tagged, the
+  shared five-field `ScriptedTurn` vocabulary), the loud-skip pin
+  `tagoff_skip_test.go`, the tier-1 Makefile line, the README row, the
+  CHANGELOG [Unreleased] entry, the COORDINATE row.
+
+Handoff: the bookkeeping re-performed under the tenth leg's live
+charter claim — the four criteria recorded met, the in_review flip
+with evidenceUrl=https://github.com/lenaxia/llmsafespaces/pull/2403,
+the wrap-up verdict approve per the re-dispatch pointer's
+"wrap-up verdict → done". Never self-merge (moot — merged).
+
