@@ -228,3 +228,24 @@ beneath under [Unreleased]).
 Local verification: go build ./... clean; go test ./pkg/board/ + ./api/internal/config/ +
 ./api/internal/app/ green (full suites, not just the new pins); go vet -tags
 integration ./pkg/board/ clean; gofmt clean.
+
+### Review round 1 remediation (both findings)
+
+- **helm-resume-reconcile-grace-unrendered (correctness)** — the values.yaml knob
+  documented the disable lever while NO template rendered
+  `LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS` (the #2265-M2 silent-no-op
+  class): the env pair added to `helm/templates/api-deployment.yaml` (the
+  DUEMARKOBSERVATIONLAGMS sibling, `dig "resumeReconcileGraceSeconds" 300
+  .Values.board`) + the render pins
+  `TestBoardResumeReconcileGrace_ChartDefaultRenders` (default 300 renders) and
+  `_OverridesThread` (the 0 override threads chart → env — the emergency-off
+  lever is live, born-green-verified both arms).
+- **resume-log-sweep-wide-reaps (style, advisory)** — `resumedWorkspace` carries
+  the per-workspace `reaps` count; the reconciler's resume-edge log now logs the
+  workspace's OWN reap count (a resumed workspace that reaped nothing logs 0,
+  never the sweep's fleet-wide counter — the same honesty rule the slot-state
+  fix applied).
+
+Local verification: helm render pins green (both arms); pkg/board +
+api/internal/config full suites green; TestBoardEngineConfig green; go build
+./... clean; gofmt clean.

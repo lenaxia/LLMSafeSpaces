@@ -152,6 +152,11 @@ func (v resumeVictim) mintAge() time.Duration {
 type resumedWorkspace struct {
 	id        string
 	frozenFor time.Duration
+	// reaps is THIS workspace's own reap count from the same pass
+	// (the resume log's per-workspace honesty — review r1: stamping
+	// the sweep-wide counter on every resumed line misattributed the
+	// fleet's reaps to workspaces that reaped none).
+	reaps int
 }
 
 // rcResumeReconcile reaps live claims whose lease→session→claim-token
@@ -354,6 +359,12 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 	// workspace's own.
 	for ws, n := range wsReaped {
 		s.logResumeSlotState(ctx, ws, n)
+	}
+	// The resume log's reaps are per-workspace too (the same honesty
+	// rule): a resumed workspace that reaped nothing logs 0, never the
+	// sweep's fleet-wide count.
+	for i := range resumed {
+		resumed[i].reaps = wsReaped[resumed[i].id]
 	}
 	return applied, resumed, nil
 }

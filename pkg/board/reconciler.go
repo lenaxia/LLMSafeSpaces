@@ -243,7 +243,7 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	for _, rws := range resumedWS {
 		slog.InfoContext(ctx, "board: workspace resumed — the chain reconcile runs before the dispatch re-opens (the resume edge)",
 			"workspace_id", rws.id, "frozen_for_seconds", int64(rws.frozenFor.Seconds()),
-			"resume_reaps", resumeReaps)
+			"resume_reaps", rws.reaps)
 	}
 
 	// --- pending-input coupling (worker origin) ------------------------
