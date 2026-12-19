@@ -8,9 +8,16 @@
  * every invariant below names the class it structurally excludes):
  *
  *   IC-SG1  the slot gate / oversubscription: in_use is counted against
- *           worker_slots at EVERY claim mint and released at EVERY claim
- *           clear; two 24h leases from refresh-killed sessions held both
- *           slots. Pinned by SlotSanity, NoClaimWhenFull,
+ *           worker_slots at every STORY-claim mint (the dispatch's mints:
+ *           the engine claim and the re-claim) and released at every
+ *           story-claim clear; two 24h leases from refresh-killed
+ *           sessions held both slots. REVIEWER MINTS ARE NOT SLOT
+ *           MEMBERS (#2339 deliverable 3, decided — pkg/board/slots.go:
+ *           "REVIEWER CLAIMS ARE NOT PROJECT-SLOT MEMBERS"): a reviewer
+ *           claim rides the row's lifecycle tail and consumes WORKSPACE
+ *           fleet capacity, out of this per-project model's slot
+ *           arithmetic (composable — the fleet counter is a different
+ *           cell). Pinned by SlotSanity, NoClaimWhenFull,
  *           SlotCounterTracksClaims (#2339: "in_use never exceeds
  *           worker_slots" — the ONE occupancy arithmetic, every consumer).
  *
@@ -18,8 +25,12 @@
  *           dispatcher minted zero claims while ready work starved) is
  *           unstalled ONLY by the resume-time lease reconcile — a Resume
  *           reaps leases whose holder sessions are gone BEFORE the
- *           dispatch resumes — plus a fair dispatch. Pinned by the
- *           ResumeUnstarves liveness property.
+ *           dispatch resumes (the model's idealization: production's
+ *           phantom reap runs on sweep cadence, the first sweep after
+ *           resume — pkg/board/phantom_reap.go — and the drive re-enters
+ *           the scan after resume; the model collapses the sweep delay,
+ *           and the slot gate covers the interim) — plus a fair
+ *           dispatch. Pinned by the ResumeUnstarves liveness property.
  *
  *   IC-SG3  the idle-suspend heuristic firing on the INDUCED idleness
  *           (the starvation made the board look idle and the heuristic
@@ -42,8 +53,10 @@ CONSTANTS NStories, NWorkers, NCrit, LeaseTime, MaxAttempts, Cooldown,
 
 VARIABLES stage, claim, attempts, cooldown, crit, evidence, now, nextToken,
           \* --- the 2026-12-15 slot-gate / resume-reconcile state -------
-          slotInUse,   \* live worker slots in use (the occupancy counter
-                       \* the gate counts against WorkerSlots)
+          slotInUse,   \* live STORY-claim slots in use (the project occupancy
+                       \* counter the gate counts against WorkerSlots; reviewer
+                       \* claims are fleet members, never slot members - #2339
+                       \* deliverable 3)
           suspended,   \* the workspace is suspended (the engine is down)
           suspByHeuristic, \* the suspend was the engine's OWN idle-suspend
                            \* heuristic (the veto's subject - an external/
@@ -67,9 +80,9 @@ IsNoClaim(c) == c.token = 0
 \* that at most one claim was ever live - a ready row implied zero live
 \* claims, so the slot gate could never bind and the incident shape (two
 \* leases holding both slots while a ready row starves) was unreachable.
-\* The fan-out admits three simultaneous claims once story 1 is done,
-\* which makes the gate LOAD-BEARING (the third mint is refused at
-\* WorkerSlots = 2) and the 2026-12-15 wedge reachable. (Checker-forced
+\* The fan-out admits two simultaneous claims once story 1 is done,
+\* which makes the gate LOAD-BEARING (the second mint is refused at
+\* WorkerSlots = 1) and the 2026-12-15 wedge reachable. (Checker-forced
 \* finding - see README.md.)
 Deps == [s \in Story |-> IF s = 1 THEN {} ELSE {1}]
 Blocked(s) == \E d \in Deps[s] : stage[d] # "done"
@@ -174,11 +187,14 @@ ToReview(s, w) == /\ ~suspended
                   /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken,
                                   suspended, suspByHeuristic >>
 
-\* The reviewer claim mints a session too: it is gated by the SAME slot
-\* gate and consumes one slot (the reviewer is a spawned worker - the
-\* incident's "both slots" arithmetic counts every live claim).
+\* The reviewer claim mints a session too - but it is NOT a slot member
+\* (#2339 deliverable 3, decided): worker_slots dials STORY-worker
+\* concurrency; a reviewer claim rides the row's lifecycle tail (the
+\* implementer's claim ENDED at review entry) and consumes WORKSPACE
+\* fleet capacity, which is out of this per-project model's slot
+\* arithmetic (composable - the fleet counter is a different cell).
+\* The mint is therefore UNGATED by slotInUse and consumes no slot.
 ReviewerClaim(s, w) == /\ ~suspended
-                       /\ slotInUse < WorkerSlots
                        /\ stage[s] = "in_review"
                        /\ IsNoClaim(claim[s])
                        /\ claim' = [claim EXCEPT ![s] = [holder |-> w,
@@ -186,10 +202,9 @@ ReviewerClaim(s, w) == /\ ~suspended
                                                          role   |-> "reviewer",
                                                          expiry |-> now + LeaseTime]]
                        /\ nextToken' = nextToken + 1
-                       /\ slotInUse' = slotInUse + 1
                        /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                        /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, now,
-                                       suspended, suspByHeuristic >>
+                                       slotInUse, suspended, suspByHeuristic >>
 
 \* The reviewer (in_review claimant) checks off a criterion. Workers cannot
 \* self-certify (the #1946 ruling): the guard requires the reviewer claim.
@@ -214,7 +229,8 @@ AttachEvidence(s, w) == /\ ~suspended
                                         slotInUse, sessGone, suspended, suspByHeuristic >>
 
 \* Approve: the Done guard - ALL criteria met AND evidence, else refusal.
-\* The reviewer's slot is released.
+\* The claim being cleared is the REVIEWER's - it holds no project slot
+\* (fleet member, #2339 deliverable 3), so no slot arithmetic here.
 Approve(s, w) == /\ ~suspended
                  /\ ~sessGone[s]
                  /\ stage[s] = "in_review"
@@ -225,10 +241,9 @@ Approve(s, w) == /\ ~suspended
                  /\ evidence[s]
                  /\ stage' = [stage EXCEPT ![s] = "done"]
                  /\ claim' = [claim EXCEPT ![s] = NoClaim]
-                 /\ slotInUse' = slotInUse - 1
                  /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
                  /\ UNCHANGED << attempts, cooldown, crit, evidence, now, nextToken,
-                                 suspended, suspByHeuristic >>
+                                 slotInUse, suspended, suspByHeuristic >>
 
 \* The re-claim: a bounced story (in_progress, claim dropped by Fail's
 \* ELSE arm) re-enters the pool through the engine, gated by the same
@@ -261,7 +276,9 @@ Reclaim(s, w) == /\ ~suspended
 \* one) the failure terminus + cooldown take over (the escalation
 \* ladder). The bounced row (in_progress, NoClaim) re-enters the pool
 \* through Reclaim above, exactly as a backlog row enters through
-\* EngineClaim. Both arms clear the reviewer claim: the slot is released.
+\* EngineClaim. Both arms clear the reviewer claim - which holds no
+\* project slot (fleet member, #2339 deliverable 3), so no slot
+\* arithmetic here; the bounced row re-claims THROUGH the gate.
 Fail(s, w) == /\ ~suspended
               /\ ~sessGone[s]
               /\ stage[s] = "in_review"
@@ -274,10 +291,9 @@ Fail(s, w) == /\ ~suspended
                  ELSE /\ stage' = [stage EXCEPT ![s] = "in_progress"]
                       /\ cooldown' = cooldown
               /\ claim'    = [claim EXCEPT ![s] = NoClaim]
-              /\ slotInUse' = slotInUse - 1
               /\ sessGone' = [sessGone EXCEPT ![s] = FALSE]
               /\ UNCHANGED << attempts, crit, evidence, now, nextToken,
-                              suspended, suspByHeuristic >>
+                              slotInUse, suspended, suspByHeuristic >>
 
 \* The rearm: failed -> backlog once the cooldown set at the failure
 \* terminus has passed (the cooldown is LOAD-BEARING: Fail writes it,
@@ -297,7 +313,8 @@ Rearm(s) == /\ ~suspended
 \* a lapsed claim never survives past the sweep that observes it). The
 \* sweep is EXPIRY-based: it does not observe the refresh-killed class (a
 \* 24h lease outlives the observation window) - that is the resume-time
-\* reconcile's job (Resume below). Each swept claim releases its slot.
+\* reconcile's job (Resume below). Each swept STORY claim releases its
+\* slot (a swept reviewer claim releases none - fleet member).
 \* (Historical note: an explicit LeaseLapse action was removed - it
 \* fired 0:0 in every profile because the Tick sweep is ATOMIC and
 \* strictly stronger: the state "a lapsed claim observable" never
@@ -309,7 +326,8 @@ Tick == /\ ~suspended
         /\ claim' = [s \in Story |-> IF ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
                                     THEN NoClaim ELSE claim[s]]
         /\ slotInUse' = slotInUse
-                        - Cardinality({s \in Story : ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1})
+                        - Cardinality({s \in Story : ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
+                                                   /\ claim[s].role = "implementer"})
         /\ sessGone' = [s \in Story |-> IF ~IsNoClaim(claim[s]) /\ claim[s].expiry < now + 1
                                        THEN FALSE ELSE sessGone[s]]
         /\ UNCHANGED << stage, attempts, cooldown, crit, evidence, nextToken,
@@ -358,13 +376,27 @@ SuspendExternal == /\ ~suspended
 \* THE RESUME-TIME LEASE RECONCILE (IC-SG2): reaps every lease whose
 \* holder session is gone BEFORE the dispatch resumes - the reap and the
 \* unsuspend are ONE atomic step, so no post-resume state exists where
-\* the dispatch is awake and a pre-suspend dead lease still holds a slot.
+\* the dispatch is awake and a pre-suspend dead lease still holds a
+\* slot. IDEALIZATION NOTE (production truth): the phantom reap runs on
+\* SWEEP CADENCE - "the phantom reaps on the first sweep after resume"
+\* (pkg/board/phantom_reap.go) - and the drive re-enters the scan after
+\* resume (pkg/board/reconciler.go); the model collapses the sweep delay
+\* into the resume instant, and the slot gate (IC-SG1) covers the
+\* interim a real deployment waits through: while a dead lease holds a
+\* slot, the dispatch refuses to mint - the starvation cannot WORSEN,
+\* and the first sweep converges it. The proven class: the wedge is
+\* unrecoverable ONLY if nothing ever reaps; the gate + the reap
+\* together exclude that.
+\* Only STORY-claim slots are released by the reap (a dead reviewer
+\* lease is reaped too - its claim record dies - but it holds no
+\* project slot).
 \* The engine is down while suspended: nothing else moves; the frozen
 \* board rides through the suspension unchanged.
 Resume == /\ suspended
           /\ LET reaped == {s \in Story : DeadLease(s)}
              IN /\ claim' = [s \in Story |-> IF s \in reaped THEN NoClaim ELSE claim[s]]
-                /\ slotInUse' = slotInUse - Cardinality(reaped)
+                /\ slotInUse' = slotInUse
+                                - Cardinality({s \in reaped : claim[s].role = "implementer"})
                 /\ sessGone' = [s \in Story |-> IF s \in reaped THEN FALSE ELSE sessGone[s]]
                 /\ suspended' = FALSE
                 /\ suspByHeuristic' = FALSE
@@ -387,10 +419,12 @@ Next == \/ EngineClaim
         \/ SuspendExternal
         \/ Resume
 
-\* The mint surface as 0-arg actions (the ENABLED/fairness forms - defined
-\* after the actions they quantify, as TLA+ requires).
+\* The story-claim mint surface as 0-arg actions (the ENABLED/fairness
+\* forms - defined after the actions they quantify, as TLA+ requires).
+\* The mint surface is the STORY-claim mints only: the reviewer mint is
+\* not a slot member (#2339 deliverable 3) and does not appear in the
+\* slot-gate surface.
 TheReclaim == \E s \in Story, w \in Worker : Reclaim(s, w)
-TheReviewerClaim == \E s \in Story, w \in Worker : ReviewerClaim(s, w)
 
 -----------------------------------------------------------------------------
 
@@ -431,21 +465,27 @@ LeaseSanity == \A s \in Story :
 \* worker_slots - at every state, whatever the claim/clear interleaving.
 SlotSanity == slotInUse \leq WorkerSlots
 
-\* IC-SG1 (#2339, the slot gate): no claim MINT fires when the slots are
-\* full - at every full state, no mint action is enabled. The gate in the
-\* mint actions is what makes this hold; reverting the gate reddens it
-\* (the born-red leg - the model proves the fix, not the wish).
+\* IC-SG1 (#2339, the slot gate): no STORY-claim MINT fires when the
+\* slots are full - at every full state, no story-claim mint action is
+\* enabled. The gate in the mint actions is what makes this hold;
+\* reverting the gate reddens it (the born-red leg - the model proves
+\* the fix, not the wish). The reviewer mint is NOT in the surface: it
+\* is a fleet member (#2339 deliverable 3) and legitimately fires when
+\* the project slots are full.
 NoClaimWhenFull ==
     \/ slotInUse < WorkerSlots
     \/ /\ ~ENABLED EngineClaim
        /\ ~ENABLED TheReclaim
-       /\ ~ENABLED TheReviewerClaim
 
 \* IC-SG1 (#2339, the ONE occupancy arithmetic): the counter is HONEST -
-\* it counts exactly the live claims. A clear that forgets its decrement
-\* (the counter-drift class) reddens this while SlotSanity may stay green
-\* - the drift starves the gate instead of oversubscribing it.
-SlotCounterTracksClaims == slotInUse = Cardinality({s \in Story : ~IsNoClaim(claim[s])})
+\* it counts exactly the live STORY claims (the project-slot members;
+\* reviewer claims are fleet members and ride a different counter -
+\* #2339 deliverable 3, pkg/board/slots.go). A clear that forgets its
+\* decrement (the counter-drift class) reddens this while SlotSanity may
+\* stay green - the drift starves the gate instead of oversubscribing it.
+SlotCounterTracksClaims ==
+    slotInUse = Cardinality({s \in Story : ~IsNoClaim(claim[s])
+                                       /\ claim[s].role = "implementer"})
 
 \* IC-SG3 (the board-state veto): the idle-suspend heuristic's suspend
 \* never coexists with pending non-terminal rows - the heuristic cannot
@@ -487,17 +527,18 @@ NoClaimOnTerminal == \A s \in Story :
 \* The Tick sweep is deliberately UNFAIR: the property must not NEED the
 \* expiry sweep - the 2026-12-15 wedge sat entirely inside the 24h lease
 \* window, and the proof is stronger for not assuming the poll arrives.
-TheReclaimMint == \E s \in Story, w \in Worker : Reclaim(s, w)
+\* (The mint-surface wrapper TheReclaim below is the SAME operator the
+\* slot-gate invariant uses - one surface, one arithmetic.)
 
 ResumeUnstarves ==
     /\ WF_vars(Resume)
     /\ SF_vars(EngineClaim)
-    /\ SF_vars(TheReclaimMint)
+    /\ SF_vars(TheReclaim)
     => []( (suspended /\ DispatchableWork /\ SlotsUsableAfterReap) => <> LiveFreshClaim )
 
 Fairness == /\ WF_vars(Resume)
             /\ SF_vars(EngineClaim)
-            /\ SF_vars(TheReclaimMint)
+            /\ SF_vars(TheReclaim)
 
 StateConstraint == now < 3 /\ nextToken < 7
 
