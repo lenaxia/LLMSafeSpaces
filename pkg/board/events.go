@@ -36,6 +36,15 @@ type eventWriter struct {
 	itemKind  string
 	itemID    string
 	actor     Actor
+	// extra carries the fn's OWN deterministic events (recorded inside
+	// the same tx via recordEventTx) to the post-commit plane: the
+	// wrapper publishes only itself, and a discarded recordEventTx
+	// result commits a row the event plane never sees (the question
+	// wake's silent hole — the flag event's row committed, the matcher
+	// never heard it, no wake minted; the e2e pin's first CI exposure).
+	// Zero events (a replayed deterministic id — no row, no view) are
+	// inert at publishCommitted.
+	extra []Event
 }
 
 // run executes: BEGIN → fast-path duplicate check → fn(effect) → failpoint
@@ -115,6 +124,9 @@ func (w *eventWriter) run(ctx context.Context, fn func(tx pgx.Tx) (map[string]an
 		ID: w.requestID, ProjectID: w.projectID, ItemKind: w.itemKind, ItemID: w.itemID,
 		Action: w.action, Actor: actorJSON, Payload: payload, CreatedAt: createdAt,
 	})
+	for _, evt := range w.extra {
+		w.svc.publishCommitted(evt) // the fn's collected inner events — same post-commit plane, same zero-event inertness
+	}
 	return outcome, nil, nil
 }
 
