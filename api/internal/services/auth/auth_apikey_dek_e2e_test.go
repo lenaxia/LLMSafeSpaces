@@ -219,8 +219,11 @@ func TestE2E_APIKey_WithoutDecryptAccess_SecretsOperation403(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&apiKeyResp)
 	resp.Body.Close()
 
+	// The sunset gate (secret_service.go CreateSecret) precedes the DEK
+	// check, so the fixture must be a VALID type for the request to reach
+	// the auth path under test: a non-decrypt API key on secrets ops → 403.
 	resp = dekDoPost(t, client, base+"/api/v1/secrets",
-		`{"name":"should-fail","type":"api-key","value":"sk-test","metadata":{"kind":"test","slug":"test"}}`, apiKeyResp.Key)
+		`{"name":"should-fail","type":"env-secret","value":"sk-test","metadata":{"var_name":"SHOULD_FAIL"}}`, apiKeyResp.Key)
 	if resp.StatusCode != 403 {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -245,7 +248,7 @@ func TestE2E_APIKey_WithDecryptAccess_SessionIDConsistency(t *testing.T) {
 	}
 
 	resp := dekDoPost(t, client, base+"/api/v1/secrets",
-		`{"name":"sid-test","type":"api-key","value":"sk-val","metadata":{"kind":"test","slug":"test"}}`, rawAPIKey)
+		`{"name":"sid-test","type":"llm-provider","value":"{\"kind\":\"test\",\"slug\":\"test\",\"apiKey\":\"sk-val\"}","metadata":{}}`, rawAPIKey)
 	if resp.StatusCode != 201 {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -279,8 +282,10 @@ func TestE2E_APIKey_DEKUnwrapCorrupt_GracefulDegradation(t *testing.T) {
 		delete(dekCache.store, key)
 	}
 
+	// The sunset gate precedes the DEK check, so the fixture must be a
+	// VALID type to reach the corrupt-DEK path: graceful 403.
 	resp := dekDoPost(t, client, base+"/api/v1/secrets",
-		`{"name":"should-fail","type":"api-key","value":"sk-val","metadata":{"kind":"test","slug":"test"}}`, rawAPIKey)
+		`{"name":"should-fail","type":"env-secret","value":"sk-val","metadata":{"var_name":"SHOULD_FAIL"}}`, rawAPIKey)
 	if resp.StatusCode != 403 {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -347,7 +352,7 @@ func TestE2E_APIKey_DEKTTLMatters(t *testing.T) {
 	_, rawAPIKey := registerLoginCreateDEK(t, client, base, "ttl@test.com", "pw-123456")
 
 	resp := dekDoPost(t, client, base+"/api/v1/secrets",
-		`{"name":"first-req","type":"api-key","value":"sk-val","metadata":{"kind":"test","slug":"test"}}`, rawAPIKey)
+		`{"name":"first-req","type":"llm-provider","value":"{\"kind\":\"test\",\"slug\":\"test\",\"apiKey\":\"sk-val\"}","metadata":{}}`, rawAPIKey)
 	if resp.StatusCode != 201 {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -364,7 +369,7 @@ func TestE2E_APIKey_DEKTTLMatters(t *testing.T) {
 	delete(dekCache.store, sid)
 
 	resp = dekDoPost(t, client, base+"/api/v1/secrets",
-		`{"name":"ttl-test","type":"api-key","value":"sk-val2","metadata":{"kind":"test","slug":"test"}}`, rawAPIKey)
+		`{"name":"ttl-test","type":"llm-provider","value":"{\"kind\":\"test\",\"slug\":\"test\",\"apiKey\":\"sk-val2\"}","metadata":{}}`, rawAPIKey)
 	if resp.StatusCode != 201 {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()

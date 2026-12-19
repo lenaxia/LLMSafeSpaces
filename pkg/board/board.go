@@ -263,8 +263,11 @@ type EngineConfig struct {
 	// ACTIVE set) or a fresh working-state presence row vouches its
 	// claim and is never reaped. <= 0 DISABLES the arm entirely — the
 	// born-red control whose disabled posture is the pre-fix starved
-	// world (pinned); production arms the default through
-	// DefaultEngineConfig. Default 5m.
+	// world (pinned); production arms the 5m default through the
+	// config loader (board.resumeReconcileGraceSeconds →
+	// boardEngineConfigOf — the review r1 wiring fix;
+	// DefaultEngineConfig remains the test/hand-built helper).
+	// Default 5m.
 	ResumeReconcileGrace time.Duration
 }
 

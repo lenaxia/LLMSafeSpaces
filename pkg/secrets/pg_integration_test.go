@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -380,10 +381,12 @@ func TestPgE2E_FullSecretLifecycle(t *testing.T) {
 		t.Fatalf("UnlockDEK: %v", err)
 	}
 
-	// Create secret
+	// Create secret — llm-provider (the anthropic-kind fixture's
+	// post-sunset shape; api-key creation is refused since 2026-12-19)
+	const pgE2EValue = `{"apiKey":"sk-real-test-key","kind":"anthropic","slug":"anthropic"}`
 	created, err := svc.CreateSecret(ctx, userID, "e2e-session", nil, CreateSecretRequest{
-		Name: "pg-e2e-secret", Type: SecretTypeAPIKey,
-		Value:    `{"apiKey":"sk-real-test-key"}`,
+		Name: "pg-e2e-secret", Type: SecretTypeLLMProvider,
+		Value:    pgE2EValue,
 		Metadata: json.RawMessage(`{"kind":"anthropic","slug":"anthropic"}`),
 	})
 	if err != nil {
@@ -395,7 +398,7 @@ func TestPgE2E_FullSecretLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecryptSecretValue: %v", err)
 	}
-	if string(plaintext) != `{"apiKey":"sk-real-test-key"}` {
+	if string(plaintext) != pgE2EValue {
 		t.Errorf("Decrypted value wrong: %s", string(plaintext))
 	}
 
@@ -407,6 +410,52 @@ func TestPgE2E_FullSecretLifecycle(t *testing.T) {
 		t.Fatalf("SetBindings: %v", err)
 	}
 
+	// Seed the credential tier: llm-provider rows are filtered OUT of the
+	// user_secrets batch tier (loadWorkspaceRows), so the provider delivers
+	// through provider_credentials + workspace_credential_bindings — the
+	// rows a real llm-provider bind produces — encrypted under the owner's
+	// DEK. Same seeding TestE2E_FullSecretLifecycle does against the mocks.
+	// The slug is test-namespaced so reruns can't trip the
+	// provider_credentials_owner_slug_uniq constraint; any previous run's
+	// row is removed first (idempotent across CI reruns).
+	ownerDEK, _, err := svc.keys.GetDEKServerSide(ctx, userID)
+	if err != nil {
+		t.Fatalf("GetDEKServerSide: %v", err)
+	}
+	credCipher, err := EncryptSecret(ownerDEK, []byte(pgE2EValue))
+	if err != nil {
+		t.Fatalf("EncryptSecret(llm-provider): %v", err)
+	}
+	const pgE2ESlug = "pg-e2e-anthropic"
+	pool.Exec(ctx,
+		"DELETE FROM workspace_credential_bindings wcb USING provider_credentials pc WHERE wcb.credential_id = pc.id AND pc.owner_type = 'user' AND pc.owner_id = $1 AND pc.slug = $2",
+		userID, pgE2ESlug)
+	pool.Exec(ctx,
+		"DELETE FROM provider_credentials WHERE owner_type = 'user' AND owner_id = $1 AND slug = $2",
+		userID, pgE2ESlug)
+	credID := uuid.New().String()
+	if err := secretStore.CreateCredential(ctx, "user", userID, &CredentialRow{
+		ID:         credID,
+		Name:       "pg-e2e-anthropic",
+		Kind:       "anthropic",
+		Slug:       pgE2ESlug,
+		Ciphertext: credCipher,
+		KeyVersion: 1,
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+	}); err != nil {
+		t.Fatalf("CreateCredential: %v", err)
+	}
+	if err := secretStore.BindCredentialToWorkspace(ctx, credID, wsID); err != nil {
+		t.Fatalf("BindCredentialToWorkspace: %v", err)
+	}
+	// Deferred (not t.Cleanup) so the DELETEs run while the pool is still
+	// open: t.Cleanup fires after the test's defers, i.e. after pool.Close.
+	defer func() {
+		pool.Exec(context.Background(), "DELETE FROM workspace_credential_bindings WHERE credential_id = $1", credID)
+		pool.Exec(context.Background(), "DELETE FROM provider_credentials WHERE id = $1", credID)
+	}()
+
 	// Build the batch (the one builder) and render the legacy body.
 	data, err := injectJSONChecked(svc, ctx, userID, wsID)
 	if err != nil {
@@ -414,7 +463,12 @@ func TestPgE2E_FullSecretLifecycle(t *testing.T) {
 	}
 	var injected []InjectedSecret
 	json.Unmarshal(data, &injected)
-	if len(injected) != 1 || injected[0].Plaintext != `{"apiKey":"sk-real-test-key"}` {
+	// The credential tier delivers the provider through the decrypted
+	// LLMProviderData struct — the re-marshaled canonical shape, not the
+	// raw stored bytes (field order per the struct).
+	const pgE2EDelivered = `{"kind":"anthropic","slug":"anthropic","apiKey":"sk-real-test-key"}`
+	if len(injected) != 1 || injected[0].Type != SecretTypeLLMProvider ||
+		injected[0].Name != "anthropic" || injected[0].Plaintext != pgE2EDelivered {
 		t.Errorf("Injection wrong: %v", injected)
 	}
 

@@ -276,6 +276,14 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 
 	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 	applied := 0
+	// THE SLOT-STATE LOG'S SCOPE (review r1): count reaps where they
+	// LAND — per workspace, in the write loop — so a multi-workspace
+	// sweep's slot-state line carries that workspace's OWN reap count
+	// (stamping the sweep-wide counter on every workspace was a
+	// misattribution), and only a workspace whose reap LANDED logs the
+	// slot state (a scan hit whose guarded write raced a concurrent
+	// writer is converged by them, not touched by this pass).
+	wsReaped := map[string]int{}
 	for _, v := range victims {
 		tx, err := s.store.pool.Begin(ctx)
 		if err != nil {
@@ -332,19 +340,20 @@ func (s *Service) rcResumeReconcile(ctx context.Context) (int, []resumedWorkspac
 			"workspace_id", v.ws, "assignee", v.assignee,
 			"mint_age_seconds", int64(v.mintAge().Seconds()), "failure_count", v.failures+1)
 		applied++
+		wsReaped[v.ws]++
 	}
 
 	// THE RESUME EDGE'S OBSERVABILITY (deliverable 3): for each
-	// workspace the pass touched (reaped OR resumed), log the
-	// post-reconcile slot state — the panel's own arithmetic
-	// (slotOccupancyWhere) per project, so the log answers "what does
-	// the gate read now" without a UI trip.
-	wsTouched := map[string]bool{}
-	for _, v := range victims {
-		wsTouched[v.ws] = true
-	}
-	for ws := range wsTouched {
-		s.logResumeSlotState(ctx, ws, applied)
+	// workspace the pass reaped IN, log the post-reconcile slot state
+	// — the panel's own arithmetic (slotOccupancyWhere) per project,
+	// so the log answers "what does the gate read now" without a UI
+	// trip. Scope is reaped-only by construction: the unsuspend leg's
+	// resumed workspaces are absent here (their gate arithmetic is
+	// unchanged by this pass — the reaped workspaces are the ones the
+	// gate re-opens for), and each line's `reaped` count is that
+	// workspace's own.
+	for ws, n := range wsReaped {
+		s.logResumeSlotState(ctx, ws, n)
 	}
 	return applied, resumed, nil
 }
@@ -430,8 +439,10 @@ func (s *Service) observeFrozenTransitions(frozen map[string]bool) []resumedWork
 // grace. <= 0 DISABLES the arm entirely (the born-red control — the
 // disabled posture is the pre-fix world, pinned); the default clamp is
 // NOT applied here so the disabled posture stays reachable from
-// hand-built configs. Production arms the 5m default through
-// DefaultEngineConfig.
+// hand-built configs. Production arms the 5m default through the
+// config loader (board.resumeReconcileGraceSeconds →
+// boardEngineConfigOf — the review r1 wiring fix; DefaultEngineConfig
+// remains the test/hand-built helper).
 func (c EngineConfig) resumeReconcileGraceOrDefault() time.Duration {
 	return c.ResumeReconcileGrace
 }

@@ -185,3 +185,46 @@ on a Ping failure (an ERROR, never an empty fleet), and the unwired-is-dark arm.
   the interface addition broke nothing.
 - Hand off at APPROVED — never self-merge (README-LLM.md Rule 0b git identity: the
   agentic-actor-coder GitHub App, JWT → installations → access token → push).
+
+## Adoption leg (2026-12-19, the orphaned-PR adoption lane)
+
+The authoring session went offline with the PR at review round 0 (CHANGES_REQUESTED,
+head 9001a67). Adopted: merged origin/main (0.44.54 tip) — conflicts resolved:
+COORDINATE.md (main's #2408 merged-PR record row kept verbatim + this lane's
+tsk-open-moonlight-strolls re-handoff row appended after it); CHANGELOG.md
+auto-merged correctly (main's 0.44.53/0.44.54 sections on top, this PR's entry
+beneath under [Unreleased]).
+
+### Review round 0 remediation (both findings)
+
+- **prod-grace-unwired-arm-disabled (correctness, the blocker)** — implemented the
+  named fix cost: `cfg.Board.ResumeReconcileGraceSeconds` (mapstructure
+  `resumeReconcileGraceSeconds`, the DueMarkObservationLagMs precedent) with the
+  loader default 300 (`v.SetDefault("board.resumeReconcileGraceSeconds", 300)`) +
+  the `LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS` env override (the
+  applyBoardEnvOverrides leg) + the helm/values.yaml knob (default 300, <=0 the
+  born-red disable lever) + the `boardEngineConfigOf` mapping + the wiring pin
+  `TestBoardEngineConfig_ResumeReconcileGraceWired` (the DeadClaimGraceWired
+  precedent) + the production-literal pin
+  `TestConfig_Board_ResumeReconcileGrace_ProductionLiteral` (Load default 300; env
+  400 arms; env 0 reaches the disabled posture verbatim through viper's
+  AutomaticEnv; config-file `resumeReconcileGraceSeconds: 0` the born-red control).
+  The false comment claim ("Production arms the 5m default through
+  DefaultEngineConfig") corrected on both `resumeReconcileGraceOrDefault` and the
+  `EngineConfig.ResumeReconcileGrace` field doc: production arms through the
+  config loader; DefaultEngineConfig remains the test/hand-built helper. Verified:
+  `envInt` still rejects non-positive values on the manual path (the
+  TestBoardEnvOverrides_R6 convention, extended with the new knob); the real Load
+  path's AutomaticEnv applies raw values, so env <=0 IS the disable lever
+  (asserted).
+- **slot-log-fleet-wide-reaped-attr (style)** — the write loop now threads a
+  per-workspace reap counter (`wsReaped`) into `logResumeSlotState`, so each
+  affected workspace's slot-state line carries its OWN reap count (the sweep-wide
+  counter was stamped on every line) and only workspaces whose reap LANDED log the
+  slot state (a scan hit whose guarded write raced is converged by them, not
+  touched). The "(reaped OR resumed)" comment aligned to the implemented
+  reaped-only scope, stated explicitly.
+
+Local verification: go build ./... clean; go test ./pkg/board/ + ./api/internal/config/ +
+./api/internal/app/ green (full suites, not just the new pins); go vet -tags
+integration ./pkg/board/ clean; gofmt clean.

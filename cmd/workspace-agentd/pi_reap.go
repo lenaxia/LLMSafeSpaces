@@ -84,11 +84,16 @@ const (
 	// drains within minutes, long enough that any real subscribe-then-
 	// prompt flow (the bridge's rpc attach) never races it.
 	envPiNeverPromptedGraceSeconds = "LLMSAFESPACES_PI_NEVER_PROMPTED_GRACE_SECONDS"
-	// envPiChildCap is the child fleet budget surfaced by
-	// statusz/healthz (observability — the operator sees the fleet
-	// size against the budget the memory guard's admission decisions
-	// become debuggable against; not enforced here: the reap's TTLs are
-	// the enforcement). Default 16.
+	// envPiChildCap is the child fleet budget: the C1 hard cap at
+	// attach (pi_policy.go's makeRoomLocked — LRU eviction past a 30s
+	// quiet window, an all-busy fleet refuses with the typed 429) AND
+	// the fleet-size figure surfaced by statusz/healthz (the operator
+	// sees the fleet size against the budget the memory guard's
+	// admission decisions become debuggable against). The reap's
+	// activity-keyed TTLs remain the sweep's release legs, but they are
+	// NOT the bound: the 2026-12-18 storm reset every attach-keyed
+	// clock — a COUNT is the one bound a re-attach cannot outgrow.
+	// Default 16.
 	envPiChildCap = "LLMSAFESPACES_PI_CHILD_CAP"
 
 	piDefaultIdleReapTTL        = 15 * time.Minute
@@ -107,7 +112,9 @@ type reapConfig struct {
 	// neverPromptedTTL: an attached child with NO transcript file is
 	// released once this old (measured from attach).
 	neverPromptedTTL time.Duration
-	// childCap is the observability budget (never gates the sweep).
+	// childCap is the C1 hard fleet cap at attach (pi_policy.go
+	// makeRoomLocked) — the count bound the re-attach storm cannot
+	// outgrow; the reap's TTLs remain release legs, not the bound.
 	childCap int
 }
 

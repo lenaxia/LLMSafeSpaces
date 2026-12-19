@@ -2085,6 +2085,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			if boardModelProbeSrc != nil {
 				healthOpts = append(healthOpts, board.WithModelProbeSource(boardModelProbeSrc))
 			}
+			// E (the 2026-12-18 incident's fail-open hole): the stale-sample
+			// backstop — when the pod's pressure reporter is dead (exactly
+			// the starvation shape), the controller-polled CRD memory still
+			// answers, and a pod at/over the admit ratio defers mints.
+			if k8sClient != nil {
+				healthOpts = append(healthOpts, board.WithCRDMemoryProbe(
+					newBoardCRDMemoryProbe(k8sClient, cfg.Kubernetes.Namespace)))
+			}
 			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
 			go func() {
 				for {
@@ -3274,6 +3282,14 @@ func boardEngineConfigOf(cfg *config.Config) board.EngineConfig {
 		// the engine guard DISABLED (pre-#2128 behavior verbatim,
 		// the rollback lever); the loader's default arms 1000ms.
 		DueMarkObservationLag: time.Duration(cfg.Board.DueMarkObservationLagMs) * time.Millisecond,
+		// #2402: the resume-time lease reconcile's evidence grace —
+		// how long a live claim's owning session may show NO
+		// live-process evidence before the sweep reaps the
+		// refresh-ghost lease. <=0 DISABLES the arm entirely (the
+		// born-red control, pinned in pkg/board); the loader's
+		// default arms 300s (the review r1 wiring fix — the arm must
+		// run in production, the deployment that starved).
+		ResumeReconcileGrace: time.Duration(cfg.Board.ResumeReconcileGraceSeconds) * time.Second,
 		// #2100: the store-native evidence transport — the
 		// engine-side half of the kill-switch (the agentd half reads
 		// the same env).
