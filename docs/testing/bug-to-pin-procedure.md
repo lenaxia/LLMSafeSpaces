@@ -44,7 +44,7 @@ Evidence degrades (logs rotate, pods restart, runners reclaim). In order:
 
 Answer three questions; they determine the pin's home.
 
-**Q1 — Which seam level?** (the contract §2's four levels)
+**Q1 — Which seam level?** (the contract §1.2's four levels)
 - **L1** the adapter/harness seam (wire translation, generation dispatch, finish shapes)
 - **L2** the platform machinery (the sessionstate authority, the board ladder, the
   admission gate, the fleet supervisor, the delivery core)
@@ -52,7 +52,7 @@ Answer three questions; they determine the pin's home.
 - **L4** the frontend render (what the user sees)
 
 **Q2 — Which behavior + incident class?**
-- Map to `docs/harness-behavior-contract.md` §2 (B0–B13) and §4 (IC-1…IC-16).
+- Map to `docs/harness-behavior-contract.md` §2 (B0–B8) and §4 (IC-1…IC-16).
 - A bug that maps to nothing is a **new class**: add the IC row (§4) or the behavior row
   (§2 — via the review lane) as part of the fix. The registry is exhaustive by
   construction (§1.3): **a difference not in the registry is a defect** — capability
@@ -64,7 +64,7 @@ Answer three questions; they determine the pin's home.
 |---|---|---|
 | In mocked/controlled conditions | **Tier 1** — the owning package's `_test.go` (the pin families: `TestPin_*`, `TestKill_*`, `TestBornRed_*`) | `make harness-behavior-tier1` + `test-full ./...` per PR |
 | Only against a real harness process / real provider failures | **Tier 2** — the suite leg in `tests/harness/<suite>/` (the scripted stub-relay scenarios; LOCAL-SPAWN mode) | the nightly (`harness-behavior-nightly.yml`) |
-| Only in the fail-closed release context | **Tier 3** — the same suites; the gate is `release.yml`'s `harness-tier3` (all 8 build jobs need it) | every release train |
+| Only in the fail-closed release context | **Tier 3** — the same suites; the gate is `release.yml`'s `harness-tier3` (all 8 image-build jobs need it — the ungated `build-relay-binaries` is the documented exception) | every release train |
 | Only in the user's browser (render) | **L4** — the frontend vitest family beside the component (the `MessagePart`/`MessageBubble`/`transformHistory` patterns) | the frontend CI job |
 | Only in production topology (PVC restore, upgrade mid-session, multi-pod) | **pod e2e** — the documented lane; tier-1/2 approximations + the gap comment | the e2e workflows |
 
