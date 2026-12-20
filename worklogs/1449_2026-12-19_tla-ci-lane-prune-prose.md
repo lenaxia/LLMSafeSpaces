@@ -102,6 +102,6 @@ None.
 - `spec/tla/README.md` — the bounds-contract parenthetical updated to the
   measured prune counts (SprintBoard 28,674, SessionPropagation 73,109,
   GenerationBreaker 1,588).
-- `worklogs/NNNN_2026-12-19_tla-ci-lane-prune-prose.md` (NEW — this file).
+- `worklogs/1449_2026-12-19_tla-ci-lane-prune-prose.md` (NEW — this file).
 - `CHANGELOG.md` — [Unreleased] Fixed entry for the advisory fix.
 - `COORDINATE.md` — the tsk-tonal-cyclone-thirsts row's post-merge leg.
