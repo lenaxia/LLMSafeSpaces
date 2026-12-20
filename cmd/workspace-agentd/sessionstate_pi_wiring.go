@@ -80,7 +80,7 @@ import (
 type piAuthoritySeam struct {
 	transport pi.Transport
 	adapter   *pi.Adapter
-	busy      func() map[string]string
+	busy      func(ctx context.Context) map[string]string
 	health    *piStoreHealth
 	// log is the sidecar boot's logger — the admitter's dedup-drop
 	// line (#2257: one logged drop per resolved redelivery) rides it.
@@ -107,12 +107,15 @@ type piAuthoritySeam struct {
 // newPiAuthoritySeam builds the seam against the pod's bridge
 // (getAgentAddr() — :4096, the supervise-pi process) with the §D1
 // workspace password. busy may be nil (no live-busy evidence — the
-// reader's seeds stay idle-biased, the honest no-evidence shape).
+// reader's seeds stay idle-biased, the honest no-evidence shape); the
+// busy source rides the reader's context (a dialing read honors the
+// caller's cancellation — the bounded-read posture every bridge
+// client keeps).
 // platformDir is the PVC-backed durable dir the #2273 delivery
 // metadata ledger writes under (pi-delivery/<session>.jsonl — the
 // same durability plane as the WAL ledger and the seq cursor; it
 // survives the agentd restarts the delivery ladder exists for).
-func newPiAuthoritySeam(password string, busy func() map[string]string, platformDir string) *piAuthoritySeam {
+func newPiAuthoritySeam(password string, busy func(ctx context.Context) map[string]string, platformDir string) *piAuthoritySeam {
 	t := pi.NewLoopbackTransport(getAgentAddr(), password)
 	var seam *piAuthoritySeam
 	seam = &piAuthoritySeam{
@@ -311,6 +314,26 @@ func contractEventToABI(e session.Event) *abiv1.Event {
 // PendingInputs is an authoritative empty (§1.5: pi has no in-band
 // question/permission surface — nil error, never an unknown-set
 // signal). Every read records into the [Am. 12] health tracker.
+//
+// THE F4 RULING (the 2026-12-19 rev-2 real-LLM verification): every
+// read here is FILE-SCAN — the transcript reads ride
+// Adapter.GetHistoryFromFile (the persisted .jsonl, same active-branch
+// translation), never the attach-on-demand GetHistory. The pre-fix
+// GetHistory reads attached children at evidence time and competed with
+// the delivery fleet for the C1 cap slots: under saturation the attach
+// refused, the read failed, the [Am. 12] health gate closed the WHOLE
+// ABI surface (Deliver and GetSnapshot 503'd — "pi session-state
+// authority degraded (store reader failing): pi fleet cap reached",
+// b7/busy-samples.log), and the delivery ladder's evidence reads stalled
+// its rows at ADMITTED. A read path that costs the truth surface its
+// availability under load is a design defect, not a load shape; the
+// read never competes now. THE OPEN DESIGN QUESTION this ruling leaves:
+// the C1 cap's SCOPE — today every transport.Session attach (suite
+// drivers, MCP tools, the admitter's own Send) shares one fleet budget;
+// if a future consumer needs attach-class reads under saturation, the
+// cap needs a reserved/secondary pool, not a read-path bypass (the
+// bypass here is possible because the bytes live on the PVC — an
+// attach-class read has no such escape and must budget for refusal).
 type piStoreReader struct {
 	seam *piAuthoritySeam
 }
@@ -330,7 +353,7 @@ func (r piStoreReader) SessionStates(ctx context.Context) (map[string]sessionsta
 	}
 	var busy map[string]string
 	if r.seam.busy != nil {
-		busy = r.seam.busy()
+		busy = r.seam.busy(ctx)
 	}
 	out := make(map[string]sessionstate.SessionSeed, len(sessions)+len(busy))
 	for _, s := range sessions {
@@ -371,7 +394,9 @@ func (r piStoreReader) MessagePresence(ctx context.Context, sessionID string, me
 	for _, id := range messageIDs {
 		present[id] = false
 	}
-	msgs, err := r.seam.adapter.GetHistory(ctx, "", "", sessionID)
+	// F4: the file-scan read — never the attach-on-demand GetHistory
+	// (the ruling rides the piStoreReader head comment).
+	msgs, err := r.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID)
 	if err != nil {
 		r.seam.health.record(err)
 		return nil, err
@@ -394,7 +419,9 @@ func (r piStoreReader) MessagePresence(ctx context.Context, sessionID string, me
 // persisted transcript — the ordinals' durable anchor, never a process
 // counter.
 func (r piStoreReader) SessionEventCounts(ctx context.Context, sessionID string) (toolParts, assistantMessages int64, err error) {
-	msgs, err := r.seam.adapter.GetHistory(ctx, "", "", sessionID)
+	// F4: the file-scan read — never the attach-on-demand GetHistory
+	// (the ruling rides the piStoreReader head comment).
+	msgs, err := r.seam.adapter.GetHistoryFromFile(ctx, "", "", sessionID)
 	if err != nil {
 		r.seam.health.record(err)
 		return 0, 0, err
@@ -948,6 +975,16 @@ func newPiStateAuthority(seam *piAuthoritySeam, password, controlPlanePassword s
 		// windows (same posture as the opencode leg).
 		Passwords: []string{controlPlanePassword, password},
 		Logger:    log,
+		// F3: the Deliver path registers the delivery-addressed session
+		// in the projection's set (bridge-minted sessions never enter it
+		// from the file-scan reseed or the pump's event fold — no
+		// transcript file until the first prompt).
+		RegisterDeliverySession: func(sessionID string) {
+			if authority == nil {
+				return
+			}
+			authority.RegisterDeliverySession(sessionID)
+		},
 		// #1817/#1821 piece 1: contract frames leave keyed by the
 		// phrase — the same emission translator, both legs.
 		IDTranslator: emissionIDTranslator,

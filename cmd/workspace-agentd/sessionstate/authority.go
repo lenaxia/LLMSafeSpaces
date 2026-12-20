@@ -142,6 +142,29 @@ type Config struct {
 	// drive the hung-turn window without wall-clock waits; an explicit
 	// value is used verbatim (the operator owns the whole window).
 	AdmitterTimeout time.Duration
+	// RegisterDeliverySession (F3, the 2026-12-19 rev-2 real-LLM
+	// verification) registers one delivery-addressed session in the
+	// projection's session set. The projection's set is built from the
+	// store reseed (the FILE scan — pi's dir IS the store) and the event
+	// fold (the pump's subscriptions — file-scan discovered): a
+	// BRIDGE-MINTED session (harness-internal ids admitted by Deliver)
+	// has no transcript file until its first prompt, so neither source
+	// ever admits it — GetSnapshot answered not_found for the session's
+	// whole life, the subscribe-time snapshots carried no row for it
+	// (the ABI Events stream rendered snapshot-only), and the fold had
+	// nothing for the turn's busy deltas to land on. The Deliver path
+	// (the ack AND the boot-replay re-drive) calls this at delivery
+	// time: the snapshot answers from the ack onward, and the turn's
+	// busy deltas fold onto the registered record. The registration is
+	// SILENT (no seq, no frame — the record carries no harness-attested
+	// truth; UNKNOWN is the honest no-evidence shape and the first
+	// harness event folds over it) and idempotent. Nil (degraded/test
+	// constructions) skips — the pre-fix discovery-cadence shape, never
+	// worse. A registration landing inside the reseed's rebuild window
+	// is lost (the reseed's map rebuild wins) — the next delivery or
+	// harness event re-arms it (the same heal window the emission
+	// translator's on-miss pull runs).
+	RegisterDeliverySession func(sessionID string)
 	// AnswerTimeout (#1396) bounds one ANSWER_QUESTION forward. The
 	// forward targets the harness ask registry and completes in
 	// milliseconds (53-307ms measured); zero ⇒ answerForwardBudget (5s).
@@ -543,6 +566,25 @@ func (a *Authority) sessionLock(sessionID string) *sync.Mutex {
 		a.sessionLocks[sessionID] = m
 	}
 	return m
+}
+
+// RegisterDeliverySession registers one delivery-addressed session in
+// the projection's session set (F3, the 2026-12-19 rev-2 real-LLM
+// verification — the full ruling rides Config.RegisterDeliverySession).
+// SILENT by design: the record carries no harness-attested truth, so it
+// consumes no seq and emits no frame — UNKNOWN is the honest no-evidence
+// shape (the boot rule's posture), the subscribe-time snapshot renders
+// it, and the first harness event folds over it. Idempotent under a.mu.
+func (a *Authority) RegisterDeliverySession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessions[sessionID] != nil {
+		return
+	}
+	a.sessions[sessionID] = newSessionRecord(abiv1.SessionStatus_SESSION_STATUS_UNKNOWN)
 }
 
 // Ingest applies one raw harness event. It is the recover wall: parser

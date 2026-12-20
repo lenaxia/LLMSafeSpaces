@@ -80,7 +80,7 @@ import (
 type SeamBridgeClient struct {
 	a         *Adapter
 	t         Transport
-	statusFn  func() map[string]string
+	statusFn  func(ctx context.Context) map[string]string
 	versionFn func() string
 	logger    *zap.Logger
 
@@ -111,9 +111,11 @@ type SeamClientOption func(*SeamBridgeClient)
 
 // WithSeamStatusProvider injects the busy-truth source
 // (GetSessionStatuses): the supervise-pi harness-status snapshot as
-// id→status. Without one, statuses are empty — no busy evidence,
-// never a probe.
-func WithSeamStatusProvider(fn func() map[string]string) SeamClientOption {
+// id→status. The source rides the CALLER's context — a read that can
+// dial (the suite's bridge twin) honors the calling arm's cancellation
+// and never outlives it. Without one, statuses are empty — no busy
+// evidence, never a probe.
+func WithSeamStatusProvider(fn func(ctx context.Context) map[string]string) SeamClientOption {
 	return func(c *SeamBridgeClient) { c.statusFn = fn }
 }
 
@@ -460,8 +462,14 @@ func (c *SeamBridgeClient) SessionSend(ctx context.Context, sessionID, text, mod
 	if err := decodeInto(data, &d); err == nil && d.Disposition == dispositionHandled {
 		// An extension/input handler consumed the prompt; no run
 		// started (rpc.md) — the adapter's Send returns the same
-		// verdict.
-		return &agent.SendResult{}, nil
+		// verdict, and the verdict surfaces TYPED (handledMessage's
+		// posture): a bare &agent.SendResult{} here was the surviving
+		// silent-empty (the 2026-12-20 review round 1) — consumers read
+		// SendResult.Text and cannot distinguish a handled prompt from
+		// an empty reply, the F2 failure signature B2's fidelity
+		// retires: never silence.
+		m := handledMessage()
+		return &agent.SendResult{MessageID: m.ID, Text: m.Text}, nil
 	}
 	settled, aborted, streamErr := waitForSettle(ctx, events)
 	if streamErr != nil && !settled {
@@ -471,24 +479,12 @@ func (c *SeamBridgeClient) SessionSend(ctx context.Context, sessionID, text, mod
 	if err != nil {
 		return nil, err
 	}
-	if len(page) == 0 {
-		if aborted {
-			return nil, fmt.Errorf("pi seam send: aborted before any assistant response")
-		}
-		return &agent.SendResult{}, nil
-	}
-	last := page[len(page)-1]
-	out := &agent.SendResult{
-		MessageID: last.ID,
-		Text:      last.Text,
-	}
-	if last.Model != nil {
-		out.ModelID = last.Model.ID
-	}
-	if last.Error != nil {
-		return out, fmt.Errorf("pi seam send: %s: %s", last.Error.Code, last.Error.Message)
-	}
-	return out, nil
+	// The settle verdict is the TRANSCRIPT's (the authoritative read —
+	// the adapter Send's documented posture: a lost settle frame never
+	// fails a turn whose reply landed). The decision table below is
+	// seamSettleVerdict; its typed arms are the F2 fix (B2's fidelity:
+	// never silence — the two pre-fix &agent.SendResult{}, nil returns).
+	return seamSettleVerdict(page, settled, aborted)
 }
 
 // SessionCompactionCapable is the typed capability probe: pi HAS a
@@ -534,6 +530,37 @@ func (c *SeamBridgeClient) SessionSummarize(ctx context.Context, sessionID, prov
 		return err
 	}
 	return nil
+}
+
+// SessionSummarizeVerdict is SessionSummarize's diagnosability twin:
+// the SAME compact verb, the verdict CARRIED instead of mapped. The
+// benign family ("Already compacted", "Nothing to compact (session too
+// small)" — isBenignCompactVerdict) means the compaction postcondition
+// already holds, so the production mapping answers success — but a
+// caller asserting a REAL compaction (the B5 scheduled_at_boundary
+// witness) must know the verb REFUSED: no compaction started, and the
+// completion evidence is absent by the harness's own verdict, not lost.
+// Returns ("compacted", nil) on a real summarization; the harness's
+// verdict VERBATIM ("Nothing to compact (session too small)", …) with
+// nil error on the benign refusals; ("", err) on every other failure.
+func (c *SeamBridgeClient) SessionSummarizeVerdict(ctx context.Context, sessionID, providerID, modelID string) (string, error) {
+	if providerID != "" || modelID != "" {
+		return "", fmt.Errorf("pi: compaction always uses the session's current model — a summarizing-model override is not a pi concept; omit model")
+	}
+	if err := validateSessionID(sessionID); err != nil {
+		return "", err
+	}
+	sc, err := c.t.Session(ctx, "", "", sessionID)
+	if err != nil {
+		return "", err
+	}
+	if _, err = call(ctx, sc, cmdCompact()); err != nil {
+		if pe, ok := err.(*piCallError); ok && isBenignCompactVerdict(err) {
+			return pe.message, nil
+		}
+		return "", err
+	}
+	return "compacted", nil
 }
 
 // --- SeamClient: workflow executor (#2176) --------------------------------
@@ -601,6 +628,73 @@ func (c *SeamBridgeClient) SessionSendAgent(ctx context.Context, sessionID, text
 	return turn, nil
 }
 
+// seamResultText is the SendResult.Text read (the synchronous seam
+// response's reply text): Message.Text first (the user/system carriers
+// hold it there), else the TEXT parts joined "\n" in wire order — the
+// opencode SendResult's shape. The join is the F2 fix (the 2026-12-19
+// rev-2 real-LLM verification): pi's assistant replies carry their text
+// in Parts with Message.Text EMPTY by the adapter's construction
+// (translateAssistantMessage builds session.AssistantMessage(id, parts, …)
+// — the transcript contract's split), so a bare `Text: last.Text` read
+// settled every pi reply as an empty string — the B5 compaction suite's
+// "fill turn settled EMPTY" red was this read, not the harness's.
+func seamResultText(m *session.Message) string {
+	if m == nil {
+		return ""
+	}
+	if m.Text != "" {
+		return m.Text
+	}
+	var texts []string
+	for _, p := range m.Parts {
+		if p.Type == session.PartText && p.Text != "" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// seamSettleVerdict is SessionSend's post-settle decision table — the
+// settle verdict comes from the TRANSCRIPT (the authoritative read; the
+// adapter Send's documented posture: a lost settle frame never fails a
+// turn whose reply landed, so stream-end-without-settle over a complete
+// reply returns that reply). The typed arms are the F2 fix (the
+// 2026-12-19 rev-2 real-LLM verification; B2's fidelity — never
+// silence): the two pre-fix `&agent.SendResult{}, nil` returns were a
+// silent empty wearing a success — every consumer (the compaction
+// suite's settle witness, the model-call tools) reads SendResult.Text
+// and a silent "" is indistinguishable from a real empty answer. The
+// arms name which no-response shape happened:
+//
+//	aborted, any page            → typed abort (pre-existing)
+//	empty page, !settled         → stream ended without agent_settled — outcome UNKNOWN
+//	empty page, settled          → the completed-empty turn class
+//	complete reply               → the authoritative read (the parts-joined text)
+//	failed turn (message error)  → the result rides + the typed error
+func seamSettleVerdict(page []session.Message, settled, aborted bool) (*agent.SendResult, error) {
+	if len(page) == 0 {
+		if aborted {
+			return nil, fmt.Errorf("pi seam send: aborted before any assistant response")
+		}
+		if !settled {
+			return nil, fmt.Errorf("pi seam send: the event stream ended without agent_settled and the transcript holds no assistant response — turn outcome unknown (never a silent empty settle)")
+		}
+		return nil, fmt.Errorf("pi seam send: settled with no assistant response on the transcript (the completed-empty turn class — never a silent empty settle)")
+	}
+	last := page[len(page)-1]
+	out := &agent.SendResult{
+		MessageID: last.ID,
+		Text:      seamResultText(&last),
+	}
+	if last.Model != nil {
+		out.ModelID = last.Model.ID
+	}
+	if last.Error != nil {
+		return out, fmt.Errorf("pi seam send: %s: %s", last.Error.Code, last.Error.Message)
+	}
+	return out, nil
+}
+
 // seamTurnText flattens one transcript message to the turn text the
 // executor's "response" field carries: user/system messages hold
 // Message.Text; assistant messages carry their text in PARTS (the
@@ -640,12 +734,14 @@ func (c *SeamBridgeClient) Abort(ctx context.Context, sessionID string) error {
 }
 
 // GetSessionStatuses is the injected busy truth. Without an injection:
-// empty map — no busy evidence, never a probe of busy children.
+// empty map — no busy evidence, never a probe of busy children. The
+// source rides the caller's context (a dialing read honors the
+// calling arm's cancellation).
 func (c *SeamBridgeClient) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
 	if c.statusFn == nil {
 		return map[string]string{}, nil
 	}
-	if m := c.statusFn(); m != nil {
+	if m := c.statusFn(ctx); m != nil {
 		return m, nil
 	}
 	return map[string]string{}, nil

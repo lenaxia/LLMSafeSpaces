@@ -114,6 +114,11 @@ type realHandle struct {
 	mu       sync.Mutex
 	folds    map[string]*streamFold
 	lastSent map[string]*sentTurn // sessionID → the in-flight Send's outcome slot
+	// legSpawned tracks the sessions the matrix's legs spawned since the
+	// last janitor pass — the per-leg release's bookkeeping (F1's fix:
+	// the 15-cell matrix × the per-leg sessions vs the pi fleet cap; the
+	// release at leg end frees the child so the LRU never saturates).
+	legSpawned map[string]bool
 }
 
 // streamFold is one session's live status fold (the stream-derived
@@ -173,14 +178,15 @@ func newRealHandle(env *realEnvHarness) (*realHandle, error) {
 		return nil, err
 	}
 	return &realHandle{
-		env:      env,
-		flags:    flags,
-		ad:       ad,
-		userID:   "statusprop-suite",
-		wsID:     "ws-statusprop",
-		logger:   logger,
-		folds:    map[string]*streamFold{},
-		lastSent: map[string]*sentTurn{},
+		env:        env,
+		flags:      flags,
+		ad:         ad,
+		userID:     "statusprop-suite",
+		wsID:       "ws-statusprop",
+		logger:     logger,
+		folds:      map[string]*streamFold{},
+		lastSent:   map[string]*sentTurn{},
+		legSpawned: map[string]bool{},
 	}, nil
 }
 
@@ -207,10 +213,39 @@ func (r *realHandle) Spawn(ctx context.Context) (SessionRef, error) {
 	if err != nil {
 		return SessionRef{}, fmt.Errorf("create session: %w", err)
 	}
+	r.mu.Lock()
+	r.legSpawned[sess.ID] = true
+	r.mu.Unlock()
 	if err := r.attachFold(ctx, sess.ID); err != nil {
 		return SessionRef{}, err
 	}
 	return SessionRef{ID: sess.ID}, nil
+}
+
+// ReleaseLegSessions is the driver's per-leg janitor (legFleetJanitor,
+// F1's fix): every session the matrix's legs spawned since the last
+// pass releases at leg end — the supervisor drain (non-destructive, the
+// transcript survives, attach-on-demand re-spawns at the next verb).
+// The release frees the pi child so the 15-cell matrix never saturates
+// the C1 fleet cap (the late legs' "pi fleet cap reached" 429 class).
+// The pass clears the bookkeeping FIRST (a release that errors is
+// logged by the driver, never re-attempted mid-leg — the next leg's
+// spawn is the honest witness of a hot fleet).
+func (r *realHandle) ReleaseLegSessions(ctx context.Context) error {
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.legSpawned))
+	for id := range r.legSpawned {
+		ids = append(ids, id)
+	}
+	r.legSpawned = map[string]bool{}
+	r.mu.Unlock()
+	var first error
+	for _, id := range ids {
+		if err := r.ad.Release(ctx, r.userID, r.wsID, id); err != nil && first == nil {
+			first = fmt.Errorf("release %s: %w", id, err)
+		}
+	}
+	return first
 }
 
 // attachFold subscribes the session's contract stream (the live

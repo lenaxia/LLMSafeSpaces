@@ -106,6 +106,13 @@ type fakeHarness struct {
 	released   map[string]bool
 	dead       bool
 	generation int
+	// spawned is the per-leg janitor's WORKING ledger: every session
+	// Spawn minted since the last ReleaseLegSessions pass (F1's fix —
+	// the driver contract's fake-side bookkeeping). allSpawned is the
+	// cumulative list (the pin's read side — the working ledger clears
+	// per pass by design).
+	spawned    []string
+	allSpawned []string
 	// epoch is the harness generation epoch: every scripted turn
 	// captures the epoch at arm time and lands ONLY if it still
 	// matches — a process death or generation boundary folds the
@@ -181,7 +188,37 @@ func (f *fakeHarness) Spawn(ctx context.Context) (SessionRef, error) {
 	// The spawned session's store truth: idle, no live turn (the
 	// record-vs-alive baseline — a record that is not a turn).
 	f.store.setSeed(id, sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	// The per-leg janitor's ledger (F1's fix): the driver's deferred
+	// ReleaseLegSessions walks exactly this list.
+	f.spawned = append(f.spawned, id)
+	f.allSpawned = append(f.allSpawned, id)
 	return SessionRef{ID: id}, nil
+}
+
+// ReleaseLegSessions is the driver's per-leg janitor (legFleetJanitor,
+// F1's fix): the fake has no fleet to saturate, but the tier-1 matrix
+// exercises the DRIVER contract — every leg's spawned session releases
+// at leg end through the same Release verb the cells use, so the
+// release ledger records it (the born-red pin counts it).
+func (f *fakeHarness) ReleaseLegSessions(ctx context.Context) error {
+	f.mu.Lock()
+	ids := append([]string(nil), f.spawned...)
+	f.spawned = nil
+	f.mu.Unlock()
+	for _, id := range ids {
+		if err := f.Release(ctx, SessionRef{ID: id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// spawnedIDs snapshots the CUMULATIVE spawn ledger (the pin's read
+// side — the working ledger clears per janitor pass by design).
+func (f *fakeHarness) spawnedIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.allSpawned...)
 }
 
 // fakeLeaseBound is the re-claim legs' shortened busy-lease clock (the

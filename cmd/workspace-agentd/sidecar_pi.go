@@ -221,7 +221,7 @@ func wirePiSidecarAuthority(bgCtx context.Context, bgWg *sync.WaitGroup, deps *s
 	// store statusz reads (the design-0055 busy authority, polled over
 	// the control socket). Injected at the ONE wiring point; the seam
 	// client and the authority's store reader both consume it.
-	piBusy := func() map[string]string {
+	piBusy := func(ctx context.Context) map[string]string {
 		snap, ok := poller.store.snapshot()
 		if !ok || len(snap.Sessions) == 0 {
 			return nil
