@@ -23,6 +23,10 @@ package main
 //   - TestPin_RR_ReplayIsAuditable — the replay lands as the
 //     user-visible TurnResumeText (infra-loss never masquerades as
 //     silent user action) and the budget ledger records it.
+//   - TestPin_BC_EvictionCutCarriesResumeMarker — the class-1 × class-6
+//     compose (design 0080 §3.1's fourth pin, SHARED with §3.6): the
+//     eviction-shaped pod death leaves no marker at all and the
+//     claim-holder sweep arm is the backstop that still replays once.
 //
 // The fake harness is the V1 dialect (the 1.18.x wire — the mixed-fleet
 // rollback floor): /api/info answers non-2xx (probeServerGeneration's
@@ -455,6 +459,108 @@ func TestPin_RR_BootReplayStaleHintSkipped(t *testing.T) {
 		"sanity: a fresh marker timestamp is not stale")
 	assert.True(t, isStaleRestartReason(time.Now().Add(-30*time.Minute).UTC().Format(time.RFC3339)),
 		"sanity: a 30-minute-old marker timestamp is stale (the refresh never landed)")
+}
+
+// TestPin_BC_EvictionCutCarriesResumeMarker — design 0080 §3.1's fourth
+// pin, SHARED with §3.6 (the class-1 × class-6 weave; the #2420
+// acceptance sweep's integration pin). Lane C's worklog (1451) recorded
+// it as "landing through" the item-6 PR (#2427) and it did not — the
+// acceptance sweep lands it here, on the file the design names.
+//
+// The eviction-shaped cut (class 1: the build-cache EmptyDir eviction
+// kills the pod mid-work) is the WORST case for the replay contract: no
+// graceful shutdown, no refresh_workspace fire, no turn-end frame —
+// NO MARKER AT ALL (hasHint=false; the hint arm contributes nothing).
+// The replayable record the cut still carries is the PVC-persisted
+// transcript itself: the claim-holder sweep arm's dangling-user-
+// instruction shape IS the resume marker. BORN-RED: against the
+// pre-#2427 posture (the sweep arms reverted — the mutation A/B of the
+// item-6 worklog) an eviction-shaped cut leaves NO replay and every
+// assert below fails; the landed shape re-drives the evicted worker's
+// instruction EXACTLY ONCE per boot, with the idempotent id derived
+// from the dangling instruction (the 2.x inbox dedup's key — the
+// evicted pod's replacement re-observes the same tail and dedupes),
+// the auditable TurnResumeText, and the ledger recording it. The
+// honest boundary is asserted too: a mid-generation cut (assistant
+// tail, finish "unknown") under NO hint is never swept — the sweep
+// holds no marker anchor to name that instruction and never guesses
+// one (turn_resume_boot_replay.go's arm-2 contract; the hint arm
+// adjudicates assistant tails only when the marker exists).
+func TestPin_BC_EvictionCutCarriesResumeMarker(t *testing.T) {
+	harness := newReplayFakeHarness()
+	srv := harness.serve(t)
+	client := v2TestClient(srv)
+	setAgentAddr(srv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	// The eviction world: the kubelet evicted the pod under cache
+	// pressure. No refresh marker exists (hasHint=false below); the
+	// PVC transcript survived — the evicted worker's newest row is its
+	// dangling user instruction, the turn's output never persisted.
+	harness.addSession("ses_evicted",
+		fakeEvidenceRow{ID: "msg_0021", Role: "user"},
+	)
+	// A second evicted claim-holder — the class's fleet shape (the
+	// 0.44.48–.51 window's pods were killed while lanes ran).
+	harness.addSession("ses_evicted_b",
+		fakeEvidenceRow{ID: "msg_0023", Role: "user"},
+	)
+	// The honest-boundary contrast: a claim-holder cut mid-generation
+	// AFTER output started (assistant tail, finish "unknown") under NO
+	// hint — the sweep skips it (no anchor to name the instruction;
+	// never guessed).
+	harness.addSession("ses_evicted_partial",
+		fakeEvidenceRow{ID: "msg_0025", Role: "assistant", Finish: "unknown"},
+		fakeEvidenceRow{ID: "msg_0022", Role: "user"},
+	)
+	workerIDs := []string{"ses_evicted", "ses_evicted_b", "ses_evicted_partial"}
+	origIDs := bootReplayWorkerIDs
+	bootReplayWorkerIDs = func() []string { return workerIDs }
+	t.Cleanup(func() { bootReplayWorkerIDs = origIDs })
+
+	// THE eviction-shaped boot: no marker hint at all.
+	supervisor := newTurnResumeSupervisor(client)
+	require.NoError(t, runBootTurnReplay(context.Background(), client, PendingTurnHint{}, false, supervisor),
+		"the boot pass completes with the hint arm contributing nothing (no marker survives an eviction kill)")
+
+	assert.Equal(t, 1, harness.fireCount("ses_evicted"),
+		"the eviction-shaped cut (no graceful shutdown, no turn-end frame, no marker) still replays EXACTLY ONCE on boot — the sweep arm is the backstop")
+	assert.Equal(t, 1, harness.fireCount("ses_evicted_b"),
+		"every evicted claim-holder's dangling instruction replays once (the fleet shape)")
+	assert.Equal(t, 0, harness.fireCount("ses_evicted_partial"),
+		"a mid-generation cut under NO hint is never swept — the sweep holds no marker anchor to name that instruction (the arm-2 boundary)")
+
+	fires := harness.firesFor("ses_evicted")
+	require.Len(t, fires, 1)
+	assert.Equal(t, "msg_resume_0021", fires[0].ResumeID,
+		"the idempotency id derives from the dangling instruction — the replacement pod's restart re-POSTs the SAME id and the inbox dedupes")
+	assert.Equal(t, TurnResumeText, fires[0].Text,
+		"the eviction replay lands as the auditable TurnResumeText — an infra kill never masquerades as silent user action (the compose with §3.6's auditable arm)")
+
+	// The ledger records the eviction replay (the ONE-bounded budget's
+	// books — the eviction kill spends the same budget as a refresh
+	// cut, never a second lane).
+	supervisor.mu.Lock()
+	st := supervisor.state["ses_evicted"]
+	supervisor.mu.Unlock()
+	require.NotNil(t, st, "the eviction replay stamps the supervisor's ledger")
+	assert.Len(t, st.resumes, 1, "the ledger records exactly the one eviction replay")
+
+	// The same-supervisor bound: a second boot pass on the SAME
+	// supervisor re-observing the same dangling tail does not re-fire.
+	require.NoError(t, runBootTurnReplay(context.Background(), client, PendingTurnHint{}, false, supervisor))
+	assert.Equal(t, 1, harness.fireCount("ses_evicted"),
+		"the ONE-bounded budget holds across boot passes on one supervisor (one replay per lost turn per budget window)")
+
+	// The restart posture — the eviction class's own shape (the pod's
+	// replacement boots): a fresh supervisor re-observing the same
+	// dangling instruction re-POSTs the SAME id (the durable dedup —
+	// one replay per lost turn, never a second loss).
+	require.NoError(t, runBootTurnReplay(context.Background(), client, PendingTurnHint{}, false, newTurnResumeSupervisor(client)))
+	restartFires := harness.firesFor("ses_evicted")
+	require.Len(t, restartFires, 2)
+	assert.Equal(t, restartFires[0].ResumeID, restartFires[1].ResumeID,
+		"the replacement pod re-observes the same dangling instruction and re-POSTs the same id — the 2.x inbox dedupes server-side")
 }
 
 // v2TestClient builds a 2.x-pinned client over the stand-in server (the
