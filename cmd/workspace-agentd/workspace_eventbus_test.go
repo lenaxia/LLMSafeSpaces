@@ -178,20 +178,24 @@ func TestLeaseBusConsumerUnknownArmsAck(t *testing.T) {
 }
 
 // TestLeaseBusConsumerLifecycleArmsLogNotMessage: the S4 observation
-// arms (renewed / reclaimed) are LOG-ONLY at this consumer — a renewed
-// worker is alive and working (a message is interruption), a reclaimed
-// row's assignee is gone (the next claimant is the engine's business).
-// The payloads are built by the SHARED pkg/eventbus constructors —
-// exactly what the API's boardLeaseEventbus publishes — so the
-// producer↔consumer agreement is code here, not copy-paste.
+// arms (renewed / reclaimed / deferred) are LOG-ONLY at this consumer
+// — a renewed worker is alive and working (a message is
+// interruption), a reclaimed row's assignee is gone (the next
+// claimant is the engine's business), and a deferred row is HELD (a
+// transport failure is never a verdict — nothing for the worker to
+// answer). The payloads are built by the SHARED pkg/eventbus
+// constructors — exactly what the API's boardLeaseEventbus publishes
+// — so the producer↔consumer agreement is code here, not copy-paste.
 func TestLeaseBusConsumerLifecycleArmsLogNotMessage(t *testing.T) {
-	var renewedLogged, reclaimedLogged bool
+	var renewedLogged, reclaimedLogged, deferredLogged bool
 	core := zaptest.NewLogger(t, zaptest.WrapOptions(zap.Hooks(func(e zapcore.Entry) error {
 		switch e.Message {
 		case "event bus: lease renewed":
 			renewedLogged = true
 		case "event bus: lease reclaimed":
 			reclaimedLogged = true
+		case "event bus: lease deferred — the renewal plane held the decision (re-decided next sweep)":
+			deferredLogged = true
 		}
 		return nil
 	})))
@@ -208,6 +212,17 @@ func TestLeaseBusConsumerLifecycleArmsLogNotMessage(t *testing.T) {
 		Payload: eventbus.LeaseReclaimPayload("tsk-1", "tsk-crimson-finch-blooms", "ses_w", "lease_lapse", 2),
 	}}))
 	require.True(t, reclaimedLogged, "the 2026-10-30 incident's invisible transition — the reclaim must WARN")
+
+	// #2420 class 2: the deferred arm is the reclaimed line's loudness
+	// discipline on the transport plane — WARN + ack, never a message
+	// (a faulted plane must not ask the worker a question it cannot
+	// measure the answer to; the default-ack pre-fix would have
+	// dropped it unseen).
+	require.NoError(t, lc.handle(context.Background(), eventbus.Message{Event: eventbus.Event{
+		Topic:   eventbus.LeaseDeferredTopic("tsk-1"),
+		Payload: eventbus.LeaseDeferredPayload("tsk-1", "tsk-crimson-finch-blooms", "ses_w", "renewal_write_exhausted", "busy_gate"),
+	}}))
+	require.True(t, deferredLogged, "the renewal plane's HELD decision — the fault must WARN on the pod the claim lives in")
 }
 
 // TestRedactRedisAddr (review r1 Finding 4 + r2 hardening): credentialed
