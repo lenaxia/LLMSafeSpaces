@@ -284,3 +284,41 @@ re-push — the salvage pointer's state was verified, not trusted:
 
 PR #2426 re-pushed with the review fixes rebased onto main; back to the review lane — the
 review lane owns the lease; never self-merge.
+
+## Inheritance verification leg (2026-12-20, tsk-upland-scallop-endures, second salvage pass)
+
+This session inherited the deposed state (PR #2426 @ `cd7fb76de`, the review-fix commit
+already pushed) and verified it first-hand in a fresh environment — the salvage pointer was
+treated as a starting point, never as verified truth. Findings:
+
+- **Both round-0 review fixes verified green at the pushed head.** `go vet -tags envtest`
+  on both envtest-tagged packages (the finding-1 compile break) — clean;
+  `TestValidateWorkspaceBuildCacheSizeLimit` (the finding-2 table) — 6/6 PASS.
+- **This environment shipped without helm** (the first `go test ./helm/` ran 0.040s — the
+  silent-SKIP shape this worklog's earlier leg already warned about, caught again here).
+  helm v4.3.3 installed fresh (`get.helm.sh`, matching CI's get-helm-3 "latest"); re-run
+  with real renders: `go test ./helm/ -count=1` — **ok 35.528s**; `make helm-render` —
+  **clean**; zero `emptyDir` artifacts in the rendered chart output.
+- **All gates re-run first-hand at `cd7fb76de`**: `go build ./controller/...` clean;
+  `go test ./controller/internal/workspace/ -count=1` — **ok 73.011s**; fmt/imports/vet
+  clean; `golangci-lint run --new-from-rev=origin/main` — 0 issues; `make repolint` — all
+  checks passed. CI-side on the same head: Envtest, Board suite (PG), Harness ABI, Lint,
+  Security scan, Origin freeze pin green; **Workspace lifecycle (kind, CRD-skew) — green
+  14m12s** (real pods on the new volume shape).
+- **Born-red re-proven at the exact pushed head** (the surgical EmptyDir revert: derivation
+  call neutralized to `_ =`, volume literal back to the disk-backed
+  `SizeLimit: ptrQuantity("8Gi")` shape):
+  `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive` **FAIL**,
+  `TestPin_BC_BuildCacheSizeLimitKnobReachesPod` **FAIL**,
+  `TestPin_BC_BuildCacheSizeLimitDerivation` **PASS** (the formula pin pins the formula,
+  not the wiring) — then `git checkout` restore: tree byte-identical (empty `git diff HEAD
+  --stat`), same invocation **PASS 0.018s**.
+- **Chart-version drift fixed in the PR body**: the body still said "0.12.41 → 0.12.42"
+  from the pre-rebase leg; the chart actually rides **0.12.43** (main's release train
+  shipped 0.12.42 with appVersion 0.44.56; appVersion untouched throughout). Body edited.
+- **CI observed defect, not of this diff**: the PR Review workflow failed on
+  `cd7fb76de` with "no verdict delivered … Attempts: 1 run + 1 salvage + 1 retry" and the
+  prior head's attempt failed the same way — the reviewer lane delivered nothing through
+  either channel (official review OR marker comment), i.e. a reviewer-side delivery
+  failure, not findings against the diff. The failed job is re-run; the verdict lands on
+  the newest head.
