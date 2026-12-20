@@ -190,8 +190,9 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 					claim_incremented_attempts=false, claim_persona=NULL,
 					nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 					wait_on=NULL, wait_reason=NULL,
-					last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
-					cooldown_until=now()+make_interval(secs=>$2::float8),
+					last_attempt_failed=true,
+					`+failureEpisodeCountSQL+`, last_failure_at=now(),
+					`+failureEpisodeCooldownSQL("$2")+`,
 					salvage=$3
 				WHERE id=$1 AND stage='in_progress' AND NOT pending_input
 				  AND ($4::bool OR (lease_expires_at IS NULL OR lease_expires_at < now()))`,

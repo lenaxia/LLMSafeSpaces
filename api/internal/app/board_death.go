@@ -6,22 +6,28 @@ package app
 // board_death.go — #2124's provably-dead consult: the production
 // AssigneeDeathSource over the session index (the same store
 // session_metadata serves, the same pool the turn-evidence source
-// reads). The honest mapping for THIS seam (deliberately narrower than
-// the liveness adapter's — the questions differ):
+// reads). The honesty mapping (corrected 2026-12-20 — the
+// pickup-starvation storm):
 //
-//   - row absent            → gone (no session record: the #2124 class
-//     — session_metadata/session_read answering not-found)
 //   - row present, deleted_at NOT NULL → gone (the soft delete is a
 //     deliberate write — provably gone)
 //   - row present, deleted_at NULL     → not gone
-//   - query failure         → error (UNKNOWN — never death; the engine's
-//     safe direction refuses every escape on an unanswerable question)
+//   - row ABSENT                       → UNKNOWN (error) — never death
+//   - query failure                    → error (UNKNOWN — never death)
 //
-// The row-absent arm is the whole point, and its lag risk (the index
-// is event-fed) is bounded engine-side by the dead-claim grace: the
-// escape and the failed-fire scan only act on claims past
-// stage_entered_at + LeaseDuration + DeadClaimGrace, so a
-// not-yet-propagated fresh session can never read as dead.
+// The old mapping answered gone for an absent row ("no session record:
+// the #2124 class"). That arm's safety argument assumed the index was
+// complete at consult time and that every stored ref was raw-keyed; the
+// storm broke both assumptions at once — PHRASE-form assignees (the
+// session_index.short_id identity, never a session_id row) and a
+// lagging event-fed index minted session_record_gone verdicts on
+// sessions that were alive. An absent row cannot distinguish "deleted
+// past the soft delete" from "never ingested" from "the wrong identity
+// form" — so it answers nothing. The dead-claim escape keeps its
+// provable arm (the soft-deleted row), the spawn-death scan skips the
+// unknown, and a genuinely-dead claimant still converges through the
+// lease-lapse ladder — the safe direction on an unanswerable question,
+// exactly as the seam's own contract states.
 
 import (
 	"context"
@@ -34,14 +40,23 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
+// ErrSessionRecordUnknown reports a death consult that cannot answer:
+// the index holds no row for the session. Absent is NOT gone — the
+// index is event-fed (lag) and stores two identity forms (the raw
+// session_id and the short_id phrase), so an absent row cannot
+// distinguish deletion from never-ingested from a wrong-form lookup.
+// Consumers must treat it as NOT dead (unknown is never death — the
+// #2124 contract's own safe direction).
+var ErrSessionRecordUnknown = errors.New("board: death source: no index row (unknown — never death)")
+
 // boardDeathSource adapts the session index to the #2124 death seam.
 type boardDeathSource struct {
 	pool *pgxpool.Pool
 }
 
 // SessionRecordGone reports whether the assignee's session record
-// provably no longer exists (row absent or soft-deleted). An error
-// means unknown — the caller must treat that as NOT dead.
+// PROVABLY no longer exists: a soft-deleted row is gone; a live row is
+// not; an ABSENT row is unknown (error) — never death.
 func (b *boardDeathSource) SessionRecordGone(ctx context.Context, sessionID string) (bool, error) {
 	if b == nil || b.pool == nil {
 		return false, errors.New("board: death source: no pool")
@@ -50,7 +65,7 @@ func (b *boardDeathSource) SessionRecordGone(ctx context.Context, sessionID stri
 	err := b.pool.QueryRow(ctx,
 		`SELECT deleted_at FROM session_index WHERE session_id = $1`, sessionID).Scan(&deletedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil // no session record — the provably-dead class
+		return false, ErrSessionRecordUnknown // absent = unknown — never death
 	}
 	if err != nil {
 		return false, err

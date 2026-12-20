@@ -187,8 +187,9 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
-				cooldown_until=now()+make_interval(secs=>$3::float8)
+				last_attempt_failed=true,
+				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+failureEpisodeCooldownSQL("$3")+`
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
