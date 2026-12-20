@@ -5,7 +5,7 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.56] - 2026-12-20
 
 ### Fixed — the board's false-death/false-zero evidence class and the per-episode failure double-count: the 2026-12-20 pickup-starvation storm
 
