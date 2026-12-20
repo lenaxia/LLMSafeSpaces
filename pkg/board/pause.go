@@ -367,6 +367,11 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 	if t == nil {
 		return p
 	}
+	// The pending_input usability seam (tsk-smooth-myriad-remembers): a
+	// flagged row's read names the clear paths (board_read / board_list
+	// — the frozen state's own surface). Pure and idempotent; the echo
+	// edges carry the same note via translateTaskReads.
+	decoratePendingInputExit(t)
 	if p == nil {
 		var err error
 		p, err = s.store.resolveProject(ctx, s.q(), "", t.ProjectID)

@@ -14021,8 +14021,11 @@ components:
         pending_origin:
           type: string
           nullable: true
-          enum: [worker, escalated, dependency_abandoned, drift_review]
-          description: "000050: with pending_input=true, the awaiting-input flag's origin; alone on failed rows, the escalated marker the re-arm gates on (dependency_abandoned is historical — cancel is eliminated, #1747)"
+          enum: [worker, manager, escalated, dependency_abandoned, drift_review]
+          description: "000050: with pending_input=true, the awaiting-input flag's origin; alone on failed rows, the escalated marker the re-arm gates on (dependency_abandoned is historical — cancel is eliminated, #1747). 'manager' joins the vocabulary (migration 000068, tsk-smooth-myriad-remembers): the flag-op's SETTER CLASS — 'worker' for the worker surface's own question (its in-place retraction is its exit), 'manager' for every other surface (the REST/UI drag, the manager-grade agent set — the park keeps its manager-only exits)."
+        pendingInputExit:
+          type: string
+          description: "Derived, informational (the pending-input self-freeze usability fix, tsk-smooth-myriad-remembers): when pending_input=true, the read edge NAMES the clear paths here — the worker-setter's in-place retraction (same-stage board_move_stage with the live claim token) and the manager-grade claim-token-less moves (→ in_progress the resume re-claim, → backlog the re-queue) — so a frozen state is self-describing (the 2026-12-16 freeze cost multiple discovery turns because nothing named them). Empty/absent when unflagged. NET-NEW camelCase per the #2047 read-edge precedent; never stored — composed at the read edge."
         nudge_id:
           type: string
           nullable: true

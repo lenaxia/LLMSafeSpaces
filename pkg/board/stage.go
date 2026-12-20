@@ -107,6 +107,104 @@ func structMap(r moveStageResult) map[string]any {
 	}
 }
 
+// --- The pending_input usability seam (tsk-smooth-myriad-remembers) ---
+//
+// The 2026-12-16 live diagnosis: a worker's own flag-op (board_move_stage
+// toStage=pending_input) froze its routes — the forward writes and the
+// verdict refuse on a flagged row, and the exits are manager-grade by
+// design — and NONE of the clear paths was discoverable from the frozen
+// state without reading this file (multiple turns spent exploring). The
+// fix is threefold:
+//
+//  1. THE RETAINED RESUME PATH (retractionEligible + the retraction
+//     arm): the SETTER's own un-freeze route. A worker-set flag
+//     (pending_origin='worker') with the live claim token and a
+//     same-stage move clears the flag IN PLACE — claim, lease,
+//     identity, and attempts untouched, no re-claim mint, the real
+//     stage never moves. The setter keeps its resume path; the flag-op
+//     can no longer freeze the routes its setter would need to
+//     un-freeze. The manager exits (the re-claim / re-queue, the ONE
+//     attempts reset) stay manager-only — the human's judgment paths
+//     are untouched, and the worker-exit denial holds for them.
+//  2. THE EXIT NAMED AT EVERY FROZEN EDGE (pendingInputExitProse + the
+//     refusal details below): the read edge carries pendingInputExit on
+//     every flagged row (board_read / board_list and every write echo),
+//     and every frozen-route refusal names the clear paths — discovery
+//     no longer requires the source.
+//  3. THE ORIGIN PROVENANCE (pendingFlagOriginForSurface + migration
+//     000068): the flag-op stamps WHO set it — the worker surface
+//     'worker', every other surface 'manager' — so the retraction stays
+//     scoped to the worker's OWN questions (a manager-set park is not
+//     the worker's to withdraw). The pre-fix arms stamped 'worker' for
+//     every surface, making the setter class unreadable.
+
+// pendingInputExitProse is the read edge's frozen-state exit note (the
+// Task.PendingInputExit field content). ONE definition: the read field
+// and the refusals name the SAME paths in the SAME words — a frozen
+// worker sees one story everywhere it looks.
+const pendingInputExitProse = "pending_input is set — the row's routes are frozen until the flag clears. YOUR OWN retraction (worker-set flag, your claim token live): worker-surface board_move_stage back to the row's stage clears the flag in place — claim, lease, attempts untouched, work resumes. THE MANAGER EXITS (any in-workspace session): a claim-token-less board_move_stage (it rides the manager-grade surface) to in_progress (the resume re-claim — fresh claim, attempts reset) or backlog (the re-queue). This note renders in board_read's pendingInputExit field; verdict and done routes unlock once the flag clears."
+
+// decoratePendingInputExit stamps the frozen-state exit note on a
+// flagged row (pure, idempotent — every read edge calls it; an unset
+// flag clears the field so a stale copy never carries it).
+func decoratePendingInputExit(t *Task) {
+	if t == nil {
+		return
+	}
+	if t.PendingInput {
+		t.PendingInputExit = pendingInputExitProse
+	} else {
+		t.PendingInputExit = ""
+	}
+}
+
+// pendingInputFrozenRefusal is the GuardStage detail for a
+// non-enumerated move on a flagged row: the frozen state names the
+// clear paths instead of a bare "not enumerated" (the evidence's
+// discovery hole — the pre-fix refusal named nothing).
+func pendingInputFrozenRefusal(from, to string) string {
+	return "the row is pending_input-flagged — its routes are frozen except the clear paths (the worker-setter's same-stage retraction; the manager-grade claim-token-less board_move_stage to in_progress or backlog — the read edge's pendingInputExit field names them): " +
+		from + "→" + to + " is not enumerated while the flag is set"
+}
+
+// pendingInputWorkerExitRefusalDetail — the worker-surface exit denial
+// (GuardManagerSurface). The pre-fix text named the manager route
+// without naming the targets or the setter's own retraction; a frozen
+// worker reading ONLY this refusal could not act on it.
+const pendingInputWorkerExitRefusalDetail = "pending_input exits are human or manager decisions (the worker surface is denied): the manager exits are the claim-token-less board_move_stage to in_progress (the resume re-claim) or backlog (the re-queue); YOUR OWN in-place retraction is the worker-surface board_move_stage back to the row's stage while your claim token is still live (worker-set flags only) — board_read's pendingInputExit field names all the paths"
+
+// pendingInputRetractTokenRefusalDetail — the retraction attempted
+// without the row's live claim token (the setter's retained capability
+// is token-keyed; a stale/foreign token is not the setter).
+const pendingInputRetractTokenRefusalDetail = "the pending_input retraction requires the row's live claim token — the setter's retained resume path; re-read the story with board_read (a 409 claim_token means the claim is no longer yours)"
+
+// pendingFlagOriginForSurface stamps the flag-op's origin by SETTER
+// CLASS: the worker surface's flag is the worker's own question
+// ('worker' — retraction-eligible); every other surface (the REST/UI
+// drag, the manager-grade agent surface) is a manager park ('manager' —
+// manager exits only). Migration 000068 admits the value.
+func pendingFlagOriginForSurface(surface string) string {
+	if surface == SurfaceAgent {
+		return PendingOriginWorker
+	}
+	return PendingOriginManager
+}
+
+// retractionEligible reports whether THIS actor's move on THIS flagged
+// row is the setter's in-place retraction: the worker surface, a
+// worker-set flag, the row's live claim token, and a same-stage target
+// (the flag-op's own stage — the real stage never moves). Everything
+// else on a flagged row keeps the enumerated machine's shape.
+func retractionEligible(cur *Task, actor Actor, toStage string) bool {
+	if !cur.PendingInput || toStage != cur.Stage {
+		return false
+	}
+	if actor.Surface != SurfaceAgent || actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken {
+		return false
+	}
+	return cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker
+}
+
 // moveStageTx performs one guarded transition inside tx. The row is
 // locked and re-read (server arbitration): a raced write sees the fresh
 // stage and fails cleanly. entryPersona is the target stage's resolved
@@ -136,8 +234,26 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	// ruling 2026-10-27 / tsk-copper-refectory-generates) is a manager
 	// surface; the ordinary-worker rule is unchanged. 000050: the flag
 	// replaces the stage — the guard keys on the flag, not the stage.
+	// THE SETTER'S RETAINED RESUME PATH (tsk-smooth-myriad-remembers):
+	// the worker's OWN flag-op must not freeze the routes its setter
+	// needs to un-freeze — a worker-set flag (pending_origin='worker')
+	// with the live claim token and a same-stage move is the in-place
+	// RETRACTION (the arm below), not an exit: it clears the flag with
+	// claim, lease, and attempts untouched. Every other worker-surface
+	// move on a flagged row stays denied — the refusal NAMES the clear
+	// paths (the 2026-12-16 freeze cost multiple discovery turns because
+	// nothing did). A token mismatch on the retraction shape is the
+	// claim_token class: the retained path is the SETTER's capability.
 	if cur.PendingInput && actor.Surface == SurfaceAgent {
-		return res, nudge{}, &GuardError{Code: GuardManagerSurface, Detail: "pending_input exits are human or manager decisions (the worker surface is denied; the manager route — board_move_stage without a claim token — is the agent-manager surface)"}
+		sameStage := toStage == from
+		if sameStage && cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker {
+			if actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken {
+				return res, nudge{}, &GuardError{Code: GuardClaimToken, Detail: pendingInputRetractTokenRefusalDetail}
+			}
+			// the retraction — fall through to the machine
+		} else {
+			return res, nudge{}, &GuardError{Code: GuardManagerSurface, Detail: pendingInputWorkerExitRefusalDetail}
+		}
 	}
 
 	// #1747 pause-must-pause: FORWARD stage-writes refuse on a
@@ -181,7 +297,22 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	if cur.PendingInput {
 		fromKey = StagePendingInput // the flag rides the real stage; exits address the alias
 	}
-	if !legal[[2]string{fromKey, toStage}] {
+	// The setter's retraction pair (tsk-smooth-myriad-remembers): a
+	// same-stage move on a flagged row is the in-place flag undo — legal
+	// beyond the static table (the flag-op's own stage was never a
+	// target; the retraction addresses it). Eligibility (surface / token
+	// / origin) was already arbitrated in the policy block above — an
+	// ineligible caller never reaches this line on the pair.
+	retractionPair := cur.PendingInput && toStage == from &&
+		actor.Surface == SurfaceAgent &&
+		cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker
+	if !legal[[2]string{fromKey, toStage}] && !retractionPair {
+		if cur.PendingInput {
+			// 000050 + the usability fix: a frozen row's refusal NAMES the
+			// clear paths — never a bare "not enumerated" (the evidence's
+			// discovery hole).
+			return res, nudge{}, &GuardError{Code: GuardStage, Detail: pendingInputFrozenRefusal(from, toStage)}
+		}
 		return res, nudge{}, &GuardError{Code: GuardStage, Detail: "stage transition " + from + "→" + toStage + " is not enumerated in the machine"}
 	}
 	// 000050 parity on the token guard: the old flag-exit writes moved
@@ -273,10 +404,15 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// dress: every flag-set stamps wait_on='user' (migration 000060)
 		// and clears any prior wait_reason (an event-wait converting to
 		// the flag leaves its prose behind — the flag's reason is the
-		// next declaration's to state).
+		// next declaration's to state). The ORIGIN stamps the SETTER CLASS
+		// (tsk-smooth-myriad-remembers): 'worker' for the worker surface
+		// (its own question — the in-place retraction stays its exit),
+		// 'manager' for every other surface (the manager's park keeps its
+		// manager-only exits; migration 000068 admits the value).
+		flagOrigin := pendingFlagOriginForSurface(actor.Surface)
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from)
+			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from, flagOrigin)
 		if err != nil {
 			return res, nudge{}, err
 		}
@@ -287,9 +423,10 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// discarded recordEventTx result commits a row the event plane
 		// never sees — the matcher never hears the flag, the subscribed
 		// question wake never mints (the e2e pin's first CI exposure). A
-		// replayed id (no row, no view) publishes nothing.
+		// replayed id (no row, no view) publishes nothing. The payload's
+		// origin is the SETTER class (see the arm's head comment).
 		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
-			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": flagOrigin})
 		if err != nil {
 			return res, nudge{}, err
 		}
@@ -377,10 +514,14 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 
 	case from == StageInReview && toStage == StagePendingInput:
 		// FLAG SET from review (000050: flag-not-stage; row stays in_review).
-		// Typed dress: wait_on='user' (migration 000060).
+		// Typed dress: wait_on='user' (migration 000060). The origin
+		// stamps the SETTER CLASS — same rule as the in_progress arm
+		// above (the reviewer-persona surface is worker-class; a
+		// manager/REST set stamps 'manager').
+		flagOrigin := pendingFlagOriginForSurface(actor.Surface)
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from)
+			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from, flagOrigin)
 		if err != nil {
 			return res, nudge{}, err
 		}
@@ -389,14 +530,41 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		}
 		// The question rides post-commit publication, same as the
 		// in_progress arm above (§4.6; the discarded result was the
-		// wake's silent hole).
+		// wake's silent hole). The payload's origin is the SETTER class.
 		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
-			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": flagOrigin})
 		if err != nil {
 			return res, nudge{}, err
 		}
 		postNudge.events = append(postNudge.events, flagEvt)
 		resulting = from
+
+	case cur.PendingInput && toStage == from && actor.Surface == SurfaceAgent &&
+		cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker:
+		// THE SETTER'S RETRACTION (tsk-smooth-myriad-remembers): the
+		// worker-set flag's in-place clear — the resume path the flag-op
+		// retains for its setter. Eligibility was arbitrated in the
+		// policy block (surface + origin + the LIVE claim token); this
+		// arm is the write: the flag, its origin, and the typed-wait
+		// dress clear; the claim (token, lease, identity), the attempts
+		// ledger, and the real stage are untouched — no re-claim mint,
+		// no attempts reset, no transition row (the stage never moves).
+		// The event audits the undo (flag=false, retracted=true) —
+		// distinct from the exits' flagclear.
+		tag, err := tx.Exec(ctx, `
+			UPDATE tasks SET pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND pending_input AND claim_token=$3`, taskID, from, actor.ClaimToken)
+		if err != nil {
+			return res, nudge{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already unflagged — server-arbitrated refusal"}
+		}
+		if _, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flagretract", taskID, cur.Attempts), "pending_input_flag",
+			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": false, "retracted": true, "origin": PendingOriginWorker}); err != nil {
+			return res, nudge{}, err
+		}
+		resulting = from // the stage is unchanged; only the flag lifted
 
 	case cur.PendingInput && (toStage == StageBacklog || toStage == StageInProgress):
 		// FLAG CLEAR — the human exit (000050: the row's REAL stage was

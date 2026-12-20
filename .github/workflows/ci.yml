@@ -514,7 +514,10 @@ jobs:
   # subscriber wake with the story identity).
   # The run filter also carries the #2420 class-2 renewal-retry pins
   # (TestPin_RP_*, the liveness-renewal plane's transport-failure pins —
-  # the same PG-gated BoardSuite, the same skip-silently hazard).
+  # the same PG-gated BoardSuite, the same skip-silently hazard) and the
+  # pending-input self-freeze pins (TestPin_PI_*, tsk-smooth-myriad-
+  # remembers — the retained resume path, the frozen state's named
+  # exits, the origin provenance).
   #
   # The executor restoration (2026-12-20, the review's test-integrity
   # finding on PR #2428): the quiet-wake integration battery
@@ -562,11 +565,11 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the quiet-wake QW-A…QW-F batteries
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the pending-input PI + the quiet-wake QW-A…QW-F batteries
         # -v is the r1 rule's own evidence: every named family's tests
         # must appear in the leg's output (a name-scoped filter that
         # matched nothing would still print ok).
-        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_QW)' ./pkg/board/
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_PI_|TestPin_QW)' ./pkg/board/
 
       - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
         run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/

@@ -625,6 +625,13 @@ export interface BoardTask {
    * stored stage; `failed` is the stored failure terminus) — render a
    * badge where the work lives. */
   pending_input: boolean;
+  /** Derived at read time (the pending-input self-freeze usability fix,
+   * tsk-smooth-myriad-remembers): when pending_input is true, the clear
+   * paths NAMED — the worker-setter's in-place retraction (same-stage
+   * board_move_stage with the live claim token) and the manager-grade
+   * claim-token-less moves (→ in_progress / → backlog) — so a frozen
+   * state is self-describing. Absent when unflagged. */
+  pendingInputExit?: string;
   paused: boolean;
   waiting_on?: string;
   backpressure?: string;
