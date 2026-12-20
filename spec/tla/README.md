@@ -522,7 +522,57 @@ Production sources: `cmd/workspace-agentd/board_generation_breaker.go` (the
 detection fold), `pkg/board/generation_health.go` (`ClassifyGenerationCause`,
 the record path), #2313 + #2335.
 
+## FailureAccounting.tla — the failure accounting and the verdict honesty
+
+The formal leg of the 2026-12-19/20 pickup-starvation storm (the board-consumption
+twin of IC-4): the per-episode failure counter under its competing reclaim arms, and
+the evidence consults that decide them. The storm's live chain, modeled exactly as
+production composes it: the phantom reap clears a live ghost-owned claim (the row
+STAYS `in_progress` with lease NULL) and RC1's lapse arm matches `lease IS NULL` the
+very next sweep — the same episode counted TWICE (the live 6-vs-3 shape:
+`failure_count=6` against `attempts=3`); the verdicts minted from an ABSENT truth
+plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` and
+`board_death.go`'s `(true, nil)`, the phrase-form refs never looked up).
+
+**What it proves** (TLC-complete, 1,624 generated / **304 distinct**):
+
+| Property | The production discipline it pins |
+|---|---|
+| `AccountingSanity` | `failure_count <= attempts` at EVERY state under EVERY arm interleaving — the mint-anchor gate (`failure_episode_gate.go`) counts an episode's FIRST failure only; the requeue always lands. **THE invariant the storm broke.** |
+| `NoVerdictFromUnknown` | the witness flag never mints: no arm ever acted on an absent-registry consult — unknown is never death, never zero (the honest adapters' mapping). |
+| `NoClaimOnTerminal` | the terminus holds no live claim. |
+| `CooldownBounded` | the park is a pause, never a dead end (the one-hour cap's shape). |
+| `CooldownReleases` (liveness, WF on Tick) | every cooldown window releases — the storm's end state (parked, unclaimable, invisible) is structurally unreachable. |
+
+**State space:** `MaxClock = 2`, `MaxAttempts = 3` (production's cap,
+`pkg/board/board.go:278`), `NullClock = 99` (the SQL-NULL sentinel, disjoint from the
+clock range); the CONSTRAINT bounds the space, the exploration is complete —
+**304 distinct / 400 max_distinct / 500 max_prunes** (the `MC_FailureAccounting`
+models.tsv row; the mass-prune tripwire keeps the bound honest, never masking the
+space).
+
+**Born-red: the matrix IS the unhappy-path coverage.** A TLA+ model that proves only
+the happy path is decoration — the unhappy paths are the model's JOB. Each mutation
+is a scratch copy (none committed), each RED trace is the storm's own shape:
+
+| Mutation | The deleted discipline | The violated property |
+|---|---|---|
+| **M0** | the gate deleted — the arms count unconditionally (the pre-fix shape) | `AccountingSanity` RED: the phantom reap then RC1 reclaim on ONE episode lands `failure_count = 2` against `attempts = 1` |
+| **M1** | the honest mappings deleted — the arms fire on an ABSENT registry (the pre-fix consults) | `NoVerdictFromUnknown` RED: the phantom reap mints from an unreachable consult, the escape terminals sessions the truth plane never saw |
+| **M2** | both deleted (the storm's exact code) | both paths RED together — the churn reachable end-to-end: rearm → dispatch → false death → double count → the cap with one healthy episode burned twice |
+
+**Modeling choices (documented abstractions, not shortcuts):** ONE row, TWO arms (the
+phantom→RC1 pair is the composition the storm lived in; the persona-lapse and depose
+arms are the same gate at their own predicates); the registry is an environment
+variable with four states (present / presentQuiet / absent / deleted — "the feed
+lagged", "never registered", and "the wrong identity form" are indistinguishable to
+the consult, which is the whole point); the gate reads the row's own columns at write
+time (atomic under the row lock, the production CASE's own discipline); the
+spawn-error class (the C1 fleet-cap / gateway 429 boot failures) is OUT OF SCOPE —
+the provider-availability retry budget (#2420 item 2) is a different lever.
+
 ## Scope notes
+
 
 - Small bounded models (the `CONSTRAINT` in each `.cfg` bounds the state
   space; the ack loss is bounded once per id by `lostIds`); the shapes are the

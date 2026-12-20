@@ -253,6 +253,15 @@ the PR body) naming why the change is outside every model's jurisdiction. Both a
 policy change the formal layer never saw is an untested behaviour at exactly the level
 (level: exhaustive interleaving) that unit and e2e suites cannot reach.
 
+**The TLA+ unhappy-path rule (owner directive):** a model — or a model update — that
+proves only the happy path is DECORATION. Every model carries the born-red matrix:
+the named unhappy-path mutations (the deleted disciplines), each run RED against a
+scratch copy with the violated property named, the matrix documented in the module
+header + the README. A model update whose matrix wasn't extended/re-run for the new
+behaviour's own unhappy shapes is a `test-integrity` finding — the storm's model
+(M0/M1/M2) is the house pattern: the happy path proves the fix; the matrix proves the
+fix is load-bearing.
+
 ## Your job — and what it is NOT
 
 Your job is **code findings**: read the diff, classify what is wrong, anchor it, hand it back. That is the whole job.

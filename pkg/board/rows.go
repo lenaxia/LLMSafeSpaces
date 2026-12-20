@@ -522,6 +522,48 @@ type Health struct {
 	// human already reads. Nil (no source wired) ⇒ the line is
 	// absent, never zero-valued.
 	AskOutbox *HealthAskOutbox `json:"ask_outbox,omitempty"`
+	// TruthPlane is the session_index feed's health line (the
+	// 2026-12-19/20 storm's lesson): the workspace's newest index row's
+	// age against the claims whose death/turn-evidence consults READ
+	// that index. A claims-carrying workspace whose feed went silent is
+	// the storm's exact precondition — the consults cannot answer, and
+	// on the pre-fix mappings the silence read as death (38 false
+	// record-gone verdicts in 100 minutes). The line makes the blind
+	// truth plane visible on the same panel a human already reads
+	// (#2100's rule applied to the plane the verdicts consume).
+	// NeverRegistered (zero rows for the workspace) is reported
+	// separately from stale — "the feed never registered a session" and
+	// "the feed stopped" are different diagnoses. Nil (no source) ⇒ the
+	// line is absent, never zero-valued.
+	TruthPlane *HealthTruthPlane `json:"truth_plane,omitempty"`
+}
+
+// HealthTruthPlane is the truth_plane health line. Degraded is true
+// exactly when the workspace carries live claims AND its newest
+// session_index row is older than boardTruthPlaneStaleAfter (or the
+// workspace has never registered a row — the pre-registration shape).
+// LastRowAgeSeconds renders the freshest row's age; a workspace with
+// ZERO rows renders null + NeverRegistered=true (the honest "no
+// evidence", the never-silence contract — a fabricated age is never the
+// answer).
+type HealthTruthPlane struct {
+	// LastRowAgeSeconds is nil (JSON null) exactly when
+	// NeverRegistered is true — one render contract, never set apart.
+	LastRowAgeSeconds *float64 `json:"last_row_age_seconds"`
+	// NeverRegistered reports the zero-row workspace: no session_index
+	// row has EVER been written for it (the storm's shape — the feed
+	// died before the workspace's first registration, or the transport
+	// was never wired).
+	NeverRegistered bool `json:"never_registered"`
+	// IndexedRows counts the workspace's live (non-deleted) index rows.
+	IndexedRows int `json:"indexed_rows"`
+	// ClaimsActive counts the workspace's live leases — the claims
+	// whose consults consume this plane.
+	ClaimsActive int `json:"claims_active"`
+	// Degraded is exactly: ClaimsActive > 0 AND (NeverRegistered OR the
+	// freshest row is older than boardTruthPlaneStaleAfter). A quiet
+	// workspace with an old plane is NOT degraded (nothing consumes it).
+	Degraded bool `json:"degraded"`
 }
 
 // HealthEventChannel is the event_channel health line. Degraded is
