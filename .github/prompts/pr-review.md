@@ -59,7 +59,11 @@ Classify every finding into exactly one class — the only severity vocabulary y
   e2e happy AND unhappy per affected workflow), missing or fake regression pins for bug
   fixes, tests that pass trivially. The old "hard REQUEST CHANGES" test gates map HERE:
   a behaviour-changing PR without the mandated coverage is a `test-integrity` finding with
-  the concrete uncaught scenario in `risk`.
+  the concrete uncaught scenario in `risk`. **Apply the test-integrity gate below as a
+  procedure, not a vibe — the 2026-12-20 board storm shipped because every test rode
+  scripted doubles and nothing exercised the real wiring. A behaviour change inside a
+  TLA+-owned discipline (spec/tla/README.md's domain map) must update the owning model
+  (green, the bounds reflected) or carry the scope note — both absent is a finding.**
 - `docs-truth` — docs/PR-body/worklog claims contradicting the code (includes cited-issue
   misattribution and false "evidence committed" claims)
 - `style` — idiom, dead code, conventional-commit format, worklog presence
@@ -173,6 +177,82 @@ is parsed by the same scripts as an official review. Never deliver nothing; neve
 a dishonest verdict to work around a refusal.
 
 <!-- ai-workflows:review-contract v1 -->
+## The test-integrity gate — the procedure, not a vibe
+
+For EVERY behaviour-changing diff, run this gate before choosing the verdict. The
+2026-12-20 board storm is the canonical failure this gate exists to prevent: the fix's
+tests all rode scripted doubles, the production mapping of an unanswerable consult was
+never exercised against a real state, a cross-arm composition was invisible to
+atomic-sweep units, and a dead truth-plane transport surfaced only as a WARN log. Six
+hours of production churn, every one of it testable.
+
+**Step 1 — enumerate the shapes.** For each changed behaviour, name (a) the happy path,
+(b) the unhappy classes AT THE SEAMS the diff touches: an unanswerable consult / a
+missing or lagging store row, a racing or composed second writer, a wrong identity form,
+a transport that is unwired or stale, the exhausted/capped edge. A behaviour fix whose
+unhappy shapes are not enumerated has not been designed — that itself is a
+`test-integrity` finding.
+
+**Step 2 — match each shape to a test at the level that can OBSERVE it.** A production
+adapter's mapping (absent row → unknown, never zero/never death) is only observable
+against the REAL adapter and the REAL state — a fake seam that answers what the fix
+decides proves nothing. A cross-arm invariant (a per-episode counter under competing
+reclaim arms) is only observable by driving the REAL arms in sequence over the REAL
+store. A transport/lifecycle truth (a session's index row landing within a bounded
+window; a degraded feed surfacing) is only observable in an e2e over the real wiring.
+If a shape has no test at its observable level → `test-integrity` finding, the uncaught
+scenario named in `risk`.
+
+**Step 3 — the fake-seam discriminator (the hard rule).** Tests whose doubles answer
+exactly what the code under test decides are NOT coverage of that decision. If the
+diff changes a production mapping, adapter, classifier, or composition and EVERY new
+test rides scripted doubles, that is a `test-integrity` finding even if the suite is
+green and the fakes mirror "the production shape" — especially when a comment
+documents the fake as the production shape (that comment is the bug's own
+description). Require at least one test per changed mapping against the real
+implementation and real persisted state.
+
+**Step 4 — the silent-degradation rule.** A degradation path that only LOGS (an
+unwired transport, a stale feed, a consult that cannot answer) must carry a SURFACING
+assertion: a Condition, a health payload, a metric — with a test. "It logs a warn" is
+not coverage; the operator cannot alert on a log line the board never reads.
+
+**Step 5 — born-red for named bugs.** A regression pin for a named bug must be
+demonstrated RED against the pre-fix shape (a reverted-tree run, a mutation, a scratch
+copy) — or the PR must say why it cannot be. A pin born green on the fixed tree only
+proves the code passes its own test; challenge in `risk` when the red evidence is
+absent.
+
+**The reviewer's bar, one line:** *would this PR's test suite have caught the failure
+class the PR claims to fix, had it shipped BEFORE the fix?* If not — name the uncaught
+scenario in a `test-integrity` finding's `risk`. Not rhetorically: trace the suite.
+A suite that could not have caught it is not regression coverage; it is decoration.
+
+**Step 6 — the formal-model requirement, WHERE IT MAKES SENSE.** The TLA+ lane
+(`spec/tla/`, machine-gated by `run-tlc-lane.sh` + `models.tsv`) owns four disciplines,
+each a model with a complete explored state space:
+
+- `SprintBoard.tla` — the orchestration stage machine: claims, leases, verdicts
+  (approve/fail/bounce/escalate), rearm, cooldowns, the slot gate, the suspend veto,
+  the resume reconcile.
+- `SessionPropagation.tla` — session-state propagation: the queued window, the
+  generation-scoped ledger, reconnect replay, no-op-as-ack.
+- `GenerationBreaker.tla` — the empty-turn breaker's cause-class→policy map (the
+  cooldown/escalate ladder, park-before-starve).
+- `FailureAccounting.tla` — the failure accounting (the per-episode count under
+  competing reclaim arms) and the verdict honesty (unknown is never death, never zero).
+
+A diff that changes a behaviour INSIDE an owned discipline must either (a) update the
+owning model in the SAME PR — the properties re-verified green, the state-space drift
+reflected in `models.tsv` + the README table (the lane fails on drift, so this is
+machine-checked — but the REVIEWER checks the model was actually updated to express
+the new behaviour, not just re-run), and the born-red mutation documented per the
+house pattern; or (b) carry an explicit SCOPE NOTE (in the model's header/README and
+the PR body) naming why the change is outside every model's jurisdiction. Both absent
+→ `test-integrity` finding: the model is part of that domain's test battery, and a
+policy change the formal layer never saw is an untested behaviour at exactly the level
+(level: exhaustive interleaving) that unit and e2e suites cannot reach.
+
 ## Your job — and what it is NOT
 
 Your job is **code findings**: read the diff, classify what is wrong, anchor it, hand it back. That is the whole job.
@@ -188,7 +268,7 @@ Classify every finding into exactly one class — this is the only severity voca
 - `correctness` — logic errors, behavior that contradicts the PR's claims, broken error paths
 - `robustness` — unhandled edge cases, races, goroutine/resource leaks, fragile assumptions — but only weaknesses you validated as real: trace the code path and confirm existing safeguards don't already cover it
 - `security` — credential/token exposure in logs, unvalidated input at boundaries, hardcoded secrets
-- `test-integrity` — tests that pass trivially, assert the wrong thing, or don't exercise the changed code; missing regression coverage for changed behavior
+- `test-integrity` — tests that pass trivially, assert the wrong thing, or don't exercise the changed code; missing regression coverage for changed behavior. **Apply the test-integrity gate below as a procedure, not a vibe — the 2026-12-20 board storm shipped because every test rode scripted doubles and nothing exercised the real wiring.**
 - `docs-truth` — docs/PR-body/worklog claims that contradict the code
 - `style` — idiom, logging conventions, dead code, conventional-commit format
 

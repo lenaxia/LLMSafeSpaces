@@ -13,7 +13,7 @@ Write tests BEFORE writing functional code. Always.
 4. Run test (must pass)
 5. Refactor if needed
 
-Every code change must include: multiple happy-path tests, multiple unhappy-path tests, edge cases, and integration tests that exercise real wiring. Unit tests alone are not sufficient.
+Every code change must include: multiple happy-path tests, multiple unhappy-path tests, edge cases, and integration tests that exercise real wiring. Unit tests alone are not sufficient. Unhappy paths include the seam classes: an unanswerable consult / missing store row, a racing or composed second writer, a wrong identity form, an unwired or stale transport, the exhausted edge. A production mapping/adapter/composition whose only tests ride scripted doubles is UNTESTED — the test must exercise the real implementation against real persisted state, and every degradation must carry a surfacing assertion (Condition/health/metric), never a log-only path. A behaviour change inside a TLA+-owned discipline (spec/tla/README.md's domain map: the orchestration stage machine, session-state propagation, the breaker's policy map, the failure accounting/verdict honesty) must update the owning model (re-verified green, the state-space bounds reflected, the born-red mutation documented) or carry an explicit scope note — the model is part of that domain's test battery. The PR reviewer enforces all of this as the test-integrity gate (.github/prompts/pr-review.md).
 
 ### 2. Assumptions: State, Then Validate
 
