@@ -1026,13 +1026,28 @@ func applyAgentNodeModel(ctx context.Context, password, sessionID, model string)
 //     unvalidatable dispatch is not a validatable-in-practice one
 //     (the A8 agent_list_failed posture); the spawn fails loudly,
 //     never passes through unverified.
-//   - a missing stamp (the harness reports no model): the
-//     born-model-blind shape — the session exists but booted nothing
-//     the caller can hold to the contract.
+//   - a missing stamp (the harness reports no model on ANY surface
+//     its generation serves): the born-model-blind shape — the
+//     session exists but booted nothing the caller can hold to the
+//     contract.
 //   - a disagreement (the #2348 stillborn shape): the apply landed
 //     over the bridge while the child's model resolution did not —
 //     the green-apply model-blind boot this verification exists to
 //     make impossible to miss.
+//
+// The surfaces are per generation (the read arms own the fold): pi —
+// the LIVE get_state fold (the child's state exists from boot);
+// opencode V1 — the session row's model object (GET /session/{id});
+// opencode 2.x — the session ROW's model field first (GET
+// /api/session/:id — the recorded 2.4.5 spec's Session.Info.model, the
+// apply's own landing place, populated PRE-charter) with the
+// transcript attribution as the floor. The 2.x row surface is what
+// makes a FRESH modeled spawn verifiable there: the pre-charter
+// transcript is empty by construction, and the transcript-only fold
+// answered (nil, nil) — review round 0's v2-fresh-spawn-stamp-nil-
+// refusal false refusal, now pinned
+// (TestPin_MS_V2Generation_FreshSpawnStampVerification). Both
+// surfaces silent is still a verdict, never a pass.
 //
 // The comparison is exact on BOTH halves when the dispatched ref was
 // qualified ("provider/model" — the board's tier-applied stamp always

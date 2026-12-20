@@ -6,10 +6,14 @@ package opencode
 // adapter_session_modelref_test.go — the #2307 APPLICATION lane's pin
 // for the DEDICATED model read (design 0077 §2.3): the Adapter's
 // SessionModelRef is the ONLY honest model read. The opencode 2.x
-// session ROW deliberately carries NO model (sessionFromInfoV2's
-// anti-fabrication posture) and SessionSnapshot carries none at all —
-// so this file holds BOTH sides of the contrast on the same 2.x-shaped
-// fixture: the dedicated arm answers the model (the transcript fold
+// session ROW's model field is the apply's own landing place (the
+// recorded 2.4.5 spec's Session.Info.model — the dedicated read's row
+// arm consumes it), but the ADAPTER's row MAPPING deliberately leaves
+// Session.Model nil (sessionFromInfoV2's anti-fabrication posture:
+// a LIST/row read never fabricates the per-session model), and
+// SessionSnapshot carries none at all — so this file holds BOTH sides
+// of the contrast on the same 2.x-shaped fixture: the dedicated arm
+// answers the model (the row silent here → the transcript floor
 // through Client.SessionModelRef's v2 dispatch), the row read answers
 // nil. A generation-conditional row field would deaden the re-entry
 // no-op test exactly where the fleet is heading — the dedicated arm
@@ -29,8 +33,9 @@ import (
 
 // TestAdapterSessionModelRef_V2FixtureAnswersModel (§2.3's dedicated
 // read): on the 2.x dialect the adapter's SessionModelRef resolves the
-// model — the v2 dispatch folds the transcript (the assistant
-// message's model{id, providerID}) — NOT nil. Born-red pre-fix: the
+// model — the v2 dispatch's transcript floor (the row here is
+// model-less, so the assistant message's model{id, providerID}
+// attribution answers) — NOT nil. Born-red pre-fix: the
 // adapter arm does not exist.
 func TestAdapterSessionModelRef_V2FixtureAnswersModel(t *testing.T) {
 	f := newV2WireFake(t, true)

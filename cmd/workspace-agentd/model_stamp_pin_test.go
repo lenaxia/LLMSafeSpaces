@@ -316,4 +316,166 @@ func TestPin_MS_SpawnedSessionModelStamp_NoModelKeyNeverCharters(t *testing.T) {
 		h.stampOf(sessionID), "the unmodeled child boots the harness default — visible on the stamp surface, never silent")
 }
 
-var _ = time.Second // the wait helper's cadence stays bounded
+// TestPin_MS_V2Generation_FreshSpawnStampVerification — review round
+// 0's finding (v2-fresh-spawn-stamp-nil-refusal), locked: the
+// spawn-path stamp verification must PASS legitimately on the
+// SUPPORTED opencode 2.x generation. There the pre-charter session is
+// transcript-empty BY CONSTRUCTION, so the transcript-only fold
+// answered (nil, nil) and EVERY fresh modeled spawn refused
+// model_apply_failed — the tier-applied stamp (#2420 item 5's exact
+// shape) structurally unable to flow on the supported mixed fleet. The
+// fix is the V2-visible model surface (the recorded 2.4.5 spec's
+// Session.Info.model — GET /api/session/:id, the apply's own landing
+// place): the verification reads the ROW pre-charter; the transcript
+// fold stays the floor. Born-red: on the pre-fix source the
+// fresh-spawn arm reddens with the false model_apply_failed
+// ("reports NO model") and the disagreement arm reddens losing the
+// name of what the child actually booted. The refusal arms prove the
+// verification's teeth SURVIVE the generation change — a silent no-op
+// still refuses (the row stays model-less: the apply is the row's only
+// writer), and both-surfaces-silent stays a verdict, never a pass.
+func TestPin_MS_V2Generation_FreshSpawnStampVerification(t *testing.T) {
+	const tierRef = "thekaocloud/glm-5.3" // the non-flash stamp the live leg validates
+
+	t.Run("opencode 2.x: a fresh modeled spawn completes — the row surface answers pre-charter", func(t *testing.T) {
+		h := newModelApplyHarnessV2(t)
+		pointAgentAddrAt(t, h.srv.URL)
+
+		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
+		require.Equal(t, http.StatusOK, w.Code, "the 200 envelope family: %s", w.Body.String())
+		errCode, detail, sessionID, _, output := decodeAgentNodeEnvelope(t, w)
+		require.Empty(t, errCode, "NO false refusal on the supported 2.x generation (the born-red shape answered model_apply_failed %q): %s", detail, w.Body.String())
+		require.Equal(t, "ses_1", sessionID, "the spawn's identity")
+		require.Equal(t, true, output["dispatched"], "the board-worker early-return arm")
+		require.Equal(t, map[string]string{"id": "glm-5.3", "providerID": "thekaocloud"},
+			h.stampOf("ses_1"), "the apply landed on the row — the verification's read-back truth")
+
+		// The wire order proves the answer came from the ROW while the
+		// store was still empty: apply < row read < charter prompt <
+		// the delivery's own message reads (the detached await).
+		waitForCharter(t, h)
+		servedReqs := h.served()
+		applySeq, rowSeq, promptSeq, msgSeq := -1, -1, -1, -1
+		for i, req := range servedReqs {
+			switch {
+			case req == "POST /api/session/ses_1/model" && applySeq < 0:
+				applySeq = i
+			case req == "GET /api/session/ses_1" && rowSeq < 0:
+				rowSeq = i
+			case req == "POST /api/session/ses_1/prompt" && promptSeq < 0:
+				promptSeq = i
+			case req == "GET /api/session/ses_1/message" && msgSeq < 0:
+				msgSeq = i
+			}
+		}
+		require.NotEqual(t, -1, applySeq, "the apply POST fired on the 2.x route: %v", servedReqs)
+		require.NotEqual(t, -1, rowSeq, "the verification read the ROW (GET /api/session/:id — the V2-visible surface): %v", servedReqs)
+		require.NotEqual(t, -1, promptSeq, "the charter dispatched on the 2.x prompt route: %v", servedReqs)
+		require.NotEqual(t, -1, msgSeq, "the detached delivery awaited its turn: %v", servedReqs)
+		require.Less(t, applySeq, rowSeq, "the apply precedes the verification")
+		require.Less(t, rowSeq, promptSeq, "the stamp verification PRECEDES the charter (the model must precede the charter, verified on 2.x)")
+		require.Less(t, rowSeq, msgSeq, "the verification ran on the ROW — the message store was still empty when it answered")
+	})
+
+	t.Run("opencode 2.x born-red: the apply silently no-ops — the row stays model-less — the spawn refuses", func(t *testing.T) {
+		h := newModelApplyHarnessV2(t)
+		h.silentNoopModel = true // the apply POST is ACCEPTED but never lands — the row's only writer never wrote
+		pointAgentAddrAt(t, h.srv.URL)
+
+		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
+		require.Equal(t, http.StatusOK, w.Code, "the 200 envelope family: %s", w.Body.String())
+		errCode, detail, sessionID, _, output := decodeAgentNodeEnvelope(t, w)
+		require.Equal(t, "model_apply_failed", errCode,
+			"the verification's teeth survive the generation change: %s", w.Body.String())
+		require.Contains(t, detail, "reports NO model",
+			"the model-less row is the born-model-blind verdict on 2.x: %s", detail)
+		require.Contains(t, detail, tierRef, "the refusal names the dispatched ref: %s", detail)
+		require.Equal(t, "ses_1", sessionID,
+			"the preserved session rides the envelope (#1470) — the spawner keys on the errorCode")
+		require.Empty(t, output, "a refusal carries no turn output")
+		require.Empty(t, h.msgs(),
+			"the charter is NEVER delivered past an unverified stamp on 2.x either — a born-doomed session is never chartered")
+	})
+
+	t.Run("opencode 2.x: the row materialized the harness default (the disagreement shape) — the refusal names the boot", func(t *testing.T) {
+		h := newModelApplyHarnessV2(t)
+		h.silentNoopModel = true                                                                                // the apply never lands...
+		h.sessionModels["ses_1"] = map[string]string{"id": "stub-default-model", "providerID": "stub-provider"} // ...so the row keeps the fresh-boot default it materialized
+		pointAgentAddrAt(t, h.srv.URL)
+
+		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
+		require.Equal(t, http.StatusOK, w.Code)
+		errCode, detail, _, _, _ := decodeAgentNodeEnvelope(t, w)
+		require.Equal(t, "model_apply_failed", errCode, "%s", w.Body.String())
+		require.Contains(t, detail, `booted on "stub-provider/stub-default-model"`,
+			"the refusal names what the child ACTUALLY booted — the #2348 naming contract holds on 2.x: %s", detail)
+		require.Contains(t, detail, `not the dispatched "thekaocloud/glm-5.3"`,
+			"the refusal names the tier-applied stamp it disagreed with: %s", detail)
+		require.Empty(t, h.msgs(), "no charter past a stamp mismatch")
+	})
+
+	t.Run("opencode 2.x: an unreadable row falls to the transcript floor — never a masked answer", func(t *testing.T) {
+		h := newModelApplyHarnessV2(t)
+		h.stampStatus = http.StatusInternalServerError // the row GET fails
+		// The transcript floor: an assistant attribution (the
+		// post-turn re-verification shape) answers when the row
+		// cannot.
+		h.v2Transcript["ses_1"] = []string{
+			`{"id":"m1","type":"assistant","time":{"created":2,"completed":3},"agent":"build","model":{"id":"glm-5.3","providerID":"thekaocloud"},"content":[{"type":"text","text":"on it"}],"finish":"stop"}`,
+		}
+		pointAgentAddrAt(t, h.srv.URL)
+
+		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
+		require.Equal(t, http.StatusOK, w.Code, "the 200 envelope family: %s", w.Body.String())
+		errCode, detail, _, _, _ := decodeAgentNodeEnvelope(t, w)
+		require.Empty(t, errCode, "the transcript floor answers when the row read fails — the row arm extends the surfaces, it never masks one: %s (%s)", detail, w.Body.String())
+		waitForCharter(t, h) // the detached delivery settles before the next subtest re-points the agent addr (the goroutine reads the addr lazily)
+	})
+
+	t.Run("opencode 2.x: an unreadable row with a silent transcript refuses — both surfaces silent is a verdict", func(t *testing.T) {
+		h := newModelApplyHarnessV2(t)
+		h.stampStatus = http.StatusInternalServerError // the row GET fails
+		pointAgentAddrAt(t, h.srv.URL)                 // the store stays empty — nothing verifiable exists
+
+		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
+		require.Equal(t, http.StatusOK, w.Code)
+		errCode, detail, _, _, _ := decodeAgentNodeEnvelope(t, w)
+		require.Equal(t, "model_apply_failed", errCode, "%s", w.Body.String())
+		require.Contains(t, detail, "reports NO model", "%s", detail)
+		require.Empty(t, h.msgs(), "no charter past an unverifiable stamp")
+	})
+
+	t.Run("opencode 2.x: a row that never carries the model (the older row shape) — the transcript floor decides", func(t *testing.T) {
+		// Phase A: the row stays silent (the anti-fabrication fixture's
+		// older-row shape) but the transcript carries the attribution —
+		// the floor answers and the spawn completes.
+		h := newModelApplyHarnessV2(t)
+		h.v2RowSilent = true
+		h.v2Transcript["ses_1"] = []string{
+			`{"id":"m1","type":"assistant","time":{"created":2,"completed":3},"agent":"build","model":{"id":"glm-5.3","providerID":"thekaocloud"},"content":[{"type":"text","text":"on it"}],"finish":"stop"}`,
+		}
+		pointAgentAddrAt(t, h.srv.URL)
+
+		w := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
+		require.Equal(t, http.StatusOK, w.Code, "the 200 envelope family: %s", w.Body.String())
+		errCode, detail, _, _, _ := decodeAgentNodeEnvelope(t, w)
+		require.Empty(t, errCode, "the transcript floor carries the verification on a model-less row: %s (%s)", detail, w.Body.String())
+		waitForCharter(t, h) // the detached delivery settles before the next subtest re-points the agent addr (the goroutine reads the addr lazily)
+
+		// Phase B: the same silent row with an EMPTY store — the fresh
+		// spawn on a row generation that serves no model and no turns.
+		// Nothing verifiable exists: the refusal is the honest verdict
+		// (the supported fleet's rows carry the field — this is the
+		// fail-loud default for the shapes that cannot answer).
+		h2 := newModelApplyHarnessV2(t)
+		h2.v2RowSilent = true
+		pointAgentAddrAt(t, h2.srv.URL)
+
+		w2 := postStampedDispatch(t, stampedBoardWorkerBody(tierRef))
+		require.Equal(t, http.StatusOK, w2.Code)
+		errCode2, detail2, _, _, _ := decodeAgentNodeEnvelope(t, w2)
+		require.Equal(t, "model_apply_failed", errCode2, "%s", w2.Body.String())
+		require.Contains(t, detail2, "reports NO model", "%s", detail2)
+		require.Empty(t, h2.msgs(), "no charter past an unverifiable stamp")
+	})
+}

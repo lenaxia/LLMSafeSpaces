@@ -238,15 +238,6 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context, stampedModel 
 		// The image-catalog probe: REQUIRED when a routed id must be
 		// validated (leg c); best-effort enrichment on a config refusal.
 		qualified, providerless, providers, failCode, failDetail := harnessModelCatalog(ctx, deps.password)
-		served := func(id string) bool {
-			if qualified[id] {
-				return true
-			}
-			if _, modelOnly, ok := splitQualified(id); ok && providerless[modelOnly] {
-				return true
-			}
-			return false
-		}
 
 		if baseCode != "" {
 			// Legs (a)/(b) refuse on config evidence; the image side of
@@ -256,7 +247,7 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context, stampedModel 
 			if failCode != "" {
 				return baseCode, baseDetail + " (the harness image's catalog could not be probed to name the disagreement: " + failDetail + ")"
 			}
-			if served(failedID) {
+			if modelServedBy(qualified, providerless, failedID) {
 				return baseCode, baseDetail + " — DISAGREEMENT: the harness image's catalog DOES serve this id, so the rendered config is stale (re-materialize/resync heals; the spawn is refused until the config routes it)"
 			}
 			return baseCode, baseDetail + " (the harness image's catalog does not serve this id either — an image bump may have dropped it)"
@@ -267,7 +258,7 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context, stampedModel 
 		if failCode != "" {
 			return failCode, failDetail
 		}
-		if served(routedID) {
+		if modelServedBy(qualified, providerless, routedID) {
 			return "", "" // the render and the image agree — the spawn may proceed
 		}
 		provider, _, _ := splitQualified(routedID)

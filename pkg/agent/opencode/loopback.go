@@ -759,9 +759,13 @@ func (c *Client) SessionPromptTokens(ctx context.Context, sessionID string) int6
 	return 0
 }
 
-// SessionModelRef resolves a session's current model (GET /session/{id}
-// → model{id, providerID}; shape pinned by testdata/session_get_1_18_10.json).
-// Returns nil when the session carries no model.
+// SessionModelRef resolves a session's current model, generation-
+// dispatched: V1 — GET /session/{id} → model{id, providerID} (shape
+// pinned by testdata/session_get_1_18_10.json); 2.x — the
+// sessionModelRefV2 fold (the session row's model field — the apply's
+// landing place — first, the transcript attribution as the floor).
+// Returns nil when no surface carries a model (the honest absence the
+// caller's verification refuses).
 func (c *Client) SessionModelRef(ctx context.Context, sessionID string) (*session.ModelRef, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
@@ -797,11 +801,16 @@ func (c *Client) SessionModelRef(ctx context.Context, sessionID string) (*sessio
 }
 
 // SessionModelStamp is the seam's stamp read-back (design 0080 class
-// 5): the session-model read (GET /session/{id} — the SessionModelRef
-// fold, shape pinned by testdata/session_get_1_18_10.json) rendered in
-// the seam's SessionModelRef wire shape. A session carrying no model
-// answers (nil, nil) — the caller's stamp verification refuses it
-// (the born-model-blind shape is a verdict, never a pass).
+// 5): the session-model read (the SessionModelRef fold — V1: GET
+// /session/{id}'s model object, shape pinned by
+// testdata/session_get_1_18_10.json; 2.x: the session row's model
+// field + the transcript floor, sessionModelRefV2) rendered in the
+// seam's SessionModelRef wire shape. A session whose surfaces all
+// answer no model gets (nil, nil) — the caller's stamp verification
+// refuses it (the born-model-blind shape is a verdict, never a pass).
+// The 2.x row surface is what makes the FRESH modeled spawn verifiable
+// there: the apply lands on the row pre-charter, while the transcript
+// is empty by construction (review round 0's finding).
 func (c *Client) SessionModelStamp(ctx context.Context, sessionID string) (*agent.SessionModelRef, error) {
 	m, err := c.SessionModelRef(ctx, sessionID)
 	if err != nil || m == nil {
