@@ -234,6 +234,15 @@ func TranslatePayloadAssignees(payload []byte, phrases map[string]string) []byte
 // the assignee by construction: it IS a prior assignee of the row).
 // Canonical store rows are never touched — only these response copies.
 func (s *Service) translateTaskReads(ctx context.Context, tasks ...*Task) {
+	// The pending_input usability seam (tsk-smooth-myriad-remembers): a
+	// flagged row's echo carries the frozen-state exit note — the write
+	// echo is the FIRST surface a frozen worker sees (the flag-op's own
+	// response, the move/verdict refusals' echo) — populated here so
+	// every read edge (echoes included) names the clear paths. Pure and
+	// idempotent; see stage.go's decoratePendingInputExit.
+	for _, t := range tasks {
+		decoratePendingInputExit(t)
+	}
 	byProject := map[string][]*Task{}
 	for _, t := range tasks {
 		if t == nil || !taskNeedsPhraseTranslation(t) {

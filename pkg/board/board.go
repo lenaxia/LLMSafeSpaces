@@ -625,7 +625,15 @@ func StageInVocabulary(stage string) bool {
 // design 0073's three v3 escalation classes — migration 000062 extends
 // the tasks vocabulary; every one writes the paired flag shape).
 const (
-	PendingOriginWorker              = "worker"
+	PendingOriginWorker = "worker"
+	// PendingOriginManager: a flag-op set by a NON-worker surface (the
+	// REST/UI drag, the manager-grade agent surface — the tsk-smooth-
+	// myriad-remembers origin-provenance fix; migration 000068 extends
+	// the tasks CHECK). The origin is who the pending question BELONGS
+	// to: a worker-set flag is the setter's own question and retains its
+	// in-place retraction; a manager-set park keeps its manager-only
+	// exits (the worker must not withdraw a park it did not make).
+	PendingOriginManager             = "manager"
 	PendingOriginEscalated           = "escalated"
 	PendingOriginDependencyAbandoned = "dependency_abandoned" // historical only: cancel is eliminated (#1747), nothing new lands this origin
 	PendingOriginDriftReview         = "drift_review"

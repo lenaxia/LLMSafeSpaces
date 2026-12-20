@@ -276,6 +276,16 @@ type Task struct {
 	WaitOn         string `json:"waitOn,omitempty"`
 	WaitReason     string `json:"waitReason,omitempty"`
 	WaitingOnTyped string `json:"waitingOn,omitempty"`
+	// PendingInputExit (derived, informational — the pending-input
+	// self-freeze usability fix, tsk-smooth-myriad-remembers): when the
+	// pending_input flag is set, the row's routes are frozen except the
+	// clear paths, and NONE of them was discoverable from the frozen
+	// state without reading the stage machine's source (the 2026-12-16
+	// live diagnosis). The read edge names them here — the setter's
+	// in-place retraction and the manager-grade claim-token-less moves.
+	// Empty when the flag is unset. camelCase per the #2047 net-new
+	// wire-field precedent. Never stored — composed at the read edge.
+	PendingInputExit string `json:"pendingInputExit,omitempty"`
 	// WaitingOn (derived, informational): "concurrency_limit" when the
 	// row is ready but the per-user or per-instance concurrent-claim cap
 	// is saturated (#1747 round 3 — over-cap is never an error; the row

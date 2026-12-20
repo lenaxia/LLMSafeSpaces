@@ -98,13 +98,21 @@ type BoardTask struct {
 	// stage (never a stored stage; BoardStageFailed is the terminus);
 	// PendingOrigin carries the flag's provenance (also set on
 	// failed/escalated rows: the re-arm queue's marker).
-	PendingInput       bool                       `json:"pending_input"`
-	NudgeID            string                     `json:"nudge_id,omitempty"`
-	NudgedAt           string                     `json:"nudged_at,omitempty"`
-	PendingOrigin      string                     `json:"pending_origin,omitempty"`
-	Paused             bool                       `json:"paused"`
-	WaitingOn          string                     `json:"waiting_on,omitempty"`
-	Backpressure       string                     `json:"backpressure,omitempty"`
+	PendingInput  bool   `json:"pending_input"`
+	NudgeID       string `json:"nudge_id,omitempty"`
+	NudgedAt      string `json:"nudged_at,omitempty"`
+	PendingOrigin string `json:"pending_origin,omitempty"`
+	Paused        bool   `json:"paused"`
+	WaitingOn     string `json:"waiting_on,omitempty"`
+	Backpressure  string `json:"backpressure,omitempty"`
+	// PendingInputExit (derived, informational — the pending-input
+	// self-freeze usability fix, tsk-smooth-myriad-remembers): when the
+	// pending_input flag is set, the read edge names the clear paths
+	// here — the worker-setter's in-place retraction and the
+	// manager-grade claim-token-less moves — so a frozen state is
+	// self-describing (the 2026-12-16 freeze cost multiple discovery
+	// turns because nothing named them). Empty when unflagged.
+	PendingInputExit   string                     `json:"pendingInputExit,omitempty"`
 	Tags               []string                   `json:"tags"`
 	AcceptanceCriteria []BoardAcceptanceCriterion `json:"acceptance_criteria"`
 	IsBlocked          bool                       `json:"is_blocked"`
