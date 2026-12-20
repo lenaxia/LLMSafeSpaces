@@ -10,4 +10,4 @@
 -- uniqueness dimension: the flag/flagretract event ids gain :<epoch>
 -- and never repeat within an episode — no raise's question is lost.
 
-ALTER TABLE public.tasks ADD COLUMN pending_flag_epoch integer NOT NULL DEFAULT 0;
+ALTER TABLE public.tasks ADD COLUMN IF NOT EXISTS pending_flag_epoch integer NOT NULL DEFAULT 0;
