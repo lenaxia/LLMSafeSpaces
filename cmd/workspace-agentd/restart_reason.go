@@ -106,12 +106,40 @@ const (
 // (tsk-rugged-porcupine-seizes) is the refresh_workspace tool's
 // agent-supplied free text — present only on agent_refresh markers,
 // omitted everywhere else, so the legacy shape is byte-identical for
-// every other writer.
+// every other writer. PendingTurn (#2420 item 6, design 0080 §6.2 step
+// 1) is the refresh-cut's pending-turn hint — present only on
+// agent_refresh markers that captured one, omitted everywhere else
+// (the legacy shape stays byte-identical for every writer that does
+// not capture one).
 type restartReason struct {
-	Reason      string   `json:"reason"`
-	Timestamp   string   `json:"timestamp"`
-	SecretNames []string `json:"secretNames,omitempty"`
-	AgentReason string   `json:"agentReason,omitempty"`
+	Reason      string           `json:"reason"`
+	Timestamp   string           `json:"timestamp"`
+	SecretNames []string         `json:"secretNames,omitempty"`
+	AgentReason string           `json:"agentReason,omitempty"`
+	PendingTurn *PendingTurnHint `json:"pendingTurn,omitempty"`
+}
+
+// PendingTurnHint is the refresh marker's pending-turn record (design
+// 0080 §6.2 step 1): the calling session's id plus the in-flight
+// instruction's identity at DECISION time — the boot-time
+// resume-replay's anchor. "A marker written at completion time is lost
+// exactly when it is needed most" (the M3 ruling): the hint rides the
+// same DECISION-time atomic arm cycle the typed reason rides, because
+// the pod the completion would have lived on is the pod the cut kills.
+// The instruction's identity is the transcript's newest user message
+// id at decision time — the transcript is PVC-persisted truth, so the
+// id survives the pod death and the boot sweep can anchor both the
+// replay's idempotency id (msg_resume_<id>) and the user-takeover
+// check (a user message NEWER than this one means the human took
+// over — never replayed) on it.
+type PendingTurnHint struct {
+	SessionID string `json:"sessionID"`
+	// InstructionID is the in-flight instruction's transcript identity
+	// (the newest user message id at decision time). Empty when the
+	// capture could not prove one (degraded store, no identity) — the
+	// hint then anchors the session alone and the boot sweep's tail
+	// predicate carries the identification.
+	InstructionID string `json:"instructionID,omitempty"`
 }
 
 // writeRestartReasonMarker writes a JSON marker file recording the reason

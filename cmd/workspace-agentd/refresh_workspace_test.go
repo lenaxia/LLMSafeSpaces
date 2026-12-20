@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -220,7 +221,13 @@ func TestMCPRefreshWorkspace_ReceiptBeforeFireAndStructuralScope(t *testing.T) {
 	assert.Equal(t, refreshTestReason, decoded["reason"])
 	assert.Equal(t, float64(1), decoded["grace_seconds"])
 	assert.Contains(t, decoded["detail"], "TERMINATES THIS POD")
-	assert.Contains(t, decoded["resume"], "#2222")
+	// #2420 item 6: the resume story is the boot-time resume-replay —
+	// the receipt's promise and the actual replay behavior agree (the
+	// over-promise "#2222's turn-resume" named a classifier that cannot
+	// fire for a refresh cut; TestPin_RR_ReceiptResumeText_Kept holds
+	// the agreement pin).
+	assert.Contains(t, decoded["resume"], "boot")
+	assert.Contains(t, decoded["resume"], "ONCE")
 	assert.Contains(t, decoded["idempotence"], "one restart")
 
 	// The grace elapses; exactly ONE request leaves.
@@ -410,4 +417,228 @@ func TestRefreshWorkspaceGraceEnv(t *testing.T) {
 				"a malformed or non-positive knob must fall back to the default")
 		})
 	}
+}
+
+// --- #2420 item 6 pins: the pending-turn hint rides the DECISION-time
+// marker write, and the receipt's resume promise agrees with the actual
+// replay behavior (design 0080 §3.6 rows 2 and 5). ---
+
+// refreshFakeHarness is the transcript-truth stand-in: the evidence
+// route the decision-time capture reads (GET /session/:id/message — the
+// newest-first bare array) plus the V1-generation verdict (no /api/info
+// route: a real answer that is not the 2.x info route pins the V1 arm
+// definitively).
+type refreshFakeHarness struct {
+	mu       sync.Mutex
+	messages map[string][]fakeEvidenceRow
+	fires    []fakeResumeFire
+}
+
+func newRefreshFakeHarness() *refreshFakeHarness {
+	return &refreshFakeHarness{messages: map[string][]fakeEvidenceRow{}}
+}
+
+func (f *refreshFakeHarness) serve(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/global/health" {
+			// The V1 IsHealthy route: healthy (the boot pass's bounded
+			// wait passes immediately).
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"healthy":true,"version":"1.18.10"}`))
+			return
+		}
+		if r.URL.Path == "/api/info" {
+			// The 2.x Server Info document: the reader's generation pin
+			// resolves 2.x, so the decision-time capture's evidence walk
+			// takes the 2.x arm (the production capture runs on a pod
+			// whose latch is resolved; the fake mirrors the resolved
+			// verdict).
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+			return
+		}
+		for sid := range f.messages {
+			// The 2.x evidence route (newest-first, the
+			// fetchMessageEvidencePageV2 shape).
+			if r.URL.Path == "/api/session/"+sid+"/message" && r.Method == http.MethodGet {
+				f.mu.Lock()
+				rows := f.messages[sid]
+				f.mu.Unlock()
+				data := make([]map[string]any, 0, len(rows))
+				for _, row := range rows {
+					data = append(data, map[string]any{"id": row.ID, "type": row.Role})
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "cursor": map[string]any{"next": nil}})
+				return
+			}
+		}
+		// The V1 resume route (the boot replay's fire — the receipt
+		// pin's behavior leg re-drives the cut turn through the same
+		// #1732-A2 POST the runtime supervisor serves).
+		if r.Method == http.MethodPost && len(r.URL.Path) > len("/session/") &&
+			r.URL.Path[:len("/session/")] == "/session/" &&
+			len(r.URL.Path) > len("/session/x/message") &&
+			r.URL.Path[len(r.URL.Path)-len("/message"):] == "/message" {
+			var body struct {
+				Parts []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"parts"`
+			}
+			_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+			text := ""
+			if len(body.Parts) > 0 {
+				text = body.Parts[0].Text
+			}
+			sid := r.URL.Path[len("/session/") : len(r.URL.Path)-len("/message")]
+			f.mu.Lock()
+			f.fires = append(f.fires, fakeResumeFire{SessionID: sid, Text: text})
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestPin_RR_ReplayMarker_AtDecisionTime — design 0080 §3.6 row 2.
+// BORN-RED: a marker written at completion time (the M3 ruling's
+// failure) carries no pending-turn hint, and the pre-fix marker writer
+// carried none at all. Asserts the pending-turn hint (the calling
+// session's id + the in-flight instruction's transcript identity) rides
+// the DECISION-time atomic arm cycle — the same write the typed reason
+// rides, below the idempotence gate (a replay rewrites NOTHING).
+func TestPin_RR_ReplayMarker_AtDecisionTime(t *testing.T) {
+	api := &refreshFakeAPI{}
+	apiSrv := httptest.NewServer(api)
+	t.Cleanup(apiSrv.Close)
+	markerDir, platformDir := setupRefreshWorkspaceEnv(t, apiSrv.URL)
+	t.Setenv("LLMSAFESPACES_REFRESH_WORKSPACE_GRACE_MS", "150")
+
+	// The transcript truth at decision time: the calling session's
+	// in-flight instruction is the newest message (the assistant has
+	// not completed — the turn is mid-flight).
+	harness := newRefreshFakeHarness()
+	harness.messages["ses_caller"] = []fakeEvidenceRow{
+		{ID: "msg_0007", Role: "user"},
+		{ID: "msg_0004", Role: "assistant"},
+	}
+	harnessSrv := harness.serve(t)
+	setAgentAddr(harnessSrv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	_, err := callMCPTool(context.Background(), mcpTestPassword, "refresh_workspace",
+		map[string]any{"reason": refreshTestReason, "lsp_injected_session": "ses_caller"})
+	require.NoError(t, err)
+
+	for _, path := range []string{
+		filepath.Join(markerDir, "last-restart-reason.json"),
+		filepath.Join(platformDir, "last-restart-reason.json"),
+	} {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err, "marker must exist at %s", path)
+		var m restartReason
+		require.NoError(t, json.Unmarshal(raw, &m))
+		require.NotNil(t, m.PendingTurn, "the pending-turn hint rides the DECISION-time marker (path %s)", path)
+		assert.Equal(t, "ses_caller", m.PendingTurn.SessionID,
+			"the calling session's id anchors the hint (path %s)", path)
+		assert.Equal(t, "msg_0007", m.PendingTurn.InstructionID,
+			"the in-flight instruction's transcript identity rides the hint (path %s)", path)
+		assert.Equal(t, RestartReasonAgentRefresh, m.Reason,
+			"the hint rides the SAME marker write as the typed reason (one DECISION-time cycle, path %s)", path)
+	}
+
+	// The identity-less degradation: an unstamped call (a legacy plugin
+	// image) captures no hint — the marker carries NO pendingTurn field
+	// and the legacy shape stays byte-identical (the boot sweep's tail
+	// predicate still covers the session).
+	api2 := &refreshFakeAPI{}
+	apiSrv2 := httptest.NewServer(api2)
+	t.Cleanup(apiSrv2.Close)
+	markerDir2, _ := setupRefreshWorkspaceEnv(t, apiSrv2.URL)
+	t.Setenv("LLMSAFESPACES_REFRESH_WORKSPACE_GRACE_MS", "150")
+	_, err = callMCPTool(context.Background(), mcpTestPassword, "refresh_workspace",
+		map[string]any{"reason": refreshTestReason})
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(markerDir2, "last-restart-reason.json"))
+	require.NoError(t, err)
+	var m2 restartReason
+	require.NoError(t, json.Unmarshal(raw, &m2))
+	assert.Nil(t, m2.PendingTurn,
+		"no caller identity, no hint — the legacy marker shape is byte-identical (omitempty)")
+}
+
+// TestPin_RR_ReceiptResumeText_Kept — design 0080 §3.6 row 5.
+// BORN-RED: the pre-fix receipt promised "#2222's turn-resume re-drives
+// an interrupted turn" — the RUNTIME classification, which never fires
+// for a refresh cut (the pod dies before any turn-end event reaches
+// the supervisor): a promise that cannot fire, the over-promise the
+// #2420 evidence caught. Asserts the receipt's Resume/Detail text and
+// the ACTUAL replay behavior agree (the promise is now backed by the
+// boot-time sweep), and the receipt's idempotence contract survives
+// byte-identical (its own documented contract — one restart armed,
+// never two).
+func TestPin_RR_ReceiptResumeText_Kept(t *testing.T) {
+	api := &refreshFakeAPI{}
+	apiSrv := httptest.NewServer(api)
+	t.Cleanup(apiSrv.Close)
+	setupRefreshWorkspaceEnv(t, apiSrv.URL)
+
+	encoded, err := buildRefreshReceipt("ws-self-123", refreshTestReason, 45*time.Second, time.Now().Add(45*time.Second))
+	require.NoError(t, err)
+	var receipt refreshReceipt
+	require.NoError(t, json.Unmarshal(encoded, &receipt))
+
+	assert.Contains(t, receipt.Resume, "boot",
+		"the receipt's resume promise names the boot-time replay that actually re-drives the cut turn")
+	assert.Contains(t, receipt.Resume, "ONCE",
+		"the promise is bounded — one replay per lost turn (the #1732 budget's shape)")
+	assert.NotContains(t, receipt.Resume, "#2222's turn-resume",
+		"the over-promise is gone: the runtime classifier never fires for a refresh cut (the pod dies before any turn-end event)")
+	assert.Contains(t, receipt.Detail, "captured at decision time",
+		"the detail names the decision-time capture the marker hint performs")
+
+	// The receipt's idempotence contract, byte-identical to its own
+	// documented wording (one restart armed, never two — the contract
+	// TestMCPRefreshWorkspace_IdempotentReplayInGrace holds end to end;
+	// this pin freezes the exact promise text against drift).
+	assert.Equal(t, "A second call before this pod dies returns this same receipt — one restart is armed, never two.",
+		receipt.Idempotence, "the idempotence contract text is EXACTLY as documented — untouched by the replay semantics")
+
+	// The promise is TRUE: the behavior it names exists and fires —
+	// the boot sweep re-drives a cut instruction against the harness
+	// truth (the same wire shape the production sweep runs).
+	harness := newRefreshFakeHarness()
+	harness.messages["ses_cut"] = []fakeEvidenceRow{
+		{ID: "msg_0007", Role: "user"},
+	}
+	hSrv := harness.serve(t)
+	harnessClient := &OpenCodeClient{password: mcpTestPassword, client: hSrv.Client()}
+	setAgentAddr(hSrv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	hint := PendingTurnHint{SessionID: "ses_cut", InstructionID: "msg_0007"}
+	supervisor := newTurnResumeSupervisor(harnessClient)
+	require.NoError(t, runBootTurnReplay(context.Background(), harnessClient, hint, true, supervisor))
+	assert.Equal(t, 1, harness.fireCount("ses_cut"),
+		"the receipt's re-drive promise is backed by a replay that actually fires")
+}
+
+// fireCount counts the V1 resume fires recorded for one session (the
+// POST /session/:id/message route the OpenCodeClient's ResumeTurn dials
+// on the V1 arm — the stand-in records them like the replay fake does).
+func (f *refreshFakeHarness) fireCount(sessionID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, fr := range f.fires {
+		if fr.SessionID == sessionID {
+			n++
+		}
+	}
+	return n
 }

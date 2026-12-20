@@ -219,6 +219,25 @@ func (r *boardWorkerRegistry) isWorker(sessionID string) bool {
 	return r.ids[sessionID]
 }
 
+// ids snapshots the registry's known worker session ids (the #2420
+// boot sweep's claim-holder candidate set — the /exchange file survives
+// the pod recreation, so the ids a cut pod's workers held are visible
+// to the new pod's boot pass). The constructor hydrates at boot; the
+// mtime gate merges the sidecar's appends since. Order is not defined;
+// the sweep's per-session adjudication is order-independent.
+func (r *boardWorkerRegistry) knownIDs() []string {
+	r.mu.Lock()
+	if st, err := os.Stat(r.path); err == nil && st.ModTime().After(r.lastMod) {
+		r.hydrateFileLocked(r.path)
+	}
+	out := make([]string, 0, len(r.ids))
+	for id := range r.ids {
+		out = append(out, id)
+	}
+	r.mu.Unlock()
+	return out
+}
+
 // boardWorkerSessions is the process-wide registry (the spawn path and
 // the MCP dispatcher share it).
 var boardWorkerSessions = newBoardWorkerRegistry(boardWorkersPath())

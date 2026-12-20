@@ -454,9 +454,32 @@ func (s *turnResumeSupervisor) eligibleLocked(st *turnResumeSession, now time.Ti
 // ~15 minutes, nothing escalated) can no longer disappear into WARN.
 // Non-timeout failures never declare a suspect (R5).
 func (s *turnResumeSupervisor) resume(sessionID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	s.resumeWithID(sessionID, s.resumeIDFor(sessionID))
+}
+
+// resumeWithID is resume's explicit-id form: the runtime classification
+// path passes resumeIDFor(sessionID) (the ledger's interrupted-turn
+// message id); the #2420 boot-time replay passes the instruction-derived
+// id through resumeWithIDCtx (the ctx-threading form — the boot pass
+// owns a real ctx). Everything else is the ONE bounded-resume contract
+// verbatim: the fixed audit text, the gate stack (error clock, takeover,
+// cooldown, hourly cap), the ledger stamped only on success, the R4
+// admission-canary feeding.
+func (s *turnResumeSupervisor) resumeWithID(sessionID, resumeID string) {
+	//nolint:contextcheck // the runtime classification path has NO caller ctx to thread (Observe is event-driven off the tracker's read loop — the same shape the #1732 resume() landed with); the boot pass threads its real ctx through resumeWithIDCtx
+	s.resumeWithIDCtx(context.Background(), sessionID, resumeID)
+}
+
+// resumeWithIDCtx is the ctx-threading form of the ONE bounded re-prompt
+// fire (the #2420 boot pass owns a real ctx — its bounded read budget
+// rides it; the runtime path's event-driven shape keeps resumeWithID).
+func (s *turnResumeSupervisor) resumeWithIDCtx(ctx context.Context, sessionID, resumeID string) {
+	if s == nil || s.prompt == nil {
+		return
+	}
+	promptCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := s.prompt.ResumeTurn(ctx, sessionID, s.resumeIDFor(sessionID), TurnResumeText); err != nil {
+	if err := s.prompt.ResumeTurn(promptCtx, sessionID, resumeID, TurnResumeText); err != nil {
 		if classified := classifyAdmission(sessionID, err); classified != nil {
 			s.watch.record(classified)
 			if s.noteAdmissionFailure(sessionID, s.now()) {
@@ -473,6 +496,39 @@ func (s *turnResumeSupervisor) resume(sessionID string) {
 		return
 	}
 	s.noteTurnResume(sessionID)
+}
+
+// replayPendingTurn is the #2420 boot-time replay's ONE fire (design
+// 0080 §6.2 step 2): re-drive the session's cut-interrupted turn once,
+// through the SAME #1732-A2 contract — the auditable TurnResumeText
+// (infra-loss never masquerades as silent user action), the gate stack,
+// the ledger stamp on success, and the idempotent
+// msg_resume_<instructionID> inbox id derived from the interrupted
+// turn's durable identity (the transcript's dangling instruction, not
+// an assistant message that may never have persisted). instructionID
+// "" (no durable identity) fires with the server-assigned id and leans
+// on the sweep's own once-per-boot bound. Returns whether the fire
+// landed. The sweep pass's ctx threads through (the fire inherits its
+// deadline discipline, bounded to the 30s prompt budget on top).
+func (s *turnResumeSupervisor) replayPendingTurn(ctx context.Context, sessionID, instructionID string) bool {
+	if s == nil || s.prompt == nil || sessionID == "" {
+		return false
+	}
+	s.mu.Lock()
+	st := s.stateFor(sessionID)
+	now := s.now()
+	eligible := s.eligibleLocked(st, now)
+	s.mu.Unlock()
+	if !eligible {
+		log.Info("turn boot replay: gates refused the session (takeover/cooldown/budget)",
+			zap.String("sessionID", sessionID))
+		return false
+	}
+	s.resumeWithIDCtx(ctx, sessionID, v2ResumePromptID(instructionID))
+	s.mu.Lock()
+	fired := !st.lastResumeAt.IsZero()
+	s.mu.Unlock()
+	return fired
 }
 
 // noteAdmissionFailure records one timeout-class resume failure in the

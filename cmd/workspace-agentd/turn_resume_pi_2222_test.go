@@ -344,7 +344,13 @@ func TestPiTurnResumeWiringPinned(t *testing.T) {
 		"the opencode SIDECAR turn-resume leg must stay wired (parity: unchanged behavior)")
 	mainSrc, err := os.ReadFile("main.go")
 	require.NoError(t, err)
-	require.Contains(t, string(mainSrc), "sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe",
+	// #2420 item 6: the single-container leg's supervisor is HELD in a
+	// variable so the boot-time sweep shares the SAME instance (one
+	// budget ledger, one kill-switch) — the wiring is the same seam at
+	// the same call-site shape, only the construction is hoisted.
+	require.Contains(t, string(mainSrc), "turnResumeSup := newTurnResumeSupervisor(client)",
+		"the opencode SINGLE-CONTAINER turn-resume supervisor is constructed at the same call site (parity: unchanged behavior)")
+	require.Contains(t, string(mainSrc), "sseTracker.onTurnEvent = turnResumeSup.Observe",
 		"the opencode SINGLE-CONTAINER turn-resume leg must stay wired (parity: unchanged behavior)")
 }
 

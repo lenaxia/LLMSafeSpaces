@@ -139,6 +139,15 @@ var boardStampSetTools = map[string]bool{
 	// register a wrong edge).
 	"subscribe_board":   true,
 	"unsubscribe_board": true,
+	// #2420 item 6 (design 0080 §6.2 step 1): the refresh tool joined
+	// the stamp set — its pending-turn hint needs the calling session's
+	// identity at DECISION time (the marker's anchor for the boot-time
+	// resume-replay and its user-takeover check). Provenance, not
+	// authentication — the hint replays the session's own lost turn,
+	// never an authority grant. Not a board_ tool, so strict-mode
+	// admission is untouched; the parity pin holds the lockstep with
+	// the plugin's INJECTED_SESSION_TOOLS.
+	"refresh_workspace": true,
 }
 
 // boardIdentityStampErrorText is the teaching error for an emitted

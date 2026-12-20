@@ -294,29 +294,36 @@ func (r opencodeStoreReader) SessionEventCounts(ctx context.Context, sessionID s
 
 // messageEvidenceItem is one message row in the evidence walk's
 // generation-neutral shape: the store id, the item's kind word (V1's
-// info.role / the 2.x top-level type — "assistant", "user", …), and
-// the part type words (V1's top-level parts[] / the assistant item's
-// content[] on 2.x). Both evidence readers (the presence recount and
-// the promotion-presence membership scan) walk pages of these.
+// info.role / the 2.x top-level type — "assistant", "user", …), the
+// part type words (V1's top-level parts[] / the assistant item's
+// content[] on 2.x), and the assistant row's turn-finish value (V1's
+// info.finish / the 2.x top-level finish — the #1732 discriminator:
+// "stop" the clean end, "unknown" the interrupted generation, "" the
+// row that never completed; empty on non-assistant rows). Both evidence
+// readers (the presence recount and the promotion-presence membership
+// scan) walk pages of these; the #2420 boot replay's settled-tail guard
+// reads the finish (#2420 item 6, the r1 review's correctness finding).
 type messageEvidenceItem struct {
-	ID    string
-	Kind  string
-	Parts []string
+	ID     string
+	Kind   string
+	Parts  []string
+	Finish string
 }
 
 // fetchMessageEvidencePage reads ONE page of a session's message
 // history through the construction-pinned generation arm:
 //
 //   - V1: GET /session/{id}/message?limit=N[&before=<cursor>] — the
-//     bare array of {info:{id,role}, parts:[{type}]} rows, the next
-//     cursor in the X-Next-Cursor response header (the wire
+//     bare array of {info:{id,role,finish}, parts:[{type}]} rows, the
+//     next cursor in the X-Next-Cursor response header (the wire
 //     byte-identical to the pre-port walk).
 //
 //   - 2.x: GET /api/session/{id}/message?limit=N[&cursor=<opaque>] —
 //     the {data:[items], cursor:{next}} envelope, the typed union rows
-//     (top-level id + type; the assistant items' content[] parts), the
-//     next cursor from the BODY (the header is gone). The path rides
-//     DialectV2's SessionMessagePath (never a hand-rolled literal).
+//     (top-level id + type + finish; the assistant items' content[]
+//     parts), the next cursor from the BODY (the header is gone). The
+//     path rides DialectV2's SessionMessagePath (never a hand-rolled
+//     literal).
 //
 // The failure philosophy is the leg-10 discipline on BOTH arms: a
 // transport failure, a non-2xx status, or a corrupted 200 body is an
@@ -340,8 +347,9 @@ func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessi
 	}
 	var msgs []struct {
 		Info struct {
-			ID   string `json:"id"`
-			Role string `json:"role"`
+			ID     string `json:"id"`
+			Role   string `json:"role"`
+			Finish string `json:"finish"`
 		} `json:"info"`
 		Parts []struct {
 			Type string `json:"type"`
@@ -355,7 +363,7 @@ func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessi
 	}
 	items := make([]messageEvidenceItem, 0, len(msgs))
 	for _, m := range msgs {
-		it := messageEvidenceItem{ID: m.Info.ID, Kind: m.Info.Role}
+		it := messageEvidenceItem{ID: m.Info.ID, Kind: m.Info.Role, Finish: m.Info.Finish}
 		for _, p := range m.Parts {
 			it.Parts = append(it.Parts, p.Type)
 		}
@@ -367,8 +375,8 @@ func (r opencodeStoreReader) fetchMessageEvidencePage(ctx context.Context, sessi
 // fetchMessageEvidencePageV2 is fetchMessageEvidencePage's 2.x arm:
 // the body-cursored typed-union page (route + envelope from the seam's
 // DialectV2, the shapes per the pinned 2.4.5 spec — Session.Message.
-// Info's union: top-level id + type, the assistant content[] parts).
-// A null/absent cursor.next is the exhaustion verdict ("" — absence
+// Info's union: top-level id + type + finish, the assistant content[]
+// parts). A null/absent cursor.next is the exhaustion verdict ("" — absence
 // proven / count complete), mirroring V1's empty X-Next-Cursor.
 func (r opencodeStoreReader) fetchMessageEvidencePageV2(ctx context.Context, sessionID, cursor string) ([]messageEvidenceItem, string, error) {
 	path := (&opencode.DialectV2{}).SessionMessagePath(sessionID) + "?limit=" + strconv.Itoa(messageEvidencePageSize)
@@ -390,6 +398,7 @@ func (r opencodeStoreReader) fetchMessageEvidencePageV2(ctx context.Context, ses
 			Content []struct {
 				Type string `json:"type"`
 			} `json:"content"`
+			Finish string `json:"finish"`
 		} `json:"data"`
 		Cursor struct {
 			Next string `json:"next"`
@@ -402,7 +411,7 @@ func (r opencodeStoreReader) fetchMessageEvidencePageV2(ctx context.Context, ses
 	}
 	items := make([]messageEvidenceItem, 0, len(page.Data))
 	for _, m := range page.Data {
-		it := messageEvidenceItem{ID: m.ID, Kind: m.Type}
+		it := messageEvidenceItem{ID: m.ID, Kind: m.Type, Finish: m.Finish}
 		for _, p := range m.Content {
 			it.Parts = append(it.Parts, p.Type)
 		}
