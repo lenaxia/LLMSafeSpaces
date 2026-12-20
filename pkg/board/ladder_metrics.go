@@ -100,6 +100,47 @@ const (
 	// named source and an audit row is a bug class, not a posture (the
 	// 90+min silent busy-hold read as zero rows anywhere).
 	LadderV3DefersMetricName = "board_ladder_v3_defers_total"
+	// LadderSweepAbortsMetricName — WHOLE-SWEEP aborts of the RC1
+	// renewal pass (#2420 class 2, the #2043/#2128 transport plane's
+	// auditability arm): pre-fix a faulted renewal write aborted the
+	// entire sweep transaction — every renewal, nudge, and reclaim
+	// decision in the pass discarded — and the failure was a bare log
+	// line, invisible on every surface an operator reads. The bounded
+	// per-write savepoint retry below removes the renewal-write
+	// aborts; the residual abort surface (the scan, the commit, the
+	// non-renewal arms' writes, ctx death) is REAL and stays loud:
+	// this counter is the rate-bounded signature (renewals are
+	// one-per-expiry, the #2100-R4 precedent) — a climbing count under
+	// load is sustained PG contention eating whole passes, exactly the
+	// #2043/#2128 class's measured shape.
+	LadderSweepAbortsMetricName = "board_ladder_sweep_aborts_total"
+	// RenewalWriteRetriesMetricName — bounded retry attempts of one
+	// renewal-plane write (applyRenewTx / applyLadderDeferTx), by op
+	// (renew | defer): the #2420 class-2 fix's retry budget at work.
+	// A healthy plane ticks zero; a contended plane ticks the
+	// transient faults the savepoint guard absorbed (they NEVER
+	// abort the sweep); a climbing-exhaustion pairing (retries at
+	// ceiling + exhausted climbing) is the sustained-contention
+	// signature.
+	RenewalWriteRetriesMetricName = "board_renewal_write_retries_total"
+	// RenewalWriteExhaustedMetricName — renewal-plane writes whose
+	// bounded retry budget exhausted, by op: the LOUD exhaustion the
+	// pre-fix plane never had (the failure was a bare log line and
+	// the pass's decisions a silent drop). Each exhaustion DEFERS the
+	// victim — no write, no nudge, no wedge, no attempt burn,
+	// re-decided next sweep — and emits the typed S4 event
+	// (lease.{task}.deferred, reason=renewal_write_exhausted).
+	RenewalWriteExhaustedMetricName = "board_renewal_write_exhausted_total"
+	// ConsultDegradedMetricName — v2 victims whose observation consult
+	// answered TYPED-DEGRADED (#2420 class 2): the transport fault the
+	// pre-fix ladder read as evidence-absence (routing healthy
+	// mid-turn workers to the quiet arms — the nudge-a-mid-turn-worker
+	// shape). Post-fix the fault routes to the consult_degraded defer
+	// posture; this counter counts the fault itself (including the
+	// rows the worker-anchored #2043/#2128 arms still outrank), the
+	// always-on visibility the liveness seam's own contract demands
+	// ("the degraded state must be VISIBLE — a gauge/counter").
+	ConsultDegradedMetricName = "board_assignee_consult_degraded_total"
 )
 
 var (
@@ -172,6 +213,26 @@ var (
 		Name: "board_presence_inconsistent_total",
 		Help: "Advisory-vs-published presence disagreements observed by the sweep (0073 §2/§8.4, lane 3): an advisory sensor (the derived busy map) claiming mid-turn while the authority-class presence row publishes idle/dead — the loudest signal the publisher OR the map broke. kind=busy_vs_idle is the #2132 shape (a stale-latched map; the published truth wins and the map renews nothing); kind=busy_vs_dead adds the dead-evidence direction. Diagnostics ONLY: the alert never writes, never renews, never defers — the belt's row veto already decided the row.",
 	}, []string{"kind"})
+
+	ladderSweepAborts = promauto.NewCounter(prometheus.CounterOpts{
+		Name: LadderSweepAbortsMetricName,
+		Help: "Whole-sweep aborts of the RC1 renewal pass (#2420 class 2): a fault that discarded every renewal/nudge/reclaim decision in the pass — pre-fix the ONLY failure surface was a bare log line (the #2043/#2128 class's silent drop under sustained PG contention). The renewal-plane writes no longer abort (the per-write savepoint retry absorbs them); the residual abort surface (scan, commit, non-renewal arms, ctx death) is rate-bounded by the lease cadence, the #2100-R4 auditability precedent.",
+	})
+
+	renewalWriteRetries = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: RenewalWriteRetriesMetricName,
+		Help: "Bounded retry attempts of one renewal-plane write (applyRenewTx / applyLadderDeferTx — #2420 class 2), by op (renew|defer): each tick is one fault the per-write savepoint guard absorbed (rollback to savepoint, bounded backoff, re-attempt) that pre-fix aborted the ENTIRE sweep transaction. Healthy plane: zero. Retries at ceiling + exhaustion climbing = sustained contention.",
+	}, []string{"op"})
+
+	renewalWriteExhausted = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: RenewalWriteExhaustedMetricName,
+		Help: "Renewal-plane writes whose bounded retry budget exhausted (#2420 class 2), by op (renew|defer): the LOUD exhaustion — each one DEFERS its victim (no write, no nudge, no wedge, no attempt burn; re-decided next sweep with evidence re-consulted) and emits the typed S4 event lease.{task}.deferred (reason=renewal_write_exhausted). Pre-fix the same fault silently dropped the pass's decisions behind a log line.",
+	}, []string{"op"})
+
+	consultDegraded = promauto.NewCounter(prometheus.CounterOpts{
+		Name: ConsultDegradedMetricName,
+		Help: "Victims whose observation consult answered TYPED-DEGRADED (#2420 class 2): the transport fault pre-fix read as evidence-absence, routing healthy mid-turn workers to the quiet arms (nudge → wedge). Post-fix the fault routes to the consult_degraded defer posture (bounded by the #2043 lapse arm and the #2128 fresh-due-mark arm — worker-anchored truth outranks the fault); this counter counts the fault itself, the always-on visibility the liveness seam's contract demands.",
+	})
 )
 
 // PresenceInconsistent exposes the advisory-vs-published disagreement
@@ -228,3 +289,20 @@ func LadderV3Escalations() *prometheus.CounterVec { return ladderV3Escalations }
 // LadderV3Defers exposes the v3 R4 deferral counter (by source) for
 // tests and dashboards.
 func LadderV3Defers() *prometheus.CounterVec { return ladderV3Defers }
+
+// LadderSweepAbortsCounter exposes the whole-sweep abort counter for
+// tests and dashboards (#2420 class 2 — the abort is counted, never a
+// bare log line).
+func LadderSweepAbortsCounter() prometheus.Counter { return ladderSweepAborts }
+
+// RenewalWriteRetries exposes the bounded retry counter (by op) for
+// tests and dashboards (#2420 class 2).
+func RenewalWriteRetries() *prometheus.CounterVec { return renewalWriteRetries }
+
+// RenewalWriteExhausted exposes the loud-exhaustion counter (by op)
+// for tests and dashboards (#2420 class 2).
+func RenewalWriteExhausted() *prometheus.CounterVec { return renewalWriteExhausted }
+
+// ConsultDegradedCounter exposes the typed-degraded consult counter
+// for tests and dashboards (#2420 class 2).
+func ConsultDegradedCounter() prometheus.Counter { return consultDegraded }

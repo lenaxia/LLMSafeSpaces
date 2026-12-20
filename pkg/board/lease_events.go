@@ -41,6 +41,18 @@ const (
 	// (or escalated) — the reclaim the 2026-10-30 incident could not
 	// see (bus topic lease.{task}.reclaimed).
 	LeaseEventReclaimed = "reclaimed"
+	// LeaseEventDeferred: the sweep decided to act on the row but the
+	// RENEWAL PLANE could not carry it — the write's bounded retry
+	// budget exhausted (#2420 class 2, the #2043/#2128 transport
+	// plane) or the observation consult is faulted (typed degraded) —
+	// so the victim is HELD: no write, no nudge, no wedge, no attempt
+	// burn; the next sweep re-decides with evidence re-consulted. The
+	// pre-fix shape was the silent drop: a faulted renewal write
+	// aborted the whole sweep (a bare log line) and a faulted consult
+	// read as evidence-absence, nudging healthy mid-turn workers. The
+	// deferral makes the failure a DECISION — projected, counted,
+	// audited — never a vanishing (bus topic lease.{task}.deferred).
+	LeaseEventDeferred = "deferred"
 )
 
 // Renewal sources — WHICH rung answered alive (LeaseEventRenewed).
@@ -75,6 +87,31 @@ const (
 	// so the claim is renewed without expiry evaluation (no attempt
 	// burn; the 2026-11-13/14 incident class).
 	RenewSourceSuspended = "workspace_suspended"
+	// RenewSourceConsultDegraded (#2420 class 2): the observation
+	// consult is FAULTED — the source could not answer because of a
+	// transport/availability failure (typed by AssigneeObservation.
+	// Degraded, distinct from an honest unknown-session absence). The
+	// victim takes the defer posture: lease held in place, no nudge a
+	// possibly-mid-turn worker cannot answer, no wedge on an
+	// unmeasurable consult, no attempt burn — re-decided next sweep.
+	// Bounded by the #2043 progress-lapse arm (a worker silent past
+	// HeartbeatLapseThreshold takes the quiet arms whatever the
+	// consult's state) and the #2128 fresh-due-mark arm (a fresh park
+	// still gets its nudge this sweep) — the fault never overrides a
+	// landed worker-anchored truth.
+	RenewSourceConsultDegraded = "consult_degraded"
+)
+
+// Deferral reasons — WHY the decision was held (LeaseEventDeferred).
+const (
+	// LeaseReasonRenewalExhausted: the renewal-plane write's bounded
+	// retry budget (RenewalWriteAttempts × RenewalWriteRetryBackoff)
+	// exhausted — the row is untouched and re-decided next sweep.
+	LeaseReasonRenewalExhausted = "renewal_write_exhausted"
+	// LeaseReasonConsultDegraded: the observation consult is faulted
+	// (typed degraded) — the quiet arms would read the fault as
+	// evidence-absence, so the row is held instead.
+	LeaseReasonConsultDegraded = "consult_degraded"
 )
 
 // Reclaim reasons — WHY the claim was re-queued (LeaseEventReclaimed).

@@ -174,6 +174,16 @@ func LeaseReclaimedTopic(taskID string) string {
 	return "lease." + taskID + ".reclaimed"
 }
 
+// LeaseDeferredTopic is lease.{task_id}.deferred (#2420 class 2, the
+// #2043/#2128 renewal plane's S4 vocabulary) — payload: task,
+// task_short_id, assignee, reason (renewal_write_exhausted |
+// consult_degraded — WHY the decision was held), source (the rung
+// that DECIDED the renewal — the decision was sound, the plane was
+// not). Design 0072 S4 + design 0080 §1.2.
+func LeaseDeferredTopic(taskID string) string {
+	return "lease." + taskID + ".deferred"
+}
+
 // ---- Lease payload builders (design 0072 S4) ----
 //
 // The payload contract for the lease family, as constructors — the
@@ -213,6 +223,17 @@ func LeaseReclaimPayload(task, taskShortID, assignee, reason string, failureCoun
 	return map[string]string{
 		"task": task, "task_short_id": taskShortID, "assignee": assignee,
 		"reason": reason, "failure_count": strconv.FormatInt(int64(failureCount), 10),
+	}
+}
+
+// LeaseDeferredPayload builds the deferred event's payload (#2420
+// class 2): reason names WHY the decision was held (the transport
+// plane's failure, never a verdict), source names the rung that
+// decided it.
+func LeaseDeferredPayload(task, taskShortID, assignee, reason, source string) map[string]string {
+	return map[string]string{
+		"task": task, "task_short_id": taskShortID, "assignee": assignee,
+		"reason": reason, "source": source,
 	}
 }
 

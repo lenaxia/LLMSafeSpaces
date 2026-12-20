@@ -340,7 +340,16 @@ func (h *boardLivenessHub) ObserveAssignees(sweepCtx context.Context, sess board
 		slog.WarnContext(ctx, "board: assignee liveness degraded this sweep (no-evidence; wall-clock semantics)",
 			"refs", len(sess.Refs), "err", err.Error(), "degraded_total", boardLivenessDegraded.String())
 		for _, ref := range sess.Refs {
-			out[ref.SessionID] = board.AssigneeObservation{Observed: false}
+			// #2420 class 2: the failure is TYPED, not silent — a
+			// transport fault is a Degraded answer, never an honest
+			// unknown-session absence. Pre-fix this arm answered
+			// plain no-evidence, so the engine's ladder read the
+			// fault as evidence-absence and routed healthy mid-turn
+			// workers to the quiet arms (the nudge-a-mid-turn-worker
+			// shape, #2043/#2128's transport plane); the typed
+			// Degraded fact routes the victim to the consult_degraded
+			// defer posture engine-side instead.
+			out[ref.SessionID] = board.AssigneeObservation{Observed: false, Degraded: true}
 		}
 		return out
 	}

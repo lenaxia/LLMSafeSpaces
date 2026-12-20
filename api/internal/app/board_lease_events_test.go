@@ -157,11 +157,17 @@ func TestBoardLeaseEventbus_SinkProjectsEveryKind(t *testing.T) {
 		Kind: board.LeaseEventReclaimed, TaskID: "t3", TaskShortID: "tsk-3", ProjectID: "p",
 		Assignee: "", Reason: board.ReclaimReasonDeliveryFailed, FailureCount: 4,
 	})
+	// #2420 class 2: the HELD decision — the transport-plane failure
+	// projection (a failure, never a verdict).
+	bus.LeaseEventSink(ctx, board.LeaseEvent{
+		Kind: board.LeaseEventDeferred, TaskID: "t5", TaskShortID: "tsk-5", ProjectID: "p",
+		Assignee: "ses_w", Reason: board.LeaseReasonRenewalExhausted, Source: board.RenewSourceBusy,
+	})
 	// Unknown kinds are not published (the vocabulary is a convention).
 	bus.LeaseEventSink(ctx, board.LeaseEvent{Kind: "somenewkind", TaskID: "t4"})
 
 	entries := streamEntries(t, mr.Addr(), "ws-1")
-	require.Len(t, entries, 3)
+	require.Len(t, entries, 4)
 	assert.Equal(t, eventbus.LeaseRenewedTopic("t1"), entries[0]["topic"])
 	assert.Equal(t, "busy_gate", entries[0]["source"], "the renewal carries WHICH rung answered alive")
 	assert.Equal(t, eventbus.LeaseWedgeTopic("t2"), entries[1]["topic"])
@@ -170,6 +176,11 @@ func TestBoardLeaseEventbus_SinkProjectsEveryKind(t *testing.T) {
 	assert.Equal(t, eventbus.LeaseReclaimedTopic("t3"), entries[2]["topic"])
 	assert.Equal(t, "nudge_delivery_failed", entries[2]["reason"])
 	assert.Equal(t, "4", entries[2]["failure_count"])
+	assert.Equal(t, eventbus.LeaseDeferredTopic("t5"), entries[3]["topic"])
+	assert.Equal(t, "renewal_write_exhausted", entries[3]["reason"],
+		"the defer carries WHY the decision was held (the transport plane's failure)")
+	assert.Equal(t, "busy_gate", entries[3]["source"],
+		"the defer carries the rung that DECIDED the renewal — the decision was sound, the plane was not")
 }
 
 func TestBoardLeaseEventbus_SinkDropsAreFailOpen(t *testing.T) {
