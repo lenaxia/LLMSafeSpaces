@@ -1894,22 +1894,26 @@ func TestPiEventPump_EnsureEvictsIdleSubscription(t *testing.T) {
 	p := newPiEventPump(bridge.URL, "pw", logger)
 	p.maxSubs = 2
 	wg := &sync.WaitGroup{}
-	pcancel := startPiEventPumpForTest(t, p, wg)
+	pctx, pcancel := startPiEventPumpForTest(t, p, wg)
 	defer pcancel()
 
 	// A and B hold the cap. A streams an event (the touch: the LRU's
-	// recency fresh); B stays silent (the stalest).
+	// recency fresh); B stays silent (the stalest). All three dials ride
+	// the ONE test-scoped cancellable parent (pctx — the pump loop's own
+	// ctx): a dial on context.Background() orphans the reader from
+	// pcancel, and the deferred bridge.Close() then blocks forever on
+	// the outstanding SSE request (the CI hang class — 2× 25m timeouts).
 	p.state.add("ses-A")
-	p.spawnSession(context.Background(), "ses-A")
+	p.spawnSession(pctx, "ses-A")
 	p.state.add("ses-B")
-	p.spawnSession(context.Background(), "ses-B")
+	p.spawnSession(pctx, "ses-B")
 	require.Eventually(t, func() bool { return p.state.isLive("ses-A") && p.state.isLive("ses-B") },
 		3*time.Second, 20*time.Millisecond, "A and B's streams establish")
 	p.state.touch("ses-A") // A's recency: the LRU keeps A, evicts B
 
 	// C's ensure: the admission's bootstrap arm — the eviction's relief
 	// valve must arm C (born-red: the pre-fix shape refuses).
-	p.subscribeOne(context.Background(), "ses-C")
+	p.subscribeOne(pctx, "ses-C")
 	require.True(t, p.state.has("ses-C"),
 		"the ensured session must be armed (born-red: the pre-fix shape refused it — the user's session streamed nothing)")
 	require.False(t, p.state.has("ses-B"),
@@ -1930,8 +1934,11 @@ func TestPiEventPump_ScanStillBoundsCap(t *testing.T) {
 			<-r.Context().Done()
 			return
 		}
-		// The listing: three sessions (the cap 2 bounds the subs).
-		_, _ = w.Write([]byte(`{"data":["s1","s2","s3"]}`))
+		// The listing: three sessions (the cap 2 bounds the subs). The
+		// wire shape mirrors the production bridge's contract
+		// ({"sessions":[{"id":...}]} — piBridgeSessionList's parser), not
+		// an invented {"data":[...]} that decodes to zero ids.
+		_, _ = w.Write([]byte(`{"sessions":[{"id":"s1"},{"id":"s2"},{"id":"s3"}]}`))
 	}))
 	defer bridge.Close()
 
@@ -1939,9 +1946,12 @@ func TestPiEventPump_ScanStillBoundsCap(t *testing.T) {
 	p := newPiEventPump(bridge.URL, "pw", logger)
 	p.maxSubs = 2
 	wg := &sync.WaitGroup{}
-	pcancel := startPiEventPumpForTest(t, p, wg)
+	pctx, pcancel := startPiEventPumpForTest(t, p, wg)
 	defer pcancel()
-	p.scan(context.Background())
+	// The scan rides the test-scoped cancellable parent (never
+	// context.Background() — the spawned readers must unwind with the
+	// pin, or the deferred bridge.Close() blocks on their live streams).
+	p.scan(pctx)
 	require.Equal(t, 2, p.state.count(),
 		"the scan's cap discipline holds — the LRU belongs to the ensure leg alone")
 }
@@ -1949,8 +1959,12 @@ func TestPiEventPump_ScanStillBoundsCap(t *testing.T) {
 // startPiEventPumpForTest binds the pump's loop with the test's WaitGroup
 // and a REAL light authority (the per-session reader's Ingest walks the
 // authority's parse path — a nil authority SIGSEGVs the ordinals'
-// atomic: the pump pins need the parse boundary alive).
-func startPiEventPumpForTest(t *testing.T, p *piEventPump, wg *sync.WaitGroup) context.CancelFunc {
+// atomic: the pump pins need the parse boundary alive). Returns the
+// pump loop's OWN cancellable parent ctx: the pins' direct dials
+// (spawnSession/subscribeOne/scan) must ride it, never
+// context.Background() — an orphaned reader blocks bridge.Close()
+// forever (the CI 25m-timeout class).
+func startPiEventPumpForTest(t *testing.T, p *piEventPump, wg *sync.WaitGroup) (context.Context, context.CancelFunc) {
 	auth, err := sessionstate.New(sessionstate.Config{
 		PlatformDir: t.TempDir(),
 		Parser:      newPiEventParser(),
@@ -1962,7 +1976,7 @@ func startPiEventPumpForTest(t *testing.T, p *piEventPump, wg *sync.WaitGroup) c
 	pctx, pcancel := context.WithCancel(context.Background())
 	t.Cleanup(pcancel) // the safety net; the pins' own defer runs FIRST
 	p.start(pctx, wg, auth)
-	return pcancel
+	return pctx, pcancel
 }
 
 func (s *piEventPumpState) isLive(id string) bool {
