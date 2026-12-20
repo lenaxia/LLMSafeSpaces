@@ -86,15 +86,19 @@ func TestSessionPresenceSchema_ConstraintsSurviveTheSuite(t *testing.T) {
 		"the workspace FK survives (the workspace delete's cascade integrity)")
 
 	// THE 000063 COLUMN: nudge_reaction_seq — the wedge predicate's
-	// anchor read. A recreated table without it breaks the stamp pass,
-	// not just the upserts (the subtler half of the corruption class).
+	// anchor read. The migration adds it to TASKS (the stamp pass's
+	// read is `tasks.nudge_reaction_seq`, anchored at stamp time on the
+	// assignee's session_presence row); asserting it on session_presence
+	// was this pin's own first-landing bug (the local repair had added
+	// it to the wrong table, masking the pin green against a schema no
+	// migration produces — the CI fresh-apply caught it).
 	var col string
 	err = pool.QueryRow(ctx, `
 		SELECT column_name FROM information_schema.columns
-		WHERE table_name = 'session_presence' AND column_name = 'nudge_reaction_seq'`).Scan(&col)
+		WHERE table_name = 'tasks' AND column_name = 'nudge_reaction_seq'`).Scan(&col)
 	require.NoError(t, err)
 	require.Equal(t, "nudge_reaction_seq", col,
-		"the 000063 nudge_reaction_seq anchor column survives (the wedge predicate's store read)")
+		"the 000063 nudge_reaction_seq anchor column survives on tasks (the wedge predicate's store read)")
 
 	// THE CHANNEL TABLE: the publisher's liveness proof keeps its own
 	// PK (the one-row-per-workspace contract).
