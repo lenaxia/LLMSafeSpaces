@@ -33,6 +33,7 @@ package sessionstate
 import (
 	"context"
 	"sort"
+	"sync"
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -222,44 +223,68 @@ func (a *Authority) rederivePass(ctx context.Context) {
 		return
 	}
 	ids := a.rederiveCandidates()
-	for _, sid := range ids {
-		if ctx.Err() != nil {
-			return
-		}
-		cctx, cancel := context.WithTimeout(ctx, a.reconcileTimeout())
-		toolParts, assistantMsgs, err := red.SessionEventCounts(cctx, sid)
-		cancel()
-		a.mu.Lock()
-		a.presenceConsults++
-		if err != nil {
-			a.mu.Unlock()
-			// Unproven count: the row stays unknown (the honest state),
-			// retried next tick. Loud, never a floor.
-			a.logger.Warn("sessionstate presence: boot re-derivation count unproven — row stays unknown",
-				zap.String("session", sid), zap.Error(err))
-			continue
-		}
-		rec := a.sessions[sid]
-		if rec == nil {
-			a.mu.Unlock()
-			continue
-		}
-		if toolParts > rec.reactionSeq {
-			rec.reactionSeq = toolParts
-		}
-		if assistantMsgs > rec.turnSeq {
-			rec.turnSeq = assistantMsgs
-		}
-		rec.presenceRederive = false
-		// The state derives from the fold NOW (the reseed's seed status
-		// is store truth, the projection holds it): the transition
-		// accounting settles state_since on the next fold — anchor it
-		// here so the first publication carries an honest clock.
-		rec.PresenceState = derivePresenceState(rec)
-		rec.PresenceStateSince = a.presenceClock()
-		a.presenceRederived++
-		a.mu.Unlock()
+	if len(ids) == 0 {
+		return
 	}
+	// The PARALLEL drain (the 2026-12-20 storm's second lesson — the
+	// owner's ruling: the serial 32/tick was ~2.1/s and the operator
+	// had no indication): the walks are independent per session — the
+	// file-scan evidence arm touches no shared mutable state outside
+	// a.mu, and no fleet attach (the drain never competes with the
+	// workers). The bounded workers keep one tick's wall time inside
+	// the budget; a 993-session boot drains in ~2 ticks.
+	const rederiveWorkers = 8
+	work := make(chan string, len(ids))
+	for _, sid := range ids {
+		work <- sid
+	}
+	close(work)
+	var wg sync.WaitGroup
+	for w := 0; w < rederiveWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for sid := range work {
+				if ctx.Err() != nil {
+					return
+				}
+				cctx, cancel := context.WithTimeout(ctx, a.reconcileTimeout())
+				toolParts, assistantMsgs, err := red.SessionEventCounts(cctx, sid)
+				cancel()
+				a.mu.Lock()
+				a.presenceConsults++
+				if err != nil {
+					a.mu.Unlock()
+					// Unproven count: the row stays unknown (the honest state),
+					// retried next tick. Loud, never a floor.
+					a.logger.Warn("sessionstate presence: boot re-derivation count unproven — row stays unknown",
+						zap.String("session", sid), zap.Error(err))
+					continue
+				}
+				rec := a.sessions[sid]
+				if rec == nil {
+					a.mu.Unlock()
+					continue
+				}
+				if toolParts > rec.reactionSeq {
+					rec.reactionSeq = toolParts
+				}
+				if assistantMsgs > rec.turnSeq {
+					rec.turnSeq = assistantMsgs
+				}
+				rec.presenceRederive = false
+				// The state derives from the fold NOW (the reseed's seed status
+				// is store truth, the projection holds it): the transition
+				// accounting settles state_since on the next fold — anchor it
+				// here so the first publication carries an honest clock.
+				rec.PresenceState = derivePresenceState(rec)
+				rec.PresenceStateSince = a.presenceClock()
+				a.presenceRederived++
+				a.mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // rederiveCandidates snapshots the boot window's sessions (bounded).

@@ -33,6 +33,7 @@ import type { AgentRestartEvent } from "../api/types";
 import { AgentReloadBanner } from "../components/workspace/AgentReloadBanner";
 import { DiskUsageBar } from "../components/workspace/DiskUsageBar";
 import { DiskRecoveryStrip } from "../components/workspace/DiskRecoveryStrip";
+import { TruthRecoveryStrip } from "../components/workspace/TruthRecoveryStrip";
 import { Spinner } from "../components/ui/Spinner";
 import { Button } from "../components/ui/Button";
 import { HarnessPickerDialog } from "../components/workspace/HarnessPickerDialog";
@@ -332,6 +333,21 @@ export function ChatPage() {
     notifyOnChangeProps: ["data"],
   });
   const activeSessionData = sessionsListData?.find((s) => s.id === sessionId);
+
+  // The truth-plane recovery read (the 2026-12-20 storm's owner
+  // directive — taking time is fine, SILENCE is not): the boot
+  // re-derivation's drain (the fresh UNKNOWN presence flood) means the
+  // session badges are syncing, and the user must SEE that. The
+  // additive headers ride the list fetch; the strip renders while the
+  // drain is in flight and disappears when the plane converges.
+  const { data: truthState } = useQuery({
+    queryKey: ["sessions-truth", workspaceId],
+    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId!, { includeArchived: true }),
+    enabled: !!workspaceId,
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+    notifyOnChangeProps: ["data"],
+  });
 
   // Subtask (subagent) sessions have a parentId — they are spawned by the
   // opencode `task` tool and driven by their parent. They must be read-only:
@@ -1498,6 +1514,13 @@ export function ChatPage() {
           workspaceId={workspaceId ?? undefined}
           diskUsedBytes={status?.diskUsedBytes}
           diskTotalBytes={status?.diskTotalBytes}
+        />
+      )}
+
+      {isReady && (
+        <TruthRecoveryStrip
+          recovering={truthState?.recovering}
+          unknownFresh={truthState?.unknownFresh}
         />
       )}
 

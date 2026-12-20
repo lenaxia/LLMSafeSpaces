@@ -555,6 +555,14 @@ type HealthTruthPlane struct {
 	// died before the workspace's first registration, or the transport
 	// was never wired).
 	NeverRegistered bool `json:"never_registered"`
+	// UnknownFresh counts the workspace's presence rows published
+	// UNKNOWN within the freshness window — the boot re-derivation's
+	// own backlog (the 2026-12-20 storm's second lesson: a 993-session
+	// boot flooded the plane with unknown while the drain crawled at
+	// 4/tick, and the operator had NO indication). Zero means the drain
+	// is done or was never needed; a nonzero count WITH live claims is
+	// the drain IN PROGRESS — visible, bounded, never silent.
+	UnknownFresh int `json:"unknown_fresh"`
 	// IndexedRows counts the workspace's live (non-deleted) index rows.
 	IndexedRows int `json:"indexed_rows"`
 	// ClaimsActive counts the workspace's live leases — the claims

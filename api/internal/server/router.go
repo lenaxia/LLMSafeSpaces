@@ -24,6 +24,7 @@ import (
 	apilogger "github.com/lenaxia/llmsafespaces/api/internal/logger"
 	"github.com/lenaxia/llmsafespaces/api/internal/middleware"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/auth"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/workspace"
 	"github.com/lenaxia/llmsafespaces/api/internal/utilities"
@@ -1564,6 +1565,29 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 				if activeSet[sessions[i].InternalID] {
 					sessions[i].Status = "active"
 				}
+			}
+		}
+	}
+	// The truth-plane recovery indication (the 2026-12-20 storm's
+	// lesson — the owner's directive: taking time is fine, SILENCE is
+	// not): the boot re-derivation's backlog (the fresh UNKNOWN
+	// presence rows) means the workspace is RECOVERING FROM A FAULT —
+	// the session states are syncing, and the user must SEE that
+	// instead of rendering unknown as busy. Additive response headers
+	// (the array contract preserved byte-for-byte): the frontend's
+	// list fetch reads them and renders the workspace-level recovering
+	// banner + the per-session syncing badge.
+	if dbRaw := services.GetDatabase(); dbRaw != nil {
+		if dbSvc, ok := dbRaw.(*database.Service); ok && dbSvc.DB != nil {
+			var unknownFresh int
+			if err := dbSvc.DB.QueryRowContext(c.Request.Context(), `
+				SELECT count(*) FROM session_presence
+				WHERE workspace_id = $1::uuid AND state = 'unknown'
+				  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err == nil && unknownFresh > 0 {
+				c.Header("X-Workspace-Truth-Recovering", "true")
+				c.Header("X-Workspace-Truth-Unknown-Fresh", strconv.Itoa(unknownFresh))
+			} else if err == nil {
+				c.Header("X-Workspace-Truth-Recovering", "false")
 			}
 		}
 	}

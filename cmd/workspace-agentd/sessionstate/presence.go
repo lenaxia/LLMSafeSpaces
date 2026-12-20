@@ -82,19 +82,19 @@ const (
 	// (one bounded message-history read per session; the rest wait —
 	// unknown is the honest state while they do).
 	//
-	// 32 (the 2026-12-20 storm's lesson): the boot backlog is the whole
-	// harness session list — a long-lived workspace carries HUNDREDS of
-	// sessions, and at 4/tick on a 15s tick the unknown flood ran ~48
-	// minutes (768 pending ÷ 16/min) — the UI's truth plane drowned in
-	// unknown for an hour while the registry floor already answered
-	// idle. 32/tick is the 8× bump — 128/min drains a 768-session
-	// backlog in ~24 ticks (~6 minutes, the flood bounded from ~48
-	// minutes) — the reads ride the file-scan evidence arm (never a
-	// fleet attach: the drain does not compete with the workers), and
-	// the per-consult cost is a bounded local scan. The batch is the
-	// drain rate's ONLY knob; the unknown window itself stays honest
-	// (§3.4 — the state machine's boot rule is untouched).
-	presenceRederiveBatch = 32
+	// 128/tick with 8 parallel walkers (the 2026-12-20 storm's second
+	// lesson — the owner's ruling): the first bump's 32/serial tick was
+	// still ~2.1/s — a 993-session boot drowned the truth plane in
+	// unknown for ~8 minutes and the operator had NO indication while
+	// it drained. The walkers are independent per session (the
+	// file-scan evidence arm — no fleet attach, no shared mutable state
+	// outside a.mu); 8 × the bounded walk fits the 15s tick's wall time
+	// and drains a 993-session boot in ~2 ticks (~30s). The flood is
+	// also VISIBLE while it drains (the truth_plane health line's
+	// UnknownFresh count — the operator sees the drain, never silence).
+	// The unknown window itself stays honest (§3.4 — the state
+	// machine's boot rule is untouched).
+	presenceRederiveBatch = 128
 )
 
 // PresenceRow is one session's published facts — the snapshot the
