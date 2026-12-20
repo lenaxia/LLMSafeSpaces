@@ -103,3 +103,57 @@ the drain pin reddens ("flooding the truth plane for ~48 minutes").
    transport unwired, the pod's own log).
 5. The provider-availability spawn budget (#2420 item 2 — the catalog retry
    smooths one window; the attempts-burn budget is the real lever).
+
+## Session 2: the review rounds' fixes — the enforcement, the leak, the LRU relief valve, the pins
+
+**The review rounds' corpus** (the AI reviewer's findings, rounds 0-4, all real):
+
+1. **The MaxActiveSessions enforcement's missing leg** — the platform config
+   (`workspace.Spec.MaxActiveSessions`, Epic 13) was enforced by the proxy's
+   write-op checks; the CREATION path (`POST /sessions/new`) never checked — the
+   workspace accumulated 993 sessions (the unknown-flood's own precondition).
+   Fixed: the sessions/new route counts the creation against the SAME active set
+   the writes enforce (one definition of "active", every consumer): at cap → the
+   loud 429, EnsureSession never runs. Born-red: the at-cap pin + the under-cap
+   shape.
+
+2. **The creation path's connection-slot leak** — the route's resolve ACQUIRES a
+   connection slot (the adapter crosscutting's discipline) and never released:
+   after maxConnectionsPerWorkspace creations the workspace's adapter routes 429
+   until API restart, and the cap check became unreachable. Fixed: the deferred
+   release on every exit + the regression pin (`CreationDoesNotLeakConnectionSlots`
+   — 11 at-cap creations then the adapter route resolves). The seam's doc
+   corrected: the resolve is NOT read-only.
+
+3. **The resolve-failure double-write** — the resolve's failures commit their own
+   responses (the 503/429/404 shapes); the route fell through to EnsureSession +
+   a second JSON body — the garbled concatenation, the creation proceeding in
+   exactly the refusal states. Fixed: the return on !ok.
+
+4. **The pi event pump's LRU relief valve** — the pump's subscription cap (256)
+   saturated with the bridge listing's first-come-oldest sessions; the ensure
+   leg (the admission's own bootstrap arm) REFUSED at cap: the user's actively
+   used session streamed nothing and its badge latched busy (the live symptom).
+   Fixed: the LRU eviction (the idlest subscription's dial cancelled, the
+   ensured session armed — the pi fleet's evict-idle-child discipline mirrored)
+   + the LRU touch (the active session's freshest stream). Pins: the ensure's
+   eviction pin + the scan's cap-discipline pin (the LRU belongs to the ensure
+   leg alone).
+
+5. **The pin lessons** — the tautology fix claimed but the diff byte-identical
+   (the round-4 reviewer caught the claim); the goimports commit message
+   understating its shipped content (528 lines). The recorded lesson: a fix
+   claim is a ship claim — verify the diff, not the intention; the commit
+   message is the shipped record.
+
+## The remaining gaps (filed, not hidden)
+
+1. The live-pod/relay-lane e2e (the message-lane transport breakage — the
+   platform-DB e2e cannot see it; the tier-3 nightlies' jurisdiction).
+2. The frontend's unknown-render (the L4 badge — unknown must never render busy).
+3. The fleet arbitration's observability (the C1 refusals log-only — the counter
+   owed; 18 refusals in 15 minutes today, uncountable by alerting).
+4. The bootstrap-token mount (the chart-level structural gap — the breaker's
+   transport unwired, the pod's own log).
+5. The provider-availability spawn budget (#2420 item 2 — the catalog retry
+   smooths one window; the attempts-burn budget is the real lever).
