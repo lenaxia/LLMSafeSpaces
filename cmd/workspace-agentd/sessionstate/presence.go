@@ -81,7 +81,19 @@ const (
 	// presenceRederiveBatch bounds the boot re-derivation work per tick
 	// (one bounded message-history read per session; the rest wait —
 	// unknown is the honest state while they do).
-	presenceRederiveBatch = 4
+	//
+	// 32 (the 2026-12-20 storm's lesson): the boot backlog is the whole
+	// harness session list — a long-lived workspace carries HUNDREDS of
+	// sessions, and at 4/tick on a 15s tick the unknown flood ran ~48
+	// minutes (768 pending ÷ 16/min) — the UI's truth plane drowned in
+	// unknown for an hour while the registry floor already answered
+	// idle. 32/tick drains a 768-session backlog in ~6 ticks (~90s) —
+	// the reads ride the file-scan evidence arm (never a fleet attach:
+	// the drain does not compete with the workers), and the per-consult
+	// cost is a bounded local scan. The batch is the drain rate's ONLY
+	// knob; the unknown window itself stays honest (§3.4 — the state
+	// machine's boot rule is untouched).
+	presenceRederiveBatch = 32
 )
 
 // PresenceRow is one session's published facts — the snapshot the

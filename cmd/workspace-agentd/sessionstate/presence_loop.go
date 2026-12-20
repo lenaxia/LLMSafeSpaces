@@ -32,6 +32,7 @@ package sessionstate
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
@@ -262,19 +263,38 @@ func (a *Authority) rederivePass(ctx context.Context) {
 }
 
 // rederiveCandidates snapshots the boot window's sessions (bounded).
+// LIVE-FIRST: the sessions the harness has spoken for (a SESSION_STATUS
+// event landed) re-derive before the never-spoken-for backlog — the
+// live sessions' truth plane converges in the first ticks instead of
+// starving behind hundreds of historical rows (the 2026-12-20 storm's
+// unknown flood, drain-side ordering).
 func (a *Authority) rederiveCandidates() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]string, 0, presenceRederiveBatch)
+	type cand struct {
+		id   string
+		seen bool // the harness reported a status for this session
+	}
+	var out []cand
 	for sid, rec := range a.sessions {
 		if rec != nil && rec.presenceRederive {
-			out = append(out, sid)
-			if len(out) >= presenceRederiveBatch {
-				break
-			}
+			out = append(out, cand{sid, rec.status != abiv1.SessionStatus_SESSION_STATUS_UNSPECIFIED})
 		}
 	}
-	return out
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].seen != out[j].seen {
+			return out[i].seen
+		}
+		return out[i].id < out[j].id
+	})
+	res := make([]string, 0, presenceRederiveBatch)
+	for _, c := range out {
+		if len(res) >= presenceRederiveBatch {
+			break
+		}
+		res = append(res, c.id)
+	}
+	return res
 }
 
 // publishPass lands the tick's rows: the one-shot dead reaps, the dirty

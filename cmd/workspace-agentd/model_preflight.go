@@ -64,6 +64,7 @@ import (
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+	"github.com/lenaxia/llmsafespaces/pkg/session"
 )
 
 // modelCatalogCacheTTL bounds the image-catalog probe cadence: the
@@ -98,6 +99,48 @@ func invalidateModelCatalogCache() {
 	modelCatalogCache.Unlock()
 }
 
+// modelCatalogProbeAttempts bounds the image-catalog probe's retry: the
+// probe rides the same gateway every spawn's dispatch rides, and a
+// flapping gateway serves HTML error pages mid-window — the parse
+// failure is a TRANSPORT fact ("invalid character '<'"), not a catalog
+// fact. The A8 fail-loud posture is preserved: after the attempts the
+// failure stands (an unvalidatable dispatch still refuses loudly) —
+// the retries only smooth the transient window (the 2026-12-20 storm:
+// the board's spawns died at the probe during every gateway flap while
+// manual dispatch, which never probes, worked).
+const modelCatalogProbeAttempts = 3
+
+// modelCatalogRetryBackoff is the probe retry's backoff ladder.
+var modelCatalogRetryBackoff = []time.Duration{300 * time.Millisecond, 900 * time.Millisecond}
+
+// seamClientFactory is the probe's client seam — the pin-overridable
+// indirection (the production default is seamClientWithPassword; the
+// pins script transient-transport failures through it).
+var seamClientFactory = seamClientWithPassword
+
+// probeModelsWithRetry runs the image-catalog probe with the bounded
+// retry: a failed attempt re-arms (the gateway flap's HTML error page
+// is a transport fact), the failure stands only after the attempts —
+// the fail-loud posture intact, the transient window smoothed.
+func probeModelsWithRetry(ctx context.Context, password string) ([]session.ModelInfo, error) {
+	var lastErr error
+	for attempt := 0; attempt < modelCatalogProbeAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-time.After(modelCatalogRetryBackoff[min(attempt-1, len(modelCatalogRetryBackoff)-1)]):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		models, err := seamClientFactory(password).AvailableModels(ctx)
+		if err == nil {
+			return models, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
 // harnessModelCatalog probes the harness image's live model catalog
 // through the ONE seam selection point (the same client the A8
 // registry probe uses) and renders the membership sets the gate
@@ -114,7 +157,7 @@ func harnessModelCatalog(ctx context.Context, password string) (qualified, provi
 	}
 	modelCatalogCache.Unlock()
 
-	models, err := seamClientWithPassword(password).AvailableModels(ctx)
+	models, err := probeModelsWithRetry(ctx, password)
 	if err != nil {
 		return nil, nil, nil, "model_catalog_failed",
 			fmt.Sprintf("the harness image's model catalog could not be probed: %v", err)

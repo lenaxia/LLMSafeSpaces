@@ -6,6 +6,7 @@ package sessionstate_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -629,5 +630,54 @@ func TestPin_0073_PublicationFailure_BookkeepingHolds(t *testing.T) {
 	h.presencePass() // recovers — the dirty row lands
 	if got := len(h.sink.rowsOf("s1")); got != 1 {
 		t.Fatalf("recovered publication lost the dirty row: %d landings", got)
+	}
+}
+
+// TestPresence_BootBacklog_DrainsAtBatchThroughput — the 2026-12-20
+// storm's drain-rate pin (born-red): a long-lived workspace's boot
+// backlog is the WHOLE harness session list — at the old batch (4/tick
+// on a 15s tick) a 768-session backlog flooded the truth plane with
+// unknown for ~48 minutes while the registry floor already answered
+// idle. The batch is 32/tick: a 40-session backlog drains in exactly
+// TWO passes (32 + 8), the drain completes, and the unknown flood's
+// lifetime is bounded by the batch constant — never by the backlog's
+// size. Born-RED: against the old constant the first pass re-derives 4
+// (the drain-count assert fails) and the backlog needs 10 passes.
+//
+// The consults ride the file-scan evidence arm (never a fleet attach):
+// the drain does not compete with the workers' fleet arbitration.
+func TestPresence_BootBacklog_DrainsAtBatchThroughput(t *testing.T) {
+	h := newPresenceHarness(t)
+	const backlog = 40
+	for i := 0; i < backlog; i++ {
+		sid := fmt.Sprintf("backlog-%02d", i)
+		h.store.setSeed(sid, sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+		h.store.setCounts(sid, 0, 0)
+	}
+	if err := h.a.Reseed(context.Background(), sessionstate.ReseedReasonBoot); err != nil {
+		t.Fatalf("Reseed: %v", err)
+	}
+	if m := h.a.Metrics(); m.PresenceBootUnknown != backlog {
+		t.Fatalf("boot backlog = %d, want %d (the reseeds landed)", m.PresenceBootUnknown, backlog)
+	}
+
+	// PASS 1: the batch drains exactly its bound (32 of 40).
+	h.presencePass()
+	if m := h.a.Metrics(); m.PresenceBootUnknown != backlog-32 {
+		t.Fatalf("after pass 1 the backlog = %d, want %d — the batch must drain %d per pass (born-red: the old 4-bound drained %d, flooding the truth plane for ~48 minutes)",
+			m.PresenceBootUnknown, backlog-32, 32, 4)
+	}
+
+	// PASS 2: the remainder drains — the backlog is GONE in two passes.
+	h.presencePass()
+	if m := h.a.Metrics(); m.PresenceBootUnknown != 0 {
+		t.Fatalf("after pass 2 the backlog = %d, want 0 (the drain must complete in ceil(40/32)=2 passes)", m.PresenceBootUnknown)
+	}
+	// The publication honors the drain: every backlog row re-derives
+	// idle (the clean restart state) — never stuck at unknown.
+	for _, r := range h.a.PresenceSnapshot() {
+		if r.SessionID >= "backlog-" && r.State != sessionstate.PresenceStateIdle {
+			t.Fatalf("backlog row %s published %q after the drain, want idle", r.SessionID, r.State)
+		}
 	}
 }
