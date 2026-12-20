@@ -275,6 +275,11 @@ func (r *WorkspaceReconciler) buildAgentdSidecarContainer(workspace *v1.Workspac
 	if r.PreviewOriginBaseDomain != "" {
 		env = append(env, corev1.EnvVar{Name: "PREVIEW_ORIGIN_BASE_DOMAIN", Value: r.PreviewOriginBaseDomain})
 	}
+	// Bedrock-via-IRSA: same plain pod env var as the single-container
+	// path in pod_builder.go — see BedrockRegion's doc comment.
+	if r.BedrockRegion != "" {
+		env = append(env, corev1.EnvVar{Name: "AWS_REGION", Value: r.BedrockRegion})
+	}
 	env = append(env, corev1.EnvVar{Name: "WORKSPACE_DEV_PREVIEW_ENABLED", Value: strconv.FormatBool(workspace.Spec.NetworkAccess != nil && workspace.Spec.NetworkAccess.DevPreview)})
 	if r.InferenceRelayURL != "" {
 		env = append(env, corev1.EnvVar{Name: "INFERENCE_RELAY_BASEURL", Value: r.InferenceRelayURL})

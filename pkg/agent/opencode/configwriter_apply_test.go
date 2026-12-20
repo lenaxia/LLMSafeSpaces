@@ -143,7 +143,7 @@ func TestApply_IRSABackedProvider_RendersRegionOnlyNoCredentials(t *testing.T) {
 	_, err := w.Apply(agent.AgentConfigInput{
 		Providers: &agent.AgentProvidersChange{Providers: []agent.ProviderEntry{
 			{
-				ID:           "bedrock-irsa",
+				ID:           "amazon-bedrock",
 				IsIRSABacked: true,
 				Region:       "us-west-2",
 				Models: []agent.ProviderModelEntry{
@@ -160,7 +160,7 @@ func TestApply_IRSABackedProvider_RendersRegionOnlyNoCredentials(t *testing.T) {
 	require.NoError(t, json.Unmarshal(written, &raw))
 	var providers map[string]map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw["provider"], &providers))
-	entry, ok := providers["bedrock-irsa"]
+	entry, ok := providers["amazon-bedrock"]
 	require.True(t, ok, "bedrock-irsa provider entry must be present")
 
 	var options map[string]json.RawMessage

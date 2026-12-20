@@ -130,6 +130,20 @@ func (r *WorkspaceReconciler) ensureWorkspaceServiceAccount(ctx context.Context,
 		},
 		AutomountServiceAccountToken: &falseVal,
 	}
+	// Bedrock-via-IRSA (bedrock-irsa-design-sketch.md §1/§7): the EKS Pod
+	// Identity webhook only injects AWS_ROLE_ARN/AWS_WEB_IDENTITY_TOKEN_FILE
+	// into a pod whose ServiceAccount carries this annotation. The
+	// BedrockInvokeRole's trust condition is the wildcard
+	// system:serviceaccount:llmsafespaces:workspace-*, so every
+	// per-workspace SA this method creates gets the SAME annotation when
+	// configured — there is no separate per-workspace IAM object to
+	// create or track. Empty BedrockInvokeRoleArn omits the annotation
+	// entirely (today's behavior for installs without the CDK role).
+	if r.BedrockInvokeRoleArn != "" {
+		newSA.ObjectMeta.Annotations = map[string]string{
+			"eks.amazonaws.com/role-arn": r.BedrockInvokeRoleArn,
+		}
+	}
 	if err := controllerutil.SetControllerReference(workspace, newSA, r.Scheme); err != nil {
 		return err
 	}

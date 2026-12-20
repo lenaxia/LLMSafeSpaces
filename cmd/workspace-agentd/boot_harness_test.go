@@ -431,7 +431,7 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 func TestProviderEntriesFromStaged_IRSAFieldsPassThrough(t *testing.T) {
 	staged := []sec.LLMProviderData{
 		{
-			Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true, Region: "us-west-2",
+			Kind: "bedrock", Slug: "amazon-bedrock", IsIRSABacked: true, Region: "us-west-2",
 			Models: []sec.LLMModelConfig{{ID: "us.anthropic.claude-sonnet-4-6"}},
 		},
 	}

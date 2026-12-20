@@ -361,6 +361,16 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 		)
 	}
 
+	// Bedrock-via-IRSA: AWS_REGION is a plain pod env var, not routed
+	// through either harness's config/auth files (see BedrockRegion's
+	// doc comment on WorkspaceReconciler for why). Both opencode's and
+	// pi's native Bedrock providers read it from the process environment.
+	if r.BedrockRegion != "" {
+		mainContainer.Env = append(mainContainer.Env,
+			corev1.EnvVar{Name: "AWS_REGION", Value: r.BedrockRegion},
+		)
+	}
+
 	// Epic 66 Phase 1: deployment-wide preview-origin mode. Non-empty
 	// PreviewOriginBaseDomain tells agentd's dev_preview_url tool to emit
 	// the per-workspace-origin bootstrap URL. Empty leaves the env unset

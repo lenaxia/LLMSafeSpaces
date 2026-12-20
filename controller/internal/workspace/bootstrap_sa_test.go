@@ -188,3 +188,56 @@ func TestEnsureWorkspaceServiceAccount_AlreadyExistsIsTolerated(t *testing.T) {
 	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws),
 		"SA already existing must be tolerated, not treated as an error")
 }
+
+// TestEnsureWorkspaceServiceAccount_BedrockAnnotation_NotAddedWhenEmpty: the
+// chart default (bedrock.invokeRoleArn="") must not add the
+// eks.amazonaws.com/role-arn annotation — a workspace SA with no annotation
+// cannot assume any Bedrock role, which is the safe default for installs
+// that haven't deployed the CDK BedrockInvokeRole yet.
+func TestEnsureWorkspaceServiceAccount_BedrockAnnotation_NotAddedWhenEmpty(t *testing.T) {
+	ws := &v1.Workspace{}
+	ws.Name = "ws-sa-no-bedrock"
+	ws.Namespace = "ns"
+	ws.UID = "uid-sa-no-bedrock"
+
+	r := reconcilerFor(t)
+	r.BedrockInvokeRoleArn = ""
+
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+
+	sa := &corev1.ServiceAccount{}
+	require.NoError(t, r.Get(context.Background(), types.NamespacedName{
+		Name: bootstrapSAName(ws.Name), Namespace: ws.Namespace,
+	}, sa))
+	assert.NotContains(t, sa.Annotations, "eks.amazonaws.com/role-arn",
+		"the annotation must not be added when BedrockInvokeRoleArn is empty")
+}
+
+// TestEnsureWorkspaceServiceAccount_BedrockAnnotation_AddedVerbatim pins the
+// per-workspace-ServiceAccount half of Bedrock-via-IRSA
+// (bedrock-irsa-design-sketch.md §1/§7): when configured, EVERY
+// per-workspace ServiceAccount this method creates gets the IAM role ARN
+// annotated — matching the BedrockInvokeRole's wildcard
+// system:serviceaccount:llmsafespaces:workspace-* trust condition, which
+// is designed to match every current and future workspace SA with no
+// per-workspace IAM action needed.
+func TestEnsureWorkspaceServiceAccount_BedrockAnnotation_AddedVerbatim(t *testing.T) {
+	ws := &v1.Workspace{}
+	ws.Name = "ws-sa-bedrock"
+	ws.Namespace = "ns"
+	ws.UID = "uid-sa-bedrock"
+
+	const roleArn = "arn:aws:iam::572169125554:role/LlmSafeSpaces-Cluster-BedrockInvokeRoleA091C050-example"
+	r := reconcilerFor(t)
+	r.BedrockInvokeRoleArn = roleArn
+
+	require.NoError(t, r.ensureWorkspaceServiceAccount(context.Background(), ws))
+
+	sa := &corev1.ServiceAccount{}
+	require.NoError(t, r.Get(context.Background(), types.NamespacedName{
+		Name: bootstrapSAName(ws.Name), Namespace: ws.Namespace,
+	}, sa))
+	require.Contains(t, sa.Annotations, "eks.amazonaws.com/role-arn")
+	assert.Equal(t, roleArn, sa.Annotations["eks.amazonaws.com/role-arn"],
+		"the ARN must be passed verbatim — this is the annotation the EKS Pod Identity webhook reads")
+}

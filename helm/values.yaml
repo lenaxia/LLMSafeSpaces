@@ -1915,6 +1915,28 @@ previewOrigin:
     # Key within that Secret.
     key: "preview-origin-token-secret"
 
+# Bedrock-via-IRSA (bedrock-irsa-design-sketch.md): AWS region workspace
+# pods receive as AWS_REGION, consumed by opencode's and pi's native
+# Bedrock providers (neither the EKS Pod Identity webhook nor either
+# harness's config files set a region on their own). Must match the
+# region llmsafespaces-aws-cdk's BedrockInvokeRole IAM policy ARNs are
+# scoped to. Empty = no AWS_REGION set, Bedrock unusable. Normally
+# populated by ops-prod's Flux postBuild substitution of
+# ${BEDROCK_REGION} from the cluster-config ConfigMap, the same
+# mechanism BEDROCK_INVOKE_ROLE_ARN already uses.
+bedrock:
+  region: ""
+  # IAM role ARN every per-workspace ServiceAccount is annotated with
+  # (eks.amazonaws.com/role-arn). Sourced from llmsafespaces-aws-cdk's
+  # BedrockInvokeRole output via the cluster-config ConfigMap's
+  # BEDROCK_INVOKE_ROLE_ARN key (same Flux postBuild mechanism as
+  # EXTERNAL_SECRETS_ROLE_ARN). The controller — not this chart —
+  # creates per-workspace ServiceAccounts, so this value flows through
+  # as a --bedrock-invoke-role-arn flag rather than a templated SA
+  # manifest; see controller/internal/workspace/secrets.go's
+  # ensureWorkspaceServiceAccount. Empty = no annotation added.
+  invokeRoleArn: ""
+
 # Relay-only key delivery (Epic 72 / design 0058, US-72.2/72.3): LLM
 # provider keys never land in uid-1000 space — the controller seals them
 # into per-workspace envelope Secrets in a dedicated namespace and the

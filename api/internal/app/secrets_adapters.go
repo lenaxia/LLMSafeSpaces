@@ -1121,6 +1121,22 @@ const bedrockEnabledSettingKey = "credentials.bedrockEnabled"
 // llmsafespaces-aws-cdk's IAM policy) — auto-derived at the one point
 // this credential is ever written, so the "two allowlists" can never
 // drift (bedrock-irsa-design-sketch.md §2).
+//
+// Slug is literally "amazon-bedrock", NOT an arbitrary identifier —
+// this is load-bearing, verified against both harnesses' real pinned
+// upstream source (opencode v1.18.10's packages/opencode/src/provider/
+// provider.ts:295 reads `config.provider?.["amazon-bedrock"]` by exact
+// key; pi v1.8.0's packages/ai/src/providers/amazon-bedrock.ts registers
+// `createProvider({id: "amazon-bedrock", ...})` and every credential/
+// region-resolution path in bedrock-converse-stream.ts is reached only
+// through that provider object, keyed by that same id in the Models
+// registry). Slug is also the literal provider-map key both harnesses'
+// writers use (pkg/agent/opencode/configwriter.go's cfg.Provider[p.Slug],
+// pkg/agent/pi/configwriter.go's providers[p.ID]) — any other slug value
+// would render as an unrelated, unknown custom provider and neither
+// harness's native SigV4/AWS-SDK-credential-chain logic would ever
+// engage, silently breaking Bedrock-via-IRSA for both harnesses despite
+// every other field being correct.
 func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder, settingsSvc bedrockSettingsReader, provider secrets.RootKeyProvider, logger pkginterfaces.LoggerInterface) error {
 	enabled, err := settingsSvc.GetBool(ctx, bedrockEnabledSettingKey)
 	if err != nil {
@@ -1136,13 +1152,9 @@ func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder
 		return fmt.Errorf("admin RootKeyProvider not configured; skipping bedrock credential seed")
 	}
 
-	models := make([]map[string]string, 0, len(secrets.BedrockInvokeModelIDs))
-	for _, id := range secrets.BedrockInvokeModelIDs {
-		models = append(models, map[string]string{"id": id})
-	}
 	pd := secrets.LLMProviderData{
 		Kind:           "bedrock",
-		Slug:           "bedrock-irsa",
+		Slug:           bedrockProviderSlug,
 		Region:         bedrockDefaultRegion,
 		IsIRSABacked:   true,
 		ModelAllowlist: append([]string(nil), secrets.BedrockInvokeModelIDs...),
@@ -1170,6 +1182,12 @@ func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder
 	logger.Info("bedrock_irsa_credential_seeded", "models", secrets.BedrockInvokeModelIDs, "region", bedrockDefaultRegion)
 	return nil
 }
+
+// bedrockProviderSlug is the literal provider identity both harnesses'
+// built-in Bedrock integrations are keyed to — see ensureBedrockCredential's
+// doc comment for the verified-from-source evidence. MUST equal
+// "amazon-bedrock" exactly; this is not a cosmetic choice.
+const bedrockProviderSlug = "amazon-bedrock"
 
 // bedrockDefaultRegion is the AWS region the seeded Bedrock-via-IRSA
 // credential declares. Matches the region the IAM policy's inference-

@@ -173,14 +173,14 @@ func TestLLMProvider_MetadataRequirements(t *testing.T) {
 // (the pod's own AWS identity is the credential), Region required.
 func TestLLMProviderData_Validate_IRSABacked(t *testing.T) {
 	t.Run("valid IRSA-backed credential", func(t *testing.T) {
-		pd := LLMProviderData{Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true, Region: "us-west-2"}
+		pd := LLMProviderData{Kind: "bedrock", Slug: "amazon-bedrock", IsIRSABacked: true, Region: "us-west-2"}
 		if err := pd.Validate(); err != nil {
 			t.Errorf("expected valid IRSA-backed credential to pass Validate(), got: %v", err)
 		}
 	})
 
 	t.Run("rejects a stored APIKey on an IRSA-backed credential", func(t *testing.T) {
-		pd := LLMProviderData{Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true, Region: "us-west-2", APIKey: "sk-should-not-exist"}
+		pd := LLMProviderData{Kind: "bedrock", Slug: "amazon-bedrock", IsIRSABacked: true, Region: "us-west-2", APIKey: "sk-should-not-exist"}
 		err := pd.Validate()
 		if err == nil {
 			t.Fatal("expected Validate() to reject a stored apiKey on an IRSA-backed credential")
@@ -188,7 +188,7 @@ func TestLLMProviderData_Validate_IRSABacked(t *testing.T) {
 	})
 
 	t.Run("rejects a missing region on an IRSA-backed credential", func(t *testing.T) {
-		pd := LLMProviderData{Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true}
+		pd := LLMProviderData{Kind: "bedrock", Slug: "amazon-bedrock", IsIRSABacked: true}
 		err := pd.Validate()
 		if err == nil {
 			t.Fatal("expected Validate() to reject an IRSA-backed credential with no region")
@@ -211,7 +211,7 @@ func TestLLMProviderData_Validate_IRSABacked(t *testing.T) {
 func TestLLMProviderData_IsIRSABacked_MarshalUnmarshal(t *testing.T) {
 	src := LLMProviderData{
 		Kind:         "bedrock",
-		Slug:         "bedrock-irsa",
+		Slug:         "amazon-bedrock",
 		IsIRSABacked: true,
 		Region:       "us-west-2",
 		Models:       []LLMModelConfig{{ID: "us.anthropic.claude-sonnet-4-6"}},

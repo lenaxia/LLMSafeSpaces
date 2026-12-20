@@ -82,9 +82,17 @@ func (s *PgSecretStore) UpsertFreeTierCredential(ctx context.Context, ciphertext
 
 // bedrockCredentialSlug is the stable identity for the platform
 // Bedrock-via-IRSA admin credential row — the per-owner unique slug
-// (provider_credentials.slug) AND the literal key opencode's writer
-// uses in agent-config.json's provider map (§2's identity model).
-const bedrockCredentialSlug = "bedrock-irsa"
+// (provider_credentials.slug) AND the literal key both opencode's and
+// pi's writers use in their provider maps. MUST be "amazon-bedrock"
+// exactly: both harnesses dispatch their native, SigV4/AWS-SDK-backed
+// Bedrock provider ONLY when the provider-map key matches this literal
+// string (verified against pinned upstream source — see
+// ensureBedrockCredential's doc comment in
+// api/internal/app/secrets_adapters.go for the exact file:line
+// citations). Any other slug would render as an unrelated custom
+// provider and neither harness's IRSA-compatible credential path would
+// ever engage.
+const bedrockCredentialSlug = "amazon-bedrock"
 
 // UpsertBedrockCredential atomically upserts the platform
 // Bedrock-via-IRSA admin credential and its all-workspace auto-apply

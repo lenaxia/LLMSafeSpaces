@@ -202,6 +202,16 @@ spec:
             {{- if .Values.previewOrigin.enabled }}
             - --preview-origin-base-domain={{ .Values.previewOrigin.baseDomain }}
             {{- end }}
+            {{- /* Bedrock-via-IRSA: the region workspace pods receive as
+                    AWS_REGION (bedrock-irsa-design-sketch.md). Empty
+                    bedrock.region omits the flag entirely — the same
+                    "off means off" convention previewOrigin uses above. */}}
+            {{- if .Values.bedrock.region }}
+            - --bedrock-region={{ .Values.bedrock.region }}
+            {{- end }}
+            {{- if .Values.bedrock.invokeRoleArn }}
+            - --bedrock-invoke-role-arn={{ .Values.bedrock.invokeRoleArn }}
+            {{- end }}
             {{- /* Design 0072 (the workspace event bus): arm the bus in
                     every agentd sidecar. The ADDRESS is credentialess
                     (host:port — pod specs are readable); the PASSWORD

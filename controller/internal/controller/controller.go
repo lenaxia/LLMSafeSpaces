@@ -62,7 +62,7 @@ type OpencodeDelivery = workspace.OpencodeDeliveryConfig
 // an empty image at startup — the pin is mandatory from day one.
 type PiDelivery = workspace.PiDeliveryConfig
 
-func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, workspaceBuildCacheSizeLimit string) error {
+func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, workspaceEventbusAddr, eventbusPasswordSecretName, eventbusPasswordSecretKey string, uploadStaging workspace.UploadStagingConfig, agentdDelivery AgentdDelivery, opencodeDelivery OpencodeDelivery, piDelivery PiDelivery, agentdSidecarEnabled bool, maxConcurrentReconciles int, relayStaging *workspace.RelayStagingConfig, workspaceTerminationGrace int64, workspaceBuildCacheSizeLimit string) error {
 	logger := log.Log.WithName("controller")
 	logger.Info("Setting up controllers")
 
@@ -106,6 +106,8 @@ func SetupControllers(mgr ctrl.Manager, inferenceRelayURL, apiServiceURL, apiPub
 		APIServiceURL:              apiServiceURL,
 		APIPublicURL:               apiPublicURL,
 		PreviewOriginBaseDomain:    previewOriginBaseDomain,
+		BedrockRegion:              bedrockRegion,
+		BedrockInvokeRoleArn:       bedrockInvokeRoleArn,
 		EventbusAddr:               workspaceEventbusAddr,
 		EventbusPasswordSecretName: eventbusPasswordSecretName,
 		EventbusPasswordSecretKey:  eventbusPasswordSecretKey,

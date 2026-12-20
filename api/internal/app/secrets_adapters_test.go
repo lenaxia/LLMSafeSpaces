@@ -261,7 +261,10 @@ func TestEnsureBedrockCredential_Enabled_PlaintextShape(t *testing.T) {
 		"bedrock credential plaintext must satisfy LLMProviderData.Validate(); "+
 			"materialize will skip it otherwise")
 	assert.Equal(t, "bedrock", pd.Kind)
-	assert.Equal(t, "bedrock-irsa", pd.Slug)
+	assert.Equal(t, "amazon-bedrock", pd.Slug,
+		"Slug MUST be the literal \"amazon-bedrock\" — both harnesses dispatch their "+
+			"native Bedrock provider only when the provider-map key matches this exact "+
+			"string (verified against pinned opencode and pi upstream source)")
 	assert.True(t, pd.IsIRSABacked, "must declare isIRSABacked=true")
 	assert.Empty(t, pd.APIKey, "must carry no stored apiKey — the pod's own IRSA identity is the credential")
 	assert.Equal(t, bedrockDefaultRegion, pd.Region)

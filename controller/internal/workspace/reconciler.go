@@ -120,6 +120,39 @@ type WorkspaceReconciler struct {
 	// Empty = path-based dev preview (unchanged behavior).
 	PreviewOriginBaseDomain string
 
+	// BedrockRegion (bedrock-irsa-design-sketch.md §1/§2): when non-empty,
+	// workspace pods receive AWS_REGION set to this value. Neither the EKS
+	// Pod Identity webhook nor opencode's/pi's native Bedrock providers set
+	// a region on their own — the webhook injects only AWS_ROLE_ARN and
+	// AWS_WEB_IDENTITY_TOKEN_FILE (confirmed: AWS's own IRSA webhook docs),
+	// and both harnesses' Bedrock credential-resolution paths read
+	// AWS_REGION/AWS_DEFAULT_REGION from the process environment with no
+	// config-file equivalent in either harness's schema. This is therefore
+	// a plain pod-level env var, not routed through either harness's
+	// config/auth files, matching the CDK repo's BEDROCK_INVOKE_MODEL_ARNS
+	// region (must stay in lockstep with it — see BEDROCK_REGION in the
+	// cluster-config ConfigMap this value is sourced from). Empty = no
+	// AWS_REGION set (Bedrock unusable without one; harness default of
+	// us-east-1 would silently target the wrong region's inference
+	// profiles otherwise).
+	BedrockRegion string
+
+	// BedrockInvokeRoleArn (bedrock-irsa-design-sketch.md §1/§7): the IAM
+	// role ARN ensureWorkspaceServiceAccount annotates every per-workspace
+	// ServiceAccount with (eks.amazonaws.com/role-arn), so each workspace
+	// pod's IRSA identity can assume it. Sourced from the CDK repo's
+	// BedrockInvokeRole output (BEDROCK_INVOKE_ROLE_ARN in the
+	// cluster-config ConfigMap), consumed here via a new chart value
+	// rather than the external-secrets-operator pattern (a single static
+	// ServiceAccount) because Bedrock's trust condition is the wildcard
+	// system:serviceaccount:llmsafespaces:workspace-* — every per-workspace
+	// SA this controller creates needs the SAME annotation, and this
+	// controller — not the Helm chart — is what creates those SAs. Empty
+	// = no annotation added (today's behavior; a workspace SA with no
+	// Bedrock annotation simply cannot assume the role, which is a safe
+	// default for installs that haven't deployed the CDK role yet).
+	BedrockInvokeRoleArn string
+
 	// EventbusAddr (design 0072, the workspace bus rollout): when
 	// non-empty, every agentd sidecar receives AGENTD_EVENTBUS_ADDR with
 	// this value — a plaintext host:port or redis:// URL WITHOUT

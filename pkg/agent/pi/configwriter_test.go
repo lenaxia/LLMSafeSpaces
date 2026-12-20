@@ -333,7 +333,7 @@ func TestApply_IRSABackedProvider_NoAuthEntryModelsOnly(t *testing.T) {
 	_, err := w.Apply(agent.AgentConfigInput{
 		Providers: &agent.AgentProvidersChange{
 			Providers: []agent.ProviderEntry{{
-				ID:           "bedrock-irsa",
+				ID:           "amazon-bedrock",
 				IsIRSABacked: true,
 				Region:       "us-west-2",
 				Models: []agent.ProviderModelEntry{
@@ -346,7 +346,7 @@ func TestApply_IRSABackedProvider_NoAuthEntryModelsOnly(t *testing.T) {
 	require.NoError(t, err)
 
 	providers := readModelsProviders(t, dir)
-	require.Contains(t, providers, "bedrock-irsa")
+	require.Contains(t, providers, "amazon-bedrock")
 	var bedrock struct {
 		BaseURL string `json:"baseUrl,omitempty"`
 		APIKey  string `json:"apiKey,omitempty"`
@@ -354,7 +354,7 @@ func TestApply_IRSABackedProvider_NoAuthEntryModelsOnly(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"models"`
 	}
-	require.NoError(t, json.Unmarshal(providers["bedrock-irsa"], &bedrock))
+	require.NoError(t, json.Unmarshal(providers["amazon-bedrock"], &bedrock))
 	assert.Empty(t, bedrock.BaseURL, "an IRSA-backed entry must never render baseUrl")
 	assert.Empty(t, bedrock.APIKey, "an IRSA-backed entry must never render apiKey")
 	require.Len(t, bedrock.Models, 2)
@@ -366,7 +366,7 @@ func TestApply_IRSABackedProvider_NoAuthEntryModelsOnly(t *testing.T) {
 	authPath := filepath.Join(dir, "auth.json")
 	if _, statErr := os.Stat(authPath); statErr == nil {
 		auth := readJSON(t, authPath)
-		assert.NotContains(t, auth, "bedrock-irsa", "no auth.json entry for an IRSA-backed credential")
+		assert.NotContains(t, auth, "amazon-bedrock", "no auth.json entry for an IRSA-backed credential")
 	}
 	// Note: pi's providerConfigEntry has no region field (confirmed in
 	// the design doc §5.3) — Region does not reach models.json today.
