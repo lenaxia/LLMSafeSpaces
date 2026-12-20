@@ -322,3 +322,37 @@ treated as a starting point, never as verified truth. Findings:
   either channel (official review OR marker comment), i.e. a reviewer-side delivery
   failure, not findings against the diff. The failed job is re-run; the verdict lands on
   the newest head.
+
+## The orchestrator-pickup verification leg (the salvage inherited, re-proven at the rebased head, 2026-12-20)
+
+- **The deposited state verified, not trusted**: local `fix/2420-cache-eviction` ==
+  `origin/fix/2420-cache-eviction` == PR 2426 head == `c41a03e6e67b` (the pointer's exact
+  claim); PR 2426 OPEN, reviewDecision **APPROVED**; the worktree clean. The three pushed
+  commits stand as deposited (the fix `3103d4fca`, the review fixes `cd7fb76de`, this
+  worklog `c41a03e6e`).
+- **Main drifted** (`4015dd2f4..ec081c7ff`): the #2420 item-6 lane merged (`923be1a52`,
+  the resume-replay — whose `TestPin_BC_EvictionCutCarriesResumeMarker` composes with this
+  lane's §3.1 fourth pin, landing through that PR) plus a repolint number-assignment
+  commit. The drift touches `CHANGELOG.md` only, inside `[0.44.56]`; this lane's bullet
+  sits in `[Unreleased]` — **rebase clean, zero conflicts**; the pushed branch is now
+  `7938d0645` over `ec081c7ff`.
+- **All gates re-run first-hand at `7938d0645`** (helm v4.3.3 re-installed — this
+  environment ships without it, the silent-SKIP trap again): `make helm-render` — 1 chart
+  linted, 0 failed; `make helm-chart-test` — **ok 100.652s** (real renders);
+  `go build ./controller/...` + `go vet ./controller/...` +
+  `go vet -tags envtest ./controller/internal/controller/...` — all clean;
+  `go test ./controller/internal/workspace/` — **ok 73.241s**;
+  `TestValidateWorkspaceBuildCacheSizeLimit` — PASS; fmt-check/imports-check/lint (0
+  issues)/repolint (all checks passed) — clean.
+- **The EmptyDir shape verified gone from the chart's surface**: the rendered controller
+  manifest carries no `build-cache` volume (the workspace pod spec is the Go builder's
+  product, per design 0080 §2 — the chart renders the ceiling ARGV
+  `TestPin_BC_BuildCacheChartSurface_DefaultWiresNothing` +
+  `_OverrideReachesArgv`, both PASS); the three remaining rendered `emptyDir`s are the
+  pre-existing `tmp` scratch volumes on the api/controller/webhook pods, none of them
+  `build-cache`.
+- **Born-red re-proven at the exact rebased head** (surgical revert: the `Medium:
+  StorageMediumMemory` line dropped — the disk-backed emptyDir-with-SizeLimit shape):
+  `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive` **FAIL** on Leg 1's Medium assert
+  (the eviction-shape message fired verbatim); `git checkout` restore → same invocation
+  **PASS**. The pin reddens on the EmptyDir shape, greens on the fixed template.
