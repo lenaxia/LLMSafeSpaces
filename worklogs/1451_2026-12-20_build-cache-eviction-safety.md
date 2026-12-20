@@ -183,3 +183,104 @@ appversion-drift pin is green in the chart suite.
 
 PR open with `Refs #2420`; handing to the review lane — the review lane owns the lease;
 never self-merge.
+
+## Salvage verification leg (2026-12-20, tsk-upland-scallop-endures)
+
+The prior attempt deposed at `bbb768557` holding pushed work (PR #2426); this leg inherited
+it per the salvage handoff — verified, not restarted. The AI review lane's verdict on that
+head: **CHANGES_REQUESTED** with two findings, both confirmed first-hand and both fixed here
+(the review's summary explicitly passes the core strategy: "the core strategy change is
+sound and well-pinned ... Two defects keep this from landing").
+
+**Finding 1 (correctness, `setup_wiring_envtest_test.go:93`) — fixed.** The
+`SetupControllers` signature change (new trailing `workspaceBuildCacheSizeLimit string`)
+was never compiled against the envtest-tagged packages; both call sites broke the
+envtest lane on the deposed head (CI run 50577249681: `not enough arguments in call to
+SetupControllers`, `[build failed]`). Born-red reproduced locally first-hand:
+
+```
+$ go vet -tags envtest ./controller/internal/controller/ ./controller/internal/controller/eventbuswiring/
+vet: controller/internal/controller/setup_wiring_envtest_test.go:100:19: not enough arguments in call to SetupControllers
+vet: controller/internal/controller/eventbuswiring/eventbus_wiring_envtest_test.go:89:19: not enough arguments in call to controller.SetupControllers
+```
+
+Fix: the default-ceiling `""` appended at both call sites (setup_wiring_envtest_test.go,
+eventbuswiring/eventbus_wiring_envtest_test.go — the dormant posture, matching the test's
+pre-0072 pin posture). Post-fix `go vet -tags envtest` on both packages: clean. The
+tag-gated packages are invisible to the PR's earlier local gates (`go build ./controller/...`
+compiles no test files; `go test` without `-tags envtest` skips them) — the envtest-tagged
+vet is now part of this lane's gate list.
+
+**Finding 2 (test-integrity, `controller/main.go:87`) — fixed.** The startup-refusing
+validator shipped with zero tests while its #1507 sibling (`validateWorkspaceTerminationGrace`)
+carries the full table. New `controller/main_buildcache_test.go` —
+`TestValidateWorkspaceBuildCacheSizeLimit`, the main_grace_test.go shape, the review's
+fix_cost verbatim: empty keeps the default ceiling (OK), `4Gi`/`512Mi` accept,
+not-a-quantity/`0`/`-1Gi` refuse startup:
+
+```
+$ go test ./controller/ -run 'TestValidateWorkspaceBuildCacheSizeLimit' -count=1 -v
+--- PASS: TestValidateWorkspaceBuildCacheSizeLimit (0.00s)
+    --- PASS: .../empty_keeps_the_default_ceiling
+    --- PASS: .../4Gi_accepts  --- PASS: .../512Mi_accepts
+    --- PASS: .../not_a_quantity_rejects  --- PASS: .../zero_rejects  --- PASS: .../negative_rejects
+```
+
+**Rebase leg.** main advanced 7 commits under the branch (the #2425 storm fix, the v0.44.56
+release train — its chart bump also claimed `0.12.42`, and both sides grew
+CHANGELOG [Unreleased]). Rebased onto `origin/main`; the two conflicts resolved: the chart
+bump re-rides the train as **0.12.43** (main's 0.12.42 shipped with appVersion 0.44.56),
+the CHANGELOG bullet re-anchored in the merged main's [Unreleased]. appVersion untouched
+throughout. Gates re-run at the rebased tip below.
+
+## Gates (verification leg, all first-hand, this worktree)
+
+- `go vet -tags envtest ./controller/internal/controller/ ./controller/internal/controller/eventbuswiring/` — **clean**
+  (born-red above).
+- `go test ./controller/ -run TestValidateWorkspaceBuildCacheSizeLimit -count=1` — **ok**
+  (6/6 above).
+- `go build ./controller/...` — clean. `go test ./controller/ -count=1` — **ok** (the new
+  validation table rides the main package's suite).
+- `go test ./controller/internal/workspace/ -count=1` — **ok 73.055s** (the full class package
+  at the rebased tip: the #1758 family, the security suite, the new pins).
+- `go vet -tags envtest` — clean (above).
+- `go test ./helm/ -count=1` — **ok 55.020s** (real renders at the rebased tip; the chart pins
+  render through real `helm template` — no silent skips).
+- `make helm-render` — clean (helm v4.3.3, matching CI's get-helm-3 "latest").
+- `make fmt-check imports-check vet` — clean.
+- `golangci-lint run --new-from-rev=origin/main` — **0 issues** (the repo's new-findings
+  discipline; the pre-existing upstream gosec hits are untouched).
+- `make repolint` — **all checks passed** (migrations, worklog sentinels, chart drift,
+  CRD drift, layout; the renumbered CHANGELOG's duplicate-header check green).
+
+## Chart version note (the rebase's ride)
+
+main's release train shipped chart 0.12.42 (appVersion 0.44.56) while this branch was under
+review; the branch's template+values change re-rides as **0.12.43** (appVersion untouched).
+
+## Re-verification by the inheriting pass (2026-12-20, post-deposition)
+
+The inheriting session re-ran every gate at the rebased tip (`d0ab8a8b1`) before the
+re-push — the salvage pointer's state was verified, not trusted:
+
+- `go build ./controller/...`, `go vet -tags envtest` (both packages),
+  `go test ./controller/ -count=1` (0.083s), `go test ./controller/internal/workspace/
+  -count=1` (73.213s), `go test ./helm/ -count=1` — **all ok** (helm v3.22.2 on PATH,
+  117.997s — real renders; the first helm-less invocation was a 0.038s SKIP, caught and
+  re-run with helm on PATH — the skip guard in chart_test.go:75 is why "green" must
+  always name its binary).
+- `make fmt-check imports-check vet`, `golangci-lint run --new-from-rev=origin/main`
+  (0 issues), `make repolint` — **all clean**.
+- **Born-red re-proven at the rebased tip** (the surgical EmptyDir revert: derivation
+  call neutralized, volume literal back to the disk-backed `SizeLimit: ptrQuantity("8Gi")`
+  shape): `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive` and
+  `TestPin_BC_BuildCacheSizeLimitKnobReachesPod` **FAIL** (Medium ≠ Memory; 8Gi not below
+  the limit nor ≤ limit/4; the knob cannot reach the fixed-8Gi shape) while
+  `TestPin_BC_BuildCacheSizeLimitDerivation` stays **PASS** (the formula pin pins the
+  formula, not the wiring). `git checkout` restore → all TestPin_BC **PASS** (0.020s),
+  tree byte-identical.
+
+## Status
+
+PR #2426 re-pushed with the review fixes rebased onto main; back to the review lane — the
+review lane owns the lease; never self-merge.

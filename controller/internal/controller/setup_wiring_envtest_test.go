@@ -97,7 +97,7 @@ func TestEnvtestSetupWiring_DirectReaderServesRuntimeResolution(t *testing.T) {
 		AgentdDelivery{Image: wiringAgentdImage, BinarySHA256AMD64: wiringAgentdSHAAMD, BinarySHA256ARM64: wiringAgentdSHAARM},
 		OpencodeDelivery{Image: wiringOpencodeImage, BinarySHA256AMD64: wiringOpencodeAMD, BinarySHA256ARM64: wiringOpencodeARM},
 		PiDelivery{Image: wiringPiImage, BinarySHA256AMD64: wiringPiAMD, BinarySHA256ARM64: wiringPiARM},
-		false, 1, nil, 0),
+		false, 1, nil, 0, ""),
 		"SetupControllers must register the Workspace controller with a wired direct reader (#1587)")
 
 	ctx, cancel := context.WithCancel(context.Background())
