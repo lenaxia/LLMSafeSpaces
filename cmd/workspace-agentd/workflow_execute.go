@@ -138,7 +138,7 @@ func workflowExecuteHandler(workspacePassword string, extraAuth ...string) http.
 // agent-node dispatch whose model the pod cannot serve is refused with
 // the typed model refusal family (agentd.IsModelRefusalCode) BEFORE the
 // session create.
-func workflowExecuteHandlerForward(fwd scriptExecForwarder, modelPreflight func(ctx context.Context) (string, string), workspacePassword string, extraAuth ...string) http.HandlerFunc {
+func workflowExecuteHandlerForward(fwd scriptExecForwarder, modelPreflight func(ctx context.Context, stampedModel string) (string, string), workspacePassword string, extraAuth ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !checkBasicAuthAny(r, append([]string{workspacePassword}, extraAuth...)...) {
 			rejectUnauthorized(w)
@@ -513,7 +513,7 @@ func renderTemplateValue(v any) string {
 // body is not constrained to any whitelist vocabulary.
 var templateRefPattern = regexp.MustCompile(`\{\{\.([^{}\n]+?)\}\}`)
 
-func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx context.Context) (string, string), w http.ResponseWriter, req *workflowExecuteRequest) {
+func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx context.Context, stampedModel string) (string, string), w http.ResponseWriter, req *workflowExecuteRequest) {
 	var data wf.AgentNodeData
 	if err := json.Unmarshal(req.Spec, &data); err != nil {
 		writeWorkflowError(w, http.StatusBadRequest, "invalid_node_data", fmt.Sprintf("cannot parse agent spec: %v", err))
@@ -548,7 +548,7 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	// down). A nil/unwired preflight never refuses (unknown is never a
 	// refusal — the safe direction for the writer-less test harness).
 	if modelPreflight != nil {
-		if code, detail := modelPreflight(ctx); code != "" {
+		if code, detail := modelPreflight(ctx, data.Model); code != "" {
 			slog.WarnContext(ctx, "workflow: agent node refused — the model pre-flight rejected the dispatch",
 				"nodeId", req.NodeID, "workflowId", req.WorkflowID, "runId", req.RunID, "code", code, "detail", detail)
 			writeWorkflowError(w, http.StatusOK, code, detail)
@@ -632,8 +632,26 @@ func execAgentNode(ctx context.Context, password string, modelPreflight func(ctx
 	// contrast) NEVER a model-less retry — the persona degrade is safe
 	// because its fallback is behavior-equivalent; a model fallback is
 	// a silent contract break.
+	//
+	// The stamp verification (design 0080 class 5 — the #2348
+	// neighborhood's permanent guard) rides the SAME verdict on the
+	// apply's heels: a green apply is not the truth about what the
+	// child BOOTS with. The session's model-stamp surface (the harness's
+	// own session-model read — the seam's SessionModelStamp) is read
+	// back and compared against the dispatched ref; a probe failure, a
+	// missing stamp, or a disagreement (the #2348 stillborn shape: the
+	// apply landed over the bridge while the child's model resolution
+	// did not) answers model_apply_failed through the SAME two arms
+	// below — the charter is never delivered to a born-doomed session,
+	// and the board spawner's model_apply_failed arm surfaces the story
+	// wait_reason. The read-back is the ONE honest check: the probe was
+	// a one-off human procedure; this is its permanent form.
 	if data.Model != "" {
-		if code, detail := applyAgentNodeModel(ctx, password, sessionID, data.Model); code != "" {
+		code, detail := applyAgentNodeModel(ctx, password, sessionID, data.Model)
+		if code == "" {
+			code, detail = verifyAgentNodeModelStamp(ctx, password, sessionID, data.Model)
+		}
+		if code != "" {
 			if req.NodeID == "board-worker" {
 				// Preserved session: the identity survives the failed
 				// apply (#1470 — the envelope reports sessionId iff the
@@ -995,6 +1013,55 @@ func applyAgentNodeModel(ctx context.Context, password, sessionID, model string)
 			fmt.Sprintf("harness refused the model apply (status %d): %s", se.Status, se.Error())
 	}
 	return agentd.ErrorCodeModelApplyFailed, err.Error()
+}
+
+// verifyAgentNodeModelStamp is the spawn path's stamp verification
+// (design 0080 class 5 — the model-stamp check as permanent behavior,
+// the #2416 conversion of the one-off probe procedure): it reads back
+// the session's model-stamp surface (the seam's SessionModelStamp —
+// the harness's OWN answer to what the child boots with) and compares
+// it to the dispatched ref. ("", "") only when the stamp CARRIES the
+// dispatched ref; every other answer is the model_apply_failed verdict:
+//   - a probe failure: the read-back could not be taken — an
+//     unvalidatable dispatch is not a validatable-in-practice one
+//     (the A8 agent_list_failed posture); the spawn fails loudly,
+//     never passes through unverified.
+//   - a missing stamp (the harness reports no model): the
+//     born-model-blind shape — the session exists but booted nothing
+//     the caller can hold to the contract.
+//   - a disagreement (the #2348 stillborn shape): the apply landed
+//     over the bridge while the child's model resolution did not —
+//     the green-apply model-blind boot this verification exists to
+//     make impossible to miss.
+//
+// The comparison is exact on BOTH halves when the dispatched ref was
+// qualified ("provider/model" — the board's tier-applied stamp always
+// is): a harness default (the fallback the #2348 class silently
+// produced) is a disagreement, never a pass. A bare flat ref compares
+// the id half only (the provider is the harness's own resolution).
+func verifyAgentNodeModelStamp(ctx context.Context, password, sessionID, dispatched string) (string, string) {
+	stamp, err := seamClientWithPassword(password).SessionModelStamp(ctx, sessionID)
+	if err != nil {
+		return agentd.ErrorCodeModelApplyFailed,
+			fmt.Sprintf("the model stamp could not be verified — the session's model-stamp surface read failed (%v); dispatched %q stays unverified and the spawn refuses (never a silently-unverified boot)", err, dispatched)
+	}
+	if stamp == nil || stamp.ID == "" {
+		return agentd.ErrorCodeModelApplyFailed,
+			fmt.Sprintf("the model stamp could not be verified — the session's model-stamp surface reports NO model; dispatched %q may not have landed and the spawn refuses (the born-model-blind shape is a verdict, never a pass)", dispatched)
+	}
+	provider, id, _ := splitQualified(dispatched)
+	if provider == "" {
+		provider, id = "", dispatched
+	}
+	if stamp.ID != id || (provider != "" && stamp.ProviderID != provider) {
+		booted := stamp.ID
+		if stamp.ProviderID != "" {
+			booted = stamp.ProviderID + "/" + stamp.ID
+		}
+		return agentd.ErrorCodeModelApplyFailed,
+			fmt.Sprintf("the session booted on %q, not the dispatched %q — the model-stamp surface disagrees with the apply (the #2348 stillborn shape: the apply landed, the child's model resolution did not); the spawn refuses and the charter is never delivered", booted, dispatched)
+	}
+	return "", ""
 }
 
 // parseModelRefWire renders the dispatch's "provider/model" encoding

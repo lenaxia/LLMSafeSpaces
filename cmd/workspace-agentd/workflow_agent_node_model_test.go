@@ -37,6 +37,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -63,7 +64,32 @@ type modelApplyHarness struct {
 	deletedSess []string
 	modelStatus int      // 0 = 200 OK; else the model POST's status
 	requests    []string // every "METHOD /path" the stub served
+	// sessionModels is the harness's session-model truth (the stamp
+	// surface): the applied ref lands on the session and GET
+	// /session/:id reports it — the real-harness semantics the stamp
+	// pins read back. silentNoopModel arms the pre-#2347 stillborn
+	// shape: the model POST is ACCEPTED (200) but never lands — the
+	// session keeps the harness default (stubDefaultModel), and the
+	// stamp read-back exposes exactly that.
+	sessionModels   map[string]map[string]string
+	silentNoopModel bool
+	// stampStatus != 0 fails the stamp read-back itself (the
+	// unvalidatable-read arm); nilStamp makes the stamp surface report
+	// NO model (the born-model-blind arm).
+	stampStatus int
+	nilStamp    bool
+	stampReads  []modelApplyStampRead
 }
+
+type modelApplyStampRead struct {
+	seq       int
+	sessionID string
+}
+
+// stubDefaultModel is what a session the stub minted boots on when no
+// model ever landed — the harness-default boot (the born-model-blind
+// shape's stamp, never a silent pass-through).
+var stubDefaultModel = map[string]string{"id": "stub-default-model", "providerID": "stub-provider"}
 
 type modelApplyPost struct {
 	seq       int
@@ -86,7 +112,7 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 		agentRegistryCache.names = nil
 		agentRegistryCache.Unlock()
 	})
-	h := &modelApplyHarness{}
+	h := &modelApplyHarness{sessionModels: map[string]map[string]string{}}
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -100,15 +126,47 @@ func newModelApplyHarness(t *testing.T) *modelApplyHarness {
 			h.createdSess++
 			h.nextSession++
 			fmt.Fprintf(w, `{"id":"ses_%d"}`, h.nextSession)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/session/"):
+			// The stamp surface (design 0080 class 5): the model the
+			// session BOOTS with — the applied ref when one landed, the
+			// harness default when none did (the born-model-blind
+			// shape's truth).
+			if h.stampStatus != 0 {
+				h.stampReads = append(h.stampReads, modelApplyStampRead{seq: seq, sessionID: strings.TrimPrefix(r.URL.Path, "/session/")})
+				w.WriteHeader(h.stampStatus)
+				_, _ = w.Write([]byte(`{"error":"stamp read failed"}`))
+				return
+			}
+			sid := strings.TrimPrefix(r.URL.Path, "/session/")
+			h.stampReads = append(h.stampReads, modelApplyStampRead{seq: seq, sessionID: sid})
+			if h.nilStamp {
+				fmt.Fprintf(w, `{"id":%q,"model":null}`, sid)
+				return
+			}
+			m := h.sessionModels[sid]
+			if m == nil {
+				m = stubDefaultModel
+			}
+			fmt.Fprintf(w, `{"id":%q,"model":{"id":%q,"providerID":%q}}`, sid, m["id"], m["providerID"])
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/session/") && strings.HasSuffix(r.URL.Path, "/model"):
 			raw, _ := io.ReadAll(r.Body)
 			var body struct {
 				Model map[string]any `json:"model"`
 			}
 			_ = json.Unmarshal(raw, &body)
+			sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/model")
+			if !h.silentNoopModel {
+				// The real-harness semantics: the applied model LANDS on
+				// the session (the stamp surface reflects it).
+				if body.Model != nil {
+					id, _ := body.Model["id"].(string)
+					pid, _ := body.Model["providerID"].(string)
+					h.sessionModels[sid] = map[string]string{"id": id, "providerID": pid}
+				}
+			}
 			h.modelPosts = append(h.modelPosts, modelApplyPost{
 				seq:       seq,
-				sessionID: strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/model"),
+				sessionID: sid,
 				model:     body.Model,
 			})
 			if h.modelStatus != 0 {
@@ -164,6 +222,44 @@ func (h *modelApplyHarness) served() []string {
 	out := make([]string, len(h.requests))
 	copy(out, h.requests)
 	return out
+}
+
+func (h *modelApplyHarness) stampOf(sid string) map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m, ok := h.sessionModels[sid]; ok {
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
+	return map[string]string{"id": stubDefaultModel["id"], "providerID": stubDefaultModel["providerID"]}
+}
+
+func (h *modelApplyHarness) stampReadSeqs() []int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]int, 0, len(h.stampReads))
+	for _, r := range h.stampReads {
+		out = append(out, r.seq)
+	}
+	return out
+}
+
+// waitForCharter polls for the detached board-worker charter delivery
+// (the early return answers on identity alone; the delivery is
+// asynchronous by design) — a bounded wait, never a sleep-loop guess.
+func waitForCharter(t *testing.T, h *modelApplyHarness) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(h.msgs()) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the detached charter delivery never fired")
 }
 
 // decodeAgentNodeEnvelope decodes the FULL 200 envelope the model pins
@@ -298,12 +394,15 @@ func TestBoardModelApplication_NeverPatchConfig(t *testing.T) {
 	// The trap: NO config-write surface was touched. The stub logs every
 	// request; a PatchConfig-shaped apply (PUT/PATCH to a config route,
 	// a settings.json write leg) would appear here — the live model POST
-	// is the ONLY non-registry/create/message route the paths may serve.
+	// and the stamp read-back (GET /session/:id, design 0080 class 5's
+	// verification read) are the ONLY non-registry/create/message routes
+	// the paths may serve.
 	for _, r := range h.served() {
 		switch {
 		case strings.HasPrefix(r, "GET /agent"),
 			r == "POST /session",
 			strings.HasPrefix(r, "POST /api/session/") && strings.HasSuffix(r, "/model"),
+			strings.HasPrefix(r, "GET /session/"),
 			strings.HasPrefix(r, "POST /session/") && strings.HasSuffix(r, "/message"):
 			continue
 		default:

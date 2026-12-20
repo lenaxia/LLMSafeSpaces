@@ -796,6 +796,20 @@ func (c *Client) SessionModelRef(ctx context.Context, sessionID string) (*sessio
 	return &session.ModelRef{ID: s.Model.ID, Provider: s.Model.ProviderID}, nil
 }
 
+// SessionModelStamp is the seam's stamp read-back (design 0080 class
+// 5): the session-model read (GET /session/{id} — the SessionModelRef
+// fold, shape pinned by testdata/session_get_1_18_10.json) rendered in
+// the seam's SessionModelRef wire shape. A session carrying no model
+// answers (nil, nil) — the caller's stamp verification refuses it
+// (the born-model-blind shape is a verdict, never a pass).
+func (c *Client) SessionModelStamp(ctx context.Context, sessionID string) (*agent.SessionModelRef, error) {
+	m, err := c.SessionModelRef(ctx, sessionID)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	return &agent.SessionModelRef{ID: m.ID, ProviderID: m.Provider}, nil
+}
+
 // SessionSetModel applies the model through the opencodeActor's pinned
 // SwitchModel wire VERBATIM (sessionstate_wiring.go:1184 — the ≥ 1.18.15
 // golden): POST /api/session/:id/model with {"model":{"id":…,

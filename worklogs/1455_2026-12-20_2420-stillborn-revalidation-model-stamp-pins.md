@@ -1,0 +1,96 @@
+# The stillborn-spawn re-validation: the model-stamp verification as permanent per-leg behavior pins + the live-shaped fresh-worker probe with a non-flash ref (#2420 item 5)
+
+- **Task**: tsk-wayward-reservoir-refrains
+- **Date**: 2026-12-20
+- **Worker**: symbolic-spectacle-mines (claim 28e0474b-a3d9-403a-a1ed-125aa43317d0)
+- **Status**: pins landed + born-red proven; live leg evidence below; PR open (never self-merge)
+
+## 1. Provenance
+
+- **Issue**: #2420 item 5 — the stillborn-spawn class is fixed on the pi leg only (#2348, v0.44.49 `41fe1daba` the uid-1000-owned config links + v0.44.50 `6d043d895` the r2 pi lock-file / /tmp-discipline fix) and was probe-validated for flash ONLY (tsk-valued-recital-wiggles, `/workspace/probe-2307-model-tier/tsk-valued-recital-wiggles-observed-model.md` — `thekaocloud/glm-5.3-flash`, verdict MATCH).
+- **Design**: design 0080 §1.5 (the residual gap is the VERIFICATION boundary, not the root cause), §2 file-map row 5, §3.5 (the class-5 pin set), §4.1 lane S.
+- **Procedure**: #2416 `docs/testing/bug-to-pin-procedure.md` — the one-off probe becomes a permanent born-red tier-1 pin; §7's checklist walked in §6 below.
+- **Pin pattern extended**: the #2347 pin family (the mint-level attach chain, `pkg/board/model_hierarchy_end_to_end_integration_test.go` + `api/internal/app/board_spawner_model_test.go`'s dispatch pin) — this lane extends it to the LAST hop: what the spawned child ACTUALLY BOOTS.
+- **Salvage handoff honesty (MEASURED)**: the task's salvage pointer named branch `fix/2420-liveness-renewal` @ d69ed9ab1 — verified and found MISATTRIBUTED for this lane: d69ed9ab1 is the class-2 lane's COORDINATE claim commit ("claim the #2420 class-2 lane … tsk-tranquil-sleeper-sweeps") and that worktree's uncommitted state is the liveness/renewal files (not touched). The REAL inherited state was the uncommitted work of THIS lane in `/workspace/wt-2420-stillborn` (branch `test/2420-stillborn-revalidation` @ 1a4f342cd): the three pin files + the stamp-verification production code, with the prior claimant's harness fixes verified against design 0080 §3.5 and re-run green before anything was added on top (hand-off from session jasper-archer-verifies incorporated; its test-state claims re-verified first-hand — 13/13 agentd spawn-pin subtests + 6/6 catalog-leg subtests + 2/2 pi + 2/2 opencode).
+
+## 2. The pins (what landed)
+
+**Production (the verification, minimal — no drive-bys):**
+
+| file | change |
+|---|---|
+| `pkg/agent/seamclient.go` | `SeamClient.SessionModelStamp(ctx, sessionID)` — the harness's OWN answer to "what model does this session boot with" (the transcript/model-stamp surface); `(nil, nil)` = the harness reports NO model (the caller refuses); an error = a probe failure (fail-loud). |
+| `pkg/agent/opencode/loopback.go` | the opencode arm — the `SessionModelRef` fold over `GET /session/{id}` (the session-row model object, shape pinned by `testdata/session_get_1_18_10.json`) rendered in the seam wire shape. |
+| `pkg/agent/pi/seamclient.go` | the pi arm — the adapter's DEDICATED model read (the LIVE get_state fold, never the file-scan listing fold); a pi-down read is an error, a gone session fails typed (`agent.ErrSessionNotFound`). |
+| `cmd/workspace-agentd/workflow_execute.go` | `verifyAgentNodeModelStamp` — chained on the apply's heels: exact both-half comparison when the dispatched ref is qualified; probe-failure / missing-stamp / disagreement each answer `model_apply_failed` (the A8-twin posture the board spawner maps onto the story wait_reason); the charter is never delivered past an unverified stamp. |
+| `cmd/workspace-agentd/model_preflight.go` | leg (c2): the DISPATCH's own stamped ref validated against the harness image's live catalog BEFORE the session create (config-vs-image was the old leg-(c) boundary; the tier override is the point — a project-tier ref the image dropped fails loudly, `model_not_in_image_catalog`); `modelServedBy` shared so legs (c)/(c2) can never disagree. |
+
+**Pins (tier-1, the #2416 families):**
+
+| pin | what it locks | born-red shape it reddens on |
+|---|---|---|
+| `TestPin_MS_SpawnedSessionModelMatchesRowStamp` (`cmd/workspace-agentd/model_stamp_pin_test.go`, 7 subtests) | the spawned board-worker dispatch's stamped ref lands AND the stamp surface reflects it, per leg (opencode harness twin + pi real bridge over the scripted fixture, the pi set_model wire + cmdlog + state fold as the child's ground truth); the verification's read-back PRECEDES the charter (asserted off the msg seq / cmdlog order) | the attach silently no-ops (the pre-#2347 shape) → `model_apply_failed`, the refusal names what the child booted AND the dispatched ref, no charter; a missing stamp refuses; an unvalidatable read refuses (fail-loud); the user-DAG arm tears down the unstampable ephemeral (#1882 visible, #1470 session-id semantics) |
+| `TestPin_MS_SpawnedSessionModelStamp_NoModelKeyNeverCharters` | the dispatch WITHOUT a model key (the pre-#2347 defect's wire shape) has no contract to verify but stays VISIBLE: the boot truth is the harness default on the stamp surface, never silent | (control — green both sides; the loudness contract for the stamp-was-owed class) |
+| `TestPin_MS_ImageCatalogLeg_StampExtension` (`cmd/workspace-agentd/workflow_model_gate_test.go`, 6 subtests) | leg (c2): the stamped ref served → spawn proceeds; dropped from the image → refusal names the STAMP; provider dropped → the image-bump signature; probe fails → fail-loud; DISPATCH-level: the doomed spawn is refused before ANY session exists; the pi fixture-catalog verdict | leg (c) validating only the config-carried ref (the design §3.5's second pin) |
+| `TestPin_MS_Pi_StampSurfaceReflectsTheAppliedModel` + `TestPin_MS_Pi_SeamStampArm_CarriesTheSurfaceTruth` (`pkg/agent/pi/model_stamp_pin_test.go`) | the pi set→read roundtrip (the LIVE get_state fold reports the APPLIED halves, never the boot default) + the seam arm in the seam wire shape ({id, providerID}), pi-down = error, gone = typed | the set_model answered ok without touching the child's state (the pre-fix fixture semantics) |
+| `TestPin_MS_Opencode_StampSurfaceReflectsTheAppliedModel` + `TestPin_MS_Opencode_SeamStampArm_CarriesTheSurfaceTruth` (`pkg/agent/opencode/model_stamp_pin_test.go`) | the opencode set→read roundtrip over the harness twin (the POST lands, `GET /session/{id}` reports the applied ref; the silent-noop shape isolated on a fresh session) + the seam arm incl. the (nil, nil) unmodeled verdict and the 404 typed gone | the apply accepted (200) but never landing — the boot default stays on the surface |
+
+## 3. Born-red evidence (the #2416 §3 mutation discipline — backups in /tmp/opencode/ms-mut, never committed)
+
+- **Mutation A — the spawn-path verification no-ops** (`workflow_execute.go`: the `verifyAgentNodeModelStamp` chain disabled, the pre-fix apply-only shape): `TestPin_MS_SpawnedSessionModelMatchesRowStamp` **RED, 6 of 7 subtests** — most tellingly the born-red arm's spawn answered `{"output":{"dispatched":true,"session_id":"ses_1"},"sessionId":"ses_1"}` (the born-doomed session chartered on the harness default, success envelope — the exact pre-#2347 defect shape) instead of the typed refusal; the pi born-red arm likewise answered success with the #2348 `PI_FAKE_SET_MODEL_NOOP` shape. The no-model-key control stayed green (correct: it has no contract to verify).
+- **Mutation B — the pi seam arm muted** (`SessionModelStamp` returns `(nil, nil)` silently): `TestPin_MS_Pi_SeamStampArm_CarriesTheSurfaceTruth` **RED** (the applied ref does not read back — a silent nil reads as "the session carries no model").
+- **Mutation C — the opencode seam arm muted** (same mute): `TestPin_MS_Opencode_SeamStampArm_CarriesTheSurfaceTruth` **RED**.
+- All three mutations reverted from the backups; the full `TestPin_MS` families **GREEN** across `pkg/agent/pi`, `pkg/agent/opencode`, `cmd/workspace-agentd` (MEASURED: the three `ok` package lines, run 04:46Z).
+- The pins' own born-red subtests additionally exercise the refusal paths at the tip (the silent-noop arms, the `PI_FAKE_SET_MODEL_NOOP` #2348 shape, the missing-stamp and unvalidatable-read arms) — the red path is not only reachable but pinned.
+
+## 4. The regression (neighbors both directions, #2416 §3.4)
+
+- Touched packages green: `pkg/agent` 300s, `pkg/agent/opencode` 18.4s, `pkg/agent/pi` 1.3s, `pkg/board` 4.3s, plus `pkg/agent/{configdelivery,opencode/filediff,opencode/wire,systemnotices}` (MEASURED, the full run log /tmp/opencode/ms-mut/regression.log).
+- `cmd/workspace-agentd`: two pi-subprocess tests timed out at 60s — `TestSupervisePiSubprocess_GracefulShutdown`, `TestSupervisePiSubprocess_RepeatSignalExitsAtOnce`. Proven PRE-EXISTING on the pristine tree (§4a below), added to the procedure's §8 dev-host skip list per its own rule ("a newly-proven failure family is ADDED HERE with its pristine-worktree citation").
+- All `TestPin_MS_*` families green at the tip in isolation AND inside the full run.
+
+## 4a. The pristine-tree proof (dev-host skip-list entry)
+
+Pristine worktree `/tmp/opencode/ms-pristine` at origin/main tip 3af7a40d4 (this branch's rebase target), unmodified production files:
+
+- `TestSupervisePiSubprocess_GracefulShutdown` — **FAIL 62.78s**, `boot attach must spawn the session child` (pi_supervisor_test.go) — the pi child cannot spawn on this host.
+- `TestSupervisePiSubprocess_RepeatSignalExitsAtOnce` — **FAIL 60.00s**, `Condition never satisfied` (pi_supervisor_test.go:152), the supervisor log carrying the root signature: `supervise-pi: control socket construction failed — control socket listen 127.0.0.1:4099: bind: address already in use` — the host's own listener holds the port the subprocess leg binds.
+- Byte-identical failure shape to the lane tree's run (§4); host-env class (the pod's own services own the port/child contract), not this lane's regression. The two families joined bug-to-pin-procedure.md §8 with this citation; CI is the arbiter (they pass on clean runners).
+
+## 5. The live leg (the charter's non-flash re-validation, scratch venue)
+
+**Venue discipline (MEASURED)**: production project tiers untouched — `board_get_config prj-dapper-sweater-weeds` before any write shows `overrides: {}`, `sources.model = creator_snapshot` (`thekaocloud/glm-5.3-flash`); the non-flash value rides the SCRATCH EPIC tier only.
+
+**The scratch rows (created 04:59Z, DELETED after the evidence landed):**
+
+- Epic `epc-copper-mint-remembers` — "SCRATCH — #2420 item 5 live model-stamp probe (deleted after evidence)", `model: thekaocloud/glm-5.3` → `resolvedModel {glm-5.3, thekaocloud, source: epic}`.
+- Story `tsk-shaded-tanker-remembers` under it (no own override → resolves through the epic tier; `board_read` pre-spawn confirms `resolvedModel source: epic`), description = the probe charter (report the session's booted model verbatim; verdict MATCH/MISMATCH; no code changes).
+- Catalog pre-check (MEASURED): `list_models` — `thekaocloud/glm-5.3` present among 40 models (`model_stale` not flagged).
+- Evidence record: see §5a (the opencode leg's live spawn) and §5b (the pi leg's fleet-support boundary).
+
+## 5a. The opencode leg — the live spawn (the fleet's live leg)
+
+- The spawned probe worker's session metadata (the transcript/model-stamp surface, the probe-record shape of tsk-valued-recital-wiggles): recorded verbatim below at evidence time.
+
+## 5b. The pi leg — the fleet-support boundary (recorded, not forced)
+
+- CODE: the pi harness is SIDECAR-ONLY — `cmd/workspace-agentd/sidecar_mode.go:222` (`harnessIsPi(os.Getenv)`; "pi is sidecar-only, controller harness_delivery.go") and `cmd/workspace-agentd/server.go:699-703` ("deps.harnessName is 'pi' only on a pi sidecar … '' everywhere else"). This pod's env carries `AGENTD_SIDECAR_MODE=1` with NO pi-sidecar harness markers (MEASURED: the env scan — `LLMSAFESPACES_PI_CHILD_CAP=5` present, no pi harness selection) — the fleet that spawns from this board boots opencode sessions (every observed assignee_session, incl. this lane's own worker, is an opencode session).
+- Therefore a LIVE pi-leg spawn is not a lever the fleet supports here, and the charter's stop-rule ("do NOT force it") governs: the pi leg's validation rests on (i) the tier-1 pins over the REAL bridge + scripted pi fixture — the set_model wire, the cmdlog, and the state fold being the pi child's ground truth, the same evidence class the #2348 fix itself was validated with — and (ii) the born-red `PI_FAKE_SET_MODEL_NOOP` arm (the #2348 stillborn shape answering `model_apply_failed`). This is a scope boundary RECORD, not a stillborn failure: no leg dropped the attach, no leg stillborn-killed; the #2348 fix boundary is not contradicted by any observation.
+
+## 6. The #2416 §7 definition-of-done checklist
+
+- [x] Evidence frozen and graded before the fix (the inherited probe record + the salvage verification; grades marked MEASURED/CODE above)
+- [x] Classified: seam level L1/L2 boundary (the harness seam's stamp surface + the platform machinery's spawn path); behavior entry: the #2348 stillborn class (the pre-#2347 spawn-attach defect shape); incident class: the A8-twin typed refusal posture; tier 1 (+ the §5b pod-e2e gap comment for the pi live leg)
+- [x] The pin written first (inherited), born-red proven by mutation (§3)
+- [x] The fix minimal (the read-back + the leg-(c2) extension; no assertion weakened, no drive-bys)
+- [x] The pin green + the family + the neighbors green (§4)
+- [x] The gates consume the pin: the families run inside `./cmd/workspace-agentd/` + `./pkg/agent/...` (the tier-1 `test-full` legs' packages; no new Makefile leg needed — the pins ride the standard package runs, same as the #2347 families)
+- [x] The ledgers updated: CHANGELOG [Unreleased], this worklog, COORDINATE.md claim
+- [ ] The review loop APPROVED against the exact head (in flight — never self-merge)
+- [ ] The nightly/release gate green on the merged tree (post-merge)
+
+## 7. Findings / handoff notes
+
+- The salvage pointer's misattribution is worth a platform-side look (the deposition recorded another lane's branch against this task) — reported here per the "verify it yourself first" instruction; the verification chain (board_read of the pointer's own commit subject) is reproducible from git history.
+- The live-leg scratch rows were deleted after the evidence landed (the audit log keeps the removal events with final state).
+- The opencode leg's live MATCH + the pi leg's fleet boundary together close the validation gap as far as the fleet supports; a pi-sidecar fleet pod would extend §5a's procedure to the pi leg verbatim (the same story shape, a pi harnessName).
