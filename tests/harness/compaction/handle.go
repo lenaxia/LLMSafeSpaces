@@ -195,3 +195,17 @@ func resolveSeamEndpoint(getenv func(string) string) (realLegEnv, error) {
 func realLegEnvFrom(getenv func(string) string) (realLegEnv, error) {
 	return resolveSeamEndpoint(getenv)
 }
+
+// realLegEntryRefusal is the real leg's typed-refusal entry decision:
+// it returns the run's reds and whether the entry may SKIP. A refusal
+// run still carries the non-completion reds — the suite gates only the
+// completion-family arms behind rep.Refusal (events/coherence/fire/
+// history reds land THROUGH a refusal), so the skip is withheld while
+// any red stands: a Skipf issued before the red loop would green-skip
+// the leg with the red hidden (the 2026-12-20 review round 1), and the
+// skip message's "the other arms held" claim is then enforced by the
+// empty red set — never asserted in a string.
+func realLegEntryRefusal(rep *runReport) (reds []finding, refusalSkip bool) {
+	reds = rep.Red()
+	return reds, rep.Refusal != "" && len(reds) == 0
+}

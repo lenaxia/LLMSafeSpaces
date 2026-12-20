@@ -321,6 +321,79 @@ func TestBornRed_TurnNeverGoesLive(t *testing.T) {
 	require.True(t, settleOK, "the lagged turn's own settle must be accounted (an OK finding), never dangled:\n%s", rep.Dump())
 }
 
+// TestScriptedHarness_CompactFloorRefusal_TypedSkip pins the typed
+// refusal classification (the 2026-12-19 rev-2 re-run's live shape):
+// the compact verb answering the harness's OWN floor refusal verbatim
+// ("Nothing to compact (session too small)" — the benign family the
+// production mapping turns into silent success) with no compaction
+// started means the completion evidence is absent BY THE VERDICT, not
+// lost — the run carries the refusal (the ENTRY SKIPs naming it) and
+// the completion-family arms do NOT red the same fact three times
+// (IC-5's started-but-unfinished red is a different class). Born-red:
+// pre-classification this exact script red'd completion/events.start/
+// events.end/completion.record — the lost-compaction masquerade.
+func TestScriptedHarness_CompactFloorRefusal_TypedSkip(t *testing.T) {
+	const verdict = "Nothing to compact (session too small)"
+	h := newScriptedHarness(SchedulingScheduledAtBoundary,
+		withProbeToken("B5-TOKEN-REFUSAL"),
+		withFloorRefusal(verdict))
+	cfg := fastWindows(scriptedSuiteConfig("B5-TOKEN-REFUSAL"))
+	rep := runCompactionCompletion(context.Background(), h, cfg)
+
+	require.Equal(t, verdict, rep.Refusal, "the run must carry the harness's own refusal verdict verbatim (the ENTRY's typed-skip decision)")
+	require.Empty(t, rep.Red(), "the refusal class carries NO red — the completion-family arms do not re-red the verdict's absence (IC-5 is the started-but-unfinished class):\n%s", rep.Dump())
+	var completionOK bool
+	for _, f := range rep.Findings {
+		if f.Arm == "completion" && f.OK && strings.Contains(f.Detail, "TYPED REFUSAL") {
+			completionOK = true
+		}
+	}
+	require.True(t, completionOK, "the completion finding must name the typed refusal:\n%s", rep.Dump())
+}
+
+// TestCompactionRefusalKeepsOtherArmsRed pins the refusal SKIP's red
+// contract (the 2026-12-20 review round 1): a refusal run still lands
+// the non-completion reds (the suite gates only the completion family
+// behind rep.Refusal — events/coherence/fire/history reds ride
+// through), and the ENTRY's red-first decision must never green-skip
+// over one. Born-red: the pre-fix entry issued the Skipf before the
+// red loop, so a floor refusal co-occurring with a coherence red
+// green-skipped the leg with the red hidden — the skip message's "the
+// other arms held" was an assertion in a string, not an enforced one.
+func TestCompactionRefusalKeepsOtherArmsRed(t *testing.T) {
+	const verdict = "Nothing to compact (session too small)"
+	h := newScriptedHarness(SchedulingScheduledAtBoundary,
+		withProbeToken("B5-TOKEN-REFUSAL-RED"),
+		withFloorRefusal(verdict),
+		withProbeFailure(errors.New("the post-compaction probe turn failed typed (scripted)")))
+	cfg := fastWindows(scriptedSuiteConfig("B5-TOKEN-REFUSAL-RED"))
+	rep := runCompactionCompletion(context.Background(), h, cfg)
+
+	require.Equal(t, verdict, rep.Refusal, "the run carries the harness's own refusal verdict verbatim")
+	reds := rep.Red()
+	require.NotEmpty(t, reds,
+		"a refusal run's non-completion reds still land — the coherence arm's typed failure is never hidden by the refusal class:\n%s", rep.Dump())
+	require.Contains(t, redArms(reds), "coherence",
+		"the failing continuation probe is the red that must survive the refusal:\n%s", rep.Dump())
+
+	// The ENTRY's decision: the reds surface FIRST and the skip is
+	// WITHHELD while any red stands — the co-occurrence is reported,
+	// never green-skipped.
+	entryReds, refusalSkip := realLegEntryRefusal(rep)
+	require.NotEmpty(t, entryReds, "the entry's reds are the run's reds — none dropped at the decision")
+	require.False(t, refusalSkip, "the refusal SKIP is withheld on a red run — a Skipf over a red would hide it")
+
+	// The clean refusal run (zero reds) is still the typed SKIP the
+	// entry grants — the red-first decision only withholds on reds.
+	clean := newScriptedHarness(SchedulingScheduledAtBoundary,
+		withProbeToken("B5-TOKEN-REFUSAL"),
+		withFloorRefusal(verdict))
+	cleanRep := runCompactionCompletion(context.Background(), clean, fastWindows(scriptedSuiteConfig("B5-TOKEN-REFUSAL")))
+	require.Empty(t, cleanRep.Red(), "the clean refusal run reds nothing:\n%s", cleanRep.Dump())
+	_, cleanSkip := realLegEntryRefusal(cleanRep)
+	require.True(t, cleanSkip, "a clean refusal run is the typed SKIP the entry grants (the other arms held — enforced, not asserted)")
+}
+
 // TestRunner_UnknownWitnessRefusedLoudly: a driver whose declared
 // compaction.scheduling witness is not in the registry is refused
 // before ANY arm runs — the suite reads declarations, never guesses.

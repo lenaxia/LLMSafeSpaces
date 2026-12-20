@@ -619,6 +619,28 @@ func (a *Adapter) GetHistory(ctx context.Context, userID, workspaceID, sessionID
 	return a.historyPage(ctx, c, workspaceID, sessionID, 0)
 }
 
+// GetHistoryFromFile is the store-reader's read path (the sessionstate
+// authority's MessagePresence / SessionEventCounts evidence — the F4
+// ruling, the 2026-12-19 rev-2 real-LLM verification): the SAME
+// transcript GetHistory answers, read from the PERSISTED .jsonl — never
+// attach-on-demand. GetHistory's first hop is transport.Session: the
+// attach competes with the delivery fleet for the C1 cap slots, and
+// under saturation the attach refuses ("pi fleet cap reached") — the
+// store reader's evidence read failed, the [Am. 12] health gate closed
+// the whole ABI surface, and the truth surface degraded exactly when
+// the fleet was hottest (b7 busy-samples.log: the 503 gate flapping
+// across the idle window). The file IS the store (scoping §1.4): this
+// read never spawns, never attaches, never evicts — it answers from
+// bytes on the PVC like CountMessages and VerifyDelivery already do,
+// through the same active-branch translation the live path uses
+// (file-derived and RPC-derived history agree by construction).
+func (a *Adapter) GetHistoryFromFile(ctx context.Context, userID, workspaceID, sessionID string) ([]session.Message, error) {
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	return a.fileTranscript(ctx, userID, workspaceID, sessionID)
+}
+
 // GetHistoryPage returns the newest limit messages using the native
 // get_entries {since} durable cursor on the steady-state path
 // (history.go's replay ring; cold reads take one full fetch).

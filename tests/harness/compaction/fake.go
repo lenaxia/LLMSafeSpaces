@@ -47,15 +47,17 @@ type scriptedHarness struct {
 	next       int
 	sessions   map[string]*scriptedSession
 
-	compact     compactScript
-	turnDelay   time.Duration // the busy turn's live duration
-	startLag    time.Duration // the pre-busy lag (the never-live script)
-	probeToken  string
-	incoherent  bool // the probe answer drops the token (born-red)
-	neverFires  bool // the boundary watcher never fires (born-red)
-	poll        time.Duration
-	boundWait   time.Duration
-	emptyFiller bool // filler turns settle empty (the IC-1 born-red)
+	compact      compactScript
+	turnDelay    time.Duration // the busy turn's live duration
+	startLag     time.Duration // the pre-busy lag (the never-live script)
+	probeToken   string
+	incoherent   bool // the probe answer drops the token (born-red)
+	neverFires   bool // the boundary watcher never fires (born-red)
+	poll         time.Duration
+	boundWait    time.Duration
+	emptyFiller  bool   // filler turns settle empty (the IC-1 born-red)
+	floorRefusal string // the compact floor's benign refusal verdict (the typed-refusal classification pin)
+	probeErr     error  // the continuation probe's typed Send failure (the refusal-keeps-reds pin)
 
 	// The restart-mid-compaction deviations (the B5 restart arm's
 	// born-red battery). Both are deviations from the honest script —
@@ -132,6 +134,21 @@ func withIncoherentProbe() scriptedOption {
 
 func withStartLag(d time.Duration) scriptedOption {
 	return func(h *scriptedHarness) { h.startLag = d }
+}
+
+// withFloorRefusal scripts the compact floor's benign refusal verdict —
+// the verb answers it VERBATIM with nil error (the
+// SessionSummarizeVerdict shape) and no compaction starts.
+func withFloorRefusal(verdict string) scriptedOption {
+	return func(h *scriptedHarness) { h.floorRefusal = verdict }
+}
+
+// withProbeFailure scripts the continuation probe's typed Send failure —
+// the coherence arm's red on a run that still carried a floor refusal
+// (the refusal-keeps-reds pin: the non-completion reds land THROUGH a
+// refusal, and the entry's red-first decision never green-skips one).
+func withProbeFailure(err error) scriptedOption {
+	return func(h *scriptedHarness) { h.probeErr = err }
 }
 
 func withBoundaryWait(d time.Duration) scriptedOption {
@@ -219,6 +236,17 @@ func (h *scriptedHarness) Send(ctx context.Context, sessionID, text string) (str
 		sleepCtx(ctx, 2*time.Millisecond)
 	}
 
+	// The scripted probe failure rides AFTER the settle lag and BEFORE
+	// any transcript append — a typed Send failure leaves no messages
+	// (the honest failed-turn shape the coherence arm's perr arm
+	// names).
+	if strings.Contains(text, probeQuestionMarker) && h.probeErr != nil {
+		s.mu.Lock()
+		s.busy = false
+		s.mu.Unlock()
+		return "", h.probeErr
+	}
+
 	reply := h.answer(text)
 	now := time.Now().UTC()
 	s.mu.Lock()
@@ -256,6 +284,20 @@ func (h *scriptedHarness) ScheduleCompact(ctx context.Context, sessionID string)
 	s, err := h.session(sessionID)
 	if err != nil {
 		out <- compactOutcome{Err: err}
+		return out
+	}
+	// The compact-floor refusal script (the typed-refusal classification
+	// pin): the verb answers the BENIGN verdict verbatim with nil error —
+	// the exact shape SessionSummarizeVerdict hands the real driver when
+	// pi refuses at its floor ("Nothing to compact (session too small)").
+	// No compaction starts; the completion evidence is absent by the
+	// verdict, not lost.
+	if h.floorRefusal != "" {
+		out <- compactOutcome{
+			Word:   h.floorRefusal,
+			Detail: "the scripted compact floor refused",
+			Fire:   &fireEvidence{Fired: true, WaitedForIdle: true},
+		}
 		return out
 	}
 	s.mu.Lock()

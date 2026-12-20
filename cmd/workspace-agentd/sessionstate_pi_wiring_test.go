@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -235,6 +236,11 @@ func piAuthEntriesFor(t *testing.T, fixture, sid, userText, assistantText string
 
 // piAuthEntriesForAt plants the transcript with explicit entry stamps
 // (the replay pin stamps NOW — inside the window: the idempotence hit).
+// BOTH planes get the same entries: the fake bridge's get_entries
+// payload (the RPC plane) AND the persisted .jsonl (the file plane —
+// the F4 file-scan reads ride it; production serves get_entries FROM
+// the .jsonl, so a fixture that split them made the two planes
+// disagree).
 func piAuthEntriesForAt(t *testing.T, fixture, sid, userText, assistantText string, at time.Time) {
 	t.Helper()
 	stamp := at.UTC().Format("2006-01-02T15:04:05Z")
@@ -246,6 +252,27 @@ func piAuthEntriesForAt(t *testing.T, fixture, sid, userText, assistantText stri
 			`],"leafId":"ea_%s"}`,
 		sid, stamp, userText, sid, sid, second, assistantText, sid)
 	piFakeWriteFile(filepath.Join(fixture, "entries"), sid+".entries.json", body)
+
+	// The file plane: the same two entries as .jsonl lines (chained,
+	// the shape scanSessionFile translates). The session file is
+	// created with its header when the caller planted none.
+	persist := filepath.Join(fixture, "persist")
+	name := "20251206T000000_" + sid + ".jsonl"
+	path := filepath.Join(persist, name)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		header := fmt.Sprintf(`{"type":"session","id":%q,"timestamp":"2026-12-06T00:00:00Z"}`+"\n", sid)
+		require.NoError(t, os.MkdirAll(persist, 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(header), 0o644))
+	}
+	lines := fmt.Sprintf(
+		`{"type":"message","id":"eu_%s","parentId":null,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%q}],"timestamp":1794554129533}}`+"\n"+
+			`{"type":"message","id":"ea_%s","parentId":"eu_%s","timestamp":%q,"message":{"role":"assistant","content":[{"type":"text","text":%q}],"timestamp":1794554129534}}`+"\n",
+		sid, stamp, userText, sid, sid, second, assistantText)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = f.WriteString(lines)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
 }
 
 // piAuthAgeUserEntries rewinds the fake's prompt-written user entries
@@ -975,7 +1002,7 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 
 	// Live busy from the injected source (the harness-status store's
 	// map — the [Am. 2c] single busy source).
-	seamBusy := &piAuthoritySeam{transport: seam.transport, adapter: seam.adapter, busy: func() map[string]string {
+	seamBusy := &piAuthoritySeam{transport: seam.transport, adapter: seam.adapter, busy: func(ctx context.Context) map[string]string {
 		return map[string]string{sid: "busy"}
 	}, health: seam.health}
 	busySeeds, err := piStoreReader{seam: seamBusy}.SessionStates(context.Background())
@@ -996,6 +1023,57 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 	pending, err := r.PendingInputs(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, pending, "pi has no ask surface — the authoritative empty (§1.5)")
+}
+
+// TestPiStoreReaderEvidenceReadsNeverAttach is F4's born-red pin (the
+// 2026-12-19 rev-2 real-LLM verification): the store reader's
+// transcript reads ride the PERSISTED FILE (Adapter.GetHistoryFromFile)
+// — never the attach-on-demand GetHistory. Pre-fix, MessagePresence and
+// SessionEventCounts attached children at evidence time and competed
+// with the delivery fleet for the C1 cap slots: under saturation the
+// attach refused, the read failed, and the [Am. 12] health gate closed
+// the whole ABI surface exactly when the fleet was hottest (b7/
+// busy-samples.log: the 503 gate flapping across the idle window, the
+// delivery ladder's rows stalled at ADMITTED). The pin proves the
+// reads' wire discipline directly: the evidence reads touch ONLY the
+// file endpoints (GET .../sessions, GET .../sessions/{id}/file) — no
+// attach-class route ever crosses the bridge.
+func TestPiStoreReaderEvidenceReadsNeverAttach(t *testing.T) {
+	authority, seam, fixture, capture := piAuthorityFixture(t)
+	require.NotNil(t, authority)
+	sid := "pinstorenoattach"
+	piAuthSessionFile(t, fixture, sid)
+	piAuthEntriesFor(t, fixture, sid, "Hi", "store reply")
+
+	r := piStoreReader{seam: seam}
+	capture.mu.Lock()
+	capture.paths = nil // baseline: only the reads below count
+	capture.mu.Unlock()
+
+	present, err := r.MessagePresence(context.Background(), sid, []string{"eu_" + sid})
+	require.NoError(t, err)
+	require.True(t, present["eu_"+sid], "the presence read answers from the file")
+
+	_, _, err = r.SessionEventCounts(context.Background(), sid)
+	require.NoError(t, err, "the counts read answers from the file")
+
+	capture.mu.Lock()
+	wire := append([]string(nil), capture.paths...)
+	capture.mu.Unlock()
+	require.NotEmpty(t, wire, "the evidence reads must cross the bridge (the file scan)")
+	for _, p := range wire {
+		require.NotContains(t, p, "/rpc",
+			"the store reader's evidence reads must never attach a child (the RPC route is the attach surface — the pre-fix GetHistory read drove exactly this shape): %q", p)
+		require.NotContains(t, p, "release",
+			"no lifecycle mutations ride a read path: %q", p)
+	}
+	fileRead := false
+	for _, p := range wire {
+		if strings.Contains(p, "/file") {
+			fileRead = true
+		}
+	}
+	require.True(t, fileRead, "the transcript evidence rides the file endpoint (GET .../sessions/{id}/file — the bytes on the PVC), wire: %v", wire)
 }
 
 // --- the mount pin (the 404 class itself) --------------------------------------

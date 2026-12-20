@@ -32,6 +32,38 @@ func fakeBudget() RunBudget {
 	return RunBudget{Total: 5 * time.Minute, Leg: 60 * time.Second}
 }
 
+// TestHarnessStatusPropagationEdges_LegSessionsReleaseAtLegEnd is F1's
+// born-red pin (the 2026-12-19 rev-2 real-LLM verification): the driver
+// releases EVERY leg's spawned session at leg end (legFleetJanitor).
+// The structural conflict the fix closes: the 15-cell matrix × the
+// per-leg sessions vs the pi fleet cap (the C1 hard cap, the workspace's
+// maxActiveSessions) — pre-fix only the restore legs' own releases
+// landed, idle-but-recently-commanded children accumulated, and the
+// late legs 429'd mid-matrix ("spawn: create session: pi fleet cap
+// reached" on re-claim/settled, re-claim/failed, upgrade/*). The pin
+// runs the full fake matrix over the pi handle and requires the
+// janitor's ledger to have released EVERY spawned session. Born-red
+// verified by mutation: removing the driver's deferred janitor call
+// leaves the three restore-leg releases against 15 spawns — red.
+func TestHarnessStatusPropagationEdges_LegSessionsReleaseAtLegEnd(t *testing.T) {
+	h := newFakeHarness(t, agent.AgentTypePi)
+	ctx := context.Background()
+	budget := fakeBudget()
+	budget.Start("leg-release[" + string(agent.AgentTypePi) + "]")
+	report := HarnessStatusPropagationEdges(ctx, t, h, budget)
+	require.Len(t, report.Legs, 15, "the matrix is 15 cells (5 edges × 3 phases) — the janitor contract rides every one of them")
+
+	spawned := h.spawnedIDs()
+	require.Len(t, spawned, 15, "every cell spawns its per-leg session (the matrix's fleet-pressure shape)")
+	for _, id := range spawned {
+		h.mu.Lock()
+		released := h.released[id]
+		h.mu.Unlock()
+		assert.True(t, released,
+			"leg session %s must release at leg end (F1's per-leg janitor: the release frees the child so the 15-cell matrix never saturates the fleet cap — pre-fix the late legs 429'd mid-matrix)", id)
+	}
+}
+
 // TestHarnessStatusPropagationEdges_FakeMatrix: the ONE driver over
 // the fake harness, for EVERY harness the ONE registry carries (the
 // handle list derives from agent.KnownHarnesses — a third harness

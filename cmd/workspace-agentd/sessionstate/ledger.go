@@ -831,6 +831,19 @@ func (d *deliveryDriver) privateSessionLock(sessionID string) *sync.Mutex {
 // (terminal per attempt) — never an error to the caller: the accept seam
 // accepts.
 func (d *deliveryDriver) deliver(ctx context.Context, sessionID, entryID string, attempt uint32, parts []string, model string) (*ledgerRecord, bool, error) {
+	// F3 (the 2026-12-19 rev-2 real-LLM verification): the Deliver op
+	// registers the delivery-addressed session in the projection's set
+	// at ack time — created or duplicate. A bridge-minted session (the
+	// harness-internal id the admission addresses) has no transcript
+	// file until its first prompt, so neither the store reseed (the
+	// file scan) nor the event fold (file-scan-discovered
+	// subscriptions) ever admitted it: GetSnapshot answered not_found
+	// for the session's whole life and the fold carried no row for the
+	// turn's busy deltas to land on. Registration is silent + idempotent
+	// (the ruling rides Config.RegisterDeliverySession).
+	if d.cfg.RegisterDeliverySession != nil {
+		d.cfg.RegisterDeliverySession(sessionID)
+	}
 	rec, created, err := d.ledger.ledger(sessionID, entryID, attempt, parts, model)
 	if err != nil {
 		return nil, false, err
@@ -874,6 +887,14 @@ func (d *deliveryDriver) driveAdmission(sessionID, entryID string, attempt uint3
 // single-flight lock. Returns true when the row reached a terminal state
 // (admitted by this attempt — or already terminal via a replay).
 func (d *deliveryDriver) attemptAdmission(sessionID, entryID string, attempt uint32, text, model string) bool {
+	// F3: the boot-replay path re-drives admissions for rows the
+	// restart left LEDGERED — their sessions may be absent from a fresh
+	// store reseed (never prompted → no transcript file → the file scan
+	// never seeded them). Register before the evidence checks so the
+	// replayed row's session surface answers too (idempotent).
+	if d.cfg.RegisterDeliverySession != nil {
+		d.cfg.RegisterDeliverySession(sessionID)
+	}
 	m := d.sessionLock(sessionID)
 	m.Lock()
 	defer m.Unlock()

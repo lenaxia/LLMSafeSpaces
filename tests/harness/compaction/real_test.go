@@ -5,7 +5,10 @@ package compaction
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -75,8 +79,13 @@ func TestRealCompactCallBudgetMatchesProduction(t *testing.T) {
 // for send/summarize/statuses/counts, and the typed pi Adapter (the
 // loopback transport — "one fixed bridge target: this pod IS the
 // workspace") for the durable-.jsonl history walk and the event stream.
+// piSeam is the CONCRETE seam client — the verdict-carrying compact
+// (SessionSummarizeVerdict) the scheduled fire rides is a concrete-arm
+// diagnostic (the agent.SeamClient interface carries only the mapped
+// verdict).
 type piRealDriver struct {
 	seam    agent.SeamClient
+	piSeam  *pi.SeamBridgeClient
 	adapter *pi.Adapter
 }
 
@@ -84,10 +93,59 @@ var _ sessionDriver = (*piRealDriver)(nil)
 
 func newPiDriver(_ context.Context, env realLegEnv) (sessionDriver, error) {
 	logger := zap.NewNop()
+	seam := pi.NewLoopbackSeamClient(env.SeamURL, env.SeamPassword,
+		pi.WithSeamStatusProvider(piBridgeStatusSource(env.SeamURL, env.SeamPassword)))
 	return &piRealDriver{
-		seam:    pi.NewLoopbackSeamClient(env.SeamURL, env.SeamPassword),
+		seam:    seam,
+		piSeam:  seam,
 		adapter: pi.NewAdapter(pi.NewLoopbackTransport(env.SeamURL, env.SeamPassword), logger),
 	}, nil
+}
+
+// piBridgeStatusSource is the pi driver's busy-truth injection
+// (WithSeamStatusProvider — the seam's documented construction seam:
+// without it statuses are empty and the scheduled arm can NEVER see a
+// live turn on pi — the 2026-12-19 rev-2 re-run's red after the F2
+// empty-settle fix unblocked the fill turns: "the busy turn never went
+// live within 1m30s (status \"\")"). The source is GET /v1/pi/status —
+// the supervise-pi harness-status snapshot's wire twin (#2174): the
+// SAME map the production seam injection feeds (pi_supervisor.go's
+// HarnessStatus), read over the bridge the suite already drives. A
+// failed read returns nil — no busy evidence, never a guessed word.
+//
+// The read is BOUNDED — the 2026-12-20 review round 1: the source rode
+// http.DefaultClient (no timeout, no context), the one unbounded
+// bridge read in the surface: a hung bridge read never returns, the
+// fire loop wedges, and the run reds with the misleading "the compact
+// promise never resolved" instead of the honest status-read failure
+// (a hung read is neither failed nor nil). So: a 5s-timeout client,
+// and the read rides the calling arm's context (the seam client hands
+// GetSessionStatuses's ctx through) — a hung read returns within the
+// bound, the nil contract holds, no goroutine outlives the run.
+func piBridgeStatusSource(baseURL, password string) func(ctx context.Context) map[string]string {
+	client := &http.Client{Timeout: 5 * time.Second}
+	return func(ctx context.Context) map[string]string {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/pi/status", nil)
+		if err != nil {
+			return nil
+		}
+		req.SetBasicAuth(agentd.AuthUsername, password)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode >= 400 {
+			return nil
+		}
+		var out struct {
+			Sessions map[string]string `json:"sessions"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+			return nil
+		}
+		return out.Sessions
+	}
 }
 
 func (d *piRealDriver) Harness() string    { return string(agent.AgentTypePi) }
@@ -177,14 +235,22 @@ func (d *piRealDriver) ScheduleCompact(ctx context.Context, sessionID string) <-
 				continue // a new turn is running: back to the watch
 			}
 			busyAtFire := false
-			err = d.seam.SessionSummarize(ctx, sessionID, "", "")
+			// The verdict-carrying fire (SessionSummarizeVerdict): the
+			// benign family ("Nothing to compact (session too small)")
+			// answers success through SessionSummarize's production
+			// mapping — a caller asserting a REAL compaction must know
+			// the verb refused, or the completion arms red as a LOST
+			// compaction (IC-5) for what the harness refused at its
+			// floor (the 2026-12-19 rev-2 re-run's live shape: the pod's
+			// 1M-token model window dwarfs the fill budget).
+			verdict, verr := d.piSeam.SessionSummarizeVerdict(ctx, sessionID, "", "")
 			res := compactOutcome{
-				Word:   "compacted",
+				Word:   verdict,
 				Detail: "the pi compact RPC fired at the freshly re-confirmed idle boundary",
 				Fire:   &fireEvidence{Fired: true, WaitedForIdle: waitedForIdle, FiredWhileBusy: &busyAtFire},
 			}
-			if err != nil {
-				res.Err = err
+			if verr != nil {
+				res.Err = verr
 				res.Word = ""
 			}
 			out <- res
