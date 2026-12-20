@@ -98,7 +98,7 @@ func TestBoardLeaseNudger_BusFirstThenV1Fallback(t *testing.T) {
 			got[k] = v
 		}
 	}
-	assert.Equal(t, eventbus.LeaseNudgePayload("task-9", "tsk-x", "n-1", "ses_worker"), got,
+	assert.Equal(t, eventbus.LeaseNudgePayload("task-9", "tsk-x", "n-1", "ses_worker", ""), got,
 		"the payload is the shared builder's contract verbatim")
 	assert.Zero(t, sender.count(), "bus-delivered nudges take NO v1 direct send")
 
@@ -204,7 +204,7 @@ func TestBoardLeaseEventbus_BreakerPausesOneWindow(t *testing.T) {
 	bus, mr := leaseTestBus(t)
 	ctx := context.Background()
 
-	require.NoError(t, bus.publish(ctx, "ws-9", eventbus.LeaseNudgeTopic("t"), eventbus.LeaseNudgePayload("t", "s", "n", "a")))
+	require.NoError(t, bus.publish(ctx, "ws-9", eventbus.LeaseNudgeTopic("t"), eventbus.LeaseNudgePayload("t", "s", "n", "a", "")))
 	publishedBefore := boardLeaseEventsPublished.Value()
 
 	// The transport dies: the in-flight publish fails and trips the

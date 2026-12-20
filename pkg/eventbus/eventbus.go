@@ -192,10 +192,28 @@ func LeaseDeferredTopic(taskID string) string {
 // BODY cannot cross the api/agentd split — pkg/board drags pgx — but
 // the payload maps can; this is the byte-parity test's backstop).
 
-// LeaseNudgePayload builds the nudged event's payload.
-func LeaseNudgePayload(task, taskShortID, nudgeID, assignee string) map[string]string {
+// QuietWakeReason is the quiet-threshold wake's arm attribution as it
+// crosses the nudged payload's "reason" key — the literal of
+// board.NudgeReasonQuietWake (pkg/eventbus cannot import pkg/board:
+// pgx). The API's nudger passes board.NudgePayload.Reason through
+// LeaseNudgePayload; the agentd consumer keys its directive prose on
+// this value (quiet_wake → the CONTINUE prose, everything else → the
+// heartbeat RESPOND-first default). The test suites on BOTH sides pin
+// the two literals equal, so a pkg/board drift cannot silently
+// re-route the quiet wake onto the heartbeat arm.
+const QuietWakeReason = "quiet_wake"
+
+// LeaseNudgePayload builds the nudged event's payload. reason carries
+// the ladder arm that armed the nudge (board.NudgePayload.Reason — ""
+// = the ordinary quietness rung, "quiet_wake" = the quiet-threshold
+// wake): the pod-side consumer keys its directive prose on it, so the
+// arm attribution must survive the api→agentd hop (the v1 direct-send
+// fallback carries the reason in its composed body; the bus leg would
+// otherwise render the heartbeat prose for EVERY arm — the
+// quiet-wake-says-heartbeat drift the payload parity exists to prevent).
+func LeaseNudgePayload(task, taskShortID, nudgeID, assignee, reason string) map[string]string {
 	return map[string]string{
-		"task": task, "task_short_id": taskShortID, "nudge_id": nudgeID, "assignee": assignee,
+		"task": task, "task_short_id": taskShortID, "nudge_id": nudgeID, "assignee": assignee, "reason": reason,
 	}
 }
 

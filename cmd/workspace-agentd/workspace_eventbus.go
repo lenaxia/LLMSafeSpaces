@@ -259,9 +259,16 @@ const leaseNudgeSentinelMode = "lease-nudge"
 
 // composeLeaseNudge renders the nudge message: the v1 marker line
 // (the ordinal anchor board_heartbeat's response discipline keys on)
-// followed by the surgical directive prose — RESPOND first, then
-// continue/advance/fail, never restart (owner ruling 2026-10-28).
-func composeLeaseNudge(taskShortID, nudgeID string) string {
+// followed by the surgical directive prose — keyed on the payload's
+// reason, the SAME keying the API-side composer (board_liveness.go's
+// leaseNudgeText) applies: the quiet-threshold wake's arm
+// (eventbus.QuietWakeReason) renders the CONTINUE prose (an idle
+// session between turns — the wake IS the continue instruction, no
+// heartbeat choreography to satisfy first), every other arm
+// (including an unknown/absent reason — the pre-reason payloads still
+// in flight during a rolling deploy) renders the heartbeat
+// RESPOND-first prose.
+func composeLeaseNudge(taskShortID, nudgeID, reason string) string {
 	payload, _ := json.Marshal(leaseNudgeSentinelFields{
 		Mode:    leaseNudgeSentinelMode,
 		TaskID:  taskShortID,
@@ -272,6 +279,22 @@ func composeLeaseNudge(taskShortID, nudgeID string) string {
 	b.WriteString("<!-- lsp:agent-message-v1 ")
 	b.Write(payload)
 	b.WriteString(" -->\n")
+	if reason == eventbus.QuietWakeReason {
+		// The quiet-threshold wake (the 2026-12-16 starvation leg): a
+		// turn-idle holder between turns — the wake IS the continue
+		// instruction (the session's own transcript carries its
+		// context; there is no restart, no re-claim, no heartbeat
+		// choreography to satisfy first). Byte-parity with the API's
+		// quiet arm (leaseNudgeText) — the two delivery legs compose
+		// the same body or the pod-side sentinel is a different
+		// contract than the board's own.
+		fmt.Fprintf(&b, "BOARD QUIET WAKE: your claim on task %s has gone quiet — your last turn ended and the claim is still yours. "+
+			"CONTINUE: resume your task now (your own transcript carries your context — assess your current state, never restart). "+
+			"If there is more work, keep working; if the work is done, move the stage (board_move_stage with your claimToken); "+
+			"if you cannot complete it, declare it failed with a reason; if you are waiting on an external event or a user decision, say so (board_wait) "+
+			"so the board parks the row instead of waking it again.", taskShortID)
+		return b.String()
+	}
 	fmt.Fprintf(&b, "BOARD LEASE NUDGE: your claim on task %s has gone quiet. "+
 		"First RESPOND (call board_heartbeat once, with your claimToken) to confirm you are active — "+
 		"respond before running any long command so the wedge clock clears. "+
@@ -318,8 +341,10 @@ func (c *leaseBusConsumer) handle(ctx context.Context, msg eventbus.Message) err
 		// the same single-string shape the API's nudger delivers; no
 		// agentmessage.Compose wrapper (that grammar stamps a
 		// fromSession provenance this system-originated sentinel
-		// deliberately does not carry).
-		body := composeLeaseNudge(shortID, msg.Event.Payload["nudge_id"])
+		// deliberately does not carry). The payload's reason keys the
+		// directive prose (quiet_wake → CONTINUE prose; the default
+		// stays the heartbeat RESPOND-first arm).
+		body := composeLeaseNudge(shortID, msg.Event.Payload["nudge_id"], msg.Event.Payload["reason"])
 		// Detached (WithoutCancel): the sentinel's delivery must
 		// outlive the consumer round — its ack is what the pending
 		// machinery redelivers, and a kill mid-POST would only

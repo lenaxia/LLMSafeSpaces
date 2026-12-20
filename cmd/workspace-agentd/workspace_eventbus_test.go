@@ -22,6 +22,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
 )
 
@@ -147,19 +148,95 @@ func TestSubscriptionEventsFromTopics(t *testing.T) {
 // TestComposeLeaseNudgeParity: the sentinel + prose this pod composes
 // must match the API nudge ladder's grammar byte-for-byte — the
 // ordinal anchor (nudgeId) is what the engine's EventsAfterNudge
-// question answers against; drift here wedges wrongly. The expected
-// literal mirrors api/internal/app/board_liveness.go's
-// leaseNudgeText.
+// question answers against; drift here wedges wrongly. Both directive
+// arms are pinned (the heartbeat RESPOND-first default and the
+// quiet-threshold wake's CONTINUE arm): the expected literals mirror
+// api/internal/app/board_liveness.go's leaseNudgeText, so the bus
+// delivery leg renders the SAME body the v1 direct-send leg would —
+// the reviewer's correctness finding (a bus-first quiet wake that
+// rendered the heartbeat prose, teaching a turn-idle holder to
+// heartbeat-orbit) is exactly the drift this pin forbids.
 func TestComposeLeaseNudgeParity(t *testing.T) {
-	got := composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7")
-	want := `<!-- lsp:agent-message-v1 {"mode":"lease-nudge","taskId":"tsk-crimson-finch-blooms","nudgeId":"ndg-7","expects":"respond|advance|fail"} -->` + "\n" +
-		"BOARD LEASE NUDGE: your claim on task tsk-crimson-finch-blooms has gone quiet. " +
+	marker := `<!-- lsp:agent-message-v1 {"mode":"lease-nudge","taskId":"tsk-crimson-finch-blooms","nudgeId":"ndg-7","expects":"respond|advance|fail"} -->` + "\n"
+
+	// The default arm: the heartbeat RESPOND-first prose — also what
+	// an UNKNOWN reason renders (the rolling-deploy tolerance).
+	defaultProse := "BOARD LEASE NUDGE: your claim on task tsk-crimson-finch-blooms has gone quiet. " +
 		"First RESPOND (call board_heartbeat once, with your claimToken) to confirm you are active — " +
 		"respond before running any long command so the wedge clock clears. " +
 		"Then: continue working if there is more work to do; otherwise move your task to its next stage " +
 		"(board_move_stage with your claimToken), or declare it failed with a reason if you cannot complete it. " +
 		"Do NOT restart — assess your current state."
-	assert.Equal(t, want, got)
+	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", ""))
+	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", "heartbeat_lapse"),
+		"the ladder's own heartbeat arm renders the RESPOND-first prose")
+	assert.Equal(t, marker+defaultProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", "somenewarm"),
+		"an unknown arm degrades to the heartbeat prose, never a fabricated quiet arm")
+
+	// The quiet-threshold wake's arm: the CONTINUE prose.
+	quietProse := "BOARD QUIET WAKE: your claim on task tsk-crimson-finch-blooms has gone quiet — your last turn ended and the claim is still yours. " +
+		"CONTINUE: resume your task now (your own transcript carries your context — assess your current state, never restart). " +
+		"If there is more work, keep working; if the work is done, move the stage (board_move_stage with your claimToken); " +
+		"if you cannot complete it, declare it failed with a reason; if you are waiting on an external event or a user decision, say so (board_wait) " +
+		"so the board parks the row instead of waking it again."
+	assert.Equal(t, marker+quietProse, composeLeaseNudge("tsk-crimson-finch-blooms", "ndg-7", eventbus.QuietWakeReason))
+}
+
+// TestQuietWakeReasonLiteralMatchesBoard: pkg/eventbus's
+// QuietWakeReason is board.NudgeReasonQuietWake's literal (pkg/board
+// cannot be imported by pkg/eventbus: pgx) — this pin keeps the two
+// honest (a pkg/board constant drift would silently re-route every
+// quiet wake onto the heartbeat arm).
+func TestQuietWakeReasonLiteralMatchesBoard(t *testing.T) {
+	require.Equal(t, string(board.NudgeReasonQuietWake), eventbus.QuietWakeReason)
+}
+
+// TestLeaseBusConsumer_QuietWakeRendersContinueProse: the BUS path —
+// the delivery leg the API's quiet wake actually rides on a bus-armed
+// deployment (0072 S4). A quiet_wake-reasoned nudged event must
+// deliver the CONTINUE prose through the seam, NOT the heartbeat
+// RESPOND-first prose (the reviewer's correctness finding: the
+// reason-less payload taught a turn-idle holder to heartbeat-orbit —
+// the #2044 presence-without-substance signature the quiet arm exists
+// to end). The default arm's behavior rides the same pin (the
+// reason-less payload — pre-reason producers in flight — renders the
+// heartbeat prose).
+func TestLeaseBusConsumer_QuietWakeRendersContinueProse(t *testing.T) {
+	seam := &recordingNudgeSeam{}
+	lc := &leaseBusConsumer{seam: func() agent.SeamClient { return seam }, logger: zap.NewNop()}
+
+	require.NoError(t, lc.handle(context.Background(), eventbus.Message{Event: eventbus.Event{
+		Topic:   eventbus.LeaseNudgeTopic("task-9"),
+		Payload: eventbus.LeaseNudgePayload("task-9", "tsk-x", "ndg-1", "ses_w", eventbus.QuietWakeReason),
+	}}))
+	require.Len(t, seam.sent, 1, "the quiet wake delivers exactly one sentinel")
+	assert.Contains(t, seam.sent[0], "BOARD QUIET WAKE:", "the quiet wake's own opener")
+	assert.Contains(t, seam.sent[0], "CONTINUE: resume your task now", "the wake IS the continue instruction")
+	assert.NotContains(t, seam.sent[0], "First RESPOND (call board_heartbeat", "the heartbeat choreography is NOT the quiet arm's prose")
+
+	// The unknown/absent reason (a pre-reason producer's payload) keeps
+	// the heartbeat prose — the default is the RESPOND-first arm.
+	seam.sent = nil
+	require.NoError(t, lc.handle(context.Background(), eventbus.Message{Event: eventbus.Event{
+		Topic:   eventbus.LeaseNudgeTopic("task-9"),
+		Payload: eventbus.LeaseNudgePayload("task-9", "tsk-x", "ndg-1", "ses_w", ""),
+	}}))
+	require.Len(t, seam.sent, 1)
+	assert.Contains(t, seam.sent[0], "First RESPOND (call board_heartbeat", "the default arm stays the heartbeat prose")
+	assert.NotContains(t, seam.sent[0], "BOARD QUIET WAKE:")
+}
+
+// recordingNudgeSeam records SessionSend bodies; every other seam call
+// nil-panics through the embedded interface (the nudged arm's only
+// legitimate seam call is SessionSend).
+type recordingNudgeSeam struct {
+	agent.SeamClient
+	sent []string
+}
+
+func (s *recordingNudgeSeam) SessionSend(_ context.Context, _, text, _ string, _ []agent.ImageAttachment) (*agent.SendResult, error) {
+	s.sent = append(s.sent, text)
+	return nil, nil
 }
 
 // TestLeaseBusConsumerUnknownArmsAck: the vocabulary is a convention

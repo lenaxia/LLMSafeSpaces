@@ -390,7 +390,7 @@ func TestBoardSSEJoin_StartLiveAndPatterns(t *testing.T) {
 		eventbus.BoardEventPayload("old", "task", "task-1", "create_task", "{}", "{}", time.Now().UTC().Format(time.RFC3339Nano), "user-1", "ws-1", ""),
 		&boardBusEventsPublished, &boardBusEventsFailed))
 	require.NoError(t, tr.publish(context.Background(), "ws-1", eventbus.LeaseNudgeTopic("task-1"),
-		eventbus.LeaseNudgePayload("task-1", "tsk-one", "ndg", "sess-w"),
+		eventbus.LeaseNudgePayload("task-1", "tsk-one", "ndg", "sess-w", ""),
 		&boardBusEventsPublished, &boardBusEventsFailed))
 
 	join := newBoardSSEJoin(tr, handlers.BoardEventBusHandler(broker, nil, busTestLogger{}),

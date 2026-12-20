@@ -497,7 +497,7 @@ func newBoardNudger(scope boardScopeResolver, sender boardV1Sender, bus *boardLe
 		// this return.
 		if bus != nil {
 			if pubErr := bus.publish(ctx, workspaceID, eventbus.LeaseNudgeTopic(p.TaskID),
-				eventbus.LeaseNudgePayload(p.TaskID, p.TaskShortID, p.NudgeID, sessionID)); pubErr == nil {
+				eventbus.LeaseNudgePayload(p.TaskID, p.TaskShortID, p.NudgeID, sessionID, p.Reason)); pubErr == nil {
 				return nil // in the group's hands
 			}
 		}

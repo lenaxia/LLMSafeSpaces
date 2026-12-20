@@ -19,7 +19,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/eventbus"
 )
+
+// TestQuietWakeReasonCrossesTheBusPayload: the bus-first nudger leg
+// carries p.Reason through eventbus.LeaseNudgePayload's "reason" key —
+// the pod-side consumer (cmd/workspace-agentd's composeLeaseNudge)
+// keys the SAME arm keying off that key, so the literal must match
+// across the api/agentd split (the reviewer's correctness finding: a
+// reason-less bus payload rendered the heartbeat prose for a quiet
+// wake, teaching a turn-idle holder to heartbeat-orbit).
+func TestQuietWakeReasonCrossesTheBusPayload(t *testing.T) {
+	require.Equal(t, string(board.NudgeReasonQuietWake), eventbus.QuietWakeReason)
+	payload := eventbus.LeaseNudgePayload("task-uuid", "tsk-idle-worker", "nudge-qw-1", "ses_w", string(board.NudgeReasonQuietWake))
+	require.Equal(t, string(board.NudgeReasonQuietWake), payload["reason"],
+		"the arm attribution survives the api→agentd hop")
+}
 
 func TestQuietWakeText_ContinueProseAndSentinel(t *testing.T) {
 	p := board.NudgePayload{NudgeID: "nudge-qw-1", TaskID: "task-uuid", TaskShortID: "tsk-idle-worker", Reason: board.NudgeReasonQuietWake}

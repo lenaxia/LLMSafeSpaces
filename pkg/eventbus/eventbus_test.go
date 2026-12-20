@@ -191,8 +191,8 @@ func TestTopicVocabulary(t *testing.T) {
 // task_short_id, nudge_id, source, reason, failure_count).
 func TestLeasePayloadBuilders(t *testing.T) {
 	assert.Equal(t, map[string]string{
-		"task": "t1", "task_short_id": "tsk-x", "nudge_id": "ndg-1", "assignee": "ses_w",
-	}, LeaseNudgePayload("t1", "tsk-x", "ndg-1", "ses_w"))
+		"task": "t1", "task_short_id": "tsk-x", "nudge_id": "ndg-1", "assignee": "ses_w", "reason": QuietWakeReason,
+	}, LeaseNudgePayload("t1", "tsk-x", "ndg-1", "ses_w", QuietWakeReason))
 	assert.Equal(t, map[string]string{
 		"task": "t1", "task_short_id": "tsk-x", "assignee": "ses_w", "source": "movement",
 	}, LeaseRenewPayload("t1", "tsk-x", "ses_w", "movement"))
@@ -211,7 +211,7 @@ func TestLeasePayloadBuilders(t *testing.T) {
 		"#2420 class 2: reason = WHY the decision was held (the transport plane's failure, never a verdict), source = the rung that decided it")
 	// No builder output may collide with the reserved field names.
 	for _, m := range []map[string]string{
-		LeaseNudgePayload("t", "s", "n", "a"), LeaseRenewPayload("t", "s", "a", "movement"),
+		LeaseNudgePayload("t", "s", "n", "a", ""), LeaseRenewPayload("t", "s", "a", "movement"),
 		LeaseWedgePayload("t", "s", "a", "n", "e"), LeaseReclaimPayload("t", "s", "a", "r", 1),
 		LeaseDeferredPayload("t", "s", "a", "r", "movement"),
 	} {
@@ -1054,7 +1054,7 @@ func TestBoardEventBusRoundTrip(t *testing.T) {
 	_, err := bus.Publish(ctx, Event{Topic: BoardEventTopic("prj-1"),
 		Payload: BoardEventPayload("evt-1", "task", "t1", "move_stage", "{}", "{}", "at", "u1", "ws-1", "tsk-x")})
 	require.NoError(t, err)
-	_, err = bus.Publish(ctx, Event{Topic: LeaseNudgeTopic("t1"), Payload: LeaseNudgePayload("t1", "s", "n", "a")})
+	_, err = bus.Publish(ctx, Event{Topic: LeaseNudgeTopic("t1"), Payload: LeaseNudgePayload("t1", "s", "n", "a", "")})
 	require.NoError(t, err)
 
 	got := make(chan Message, 4)
