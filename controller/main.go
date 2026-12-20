@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
@@ -61,6 +62,38 @@ const workspaceTerminationGraceUsage = "Workspace pods' terminationGracePeriodSe
 func validateWorkspaceTerminationGrace(grace int64) error {
 	if grace < 0 || (grace > 0 && grace < 36) {
 		return fmt.Errorf("--workspace-termination-grace-seconds=%d is below agentd's 35s serial shutdown budget — a short grace cuts in-flight turns that the budget exists to drain", grace)
+	}
+	return nil
+}
+
+// workspaceBuildCacheSizeLimitUsage (#2420) is the flag help, hoisted to
+// package scope purely for main()'s funlen bound (the #1507 precedent).
+const workspaceBuildCacheSizeLimitUsage = "Workspace pods' build-cache tmpfs CEILING override (#2420): the build-cache " +
+	"emptyDir is memory-backed tmpfs whose SizeLimit is DERIVED as min(memoryLimit/4, ceiling — ceiling default 8Gi), " +
+	"so the bound's enforcement is ENOSPC on the build (regenerable, recoverable in-turn) while the pod stays alive — " +
+	"never kubelet eviction, never cgroup OOM (tmpfs pages charge the container's memory cgroup, and the fraction " +
+	"keeps cache growth alone strictly below the OOM threshold). This knob overrides the CEILING only: it can LOWER " +
+	"the fleet-wide cache bound but never lift it past the fraction, so the #2420 invariant is not dialable away. " +
+	"Empty keeps the default 8Gi ceiling. Values must parse as a positive Kubernetes quantity — anything else " +
+	"refuses startup rather than silently falling back (the silent-no-op-knob class)."
+
+// validateWorkspaceBuildCacheSizeLimit (#2420): the operator's cache
+// ceiling must be a parseable positive Kubernetes quantity, or startup
+// refuses. The pod-builder's buildCacheSizeLimitFor degrades gracefully
+// on unparseable values (direct-constructor callers, tests); at the
+// operator boundary the failure must be LOUD — a typo'd value that
+// silently kept the 8Gi default is the silent-no-op-knob class (the
+// #2265-M2 precedent).
+func validateWorkspaceBuildCacheSizeLimit(limit string) error {
+	if limit == "" {
+		return nil
+	}
+	q, err := resource.ParseQuantity(limit)
+	if err != nil {
+		return fmt.Errorf("--workspace-build-cache-size-limit=%q is not a valid Kubernetes quantity (e.g. 4Gi, 512Mi): %w", limit, err)
+	}
+	if q.Sign() <= 0 {
+		return fmt.Errorf("--workspace-build-cache-size-limit=%q must be a positive quantity — %q would disable the build cache outright", limit, limit)
 	}
 	return nil
 }
@@ -278,6 +311,9 @@ func main() {
 	var workspaceTerminationGrace int64
 	flag.Int64Var(&workspaceTerminationGrace, "workspace-termination-grace-seconds", 0,
 		workspaceTerminationGraceUsage)
+	var workspaceBuildCacheSizeLimit string
+	flag.StringVar(&workspaceBuildCacheSizeLimit, "workspace-build-cache-size-limit", "",
+		workspaceBuildCacheSizeLimitUsage)
 	var maxWorkspacesPerTenant int
 	flag.IntVar(&maxWorkspacesPerTenant, "max-workspaces-per-tenant", 0,
 		"Maximum concurrent workspace pods per tenant (Epic 51 S51.2). "+
@@ -340,6 +376,12 @@ func main() {
 	// Hash flags are optional per-image overrides (both or neither).
 	// #1507: below-budget grace refuses startup.
 	if err := validateWorkspaceTerminationGrace(workspaceTerminationGrace); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// #2420: an unparseable/non-positive cache ceiling refuses startup —
+	// the knob must never silently no-op to the 8Gi default.
+	if err := validateWorkspaceBuildCacheSizeLimit(workspaceBuildCacheSizeLimit); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -518,7 +560,7 @@ func main() {
 		Image:             piImage,
 		BinarySHA256AMD64: piBinarySHA256AMD64,
 		BinarySHA256ARM64: piBinarySHA256ARM64,
-	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace); err != nil {
+	}, agentdSidecarEnabled, clampConcurrenctReconciles(maxConcurrentReconciles), relayStaging, workspaceTerminationGrace, workspaceBuildCacheSizeLimit); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}

@@ -7,7 +7,7 @@ This page covers how LLMSafeSpaces uses storage: the PVC layout mounted into eve
 - [Volume layout at a glance](#volume-layout-at-a-glance)
 - [PVC-backed mounts](#pvc-backed-mounts)
 - [tmpfs emptyDir mounts](#tmpfs-emptydir-mounts)
-- [Disk-backed emptyDir: the build cache (#1758)](#disk-backed-emptydir-the-build-cache-1758)
+- [The build cache: tmpfs emptyDir (#1758, #2420)](#the-build-cache-tmpfs-emptydir-1758-2420)
 - [StorageClass selection](#storageclass-selection)
 - [Sizing](#sizing)
 - [Backup and recovery](#backup-and-recovery)
@@ -19,7 +19,7 @@ This page covers how LLMSafeSpaces uses storage: the PVC layout mounted into eve
 
 ## Volume layout at a glance
 
-Every workspace pod has six volume mounts. Three are PVC-backed (persist across suspend/resume), two are tmpfs-backed emptyDir (wiped on pod death), and one is a disk-backed emptyDir for the regenerable build-cache economy (#1758 — also wiped on pod death, by design: caches are correct to lose). This split is deliberate: it keeps plaintext credentials off the PVC at rest, keeps user data durable, and keeps rebuildable caches OFF the PVC entirely.
+Every workspace pod has six volume mounts. Three are PVC-backed (persist across suspend/resume), and three are tmpfs-backed emptyDir (wiped on pod death): two credential surfaces plus — since #2420 — the regenerable build-cache economy (#1758, by design: caches are correct to lose). This split is deliberate: it keeps plaintext credentials off the PVC at rest, keeps user data durable, and keeps rebuildable caches OFF the PVC entirely.
 
 | Mount | Type | Persists? | Purpose |
 |---|---|---|---|
@@ -28,16 +28,16 @@ Every workspace pod has six volume mounts. Three are PVC-backed (persist across 
 | `/tmp` | PVC (`subPath: tmp`) | **Yes** | init scripts, package caches |
 | `/sandbox-cfg` | emptyDir (`Medium: Memory`, 32Mi) | No | `secrets.json`, `workspace-config.json`, bootstrap password |
 | `/sandbox-runtime` | emptyDir (`Medium: Memory`, 96Mi, RW) | No | `agent-config.json`, `secrets-env`, `admin-prompt.md`, symlink targets |
-| `/sandbox-cache/{go-build,gotmp}` | emptyDir (disk, 8Gi `SizeLimit`) | No | `GOCACHE` / `GOTMPDIR` — the regenerable Go build-cache economy (#1758) |
+| `/sandbox-cache/{go-build,gotmp}` | emptyDir (`Medium: Memory`, derived `SizeLimit` — #2420) | No | `GOCACHE` / `GOTMPDIR` — the regenerable Go build-cache economy (#1758) |
 
 ```mermaid
 graph LR
     PVC["PVC<br/>(one per Workspace)"] --> WS["/workspace<br/>(subPath: workspace)"]
     PVC --> HOME["/home/sandbox<br/>(subPath: home)"]
     PVC --> TMP["/tmp<br/>(subPath: tmp)"]
-    ED["emptyDir<br/>(node disk, 8Gi, dies with pod)"] --> SC["/sandbox-cache/go-build<br/>+ /sandbox-cache/gotmp<br/>(GOCACHE/GOTMPDIR, #1758)"]
     MEM["tmpfs emptyDir<br/>(RAM, wiped on death)"] --> CFG["/sandbox-cfg<br/>(32Mi, read-only on main)"]
     MEM --> RT["/sandbox-runtime<br/>(96Mi, RW)"]
+    MEM --> SC["/sandbox-cache/go-build<br/>+ /sandbox-cache/gotmp<br/>(GOCACHE/GOTMPDIR, #1758)<br/>tmpfs + derived SizeLimit (#2420)"]
     RT -.->|"symlinks"| HOME
     RT -.->|"symlinks"| WS
 ```
@@ -68,7 +68,7 @@ Persistent home-directory content that should survive restarts:
 
 ### `/tmp`
 
-Used for init scripts and package caches. Note: `agent-config.json` and `secrets-env` were **moved off `/tmp`** to `/sandbox-runtime` (tmpfs) — both for at-rest data isolation and because the `credential-setup` init container's `/tmp` is read-only (`ReadOnlyRootFilesystem` with no writable emptyDir mounted). The Go build cache no longer lands here either: since #1758 `GOCACHE`/`GOTMPDIR` point at the disk-backed `/sandbox-cache` emptyDir (below), so concurrent Go lanes cannot fill the PVC with regenerable build artifacts (~5G/hour observed pre-#1758).
+Used for init scripts and package caches. Note: `agent-config.json` and `secrets-env` were **moved off `/tmp`** to `/sandbox-runtime` (tmpfs) — both for at-rest data isolation and because the `credential-setup` init container's `/tmp` is read-only (`ReadOnlyRootFilesystem` with no writable emptyDir mounted). The Go build cache no longer lands here either: since #1758 `GOCACHE`/`GOTMPDIR` point at the dedicated `/sandbox-cache` emptyDir (below — since #2420 a tmpfs volume with a derived bound), so concurrent Go lanes cannot fill the PVC with regenerable build artifacts (~5G/hour observed pre-#1758).
 
 ---
 
@@ -100,9 +100,17 @@ The symlink architecture is key: `$HOME`-relative credential paths are symlinks 
 
 ---
 
-## Disk-backed emptyDir: the build cache (#1758)
+## The build cache: tmpfs emptyDir (#1758, #2420)
 
-`/sandbox-cache` is a DISK-backed emptyDir (8Gi `SizeLimit`, no `Medium`) holding the two subPath mounts `go-build` and `gotmp`. The pod env points `GOCACHE=/sandbox-cache/go-build` and `GOTMPDIR=/sandbox-cache/gotmp` there, so the entire regenerable Go build-cache economy — previously Go's `$HOME/.cache/go-build` and `/tmp` defaults, both PVC subPaths — dies with the pod instead of accumulating on the PVC (the #1744 evidence: 55%→93% in minutes under five concurrent Go lanes, ~5G/hour regrowth; the PVC is never resized).
+`/sandbox-cache` is an emptyDir holding the two subPath mounts `go-build` and `gotmp`. The pod env points `GOCACHE=/sandbox-cache/go-build` and `GOTMPDIR=/sandbox-cache/gotmp` there, so the entire regenerable Go build-cache economy — previously Go's `$HOME/.cache/go-build` and `/tmp` defaults, both PVC subPaths — dies with the pod instead of accumulating on the PVC (the #1744 evidence: 55%→93% in minutes under five concurrent Go lanes, ~5G/hour regrowth; the PVC is never resized).
+
+!!! warning "Amended by #2420: the disk-backed era is superseded"
+    #1758 shipped this volume as a **disk-backed** emptyDir (`Medium: ""`, 8Gi `SizeLimit`) — "build caches need capacity, not RAM", with eviction named the correct failure mode for a cache that dies with the pod anyway. That trade had two kill paths, both measured in the 0.44.48–.51 window (issue #2420: pods killed mid-turn while lanes ran; the work survives on the PVC, the in-flight turns do not):
+
+    1. **Per-volume eviction** — kubelet evicts the POD when `GOCACHE` crosses the `SizeLimit` (ephemeral-storage accounting), killing the in-flight turn for the sake of regenerable state.
+    2. **Node-pressure eviction** — the disk-backed volume consumes node disk, so sustained Go lanes push the node toward kubelet's disk-pressure thresholds; neighbors die too.
+
+    Since #2420 the volume is **MEMORY-backed tmpfs** (`Medium: Memory`) with a **derived** `SizeLimit` = `min(memoryLimit/4, ceiling)`, ceiling default 8Gi (the #1758 addendum's bound, kept as the fleet-wide RAM ceiling; operator-dialable via `controller.workspaceBuildCacheSizeLimit` → `--workspace-build-cache-size-limit`, which can lower but never lift the bound past the fraction). tmpfs re-grounds the bound's enforcement as **ENOSPC**: a cache that crosses it fails the BUILD (regenerable, visible, recoverable in-turn via a cache prune) while the POD stays alive; tmpfs consumes no node disk, killing path 2 outright. Because tmpfs pages charge the container's memory cgroup, the bound is derived from the memory limit — cache growth ALONE caps strictly below the OOM threshold, so the naive Memory flip's third kill path (cgroup OOM) is unreachable too. The posture is pinned by `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive`.
 
 The subPath mounts put both directories in place at container start — kubelet creates missing subPath directories in the volume (`SafeMakeDir`) with the emptyDir root's `0777` mode, so the uid-1000 tooling can write immediately; the `go` tool itself never creates `GOTMPDIR` (it `MkdirTemp`s inside it, requiring the parent to exist). The volume is mounted on every container that runs platform tooling — the main container and the `workspace-setup` init, whose read-only root filesystem would otherwise fail every `go install`.
 
@@ -110,7 +118,7 @@ Notes:
 
 - **GOPATH deliberately stays on the PVC** (`/workspace/.local/share/go`): the module cache is re-downloadable but network-expensive and valuable across suspend/resume; the disk-recovery lever covers it under pressure.
 - npm/pip/playwright caches still live under their `$HOME` conventions on the PVC; the disk-recovery allowlist (#1753) remains the sweep for those.
-- The 8Gi bound's enforcement semantics (scan-based eviction, overshoot-tolerant by design) and the standing ephemeral-storage decision are documented in [Why ephemeral-storage limits are not set](#why-ephemeral-storage-limits-are-not-set).
+- The bound's enforcement semantics (tmpfs `SizeLimit` → `ENOSPC` on the build, never pod eviction) and the standing ephemeral-storage decision are documented in [Why ephemeral-storage limits are not set](#why-ephemeral-storage-limits-are-not-set).
 
 ---
 
@@ -311,9 +319,9 @@ The pod builder does **not** set `ephemeral-storage` requests or limits on works
 | `/workspace` (PVC `subPath: workspace`) | **No** | PVC-backed. |
 | `/home/sandbox` (PVC `subPath: home`) | **No** | PVC-backed. |
 | `/sandbox-cfg` (emptyDir, `Medium: Memory`) | **No** | Counts toward memory, not ephemeral storage. |
-| `/sandbox-cache` (emptyDir, disk, 8Gi `SizeLimit`, #1758) | **Yes** | The one deliberate disk-backed consumer — bounded by its own per-volume `SizeLimit` (see below). |
+| `/sandbox-cache` (emptyDir, tmpfs, derived `SizeLimit`, #1758/#2420) | **No** | Since #2420 tmpfs — counts toward the container's memory cgroup (the derived bound keeps cache growth below the OOM threshold), not ephemeral storage; consumes no node disk. |
 
-Pre-#1758 the only consumer was container logs, and kubelet's own log rotation already bounded them — a per-pod ephemeral-storage limit added no protection beyond that. #1758 adds the second, deliberate consumer and bounds it where the concern actually lives:
+Pre-#1758 the only consumer was container logs, and kubelet's own log rotation already bounded them — a per-pod ephemeral-storage limit added no protection beyond that. #1758 added a second, deliberate consumer and bounded it where the concern actually lived. #2420 moved that consumer OFF node disk entirely (tmpfs), so the standing decision holds again with logs as the only node-disk consumer:
 
 !!! warning "Amended by #1758: the disk-backed emptyDir era"
     The original warning here said: *"If a future feature introduces a node-disk-backed `emptyDir` (`Medium: ""`), per-pod ephemeral limits would need to come back, scoped to the actual concern."* That future arrived with #1758's build cache, and the scope-accurate mechanism chosen is the **per-volume `SizeLimit` (8Gi)** — not per-pod/per-container `ephemeral-storage` limits:
@@ -323,6 +331,9 @@ Pre-#1758 the only consumer was container logs, and kubelet's own log rotation a
     - Enforcement is **eviction-manager scan-based, not instantaneous**: between scans the volume can overshoot 8Gi by whatever the workload wrote in the window; the overshoot heals via eviction on the next scan. The cache is regenerable and dies with the pod, so overshoot-tolerant bounding is the right trade. The bound itself is pinned by test (`TestGoCacheEconomy_RelocatedToEmptyDir`).
 
     If a SECOND unbounded disk-backed surface is ever introduced, revisit per-pod ephemeral limits — this amendment covers exactly one deliberate, self-bounded consumer.
+
+!!! note "Amended by #2420: the eviction-based enforcement is the bug, not the trade"
+    #2420 measured #1758's eviction-based enforcement killing pods mid-turn (issue #2420: per-volume eviction on `SizeLimit` crossings, plus node-disk consumption feeding kubelet's disk-pressure eviction — neighbors died too). The build cache moved to **tmpfs** (`Medium: Memory`) with a **derived** bound (`min(memoryLimit/4, ceiling)`, ceiling default 8Gi, operator-dialable via `controller.workspaceBuildCacheSizeLimit`): the bound's enforcement is now `ENOSPC` on the build — regenerable state fails regenerably, the pod survives — and the node-disk consumer is gone, so the "second deliberate disk-backed consumer" this section was amended for no longer exists. The per-pod `ephemeral-storage` limits stay unset for the original reason, unchanged: the only node-disk consumers are kubelet's rotated container logs. The posture is pinned by `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive` and `TestGoCacheEconomy_RelocatedToEmptyDir`.
 
 ---
 

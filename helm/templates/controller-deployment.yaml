@@ -98,6 +98,17 @@ spec:
             {{- if and .Values.controller.workspaceTerminationGraceSeconds (ne (int .Values.controller.workspaceTerminationGraceSeconds) 0) }}
             - --workspace-termination-grace-seconds={{ .Values.controller.workspaceTerminationGraceSeconds }}
             {{- end }}
+            {{- /* #2420 — the build-cache tmpfs ceiling dial. Empty (the
+                   default) wires NOTHING: the controller's built-in
+                   derived ceiling (8Gi) stands, zero behavior change for
+                   untouched installs. A set value must reach the
+                   controller argv — the documented lever is dead if the
+                   value never renders (the #2402 r1 silent-no-op-knob
+                   class, pinned by TestPin_BC_BuildCacheChartSurface).
+                */ -}}
+            {{- with .Values.controller.workspaceBuildCacheSizeLimit }}
+            - --workspace-build-cache-size-limit={{ . }}
+            {{- end }}
             {{- /* G2 — workspace admission allow-lists. The controller's
                    ValidatingWebhook reads these to gate Spec.Runtime
                    image references and Spec.Storage parameters. Empty

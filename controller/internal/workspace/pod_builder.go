@@ -266,6 +266,12 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 	// behind the agent seam (supervisor) — containment per #942.
 	mainContainer.Env = append(mainContainer.Env, platformBaseEnv()...)
 
+	// #2420: the build-cache bound is DERIVED from the container's
+	// memory limit — min(limit/4, ceiling) — so tmpfs cache growth
+	// alone can never OOM the pod (buildCacheSizeLimitFor below).
+	buildCacheSizeLimit := buildCacheSizeLimitFor(
+		requirements.Limits[corev1.ResourceMemory], r.BuildCacheSizeLimit)
+
 	volumes := []corev1.Volume{
 		{Name: "workspace", VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: workspace.Status.PVCName},
@@ -287,16 +293,28 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 			SizeLimit: ptrQuantity("96Mi"),
 		}}},
 		// #1758 (the #1744 maintainer addendum): the regenerable Go
-		// cache economy. DISK-backed (no Medium) on purpose — build
-		// caches need capacity, not RAM; the credential tmpfs volumes
-		// above are the opposite trade. 8Gi SizeLimit bounds it per
-		// pod; exceeding it evicts the pod, which is the correct
-		// failure mode for a cache that dies with the pod anyway
-		// (GOCACHE=/sandbox-cache/go-build, GOTMPDIR=/sandbox-cache/
-		// gotmp via platformBaseEnv). This is what stops the
-		// 55%→93%-in-minutes PVC fill under concurrent Go lanes.
+		// cache economy. Dies with the pod — correct for caches (a
+		// persistent cache would reintroduce the PVC fill #1758
+		// stopped). Since #2420 the emptyDir is MEMORY-backed tmpfs
+		// (Medium: Memory) with a DERIVED SizeLimit — the disk-backed
+		// 8Gi SizeLimit shape (the #1758 trade: "exceeding it evicts
+		// the pod, which is the correct failure mode") killed pods
+		// mid-turn in the 0.44.48–.51 window (issue #2420), two ways:
+		// kubelet's per-volume ephemeral-storage eviction when GOCACHE
+		// crossed the bound, and node-disk consumption feeding
+		// kubelet's disk-pressure eviction (neighbors died too).
+		// tmpfs re-grounds the bound's enforcement as ENOSPC — a cache
+		// that crosses it fails the BUILD (regenerable, visible,
+		// recoverable in-turn via a cache prune) while the POD stays
+		// alive — and consumes no node disk, killing the pressure path
+		// outright. Because tmpfs pages charge the container's memory
+		// cgroup, the bound is derived min(memoryLimit/4, ceiling):
+		// cache growth ALONE caps strictly below the OOM threshold, so
+		// the naive Memory flip's third kill path (cgroup OOM) is
+		// unreachable too (buildCacheSizeLimitFor below).
 		{Name: "build-cache", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
-			SizeLimit: ptrQuantity("8Gi"),
+			Medium:    corev1.StorageMediumMemory,
+			SizeLimit: &buildCacheSizeLimit,
 		}}},
 	}
 
@@ -581,16 +599,18 @@ func (r *WorkspaceReconciler) buildPod(ctx context.Context, workspace *v1.Worksp
 //     YAML.
 //   - ephemeral-storage is intentionally NOT set on the pod. The
 //     workspace's writable surfaces (PVC subPaths for /workspace,
-//     /home, /tmp; Memory-backed emptyDir for /sandbox-cfg) do not
-//     count toward node ephemeral storage. The node-disk consumers
-//     are kubelet's container log files (kubelet already rotates
-//     them, ~50 MiB per pod) and — since #1758 — the build-cache
-//     emptyDir, which carries its OWN per-volume 8Gi SizeLimit with
-//     eviction-based enforcement: bounding exactly that surface where
-//     the concern lives. A per-pod ephemeral limit would sweep logs
-//     and the bounded cache into one spurious-eviction trigger while
-//     adding no bound the SizeLimit doesn't already provide. The
-//     decision record (including the #1758 amendment) lives in
+//     /home, /tmp; Memory-backed emptyDirs for /sandbox-cfg,
+//     /sandbox-runtime and — since #2420 — /sandbox-cache) do not
+//     count toward node ephemeral storage. The only node-disk consumer
+//     is kubelet's container log files (kubelet already rotates them,
+//     ~50 MiB per pod): #1758's build-cache emptyDir was the second
+//     one (disk-backed, 8Gi SizeLimit, eviction-based enforcement),
+//     but #2420 moved it to tmpfs with a derived SizeLimit after the
+//     eviction-based shape killed pods mid-turn (issue #2420) —
+//     tmpfs consumes no node disk, so a per-pod ephemeral limit would
+//     bound ONLY the rotated logs while sweeping them into a
+//     spurious-eviction trigger with nothing else. The decision record
+//     (including the #1758 and #2420 amendments) lives in
 //     docs/operator/storage.md "Why ephemeral-storage limits are not
 //     set".
 //   - Quantity parsing failures fall back to the default rather than
@@ -699,6 +719,50 @@ func resourceRequirementsFor(workspace *v1.Workspace) corev1.ResourceRequirement
 			corev1.ResourceMemory: memLim,
 		},
 	}
+}
+
+// buildCacheSizeLimitFor (#2420) derives the build-cache tmpfs bound
+// from the workspace container's memory limit: min(limit/4, ceiling).
+//
+// The fraction is the invariant's engine. tmpfs pages charge the
+// container's memory cgroup, so an UN-derived tmpfs SizeLimit would
+// just move #2420's kill from kubelet eviction to cgroup OOM: a cache
+// crossing the bound must fail the BUILD (ENOSPC — regenerable,
+// visible, recoverable in-turn), never the POD. Capping the tmpfs at
+// limit/4 keeps cache growth ALONE (without toolchain RSS) strictly
+// below the OOM threshold with a 4x margin, and scales the cache with
+// the memory the pod already reserved — a 2Gi-limit workspace gets a
+// 512Mi cache, a 64Gi-limit lane gets the 8Gi ceiling.
+//
+// The ceiling (default 8Gi — the #1758 addendum's bound, kept as the
+// fleet-wide RAM ceiling) caps big-memory pods: a 64Gi lane would
+// otherwise reserve a 16Gi tmpfs it never needs.
+//
+// The operator knob (--workspace-build-cache-size-limit /
+// controller.workspaceBuildCacheSizeLimit) overrides the CEILING only —
+// it can lower the bound but never lift it past the fraction, so the
+// #2420 invariant is not dialable away. An empty or unparseable value
+// falls back to the default ceiling (degrade gracefully, matching
+// resourceRequirementsFor's parse discipline).
+func buildCacheSizeLimitFor(memLimit resource.Quantity, ceiling string) resource.Quantity {
+	const defaultCeiling = "8Gi"
+	parse := func(s string) (resource.Quantity, bool) {
+		q, err := resource.ParseQuantity(s)
+		return q, err == nil
+	}
+	ceil := resource.MustParse(defaultCeiling)
+	if ceiling != "" {
+		if q, ok := parse(ceiling); ok {
+			ceil = q
+		}
+	}
+	// The fraction arm: memoryLimit/4, binary units (the tmpfs cap is
+	// memory, so BinarySI matches the limit's format family).
+	fraction := resource.NewQuantity(memLimit.Value()/4, resource.BinarySI)
+	if fraction.Cmp(ceil) <= 0 {
+		return *fraction
+	}
+	return ceil
 }
 
 func multiplyQuantity(q resource.Quantity, factor int64) resource.Quantity {

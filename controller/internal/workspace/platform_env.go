@@ -66,9 +66,14 @@ func platformBaseEnv() []corev1.EnvVar {
 		// GOCACHE in $HOME/.cache/go-build and GOTMPDIR in /tmp — both
 		// PVC subPaths (every writable surface agents get is PVC-backed;
 		// agents cannot self-relocate), which is the 55%→93%-in-minutes
-		// fill incident. Both point at the dedicated disk-backed
-		// build-cache emptyDir (pod_builder: 8Gi SizeLimit, dies with
-		// the pod — correct for caches). GOPATH stays PVC-mounted:
+		// fill incident. Both point at the dedicated build-cache
+		// emptyDir (pod_builder: dies with the pod — correct for
+		// caches). Since #2420 that emptyDir is MEMORY-backed tmpfs with
+		// a DERIVED SizeLimit — min(memoryLimit/4, ceiling) — so a cache
+		// that crosses the bound fails the BUILD (ENOSPC, recoverable
+		// in-turn via a cache prune) while the POD stays alive; the
+		// disk-backed 8Gi shape was enforced by kubelet EVICTION and
+		// killed pods mid-turn (issue #2420). GOPATH stays PVC-mounted:
 		// GOMODCACHE re-downloads are network-expensive and durable
 		// across suspend/resume by design; its diskrecovery class
 		// covers pressure sweeps.
