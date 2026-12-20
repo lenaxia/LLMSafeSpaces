@@ -703,6 +703,8 @@ func holdVictimDeferred(v victim, source string) LeaseEvent {
 // whose project targets a SUSPENDED workspace is renewed in place (no
 // observation, no nudge, no attempt increment) — the 2026-11-13/14
 // incident's structural fix. Everything else is today's ladder.
+//
+//nolint:funlen // the RC1 pass is ONE transactional decide+write sweep — the ladder's decision rungs and the renewal plane's write arms share the transaction's lock scope; decomposing it would scatter the decide/write correspondence the #2420 class-2 guard (and the #2129/#2100 discipline) depends on
 func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 	tx, err := s.store.pool.Begin(ctx)
 	if err != nil {

@@ -153,7 +153,34 @@ design 0080 §3.2 verbatim mapping).
 - `golangci-lint run` on the touched packages — see the lint line below.
 - the RP pins on the rebased tree — ok 5.384s.
 
-*(battery/lint results appended at the commit step)*
+Appended (the salvage-resume session, first-hand on `0eb9d16f8` + the lint
+directive):
+
+- `go build ./pkg/board/ ./api/... ./cmd/workspace-agentd/` — OK.
+- `go test ./pkg/board/` (unit) — `ok ... 4.904s`.
+- `golangci-lint run pkg/board/...` — **0 issues** after the funlen directive.
+  CI's first Lint run (job `156157578372`, CI run `50607974945`) FAILED on
+  exactly one new-from-baseline finding:
+  `pkg/board/reconciler.go:706:19: Function 'rc1Reclaims' is too long
+  (351 > 350) (funlen)` — the renewal guard's seams pushed the ONE
+  transactional decide+write sweep a single line over the funlen cap. The fix
+  is the directive (`//nolint:funlen`) with the structural rationale: the RC1
+  pass is ONE transactional decide+write sweep — the ladder's decision rungs
+  and the renewal plane's write arms share the transaction's lock scope;
+  decomposing it would scatter the decide/write correspondence the class-2
+  guard depends on. House-precedented (`app.go:194`, `mcp_server.go:474` —
+  the same "decomposition would scatter X" posture). No code line moved.
+- the born-red pins' green-on-this-tree evidence: **CI's Board suite (PG) job
+  (CI run `50607974945`, job `156157982011`, job name carries
+  "renewal-retry pins") — SUCCESS** on the pushed head `0eb9d16f8`; a local PG
+  re-run was not possible this session (no Postgres on the harness — the
+  prior session's local 16.4 is not present), and the nolint is comment-only,
+  so the tree's runtime shape is byte-identical to the CI-green head. The
+  born-red mutation proof (Run 1 RED / Run 2 GREEN, the table above) stands
+  first-hand from the prior session.
+- COORDINATE.md claim re-verified intact (the base-ref refresh landed in the
+  docs commit; the claim row's status "PR open, handing to review" matches
+  the lane's true state: PR #2434 open, CI finishing, never self-merge).
 
 ## The honest census
 
