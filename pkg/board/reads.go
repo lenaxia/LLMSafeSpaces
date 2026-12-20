@@ -803,7 +803,13 @@ func (s *Service) healthTruthPlane(ctx context.Context, h *Health, workspaceID s
 		SELECT count(*) FROM session_presence
 		WHERE workspace_id = $1::uuid AND state = 'unknown'
 		  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err != nil {
-		unknownFresh = 0 // the drain telemetry is best-effort, never the snapshot's failure
+		// The probe's failure is a SILENT FALSE ZERO on exactly the
+		// visibility surface built to end the storm's blindness — the
+		// false-zero-from-unreachability class the storm's own fix #1
+		// killed. Loud, never silent (the router's twin probe logs too).
+		slog.Warn("board health: the truth-plane drain probe failed — UnknownFresh reports 0, the drain visibility is blind this pass",
+			"workspaceID", workspaceID, "error", err)
+		unknownFresh = 0
 	}
 	claimsActive := len(h.ActiveLeases)
 	degraded := false

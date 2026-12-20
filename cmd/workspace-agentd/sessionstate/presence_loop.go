@@ -248,7 +248,8 @@ func (a *Authority) rederivePass(ctx context.Context) {
 	// file-scan evidence arm touches no shared mutable state outside
 	// a.mu, and no fleet attach (the drain never competes with the
 	// workers). The bounded workers keep one tick's wall time inside
-	// the budget; a 993-session boot drains in ~2 ticks.
+	// the budget; the batch caps total consults — 993 ÷ 128 ≈ 8 ticks
+	// ≈ 2 minutes for the storm's own boot.
 	const rederiveWorkers = 8
 	work := make(chan string, len(ids))
 	for _, sid := range ids {

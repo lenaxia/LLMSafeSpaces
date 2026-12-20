@@ -37,11 +37,11 @@ indirection; the mcp-seam single-definition pin verified intact.
 
 ### 3. The presence drain throughput (`cmd/workspace-agentd/sessionstate/presence*`)
 
-`presenceRederiveBatch` 4 → 32/tick + the live-first ordering. The boot backlog is
+`presenceRederiveBatch` 4 → 128/tick with 8 parallel walkers + the live-first ordering. The boot backlog is
 the whole harness session list — at 4/tick on a 15s tick a 768-session backlog
 flooded the truth plane with `unknown` for ~48 minutes (the UI's truth drowned
 while the registry floor already answered idle — two answers per session, the D9
-class). 32/tick is the 8× bump — 128/min drains it in ~24 ticks (~6 minutes). The
+class). 128/tick caps the consults: 993 ÷ 128 ≈ 8 ticks ≈ 2 minutes; 768 ÷ 128 = 6 ticks ≈ 90s. The
 reads ride the file-scan evidence arm (never a fleet attach — the drain does not
 compete with the workers' fleet arbitration). Born-red: the old constant drains 4,
 the drain pin reddens ("flooding the truth plane for ~48 minutes").

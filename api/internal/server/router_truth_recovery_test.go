@@ -24,8 +24,10 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -138,6 +140,23 @@ func TestWorkspaceSessionsList_TruthRecoveryHeaders(t *testing.T) {
 // silent branch. The database handle is CLOSED (the query errors): the
 // headers omit (the handler cannot know the state) and the log carries
 // the failure (the pinned warning word).
+// captureHandler captures the default slog records — the loudness pin's
+// instrument (a log nothing asserts is the storm's class).
+type captureHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *captureHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *captureHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.records = append(h.records, r)
+	return nil
+}
+func (h *captureHandler) WithAttrs(attrs []slog.Attr) slog.Handler { return h }
+func (h *captureHandler) WithGroup(name string) slog.Handler       { return h }
+
 func TestWorkspaceSessionsList_TruthRecoveryProbeFailureIsLoud(t *testing.T) {
 	h := testharness.New(t)
 	pool := h.Pool()
@@ -153,10 +172,23 @@ func TestWorkspaceSessionsList_TruthRecoveryProbeFailureIsLoud(t *testing.T) {
 	dbSvc := &database.Service{DB: h.SQLDB()}
 	require.NoError(t, dbSvc.DB.Close()) // the probe's query will fail
 
+	// The LOUDNESS pin: the default slog swapped for the capture —
+	// deleting the router's slog.Warn still passes the header asserts;
+	// THIS assert is the one that catches the silent branch.
+	capture := &captureHandler{}
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(capture))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
 	router, _ := truthRecoveryRouter(t, wsID, dbSvc)
 	rec := truthRecoveryGet(t, router, wsID)
 	require.Equal(t, http.StatusOK, rec.Code, "the list itself still serves (the telemetry failure never fails the snapshot)")
 	require.Empty(t, rec.Header().Get("X-Workspace-Truth-Recovering"),
 		"the failed probe omits the headers — never a fabricated state")
 	require.Empty(t, rec.Header().Get("X-Workspace-Truth-Unknown-Fresh"))
+	capture.mu.Lock()
+	loud := len(capture.records) > 0
+	capture.mu.Unlock()
+	require.True(t, loud,
+		"born-red: deleting the router's slog.Warn leaves the probe's failure silent — the storm's own class")
 }

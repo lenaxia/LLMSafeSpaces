@@ -86,14 +86,15 @@ const (
 	// lesson — the owner's ruling): the first bump's 32/serial tick was
 	// still ~2.1/s — a 993-session boot drowned the truth plane in
 	// unknown for ~8 minutes and the operator had NO indication while
-	// it drained. The walkers are independent per session (the
-	// file-scan evidence arm — no fleet attach, no shared mutable state
-	// outside a.mu); 8 × the bounded walk fits the 15s tick's wall time
-	// and drains a 993-session boot in ~2 ticks (~30s). The flood is
-	// also VISIBLE while it drains (the truth_plane health line's
-	// UnknownFresh count — the operator sees the drain, never silence).
-	// The unknown window itself stays honest (§3.4 — the state
-	// machine's boot rule is untouched).
+	// it drained. The batch caps TOTAL consults per tick: 993 ÷ 128 ≈
+	// 8 ticks ≈ 2 minutes at the 15s tick — the 8 walkers only cut the
+	// wall time per tick (8 × the bounded walk fits the 15s budget).
+	// The walkers are independent per session (the file-scan evidence
+	// arm — no fleet attach, no shared mutable state outside a.mu).
+	// The flood is VISIBLE while it drains (the truth_plane health
+	// line's UnknownFresh count — the operator sees the drain, never
+	// silence). The unknown window itself stays honest (§3.4 — the
+	// state machine's boot rule is untouched).
 	presenceRederiveBatch = 128
 )
 
