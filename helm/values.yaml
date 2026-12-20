@@ -2094,6 +2094,17 @@ board:
   # Loader default 300 (the 5m phantom-reap bound); <=0 disables the
   # arm entirely (the born-red control — the pre-fix starved world).
   resumeReconcileGraceSeconds: 300
+  # The 2026-12-16 starvation leg: the quiet-threshold wake's cadence in
+  # seconds (QuietWakeThreshold on the board engine config) — a claim
+  # holder whose WORKER activity has been quiet past this receives the
+  # CONTINUE sentinel, INDEPENDENT of the lease TTL (the wake-to-quiet
+  # belt beside the lease ladder). Loader default 900 (15m). The env
+  # override REJECTS <=0 (the R6 invalid-ignored contract — a
+  # non-positive env value never clobbers the base), so the DISABLE
+  # posture is config-yaml-only (an explicit <=0 maps to the engine's
+  # disabled arm); this chart surface threads POSITIVE overrides
+  # (quietWakeSeconds: 1800 → env, tuned — never a silent no-op knob).
+  quietWakeSeconds: 900
   # #2100 store-native evidence transport — the ENGINE half's switch:
   # false makes the API derive no advance store-side (the emitter's
   # declared flag is trusted verbatim). The AGENTD half (ungated

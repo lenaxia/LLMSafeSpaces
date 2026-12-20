@@ -14142,6 +14142,21 @@ components:
             frame-silent; a streaming worker sits near 0, a mid-tool-
             call worker grows — both ALIVE). Absent = not busy or
             unknown (never 0). Read-edge derived per poll, never stored.
+        assigneeLiveState:
+          type: string
+          enum: [live, restored, gone]
+          description: |
+            The live-vs-restored session truth (the 2026-12-16
+            dead-session-claim-holder leg): the assignee session's
+            operational state — "live" (positive evidence a wake
+            reaches a live process: a mid-turn attestation or the
+            wsstate ACTIVE set), "restored" (PVC-persisted metadata
+            with NO attested live process — the compute-refresh class;
+            a wake to it must resume-or-fail-LOUD, never the bare
+            not-found), or "gone" (the index row tombstoned). Absent =
+            unknown (the ref never resolved, a degraded consult —
+            never a fabricated label). Read-edge derived per poll,
+            never stored.
         implementer_session:
           type: string
           description: |

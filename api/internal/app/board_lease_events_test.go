@@ -81,7 +81,7 @@ func TestBoardLeaseNudger_BusFirstThenV1Fallback(t *testing.T) {
 	bus, mr := leaseTestBus(t)
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "user-1", "ws-1", nil }
-	nudger := newBoardNudger(scope, sender, bus)
+	nudger := newBoardNudger(scope, sender, bus, nil)
 
 	p := board.NudgePayload{NudgeID: "n-1", TaskID: "task-9", TaskShortID: "tsk-x"}
 	require.NoError(t, nudger(context.Background(), "ses_worker", p))
@@ -98,7 +98,7 @@ func TestBoardLeaseNudger_BusFirstThenV1Fallback(t *testing.T) {
 			got[k] = v
 		}
 	}
-	assert.Equal(t, eventbus.LeaseNudgePayload("task-9", "tsk-x", "n-1", "ses_worker"), got,
+	assert.Equal(t, eventbus.LeaseNudgePayload("task-9", "tsk-x", "n-1", "ses_worker", ""), got,
 		"the payload is the shared builder's contract verbatim")
 	assert.Zero(t, sender.count(), "bus-delivered nudges take NO v1 direct send")
 
@@ -133,7 +133,7 @@ func TestBoardLeaseNudger_ScopeErrorIsStillTheSeamError(t *testing.T) {
 	bus, _ := leaseTestBus(t)
 	sender := &recordingV1Sender{}
 	scope := func(context.Context, string) (string, string, error) { return "", "", context.DeadlineExceeded }
-	nudger := newBoardNudger(scope, sender, bus)
+	nudger := newBoardNudger(scope, sender, bus, nil)
 	err := nudger(context.Background(), "ses_worker", board.NudgePayload{NudgeID: "n", TaskID: "t"})
 	require.Error(t, err, "the scope answer precedes any delivery path — bus or v1")
 	assert.Zero(t, sender.count())
@@ -204,7 +204,7 @@ func TestBoardLeaseEventbus_BreakerPausesOneWindow(t *testing.T) {
 	bus, mr := leaseTestBus(t)
 	ctx := context.Background()
 
-	require.NoError(t, bus.publish(ctx, "ws-9", eventbus.LeaseNudgeTopic("t"), eventbus.LeaseNudgePayload("t", "s", "n", "a")))
+	require.NoError(t, bus.publish(ctx, "ws-9", eventbus.LeaseNudgeTopic("t"), eventbus.LeaseNudgePayload("t", "s", "n", "a", "")))
 	publishedBefore := boardLeaseEventsPublished.Value()
 
 	// The transport dies: the in-flight publish fails and trips the

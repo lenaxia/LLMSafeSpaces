@@ -515,8 +515,23 @@ jobs:
   # The run filter also carries the #2420 class-2 renewal-retry pins
   # (TestPin_RP_*, the liveness-renewal plane's transport-failure pins —
   # the same PG-gated BoardSuite, the same skip-silently hazard).
+  #
+  # The executor restoration (2026-12-20, the review's test-integrity
+  # finding on PR #2428): the quiet-wake integration battery
+  # (TestPin_QW_A…QW_F — the born-red starvation shape, the busy/unknown
+  # guards, the lease-due ownership, the re-wake cadence, the suspension
+  # freeze, the dead-claim reclaim) and the app package's
+  # TestHubLiveAssignees_* live-truth family (the truth table, the
+  # degraded-consult UNKNOWN arm, the unwired legs) had NO executor:
+  # the battery is `//go:build integration` (invisible to every `./...`
+  # lane) and the hub family skips wherever no postgres service exists
+  # (the Test jobs carry none). The #2411 precedent: landed-but-never-
+  # executed pins ride the executed battery that owns their tier — this
+  # lane. The filter stays name-scoped (the BoardSuite's legacy families
+  # remain unactivated); the hub step is untagged — its PG-gating is the
+  # testharness's own skip discipline against this job's service.
   board-generation-suite:
-    name: Board suite (PG) — generation-health + renewal-retry pins, chaos chain
+    name: Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain
     runs-on: ubuntu-latest
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
@@ -547,8 +562,14 @@ jobs:
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
           migrate -path api/migrations -database "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable" up
 
-      - name: Generation-health BoardSuite pins (the breaker's platform arm)
-        run: go test -tags integration -timeout 600s -count=1 -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_)' ./pkg/board/
+      - name: BoardSuite pins (PG) — the breaker's platform arm + the renewal-retry RP + the quiet-wake QW-A…QW-F batteries
+        # -v is the r1 rule's own evidence: every named family's tests
+        # must appear in the leg's output (a name-scoped filter that
+        # matched nothing would still print ok).
+        run: go test -tags integration -timeout 600s -count=1 -v -run 'TestBoardSuite/(TestGenerationUnhealthy|TestPin_RP_|TestPin_QW)' ./pkg/board/
+
+      - name: The live-truth hub pins (TestHubLiveAssignees — the truth table + the degraded-consult UNKNOWN arm + the unwired legs)
+        run: go test -timeout 600s -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/
 
       - name: The AC8 cross-layer chaos chain (dead gateway → breaker → store → probe → wake)
         run: go test -tags integration -timeout 600s -count=1 -run 'TestGenerationChaos' ./cmd/workspace-agentd/
