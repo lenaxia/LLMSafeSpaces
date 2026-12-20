@@ -222,3 +222,49 @@ TestTurnResume|TestKill_|TestMCPHandler_ToolDescriptionGuidance|
 TestPiTurnResumeWiringPinned`) — ok; the package's full `TestPin_` family +
 `TestMCPBoard_ManagerInjectionSupply` (the plugin INJECTED_SESSION_TOOLS parity pin —
 `refresh_workspace` joined both sets in lockstep) — ok.
+
+## 7. Addendum — the r1 review round: the settled-tail guard (the hint arm's
+completed-in-grace refusal) + the header truth
+
+The AI review (round 0, head ec241172a) returned two findings; both fixed on the
+rebased tree (origin/main @ 4015dd2f4; CHANGELOG [Unreleased] conflict resolved —
+both sections kept):
+
+- **[correctness] The hint arm fired the replay for turns that COMPLETED inside the
+  45s grace.** The grace invites the calling turn to finish ("finish your thought
+  and commit first"); a turn that completes persists its settled assistant row above
+  the anchor, the pod dies having cut NOTHING — and the boot walk skipped assistant
+  rows entirely, reached the anchor, and fired: a false `[auto-resume] interrupted`
+  claim (the #1732 auditability amendment, inverted) + a duplicate re-execution. Fix:
+  the evidence walk (`messageEvidenceItem`) carries the assistant row's turn-finish
+  (V1 `info.finish` / 2.x top-level `finish` — the #1732 discriminator's own field),
+  and the hint arm gains the settled-tail guard on BOTH forms: the identity-anchored
+  walk (`walkAboveAnchor`, the takeover walk's widened verdict) refuses on the first
+  settled assistant row newer than the anchor, and the identity-less tail read
+  (`readTranscriptTail`, the tail struct replacing `danglingTailInstruction`)
+  refuses a settled assistant tail (finish "stop"/"length" — wire.go's normal-end
+  vocabulary, an ALLOW-LIST: an unrecognized future value must read as the cut's
+  premise, never as a completed turn). The sweep arm's contract is untouched (it
+  fires on dangling user tails only — structurally incapable of the completed shape).
+- **[docs-truth] The header's "every pod-death cut … leaves the same dangling tail"
+  over-claim reworded** to the dangling-tail-conditional claim (a mid-generation cut
+  that already produced output leaves an assistant tail, which the sweep skips; the
+  hint arm adjudicates those by the settled-finish guard).
+
+New pin: **TestPin_RR_CompletedInGrace_NeverReplayed** — the identity-anchored
+completed turn (settled assistant row above the anchor → 0 fires), the identity-less
+settled tail (→ 0 fires), and the contrast arm (a "unknown"-finish assistant row
+above the anchor = the cut's premise → fires). **Born-red, mutation F, first-hand**:
+the guard neutered (`settledTurnFinish` → `return false`) → both zero-fire assertions
+FAIL (1 fire each — the false interruption claim + duplicate execution, exactly the
+review's trace); tree restored byte-identical (`git diff` verified) → 9/9 PASS.
+
+Gates RE-RUN on the fixed tree: build clean, `gofmt -l` clean, `go vet`
+(cmd/workspace-agentd + pkg/agent/opencode) clean; `TestPin_RR_` — **9/9 PASS**; the
+sibling families (`TestMCPRefreshWorkspace|TestStrictBoardArgs|TestRestartReason|
+TestLogRestartReason|TestTurnResume|TestKill_|TestMCPHandler_ToolDescriptionGuidance|
+TestPiTurnResumeWiringPinned|TestMCPBoard_ManagerInjectionSupply` +
+`TestSessionEventCounts|TestSessionState|TestPresenceRecount` — the evidence-walk
+consumers) — ok; the turn-resume/refresh/pending-turn/restart-marker families — ok.
+The worklog file carries the NNNN_ sentinel per the charter (the prior attempt's
+self-assigned 1452_ number dropped — the renumber bot owns the numbering).

@@ -58,6 +58,11 @@ type replayFakeHarness struct {
 type fakeEvidenceRow struct {
 	ID   string `json:"id"`
 	Role string `json:"role"`
+	// Finish is the assistant row's turn-finish ("stop" the clean end,
+	// "unknown" the interrupted generation, "" the row that never
+	// completed) — the settled-tail guard's discriminator (#2420 item
+	// 6, the r1 review's correctness finding).
+	Finish string `json:"finish,omitempty"`
 }
 
 type fakeResumeFire struct {
@@ -89,7 +94,11 @@ func (f *replayFakeHarness) serve(t *testing.T) *httptest.Server {
 			f.mu.Unlock()
 			data := make([]map[string]any, 0, len(rows))
 			for _, row := range rows {
-				data = append(data, map[string]any{"id": row.ID, "type": row.Role})
+				item := map[string]any{"id": row.ID, "type": row.Role}
+				if row.Finish != "" {
+					item["finish"] = row.Finish
+				}
+				data = append(data, item)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "cursor": map[string]any{"next": nil}})
@@ -313,8 +322,11 @@ func TestPin_RR_ReplayIsAuditable(t *testing.T) {
 // TestPin_RR_BootReplayMarkerArmIdentityLessHint — the hint's
 // identity-less fallback (the capture could not prove an instruction
 // id): the marker still names the session, the tail adjudicates — a
-// dangling tail replays, an assistant tail replays anchored on the
-// marker alone (the turn produced output that died mid-flight).
+// dangling tail replays, an assistant tail whose finish carries the cut
+// ("" here: the row never completed — the cut landed mid-generation
+// after output started) replays anchored on the marker alone. A SETTLED
+// assistant tail is the completed-in-grace refusal — the separate
+// TestPin_RR_CompletedInGrace_NeverReplayed pin.
 func TestPin_RR_BootReplayMarkerArmIdentityLessHint(t *testing.T) {
 	harness := newReplayFakeHarness()
 	srv := harness.serve(t)
@@ -345,6 +357,62 @@ func TestPin_RR_BootReplayMarkerArmIdentityLessHint(t *testing.T) {
 	runBootReplayPass(t, client, PendingTurnHint{SessionID: "ses_hint_assistant"}, true)
 	assert.Equal(t, 1, harness.fireCount("ses_hint_assistant"),
 		"an assistant tail under a marker-named session replays (the cut's output died mid-flight; the marker anchors it)")
+}
+
+// TestPin_RR_CompletedInGrace_NeverReplayed — the settled-tail guard
+// (the r1 review's correctness finding, #2420 item 6). The refresh
+// grace invites the calling turn to finish inside it ("so you can
+// finish your thought and commit first"): a turn that completes
+// persists its settled assistant row above the anchor and the pod dies
+// having cut NOTHING — replaying it would claim an interruption that
+// never happened (the #1732 auditability amendment, inverted) and
+// re-execute a completed instruction. The #1732 finish vocabulary is
+// the discriminator: "stop" (and "length") are the normal ends;
+// "unknown" is the interrupted generation's wire shape; "" is the row
+// that never completed. BORN-RED: against the pre-guard shape the hint
+// arm cannot distinguish the completed turn from a mid-flight cut and
+// fires — the zero-fire assertions below fail (verified first-hand by
+// mutation F in the worklog).
+func TestPin_RR_CompletedInGrace_NeverReplayed(t *testing.T) {
+	harness := newReplayFakeHarness()
+	srv := harness.serve(t)
+	client := v2TestClient(srv)
+	setAgentAddr(srv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	// The identity-anchored form: the hint's instruction's own turn
+	// completed — its settled assistant row (finish "stop") sits above
+	// the anchor in the newest-first transcript.
+	harness.addSession("ses_completed",
+		fakeEvidenceRow{ID: "msg_0101", Role: "assistant", Finish: "stop"},
+		fakeEvidenceRow{ID: "msg_0007", Role: "user"},
+	)
+	// The identity-less form: the tail row itself is the settled
+	// assistant row — the marker alone cannot make a completed turn a
+	// cut one.
+	harness.addSession("ses_completed_noid",
+		fakeEvidenceRow{ID: "msg_0102", Role: "assistant", Finish: "stop"},
+		fakeEvidenceRow{ID: "msg_0008", Role: "user"},
+	)
+	// The contrast arm: an assistant row above the anchor whose finish
+	// carries the cut ("unknown" — the V1 infra-cut shape the #1732
+	// classifier keys on) is the cut's premise — the replay fires.
+	harness.addSession("ses_cut_partial",
+		fakeEvidenceRow{ID: "msg_0103", Role: "assistant", Finish: "unknown"},
+		fakeEvidenceRow{ID: "msg_0007", Role: "user"},
+	)
+
+	runBootReplayPass(t, client, PendingTurnHint{SessionID: "ses_completed", InstructionID: "msg_0007"}, true)
+	assert.Equal(t, 0, harness.fireCount("ses_completed"),
+		"a turn that completed inside the grace is never replayed — the settled assistant row above the anchor refutes the cut")
+
+	runBootReplayPass(t, client, PendingTurnHint{SessionID: "ses_completed_noid"}, true)
+	assert.Equal(t, 0, harness.fireCount("ses_completed_noid"),
+		"the identity-less form refuses the settled tail the same way (a settled assistant tail is a completed turn, not a cut one)")
+
+	runBootReplayPass(t, client, PendingTurnHint{SessionID: "ses_cut_partial", InstructionID: "msg_0007"}, true)
+	assert.Equal(t, 1, harness.fireCount("ses_cut_partial"),
+		"the contrast arm: an assistant row with the cut's finish (unknown) above the anchor is the cut's premise — the replay fires")
 }
 
 // TestPin_RR_BootReplayKillSwitch — the loud-rollback switch rolls the

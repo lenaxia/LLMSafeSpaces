@@ -25,11 +25,15 @@ package main
 //     instruction's identity. High confidence, cut-anchored.
 //  2. The claim-holder sweep arm — every board-worker session
 //     (boardWorkerSessions, the /exchange registry that survives the pod
-//     recreation) whose transcript ends with a dangling user instruction
-//     (the newest message is a user message with no assistant turn after
-//     it). This is the broad net: every pod-death cut — refresh force,
-//     the eviction kills, the compute-refresh class — leaves the same
-//     dangling tail, marker or no marker.
+//     recreation) whose transcript tail DANGLES: the newest message is
+//     a user instruction with no assistant turn after it. This is the
+//     broad net for the tail-dangling sub-class, marker or no marker —
+//     the refresh force, the eviction kills, and the compute-refresh
+//     class all leave that shape when the cut lands before any output
+//     persisted. A cut that landed mid-generation AFTER output started
+//     leaves an assistant tail instead, which the sweep skips (it holds
+//     no marker anchor to name the instruction); the hint arm
+//     adjudicates assistant tails by the settled-finish guard below.
 //
 // Each target is re-driven ONCE through the #1732-A2 seam
 // (turnResumeSupervisor.replayPendingTurn): the auditable TurnResumeText,
@@ -175,7 +179,9 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 
 	// Arm 2: the claim-holder sweep (the broad net). Tail-dangling
 	// worker sessions only — the transcript's newest message is a user
-	// instruction with no assistant turn after it.
+	// instruction with no assistant turn after it. Assistant tails are
+	// the hint arm's adjudication (it holds the marker anchor; the
+	// sweep does not).
 	for _, sid := range bootReplayWorkerIDs() {
 		if targets >= bootReplayMaxTargets {
 			break
@@ -183,7 +189,7 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 		if sid == hint.SessionID && hasHint {
 			continue // the hint arm already adjudicated this session
 		}
-		instructionID, dangling, err := danglingTailInstruction(sweepCtx, reader, sid)
+		tail, err := readTranscriptTail(sweepCtx, reader, sid)
 		if err != nil {
 			if log != nil {
 				log.Warn("turn boot replay: transcript read failed — the session's truth is unverifiable, skipping (never replay on an unverifiable tail)",
@@ -191,11 +197,11 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 			}
 			continue
 		}
-		if !dangling {
-			continue
+		if !tail.danglingUserInstruction {
+			continue // the sweep fires on the tail-dangling sub-class only
 		}
 		targets++
-		if supervisor.replayPendingTurn(sweepCtx, sid, instructionID) {
+		if supervisor.replayPendingTurn(sweepCtx, sid, tail.instructionID) {
 			replayed++
 		}
 	}
@@ -207,21 +213,25 @@ func runBootTurnReplay(ctx context.Context, client *OpenCodeClient, hint Pending
 	return nil
 }
 
-// replayHintedSession adjudicates the hinted session: the takeover
-// guard's boot-time form is anchored on the hint's instruction identity
-// — any user message NEWER than it (found above it in the newest-first
-// walk) means the human took over after the cut: never replayed. The
-// identity-less hint (the capture could not prove an id) falls back to
-// the tail: a dangling tail replays, an assistant tail means the turn
-// had already produced output — still replayed, anchored by the marker
-// alone (the marker names the cut; the walk proves no newer user
-// instruction exists above the tail's assistant row... the tail IS the
-// newest row, so a user message after the cut would BE the tail — the
-// assistant tail is takeover-clear by construction).
+// replayHintedSession adjudicates the hinted session: the marker names
+// the cut; the transcript decides. The walk newest-first from the tail
+// down to the hint's instruction carries TWO refusals — a USER row
+// newer than the instruction is the human taking over (the #1732
+// takeover clock's boot-time form), and an assistant row whose finish
+// SETTLED ("stop"/"length") is the turn completing inside the refresh
+// grace window: the receipt's own invitation ("finish your thought and
+// commit first") makes that the encouraged flow, the pod died having
+// cut nothing of the turn, and replaying it would claim an
+// interruption that never happened (the #1732 auditability amendment,
+// inverted) and re-execute a completed instruction. Every other shape —
+// the dangling user tail, the assistant tail whose finish carries the
+// cut (unknown / error / a mid-turn tool-calls step / a row that never
+// completed), the unprovable identity — is the cut's premise: the
+// replay fires.
 func replayHintedSession(ctx context.Context, reader opencodeStoreReader, supervisor *turnResumeSupervisor, hint PendingTurnHint) bool {
 	if hint.InstructionID == "" {
 		// No durable identity: the tail adjudicates.
-		instructionID, dangling, err := danglingTailInstruction(ctx, reader, hint.SessionID)
+		tail, err := readTranscriptTail(ctx, reader, hint.SessionID)
 		if err != nil {
 			if log != nil {
 				log.Warn("turn boot replay: hinted session's transcript read failed — skipping (never replay on an unverifiable tail)",
@@ -229,21 +239,31 @@ func replayHintedSession(ctx context.Context, reader opencodeStoreReader, superv
 			}
 			return false
 		}
-		if !dangling {
-			// The newest message is an assistant row: no user instruction
-			// exists above the cut's turn — the hint's session replays
-			// anchored on the marker alone (the instruction identity was
-			// never provable; the idempotency id is server-assigned and
-			// the once-per-boot bound carries the once-ness).
-			return supervisor.replayPendingTurn(ctx, hint.SessionID, "")
+		if tail.danglingUserInstruction {
+			return supervisor.replayPendingTurn(ctx, hint.SessionID, tail.instructionID)
 		}
-		return supervisor.replayPendingTurn(ctx, hint.SessionID, instructionID)
+		if tail.assistantTail && settledTurnFinish(tail.assistantFinish) {
+			if log != nil {
+				log.Info("turn boot replay: the hinted turn completed inside the grace window (a settled assistant tail) — the refresh cut nothing; not replaying",
+					zap.String("sessionID", hint.SessionID))
+			}
+			return false
+		}
+		// The newest row is an assistant message whose finish carries
+		// the cut (unknown/error/tool-calls/absent — the cut landed
+		// mid-generation after output started) or the history is empty:
+		// the marker alone anchors the replay (the instruction identity
+		// was never provable; the idempotency id is server-assigned and
+		// the once-per-boot bound carries the once-ness).
+		return supervisor.replayPendingTurn(ctx, hint.SessionID, "")
 	}
 
 	// The identity-anchored form: walk newest-first until the cut's
-	// instruction is found; any user row ABOVE it is post-cut human
-	// activity — takeover, never replayed.
-	took, err := userReengagedAbove(ctx, reader, hint.SessionID, hint.InstructionID)
+	// instruction is found; the rows above it are the cut turn's own
+	// output — a user row there is post-cut human activity (takeover)
+	// and a settled assistant row is the turn completing inside the
+	// grace window. Either refusal means never replayed.
+	verdict, err := walkAboveAnchor(ctx, reader, hint.SessionID, hint.InstructionID)
 	if err != nil {
 		if log != nil {
 			log.Warn("turn boot replay: hinted session's transcript read failed — skipping (never replay on an unverifiable tail)",
@@ -251,9 +271,16 @@ func replayHintedSession(ctx context.Context, reader opencodeStoreReader, superv
 		}
 		return false
 	}
-	if took {
+	switch {
+	case verdict.tookOver:
 		if log != nil {
 			log.Info("turn boot replay: the user re-engaged after the cut — never replaying",
+				zap.String("sessionID", hint.SessionID), zap.String("instructionID", hint.InstructionID))
+		}
+		return false
+	case verdict.settled:
+		if log != nil {
+			log.Info("turn boot replay: the hinted turn completed inside the grace window (a settled assistant row above the instruction) — the refresh cut nothing; not replaying",
 				zap.String("sessionID", hint.SessionID), zap.String("instructionID", hint.InstructionID))
 		}
 		return false
@@ -261,53 +288,113 @@ func replayHintedSession(ctx context.Context, reader opencodeStoreReader, superv
 	return supervisor.replayPendingTurn(ctx, hint.SessionID, hint.InstructionID)
 }
 
-// userReengagedAbove walks the session's transcript newest-first and
-// reports whether a USER message exists newer than anchorID (i.e. above
-// it in the newest-first walk, before the anchor is reached). The walk
-// is bounded by the evidence page budget; the anchor not being found
-// within the budget yields no verdict (nil) — the instruction identity
-// was not provable in the walk, and the caller falls through to the
-// replay (the marker anchors the cut; the once-per-boot bound carries
-// the once-ness).
-func userReengagedAbove(ctx context.Context, reader opencodeStoreReader, sessionID, anchorID string) (bool, error) {
+// bootReplayWalkVerdict is the identity-anchored walk's verdict over
+// the transcript rows newer than the cut's instruction anchor. Both
+// verdicts refuse the replay; the zero verdict (neither proved within
+// the walk) is the cut's premise.
+type bootReplayWalkVerdict struct {
+	// tookOver: a USER row newer than the anchor — the human re-engaged
+	// after the cut (the #1732 takeover clock's boot-time form).
+	tookOver bool
+	// settled: an ASSISTANT row newer than the anchor whose finish is a
+	// normal completion — the turn finished inside the refresh grace
+	// window; the refresh cut nothing of it.
+	settled bool
+}
+
+// walkAboveAnchor walks the session's transcript newest-first until the
+// anchor is reached, classifying the rows newer than it: the first user
+// row proves the takeover; the first settled assistant row proves the
+// turn completed (a mid-turn assistant row — finish "tool-calls", the
+// step whose continuation never arrived — refuses nothing, it is the
+// cut's premise). Bounded by the evidence page budget; the anchor not
+// being found within the budget yields the zero verdict — the
+// instruction identity was not provable in the walk, and the caller
+// falls through to the replay (the marker anchors the cut; the
+// once-per-boot bound carries the once-ness).
+func walkAboveAnchor(ctx context.Context, reader opencodeStoreReader, sessionID, anchorID string) (bootReplayWalkVerdict, error) {
 	cursor := ""
 	for page := 0; page < messageEvidencePageBudget; page++ {
 		items, next, err := reader.fetchMessageEvidencePage(ctx, sessionID, cursor)
 		if err != nil {
-			return false, err
+			return bootReplayWalkVerdict{}, err
 		}
 		for _, it := range items {
 			if it.ID == anchorID {
-				return false, nil // the anchor reached: nothing newer is a user instruction
+				return bootReplayWalkVerdict{}, nil // the anchor reached: the rows above it refused nothing
 			}
-			if it.Kind == "user" {
-				return true, nil // a user instruction newer than the cut's — the human took over
+			switch {
+			case it.Kind == "user":
+				return bootReplayWalkVerdict{tookOver: true}, nil // a user instruction newer than the cut's
+			case it.Kind == "assistant" && settledTurnFinish(it.Finish):
+				return bootReplayWalkVerdict{settled: true}, nil // the turn's own output completed
 			}
 		}
 		if next == "" {
-			return false, nil // history exhausted without the anchor: no verdict, no takeover
+			return bootReplayWalkVerdict{}, nil // history exhausted without the anchor: no verdict
 		}
 		cursor = next
 	}
-	return false, nil // page budget exhausted: no verdict, no takeover
+	return bootReplayWalkVerdict{}, nil // page budget exhausted: no verdict
 }
 
-// danglingTailInstruction reads the session's transcript tail (the
-// newest-first first page) and reports whether it ends with a dangling
-// user instruction — the newest message is a user message with no
-// assistant turn after it — together with that instruction's identity.
-// A first-page read error is the caller's unverifiable-truth skip; the
-// first page alone decides the tail (newest-first: the tail lives on
-// page one by construction).
-func danglingTailInstruction(ctx context.Context, reader opencodeStoreReader, sessionID string) (instructionID string, dangling bool, err error) {
+// transcriptTail is the newest-first first page's tail verdict — the
+// shape the replay arms adjudicate on (the tail lives on page one by
+// construction).
+type transcriptTail struct {
+	// danglingUserInstruction: the newest row is a user instruction with
+	// no assistant turn after it — the tail-dangling cut shape;
+	// instructionID is that instruction's identity.
+	danglingUserInstruction bool
+	instructionID           string
+	// assistantTail: the newest row is an assistant message — the cut
+	// landed mid-generation after output started, or the turn completed
+	// inside the grace window (settledTurnFinish on assistantFinish
+	// distinguishes).
+	assistantTail   bool
+	assistantFinish string
+}
+
+// readTranscriptTail reads the session's transcript tail (the
+// newest-first first page). An empty history yields the zero shape
+// (neither flag — the callers' existing empty-history postures hold).
+// A first-page read error is the caller's unverifiable-truth skip.
+func readTranscriptTail(ctx context.Context, reader opencodeStoreReader, sessionID string) (transcriptTail, error) {
 	items, _, err := reader.fetchMessageEvidencePage(ctx, sessionID, "")
 	if err != nil {
-		return "", false, err
+		return transcriptTail{}, err
 	}
-	if len(items) == 0 || items[0].Kind != "user" {
-		return "", false, nil
+	if len(items) == 0 {
+		return transcriptTail{}, nil
 	}
-	return items[0].ID, true, nil
+	switch items[0].Kind {
+	case "user":
+		return transcriptTail{danglingUserInstruction: true, instructionID: items[0].ID}, nil
+	case "assistant":
+		return transcriptTail{assistantTail: true, assistantFinish: items[0].Finish}, nil
+	}
+	return transcriptTail{}, nil
+}
+
+// settledTurnFinish reports whether an assistant row's finish value is
+// a NORMAL completion — the boot-time form of the #1732 discriminator.
+// The vocabulary is wire.go's own (the #1732 probe's record): "stop" is
+// the clean end, "length" the context-window end — both normal;
+// "unknown" (wire.TurnFinishUnknown) is the interrupted generation's
+// wire shape, the value the classifier keys on; "error" is the
+// partial-stream death (translate's AttachPartialTurnFailure contract);
+// "tool-calls" is a mid-turn step whose continuation never arrived —
+// dead at boot; "" is the row that never completed. The set is an
+// ALLOW-LIST on purpose: every value outside it is the cut's premise,
+// never the cut's refutation — an unrecognized future value must not
+// read as a settled completion (that failure direction would re-drive
+// an instruction whose state the walk could not prove completed).
+func settledTurnFinish(finish string) bool {
+	switch finish {
+	case "stop", "length":
+		return true
+	}
+	return false
 }
 
 // waitBootReplayHarness polls the harness's health within the bounded
