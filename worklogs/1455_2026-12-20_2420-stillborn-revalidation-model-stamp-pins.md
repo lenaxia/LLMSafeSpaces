@@ -160,3 +160,21 @@ Pristine worktree `/tmp/opencode/ms-pristine` at origin/main tip 3af7a40d4 (this
 **The CHANGELOG live-leg claim corrected to the measured truth (§10 supersedes the stale §5a residual):** the bullet's closing sentence no longer carries attempt 1's "the drive never claimed it … the non-flash cell stays live-unvalidated" — it records the opencode leg's LIVE MATCH (attempt 2's fresh spawn booted the tier-applied non-flash ref verbatim, no stillborn-kill, no dropped attach), the pi leg's fleet-boundary record (§5b), and the scratch rows' post-evidence deletion. Attempt 1's no-claim window stands as the §5a contention finding it was.
 
 **Scratch-cleanup verification (MEASURED this round):** `board_list prj-dapper-sweater-weeds` — only the six production #2420 lane rows + the acceptance-sweep row remain; neither scratch epic (`epc-copper-mint-remembers`, `epc-mossy-oregano-puzzles`) nor scratch story (`tsk-shaded-tanker-remembers`, `tsk-pallid-larkspur-speeds`) resolves; no row on the board carries a model override (the production tiers untouched, §5's discipline holding end-to-end).
+
+**The review verdict (MEASURED this round):** the AI reviewer APPROVED head `c7afbbb49` at 11:14:32Z — all five prior findings `status=fixed`, "No new findings this round", ledger verdict `approve` (job `review / review` pass, 8m45s).
+
+## 12. The CI-budget finding — the lane's own pins exhausted the coverage leg's timeout (measured, fixed)
+
+**The failure (CI leg `Test (-short, with coverage)`, run 50617046699, head `c7afbbb49`):** `FAIL github.com/lenaxia/llmsafespaces/cmd/workspace-agentd 600.991s` — `panic: test timed out after 10m0s`, coverage 22.1% printed. **Not a code defect and not a hung test**: the alarm dump shows exactly one test running at 1s of age (`TestWorkflowExecute_BodyCap413 (1s)`) — the run was still progressing between tests when the per-package ceiling fired. The other 17 CI legs are green on the same head, incl. the full-suite race leg.
+
+**The measurement chain (all from the jobs' own `ok`/`FAIL` lines):**
+- The coverage leg runs `go test -timeout 600s -race -short -coverprofile ... ./...` (ci.yml:276) — **600s per package**.
+- `cmd/workspace-agentd` in THIS leg at `eb541f377` (the last completed coverage run on the branch): **`ok ... 597.341s`** — 2.7s under the ceiling, i.e. 99.5% of budget consumed BEFORE this lane's last two commits.
+- The lane's pin growth (73c630fa5's expanded stamp-pin families + the V2-latched harness twin, c7afbbb49's fixture arm) measured on the race leg (`-timeout 1500s`, full suite): `ok ... cmd/workspace-agentd 714.733s` (eb541f377) → **`718.139s`** (c7afbbb49) — the pins added ~3.4s. In the slower coverage+race mode that growth crossed the 600s ceiling.
+- The earlier completed CI runs on the branch (747dfba44, eb541f377) failed BOTH test legs on `pkg/repolint` CHANGELOG duplicate-header checks — resolved by the rebase onto origin/main `7942c932c` (the race leg now passes at c7afbbb49); the current failure is only the coverage leg's budget.
+
+**The classification:** a structural CI-budget exhaustion CAUSED by this lane's own pins — the #2420 item-5 pin families consumed the last 2.7s of the leg's headroom. The lane's charter deliverable IS the pins, so the budget is the thing to move, not the pins. The `TestWorkflowExecute_BodyCap413` shape rules out a hang; no assertion weakened, no pin touched.
+
+**The fix (minimal, CI-infra only):** ci.yml:276's coverage leg `-timeout 600s` → **`-timeout 900s`**, with the measurement chain cited in the YAML comment (raise deliberately as the pin families grow). The other 600s sites are untouched: line 376 runs the MERGE-BASE tree (no lane pins, no `-race`) and fails soft by design (degrades the coverage-delta comment); lines 548/551 are single-test integration runs (`-run 'TestBoardSuite/TestGenerationUnhealthy'`, `-run 'TestGenerationChaos'`), unaffected by the pin families' runtime.
+
+**Not a CHANGELOG bullet:** the coverage-leg budget is CI infrastructure, not platform behavior; the ledgers for it are this section + the YAML comment + the commit message.
