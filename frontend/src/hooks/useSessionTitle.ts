@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { workspacesApi } from "../api/workspaces";
-import type { SessionListItem } from "../api/types";
+import { updateSessionsCache } from "../lib/sessionsCache";
 
 /**
  * Fetches the active session's title via the session contract endpoint
@@ -54,20 +54,12 @@ export function useSessionTitle(
   useEffect(() => {
     if (!data?.title || !workspaceId || !sessionId) return;
     // The cache entry is the truth-state META shape (the query rides
-    // getSessionsWithTruthState): map the BODY, preserve the meta —
-    // mapping the entry itself throws old.map-is-not-a-function on the
-    // first title update (the cache-contract shape).
-    queryClient.setQueryData<{ sessions: SessionListItem[]; recovering: boolean; unknownFresh: number }>(
-      ["sessions", workspaceId],
-      (old) => {
-        if (!old) return old;
-        return {
-          ...old,
-          sessions: old.sessions.map((s) =>
-            s.id === sessionId ? { ...s, title: data.title } : s,
-          ),
-        };
-      },
+    // getSessionsWithTruthState): the update rides the sessionsCache
+    // seam — map the BODY, preserve the meta. Mapping the entry itself
+    // throws old.map-is-not-a-function on the first title update (the
+    // cache-contract shape).
+    updateSessionsCache(queryClient, workspaceId, (s) =>
+      s.id === sessionId ? { ...s, title: data.title } : s
     );
     // Persist to PostgreSQL so title survives page reload
     if (persistedRef.current !== data.title) {

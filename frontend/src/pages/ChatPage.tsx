@@ -40,7 +40,8 @@ import { HarnessPickerDialog } from "../components/workspace/HarnessPickerDialog
 import { FALLBACK_HARNESS_OPTIONS } from "../components/workspace/harnessMeta";
 import { KebabMenu } from "../components/ui/KebabMenu";
 import type { KebabMenuItem } from "../components/ui/KebabMenu";
-import type { Message, SessionListItem, WorkspaceStreamEvent, WorkspaceAlertEvent } from "../api/types";
+import type { Message, WorkspaceStreamEvent, WorkspaceAlertEvent } from "../api/types";
+import { updateSessionsCache } from "../lib/sessionsCache";
 import { QuestionPrompt } from "../components/chat/QuestionPrompt";
 import { PermissionPrompt } from "../components/chat/PermissionPrompt";
 import { useIsMobile } from "../hooks/useMediaQuery";
@@ -1017,18 +1018,15 @@ export function ChatPage() {
       // Session-scoped events for other sessions only feed the sidebar
       // title (updated below); the viewed session's renderer ignores them.
       if (evt.type === EventType.SESSION_UPDATED && evt.session?.title && workspaceId) {
-        // The cache entry is the truth-state META shape: map the body,
-        // preserve the meta (old.map on the entry throws — the shape the
-        // SESSION_UPDATED cache test catches first-hand).
-        queryClient.setQueryData<{ sessions: SessionListItem[]; recovering: boolean; unknownFresh: number }>(
-          ["sessions", workspaceId],
-          (old) => {
-            if (!old) return old;
-            return {
-              ...old,
-              sessions: old.sessions.map((s) => s.id === evt.sessionId ? { ...s, title: evt.session!.title } : s),
-            };
-          },
+        // The cache entry is the truth-state META shape (the query
+        // rides getSessionsWithTruthState — the same fetch carries the
+        // recovery headers): the update rides the sessionsCache seam —
+        // map the BODY, preserve the meta. Mapping the entry itself
+        // would throw old.map-is-not-a-function on every
+        // SESSION_UPDATED event (the shape the sidebar's title fix
+        // rides — caught first-hand by the cache-contract test).
+        updateSessionsCache(queryClient, workspaceId, (s) =>
+          s.id === evt.sessionId ? { ...s, title: evt.session!.title } : s
         );
       }
       return;
@@ -1063,20 +1061,13 @@ export function ChatPage() {
         if (title && workspaceId) {
           // The cache entry is the truth-state META shape (the query
           // rides getSessionsWithTruthState — the same fetch carries the
-          // recovery headers): the update maps the BODY (truth.sessions)
-          // and preserves the meta verbatim. Mapping the entry itself
-          // would throw old.map-is-not-a-function on every
-          // SESSION_UPDATED event (the shape the sidebar's title fix
-          // rides — caught first-hand by the cache-contract test).
-          queryClient.setQueryData<{ sessions: SessionListItem[]; recovering: boolean; unknownFresh: number }>(
-            ["sessions", workspaceId],
-            (old) => {
-              if (!old) return old;
-              return {
-                ...old,
-                sessions: old.sessions.map((s) => s.id === evt.sessionId ? { ...s, title } : s),
-              };
-            },
+          // recovery headers): the update rides the sessionsCache seam —
+          // map the BODY (truth.sessions) and preserve the meta verbatim.
+          // Mapping the entry itself would throw old.map-is-not-a-function
+          // on every SESSION_UPDATED event (the shape the sidebar's title
+          // fix rides — caught first-hand by the cache-contract test).
+          updateSessionsCache(queryClient, workspaceId, (s) =>
+            s.id === evt.sessionId ? { ...s, title } : s
           );
         }
         return;
