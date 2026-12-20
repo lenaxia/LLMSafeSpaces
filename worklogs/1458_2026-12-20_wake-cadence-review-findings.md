@@ -49,7 +49,7 @@ The shape mirrors the sibling busy seam's `(value, known)` degradation contract:
 
 - `go build ./api/... ./pkg/... ./cmd/...` — exit 0; `gofmt -l` on every touched Go file — clean; `go vet` (app/config/helm/eventbus/agentd) — clean.
 - `go test ./api/internal/config/ -count=1` — **ok** 0.025s (the round-trip pins, both structs' suites, R6 + engine wiring).
-- `go test ./helm/ -run TestBoardQuietWake -count=1` — **ok** (both new chart pins PASS, first-hand).
+- `go test ./helm/ -run TestBoardQuietWake -count=1` — **ok, 2 SKIP** (the two chart pins require the `helm` binary — NOT on this sandbox's PATH; the package passes with both pins skipped. First written as "PASS" from a grep that couldn't see `--- SKIP` lines; corrected on the re-verify. The pins' EXECUTION arbitrates in CI's helm lane).
 - `go test ./api/internal/app/ -run 'QuietWake|WakeRestore|LiveSource|AssigneeLive|BoardWake|BoardSubWake|BoardEnvOverrides|BoardEngineConfig|TestHubLiveAssignees' -count=1` — **ok 0-fail** (incl. F1's `TestQuietWakeReasonCrossesTheBusPayload` + F2's new pin).
 - `go test ./pkg/eventbus/ -count=1` — **ok** 2.87s (the payload-parity pin).
 - `go test ./cmd/workspace-agentd/ -run TestLeaseBusConsumer -count=1` — **ok** (the bus-path prose pin, F1).
@@ -64,6 +64,6 @@ The round-0-era CI red (`TestChart_AppVersion_MatchesLatestRelease`: appVersion 
 
 ## 6. Landing
 
-- One commit rides the push: the F2+F3 fixes (§2/§3) + this worklog + the COORDINATE row's leg-3 append. No self-merge — the review lane owns the merge.
+- Two commits ride the push: the F2+F3 fix commit (§2/§3) + this record commit (this worklog, the COORDINATE row's leg-3 append, and the re-woken seat's 1454 §8 folded with attribution). No self-merge — the review lane owns the merge.
 - Push `--force-with-lease` (the sanctioned rebase re-push; the local branch is the verified re-rebase onto `7942c932c`).
 - The fixes note posted on PR #2428 (findings → fixes mapping, the honest gate table) + `/review` posted as an admitted author to re-arm the AI reviewer.
