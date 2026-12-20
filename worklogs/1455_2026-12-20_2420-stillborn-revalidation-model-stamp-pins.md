@@ -3,7 +3,7 @@
 - **Task**: tsk-wayward-reservoir-refrains
 - **Date**: 2026-12-20
 - **Worker**: symbolic-spectacle-mines (claim 28e0474b-a3d9-403a-a1ed-125aa43317d0)
-- **Status**: pins landed + born-red proven; live leg evidence below; PR open (never self-merge)
+- **Status**: pins landed + born-red proven; live leg finding recorded (the scratch probe was never claimed — §5a); PR #2429 open (never self-merge)
 
 ## 1. Provenance
 
@@ -66,11 +66,13 @@ Pristine worktree `/tmp/opencode/ms-pristine` at origin/main tip 3af7a40d4 (this
 - Epic `epc-copper-mint-remembers` — "SCRATCH — #2420 item 5 live model-stamp probe (deleted after evidence)", `model: thekaocloud/glm-5.3` → `resolvedModel {glm-5.3, thekaocloud, source: epic}`.
 - Story `tsk-shaded-tanker-remembers` under it (no own override → resolves through the epic tier; `board_read` pre-spawn confirms `resolvedModel source: epic`), description = the probe charter (report the session's booted model verbatim; verdict MATCH/MISMATCH; no code changes).
 - Catalog pre-check (MEASURED): `list_models` — `thekaocloud/glm-5.3` present among 40 models (`model_stale` not flagged).
-- Evidence record: see §5a (the opencode leg's live spawn) and §5b (the pi leg's fleet-support boundary).
+- Evidence record: see §5a (the live spawn never fired — the finding) and §5b (the pi leg's fleet-support boundary). The scratch rows were deleted after the evidence landed (the audit log keeps the removal events with each row's final state).
 
-## 5a. The opencode leg — the live spawn (the fleet's live leg)
+## 5a. The live leg — the opencode leg: the fresh spawn never fired (the finding, recorded)
 
-- The spawned probe worker's session metadata (the transcript/model-stamp surface, the probe-record shape of tsk-valued-recital-wiggles): recorded verbatim below at evidence time.
+- **The scratch row was READY and the drive never claimed it**: story `tsk-shaded-tanker-remembers` sat `backlog` from 04:59:37Z to the observation close (~05:30Z) with (all MEASURED): the epic ACTIVE (its `initial_ready_set` carried the story), the project slot gate free (`board_health`: prj-dapper-sweater-weeds `worker_slots: 2, in_use: 0`), no dependency edges, no cooldown on the row, and ZERO reclaim events for its id in `recent_reclaims` — the drive never even attempted a claim, so there is no spawn receipt and no attach to drop. The catalog pre-check had resolved `thekaocloud/glm-5.3` (`list_models`, 40 models, `model_stale` not flagged).
+- **What this is and is not**: it is NOT a stillborn-kill (no spawn occurred — no attach existed to drop; the charter's stop-rule framing does not trigger) and it is NOT a stamp-mismatch verdict. It IS a live observation squarely inside #2420 item 5's own premise — "no fresh worker spawns since Dec 17" — one more surface where a fresh spawn did not flow: the two candidate causes (INFERRED, not separated from here) are (a) workspace session-budget contention (the #2420 lanes' workers/reviewers in flight during the window) and (b) a drive-side feed gap for newly-activated epics. Separating them needs an API/drive-side look the charter does not authorize this lane to force.
+- **The per-leg live-shaped validation that DID land**: the tier-1 pins drive both legs' REAL production spawn path end-to-end over the harness twins/fixture (the opencode harness twin + the pi real bridge over the scripted pi fixture — the set_model wire, cmdlog, and state fold as the child's ground truth), with the born-red arms proving the verification reddens on the attach-no-op shapes (§3); the last LIVE spawn observation remains tsk-valued-recital-wiggles' flash cell (MATCH, 2026-12-19). The non-flash live cell stays UNVALIDATED live — recorded as the lane's residual, exactly what #2420 item 5 exists to surface, handed to the orchestrator with the finding above.
 
 ## 5b. The pi leg — the fleet-support boundary (recorded, not forced)
 
