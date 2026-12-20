@@ -409,3 +409,59 @@ lost). First-hand runs at `ea26866d8`:
 
 PR #2426 carries the r1 advisory fix (docs-only); the review lane re-runs on the newest
 head — the review lane owns the lease; never self-merge.
+
+## The post-merge verification leg (2026-12-20, tsk-upland-scallop-endures, the in_review deposit)
+
+- **PR #2426 MERGED** — the orchestrator's squash `8627ce98a` on main at 10:13:48Z,
+  reviewDecision **APPROVED** (the verdict landed after the delivery-failure re-runs the
+  third and fifth legs documented — the failure was reviewer-side delivery, never findings
+  against the diff). The merged content is this branch's fix + review-fix commits; the
+  branch tip `451d873b9` = the merged squash + docs-only verification legs + the COORDINATE
+  claim row (two-dot diff vs `origin/main`: COORDINATE.md, worklog 1451's legs — zero
+  lane-file drift).
+- **All gates re-run first-hand at `451d873b9`** — the helm trap caught a FOURTH time: the
+  shared `/tmp/opencode/bin/helm` is v3.16.4 again (a sibling session's binary); the chart
+  tests stay green under it (they render with `--kube-version 1.35.0` explicitly — the
+  capability gate that bites `make helm-render` never engages in the test suite), while
+  `make helm-render` ran with a fresh **v4.3.3** install:
+  - `go build ./controller/...` — clean; `go vet ./controller/...` +
+    `go vet -tags envtest ./controller/internal/controller/
+    ./controller/internal/controller/eventbuswiring/` — clean.
+  - `TestPin_BC_*` — all three PASS (0.022s);
+    `TestValidateWorkspaceBuildCacheSizeLimit` — ok (0.032s).
+  - `go test ./controller/internal/workspace/ -count=1` — **ok 73.239s** (the full class
+    package).
+  - `go test ./helm/ -count=1` — **ok 55.796s** (real renders; the binary named per the
+    skip-guard discipline this worklog keeps repeating).
+  - `make helm-render` (helm v4.3.3) — 1 chart linted, 0 failed;
+    `make fmt-check imports-check vet` — clean; `make repolint` — all checks passed;
+    `golangci-lint run --new-from-rev=origin/main` — **0 issues**.
+- **The EmptyDir shape audited at the rendered surface** (acceptance criterion 1,
+  first-hand): `helm template` (v4.3.3) — **zero `build-cache` volumes in the render** (the
+  workspace pod spec is the Go builder's product per design 0080 §2; the chart renders the
+  derived-bound ceiling argv); the only rendered `emptyDir`s are the three pre-existing
+  `tmp` scratch volumes (api/controller/webhook), none named build-cache; the override
+  `controller.workspaceBuildCacheSizeLimit=4Gi` wires
+  `--workspace-build-cache-size-limit=4Gi` (the documented lever, alive).
+- **Born-red re-proven in-hand** (acceptance criterion 2; the surgical revert: the
+  `Medium: corev1.StorageMediumMemory` line dropped — the disk-backed
+  emptyDir-with-SizeLimit shape): `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive`
+  **FAIL** (build_cache_test.go:199, the Medium assert),
+  `TestPin_BC_BuildCacheSizeLimitKnobReachesPod` **FAIL** (build_cache_test.go:315),
+  `TestPin_BC_BuildCacheSizeLimitDerivation` stays **PASS** (the formula pin pins the
+  formula, not the wiring); `cmp`-verified restore → same invocation **PASS 0.019s**, tree
+  clean.
+- **CI residue, honest note**: the merged PR's rollup carries two failures —
+  `review / review` (the reviewer-side delivery failure documented above; the verdict
+  landed APPROVED on the final state) and `SDK Integration (live API canaries)` (live
+  external canaries; a chart/controller diff touches no SDK surface). Every substantive
+  lane — Workspace lifecycle (kind, CRD-skew K1–K4), envtest, Board suite (PG), full test
+  suite + race, Lint, govulncheck, Trivy, Harness ABI, Origin freeze pin, Frontend,
+  coverage delta, all nine image builds — green.
+- **COORDINATE.md row 18's status clause** updated `in_progress` → `MERGED — PR #2426`
+  (docs-only; rides this leg).
+
+## Status
+
+PR #2426 MERGED (the orchestrator's merge; never self-merged) — the story deposits to the
+review lane with the merged PR as the artifact; the review lane owns the verdict.
