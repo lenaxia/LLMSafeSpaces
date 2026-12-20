@@ -40,6 +40,22 @@ import (
 	"go.uber.org/zap"
 )
 
+// FoldSyntheticStatusForTest drives ONE synthetic SESSION_STATUS fold
+// through applyLocked — the lease's rederiveStatusLocked path verbatim
+// (the store-derived settle: the store truth, NEVER harness speech).
+// The live-first pin's drive: the synthetic settle must settle the row's
+// state honestly and NEVER promote its re-derivation into the
+// live-first batch (the reviewer's correctness finding).
+func (a *Authority) FoldSyntheticStatusForTest(sessionID string, status abiv1.SessionStatus) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.applyLocked(&abiv1.Event{
+		SessionId: sessionID,
+		Type:      abiv1.EventType_EVENT_TYPE_SESSION_STATUS,
+		Status:    status,
+	})
+}
+
 // PresencePassForTest drives ONE tick's passes directly (the pin
 // suites' pass driver — the cadence itself is a config knob).
 func (a *Authority) PresencePassForTest(ctx context.Context) {
@@ -300,6 +316,10 @@ func (a *Authority) rederivePass(ctx context.Context) {
 func (a *Authority) rederiveCandidates() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	batch := presenceRederiveBatch
+	if a.cfg.PresenceRederiveBatch > 0 {
+		batch = a.cfg.PresenceRederiveBatch
+	}
 	type cand struct {
 		id   string
 		seen bool // the harness spoke for this session since the boot
@@ -316,9 +336,9 @@ func (a *Authority) rederiveCandidates() []string {
 		}
 		return out[i].id < out[j].id
 	})
-	res := make([]string, 0, presenceRederiveBatch)
+	res := make([]string, 0, batch)
 	for _, c := range out {
-		if len(res) >= presenceRederiveBatch {
+		if len(res) >= batch {
 			break
 		}
 		res = append(res, c.id)

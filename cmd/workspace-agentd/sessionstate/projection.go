@@ -224,11 +224,15 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 	switch evt.Type {
 	case abiv1.EventType_EVENT_TYPE_SESSION_STATUS:
 		rec.status = evt.Status
-		// The harness has spoken for THIS record (the live-first drain's
-		// signal): an event fold is the one thing the store seed path
-		// never produces — the seed's status is store truth, an event's
-		// status is the harness acting now.
-		rec.harnessSpoken = true
+		// NOTE: harnessSpoken is NOT set here — applyContractLocked is
+		// NOT a harness-provenance boundary: the store-derived synthetic
+		// SESSION_STATUS events (the lease's rederiveStatusLocked, the
+		// reconcile's clearBusyFromEvidence, the presence loop's forced
+		// settle) flow through this same fold, and a store-truth settle
+		// promoting a never-harness-spoken backlog row into the
+		// live-first lane is the exact starvation this signal exists to
+		// prevent. The flag sets ONLY at applyHarnessEventLocked (the
+		// structural boundary) — see board_turn_end.go.
 		switch evt.Status {
 		// BUSY and COMPACTING both mark busy (#1602): compaction is
 		// autonomous progress — the owner's rule and the harness's own

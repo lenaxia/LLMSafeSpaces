@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -349,7 +350,11 @@ func TestPin_0073_BootRule_UnprovenCountStaysUnknown(t *testing.T) {
 // zzz-live row, batch 32 — the live row lands in pass 1's batch or the
 // pin reddens.
 func TestPin_0073_BootRule_LiveFirstDrainOrdering(t *testing.T) {
-	h := newPresenceHarness(t)
+	h := newPresenceHarness(t, func(cfg *sessionstate.Config) {
+		// The original pin shape's own batch: 41 candidates ÷ 32 = the
+		// bounded remainder in pass 1 and the convergence in pass 2.
+		cfg.PresenceRederiveBatch = 32
+	})
 	const backlog = 40
 	for i := 0; i < backlog; i++ {
 		h.store.setSeed(fmt.Sprintf("aaa-%02d", i), sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
@@ -713,7 +718,7 @@ func TestPin_0073_PublicationFailure_BookkeepingHolds(t *testing.T) {
 // the drain does not compete with the workers' fleet arbitration.
 func TestPresence_BootBacklog_DrainsAtBatchThroughput(t *testing.T) {
 	h := newPresenceHarness(t)
-	const backlog = 40
+	const backlog = 200
 	for i := 0; i < backlog; i++ {
 		sid := fmt.Sprintf("backlog-%02d", i)
 		h.store.setSeed(sid, sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
@@ -726,17 +731,17 @@ func TestPresence_BootBacklog_DrainsAtBatchThroughput(t *testing.T) {
 		t.Fatalf("boot backlog = %d, want %d (the reseeds landed)", m.PresenceBootUnknown, backlog)
 	}
 
-	// PASS 1: the batch drains exactly its bound (32 of 40).
+	// PASS 1: the batch drains exactly its bound (128 of 200).
 	h.presencePass()
-	if m := h.a.Metrics(); m.PresenceBootUnknown != backlog-32 {
-		t.Fatalf("after pass 1 the backlog = %d, want %d — the batch must drain %d per pass (born-red: the old 4-bound drained %d, flooding the truth plane for ~48 minutes)",
-			m.PresenceBootUnknown, backlog-32, 32, 4)
+	if m := h.a.Metrics(); m.PresenceBootUnknown != backlog-128 {
+		t.Fatalf("after pass 1 the backlog = %d, want %d — the batch must drain %d per pass (born-red: the original 4-bound drained %d, flooding the truth plane for ~48 minutes)",
+			m.PresenceBootUnknown, backlog-128, 128, 4)
 	}
 
 	// PASS 2: the remainder drains — the backlog is GONE in two passes.
 	h.presencePass()
 	if m := h.a.Metrics(); m.PresenceBootUnknown != 0 {
-		t.Fatalf("after pass 2 the backlog = %d, want 0 (the drain must complete in ceil(40/32)=2 passes)", m.PresenceBootUnknown)
+		t.Fatalf("after pass 2 the backlog = %d, want 0 (the drain must complete in ceil(200/128)=2 passes)", m.PresenceBootUnknown)
 	}
 	// The publication honors the drain: every backlog row re-derives
 	// idle (the clean restart state) — never stuck at unknown.
@@ -763,7 +768,9 @@ func TestPresence_BootBacklog_DrainsAtBatchThroughput(t *testing.T) {
 // leaves zzz-live unknown after pass 1 (the id-order batch consumed by
 // backlog-00..31).
 func TestPresence_BootBacklog_LiveSessionsRederiveFirst(t *testing.T) {
-	h := newPresenceHarness(t)
+	h := newPresenceHarness(t, func(cfg *sessionstate.Config) {
+		cfg.PresenceRederiveBatch = 8
+	})
 	const backlog = 40
 	for i := 0; i < backlog; i++ {
 		sid := fmt.Sprintf("backlog-%02d", i)
@@ -791,7 +798,7 @@ func TestPresence_BootBacklog_LiveSessionsRederiveFirst(t *testing.T) {
 		if r.SessionID == "zzz-live" {
 			zzzFound, zzzState = true, r.State
 		}
-		if r.SessionID >= "backlog-" && r.State == sessionstate.PresenceStateUnknown {
+		if strings.HasPrefix(r.SessionID, "backlog-") && r.State == sessionstate.PresenceStateUnknown {
 			starved++
 		}
 	}
@@ -803,5 +810,78 @@ func TestPresence_BootBacklog_LiveSessionsRederiveFirst(t *testing.T) {
 	}
 	if starved == 0 {
 		t.Fatalf("no backlog row remains unknown — the batch bound must still hold (32 of 41)")
+	}
+}
+
+// TestPresence_BootBacklog_SyntheticSettleNeverPromotes — the reviewer's
+// correctness finding, born-red: the store-derived synthetic
+// SESSION_STATUS settle must settle the row's state honestly (the store
+// truth) and NEVER promote its re-derivation into the live-first batch.
+// The geometry (the batch pinned to 8, the backlog 40): the
+// harness-spoken zzz-live (an Ingest fold — the structural boundary)
+// must drain in PASS 1; the synthetic-settled zzz-synth (the
+// FoldSyntheticStatusForTest drive — the lease's rederiveStatusLocked
+// path verbatim) must NOT. Born-RED: the inert shape (the status-based
+// seen — every seed stamps a status) ordered by plain ID, starving
+// zzz-live behind the backlog exactly as the storm's flood did.
+func TestPresence_BootBacklog_SyntheticSettleNeverPromotes(t *testing.T) {
+	h := newPresenceHarness(t, func(cfg *sessionstate.Config) {
+		cfg.PresenceRederiveBatch = 8
+	})
+	const backlog = 40
+	for i := 0; i < backlog; i++ {
+		sid := fmt.Sprintf("backlog-%02d", i)
+		h.store.setSeed(sid, sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+		h.store.setCounts(sid, 0, 0)
+	}
+	h.store.setSeed("zzz-live", sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	h.store.setCounts("zzz-live", 0, 0)
+	h.store.setSeed("zzz-synth", sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	h.store.setCounts("zzz-synth", 0, 0)
+	if err := h.a.Reseed(context.Background(), sessionstate.ReseedReasonBoot); err != nil {
+		t.Fatalf("Reseed: %v", err)
+	}
+
+	// The harness speaks for zzz-live (the Ingest fold — the structural
+	// boundary). The store speaks for zzz-synth (the synthetic settle —
+	// the lease's rederiveStatusLocked path verbatim).
+	h.a.IngestForTest(presenceStatusEvent("zzz-live", abiv1.SessionStatus_SESSION_STATUS_BUSY))
+	h.a.FoldSyntheticStatusForTest("zzz-synth", abiv1.SessionStatus_SESSION_STATUS_IDLE)
+
+	// PASS 1 (the batch 8): zzz-live drains (the live-first lane),
+	// zzz-synth does NOT (the synthetic settle never promotes). The
+	// backlog's head fills the rest of the batch.
+	h.presencePass()
+	snap := map[string]sessionstate.PresenceState{}
+	for _, r := range h.a.PresenceSnapshot() {
+		snap[r.SessionID] = r.State
+	}
+	if st, ok := snap["zzz-live"]; !ok || st == sessionstate.PresenceStateUnknown {
+		t.Fatalf("born-red: the harness-spoken session stayed unknown after pass 1 (state=%v, present=%v) — the live session starved behind the backlog", st, ok)
+	}
+	if st, ok := snap["zzz-synth"]; !ok || st != sessionstate.PresenceStateUnknown {
+		t.Fatalf("the synthetic settle PROMOTED zzz-synth into pass 1 (state=%v) — a store-truth settle is not harness speech", st)
+	}
+
+	// The backlog's head drained alongside zzz-live: 7 of the 40
+	// alphabetically-first rows (the batch 8 minus zzz-live).
+	drained := 0
+	for _, r := range h.a.PresenceSnapshot() {
+		if strings.HasPrefix(r.SessionID, "backlog-") && r.State != sessionstate.PresenceStateUnknown {
+			drained++
+		}
+	}
+	if drained != 7 {
+		t.Fatalf("pass 1 drained %d backlog rows, want exactly 7 (the batch 8 minus the live session)", drained)
+	}
+
+	// The drain completes: the remainder (including zzz-synth) re-derives
+	// honestly in the following passes — the unknown flood bounded, the
+	// ordering proven, nothing stuck.
+	for pass := 0; pass < 8; pass++ {
+		h.presencePass()
+	}
+	if m := h.a.Metrics(); m.PresenceBootUnknown != 0 {
+		t.Fatalf("the backlog did not drain: %d sessions still unknown", m.PresenceBootUnknown)
 	}
 }

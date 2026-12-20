@@ -266,6 +266,13 @@ type Config struct {
 	// re-derivation passes. Zero = 15s (the watchdog's rhythm; NEVER
 	// per-message — the #1906 coalescing ruling).
 	PresenceTick time.Duration
+	// PresenceRederiveBatch overrides the boot re-derivation's per-tick
+	// batch (the drain rate's knob — the default is the
+	// presenceRederiveBatch constant, 128 with the 8 parallel walkers).
+	// The pins drive it small: the drain ORDER is only observable when
+	// the batch is smaller than the backlog (the live-first lane's
+	// born-red geometry). Zero = the constant.
+	PresenceRederiveBatch int
 	// PresenceRepublish is the non-idle re-publish period (§3.3): every
 	// mid_turn/suspended_ask/unknown row re-publishes at this cadence —
 	// the re-publish IS the loop's attestation (red-team F5). Zero = 60s.

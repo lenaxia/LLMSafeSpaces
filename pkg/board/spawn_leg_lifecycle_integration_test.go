@@ -76,9 +76,9 @@ func (s *BoardSuite) TestSpawnLeg_FailedSpawnConvergesThenRecoveredSpawnerRedeli
 	// failure is honest and the event is per-EPISODE (a second event:
 	// the new claim token's deterministic id).
 	s.clearTaskBackoff(task.ID)
-	_, err = s.svc.ClaimNext(ctx, "worker-"+ws, ws)
+	claim2, err := s.svc.ClaimNext(ctx, "worker-"+ws, ws)
 	s.Require().NoError(err)
-	s.Require().Equal(task.ID, c.TaskID)
+	s.Require().Equal(task.ID, claim2.TaskID, "the re-dispatch lands the SAME task (the wrong-task re-dispatch would invalidate the whole arc)")
 	row = s.accountingRow(task.ID)
 	requireNullAssignee(s.T(), row.Assignee, "the second episode's spawn also failed — still no worker")
 	s.Require().Equal(2, row.Attempts, "the fresh episode's claim minted")
@@ -109,7 +109,6 @@ func (s *BoardSuite) TestSpawnLeg_FailedSpawnConvergesThenRecoveredSpawnerRedeli
 	s.Require().Equal(board.StageInProgress, row.Stage)
 	s.Require().Equal(3, row.Attempts, "the recovery claim minted (3 of cap 3)")
 	s.Require().Equal(2, row.FailureCount, "the recovery episode has not failed — the two real episodes' counts stand")
-	requireNullAssignee(s.T(), nil, "the final claim carries the worker (the positive assert follows)")
 	s.Require().NotNil(row.Assignee, "the worker's spawn-stamp landed")
 }
 

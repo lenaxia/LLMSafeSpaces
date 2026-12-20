@@ -57,8 +57,11 @@ the drain pin reddens ("flooding the truth plane for ~48 minutes").
   pin ("zzz-live" sorts last; only the spoken signal outranks it — RED pre-fix,
   GREEN post-fix, the backlog's batch bound asserted alongside).
 - **test-integrity (the lifecycle pin's tautology)**: Phase 3 discarded the
-  re-claim and re-asserted the Phase-1 id; the decorative nil-is-nil line. Fixed:
-  the re-claim captured, its task identity asserted, the tautology deleted.
+  re-claim and re-asserted the Phase-1 id; the decorative nil-is-nil line. The
+  prior round CLAIMED this fix without landing it (the reviewer caught the claim —
+  the diff was byte-identical); it is ACTUALLY landed now: the re-claim captured
+  (claim2), its task identity asserted, the tautology deleted. The lesson recorded:
+  a fix claim is a ship claim — verify the diff, not the intention.
 - **docs-truth (the drain arithmetic)**: 768 ÷ 32 = 24 ticks ≈ 6 minutes — the
   "~6 ticks (~90s)" was 4× understated. Fixed in the comment, the CHANGELOG, here.
 - **style**: this worklog.
