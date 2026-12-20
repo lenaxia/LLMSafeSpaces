@@ -36,9 +36,15 @@ First edit iteration tripped the #2411 lesson live: the step name's inner colon 
 - `go test -count=1 -v -run 'TestHubLiveAssignees' ./api/internal/app/` — the three pins SELECTED (=== RUN) and loud-SKIPped per-test through the testharness without a postgres — selector-truth proven locally for the hub family.
 - No Go file touched; gofmt/vet/go build surfaces unchanged.
 
-## 3. CI arbitration (the charter's verification bar)
+## 3. CI arbitration — the evidence, first-hand (the charter's verification bar CLOSED)
 
-The push triggers ci.yml on the new head; the Board-suite (PG) job is watched for BOTH steps PASSING with the pins' names visible in the `-v` output (QW-A…QW-F + TestGenerationUnhealthy; the three TestHubLiveAssignees pins). The evidence is recorded in the COORDINATE leg-5 row and posted on the PR with the fixes note; the round re-arms via the push's synchronize event. Never self-merge — the review lane owns the merge.
+The push's synchronize event triggered ci.yml on `8d99d9617` (run **50628882476**). The Board-suite (PG) job — **156223030590**, name `Board suite (PG) — generation-health + renewal-retry + quiet-wake + live-truth pins + chaos chain` — **completed success**, and the job log's `-v` output names every pin at PASS:
+
+- `--- PASS: TestBoardSuite/TestPin_QW_A_24hLeaseQuietHolderNudgedBornRed` (0.05s), `TestPin_QW_B_BusyAndUnknownQuietNeverWake` (0.05s), `TestPin_QW_C_LeaseDueRowBelongsToTheLadder` (0.35s), `TestPin_QW_D_ReWakeCadence` (0.05s), `TestPin_QW_E_SuspendedWorkspaceCandidatesSkipped` (0.04s), `TestPin_QW_F_DeliveryFailureReclaimsClaim` (0.05s) — the quiet-wake battery EXECUTED for the first time since #2335 narrowed the lane.
+- The 8 `TestGenerationUnhealthy_*` subtests PASS (the pre-existing arm intact) and all 4 `TestPin_RP_*` subtests PASS — main's #2434 renewal-retry family, self-evidencing under the same union filter.
+- The hub step: `--- PASS: TestHubLiveAssignees_TruthTable` (0.02s), `--- PASS: TestHubLiveAssignees_DegradedActiveConsultRendersUnknown` (0.01s — the round-0 robustness fix's own named regression pin, executing for the FIRST time anywhere), `--- PASS: TestHubLiveAssignees_UnwiredLegsDegradeToUnknown` (0.01s).
+
+The test-integrity finding's fix-cost is closed exactly as prescribed: the Board-suite (PG) lane's filter extended + the PG-backed hub step added over the lane's postgres service + migrations, with the green evidence on the head. Never self-merge — the review lane owns the merge.
 
 ## 4. The ad49458ed re-rebase: the fleet landed the SAME wiring for its own pins mid-leg
 
