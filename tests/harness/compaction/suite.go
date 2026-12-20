@@ -581,31 +581,7 @@ func runCompactionCompletion(ctx context.Context, d sessionDriver, cfg suiteConf
 	// The promise resolves — the verb's verdict is RECORDED, never
 	// trusted as the completion proof (the 2026-12-11 502-after-success
 	// lesson: the completion evidence decides the class).
-	select {
-	case out := <-outCh:
-		rep.OutcomeResolved = true
-		rep.Outcome = out
-		if out.Fire != nil {
-			rep.Fire = *out.Fire
-			if out.Fire.FiredWhileBusy != nil && *out.Fire.FiredWhileBusy {
-				rep.add("fire", false, "the compact fired AT A RUNNING TURN — pi's compact aborts the interrupted agent turn (the never-at-a-running-turn rule: the fire lands only on the freshly re-confirmed idle)")
-			} else if out.Fire.FiredWhileBusy != nil {
-				rep.add("fire", true, "the fire landed at the observed, re-confirmed idle transition (waitedForIdle=%v)", out.Fire.WaitedForIdle)
-			}
-			if out.Fire.Fired && out.Fire.WaitedForIdle {
-				rep.add("fire.boundary", true, "the witness waited for the harness-attested idle before the fire — the promise is real because the wait is real")
-			}
-		}
-		if out.Err != nil {
-			rep.add("promise", false, "the compact verb failed typed: %v — the completion evidence decides the class (a completed-but-declared-failed compact is a red assertion; so is a lost compaction)", out.Err)
-		} else {
-			rep.add("promise", true, "the compact verb answered %q (detail: %s)", out.Word, out.Detail)
-		}
-	case <-runCtx.Done():
-		rep.add("promise", false, "the run's wall budget expired awaiting the compact promise — loud exceed (§5 rule 4)")
-	case <-time.After(cfg.CompletionWindow):
-		rep.add("promise", false, "the compact promise never resolved within %s — the promise is real or the run is red (a promise no arm can keep is the 2026-12-07 claret-persimmon class)", cfg.CompletionWindow)
-	}
+	awaitPromiseVerdict(runCtx, outCh, cfg, rep)
 
 	// ---- (3) the completion-promise accounting: the EVIDENCE, not the word ----
 	complete := awaitCompletionEvidence(runCtx, w, col, cfg, rep)
@@ -649,44 +625,7 @@ func runCompactionCompletion(ctx context.Context, d sessionDriver, cfg suiteConf
 	// WHICH observable is missing, the incident's diagnosability rule).
 	// The refusal class already names the absence; its pieces do not
 	// re-red the same fact (the finding would triple-count one verdict).
-	if !e.StartEvent && rep.Refusal == "" {
-		rep.add("events.start", false, "the compaction START event never fired — the compaction is invisible as an observable event (IC-5)")
-	} else if e.StartEvent {
-		rep.add("events.start", true, "the compaction START event fired (id %s)", e.StartID)
-	}
-	if !e.EndEvent && rep.Refusal == "" {
-		rep.add("events.end", false, "the compaction END event never fired — a start without its end is the started-but-never-completed shape the platform cannot render as a completed compaction")
-	} else if e.EndEvent {
-		rep.add("events.end", true, "the compaction END event fired (id %s)", e.EndID)
-	}
-	if e.StartEvent && e.EndEvent {
-		if e.StartID == "" || e.StartID != e.EndID {
-			rep.add("events.pair", false, "the compaction start/end events do not share one minted pair id (start %q vs end %q) — the pair is the shape the platform renders (start/end share the id)", e.StartID, e.EndID)
-		} else {
-			rep.add("events.pair", true, "the start/end events share the minted pair id %s", e.StartID)
-		}
-	}
-	if e.StreamErr != nil {
-		rep.add("events", false, "the session's event stream errored during the compaction (%s: %s) — an envelope tear at the compaction edge is the IC-3 class, counted and typed, never silently swallowed", e.StreamErr.Code, e.StreamErr.Message)
-	}
-	if !e.RecordFound && rep.Refusal == "" {
-		rep.add("completion.record", false, "the typed compaction record (MessageCompaction / MESSAGE_TYPE_COMPACTION) never appeared in the walked history — the compaction is invisible as a history record (IC-5)")
-	} else if e.RecordFound && strings.TrimSpace(e.RecordText) == "" {
-		rep.add("completion.record", false, "the compaction record carries NO summary text — a typed record must carry the compaction")
-	} else if e.RecordFound {
-		rep.add("completion.record", true, "the walked history carries the MessageCompaction record (summary %d bytes)", len(e.RecordText))
-	}
-	if rep.PreContext > 0 {
-		if e.PostContext < rep.PreContext {
-			rep.add("context.reset", true, "the in-context occupancy reset %d→%d — compaction resets it (non-monotonic by design)", rep.PreContext, e.PostContext)
-		} else if rep.Refusal != "" {
-			rep.add("context.reset", true, "the in-context occupancy never reset (%d→%d) — correct under the typed refusal: no compaction started (the verdict names it)", rep.PreContext, e.PostContext)
-		} else {
-			rep.add("context.reset", false, "the in-context occupancy never reset (%d→%d) — the compaction record and events landed but nothing compacted", rep.PreContext, e.PostContext)
-		}
-	} else {
-		rep.add("context.reset", true, "the in-context occupancy witness is the unknown encoding on this arm — the reset arm rides the record+events evidence (honest degradation, §1.2; never a fake equality)")
-	}
+	addCompletionPieceFindings(rep)
 
 	// ---- (4) the coherent continuation (the session continues; the next turn runs) ----
 	reply, perr := d.Send(runCtx, sid, cfg.ProbeQuestion)
@@ -746,6 +685,86 @@ func runCompactionCompletion(ctx context.Context, d sessionDriver, cfg suiteConf
 // ---------------------------------------------------------------------------
 // the runner's helpers
 // ---------------------------------------------------------------------------
+
+// awaitPromiseVerdict waits for the compact promise's verdict and folds
+// it into the report — the verb's verdict is RECORDED, never trusted as
+// the completion proof (the 2026-12-11 502-after-success lesson: the
+// completion evidence decides the class). The fire accounting is typed
+// here: the never-at-a-running-turn rule and the boundary wait.
+func awaitPromiseVerdict(ctx context.Context, outCh <-chan compactOutcome, cfg suiteConfig, rep *runReport) {
+	select {
+	case out := <-outCh:
+		rep.OutcomeResolved = true
+		rep.Outcome = out
+		if out.Fire != nil {
+			rep.Fire = *out.Fire
+			if out.Fire.FiredWhileBusy != nil && *out.Fire.FiredWhileBusy {
+				rep.add("fire", false, "the compact fired AT A RUNNING TURN — pi's compact aborts the interrupted agent turn (the never-at-a-running-turn rule: the fire lands only on the freshly re-confirmed idle)")
+			} else if out.Fire.FiredWhileBusy != nil {
+				rep.add("fire", true, "the fire landed at the observed, re-confirmed idle transition (waitedForIdle=%v)", out.Fire.WaitedForIdle)
+			}
+			if out.Fire.Fired && out.Fire.WaitedForIdle {
+				rep.add("fire.boundary", true, "the witness waited for the harness-attested idle before the fire — the promise is real because the wait is real")
+			}
+		}
+		if out.Err != nil {
+			rep.add("promise", false, "the compact verb failed typed: %v — the completion evidence decides the class (a completed-but-declared-failed compact is a red assertion; so is a lost compaction)", out.Err)
+		} else {
+			rep.add("promise", true, "the compact verb answered %q (detail: %s)", out.Word, out.Detail)
+		}
+	case <-ctx.Done():
+		rep.add("promise", false, "the run's wall budget expired awaiting the compact promise — loud exceed (§5 rule 4)")
+	case <-time.After(cfg.CompletionWindow):
+		rep.add("promise", false, "the compact promise never resolved within %s — the promise is real or the run is red (a promise no arm can keep is the 2026-12-07 claret-persimmon class)", cfg.CompletionWindow)
+	}
+}
+
+// addCompletionPieceFindings lands the per-piece findings after the
+// completion await — the enumeration shows WHICH observable is missing,
+// the incident's diagnosability rule. The refusal class already names
+// the absence; its pieces do not re-red the same fact (the finding
+// would triple-count one verdict).
+func addCompletionPieceFindings(rep *runReport) {
+	e := &rep.Completion
+	if !e.StartEvent && rep.Refusal == "" {
+		rep.add("events.start", false, "the compaction START event never fired — the compaction is invisible as an observable event (IC-5)")
+	} else if e.StartEvent {
+		rep.add("events.start", true, "the compaction START event fired (id %s)", e.StartID)
+	}
+	if !e.EndEvent && rep.Refusal == "" {
+		rep.add("events.end", false, "the compaction END event never fired — a start without its end is the started-but-never-completed shape the platform cannot render as a completed compaction")
+	} else if e.EndEvent {
+		rep.add("events.end", true, "the compaction END event fired (id %s)", e.EndID)
+	}
+	if e.StartEvent && e.EndEvent {
+		if e.StartID == "" || e.StartID != e.EndID {
+			rep.add("events.pair", false, "the compaction start/end events do not share one minted pair id (start %q vs end %q) — the pair is the shape the platform renders (start/end share the id)", e.StartID, e.EndID)
+		} else {
+			rep.add("events.pair", true, "the start/end events share the minted pair id %s", e.StartID)
+		}
+	}
+	if e.StreamErr != nil {
+		rep.add("events", false, "the session's event stream errored during the compaction (%s: %s) — an envelope tear at the compaction edge is the IC-3 class, counted and typed, never silently swallowed", e.StreamErr.Code, e.StreamErr.Message)
+	}
+	if !e.RecordFound && rep.Refusal == "" {
+		rep.add("completion.record", false, "the typed compaction record (MessageCompaction / MESSAGE_TYPE_COMPACTION) never appeared in the walked history — the compaction is invisible as a history record (IC-5)")
+	} else if e.RecordFound && strings.TrimSpace(e.RecordText) == "" {
+		rep.add("completion.record", false, "the compaction record carries NO summary text — a typed record must carry the compaction")
+	} else if e.RecordFound {
+		rep.add("completion.record", true, "the walked history carries the MessageCompaction record (summary %d bytes)", len(e.RecordText))
+	}
+	if rep.PreContext > 0 {
+		if e.PostContext < rep.PreContext {
+			rep.add("context.reset", true, "the in-context occupancy reset %d→%d — compaction resets it (non-monotonic by design)", rep.PreContext, e.PostContext)
+		} else if rep.Refusal != "" {
+			rep.add("context.reset", true, "the in-context occupancy never reset (%d→%d) — correct under the typed refusal: no compaction started (the verdict names it)", rep.PreContext, e.PostContext)
+		} else {
+			rep.add("context.reset", false, "the in-context occupancy never reset (%d→%d) — the compaction record and events landed but nothing compacted", rep.PreContext, e.PostContext)
+		}
+	} else {
+		rep.add("context.reset", true, "the in-context occupancy witness is the unknown encoding on this arm — the reset arm rides the record+events evidence (honest degradation, §1.2; never a fake equality)")
+	}
+}
 
 // awaitLive polls the ONE-vocabulary status read until the session
 // carries live turn activity (the busy turn went live), bounded.

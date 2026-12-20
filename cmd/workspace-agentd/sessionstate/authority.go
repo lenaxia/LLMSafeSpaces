@@ -568,10 +568,6 @@ func (a *Authority) sessionLock(sessionID string) *sync.Mutex {
 	return m
 }
 
-// Ingest applies one raw harness event. It is the recover wall: parser
-// panics and decode failures are contained (counted + logged), never
-// propagated — agentd must not die from projection input. During a reseed
-// the payload is buffered instead of applied (I3 ordering).
 // RegisterDeliverySession registers one delivery-addressed session in
 // the projection's session set (F3, the 2026-12-19 rev-2 real-LLM
 // verification — the full ruling rides Config.RegisterDeliverySession).
@@ -591,6 +587,10 @@ func (a *Authority) RegisterDeliverySession(sessionID string) {
 	a.sessions[sessionID] = newSessionRecord(abiv1.SessionStatus_SESSION_STATUS_UNKNOWN)
 }
 
+// Ingest applies one raw harness event. It is the recover wall: parser
+// panics and decode failures are contained (counted + logged), never
+// propagated — agentd must not die from projection input. During a reseed
+// the payload is buffered instead of applied (I3 ordering).
 func (a *Authority) Ingest(raw []byte) {
 	evt, ok, err := a.parseContained(raw)
 	if err != nil {
