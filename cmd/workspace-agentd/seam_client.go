@@ -191,13 +191,15 @@ func (f *failClosedSeamClient) SessionSetModel(context.Context, string, agent.Mo
 // socket). Installed once during sidecar wiring; read per call.
 var (
 	seamPiBusyStatusesMu sync.RWMutex
-	seamPiBusyStatusesFn func() map[string]string
+	seamPiBusyStatusesFn func(ctx context.Context) map[string]string
 )
 
 // setSeamPiBusyStatuses installs the pi arm's busy-truth source (the
 // sidecar's harnessStatusStore snapshot). Called from the pi branch of
-// the sidecar wiring before any seam call can serve.
-func setSeamPiBusyStatuses(fn func() map[string]string) {
+// the sidecar wiring before any seam call can serve. The source rides
+// the calling seam arm's context (a dialing read honors the caller's
+// cancellation — the bounded-read posture every bridge client keeps).
+func setSeamPiBusyStatuses(fn func(ctx context.Context) map[string]string) {
 	seamPiBusyStatusesMu.Lock()
 	defer seamPiBusyStatusesMu.Unlock()
 	seamPiBusyStatusesFn = fn
@@ -206,14 +208,16 @@ func setSeamPiBusyStatuses(fn func() map[string]string) {
 // seamPiBusyStatuses reads the installed source; empty map when none
 // is installed (no busy evidence — the caller-id resolution degrades
 // to "pass session_id explicitly", never a probe of busy children).
-func seamPiBusyStatuses() map[string]string {
+// The context rides through to the source (the snapshot read ignores
+// it; the suite's bridge twin honors it).
+func seamPiBusyStatuses(ctx context.Context) map[string]string {
 	seamPiBusyStatusesMu.RLock()
 	fn := seamPiBusyStatusesFn
 	seamPiBusyStatusesMu.RUnlock()
 	if fn == nil {
 		return nil
 	}
-	return fn()
+	return fn(ctx)
 }
 
 // seamPiAgentVersionMu + seamPiAgentVersionFn carry the injected agent

@@ -80,7 +80,7 @@ import (
 type SeamBridgeClient struct {
 	a         *Adapter
 	t         Transport
-	statusFn  func() map[string]string
+	statusFn  func(ctx context.Context) map[string]string
 	versionFn func() string
 	logger    *zap.Logger
 
@@ -111,9 +111,11 @@ type SeamClientOption func(*SeamBridgeClient)
 
 // WithSeamStatusProvider injects the busy-truth source
 // (GetSessionStatuses): the supervise-pi harness-status snapshot as
-// id→status. Without one, statuses are empty — no busy evidence,
-// never a probe.
-func WithSeamStatusProvider(fn func() map[string]string) SeamClientOption {
+// id→status. The source rides the CALLER's context — a read that can
+// dial (the suite's bridge twin) honors the calling arm's cancellation
+// and never outlives it. Without one, statuses are empty — no busy
+// evidence, never a probe.
+func WithSeamStatusProvider(fn func(ctx context.Context) map[string]string) SeamClientOption {
 	return func(c *SeamBridgeClient) { c.statusFn = fn }
 }
 
@@ -460,8 +462,14 @@ func (c *SeamBridgeClient) SessionSend(ctx context.Context, sessionID, text, mod
 	if err := decodeInto(data, &d); err == nil && d.Disposition == dispositionHandled {
 		// An extension/input handler consumed the prompt; no run
 		// started (rpc.md) — the adapter's Send returns the same
-		// verdict.
-		return &agent.SendResult{}, nil
+		// verdict, and the verdict surfaces TYPED (handledMessage's
+		// posture): a bare &agent.SendResult{} here was the surviving
+		// silent-empty (the 2026-12-20 review round 1) — consumers read
+		// SendResult.Text and cannot distinguish a handled prompt from
+		// an empty reply, the F2 failure signature B2's fidelity
+		// retires: never silence.
+		m := handledMessage()
+		return &agent.SendResult{MessageID: m.ID, Text: m.Text}, nil
 	}
 	settled, aborted, streamErr := waitForSettle(ctx, events)
 	if streamErr != nil && !settled {
@@ -726,12 +734,14 @@ func (c *SeamBridgeClient) Abort(ctx context.Context, sessionID string) error {
 }
 
 // GetSessionStatuses is the injected busy truth. Without an injection:
-// empty map — no busy evidence, never a probe of busy children.
+// empty map — no busy evidence, never a probe of busy children. The
+// source rides the caller's context (a dialing read honors the
+// calling arm's cancellation).
 func (c *SeamBridgeClient) GetSessionStatuses(ctx context.Context) (map[string]string, error) {
 	if c.statusFn == nil {
 		return map[string]string{}, nil
 	}
-	if m := c.statusFn(); m != nil {
+	if m := c.statusFn(ctx); m != nil {
 		return m, nil
 	}
 	return map[string]string{}, nil

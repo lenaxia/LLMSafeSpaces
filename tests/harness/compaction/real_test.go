@@ -16,6 +16,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/pi"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -111,14 +112,25 @@ func newPiDriver(_ context.Context, env realLegEnv) (sessionDriver, error) {
 // SAME map the production seam injection feeds (pi_supervisor.go's
 // HarnessStatus), read over the bridge the suite already drives. A
 // failed read returns nil — no busy evidence, never a guessed word.
-func piBridgeStatusSource(baseURL, password string) func() map[string]string {
-	return func() map[string]string {
-		req, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/pi/status", nil)
+//
+// The read is BOUNDED — the 2026-12-20 review round 1: the source rode
+// http.DefaultClient (no timeout, no context), the one unbounded
+// bridge read in the surface: a hung bridge read never returns, the
+// fire loop wedges, and the run reds with the misleading "the compact
+// promise never resolved" instead of the honest status-read failure
+// (a hung read is neither failed nor nil). So: a 5s-timeout client,
+// and the read rides the calling arm's context (the seam client hands
+// GetSessionStatuses's ctx through) — a hung read returns within the
+// bound, the nil contract holds, no goroutine outlives the run.
+func piBridgeStatusSource(baseURL, password string) func(ctx context.Context) map[string]string {
+	client := &http.Client{Timeout: 5 * time.Second}
+	return func(ctx context.Context) map[string]string {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/pi/status", nil)
 		if err != nil {
 			return nil
 		}
-		req.SetBasicAuth("opencode", password)
-		resp, err := http.DefaultClient.Do(req)
+		req.SetBasicAuth(agentd.AuthUsername, password)
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil
 		}

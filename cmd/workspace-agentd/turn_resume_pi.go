@@ -303,7 +303,7 @@ func (s *piTurnResumeSupervisor) liveBusy(ctx context.Context) map[string]string
 		return busy
 	}
 	if s.seam.busy != nil {
-		return s.seam.busy()
+		return s.seam.busy(ctx)
 	}
 	return nil
 }

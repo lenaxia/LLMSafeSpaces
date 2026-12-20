@@ -73,8 +73,9 @@ func (b *seamPiBusyMap) snapshot() map[string]string {
 
 // withSeamPiBusyFn injects a live busy-truth source (the closure the
 // seam client's GetSessionStatuses re-reads per poll — the watcher's
-// status channel).
-func withSeamPiBusyFn(t *testing.T, fn func() map[string]string) {
+// status channel). The source rides the caller's context (the
+// bounded-read posture — a dialing read honors the cancellation).
+func withSeamPiBusyFn(t *testing.T, fn func(ctx context.Context) map[string]string) {
 	t.Helper()
 	setSeamPiBusyStatuses(fn)
 	t.Cleanup(func() { setSeamPiBusyStatuses(nil) })
@@ -147,7 +148,7 @@ func TestMCPCompact_PiHarness_BusySchedulesAndFiresAtBoundary(t *testing.T) {
 	srv, fixture := piSeamFixture(t)
 	piSeamWriteSessionFile(t, fixture, "pincompact2", "Pin Busy Title", "hello from busy pin", "the busy pin reply")
 	busy := &seamPiBusyMap{m: map[string]string{"pincompact2": "busy"}}
-	withSeamPiBusyFn(t, busy.snapshot)
+	withSeamPiBusyFn(t, func(_ context.Context) map[string]string { return busy.snapshot() })
 	// The fire gate's fresh probe, stubbed flippable (the fixture runs
 	// no control socket — the production default would fail-closed and
 	// hold the fire forever, which is the SAFE posture the veto pins
@@ -203,7 +204,7 @@ func TestMCPCompact_PiHarness_BusyDeletedDropsQueue(t *testing.T) {
 	srv, fixture := piSeamFixture(t)
 	piSeamWriteSessionFile(t, fixture, "pincompact4", "Pin Gone Title", "hello from gone pin", "the gone pin reply")
 	busy := &seamPiBusyMap{m: map[string]string{"pincompact4": "busy"}}
-	withSeamPiBusyFn(t, busy.snapshot)
+	withSeamPiBusyFn(t, func(_ context.Context) map[string]string { return busy.snapshot() })
 
 	_, err := mcpCompact(context.Background(), "seam-pin-pw", "pincompact4", "")
 	require.NoError(t, err, "the busy branch schedules")
@@ -305,7 +306,7 @@ func TestPiActorAct_Compact_BusyMatchesOpenCodeRoute(t *testing.T) {
 	// fire gate's fresh probe is stubbed the same way (the fixture
 	// runs no control socket).
 	busy := &seamPiBusyMap{m: map[string]string{sid: "busy"}}
-	withSeamPiBusyFn(t, busy.snapshot)
+	withSeamPiBusyFn(t, func(_ context.Context) map[string]string { return busy.snapshot() })
 	fresh := &seamPiBusyMap{m: map[string]string{sid: "busy"}}
 	withSeamPiFreshStatuses(t, func(context.Context) (map[string]string, error) {
 		return fresh.snapshot(), nil
@@ -348,7 +349,7 @@ func TestMCPCompact_PiHarness_FreshProbeVetoesStaleSnapshotIdle(t *testing.T) {
 	srv, fixture := piSeamFixture(t)
 	piSeamWriteSessionFile(t, fixture, "pincompact5", "Pin Stale Title", "hello from stale pin", "the stale pin reply")
 	busy := &seamPiBusyMap{m: map[string]string{"pincompact5": "busy"}}
-	withSeamPiBusyFn(t, busy.snapshot)
+	withSeamPiBusyFn(t, func(_ context.Context) map[string]string { return busy.snapshot() })
 	fresh := &seamPiBusyMap{m: map[string]string{"pincompact5": "busy"}}
 	withSeamPiFreshStatuses(t, func(context.Context) (map[string]string, error) {
 		return fresh.snapshot(), nil

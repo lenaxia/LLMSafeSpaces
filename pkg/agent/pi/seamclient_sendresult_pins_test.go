@@ -110,6 +110,30 @@ func TestSeamClient_SessionSend_StreamEndWithoutSettle_AuthoritativeRead(t *test
 		"the authoritative read's text is the parts join (born-red: the pre-fix bare last.Text read returned \"\" on this very path — the stream-end shape the F2 finding named)")
 }
 
+// TestSeamClient_SessionSend_HandledVerdictNeverSilent pins the handled
+// disposition's typed verdict (the 2026-12-20 review round 1): a
+// prompt consumed by an extension/input handler starts NO run
+// (rpc.md), but the pre-fix arm returned a bare &agent.SendResult{},
+// nil — the surviving silent-empty this file's head (and
+// seamSettleVerdict's own comment) declare retired. Consumers read
+// SendResult.Text and cannot distinguish a handled prompt from an
+// empty reply: the F2 failure signature. The verdict rides the
+// adapter's handledMessage posture — the pi-handled marker text
+// surfaces, never a bare empty.
+func TestSeamClient_SessionSend_HandledVerdictNeverSilent(t *testing.T) {
+	c, ft := newSeamFixtureClient(t)
+	ft.armDisposition("handled")
+	res, err := c.SessionSend(context.Background(), fixtureSessionID, "handled turn", "", nil)
+	require.NoError(t, err,
+		"a handled prompt is a success — the handler consumed it; the verdict is typed, never an error")
+	require.NotNil(t, res, "the verdict rides — a bare empty result is the F2 silent-empty signature")
+	m := handledMessage()
+	require.Equal(t, m.Text, res.Text,
+		"the handled verdict carries the adapter's pi-handled marker text — never a bare empty (born-red: the pre-fix arm returned &agent.SendResult{}, nil)")
+	require.Equal(t, m.ID, res.MessageID,
+		"the handled verdict carries the pi-handled id — the consumer can key the shape, a handled prompt is never indistinguishable from a real reply")
+}
+
 // TestSeamSettleVerdict_TypedArms pins the decision table's arms
 // (helper-level — see the file head for why the empty-page arms have no
 // fixture route). The two typed arms are born-red: the pre-fix code

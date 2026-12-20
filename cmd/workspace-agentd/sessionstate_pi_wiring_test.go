@@ -1002,7 +1002,7 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 
 	// Live busy from the injected source (the harness-status store's
 	// map — the [Am. 2c] single busy source).
-	seamBusy := &piAuthoritySeam{transport: seam.transport, adapter: seam.adapter, busy: func() map[string]string {
+	seamBusy := &piAuthoritySeam{transport: seam.transport, adapter: seam.adapter, busy: func(ctx context.Context) map[string]string {
 		return map[string]string{sid: "busy"}
 	}, health: seam.health}
 	busySeeds, err := piStoreReader{seam: seamBusy}.SessionStates(context.Background())

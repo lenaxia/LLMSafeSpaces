@@ -80,7 +80,7 @@ import (
 type piAuthoritySeam struct {
 	transport pi.Transport
 	adapter   *pi.Adapter
-	busy      func() map[string]string
+	busy      func(ctx context.Context) map[string]string
 	health    *piStoreHealth
 	// log is the sidecar boot's logger — the admitter's dedup-drop
 	// line (#2257: one logged drop per resolved redelivery) rides it.
@@ -107,12 +107,15 @@ type piAuthoritySeam struct {
 // newPiAuthoritySeam builds the seam against the pod's bridge
 // (getAgentAddr() — :4096, the supervise-pi process) with the §D1
 // workspace password. busy may be nil (no live-busy evidence — the
-// reader's seeds stay idle-biased, the honest no-evidence shape).
+// reader's seeds stay idle-biased, the honest no-evidence shape); the
+// busy source rides the reader's context (a dialing read honors the
+// caller's cancellation — the bounded-read posture every bridge
+// client keeps).
 // platformDir is the PVC-backed durable dir the #2273 delivery
 // metadata ledger writes under (pi-delivery/<session>.jsonl — the
 // same durability plane as the WAL ledger and the seq cursor; it
 // survives the agentd restarts the delivery ladder exists for).
-func newPiAuthoritySeam(password string, busy func() map[string]string, platformDir string) *piAuthoritySeam {
+func newPiAuthoritySeam(password string, busy func(ctx context.Context) map[string]string, platformDir string) *piAuthoritySeam {
 	t := pi.NewLoopbackTransport(getAgentAddr(), password)
 	var seam *piAuthoritySeam
 	seam = &piAuthoritySeam{
@@ -350,7 +353,7 @@ func (r piStoreReader) SessionStates(ctx context.Context) (map[string]sessionsta
 	}
 	var busy map[string]string
 	if r.seam.busy != nil {
-		busy = r.seam.busy()
+		busy = r.seam.busy(ctx)
 	}
 	out := make(map[string]sessionstate.SessionSeed, len(sessions)+len(busy))
 	for _, s := range sessions {
