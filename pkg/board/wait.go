@@ -27,6 +27,7 @@ package board
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -323,24 +324,35 @@ func (s *Service) declareWaitTx(ctx context.Context, tx pgx.Tx, actor Actor, tas
 		// Byte-identical flag-op enter (the move_stage alias's write +
 		// its already-flagged refusal), plus the typed dress. An
 		// event-waiting row CONVERTS here: the flag wins, wait_on='user'.
-		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=$2, updated_at=now()
-			WHERE id=$1 AND stage='in_progress' AND NOT pending_input`, taskID, waitReason)
+		// THE PER-EPISODE RAISE EPOCH (review r0's residual finding):
+		// the retraction makes DECLARED waits retractable — declare→
+		// retract→re-declare is a same-attempts worker cycle, and the
+		// attempts-keyed deterministic id replayed the first
+		// declaration's, dropping the re-ask's question while the flag
+		// sat set (the human never hears the re-ask). The epoch
+		// (migration 000069's invariant: incremented at EVERY raise) is
+		// the dimension here too — no raise path is exempt.
+		var waitEpoch int
+		err := tx.QueryRow(ctx, `
+			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=$2,
+				pending_flag_epoch=pending_flag_epoch+1, updated_at=now()
+			WHERE id=$1 AND stage='in_progress' AND NOT pending_input
+			RETURNING pending_flag_epoch`, taskID, waitReason).Scan(&waitEpoch)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
+			}
 			return nil, err
 		}
-		if tag.RowsAffected() == 0 {
-			return nil, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
-		}
-		// Today's flag audit, byte-identical (same deterministic id,
-		// same payload): ON CONFLICT DO NOTHING keeps it inert against
-		// the alias's own write for this episode. The committed event
-		// rides post-commit publication (§4.6): a question must REACH
-		// the event plane to wake the story's subscribers — a discarded
-		// recordEventTx result commits a row nobody hears (the wake's
-		// silent hole; the e2e pin's first CI exposure). A replayed id
-		// (no row, no view) publishes nothing.
-		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
+		// Today's flag audit: same shape as the alias's write, the
+		// per-raise epoch dimensioning the id (000069) — ON CONFLICT DO
+		// NOTHING keeps it inert as the tx-replay guard. The committed
+		// event rides post-commit publication (§4.6): a question must
+		// REACH the event plane to wake the story's subscribers — a
+		// discarded recordEventTx result commits a row nobody hears (the
+		// wake's silent hole; the e2e pin's first CI exposure). A replayed
+		// id (no row, no view) publishes nothing.
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts)+":"+itoa(waitEpoch), "pending_input_flag",
 			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": "worker"})
 		if err != nil {
 			return nil, err

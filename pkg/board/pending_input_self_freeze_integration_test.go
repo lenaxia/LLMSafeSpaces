@@ -403,3 +403,51 @@ func (s *BoardSuite) TestPin_PI_ReFlagAfterRetraction_StillPublishesTheQuestion(
 	s.Assert().Equal(2, retracts, "each retraction audits its own undo")
 	s.Assert().Equal(raises+retracts, distinctIDs, "the deterministic ids never repeat within the episode")
 }
+
+// TestPin_PI_WaitReAskAfterRetraction_StillPublishesTheQuestion — the
+// review residual (wait.go's WaitOnUser arm): the retraction makes
+// DECLARED waits retractable too (the PR's own unit pin asserts the
+// declaredWait shape retracts), so declare→retract→re-declare is the
+// same same-attempts worker cycle — and the wait-op raise minted the
+// attempts-keyed deterministic id WITHOUT the epoch dimension: the
+// re-ask's question replayed the first declaration's id, the conflict
+// no-op swallowed it while the flag SAT SET (the row frozen with a
+// question the human never hears). The wait-op raise rides the same
+// per-episode epoch now — 000069's "incremented at EVERY raise"
+// invariant holds on every raise path.
+func (s *BoardSuite) TestPin_PI_WaitReAskAfterRetraction_StillPublishesTheQuestion() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t := s.seedTask(e, "wait re-ask wake", nil, true)
+	c := s.claimOrFail(ws)
+	attemptsBefore := s.rawTask(t.ID).Attempts
+
+	declare := func() {
+		_, err := s.svc.DeclareWait(context.Background(), s.agent(c.Assignee, c.ClaimToken), t.ID, "",
+			board.WaitOnUser, "owner decision: the re-ask", "", "")
+		s.Require().NoError(err)
+	}
+	retract := func() {
+		_, err := s.svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInProgress, "", "")
+		s.Require().NoError(err)
+	}
+
+	declare() // raise #1 — the declared question
+	retract() // the setter's retraction (the declared wait is retractable)
+	declare() // raise #2 — the re-ask, the SAME attempts episode
+	retract() // retract #2
+
+	require.Equal(s.T(), attemptsBefore, s.rawTask(t.ID).Attempts, "the declare→retract cycle is ledger-neutral")
+
+	var raises, retracts, distinctIDs int
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM board_events WHERE action='pending_input_flag' AND item_id=$1 AND (payload->>'flag')::boolean`, t.ID).Scan(&raises))
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM board_events WHERE action='pending_input_flag' AND item_id=$1 AND (payload->>'flag')::boolean = false AND (payload->>'retracted')::boolean`, t.ID).Scan(&retracts))
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(DISTINCT id) FROM board_events WHERE action='pending_input_flag' AND item_id=$1`, t.ID).Scan(&distinctIDs))
+	s.Assert().Equal(2, raises, "the re-declared question lands — the wait-op raise rides the same per-raise epoch")
+	s.Assert().Equal(2, retracts, "each retraction audits its own undo")
+	s.Assert().Equal(raises+retracts, distinctIDs, "no deterministic id repeats within the episode — on ANY raise path")
+}
