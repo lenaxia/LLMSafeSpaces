@@ -564,7 +564,7 @@ func mcpToolCatalog() []mcpTool {
 			// resume), never discover it by surprise.
 			Name:        "refresh_workspace",
 			Annotations: annot(false, true, true),
-			Description: "Refresh (re-create) THIS workspace's pod — the compute node your own process runs on — to recover from a state you cannot fix in place (a wedged harness, a degraded runtime, a leak the process cannot shed). THIS TERMINATES YOUR PROCESS: after a ~45s grace the platform bumps this workspace's restart generation (the refresh-compute path — in-flight turns are cut by design, #1505 force semantics) and the pod is deleted and re-created against the same PVC (~15-20s): your files persist, your session resumes on your next message, and #2222's turn-resume re-drives an interrupted turn. The tool result returns IMMEDIATELY (the receipt arrives BEFORE the fire) so you can finish your thought and commit first; your reason is recorded in the restart marker and surfaces in the post-restart resume nudge. reason is REQUIRED (at least 16 characters — no accidental refreshes: say WHY). Idempotent: a second call before this pod dies returns the original receipt — one restart is armed, never two. This tool is structurally self-scoped: it takes NO workspace/session/target argument (attempts to pass one are refused — the pod's own platform identity is the only scope), so a pod can only ever refresh itself. Not for: anything you can fix without dying (secrets_resync, agent reload), renaming the workspace (rename_workspace), or another workspace's problems (yours are the only ones reachable).",
+			Description: "Refresh (re-create) THIS workspace's pod — the compute node your own process runs on — to recover from a state you cannot fix in place (a wedged harness, a degraded runtime, a leak the process cannot shed). THIS TERMINATES YOUR PROCESS: after a ~45s grace the platform bumps this workspace's restart generation (the refresh-compute path — in-flight turns are cut by design, #1505 force semantics) and the pod is deleted and re-created against the same PVC (~15-20s): your files persist, your session resumes on your next message, and the turn this refresh cuts is re-driven once at the next boot (the boot-time resume-replay — your in-flight instruction is recorded at decision time and re-posted audibly, #2420). The tool result returns IMMEDIATELY (the receipt arrives BEFORE the fire) so you can finish your thought and commit first; your reason is recorded in the restart marker and surfaces in the post-restart resume nudge. reason is REQUIRED (at least 16 characters — no accidental refreshes: say WHY). Idempotent: a second call before this pod dies returns the original receipt — one restart is armed, never two. This tool is structurally self-scoped: it takes NO workspace/session/target argument (attempts to pass one are refused — the pod's own platform identity is the only scope), so a pod can only ever refresh itself. Not for: anything you can fix without dying (secrets_resync, agent reload), renaming the workspace (rename_workspace), or another workspace's problems (yours are the only ones reachable).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1381,7 +1381,18 @@ func callMCPTool(ctx context.Context, password, name string, args map[string]any
 			return "", rerr
 		}
 		reason, _ := args["reason"].(string)
-		return mcpRefreshWorkspace(ctx, reason)
+		// #2420 item 6: the calling session's identity rides the same
+		// args-level stamp every identity consumer reads
+		// (lsp_injected_session — the origin plugin on opencode pods,
+		// the #2258 choke-point derivation on header-bearing legs; the
+		// tool joined the stamp set for exactly this consumer). The
+		// stamp is provenance, not authentication — the hint it feeds
+		// anchors a replay of the session's OWN lost turn, never an
+		// authority grant. An unstamped call (a legacy plugin image)
+		// degrades to a hint-less marker: the boot sweep's tail
+		// predicate still covers the session.
+		callerSession, _ := args["lsp_injected_session"].(string)
+		return mcpRefreshWorkspace(ctx, password, callerSession, reason)
 	case "list_models":
 		return mcpListModels(ctx, password)
 	case "call_with_model":

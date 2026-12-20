@@ -1051,7 +1051,7 @@ func TestMCPHandler_ToolDescriptionGuidance(t *testing.T) {
 			"~45s grace",                           // the bounded grace before the fire
 			"same PVC",                             // files survive the pod recreation
 			"~15-20s",                              // the rebuild duration the receipt promises
-			"turn-resume",                          // #2222: an interrupted turn is re-driven
+			"boot-time resume-replay",              // #2420: the cut turn is re-driven once at the next boot (the receipt-truth amendment — the old "#2222 turn-resume" promise named a classifier that cannot fire for a refresh cut)
 			"at least 16 characters",               // the reason floor
 			"NO workspace/session/target argument", // structural self-scope
 			"only ever refresh itself",             // pod-identity scoping

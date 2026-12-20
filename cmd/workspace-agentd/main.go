@@ -215,6 +215,13 @@ func main() {
 	// US-44.7: surface the reason for the previous opencode restart
 	// (if any) and consume the one-shot marker before starting the
 	// supervisor. No-op when no marker is present (clean boot).
+	// #2420 item 6: the pending-turn hint is read BEFORE the one-shot
+	// consumption deletes the file — the hint rides the same marker
+	// (written at the refresh's DECISION time) and anchors the boot
+	// replay's marker arm; the consumption contract (read → log →
+	// delete, one-shot) is untouched.
+	bootPendingTurnHint, bootHasPendingTurn := readBootPendingTurnHint(
+		markerPathFromEnv(), log.Core(), isStaleRestartReason)
 	logRestartReason(markerPathFromEnv(), log.Core())
 
 	// Epic 68 US-68.1: boot scrub — uploads interrupted by a crash leave
@@ -280,8 +287,12 @@ func main() {
 	// re-prompt; user aborts (MessageAbortedError) never resume. The
 	// kill-switch exists for a loud rollback if the classification ever
 	// misfires in production (AGENTD_TURN_AUTO_RESUME=0).
+	// #2420 item 6: the supervisor is held so the boot-time sweep
+	// (below) shares the SAME budget ledger and kill-switch — a boot
+	// replay is a resume in the ONE-bounded contract's books.
+	turnResumeSup := newTurnResumeSupervisor(client)
 	if os.Getenv("AGENTD_TURN_AUTO_RESUME") != "0" {
-		sseTracker.onTurnEvent = newTurnResumeSupervisor(client).Observe
+		sseTracker.onTurnEvent = turnResumeSup.Observe
 	}
 
 	// Hoisted before the supervisor: the generation hook (every child
@@ -323,6 +334,13 @@ func main() {
 	if harnessZombieSweepArmed(os.Getenv) {
 		startHarnessZombieSweeper(bgCtx, client)
 	}
+
+	// #2420 item 6 (design 0080 §6.2): the boot-time resume-replay —
+	// the ONE pass that re-drives a cut-interrupted turn through the
+	// #1732-A2 seam. Async off the boot path, bounded (the harness wait
+	// gives up loudly); the shared supervisor keeps the budget ledger
+	// common with the runtime classification.
+	startBootTurnReplay(bgCtx, client, bootPendingTurnHint, bootHasPendingTurn, turnResumeSup)
 
 	// Session idle-subscriptions v1 (design/0071): the fully-wired
 	// notifier — a sibling consumer of the authority's ordered frame

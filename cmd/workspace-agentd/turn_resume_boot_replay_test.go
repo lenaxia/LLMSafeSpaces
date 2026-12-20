@@ -1,0 +1,397 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+// turn_resume_boot_replay_test.go — #2420 item 6's class-6 pin set
+// (design 0080 §3.6, the resume-replay rows), tier 1 per the #2416
+// bug-to-pin procedure: each pin reddens against the pre-fix shape
+// (verified first-hand by the mutation A/B in the worklog — the sweep
+// arms reverted → RED, the landed tree → GREEN) and holds the behavior
+// against the incident class it closes (the Dec-17 POC's two dead
+// orchestrator turns whose auto-resume re-drives found nothing to
+// emit):
+//
+//   - TestPin_RR_RefreshCutReplaysOnce — the cut turn's dangling
+//     instruction is re-driven EXACTLY ONCE, through both arms (the
+//     marker hint and the claim-holder sweep), with the idempotent
+//     msg_resume_ id a restart re-derives (the 2.x inbox dedup's key).
+//   - TestPin_RR_UserReengagement_NeverReplayed — the #1732
+//     user-takeover clock's boot-time form: a user message newer than
+//     the cut's instruction means the human took over — never replayed;
+//     an unverifiable transcript is never replayed either.
+//   - TestPin_RR_ReplayIsAuditable — the replay lands as the
+//     user-visible TurnResumeText (infra-loss never masquerades as
+//     silent user action) and the budget ledger records it.
+//
+// The fake harness is the V1 dialect (the 1.18.x wire — the mixed-fleet
+// rollback floor): /api/info answers non-2xx (probeServerGeneration's
+// definitive V1 verdict), GET /session/:id/message serves the bare
+// newest-first array (the messageEvidencePage shape), POST
+// /session/:id/message is the ResumeTurn admission (recorded).
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// replayFakeHarness is the 2.x-dialect harness double (the #2238-pinned
+// 2.4.5 shape — the idempotent-id arm the pins must assert): the
+// message evidence pages (newest-first, the fetchMessageEvidencePageV2
+// shape: {data:[{id,type,content}],cursor:{next}}) and the inbox prompt
+// recorder (POST /api/session/:id/prompt — {text, delivery, id?}).
+type replayFakeHarness struct {
+	mu       sync.Mutex
+	messages map[string][]fakeEvidenceRow // session → newest-first rows
+	fires    []fakeResumeFire
+}
+
+type fakeEvidenceRow struct {
+	ID   string `json:"id"`
+	Role string `json:"role"`
+}
+
+type fakeResumeFire struct {
+	SessionID string
+	ResumeID  string
+	Text      string
+}
+
+func newReplayFakeHarness() *replayFakeHarness {
+	return &replayFakeHarness{messages: map[string][]fakeEvidenceRow{}}
+}
+
+// serve mounts the 2.x dialect on an httptest server.
+func (f *replayFakeHarness) serve(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/info":
+			// The 2.x Server Info document: the definitive 2.x verdict
+			// for BOTH the reader's generation pin and isHealthyV2 (the
+			// bounded harness wait passes immediately; its give-up is
+			// pinned by the unverifiable-truth leg's 500 server).
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":"2.4.5"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/session/") && strings.HasSuffix(r.URL.Path, "/message"):
+			sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/message")
+			f.mu.Lock()
+			rows := f.messages[sid]
+			f.mu.Unlock()
+			data := make([]map[string]any, 0, len(rows))
+			for _, row := range rows {
+				data = append(data, map[string]any{"id": row.ID, "type": row.Role})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "cursor": map[string]any{"next": nil}})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/session/") && strings.HasSuffix(r.URL.Path, "/prompt"):
+			sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/prompt")
+			var body struct {
+				ID   string `json:"id"`
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.fires = append(f.fires, fakeResumeFire{SessionID: sid, ResumeID: body.ID, Text: body.Text})
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// addSession seeds one session's newest-first transcript.
+func (f *replayFakeHarness) addSession(sessionID string, rows ...fakeEvidenceRow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.messages[sessionID] = rows
+}
+
+func (f *replayFakeHarness) fireCount(sessionID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, fr := range f.fires {
+		if fr.SessionID == sessionID {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *replayFakeHarness) firesFor(sessionID string) []fakeResumeFire {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []fakeResumeFire{}
+	for _, fr := range f.fires {
+		if fr.SessionID == sessionID {
+			out = append(out, fr)
+		}
+	}
+	return out
+}
+
+// runBootReplayPass runs ONE sweep pass against the fake and returns
+// the supervisor (fresh per pass — a supervisor restart's posture).
+func runBootReplayPass(t *testing.T, client *OpenCodeClient, hint PendingTurnHint, hasHint bool) *turnResumeSupervisor {
+	t.Helper()
+	supervisor := newTurnResumeSupervisor(client)
+	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, hasHint, supervisor))
+	return supervisor
+}
+
+// TestPin_RR_RefreshCutReplaysOnce — design 0080 §3.6 row 1. BORN-RED:
+// against the pre-fix tree (the sweep arms reverted — the Dec-17 POC
+// posture) a refresh-cut turn leaves NO replay and this pin's exact-one
+// assertions fail; the landed shape re-drives the dangling instruction
+// EXACTLY ONCE per boot, through BOTH arms, with the idempotent id a
+// restart re-derives (the 2.x inbox dedup's key — a re-POST of the SAME
+// lost turn carries the SAME id and dedupes server-side).
+func TestPin_RR_RefreshCutReplaysOnce(t *testing.T) {
+	harness := newReplayFakeHarness()
+	srv := harness.serve(t)
+	client := v2TestClient(srv)
+	setAgentAddr(srv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	// The refresh cut's transcript (PVC-persisted truth): the turn's
+	// instruction persisted, the assistant response never did — the
+	// newest-first tail is the dangling user instruction.
+	harness.addSession("ses_refresh",
+		fakeEvidenceRow{ID: "msg_0007", Role: "user"},
+		fakeEvidenceRow{ID: "msg_0004", Role: "assistant"},
+	)
+	// The claim-holder sweep arm's cut: a worker session whose newest
+	// message is its dangling instruction (an eviction kill leaves no
+	// marker — the sweep is its only net).
+	harness.addSession("ses_worker",
+		fakeEvidenceRow{ID: "msg_0009", Role: "user"},
+	)
+	// A claim-holder whose turn completed (assistant tail): never a
+	// target — the sweep must not re-prompt settled sessions.
+	harness.addSession("ses_settled",
+		fakeEvidenceRow{ID: "msg_0012", Role: "assistant"},
+		fakeEvidenceRow{ID: "msg_0011", Role: "user"},
+	)
+	workerIDs := []string{"ses_worker", "ses_settled"}
+	origIDs := bootReplayWorkerIDs
+	bootReplayWorkerIDs = func() []string { return workerIDs }
+	t.Cleanup(func() { bootReplayWorkerIDs = origIDs })
+
+	// ONE boot pass, both arms armed: the hint names the refresh
+	// caller; the sweep covers the cut worker.
+	hint := PendingTurnHint{SessionID: "ses_refresh", InstructionID: "msg_0007"}
+	supervisor := newTurnResumeSupervisor(client)
+	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, true, supervisor),
+		"the boot pass completes (the sweep's own summary log)")
+
+	assert.Equal(t, 1, harness.fireCount("ses_refresh"),
+		"the hint arm re-drives the cut instruction EXACTLY ONCE")
+	assert.Equal(t, 1, harness.fireCount("ses_worker"),
+		"the sweep arm re-drives the cut worker's dangling instruction EXACTLY ONCE")
+	assert.Equal(t, 0, harness.fireCount("ses_settled"),
+		"a settled (assistant-tail) claim-holder is never a replay target")
+
+	fires := harness.firesFor("ses_refresh")
+	require.Len(t, fires, 1)
+	assert.Equal(t, "msg_resume_0007", fires[0].ResumeID,
+		"the 2.x resume id derives from the interrupted turn's durable identity (the instruction) — a restart re-POSTs the SAME id and the inbox dedupes")
+	workerFires := harness.firesFor("ses_worker")
+	require.Len(t, workerFires, 1)
+	assert.Equal(t, "msg_resume_0009", workerFires[0].ResumeID,
+		"the sweep arm derives the same idempotency id from the dangling tail")
+
+	// The same-supervisor bound: the ONE-bounded budget's cooldown
+	// refuses the same supervisor's immediate second pass (one resume
+	// per lost turn per budget window — the #1732 contract verbatim).
+	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, true, supervisor))
+	assert.Equal(t, 1, harness.fireCount("ses_refresh"),
+		"the same supervisor re-observing the same dangling instruction does NOT re-fire (the ONE-bounded budget holds)")
+
+	// The restart posture: a SUPERVISOR restart (a fresh supervisor,
+	// fresh in-memory budget) re-observing the same dangling
+	// instruction re-POSTs the SAME id — one replay per lost turn,
+	// durable (the server-side dedup, not a second loss).
+	require.NoError(t, runBootTurnReplay(context.Background(), client, hint, true, newTurnResumeSupervisor(client)))
+	refreshFires := harness.firesFor("ses_refresh")
+	require.Len(t, refreshFires, 2)
+	assert.Equal(t, refreshFires[0].ResumeID, refreshFires[1].ResumeID,
+		"a supervisor restart re-observing the same dangling instruction re-POSTs the same id (the inbox dedupes server-side — one replay per lost turn)")
+}
+
+// TestPin_RR_UserReengagement_NeverReplayed — design 0080 §3.6 row 3.
+// BORN-RED: against the pre-fix tree there is no boot replay at all, so
+// the takeover guard's boot-time form does not exist and this pin has
+// nothing to refuse — with the replay landed, the guard MUST refuse.
+func TestPin_RR_UserReengagement_NeverReplayed(t *testing.T) {
+	harness := newReplayFakeHarness()
+	srv := harness.serve(t)
+	client := v2TestClient(srv)
+	setAgentAddr(srv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	// The human took over after the cut: a NEWER user instruction sits
+	// above the cut's instruction in the newest-first transcript.
+	harness.addSession("ses_taken",
+		fakeEvidenceRow{ID: "msg_0011", Role: "user"},
+		fakeEvidenceRow{ID: "msg_0010", Role: "assistant"},
+		fakeEvidenceRow{ID: "msg_0007", Role: "user"},
+	)
+	hint := PendingTurnHint{SessionID: "ses_taken", InstructionID: "msg_0007"}
+	runBootReplayPass(t, client, hint, true)
+
+	assert.Equal(t, 0, harness.fireCount("ses_taken"),
+		"a session the user re-engaged after the cut is NEVER replayed (the #1732 takeover clock, boot-time form)")
+
+	// The unverifiable-truth posture: a transcript read failure is
+	// never read as a clean tail — the replay is skipped, not fired.
+	// The harness answers 500 on every route (a wedged store): the
+	// hinted session must not fire, and the bounded wait must give up
+	// loudly instead of hanging the boot.
+	unreachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(unreachable.Close)
+	failClient := v2TestClient(unreachable)
+	setAgentAddr(unreachable.URL)
+	t.Cleanup(func() { setAgentAddr(srv.URL) })
+	origWait := bootReplayHarnessWait
+	bootReplayHarnessWait = 100 * time.Millisecond
+	t.Cleanup(func() { bootReplayHarnessWait = origWait })
+	hintFail := PendingTurnHint{SessionID: "ses_unverifiable", InstructionID: "msg_0007"}
+	require.Error(t, runBootTurnReplay(context.Background(), failClient, hintFail, true, newTurnResumeSupervisor(failClient)),
+		"the bounded harness wait gives up LOUDLY against a wedged harness — never a silent hang")
+	assert.Equal(t, 0, harness.fireCount("ses_unverifiable"),
+		"an unverifiable transcript is never replayed (an error is never read as absence)")
+}
+
+// TestPin_RR_ReplayIsAuditable — design 0080 §3.6 row 4. BORN-RED: the
+// pre-fix tree has no boot replay, so nothing auditable lands; the
+// landed shape fires the user-visible TurnResumeText verbatim and the
+// budget ledger records the fire.
+func TestPin_RR_ReplayIsAuditable(t *testing.T) {
+	harness := newReplayFakeHarness()
+	srv := harness.serve(t)
+	client := v2TestClient(srv)
+	setAgentAddr(srv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	harness.addSession("ses_audited",
+		fakeEvidenceRow{ID: "msg_0007", Role: "user"},
+	)
+	hint := PendingTurnHint{SessionID: "ses_audited", InstructionID: "msg_0007"}
+	supervisor := runBootReplayPass(t, client, hint, true)
+
+	fires := harness.firesFor("ses_audited")
+	require.Len(t, fires, 1, "the cut turn's instruction is re-driven once")
+	assert.Equal(t, TurnResumeText, fires[0].Text,
+		"the replay lands as the auditable TurnResumeText — infra-loss never masquerades as silent user action (the owner's amendment)")
+
+	// The budget ledger records the fire (the ONE-bounded contract's
+	// books — the runtime supervisor's cooldown/cap see the boot
+	// replay as a resume).
+	supervisor.mu.Lock()
+	st := supervisor.state["ses_audited"]
+	supervisor.mu.Unlock()
+	require.NotNil(t, st, "the replay stamps the supervisor's ledger")
+	assert.Len(t, st.resumes, 1, "the ledger records exactly the one boot replay")
+	assert.False(t, st.lastResumeAt.IsZero(), "the ledger's resume clock is stamped")
+}
+
+// TestPin_RR_BootReplayMarkerArmIdentityLessHint — the hint's
+// identity-less fallback (the capture could not prove an instruction
+// id): the marker still names the session, the tail adjudicates — a
+// dangling tail replays, an assistant tail replays anchored on the
+// marker alone (the turn produced output that died mid-flight).
+func TestPin_RR_BootReplayMarkerArmIdentityLessHint(t *testing.T) {
+	harness := newReplayFakeHarness()
+	srv := harness.serve(t)
+	client := v2TestClient(srv)
+	setAgentAddr(srv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	// Dangling tail: the instruction is the newest row — its id IS the
+	// idempotency anchor even without the hint's identity.
+	harness.addSession("ses_hint_noid",
+		fakeEvidenceRow{ID: "msg_0009", Role: "user"},
+	)
+	// Assistant tail (the cut landed mid-generation after output
+	// started): the marker alone anchors the replay.
+	harness.addSession("ses_hint_assistant",
+		fakeEvidenceRow{ID: "msg_0010", Role: "assistant"},
+		fakeEvidenceRow{ID: "msg_0008", Role: "user"},
+	)
+
+	runBootReplayPass(t, client, PendingTurnHint{SessionID: "ses_hint_noid"}, true)
+	assert.Equal(t, 1, harness.fireCount("ses_hint_noid"),
+		"an identity-less hint replays the dangling tail with its own id")
+	fires := harness.firesFor("ses_hint_noid")
+	require.Len(t, fires, 1)
+	assert.Equal(t, "msg_resume_0009", fires[0].ResumeID,
+		"the tail's instruction identity carries the idempotency id")
+
+	runBootReplayPass(t, client, PendingTurnHint{SessionID: "ses_hint_assistant"}, true)
+	assert.Equal(t, 1, harness.fireCount("ses_hint_assistant"),
+		"an assistant tail under a marker-named session replays (the cut's output died mid-flight; the marker anchors it)")
+}
+
+// TestPin_RR_BootReplayKillSwitch — the loud-rollback switch rolls the
+// boot arm back with the runtime arm (ONE switch, the #1732 posture).
+func TestPin_RR_BootReplayKillSwitch(t *testing.T) {
+	harness := newReplayFakeHarness()
+	srv := harness.serve(t)
+	client := v2TestClient(srv)
+	setAgentAddr(srv.URL)
+	t.Cleanup(func() { setAgentAddr("http://127.0.0.1:4096") })
+
+	harness.addSession("ses_switched",
+		fakeEvidenceRow{ID: "msg_0007", Role: "user"},
+	)
+	orig := bootReplayKillSwitchEnvValue
+	bootReplayKillSwitchEnvValue = func(string) string { return "0" }
+	t.Cleanup(func() { bootReplayKillSwitchEnvValue = orig })
+
+	// startBootTurnReplay with the switch on starts NOTHING: the check
+	// precedes the goroutine, so the zero-fire assert is deterministic.
+	startBootTurnReplay(context.Background(), client,
+		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, newTurnResumeSupervisor(client))
+	assert.Equal(t, 0, harness.fireCount("ses_switched"),
+		"AGENTD_TURN_AUTO_RESUME=0 rolls the boot replay back with the runtime arm (the wiring edge refuses)")
+
+	// The switch released: the SAME wiring edge starts the sweep (the
+	// gate is the switch, not the wiring).
+	bootReplayKillSwitchEnvValue = func(string) string { return "" }
+	startBootTurnReplay(context.Background(), client,
+		PendingTurnHint{SessionID: "ses_switched", InstructionID: "msg_0007"}, true, newTurnResumeSupervisor(client))
+	require.Eventually(t, func() bool { return harness.fireCount("ses_switched") == 1 }, 3*time.Second, 20*time.Millisecond,
+		"with the switch off the wiring edge starts the sweep and the replay lands")
+}
+
+// TestPin_RR_BootReplayStaleHintSkipped — a stale hint (older than the
+// family's stale threshold) names a refresh that never landed; the
+// hint arm skips, never replays off a stale anchor.
+func TestPin_RR_BootReplayStaleHintSkipped(t *testing.T) {
+	assert.False(t, isStaleRestartReason(time.Now().UTC().Format(time.RFC3339)),
+		"sanity: a fresh marker timestamp is not stale")
+	assert.True(t, isStaleRestartReason(time.Now().Add(-30*time.Minute).UTC().Format(time.RFC3339)),
+		"sanity: a 30-minute-old marker timestamp is stale (the refresh never landed)")
+}
+
+// v2TestClient builds a 2.x-pinned client over the stand-in server (the
+// #2238 construction-time pin — the boot reader and the resume arm
+// dispatch on it, never a per-call probe).
+func v2TestClient(srv *httptest.Server) *OpenCodeClient {
+	return (&OpenCodeClient{password: "pw", client: srv.Client()}).withServerGeneration(true)
+}

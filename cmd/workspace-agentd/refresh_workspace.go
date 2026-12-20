@@ -125,12 +125,18 @@ func refreshWorkspaceGrace() time.Duration {
 // member (RestartReasonAgentRefresh) is the machine-readable reason —
 // the family's contract — and the agent's free text rides the
 // AgentReason field for the surfaces that render it (the nudge's
-// composed text, the operator reading the marker).
-func writeAgentRefreshRestartMarkers(agentReason string) {
+// composed text, the operator reading the marker). The pending-turn
+// hint (#2420 item 6, design 0080 §6.2 step 1) rides the same
+// DECISION-time write: the calling session's id + the in-flight
+// instruction's transcript identity, the boot-time resume-replay's
+// anchor. Nil hint = no pendingTurn field — the legacy shape stays
+// byte-identical (every other writer and every hint-less refresh).
+func writeAgentRefreshRestartMarkers(agentReason string, hint *PendingTurnHint) {
 	m := restartReason{
 		Reason:      RestartReasonAgentRefresh,
 		Timestamp:   time.Now().UTC().Format(time.RFC3339),
 		AgentReason: agentReason,
+		PendingTurn: hint,
 	}
 	if err := writeRestartReasonMarkerValue(markerPathFromEnv(), m); err != nil {
 		log.Warn("refresh_workspace: pod-local restart marker unwritable — attribution degrades, refresh proceeds",
@@ -178,7 +184,16 @@ func refuseWorkspaceAddressingArgs(tool string, args map[string]any) error {
 // ordering pin — and a replay while a cycle is armed returns the
 // original receipt verbatim (the idempotence pin). A failed fire
 // clears the armed state so a later call can re-arm honestly.
-func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
+//
+// #2420 item 6 (design 0080 §6.2 step 1): the pending-turn hint is
+// captured BEFORE the arm cycle (a bounded, best-effort transcript
+// read — a degraded store must never veto or delay the one recovery
+// action a degraded pod has) and rides the DECISION-time marker write
+// inside the atomic arm cycle: arm+marker(+hint) one critical
+// section — the landed ordering pin's extension. A replay observes
+// either no cycle or the fully-armed one (hint included), never a
+// half, and never a marker rewrite.
+func mcpRefreshWorkspace(ctx context.Context, harnessPassword, callerSession, reason string) (string, error) {
 	reason = strings.TrimSpace(reason)
 	if len(reason) < refreshReasonMinLength {
 		return "", fmt.Errorf("reason is required and must be at least %d characters (a refresh terminates this pod — the reason records why, and it must not be emittable by accident)", refreshReasonMinLength)
@@ -197,6 +212,26 @@ func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
 		return "", err
 	}
 
+	// Idempotence fast path: an armed cycle replays the ORIGINAL
+	// receipt before any capture, any marker touch, any second arm.
+	// (The double-checked arm below re-verifies under the lock after
+	// the capture — the capture must never widen into a second arm.)
+	refreshState.mu.Lock()
+	if refreshState.pending != nil {
+		original := refreshState.pending.receipt
+		refreshState.mu.Unlock()
+		return original, nil
+	}
+	refreshState.mu.Unlock()
+
+	// The pending-turn hint capture (§6.2 step 1): the calling
+	// session's in-flight instruction identity, from the transcript
+	// truth. Best-effort by construction — nil hint on any failure,
+	// the refresh proceeds (the boot sweep's tail predicate still
+	// covers the session; the M3 posture: a degraded store must not
+	// veto the one recovery action a degraded pod has).
+	hint := capturePendingTurnHint(ctx, harnessPassword, callerSession)
+
 	grace := refreshWorkspaceGrace()
 	deadline := time.Now().Add(grace)
 
@@ -208,7 +243,9 @@ func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
 	refreshState.mu.Lock()
 	if refreshState.pending != nil {
 		// Idempotence-in-grace: the original receipt, verbatim — no
-		// second arm, no second bump, no marker rewrite.
+		// second arm, no second bump, no marker rewrite. (Re-verified
+		// after the capture: two concurrent calls capture, one arms,
+		// the loser replays the original — never a second cycle.)
 		original := refreshState.pending.receipt
 		refreshState.mu.Unlock()
 		return original, nil
@@ -218,14 +255,14 @@ func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
 	// exactly when it is needed most). It lives BELOW the pending
 	// check so a replay rewrites NOTHING — the original marker bytes
 	// stand. It runs inside the critical section deliberately: arm+
-	// marker become one atomic cycle (a concurrent replay observes
-	// either no cycle or the fully-armed one — never a half). The
-	// writes are two small files on an uncontended lock (one cycle per
-	// pod). Best-effort: a degraded PVC must not veto the one
+	// marker(+hint) become one atomic cycle (a concurrent replay
+	// observes either no cycle or the fully-armed one — never a half).
+	// The writes are two small files on an uncontended lock (one cycle
+	// per pod). Best-effort: a degraded PVC must not veto the one
 	// recovery action a degraded pod has — failures log loudly and the
 	// refresh proceeds (the receipt's resume text still tells the next
 	// boot what happened).
-	writeAgentRefreshRestartMarkers(reason)
+	writeAgentRefreshRestartMarkers(reason, hint)
 	refreshState.pending = &pendingRefresh{receipt: string(encoded), deadline: deadline}
 	refreshState.mu.Unlock()
 
@@ -238,9 +275,106 @@ func mcpRefreshWorkspace(ctx context.Context, reason string) (string, error) {
 	return string(encoded), nil
 }
 
+// refreshPendingTurnCaptureBudget bounds the decision-time hint
+// capture: one bounded transcript read on the caller's session (the
+// newest-first evidence page — the in-flight instruction is recent by
+// definition, one page suffices). The receipt-then-fire ordering pin
+// survives the capture by construction: the capture completes before
+// the receipt is composed, and the fire leaves a full grace later.
+const refreshPendingTurnCaptureBudget = 3 * time.Second
+
+// capturePendingTurnHint reads the calling session's in-flight
+// instruction identity off the transcript truth (design 0080 §6.2
+// step 1: "the last user message with no assistant turn after it —
+// the transcript is PVC-persisted truth"). The evidence walk is
+// newest-first (the #1311 paging contract), so the FIRST user row on
+// the FIRST page is the in-flight instruction — the calling session
+// is busy mid-turn by definition (it is executing this very tool
+// call), so its newest user message IS the instruction the cut will
+// interrupt. Best-effort: no caller identity, a degraded or slow
+// store, or a session with no readable transcript yields nil — the
+// refresh proceeds hint-less and the boot sweep's tail predicate
+// carries the identification. The walk rides the tool call's own
+// context with the bounded budget on top: the capture completes BEFORE
+// the receipt returns, so the caller's context is live throughout (a
+// caller-canceled walk aborts into the hint-less path below — the
+// refresh proceeds either way).
+func capturePendingTurnHint(ctx context.Context, harnessPassword, callerSession string) *PendingTurnHint {
+	if callerSession == "" || harnessPassword == "" {
+		return nil
+	}
+	// The capture rides the tool call's own ctx (it completes BEFORE the
+	// receipt returns — the caller's context is live throughout) with
+	// the bounded budget on top; a caller-canceled walk aborts into the
+	// hint-less best-effort path below.
+	walkCtx, cancel := context.WithTimeout(ctx, refreshPendingTurnCaptureBudget)
+	defer cancel()
+	instructionID, err := newestUserMessageID(walkCtx, harnessPassword, callerSession)
+	if err != nil {
+		log.Warn("refresh_workspace: pending-turn capture failed — the refresh proceeds hint-less (the boot sweep's tail predicate still covers the session)",
+			zap.String("sessionID", callerSession), zap.Error(err))
+		return nil
+	}
+	if instructionID == "" {
+		return nil
+	}
+	return &PendingTurnHint{SessionID: callerSession, InstructionID: instructionID}
+}
+
+// newestUserMessageID walks the session's newest-first evidence page
+// and returns the newest USER message's id — the in-flight
+// instruction's transcript identity. "" (nil error) when the page
+// holds no user row (nothing persisted to replay — nothing to hint).
+// The store's error philosophy is the #1311 discipline: a transport
+// failure, a non-2xx, or a corrupt body is an ERROR (indeterminate —
+// never a false "no instruction").
+func newestUserMessageID(ctx context.Context, harnessPassword, sessionID string) (string, error) {
+	client := newHarnessEvidenceClient(harnessPassword)
+	reader := opencodeStoreReader{client: client, gen: newOCAskGeneration(client)}
+	items, _, err := reader.fetchMessageEvidencePage(ctx, sessionID, "")
+	if err != nil {
+		return "", err
+	}
+	for _, it := range items {
+		if it.Kind == "user" && it.ID != "" {
+			return it.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// newHarnessEvidenceClient builds the bounded loopback client the
+// hint capture reads through (the OpenCodeClient shape the evidence
+// walk serves; the 5s transport posture matches main's construction —
+// the capture's own ctx is the tighter bound).
+func newHarnessEvidenceClient(password string) *OpenCodeClient {
+	// The PROCESS-WIDE generation latch (#2238's discipline — the same
+	// pin newCredentialStager rides): the capture must take the same
+	// arm the pod's other harness-facing constructions take, never a
+	// per-call probe. The boot window's zero value (V1) is the
+	// mixed-fleet posture; the reader's own ocAskGeneration probe
+	// re-resolves when the latch has not landed yet (the capture is
+	// not on a hot path).
+	return (&OpenCodeClient{password: password, client: &http.Client{Timeout: 5 * time.Second}}).
+		withServerGeneration(agentdServerGeneration.Load())
+}
+
 // buildRefreshReceipt composes and marshals the receipt. Marshal of a
 // struct is deterministic — byte equality between the original and a
 // replayed receipt holds by construction (json never reorders fields).
+//
+// #2420 item 6 (design 0080 §3.6, TestPin_RR_ReceiptResumeText_Kept):
+// the Resume text and the actual replay behavior must AGREE — today's
+// text promised "#2222's turn-resume re-drives an interrupted turn",
+// but the runtime supervisor never sees a refresh cut (the pod dies
+// before any turn-end frame lands), so the promise could not fire —
+// the over-promise the #2420 evidence caught. The boot-time
+// resume-replay makes the promise true, and the text says exactly what
+// the code does. The Idempotence line is the receipt's own documented
+// contract ("a second call before this pod dies returns this same
+// receipt — one restart armed, never two") and stays byte-identical —
+// the idempotence pins (TestMCPRefreshWorkspace_IdempotentReplayInGrace)
+// hold it untouched.
 func buildRefreshReceipt(workspaceID, reason string, grace time.Duration, deadline time.Time) ([]byte, error) {
 	receipt := refreshReceipt{
 		Status:      "refresh_scheduled",
@@ -248,8 +382,8 @@ func buildRefreshReceipt(workspaceID, reason string, grace time.Duration, deadli
 		Reason:      reason,
 		GraceSecs:   int64(grace / time.Second),
 		FiresAt:     deadline.UTC().Format(time.RFC3339),
-		Detail:      "TERMINATES THIS POD: at fires_at the platform bumps this workspace's restart generation (the refresh-compute path, #1505 force semantics — in-flight turns are cut by design) and the controller re-creates the pod against the same PVC (~15-20s). Your files persist. Your reason is recorded in the restart marker.",
-		Resume:      "Your session resumes on your next message; #2222's turn-resume re-drives an interrupted turn.",
+		Detail:      "TERMINATES THIS POD: at fires_at the platform bumps this workspace's restart generation (the refresh-compute path, #1505 force semantics — in-flight turns are cut by design) and the controller re-creates the pod against the same PVC (~15-20s). Your files persist. Your reason is recorded in the restart marker, and your in-flight turn's instruction is captured at decision time so the next boot can re-drive it.",
+		Resume:      "Your session resumes on your next message; the turn the refresh cut is re-driven ONCE at the next boot (the boot-time resume-replay, #2420 — the captured instruction is re-prompted as an auditable [auto-resume] message, bounded by #1732's one-resume budget).",
 		Idempotence: "A second call before this pod dies returns this same receipt — one restart is armed, never two.",
 	}
 	encoded, err := json.Marshal(receipt)
