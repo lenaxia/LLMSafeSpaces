@@ -157,3 +157,79 @@ the drain pin reddens ("flooding the truth plane for ~48 minutes").
    transport unwired, the pod's own log).
 5. The provider-availability spawn budget (#2420 item 2 — the catalog retry
    smooths one window; the attempts-burn budget is the real lever).
+
+## Session 3: the CI lanes' own verdicts — the hang, the corruption, and the PR's own frontend regression
+
+The lanes were failing and the round-5 review claimed the pump pin still
+deadlocked. Both claims verified first-hand by pulling the CI logs — the
+"simulated opencode panic" string in the lane output was a red herring (the
+httptest handler's own recovered panic, logged by net/http; not a failure).
+The REAL verdict: `panic: test timed out after 25m0s` — the whole
+cmd/workspace-agentd package deadlocked at TestPiEventPump_EnsureEvictsIdleSubscription.
+
+1. **The pump-pin hang (the reviewer was right; the round-4 response was
+   false)** — the pin's three direct dials + the scan rode
+   context.Background(), orphaning the per-session readers from pcancel(); the
+   deferred bridge.Close() then blocked forever on the live SSE requests. The
+   production wiring was already correct (spawnSession derives the per-sub
+   cancel). Fixed: startPiEventPumpForTest returns the pump loop's own
+   cancellable parent; every test dial rides it. NEW UNWIND PIN: the readers
+   must drain when the pump parent cancels — born-RED at a 40s timeout against
+   the Background-dial scratch (the exact CI class, caught 37× faster), GREEN
+   with the fix.
+
+2. **The scan pin never passed at all** — its bridge stub served
+   `{"data":[...]}` but piBridgeSessionList parses `{"sessions":[{"id":...}]}`:
+   zero ids decoded, count 0 ≠ 2. The round-4 "both pump pins green locally"
+   was a false claim (this pin was red from birth). Fixed: the stub mirrors
+   the production wire contract.
+
+3. **The health pin's schema corruption (the CI cascade, 20 failures deep)** —
+   the pin DROPPED session_presence and recreated it with a hand-rolled DDL,
+   silently losing the PK (the production upsert's ON CONFLICT target), the
+   CHECK constraints, the FK, and the 000063 nudge_reaction_seq column. Every
+   later TestPin_* failed with SQLSTATE 42P10 — in a job NAMED pkg/secrets.
+   The verification gap: the pin was only ever run in isolation, never the
+   full suite after it. Fixed: the targeted break is an ALTER TABLE RENAME
+   (reversible, byte-identical schema by construction). The local test DB
+   repaired from the migration DDL. NEW SCHEMA NET
+   (TestSessionPresenceSchema_ConstraintsSurviveTheSuite): the live table's
+   PK + checks + FK + column asserted every run — born-RED with the PK
+   dropped, GREEN restored; any future schema-corrupting test fails HERE.
+
+4. **The PR's own frontend regression (the "main-carried" claim was FALSE)** —
+   the 46 frontend failures were claimed as the pre-existing Sidebar debt.
+   Verified by running the same files on origin/main in a scratch worktree:
+   72/72 PASS on main, 42 FAIL on this branch. Root cause: the
+   getSessionsWithTruthState migration changed the sessions-cache entry to
+   the META shape, but three update sites still mapped the entry as a bare
+   array — ChatPage's SESSION_UPDATED (both the other-session and the
+   viewed-session branch) and useSessionTitle. Every contract event's title
+   update threw `old.map is not a function` at runtime. Fixed all three:
+   map the BODY (old.sessions), preserve the meta verbatim. The nine stale
+   test files converted to the meta contract.
+
+5. **The meta-preservation pins** — born-RED against the SUBTLER wrong fix:
+   an updater that maps the body but resets recovering/unknownFresh to
+   false/0 passes the title assertions while silently re-importing the
+   storm's silence class (a recovering workspace's banner vanishes on the
+   first title update). The pins seed recovering=true/unknownFresh=7 and
+   assert survival — verified RED against the meta-dropping variant, GREEN
+   with the spread. The viewed-session branch (:1055) was UNCOVERED before
+   this pin.
+
+6. **The verification discipline's ledger** — the full frontend suite 256
+   files / 2950 tests green (was 46 failing); tsc + eslint clean; the FULL
+   pkg/board integration suite green (the whole-suite run is the verification
+   that was missing when the destructive pin shipped); the full
+   cmd/workspace-agentd -short green in the scrubbed env (the six
+   TestPiRefreshEnv failures were the LOCAL ambient GH_TOKEN, not CI's —
+   CI has no ambient credentials; the child-env credential-boundary tests
+   pass scrubbed).
+
+## The remaining gaps (filed, not hidden)
+
+(unchanged from session 2: the live-pod e2e, the L4 badge, the C1 counter,
+the chart bootstrap-token mount, the spawn budget — plus the
+TestSlotGate_ExpiredLeaseNeverCounted flake, seen once locally, passed in
+isolation and on rerun; not yet diagnosed)
