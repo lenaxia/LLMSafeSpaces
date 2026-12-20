@@ -356,3 +356,56 @@ treated as a starting point, never as verified truth. Findings:
   `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive` **FAIL** on Leg 1's Medium assert
   (the eviction-shape message fired verbatim); `git checkout` restore → same invocation
   **PASS**. The pin reddens on the EmptyDir shape, greens on the fixed template.
+
+## The r1 advisory's fix leg — the claim row rides the true chart version (2026-12-20)
+
+- Round-1's advisory finding (`coordinate-chart-version-stale-docs-truth`,
+  COORDINATE.md:18) fixed: the claim row's chart clause now names **0.12.43**, the
+  version `helm/Chart.yaml` actually carries at this head (main's train shipped 0.12.42
+  under the rebase's base; the row kept the pre-rebase figure). Waive-not-taken: a waiver
+  still ships the stale figure for the next lane session to inherit — the one-token fix
+  rides this docs-only push.
+- The rebased head's content-neutrality re-verified independently this leg: the tree diff
+  between the pushed pre-rebase head (`c41a03e6e`) and the rebased branch carries ONLY
+  main's evolution (the item-6 agentd merge's files, its CHANGELOG/COORDINATE lines,
+  worklog 1457's rename) — zero lane-file drift; helm/, controller/,
+  docs/operator/storage.md, and worklogs/1451 are byte-identical across the rebase.
+- First-hand gate re-runs at `ea26866d8` + this leg (helm v4.3.3 via /tmp/opencode/bin):
+  `make helm-render` — lint + real render OK; `make helm-chart-test` — ok 37.270s;
+  `TestPin_BC_*` all three PASS (EvictionSafeCacheStrategyKeepsPodAlive,
+  BuildCacheSizeLimitDerivation — 7 cells, BuildCacheSizeLimitKnobReachesPod); born-red
+  re-proven in-hand: the `Medium` field line dropped from the build-cache volume → the
+  pin **FAIL**s at build_cache_test.go:199 on the Medium assert (`"Memory"` → `""`, the
+  eviction-shape message verbatim); restore → **PASS** (`-count=1`).
+
+## The in_progress re-verification leg (2026-12-20, tsk-upland-scallop-endures, the claim-resumption pass)
+
+The claim resumed after a platform interruption; the deposited state was verified, not
+trusted (local == origin == PR head `ea26866d8`; the pointer head `c41a03e6e` confirmed as
+the pre-rebase twin of `7938d0645` — same worklog message, superseded lineage, nothing
+lost). First-hand runs at `ea26866d8`:
+
+- `go build ./controller/...` — clean; `TestPin_BC_*` + the #1758 family — PASS (0.026s);
+  `TestValidateWorkspaceBuildCacheSizeLimit` — ok; `go vet -tags envtest` (both
+  envtest-tagged packages) — clean; the full class package `-count=1` — **ok 73.279s**;
+  `go test ./helm/ -count=1` with helm v4.3.3 on PATH — **ok 36.857s** (real renders —
+  the environment again shipped without helm; the silent-SKIP trap caught a third time);
+  `make helm-render` — exit 0, 1 chart linted, 0 failed; `make fmt-check imports-check
+  vet` — exit 0; `golangci-lint run --new-from-rev=origin/main` — **0 issues**;
+  `make repolint` — all checks passed.
+- **Born-red re-proven in-hand at the exact head** (surgical revert: the `Medium:
+  StorageMediumMemory` line dropped → the disk-backed emptyDir-with-SizeLimit shape):
+  `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive` **FAIL** at build_cache_test.go:199
+  on the Medium assert (`"Memory"` → `""`, the eviction-shape message verbatim); restore →
+  same invocation **PASS** (0.089s), tree verified clean.
+- CI on `ea26866d8` observed: Workspace lifecycle (kind, CRD-skew) **green 13m33s** (real
+  pods on the new volume shape), Board suite (PG), envtest, Lint, Harness ABI, Origin
+  freeze pin, Frontend — all green; the `review / review` workflow **failed to deliver a
+  verdict again** (the reviewer-side delivery failure shape this worklog's third leg
+  documented — not findings against the diff; reviewDecision still APPROVED from the
+  prior head's review).
+
+## Status
+
+PR #2426 carries the r1 advisory fix (docs-only); the review lane re-runs on the newest
+head — the review lane owns the lease; never self-merge.
