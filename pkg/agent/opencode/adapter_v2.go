@@ -93,9 +93,15 @@ const sessionListPageCeiling = 40
 //     the field that means "last turn finished").
 //   - Cost: display-only (the contract's own rule) — the row's cost +
 //     input/output tokens when the row carries them.
-//   - Model: absent on 2.x rows — the newest assistant message's
-//     attribution is the truthful read (SessionModelRef's discipline);
-//     a LIST/row read must not fabricate one, so it stays nil here.
+//   - Model: the row may carry one (SessionInfoV2.Model — the apply
+//     POST's own landing place, present on every session an apply
+//     landed on, absent only on the fresh row no apply ever reached) —
+//     but this mapping deliberately leaves Session.Model nil on EVERY
+//     shape: the model surface belongs to the dedicated read
+//     (Client.SessionModelRef's row-first fold — design 0077 §2.3);
+//     a LIST/row mapping read never fabricates or echoes it (pinned by
+//     TestAdapterSessionModelRef_RowReadStaysNil on the model-bearing
+//     row).
 func sessionFromInfoV2(info *SessionInfoV2, workspaceID string) *session.Session {
 	out := &session.Session{
 		ID:          info.ID,

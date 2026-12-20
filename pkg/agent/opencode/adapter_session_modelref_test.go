@@ -82,14 +82,23 @@ func TestAdapterSessionModelRef_V1FixtureAnswersModel(t *testing.T) {
 }
 
 // TestAdapterSessionModelRef_RowReadStaysNil pins the CONTRAST (the
-// design's critical §2.3 finding): on the SAME 2.x fixture, the row
-// read (GetSession) deliberately answers Session.Model == nil — the
-// anti-fabrication posture. GetSession/GetSnapshot must NEVER be
-// sourced for the model; the dedicated arm is the only honest read.
+// design's critical §2.3 finding) on the SUPPORTED row shape: the 2.x
+// row now CARRIES the model (SessionInfoV2.Model — the recorded 2.4.5
+// spec's Session.Info.model, the apply POST's own landing place,
+// client_245.go; the row arm of the dedicated read consumes it) and
+// the row read (GetSession) STILL deliberately answers Session.Model
+// == nil — the anti-fabrication posture: a LIST/row mapping read never
+// fabricates or echoes the per-session model, however loudly the row
+// itself advertises it. Wiring info.Model into sessionFromInfoV2
+// reddens exactly here. GetSession/GetSnapshot must NEVER be sourced
+// for the model; the dedicated arm is the only honest read.
 func TestAdapterSessionModelRef_RowReadStaysNil(t *testing.T) {
 	f := newV2WireFake(t, true)
 	f.respond["GET /api/session/ses_v2"] = func(w http.ResponseWriter, _ string) {
-		writeJSON(w, http.StatusOK, `{"data":{"id":"ses_v2","title":"board worker","time":{"created":1}}}`)
+		// The 2.x ROW, MODEL-BEARING — the supported post-apply shape
+		// (SessionInfoV2.Model, client_245.go: the apply's own landing
+		// place). The mapping must STILL leave Session.Model nil.
+		writeJSON(w, http.StatusOK, `{"data":{"id":"ses_v2","title":"board worker","time":{"created":1},"model":{"id":"glm-5.3","providerID":"thekaocloud"}}}`)
 	}
 	f.respond["GET /api/session/ses_v2/message"] = func(w http.ResponseWriter, _ string) {
 		writeJSON(w, http.StatusOK, `{"data":[
@@ -100,7 +109,7 @@ func TestAdapterSessionModelRef_RowReadStaysNil(t *testing.T) {
 
 	s, err := a.GetSession(context.Background(), "user-1", "ws-1", "ses_v2")
 	require.NoError(t, err)
-	require.Nil(t, s.Model, "the 2.x ROW read carries NO model (sessionFromInfoV2's anti-fabrication posture) — the row read is NOT the model's source")
+	require.Nil(t, s.Model, "the row itself carries the model (the supported post-apply shape) and the mapping STILL answers nil (sessionFromInfoV2's anti-fabrication posture) — the row read is NOT the model's source; wiring info.Model into sessionFromInfoV2 reddens this pin")
 }
 
 // TestAdapterSessionModelRef_NoModelAnswersNil pins the honest-absence
