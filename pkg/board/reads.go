@@ -765,6 +765,54 @@ func (s *Service) BoardHealth(ctx context.Context, userID string) (*Health, erro
 	return h, nil
 }
 
+// boardTruthPlaneStaleAfter bounds the session_index feed's freshness
+// past which a claims-carrying workspace's truth_plane line renders
+// degraded (the 2026-12-19/20 storm's lesson): 15m — the storm's feed
+// died for HOURS and the only surface carrying it was a WARN log the
+// board never reads. 15m of feed silence with live claims is a blind
+// truth plane, not quiet workers (the consults' own grace bound is
+// minutes-scale; a plane older than that cannot answer them truthfully
+// anyway).
+const boardTruthPlaneStaleAfter = 15 * time.Minute
+
+// healthTruthPlane assembles the truth_plane line for ONE workspace
+// (BoardHealthInWorkspace's own scope): the workspace's live
+// (non-deleted) session_index rows' count + the freshest row's age,
+// judged against the workspace's live leases. Best-effort by the
+// health pass's own posture: a failed query omits the line this pass
+// rather than failing the snapshot.
+func (s *Service) healthTruthPlane(ctx context.Context, h *Health, workspaceID string) {
+	var rows int
+	var freshest time.Time
+	err := s.q().QueryRow(ctx, `
+		SELECT count(*), COALESCE(max(updated_at), 'epoch') FROM session_index
+		WHERE workspace_id = $1 AND deleted_at IS NULL`, workspaceID).
+		Scan(&rows, &freshest)
+	if err != nil {
+		return // the line omits this pass; the snapshot never fails for telemetry
+	}
+	// The COALESCE sentinel ('epoch') only marks the zero-row shape —
+	// neverRegistered is the rows==0 check alone (IsZero is unreachable
+	// against a non-null COALESCE; the zero-time is never scanned).
+	neverRegistered := rows == 0
+	claimsActive := len(h.ActiveLeases)
+	degraded := false
+	if claimsActive > 0 {
+		degraded = neverRegistered || time.Since(freshest) > boardTruthPlaneStaleAfter
+	}
+	line := &HealthTruthPlane{
+		IndexedRows:     rows,
+		NeverRegistered: neverRegistered,
+		ClaimsActive:    claimsActive,
+		Degraded:        degraded,
+	}
+	if !neverRegistered {
+		a := time.Since(freshest).Seconds()
+		line.LastRowAgeSeconds = &a
+	}
+	h.TruthPlane = line
+}
+
 // boardEventChannelStaleAfter bounds the turn-end fold channel's age
 // past which the event_channel line renders degraded while claims are
 // active (#2100 design §1.3): 10m — a full measure window of folding
@@ -1319,6 +1367,13 @@ func (s *Service) BoardHealthInWorkspace(ctx context.Context, workspaceID string
 	// #1922: the workspace-scoped health rides the same read-edge
 	// phrase translation (the caller's workspace resolves every lease).
 	s.translateHealthLeases(ctx, h.ActiveLeases, func(string) string { return workspaceID })
+
+	// The truth-plane line (the 2026-12-19/20 storm's lesson): the
+	// session_index feed's freshness against this workspace's live
+	// leases — the claims whose death/turn-evidence consults consume
+	// the plane. A silent feed under live claims is the storm's
+	// precondition; the line makes it visible where a human reads.
+	s.healthTruthPlane(ctx, h, workspaceID)
 
 	crows, err := s.q().Query(ctx, `
 		SELECT t.id, t.short_id, t.project_id, t.cooldown_until
