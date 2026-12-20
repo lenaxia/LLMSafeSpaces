@@ -32,7 +32,6 @@ package sessionstate
 
 import (
 	"context"
-	"fmt"
 
 	"sort"
 	"sync"
@@ -241,7 +240,6 @@ func (a *Authority) rederivePass(ctx context.Context) {
 		return
 	}
 	ids := a.rederiveCandidates()
-	fmt.Printf("DIAG rederive: candidates=%d\n", len(ids))
 	if len(ids) == 0 {
 		return
 	}
@@ -293,7 +291,6 @@ func (a *Authority) rederivePass(ctx context.Context) {
 					rec.turnSeq = assistantMsgs
 				}
 				rec.presenceRederive = false
-				fmt.Printf("DIAG rederive: drained %s state=%v\n", sid, rec.PresenceState)
 				// The state derives from the fold NOW (the reseed's seed status
 				// is store truth, the projection holds it): the transition
 				// accounting settles state_since on the next fold — anchor it

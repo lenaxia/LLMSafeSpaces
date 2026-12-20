@@ -17,6 +17,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -156,4 +157,74 @@ func TestSessionsNew_CreationDoesNotLeakConnectionSlots(t *testing.T) {
 	router.ServeHTTP(rec2, rec)
 	require.NotContains(t, rec2.Body.String(), "connection limit reached",
 		"the creation path's resolve leak would brick the workspace's adapter routes at the connection cap — the born-red shape")
+}
+
+// TestSessionsNew_NotReadyRefuses503 — the resolve-failure shape (the
+// workspace not ready: Phase != Active or PodIP empty): the resolve
+// writes its own 503 (the Retry-After posture), the route returns
+// WITHOUT running EnsureSession — never a second JSON body appended to
+// the committed error (the round-4 reviewer's double-write finding).
+func TestSessionsNew_NotReadyRefuses503(t *testing.T) {
+	wsID := "ws-limit-notready"
+	gin.SetMode(gin.TestMode)
+	log, err := apilogger.New(false, "error", "json")
+	require.NoError(t, err)
+
+	auth := &imocks.MockAuthMiddlewareService{}
+	met := &imocks.MockMetricsService{}
+	ws := &imocks.MockWorkspaceService{}
+	met.On("RecordRequest", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	met.On("IncrementActiveConnections", mock.Anything, mock.Anything).Maybe()
+	met.On("DecrementActiveConnections", mock.Anything, mock.Anything).Maybe()
+	ws.On("ResolveWorkspace", mock.Anything, wsID).
+		Return(&types.WorkspaceMetadata{ID: wsID, UserID: "test-user"}, nil).Maybe()
+	ws.On("CheckOwnership", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	auth.On("AuthMiddleware").Return(gin.HandlerFunc(func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		c.Set("userID", "test-user")
+		c.Next()
+	}))
+	auth.On("GetUserID", mock.Anything).Return("test-user")
+
+	k8sMock := k8smocks.NewMockKubernetesClient()
+	llmMock := k8smocks.NewMockLLMSafespacesV1Interface()
+	wsInterface := k8smocks.NewMockWorkspaceInterface()
+	k8sMock.On("LlmsafespacesV1").Return(llmMock, nil).Maybe()
+	k8sMock.On("Clientset").Return(k8sfake.NewSimpleClientset()).Maybe()
+	llmMock.On("Workspaces", "default").Return(wsInterface)
+	// The NOT-READY workspace: Phase Creating, PodIP empty — the resolve's
+	// own 503 shape (the not-ready state was the storm's own precondition).
+	wsInterface.On("Get", mock.Anything, wsID, mock.Anything).Return(&v1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: wsID, Namespace: "default"},
+		Spec:       v1.WorkspaceSpec{MaxActiveSessions: 2},
+		Status: v1.WorkspaceStatus{
+			Phase: v1.WorkspacePhaseCreating,
+			PodIP: "",
+		},
+	}, nil).Maybe()
+
+	proxyHandler, err := handlers.NewProxyHandler(k8sMock, log, "default", nil, &nullTestAdapter{})
+	require.NoError(t, err)
+
+	svc := &mockServices{auth: auth, metrics: met, workspace: ws}
+	router := NewRouter(svc, log, proxyHandler, RouterConfig{Debug: false})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/sessions/new", nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	// One clean 503 — the resolve's own failure shape (the not-ready
+	// workspace was the storm's own precondition: the gateway's truth
+	// plane was blind exactly because the workspace was not ready).
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code,
+		"the not-ready workspace's resolve failure surfaces as one clean 503")
+	// EnsureSession NEVER ran: the resolve's refusal gates the creation.
+	ws.AssertNotCalled(t, "EnsureSession", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	// One JSON body — never a second appended to the committed error.
+	body := rec.Body.String()
+	require.Equal(t, 1, strings.Count(body, "{"), "exactly one JSON body — never a garbled concatenation")
 }

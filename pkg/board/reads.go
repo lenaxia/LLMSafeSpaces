@@ -782,6 +782,7 @@ const boardTruthPlaneStaleAfter = 15 * time.Minute
 // health pass's own posture: a failed query omits the line this pass
 // rather than failing the snapshot.
 func (s *Service) healthTruthPlane(ctx context.Context, h *Health, workspaceID string) {
+	fmt.Printf("DIAG truthplane entry: workspace=%s\n", workspaceID)
 	var rows int
 	var freshest time.Time
 	err := s.q().QueryRow(ctx, `

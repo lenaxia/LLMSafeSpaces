@@ -788,7 +788,7 @@ func TestPresence_BootBacklog_LiveSessionsRederiveFirst(t *testing.T) {
 
 	// PASS 1: zzz-live must be among the re-derivations — its row is
 	// derived (mid_turn: the BUSY fold's truth, never unknown), and the
-	// alphabetical backlog rows still wait (the batch is 32 of 41).
+	// alphabetical backlog rows still wait (the batch is 8 of 41).
 	h.presencePass()
 	snapshot := h.a.PresenceSnapshot()
 	var zzzState sessionstate.PresenceState
@@ -809,7 +809,7 @@ func TestPresence_BootBacklog_LiveSessionsRederiveFirst(t *testing.T) {
 		t.Fatalf("born-red: zzz-live stayed UNKNOWN after pass 1 — the live session starved behind the backlog (the inert ordering)")
 	}
 	if starved == 0 {
-		t.Fatalf("no backlog row remains unknown — the batch bound must still hold (32 of 41)")
+		t.Fatalf("no backlog row remains unknown — the batch bound must still hold (8 of 41)")
 	}
 }
 
