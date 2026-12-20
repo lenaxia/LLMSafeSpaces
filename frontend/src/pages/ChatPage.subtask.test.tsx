@@ -16,6 +16,7 @@ vi.mock("../api/workspaces", () => ({
     deleteWorkspace: vi.fn().mockResolvedValue({}),
     suspend: vi.fn().mockResolvedValue({}),
     getSessions: vi.fn().mockResolvedValue([]),
+    getSessionsWithTruthState: vi.fn().mockResolvedValue({ sessions: [], recovering: false, unknownFresh: 0 }),
     markSessionSeen: vi.fn().mockResolvedValue(undefined),
     ensureSession: vi.fn(),
     renameSession: vi.fn().mockResolvedValue(undefined),
@@ -103,10 +104,14 @@ describe("ChatPage — subtask sessions are read-only", () => {
   });
 
   it("hides the composer and shows the view-only banner for a subtask (parentId set)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent task", messageCount: 1, status: "idle", hasUnread: false },
       { id: "sess-sub", parentId: "sess-parent", title: "Subtask", messageCount: 1, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderChat("/chat/ws-1/sess-sub");
 
@@ -118,9 +123,13 @@ describe("ChatPage — subtask sessions are read-only", () => {
   });
 
   it("keeps the composer for a top-level session (no parentId)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent task", messageCount: 1, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderChat("/chat/ws-1/sess-parent");
 

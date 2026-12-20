@@ -38,6 +38,7 @@ vi.mock("../../api/workspaces", () => ({
     activate: vi.fn().mockResolvedValue({ resumed: "ws-1" }),
     ensureSession: vi.fn().mockResolvedValue({ sessionId: "sess-1", workspaceId: "ws-1" }),
     getSessions: vi.fn(),
+    getSessionsWithTruthState: vi.fn(),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
     renameSession: vi.fn().mockResolvedValue(undefined),
@@ -83,10 +84,14 @@ describe("Sidebar — session hierarchy", () => {
   }
 
   it("hides subtask children by default (collapsed)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent", title: "Parent task", messageCount: 1, status: "idle" },
       { id: "child", title: "Subtask child", parentId: "parent", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -98,10 +103,14 @@ describe("Sidebar — session hierarchy", () => {
   });
 
   it("subtask children nest under their parent in the main tree (ruling 6 — no folder without provenance)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent", title: "Parent task", messageCount: 1, status: "idle" },
       { id: "child", title: "Subtask child", parentId: "parent", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -117,10 +126,14 @@ describe("Sidebar — session hierarchy", () => {
   });
 
   it("auto-expands ancestor chain when navigating directly to a subtask", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent", title: "Parent task", messageCount: 1, status: "idle" },
       { id: "child", title: "Subtask child", parentId: "parent", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     // URL points directly at the subtask — its parent must auto-expand
     // so the user can see where they are in the tree.
@@ -133,11 +146,15 @@ describe("Sidebar — session hierarchy", () => {
   });
 
   it("nested subtasks (grandchildren) render with correct indentation chain", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "root", title: "Root task", messageCount: 1, status: "idle" },
       { id: "child", title: "Child task", parentId: "root", messageCount: 1, status: "idle" },
       { id: "grandchild", title: "Grandchild task", parentId: "child", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar("/chat/ws-1/grandchild");
 
@@ -150,10 +167,14 @@ describe("Sidebar — session hierarchy", () => {
   });
 
   it("collapsing the Workers group hides the worker rows", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "worker", title: "Board worker", origin: "worker", messageCount: 1, status: "idle" },
       { id: "child", title: "Worker subtask", parentId: "worker", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar("/chat/ws-1/child");
 
@@ -169,10 +190,14 @@ describe("Sidebar — session hierarchy", () => {
 
   it("orphaned subtasks promote to top-level main-list rows — no synthetic group, no folder (ruling 6)", async () => {
     // 'orphan' references a parent that's not in the list.
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "regular", title: "Regular session", messageCount: 1, status: "idle" },
       { id: "orphan", title: "Orphaned task", parentId: "deleted-parent", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -188,9 +213,13 @@ describe("Sidebar — session hierarchy", () => {
   });
 
   it("orphans group is hidden entirely when there are no orphans", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "regular", title: "Just a session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -199,11 +228,15 @@ describe("Sidebar — session hierarchy", () => {
   });
 
   it("sibling subtasks at same depth render as separate rows", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent", title: "Parent task", messageCount: 1, status: "idle" },
       { id: "child1", title: "First child", parentId: "parent", messageCount: 1, status: "idle" },
       { id: "child2", title: "Second child", parentId: "parent", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar("/chat/ws-1/child1");
 
@@ -216,9 +249,13 @@ describe("Sidebar — session hierarchy", () => {
   it("keeps the user-expanded Workers group across a sessions refetch", async () => {
     // User expands the group without navigating into it; a refetch
     // must not clobber that state.
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "worker", title: "Board worker", origin: "worker", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeInTheDocument());
@@ -264,11 +301,15 @@ describe("Sidebar — auto-expand/collapse setting", () => {
   }
 
   it("navigating to a parent session auto-expands its nested subtask children (ruling 6 restores the subtree)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent", title: "Parent task", messageCount: 1, status: "idle" },
       { id: "child", title: "Child session", parentId: "parent", messageCount: 1, status: "idle" },
       { id: "sibling", title: "Sibling session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     // Navigate directly to the parent session — its subtask children
     // nest beneath it again (the tree's auto-expand-the-active-session
@@ -287,10 +328,14 @@ describe("Sidebar — auto-expand/collapse setting", () => {
     const { _resetStoreFromStorage } = await import("../../hooks/useUserSettings");
     _resetStoreFromStorage();
 
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent", title: "Parent task", messageCount: 1, status: "idle" },
       { id: "child", title: "Child session", parentId: "parent", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     // Navigate to parent — children should stay collapsed when setting is off.
     renderSidebarAtPath("/chat/ws-1/parent");
@@ -304,10 +349,14 @@ describe("Sidebar — auto-expand/collapse setting", () => {
     const { _resetStoreFromStorage } = await import("../../hooks/useUserSettings");
     _resetStoreFromStorage();
 
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent", title: "Parent task", messageCount: 1, status: "idle" },
       { id: "child", title: "Child session", parentId: "parent", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     // Navigate to child — ancestor chain must still expand so child is visible.
     renderSidebarAtPath("/chat/ws-1/child");
@@ -319,11 +368,15 @@ describe("Sidebar — auto-expand/collapse setting", () => {
   });
 
   it("the Workers group stays expanded when navigating between sessions", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "worker-a", title: "Worker A", origin: "worker", messageCount: 1, status: "idle" },
       { id: "worker-b", title: "Worker B", origin: "worker", messageCount: 1, status: "idle" },
       { id: "user", title: "User session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     // Start inside worker-a — the group auto-expands for the active
     // worker session.
@@ -345,11 +398,15 @@ describe("Sidebar — auto-expand/collapse setting", () => {
     const { _resetStoreFromStorage } = await import("../../hooks/useUserSettings");
     _resetStoreFromStorage();
 
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "parent-a", title: "Parent A", messageCount: 1, status: "idle" },
       { id: "child-a", title: "Child of A", parentId: "parent-a", messageCount: 1, status: "idle" },
       { id: "parent-b", title: "Parent B", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     // Navigate to child-a — ancestor chain should expand even with setting off.
     renderSidebarAtPath("/chat/ws-1/child-a");

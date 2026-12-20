@@ -109,7 +109,7 @@ describe("useSessionTitle", () => {
       { id: "sess-1", messageCount: 3, status: "idle", hasUnread: false },
       { id: "sess-2", title: "Existing", messageCount: 1, status: "idle", hasUnread: false },
     ];
-    qc.setQueryData(["sessions", "ws-1"], sessions);
+    qc.setQueryData(["sessions", "ws-1"], { sessions, recovering: false, unknownFresh: 0 });
     // Keep the cache alive by setting a long gcTime for this specific key
     qc.setQueryDefaults(["sessions", "ws-1"], { gcTime: Infinity });
 
@@ -124,20 +124,59 @@ describe("useSessionTitle", () => {
     );
 
     await waitFor(() => {
-      const cached = qc.getQueryData<SessionListItem[]>(["sessions", "ws-1"]);
-      expect(cached?.[0]?.title).toBe("New Title From Opencode");
+      const cached = qc.getQueryData<{ sessions: SessionListItem[] }>(["sessions", "ws-1"]);
+      expect(cached?.sessions?.[0]?.title).toBe("New Title From Opencode");
     });
 
     // Other sessions remain unchanged
-    const cached = qc.getQueryData<SessionListItem[]>(["sessions", "ws-1"]);
-    expect(cached?.[1]?.title).toBe("Existing");
+    const cached = qc.getQueryData<{ sessions: SessionListItem[] }>(["sessions", "ws-1"]);
+    expect(cached?.sessions?.[1]?.title).toBe("Existing");
+  });
+
+  it("preserves the truth-state meta (recovering/unknownFresh) across a title update", async () => {
+    // The regression pin for the cache-shape class (the 2026-12-20
+    // branch's SESSION_UPDATED crash): the cache entry is the META
+    // shape — the updater must map the BODY and preserve the meta
+    // verbatim. Born-RED against old.map on the entry
+    // (TypeError: old.map is not a function) AND against a
+    // meta-dropping updater (recovering resets to false — the storm's
+    // silence class re-imported through the cache seam).
+    const sessions: SessionListItem[] = [
+      { id: "sess-1", messageCount: 3, status: "idle", hasUnread: false },
+    ];
+    qc.setQueryData(["sessions", "ws-1"], {
+      sessions,
+      recovering: true,
+      unknownFresh: 7,
+    });
+    qc.setQueryDefaults(["sessions", "ws-1"], { gcTime: Infinity });
+
+    (workspacesApi.getSession as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "sess-1",
+      title: "New Title From Opencode",
+    });
+
+    renderHook(
+      () => useSessionTitle("ws-1", "sess-1", true, false),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      const cached = qc.getQueryData<{ sessions: SessionListItem[]; recovering: boolean; unknownFresh: number }>(["sessions", "ws-1"]);
+      expect(cached?.sessions?.[0]?.title).toBe("New Title From Opencode");
+      // The recovering flag survives the title update — a dropped meta
+      // is the storm's silence class; the unknownFresh count survives —
+      // never a fabricated reset to 0.
+      expect(cached?.recovering).toBe(true);
+      expect(cached?.unknownFresh).toBe(7);
+    });
   });
 
   it("does not modify sessions cache when title is empty", async () => {
     const sessions: SessionListItem[] = [
       { id: "sess-1", messageCount: 3, status: "idle", hasUnread: false },
     ];
-    qc.setQueryData(["sessions", "ws-1"], sessions);
+    qc.setQueryData(["sessions", "ws-1"], { sessions, recovering: false, unknownFresh: 0 });
 
     (workspacesApi.getSession as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: "sess-1",
@@ -153,8 +192,8 @@ describe("useSessionTitle", () => {
     // Give effect time to run
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
 
-    const cached = qc.getQueryData<SessionListItem[]>(["sessions", "ws-1"]);
-    expect(cached?.[0]?.title).toBeUndefined();
+    const cached = qc.getQueryData<{ sessions: SessionListItem[] }>(["sessions", "ws-1"]);
+    expect(cached?.sessions?.[0]?.title).toBeUndefined();
   });
 
   it("handles missing sessions cache gracefully (no crash)", async () => {
@@ -180,7 +219,7 @@ describe("useSessionTitle", () => {
       { id: "sess-2", messageCount: 2, status: "active", hasUnread: false },
       { id: "sess-3", title: "Keep Me", messageCount: 0, status: "idle", hasUnread: false },
     ];
-    qc.setQueryData(["sessions", "ws-1"], sessions);
+    qc.setQueryData(["sessions", "ws-1"], { sessions, recovering: false, unknownFresh: 0 });
     qc.setQueryDefaults(["sessions", "ws-1"], { gcTime: Infinity });
 
     (workspacesApi.getSession as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -194,13 +233,13 @@ describe("useSessionTitle", () => {
     );
 
     await waitFor(() => {
-      const cached = qc.getQueryData<SessionListItem[]>(["sessions", "ws-1"]);
-      expect(cached?.[1]?.title).toBe("Updated");
+      const cached = qc.getQueryData<{ sessions: SessionListItem[] }>(["sessions", "ws-1"]);
+      expect(cached?.sessions?.[1]?.title).toBe("Updated");
     });
 
-    const cached = qc.getQueryData<SessionListItem[]>(["sessions", "ws-1"]);
-    expect(cached?.[0]?.title).toBeUndefined();
-    expect(cached?.[2]?.title).toBe("Keep Me");
+    const cached = qc.getQueryData<{ sessions: SessionListItem[] }>(["sessions", "ws-1"]);
+    expect(cached?.sessions?.[0]?.title).toBeUndefined();
+    expect(cached?.sessions?.[2]?.title).toBe("Keep Me");
   });
 
   // --- Streaming transition tests ---

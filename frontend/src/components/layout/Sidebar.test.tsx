@@ -300,9 +300,13 @@ describe("Sidebar — session delete", () => {
   it("calls deleteSession when session kebab delete is confirmed (#814)", async () => {
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "My session", messageCount: 3, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("My session");
 
@@ -325,9 +329,13 @@ describe("Sidebar — session delete", () => {
   it("does not call deleteSession when confirm is cancelled (#814)", async () => {
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Cancel", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Cancel");
 
@@ -351,9 +359,13 @@ describe("Sidebar — session delete", () => {
     const err404 = new ApiClientError(404, { error: "not found" });
     (workspacesApi.deleteSession as ReturnType<typeof vi.fn>).mockRejectedValueOnce(err404);
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Will 404", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Will 404");
 
@@ -376,9 +388,13 @@ describe("Sidebar — session delete", () => {
   it("works in sandboxed iframe (ConfirmDialog renders in DOM) (#814)", async () => {
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Cancel", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Cancel");
 
@@ -471,10 +487,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
 
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Busy session", messageCount: 1, status: "idle" },
       { id: "sess-2", title: "Idle session", messageCount: 2, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Busy session");
     const spinners = document.querySelectorAll(".animate-spin");
@@ -486,10 +506,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
 
     const { qc } = renderSidebar();
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Selected", messageCount: 1, status: "idle" },
       { id: "sess-2", title: "Unread session", messageCount: 2, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Unread session");
     const pulsing = document.querySelectorAll(".animate-unread-pulse");
@@ -503,9 +527,13 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
 
     await screen.findByText("alpha");
 
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Busy session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await screen.findByText("Busy session");
 

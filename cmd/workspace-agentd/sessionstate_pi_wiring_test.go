@@ -1919,6 +1919,19 @@ func TestPiEventPump_EnsureEvictsIdleSubscription(t *testing.T) {
 	require.False(t, p.state.has("ses-B"),
 		"the eviction's victim is the IDLEST subscription (B never streamed), never the touched A")
 	require.True(t, p.state.has("ses-A"), "the touched session survives")
+
+	// THE UNWIND PIN (the regression guard for the CI 25m-timeout
+	// class): the pump's parent cancel must REACH every per-sub dial —
+	// pumpSession rides NewRequestWithContext(subCtx), so the readers
+	// exit, the subscriptions drain, and the deferred bridge.Close()
+	// below can never block on an orphaned live stream. Born-RED:
+	// against the context.Background() dial shape the readers are
+	// orphaned from pcancel, this Eventually times out (and the
+	// deferred Close then hangs the package — the 2× 25m CI lane kill).
+	pcancel()
+	require.Eventually(t, func() bool { return p.state.count() == 0 },
+		2*time.Second, 20*time.Millisecond,
+		"the pump's parent cancel unwinds every subscription reader (the per-sub dial rides the pump's ctx)")
 }
 
 // TestPiEventPump_ScanStillBoundsCap — the scan's cap discipline is
