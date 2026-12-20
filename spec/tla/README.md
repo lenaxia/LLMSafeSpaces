@@ -527,8 +527,11 @@ the record path), #2313 + #2335.
 The formal leg of the 2026-12-19/20 pickup-starvation storm (the board-consumption
 twin of IC-4): the per-episode failure counter under its competing reclaim arms, and
 the evidence consults that decide them. The storm's live chain, modeled exactly as
-production composes it: the phantom reap clears a live ghost-owned claim (the row
-STAYS `in_progress` with lease NULL) and RC1's lapse arm matches `lease IS NULL` the
+production composes it: the phantom reap clears a live ghost-owned claim — the
+ghost is the ABSENT owner, the scan's own `NOT EXISTS … deleted_at IS NULL` shape
+(`phantom_reap.go:146-153`; the never-registered session, the storm's exact
+precondition) — the row STAYS `in_progress` with lease NULL, and RC1's lapse arm
+matches `lease IS NULL` the
 very next sweep — the same episode counted TWICE (the live 6-vs-3 shape:
 `failure_count=6` against `attempts=3`); the verdicts minted from an ABSENT truth
 plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` and
@@ -539,7 +542,7 @@ plane (the feed dead since 20:31:46Z — `board_turn_evidence.go`'s `(0, nil)` a
 | Property | The production discipline it pins |
 |---|---|
 | `AccountingSanity` | `failure_count <= attempts` at EVERY state under EVERY arm interleaving — the mint-anchor gate (`failure_episode_gate.go`) counts an episode's FIRST failure only; the requeue always lands. **THE invariant the storm broke.** |
-| `NoVerdictFromUnknown` | the witness flag never mints: no arm ever acted on an absent-registry consult — unknown is never death, never zero (the honest adapters' mapping). |
+| `NoVerdictFromUnknown` | the witness never mints: no death VERDICT from an absent-registry consult — unknown is never death, never zero (the honest adapters' mapping). The phantom's action on the ABSENT registry is the ghost RECLAIM (the scan's own NOT EXISTS shape), not a verdict — the verdict-shaped terminal (`DeposeEscape`) structurally refuses the unknown. |
 | `NoClaimOnTerminal` | the terminus holds no live claim. |
 | `CooldownBounded` | the park is a pause, never a dead end (the one-hour cap's shape). |
 | `CooldownReleases` (liveness, WF on Tick) | every cooldown window releases — the storm's end state (parked, unclaimable, invisible) is structurally unreachable. |
@@ -558,7 +561,7 @@ is a scratch copy (none committed), each RED trace is the storm's own shape:
 | Mutation | The deleted discipline | The violated property |
 |---|---|---|
 | **M0** | the gate deleted — the arms count unconditionally (the pre-fix shape) | `AccountingSanity` RED: the phantom reap then RC1 reclaim on ONE episode lands `failure_count = 2` against `attempts = 1` |
-| **M1** | the honest mappings deleted — the arms fire on an ABSENT registry (the pre-fix consults) | `NoVerdictFromUnknown` RED: the phantom reap mints from an unreachable consult, the escape terminals sessions the truth plane never saw |
+| **M1** | the pre-fix VERDICT mappings restored — the death consult answers GONE on the ABSENT registry (`DeposeEscape` widened to absent + the witness minted there; the phantom's absent-reap is the committed shape, not a mutation — a reclaim, never a verdict) | `NoVerdictFromUnknown` RED: the absent-consult false fire terminals sessions the truth plane never saw (the gate keeps `AccountingSanity` green under the same churn — the disciplines are independent, cross-run recorded) |
 | **M2** | both deleted (the storm's exact code) | both paths RED together — the churn reachable end-to-end: rearm → dispatch → false death → double count → the cap with one healthy episode burned twice |
 
 **Modeling choices (documented abstractions, not shortcuts):** ONE row, TWO arms (the
