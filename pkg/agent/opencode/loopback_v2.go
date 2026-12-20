@@ -516,10 +516,32 @@ func (c *Client) sessionPromptTokensV2(ctx context.Context, sessionID string) in
 	return 0
 }
 
-// sessionModelRefV2: the 2.x session rows carry no model — the newest
-// assistant message's model attribution is the truthful read (nil
-// when the session has no turns).
+// sessionModelRefV2 resolves the session's CURRENT model on the 2.x
+// dialect, from the FIRST surface that carries it:
+//   - the session ROW's model field (GET /api/session/:id — the
+//     recorded 2.4.5 spec's Session.Info.model): the apply's own
+//     landing place — POST /api/session/:sid/model writes it — so a
+//     FRESH session carries the applied ref pre-charter, the
+//     empty-transcript shape the spawn-path stamp verification reads
+//     (review round 0's finding: the transcript-only fold answered
+//     nil pre-charter and refused every fresh modeled spawn on the
+//     supported 2.x fleet — the tier-applied stamp structurally
+//     unable to flow).
+//   - the transcript fold (the newest assistant message's model
+//     attribution): the floor — a row that reports no model (the
+//     older 2.x row shape the anti-fabrication fixture recorded) or a
+//     row READ failure falls through to it; the row arm extends the
+//     surfaces, it never masks a transcript answer.
+//
+// Both silent ⇒ (nil, nil): the honest absence the caller's
+// verification refuses. The adapter's row MAPPING is untouched —
+// sessionFromInfoV2 still leaves Session.Model nil (the
+// anti-fabrication posture governs the LIST/GetSession read; this is
+// the DEDICATED model read, design 0077 §2.3).
 func (c *Client) sessionModelRefV2(ctx context.Context, sessionID string) (*session.ModelRef, error) {
+	if info, err := c.SessionGetV2(ctx, sessionID); err == nil && info != nil && info.Model != nil && info.Model.ID != "" {
+		return &session.ModelRef{ID: info.Model.ID, Provider: info.Model.ProviderID}, nil
+	}
 	msgs, err := c.MessagesV2(ctx, sessionID)
 	if err != nil {
 		return nil, err

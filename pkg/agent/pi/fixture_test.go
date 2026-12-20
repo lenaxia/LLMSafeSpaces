@@ -56,7 +56,12 @@ type fixtureTransport struct {
 	// a non-nil return REPLACES the default assistant entry (the
 	// scripted 429-failure shape), nil keeps the recorded success.
 	assistantReply func(n int) map[string]any
-	promptCount    int
+	// appliedModels is the set_model truth per session (the fixture's
+	// real-pi semantics: an applied model lands on the child's state,
+	// so the next get_state reports it — the stamp pins' set→read
+	// roundtrip reads exactly this fold).
+	appliedModels map[string][2]string // session → {provider, modelID}
+	promptCount   int
 }
 
 type fixtureSub struct {
@@ -74,10 +79,11 @@ func newFixtureTransport(t *testing.T) *fixtureTransport {
 	t.Helper()
 	dir := t.TempDir()
 	ft := &fixtureTransport{
-		t:     t,
-		dir:   dir,
-		subs:  map[string][]*fixtureSub{},
-		clock: time.Now,
+		t:             t,
+		dir:           dir,
+		subs:          map[string][]*fixtureSub{},
+		appliedModels: map[string][2]string{},
+		clock:         time.Now,
 	}
 	ft.seedFile(fixtureSessionID, "testdata/fixture_session.jsonl")
 	events, err := os.ReadFile("testdata/events_stream.jsonl")
@@ -279,6 +285,28 @@ func (fc *fixtureClient) Call(ctx context.Context, command map[string]any) (json
 	}
 	switch name {
 	case "get_state":
+		if m, ok := fc.ft.appliedModels[fc.session]; ok && m[1] != "" {
+			// The applied-model truth: real pi's set_model lands on the
+			// child's state, so the next get_state reports the applied
+			// halves (the recorded capture's shape, model swapped).
+			data := map[string]any{
+				"sessionId": fc.session, "thinkingLevel": "off",
+				"isStreaming": false, "isCompacting": false,
+				"steeringMode": "one-at-a-time", "followUpMode": "one-at-a-time",
+				"model": map[string]any{
+					"id": m[1], "name": m[1], "api": "openai-completions",
+					"provider": m[0], "baseUrl": "http://127.0.0.1:18085/v1",
+					"reasoning": false, "input": []string{"text"},
+					"cost":          map[string]any{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+					"contextWindow": 200000, "maxTokens": 4096,
+				},
+			}
+			raw, err := json.Marshal(data)
+			if err == nil {
+				return json.RawMessage(fmt.Sprintf(
+					`{"id":"g2","type":"response","command":"get_state","success":true,"data":%s}`, raw)), nil
+			}
+		}
 		return fc.replaySessionEnvelope("testdata/get_state_response.json")
 	case "get_session_stats":
 		return fc.replaySessionEnvelope("testdata/get_session_stats_response.json")
@@ -293,6 +321,14 @@ func (fc *fixtureClient) Call(ctx context.Context, command map[string]any) (json
 		fc.ft.appendEntry(fc.session, map[string]any{"type": "session_info", "id": ftNewID(fc.ft), "parentId": nil, "timestamp": fc.ft.now().Format("2006-01-02T15:04:05.000Z"), "name": msg})
 		return okEnvelope(name, nil), nil
 	case "set_model":
+		// Real-pi semantics: the applied model lands on the child's
+		// state — a later get_state reports the applied halves (the
+		// stamp pins' set→read roundtrip).
+		provider, _ := command["provider"].(string)
+		modelID, _ := command["modelId"].(string)
+		fc.ft.mu.Lock()
+		fc.ft.appliedModels[fc.session] = [2]string{provider, modelID}
+		fc.ft.mu.Unlock()
 		return okEnvelope(name, nil), nil
 	case "compact":
 		// rpc-commands.md #compact's response data (doc-shaped, pinned

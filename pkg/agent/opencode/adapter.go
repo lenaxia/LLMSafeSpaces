@@ -534,7 +534,9 @@ func (a *Adapter) SetSessionModel(ctx context.Context, userID, workspaceID, sess
 // SessionModelRef is the DEDICATED model read (design 0077 §2.3): the
 // EXISTING Client.SessionModelRef — the read that resolves the model
 // on BOTH generations via its own isV2Server dispatch (the V1 row's
-// model field, the 2.x transcript fold). NEVER GetSession: the 2.x row
+// model field; 2.x: the session row's model field — the apply's
+// landing place — with the transcript attribution as the floor). NEVER
+// GetSession: the 2.x row
 // read deliberately leaves Session.Model nil (sessionFromInfoV2's
 // anti-fabrication posture) and SessionSnapshot carries no model at
 // all — this arm is the ONLY honest model read.

@@ -41,7 +41,17 @@ type SessionInfoV2 struct {
 	Title     string  `json:"title"`
 	Outcome   string  `json:"outcome,omitempty"`
 	Cost      float64 `json:"cost"`
-	Tokens    *struct {
+	// Model is the row's model field (the recorded 2.4.5 spec's
+	// Session.Info.model — a Model.Ref): the session's CURRENT model —
+	// the apply's own landing place (POST /api/session/:sid/model
+	// writes it), absent on a session no apply ever landed on (the
+	// recorded fresh-row shape). The DEDICATED model read's 2.x row
+	// arm consumes it (sessionModelRefV2 — the fresh-spawn stamp
+	// surface); the adapter's row MAPPING deliberately leaves
+	// Session.Model nil (sessionFromInfoV2's anti-fabrication posture:
+	// a LIST/row read never fabricates the per-session model).
+	Model  *V2ModelInMessage `json:"model,omitempty"`
+	Tokens *struct {
 		Input  int64 `json:"input"`
 		Output int64 `json:"output"`
 	} `json:"tokens"`

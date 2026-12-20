@@ -194,6 +194,39 @@ func piFakeStateData(sid string) any {
 	}
 }
 
+// piFakeApplySetModelState persists the applied model halves to the
+// session's state file — the real-pi semantics the stamp pins read
+// back (set_model lands on the child; get_state reports it). The
+// PI_FAKE_SET_MODEL_NOOP=1 knob arms the #2348 stillborn shape instead:
+// the apply ACCEPTED, the child's model resolution never landed, the
+// state keeps its boot default — the green-apply model-blind boot the
+// spawn path's stamp verification exists to refuse.
+func piFakeApplySetModelState(sid, provider, modelID string) {
+	if os.Getenv("PI_FAKE_SET_MODEL_NOOP") == "1" {
+		return
+	}
+	dir := os.Getenv("PI_FAKE_STATE_DIR")
+	if dir == "" || sid == "" {
+		return
+	}
+	data := map[string]any{
+		"sessionId":    sid,
+		"sessionName":  "Session " + sid,
+		"isStreaming":  false,
+		"isCompacting": false,
+		"model": map[string]any{
+			"id":            modelID,
+			"provider":      provider,
+			"contextWindow": 128000,
+		},
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	piFakeWriteFile(dir, sid+".state.json", string(raw))
+}
+
 // piFakeStatsData renders get_session_stats' data payload; the dir
 // override carries tokens/contextUsage.
 func piFakeStatsData(sid string) any {
@@ -620,10 +653,16 @@ func piFakeRun() int {
 		// set_model logs BOTH halves (provider + modelId) — the #2307
 		// application pins assert the wire shape (pi REQUIRES the
 		// provider half) and the apply-precedes-prompt ordering off
-		// this log.
+		// this log. REAL-pi semantics (the stamp pins' truth): the
+		// applied model lands on the child's state, so a later get_state
+		// reports it — the fake persists <sid>.state.json with the
+		// applied halves (unless PI_FAKE_SET_MODEL_NOOP=1 arms the
+		// #2348 stillborn shape: the apply accepted, the child's model
+		// resolution never landed, the state keeps the boot default).
 		if cmd.Type == "set_model" {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds",
 				fmt.Sprintf("set_model provider=%s modelId=%s", cmd.Provider, cmd.ModelID))
+			piFakeApplySetModelState(sid, cmd.Provider, cmd.ModelID)
 		} else if cmd.SessionPath != "" {
 			piFakeAppend(os.Getenv("PI_FAKE_CMDLOG_DIR"), sid+".cmds", cmd.Type+" "+cmd.SessionPath)
 		} else {

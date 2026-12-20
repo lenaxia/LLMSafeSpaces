@@ -37,6 +37,16 @@ package main
 //     render-vs-image disagreement is itself surfaced: the refusal
 //     names which side serves what (the render resolved it, the image
 //     does not list it — and whether the provider survives at all).
+//   - (c2) THE STAMPED REF (design 0080 class 5): the DISPATCH's own
+//     model ref (spec["model"] — the board's tier-applied stamp) is
+//     validated against the SAME image catalog, independently of the
+//     config leg: the config-carried ref and the dispatched ref can
+//     differ (the tier override is the point), and a project-tier ref
+//     the image cannot serve must fail the spawn loudly before a
+//     session is created. This leg plus the post-apply stamp
+//     verification (workflow_execute.go's verifyAgentNodeModelStamp)
+//     are the #2348 neighborhood's permanent guard: the image proves
+//     it SERVES the ref, the read-back proves the child BOOTED it.
 //
 // The probe failure posture is the A8 agent_list_failed twin
 // (model_catalog_failed): an unvalidatable dispatch is not a
@@ -146,11 +156,18 @@ func harnessModelCatalog(ctx context.Context, password string) (qualified, provi
 // modelPreflightGate builds the spawn-side model pre-flight off the
 // seams the process already holds: the runtime writer's
 // ModelSourceReporter, the harness's model-resolution warning marker,
-// and the workspace password for the image-catalog probe. "" code =
-// pass; non-empty code = the typed refusal (agentd.IsModelRefusalCode
-// — or model_catalog_failed, the plain-failure posture).
-func modelPreflightGate(deps serverDeps) func(ctx context.Context) (string, string) {
-	return func(ctx context.Context) (string, string) {
+// and the workspace password for the image-catalog probe. The
+// stampedModel argument is the DISPATCH's own model ref (spec["model"]
+// — the board's tier-applied stamp, design 0077 §5.1 step 2) and
+// extends leg (c) to it (design 0080 class 5): the config-carried ref
+// and the dispatched ref can differ (the whole point of the tier
+// override), and a project-tier ref the image cannot serve must fail
+// the spawn loudly BEFORE a session is created — validating only the
+// config leg would wave the doomed spawn through. "" code = pass;
+// non-empty code = the typed refusal (agentd.IsModelRefusalCode — or
+// model_catalog_failed, the plain-failure posture).
+func modelPreflightGate(deps serverDeps) func(ctx context.Context, stampedModel string) (string, string) {
+	return func(ctx context.Context, stampedModel string) (string, string) {
 		var (
 			routedID   string // "providerID/modelID" — the leg-(c) subject
 			failedID   string // a configured selection that did not land/resolve
@@ -189,6 +206,31 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context) (string, stri
 			}
 		}
 
+		// (c2) THE STAMPED REF (design 0080 class 5): the dispatch's
+		// own model — the board's tier-applied stamp — must be served
+		// by the harness image's live catalog too. Validating only the
+		// config-carried ref (the leg-(c) gap) waves through the spawn
+		// whose story demands a model the image dropped: the apply
+		// would 200 into a harness that cannot serve it. The stamped
+		// check runs BEFORE the session create (a config-time refusal
+		// is cheaper than a harness round-trip) and FIRST — the
+		// dispatch's ref is the spawn's contract.
+		if stampedModel != "" {
+			qualified, providerless, providers, failCode, failDetail := harnessModelCatalog(ctx, deps.password)
+			if failCode != "" {
+				return failCode, fmt.Sprintf("the dispatched model %q could not be validated: %s", stampedModel, failDetail)
+			}
+			if !modelServedBy(qualified, providerless, stampedModel) {
+				provider, _, _ := splitQualified(stampedModel)
+				disagreement := fmt.Sprintf("the dispatched model %q (the story's tier-applied stamp) is NOT served by the harness image's live catalog", stampedModel)
+				if providers[provider] {
+					disagreement += fmt.Sprintf(" (provider %q is served but does not list the model — the image's embedded catalog or a dropped credential removed it)", provider)
+				} else {
+					disagreement += fmt.Sprintf(" (provider %q is not in the image catalog either — an image bump likely dropped it; %d provider(s) served)", provider, len(providers))
+				}
+				return agentd.ErrorCodeModelNotInImageCatalog, disagreement
+			}
+		}
 		if routedID == "" && failedID == "" {
 			return "", "" // no configured selection in play — the sibling story's territory
 		}
@@ -196,15 +238,6 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context) (string, stri
 		// The image-catalog probe: REQUIRED when a routed id must be
 		// validated (leg c); best-effort enrichment on a config refusal.
 		qualified, providerless, providers, failCode, failDetail := harnessModelCatalog(ctx, deps.password)
-		served := func(id string) bool {
-			if qualified[id] {
-				return true
-			}
-			if _, modelOnly, ok := splitQualified(id); ok && providerless[modelOnly] {
-				return true
-			}
-			return false
-		}
 
 		if baseCode != "" {
 			// Legs (a)/(b) refuse on config evidence; the image side of
@@ -214,7 +247,7 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context) (string, stri
 			if failCode != "" {
 				return baseCode, baseDetail + " (the harness image's catalog could not be probed to name the disagreement: " + failDetail + ")"
 			}
-			if served(failedID) {
+			if modelServedBy(qualified, providerless, failedID) {
 				return baseCode, baseDetail + " — DISAGREEMENT: the harness image's catalog DOES serve this id, so the rendered config is stale (re-materialize/resync heals; the spawn is refused until the config routes it)"
 			}
 			return baseCode, baseDetail + " (the harness image's catalog does not serve this id either — an image bump may have dropped it)"
@@ -225,7 +258,7 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context) (string, stri
 		if failCode != "" {
 			return failCode, failDetail
 		}
-		if served(routedID) {
+		if modelServedBy(qualified, providerless, routedID) {
 			return "", "" // the render and the image agree — the spawn may proceed
 		}
 		provider, _, _ := splitQualified(routedID)
@@ -237,6 +270,21 @@ func modelPreflightGate(deps serverDeps) func(ctx context.Context) (string, stri
 		}
 		return agentd.ErrorCodeModelNotInImageCatalog, disagreement
 	}
+}
+
+// modelServedBy reports whether the catalog probe's membership sets
+// serve the id — the qualified hit first, then the providerless
+// fallback (a bare model id whose catalog entry named no provider:
+// never a false refusal on a shape variant). Shared by the gate's
+// leg-(c) and leg-(c2) arms so the two can never disagree.
+func modelServedBy(qualified, providerless map[string]bool, id string) bool {
+	if qualified[id] {
+		return true
+	}
+	if _, modelOnly, ok := splitQualified(id); ok && providerless[modelOnly] {
+		return true
+	}
+	return false
 }
 
 // splitQualified splits "providerID/modelID" on the FIRST "/" (the

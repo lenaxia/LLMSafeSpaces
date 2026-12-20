@@ -579,6 +579,23 @@ func (c *SeamBridgeClient) SessionSetModel(ctx context.Context, sessionID string
 	return c.a.SetSessionModel(ctx, "", "", sessionID, &session.ModelRef{ID: ref.ID, Provider: ref.Provider})
 }
 
+// SessionModelStamp is the seam's stamp read-back (design 0080 class
+// 5): the adapter's DEDICATED model read — the LIVE get_state fold
+// (what the child actually boots with; never the file-scan listing
+// fold) — rendered in the seam's SessionModelRef wire shape. A pi-down
+// read is an error and a session pi reports gone fails typed
+// (agent.ErrSessionNotFound): the caller's stamp verification refuses
+// both (an unvalidatable read is never a pass). A state carrying no
+// model answers (nil, nil) — the caller refuses it (the
+// born-model-blind shape is a verdict, never a pass).
+func (c *SeamBridgeClient) SessionModelStamp(ctx context.Context, sessionID string) (*agent.SessionModelRef, error) {
+	m, err := c.a.SessionModelRef(ctx, "", "", sessionID)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	return &agent.SessionModelRef{ID: m.ID, ProviderID: m.Provider}, nil
+}
+
 // SessionSendAgent delivers one workflow agent-node turn on pi wiring
 // — the executor's create → send → turn-end → history contract, one
 // composition: the adapter's Send (subscribe-before-prompt, prompt,

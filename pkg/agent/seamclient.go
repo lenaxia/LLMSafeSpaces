@@ -226,6 +226,21 @@ type SeamClient interface {
 	// model_apply_failed verdict — never a silent no-op that leaves the
 	// session unmodeled.
 	SessionSetModel(ctx context.Context, sessionID string, ref ModelRefWire) error
+
+	// SessionModelStamp reads back one session's CURRENT model — the
+	// harness's OWN answer to "what model does this session BOOT with"
+	// (the transcript/model-stamp surface: opencode's session-row model
+	// object, pi's live get_state fold). The spawn path's stamp
+	// verification reads it (design 0080 class 5 — the #2348
+	// neighborhood's permanent guard): the apply SUCCEEDING is not the
+	// truth about what the child boots — a harness that accepted the
+	// set while the child's model resolution failed (#2348's uid-1000
+	// config-link class) mints a born-model-blind session under a green
+	// apply. Arms answer the harness's truth; a nil ref with a nil error
+	// is the harness reporting NO model on the stamp surface (the
+	// caller refuses — unverified is never a pass); an error is a probe
+	// failure (fail-loud — an unvalidatable read is never a pass).
+	SessionModelStamp(ctx context.Context, sessionID string) (*SessionModelRef, error)
 }
 
 // ModelRefWire is the harness-agnostic model ref the dispatch carries
