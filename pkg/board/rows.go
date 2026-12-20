@@ -560,9 +560,13 @@ type HealthTruthPlane struct {
 	// own backlog (the 2026-12-20 storm's second lesson: a 993-session
 	// boot flooded the plane with unknown while the drain crawled at
 	// 4/tick, and the operator had NO indication). Zero means the drain
-	// is done or was never needed; a nonzero count WITH live claims is
-	// the drain IN PROGRESS — visible, bounded, never silent.
+	// is done or was never needed; a nonzero count is the drain IN
+	// PROGRESS — visible, bounded, never silent.
 	UnknownFresh int `json:"unknown_fresh"`
+	// Recovering is UnknownFresh > 0: the boot drain in flight — the
+	// workspace-level "recovering from a fault" state the UI renders
+	// (the TruthRecoveryStrip's own flag; the same count drives both).
+	Recovering bool `json:"recovering"`
 	// IndexedRows counts the workspace's live (non-deleted) index rows.
 	IndexedRows int `json:"indexed_rows"`
 	// ClaimsActive counts the workspace's live leases — the claims

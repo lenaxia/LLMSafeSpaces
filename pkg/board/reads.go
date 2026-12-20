@@ -795,14 +795,26 @@ func (s *Service) healthTruthPlane(ctx context.Context, h *Health, workspaceID s
 	// neverRegistered is the rows==0 check alone (IsZero is unreachable
 	// against a non-null COALESCE; the zero-time is never scanned).
 	neverRegistered := rows == 0
+	// The boot drain's visibility (the storm's second lesson): the fresh
+	// UNKNOWN presence rows are the re-derivation backlog in flight —
+	// bounded (the 128/tick parallel drain), but VISIBLE while it runs.
+	var unknownFresh int
+	if err := s.q().QueryRow(ctx, `
+		SELECT count(*) FROM session_presence
+		WHERE workspace_id = $1::uuid AND state = 'unknown'
+		  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err != nil {
+		unknownFresh = 0 // the drain telemetry is best-effort, never the snapshot's failure
+	}
 	claimsActive := len(h.ActiveLeases)
 	degraded := false
 	if claimsActive > 0 {
-		degraded = neverRegistered || time.Since(freshest) > boardTruthPlaneStaleAfter
+		degraded = neverRegistered || time.Since(freshest) > boardTruthPlaneStaleAfter || unknownFresh > 0
 	}
 	line := &HealthTruthPlane{
 		IndexedRows:     rows,
 		NeverRegistered: neverRegistered,
+		UnknownFresh:    unknownFresh,
+		Recovering:      unknownFresh > 0,
 		ClaimsActive:    claimsActive,
 		Degraded:        degraded,
 	}

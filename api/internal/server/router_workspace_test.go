@@ -24,10 +24,17 @@ type mockServices struct {
 	metrics   *imocks.MockMetricsService
 	workspace *imocks.MockWorkspaceService
 	database  *imocks.MockDatabaseService
+	// databaseConcrete carries a REAL database service (the truth-plane
+	// recovery headers' pin: the additive headers read the presence
+	// plane through the concrete service's handle). Nil = the mock.
+	databaseConcrete interfaces.DatabaseService
 }
 
 func (s *mockServices) GetAuth() interfaces.AuthService { return s.auth }
 func (s *mockServices) GetDatabase() interfaces.DatabaseService {
+	if s.databaseConcrete != nil {
+		return s.databaseConcrete
+	}
 	if s.database != nil {
 		return s.database
 	}

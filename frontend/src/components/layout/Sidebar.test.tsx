@@ -59,6 +59,11 @@ vi.mock("../../api/workspaces", () => ({
     getSessions: vi.fn().mockResolvedValue([
       { id: "sess-1", title: "My session", messageCount: 3, status: "idle" },
     ]),
+    getSessionsWithTruthState: vi.fn().mockResolvedValue({
+      sessions: [{ id: "sess-1", title: "My session", messageCount: 3, status: "idle" }],
+      recovering: false,
+      unknownFresh: 0,
+    }),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
     renameSession: vi.fn().mockResolvedValue(undefined),
@@ -450,10 +455,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
       ],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "Busy session", messageCount: 1, status: "idle" },
       { id: "sess-2", title: "Idle session", messageCount: 2, status: "idle" },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
   });
 
   it("shows spinner for busy session", async () => {
@@ -513,10 +522,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
   // subtask is noise. Children still show the blue spinner while busy.
   it("only main-list sessions pulse; nested subtask rows do not pulse when unread (ruling 6)", async () => {
     mockIsSessionUnread = (sid: string) => sid === "sess-parent" || sid === "sess-child";
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent session", messageCount: 2, status: "idle", hasUnread: true },
       { id: "sess-child", parentId: "sess-parent", title: "Child task", messageCount: 1, status: "idle", hasUnread: true },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -540,10 +553,14 @@ describe("Sidebar — activity spinner and unread pulsation (US-37.5/37.6)", () 
   it("nested subtask still shows blue spinner when busy", async () => {
     mockIsSessionBusy = (sid: string) => sid === "sess-child";
     mockWorkspaceBusyCount = (wsid: string) => wsid === "ws-1" ? 1 : 0;
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent session", messageCount: 2, status: "idle" },
       { id: "sess-child", parentId: "sess-parent", title: "Child task", messageCount: 1, status: "idle" },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -577,7 +594,11 @@ describe("Sidebar — suspended workspace does not auto-resume", () => {
       ],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -594,7 +615,11 @@ describe("Sidebar — suspended workspace does not auto-resume", () => {
       ],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -624,9 +649,13 @@ describe("Sidebar — pending action indicator", () => {
 
   it("shows HelpCircle with pulse when session has pending action", async () => {
     mockSessionPendingActions = () => new Set(["sess-pending"]);
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-pending", title: "Needs action", messageCount: 1, status: "idle", hasUnread: false },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -640,9 +669,13 @@ describe("Sidebar — pending action indicator", () => {
     mockIsSessionBusy = (sid: string) => sid === "sess-busy-pending";
     mockWorkspaceBusyCount = (wsid: string) => wsid === "ws-1" ? 1 : 0;
     mockSessionPendingActions = () => new Set(["sess-busy-pending"]);
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-busy-pending", title: "Busy Pending", messageCount: 1, status: "active", hasUnread: false },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -656,10 +689,14 @@ describe("Sidebar — pending action indicator", () => {
 
   it("pending subtask indicator bubbles up to the nesting parent row (ruling 6 restores the subtree)", async () => {
     mockSessionPendingActions = () => new Set(["sess-child"]);
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-parent", title: "Parent", messageCount: 1, status: "idle", hasUnread: false },
       { id: "sess-child", parentId: "sess-parent", title: "Child with prompt", messageCount: 0, status: "idle", hasUnread: false },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -684,9 +721,13 @@ describe("Sidebar — pending action indicator", () => {
   it("pending indicator shows even when session is unread", async () => {
     mockSessionPendingActions = () => new Set(["sess-urgent"]);
     mockIsSessionUnread = (sid: string) => sid === "sess-urgent";
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-urgent", title: "Urgent", messageCount: 2, status: "idle", hasUnread: true },
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 

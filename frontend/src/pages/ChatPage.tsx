@@ -310,11 +310,13 @@ export function ChatPage() {
 
   // Subscribe to sessions query so lastSeenAt is reactive: re-renders when
   // the sessions list refetches (e.g. after mark-seen invalidates the query).
+  // The query rides the truth-state meta shape (the Sidebar owns the fetch
+  // lifecycle — this consumer reads the body only).
   const { data: lastSeenAt } = useQuery({
     queryKey: ["sessions", workspaceId],
-    queryFn: () => workspacesApi.getSessions(workspaceId!, { includeArchived: true }),
+    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId!, { includeArchived: true }),
     enabled: !!workspaceId && !!sessionId,
-    select: (sessions) => sessions.find((s) => s.id === sessionId)?.lastSeenAt,
+    select: (truth) => truth.sessions.find((s) => s.id === sessionId)?.lastSeenAt,
     staleTime: 30_000,
     notifyOnChangeProps: ["data"],
   });
@@ -325,29 +327,19 @@ export function ChatPage() {
   // notifyOnChangeProps:["data"] limits re-renders to data changes only.
   // We find the active session from the full list in the render body (not via `select`)
   // to avoid TanStack Query's structural-sharing optimisation dropping updates.
-  const { data: sessionsListData } = useQuery({
+  // The query rides the truth-state meta shape: the same fetch carries the
+  // workspace's recovery indication (the strip below reads recovering /
+  // unknownFresh from the response headers — the 2026-12-20 storm's owner
+  // directive: taking time is fine, SILENCE is not).
+  const { data: sessionsTruth } = useQuery({
     queryKey: ["sessions", workspaceId],
-    queryFn: () => workspacesApi.getSessions(workspaceId!, { includeArchived: true }),
+    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId!, { includeArchived: true }),
     enabled: !!workspaceId,
     staleTime: Infinity,
     notifyOnChangeProps: ["data"],
   });
+  const sessionsListData = sessionsTruth?.sessions;
   const activeSessionData = sessionsListData?.find((s) => s.id === sessionId);
-
-  // The truth-plane recovery read (the 2026-12-20 storm's owner
-  // directive — taking time is fine, SILENCE is not): the boot
-  // re-derivation's drain (the fresh UNKNOWN presence flood) means the
-  // session badges are syncing, and the user must SEE that. The
-  // additive headers ride the list fetch; the strip renders while the
-  // drain is in flight and disappears when the plane converges.
-  const { data: truthState } = useQuery({
-    queryKey: ["sessions-truth", workspaceId],
-    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId!, { includeArchived: true }),
-    enabled: !!workspaceId,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
-    notifyOnChangeProps: ["data"],
-  });
 
   // Subtask (subagent) sessions have a parentId — they are spawned by the
   // opencode `task` tool and driven by their parent. They must be read-only:
@@ -1519,8 +1511,8 @@ export function ChatPage() {
 
       {isReady && (
         <TruthRecoveryStrip
-          recovering={truthState?.recovering}
-          unknownFresh={truthState?.unknownFresh}
+          recovering={sessionsTruth?.recovering}
+          unknownFresh={sessionsTruth?.unknownFresh}
         />
       )}
 

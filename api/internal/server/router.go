@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -1588,6 +1589,13 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 				c.Header("X-Workspace-Truth-Unknown-Fresh", strconv.Itoa(unknownFresh))
 			} else if err == nil {
 				c.Header("X-Workspace-Truth-Recovering", "false")
+			} else {
+				// The recovery probe failed: the SILENT path is the storm's
+				// own class (a dead truth plane that nobody noticed for six
+				// hours). Loud, never silent — the headers omit, the log
+				// carries the failure.
+				slog.Warn("workspace sessions list: the truth-plane recovery probe failed — the recovery headers omitted",
+					"workspaceID", workspaceID, "error", err)
 			}
 		}
 	}

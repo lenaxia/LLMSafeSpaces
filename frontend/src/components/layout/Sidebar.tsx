@@ -744,9 +744,16 @@ function WorkspaceSessionList({
   // ChatPage mounted first, worker origins never merged and the
   // Workers folder miscounted. The origins now ride their own cache
   // and merge at this consumer — deterministic by construction.
-  const { data: sessions, isLoading } = useQuery({
+  //
+  // The query rides getSessionsWithTruthState (the meta shape): the
+  // SAME fetch also carries the truth-plane recovery headers (the
+  // 2026-12-20 storm's owner directive — the workspace's recovering
+  // state must be visible, never a silent drain). The sessions array
+  // is data.data (the meta's body); the recovering flag + the count
+  // render the recovery strip.
+  const { data: truth, isLoading } = useQuery({
     queryKey: ["sessions", workspaceId],
-    queryFn: () => workspacesApi.getSessions(workspaceId, { includeArchived: true }),
+    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId, { includeArchived: true }),
     enabled: !!workspaceId,
     // #1646: reconciliation floor for the session LIST (and its unread
     // reconcile, which runs on every cache update). SSE events converge
@@ -760,6 +767,7 @@ function WorkspaceSessionList({
     refetchInterval: 60_000,
     refetchOnWindowFocus: true,
   });
+  const sessions = truth?.sessions;
 
   // #1915/#1966 origin marks on their own cache; the sidebar merges
   // them into the (shared) session rows at the consumer seam.
