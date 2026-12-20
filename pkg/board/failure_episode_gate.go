@@ -10,9 +10,19 @@ package board
 // a live claim whose owner is a registry ghost (claim token, lease,
 // assignee — but the row STAYS in_progress with lease NULL), and RC1's
 // lapse arm matches `lease_expires_at IS NULL` the very next sweep — two
-// #1813 accounting writes for one claim episode. Every increment arm
-// (RC1, the persona lapse, the phantom reap, depose) composes its
-// accounting columns through one predicate:
+// #1813 accounting writes for one claim episode.
+//
+// THE CENSUS (the truthful claim, never an "every arm" overclaim): FOUR
+// arms compose their accounting columns through one predicate — the arms
+// that can fire on a row ALREADY counted this episode, i.e. the storm's
+// own chain: RC1's lapse reclaim (reconciler.go), the persona lapse
+// (reconciler.go), the phantom reap (phantom_reap.go), depose's requeue
+// (depose.go). Four further increment sites stay UNGATED — the chain's
+// first-writer or terminal arms, each the count the gate defers to
+// rather than a clone of it: the resume-reap (resume_reconcile.go), the
+// wedge's escalation park (reconciler.go), the failed terminal
+// (stage.go), the nudge-failure reclaim (reconciler.go) — named here so
+// the census is what a future clone starts from.
 //
 //	failure_count   = failure_count + (CASE WHEN <gate> THEN 1 ELSE 0 END)
 //	last_failure_at = now()
@@ -32,6 +42,15 @@ package board
 // snapshot to race, and the first arm of any fresh episode can never
 // gate (its last_failure_at is the prior episode's, older than the mint;
 // NULL on a never-failed row).
+//
+// The audit channel rides the same write: every gated UPDATE carries
+// `RETURNING failure_count`, and the arm's reclaim event, LeaseEvent,
+// and log report that returned value — the ROW's own post-write count,
+// never a scan-side `failures+1` guess. A gate-suppressed requeue
+// reports the REAL count (the lease_events.go contract: FailureCount is
+// the count as of the decision, AFTER the increment); the audit channel
+// can never re-mint the storm's 2-counts shape the row no longer holds
+// (pinned born-red: TestFailureEpisode_AuditChannelReportsTheRealCount).
 
 // failureEpisodeFirstFailure is the episode's first-failure predicate —
 // TRUE exactly when the row's last failure predates the current claim's

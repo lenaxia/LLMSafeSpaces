@@ -20,6 +20,7 @@ package board_test
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -121,4 +122,112 @@ func (s *BoardSuite) TestFailureEpisode_PhantomThenRC1CountsOnce() {
 	row = s.accountingRow(t.ID)
 	require.EqualValues(s.T(), 2, row.FailureCount, "a FRESH episode counts (the gate re-arms on the new mint)")
 	require.EqualValues(s.T(), 2, row.Attempts, "the invariant: failure_count == attempts after two episodes")
+}
+
+// reclaimEvents reads the minted reclaim events for one task (payloads),
+// in creation order.
+func (s *BoardSuite) reclaimEvents(taskID string) []map[string]any {
+	rows, err := s.pool.Query(context.Background(),
+		`SELECT payload FROM board_events WHERE action='reclaim' AND item_id=$1 ORDER BY created_at`, taskID)
+	s.Require().NoError(err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw []byte
+		s.Require().NoError(rows.Scan(&raw))
+		var p map[string]any
+		s.Require().NoError(json.Unmarshal(raw, &p))
+		out = append(out, p)
+	}
+	s.Require().NoError(rows.Err())
+	return out
+}
+
+// TestFailureEpisode_AuditChannelReportsTheRealCount — the review-round
+// follow-up pin: the gate suppresses the ROW's count, so the audit
+// channel must report the row's REAL post-write count — never a phantom
+// +1. The lease_events.go contract: FailureCount is the row's count as
+// of the decision, AFTER the increment for reclaims. Born-RED: the gated
+// arms' events and LeaseEvents reported failures+1 unconditionally —
+// the row said 1, the audit said 2: the storm's 2-counts-per-episode
+// shape re-minted in the audit channel.
+func (s *BoardSuite) TestFailureEpisode_AuditChannelReportsTheRealCount() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+
+	// Leg A — the RC1 suppressed requeue: BOTH reclaim events (the
+	// phantom reap's count, RC1's suppressed requeue) must carry the
+	// row's real post-write count.
+	t := s.seedTask(e, "dedup-audit-rc1", nil, false)
+	msg := &fakeMessenger{}
+	lives := &fakeLiveness{}
+	death := &fakeDeath{} // alive: the ghost shape rides the registry absence
+	turns := &fakeTurnSource{counts: map[string]int{}}
+	s.svc = s.new2124Service(msg, lives, death, turns)
+	c := s.claimOrFail(ws)
+	s.Require().Equal(t.ID, c.TaskID)
+	turns.counts[*s.rawTask(t.ID).Assignee] = 3 // turned: the spawn-fire scan stays out of the way
+	_, err := s.pool.Exec(ctx,
+		`UPDATE tasks SET stage_entered_at = now() - interval '1 hour',
+			last_progress_at = now() - interval '1 hour',
+			lease_expires_at = now() + interval '10 minutes' WHERE id=$1`, t.ID)
+	s.Require().NoError(err)
+	recon := s.scanRecon(death, turns)
+	_, err = recon.Sweep(ctx) // sweep 1: the phantom reap — the episode's ONE count
+	s.Require().NoError(err)
+	_, err = recon.Sweep(ctx) // sweep 2: RC1's requeue — the count suppressed
+	s.Require().NoError(err)
+	row := s.accountingRow(t.ID)
+	require.EqualValues(s.T(), 1, row.FailureCount, "the storm chain counts once (the row is the truth)")
+	evts := s.reclaimEvents(t.ID)
+	require.Len(s.T(), evts, 2, "both arms minted their reclaim event")
+	for i, evt := range evts {
+		require.EqualValues(s.T(), row.FailureCount, evt["failure_count"],
+			"reclaim event %d: the audit channel reports the row's real count — never a phantom +1", i)
+	}
+
+	// Leg B — the depose requeue on the same-episode row: the sink's
+	// LeaseEvent reports the row's real count too (the phantom reap
+	// counted; the depose requeue lands ungated on the ROW — gated on
+	// the count — and must not out-voice it).
+	t2 := s.seedTask(e, "dedup-audit-depose", nil, false)
+	rec := &recordingLeaseSink{}
+	s.svc = board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(s.spawner.Spawn),
+		board.WithWorkerAborter(s.aborter.Abort),
+		board.WithWorkerMessenger((&fakeMessenger{}).Deliver),
+		board.WithFailpoint(s.fps.fp),
+		board.WithRoleDirectory(personaRoleDirectory()),
+		board.WithLivenessSource(&fakeLiveness{}),
+		board.WithDeathSource(death),
+		board.WithTurnEvidenceSource(turns),
+		board.WithLeaseEventSink(rec.Sink),
+	)
+	c2 := s.claimOrFail(ws)
+	s.Require().Equal(t2.ID, c2.TaskID)
+	turns.counts[*s.rawTask(t2.ID).Assignee] = 3
+	_, err = s.pool.Exec(ctx,
+		`UPDATE tasks SET stage_entered_at = now() - interval '1 hour',
+			last_progress_at = now() - interval '1 hour',
+			lease_expires_at = now() + interval '10 minutes' WHERE id=$1`, t2.ID)
+	s.Require().NoError(err)
+	recon2 := s.scanRecon(death, turns)
+	_, err = recon2.Sweep(ctx) // the phantom reap counts the episode once
+	s.Require().NoError(err)
+	out, err := s.svc.DeposeTask(ctx, s.agentManager(ws, "orchestrator-dedup-audit"), "", t2.ShortID, deposePtr(), "req-dedup-audit")
+	s.Require().NoError(err)
+	require.Equal(s.T(), board.StageBacklog, out.Stage, "the depose requeue landed on the phantom-reapped in_progress row")
+	row2 := s.accountingRow(t2.ID)
+	require.EqualValues(s.T(), 1, row2.FailureCount, "the depose requeue adds NO second count (same episode)")
+	var deposeEvt *board.LeaseEvent
+	for i := range rec.events {
+		if rec.events[i].Reason == board.ReclaimReasonDeposed && rec.events[i].TaskID == t2.ID {
+			deposeEvt = &rec.events[i]
+		}
+	}
+	s.Require().NotNil(deposeEvt, "the depose requeue projected its LeaseEvent")
+	require.EqualValues(s.T(), row2.FailureCount, deposeEvt.FailureCount,
+		"the depose LeaseEvent reports the row's real count — never a phantom +1")
 }

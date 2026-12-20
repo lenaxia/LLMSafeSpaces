@@ -837,7 +837,7 @@ func (s *Service) resolveImplementerRef(ctx context.Context, taskID, ref string)
 		return ref
 	}
 	if raw == "" {
-		slog.WarnContext(ctx, "board: bounce implementer phrase resolves to no live session — keeping the stored ref (the evidence consult's zero drives the fallback)",
+		slog.WarnContext(ctx, "board: bounce implementer phrase resolves to no live session — keeping the stored ref (the consults answer unknown on the unresolved ref — never a verdict from an identity the consult cannot reach; the bounce's own delivery failure still drives the fresh-worker fallback)",
 			"task_id", taskID, "implementer", ref)
 		return ref
 	}
