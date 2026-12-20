@@ -38,7 +38,9 @@
  * TWICE (the live 6-vs-3 shape: failure_count=6 against attempts=3) ->
  * the stories parked behind doubled backoff while the fleet saturated.
  * The two arms are the model's PhantomReap and RC1Reclaim, exactly as
- * production composes them.
+ * production composes them — the phantom's ghost is the ABSENT owner
+ * (the scan's NOT EXISTS arm, phantom_reap.go:146-153), the row the
+ * storm's own e2e leg B replays.
  *
  * WHAT THE MODEL PROVES (all TLC-checked, complete state space):
  *
@@ -98,15 +100,25 @@
  *   - MaxAttempts = 3 is production's cap (pkg/board/board.go:278). The
  *     accounting properties are cap-insensitive (the gate compares the
  *     clocks, not the counters); the bound keeps TLC complete.
- *   - NoVerdictFromUnknown is enforced STRUCTURALLY (the arms' guards
- *     exclude the absent-registry consult) and therefore carries no
- *     separate invariant of its own: an invariant against a structural
- *     exclusion is vacuous. Its PROOF is the born-red matrix below —
- *     M1 restores the pre-fix mappings (the arms fire on absent) and
- *     TLC REDS on AccountingSanity via the false-verdict churn (the
- *     absent-consult reaps count episodes the honest guards refuse);
- *     the committed shape has no arm that can act on absent, and the
- *     complete exploration walks every reachable registry/arm pairing.
+ *   - NoVerdictFromUnknown is enforced STRUCTURALLY (the VERDICT arm's
+ *     guard excludes the absent-registry consult) and therefore carries
+ *     no separate check of its own: an invariant against a structural
+ *     exclusion is vacuous. The distinction that makes the exclusion
+ *     honest: the PHANTOM'S action on an ABSENT registry is a RECLAIM
+ *     — the ghost definition is the scan's own NOT EXISTS arm
+ *     (phantom_reap.go:146-153: no live index row, no fresh presence —
+ *     the storm's exact precondition, the e2e leg-B shape); the arm
+ *     frees the claim and counts the episode through the gate, and it
+ *     mints NO verdict. A DEATH VERDICT from an ABSENT registry is the
+ *     storm's false fire, and no committed action does it: DeposeEscape,
+ *     the module's only verdict-shaped terminal, fires on the provable
+ *     "deleted" witness alone. The PROOF is the born-red matrix below —
+ *     M1 restores the pre-fix VERDICT mappings (the death consult
+ *     answers gone on absent) and TLC REDS on NoVerdictFromUnknown via
+ *     the witness (the gate keeps AccountingSanity green under that
+ *     churn — the accounting and verdict disciplines are independent;
+ *     M0 owns the accounting's unhappy path); the complete exploration
+ *     walks every reachable registry/arm pairing.
  *
  * THE BORN-RED MATRIX (scratch copies, all RED, none committed — the
  * model proves the fix, not the wish):
@@ -114,12 +126,15 @@
  *       production shape pre-fix) -> AccountingSanity RED: the phantom
  *       reap then RC1 reclaim on one episode lands failure_count = 2
  *       against attempts = 1 — the storm's 6-vs-3 shape, reproduced.
- *   M1  the unknown verdicts restored (PhantomReap and DeposeEscape
- *       fire on the absent registry — the production consults pre-fix)
- *       -> AccountingSanity RED via the false-verdict churn (an absent-
- *       consult reap counts an episode, RC1 double-counts it, and the
- *       escape terminals rows the honest shape keeps alive) — the
- *       storm's false-death and double-count paths in one trace.
+ *   M1  the pre-fix VERDICT mappings restored (the death consult
+ *       answers GONE on the ABSENT registry — DeposeEscape widened to
+ *       fire on absent AND the witness minted; the phantom's
+ *       absent-reap is the committed shape, not a mutation — it is a
+ *       reclaim, never a verdict) -> NoVerdictFromUnknown RED: the
+ *       absent-consult false fire terminals rows the truth plane never
+ *       saw (the storm's 38 false deaths in 100 minutes). The gate
+ *       keeps AccountingSanity green under the same churn — the two
+ *       disciplines are independent, and M0 owns the accounting's.
  *   M2  both fixes deleted (the storm's exact code) -> both paths RED
  *       together; the churn is reachable end-to-end (rearm -> dispatch
  *       -> false death -> double count -> the cap with one healthy
@@ -145,7 +160,7 @@ VARIABLES
     cooldownUntil, \* the backoff gate's clock value; NullClock = none
     registry,      \* the truth plane: "present" | "presentQuiet" | "absent" | "deleted"
     clock,         \* the wall clock
-    badVerdict     \* the witness: an arm acted on an absent-registry consult
+    badVerdict      \* the witness: a death VERDICT minted from an absent-registry consult
 
 vars == <<stage, claimed, leaseLive, mintClock, lastFail, failures, attempts,
           cooldownUntil, registry, clock, badVerdict>>
@@ -218,20 +233,25 @@ Claim ==
     /\ UNCHANGED <<lastFail, failures, cooldownUntil, registry, clock, badVerdict>>
 
 (* The PHANTOM REAP: a live claim whose owner does not resolve in the          *)
-(* registry (the ghost — pod died pre-registration, the index lagged, the      *)
-(* phrase-form ref never registered). The claim clears but the row STAYS       *)
-(* in_progress with the lease cleared — the production write's exact shape     *)
-(* (phantom_reap.go:185-196 sets lease NULL, keeps the stage). The             *)
-(* accounting rides the gate; the requeue lands either way. The verdict's      *)
-(* registry evidence: a PRESENT row that is quiet or soft-deleted reads        *)
-(* unresolved (the scan's `deleted_at IS NULL` + count checks); an ABSENT      *)
-(* row is UNKNOWN — the honest arm refuses to act on it (the pre-fix           *)
-(* mapping answered gone on absent — the storm's false fire).                  *)
+(* registry — the ghost. The ghost definition is the scan's own NOT EXISTS     *)
+(* arm (phantom_reap.go:146-153): an ABSENT row (never registered — the pod    *)
+(* died pre-registration, the index lagged, the phrase-form ref never          *)
+(* registered; the storm's exact precondition, the e2e leg-B shape) or a       *)
+(* soft-DELETED row (deleted_at set) both fail to resolve the owner; a         *)
+(* PRESENT row — quiet or turned — resolves it and the arm refuses. The        *)
+(* claim clears but the row STAYS in_progress with the lease cleared — the     *)
+(* production write's exact shape (phantom_reap.go:185-196 sets lease NULL,    *)
+(* keeps the stage). The accounting rides the gate; the requeue lands either   *)
+(* way. THIS IS A RECLAIM, NEVER A VERDICT: acting on the ABSENT witness       *)
+(* frees a claim whose owner cannot be resolved — it mints no death verdict.  *)
+(* The consult's honesty lives in the verdict-shaped arm (DeposeEscape): an    *)
+(* ABSENT row answers UNKNOWN there and the escape stays closed (the pre-fix  *)
+(* mapping answered gone on absent — the storm's false fire, M1's shape).      *)
 PhantomReap ==
     /\ stage = "in_progress"
     /\ claimed
     /\ leaseLive
-    /\ registry \in {"presentQuiet", "deleted"}
+    /\ registry \in {"absent", "deleted"}
     /\ stage' = "in_progress"
     /\ claimed' = FALSE
     /\ leaseLive' = FALSE
@@ -312,10 +332,13 @@ NoClaimOnTerminal == stage = "failed" => ~claimed
 CooldownBounded ==
     cooldownUntil = NullClock \/ cooldownUntil <= MaxClock
 
-(* The verdict-honesty witness: no arm ever acted on an absent-registry        *)
-(* consult — the committed shape's arms structurally exclude absent (the       *)
-(* honest-unknown mapping); M1 (the pre-fix mappings) minted verdicts from     *)
-(* absent and this flag went TRUE. Unknown is never death, never zero.         *)
+(* The verdict-honesty witness: no DEATH VERDICT was ever minted from an       *)
+(* absent-registry consult — unknown is never death, never zero (the honest    *)
+(* adapters' mapping). The committed shape mints none: the verdict-shaped arm  *)
+(* (DeposeEscape) structurally excludes absent, and the phantom's ABSENT       *)
+(* action is the ghost RECLAIM, not a verdict (the reclaim/verdict split is    *)
+(* the modeling choice above). M1 (the pre-fix mappings) minted verdicts from  *)
+(* absent and this flag went TRUE.                                             *)
 NoVerdictFromUnknown == ~badVerdict
 
 (* LIVENESS — under WF on Tick: the clock is fair, the window is bounded,      *)

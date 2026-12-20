@@ -36,6 +36,22 @@ package app
 //	         line existed, the blindness surfaced only as a WARN log
 //	         nothing gated on.
 //
+// BORN-RED EVIDENCE (the test-integrity gate, rule:14 — recorded
+// 2026-12-20 first-hand, scratch tree HEAD + `git revert --no-commit
+// 1024f3ab8`: the pre-#2425 production shape with THIS file present and
+// unmodified): leg B REDS at BOTH of its storm pins —
+//   no-verdict pin  the spawn-death scan minted a spawn_failed verdict
+//                   from the unreachable consult (reason=
+//                   session_record_gone, surface=spawn_death_scan) — the
+//                   storm's false death from an ABSENT truth plane;
+//   accounting pin  failure_count=2 against attempts=1 after the second
+//                   sweep — the SAME episode counted twice (the gate
+//                   deleted; the storm's live 6-vs-3 shape).
+// Leg A passes on the pre-fix tree — a REGISTERED, turned worker is
+// answered truthfully even by the pre-fix mappings (the false fire is
+// the ABSENT shape, exactly what leg B isolates); leg C is unreached
+// behind leg B's reds. On the fixed tree all three legs are green.
+//
 // Every leg runs production code end to end; the only doubles are the
 // spawner identity stamps (the harness's recordingSpawner posture) —
 // the feed, the writer, the consult adapters, the engine, and the store
@@ -232,8 +248,9 @@ func TestIntegrationBoardTruthPlane_FeedConsultsAndSweep(t *testing.T) {
 
 	// Sweep 1: the scan consults the blind session — the production
 	// adapters answer UNKNOWN (absent row) → NO spawn_failed verdict
-	// (born-red: the pre-fix mappings minted session_record_gone here).
-	// The phantom arm reaps the never-registered owner (the production
+	// (born-red: the pre-fix mappings minted session_record_gone here —
+	// the header's BORN-RED EVIDENCE block records the red run). The
+	// phantom arm reaps the never-registered owner (the production
 	// ghost definition — the blindness is SURFACED in leg C) — the
 	// episode's ONE count.
 	_, err = recon.Sweep(ctx)

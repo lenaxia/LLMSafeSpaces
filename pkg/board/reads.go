@@ -791,7 +791,10 @@ func (s *Service) healthTruthPlane(ctx context.Context, h *Health, workspaceID s
 	if err != nil {
 		return // the line omits this pass; the snapshot never fails for telemetry
 	}
-	neverRegistered := rows == 0 || freshest.IsZero()
+	// The COALESCE sentinel ('epoch') only marks the zero-row shape —
+	// neverRegistered is the rows==0 check alone (IsZero is unreachable
+	// against a non-null COALESCE; the zero-time is never scanned).
+	neverRegistered := rows == 0
 	claimsActive := len(h.ActiveLeases)
 	degraded := false
 	if claimsActive > 0 {
