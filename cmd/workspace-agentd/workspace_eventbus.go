@@ -285,10 +285,12 @@ func composeLeaseNudge(taskShortID, nudgeID string) string {
 // deliveries. nudged → the sentinel nudge above (at-least-once on the
 // group: a redelivered nudge is a duplicate sentinel — benign, the
 // ladder's ordinal anchor is latest-only); wedge_verdict / renewed /
-// reclaimed → log only (the S4 observation plane: the verdict reclaims
-// the row at the engine — messaging a wedged worker is noise, the NEXT
-// claimant gets the task; a renewed worker is alive and working; a
-// reclaimed row's assignee is gone. The LOUD WARN lines ARE the
+// reclaimed / deferred → log only (the S4 observation plane: the
+// verdict reclaims the row at the engine — messaging a wedged worker
+// is noise, the NEXT claimant gets the task; a renewed worker is alive
+// and working; a reclaimed row's assignee is gone; a deferred decision
+// is a transport failure the NEXT sweep re-decides — nothing for the
+// worker to answer. The LOUD WARN lines ARE the
 // product — the 2026-10-30 incident's reclaims were invisible until
 // transcript forensics).
 type leaseBusConsumer struct {
@@ -355,6 +357,22 @@ func (c *leaseBusConsumer) handle(ctx context.Context, msg eventbus.Message) err
 			zap.String("assignee", msg.Event.Payload["assignee"]),
 			zap.String("reason", msg.Event.Payload["reason"]),
 			zap.String("failure_count", msg.Event.Payload["failure_count"]))
+		return nil
+	case "deferred":
+		// #2420 class 2: the sweep decided to act on this claim but the
+		// RENEWAL PLANE could not carry it — the write's bounded retry
+		// budget exhausted or the observation consult faulted — so the
+		// row is HELD (no write, no nudge, no wedge, no attempt burn;
+		// re-decided next sweep with evidence re-consulted). A transport
+		// failure is never a verdict: nothing for the worker to answer,
+		// nothing to do — but the fault is LOUD on the pod the claim
+		// lives in (the reclaimed line's discipline: the pre-fix shape
+		// dropped it behind a bare reconciler log line no operator read).
+		c.logger.Warn("event bus: lease deferred — the renewal plane held the decision (re-decided next sweep)",
+			zap.String("task", taskID),
+			zap.String("assignee", msg.Event.Payload["assignee"]),
+			zap.String("reason", msg.Event.Payload["reason"]),
+			zap.String("source", msg.Event.Payload["source"]))
 		return nil
 	default:
 		return nil // vocabulary is a convention — unknown arms ack unread

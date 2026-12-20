@@ -134,6 +134,30 @@ type EngineConfig struct {
 	// harness's inert-by-default shape; production arms it at the
 	// default below through the app wiring).
 	DueMarkObservationLag time.Duration
+	// RenewalWriteAttempts is the bounded retry budget for one
+	// renewal-plane write (applyRenewTx / applyLadderDeferTx — the
+	// #2420 class-2 transport plane, the #2043/#2128 decision layers'
+	// underside): before this fix one failed write aborted the ENTIRE
+	// sweep transaction (every renewal, nudge, and reclaim decision in
+	// the pass discarded; the failure a bare log line) and sustained PG
+	// contention silently collapsed the effective renewal rate. Each
+	// write now runs in its own SAVEPOINT; a fault rolls back to it,
+	// ticks the retry counter, backs off, and re-attempts up to this
+	// budget; exhaustion DEFERS the victim (no write, no nudge, no
+	// wedge, no attempt burn — re-decided next sweep) loudly (counter +
+	// lease.{task}.deferred). Zero/negative clamps to the default (3):
+	// unlike the #2128 guard, production never sets this field through
+	// the app wiring (the compile-time-default posture, the #2043 v1
+	// precedent — NO api/internal/config knob, design 0080 §4.2's
+	// serialization rule), so "unset" must mean the fixed posture, not
+	// the dropped-renewal one.
+	RenewalWriteAttempts int
+	// RenewalWriteRetryBackoff is the pause between the renewal write's
+	// retry attempts (exponential-ish stepping is unnecessary at this
+	// scale: the budget is small and the sweep holds FOR UPDATE locks,
+	// so the backoff is a bounded micro-pause — clamped to ≤1s — never
+	// a lock-holding storm). Zero/negative clamps to 50ms.
+	RenewalWriteRetryBackoff time.Duration
 	// LadderV3 arms the engine-side presence consult (design 0073 lane
 	// 2, §11): the v3 decision rungs on, the nudge stamp writes the
 	// store-native ordinal anchor, the R1 response-quantum rule and the
@@ -406,6 +430,44 @@ func (c EngineConfig) dueMarkObservationLagOrDefault() time.Duration {
 		return 0
 	}
 	return c.DueMarkObservationLag
+}
+
+// renewalWriteAttemptsOrDefault renders the #2420 class-2 bounded
+// retry budget (the clamp posture — see the field's doc: production
+// never sets it, so unset MUST mean the fixed posture). Hard ceiling
+// 8: the retry runs INSIDE the sweep transaction holding the victims'
+// FOR UPDATE locks, so the budget is a micro-bound, never a stall.
+func (c EngineConfig) renewalWriteAttemptsOrDefault() int {
+	const (
+		renewalWriteAttemptsDefault = 3
+		renewalWriteAttemptsCeiling = 8
+	)
+	if c.RenewalWriteAttempts < 1 {
+		return renewalWriteAttemptsDefault
+	}
+	if c.RenewalWriteAttempts > renewalWriteAttemptsCeiling {
+		return renewalWriteAttemptsCeiling
+	}
+	return c.RenewalWriteAttempts
+}
+
+// renewalWriteBackoffOrDefault renders the pause between the renewal
+// write's retry attempts — a bounded micro-pause (≤1s hard ceiling):
+// the sweep transaction holds the victims' row locks while it waits,
+// so the backoff must never balloon a sweep's lock-hold time (the
+// design's "no per-sweep storm" discipline, the #2420 class-2 lane).
+func (c EngineConfig) renewalWriteBackoffOrDefault() time.Duration {
+	const (
+		renewalWriteBackoffDefault = 50 * time.Millisecond
+		renewalWriteBackoffCeiling = time.Second
+	)
+	if c.RenewalWriteRetryBackoff <= 0 {
+		return renewalWriteBackoffDefault
+	}
+	if c.RenewalWriteRetryBackoff > renewalWriteBackoffCeiling {
+		return renewalWriteBackoffCeiling
+	}
+	return c.RenewalWriteRetryBackoff
 }
 
 // presenceFreshnessOrDefault / presenceChannelStaleAfterOrDefault /

@@ -95,6 +95,26 @@ type AssigneeObservation struct {
 	// harness — distinct from Exists=false, which is positive
 	// dead-evidence).
 	Observed bool
+	// Degraded is the consult FAILURE typing (#2420 class 2, the
+	// #2043/#2128 transport plane): the source could not answer because
+	// of a transport/availability fault (relay stall, store stall, hub
+	// backlog) — NOT an honest unknown-session absence. The two are
+	// DIFFERENT facts and the ladder must never conflate them: unknown
+	// (Observed=false, Degraded=false) is evidence-absence and takes
+	// the quiet arms (#2047 fail-toward-silence, unchanged); degraded
+	// is an ERROR, and routing it to the quiet arms reads the fault as
+	// silence — a healthy mid-turn worker gets nudged, a
+	// sentinel-carrying one can wedge on an unmeasurable consult. A
+	// degraded answer routes the victim to the R4 defer posture
+	// (renewSource=consult_degraded: lease held in place, no nudge, no
+	// wedge, no attempt burn — re-decided next sweep with evidence
+	// re-consulted), bounded by the #2043 progress-lapse arm and the
+	// #2128 fresh-due-mark arm (a worker-anchored truth outranks the
+	// fault — a lapsed row still takes its quiet arms, a fresh park
+	// still gets its nudge this sweep). The zero value is INERT:
+	// sources that never report degraded (NilLiveness, pre-#2420
+	// adapters, fakes) take today's semantics unchanged.
+	Degraded bool
 	// MovedSinceLastSweep: renewal evidence (delta since the source's
 	// previous answer for this session). After the #2040 movement
 	// allowlist this is WORKER-ACTIVITY delta only (message/part

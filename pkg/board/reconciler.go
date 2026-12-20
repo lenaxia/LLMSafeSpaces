@@ -88,6 +88,22 @@ const (
 	// transaction did not land.
 	fpNudgeReclaimCommit = "nudge.reclaim_commit"
 	fpRC1PreCommit       = "rc1.precommit" // S8: fault between the deposal recording and the commit — the abort must NOT fire on the rolled-back reclaim
+	// fpRC1RenewWrite / fpRC1DeferWrite fire INSIDE the per-write
+	// savepoint guard (#2420 class 2), replacing one renewal-plane
+	// write attempt with the armed fault: the kill-test seam for the
+	// bounded retry/backoff (the guard rolls back to the savepoint,
+	// counts, backs off, re-attempts; exhaustion DEFERS the victim —
+	// the outer transaction SURVIVES every fault, which is the fix's
+	// whole point and what these seams let the pins prove).
+	fpRC1RenewWrite = "rc1.renew_write"
+	fpRC1DeferWrite = "rc1.defer_write"
+)
+
+// Renewal-plane write ops — the retry/exhaustion counters' op label
+// (the two writes the #2420 class-2 guard wraps).
+const (
+	renewalOpRenew = "renew"
+	renewalOpDefer = "defer"
 )
 
 // Reconciler is the periodic convergence sweep (default 30s cadence; the
@@ -178,6 +194,14 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	reclaims, err := s.rc1Reclaims(ctx)
 	if err != nil {
+		// #2420 class 2: the WHOLE-SWEEP abort is counted, never a
+		// bare log line (the pre-fix shape — one failed renewal write
+		// aborted the pass and the failure was invisible on every
+		// surface an operator reads). The per-write savepoint guard
+		// below removes the renewal-write aborts; the residual abort
+		// surface (the victims scan, the commit, the non-renewal
+		// arms' writes) stays loud through this counter.
+		ladderSweepAborts.Inc()
 		return res, err
 	}
 	res.Reclaims = reclaims
@@ -585,6 +609,91 @@ func (p *ladderPass) send(v victim) string {
 	return id
 }
 
+// renewalWriteRetry carries ONE renewal-plane write through its
+// bounded savepoint retry budget (#2420 class 2 — the #2043/#2128
+// decision layers' transport underside). Pre-fix, one faulted write
+// (lock contention, statement timeout, connection drop) propagated
+// straight up and aborted the ENTIRE sweep transaction — every
+// renewal, nudge, and reclaim decision in the pass discarded, the
+// failure a bare log line, and sustained PG contention silently
+// collapsed the effective renewal rate (the measured "renewals dropped
+// under load" class). The guard's contract:
+//
+//   - Each attempt runs inside its own SAVEPOINT (pgx nested tx): a
+//     fault rolls back to it — the outer transaction keeps every
+//     other victim's work, the victims' FOR UPDATE locks stay held
+//     (never released mid-sweep), and the sweep continues.
+//   - Between attempts: the retry counter ticks and the write backs
+//     off (RenewalWriteRetryBackoff, clamped ≤1s — the sweep holds
+//     row locks while it waits, so the pause is a bounded micro-pause,
+//     never a lock-holding storm).
+//   - The budget (RenewalWriteAttempts, clamped [1..8], default 3)
+//     bounds the whole loop: exhaustion is LOUD — the exhausted
+//     counter ticks, the operator-facing warn logs — and the CALLER
+//     DEFERS the victim (held: no write, no nudge, no wedge, no
+//     attempt burn; re-decided next sweep with evidence
+//     re-consulted). The error returned is the caller's
+//     exhaustion-hold signal, never a sweep abort.
+//
+// The armed failpoint (fp) replaces one attempt's write with the
+// injected fault AFTER the savepoint opens — the kill-test seam that
+// lets the pins prove the outer transaction survives the fault
+// (rc1.renew_write / rc1.defer_write).
+func (s *Service) renewalWriteRetry(ctx context.Context, tx pgx.Tx, op, fp string, write func(ctx context.Context, sp pgx.Tx) error) error {
+	budget := s.cfg.renewalWriteAttemptsOrDefault()
+	backoff := s.cfg.renewalWriteBackoffOrDefault()
+	var werr error
+	for attempt := 1; attempt <= budget; attempt++ {
+		var sp pgx.Tx
+		sp, werr = tx.Begin(ctx) // the SAVEPOINT: the fault rolls back to it, the sweep tx survives
+		if werr == nil {
+			if ferr := s.failAt(ctx, fp); ferr != nil {
+				werr = ferr // the armed fault replaces this attempt's write (the kill-test seam)
+			} else if werr = write(ctx, sp); werr == nil {
+				werr = sp.Commit(ctx) // RELEASE SAVEPOINT — the attempt landed
+			}
+			if werr != nil {
+				_ = sp.Rollback(ctx) // ROLLBACK TO SAVEPOINT — the outer tx keeps every other victim's work
+			}
+		}
+		if werr == nil {
+			return nil
+		}
+		if attempt >= budget {
+			break
+		}
+		if ctx.Err() != nil {
+			break // the sweep is dying (deadline/cancel); no retry can land
+		}
+		renewalWriteRetries.WithLabelValues(op).Inc()
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+	}
+	renewalWriteExhausted.WithLabelValues(op).Inc()
+	slog.WarnContext(ctx, "board: renewal-plane write exhausted its retry budget — victim DEFERRED (held; re-decided next sweep)",
+		"op", op, "attempts", budget, "backoff", backoff.String(), "err", werr.Error())
+	return werr
+}
+
+// holdVictimDeferred is the exhaustion-hold's S4 projection (#2420
+// class 2): the sweep decided to act on the victim but the renewal
+// plane could not carry the write, so the victim is HELD — no write,
+// no nudge, no wedge, no attempt burn; the next sweep re-decides with
+// evidence re-consulted. Projected POST-COMMIT as the typed
+// lease.{task}.deferred event (kind=deferred, reason=renewal_write_
+// exhausted) beside the exhausted/retry counters — the failure is a
+// DECISION, projected, counted, audited — never a vanishing.
+func holdVictimDeferred(v victim, source string) LeaseEvent {
+	return LeaseEvent{
+		Kind: LeaseEventDeferred, TaskID: v.id, TaskShortID: v.shortID,
+		ProjectID: v.project, Assignee: v.assignee,
+		Source: source, Reason: LeaseReasonRenewalExhausted,
+		FailureCount: v.failures,
+	}
+}
+
 // rc1Reclaims reclaims every lapsed in_progress row: guarded UPDATE
 // (stage predicate re-checked at write time; SKIP LOCKED lets concurrent
 // sweeps divide the work), attempts untouched (the increment belongs to
@@ -918,10 +1027,31 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 			if v3Active[v.ws] && p.hbNoMotionRenew[v.id] {
 				renewFor = s.cfg.nudgeMeasureWindowOrDefault()
 			}
-			evt, landed, rerr := s.applyRenewTx(ctx, tx, sys, v, p.renewSource[v.id],
-				p.busyOnlyRenew[v.id], p.hbNoMotionRenew[v.id], renewFor)
+			// #2420 class 2: the write runs inside the per-write
+			// savepoint guard — a faulted renewal write retries with
+			// bounded backoff (the sweep transaction survives every
+			// fault) and exhaustion DEFERS the victim loudly (held,
+			// re-decided next sweep), never the pre-fix whole-sweep
+			// abort (`return 0, rerr`) that discarded every decision
+			// in the pass and logged a bare line.
+			var evt Event
+			var landed bool
+			rerr := s.renewalWriteRetry(ctx, tx, renewalOpRenew, fpRC1RenewWrite,
+				func(ctx context.Context, sp pgx.Tx) error {
+					var err error
+					evt, landed, err = s.applyRenewTx(ctx, sp, sys, v, p.renewSource[v.id],
+						p.busyOnlyRenew[v.id], p.hbNoMotionRenew[v.id], renewFor)
+					return err
+				})
 			if rerr != nil {
-				return 0, rerr
+				// LOUD exhaustion: the victim is HELD (no write, no
+				// nudge, no wedge, no attempt burn — re-decided next
+				// sweep), projected as the typed deferred event beside
+				// the exhausted counter. The S4 source names the rung
+				// that DECIDED the renewal; the reason names the
+				// transport failure that held it.
+				leaseOut = append(leaseOut, holdVictimDeferred(v, p.renewSource[v.id]))
+				continue
 			}
 			if !landed {
 				// The stage guard lost the race: nothing written, no
@@ -983,17 +1113,49 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 					deferRow = &r
 				}
 			}
-			evt, landed, derr := s.applyLadderDeferTx(ctx, tx, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id])
+			// #2420 class 2: the defer write rides the same per-write
+			// savepoint guard as the renewal (it is the same renewal
+			// plane — a faulted applyLadderDeferTx aborted the whole
+			// sweep pre-fix); exhaustion DEFERS the victim loudly.
+			var evt Event
+			var landed bool
+			derr := s.renewalWriteRetry(ctx, tx, renewalOpDefer, fpRC1DeferWrite,
+				func(ctx context.Context, sp pgx.Tx) error {
+					var err error
+					evt, landed, err = s.applyLadderDeferTx(ctx, sp, sys, v, p.renewSource[v.id], deferRow, p.busyOnlyRenew[v.id])
+					return err
+				})
 			if derr != nil {
-				return 0, derr
+				// LOUD exhaustion: the victim is HELD (no write, no
+				// nudge, no wedge, no attempt burn — re-decided next
+				// sweep), projected as the typed deferred event beside
+				// the exhausted counter.
+				leaseOut = append(leaseOut, holdVictimDeferred(v, p.renewSource[v.id]))
+				continue
 			}
 			if !landed {
 				continue // raced a concurrent writer: converged by them
 			}
 			pending = append(pending, evt)
-			ev := leaseEvt(v, LeaseEventRenewed)
-			ev.Source = p.renewSource[v.id]
-			leaseOut = append(leaseOut, ev)
+			// The S4 projection splits by WHY the decision was held: a
+			// consult-degraded deferral is a FAILURE hold (the
+			// platform could not measure the session — the R4 write
+			// renewed the lease in place, but the DECISION is
+			// postponed, never a liveness attestation), so it
+			// projects kind=deferred with the typed reason; every
+			// evidence-backed deferral (mid_turn / suspended_ask /
+			// stale_mid_turn / busy_belt) stays the renewed-with-source
+			// freeze shape.
+			if p.renewSource[v.id] == RenewSourceConsultDegraded {
+				ev := leaseEvt(v, LeaseEventDeferred)
+				ev.Source = p.renewSource[v.id]
+				ev.Reason = LeaseReasonConsultDegraded
+				leaseOut = append(leaseOut, ev)
+			} else {
+				ev := leaseEvt(v, LeaseEventRenewed)
+				ev.Source = p.renewSource[v.id]
+				leaseOut = append(leaseOut, ev)
+			}
 			applied++
 			continue
 		case ladderEscalate:
@@ -1354,6 +1516,14 @@ func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o
 	// (review round 1): a not-busy observation owes the presence
 	// store nothing — the veto question exists only when the map
 	// claims mid-turn.
+	// #2420 class 2: the consult FAILURE typing — a degraded answer is
+	// an ERROR, never evidence-absence (unknown ≠ error ≠ quiet; the
+	// #2047 boundary asserted unchanged below). Count the fault
+	// unconditionally (the liveness seam's own loud-gauge duty: "the
+	// degraded state must be VISIBLE"), then route it.
+	if o.Degraded {
+		consultDegraded.Inc()
+	}
 	var rowVeto bool
 	var vetoRow *PresenceRow
 	if o.Busy {
@@ -1371,6 +1541,30 @@ func (s *Service) decideVictimV2(ctx context.Context, p *ladderPass, v victim, o
 		// (#2044): a renewal with no epoch motion is a budget
 		// cycle; motion resets it.
 		p.hbNoMotionRenew[v.id] = v.noEpochMotion
+		return
+	case o.Degraded && !v.progressLapsed && !v.dueMarkFresh:
+		// The consult DEFER posture (#2420 class 2, the pre-fix
+		// silent-drop's second seam): a faulted consult read as
+		// no-evidence and routed healthy mid-turn workers to the
+		// quiet arms (nudge → wedge on an unmeasurable silence).
+		// The fault now routes to the R4 defer write instead: the
+		// lease is held in place (the store plane is NOT the faulted
+		// one — the write lands, audited, source=consult_degraded),
+		// the nudge slot survives (a delivered sentinel is answered
+		// at the turn boundary), no wedge on an unmeasurable consult,
+		// no attempt burn — re-decided next sweep with evidence
+		// re-consulted. BOUNDED by the worker-anchored arms (the
+		// compose rule — the fault never overrides a landed row-side
+		// truth): a worker silent past the #2043 lapse threshold and
+		// a #2128-fresh park fall through to the quiet arms (they
+		// still get their nudge), and the heartbeat-response arm
+		// above already renewed a responder on row-side evidence
+		// alone. The posture's own bound is the #2043 arm: a
+		// degraded-deferred worker lapses the progress clock within
+		// one threshold window and takes the quiet arms — the fault
+		// can never hold a row beyond the worker-anchored truth.
+		p.decisions[v.id] = ladderDefer
+		p.renewSource[v.id] = RenewSourceConsultDegraded
 		return
 	case !observed:
 		// RUNG 3 — no-evidence (Nil source, degraded adapter,
