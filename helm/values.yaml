@@ -267,6 +267,18 @@ controller:
   # opencode child SIGTERM→SIGKILL 5s = 35s). 0/empty keeps the default
   # 40s (budget + margin). Values <36 are rejected at controller startup.
   workspaceTerminationGraceSeconds: 0
+  # #2420: workspace pods' build-cache tmpfs CEILING override. The
+  # build-cache emptyDir is MEMORY-backed tmpfs (the disk-backed 8Gi
+  # SizeLimit shape was enforced by kubelet eviction and killed pods
+  # mid-turn), and its SizeLimit is DERIVED min(memoryLimit/4, ceiling)
+  # so cache growth alone can never OOM the pod. This dial overrides the
+  # CEILING only (default 8Gi — the #1758 addendum's bound, kept as the
+  # fleet-wide RAM ceiling); the bound can be LOWERED but never lifted
+  # past the memoryLimit/4 fraction, so the invariant (the build fails
+  # ENOSPC, the pod survives) is not dialable away. Empty keeps the
+  # default. Must parse as a Kubernetes quantity and be positive —
+  # anything else is rejected at controller startup.
+  workspaceBuildCacheSizeLimit: ""
   image:
     repository: ghcr.io/lenaxia/llmsafespaces/controller
     # Tag to deploy. Falls back to .Chart.AppVersion if empty. See api.image.tag
