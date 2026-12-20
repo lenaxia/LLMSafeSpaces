@@ -87,12 +87,13 @@ const (
 	// sessions, and at 4/tick on a 15s tick the unknown flood ran ~48
 	// minutes (768 pending ÷ 16/min) — the UI's truth plane drowned in
 	// unknown for an hour while the registry floor already answered
-	// idle. 32/tick drains a 768-session backlog in ~6 ticks (~90s) —
-	// the reads ride the file-scan evidence arm (never a fleet attach:
-	// the drain does not compete with the workers), and the per-consult
-	// cost is a bounded local scan. The batch is the drain rate's ONLY
-	// knob; the unknown window itself stays honest (§3.4 — the state
-	// machine's boot rule is untouched).
+	// idle. 32/tick is the 8× bump — 128/min drains a 768-session
+	// backlog in ~24 ticks (~6 minutes, the flood bounded from ~48
+	// minutes) — the reads ride the file-scan evidence arm (never a
+	// fleet attach: the drain does not compete with the workers), and
+	// the per-consult cost is a bounded local scan. The batch is the
+	// drain rate's ONLY knob; the unknown window itself stays honest
+	// (§3.4 — the state machine's boot rule is untouched).
 	presenceRederiveBatch = 32
 )
 

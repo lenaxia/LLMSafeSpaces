@@ -120,6 +120,17 @@ type sessionRecord struct {
 	turnParts        int
 	turnLastError    string
 	presenceRederive bool
+	// harnessSpoken is the live-first drain's signal (the 2026-12-20
+	// storm): the HARNESS has spoken for this session since the boot's
+	// projection build — a SESSION_STATUS event folded onto the record.
+	// The store seed path NEVER sets it (the seed's status is store
+	// truth, not harness speech — the status field cannot distinguish
+	// "the boot found it" from "the harness is acting": every seed is
+	// BUSY/ERROR/IDLE, so a status-derived check is always true and the
+	// drain's ordering degenerates to ID order). Set ONLY at the event
+	// fold; read by rederiveCandidates to order the live sessions ahead
+	// of the never-spoken-for backlog.
+	harnessSpoken bool
 	// reactionSeq is the per-session monotonic count of TOOL-part events
 	// (#2130's reaction class) — incremented ONLY at the harness-event
 	// boundary (applyHarnessEventLocked), anchored on the durable
@@ -213,6 +224,11 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 	switch evt.Type {
 	case abiv1.EventType_EVENT_TYPE_SESSION_STATUS:
 		rec.status = evt.Status
+		// The harness has spoken for THIS record (the live-first drain's
+		// signal): an event fold is the one thing the store seed path
+		// never produces — the seed's status is store truth, an event's
+		// status is the harness acting now.
+		rec.harnessSpoken = true
 		switch evt.Status {
 		// BUSY and COMPACTING both mark busy (#1602): compaction is
 		// autonomous progress — the owner's rule and the harness's own
