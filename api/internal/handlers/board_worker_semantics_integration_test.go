@@ -412,6 +412,10 @@ func TestIntegrationBoardWorkerSemantics(t *testing.T) {
 		// raises the pending_input FLAG — KEEPING the token (the claim
 		// is not dead; the human is deciding) and the real stage
 		// (000050: the flag rides the row, never a costume stage).
+		// 000068 truth: the sweep raises as the PLATFORM's authority —
+		// pending_origin='manager', NOT 'worker' — so the delegated
+		// worker cannot read the platform's question as its own
+		// retractable ask (§4.2).
 		pending.set("sess-" + shortID)
 		_, err := recon.Sweep(ctx)
 		require.NoError(t, err)
@@ -419,10 +423,17 @@ func TestIntegrationBoardWorkerSemantics(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, board.StageInProgress, body["stage"], w3(body))
 		require.Equal(t, true, body["pending_input"], w3(body))
-		require.Equal(t, board.PendingOriginWorker, body["pending_origin"], w3(body))
+		require.Equal(t, board.PendingOriginManager, body["pending_origin"], w3(body))
 
 		// The still-held token does NOT unlock the exit: a delegated
-		// worker is not the human the exit exists for (§4.2).
+		// worker is not the human the exit exists for (§4.2). The
+		// refusal is doubly-walled now: the origin wall (a manager-set
+		// flag is not the worker's to retract — the retraction carve-out
+		// demands pending_origin='worker') AND the manager-surface wall
+		// (every other worker-surface move on a flagged row stays
+		// denied). The pre-000068 tree failed this pin the other way —
+		// the sweep stamped 'worker' and the retraction carve-out
+		// legalised the self-exit the §4.2 wall exists to refuse.
 		w := doBoard(t, r, http.MethodPost, "/internal/v1/automation/board/tasks/move-stage",
 			fmt.Sprintf(`{"workspaceID":%q,"shortId":%q,"claimToken":%q,"toStage":"in_progress"}`, wsPod, shortID, claim.ClaimToken))
 		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
