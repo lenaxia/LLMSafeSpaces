@@ -192,17 +192,29 @@ func pendingFlagOriginForSurface(surface string) string {
 
 // retractionEligible reports whether THIS actor's move on THIS flagged
 // row is the setter's in-place retraction: the worker surface, a
-// worker-set flag, the row's live claim token, and a same-stage target
-// (the flag-op's own stage — the real stage never moves). Everything
-// else on a flagged row keeps the enumerated machine's shape.
+// worker-set flag, and a same-stage target (the flag-op's own stage —
+// the real stage never moves). The token requirement rides the park's
+// own shape: a CLAIMED park (in_progress) is undone by its live claim
+// holder — the token is the setter's retained authority; a REVIEW-stage
+// park carries no token (the forward exit cleared the claim before the
+// flag rode — the 2026-12-16 incident's own shape: the route to done
+// frozen by a flag set from review), so there is nothing to match and
+// the worker surface's same-stage move IS the undo. Everything else on
+// a flagged row keeps the enumerated machine's shape.
 func retractionEligible(cur *Task, actor Actor, toStage string) bool {
 	if !cur.PendingInput || toStage != cur.Stage {
 		return false
 	}
-	if actor.Surface != SurfaceAgent || actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken {
+	if actor.Surface != SurfaceAgent {
 		return false
 	}
-	return cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker
+	if cur.PendingOrigin == nil || *cur.PendingOrigin != PendingOriginWorker {
+		return false
+	}
+	if cur.ClaimToken != "" && (actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken) {
+		return false
+	}
+	return true
 }
 
 // moveStageTx performs one guarded transition inside tx. The row is
@@ -237,17 +249,22 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	// THE SETTER'S RETAINED RESUME PATH (tsk-smooth-myriad-remembers):
 	// the worker's OWN flag-op must not freeze the routes its setter
 	// needs to un-freeze — a worker-set flag (pending_origin='worker')
-	// with the live claim token and a same-stage move is the in-place
-	// RETRACTION (the arm below), not an exit: it clears the flag with
-	// claim, lease, and attempts untouched. Every other worker-surface
+	// and a same-stage move is the in-place RETRACTION (the arm below),
+	// not an exit: it clears the flag with claim, lease, and attempts
+	// untouched. The token requirement rides the park's shape: a CLAIMED
+	// park (in_progress) demands the live claim token (the setter's
+	// retained authority); the REVIEW-stage park carries no token (the
+	// forward exit cleared the claim before the flag rode — the
+	// incident's own shape) and needs none. Every other worker-surface
 	// move on a flagged row stays denied — the refusal NAMES the clear
 	// paths (the 2026-12-16 freeze cost multiple discovery turns because
-	// nothing did). A token mismatch on the retraction shape is the
-	// claim_token class: the retained path is the SETTER's capability.
+	// nothing did). A token mismatch on the claimed retraction shape is
+	// the claim_token class: the retained path is the SETTER's
+	// capability.
 	if cur.PendingInput && actor.Surface == SurfaceAgent {
 		sameStage := toStage == from
 		if sameStage && cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker {
-			if actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken {
+			if cur.ClaimToken != "" && (actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken) {
 				return res, nudge{}, &GuardError{Code: GuardClaimToken, Detail: pendingInputRetractTokenRefusalDetail}
 			}
 			// the retraction — fall through to the machine
@@ -551,9 +568,30 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// no attempts reset, no transition row (the stage never moves).
 		// The event audits the undo (flag=false, retracted=true) —
 		// distinct from the exits' flagclear.
+		// The suspended clock resumes, never consumed: the park kept the
+		// claim's lease untouched while the RC1 scan excluded the flagged
+		// row — a long park would otherwise resume with a lapsed lease and
+		// the ladder would re-park the freshly un-frozen row within one
+		// sweep. The retraction call is the liveness proof: the CLAIMED
+		// park re-arms the lease and stamps progress; the REVIEW-stage
+		// park has no lease (the forward exit ended it) and keeps that
+		// shape. The stale nudge sentinel clears with the park (the
+		// manager exits clear it too — a stale sentinel on an unflagged
+		// row is the pre-#2203 wedge shape). The WHERE carries the ROW's
+		// claim token (NULL for the review park) — the authority was
+		// arbitrated in the policy block; the predicate is the
+		// server-arbitration against a raced row.
+		var parkToken *string
+		if cur.ClaimToken != "" {
+			parkToken = &cur.ClaimToken
+		}
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage=$2 AND pending_input AND claim_token=$3`, taskID, from, actor.ClaimToken)
+			UPDATE tasks SET pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
+				nudge_id=NULL, nudged_at=NULL, updated_at=now(),
+				lease_expires_at=CASE WHEN claim_token IS NOT NULL THEN now()+make_interval(secs=>$4::float8) ELSE lease_expires_at END,
+				last_progress_at=CASE WHEN claim_token IS NOT NULL THEN now() ELSE last_progress_at END
+			WHERE id=$1 AND stage=$2 AND pending_input AND claim_token IS NOT DISTINCT FROM $3`,
+			taskID, from, parkToken, s.cfg.LeaseDuration.Seconds())
 		if err != nil {
 			return res, nudge{}, err
 		}

@@ -140,6 +140,23 @@ func TestRetractionEligible_ScopedToTheSetter(t *testing.T) {
 	assert.False(t, retractionEligible(base, notoken, StageInProgress),
 		"a token-less worker-surface call is the manager-grade move, not a retraction")
 
+	// THE REVIEW-STAGE PARK (the 2026-12-16 incident's own shape): the
+	// forward exit cleared the claim BEFORE the flag rode — no token
+	// exists to match, so the token requirement dissolves there (the
+	// undo is the worker surface's same-stage move, whatever token the
+	// caller still holds — the stale charter token or none).
+	reviewPark := *base
+	reviewPark.Stage = StageInReview
+	reviewPark.ClaimToken = ""
+	assert.True(t, retractionEligible(&reviewPark, setter, StageInReview),
+		"the review-stage park is the incident's own shape — the undo cannot demand a token the row no longer has")
+	assert.True(t, retractionEligible(&reviewPark, notoken, StageInReview),
+		"the token-less review park retracts with a token-less worker call too — the authority is the surface + the setter class")
+	managerSetReview := reviewPark
+	managerSetReview.PendingOrigin = &managerOrigin
+	assert.False(t, retractionEligible(&managerSetReview, setter, StageInReview),
+		"a manager-set review park is still not the worker's to retract")
+
 	flagless := *base
 	flagless.PendingInput = false
 	assert.False(t, retractionEligible(&flagless, setter, StageInProgress),
