@@ -199,6 +199,14 @@ spec:
             # control, the pre-fix starved world).
             - name: LLMSAFESPACES_BOARD_RESUMERECONCILEGRACESECONDS
               value: {{ dig "resumeReconcileGraceSeconds" 300 .Values.board | quote }}
+            # The 2026-12-16 starvation leg: the quiet-threshold wake's
+            # cadence (seconds, default 900 = 15m) — a turn-idle claim
+            # holder gets the CONTINUE sentinel, INDEPENDENT of the
+            # lease TTL. The env override rejects <=0 (the R6
+            # invalid-ignored contract); the disable posture is
+            # config-yaml-only, this dial tunes positive values.
+            - name: LLMSAFESPACES_BOARD_QUIETWAKESECONDS
+              value: {{ dig "quietWakeSeconds" 900 .Values.board | quote }}
             # #2100: the store-native evidence transport's engine-side
             # kill-switch (the agentd half reads the same env).
             - name: LLMSAFESPACES_BOARD_PRESENCEV2

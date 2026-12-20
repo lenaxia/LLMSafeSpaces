@@ -1745,13 +1745,32 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// ACTIVE set (the 30m-TTL, boot-epoch-converged live memory).
 			// Late-bound like the busy source — construction order stays
 			// free; a nil leg is honest absence.
-			boardLivenessHub.SetLiveLegs(proxyHandler.GetAllKnownPhases, func(ctx context.Context, workspaceID string) map[string]bool {
-				ids := proxyHandler.StateStore().GetActiveSessions(ctx, workspaceID)
+			boardLivenessHub.SetLiveLegs(proxyHandler.GetAllKnownPhases, func(ctx context.Context, workspaceID string) (map[string]bool, bool) {
+				// The dark-consult contract (the review's robustness
+				// finding; board_session_live_source.go's posture): a
+				// degraded consult must NOT read as an empty ACTIVE
+				// set — GetActiveSessions swallows backend errors by
+				// contract, so a Redis outage (or the 2s boardObserve-
+				// Budget expiring mid-call) would be indistinguishable
+				// from a genuinely-empty set and every indexed holder
+				// under a running workspace would fabricate `restored`.
+				// The closure gates on the store's own health (Ping)
+				// and answers known=false on the dark path — the hub
+				// renders the workspace's rows UNKNOWN and the next
+				// read retries.
+				st := proxyHandler.StateStore()
+				if st == nil {
+					return nil, false
+				}
+				if err := st.Ping(ctx); err != nil {
+					return nil, false
+				}
+				ids := st.GetActiveSessions(ctx, workspaceID)
 				set := make(map[string]bool, len(ids))
 				for _, id := range ids {
 					set[id] = true
 				}
-				return set
+				return set, true
 			})
 			// S4 (design 0072): the nudge ladder's decisions publish
 			// onto the per-workspace event bus — the API's FIRST bus

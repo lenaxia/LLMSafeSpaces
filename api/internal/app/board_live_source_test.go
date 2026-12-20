@@ -58,9 +58,9 @@ func TestHubLiveAssignees_TruthTable(t *testing.T) {
 	phaseCalls := 0
 	activeCalls := map[string]int{}
 	hub.SetLiveLegs(func() map[string]string { phaseCalls++; return phases },
-		func(_ context.Context, workspaceID string) map[string]bool {
+		func(_ context.Context, workspaceID string) (map[string]bool, bool) {
 			activeCalls[workspaceID]++
-			return activeSet
+			return activeSet, true
 		})
 
 	refs := []string{"ses_live_raw", "restored-kettle-resumes", "ses_gone_raw", "ses-never-indexed"}
@@ -96,6 +96,71 @@ func TestHubLiveAssignees_TruthTable(t *testing.T) {
 	// order is the N+1 guard's own bound, and the per-call pin above
 	// is the dedupe contract.
 	assert.Equal(t, 1, activeCalls[ws], "the ACTIVE leg consults once — calls 2/3 short-circuit (busy, then suspension) before it")
+}
+
+// TestHubLiveAssignees_DegradedActiveConsultRendersUnknown pins the
+// dark-consult contract (the review's robustness finding): a degraded
+// ACTIVE consult (known=false — a Redis outage, or the 2s observe
+// budget expiring mid-call) must NOT read as a genuinely-empty set —
+// through the old no-degradation-channel shape the indexed rows under
+// a running workspace fell through to the fabricated restored label
+// (the final fallthrough PREMISES a healthy "no live evidence" read).
+// The dark read renders UNKNOWN (absent) for those rows; a HEALTHY
+// empty set still renders restored (the honest no-evidence posture
+// unchanged); and the busy leg can still attest live past the dark
+// consult (the precedence order is untouched).
+func TestHubLiveAssignees_DegradedActiveConsultRendersUnknown(t *testing.T) {
+	pool := livenessPool(t)
+	ctx := context.Background()
+
+	ws := "ws-live-degraded"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM session_index WHERE workspace_id = $1`, ws)
+	})
+	_, err := pool.Exec(ctx,
+		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)
+		 VALUES ($1,$2,$3,0,now())`, ws, "ses_degraded_raw", "degraded-kettle-dark")
+	require.NoError(t, err)
+
+	hub := newBoardLivenessHub(pool)
+	phases := map[string]string{ws: "Active"}
+	hub.SetBusySource(func(_, _ string) (bool, bool) { return false, true })
+	dark := true
+	calls := 0
+	hub.SetLiveLegs(func() map[string]string { return phases },
+		func(_ context.Context, _ string) (map[string]bool, bool) {
+			calls++
+			if dark {
+				return nil, false // the outage/budget-expiry shape
+			}
+			return map[string]bool{}, true // a healthy empty set
+		})
+
+	// The dark consult: the row is UNKNOWN (absent — never the
+	// fabricated restored label), and the consult ran ONCE for the
+	// workspace (the dark answer is cached per-call too).
+	answers := hub.LiveAssignees(ctx, []string{"ses_degraded_raw"})
+	_, labeled := answers["ses_degraded_raw"]
+	assert.False(t, labeled, "a DARK ACTIVE consult renders UNKNOWN (absent) — never the fabricated restored label")
+	assert.Equal(t, 1, calls, "one consult per distinct workspace per read, dark answer cached per-call")
+
+	// The busy leg still attests live past the dark consult — the
+	// precedence order (busy BEFORE active) is untouched.
+	hub.SetBusySource(func(_, sessionID string) (bool, bool) {
+		return sessionID == "ses_degraded_raw", true
+	})
+	answers = hub.LiveAssignees(ctx, []string{"ses_degraded_raw"})
+	assert.Equal(t, board.AssigneeLiveStateLive, answers["ses_degraded_raw"],
+		"a mid-turn attestation outranks a dark consult (the precedence order is untouched)")
+
+	// The healthy empty set: restored — the honest no-evidence posture
+	// is unchanged by the degradation channel (the fallthrough's
+	// premise holds when the consult was actually asked and answered).
+	hub.SetBusySource(func(_, _ string) (bool, bool) { return false, true })
+	dark = false
+	answers = hub.LiveAssignees(ctx, []string{"ses_degraded_raw"})
+	assert.Equal(t, board.AssigneeLiveStateRestored, answers["ses_degraded_raw"],
+		"a HEALTHY empty set still renders restored (the compute-refresh class, unchanged)")
 }
 
 // TestHubLiveAssignees_UnwiredLegsDegradeToUnknown pins the inert

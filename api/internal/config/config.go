@@ -311,7 +311,7 @@ type Config struct {
 	//   LLMSAFESPACES_BOARD_ENABLED             ("true" | unset; default true — the engine dark-runs harmlessly with zero projects)
 	//   LLMSAFESPACES_BOARD_ATTEMPTSCAP         (default 3 — the (N+1)th claim attempt escalates to pending_input)
 	//   LLMSAFESPACES_BOARD_LEASESECONDS        (default 2700 — the death-detector window, 000050: movement renews, quiet gets the nudge ladder; wall-clock only bounds the provably-gone case)
-	//   LLMSAFESPACES_BOARD_QUIETWAKESECONDS    (default 900 — the quiet-threshold wake's cadence, the 2026-12-16 starvation leg: a claim holder quiet this long gets a CONTINUE nudge, INDEPENDENT of the lease TTL; <=0 disables)
+	//   LLMSAFESPACES_BOARD_QUIETWAKESECONDS    (default 900 — the quiet-threshold wake's cadence, the 2026-12-16 starvation leg: a claim holder quiet this long gets a CONTINUE nudge, INDEPENDENT of the lease TTL; the env override REJECTS <=0 (the R6 invalid-ignored contract — a non-positive env value never clobbers the base), so the DISABLE posture is config-yaml-only: an explicit quietWakeSeconds <= 0 maps to the engine's disabled arm (quietWakeThresholdOf); chart values → env thread POSITIVE overrides)
 	//   LLMSAFESPACES_BOARD_HEARTBEATLAPSESECONDS (default 5400 — #2043 two-clock split: the worker-anchored progress clock's staleness bound; past it, observation evidence cannot renew — the row takes the quiet arms; nil progress lapses immediately)
 	//   LLMSAFESPACES_BOARD_NOADVANCEHEARTBEATCAP (default 3 — #2044 heartbeat-orbit budget: K presence-only heartbeat responses before the wedge verdict owns the row)
 	//   LLMSAFESPACES_BOARD_THROTTLEBACKOFFSECONDS
