@@ -199,8 +199,16 @@ func pendingFlagOriginForSurface(surface string) string {
 // park carries no token (the forward exit cleared the claim before the
 // flag rode — the 2026-12-16 incident's own shape: the route to done
 // frozen by a flag set from review), so there is nothing to match and
-// the worker surface's same-stage move IS the undo. Everything else on
-// a flagged row keeps the enumerated machine's shape.
+// the worker surface's same-stage move IS the undo. THE AUTHORSHIP
+// WALL (the §4.2 boundary at the retraction edge): the retraction is
+// the WORKER-AUTHORED flag's undo — the flag-op's bare raise
+// (wait_reason NULL) and the worker's own declared wait; a
+// coupling-composed reason (the sweep's pending-permission/question
+// raise, the composer's stable prefix) is the PLATFORM's wait on the
+// worker's session — a delegated worker is not the human the exit
+// exists for (#1832 §4.2), and the sweep's own resume arm (the
+// composer-prefix clear) is the coupling raise's path back. Everything
+// else on a flagged row keeps the enumerated machine's shape.
 func retractionEligible(cur *Task, actor Actor, toStage string) bool {
 	if !cur.PendingInput || toStage != cur.Stage {
 		return false
@@ -211,10 +219,26 @@ func retractionEligible(cur *Task, actor Actor, toStage string) bool {
 	if cur.PendingOrigin == nil || *cur.PendingOrigin != PendingOriginWorker {
 		return false
 	}
+	if couplingComposedWaitReason(cur) {
+		return false
+	}
 	if cur.ClaimToken != "" && (actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken) {
 		return false
 	}
 	return true
+}
+
+// couplingComposedWaitReason reports whether the row's wait_reason is
+// the pending-coupling's own composed prose — the stable composer
+// prefix (pendingWaitReasonPrefix), the #2203 single definition the
+// refresh/resume predicates already share. The sweep raises its
+// pending-permission/question waits with that prefix and origin
+// 'worker' (the question is the worker session's own — the harness
+// holds ITS pending ask); the authorship prefix, not the origin, is
+// what separates the coupling's raises from the worker-authored flags
+// the retraction exists to un-freeze.
+func couplingComposedWaitReason(cur *Task) bool {
+	return cur.WaitReason != "" && strings.HasPrefix(cur.WaitReason, pendingWaitReasonPrefix)
 }
 
 // moveStageTx performs one guarded transition inside tx. The row is
@@ -267,10 +291,13 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 			// owns the arbitration — review r0 finding 2: one predicate,
 			// no hand-inlined twins to drift: surface + origin + same-stage
 			// + the park's own token shape)
-		} else if toStage == from && cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker && cur.ClaimToken != "" {
-			// the retraction's shape with the wrong token: the retained
-			// path is the SETTER's capability, token-keyed — the
-			// claim_token class, not the surface wall.
+		} else if toStage == from && cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker &&
+			!couplingComposedWaitReason(cur) && cur.ClaimToken != "" {
+			// the retraction's shape with the wrong token (a worker-authored
+			// flag — the authorship wall excluded): the retained path is the
+			// SETTER's capability, token-keyed — the claim_token class, not
+			// the surface wall. A coupling-composed reason NEVER lands here:
+			// it is not the setter's shape at all (the surface wall below).
 			return res, nudge{}, &GuardError{Code: GuardClaimToken, Detail: pendingInputRetractTokenRefusalDetail}
 		} else {
 			return res, nudge{}, &GuardError{Code: GuardManagerSurface, Detail: pendingInputWorkerExitRefusalDetail}

@@ -157,6 +157,23 @@ func TestRetractionEligible_ScopedToTheSetter(t *testing.T) {
 	assert.False(t, retractionEligible(&managerSetReview, setter, StageInReview),
 		"a manager-set review park is still not the worker's to retract")
 
+	// THE AUTHORSHIP WALL (the §4.2 boundary at the retraction edge):
+	// the coupling's composed reason — the sweep's pending-permission
+	// raise, the composer's stable prefix — is the PLATFORM's wait on
+	// the worker's session, never the worker's retractable ask (the
+	// sweep's own resume arm is its path back). The worker-authored
+	// shapes retract: the flag-op's bare raise (wait_reason NULL — the
+	// base) and the worker's declared wait (prose that never carries
+	// the prefix).
+	couplingRaised := *base
+	couplingRaised.WaitReason = pendingWaitReasonPrefix + " 1 pending permission, 0 pending questions"
+	assert.False(t, retractionEligible(&couplingRaised, setter, StageInProgress),
+		"the sweep-raised wait is the platform's authority — the retraction's authorship wall refuses it (the #1832 self-exit contract holds)")
+	declaredWait := *base
+	declaredWait.WaitReason = "awaiting the human's scope call"
+	assert.True(t, retractionEligible(&declaredWait, setter, StageInProgress),
+		"the worker's own declared wait (never composer-prefixed) stays retractable — the wait-op must not freeze its declarer's routes")
+
 	flagless := *base
 	flagless.PendingInput = false
 	assert.False(t, retractionEligible(&flagless, setter, StageInProgress),

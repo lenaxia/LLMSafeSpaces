@@ -2326,16 +2326,12 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 			// event-wait, never an already-ask_loop row, never a
 			// DECLARED reason — the prefix predicate the refresh leg
 			// shares), so the escalation cannot clobber anything the
-			// ordinary stage would not. The sweep's own auto-class is
-			// origin IN ('worker','manager'): the pre-000068 rows
-			// carried the sweep's old 'worker' stamp, the 000068-corrected
-			// stamp is 'manager' (the platform raises as its own
-			// authority, §4.2 — never the worker's own question).
+			// ordinary stage would not.
 			did, err := s.escalateAskLoop(ctx, r.id, r.project, sys, episodes, `
 				id=$2 AND stage='in_progress' AND wait_on IS DISTINCT FROM 'event'
 				  AND pending_origin IS DISTINCT FROM 'ask_loop'
 				  AND (NOT pending_input
-				       OR (pending_origin IN ('worker','manager') AND wait_reason LIKE $3))`,
+				       OR (pending_origin='worker' AND wait_reason LIKE $3))`,
 				r.id, pendingWaitReasonPrefix+"%")
 			if err != nil {
 				return staged, resumed, askLoop, err
@@ -2353,15 +2349,10 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 		// r1 (round-0 finding 4): the reason REFRESHES on a class
 		// transition — a permission ask answered while a question ask
 		// rises must not leave board_health naming the wrong class until
-		// full resolution. The refresh leg is the sweep's own auto-class
-		// only (origin IN ('worker','manager') — the pre-000068 stamp
-		// bridged so in-flight rows still refresh and re-stamp; the
-		// 000068 truth is 'manager': the sweep raises the wait as the
-		// PLATFORM's authority, never the worker's own question — §4.2,
-		// and the retraction carve-out must not read it as retractable);
-		// another origin's park — escalated, drift_review — owns its own
-		// dress AND coupling-marked-only: wait_reason LIKE the composer's
-		// own prefix (pendingWaitReasonPrefix) — a DECLARED reason
+		// full resolution. The refresh leg is worker-origin-only (another
+		// origin's park — escalated, drift_review — owns its own dress)
+		// AND coupling-marked-only: wait_reason LIKE the composer's own
+		// prefix (pendingWaitReasonPrefix) — a DECLARED reason
 		// (board_wait's worker-authored prose) never matches and is never
 		// clobbered.
 		//
@@ -2377,10 +2368,10 @@ func (s *Service) pendingCoupling(ctx context.Context) (staged, resumed, askLoop
 		// The audit event stays id-keyed/idempotent — a refresh re-runs
 		// the no-op conflict, the ROW write is the observable.
 		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin='manager', wait_on='user', wait_reason=$2, updated_at=now()
+			UPDATE tasks SET pending_input=true, pending_origin='worker', wait_on='user', wait_reason=$2, updated_at=now()
 			WHERE id=$1 AND stage='in_progress' AND wait_on IS DISTINCT FROM 'event'
 			  AND (NOT pending_input
-			       OR (pending_origin IN ('worker','manager') AND wait_reason IS DISTINCT FROM $2 AND wait_reason LIKE $3))`,
+			       OR (pending_origin='worker' AND wait_reason IS DISTINCT FROM $2 AND wait_reason LIKE $3))`,
 			r.id, reason, pendingWaitReasonPrefix+"%")
 		if err != nil {
 			_ = tx.Rollback(ctx)

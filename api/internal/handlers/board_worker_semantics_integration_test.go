@@ -411,11 +411,12 @@ func TestIntegrationBoardWorkerSemantics(t *testing.T) {
 		// The worker's session holds an unanswered question: the sweep
 		// raises the pending_input FLAG — KEEPING the token (the claim
 		// is not dead; the human is deciding) and the real stage
-		// (000050: the flag rides the row, never a costume stage).
-		// 000068 truth: the sweep raises as the PLATFORM's authority —
-		// pending_origin='manager', NOT 'worker' — so the delegated
-		// worker cannot read the platform's question as its own
-		// retractable ask (§4.2).
+		// (000050: the flag rides the row, never a costume stage). The
+		// origin stays 'worker' (the question is the worker session's own
+		// — the harness holds ITS pending ask); the AUTHORSHIP prefix on
+		// wait_reason is what marks the coupling's raise, and the
+		// retraction's authorship wall reads it: the platform's wait is
+		// never the worker's retractable ask (§4.2).
 		pending.set("sess-" + shortID)
 		_, err := recon.Sweep(ctx)
 		require.NoError(t, err)
@@ -423,17 +424,14 @@ func TestIntegrationBoardWorkerSemantics(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, board.StageInProgress, body["stage"], w3(body))
 		require.Equal(t, true, body["pending_input"], w3(body))
-		require.Equal(t, board.PendingOriginManager, body["pending_origin"], w3(body))
+		require.Equal(t, board.PendingOriginWorker, body["pending_origin"], w3(body))
 
 		// The still-held token does NOT unlock the exit: a delegated
 		// worker is not the human the exit exists for (§4.2). The
-		// refusal is doubly-walled now: the origin wall (a manager-set
-		// flag is not the worker's to retract — the retraction carve-out
-		// demands pending_origin='worker') AND the manager-surface wall
-		// (every other worker-surface move on a flagged row stays
-		// denied). The pre-000068 tree failed this pin the other way —
-		// the sweep stamped 'worker' and the retraction carve-out
-		// legalised the self-exit the §4.2 wall exists to refuse.
+		// retraction's authorship wall keeps it that way — the
+		// coupling-composed reason (the composer's prefix) is never the
+		// setter's retractable shape, so the same-stage move lands the
+		// surface wall, not the retraction, not the token class.
 		w := doBoard(t, r, http.MethodPost, "/internal/v1/automation/board/tasks/move-stage",
 			fmt.Sprintf(`{"workspaceID":%q,"shortId":%q,"claimToken":%q,"toStage":"in_progress"}`, wsPod, shortID, claim.ClaimToken))
 		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
