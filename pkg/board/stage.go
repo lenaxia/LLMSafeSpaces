@@ -804,9 +804,12 @@ func (s *Service) bounceImplementerGone(ctx context.Context, ws, ref string) boo
 // resolution never makes an id unaddressable); a phrase resolves via
 // the platform registry (session_index) scoped to the task's project's
 // target workspace. Best-effort by the read edge's degraded posture:
-// an unresolved phrase keeps the stored ref — the turn-evidence
-// consult's zero then drives the fresh-worker fallback, the honest
-// verdict for an original no live session holds.
+// an unresolved phrase keeps the stored ref — the consults then hit the
+// seams' honest-unknown arm (the production adapters answer unknown for
+// an absent registry row; the scan skips, the bounce's delivery
+// failure drives the fresh-worker fallback), never a false death or a
+// false zero for a verdict the consult could not actually reach
+// (the 2026-12-20 storm's class).
 func (s *Service) resolveImplementerRef(ctx context.Context, taskID, ref string) string {
 	if !shortid.IsShortIDForm(ref) {
 		return ref
@@ -834,7 +837,7 @@ func (s *Service) resolveImplementerRef(ctx context.Context, taskID, ref string)
 		return ref
 	}
 	if raw == "" {
-		slog.WarnContext(ctx, "board: bounce implementer phrase resolves to no live session — keeping the stored ref (the evidence consult's zero drives the fallback)",
+		slog.WarnContext(ctx, "board: bounce implementer phrase resolves to no live session — keeping the stored ref (the consults answer unknown on the unresolved ref — never a verdict from an identity the consult cannot reach; the bounce's own delivery failure still drives the fresh-worker fallback)",
 			"task_id", taskID, "implementer", ref)
 		return ref
 	}

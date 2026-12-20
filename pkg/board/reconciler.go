@@ -1099,21 +1099,30 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		// failure — mark it, count it CONSECUTIVELY, and park the row
 		// behind doubling backoff (auto-return-to-ready via the
 		// existing cooldown candidacy gate; never a stage).
-		tag, err := tx.Exec(ctx, `
+		// RETURNING failure_count: the event and the LeaseEvent report
+		// the ROW's own post-write count — the gate's CASE decided under
+		// this same row lock, so the audit channel can never outrun the
+		// accounting (a gate-suppressed same-episode requeue reports the
+		// real count, not a phantom +1 — the storm's audit-channel
+		// shape). No row → raced a concurrent writer.
+		var failuresAfter int32
+		err := tx.QueryRow(ctx, `
 			UPDATE tasks SET stage='backlog', stage_entered_at=now(),
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 				claim_incremented_attempts=false, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 				wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
-				cooldown_until=now()+make_interval(secs=>$2::float8)
-			WHERE id=$1 AND stage='in_progress' AND (lease_expires_at IS NULL OR lease_expires_at < now())`,
-			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
+				last_attempt_failed=true,
+				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+failureEpisodeCooldownSQL("$2")+`
+			WHERE id=$1 AND stage='in_progress' AND (lease_expires_at IS NULL OR lease_expires_at < now())
+			RETURNING failure_count`,
+			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds()).Scan(&failuresAfter)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // raced a concurrent writer: converged by them
+			}
 			return 0, err
-		}
-		if tag.RowsAffected() == 0 {
-			continue // raced a concurrent writer: converged by them
 		}
 		if err := writeTransition(ctx, txQ{tx}, v.id, StageInProgress, StageBacklog, "", sys); err != nil {
 			return 0, err
@@ -1129,7 +1138,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
-			map[string]any{"task_id": v.id, "failure_count": v.failures + 1,
+			map[string]any{"task_id": v.id, "failure_count": failuresAfter,
 				"reason":              reclaimWhy,
 				"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
 		if err != nil {
@@ -1140,7 +1149,7 @@ func (s *Service) rc1Reclaims(ctx context.Context) (int, error) {
 		if ev.Reason = p.reclaimReason[v.id]; ev.Reason == "" {
 			ev.Reason = ReclaimReasonLapse // the unattributed wall-clock default (every named path sets its own)
 		}
-		ev.FailureCount = v.failures + 1
+		ev.FailureCount = failuresAfter
 		leaseOut = append(leaseOut, ev)
 		// #2265 M1 parity (the 2026-12-18 orphan leak): the wedge arm
 		// drains its victim; the plain-lapse arm leaked its deposed
@@ -1746,25 +1755,33 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// strand the row un-bounceable the way it emptied
 		// assignee_session (the #1959 live refusals were verdicts landing
 		// in exactly that emptied window).
-		tag, err := tx.Exec(ctx, `
+		// RETURNING failure_count: the event and the LeaseEvent report
+		// the ROW's own post-write count — the gate's CASE decided under
+		// this same row lock (the audit channel never outruns the
+		// accounting; a gate-suppressed same-episode requeue reports the
+		// real count, not a phantom +1). No row → raced a concurrent
+		// writer: converged by them.
+		var failuresAfter int32
+		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
-				cooldown_until=now()+make_interval(secs=>$2::float8)
-			WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()`,
-			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
+				last_attempt_failed=true,
+				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+failureEpisodeCooldownSQL("$2")+`
+			WHERE id=$1 AND stage='in_review' AND lease_expires_at < now()
+			RETURNING failure_count`,
+			v.id, s.cfg.failureBackoff(int(v.failures)+1).Seconds()).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
 			return out, err
-		}
-		if tag.RowsAffected() == 0 {
-			_ = tx.Rollback(ctx)
-			continue
 		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:reclaim:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": StageInReview, "persona": persona.Label(),
-				"failure_count": v.failures + 1, "last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
+				"failure_count": failuresAfter, "last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return out, err
@@ -1791,7 +1808,7 @@ func (s *Service) rc1PersonaClaims(ctx context.Context) (personaReclaim, error) 
 		// incident's finding was that this transition left no event.
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: ReclaimReasonPersonaLapse, FailureCount: v.failures + 1,
+			Assignee: v.assignee, Reason: ReclaimReasonPersonaLapse, FailureCount: failuresAfter,
 		})
 		if ok {
 			s.abortDeposed(ctx, d)

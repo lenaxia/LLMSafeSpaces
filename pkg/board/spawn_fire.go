@@ -25,13 +25,19 @@ import (
 //     detected from the assignee's own evidence, past the
 //     DeadClaimGrace bound (the honest lag cover), within one sweep
 //     of the death becoming observable. Evidence classes, strongest
-//     first: the session record is provably GONE (session_metadata /
-//     session_read answering not-found — the #2124 live evidence:
-//     five dead claimants, all record-gone), or the record is present
-//     but the session produced ZERO turns (the charter never landed /
-//     the first turn never started — a live quiet worker always shows
-//     the charter's message in the counter, so positive-zero is the
-//     boot-death signature).
+//     first: the session record is provably GONE (the death seam's
+//     soft-deleted row — an ABSENT row is UNKNOWN since the 2026-12-20
+//     storm: a lagging event-fed index and a phrase-form ref both
+//     present as absent, and neither is death), or the record is
+//     present but the session produced ZERO turns (the charter never
+//     landed / the first turn never started — a live quiet worker
+//     always shows the charter's message in the counter, so
+//     positive-zero on a PRESENT row is the boot-death signature). The
+//     stored ref is resolved (phrase→raw) BEFORE either consult (the
+//     redispatchBounce parity — a phrase consults its registry row's
+//     raw id, and an unresolved phrase hits the seams' honest-unknown
+//     arm: skipped, never a verdict). A consult error skips the row
+//     this sweep — unknown is never death, never zero, never a fire.
 //
 // The event is a RECORD, never a state change: the claim still sits,
 // the lease-lapse ladder still owns convergence (a spawn failure never
@@ -93,6 +99,7 @@ func WithDeathSource(src AssigneeDeathSource) Option {
 type spawnFireCandidate struct {
 	taskID, shortID, projectID string
 	assignee, token, reason    string
+	consulted                  string // the raw id the consults actually ran on (phrase-resolved)
 	attempts                   int
 }
 
@@ -131,7 +138,8 @@ func (s *Service) recordSpawnFailedEvents(ctx context.Context, fires []spawnFire
 		evt, err := recordEventTx(ctx, tx, f.projectID, spawnFailedEventID("reconciler:", f.taskID, f.token),
 			ActionSpawnFailed, "task", f.taskID, sys, map[string]any{
 				"task_id": f.taskID, "short_id": f.shortID, "assignee": f.assignee,
-				"claim_token": f.token, "attempts": f.attempts, "reason": f.reason,
+				"consulted_id": f.consulted,
+				"claim_token":  f.token, "attempts": f.attempts, "reason": f.reason,
 				"surface": "spawn_death_scan",
 			})
 		if err != nil {
@@ -195,9 +203,21 @@ func (s *Service) spawnFireScan(ctx context.Context) (int, error) {
 		if f.token == "" || f.assignee == "" {
 			continue // tokenless/identity-less: no episode key, no event
 		}
+		// The consults are raw-keyed (session_index.session_id): resolve
+		// the stored ref BEFORE consulting — the redispatchBounce parity
+		// (stage.go resolveImplementerRef). The 2026-12-20 storm minted
+		// session_record_gone verdicts on PHRASE-form assignees: a phrase
+		// is never a session_id row, so the death consult's absent-row
+		// arm read as "provably gone" for a session the consult never
+		// actually looked up. An unresolved phrase (no live session
+		// holds it) keeps the stored ref and hits the seams'
+		// honest-unknown arm — skipped this sweep, never a verdict
+		// (unknown is never death, never zero).
+		consulted := s.resolveImplementerRef(ctx, f.taskID, f.assignee)
+		f.consulted = consulted
 		reason := ""
 		if s.death != nil {
-			gone, derr := s.death.SessionRecordGone(ctx, f.assignee)
+			gone, derr := s.death.SessionRecordGone(ctx, consulted)
 			if derr != nil {
 				slog.WarnContext(ctx, "board: spawn-death consult unreadable — skipping the row this sweep",
 					"taskId", f.taskID, "error", derr.Error())
@@ -208,7 +228,7 @@ func (s *Service) spawnFireScan(ctx context.Context) (int, error) {
 			}
 		}
 		if reason == "" && s.turnEvidence != nil {
-			turns, terr := s.turnEvidence.SessionTurnEvidence(ctx, f.assignee)
+			turns, terr := s.turnEvidence.SessionTurnEvidence(ctx, consulted)
 			if terr != nil {
 				slog.WarnContext(ctx, "board: turn-evidence consult unreadable — skipping the row this sweep",
 					"taskId", f.taskID, "error", terr.Error())

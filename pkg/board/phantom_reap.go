@@ -5,8 +5,11 @@ package board
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // phantom_reap.go — the claim-ledger integrity arm (the 2026-12-14
@@ -182,32 +185,40 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		// is the sweep's own milliseconds, and a vouch landing there is
 		// the same boundary race the grace already tolerates at its
 		// edge.
-		tag, err := tx.Exec(ctx, `
+		// RETURNING failure_count: the event, the LeaseEvent, and the
+		// WARN report the ROW's own post-write count — the gate's CASE
+		// decided under this same row lock (the audit channel never
+		// outruns the accounting; a gate-suppressed same-episode write
+		// reports the real count, not a phantom +1). No row → raced a
+		// concurrent writer: converged by them.
+		var failuresAfter int32
+		err = tx.QueryRow(ctx, `
 			UPDATE tasks SET
 				claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, claim_persona=NULL,
 				nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL, busy_renews=0, no_advance_renews=0,
 				wait_on=NULL, wait_reason=NULL,
-				last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
-				cooldown_until=now()+make_interval(secs=>$3::float8)
+				last_attempt_failed=true,
+				`+failureEpisodeCountSQL+`, last_failure_at=now(),
+				`+failureEpisodeCooldownSQL("$3")+`
 			WHERE id=$1 AND stage IN ('in_progress','in_review')
 			  AND NOT pending_input
 			  AND claim_token IS NOT NULL AND assignee_session=$2
-			  AND lease_expires_at >= now()`,
-			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds())
+			  AND lease_expires_at >= now()
+			RETURNING failure_count`,
+			v.id, v.assignee, s.cfg.failureBackoff(int(v.failures)+1).Seconds()).Scan(&failuresAfter)
 		if err != nil {
 			_ = tx.Rollback(ctx)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // raced a concurrent writer: converged by them
+			}
 			return applied, err
-		}
-		if tag.RowsAffected() == 0 {
-			_ = tx.Rollback(ctx)
-			continue // raced a concurrent writer: converged by them
 		}
 		evt, err := recordEventTx(ctx, tx, v.project, "reconciler:phantom:"+v.id+":"+v.episode,
 			"reclaim", "task", v.id, sys,
 			map[string]any{"task_id": v.id, "stage": v.stage,
 				"reason":              ReclaimReasonPhantomOwner,
 				"assignee":            v.assignee,
-				"failure_count":       v.failures + 1,
+				"failure_count":       failuresAfter,
 				"last_attempt_failed": true, "last_failure_at": time.Now().UTC()})
 		if err != nil {
 			_ = tx.Rollback(ctx)
@@ -220,12 +231,12 @@ func (s *Service) rcPhantomReaps(ctx context.Context) (int, error) {
 		// claim went away and why — the invisible-lapse class).
 		s.emitLease(ctx, LeaseEvent{
 			Kind: LeaseEventReclaimed, TaskID: v.id, TaskShortID: v.shortID, ProjectID: v.project,
-			Assignee: v.assignee, Reason: ReclaimReasonPhantomOwner, FailureCount: v.failures + 1,
+			Assignee: v.assignee, Reason: ReclaimReasonPhantomOwner, FailureCount: failuresAfter,
 		})
 		phantomReaps.Inc()
 		slog.WarnContext(ctx, "board: phantom claim reaped — the owning session does not resolve in the session index (the real worker is no longer blocked)",
 			"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
-			"assignee", v.assignee, "failure_count", v.failures+1)
+			"assignee", v.assignee, "failure_count", failuresAfter)
 		applied++
 	}
 	return applied, nil

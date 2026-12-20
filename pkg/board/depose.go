@@ -54,6 +54,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -184,32 +185,40 @@ func (s *Service) DeposeTask(ctx context.Context, actor Actor, taskID, shortIDOr
 			// lease predicate ($4): the bound already elapsed on the
 			// MINT-anchored clock, so the corpse's re-extended lease is
 			// exactly what this write breaks.
-			tag, err := tx.Exec(ctx, `
+			// RETURNING failure_count: the lease event reports the ROW's
+			// own post-write count — the gate's CASE decided under this
+			// same row lock (the audit channel never outruns the
+			// accounting; a gate-suppressed same-episode requeue reports
+			// the real count, not a phantom +1 — the storm's
+			// audit-channel shape). No row → the claim went live again (a
+			// renewal committed under us) or the row moved: converged by
+			// the winner — the refusal is the safe direction.
+			var failuresAfter int32
+			err := tx.QueryRow(ctx, `
 				UPDATE tasks SET stage='backlog', stage_entered_at=now(),
 					claim_token=NULL, lease_expires_at=NULL, assignee_session=NULL, implementer_session=NULL,
 					claim_incremented_attempts=false, claim_persona=NULL,
 					nudge_id=NULL, nudged_at=NULL, last_heartbeat_at=NULL,
 					wait_on=NULL, wait_reason=NULL,
-					last_attempt_failed=true, failure_count=failure_count+1, last_failure_at=now(),
-					cooldown_until=now()+make_interval(secs=>$2::float8),
+					last_attempt_failed=true,
+					`+failureEpisodeCountSQL+`, last_failure_at=now(),
+					`+failureEpisodeCooldownSQL("$2")+`,
 					salvage=$3
 				WHERE id=$1 AND stage='in_progress' AND NOT pending_input
-				  AND ($4::bool OR (lease_expires_at IS NULL OR lease_expires_at < now()))`,
-				cur.ID, s.cfg.failureBackoff(cur.FailureCount+1).Seconds(), ptrJSON, deadClaimEscape)
+				  AND ($4::bool OR (lease_expires_at IS NULL OR lease_expires_at < now()))
+				RETURNING failure_count`,
+				cur.ID, s.cfg.failureBackoff(cur.FailureCount+1).Seconds(), ptrJSON, deadClaimEscape).Scan(&failuresAfter)
 			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil, &GuardError{Code: GuardClaimLive, Detail: "row moved — the claim re-armed (renewal or reclaim raced); server-arbitrated refusal"}
+				}
 				return nil, err
-			}
-			if tag.RowsAffected() == 0 {
-				// The claim went live again (a renewal committed under
-				// us) or the row moved: converged by the winner — the
-				// refusal is the safe direction.
-				return nil, &GuardError{Code: GuardClaimLive, Detail: "row moved — the claim re-armed (renewal or reclaim raced); server-arbitrated refusal"}
 			}
 			if err := writeTransition(ctx, txQ{tx}, cur.ID, StageInProgress, StageBacklog, "", actor); err != nil {
 				return nil, err
 			}
 			requeued = true
-			failureCountAfter = int32(cur.FailureCount + 1) //#nosec G115 -- FailureCount is a small consecutive-failure counter (backoff-capped); overflow is unreachable
+			failureCountAfter = failuresAfter
 		case StageBacklog:
 			// The reclaim already ran (the incident's shape: the
 			// orchestrator notices post-reclaim): record the pointer
