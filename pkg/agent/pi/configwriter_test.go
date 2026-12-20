@@ -318,6 +318,63 @@ func TestApply_ProviderEntries_HalfLimitPair(t *testing.T) {
 	assert.Nil(t, outputOnly.ContextWindow, "undeclared context limit renders no contextWindow key")
 }
 
+// TestApply_IRSABackedProvider_NoAuthEntryModelsOnly pins the
+// Bedrock-via-IRSA render for the pi harness (bedrock-irsa-design-sketch.md
+// §5.3): an IsIRSABacked entry (APIKey=="", BaseURL=="") must render NO
+// auth.json entry (the pod's own AWS identity is the credential — there
+// is nothing to write) and a models.json entry carrying only the
+// declared Models claim list, no apiKey/baseUrl fields. The design doc
+// flagged this as "incidental... should be pinned with a test, not left
+// as an accident of current behavior" — this test is that pin. If a
+// future providersFromAgentEntries change starts rendering apiKey:""
+// or an auth.json entry for an IRSA-backed credential, this test fails.
+func TestApply_IRSABackedProvider_NoAuthEntryModelsOnly(t *testing.T) {
+	w, dir := newTestWriter(t)
+	_, err := w.Apply(agent.AgentConfigInput{
+		Providers: &agent.AgentProvidersChange{
+			Providers: []agent.ProviderEntry{{
+				ID:           "bedrock-irsa",
+				IsIRSABacked: true,
+				Region:       "us-west-2",
+				Models: []agent.ProviderModelEntry{
+					{ID: "us.anthropic.claude-sonnet-4-6"},
+					{ID: "us.anthropic.claude-opus-4-8"},
+				},
+			}},
+		},
+	})
+	require.NoError(t, err)
+
+	providers := readModelsProviders(t, dir)
+	require.Contains(t, providers, "bedrock-irsa")
+	var bedrock struct {
+		BaseURL string `json:"baseUrl,omitempty"`
+		APIKey  string `json:"apiKey,omitempty"`
+		Models  []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(providers["bedrock-irsa"], &bedrock))
+	assert.Empty(t, bedrock.BaseURL, "an IRSA-backed entry must never render baseUrl")
+	assert.Empty(t, bedrock.APIKey, "an IRSA-backed entry must never render apiKey")
+	require.Len(t, bedrock.Models, 2)
+	gotIDs := []string{bedrock.Models[0].ID, bedrock.Models[1].ID}
+	assert.ElementsMatch(t, []string{"us.anthropic.claude-sonnet-4-6", "us.anthropic.claude-opus-4-8"}, gotIDs)
+
+	// auth.json must carry NO entry for this provider — there is no
+	// secret to store (buildAuthJSON skips on APIKey=="").
+	authPath := filepath.Join(dir, "auth.json")
+	if _, statErr := os.Stat(authPath); statErr == nil {
+		auth := readJSON(t, authPath)
+		assert.NotContains(t, auth, "bedrock-irsa", "no auth.json entry for an IRSA-backed credential")
+	}
+	// Note: pi's providerConfigEntry has no region field (confirmed in
+	// the design doc §5.3) — Region does not reach models.json today.
+	// This is the pi-side half of the still-open "does pi have native
+	// Bedrock support" question (§5.2); flagged, not silently worked
+	// around.
+}
+
 // --- relay rendering -----------------------------------------------------
 
 func TestApply_Relay_RendersProviderEntry(t *testing.T) {

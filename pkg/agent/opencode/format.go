@@ -81,11 +81,21 @@ func formatConfig(providers []secrets.LLMProviderData) ([]byte, error) {
 			continue
 		}
 
-		op := &opencodeProvider{
-			Options: opencodeOptions{
-				APIKey:  p.APIKey,
-				BaseURL: p.BaseURL, // empty string is omitted via omitempty
-			},
+		var op *opencodeProvider
+		if p.IsIRSABacked {
+			// Mirrors openCodeProviderFromEntry's IRSA render in
+			// configwriter.go (keep the two in lockstep — see that
+			// function's comment for the evidence this is based on).
+			op = &opencodeProvider{
+				Options: opencodeOptions{Region: p.Region},
+			}
+		} else {
+			op = &opencodeProvider{
+				Options: opencodeOptions{
+					APIKey:  p.APIKey,
+					BaseURL: p.BaseURL, // empty string is omitted via omitempty
+				},
+			}
 		}
 
 		// Providers with a custom BaseURL are OpenAI-compatible third-party
@@ -175,6 +185,13 @@ type opencodeProvider struct {
 type opencodeOptions struct {
 	APIKey  string `json:"apiKey,omitempty"`
 	BaseURL string `json:"baseURL,omitempty"`
+	// Region is rendered only for an IRSA-backed credential (see
+	// AuthStoreDelivered's sibling skip-rule below and
+	// openCodeProviderFromEntry in configwriter.go). opencode's
+	// built-in amazon-bedrock provider reads AWS credentials from the
+	// SDK's default chain (confirmed: github.com/anomalyco/opencode#31147)
+	// and needs only region in options — never apiKey/baseURL.
+	Region string `json:"region,omitempty"`
 }
 
 type opencodeModel struct {

@@ -429,6 +429,22 @@ type ProviderEntry struct {
 	// config; the pi materialize chain re-applies it as the Model
 	// source fallback.
 	Default string
+	// IsIRSABacked mirrors secrets.LLMProviderData.IsIRSABacked
+	// (bedrock-irsa-design-sketch.md §2 "Adapter detection: new field,
+	// not kind-sniffing"): an explicit, testable fact that this
+	// credential's authentication is the pod's own AWS identity, not a
+	// stored secret. APIKey is always empty when this is true — never
+	// infer the fact from APIKey=="" alone, since a misconfigured or
+	// legacy entry could share that shape by accident. Harness-neutral
+	// by placement here: both opencode's and pi's writers read it to
+	// decide whether to render credential fields at all.
+	IsIRSABacked bool
+	// Region is the AWS region an IRSA-backed credential's upstream is
+	// scoped to (mirrors secrets.LLMProviderData.Region). Empty for
+	// every other credential. Only meaningful when IsIRSABacked is
+	// true; a future non-Bedrock IRSA-backed provider would read it
+	// the same way.
+	Region string
 }
 
 // ProviderModelEntry is one allowlisted model of a ProviderEntry.

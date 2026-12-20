@@ -420,6 +420,35 @@ func TestProviderInterchangeEntries_HarnessKeyedViews(t *testing.T) {
 	})
 }
 
+// TestProviderEntriesFromStaged_IRSAFieldsPassThrough pins that
+// providerEntriesFromStaged (the one harness-agnostic conversion both
+// the opencode and pi views call) carries IsIRSABacked and Region
+// straight through from the staged LLMProviderData onto the seam's
+// agent.ProviderEntry, for both harness views — since the conversion
+// itself does not branch on IsIRSABacked (bedrock-irsa-design-sketch.md
+// §5.4: the IRSA fact is a credential-shape concern, not a harness-
+// selection concern).
+func TestProviderEntriesFromStaged_IRSAFieldsPassThrough(t *testing.T) {
+	staged := []sec.LLMProviderData{
+		{
+			Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true, Region: "us-west-2",
+			Models: []sec.LLMModelConfig{{ID: "us.anthropic.claude-sonnet-4-6"}},
+		},
+	}
+	for _, harness := range []string{"", "pi"} {
+		t.Run("harness="+harness, func(t *testing.T) {
+			t.Setenv("AGENTD_HARNESS", harness)
+			entries, err := providerInterchangeEntries(staged, os.Getenv)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			assert.True(t, entries[0].IsIRSABacked)
+			assert.Equal(t, "us-west-2", entries[0].Region)
+			assert.Empty(t, entries[0].APIKey)
+			assert.Empty(t, entries[0].BaseURL)
+		})
+	}
+}
+
 func TestProviderInterchangeEntries_NilVsEmptyContract(t *testing.T) {
 	t.Run("nothing staged: nil on both arms (the no-op)", func(t *testing.T) {
 		for _, harness := range []string{"", "pi"} {

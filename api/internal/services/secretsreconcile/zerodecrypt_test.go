@@ -258,6 +258,14 @@ func (s *reconcileStore) UpsertFreeTierCredential(context.Context, []byte) error
 	s.unexpected("UpsertFreeTierCredential")
 	return nil
 }
+func (s *reconcileStore) UpsertBedrockCredential(context.Context, []byte) error {
+	s.unexpected("UpsertBedrockCredential")
+	return nil
+}
+func (s *reconcileStore) RemoveBedrockCredential(context.Context) error {
+	s.unexpected("RemoveBedrockCredential")
+	return nil
+}
 func (s *reconcileStore) SeedWorkspaceCredentials(context.Context, string, string, *string) error {
 	s.unexpected("SeedWorkspaceCredentials")
 	return nil

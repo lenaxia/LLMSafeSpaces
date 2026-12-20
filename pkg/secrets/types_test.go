@@ -167,3 +167,102 @@ func TestLLMProvider_MetadataRequirements(t *testing.T) {
 		t.Errorf("llm-provider should have no required metadata keys, got %v", reqs)
 	}
 }
+
+// TestLLMProviderData_Validate_IRSABacked pins the IRSA-backed branch of
+// Validate() (bedrock-irsa-design-sketch.md §2/§3): no stored APIKey
+// (the pod's own AWS identity is the credential), Region required.
+func TestLLMProviderData_Validate_IRSABacked(t *testing.T) {
+	t.Run("valid IRSA-backed credential", func(t *testing.T) {
+		pd := LLMProviderData{Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true, Region: "us-west-2"}
+		if err := pd.Validate(); err != nil {
+			t.Errorf("expected valid IRSA-backed credential to pass Validate(), got: %v", err)
+		}
+	})
+
+	t.Run("rejects a stored APIKey on an IRSA-backed credential", func(t *testing.T) {
+		pd := LLMProviderData{Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true, Region: "us-west-2", APIKey: "sk-should-not-exist"}
+		err := pd.Validate()
+		if err == nil {
+			t.Fatal("expected Validate() to reject a stored apiKey on an IRSA-backed credential")
+		}
+	})
+
+	t.Run("rejects a missing region on an IRSA-backed credential", func(t *testing.T) {
+		pd := LLMProviderData{Kind: "bedrock", Slug: "bedrock-irsa", IsIRSABacked: true}
+		err := pd.Validate()
+		if err == nil {
+			t.Fatal("expected Validate() to reject an IRSA-backed credential with no region")
+		}
+	})
+
+	t.Run("non-IRSA credentials are unaffected: apiKey is still required", func(t *testing.T) {
+		pd := LLMProviderData{Kind: "bedrock", Slug: "bedrock-byo"}
+		err := pd.Validate()
+		if err == nil {
+			t.Fatal("expected Validate() to still require apiKey for a non-IRSA-backed credential")
+		}
+	})
+}
+
+// TestLLMProviderData_IsIRSABacked_MarshalUnmarshal pins the new
+// Region/IsIRSABacked fields round-trip through JSON (the encrypted
+// blob's wire shape) and are omitted when zero-valued, matching every
+// other optional field's omitempty convention on this struct.
+func TestLLMProviderData_IsIRSABacked_MarshalUnmarshal(t *testing.T) {
+	src := LLMProviderData{
+		Kind:         "bedrock",
+		Slug:         "bedrock-irsa",
+		IsIRSABacked: true,
+		Region:       "us-west-2",
+		Models:       []LLMModelConfig{{ID: "us.anthropic.claude-sonnet-4-6"}},
+	}
+	data, err := json.Marshal(src)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("Unmarshal to map failed: %v", err)
+	}
+	if _, ok := raw["apiKey"]; ok {
+		if raw["apiKey"] != "" {
+			t.Errorf("apiKey must be empty/absent for an IRSA-backed credential, got %v", raw["apiKey"])
+		}
+	}
+	if raw["region"] != "us-west-2" {
+		t.Errorf("region: got %v, want us-west-2", raw["region"])
+	}
+	if raw["isIRSABacked"] != true {
+		t.Errorf("isIRSABacked: got %v, want true", raw["isIRSABacked"])
+	}
+
+	var dst LLMProviderData
+	if err := json.Unmarshal(data, &dst); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if !dst.IsIRSABacked {
+		t.Error("IsIRSABacked should round-trip as true")
+	}
+	if dst.Region != "us-west-2" {
+		t.Errorf("Region: got %q, want us-west-2", dst.Region)
+	}
+
+	// A non-IRSA credential must omit both new keys (byte-identical to
+	// pre-this-change wire shape — no regression in existing credential
+	// payload size/shape).
+	plain := LLMProviderData{Kind: "openai", Slug: "openai", APIKey: "sk-test"}
+	plainData, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	var plainRaw map[string]interface{}
+	if err := json.Unmarshal(plainData, &plainRaw); err != nil {
+		t.Fatalf("Unmarshal to map failed: %v", err)
+	}
+	if _, ok := plainRaw["region"]; ok {
+		t.Error("region key should be omitted when empty (omitempty)")
+	}
+	if _, ok := plainRaw["isIRSABacked"]; ok {
+		t.Error("isIRSABacked key should be omitted when false (omitempty)")
+	}
+}

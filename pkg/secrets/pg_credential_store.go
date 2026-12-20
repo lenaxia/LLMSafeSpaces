@@ -80,6 +80,66 @@ func (s *PgSecretStore) UpsertFreeTierCredential(ctx context.Context, ciphertext
 	return tx.Commit(ctx)
 }
 
+// bedrockCredentialSlug is the stable identity for the platform
+// Bedrock-via-IRSA admin credential row — the per-owner unique slug
+// (provider_credentials.slug) AND the literal key opencode's writer
+// uses in agent-config.json's provider map (§2's identity model).
+const bedrockCredentialSlug = "bedrock-irsa"
+
+// UpsertBedrockCredential atomically upserts the platform
+// Bedrock-via-IRSA admin credential and its all-workspace auto-apply
+// rule, mirroring UpsertFreeTierCredential's shape (admin-owned row,
+// target_type='all' auto-apply) under its own distinct slug/kind so the
+// two never collide and can be toggled independently.
+func (s *PgSecretStore) UpsertBedrockCredential(ctx context.Context, ciphertext []byte) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // rollback after commit is a no-op
+
+	var credID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO provider_credentials (owner_type, owner_id, name, kind, slug, ciphertext, version)
+		VALUES ('admin', '_platform', 'Bedrock (IRSA)', 'bedrock', $2, $1, 1)
+		ON CONFLICT (owner_type, owner_id, slug)
+		DO UPDATE SET ciphertext = EXCLUDED.ciphertext, updated_at = now(), version = provider_credentials.version + 1
+		RETURNING id
+	`, ciphertext, bedrockCredentialSlug).Scan(&credID)
+	if err != nil {
+		return fmt.Errorf("upsert provider_credentials (bedrock): %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO credential_auto_apply (credential_id, target_type, within_priority)
+		VALUES ($1, 'all', 0)
+		ON CONFLICT DO NOTHING
+	`, credID)
+	if err != nil {
+		return fmt.Errorf("upsert credential_auto_apply (bedrock): %w", err)
+	}
+
+	return tx.Commit(ctx)
+}
+
+// RemoveBedrockCredential deletes the platform Bedrock-via-IRSA admin
+// credential row. ON DELETE CASCADE (provider_credentials's existing FK
+// shape, shared with every other credential row) removes its
+// credential_auto_apply rule and every workspace_credential_bindings
+// row derived from it, so turning the admin flag back off actually
+// revokes access rather than leaving a stale binding. No-op when the
+// row does not exist.
+func (s *PgSecretStore) RemoveBedrockCredential(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM provider_credentials
+		WHERE owner_type = 'admin' AND owner_id = '_platform' AND slug = $1
+	`, bedrockCredentialSlug)
+	if err != nil {
+		return fmt.Errorf("delete provider_credentials (bedrock): %w", err)
+	}
+	return nil
+}
+
 // SeedWorkspaceCredentials inserts credential bindings for a new workspace.
 // Idempotent — uses ON CONFLICT DO NOTHING throughout.
 //   - orgID nil: personal workspace — org auto-apply rules are not applied.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -427,6 +428,10 @@ func (a *dbSecretStoreAdapter) GetWorkspaceCredentials(context.Context, string) 
 }
 
 func (a *dbSecretStoreAdapter) UpsertFreeTierCredential(context.Context, []byte) error { return nil }
+
+func (a *dbSecretStoreAdapter) UpsertBedrockCredential(context.Context, []byte) error { return nil }
+
+func (a *dbSecretStoreAdapter) RemoveBedrockCredential(context.Context) error { return nil }
 
 func (a *dbSecretStoreAdapter) SeedWorkspaceCredentials(context.Context, string, string, *string) error {
 	return nil
@@ -1073,3 +1078,104 @@ func ensureFreeTierCredential(ctx context.Context, seeder credentialSeeder, prov
 	}
 	return nil
 }
+
+// bedrockCredentialSeeder is the narrow interface for admin/org-level
+// Bedrock-via-IRSA credential seeding — distinct from credentialSeeder
+// (the free-tier interface) because the enable flag can also turn the
+// credential back OFF, which the free-tier path has no equivalent for.
+type bedrockCredentialSeeder interface {
+	UpsertBedrockCredential(ctx context.Context, ciphertext []byte) error
+	RemoveBedrockCredential(ctx context.Context) error
+}
+
+// bedrockSettingsReader is the narrow interface ensureBedrockCredential
+// needs from *settings.InstanceService — just enough to read the one
+// gating flag, so the test double below does not need a full fake
+// InstanceService + InstanceStore.
+type bedrockSettingsReader interface {
+	GetBool(ctx context.Context, key string) (bool, error)
+}
+
+// bedrockEnabledSettingKey is the admin/org-level enable flag
+// (bedrock-irsa-design-sketch.md §2 "Enable flag", §4 rollout step 4:
+// "land the admin/org-level 'Bedrock enabled' setting... off by
+// default"). See pkg/settings/schema.go's credentials.bedrockEnabled
+// definition for the full rationale.
+const bedrockEnabledSettingKey = "credentials.bedrockEnabled"
+
+// ensureBedrockCredential reconciles the platform Bedrock-via-IRSA admin
+// credential against the credentials.bedrockEnabled instance setting at
+// API startup, mirroring ensureFreeTierCredential's shape (admin-owned
+// credential, upserted idempotently) but with a genuine on/off lifecycle
+// the free-tier credential does not need: the flag starts false (design's
+// "off by default"), and flipping it back to false must actually revoke
+// the workspaces' Bedrock binding, not just stop offering new ones — hence
+// RemoveBedrockCredential rather than merely skipping the upsert.
+//
+// Per decision #3/#9 in the implementation task (no APIKey stored; the
+// pod's own IRSA identity is the credential; the IAM policy's model-ARN
+// list is the source of truth for ModelAllowlist): the seeded
+// LLMProviderData sets IsIRSABacked=true, leaves APIKey empty, and
+// populates Models/ModelAllowlist directly from
+// secrets.BedrockInvokeModelIDs (the single source of truth shared with
+// llmsafespaces-aws-cdk's IAM policy) — auto-derived at the one point
+// this credential is ever written, so the "two allowlists" can never
+// drift (bedrock-irsa-design-sketch.md §2).
+func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder, settingsSvc bedrockSettingsReader, provider secrets.RootKeyProvider, logger pkginterfaces.LoggerInterface) error {
+	enabled, err := settingsSvc.GetBool(ctx, bedrockEnabledSettingKey)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", bedrockEnabledSettingKey, err)
+	}
+	if !enabled {
+		if err := seeder.RemoveBedrockCredential(ctx); err != nil {
+			return fmt.Errorf("remove bedrock credential (flag disabled): %w", err)
+		}
+		return nil
+	}
+	if provider == nil {
+		return fmt.Errorf("admin RootKeyProvider not configured; skipping bedrock credential seed")
+	}
+
+	models := make([]map[string]string, 0, len(secrets.BedrockInvokeModelIDs))
+	for _, id := range secrets.BedrockInvokeModelIDs {
+		models = append(models, map[string]string{"id": id})
+	}
+	pd := secrets.LLMProviderData{
+		Kind:           "bedrock",
+		Slug:           "bedrock-irsa",
+		Region:         bedrockDefaultRegion,
+		IsIRSABacked:   true,
+		ModelAllowlist: append([]string(nil), secrets.BedrockInvokeModelIDs...),
+	}
+	for _, id := range secrets.BedrockInvokeModelIDs {
+		pd.Models = append(pd.Models, secrets.LLMModelConfig{ID: id})
+	}
+	if err := pd.Validate(); err != nil {
+		// Defensive: a construction bug here must not silently seed an
+		// invalid credential that materialize would skip with no visible
+		// error until a user notices Bedrock missing from their config.
+		return fmt.Errorf("bedrock credential plaintext failed Validate(): %w", err)
+	}
+	plaintext, err := json.Marshal(pd)
+	if err != nil {
+		return fmt.Errorf("marshal bedrock credential plaintext: %w", err)
+	}
+	ciphertext, err := provider.Encrypt(ctx, plaintext)
+	if err != nil {
+		return fmt.Errorf("encrypt bedrock credential: %w", err)
+	}
+	if err := seeder.UpsertBedrockCredential(ctx, ciphertext); err != nil {
+		return fmt.Errorf("upsert bedrock credential: %w", err)
+	}
+	logger.Info("bedrock_irsa_credential_seeded", "models", secrets.BedrockInvokeModelIDs, "region", bedrockDefaultRegion)
+	return nil
+}
+
+// bedrockDefaultRegion is the AWS region the seeded Bedrock-via-IRSA
+// credential declares. Matches the region the IAM policy's inference-
+// profile ARNs are scoped to (llmsafespaces-aws-cdk's
+// BEDROCK_INVOKE_MODEL_ARNS, deployed to us-west-2 per
+// cdk.context.json's llmsafespaces:region). Not read from config today
+// because this platform deploys to exactly one region per CDK stage;
+// revisit if/when that changes.
+const bedrockDefaultRegion = "us-west-2"
