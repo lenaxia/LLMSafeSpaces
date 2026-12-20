@@ -64,8 +64,8 @@ machine-checked in CI:
     the allowance (the constraint's coverage `fires:evals` line, minus) — the
     bound is MASKING the state space instead of bounding it, i.e. the
     exploration is silently incomplete, the exact failure this machinery
-    exists to prevent (~2× the current prune count: SprintBoard 12,678,
-    SessionPropagation 914).
+    exists to prevent (~2× the current prune count: SprintBoard 28,674,
+    SessionPropagation 73,109, GenerationBreaker 1,588).
 - **The model set is closed and every model is bounded** — every `MC_*.cfg`
   must have a `models.tsv` row and every row a live cfg + module; a cfg
   without a `CONSTRAINT` line is an unbounded model and fails the lane before

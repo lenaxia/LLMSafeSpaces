@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — the TLC lane README's bounds prose cites the current prune counts (tsk-tonal-cyclone-thirsts)
+
+- **The rounds-10/11 review's carried advisory fixed forward** — the bounds-contract bullet's prose parenthetical still cited the pre-r2 prune counts ("SprintBoard 12,678, SessionPropagation 914"; GenerationBreaker absent) while the lane's drift gate checks only the table counts, so the stale prose shipped green on the merge (#2401). Re-measured first-hand at the merged main (a real `make tla` — LANE PASS, all three models clean: SprintBoard 56,263 distinct / prunes 28,674 ≤ 58,000; SessionPropagation 56,613 / 73,109 ≤ 147,000; GenerationBreaker 8,244 / 1,588 ≤ 3,200) and the parenthetical updated to the measured truth (SprintBoard 28,674, SessionPropagation 73,109, GenerationBreaker 1,588) — the prose now matches the table the lane enforces.
+
 ### Added — the GenerationBreaker TLA+ model: the empty-turn breaker's policy map proven — no silent overflow, park-before-starve, and the cooldown/escalate termination (tsk-suave-parsley-covers)
 
 - **The model** — `spec/tla/GenerationBreaker.tla` (NEW) + `MC_GenerationBreaker.cfg`: the agentd-side detection fold (the per-session consecutive zero-part-turn counter, episode-scoped) and the platform-side cause-class-to-policy map (#2335's delta — the charter's "#2315 contract" citation resolves there; #2315 itself is the #2307 storage-layer PR): retryable (a capacity 429 WITH a Retry-After signal) on the FIRST episode → the cooldown requeue (backlog + the provider's window + the claim's attempt increment rolled back); persistent/unresolvable/unknown → the escalation park (pending_input with the typed cause, the claim lifecycle suspended, attempts frozen). The classifier mirrors `ClassifyGenerationCause`'s order and is TOTAL over the closed verbatim universe (the incident's own `429 Try again in 300 seconds`, the Retry-After echo, the bare quota-429, the 5xx, `silent_empty`, the bad id).
