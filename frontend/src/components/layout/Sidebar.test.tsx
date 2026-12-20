@@ -326,10 +326,10 @@ describe("Sidebar — session delete", () => {
     const { qc } = renderSidebar();
 
     qc.setQueryData(["sessions", "ws-1"], [
-      { id: "sess-1", title: "Keep me", messageCount: 1, status: "idle" },
+      { id: "sess-1", title: "Cancel", messageCount: 1, status: "idle" },
     ]);
 
-    await screen.findByText("Keep me");
+    await screen.findByText("Cancel");
 
     const kebabButtons = await screen.findAllByLabelText("Actions");
     const sessionKebab = kebabButtons[kebabButtons.length - 1]!;
@@ -377,10 +377,10 @@ describe("Sidebar — session delete", () => {
     const { qc } = renderSidebar();
 
     qc.setQueryData(["sessions", "ws-1"], [
-      { id: "sess-1", title: "Keep me", messageCount: 1, status: "idle" },
+      { id: "sess-1", title: "Cancel", messageCount: 1, status: "idle" },
     ]);
 
-    await screen.findByText("Keep me");
+    await screen.findByText("Cancel");
 
     // window.confirm blocked — ConfirmDialog should still work
     const confirmSpy = vi.spyOn(window, "confirm").mockImplementation(() => { throw new Error("Blocked"); });

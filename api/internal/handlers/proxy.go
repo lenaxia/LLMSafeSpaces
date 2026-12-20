@@ -518,3 +518,23 @@ func (h *ProxyHandler) SetTimezonePush(p TimezonePusher, r UserTimezoneReader) {
 	h.timezonePusher = p
 	h.userTimezones = r
 }
+
+// ResolveWorkspaceForAdapter is the exported resolve seam (the router's
+// creation-path MaxActiveSessions check reads the workspace's config —
+// the same resolve the adapter crosscutting uses, read-only).
+func (h *ProxyHandler) ResolveWorkspaceForAdapter(c *gin.Context, workspaceID string) (*v1.Workspace, bool) {
+	return h.resolveWorkspaceForAdapter(c, workspaceID)
+}
+
+// ActiveSessionCount is the exported active-set count (the creation
+// path's MaxActiveSessions check counts the SAME set the write-op
+// checks enforce — one definition of "active", every consumer).
+func (h *ProxyHandler) ActiveSessionCount(ctx context.Context, workspaceID string) int {
+	return h.activeSessionCount(ctx, workspaceID)
+}
+
+// DefaultMaxActiveSessions is the platform default when the workspace's
+// CRD field is unset (the config's contract — Epic 13).
+func (h *ProxyHandler) DefaultMaxActiveSessions() int {
+	return defaultMaxActiveSessions
+}

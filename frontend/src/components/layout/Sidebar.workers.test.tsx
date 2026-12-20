@@ -67,6 +67,7 @@ vi.mock("../../api/workspaces", () => ({
     activate: vi.fn().mockResolvedValue({ resumed: "ws-1" }),
     ensureSession: vi.fn().mockResolvedValue({ sessionId: "sess-1", workspaceId: "ws-1" }),
     getSessions: vi.fn(),
+    getSessionsWithTruthState: vi.fn(),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteSession: vi.fn().mockResolvedValue(undefined),
@@ -133,10 +134,14 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
     // A user session with a genuine Task-tool subagent: parentage does
     // NOT folder anything anymore (ruling 6 — the worker subtree is
     // for board workers); the subagent nests under its user parent.
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-sub", "Explore codebase", { parentId: "ses-user" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByText("My chat")).toBeTruthy());
     expect(screen.queryByTestId("workers-group")).toBeNull();
@@ -147,11 +152,15 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
   });
 
   it("groups worker-provenance sessions (collapsed, count badge) and leaves no worker a flat main-list root", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "lane-1964 archived drawer"),
       session("ses-worker-2", "Reviewer verdict on triage"),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     // The origins endpoint carries the #1915/#1966 worker marks (the
     // server-side listing join is the primary carrier; this merge is
     // the compatibility fallback).
@@ -174,10 +183,14 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
   });
 
   it("classifies by provenance ON the listing payload too (no /session-origins fallback needed)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "join-carried worker", { origin: "worker" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     expect(screen.getByText("1")).toBeTruthy();
@@ -187,11 +200,15 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
 
   it("sorts the worker rows by recent activity (newest first) and shows a busy badge on busy workers", async () => {
     busySessions.add("ses-worker-busy");
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-idle", "Idle worker", { origin: "worker", lastMessageAt: "2026-10-26T10:00:00Z" }),
       session("ses-worker-busy", "Busy worker", { origin: "worker", lastMessageAt: "2026-10-28T12:00:00Z" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Expand worker sessions"));
@@ -216,11 +233,15 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
     // the spinner (aggregate over the WORKER ids only) and the count
     // badge still reports BOTH workers.
     busySessions.add("ses-worker-busy");
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-idle", "Idle worker", { origin: "worker" }),
       session("ses-worker-busy", "Busy worker", { origin: "worker" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     const group = await waitFor(() => {
       const el = screen.getByTestId("workers-group");
@@ -242,11 +263,15 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
     // into the workers aggregate (the signal is worker-scoped, unlike
     // useWorkspaceBusyCount which counts the whole workspace).
     busySessions.add("ses-user-busy-chat");
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user-busy-chat", "My busy chat"),
       session("ses-worker-1", "Quiet worker", { origin: "worker" }),
       session("ses-worker-2", "Also quiet", { origin: "worker" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     expect(screen.queryByTestId("workers-group-spinner")).toBeNull();
@@ -254,10 +279,14 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
   });
 
   it("flips the activity spinner as worker busy state transitions (idle → busy → idle)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "Flappy worker", { origin: "worker" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     const view = renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     expect(screen.queryByTestId("workers-group-spinner")).toBeNull();
@@ -274,11 +303,15 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
   });
 
   it("nests a worker's genuine subagent children beneath it inside the group", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "Board worker", { origin: "worker" }),
       session("ses-sub", "Worker's explorer subagent", { parentId: "ses-worker-1" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     // Collapsed: neither the worker nor its child renders.
@@ -296,10 +329,14 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
   });
 
   it("keeps origin-manual/routine sessions in the main list (badged automation is user-facing)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-routine", "Nightly digest", { origin: "routine" }),
       session("ses-manual", "Plain chat", { origin: "manual" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     (workspaceWorkflowApi.sessionOrigins as ReturnType<typeof vi.fn>).mockResolvedValue([
       { sessionId: "ses-routine", origin: "routine" },
     ]);
@@ -310,10 +347,14 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
   });
 
   it("auto-expands the group when the selected session is a worker (the active session stays visible)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "triage backfill G", { origin: "worker" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar("/chat/ws-1/ses-worker-1");
     // Tree precedent (auto-expand the ancestor chain of the active
     // session) — unlike the Archived group's deliberate friction, a
@@ -323,21 +364,29 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
   });
 
   it("auto-expands the group when the selected session is a worker's nested subagent", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "Board worker", { origin: "worker" }),
       session("ses-sub", "Nested explorer", { parentId: "ses-worker-1" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar("/chat/ws-1/ses-sub");
     expect(await screen.findByText("Nested explorer")).toBeTruthy();
     expect(screen.getByLabelText("Collapse worker sessions")).toBeTruthy();
   });
 
   it("routes an archived worker to the Archived group (archive outranks the worker class)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "Old worker", { origin: "worker", archived: true }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     (workspaceWorkflowApi.sessionOrigins as ReturnType<typeof vi.fn>).mockResolvedValue([
       { sessionId: "ses-worker-1", origin: "worker" },
     ]);
@@ -353,13 +402,17 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
     // a DELETED session (tree.orphans). The provenance split must hold
     // for orphans exactly as for roots: the worker rows inside the
     // group; the main list never gains a flat worker root.
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       // Parent ses-deleted-parent is absent from the listing.
       session("ses-orphan-worker", "Orphaned lane worker", { origin: "worker", parentId: "ses-deleted-parent" }),
       // A non-worker orphan still promotes to a visible main-list row.
       session("ses-orphan-user", "Orphaned user subagent", { parentId: "ses-deleted-parent" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     // Group count 1: the orphaned worker counts as a worker root.
@@ -381,11 +434,15 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
     // Group roots are top-level in the indicator sense now: a worker
     // with a pending action pulses inside the group.
     pendingActionSessions.add("ses-worker-pending");
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-pending", "Worker awaiting input", { origin: "worker" }),
       session("ses-worker-quiet", "Quiet worker", { origin: "worker" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Expand worker sessions"));
@@ -402,17 +459,21 @@ describe("Sidebar — Workers group (#1966/ruling 6)", () => {
 
 
   it("keeps fetching the full list (presentation-only grouping; search composes server-side)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       session("ses-user", "My chat"),
       session("ses-worker-1", "lane worker", { origin: "worker" }),
-    ]);
+    ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     renderSidebar();
     await waitFor(() => expect(screen.getByTestId("workers-group")).toBeTruthy());
     // The grouping must never narrow the QUERY: the sidebar keeps the
     // #1735 includeArchived opt-in (and workers ride the same list) —
     // the API-side q filter still reaches worker sessions because the
     // listing itself is unchanged.
-    expect(workspacesApi.getSessions).toHaveBeenCalledWith(
+    expect(workspacesApi.getSessionsWithTruthState).toHaveBeenCalledWith(
       "ws-1",
       { includeArchived: true },
     );

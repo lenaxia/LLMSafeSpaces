@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -1899,6 +1900,31 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 		if userID == "" {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
 			return
+		}
+		// The MaxActiveSessions enforcement (Epic 13's platform config —
+		// the owner's ruling: the config is CONTRACT, not decoration).
+		// The proxy's write-op checks enforce the limit per request; the
+		// CREATION path never did — the workspace accumulated 993
+		// sessions (the storm's unknown-flood's own precondition). The
+		// same active set the writes enforce counts the creation: at
+		// cap, the loud 429 with Retry-After (the #782 posture), the
+		// picker's error surfaces it.
+		if proxyHandler != nil {
+			if workspace, ok := proxyHandler.ResolveWorkspaceForAdapter(c, c.Param("id")); ok {
+				maxSessions := int(workspace.Spec.MaxActiveSessions)
+				if maxSessions <= 0 {
+					maxSessions = proxyHandler.DefaultMaxActiveSessions()
+				}
+				if proxyHandler.ActiveSessionCount(c.Request.Context(), c.Param("id")) >= maxSessions {
+					c.Header("Retry-After", fmt.Sprintf("%d", handlers.AdapterRetryAfterSec))
+					c.JSON(http.StatusTooManyRequests, gin.H{
+						"error":             "max active sessions reached — close or let idle sessions expire before creating a new one",
+						"maxActiveSessions": maxSessions,
+						"retryAfter":        handlers.AdapterRetryAfterSec,
+					})
+					return
+				}
+			}
 		}
 		// Bind-once harness (owner ruling 2026-11-16): the optional
 		// body carries the picker's submit on an unbound workspace
