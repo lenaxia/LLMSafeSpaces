@@ -355,3 +355,51 @@ func (s *BoardSuite) TestPin_PI_RetractionReArmsTheParkClock() {
 		`SELECT last_progress_at FROM tasks WHERE id=$1`, t.ID).Scan(&progress))
 	require.NotNil(s.T(), progress, "the retraction call is the liveness proof — progress stamped")
 }
+
+// TestPin_PI_ReFlagAfterRetraction_StillPublishesTheQuestion — review
+// r0 finding 1: the retraction's attempts-preserving unflag made
+// flag→retract→re-flag a natural same-attempts worker cycle whose
+// second raise replayed the first's deterministic event id —
+// recordEventTx's ON CONFLICT DO NOTHING swallowed the second question
+// and the subscribed question wake silently never minted (the exact
+// degradation class the flag arm's own comment warns about). The
+// per-episode raise epoch (migration 000069) is the uniqueness
+// dimension: every raise's question LANDS, every retraction audits its
+// own undo, and no deterministic id repeats within an episode.
+func (s *BoardSuite) TestPin_PI_ReFlagAfterRetraction_StillPublishesTheQuestion() {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	t := s.seedTask(e, "re-ask wake", nil, true)
+	c := s.claimOrFail(ws)
+	attemptsBefore := s.rawTask(t.ID).Attempts
+
+	move := func(to string) {
+		_, err := s.svc.MoveStage(context.Background(), s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, to, "", "")
+		s.Require().NoError(err, "toStage=%s", to)
+	}
+
+	move(board.StagePendingInput) // raise #1 — the worker's question
+	move(board.StageInProgress)   // the retraction (in place — attempts untouched)
+	move(board.StagePendingInput) // raise #2 — the re-ask, the SAME attempts episode
+	move(board.StageInProgress)   // retract #2
+
+	// The episode invariant: the retraction cycle never touched the
+	// ledger (the ONE reset stays the human exit) — this is exactly why
+	// the attempts-keyed id replayed pre-fix.
+	require.Equal(s.T(), attemptsBefore, s.rawTask(t.ID).Attempts, "the retraction cycle is ledger-neutral")
+
+	// Every raise's question LANDED (the pre-fix tree wrote ONE flag
+	// event: the second raise replayed the first's id and the conflict
+	// no-op swallowed it), and each retraction audited its own undo.
+	var raises, retracts, distinctIDs int
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM board_events WHERE action='pending_input_flag' AND item_id=$1 AND (payload->>'flag')::boolean`, t.ID).Scan(&raises))
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM board_events WHERE action='pending_input_flag' AND item_id=$1 AND (payload->>'flag')::boolean = false AND (payload->>'retracted')::boolean`, t.ID).Scan(&retracts))
+	s.Require().NoError(s.pool.QueryRow(context.Background(),
+		`SELECT count(DISTINCT id) FROM board_events WHERE action='pending_input_flag' AND item_id=$1`, t.ID).Scan(&distinctIDs))
+	s.Assert().Equal(2, raises, "the re-ask's question lands — never swallowed by a replayed id (the wake's silent hole is closed)")
+	s.Assert().Equal(2, retracts, "each retraction audits its own undo")
+	s.Assert().Equal(raises+retracts, distinctIDs, "the deterministic ids never repeat within the episode")
+}

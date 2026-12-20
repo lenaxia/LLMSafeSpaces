@@ -262,12 +262,16 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	// the claim_token class: the retained path is the SETTER's
 	// capability.
 	if cur.PendingInput && actor.Surface == SurfaceAgent {
-		sameStage := toStage == from
-		if sameStage && cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker {
-			if cur.ClaimToken != "" && (actor.ClaimToken == "" || actor.ClaimToken != cur.ClaimToken) {
-				return res, nudge{}, &GuardError{Code: GuardClaimToken, Detail: pendingInputRetractTokenRefusalDetail}
-			}
-			// the retraction — fall through to the machine
+		if retractionEligible(cur, actor, toStage) {
+			// the retraction — fall through to the machine (THE predicate
+			// owns the arbitration — review r0 finding 2: one predicate,
+			// no hand-inlined twins to drift: surface + origin + same-stage
+			// + the park's own token shape)
+		} else if toStage == from && cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker && cur.ClaimToken != "" {
+			// the retraction's shape with the wrong token: the retained
+			// path is the SETTER's capability, token-keyed — the
+			// claim_token class, not the surface wall.
+			return res, nudge{}, &GuardError{Code: GuardClaimToken, Detail: pendingInputRetractTokenRefusalDetail}
 		} else {
 			return res, nudge{}, &GuardError{Code: GuardManagerSurface, Detail: pendingInputWorkerExitRefusalDetail}
 		}
@@ -319,10 +323,9 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 	// beyond the static table (the flag-op's own stage was never a
 	// target; the retraction addresses it). Eligibility (surface / token
 	// / origin) was already arbitrated in the policy block above — an
-	// ineligible caller never reaches this line on the pair.
-	retractionPair := cur.PendingInput && toStage == from &&
-		actor.Surface == SurfaceAgent &&
-		cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker
+	// ineligible caller never reaches this line on the pair. The SAME
+	// predicate owns both arbitrations (review r0 finding 2).
+	retractionPair := retractionEligible(cur, actor, toStage)
 	if !legal[[2]string{fromKey, toStage}] && !retractionPair {
 		if cur.PendingInput {
 			// 000050 + the usability fix: a frozen row's refusal NAMES the
@@ -427,14 +430,25 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// 'manager' for every other surface (the manager's park keeps its
 		// manager-only exits; migration 000068 admits the value).
 		flagOrigin := pendingFlagOriginForSurface(actor.Surface)
-		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from, flagOrigin)
+		// THE PER-EPISODE RAISE EPOCH (review r0 finding 1): the
+		// retraction made flag→retract→re-flag a same-attempts worker
+		// cycle — the attempts-keyed deterministic event id replayed the
+		// first raise's, recordEventTx's ON CONFLICT DO NOTHING dropped
+		// the second question, and the subscribed question wake silently
+		// never minted. The epoch (incremented at EVERY raise, never
+		// reset — migration 000069) is the per-episode uniqueness
+		// dimension: no raise's question is ever swallowed.
+		var flagEpoch int
+		err := tx.QueryRow(ctx, `
+			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL,
+				pending_flag_epoch=pending_flag_epoch+1, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND NOT pending_input
+			RETURNING pending_flag_epoch`, taskID, from, flagOrigin).Scan(&flagEpoch)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
+			}
 			return res, nudge{}, err
-		}
-		if tag.RowsAffected() == 0 {
-			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
 		}
 		// The committed question rides post-commit publication (§4.6): a
 		// discarded recordEventTx result commits a row the event plane
@@ -442,7 +456,7 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// question wake never mints (the e2e pin's first CI exposure). A
 		// replayed id (no row, no view) publishes nothing. The payload's
 		// origin is the SETTER class (see the arm's head comment).
-		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts)+":"+itoa(flagEpoch), "pending_input_flag",
 			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": flagOrigin})
 		if err != nil {
 			return res, nudge{}, err
@@ -536,19 +550,25 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		// above (the reviewer-persona surface is worker-class; a
 		// manager/REST set stamps 'manager').
 		flagOrigin := pendingFlagOriginForSurface(actor.Surface)
-		tag, err := tx.Exec(ctx, `
-			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL, updated_at=now()
-			WHERE id=$1 AND stage=$2 AND NOT pending_input`, taskID, from, flagOrigin)
+		// THE PER-EPISODE RAISE EPOCH, same as the in_progress arm above
+		// (review r0 finding 1 — migration 000069): the raise's epoch is
+		// the event id's per-episode uniqueness dimension.
+		var flagEpoch int
+		err := tx.QueryRow(ctx, `
+			UPDATE tasks SET pending_input=true, pending_origin=$3, wait_on='user', wait_reason=NULL,
+				pending_flag_epoch=pending_flag_epoch+1, updated_at=now()
+			WHERE id=$1 AND stage=$2 AND NOT pending_input
+			RETURNING pending_flag_epoch`, taskID, from, flagOrigin).Scan(&flagEpoch)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
+			}
 			return res, nudge{}, err
-		}
-		if tag.RowsAffected() == 0 {
-			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already flagged — server-arbitrated refusal"}
 		}
 		// The question rides post-commit publication, same as the
 		// in_progress arm above (§4.6; the discarded result was the
 		// wake's silent hole). The payload's origin is the SETTER class.
-		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts), "pending_input_flag",
+		flagEvt, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flag", taskID, cur.Attempts)+":"+itoa(flagEpoch), "pending_input_flag",
 			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": true, "origin": flagOrigin})
 		if err != nil {
 			return res, nudge{}, err
@@ -556,11 +576,11 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		postNudge.events = append(postNudge.events, flagEvt)
 		resulting = from
 
-	case cur.PendingInput && toStage == from && actor.Surface == SurfaceAgent &&
-		cur.PendingOrigin != nil && *cur.PendingOrigin == PendingOriginWorker:
+	case retractionEligible(cur, actor, toStage):
 		// THE SETTER'S RETRACTION (tsk-smooth-myriad-remembers): the
 		// worker-set flag's in-place clear — the resume path the flag-op
-		// retains for its setter. Eligibility was arbitrated in the
+		// retains for its setter. THE predicate owns the case shape
+		// (review r0 finding 2); eligibility was arbitrated in the
 		// policy block (surface + origin + the LIVE claim token); this
 		// arm is the write: the flag, its origin, and the typed-wait
 		// dress clear; the claim (token, lease, identity), the attempts
@@ -585,20 +605,22 @@ func (s *Service) moveStageTx(ctx context.Context, tx pgx.Tx, actor Actor, taskI
 		if cur.ClaimToken != "" {
 			parkToken = &cur.ClaimToken
 		}
-		tag, err := tx.Exec(ctx, `
+		var parkEpoch int
+		err := tx.QueryRow(ctx, `
 			UPDATE tasks SET pending_input=false, pending_origin=NULL, wait_on=NULL, wait_reason=NULL,
 				nudge_id=NULL, nudged_at=NULL, updated_at=now(),
 				lease_expires_at=CASE WHEN claim_token IS NOT NULL THEN now()+make_interval(secs=>$4::float8) ELSE lease_expires_at END,
 				last_progress_at=CASE WHEN claim_token IS NOT NULL THEN now() ELSE last_progress_at END
-			WHERE id=$1 AND stage=$2 AND pending_input AND claim_token IS NOT DISTINCT FROM $3`,
-			taskID, from, parkToken, s.cfg.LeaseDuration.Seconds())
+			WHERE id=$1 AND stage=$2 AND pending_input AND claim_token IS NOT DISTINCT FROM $3
+			RETURNING pending_flag_epoch`,
+			taskID, from, parkToken, s.cfg.LeaseDuration.Seconds()).Scan(&parkEpoch)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already unflagged — server-arbitrated refusal"}
+			}
 			return res, nudge{}, err
 		}
-		if tag.RowsAffected() == 0 {
-			return res, nudge{}, &GuardError{Code: GuardStage, Detail: "the row moved or was already unflagged — server-arbitrated refusal"}
-		}
-		if _, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flagretract", taskID, cur.Attempts), "pending_input_flag",
+		if _, err := recordEventTx(ctx, tx, cur.ProjectID, engineEventID("flagretract", taskID, cur.Attempts)+":"+itoa(parkEpoch), "pending_input_flag",
 			"task", taskID, actor, map[string]any{"task_id": taskID, "flag": false, "retracted": true, "origin": PendingOriginWorker}); err != nil {
 			return res, nudge{}, err
 		}
