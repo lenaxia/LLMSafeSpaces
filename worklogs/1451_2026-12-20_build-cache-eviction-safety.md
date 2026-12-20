@@ -356,3 +356,31 @@ treated as a starting point, never as verified truth. Findings:
   `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive` **FAIL** on Leg 1's Medium assert
   (the eviction-shape message fired verbatim); `git checkout` restore → same invocation
   **PASS**. The pin reddens on the EmptyDir shape, greens on the fixed template.
+
+## The pickup leg's advisory fix — the claim row rides the true chart version (2026-12-20)
+
+- Round-1's advisory finding (`coordinate-chart-version-stale-docs-truth`,
+  COORDINATE.md:18) fixed here rather than on the lane branch: the merge
+  (2026-12-20T10:13:48Z, head `ea26866d8` → `8627ce98a`, reviewDecision **APPROVED**)
+  landed while the one-token edit sat uncommitted in the pickup session's tree — the
+  stale figure rode the merge onto main, so the correction rides this follow-up. The
+  claim row's chart clause now names **0.12.43**, the version `helm/Chart.yaml` actually
+  carries (main's train shipped 0.12.42 under the rebase's base; the row kept the
+  pre-rebase figure).
+- The pickup session's independent verification, recorded here for the next reader: the
+  branch rebase onto the item-6 merge was content-neutral — the tree diff between the
+  pushed pre-rebase head (`c41a03e6e`) and the rebased branch carries ONLY main's
+  evolution (the agentd merge's files, its CHANGELOG/COORDINATE lines, worklog 1457's
+  rename), zero lane-file drift; helm/, controller/, docs/operator/storage.md, and this
+  worklog are byte-identical across the rebase.
+- First-hand gate re-runs at `ea26866d8` (helm v4.3.3 via /tmp/opencode/bin): `make
+  helm-render` — lint + real render OK; `make helm-chart-test` — ok 37.270s;
+  `TestPin_BC_EvictionSafeCacheStrategyKeepsPodAlive`,
+  `TestPin_BC_BuildCacheSizeLimitDerivation` (7 cells),
+  `TestPin_BC_BuildCacheSizeLimitKnobReachesPod` — all PASS.
+- Born-red re-proven in-hand at the rebased head (the third proof of the invariant): the
+  build-cache volume's `Medium: StorageMediumMemory` field line dropped — leaving the
+  valid disk-backed emptyDir-with-SizeLimit shape — and the pin **FAIL**s at
+  build_cache_test.go:199 on the Medium assert (`"Memory"` → `""`, the eviction-shape
+  message verbatim); field restored → **PASS** (`-count=1`). The pin reddens on the
+  EmptyDir shape, greens on the fixed template.
