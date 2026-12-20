@@ -82,16 +82,22 @@ func TestHarnessCompactionCompletion(t *testing.T) {
 			require.NoError(t, err, "the real driver construction must not dial")
 
 			rep := runCompactionCompletion(context.Background(), d, realSuiteConfig())
-			if rep.Refusal != "" {
-				t.Skipf("B5 HarnessCompactionCompletion [%s] — SKIP (typed, the harness's own compact-floor refusal): %q — no compaction started, so the completion arms are unassertable on this pod's model window (the run's threshold/fire/boundary arms held; the diagnostic dump follows); a SKIP is never a pass (§5 rule 5)\n%s",
-					h.ID, rep.Refusal, rep.Dump())
-			}
-			red := rep.Red()
-			for _, f := range red {
+			// The reds land FIRST (realLegEntryRefusal withholds the
+			// typed-refusal skip while any red stands): a Skipf issued
+			// before the red loop would swallow the non-completion reds
+			// a refusal run deliberately keeps (the 2026-12-20 review
+			// round 1 — the co-occurrence is REPORTED, never
+			// green-skipped).
+			reds, refusalSkip := realLegEntryRefusal(rep)
+			for _, f := range reds {
 				t.Errorf("B5 [%s/%s] %s: %s", h.ID, rep.Witness, f.Arm, f.Detail)
 			}
-			if len(red) > 0 {
-				t.Logf("B5 [%s] diagnostic dump:\n%s", h.ID, rep.Dump())
+			if len(reds) > 0 {
+				t.Logf("B5 [%s] diagnostic dump (refusal verdict %q):\n%s", h.ID, rep.Refusal, rep.Dump())
+			}
+			if refusalSkip {
+				t.Skipf("B5 HarnessCompactionCompletion [%s] — SKIP (typed, the harness's own compact-floor refusal): %q — no compaction started, so the completion arms are unassertable on this pod's model window (the run's other arms held — zero reds landed, enforced by the entry's red-first decision, not asserted here); a SKIP is never a pass (§5 rule 5)\n%s",
+					h.ID, rep.Refusal, rep.Dump())
 			}
 		})
 	}

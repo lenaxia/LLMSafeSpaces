@@ -57,6 +57,7 @@ type scriptedHarness struct {
 	boundWait    time.Duration
 	emptyFiller  bool   // filler turns settle empty (the IC-1 born-red)
 	floorRefusal string // the compact floor's benign refusal verdict (the typed-refusal classification pin)
+	probeErr     error  // the continuation probe's typed Send failure (the refusal-keeps-reds pin)
 
 	// The restart-mid-compaction deviations (the B5 restart arm's
 	// born-red battery). Both are deviations from the honest script —
@@ -142,6 +143,14 @@ func withFloorRefusal(verdict string) scriptedOption {
 	return func(h *scriptedHarness) { h.floorRefusal = verdict }
 }
 
+// withProbeFailure scripts the continuation probe's typed Send failure —
+// the coherence arm's red on a run that still carried a floor refusal
+// (the refusal-keeps-reds pin: the non-completion reds land THROUGH a
+// refusal, and the entry's red-first decision never green-skips one).
+func withProbeFailure(err error) scriptedOption {
+	return func(h *scriptedHarness) { h.probeErr = err }
+}
+
 func withBoundaryWait(d time.Duration) scriptedOption {
 	return func(h *scriptedHarness) { h.boundWait = d }
 }
@@ -225,6 +234,17 @@ func (h *scriptedHarness) Send(ctx context.Context, sessionID, text string) (str
 		sleepCtx(ctx, h.turnDelay)
 	} else {
 		sleepCtx(ctx, 2*time.Millisecond)
+	}
+
+	// The scripted probe failure rides AFTER the settle lag and BEFORE
+	// any transcript append — a typed Send failure leaves no messages
+	// (the honest failed-turn shape the coherence arm's perr arm
+	// names).
+	if strings.Contains(text, probeQuestionMarker) && h.probeErr != nil {
+		s.mu.Lock()
+		s.busy = false
+		s.mu.Unlock()
+		return "", h.probeErr
 	}
 
 	reply := h.answer(text)
