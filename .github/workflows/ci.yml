@@ -271,9 +271,18 @@ jobs:
       # coverage for ALL packages, even those without their own _test.go
       # (so a function in pkg/utilities that's exercised by an
       # api/internal/handlers test is properly attributed).
+      #
+      # The 900s budget: cmd/workspace-agentd is the long pole and had
+      # outgrown the old 600s ceiling (MEASURED on this branch: 597.3s at
+      # eb541f377 — 2.7s of headroom — before the #2420 item-5 model-stamp
+      # pins grew it past 600s; the timeout alarm fired mid-run with a 1s-old
+      # test running, i.e. budget exhaustion, not a hung test; the full-suite
+      # race leg's separate 1500s budget holds it at 718s). 900s restores
+      # ~50% headroom for the coverage+race mode; raise deliberately as the
+      # pin families grow.
       - name: Run tests with coverage
         run: |
-          go test -timeout 600s -race -short \
+          go test -timeout 900s -race -short \
             -coverprofile=coverage.out \
             -covermode=atomic \
             -coverpkg=./... \
