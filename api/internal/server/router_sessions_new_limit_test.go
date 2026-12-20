@@ -127,3 +127,33 @@ func TestSessionsNew_MaxActiveSessions_UnderCapProceeds(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, "under the cap the creation proceeds")
 	ws.AssertCalled(t, "EnsureSession", mock.Anything, "test-user", wsID, mock.Anything)
 }
+
+// TestSessionsNew_CreationDoesNotLeakConnectionSlots — the round-4
+// review's leak finding's regression pin: the creation path's resolve
+// ACQUIRES a connection slot (the adapter crosscutting's discipline) —
+// the pre-fix route never released: after maxConnectionsPerWorkspace
+// creations (success OR refusal) the workspace's adapter routes 429
+// with "connection limit reached" until API restart, and the cap check
+// itself became unreachable (the resolve failed first). The fix
+// releases on every exit: the adapter routes resolve forever.
+func TestSessionsNew_CreationDoesNotLeakConnectionSlots(t *testing.T) {
+	wsID := "ws-limit-leak"
+	router, _ := sessionsNewLimitFixture(t, wsID, 2, []string{"sess-1", "sess-2"})
+
+	// The at-cap creations: the cap 10 + 1 — each 429s, each's resolve
+	// acquires and releases (the leak's shape: ten acquisitions, zero
+	// releases, the adapter routes bricked).
+	for i := 0; i < 11; i++ {
+		rec := sessionsNewPost(t, router, wsID)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	}
+
+	// The adapter route STILL resolves: NOT the connection-limit 429 —
+	// the slots released, the workspace's chat/completions/events flow.
+	rec := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+wsID+"/sessions/sess-1", nil)
+	rec.Header.Set("Authorization", "Bearer token")
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, rec)
+	require.NotContains(t, rec2.Body.String(), "connection limit reached",
+		"the creation path's resolve leak would brick the workspace's adapter routes at the connection cap — the born-red shape")
+}
