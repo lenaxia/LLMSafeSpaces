@@ -119,18 +119,6 @@ export function ModelSelector({ workspaceId, disabled }: Props) {
     return () => clearTimeout(id);
   }, [toast]);
 
-  // #2446: the stored selection applies when the workspace becomes
-  // ready — ONE bounded re-apply; a failure on a now-ready workspace
-  // takes the honest revert in the mutation's error arm.
-  useEffect(() => {
-    if (!ready) return;
-    const pending = pendingModelRef.current;
-    if (!pending) return;
-    pendingModelRef.current = null;
-    setOptimisticModel(pending);
-    setModelMutation.mutate(pending);
-  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // Show spinner only on the very first load (no prior data in cache).
   if (isLoading && models.length === 0) {
     return (
