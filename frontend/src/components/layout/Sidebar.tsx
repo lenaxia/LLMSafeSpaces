@@ -673,6 +673,9 @@ function WorkspaceGroup({
           if (!open) onConsumeCreateError?.();
         }}
         workspaceName={workspace.name}
+        // #2446: the phase rides to the picker — the workspace's state
+        // renders where the choice happens, before the submit.
+        phase={workspace.phase}
         options={harnessOptions}
         submitting={creatingSession}
         error={wsCreateError}

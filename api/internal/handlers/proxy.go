@@ -519,16 +519,6 @@ func (h *ProxyHandler) SetTimezonePush(p TimezonePusher, r UserTimezoneReader) {
 	h.userTimezones = r
 }
 
-// ResolveWorkspaceForAdapter is the exported resolve seam. NOT
-// read-only: the resolve ACQUIRES a connection slot (the adapter
-// crosscutting's own discipline) — every caller MUST release it on
-// every exit (ReleaseAdapterConnection), or the workspace's connection
-// cap bricks its adapter routes. The resolve's failures write their own
-// responses; the caller returns on !ok without a second write.
-func (h *ProxyHandler) ResolveWorkspaceForAdapter(c *gin.Context, workspaceID string) (*v1.Workspace, bool) {
-	return h.resolveWorkspaceForAdapter(c, workspaceID)
-}
-
 // ActiveSessionCount is the exported active-set count (the creation
 // path's MaxActiveSessions check counts the SAME set the write-op
 // checks enforce — one definition of "active", every consumer).
@@ -559,16 +549,32 @@ func (h *ProxyHandler) ReleaseAdapterConnection(workspaceID string) {
 // at-cap 429, or the resolve's own failure shapes) — the route
 // returns, never a second body.
 //
-// THE RESOLVE ACQUIRES A CONNECTION SLOT (the adapter crosscutting's
-// own discipline): the gate releases it on EVERY exit (the defer), or
-// ten creations brick the workspace's adapter routes until API restart
-// (the round-4 review's leak finding).
+// #2446 — the gate is READINESS-AWARE: a not-ready workspace (phase
+// Creating/Pending/Resuming, no PodIP) does NOT take the adapter
+// resolve's 503 "workspace not ready". The creation route is the one
+// route whose handler establishes readiness — EnsureSession binds the
+// first-session harness BEFORE the pod wait (the parked-unbound record
+// holds the chosen harness; the bind's spec write releases Creating to
+// build the pod; the service waits for Active itself) — so a 503 here
+// was a retry-forever trap: the bind-once picker's choice was lost and
+// the workspace stayed stuck unbound. The cap STILL counts the SAME
+// tracked active set regardless of phase (one definition of "active"),
+// so the enforcement does not regress on a not-ready workspace.
+//
+// THE READY PATH'S RESOLVE ACQUIRES A CONNECTION SLOT (the adapter
+// crosscutting's own discipline): the gate releases it on EVERY exit
+// (the defer), or ten creations brick the workspace's adapter routes
+// until API restart (the round-4 review's leak finding). The
+// not-ready path acquires none (the creation never proxies to the
+// pod); the release's decrement is guarded, so the shared defer is
+// safe on both arms.
 func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspaceID string) bool {
-	workspace, resolved := h.ResolveWorkspaceForAdapter(c, workspaceID)
-	defer h.ReleaseAdapterConnection(workspaceID)
-	if !resolved {
+	workspace, ready := h.resolveWorkspaceForCreation(c, workspaceID)
+	if workspace == nil {
 		return false
 	}
+	defer h.ReleaseAdapterConnection(workspaceID)
+
 	maxSessions := int(workspace.Spec.MaxActiveSessions)
 	if maxSessions <= 0 {
 		maxSessions = h.DefaultMaxActiveSessions()
@@ -581,6 +587,10 @@ func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspac
 			"retryAfter":        AdapterRetryAfterSec,
 		})
 		return false
+	}
+	if !ready {
+		h.logger.Info("sessions/new proceeding on a not-ready workspace — the creation carries the first-session harness bind and the service waits for Active",
+			"workspaceID", workspaceID, "phase", string(workspace.Status.Phase))
 	}
 	return true
 }
