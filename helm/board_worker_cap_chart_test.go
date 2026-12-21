@@ -23,8 +23,8 @@ import (
 // fleet cap's default, the UserClaimCap twin).
 func TestBoardWorkerCap_ChartDefaultRenders(t *testing.T) {
 	env := apiEnv(t, apiDeployment(t, helmTemplate(t, "")))
-	assert.Equal(t, "8", env["LLMSAFESPACES_BOARD_WORKERCAP"],
-		"values.board.workerCap's default is 8 (design 0076 §4) — the deploy surface matches the code default")
+	assert.Equal(t, "25", env["LLMSAFESPACES_BOARD_WORKERCAP"],
+		"values.board.workerCap's default is 25 (the owner's 2026-12-21 quota ruling) — the deploy surface matches the code default")
 }
 
 // The operator's dial threads chart → env — the knob is live, never a

@@ -329,6 +329,11 @@ var implOnlyAllowlist = map[route]bool{
 	// in-cluster monitoring stack. Not part of the public API.
 	{method: "GET", path: "/metrics"}: true,
 
+	// The session quota's surface (the owner's 2026-12-21 ruling): the
+	// API leg of the mcp/api/sdk/ux surfacing — the OpenAPI spec entry
+	// rides the SDK surfacing PR (the quota payload's contract).
+	{method: "GET", path: "/api/v1/workspaces/:id/session-quota"}: true,
+
 	// D3 (#907): outbox queue-retry — documented in the spec since the
 	// #1042 catch-up; no longer allowlisted.
 
