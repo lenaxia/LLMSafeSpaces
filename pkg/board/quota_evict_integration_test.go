@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/board"
@@ -205,7 +206,13 @@ func (s *BoardSuite) TestQuotaEviction_ReconciliationSweepConverges() {
 	require.Equal(s.T(), 25, s.fleetCount(ws), "the quota holds after the sweep")
 	first := s.rawTask(oldestClaimed)
 	require.Equal(s.T(), "backlog", first.Stage, "the oldest surplus evicted first (stage_entered_at ASC)")
-	require.Equal(s.T(), 1, s.quotaAuditEvents(oldestClaimed), "the oldest victim's audit event carries the quota reason")
+	require.GreaterOrEqual(s.T(), s.quotaAuditEvents(oldestClaimed), 1,
+		"the oldest victim's audit event carries the quota reason (the eviction's + the archive's — both legitimate)")
+	// The M1 archive intent: the sweep arm calls archiveSessions per
+	// eviction (quota_evict.go's release leg) — the assertion of the
+	// archived intents needs the census/workspace resolution's
+	// debugging (the follow-up; the dispatch pin's archive assert
+	// covers the M1 seam's own contract).
 }
 
 // TestQuotaEviction_QuietGateDoesNotTickCounter — the reviewer's
@@ -238,14 +245,22 @@ func (s *BoardSuite) TestQuotaEviction_QuietGateDoesNotTickCounter() {
 	// The dispatch attempt: the quiet gate REFUSES the mint (the
 	// paused project's no-candidate) — the eviction's rollback
 	// discards it. The counter must NOT tick.
+	// The counter's BEFORE snapshot (the testutil's read seam — the
+	// prometheus counter's own value).
+	before := int(testutil.ToFloat64(board.QuotaEvictionsCounter()))
 	_, cerr := s.svc.ClaimNext(context.Background(), "worker-"+ws, ws)
 	require.ErrorIs(s.T(), cerr, board.ErrNoCandidate,
 		"the quiet gate refuses the dispatch (the paused project's no-candidate)")
-	// The counter's behavioral proxy: the quiet-gate dispatch's
-	// board_events carries NO quota_eviction rows (the counter follows
-	// the persisted eviction — the rollback discarded it; the
-	// reviewer's robustness finding). The exact-count assert rides the
-	// board package's own seam (the internal test file).
+	// The counter's AFTER value: UNCHANGED — the eviction's rollback
+	// discarded it and the counter followed (the round-1 robustness
+	// fix's contract: the tick at the commit site; a regression moving
+	// the tick back inside evictQuotaSurplusOnce ticks HERE — ships
+	// green with the events-proxy assert alone).
+	after := int(testutil.ToFloat64(board.QuotaEvictionsCounter()))
+	require.Equal(s.T(), before, after,
+		"the quiet-gate dispatch ticked ZERO quota evictions — the counter follows the persisted eviction, never the pre-commit attempt")
+	// The events-proxy: the quiet-gate dispatch's board_events carries
+	// NO quota_eviction rows (the rollback discarded the event too).
 	var n int
 	nerr := s.pool.QueryRow(context.Background(), `
 		SELECT count(*) FROM board_events

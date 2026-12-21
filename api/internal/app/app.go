@@ -2193,7 +2193,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// The ADMIN-CONFIGURED caps (the owner's ruling: 75/25 are
 			// the defaults — the admin settings override; the chart's
 			// quota knobs thread to the quota surface AND the gate).
-			proxyHandler.SetQuotaCaps(cfg.Board.QuotaMaxTopLevelSessions, cfg.Board.QuotaMaxWorkerSessions)
+			// The worker cap's fallback mirrors board.workerCap (the
+			// operator dialing workerCap alone: the display matches
+			// the enforcement — the review's divergence finding).
+			quotaWorker := cfg.Board.QuotaMaxWorkerSessions
+			if quotaWorker <= 0 {
+				quotaWorker = cfg.Board.WorkerCap
+			}
+			proxyHandler.SetQuotaCaps(cfg.Board.QuotaMaxTopLevelSessions, quotaWorker)
 			// tsk-fuzzy-whistle-recants: the idle-suspend veto's counts
 			// source — the board Service's PendingWorkForWorkspace exposed
 			// on the cluster-internal endpoint (same auth contract as the

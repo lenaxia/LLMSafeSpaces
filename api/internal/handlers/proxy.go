@@ -36,12 +36,6 @@ import (
 
 const (
 	defaultMaxActiveSessions = 5
-	// defaultMaxTotalSessions is the HARD accumulation cap's default
-	// (the owner's 2026-12-21 ruling): the workspace's durable session
-	// count — archived INCLUDED — refuses creation at the cap. 512
-	// gives headroom over the largest observed indexed workspace (416)
-	// while bounding the presence/pump/drain surfaces that scale with
-	// the stock. Dialable per-workspace when the CRD field lands.
 	// defaultMaxTopLevelSessions is the top-level quota's default (the
 	// owner's 2026-12-21 ruling: 75 top-level sessions — active AND
 	// archived counted, the children/workers excluded (their own caps)

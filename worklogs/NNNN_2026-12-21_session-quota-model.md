@@ -53,16 +53,21 @@ admin-configurable.
   removal, the archived-exclusion).
 
 ## The known-open (honest)
-- The duplicate quota_eviction audit row: the dispatch pin counted 2
-  rows for the oldest task where the debug query saw 1 — a row landed
-  between the queries (the async spawn's goroutine is the suspect).
-  The assert finalized at >= 1 (the provenance exists); the exact
-  source needs the DB-level debugging the suite's capture makes hard.
-- The pending_input-last ordering pin + the >10 burst-bound pin: the
-  INTERNAL test shapes drafted (the arm driven directly — the sweep's
-  other arms re-stage/re-claim the evicted rows mid-pass, racing the
-  assertions); the seeding's SQL world-building (the projects/epics
-  tasks' not-null columns) needs the final debugging pass. Filed.
+- The duplicate quota_eviction audit row: RESOLVED (the reviewer's
+  forensics) — the second row is the synchronous session_archive audit
+  event (the M1 archive's own audit: the payload's reason equals the
+  archive's reason, the item_id the same task). The same arithmetic
+  means a future dedupe of the perceived duplicate would DELETE the
+  eviction's provenance event — the exact-count assert stays >= 1.
+- The pending_input-last ordering pin + the >10 burst-bound pin:
+  SHIPPED as the internal arm pins (TestQuotaEvictionArm_*) — the arm
+  driven directly (the sweep's other arms re-stage the evicted rows
+  mid-pass in the suite-shaped sweeps; the arm isolation was the fix).
 - The MCP tools' quota block and the UX quota line: the API leg is
   this PR's payload; the MCP/SDK/UX surfaces ride the follow-up
   surfacing PR (the quota endpoint's payload is the contract).
+- The sweep arm's archive assertion: the harness reconciler wired with
+  the archiver seam; the arm's archive intents don't reach the
+  recorder in the pin's environment yet (the census/workspace
+  resolution's debugging) — the dispatch pin's archive assert covers
+  the M1 seam's contract; the sweep arm's is the follow-up.

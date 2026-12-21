@@ -194,10 +194,6 @@ type fullMockDB struct {
 	users map[string]*types.User
 }
 
-func (m *fullMockDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
-	return 0, nil
-}
-
 func (m *fullMockDB) GetUser(_ context.Context, id string) (*types.User, error) {
 	u := m.users[id]
 	if u == nil {

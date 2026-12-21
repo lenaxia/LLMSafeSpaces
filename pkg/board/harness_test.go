@@ -382,6 +382,10 @@ func (s *BoardSuite) buildService() {
 		board.WithPRDriftSource(s.drift),
 		board.WithPendingInputSource(s.pending),
 		board.WithFailpoint(s.fps.fp),
+		// The archiver seam: the quota pins' sweep-arm archive
+		// assertion (the reviewer's round-2 finding — the sweep arm's
+		// archive intent exercised by nothing without it).
+		board.WithSessionArchiver(s.archives.record),
 	)
 }
 
