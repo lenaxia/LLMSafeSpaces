@@ -38,6 +38,7 @@ import (
 	"time"
 
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"go.uber.org/zap"
 )
 
@@ -344,34 +345,86 @@ func (a *Authority) rederiveCandidates() []string {
 // sink is HTTP — never under the fold's lock), and the bookkeeping
 // commits only on success (a failed POST leaves the rows dirty for the
 // next tick).
+//
+// THE CAP: the sink (the api's store upsert) carries at most
+// agentd.PresencePublicationMaxBatch rows per POST. A workspace whose
+// non-idle session count crosses that cap cannot be published in one
+// batch — the unchunked whole-batch POST is refused forever (the
+// bookkeeping never commits, the next tick recomposes the same
+// oversized batch) and the presence plane goes blind wholesale: the
+// 2026-12-21 live class on the 993+-session workspace that started the
+// storm (22 publications in 30 minutes, every one refused, the rows
+// decaying to stale while the drain's own fix watched from the same
+// binary). The phases are chunked at the cap:
+//
+//  1. the reaps first — one-shot dead publications, re-queued WHOLE on
+//     any chunk's failure (accepted is terminal; the re-publish of an
+//     accepted dead row is harmless, its loss is not),
+//  2. then the live rows — per-chunk bookkeeping; a failed chunk (and
+//     everything after it) stays dirty and recomposes next tick.
 func (a *Authority) publishPass(ctx context.Context) {
 	now := a.presenceClock()
 	a.mu.Lock()
 	rows, reaps, beatDue, sessionsPublished := a.publicationBatchLocked(now)
 	a.mu.Unlock()
-	if len(rows) > 0 {
-		if err := a.cfg.PresenceSink.PublishPresence(ctx, rows); err != nil {
+
+	// Phase 1: the reaps (the one-shot dead publications), chunked at
+	// the cap. On any chunk's failure the ENTIRE drained set re-queues:
+	// the accepted dead rows are terminal (re-publishing one is
+	// harmless — same state, fresher attestation), a LOST one is a
+	// session the truth plane never buries.
+	if len(reaps) > 0 {
+		reapRows := make([]PresenceRow, 0, len(reaps))
+		for _, dead := range reaps {
+			reapRows = append(reapRows, PresenceRow{
+				SessionID:  dead.sessionID,
+				State:      PresenceStateDead,
+				StateSince: dead.at,
+				Harness:    a.cfg.PresenceHarness,
+			})
+		}
+		for start := 0; start < len(reapRows); start += agentd.PresencePublicationMaxBatch {
+			end := start + agentd.PresencePublicationMaxBatch
+			if end > len(reapRows) {
+				end = len(reapRows)
+			}
+			if err := a.cfg.PresenceSink.PublishPresence(ctx, reapRows[start:end]); err != nil {
+				a.mu.Lock()
+				a.presencePublishFails++
+				a.presenceDeadQueue = append(a.presenceDeadQueue, reaps...)
+				a.mu.Unlock()
+				a.logger.Warn("sessionstate presence: reap publication failed — re-queued, retried next tick",
+					zap.Int("rows", len(reapRows[start:end])), zap.Error(err))
+				return
+			}
+		}
+		a.mu.Lock()
+		a.presenceDeadPublished += int64(len(reaps))
+		a.mu.Unlock()
+	}
+
+	// Phase 2: the live rows (the reaps are NOT in this slice —
+	// publicationBatchLocked returns them separately), chunked at the
+	// cap with per-chunk bookkeeping: an accepted chunk commits its
+	// rows' published-state even when a later chunk fails (a refused
+	// tail must not un-attest the delivered head).
+	for start := 0; start < len(rows); start += agentd.PresencePublicationMaxBatch {
+		end := start + agentd.PresencePublicationMaxBatch
+		if end > len(rows) {
+			end = len(rows)
+		}
+		chunk := rows[start:end]
+		if err := a.cfg.PresenceSink.PublishPresence(ctx, chunk); err != nil {
 			a.mu.Lock()
 			a.presencePublishFails++
-			// The drained reaps re-queue ahead of anything new (the
-			// one-shot dead publications must survive a failed POST).
-			a.presenceDeadQueue = append(reaps, a.presenceDeadQueue...)
 			a.mu.Unlock()
-			a.logger.Warn("sessionstate presence: publication failed — retried next tick",
-				zap.Int("rows", len(rows)), zap.Error(err))
-			// The bookkeeping did NOT commit: dirty/due rows stay
-			// pending, the reaps stay queued. A sustained failure rate
-			// is the channel-down signal's agentd-side twin (the
-			// metrics surface).
+			a.logger.Warn("sessionstate presence: publication chunk failed — the tail stays dirty, retried next tick",
+				zap.Int("chunkRows", len(chunk)), zap.Int("pendingRows", len(rows)-end), zap.Error(err))
 			return
 		}
 		a.mu.Lock()
-		a.presenceRowsPublished += int64(len(rows))
-		a.presenceDeadPublished += int64(len(reaps))
-		for _, r := range rows {
-			if r.State == PresenceStateDead {
-				continue
-			}
+		a.presenceRowsPublished += int64(len(chunk))
+		for _, r := range chunk {
 			a.presenceMarkPublishedLocked(r.SessionID, r.State, now)
 		}
 		a.mu.Unlock()
@@ -404,17 +457,13 @@ func (a *Authority) publicationBatchLocked(now time.Time) (rows []PresenceRow, r
 	if a.presencePublishedState == nil {
 		a.presencePublishedState = map[string]PresenceState{}
 	}
-	// The one-shot dead reaps first (§8.3): published once, dropped.
+	// The one-shot dead reaps: returned SEPARATELY (the caller's reap
+	// phase composes and posts them — never in the live-row slice, so a
+	// chunk boundary can never split the reap set from its re-queue
+	// bookkeeping, and a fold-level dead row can never be mistaken for
+	// one).
 	reaps = a.presenceDeadQueue
 	a.presenceDeadQueue = nil
-	for _, dead := range reaps {
-		rows = append(rows, PresenceRow{
-			SessionID:  dead.sessionID,
-			State:      PresenceStateDead,
-			StateSince: dead.at,
-			Harness:    a.cfg.PresenceHarness,
-		})
-	}
 	for sid, rec := range a.sessions {
 		if rec == nil {
 			continue
