@@ -14,6 +14,7 @@ import { NewWorkspaceSplitButton } from "../workspace/NewWorkspaceSplitButton";
 import { WorkspaceSettingsDrawer } from "../workspace/WorkspaceSettingsDrawer";
 import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
 import { HarnessBadge } from "../workspace/HarnessBadge";
+import { WorkspaceReadinessIndicator } from "../workspace/WorkspaceReadinessIndicator";
 import { FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
 import { KebabMenu } from "../ui/KebabMenu";
@@ -589,7 +590,10 @@ function WorkspaceGroup({
                   blocked on cluster CRD — operator action required
                 </span>
               ) : (
-                <span className="text-xs text-muted-foreground">{workspace.phase}</span>
+                // #2446: the bare phase span is now the first-class
+                // readiness indicator — same vocabulary, same spot, the
+                // reason framing included.
+                <WorkspaceReadinessIndicator phase={workspace.phase} />
               )
             )}
             {!expanded && busyCount > 0 && !hung && (
@@ -673,6 +677,9 @@ function WorkspaceGroup({
           if (!open) onConsumeCreateError?.();
         }}
         workspaceName={workspace.name}
+        // #2446: the phase rides to the picker — the workspace's state
+        // renders where the choice happens, before the submit.
+        phase={workspace.phase}
         options={harnessOptions}
         submitting={creatingSession}
         error={wsCreateError}
@@ -1014,6 +1021,11 @@ function WorkspaceSessionList({
 
   return (
     <div className="ml-5 pl-2 border-l border-border">
+      {/* #2446: the readiness phase renders where the selections happen —
+       * via the workspace header row's WorkspaceReadinessIndicator right
+       * above this list (the picker's own readiness surface; a second
+       * instance here would duplicate the phase text the #2092-adjacent
+       * row pins count on). */}
       {isLoading && (
         <div className="px-2 py-1 text-xs text-muted-foreground">Loading...</div>
       )}

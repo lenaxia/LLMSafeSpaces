@@ -15,8 +15,8 @@ function renderPicker(over: Partial<Parameters<typeof HarnessPickerDialog>[0]> =
     onSubmit,
     ...over,
   };
-  render(<HarnessPickerDialog {...props} />);
-  return { props, onSubmit };
+  const view = render(<HarnessPickerDialog {...props} />);
+  return { props, onSubmit, ...view };
 }
 
 describe("HarnessPickerDialog — the first-session picker", () => {
@@ -94,5 +94,38 @@ describe("HarnessPickerDialog — the first-session picker", () => {
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(props.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // #2446 — the picker renders the workspace's phase pre-emptively (the
+  // missing-indicator shape): the phase is visible where the choice
+  // happens, BEFORE the submit, not only as a post-failure error. Born-red
+  // on the pre-fix tree: the dialog had no phase surface at all.
+  it("renders the workspace's phase pre-emptively while the workspace is not ready", () => {
+    renderPicker({ phase: "Creating" });
+
+    const phase = screen.getByTestId("harness-picker-phase");
+    expect(phase).toHaveAttribute("data-phase", "Creating");
+    expect(phase).toHaveTextContent("Creating");
+    // The store-and-apply promise, stated at the choice: the bind lands
+    // now and applies when the workspace is ready.
+    expect(phase).toHaveTextContent(/binds now/i);
+  });
+
+  it("flips the indicator to the bind-wait vocabulary while the bind is in flight", () => {
+    renderPicker({ phase: "Creating", submitting: true });
+
+    const phase = screen.getByTestId("harness-picker-phase");
+    expect(phase).toHaveTextContent(/waiting for the workspace/i);
+    expect(phase).toHaveAttribute("data-phase", "Creating");
+    expect(screen.getByTestId("harness-picker-submit")).toHaveTextContent("Creating…");
+  });
+
+  it("renders no phase indicator on a ready workspace or an absent phase", () => {
+    const { unmount } = renderPicker({ phase: "Active" });
+    expect(screen.queryByTestId("harness-picker-phase")).not.toBeInTheDocument();
+    unmount();
+
+    renderPicker({});
+    expect(screen.queryByTestId("harness-picker-phase")).not.toBeInTheDocument();
   });
 });
