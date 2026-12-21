@@ -574,6 +574,7 @@ function WorkspaceGroup({
             />
             <span className="flex-1 truncate">{workspace.name}</span>
             {workspace.harness && <HarnessBadge harness={workspace.harness} className="ml-1" />}
+            {activating && <Spinner size="sm" />}
             {!activating && workspace.phase && !isActive && !isSuspended && (
               workspace.bindBlocked ? (
                 // #2092: binds on this unbound workspace are failing to
