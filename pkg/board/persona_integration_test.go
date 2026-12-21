@@ -102,6 +102,73 @@ func (s *BoardSuite) TestPersona_StageEntryClaimsThenSpawns() {
 	s.Equal(1, s.countProjectEvents(p.ID, "persona_claim"), "the mint records its audit event")
 }
 
+// TestPersona_ReviewerSpawnCarriesResolvedModel — the #2307 §5.1
+// application lane across BOTH spawn legs. The 2026-12-21 live
+// exercise caught the reviewer lane born model-less: spawnFor never
+// attached the claim's resolved model, so every persona dispatch
+// carried NO model key and the harness default applied (on a
+// relay-configured pod: opencode-relay/big-pickle, whose exhausted
+// free tier 429'd each reviewer's first turn; the reclaim loop burned
+// the attempts into the failure terminus). The worker lane (spawnAfter)
+// already attached — this pin holds BOTH legs so the asymmetry cannot
+// return: a model-bearing story's persona spawn rides the SAME resolved
+// ref the worker dispatch rode; a model-less story's persona spawn
+// stays byte-identical (the honest-absence arm).
+func (s *BoardSuite) TestPersona_ReviewerSpawnCarriesResolvedModel() {
+	ctx := context.Background()
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	task := s.seedTask(e, "model-attach", nil, false)
+	// Stamp the story-level model (the chain's first level) on the row.
+	s.Require().NoError(func() error {
+		_, err := s.pool.Exec(ctx,
+			`UPDATE tasks SET model_ref=$1 WHERE id=$2`, "thekaocloud/glm-5.3-flash", task.ID)
+		return err
+	}(), "stamp model_ref")
+
+	spawner := &claimCapture{}
+	svc := board.NewService(s.pool, s.cfg,
+		board.WithWorkerSpawner(spawner.Spawn),
+		board.WithRoleDirectory(personaRoleDirectory()))
+	s.setStagePersonas(svc, p, map[string]board.PersonaConfig{
+		"in_review": {RoleID: reviewerRole.ID},
+	})
+
+	// Task 1 (model-bearing): the WORKER lane attached before this fix
+	// (spawnAfter's §5.1 attach) — keep it green; the REVIEWER lane is
+	// the born-red leg.
+	c, err := svc.ClaimNext(ctx, "w-"+ws, ws)
+	s.Require().NoError(err)
+	s.Require().Equal(task.ID, c.TaskID)
+	s.Require().Len(spawner.claims, 1, "worker grant")
+	s.Require().NotNil(spawner.claims[0].Model, "worker lane: the resolved model rides the dispatch (spawnAfter attach)")
+	s.Equal("thekaocloud/glm-5.3-flash", spawner.claims[0].Model.String())
+	s.Equal(board.ModelSourceStory, spawner.claims[0].ModelSource)
+
+	_, err = svc.MoveStage(ctx, s.agent(c.Assignee, c.ClaimToken), "", c.ShortID, board.StageInReview, "", "")
+	s.Require().NoError(err)
+	s.Require().Len(spawner.claims, 2, "worker grant + reviewer spawn")
+	pc := spawner.claims[1]
+	s.Require().NotNil(pc.Persona, "the in_review spawn carries the persona")
+	s.Require().NotNil(pc.Model, "reviewer lane: the persona spawn carries the claim's resolved model (spawnFor attach) — born-RED")
+	s.Equal("thekaocloud/glm-5.3-flash", pc.Model.String())
+	s.Equal(board.ModelSourceStory, pc.ModelSource)
+
+	// Task 2 (model-less): the honest-absence arm — an empty chain
+	// dispatches model-less on BOTH lanes (byte-identical back-compat).
+	task2 := s.seedTask(e, "model-absent", nil, false)
+	c2, err := svc.ClaimNext(ctx, "w2-"+ws, ws)
+	s.Require().NoError(err)
+	s.Require().Equal(task2.ID, c2.TaskID)
+	s.Require().Len(spawner.claims, 3, "second worker grant")
+	s.Nil(spawner.claims[2].Model, "worker lane: an empty chain dispatches model-less")
+	_, err = svc.MoveStage(ctx, s.agent(c2.Assignee, c2.ClaimToken), "", c2.ShortID, board.StageInReview, "", "")
+	s.Require().NoError(err)
+	s.Require().Len(spawner.claims, 4, "second reviewer spawn")
+	s.Nil(spawner.claims[3].Model, "reviewer lane: an empty chain stays model-less (honest absence)")
+}
+
 // TestPersona_ExplicitOptOutIsByteIdenticalToday — the back-compat
 // pin after the #1939 defaults flip: a project carrying the EXPLICIT
 // stagePersonas opt-out ({}, the {}-owns-the-mapping semantics) sees
