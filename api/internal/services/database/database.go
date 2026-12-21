@@ -1159,12 +1159,6 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 	return n, nil
 }
 
-// CountSessionIndex counts the workspace's durable session rows: every
-// non-deleted index row — archived INCLUDED (the owner's 2026-12-21
-// ruling: archiving never frees capacity), the user's explicit delete
-// excluded. Same WHERE shape as ListSessionIndex minus the payload.
-// The hard total-cap gate's count source.
-
 // ListSessionIndex returns the workspace's COMPLETE session listing
 // (sidebar surface; #1886): message-recency first, then — through the
 // #1880 NULL pool of dispatch-spawned sessions whose message streams
@@ -1177,6 +1171,12 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 // the sidebar's archived badge a page-local count. Death-marked rows
 // (#1882) are filtered ahead of the ordering.
 // The hard total-cap gate's count source.
+// CountSessionIndex counts the workspace's durable session rows: every
+// non-deleted index row — archived INCLUDED (the owner's 2026-12-21
+// ruling: archiving never frees capacity), the user's explicit delete
+// excluded. Same WHERE shape as ListSessionIndex minus the payload.
+// The hard total-cap gate's count source.
+
 func (s *Service) CountSessionIndex(ctx context.Context, workspaceID string) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx,
