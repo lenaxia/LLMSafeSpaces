@@ -222,7 +222,7 @@ type apiKeyAwareDB struct {
 	apiKeys map[string]*types.APIKey
 }
 
-func (d *apiKeyAwareDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+func (m *apiKeyAwareDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 

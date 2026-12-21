@@ -162,7 +162,7 @@ type recordingDB struct {
 	users map[string]*recordingUser
 }
 
-func (r *recordingDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+func (d *recordingDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
