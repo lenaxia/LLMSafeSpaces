@@ -804,14 +804,32 @@ func (s *Service) healthTruthPlane(ctx context.Context, h *Health, workspaceID s
 	// neverRegistered is the rows==0 check alone (IsZero is unreachable
 	// against a non-null COALESCE; the zero-time is never scanned).
 	neverRegistered := rows == 0
+	// The boot drain's visibility (the storm's second lesson): the fresh
+	// UNKNOWN presence rows are the re-derivation backlog in flight —
+	// bounded (the 128/tick parallel drain), but VISIBLE while it runs.
+	var unknownFresh int
+	if err := s.q().QueryRow(ctx, `
+		SELECT count(*) FROM session_presence
+		WHERE workspace_id = $1::uuid AND state = 'unknown'
+		  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err != nil {
+		// The probe's failure is a SILENT FALSE ZERO on exactly the
+		// visibility surface built to end the storm's blindness — the
+		// false-zero-from-unreachability class the storm's own fix #1
+		// killed. Loud, never silent (the router's twin probe logs too).
+		slog.Warn("board health: the truth-plane drain probe failed — UnknownFresh reports 0, the drain visibility is blind this pass",
+			"workspaceID", workspaceID, "error", err)
+		unknownFresh = 0
+	}
 	claimsActive := len(h.ActiveLeases)
 	degraded := false
 	if claimsActive > 0 {
-		degraded = neverRegistered || time.Since(freshest) > boardTruthPlaneStaleAfter
+		degraded = neverRegistered || time.Since(freshest) > boardTruthPlaneStaleAfter || unknownFresh > 0
 	}
 	line := &HealthTruthPlane{
 		IndexedRows:     rows,
 		NeverRegistered: neverRegistered,
+		UnknownFresh:    unknownFresh,
+		Recovering:      unknownFresh > 0,
 		ClaimsActive:    claimsActive,
 		Degraded:        degraded,
 	}

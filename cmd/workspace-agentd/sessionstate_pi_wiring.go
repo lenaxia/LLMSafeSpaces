@@ -1183,6 +1183,10 @@ type piEventPump struct {
 	password  string
 	logger    *zap.Logger
 	state     *piEventPumpState
+	// maxSubs is the subscription cap (the LRU relief valve's bound).
+	// Zero = piEventPumpMaxSubs (the production default 256); the pins
+	// drive it small so the drain-order geometry is observable.
+	maxSubs int
 	// ensure wakes the loop for one session's immediate subscription
 	// (the admission bootstrap's arm leg).
 	ensure chan string
@@ -1208,7 +1212,7 @@ func newPiEventPump(bridgeURL, password string, logger *zap.Logger) *piEventPump
 		bridgeURL: bridgeURL,
 		password:  password,
 		logger:    logger,
-		state:     &piEventPumpState{subs: map[string]struct{}{}, liveSub: map[string]struct{}{}},
+		state:     &piEventPumpState{subs: map[string]struct{}{}, liveSub: map[string]struct{}{}, lastEvent: map[string]time.Time{}, cancel: map[string]context.CancelFunc{}},
 		ensure:    make(chan string, 16),
 	}
 }
@@ -1273,14 +1277,33 @@ func (p *piEventPump) ensureSubscribed(ctx context.Context, sessionID string) bo
 // subscribeOne arms one session's subscription immediately (the ensure
 // leg): the add/cap/launch shape of scan's per-row branch, minus
 // the dir listing.
+func (p *piEventPump) maxSubsOrDefault() int {
+	if p.maxSubs > 0 {
+		return p.maxSubs
+	}
+	return piEventPumpMaxSubs
+}
+
 func (p *piEventPump) subscribeOne(ctx context.Context, sid string) {
 	if sid == "" {
 		return
 	}
-	if p.state.count() >= piEventPumpMaxSubs {
-		p.logger.Warn("pi event pump: ensure hit the subscription cap — the session streams on churn",
-			zap.String("session", sid), zap.Int("cap", piEventPumpMaxSubs))
-		return
+	if p.state.count() >= p.maxSubsOrDefault() {
+		// THE ENSURE LEG'S RELIEF VALVE (the 2026-12-20 storm's owner
+		// directive): an actively admitted session must NOT be refused
+		// while idle historical streams hold the cap — evict the
+		// least-recently-active subscription (the pi fleet's own
+		// evict-idle-child discipline mirrored) and arm the ensured
+		// session. A refused ensure = the turn's deltas and folds never
+		// stream = the busy latch + the dead streaming the storm shipped.
+		evicted := p.state.evictOldest()
+		if evicted == "" {
+			p.logger.Warn("pi event pump: ensure hit the subscription cap — nothing evictable, the session streams on churn",
+				zap.String("session", sid), zap.Int("cap", piEventPumpMaxSubs))
+			return
+		}
+		p.logger.Warn("pi event pump: ensure evicted the idlest subscription for the admitted session",
+			zap.String("session", sid), zap.String("evicted", evicted))
 	}
 	if !p.state.add(sid) {
 		return
@@ -1294,11 +1317,17 @@ func (p *piEventPump) spawnSession(ctx context.Context, sid string) {
 	if p.wg != nil {
 		p.wg.Add(1)
 	}
+	// The per-subscription dial context: the eviction's kill switch —
+	// a removed subscription's reader exits on its ctx.Err() at the
+	// next frame boundary (the LRU's own discipline).
+	subCtx, cancel := context.WithCancel(ctx)
+	p.state.setCancel(sid, cancel)
 	go func() {
 		if p.wg != nil {
 			defer p.wg.Done()
 		}
-		pumpSession(ctx, p.state, p.authority, p.bridgeURL, p.password, sid, p.logger)
+		defer p.state.remove(sid)
+		pumpSession(subCtx, p.state, p.authority, p.bridgeURL, p.password, sid, p.logger)
 	}()
 }
 
@@ -1310,6 +1339,22 @@ type piEventPumpState struct {
 	mu      sync.Mutex
 	subs    map[string]struct{}
 	liveSub map[string]struct{}
+	// lastEvent tracks each subscription's freshest event receipt — the
+	// LRU's recency (the eviction's victim: the idlest subscription, the
+	// one whose session has streamed nothing for the longest).
+	lastEvent map[string]time.Time
+	// cancel carries each subscription's dial-cancellation — the
+	// eviction's kill switch (a removed subscription's reader exits on
+	// its ctx.Err() at the next frame boundary).
+	cancel map[string]context.CancelFunc
+}
+
+// setCancel stores a subscription's dial-cancellation (the eviction's
+// kill switch — spawnSession's per-sub context).
+func (s *piEventPumpState) setCancel(id string, cancel context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel[id] = cancel
 }
 
 func (s *piEventPumpState) count() int {
@@ -1326,6 +1371,59 @@ func (s *piEventPumpState) add(id string) bool {
 	}
 	s.subs[id] = struct{}{}
 	return true
+}
+
+// touch records an event receipt for the LRU's recency (the active
+// session's freshest stream keeps it out of the eviction's crosshairs).
+func (s *piEventPumpState) touch(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.subs[id]; ok {
+		s.lastEvent[id] = time.Now()
+	}
+}
+
+// has reports the subscription's membership — the reader's own exit
+// check (an evicted subscription's reader observes its removal and
+// exits at the next frame boundary).
+func (s *piEventPumpState) has(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.subs[id]
+	return ok
+}
+
+// evictOldest removes the LEAST-recently-active subscription (the
+// idlest stream — the one whose session has streamed nothing for the
+// longest) and cancels its dial. Returns the evicted id, or "" when
+// there is nothing to evict. The ensure leg's relief valve: an actively
+// used session's admission outranks an idle historical stream (the
+// pi fleet's own LRU discipline — evict-idle-child — mirrored).
+func (s *piEventPumpState) evictOldest() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	victim := ""
+	var oldest time.Time
+	for id := range s.subs {
+		at, ok := s.lastEvent[id]
+		if !ok {
+			at = time.Time{} // never touched: the stalest candidate
+		}
+		if victim == "" || at.Before(oldest) {
+			victim, oldest = id, at
+		}
+	}
+	if victim == "" {
+		return ""
+	}
+	delete(s.subs, victim)
+	delete(s.liveSub, victim)
+	delete(s.lastEvent, victim)
+	if cancel := s.cancel[victim]; cancel != nil {
+		cancel()
+	}
+	delete(s.cancel, victim)
+	return victim
 }
 
 // markLive records an established subscription (the SSE response
@@ -1348,6 +1446,11 @@ func (s *piEventPumpState) remove(id string) {
 	defer s.mu.Unlock()
 	delete(s.subs, id)
 	delete(s.liveSub, id)
+	delete(s.lastEvent, id)
+	if cancel := s.cancel[id]; cancel != nil {
+		cancel()
+	}
+	delete(s.cancel, id)
 }
 
 // scan runs one discovery pass: list the session dir over the bridge
@@ -1372,7 +1475,7 @@ func (p *piEventPump) scan(ctx context.Context) {
 		if id == "" {
 			continue
 		}
-		if p.state.count() >= piEventPumpMaxSubs {
+		if p.state.count() >= p.maxSubsOrDefault() {
 			capped = true
 			break
 		}
@@ -1383,7 +1486,7 @@ func (p *piEventPump) scan(ctx context.Context) {
 	}
 	if capped {
 		p.logger.Warn("pi event pump: subscription cap reached — sessions beyond the cap stream on the next churn",
-			zap.Int("cap", piEventPumpMaxSubs))
+			zap.Int("cap", p.maxSubsOrDefault()))
 	}
 }
 
@@ -1483,6 +1586,11 @@ func pumpSession(ctx context.Context, state *piEventPumpState, authority *sessio
 			continue
 		}
 		authority.Ingest(pi.InjectSessionID(append([]byte(nil), raw...), sessionID))
+		// The LRU's recency touch: an active session's freshest stream
+		// keeps it out of the eviction's crosshairs (the ensure leg's
+		// relief valve evicts the IDLEST subscription — a busy session
+		// never is).
+		state.touch(sessionID)
 	}
 }
 

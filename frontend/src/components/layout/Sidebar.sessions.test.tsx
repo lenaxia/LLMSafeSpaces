@@ -28,6 +28,7 @@ vi.mock("../../api/workspaces", () => ({
     activate: vi.fn().mockResolvedValue({ resumed: "ws-1" }),
     ensureSession: vi.fn().mockResolvedValue({ sessionId: "sess-1", workspaceId: "ws-1" }),
     getSessions: vi.fn(),
+    getSessionsWithTruthState: vi.fn(),
     getStatus: vi.fn().mockResolvedValue(null),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
@@ -70,10 +71,14 @@ describe("Sidebar — session title display", () => {
       items: [{ id: "ws-1", name: "My Workspace", phase: "Active", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "Clone lenaxia/llmsafespaces", messageCount: 3, status: "idle", hasUnread: false },
       { id: "sess-2", title: "Fix the bug", messageCount: 1, status: "active", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -88,9 +93,13 @@ describe("Sidebar — session title display", () => {
       items: [{ id: "ws-1", name: "My Workspace", phase: "Active", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", messageCount: 3, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -104,9 +113,13 @@ describe("Sidebar — session title display", () => {
       items: [{ id: "ws-1", name: "My Workspace", phase: "Active", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", messageCount: 3, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -116,12 +129,18 @@ describe("Sidebar — session title display", () => {
     });
 
     // Simulate what useSessionTitle does: directly update the cache
-    qc.setQueryData<SessionListItem[]>(["sessions", "ws-1"], (old) => {
-      if (!old) return old;
-      return old.map((s) =>
-        s.id === "sess-1" ? { ...s, title: "Clone lenaxia/llmsafespaces" } : s,
-      );
-    });
+    qc.setQueryData<{ sessions: SessionListItem[]; recovering: boolean; unknownFresh: number }>(
+      ["sessions", "ws-1"],
+      (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          sessions: old.sessions.map((s) =>
+            s.id === "sess-1" ? { ...s, title: "Clone lenaxia/llmsafespaces" } : s,
+          ),
+        };
+      },
+    );
 
     // Sidebar should now show the updated title
     await waitFor(() => {
@@ -135,11 +154,15 @@ describe("Sidebar — session title display", () => {
       items: [{ id: "ws-1", name: "My Workspace", phase: "Active", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "Has Title", messageCount: 5, status: "idle", hasUnread: false },
       { id: "sess-2", messageCount: 0, status: "idle", hasUnread: false },
       { id: "sess-3", title: "Another Title", messageCount: 2, status: "active", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -155,10 +178,14 @@ describe("Sidebar — session title display", () => {
       items: [{ id: "ws-1", name: "My Workspace", phase: "Active", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", messageCount: 1, status: "idle", hasUnread: false },
       { id: "sess-2", title: "Keep This", messageCount: 2, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -167,12 +194,18 @@ describe("Sidebar — session title display", () => {
     });
 
     // Update only sess-1
-    qc.setQueryData<SessionListItem[]>(["sessions", "ws-1"], (old) => {
-      if (!old) return old;
-      return old.map((s) =>
-        s.id === "sess-1" ? { ...s, title: "Updated Title" } : s,
-      );
-    });
+    qc.setQueryData<{ sessions: SessionListItem[]; recovering: boolean; unknownFresh: number }>(
+      ["sessions", "ws-1"],
+      (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          sessions: old.sessions.map((s) =>
+            s.id === "sess-1" ? { ...s, title: "Updated Title" } : s,
+          ),
+        };
+      },
+    );
 
     await waitFor(() => {
       expect(screen.getByText("Updated Title")).toBeInTheDocument();
@@ -191,10 +224,14 @@ describe("S36.5 — per-session context usage indicator in sidebar", () => {
       items: [{ id: "ws-1", name: "My Workspace", phase: "Active", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "Debug session", messageCount: 5, status: "idle" },
       { id: "sess-2", title: "Refactor session", messageCount: 2, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
   });
 
   function renderSidebar() {
@@ -213,10 +250,14 @@ describe("S36.5 — per-session context usage indicator in sidebar", () => {
     // Pre-populate sessions cache with per-session context data.
     // context_used is now read from the sessions list (session_index via API),
     // not from the workspace-status sessions array.
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Debug session", messageCount: 3, status: "idle", hasUnread: false, contextUsed: 42000 },
       { id: "sess-2", title: "Refactor session", messageCount: 1, status: "idle", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -244,9 +285,13 @@ describe("S36.5 — per-session context usage indicator in sidebar", () => {
   });
 
   it("updates context indicator when workspace status cache is updated", async () => {
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Debug session", messageCount: 2, status: "idle", hasUnread: false, contextUsed: 10000 },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -255,9 +300,13 @@ describe("S36.5 — per-session context usage indicator in sidebar", () => {
     });
 
     // Update sessions cache — simulates a sessions-list poll refreshing context
-    qc.setQueryData(["sessions", "ws-1"], [
+qc.setQueryData(["sessions", "ws-1"], {
+      sessions: [
       { id: "sess-1", title: "Debug session", messageCount: 3, status: "idle", hasUnread: false, contextUsed: 75000 },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     await waitFor(() => {
       expect(screen.getAllByText("75K").length).toBeGreaterThan(0);
@@ -282,9 +331,13 @@ describe("Sidebar — interrupted sessions (#786)", () => {
       items: [{ id: "ws-1", name: "My Workspace", phase: "Active", userId: "u1", runtime: "base", storageSize: "5Gi", createdAt: "", updatedAt: "" }],
       pagination: { limit: 20, offset: 0, total: 1 },
     });
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "Was running", messageCount: 3, status: "busy", hasUnread: false },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     render(

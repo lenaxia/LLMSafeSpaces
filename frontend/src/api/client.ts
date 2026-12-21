@@ -71,8 +71,42 @@ async function request<T>(
   return JSON.parse(text) as T;
 }
 
+// requestWithMeta is the headers-preserving twin of request: the same
+// auth/error ceremony, the body AND the response headers returned —
+// the additive-response-header surfaces (the truth-plane recovery
+// indication) read through it without breaking the bare-array
+// contracts.
+async function requestWithMeta<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<{ data: T; headers: Headers }> {
+  const { apiBaseUrl } = getEnv();
+  const url = `${apiBaseUrl}${path}`;
+  const isFormData = options.body instanceof FormData;
+  const res = await fetch(url, {
+    ...options,
+    credentials: "include",
+    headers: {
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...options.headers as Record<string, string>,
+    },
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ error: res.statusText }));
+    await handleUnauthorized(res.status, path, body);
+    throw new ApiClientError(res.status, body);
+  }
+
+  if (res.status === 204) return { data: undefined as T, headers: res.headers };
+  const text = await res.text();
+  if (text === "") return { data: undefined as T, headers: res.headers };
+  return { data: JSON.parse(text) as T, headers: res.headers };
+}
+
 export const api = {
   get: <T>(path: string, options?: RequestInit) => request<T>(path, options),
+  getWithMeta: <T>(path: string, options?: RequestInit) => requestWithMeta<T>(path, options),
   post: <T>(path: string, body?: unknown, extraHeaders?: Record<string, string>) =>
     request<T>(path, {
       method: "POST",

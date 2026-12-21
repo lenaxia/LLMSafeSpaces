@@ -38,14 +38,15 @@ type accountingRow struct {
 	CooldownUntil *time.Time
 	Stage         string
 	ClaimToken    *string
+	Assignee      *string
 }
 
 func (s *BoardSuite) accountingRow(taskID string) accountingRow {
 	var r accountingRow
 	err := s.pool.QueryRow(context.Background(),
-		`SELECT failure_count, attempts, last_failure_at, cooldown_until, stage, claim_token::text
+		`SELECT failure_count, attempts, last_failure_at, cooldown_until, stage, claim_token::text, assignee_session
 		 FROM tasks WHERE id=$1`, taskID).
-		Scan(&r.FailureCount, &r.Attempts, &r.LastFailureAt, &r.CooldownUntil, &r.Stage, &r.ClaimToken)
+		Scan(&r.FailureCount, &r.Attempts, &r.LastFailureAt, &r.CooldownUntil, &r.Stage, &r.ClaimToken, &r.Assignee)
 	s.Require().NoError(err)
 	return r
 }

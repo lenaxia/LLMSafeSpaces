@@ -29,6 +29,7 @@ vi.mock("../../api/workspaces", () => ({
     activate: vi.fn().mockResolvedValue({ resumed: "ws-1" }),
     ensureSession: vi.fn().mockResolvedValue({ sessionId: "sess-1", workspaceId: "ws-1" }),
     getSessions: vi.fn(),
+    getSessionsWithTruthState: vi.fn(),
     getStatus: vi.fn().mockResolvedValue(null),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
@@ -74,9 +75,13 @@ describe("Sidebar — Force Stop kebab menu item", () => {
   });
 
   it("calls abortSession with the correct workspace + session IDs", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "First session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 
@@ -92,9 +97,13 @@ describe("Sidebar — Force Stop kebab menu item", () => {
   });
 
   it("Force Stop fires without a confirmation dialog", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "First session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
 
@@ -113,9 +122,13 @@ describe("Sidebar — Force Stop kebab menu item", () => {
   });
 
   it("surfaces an alert when abortSession rejects", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "sess-1", title: "First session", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
     (workspacesApi.abortSession as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("boom"));
 
     const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
@@ -136,10 +149,14 @@ describe("Sidebar — Force Stop kebab menu item", () => {
   });
 
   it("board-worker child session Force Stop uses the parent workspace ID (ruling 6)", async () => {
-    (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mockResolvedValue([
+    (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sessions: [
       { id: "worker", title: "Board worker", origin: "worker", messageCount: 1, status: "idle" },
       { id: "child", title: "Subtask child", parentId: "worker", messageCount: 1, status: "idle" },
-    ]);
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    });
 
     renderSidebar();
 

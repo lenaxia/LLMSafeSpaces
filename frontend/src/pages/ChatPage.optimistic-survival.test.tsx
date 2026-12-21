@@ -209,12 +209,16 @@ async function sendText(text: string) {
   // spinner → ChatView branch; a textarea grabbed before that is replaced
   // by a fresh uncontrolled node with an empty value).
   await screen.findByTestId("chat-view");
-  const textarea = screen.getByRole("textbox");
+  // findByRole (not getByRole): the async sessions/history query
+  // resolution can remount ChatView between the find and the first
+  // keystroke — the instant lookup races the mount on slow runners
+  // (the CI flake class; ~1-in-8 locally, deterministic-safe here).
+  const textarea = await screen.findByRole("textbox");
   await waitFor(() => expect(textarea).not.toBeDisabled());
   await userEvent.type(textarea, text);
-  // Re-query: async query resolution can re-render ChatView between the
-  // type and the keypress, detaching the earlier node.
-  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  // Re-query with the same retry semantics: the remount race applies
+  // to the keypress's node too.
+  fireEvent.keyDown(await screen.findByRole("textbox"), { key: "Enter" });
   await waitFor(() => expect(messagesApi.sendAsync).toHaveBeenCalled());
 }
 

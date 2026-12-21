@@ -96,6 +96,22 @@ export const workspacesApi = {
     api.get<SessionListItem[]>(
       `/workspaces/${id}/sessions${opts?.includeArchived ? "?include_archived=true" : ""}`
     ),
+  // getSessionsWithTruthState is the truth-plane recovery read (the
+  // 2026-12-20 storm's owner directive): the SAME list, plus the
+  // additive response headers — the workspace is RECOVERING FROM A
+  // FAULT while the boot re-derivation drains (X-Workspace-Truth-
+  // Recovering / X-Workspace-Truth-Unknown-Fresh), and the UI must say
+  // so instead of rendering unknown as busy.
+  getSessionsWithTruthState: (id: string, opts?: { includeArchived?: boolean }) =>
+    api
+      .getWithMeta<SessionListItem[]>(
+        `/workspaces/${id}/sessions${opts?.includeArchived ? "?include_archived=true" : ""}`
+      )
+      .then(({ data, headers }) => ({
+        sessions: data,
+        recovering: headers.get("X-Workspace-Truth-Recovering") === "true",
+        unknownFresh: Number(headers.get("X-Workspace-Truth-Unknown-Fresh") ?? "0"),
+      })),
   // D6 (#998): persisted hung-session alerts (24h retention server-side).
   getAlerts: (id: string) =>
     api.get<{ alerts: SessionAlert[] }>(`/workspaces/${id}/alerts`).then((r) => r.alerts ?? []),

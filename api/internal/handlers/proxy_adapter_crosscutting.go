@@ -15,7 +15,7 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
-const adapterRetryAfterSec = 10
+const AdapterRetryAfterSec = 10
 
 // resolveWorkspaceForAdapter performs the workspace-readiness check
 // used by every adapter-served route. It fetches
@@ -54,20 +54,20 @@ func (h *ProxyHandler) resolveWorkspaceForAdapter(c *gin.Context, workspaceID st
 	}
 
 	if workspace.Status.Phase != phaseActive || workspace.Status.PodIP == "" {
-		c.Header("Retry-After", fmt.Sprintf("%d", adapterRetryAfterSec))
+		c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":      "workspace not ready",
 			"phase":      workspace.Status.Phase,
-			"retryAfter": adapterRetryAfterSec,
+			"retryAfter": AdapterRetryAfterSec,
 		})
 		return nil, false
 	}
 
 	if !h.acquireConnection(workspaceID) {
-		c.Header("Retry-After", fmt.Sprintf("%d", adapterRetryAfterSec))
+		c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
 		c.JSON(http.StatusTooManyRequests, gin.H{
 			"error":      "connection limit reached",
-			"retryAfter": adapterRetryAfterSec,
+			"retryAfter": AdapterRetryAfterSec,
 		})
 		return nil, false
 	}
@@ -88,11 +88,11 @@ func (h *ProxyHandler) checkAdapterSessionLimit(c *gin.Context, workspace *v1.Wo
 		maxSessions = defaultMaxActiveSessions
 	}
 	if !h.checkAndAddActiveSession(c.Request.Context(), workspaceID, sessionID, maxSessions) {
-		c.Header("Retry-After", fmt.Sprintf("%d", adapterRetryAfterSec))
+		c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
 		c.JSON(http.StatusTooManyRequests, gin.H{
 			"error":             "active session limit reached",
 			"maxActiveSessions": maxSessions,
-			"retryAfter":        adapterRetryAfterSec,
+			"retryAfter":        AdapterRetryAfterSec,
 		})
 		return false
 	}

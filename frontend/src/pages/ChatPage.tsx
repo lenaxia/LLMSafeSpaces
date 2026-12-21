@@ -33,13 +33,15 @@ import type { AgentRestartEvent } from "../api/types";
 import { AgentReloadBanner } from "../components/workspace/AgentReloadBanner";
 import { DiskUsageBar } from "../components/workspace/DiskUsageBar";
 import { DiskRecoveryStrip } from "../components/workspace/DiskRecoveryStrip";
+import { TruthRecoveryStrip } from "../components/workspace/TruthRecoveryStrip";
 import { Spinner } from "../components/ui/Spinner";
 import { Button } from "../components/ui/Button";
 import { HarnessPickerDialog } from "../components/workspace/HarnessPickerDialog";
 import { FALLBACK_HARNESS_OPTIONS } from "../components/workspace/harnessMeta";
 import { KebabMenu } from "../components/ui/KebabMenu";
 import type { KebabMenuItem } from "../components/ui/KebabMenu";
-import type { Message, SessionListItem, WorkspaceStreamEvent, WorkspaceAlertEvent } from "../api/types";
+import type { Message, WorkspaceStreamEvent, WorkspaceAlertEvent } from "../api/types";
+import { updateSessionsCache } from "../lib/sessionsCache";
 import { QuestionPrompt } from "../components/chat/QuestionPrompt";
 import { PermissionPrompt } from "../components/chat/PermissionPrompt";
 import { useIsMobile } from "../hooks/useMediaQuery";
@@ -309,11 +311,13 @@ export function ChatPage() {
 
   // Subscribe to sessions query so lastSeenAt is reactive: re-renders when
   // the sessions list refetches (e.g. after mark-seen invalidates the query).
+  // The query rides the truth-state meta shape (the Sidebar owns the fetch
+  // lifecycle — this consumer reads the body only).
   const { data: lastSeenAt } = useQuery({
     queryKey: ["sessions", workspaceId],
-    queryFn: () => workspacesApi.getSessions(workspaceId!, { includeArchived: true }),
+    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId!, { includeArchived: true }),
     enabled: !!workspaceId && !!sessionId,
-    select: (sessions) => sessions.find((s) => s.id === sessionId)?.lastSeenAt,
+    select: (truth) => truth.sessions.find((s) => s.id === sessionId)?.lastSeenAt,
     staleTime: 30_000,
     notifyOnChangeProps: ["data"],
   });
@@ -324,13 +328,18 @@ export function ChatPage() {
   // notifyOnChangeProps:["data"] limits re-renders to data changes only.
   // We find the active session from the full list in the render body (not via `select`)
   // to avoid TanStack Query's structural-sharing optimisation dropping updates.
-  const { data: sessionsListData } = useQuery({
+  // The query rides the truth-state meta shape: the same fetch carries the
+  // workspace's recovery indication (the strip below reads recovering /
+  // unknownFresh from the response headers — the 2026-12-20 storm's owner
+  // directive: taking time is fine, SILENCE is not).
+  const { data: sessionsTruth } = useQuery({
     queryKey: ["sessions", workspaceId],
-    queryFn: () => workspacesApi.getSessions(workspaceId!, { includeArchived: true }),
+    queryFn: () => workspacesApi.getSessionsWithTruthState(workspaceId!, { includeArchived: true }),
     enabled: !!workspaceId,
     staleTime: Infinity,
     notifyOnChangeProps: ["data"],
   });
+  const sessionsListData = sessionsTruth?.sessions;
   const activeSessionData = sessionsListData?.find((s) => s.id === sessionId);
 
   // Subtask (subagent) sessions have a parentId — they are spawned by the
@@ -1009,10 +1018,16 @@ export function ChatPage() {
       // Session-scoped events for other sessions only feed the sidebar
       // title (updated below); the viewed session's renderer ignores them.
       if (evt.type === EventType.SESSION_UPDATED && evt.session?.title && workspaceId) {
-        queryClient.setQueryData<SessionListItem[]>(["sessions", workspaceId], (old) => {
-          if (!old) return old;
-          return old.map((s) => s.id === evt.sessionId ? { ...s, title: evt.session!.title } : s);
-        });
+        // The cache entry is the truth-state META shape (the query
+        // rides getSessionsWithTruthState — the same fetch carries the
+        // recovery headers): the update rides the sessionsCache seam —
+        // map the BODY, preserve the meta. Mapping the entry itself
+        // would throw old.map-is-not-a-function on every
+        // SESSION_UPDATED event (the shape the sidebar's title fix
+        // rides — caught first-hand by the cache-contract test).
+        updateSessionsCache(queryClient, workspaceId, (s) =>
+          s.id === evt.sessionId ? { ...s, title: evt.session!.title } : s
+        );
       }
       return;
     }
@@ -1044,10 +1059,16 @@ export function ChatPage() {
       case EventType.SESSION_UPDATED: {
         const title = evt.session?.title;
         if (title && workspaceId) {
-          queryClient.setQueryData<SessionListItem[]>(["sessions", workspaceId], (old) => {
-            if (!old) return old;
-            return old.map((s) => s.id === evt.sessionId ? { ...s, title } : s);
-          });
+          // The cache entry is the truth-state META shape (the query
+          // rides getSessionsWithTruthState — the same fetch carries the
+          // recovery headers): the update rides the sessionsCache seam —
+          // map the BODY (truth.sessions) and preserve the meta verbatim.
+          // Mapping the entry itself would throw old.map-is-not-a-function
+          // on every SESSION_UPDATED event (the shape the sidebar's title
+          // fix rides — caught first-hand by the cache-contract test).
+          updateSessionsCache(queryClient, workspaceId, (s) =>
+            s.id === evt.sessionId ? { ...s, title } : s
+          );
         }
         return;
       }
@@ -1498,6 +1519,13 @@ export function ChatPage() {
           workspaceId={workspaceId ?? undefined}
           diskUsedBytes={status?.diskUsedBytes}
           diskTotalBytes={status?.diskTotalBytes}
+        />
+      )}
+
+      {isReady && (
+        <TruthRecoveryStrip
+          recovering={sessionsTruth?.recovering}
+          unknownFresh={sessionsTruth?.unknownFresh}
         />
       )}
 

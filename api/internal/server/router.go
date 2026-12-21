@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -24,6 +25,7 @@ import (
 	apilogger "github.com/lenaxia/llmsafespaces/api/internal/logger"
 	"github.com/lenaxia/llmsafespaces/api/internal/middleware"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/auth"
+	"github.com/lenaxia/llmsafespaces/api/internal/services/database"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/sessionindex"
 	"github.com/lenaxia/llmsafespaces/api/internal/services/workspace"
 	"github.com/lenaxia/llmsafespaces/api/internal/utilities"
@@ -1567,7 +1569,70 @@ func workspaceSessionsListHandler(c *gin.Context, wsSvc interfaces.WorkspaceServ
 			}
 		}
 	}
+	// The truth-plane recovery indication (the 2026-12-20 storm's
+	// lesson — the owner's directive: taking time is fine, SILENCE is
+	// not): the boot re-derivation's backlog (the fresh UNKNOWN
+	// presence rows) means the workspace is RECOVERING FROM A FAULT —
+	// the session states are syncing, and the user must SEE that
+	// instead of rendering unknown as busy. Additive response headers
+	// (the array contract preserved byte-for-byte): the frontend's
+	// list fetch reads them and renders the workspace-level recovering
+	// banner + the per-session syncing badge.
+	if dbRaw := services.GetDatabase(); dbRaw != nil {
+		if dbSvc, ok := dbRaw.(*database.Service); ok && dbSvc.DB != nil {
+			var unknownFresh int
+			if err := dbSvc.DB.QueryRowContext(c.Request.Context(), `
+				SELECT count(*) FROM session_presence
+				WHERE workspace_id = $1::uuid AND state = 'unknown'
+				  AND published_at > now() - interval '10 minutes'`, workspaceID).Scan(&unknownFresh); err == nil && unknownFresh > 0 {
+				c.Header("X-Workspace-Truth-Recovering", "true")
+				c.Header("X-Workspace-Truth-Unknown-Fresh", strconv.Itoa(unknownFresh))
+			} else if err == nil {
+				c.Header("X-Workspace-Truth-Recovering", "false")
+			} else {
+				// The recovery probe failed: the SILENT path is the storm's
+				// own class (a dead truth plane that nobody noticed for six
+				// hours). Loud, never silent — the headers omit, the log
+				// carries the failure.
+				slog.Warn("workspace sessions list: the truth-plane recovery probe failed — the recovery headers omitted",
+					"workspaceID", workspaceID, "error", err)
+			}
+		}
+	}
 	c.JSON(http.StatusOK, sessions)
+}
+
+// workspaceSessionsNewHandler is the POST /sessions/new route body
+// (extracted from registerWorkspaceRoutes for the gocyclo gate): the
+// MaxActiveSessions gate rides the creation (Epic 13's platform
+// config), then the bind-once harness and the EnsureSession.
+func workspaceSessionsNewHandler(c *gin.Context, wsSvc interfaces.WorkspaceService, authSvc interfaces.AuthService, proxyHandler *handlers.ProxyHandler) {
+	userID := authSvc.GetUserID(c)
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+	if proxyHandler != nil {
+		if !proxyHandler.EnforceMaxActiveSessionsOnCreate(c, c.Param("id")) {
+			return
+		}
+	}
+	// Bind-once harness (owner ruling 2026-11-16): the optional body
+	// carries the picker's submit on an unbound workspace (binds
+	// atomically with the session). Empty body and empty harness are
+	// legal — the bound harness (or the opencode non-interactive
+	// default for a still-unbound workspace) is used; a mismatched
+	// harness on a bound workspace 409s in the service.
+	harness, ok := parseSessionsNewHarnessBody(c)
+	if !ok {
+		return
+	}
+	resp, err := wsSvc.EnsureSession(c.Request.Context(), userID, c.Param("id"), harness)
+	if err != nil {
+		respondWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // workspaceRefMiddleware builds #1757's workspace-phrase resolution
@@ -1863,28 +1928,7 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 	})
 
 	idGroup.POST("/sessions/new", func(c *gin.Context) {
-		userID := authSvc.GetUserID(c)
-		if userID == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
-			return
-		}
-		// Bind-once harness (owner ruling 2026-11-16): the optional
-		// body carries the picker's submit on an unbound workspace
-		// (binds atomically with the session). Empty body and empty
-		// harness are legal — the bound harness (or the opencode
-		// non-interactive default for a still-unbound workspace) is
-		// used; a mismatched harness on a bound workspace 409s in the
-		// service.
-		harness, ok := parseSessionsNewHarnessBody(c)
-		if !ok {
-			return
-		}
-		resp, err := wsSvc.EnsureSession(c.Request.Context(), userID, c.Param("id"), harness)
-		if err != nil {
-			respondWithError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, resp)
+		workspaceSessionsNewHandler(c, wsSvc, authSvc, proxyHandler)
 	})
 
 	// PUT /harness — the explicit bind of an UNBOUND workspace's

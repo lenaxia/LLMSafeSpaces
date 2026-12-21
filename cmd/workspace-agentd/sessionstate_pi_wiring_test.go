@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -1842,4 +1843,158 @@ func TestPiStatusz_ReportsObservedProviders(t *testing.T) {
 	require.Contains(t, resp.Connected, "thekaocloud")
 	require.Contains(t, resp.Connected, "relay")
 	require.Equal(t, 2, resp.ProvidersConfigured)
+}
+
+// TestPiEventPump_EnsureEvictsIdleSubscription — the 2026-12-20 storm's
+// owner-directive pin: an actively ADMITTED session must never be
+// refused its event stream while idle historical subscriptions hold the
+// cap. The pump's cap is 2; A and B hold it; C's ensure (the admission
+// path's own bootstrap arm) evicts the IDLEST subscription and arms C.
+// Born-RED: the pre-fix shape refuses C outright ("the session streams
+// on churn" — which, for a 993-session workspace whose dir listing is
+// first-come-oldest, means NEVER: the user's session streams nothing
+// and its badge latches busy).
+//
+// The LRU proof rides the touch: A receives an event (the recency
+// fresh), B stays silent (the stalest) — the eviction's victim is B,
+// never A. The scan's cap probe also asserts the pump's own cap field
+// (the pins' 2, not the production 256).
+func TestPiEventPump_EnsureEvictsIdleSubscription(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// The bridge stub: the SSE streams per session (the keepalive
+	// frames, flushing — the pumpSession's scanner consumes them).
+	var streamClosed sync.Map // sessionID -> chan struct{}
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/events") {
+			http.NotFound(w, r)
+			return
+		}
+		sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/pi/sessions/"), "/events")
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		flusher.Flush()
+		done := make(chan struct{})
+		streamClosed.Store(sid, done)
+		defer close(done)
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-tick.C:
+				_, _ = w.Write([]byte("data: {\"kind\":\"keepalive\"}\n\n"))
+				flusher.Flush()
+			}
+		}
+	}))
+	defer bridge.Close()
+
+	logger := zap.NewNop()
+	p := newPiEventPump(bridge.URL, "pw", logger)
+	p.maxSubs = 2
+	wg := &sync.WaitGroup{}
+	pctx, pcancel := startPiEventPumpForTest(t, p, wg)
+	defer pcancel()
+
+	// A and B hold the cap. A streams an event (the touch: the LRU's
+	// recency fresh); B stays silent (the stalest). All three dials ride
+	// the ONE test-scoped cancellable parent (pctx — the pump loop's own
+	// ctx): a dial on context.Background() orphans the reader from
+	// pcancel, and the deferred bridge.Close() then blocks forever on
+	// the outstanding SSE request (the CI hang class — 2× 25m timeouts).
+	p.state.add("ses-A")
+	p.spawnSession(pctx, "ses-A")
+	p.state.add("ses-B")
+	p.spawnSession(pctx, "ses-B")
+	require.Eventually(t, func() bool { return p.state.isLive("ses-A") && p.state.isLive("ses-B") },
+		3*time.Second, 20*time.Millisecond, "A and B's streams establish")
+	p.state.touch("ses-A") // A's recency: the LRU keeps A, evicts B
+
+	// C's ensure: the admission's bootstrap arm — the eviction's relief
+	// valve must arm C (born-red: the pre-fix shape refuses).
+	p.subscribeOne(pctx, "ses-C")
+	require.True(t, p.state.has("ses-C"),
+		"the ensured session must be armed (born-red: the pre-fix shape refused it — the user's session streamed nothing)")
+	require.False(t, p.state.has("ses-B"),
+		"the eviction's victim is the IDLEST subscription (B never streamed), never the touched A")
+	require.True(t, p.state.has("ses-A"), "the touched session survives")
+
+	// THE UNWIND PIN (the regression guard for the CI 25m-timeout
+	// class): the pump's parent cancel must REACH every per-sub dial —
+	// pumpSession rides NewRequestWithContext(subCtx), so the readers
+	// exit, the subscriptions drain, and the deferred bridge.Close()
+	// below can never block on an orphaned live stream. Born-RED:
+	// against the context.Background() dial shape the readers are
+	// orphaned from pcancel, this Eventually times out (and the
+	// deferred Close then hangs the package — the 2× 25m CI lane kill).
+	pcancel()
+	require.Eventually(t, func() bool { return p.state.count() == 0 },
+		2*time.Second, 20*time.Millisecond,
+		"the pump's parent cancel unwinds every subscription reader (the per-sub dial rides the pump's ctx)")
+}
+
+// TestPiEventPump_ScanStillBoundsCap — the scan's cap discipline is
+// untouched: the discovery pass respects the cap (the LRU is the ENSURE
+// leg's relief valve only — the scan never evicts).
+func TestPiEventPump_ScanStillBoundsCap(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			flusher.Flush()
+			<-r.Context().Done()
+			return
+		}
+		// The listing: three sessions (the cap 2 bounds the subs). The
+		// wire shape mirrors the production bridge's contract
+		// ({"sessions":[{"id":...}]} — piBridgeSessionList's parser), not
+		// an invented {"data":[...]} that decodes to zero ids.
+		_, _ = w.Write([]byte(`{"sessions":[{"id":"s1"},{"id":"s2"},{"id":"s3"}]}`))
+	}))
+	defer bridge.Close()
+
+	logger := zap.NewNop()
+	p := newPiEventPump(bridge.URL, "pw", logger)
+	p.maxSubs = 2
+	wg := &sync.WaitGroup{}
+	pctx, pcancel := startPiEventPumpForTest(t, p, wg)
+	defer pcancel()
+	// The scan rides the test-scoped cancellable parent (never
+	// context.Background() — the spawned readers must unwind with the
+	// pin, or the deferred bridge.Close() blocks on their live streams).
+	p.scan(pctx)
+	require.Equal(t, 2, p.state.count(),
+		"the scan's cap discipline holds — the LRU belongs to the ensure leg alone")
+}
+
+// startPiEventPumpForTest binds the pump's loop with the test's WaitGroup
+// and a REAL light authority (the per-session reader's Ingest walks the
+// authority's parse path — a nil authority SIGSEGVs the ordinals'
+// atomic: the pump pins need the parse boundary alive). Returns the
+// pump loop's OWN cancellable parent ctx: the pins' direct dials
+// (spawnSession/subscribeOne/scan) must ride it, never
+// context.Background() — an orphaned reader blocks bridge.Close()
+// forever (the CI 25m-timeout class).
+func startPiEventPumpForTest(t *testing.T, p *piEventPump, wg *sync.WaitGroup) (context.Context, context.CancelFunc) {
+	auth, err := sessionstate.New(sessionstate.Config{
+		PlatformDir: t.TempDir(),
+		Parser:      newPiEventParser(),
+		Passwords:   []string{"pw"},
+	})
+	if err != nil {
+		t.Fatalf("sessionstate.New: %v", err)
+	}
+	pctx, pcancel := context.WithCancel(context.Background())
+	t.Cleanup(pcancel) // the safety net; the pins' own defer runs FIRST
+	p.start(pctx, wg, auth)
+	return pctx, pcancel
+}
+
+func (s *piEventPumpState) isLive(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.liveSub[id]
+	return ok
 }

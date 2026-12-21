@@ -38,6 +38,13 @@ vi.mock("../../api/workspaces", () => ({
     getSessions: vi.fn().mockResolvedValue([
       { id: "sess-1", title: "t", messageCount: 0, status: "idle", hasUnread: false },
     ]),
+    getSessionsWithTruthState: vi.fn().mockResolvedValue({
+      sessions: [
+      { id: "sess-1", title: "t", messageCount: 0, status: "idle", hasUnread: false },
+      ],
+      recovering: false,
+      unknownFresh: 0,
+    }),
     getStatus: vi.fn().mockResolvedValue(null),
     renameWorkspace: vi.fn().mockResolvedValue(undefined),
     deleteWorkspace: vi.fn().mockResolvedValue(undefined),
@@ -83,7 +90,7 @@ describe("Sidebar — sessions query refetch floor (#1646)", () => {
     // Initial mount: workspace list renders, the expanded workspace's
     // sessions query fetches once.
     await vi.advanceTimersByTimeAsync(1_000);
-    const initial = (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mock.calls.filter(
+    const initial = (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mock.calls.filter(
       (c: unknown[]) => c[0] === "ws-1",
     ).length;
     expect(initial).toBeGreaterThanOrEqual(1);
@@ -91,7 +98,7 @@ describe("Sidebar — sessions query refetch floor (#1646)", () => {
     // 61s of nothing: no SSE events, no window focus. The floor must
     // have refetched the mounted query at least once more.
     await vi.advanceTimersByTimeAsync(61_000);
-    const after = (workspacesApi.getSessions as ReturnType<typeof vi.fn>).mock.calls.filter(
+    const after = (workspacesApi.getSessionsWithTruthState as ReturnType<typeof vi.fn>).mock.calls.filter(
       (c: unknown[]) => c[0] === "ws-1",
     ).length;
     expect(after).toBeGreaterThanOrEqual(initial + 1);

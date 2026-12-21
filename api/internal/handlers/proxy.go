@@ -518,3 +518,69 @@ func (h *ProxyHandler) SetTimezonePush(p TimezonePusher, r UserTimezoneReader) {
 	h.timezonePusher = p
 	h.userTimezones = r
 }
+
+// ResolveWorkspaceForAdapter is the exported resolve seam. NOT
+// read-only: the resolve ACQUIRES a connection slot (the adapter
+// crosscutting's own discipline) — every caller MUST release it on
+// every exit (ReleaseAdapterConnection), or the workspace's connection
+// cap bricks its adapter routes. The resolve's failures write their own
+// responses; the caller returns on !ok without a second write.
+func (h *ProxyHandler) ResolveWorkspaceForAdapter(c *gin.Context, workspaceID string) (*v1.Workspace, bool) {
+	return h.resolveWorkspaceForAdapter(c, workspaceID)
+}
+
+// ActiveSessionCount is the exported active-set count (the creation
+// path's MaxActiveSessions check counts the SAME set the write-op
+// checks enforce — one definition of "active", every consumer).
+func (h *ProxyHandler) ActiveSessionCount(ctx context.Context, workspaceID string) int {
+	return h.activeSessionCount(ctx, workspaceID)
+}
+
+// DefaultMaxActiveSessions is the platform default when the workspace's
+// CRD field is unset (the config's contract — Epic 13).
+func (h *ProxyHandler) DefaultMaxActiveSessions() int {
+	return defaultMaxActiveSessions
+}
+
+// ReleaseAdapterConnection is the exported release seam (the creation
+// path's resolve acquires a connection slot — the route's own exit
+// releases it; the adapter handlers' defers are the same discipline).
+func (h *ProxyHandler) ReleaseAdapterConnection(workspaceID string) {
+	h.releaseConnection(workspaceID)
+}
+
+// EnforceMaxActiveSessionsOnCreate is the sessions/new route's
+// MaxActiveSessions gate (Epic 13's platform config — the owner's
+// ruling: the config is CONTRACT, not decoration). The proxy's
+// write-op checks enforce the limit per request; the CREATION path
+// never did — the workspace accumulated 993 sessions (the storm's
+// unknown-flood's own precondition; the truth-plane drain's own
+// backlog). Returns false when the response is already written (the
+// at-cap 429, or the resolve's own failure shapes) — the route
+// returns, never a second body.
+//
+// THE RESOLVE ACQUIRES A CONNECTION SLOT (the adapter crosscutting's
+// own discipline): the gate releases it on EVERY exit (the defer), or
+// ten creations brick the workspace's adapter routes until API restart
+// (the round-4 review's leak finding).
+func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspaceID string) bool {
+	workspace, resolved := h.ResolveWorkspaceForAdapter(c, workspaceID)
+	defer h.ReleaseAdapterConnection(workspaceID)
+	if !resolved {
+		return false
+	}
+	maxSessions := int(workspace.Spec.MaxActiveSessions)
+	if maxSessions <= 0 {
+		maxSessions = h.DefaultMaxActiveSessions()
+	}
+	if h.ActiveSessionCount(c.Request.Context(), workspaceID) >= maxSessions {
+		c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error":             "max active sessions reached — close or let idle sessions expire before creating a new one",
+			"maxActiveSessions": maxSessions,
+			"retryAfter":        AdapterRetryAfterSec,
+		})
+		return false
+	}
+	return true
+}

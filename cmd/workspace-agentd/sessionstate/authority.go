@@ -266,6 +266,13 @@ type Config struct {
 	// re-derivation passes. Zero = 15s (the watchdog's rhythm; NEVER
 	// per-message — the #1906 coalescing ruling).
 	PresenceTick time.Duration
+	// PresenceRederiveBatch overrides the boot re-derivation's per-tick
+	// batch (the drain rate's knob — the default is the
+	// presenceRederiveBatch constant, 128 with the 8 parallel walkers).
+	// The pins drive it small: the drain ORDER is only observable when
+	// the batch is smaller than the backlog (the live-first lane's
+	// born-red geometry). Zero = the constant.
+	PresenceRederiveBatch int
 	// PresenceRepublish is the non-idle re-publish period (§3.3): every
 	// mid_turn/suspended_ask/unknown row re-publishes at this cadence —
 	// the re-publish IS the loop's attestation (red-team F5). Zero = 60s.
@@ -809,7 +816,21 @@ func (a *Authority) Reseed(ctx context.Context, reason ReseedReason) error {
 			if evt, ok, err := a.parseContained(raw); err != nil {
 				a.parserFailures++
 			} else if ok {
+				// The buffered frames are the pre-reseed Ingest events —
+				// the HARNESS-provenance payloads (authority.go:601-646's
+				// own entry). They route through applyLocked (NOT the
+				// harness boundary — the flush runs under a.mu before the
+				// live pump resumes), so the live-first drain's signal
+				// must be set HERE for the SESSION_STATUS folds landing in
+				// the reseed window: speech arriving during a generation
+				// change is still speech (the 2026-12-20 storm's window —
+				// every generation-change restart dropped it).
 				a.applyLocked(evt)
+				if evt.Type == abiv1.EventType_EVENT_TYPE_SESSION_STATUS {
+					if rec := a.sessions[evt.SessionId]; rec != nil && rec.presenceRederive {
+						rec.harnessSpoken = true
+					}
+				}
 			}
 		}
 		a.mu.Unlock()
