@@ -895,9 +895,11 @@ func TestPresence_BootBacklog_SyntheticSettleNeverPromotes(t *testing.T) {
 // split. The unchunked publisher cannot deliver past this line; the
 // chunked one can.
 type presenceSinkCapEnforcing struct {
-	mu         sync.Mutex
-	presences  [][]sessionstate.PresenceRow
-	batchSizes []int
+	mu                sync.Mutex
+	presences         [][]sessionstate.PresenceRow
+	batchSizes        []int
+	failAfterAccepted int  // refuse the NEXT call once this many ACCEPTED batches exist (0 = never) — the partial-failure injection (one-shot: chunk 2 of pass 1, then accept)
+	injectedOnce      bool // the one-shot latch: the injection fires exactly once, then the sink accepts again
 }
 
 func (s *presenceSinkCapEnforcing) PublishPresence(_ context.Context, rows []sessionstate.PresenceRow) error {
@@ -906,6 +908,10 @@ func (s *presenceSinkCapEnforcing) PublishPresence(_ context.Context, rows []ses
 	if len(rows) > agentd.PresencePublicationMaxBatch {
 		return fmt.Errorf("board: presence publication batch exceeds cap (got %d, cap %d)",
 			len(rows), agentd.PresencePublicationMaxBatch)
+	}
+	if s.failAfterAccepted > 0 && len(s.presences) >= s.failAfterAccepted && !s.injectedOnce {
+		s.injectedOnce = true
+		return fmt.Errorf("injected: the tail chunk refused (accepted %d batches already)", len(s.presences))
 	}
 	cp := make([]sessionstate.PresenceRow, len(rows))
 	copy(cp, rows)
@@ -1010,5 +1016,102 @@ func TestPresence_BootBacklog_PublicationChunksPastTheApiCap(t *testing.T) {
 	if newRows == 0 || newRows > 128 {
 		t.Fatalf("pass 2 published %d rows, want exactly the drain's next batch (128 — the shipped drain bound) — the delivered head re-attesting inside the window is a bookkeeping leak",
 			newRows)
+	}
+}
+
+// TestPresence_BootBacklog_PublicationChunksPartialFailure — the
+// per-chunk bookkeeping's own pin (the reviewer's finding on the
+// chunking fix: the sibling pin drives the ALL-SUCCESS path, where
+// per-chunk and whole-pass bookkeeping are observationally identical —
+// a regression reverting to mark-only-on-full-success passes the whole
+// suite while reintroducing the head-unattestation class).
+//
+// The shape: the sink ACCEPTS chunk 1 (1024 rows) and REFUSES chunk 2
+// (the 76-row tail). The fix's contract — an accepted chunk commits its
+// rows' published-state even when a later chunk fails — means pass 2
+// re-lands ONLY the tail (76) plus the drain's next 128 re-derivations
+// (legitimate TRANSITIONS: unknown→idle — never a duplicated
+// (session, state) pair from the delivered head). Born-RED: the
+// mark-only-on-full-success regression un-attests the head (pass 2
+// recomposes the undelivered head's unknown rows — a duplicated
+// (session, unknown) pair — and blows past the cap delivering
+// nothing).
+func TestPresence_BootBacklog_PublicationChunksPartialFailure(t *testing.T) {
+	capSink := &presenceSinkCapEnforcing{failAfterAccepted: 1}
+	h := newPresenceHarness(t, func(cfg *sessionstate.Config) {
+		cfg.PresenceSink = capSink
+	})
+	const backlog = 1100
+	for i := 0; i < backlog; i++ {
+		sid := fmt.Sprintf("pfail-%05d", i)
+		h.store.setSeed(sid, sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+		h.store.setCounts(sid, 0, 0)
+	}
+	if err := h.a.Reseed(context.Background(), sessionstate.ReseedReasonBoot); err != nil {
+		t.Fatalf("Reseed: %v", err)
+	}
+
+	// PASS 1: chunk 1 (1024) accepted, chunk 2 (76) refused.
+	h.presencePass()
+	batchesAfterPass1 := len(capSink.presences)
+	if batchesAfterPass1 != 1 {
+		t.Fatalf("pass 1 landed %d batches, want exactly 1 (the accepted head; the tail was refused)", batchesAfterPass1)
+	}
+	// The head's delivered (session, state) pairs — the leak signature
+	// is a PASS-2 DUPLICATE of any of these pairs (the drain's
+	// unknown→idle transitions are legitimate: a different state for
+	// the same session).
+	type key struct {
+		sid   string
+		state sessionstate.PresenceState
+	}
+	headPairs := map[key]bool{}
+	headIDs := map[string]bool{}
+	for _, r := range capSink.presences[0] {
+		headPairs[key{r.SessionID, r.State}] = true
+		headIDs[r.SessionID] = true
+	}
+	if len(headIDs) != agentd.PresencePublicationMaxBatch {
+		t.Fatalf("pass 1 delivered %d distinct ids, want exactly the cap (%d)", len(headIDs), agentd.PresencePublicationMaxBatch)
+	}
+	// The refused tail: the seeded ids NOT delivered in pass 1.
+	var tailIDs []string
+	for i := 0; i < backlog; i++ {
+		sid := fmt.Sprintf("pfail-%05d", i)
+		if !headIDs[sid] {
+			tailIDs = append(tailIDs, sid)
+		}
+	}
+	if len(tailIDs) != backlog-agentd.PresencePublicationMaxBatch {
+		t.Fatalf("the refused tail = %d ids, want %d", len(tailIDs), backlog-agentd.PresencePublicationMaxBatch)
+	}
+
+	// PASS 2: the tail re-lands (76) + the drain's next 128
+	// re-derivations (legitimate transitions) — one batch at-or-under
+	// the cap — and NO delivered head pair re-attests (the leak).
+	h.presencePass()
+	if len(capSink.presences) <= batchesAfterPass1 {
+		t.Fatalf("pass 2 delivered nothing — the refused tail never re-landed (the bookkeeping lost the tail)")
+	}
+	tailSeen := map[string]bool{}
+	dupPairs := 0
+	for _, batch := range capSink.presences[batchesAfterPass1:] {
+		if len(batch) > agentd.PresencePublicationMaxBatch {
+			t.Fatalf("pass 2's batch carries %d rows — past the cap (the chunking discipline broke under partial failure)", len(batch))
+		}
+		for _, r := range batch {
+			tailSeen[r.SessionID] = true
+			if headPairs[key{r.SessionID, r.State}] {
+				dupPairs++
+			}
+		}
+	}
+	for _, sid := range tailIDs {
+		if !tailSeen[sid] {
+			t.Fatalf("refused tail id %s never re-landed in pass 2 — the bookkeeping lost the tail", sid)
+		}
+	}
+	if dupPairs != 0 {
+		t.Fatalf("pass 2 duplicated %d delivered (session, state) pairs — the delivered head un-attested on the refused tail (the mark-only-on-full-success class)", dupPairs)
 	}
 }
