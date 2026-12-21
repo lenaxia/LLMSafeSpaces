@@ -202,6 +202,20 @@ func (s *BoardSuite) TestQuotaEviction_ReconciliationSweepConverges() {
 	res, serr := s.recon.Sweep(context.Background())
 	s.Require().NoError(serr)
 	require.Equal(s.T(), 3, res.QuotaEvictions, "the sweep evicted exactly the surplus (3)")
+	// The archive intents' audit trail: the recordSessionArchiveEvent's
+	// rows (the gates' provenance — the census verdict + the archived
+	// flag per eviction; the reviewer's root-cause ask).
+	auditRows, aerr := s.pool.Query(context.Background(), `
+		SELECT payload->>'session_id', payload->>'census', payload->>'archived', payload->>'reason'
+		FROM board_events WHERE action = 'session_archive'
+		ORDER BY created_at DESC LIMIT 6`)
+	s.Require().NoError(aerr)
+	for auditRows.Next() {
+		var sid, census, archived, reason string
+		_ = auditRows.Scan(&sid, &census, &archived, &reason)
+		s.T().Logf("DBG archive trail: session=%s census=%s archived=%s reason=%s", sid, census, archived, reason)
+	}
+	auditRows.Close()
 
 	require.Equal(s.T(), 25, s.fleetCount(ws), "the quota holds after the sweep")
 	first := s.rawTask(oldestClaimed)
