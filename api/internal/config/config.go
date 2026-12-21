@@ -434,6 +434,16 @@ type Config struct {
 		// (never delete a worker session updated more recently than
 		// this). <=0 falls back to the ruling defaults (50 / 3600s) at
 		// the retainer.
+		// QuotaMaxTopLevelSessions (the owner's 2026-12-21 ruling):
+		// the top-level session quota's cap — active AND archived
+		// counted; creation refused at the cap, never auto-deleted.
+		// <=0 falls back to the default (75).
+		QuotaMaxTopLevelSessions int `mapstructure:"quotaMaxTopLevelSessions"`
+		// QuotaMaxWorkerSessions mirrors board.workerCap for the
+		// quota surface's display (ONE number, two homes — the
+		// board's cap is the enforcement; this is the display's
+		// mirror). <=0 falls back to board.workerCap.
+		QuotaMaxWorkerSessions int `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap       int `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs int `mapstructure:"workerSessionGraceSeconds"`
 		// LeaseEventbus arms the API-side nudge-ladder publisher (design
@@ -1137,6 +1147,12 @@ func applyBoardEnvOverrides(config *Config) {
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_WORKERCAP"); ok {
 		config.Board.WorkerCap = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_API_QUOTAMAXTOPLEVELSESSIONS"); ok {
+		config.Board.QuotaMaxTopLevelSessions = n
+	}
+	if n, ok := envInt("LLMSAFESPACES_API_QUOTAMAXWORKERSESSIONS"); ok {
+		config.Board.QuotaMaxWorkerSessions = n
 	}
 	if n, ok := envInt("LLMSAFESPACES_BOARD_GLOBALCLAIMCAP"); ok {
 		config.Board.GlobalClaimCap = n

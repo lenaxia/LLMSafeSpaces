@@ -702,6 +702,22 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	if err := s.commitPublishing(ctx, tx, pending...); err != nil {
 		return nil, "", "", err
 	}
+	// The counter + the operator WARN: AT THE COMMIT SITE (the
+	// quiet-gate churn rule — an eviction a later quiet gate rolled
+	// back must never have ticked the surface).
+	if evicted.id != "" {
+		quotaEvictions.Inc()
+		slog.WarnContext(ctx, "board: worker quota eviction — the oldest surplus worker released (dispatch never blocks)",
+			"task_id", evicted.id, "short_id", evicted.shortID, "project_id", evicted.project,
+			"assignee", evicted.assignee, "attempts", evicted.attempts)
+		// The M1 archive intent (post-commit, best-effort — the depose
+		// shape): the evicted session's pod-side resources release; the
+		// RC6 sweep picks up a missed archive.
+		s.archiveSessions(ctx, []sessionArchive{{
+			taskID: evicted.id, taskShort: evicted.shortID, projectID: evicted.project,
+			session: evicted.assignee, attempts: int(evicted.attempts), reason: ArchiveReasonQuota,
+		}})
+	}
 
 	// R9 fresh-per-task: claim-then-spawn, AFTER commit. A spawn failure
 	// never revokes the claim — the lease-lapse path heals.

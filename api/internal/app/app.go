@@ -2190,6 +2190,10 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// census — the quota surface's worker leg; the owner's
 			// 2026-12-21 ruling: the limits surfaced in mcp/api/sdk/ux).
 			proxyHandler.SetFleetCount(boardSvc.WorkspaceFleetCount)
+			// The ADMIN-CONFIGURED caps (the owner's ruling: 75/25 are
+			// the defaults — the admin settings override; the chart's
+			// quota knobs thread to the quota surface AND the gate).
+			proxyHandler.SetQuotaCaps(cfg.Board.QuotaMaxTopLevelSessions, cfg.Board.QuotaMaxWorkerSessions)
 			// tsk-fuzzy-whistle-recants: the idle-suspend veto's counts
 			// source — the board Service's PendingWorkForWorkspace exposed
 			// on the cluster-internal endpoint (same auth contract as the

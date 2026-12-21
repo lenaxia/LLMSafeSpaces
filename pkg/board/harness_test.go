@@ -261,15 +261,16 @@ func (f *failpoints) hitsFor(where string) int {
 // faked, and seed helpers.
 type BoardSuite struct {
 	suite.Suite
-	pool    *pgxpool.Pool
-	cfg     board.EngineConfig
-	spawner *fakeSpawner
-	aborter *fakeAborter
-	drift   *fakeDriftSource
-	pending *fakePendingSource
-	fps     *failpoints
-	svc     *board.Service
-	recon   *board.Reconciler
+	pool     *pgxpool.Pool
+	cfg      board.EngineConfig
+	spawner  *fakeSpawner
+	aborter  *fakeAborter
+	drift    *fakeDriftSource
+	pending  *fakePendingSource
+	fps      *failpoints
+	svc      *board.Service
+	recon    *board.Reconciler
+	archives *archiverRecorder
 }
 
 func TestBoardSuite(t *testing.T) {
@@ -337,6 +338,7 @@ func (s *BoardSuite) SetupTest() {
 
 	s.spawner = &fakeSpawner{}
 	s.aborter = &fakeAborter{}
+	s.archives = &archiverRecorder{}
 	s.drift = &fakeDriftSource{prs: map[int]board.PRState{}}
 	s.pending = &fakePendingSource{pend: map[string]board.PendingInputState{}}
 	s.fps = newFailpoints()
@@ -358,6 +360,7 @@ func (s *BoardSuite) buildService() {
 		// persona role references through the two-role fixture
 		// vocabulary (the seeded reviewer + one org role).
 		board.WithRoleDirectory(personaRoleDirectory()),
+		board.WithSessionArchiver(s.archives.record),
 		// The #2307 write belt (design 0077 §4): the suite's default
 		// service rides the OPTIMISTIC arm — a deliberately-unreadable
 		// catalog source lands model-bearing writes VERBATIM (the

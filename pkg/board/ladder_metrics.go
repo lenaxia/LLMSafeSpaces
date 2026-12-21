@@ -315,6 +315,11 @@ func LadderV3Defers() *prometheus.CounterVec { return ladderV3Defers }
 // bare log line).
 func LadderSweepAbortsCounter() prometheus.Counter { return ladderSweepAborts }
 
+// QuotaEvictionsCounter is the worker quota eviction counter's read
+// seam (the pins' assertion surface — the counter follows the
+// persisted eviction, never the pre-commit attempt).
+func QuotaEvictionsCounter() prometheus.Counter { return quotaEvictions }
+
 // RenewalWriteRetries exposes the bounded retry counter (by op) for
 // tests and dashboards (#2420 class 2).
 func RenewalWriteRetries() *prometheus.CounterVec { return renewalWriteRetries }

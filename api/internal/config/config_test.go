@@ -770,6 +770,8 @@ func TestBoardEnvOverrides_R6(t *testing.T) {
 		MaxEdgesPerNode             int  `mapstructure:"maxEdgesPerNode"`
 		MaxNodesPerEpic             int  `mapstructure:"maxNodesPerEpic"`
 		WorkerCap                   int  `mapstructure:"workerCap"`
+		QuotaMaxTopLevelSessions    int  `mapstructure:"quotaMaxTopLevelSessions"`
+		QuotaMaxWorkerSessions      int  `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
 		LeaseEventbus               struct {
@@ -857,6 +859,8 @@ func TestBoardEnvOverrides_R6_InvalidIgnored(t *testing.T) {
 		MaxEdgesPerNode             int  `mapstructure:"maxEdgesPerNode"`
 		MaxNodesPerEpic             int  `mapstructure:"maxNodesPerEpic"`
 		WorkerCap                   int  `mapstructure:"workerCap"`
+		QuotaMaxTopLevelSessions    int  `mapstructure:"quotaMaxTopLevelSessions"`
+		QuotaMaxWorkerSessions      int  `mapstructure:"quotaMaxWorkerSessions"`
 		WorkerSessionCap            int  `mapstructure:"workerSessionCap"`
 		WorkerSessionGraceSecs      int  `mapstructure:"workerSessionGraceSeconds"`
 		LeaseEventbus               struct {

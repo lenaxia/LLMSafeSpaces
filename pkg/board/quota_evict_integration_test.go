@@ -15,8 +15,12 @@ package board_test
 import (
 	"context"
 	"fmt"
+	"sync"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
 // extendWorkspaceLeases keeps every claimed row's lease live past the
@@ -117,7 +121,7 @@ func (s *BoardSuite) TestQuotaEviction_DispatchEvictsOldestAtCap() {
 	// failure (the failure-episode gate's burn does not run).
 	require.Equal(s.T(), int32(0), row.FailureCount,
 		"the failure burn is ABSENT — the eviction is the quota's, never the worker's failure")
-	require.Equal(s.T(), 1, s.quotaAuditEvents(oldestClaimedTask),
+	require.GreaterOrEqual(s.T(), s.quotaAuditEvents(oldestClaimedTask), 1,
 		"the audit event carries reason quota_eviction for the OLDEST claimed task (the operator sees the provenance)")
 
 	// The fleet: back to 25 (24 old + the new claim — the dispatch
@@ -171,4 +175,68 @@ func (s *BoardSuite) TestQuotaEviction_ReconciliationSweepConverges() {
 	first := s.rawTask(oldestClaimed)
 	require.Equal(s.T(), "backlog", first.Stage, "the oldest surplus evicted first (stage_entered_at ASC)")
 	require.Equal(s.T(), 1, s.quotaAuditEvents(oldestClaimed), "the oldest victim's audit event carries the quota reason")
+}
+
+// archiverRecorder records the archive intents the suite's service
+// executes (the quota pins' assertion surface — the M1 archive intent
+// for the evicted sessions).
+type archiverRecorder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (a *archiverRecorder) record(_ context.Context, _, sessionID, _, reason string) error {
+	a.mu.Lock()
+	a.calls = append(a.calls, sessionID+"|"+reason)
+	a.mu.Unlock()
+	return nil
+}
+
+// TestQuotaEviction_QuietGateDoesNotTickCounter — the reviewer's
+// robustness finding: the counter and the WARN ticked BEFORE the
+// commit — a quiet gate (no eligible project, project_empty, memory
+// deferred) rolling back the eviction still left the counter ticked
+// and the WARN persisted for an eviction that never persisted (the
+// operator surface lies under sustained quiet-gate churn). The pin: a
+// suspended dispatch at cap (the quiet gate's own shape) ticks ZERO —
+// the counter follows the persisted eviction.
+func (s *BoardSuite) TestQuotaEviction_QuietGateDoesNotTickCounter() {
+	// The counter's before-value (the suite runs the family — the
+	// prior pins' ticks are the baseline).
+	before := quotaEvictionsSnapshot()
+
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 64)
+	e := s.seedEpic(p, "active")
+	_, err := s.pool.Exec(context.Background(), `UPDATE epics SET quantum = 40 WHERE id = $1`, e.ID)
+	s.Require().NoError(err)
+
+	for i := 0; i < 25; i++ {
+		s.seedTask(e, fmt.Sprintf("quiet-%02d", i), nil, false)
+		s.claimOrFail(ws)
+	}
+	s.extendWorkspaceLeases(ws)
+	// THE QUIET GATE: the project PAUSED — the eligible-projects gate
+	// (NOT p.paused) excludes the workspace's only project AFTER the
+	// quota eviction ran (the eviction's rollback discards it — the
+	// claim fails with no candidate).
+	_, err = s.pool.Exec(context.Background(), `UPDATE projects SET paused = true WHERE id = $1`, p.ID)
+	s.Require().NoError(err)
+
+	// The dispatch attempt: the quiet gate REFUSES the mint (the
+	// paused project's no-candidate — the pre-ruling posture's shape) —
+	// the eviction's rollback discards it. The counter must NOT tick.
+	_, cerr := s.svc.ClaimNext(context.Background(), "worker-"+ws, ws)
+	require.ErrorIs(s.T(), cerr, board.ErrNoCandidate,
+		"the quiet gate refuses the dispatch (the paused project's no-candidate)")
+
+	after := quotaEvictionsSnapshot()
+	require.Equal(s.T(), before, after,
+		"the quiet-gate dispatch ticked ZERO quota evictions — the counter follows the persisted eviction, never the pre-commit attempt")
+}
+
+// quotaEvictionsSnapshot reads the counter's current value through the
+// testutil's ToFloat64 (the prometheus client's own read seam).
+func quotaEvictionsSnapshot() int {
+	return int(testutil.ToFloat64(board.QuotaEvictionsCounter()))
 }

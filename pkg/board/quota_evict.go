@@ -122,10 +122,10 @@ func (s *Service) evictQuotaSurplusOnce(ctx context.Context, tx pgx.Tx, workspac
 	if err != nil {
 		return quotaEviction{}, Event{}, err
 	}
-	quotaEvictions.Inc()
-	slog.WarnContext(ctx, "board: worker quota eviction — the oldest surplus worker released (dispatch never blocks)",
-		"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
-		"assignee", v.assignee, "attempts", v.attempts)
+	// The counter and the operator WARN fire at the CALLER's commit site
+	// (the quiet-gate churn rule: an eviction that a later quiet gate
+	// rolls back must never have ticked the surface — the review's
+	// round-1 robustness finding).
 	return v, evt, nil
 }
 
@@ -167,7 +167,6 @@ func (s *Service) rcQuotaEvictions(ctx context.Context) (int, error) {
 	}
 	rows.Close()
 
-	sys := Actor{Kind: ActorSystem, Surface: SurfaceReconciler}
 	applied := 0
 	for _, o := range workspaces {
 		// THE SURPLUS: exactly (count - cap) evictions — the sweep
@@ -202,6 +201,13 @@ func (s *Service) rcQuotaEvictions(ctx context.Context) (int, error) {
 			if err := s.commitPublishing(ctx, tx, evt); err != nil {
 				return applied, err
 			}
+			// The counter + the operator WARN: AT THE COMMIT SITE (the
+			// quiet-gate churn rule — the tick follows the persisted
+			// eviction, never the pre-commit attempt).
+			quotaEvictions.Inc()
+			slog.WarnContext(ctx, "board: worker quota eviction — the oldest surplus worker released (dispatch never blocks)",
+				"task_id", v.id, "short_id", v.shortID, "project_id", v.project,
+				"assignee", v.assignee, "attempts", v.attempts)
 			applied++
 			// The evicted session archives through the M1 seam
 			// (best-effort — the platform archive releases the pod-side
@@ -214,6 +220,5 @@ func (s *Service) rcQuotaEvictions(ctx context.Context) (int, error) {
 			}
 		}
 	}
-	_ = sys
 	return applied, nil
 }
