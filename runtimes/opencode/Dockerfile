@@ -79,7 +79,7 @@
 # plus GET/POST /api/experimental/migration/v1 — validated against a
 # copy of a real 1.18.35 session volume in the port spike before any
 # pod rolls.
-ARG OPENCODE_VERSION=2.4.5
+ARG OPENCODE_VERSION=2.6.6
 
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS fetch
 
