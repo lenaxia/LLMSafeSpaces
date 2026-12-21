@@ -233,3 +233,58 @@ cmd/workspace-agentd package deadlocked at TestPiEventPump_EnsureEvictsIdleSubsc
 the chart bootstrap-token mount, the spawn budget — plus the
 TestSlotGate_ExpiredLeaseNeverCounted flake, seen once locally, passed in
 isolation and on rerun; not yet diagnosed)
+
+## Session 4: the provider half of the cache-shape class + the class gate (so it cannot happen again elsewhere)
+
+The schema-net fix rode CI, but the Frontend lane still failed — and the
+failure had MOVED: vitest passed, the Playwright e2e trio failed
+(hung-badge:84, hung-badge:104, live-update-1687:120). Main's CI passes
+the e2e lane consistently — so the failures were PR-induced, the SECOND
+half of the cache-shape class.
+
+1. **The provider's six bare-array sites** — SessionActivityProvider
+   assumed the sessions cache entry was still a bare array: seedBusy's
+   and reconcileUnread's `Array.isArray(data)` guards skipped EVERY
+   workspace (the mount-time busy latch never fired, hasUnread never
+   surfaced), the busy delta's stamp + the busy mirror + the idle mirror
+   returned the entry untouched, and the abort stamp + the session-gone
+   row removal died the same way. The updater half (ChatPage ×2,
+   useSessionTitle) I had fixed; the scanner/mirror half only the
+   failing e2e trio could see — the vitest families passed VACUOUSLY
+   because they mock the legacy bare-array shape.
+
+2. **The seam** (`src/lib/sessionsCache.ts`) — the ONE sanctioned surface
+   for the ["sessions"] cache: readSessionsRows (scanner unwrap),
+   readSessionsCache (direct read), updateSessionsCache (body-mapping
+   writer, meta preserved verbatim), removeSessionsRow (row removal),
+   isSessionsEntry (the guard; legacy arrays degrade honestly, never
+   skipped). Every provider cache touch + ChatPage + useSessionTitle
+   ride it.
+
+3. **The class gate** (`sessionsCacheContract.test.ts`) — scans
+   production source and fails if ANY file touches the cache outside
+   the seam. Born-RED verified with a scratch bypass (the failure names
+   the exact file and pattern). This is the answer to "so it doesn't
+   happen again elsewhere": the next consumer cannot reintroduce the
+   bare-array assumption without failing the gate.
+
+4. **The per-bug pins** — SessionActivityProvider.metaCache.test.tsx
+   rides the PRODUCTION queryFn (the pre-existing provider families
+   mock the legacy array, so they are vacuous against this class):
+   MC-1/2/3 each RED first-hand against their broken shape, GREEN
+   restored. sessionsCache.test.ts SC-1..5 pins the seam's own
+   contract (the meta-preservation assertion born-RED against the
+   meta-dropping variant; the removal pin born-RED against the
+   _deleted-marker hack my first draft shipped — a phantom row the
+   sidebar still renders).
+
+5. **The end-to-end verdict** — the exact 3 CI-failing e2e specs run
+   locally on the branch: 6/6 PASS with the fixes (Playwright chromium
+   installed locally; note the earlier local "6/6 fail on both
+   branches" evidence was VOID — the browser wasn't installed, the
+   tests never ran; caught before it was cited).
+
+The recorded lesson: a regression pin is only real if it can fail — and
+a pin that rides a mock of the OLD shape cannot fail against the NEW
+bug. The provider families need the production queryFn's shape, or the
+class gate, or both.
