@@ -76,7 +76,11 @@ carries: a polite live region, no chrome on ready workspaces.
 - **The missing-indicator shape (frontend)** — `Sidebar.harness.test.tsx` +
   `HarnessPickerDialog.test.tsx`: the picker on the Creating fixture renders
   the phase element pre-submit (pre-fix: no phase surface anywhere — born-red
-  5 red); the pending window keeps the dialog open with the bind-wait
+  4 red assertions across the two files; the two negative-space "no
+  indicator on Active/absent-phase" pins are green-by-design on the pre-fix
+  tree since the element never existed — the pre-fix run's fifth failure was
+  the test helper's own unmount bug, not a pin); the pending window keeps
+  the dialog open with the bind-wait
   vocabulary and the chosen option intact (the choice in flight, never
   silently dropped); Active/absent-phase renders no indicator.
 
