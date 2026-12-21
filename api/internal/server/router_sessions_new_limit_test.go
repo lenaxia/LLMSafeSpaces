@@ -18,7 +18,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+
+	pkginterfaces "github.com/lenaxia/llmsafespaces/pkg/interfaces"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 
@@ -176,10 +180,11 @@ func TestSessionsNew_CreationDoesNotLeakConnectionSlots(t *testing.T) {
 type totalCapIndex struct {
 	interfaces.SessionIndexService
 	count int
+	err   error
 }
 
 func (t *totalCapIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
-	return t.count, nil
+	return t.count, t.err
 }
 
 // TestSessionsNew_TotalCap_CountsArchived — the owner's 2026-12-21
@@ -256,4 +261,109 @@ func TestSessionsNew_TotalCap_CountsArchived(t *testing.T) {
 		"the refusal carries the freeing lever (archiving does NOT free capacity)")
 	// EnsureSession never ran: the total gate gates the creation.
 	ws.AssertNotCalled(t, "EnsureSession", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+// capturingLogger is the Warn-capturing logger (the count-error
+// surfacing pin's instrument — a warn nothing asserts is the storm's
+// class).
+type capturingLogger struct {
+	inner pkginterfaces.LoggerInterface
+	mu    sync.Mutex
+	warns []string
+}
+
+func (c *capturingLogger) Debug(msg string, kv ...interface{}) { c.inner.Debug(msg, kv...) }
+func (c *capturingLogger) Info(msg string, kv ...interface{})  { c.inner.Info(msg, kv...) }
+func (c *capturingLogger) Warn(msg string, kv ...interface{}) {
+	c.mu.Lock()
+	c.warns = append(c.warns, msg)
+	c.mu.Unlock()
+	c.inner.Warn(msg, kv...)
+}
+func (c *capturingLogger) Error(msg string, err error, kv ...interface{}) {
+	c.inner.Error(msg, err, kv...)
+}
+func (c *capturingLogger) Fatal(msg string, err error, kv ...interface{}) {
+	c.inner.Fatal(msg, err, kv...)
+}
+func (c *capturingLogger) With(kv ...interface{}) pkginterfaces.LoggerInterface {
+	return c
+}
+func (c *capturingLogger) Sync() error { return nil }
+
+// TestSessionsNew_TotalCap_CountErrorSurfaces — rule 3 (never swallow):
+// a DB error on the total-cap's count DISABLES the accumulation gate
+// for that request (the total is unreadable — the request proceeds),
+// and the warn MUST surface (the blind-window's marker — the operator
+// sees the gate went blind instead of silently losing the cap).
+// Born-RED against the silent-skip arm (the countErr == nil guard).
+func TestSessionsNew_TotalCap_CountErrorSurfaces(t *testing.T) {
+	wsID := "ws-count-err"
+	gin.SetMode(gin.TestMode)
+	log, err := apilogger.New(false, "error", "json")
+	require.NoError(t, err)
+	capture := &capturingLogger{inner: log}
+
+	auth := &imocks.MockAuthMiddlewareService{}
+	met := &imocks.MockMetricsService{}
+	ws := &imocks.MockWorkspaceService{}
+	met.On("RecordRequest", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	ws.On("ResolveWorkspace", mock.Anything, wsID).
+		Return(&types.WorkspaceMetadata{ID: wsID, UserID: "test-user"}, nil).Maybe()
+	ws.On("CheckOwnership", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ws.On("EnsureSession", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(&types.EnsureSessionResponse{WorkspaceID: wsID, WorkspacePhase: "Active", SessionID: "ses-x"}, nil).Maybe()
+	auth.On("AuthMiddleware").Return(gin.HandlerFunc(func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		c.Set("userID", "test-user")
+		c.Next()
+	}))
+	auth.On("GetUserID", mock.Anything).Return("test-user")
+
+	k8sMock := k8smocks.NewMockKubernetesClient()
+	llmMock := k8smocks.NewMockLLMSafespacesV1Interface()
+	wsInterface := k8smocks.NewMockWorkspaceInterface()
+	k8sMock.On("LlmsafespacesV1").Return(llmMock, nil).Maybe()
+	k8sMock.On("Clientset").Return(k8sfake.NewSimpleClientset()).Maybe()
+	llmMock.On("Workspaces", "default").Return(wsInterface)
+	wsInterface.On("Get", mock.Anything, wsID, mock.Anything).Return(&v1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: wsID, Namespace: "default"},
+		Spec:       v1.WorkspaceSpec{MaxActiveSessions: 5},
+		Status: v1.WorkspaceStatus{
+			Phase: v1.WorkspacePhaseActive,
+			PodIP: "10.0.0.1",
+		},
+	}, nil).Maybe()
+
+	proxyHandler, err := handlers.NewProxyHandler(k8sMock, capture, "default", nil, &nullTestAdapter{})
+	require.NoError(t, err)
+	// The count ERRORS (the DB instability shape): the gate is blind —
+	// the request proceeds, the warn surfaces.
+	proxyHandler.SetSessionIndex(&totalCapIndex{count: 0, err: assert.AnError})
+
+	svc := &mockServices{auth: auth, metrics: met, workspace: ws}
+	router := NewRouter(svc, log, proxyHandler, RouterConfig{Debug: false})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/sessions/new", nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	// The request proceeds (the blind arm) — never a fabricated 429.
+	require.Equal(t, http.StatusOK, rec.Code,
+		"the count error proceeds to EnsureSession (the blind arm, no fabricated refusal): %s", rec.Body.String())
+	// The warn SURFACED: the operator sees the gate went blind.
+	capture.mu.Lock()
+	surfaced := false
+	for _, w := range capture.warns {
+		if strings.Contains(w, "the total-cap count failed") {
+			surfaced = true
+		}
+	}
+	capture.mu.Unlock()
+	require.True(t, surfaced,
+		"the count error's warn surfaces — a silently disabled gate is the exact shape the ruling forbids")
 }

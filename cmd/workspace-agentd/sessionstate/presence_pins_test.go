@@ -683,8 +683,11 @@ func TestPin_0073_FlagOff_NoPassNoPublicationNoPanic(t *testing.T) {
 }
 
 // TestPin_0073_PublicationFailure_BookkeepingHolds — a failed POST
-// retries next tick: the rows stay dirty (re-landed on recovery), the
-// dead reaps survive the failure.
+// retries next tick: the rows stay dirty (re-landed on recovery). The
+// DEAD-reap survival is pinned by its own scenario
+// (TestPresence_Reap_SurvivesPublicationFailure — this pin's scenario
+// queues no reap, so its "the dead reaps survive" wording moved to the
+// pin that actually drives one).
 func TestPin_0073_PublicationFailure_BookkeepingHolds(t *testing.T) {
 	h := newPresenceHarness(t)
 	h.a.IngestForTest(presenceStatusEvent("s1", abiv1.SessionStatus_SESSION_STATUS_BUSY))
@@ -1113,5 +1116,58 @@ func TestPresence_BootBacklog_PublicationChunksPartialFailure(t *testing.T) {
 	}
 	if dupPairs != 0 {
 		t.Fatalf("pass 2 duplicated %d delivered (session, state) pairs — the delivered head un-attested on the refused tail (the mark-only-on-full-success class)", dupPairs)
+	}
+}
+
+// TestPresence_Reap_SurvivesPublicationFailure — the reviewer's
+// round-1 finding on the chunking fix: the reap phase's
+// "re-queued WHOLE on failure" claim had no test — the old
+// PublicationFailure pin queues no reap (its scenario is a live row's
+// failed POST), and the chunking pins seed only IDLE sessions (no
+// consult-absent settle). Deleting the phase-1 whole-set re-queue (or
+// re-queueing only the failed chunk) loses dead reaps on any failed
+// POST — sessions never buried, the truth plane shows stale live rows
+// forever — with every pin green.
+//
+// The shape: s1 goes BUSY (pass 1 lands mid_turn), the store drops s1
+// (the consult-absent settle → the reap), the sink FAILS the reap's
+// POST (the one-shot injection), then recovers. The reap re-lands
+// EXACTLY ONCE after recovery — the re-queue never duplicates it and
+// never loses it.
+func TestPresence_Reap_SurvivesPublicationFailure(t *testing.T) {
+	capSink := &presenceSinkCapEnforcing{failAfterAccepted: 1}
+	h := newPresenceHarness(t, func(cfg *sessionstate.Config) {
+		cfg.PresenceSink = capSink
+	})
+	h.a.IngestForTest(presenceStatusEvent("s1", abiv1.SessionStatus_SESSION_STATUS_BUSY))
+	h.presencePass() // the initial landing (mid_turn — accepted)
+	if rows := len(capSink.presences); rows != 1 {
+		t.Fatalf("pass 1 landed %d batches, want 1", rows)
+	}
+
+	// The store drops s1: the consult-absent settle reaps it. The
+	// injection: the reap's POST FAILS (accepted 1 batch already — the
+	// one-shot latch fires on the very next call).
+	h.advance(41 * time.Millisecond)
+	h.presencePass() // the consult: absent → reap → the POST fails → re-queued whole
+	if m := h.a.Metrics(); m.PresencePublishFails < 1 {
+		t.Fatalf("the reap's failed POST did not count (PublishFails = %d) — the injection missed the reap chunk", m.PresencePublishFails)
+	}
+
+	// RECOVERY: the sink accepts again — the re-queued reap re-lands
+	// EXACTLY ONCE (the whole-set re-queue never duplicates: two dead
+	// publications for one reap would resurrect-and-bury the same
+	// session twice; a zero would leave the row live forever).
+	h.presencePass()
+	dead := 0
+	for _, batch := range capSink.presences {
+		for _, r := range batch {
+			if r.SessionID == "s1" && r.State == sessionstate.PresenceStateDead {
+				dead++
+			}
+		}
+	}
+	if dead != 1 {
+		t.Fatalf("dead publications for s1 = %d after recovery, want exactly 1 (the re-queue never duplicates and never loses)", dead)
 	}
 }

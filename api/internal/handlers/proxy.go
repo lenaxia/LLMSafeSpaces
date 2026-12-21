@@ -612,7 +612,16 @@ func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspac
 	// deleting sessions.
 	if h.sessionIndex != nil {
 		total, countErr := h.sessionIndex.CountByWorkspace(c.Request.Context(), workspaceID)
-		if countErr == nil && total >= h.DefaultMaxTotalSessions() {
+		if countErr != nil {
+			// Rule 3: never swallow the count error — a DB instability
+			// DISABLES the accumulation gate (the total is unreadable),
+			// and proceeding silently is the exact shape the owner's
+			// ruling forbids with zero operator signal. The warn is the
+			// blind-window's marker; the active gate still bounds
+			// concurrency.
+			h.logger.Warn("sessions/new: the total-cap count failed — the accumulation gate is blind this request",
+				"workspaceID", workspaceID, "error", countErr)
+		} else if total >= h.DefaultMaxTotalSessions() {
 			c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
 			c.JSON(http.StatusTooManyRequests, gin.H{
 				"error":             "max total sessions reached — archived sessions count against the limit; delete sessions to make room",
