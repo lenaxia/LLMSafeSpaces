@@ -10,7 +10,8 @@
  *   2. A GET history 503 with the API-authored not-ready body
  *      {"error":"workspace not ready","phase","retryAfter"}
  *      (proxy_adapter_crosscutting.go resolveWorkspaceForAdapter)
- *      renders the red error state with the API's message.
+ *      renders the READINESS arm (#2446): the phase verbatim, the
+ *      API's own retry hint, the recovering language.
  *
  * Deferred kind-cluster leg (not runnable in this environment — no
  * kind/docker): kill/suspend the agent pod mid-session, then load chat
@@ -87,16 +88,21 @@ test.describe("History error banner from API-authored bodies (#1303)", () => {
     await expect(page.getByText(/^undefined$/)).toHaveCount(0);
   });
 
-  test("503 not-ready body: banner shows the red error state from API fields only", async ({ page }) => {
+  test("503 not-ready body: banner renders the readiness arm with the phase — the API's own vocabulary (#2446)", async ({ page }) => {
     await setupAPIMocks(page, {
       status: 503,
       body: { error: "workspace not ready", phase: "Suspended", retryAfter: 10 },
     });
     await page.goto(`/chat/${WORKSPACE_ID}/${SESSION_ID}`);
 
-    // Real 503 shape (proxy_adapter_crosscutting.go) carries no
-    // recovery reason — the red state renders, message from body.error.
-    await expect(page.getByText("Chat history unavailable")).toBeVisible({ timeout: 15000 });
+    // Real 503 shape (proxy_adapter_crosscutting.go) carries the phase +
+    // retryAfter. Pre-#2446 the banner discarded both (it keyed only on
+    // `reason`, a field no producer emits) and rendered the red generic
+    // arm; the required behavior is the readiness arm — the phase
+    // visible verbatim, the API's own retry hint, the recovering
+    // language (a not-ready workspace is coming back, not broken).
+    await expect(page.getByTestId("workspace-readiness-phase")).toHaveText("Suspended — retry in 10s", { timeout: 15000 });
+    await expect(page.getByText("Workspace is suspended — not ready yet")).toBeVisible();
     await page.getByText("Details").click();
     await expect(page.getByText("HTTP 503")).toBeVisible();
     await expect(page.getByText("workspace not ready")).toBeVisible();
