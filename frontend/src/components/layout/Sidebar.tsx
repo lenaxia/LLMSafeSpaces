@@ -589,7 +589,7 @@ function WorkspaceGroup({
                   blocked on cluster CRD — operator action required
                 </span>
               ) : (
-                <span className="text-xs text-muted-foreground">{workspace.phase}</span>
+                <span className="text-xs text-muted-foreground" data-testid="workspace-readiness-indicator" data-phase={workspace.phase}>{workspace.phase}</span>
               )
             )}
             {!expanded && busyCount > 0 && !hung && (
@@ -673,6 +673,9 @@ function WorkspaceGroup({
           if (!open) onConsumeCreateError?.();
         }}
         workspaceName={workspace.name}
+        // #2446: the phase rides to the picker — the workspace's state
+        // renders where the choice happens, before the submit.
+        phase={workspace.phase}
         options={harnessOptions}
         submitting={creatingSession}
         error={wsCreateError}

@@ -224,6 +224,86 @@ describe("Sidebar — first-session harness picker (bind-once)", () => {
     expect(await screen.findByText("Creating")).toBeInTheDocument();
     expect(screen.queryByTestId("bind-blocked-hint")).not.toBeInTheDocument();
   });
+
+  // #2446 born-red pins per #2416 — the bind-once picker's readiness
+  // shapes. The fixture above already opens the picker while the
+  // workspace's phase is Creating: the bind-once story's parked-unbound
+  // workspace has NO pod until the bind lands, so the picker's submit
+  // is the one thing that moves it to ready.
+
+  // Missing-indicator pin: the phase renders at the picker BEFORE the
+  // submit — the workspace's own state, not only a post-failure error.
+  // Pre-fix the dialog showed no phase anywhere (born-red).
+  it("picker renders the workspace's phase pre-emptively on a Creating workspace", async () => {
+    const user = userEvent.setup();
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ phase: "Creating", harnessOptions: ["opencode", "pi"] })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+
+    const phase = await screen.findByTestId("harness-picker-phase");
+    expect(phase).toHaveAttribute("data-phase", "Creating");
+    expect(phase).toHaveTextContent("Creating");
+    // The store-and-apply promise is stated where the choice happens:
+    // the choice binds now and applies when the workspace is ready.
+    expect(phase).toHaveTextContent(/binds now/i);
+  });
+
+  // A ready workspace's picker carries no readiness indicator — the
+  // vocabulary is the not-ready wait's, not chrome.
+  it("picker renders no phase indicator on an Active workspace", async () => {
+    const user = userEvent.setup();
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ phase: "Active", harnessOptions: ["opencode", "pi"] })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+
+    renderSidebar();
+
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("harness-picker-phase")).not.toBeInTheDocument();
+  });
+
+  // Lost-choice pin, UI arm: during the submit's pending window (the
+  // API binds the harness and waits for the pod — store-and-apply), the
+  // dialog stays open with the bind-wait vocabulary and the chosen
+  // option intact — the choice is in flight, never silently dropped.
+  // Pre-fix the pending window rendered no readiness vocabulary at all
+  // (born-red: no phase element anywhere in the dialog).
+  it("picker's pending window keeps the choice in flight with the bind-wait vocabulary", async () => {
+    const user = userEvent.setup();
+    (workspacesApi.list as ListMock).mockResolvedValue({
+      items: [makeWorkspace({ phase: "Creating", harnessOptions: ["opencode", "pi"] })],
+      pagination: { limit: 20, offset: 0, total: 1 },
+    });
+    (workspacesApi.getSessions as ListMock).mockResolvedValue([]);
+    // The server binds, then waits for the workspace to reach Active —
+    // a window long enough to observe: never resolves here.
+    (workspacesApi.ensureSession as ListMock).mockImplementation(
+      () => new Promise(() => {}),
+    );
+
+    renderSidebar();
+
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    await user.click(screen.getByRole("radio", { name: /pi/i }));
+    await user.click(screen.getByTestId("harness-picker-submit"));
+
+    const phase = await screen.findByTestId("harness-picker-phase");
+    expect(phase).toHaveTextContent(/waiting for the workspace/i);
+    expect(phase).toHaveAttribute("data-phase", "Creating");
+    // The dialog survives the window and the choice is intact for the
+    // apply — never a silent dismissal that loses the in-flight bind.
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /pi/i })).toHaveAttribute("aria-checked", "true");
+  });
 });
 
 describe("Sidebar — bind-failure error-class fidelity (D3)", () => {

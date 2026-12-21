@@ -8,6 +8,13 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceName: string;
+  /** The workspace's phase (the listing's phase) — rendered
+   * pre-emptively at the choice (#2446): the picker opens on a
+   * parked-unbound workspace whose pod is built by the submit's own
+   * bind, so the workspace's state is visible where the choice
+   * happens, BEFORE the submit — never only as a post-failure error.
+   * Absent or Active renders nothing. */
+  phase?: string;
   /** Enabled harnesses for the workspace (harnessOptions on the
    * workspace listing) — the offer list, exactly as the server
    * renders it. */
@@ -39,6 +46,7 @@ export function HarnessPickerDialog({
   open,
   onOpenChange,
   workspaceName,
+  phase,
   options,
   submitting,
   error,
@@ -95,6 +103,26 @@ export function HarnessPickerDialog({
             Pick the coding agent for “{workspaceName}”. A workspace keeps its harness for its
             entire lifetime — this choice cannot be changed later.
           </Dialog.Description>
+
+          {/* #2446: the workspace's phase at the choice, BEFORE the
+           * submit — a parked-unbound workspace (no pod until the
+           * bind) states the store-and-apply promise here: the choice
+           * binds now and applies when the workspace is ready. While
+           * the bind is in flight the same element carries the wait
+           * vocabulary; on failure the error class renders below and
+           * the phase text returns. */}
+          {phase && phase !== "Active" && (
+            <p
+              data-testid="harness-picker-phase"
+              data-phase={phase}
+              role="status"
+              className="mt-2 text-xs text-muted-foreground"
+            >
+              {submitting
+                ? "Binding your harness — waiting for the workspace"
+                : `Workspace is ${phase} — your choice binds now and applies when the workspace is ready.`}
+            </p>
+          )}
 
           <div
             role="radiogroup"

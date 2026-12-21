@@ -10,6 +10,7 @@ import { useWorkspaceStatus } from "../hooks/useWorkspaces";
 import { useMessageHistory } from "../hooks/useMessageHistory";
 import { ChatHistoryErrorBanner } from "../components/chat/ChatHistoryErrorBanner";
 import { isSessionGoneError } from "../hooks/useMessageHistory";
+import { WorkspaceReadinessIndicator } from "../components/workspace/WorkspaceReadinessIndicator";
 import { useActivateWorkspace } from "../hooks/useActivateWorkspace";
 import { useChatStream } from "../hooks/useChatStream";
 import { useEventStream } from "../hooks/useEventStream";
@@ -500,6 +501,30 @@ export function ChatPage() {
     hasNextPage,
     isFetchingNextPage,
   } = useMessageHistory(activeWorkspaceId, sessionId);
+
+  // #2446 — the lost-selection shape's apply-on-ready arm: a history
+  // load can 503 into the API's readiness body
+  // {"error":"workspace not ready","phase","retryAfter"}
+  // (proxy_adapter_crosscutting.go:59) through the stale-cache race
+  // (a cached "Active" renders before the status refetch lands) or the
+  // Active-pod-lag window. Pre-fix the banner was the ONLY feedback and
+  // nothing applied the stored selection when the workspace became
+  // ready — the action stranded until a manual Retry. The fix consumes
+  // the 503's own retryAfter hint and refetches on that cadence: the
+  // selection the user made applies itself when the workspace is
+  // actually ready. One timer per error; a second 503 re-arms it (the
+  // error object changes), a success clears the stranded state.
+  useEffect(() => {
+    if (!(historyError instanceof ApiClientError) || historyError.status !== 503) return;
+    const phase = historyError.body?.phase;
+    if (typeof phase !== "string" || phase.length === 0 || phase === "Active") return;
+    const retryAfter = historyError.body?.retryAfter;
+    const waitMs = (typeof retryAfter === "number" && retryAfter > 0 ? Math.min(retryAfter, 30) : 10) * 1000;
+    const timer = setTimeout(() => {
+      void historyRefetch();
+    }, waitMs);
+    return () => clearTimeout(timer);
+  }, [historyError, historyRefetch]);
 
   // #1340: a typed session_gone verdict (agent-deleted session) means the
   // sidebar row is a stale ghost — the API already reaped it server-side,
@@ -1269,6 +1294,13 @@ export function ChatPage() {
 
   const isSuspended = status?.phase === "Suspended";
   const isTransitioning = !status?.phase || status?.phase === "Pending" || status?.phase === "Creating" || status?.phase === "Resuming" || status?.phase === "Suspending";
+  // #2446: EVERY not-ready phase renders the readiness panel
+  // pre-emptively — the pre-fix set covered only the four transitioning
+  // phases, so a Failed/Terminating workspace showed a live selection
+  // surface (composer, model selector, input prompts) with the phase
+  // visible only AFTER a selection failed. Suspended keeps its own
+  // banner + activate affordance below.
+  const readinessPanelShown = !isReady && !isSuspended;
   // D1: parked-unbound = transitioning while the listing says no
   // harness is bound. An unbound workspace parks in Creating (the
   // controller builds no pod before the bind), so any transitioning
@@ -1418,10 +1450,11 @@ export function ChatPage() {
         />
       )}
 
-      {isTransitioning && (
+      {readinessPanelShown && (
         <div
           className="flex flex-1 flex-col items-center justify-center gap-4 text-muted-foreground"
           aria-live="polite"
+          data-testid="workspace-readiness-panel"
         >
           {parkedUnbound ? (
             /* D1: a parked-unbound workspace is not "creating" — no pod
@@ -1452,11 +1485,18 @@ export function ChatPage() {
               <Spinner size="lg" />
               <div className="text-center">
                 <p className="text-base font-medium">Workspace is {phaseLabel}...</p>
+                {/* #2446: the API's own phase vocabulary as the
+                 * first-class readiness indicator — rendered
+                 * pre-emptively where selections happen, before any
+                 * attempt, not only after a failure. */}
+                <WorkspaceReadinessIndicator phase={status?.phase} className="mt-1 justify-center" />
                 {/* D2: the controller's own state text when it sets one
                  * (parks and progress states read honestly); the
-                 * generic time estimate is only the fallback. */}
+                 * generic time estimate is only the fallback for the
+                 * transitioning phases — a terminal phase never claims
+                 * the wait is short. */}
                 <p className="mt-1 text-sm" data-testid="transitioning-status-message">
-                  {status?.message ?? "This usually takes a few seconds"}
+                  {status?.message ?? (isTransitioning ? "This usually takes a few seconds" : "Selections wait until the workspace is ready")}
                 </p>
               </div>
             </>
@@ -1666,6 +1706,7 @@ export function ChatPage() {
                   <>
                     {mobilePresentedQuestion && (
                       <QuestionPrompt key={mobilePresentedQuestion.id} workspaceId={workspaceId!} request={mobilePresentedQuestion}
+                        workspacePhase={status?.phase}
                         onResolved={() => { resolvedInputIdsRef.current.add(mobilePresentedQuestion.id); removePendingAction(mobilePresentedQuestion.id); }} />
                     )}
                     {mobilePresentedQuestion && pendingQuestions.length > 1 && (
@@ -1675,6 +1716,7 @@ export function ChatPage() {
                     )}
                     {mobilePresentedPermission && (
                       <PermissionPrompt key={mobilePresentedPermission.id} workspaceId={workspaceId!} request={mobilePresentedPermission}
+                        workspacePhase={status?.phase}
                         onResolved={() => { resolvedInputIdsRef.current.add(mobilePresentedPermission.id); removePendingAction(mobilePresentedPermission.id); }} />
                     )}
                     {mobilePresentedPermission && pendingPermissions.length > 1 && (
@@ -1687,10 +1729,12 @@ export function ChatPage() {
                   <>
                     {pendingQuestions.map((q) => (
                       <QuestionPrompt key={q.id} workspaceId={workspaceId!} request={q}
+                        workspacePhase={status?.phase}
                         onResolved={() => { resolvedInputIdsRef.current.add(q.id); removePendingAction(q.id); }} />
                     ))}
                     {pendingPermissions.map((p) => (
                       <PermissionPrompt key={p.id} workspaceId={workspaceId!} request={p}
+                        workspacePhase={status?.phase}
                         onResolved={() => { resolvedInputIdsRef.current.add(p.id); removePendingAction(p.id); }} />
                     ))}
                   </>
