@@ -202,20 +202,21 @@ func (s *BoardSuite) TestQuotaEviction_ReconciliationSweepConverges() {
 	res, serr := s.recon.Sweep(context.Background())
 	s.Require().NoError(serr)
 	require.Equal(s.T(), 3, res.QuotaEvictions, "the sweep evicted exactly the surplus (3)")
-	// The archive intents' audit trail: the recordSessionArchiveEvent's
-	// rows (the gates' provenance — the census verdict + the archived
-	// flag per eviction; the reviewer's root-cause ask).
-	auditRows, aerr := s.pool.Query(context.Background(), `
-		SELECT payload->>'session_id', payload->>'census', payload->>'archived', payload->>'reason'
-		FROM board_events WHERE action = 'session_archive'
-		ORDER BY created_at DESC LIMIT 6`)
-	s.Require().NoError(aerr)
-	for auditRows.Next() {
-		var sid, census, archived, reason string
-		_ = auditRows.Scan(&sid, &census, &archived, &reason)
-		s.T().Logf("DBG archive trail: session=%s census=%s archived=%s reason=%s", sid, census, archived, reason)
-	}
-	auditRows.Close()
+	// The archive intents' audit trail ASSERTED (the reviewer's round-3
+	// finding: the DBG loop printed without asserting, the scan error
+	// swallowed): exactly the workspace's 3 evictions carry
+	// session_archive rows with reason quota_eviction, archived=true,
+	// and the census 0 (the claim cleared before the archive).
+	var archivedRows int
+	aerr := s.pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM board_events
+		WHERE action = 'session_archive'
+		  AND payload->>'reason' = 'quota_eviction'
+		  AND payload->>'archived' = 'true'
+		  AND payload->>'census' = '0'`).Scan(&archivedRows)
+	require.NoError(s.T(), aerr)
+	require.Equal(s.T(), 3, archivedRows,
+		"the sweep arm's THREE evictions ARCHIVED through the M1 seam (the census 0, the archived flag true — the pod-side release the ruling is about)")
 
 	require.Equal(s.T(), 25, s.fleetCount(ws), "the quota holds after the sweep")
 	first := s.rawTask(oldestClaimed)
