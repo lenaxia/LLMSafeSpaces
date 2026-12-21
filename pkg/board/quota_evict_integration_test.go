@@ -183,10 +183,15 @@ func (s *BoardSuite) TestQuotaEviction_ReconciliationSweepConverges() {
 
 	var oldestClaimed string
 	for i := 0; i < 28; i++ {
-		s.seedTask(e, fmt.Sprintf("over-%02d", i), nil, false)
-		c := s.claimOrFail(ws)
+		t := s.seedTask(e, fmt.Sprintf("over-%02d", i), nil, false)
+		_, eerr := s.pool.Exec(context.Background(), `
+			UPDATE tasks SET stage='in_progress', claim_token=$1, assignee_session=$2,
+			  lease_expires_at = now() + interval '1 hour'
+			WHERE id=$3`,
+			fmt.Sprintf("33333333-4444-5555-6666-%012d", i), "sess-over-"+fmt.Sprint(i), t.ID)
+		s.Require().NoError(eerr)
 		if i == 0 {
-			oldestClaimed = c.TaskID // the first claim = the sweep's first victim
+			oldestClaimed = t.ID // the first claim = the sweep's first victim
 		}
 	}
 	require.Equal(s.T(), 28, s.fleetCount(ws), "the fleet at the OLD cap (40) — the drift the sweep converges")
@@ -246,8 +251,13 @@ func (s *BoardSuite) TestQuotaEviction_QuietGateDoesNotTickCounter() {
 	s.Require().NoError(err)
 
 	for i := 0; i < 25; i++ {
-		s.seedTask(e, fmt.Sprintf("quiet-%02d", i), nil, false)
-		s.claimOrFail(ws)
+		t := s.seedTask(e, fmt.Sprintf("quiet-%02d", i), nil, false)
+		_, eerr := s.pool.Exec(context.Background(), `
+			UPDATE tasks SET stage='in_progress', claim_token=$1, assignee_session=$2,
+			  lease_expires_at = now() + interval '1 hour'
+			WHERE id=$3`,
+			fmt.Sprintf("44444444-5555-6666-7777-%012d", i), "sess-quiet-"+fmt.Sprint(i), t.ID)
+		s.Require().NoError(eerr)
 	}
 	s.extendWorkspaceLeases(ws)
 	// THE QUIET GATE: the project PAUSED — the eligible-projects gate
