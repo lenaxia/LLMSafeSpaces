@@ -52,7 +52,33 @@ var parameterScheme = func() *runtime.Scheme {
 // US-14.2); the WS-lifecycle pins (terminal_ws_test.go) substitute a
 // scripted remotecommand.Executor so the documented upgrade → ticket →
 // bridge → exit contract is executable tier-1 without a SPDY server.
-var newExecExecutor = remotecommand.NewSPDYExecutor
+var (
+	// newExecExecutor is bridgeExec's exec-transport seam — the one
+	// package-level swap the tests use. The reads (bridgeExec's exec
+	// setup on the WS handler's goroutine) and the writes (the tests'
+	// swap/restore, including the CLEANUP's restore racing a still-
+	// draining WS goroutine — the race detector's catch) are guarded
+	// by the RWMutex: the seam's discipline is the synchronized
+	// accessor pair below, never a bare var.
+	newExecExecutorMu sync.RWMutex
+	newExecExecutor   = remotecommand.NewSPDYExecutor
+)
+
+// setNewExecExecutor swaps the exec-transport seam under the lock (the
+// tests' swap/restore path).
+func setNewExecExecutor(f func(*rest.Config, string, *url.URL) (remotecommand.Executor, error)) {
+	newExecExecutorMu.Lock()
+	defer newExecExecutorMu.Unlock()
+	newExecExecutor = f
+}
+
+// currentNewExecExecutor reads the exec-transport seam under the lock
+// (bridgeExec's exec setup path).
+func currentNewExecExecutor() func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	newExecExecutorMu.RLock()
+	defer newExecExecutorMu.RUnlock()
+	return newExecExecutor
+}
 
 // TicketResponse is returned by POST /terminal/ticket.
 type TicketResponse struct {
@@ -388,7 +414,7 @@ func (h *TerminalHandler) bridgeExec(conn *websocket.Conn, workspaceID, podName,
 			TTY:     true,
 		}, runtime.NewParameterCodec(parameterScheme))
 
-	exec, err := newExecExecutor(h.restConfig, http.MethodPost, execReq.URL())
+	exec, err := currentNewExecExecutor()(h.restConfig, http.MethodPost, execReq.URL())
 	if err != nil {
 		msg := TerminalMessage{Type: "error", Message: "exec setup failed"}
 		data, _ := json.Marshal(msg)

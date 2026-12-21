@@ -240,7 +240,11 @@ spec:
             - name: LLMSAFESPACES_BOARD_MAXNODESPEREPIC
               value: {{ dig "maxNodesPerEpic" 64 .Values.board | quote }}
             - name: LLMSAFESPACES_BOARD_WORKERCAP
-              value: {{ dig "workerCap" 8 .Values.board | quote }}
+              value: {{ dig "workerCap" 25 .Values.board | quote }}
+            - name: LLMSAFESPACES_API_QUOTAMAXTOPLEVELSESSIONS
+              value: {{ dig "quotaMaxTopLevelSessions" 75 .Values.board | quote }}
+            - name: LLMSAFESPACES_API_QUOTAMAXWORKERSESSIONS
+              value: {{ dig "quotaMaxWorkerSessions" 25 .Values.board | quote }}
             - name: LLMSAFESPACES_KUBERNETES_PODNAME
               valueFrom:
                 fieldRef:

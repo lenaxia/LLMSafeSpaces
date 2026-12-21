@@ -178,7 +178,7 @@ func (m *MockDatabaseService) Ping(ctx context.Context) error {
 	return m.Called(ctx).Error(0)
 }
 
-func (m *MockDatabaseService) CountSessionIndex(ctx context.Context, workspaceID string) (int, error) {
+func (m *MockDatabaseService) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	args := m.Called(ctx, workspaceID)
 	return args.Int(0), args.Error(1)
 }

@@ -478,6 +478,21 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 		return nil, "", "", err
 	}
 
+	// THE QUOTA EVICTION (the owner's 2026-12-21 ruling): at the worker
+	// cap the dispatch EVICTS the oldest surplus worker — never blocks.
+	// Runs INSIDE the fleet lock (the same serialization scope as the
+	// count-then-mint window); the attempts are PRESERVED (the
+	// eviction is the quota's, never the worker's failure) and the
+	// session archives through the M1 seam. A workspace under cap
+	// returns zero evictions — today's behavior byte-identical. The
+	// eviction's audit event rides THIS transaction's tail publish (the
+	// commitPublishing below is variadic — one commit, both events, the
+	// eviction's first).
+	evicted, quotaEvt, err := s.evictQuotaSurplusOnce(ctx, tx, workspaceID)
+	if err != nil {
+		return nil, "", "", err
+	}
+
 	var projectID string
 	if err := tx.QueryRow(ctx, eligibleProjectsSQL, workspaceID, s.cfg.workerCapOrDefault()).Scan(&projectID); err != nil {
 		if err == pgx.ErrNoRows {
@@ -674,8 +689,34 @@ func (s *Service) claimOnce(ctx context.Context, workerID, workspaceID string) (
 	if err != nil {
 		return nil, "", "", err
 	}
-	if err := s.commitPublishing(ctx, tx, evt); err != nil {
+	// The tail publish is VARIADIC: the quota eviction's audit event (a
+	// sibling write in this same transaction — the eviction ran in the
+	// fleet-locked window above) rides the ONE commit, the eviction's
+	// first. Never a mid-flow commit closing the tx under the mint's
+	// remaining writes (the "tx is closed" class the first draft
+	// shipped).
+	pending := []Event{evt}
+	if evicted.id != "" {
+		pending = append([]Event{quotaEvt}, pending...)
+	}
+	if err := s.commitPublishing(ctx, tx, pending...); err != nil {
 		return nil, "", "", err
+	}
+	// The counter + the operator WARN: AT THE COMMIT SITE (the
+	// quiet-gate churn rule — an eviction a later quiet gate rolled
+	// back must never have ticked the surface).
+	if evicted.id != "" {
+		quotaEvictions.Inc()
+		slog.WarnContext(ctx, "board: worker quota eviction — the oldest surplus worker released (dispatch never blocks)",
+			"task_id", evicted.id, "short_id", evicted.shortID, "project_id", evicted.project,
+			"assignee", evicted.assignee, "attempts", evicted.attempts)
+		// The M1 archive intent (post-commit, best-effort — the depose
+		// shape): the evicted session's pod-side resources release; the
+		// RC6 sweep picks up a missed archive.
+		s.archiveSessions(ctx, []sessionArchive{{
+			taskID: evicted.id, taskShort: evicted.shortID, projectID: evicted.project,
+			session: evicted.assignee, attempts: int(evicted.attempts), reason: ArchiveReasonQuota,
+		}})
 	}
 
 	// R9 fresh-per-task: claim-then-spawn, AFTER commit. A spawn failure

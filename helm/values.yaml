@@ -2152,7 +2152,14 @@ board:
   # every claim-mint site. The real concurrency limit whatever the
   # project count; per-project worker_slots becomes a per-project
   # preference tier (project-selection order), never a wall.
-  workerCap: 8
+  workerCap: 25
+  # The session quota's caps (the owner's 2026-12-21 ruling): the
+  # top-level 75 (active AND archived counted, creation refused at the
+  # cap, never auto-deleted) and the worker 25's display mirror (the
+  # board's workerCap is the enforcement; this is the quota surface's
+  # display). Admin-configurable — the defaults are the ruling's.
+  quotaMaxTopLevelSessions: 75
+  quotaMaxWorkerSessions: 25
   # #1747: DAG blast-radius bound — max dependency edges per task node.
   maxEdgesPerNode: 16
   # #1747: DAG blast-radius bound — max tasks per epic.

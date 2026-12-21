@@ -24,7 +24,7 @@ type mockSessionIndex struct {
 	mock.Mock
 }
 
-func (m *mockSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (m *mockSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 

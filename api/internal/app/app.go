@@ -1837,6 +1837,66 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			// BEFORE the Service is constructed (the reconciler rides
 			// the same opts); the closure reads this variable at call
 			// time — boot-complete by then.
+			// The worker-session retainer (#1966 owner ruling, the
+			// 2026-12-21 quota update): the cap serves BOTH legs — the
+			// on-create prune (the spawner's hook) AND the
+			// reconciliation sweep below (the owner's requirement: the
+			// quota is enforced EVENTUALLY, not only when the set grows
+			// through the spawn path).
+			workerRetainer := newBoardWorkerRetainer(
+				workflows.NewStore(boardPool),
+				func() func(ctx context.Context, workspaceID, podIP, sessionID string) bool {
+					retentionLogger := &apiwf.AppEngineLogger{
+						LogFn: func(msg string, kv ...any) { log.Info(msg, kv...) },
+						ErrFn: func(err error, msg string, kv ...any) { log.Error(msg, err, kv...) },
+					}
+					retentionStore := workflows.NewStore(boardPool)
+					return func(ctx context.Context, workspaceID, podIP, sessionID string) bool {
+						return apiwf.DeleteSessionAuthorized(ctx, retentionLogger,
+							retentionStore, proxyHandler, proxyHandler, 4097,
+							workspaceID, podIP, sessionID, "board worker retention cap (#1966)")
+					}
+				}(),
+				cfg.Board.WorkerSessionCap, cfg.Board.WorkerSessionGraceSecs,
+			)
+			// THE RECONCILIATION SWEEP (the owner's 2026-12-21 ruling):
+			// the create-triggered prune's blind spot is a cap LOWERED
+			// after the fact or a worker created outside the spawn path
+			// — the sweep enforces the quota EVENTUALLY: every 15m,
+			// every claim-active workspace's prune runs (keepSessionID
+			// empty — the oldest surplus goes first; the grace floor
+			// guards the mid-lease workers; the suspended workspaces
+			// have no pod to delete against and are skipped). Best-
+			// effort per workspace: a failure logs and the next tick
+			// converges.
+			go func(retainer *boardWorkerRetainer, listWorkspaces func(ctx context.Context) ([]string, error)) {
+				ticker := time.NewTicker(15 * time.Minute)
+				defer ticker.Stop()
+				for range ticker.C {
+					sweepCtx, sweepCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+					wsIDs, err := listWorkspaces(sweepCtx)
+					if err != nil {
+						sweepCancel()
+						log.Warn("board: worker retention sweep: workspace listing failed", "error", err.Error())
+						continue
+					}
+					for _, wsID := range wsIDs {
+						v1Client, v1Err := k8sClient.LlmsafespacesV1()
+						if v1Err != nil {
+							continue
+						}
+						ws, err := v1Client.Workspaces(cfg.Kubernetes.Namespace).Get(sweepCtx, wsID, metav1.GetOptions{})
+						if err != nil || ws.Status.PodIP == "" {
+							// No pod (suspended/booting): the pod-side
+							// delete leg has no target — the next tick
+							// retries when the workspace is Active.
+							continue
+						}
+						retainer.prune(sweepCtx, wsID, ws.Status.PodIP, "")
+					}
+					sweepCancel()
+				}
+			}(workerRetainer, boardClaimWorkspaces(boardPool, proxyHandler.GetAllKnownPhases))
 			spawnOpts := []board.Option{
 				board.WithLivenessSource(boardLivenessHub),
 				// RC-C S2 (badge honesty + busy TTL): the read edge's
@@ -1913,22 +1973,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					// from the spawn. The logger is bound fresh here:
 					// engineLogger stays nil in no-pg builds and the
 					// authorized core logs failures through it.
-					newBoardWorkerRetainer(
-						workflows.NewStore(boardPool),
-						func() func(ctx context.Context, workspaceID, podIP, sessionID string) bool {
-							retentionLogger := &apiwf.AppEngineLogger{
-								LogFn: func(msg string, kv ...any) { log.Info(msg, kv...) },
-								ErrFn: func(err error, msg string, kv ...any) { log.Error(msg, err, kv...) },
-							}
-							retentionStore := workflows.NewStore(boardPool)
-							return func(ctx context.Context, workspaceID, podIP, sessionID string) bool {
-								return apiwf.DeleteSessionAuthorized(ctx, retentionLogger,
-									retentionStore, proxyHandler, proxyHandler, 4097,
-									workspaceID, podIP, sessionID, "board worker retention cap (#1966)")
-							}
-						}(),
-						cfg.Board.WorkerSessionCap, cfg.Board.WorkerSessionGraceSecs,
-					).prune,
+					workerRetainer.prune,
 				)),
 				board.WithAsyncSpawn(),
 				// Stage-persona claim-then-spawn (owner directive
@@ -2141,6 +2186,21 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					newBoardCRDMemoryProbe(k8sClient, cfg.Kubernetes.Namespace)))
 			}
 			boardSvc = board.NewService(boardPool, engineCfg, append(append(spawnOpts, board.WithDriveQueue(boardDriveCh)), healthOpts...)...)
+			// The worker quota's count seam (the board's live worker
+			// census — the quota surface's worker leg; the owner's
+			// 2026-12-21 ruling: the limits surfaced in mcp/api/sdk/ux).
+			proxyHandler.SetFleetCount(boardSvc.WorkspaceFleetCount)
+			// The ADMIN-CONFIGURED caps (the owner's ruling: 75/25 are
+			// the defaults — the admin settings override; the chart's
+			// quota knobs thread to the quota surface AND the gate).
+			// The worker cap's fallback mirrors board.workerCap (the
+			// operator dialing workerCap alone: the display matches
+			// the enforcement — the review's divergence finding).
+			quotaWorker := cfg.Board.QuotaMaxWorkerSessions
+			if quotaWorker <= 0 {
+				quotaWorker = cfg.Board.WorkerCap
+			}
+			proxyHandler.SetQuotaCaps(cfg.Board.QuotaMaxTopLevelSessions, quotaWorker)
 			// tsk-fuzzy-whistle-recants: the idle-suspend veto's counts
 			// source — the board Service's PendingWorkForWorkspace exposed
 			// on the cluster-internal endpoint (same auth contract as the

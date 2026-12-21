@@ -1927,6 +1927,18 @@ func registerWorkspaceRoutes(rg *gin.RouterGroup, idGroup *gin.RouterGroup, serv
 		workspaceSessionsListHandler(c, wsSvc, authSvc, proxyHandler, services)
 	})
 
+	// GET /session-quota — the quota surface's API leg (the owner's
+	// 2026-12-21 ruling: the limits are CLEARLY DISPLAYED in
+	// mcp/api/sdk/ux): BOTH caps with their live counts and the
+	// creation-disabled flag.
+	idGroup.GET("/session-quota", func(c *gin.Context) {
+		if userID := authSvc.GetUserID(c); userID == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		proxyHandler.SessionQuotaHandler(c, c.Param("id"))
+	})
+
 	idGroup.POST("/sessions/new", func(c *gin.Context) {
 		workspaceSessionsNewHandler(c, wsSvc, authSvc, proxyHandler)
 	})

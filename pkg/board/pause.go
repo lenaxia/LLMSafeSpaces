@@ -423,18 +423,30 @@ func (s *Service) decorateTask(ctx context.Context, t *Task, p *Project, b *mode
 // the cap? A census failure answers FALSE (a lying waiting_on is worse
 // than none — the concurrencyFor posture).
 func (s *Service) workspaceFleetAtCap(ctx context.Context, workspaceID string) bool {
-	var n int
-	if err := s.q().QueryRow(ctx, `
-		SELECT count(*) FROM tasks tw
-		JOIN projects pw ON pw.id = tw.project_id
-		WHERE pw.target_workspace_id = $1::uuid
-		  AND tw.stage IN ('in_progress','in_review')
-		  AND tw.claim_token IS NOT NULL`, workspaceID).Scan(&n); err != nil {
+	n, err := s.WorkspaceFleetCount(ctx, workspaceID)
+	if err != nil {
 		slog.WarnContext(ctx, "board: workspace fleet census failed (worker_cap note suppressed)",
 			"error", err.Error())
 		return false
 	}
 	return n >= s.cfg.workerCapOrDefault()
+}
+
+// WorkspaceFleetCount is the workspace's live worker census (the
+// concurrently claimed rows — in_progress ∪ in_review carrying a claim
+// token; reviewers are fleet members): the worker quota's count source
+// for the surfacing (the quota endpoint reads it beside the top-level
+// count) and the at-cap check's own predicate. Exported — the quota
+// endpoint is the operator-facing read of BOTH caps.
+func (s *Service) WorkspaceFleetCount(ctx context.Context, workspaceID string) (int, error) {
+	var n int
+	err := s.q().QueryRow(ctx, `
+		SELECT count(*) FROM tasks tw
+		JOIN projects pw ON pw.id = tw.project_id
+		WHERE pw.target_workspace_id = $1::uuid
+		  AND tw.stage IN ('in_progress','in_review')
+		  AND tw.claim_token IS NOT NULL`, workspaceID).Scan(&n)
+	return n, err
 }
 
 // decorateEpic/decorateProject attach the backpressure note.

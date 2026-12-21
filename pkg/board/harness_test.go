@@ -261,15 +261,16 @@ func (f *failpoints) hitsFor(where string) int {
 // faked, and seed helpers.
 type BoardSuite struct {
 	suite.Suite
-	pool    *pgxpool.Pool
-	cfg     board.EngineConfig
-	spawner *fakeSpawner
-	aborter *fakeAborter
-	drift   *fakeDriftSource
-	pending *fakePendingSource
-	fps     *failpoints
-	svc     *board.Service
-	recon   *board.Reconciler
+	pool     *pgxpool.Pool
+	cfg      board.EngineConfig
+	spawner  *fakeSpawner
+	aborter  *fakeAborter
+	drift    *fakeDriftSource
+	pending  *fakePendingSource
+	fps      *failpoints
+	svc      *board.Service
+	recon    *board.Reconciler
+	archives *archiverRecorder
 }
 
 func TestBoardSuite(t *testing.T) {
@@ -337,9 +338,18 @@ func (s *BoardSuite) SetupTest() {
 
 	s.spawner = &fakeSpawner{}
 	s.aborter = &fakeAborter{}
+	s.archives = &archiverRecorder{}
 	s.drift = &fakeDriftSource{prs: map[int]board.PRState{}}
 	s.pending = &fakePendingSource{pend: map[string]board.PendingInputState{}}
 	s.fps = newFailpoints()
+	s.buildService()
+}
+
+// buildService constructs the suite's service over s.cfg (the harness
+// fields reset first by SetupTest). The quota pins call it AGAIN after
+// mutating s.cfg (the UserClaimCap/WorkerCap overrides — the fleet
+// pins' shapes) so the caps bind at construction.
+func (s *BoardSuite) buildService() {
 	s.svc = board.NewService(s.pool, s.cfg,
 		board.WithWorkerSpawner(s.spawner.Spawn),
 		board.WithWorkerAborter(s.aborter.Abort),
@@ -350,6 +360,7 @@ func (s *BoardSuite) SetupTest() {
 		// persona role references through the two-role fixture
 		// vocabulary (the seeded reviewer + one org role).
 		board.WithRoleDirectory(personaRoleDirectory()),
+		board.WithSessionArchiver(s.archives.record),
 		// The #2307 write belt (design 0077 §4): the suite's default
 		// service rides the OPTIMISTIC arm — a deliberately-unreadable
 		// catalog source lands model-bearing writes VERBATIM (the
@@ -371,6 +382,10 @@ func (s *BoardSuite) SetupTest() {
 		board.WithPRDriftSource(s.drift),
 		board.WithPendingInputSource(s.pending),
 		board.WithFailpoint(s.fps.fp),
+		// The archiver seam: the quota pins' sweep-arm archive
+		// assertion (the reviewer's round-2 finding — the sweep arm's
+		// archive intent exercised by nothing without it).
+		board.WithSessionArchiver(s.archives.record),
 	)
 }
 
@@ -524,15 +539,16 @@ type taskRow struct {
 	Attempts      int
 	ClaimIncr     bool
 	IsBlocked     bool
+	FailureCount  int32
 }
 
 func (s *BoardSuite) rawTask(id string) taskRow {
 	var r taskRow
 	err := s.pool.QueryRow(context.Background(),
 		`SELECT stage, pending_origin, pending_input, assignee_session, claim_token::text, lease_expires_at,
-		        attempts, claim_incremented_attempts, is_blocked
+		        attempts, claim_incremented_attempts, is_blocked, failure_count
 		 FROM tasks WHERE id=$1`, id).
-		Scan(&r.Stage, &r.PendingOrigin, &r.PendingInput, &r.Assignee, &r.ClaimToken, &r.LeaseExp, &r.Attempts, &r.ClaimIncr, &r.IsBlocked)
+		Scan(&r.Stage, &r.PendingOrigin, &r.PendingInput, &r.Assignee, &r.ClaimToken, &r.LeaseExp, &r.Attempts, &r.ClaimIncr, &r.IsBlocked, &r.FailureCount)
 	s.Require().NoError(err)
 	return r
 }

@@ -235,6 +235,10 @@ var (
 		Help: "Whole-sweep aborts of the RC1 renewal pass (#2420 class 2): a fault that discarded every renewal/nudge/reclaim decision in the pass — pre-fix the ONLY failure surface was a bare log line (the #2043/#2128 class's silent drop under sustained PG contention). The renewal-plane writes no longer abort (the per-write savepoint retry absorbs them); the residual abort surface (scan, commit, non-renewal arms, ctx death) is rate-bounded by the lease cadence, the #2100-R4 auditability precedent.",
 	})
 
+	quotaEvictions = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "llmsafespaces_board_quota_evictions_total",
+		Help: "Worker quota evictions: the oldest surplus worker archived to make room for dispatch (the owner's 2026-12-21 ruling — dispatch never blocks, the sweep converges).",
+	})
 	renewalWriteRetries = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: RenewalWriteRetriesMetricName,
 		Help: "Bounded retry attempts of one renewal-plane write (applyRenewTx / applyLadderDeferTx — #2420 class 2), by op (renew|defer): each tick is one fault the per-write savepoint guard absorbed (rollback to savepoint, bounded backoff, re-attempt) that pre-fix aborted the ENTIRE sweep transaction. Healthy plane: zero. Retries at ceiling + exhaustion climbing = sustained contention.",
@@ -310,6 +314,11 @@ func LadderV3Defers() *prometheus.CounterVec { return ladderV3Defers }
 // tests and dashboards (#2420 class 2 — the abort is counted, never a
 // bare log line).
 func LadderSweepAbortsCounter() prometheus.Counter { return ladderSweepAborts }
+
+// QuotaEvictionsCounter is the worker quota eviction counter's read
+// seam (the pins' assertion surface — the counter follows the
+// persisted eviction, never the pre-commit attempt).
+func QuotaEvictionsCounter() prometheus.Counter { return quotaEvictions }
 
 // RenewalWriteRetries exposes the bounded retry counter (by op) for
 // tests and dashboards (#2420 class 2).

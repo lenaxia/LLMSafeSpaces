@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/board"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
@@ -34,13 +36,12 @@ import (
 
 const (
 	defaultMaxActiveSessions = 5
-	// defaultMaxTotalSessions is the HARD accumulation cap's default
-	// (the owner's 2026-12-21 ruling): the workspace's durable session
-	// count — archived INCLUDED — refuses creation at the cap. 512
-	// gives headroom over the largest observed indexed workspace (416)
-	// while bounding the presence/pump/drain surfaces that scale with
-	// the stock. Dialable per-workspace when the CRD field lands.
-	defaultMaxTotalSessions    = 512
+	// defaultMaxTopLevelSessions is the top-level quota's default (the
+	// owner's 2026-12-21 ruling: 75 top-level sessions — active AND
+	// archived counted, the children/workers excluded (their own caps)
+	// — refused at the cap, never auto-deleted; the operator deletes to
+	// make room).
+	defaultMaxTopLevelSessions = 75
 	maxConnectionsPerWorkspace = 10
 	opencodePort               = agentd.AgentPort
 	retryAfterSec              = 10
@@ -88,6 +89,16 @@ type ProxyHandler struct {
 		GetAllKnownPhases() map[string]string
 	}
 	sessionIndex interfaces.SessionIndexService
+	// fleetCount is the worker quota's count seam (the board's live
+	// worker census — WorkspaceFleetCount), wired from the board
+	// service at the app assembly. Nil = the worker count reads 0 in
+	// the quota surface (the unwired shape — the tests).
+	fleetCount func(ctx context.Context, workspaceID string) (int, error)
+	// quotaCaps are the ADMIN-CONFIGURED caps (the owner's 2026-12-21
+	// ruling: 75/25 are the DEFAULTS — the admin settings override).
+	// Zero = the code default at use (the clamps in the getters).
+	maxTopLevelSessions int
+	maxWorkerSessions   int
 	// sessionRefs is design 0066's resolution/suggestion read surface
 	// (nil = resolution disabled: every ref passes through and 404s
 	// stay suggestion-free — the pre-rollout behavior byte-for-byte).
@@ -539,11 +550,108 @@ func (h *ProxyHandler) DefaultMaxActiveSessions() int {
 	return defaultMaxActiveSessions
 }
 
-// DefaultMaxTotalSessions is the HARD accumulation cap's default (the
-// owner's 2026-12-21 ruling: archived sessions count against it — the
-// archive is a state, not a deletion). Exported for the pins.
-func (h *ProxyHandler) DefaultMaxTotalSessions() int {
-	return defaultMaxTotalSessions
+// SetFleetCount wires the worker quota's count seam (the board's live
+// worker census). Nil = the worker count reads 0 (the unwired shape).
+func (h *ProxyHandler) SetFleetCount(fn func(ctx context.Context, workspaceID string) (int, error)) {
+	h.fleetCount = fn
+}
+
+// SessionQuota is the quota surface's payload (the owner's 2026-12-21
+// ruling: the limits are CLEARLY DISPLAYED in mcp/api/sdk/ux — this
+// struct is the API leg; the MCP tools, the SDK, and the UX render it).
+type SessionQuota struct {
+	MaxTopLevelSessions int  `json:"maxTopLevelSessions"`
+	TopLevelSessions    int  `json:"topLevelSessions"`
+	MaxWorkerSessions   int  `json:"maxWorkerSessions"`
+	WorkerSessions      int  `json:"workerSessions"`
+	CreationDisabled    bool `json:"creationDisabled"`
+	// Degraded: a count error on either seam — the quota surface went
+	// blind (the counts are unreadable; the operator sees the
+	// blindness, never a silent 0 as the "live count" — rule 3).
+	Degraded bool   `json:"degraded,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// SessionQuotaHandler serves GET /workspaces/:id/session-quota: BOTH
+// caps with their live counts and the creation-disabled flag (the
+// top-level quota's state — the workers' eviction never blocks, so the
+// flag is the top-level quota's alone).
+func (h *ProxyHandler) SessionQuotaHandler(c *gin.Context, workspaceID string) {
+	q := SessionQuota{
+		MaxTopLevelSessions: h.maxTopLevelSessionsOrDefault(),
+		MaxWorkerSessions:   h.maxWorkerSessionsOrDefault(),
+	}
+	if h.sessionIndex != nil {
+		if n, err := h.sessionIndex.CountTopLevelSessions(c.Request.Context(), workspaceID); err == nil {
+			q.TopLevelSessions = n
+		} else {
+			// Rule 3: never swallow — the count error DEGRADES the
+			// surface (the operator sees the blindness, never a
+			// silent 0 as the "live count").
+			h.logger.Warn("session-quota: the top-level count failed — the surface is degraded",
+				"workspaceID", workspaceID, "error", err)
+			q.Degraded = true
+		}
+	}
+	if h.fleetCount != nil {
+		if n, err := h.fleetCount(c.Request.Context(), workspaceID); err == nil {
+			q.WorkerSessions = n
+		} else {
+			h.logger.Warn("session-quota: the fleet count failed — the surface is degraded",
+				"workspaceID", workspaceID, "error", err)
+			q.Degraded = true
+		}
+	}
+	if q.TopLevelSessions >= q.MaxTopLevelSessions {
+		q.CreationDisabled = true
+		q.Reason = "max top-level sessions reached — delete sessions to make room"
+	}
+	c.JSON(http.StatusOK, q)
+}
+
+// SetQuotaCaps installs the ADMIN-CONFIGURED caps (the owner's
+// 2026-12-21 ruling: 75/25 are the defaults — the admin settings
+// override). Zero/negative values clamp to the defaults at use.
+func (h *ProxyHandler) SetQuotaCaps(maxTopLevel, maxWorker int) {
+	h.maxTopLevelSessions = maxTopLevel
+	h.maxWorkerSessions = maxWorker
+}
+
+// maxTopLevelSessionsOrErrDefault renders the configured top-level cap
+// (zero/negative → the code default 75 — the misconfigured-zero
+// posture: the DeadClaimGrace clamp class).
+func (h *ProxyHandler) maxTopLevelSessionsOrDefault() int {
+	if h.maxTopLevelSessions <= 0 {
+		return defaultMaxTopLevelSessions
+	}
+	return h.maxTopLevelSessions
+}
+
+// maxWorkerSessionsOrDefault renders the configured worker cap (the
+// board's configured WorkerCap — the same number the enforcement
+// uses; zero → the code default 25).
+func (h *ProxyHandler) maxWorkerSessionsOrDefault() int {
+	if h.maxWorkerSessions <= 0 {
+		return board.DefaultBoardWorkerCap
+	}
+	return h.maxWorkerSessions
+}
+
+// DefaultMaxTopLevelSessions is the top-level quota's default (the
+// owner's 2026-12-21 ruling: 75 — active and archived counted, the
+// children/workers excluded). Exported for the pins.
+func (h *ProxyHandler) DefaultMaxTopLevelSessions() int {
+	return defaultMaxTopLevelSessions
+}
+
+// DefaultMaxWorkerSessions is the worker quota's default (the owner's
+// 2026-12-21 ruling: 25 workers kept — the oldest surplus evicted at
+// dispatch and by the reconciliation sweep, dispatch never blocked).
+// The board's DefaultBoardWorkerCap is the SAME number (one ruling,
+// two constants' homes — the board's cap is the enforcement, this is
+// the display's mirror).
+func (h *ProxyHandler) DefaultMaxWorkerSessions() int {
+	return h.maxWorkerSessionsOrDefault()
 }
 
 // ReleaseAdapterConnection is the exported release seam (the creation
@@ -602,33 +710,31 @@ func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspac
 		})
 		return false
 	}
-	// THE HARD TOTAL CAP (the owner's 2026-12-21 ruling): the
-	// workspace's durable session count — archived INCLUDED (the
-	// archive is a state, not a deletion; archiving never frees
-	// capacity), user-deleted excluded — refuses creation at the cap.
-	// The active gate bounds concurrency; THIS gate bounds
-	// accumulation, so a workspace can never grow to the 1091-session
-	// stock that blinded its presence plane. Freeing room means
-	// deleting sessions.
+	// THE TOP-LEVEL QUOTA (the owner's 2026-12-21 ruling): 75
+	// top-level sessions — active AND archived counted (the archive is
+	// a state, not a deletion; archiving never frees capacity), the
+	// children/workers excluded (their own caps) — refused at the cap,
+	// NEVER auto-deleted: the operator deletes to make room. The
+	// active gate bounds concurrency; THIS gate bounds accumulation.
 	if h.sessionIndex != nil {
-		total, countErr := h.sessionIndex.CountByWorkspace(c.Request.Context(), workspaceID)
+		topLevel, countErr := h.sessionIndex.CountTopLevelSessions(c.Request.Context(), workspaceID)
 		if countErr != nil {
 			// Rule 3: never swallow the count error — a DB instability
-			// DISABLES the accumulation gate (the total is unreadable),
-			// and proceeding silently is the exact shape the owner's
+			// DISABLES the quota gate (the count is unreadable), and
+			// proceeding silently is the exact shape the owner's
 			// ruling forbids with zero operator signal. The warn is the
 			// blind-window's marker; the active gate still bounds
 			// concurrency.
-			h.logger.Warn("sessions/new: the total-cap count failed — the accumulation gate is blind this request",
+			h.logger.Warn("sessions/new: the top-level quota count failed — the quota gate is blind this request",
 				"workspaceID", workspaceID, "error", countErr)
-		} else if total >= h.DefaultMaxTotalSessions() {
+		} else if topLevel >= h.maxTopLevelSessionsOrDefault() {
 			c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
 			c.JSON(http.StatusTooManyRequests, gin.H{
-				"error":             "max total sessions reached — archived sessions count against the limit; delete sessions to make room",
-				"maxTotalSessions":  h.DefaultMaxTotalSessions(),
-				"totalSessions":     total,
-				"maxActiveSessions": maxSessions,
-				"retryAfter":        AdapterRetryAfterSec,
+				"error":               "max top-level sessions reached — archived sessions count against the limit; delete sessions to make room",
+				"maxTopLevelSessions": h.maxTopLevelSessionsOrDefault(),
+				"topLevelSessions":    topLevel,
+				"maxActiveSessions":   maxSessions,
+				"retryAfter":          AdapterRetryAfterSec,
 			})
 			return false
 		}

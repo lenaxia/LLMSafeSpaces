@@ -706,6 +706,7 @@ type SweepResult struct {
 	Reclaims           int `json:"reclaims"`             // RC1
 	QuietWakes         int `json:"quiet_wakes"`          // the quiet-threshold wake (the 2026-12-16 starvation leg)
 	PhantomReaps       int `json:"phantom_reaps"`        // claim-ledger integrity: phantom owners reaped (phantom_reap.go)
+	QuotaEvictions     int `json:"quota_evictions"`      // the worker quota's reconciliation arm (the owner's 2026-12-21 ruling — the oldest surplus evicted oldest-first until the cap holds)
 	ResumeReaps        int `json:"resume_reaps"`         // the chain reconcile: stale lease holders reaped (resume_reconcile.go)
 	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
 	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)

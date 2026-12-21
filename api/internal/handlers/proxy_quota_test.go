@@ -5,9 +5,14 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
+	"github.com/stretchr/testify/require"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -100,4 +105,100 @@ func TestCheckProxyQuota_CheckQuotaError_FailsClosed(t *testing.T) {
 	assert.False(t, h.checkProxyQuota(c, &v1.Workspace{}),
 		"DB error must fail closed — enforcement unavailable, not disabled (#768b)")
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func newQuotaGinContext() (*gin.Context, *httptest.ResponseRecorder) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-q/session-quota", nil)
+	return c, w
+}
+
+func TestSessionQuotaHandler_HappyPath(t *testing.T) {
+	h := &ProxyHandler{logger: &testLogger{}}
+	h.SetQuotaCaps(75, 25)
+	h.SetSessionIndex(&quotaIndexFake{topLevel: 23})
+	h.SetFleetCount(func(ctx context.Context, workspaceID string) (int, error) { return 18, nil })
+
+	c, w := newQuotaGinContext()
+	h.SessionQuotaHandler(c, "ws-q")
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var q SessionQuota
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &q))
+	assert.Equal(t, 75, q.MaxTopLevelSessions)
+	assert.Equal(t, 23, q.TopLevelSessions)
+	assert.Equal(t, 25, q.MaxWorkerSessions)
+	assert.Equal(t, 18, q.WorkerSessions)
+	assert.False(t, q.CreationDisabled, "under both caps: creation enabled")
+}
+
+// TestSessionQuotaHandler_CountErrorSurfacesDegraded — rule 3 (never
+// swallow): a DB error on EITHER count serves the DEGRADED marker (the
+// operator sees the quota surface went blind) — never a silent 0 as
+// the "live count".
+func TestSessionQuotaHandler_CountErrorSurfacesDegraded(t *testing.T) {
+	h := &ProxyHandler{logger: &testLogger{}}
+	h.SetQuotaCaps(75, 25)
+	h.SetSessionIndex(&quotaIndexFake{err: errors.New("db down")})
+	h.SetFleetCount(func(ctx context.Context, workspaceID string) (int, error) { return 0, errors.New("fleet db down") })
+
+	c, w := newQuotaGinContext()
+	h.SessionQuotaHandler(c, "ws-q")
+
+	require.Equal(t, http.StatusOK, w.Code, "the quota surface degrades honestly (200, not a fabricated refusal)")
+	var q SessionQuota
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &q))
+	assert.True(t, q.Degraded, "the degraded marker surfaces (the operator sees the blindness)")
+}
+
+// TestSessionQuotaHandler_UnwiredSeamsServeZeros — the unwired shape:
+// nil seams serve the caps with zero counts (the struct-literal
+// constructions — the tests' shape; never a panic).
+func TestSessionQuotaHandler_UnwiredSeamsServeZeros(t *testing.T) {
+	h := &ProxyHandler{logger: &testLogger{}}
+	h.SetQuotaCaps(75, 25)
+
+	c, w := newQuotaGinContext()
+	h.SessionQuotaHandler(c, "ws-q")
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var q SessionQuota
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &q))
+	assert.Equal(t, 75, q.MaxTopLevelSessions)
+	assert.Equal(t, 0, q.TopLevelSessions)
+	assert.Equal(t, 25, q.MaxWorkerSessions)
+}
+
+// TestSessionQuotaHandler_CreationDisabledAtCap — at the top-level cap
+// the surface carries the creation-disabled flag with the freeing
+// lever (the owner's ruling: the limits displayed so the user knows
+// what's going on).
+func TestSessionQuotaHandler_CreationDisabledAtCap(t *testing.T) {
+	h := &ProxyHandler{logger: &testLogger{}}
+	h.SetQuotaCaps(75, 25)
+	h.SetSessionIndex(&quotaIndexFake{topLevel: 75})
+
+	c, w := newQuotaGinContext()
+	h.SessionQuotaHandler(c, "ws-q")
+
+	var q SessionQuota
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &q))
+	assert.True(t, q.CreationDisabled, "at the cap: creation disabled")
+	assert.Contains(t, q.Reason, "delete sessions to make room",
+		"the freeing lever displayed (archiving does NOT free capacity)")
+}
+
+// quotaIndexFake is the partial session-index fake: ONLY
+// CountTopLevelSessions is answered (the quota surface's own seam) —
+// any other call would hit the nil-embedded interface and panic, so a
+// wired-but-wrong path fails loud instead of passing vacuously.
+type quotaIndexFake struct {
+	interfaces.SessionIndexService
+	topLevel int
+	err      error
+}
+
+func (f *quotaIndexFake) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
+	return f.topLevel, f.err
 }

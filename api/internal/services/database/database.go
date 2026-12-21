@@ -1159,16 +1159,17 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 	return n, nil
 }
 
-// CountSessionIndex counts the workspace's durable session rows: every
-// non-deleted index row — archived INCLUDED (the owner's 2026-12-21
-// ruling: archiving never frees capacity), the user's explicit delete
-// excluded. Same WHERE shape as ListSessionIndex minus the payload.
-// The hard total-cap gate's count source.
-func (s *Service) CountSessionIndex(ctx context.Context, workspaceID string) (int, error) {
+// CountTopLevelSessions is the top-level quota's count source: every
+// non-deleted TOP-LEVEL index row (parent_session_id IS NULL — the
+// children/workers ride their own caps) — active AND archived counted,
+// the user's explicit delete excluded. Same WHERE shape as
+// ListSessionIndex minus the payload.
+func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT count(*) FROM session_index
 		 WHERE workspace_id = $1
+		   AND parent_session_id IS NULL
 		   AND deleted_at IS NULL`, workspaceID).Scan(&n)
 	return n, err
 }

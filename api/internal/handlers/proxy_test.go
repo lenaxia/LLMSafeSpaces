@@ -900,7 +900,7 @@ type recordingDeleteSessionIndex struct {
 	sessionID   string
 }
 
-func (r *recordingDeleteSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (r *recordingDeleteSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
@@ -950,7 +950,7 @@ func (r *recordingDeleteSessionIndex) Stop() error  { return nil }
 
 type failingDeleteSessionIndex struct{}
 
-func (f *failingDeleteSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (f *failingDeleteSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
@@ -1191,7 +1191,7 @@ type recordingActivitySessionIndex struct {
 	deleteSID      string
 }
 
-func (r *recordingActivitySessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (r *recordingActivitySessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 

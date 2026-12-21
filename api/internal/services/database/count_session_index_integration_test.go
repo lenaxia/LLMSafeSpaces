@@ -3,15 +3,15 @@
 
 //go:build integration
 
-// count_session_index_integration_test.go — the hard total cap's count
-// source pinned at the QUERY (the owner's 2026-12-21 ruling): archived
-// rows COUNT against the workspace's durable session total (the archive
-// is a state, not a deletion — archiving never frees capacity), and the
-// user's explicit delete is the only "gone". Born-RED: an
-// archived-excluding or deleted-including WHERE breaks the cap's
-// semantics either direction — the first silently un-bounds the stock
-// (the archive escape hatch), the second punishes the operator for
-// cleaning up.
+// count_session_index_integration_test.go — the top-level quota's count
+// source pinned at the QUERY (the owner's 2026-12-21 ruling): TOP-LEVEL
+// rows only (the children/workers ride their own caps), archived rows
+// COUNT (the archive is a state, not a deletion — archiving never frees
+// capacity), and the user's explicit delete is the only "gone".
+// Born-RED: a parent-including WHERE double-counts the families (the
+// children blowing the charter budget), an archived-excluding WHERE
+// silently un-bounds the stock (the archive escape hatch), a
+// deleted-including one punishes the operator for cleaning up.
 
 package database
 
@@ -41,34 +41,41 @@ func TestIntegration_CountSessionIndex_ArchivedCountDeletedExcluded(t *testing.T
 	now := time.Now().UTC()
 	seed := []struct {
 		sid      string
+		parent   string
 		archived bool
 		deleted  bool
 	}{
-		{"ses-live-1", false, false},
-		{"ses-live-2", false, false},
-		{"ses-arch-1", true, false},
-		{"ses-arch-2", true, false},
-		{"ses-gone-1", false, true},
+		{"ses-live-1", "", false, false},
+		{"ses-live-2", "", false, false},
+		{"ses-arch-1", "", true, false},
+		{"ses-arch-2", "", true, false},
+		{"ses-gone-1", "", false, true},
+		{"ses-child-1", "ses-live-1", false, false}, // the child: excluded (its own cap)
 	}
 	for i, s := range seed {
 		deleted := "NULL"
 		if s.deleted {
 			deleted = fmt.Sprintf("'%s'", now.Add(-time.Hour).UTC().Format(time.RFC3339Nano))
 		}
+		parent := "NULL"
+		if s.parent != "" {
+			parent = fmt.Sprintf("'%s'", s.parent)
+		}
 		_, err = h.Pool().Exec(ctx, fmt.Sprintf(`
-			INSERT INTO session_index (workspace_id, session_id, title, message_count, archived, deleted_at, created_at, updated_at)
-			VALUES ('%s', '%s', 't', %d, %t, %s, '%s', '%s')`,
-			ws, s.sid, i, s.archived, deleted,
+			INSERT INTO session_index (workspace_id, session_id, parent_session_id, title, message_count, archived, deleted_at, created_at, updated_at)
+			VALUES ('%s', '%s', %s, 't', %d, %t, %s, '%s', '%s')`,
+			ws, s.sid, parent, i, s.archived, deleted,
 			now.Add(-time.Duration(i)*time.Hour).UTC().Format(time.RFC3339Nano),
 			now.UTC().Format(time.RFC3339Nano)))
 		require.NoError(t, err)
 	}
 
-	n, err := svc.CountSessionIndex(ctx, ws)
+	n, err := svc.CountTopLevelSessions(ctx, ws)
 	require.NoError(t, err)
-	// 2 live + 2 archived = 4; the deleted row is GONE (the user's
-	// explicit delete is the only "gone" — the archive never freed
-	// capacity under the ruling either way).
+	// 2 live + 2 archived = 4 top-level rows; the deleted row is GONE
+	// (the user's explicit delete is the only "gone") and the CHILD row
+	// is excluded (the children/workers ride their own caps — the
+	// ruling's other half).
 	require.Equal(t, 4, n,
-		"archived rows count, the deleted row does not — the cap's semantics in one assert")
+		"top-level rows only: archived count, the deleted gone, the child excluded — the cap's semantics in one assert")
 }

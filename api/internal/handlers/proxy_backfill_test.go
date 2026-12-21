@@ -26,7 +26,7 @@ type recordingSessionIndex struct {
 	titles  map[string]string
 }
 
-func (r *recordingSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (r *recordingSessionIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
