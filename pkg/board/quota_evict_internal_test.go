@@ -76,6 +76,24 @@ func seedQuotaClaim(svc *Service, t *testing.T, epicID, wsID, worker string, age
 // worker is evicted. A regression flipping the ORDER BY evicts the
 // owner-question session FIRST (the owner's question lost) — ships
 // green without this pin.
+// newQuotaPinPool constructs the pins' pool (the board suite's dsn
+// pattern — the same DB the integration battery runs against).
+func newQuotaPinPool(t *testing.T) *pgxpool.Pool {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
 func TestQuotaEvictionArm_PendingInputSurvives(t *testing.T) {
 	ctx := context.Background()
 	svc := newQuotaPinService(t)
@@ -172,26 +190,6 @@ func TestQuotaEvictionArm_BurstBound_TenPerPass(t *testing.T) {
 	n, err = svc.WorkspaceFleetCount(ctx, ws)
 	require.NoError(t, err)
 	require.Equal(t, 35, n, "the fleet after the second burst")
-}
-
-// seedQuotaWorkspace inserts the pin's workspace row (the reconciler's
-
-// newQuotaPinPool constructs the pins' pool (the board suite's dsn
-// pattern — the same DB the integration battery runs against).
-func newQuotaPinPool(t *testing.T) *pgxpool.Pool {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Skipf("Skipping PG integration test: %v", err)
-	}
-	if err := pool.Ping(context.Background()); err != nil {
-		t.Skipf("Skipping PG integration test: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
 }
 
 // newQuotaPinService constructs the minimal Service for the quota arm's

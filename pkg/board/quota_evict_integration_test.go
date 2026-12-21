@@ -100,6 +100,14 @@ func (s *BoardSuite) TestQuotaEviction_DispatchEvictsOldestAtCap() {
 	// census counts claimed rows; the lapse arms must not clear them
 	// underneath the eviction).
 	s.extendWorkspaceLeases(ws)
+	// The evicted session: the OLDEST claimed task's assignee_session
+	// (the Claim struct's Assignee is populated by the async spawn's
+	// echo — empty at claimOrFail's return; the row's column is the
+	// ground truth).
+	oldestClaimedSession := ""
+	if a := s.rawTask(oldestClaimedTask).Assignee; a != nil {
+		oldestClaimedSession = *a
+	}
 
 	// THE DISPATCH: claim the backlog candidate — the oldest worker is
 	// evicted to make room (the attempts preserved, the session
@@ -123,6 +131,14 @@ func (s *BoardSuite) TestQuotaEviction_DispatchEvictsOldestAtCap() {
 		"the failure burn is ABSENT — the eviction is the quota's, never the worker's failure")
 	require.GreaterOrEqual(s.T(), s.quotaAuditEvents(oldestClaimedTask), 1,
 		"the audit event carries reason quota_eviction for the OLDEST claimed task (the operator sees the provenance)")
+	// The M1 archive intent asserted (the reviewer's round-1 finding:
+	// the dispatch-path archive exercised by the suite but asserted
+	// nowhere — a regression dropping the archiveSessions call ships
+	// green). The recorder captured the evicted session with reason
+	// quota_eviction.
+	s.archives.mu.Lock()
+	require.Equal(s.T(), 1, s.archives.count(oldestClaimedSession, "quota_eviction"),
+		"the evicted session ARCHIVED through the M1 seam (the pod-side release the ruling is about)")
 
 	// The fleet: back to 25 (24 old + the new claim — the dispatch
 	// made room and minted — never blocked).
@@ -190,6 +206,18 @@ func (a *archiverRecorder) record(_ context.Context, _, sessionID, _, reason str
 	a.calls = append(a.calls, sessionID+"|"+reason)
 	a.mu.Unlock()
 	return nil
+}
+
+func (a *archiverRecorder) count(sessionID, reason string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, c := range a.calls {
+		if c == sessionID+"|"+reason {
+			n++
+		}
+	}
+	return n
 }
 
 // TestQuotaEviction_QuietGateDoesNotTickCounter — the reviewer's

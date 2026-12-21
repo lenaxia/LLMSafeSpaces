@@ -659,10 +659,11 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("board.failureBackoffSeconds", 60)
 	v.SetDefault("board.drrQuantum", 1)
 	v.SetDefault("board.sweepSeconds", 30)
-	// #2265 M2 (design 0076 §4.4): the workspace fleet cap — 8 (the
-	// UserClaimCap twin: the per-owner precedent AND the incident's own
-	// configured-and-sustained load).
-	v.SetDefault("board.workerCap", 8)
+	// #2265 M2 (design 0076 §4.4): the workspace fleet cap — the
+	// owner's 2026-12-21 quota ruling set it to 25 (the per-owner
+	// precedent's dial raised; the bare deploy and the chart agree —
+	// the display/enforcement divergence class the review flagged).
+	v.SetDefault("board.workerCap", 25)
 
 	// Epic 57 US-57.1: KMS nested-key bindings.
 	bindKMSEnvVars(v)
