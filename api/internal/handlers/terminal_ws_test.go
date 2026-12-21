@@ -185,11 +185,11 @@ func newTerminalWSHarness(t *testing.T, pods ...*corev1.Pod) *terminalWSHarness 
 	h := NewTerminalHandler(cache, wsGetter, "llmsafespaces", nil, nil)
 	h.SetExecConfig(&rest.Config{Host: stub.srv.URL}, client)
 
-	orig := newExecExecutor
-	newExecExecutor = func(_ *rest.Config, _ string, _ *url.URL) (remotecommand.Executor, error) {
+	orig := currentNewExecExecutor()
+	setNewExecExecutor(func(_ *rest.Config, _ string, _ *url.URL) (remotecommand.Executor, error) {
 		return exec, nil
-	}
-	t.Cleanup(func() { newExecExecutor = orig })
+	})
+	t.Cleanup(func() { setNewExecExecutor(orig) })
 
 	srv := newTerminalWSServer(h)
 	t.Cleanup(srv.Close)
