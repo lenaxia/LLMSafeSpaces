@@ -120,12 +120,21 @@ func TestQuotaEvictionArm_PendingInputSurvives(t *testing.T) {
 	require.True(t, pendingInput && stage != "backlog",
 		"the pending_input row SURVIVES the eviction (the owner question lost = the ordering regression)")
 
-	for _, tid := range []string{normalA, normalB} {
-		var st string
-		err = svc.q().QueryRow(ctx, `SELECT stage FROM tasks WHERE id = $1`, tid).Scan(&st)
-		require.NoError(t, err)
-		require.Equal(t, "backlog", st, "the normal worker evicted (the surplus)")
-	}
+	// The eviction removes the SURPLUS (1): the OLDEST normal evicted,
+	// the newer normal SURVIVES (the fleet back to the cap 2 — the
+	// eviction never over-shoots past the cap).
+	var stA, stB string
+	err = svc.q().QueryRow(ctx, `SELECT stage FROM tasks WHERE id = $1`, normalA).Scan(&stA)
+	require.NoError(t, err)
+	require.Equal(t, "backlog", stA, "the OLDEST normal evicted (the surplus)")
+	err = svc.q().QueryRow(ctx, `SELECT stage FROM tasks WHERE id = $1`, normalB).Scan(&stB)
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", stB, "the newer normal SURVIVES (the eviction removes the surplus, never one past it)")
+
+	// The fleet: back to the cap 2.
+	n2, err2 := svc.WorkspaceFleetCount(ctx, ws)
+	require.NoError(t, err2)
+	require.Equal(t, 2, n2, "the fleet back to the cap (the surplus removed)")
 }
 
 // TestQuotaEvictionArm_BurstBound_TenPerPass — the burst bound's pin:
