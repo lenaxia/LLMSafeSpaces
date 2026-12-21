@@ -1169,6 +1169,20 @@ func (s *Service) ResolveSessionAlertsForSession(ctx context.Context, workspaceI
 // 100 rows (refresh-proof — the same cut re-ran per query) and left
 // the sidebar's archived badge a page-local count. Death-marked rows
 // (#1882) are filtered ahead of the ordering.
+// CountSessionIndex is the hard total-cap's count source: every
+// non-deleted index row for the workspace — archived INCLUDED (the
+// owner's 2026-12-21 ruling: archiving never frees capacity), the
+// user's explicit delete excluded. Same WHERE shape as ListSessionIndex
+// minus the payload.
+func (s *Service) CountSessionIndex(ctx context.Context, workspaceID string) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT count(*) FROM session_index
+		 WHERE workspace_id = $1
+		   AND deleted_at IS NULL`, workspaceID).Scan(&n)
+	return n, err
+}
+
 func (s *Service) ListSessionIndex(ctx context.Context, workspaceID string) ([]types.SessionListItem, error) {
 	// #1966/ruling 6: LEFT JOIN session_origins so the listing payload
 	// itself carries each session's spawn provenance ('worker' for

@@ -101,6 +101,9 @@ func (r *recordingIndex) seed(workspaceID, sessionID string, count int) {
 }
 
 func (r *recordingIndex) RecordMessage(_, _, _ string, _ time.Time) {}
+func (r *recordingIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return len(r.rows), nil
+}
 func (r *recordingIndex) ListByWorkspace(_ context.Context, w string) ([]types.SessionListItem, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

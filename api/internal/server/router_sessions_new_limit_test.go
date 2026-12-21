@@ -15,10 +15,13 @@ package server
 // shape creates past the cap (the 993's own shape).
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
 
 	"github.com/gin-gonic/gin"
 	k8smocks "github.com/lenaxia/llmsafespaces/mocks/kubernetes"
@@ -158,12 +161,25 @@ func TestSessionsNew_CreationDoesNotLeakConnectionSlots(t *testing.T) {
 		"the creation path's resolve leak would brick the workspace's adapter routes at the connection cap — the born-red shape")
 }
 
-// TestSessionsNew_NotReadyRefuses503 — the resolve-failure shape (the
-// workspace not ready: Phase != Active or PodIP empty): the resolve
-// writes its own 503 (the Retry-After posture), the route returns
-// WITHOUT running EnsureSession — never a second JSON body appended to
-// the committed error (the round-4 reviewer's double-write finding).
-func TestSessionsNew_NotReadyRefuses503(t *testing.T) {
+// TestSessionsNew_BornUnbound_BindFlowReachesEnsureSession — the
+// 2026-12-21 live deadlock's regression pin (the operator's own new
+// workspace): a BORN-UNBOUND workspace (Phase Creating, PodIP empty, no
+// pod — the controller parks it until the bind) MUST pass the creation
+// gate through to EnsureSession's bind-once flow: the gate's adapter
+// resolve demanded readiness, the 503 fired before the bind's spec
+// write, the controller never saw a harness, the pod never existed —
+// the picker's submit 503'd forever (the request in the api log:
+// {"harness":"pi"} → 503 workspace not ready, harness:"" on the CRD).
+// The gate resolves the CRD LENIENTLY now: a pod-less workspace has
+// zero active sessions — the check passes and the boot wait belongs to
+// EnsureSession's waitForWorkspaceActive. Born-RED against the
+// resolve-first refusal (the bind never ran; EnsureSession never
+// called).
+//
+// The not-ready 503 for a BOUND workspace still exists — it comes from
+// EnsureSession's waitForWorkspaceActive (the pod is booting), which
+// is the correct posture: the bind landed, the client retries.
+func TestSessionsNew_BornUnbound_BindFlowReachesEnsureSession(t *testing.T) {
 	wsID := "ws-limit-notready"
 	gin.SetMode(gin.TestMode)
 	log, err := apilogger.New(false, "error", "json")
@@ -178,6 +194,10 @@ func TestSessionsNew_NotReadyRefuses503(t *testing.T) {
 	ws.On("ResolveWorkspace", mock.Anything, wsID).
 		Return(&types.WorkspaceMetadata{ID: wsID, UserID: "test-user"}, nil).Maybe()
 	ws.On("CheckOwnership", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	// The bind-once flow REACHED: EnsureSession runs with the picker's
+	// harness (the bind's spec write is its job) and succeeds.
+	ws.On("EnsureSession", mock.Anything, "test-user", wsID, "pi").
+		Return(&types.EnsureSessionResponse{WorkspaceID: wsID, WorkspacePhase: "Creating", SessionID: "ses-bound"}, nil).Once()
 	auth.On("AuthMiddleware").Return(gin.HandlerFunc(func(c *gin.Context) {
 		if c.GetHeader("Authorization") == "" {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
@@ -194,8 +214,8 @@ func TestSessionsNew_NotReadyRefuses503(t *testing.T) {
 	k8sMock.On("LlmsafespacesV1").Return(llmMock, nil).Maybe()
 	k8sMock.On("Clientset").Return(k8sfake.NewSimpleClientset()).Maybe()
 	llmMock.On("Workspaces", "default").Return(wsInterface)
-	// The NOT-READY workspace: Phase Creating, PodIP empty — the resolve's
-	// own 503 shape (the not-ready state was the storm's own precondition).
+	// The BORN-UNBOUND workspace: Phase Creating, PodIP empty — the
+	// controller's parked shape (no pod exists; the bind releases it).
 	wsInterface.On("Get", mock.Anything, wsID, mock.Anything).Return(&v1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: wsID, Namespace: "default"},
 		Spec:       v1.WorkspaceSpec{MaxActiveSessions: 2},
@@ -211,19 +231,106 @@ func TestSessionsNew_NotReadyRefuses503(t *testing.T) {
 	svc := &mockServices{auth: auth, metrics: met, workspace: ws}
 	router := NewRouter(svc, log, proxyHandler, RouterConfig{Debug: false})
 
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/sessions/new",
+		strings.NewReader(`{"harness":"pi"}`))
+	req.Header.Set("Authorization", "Bearer token")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	// The bind flow RAN: 200 from EnsureSession (the mock's response —
+	// the real service binds and waits for Active). Born-RED against
+	// the gate's old resolve-first 503 (the bind never ran).
+	require.Equal(t, http.StatusOK, rec.Code,
+		"the born-unbound workspace passes the gate through to the bind-once flow: %s", rec.Body.String())
+	ws.AssertCalled(t, "EnsureSession", mock.Anything, "test-user", wsID, "pi")
+}
+
+// totalCapIndex is the partial session-index fake: ONLY CountByWorkspace
+// is answered (the total-cap gate's own seam) — any other call would hit
+// the nil-embedded interface and panic, so a wired-but-wrong path fails
+// loud instead of passing vacuously.
+type totalCapIndex struct {
+	interfaces.SessionIndexService
+	count int
+}
+
+func (t *totalCapIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return t.count, nil
+}
+
+// TestSessionsNew_TotalCap_CountsArchived — the owner's 2026-12-21
+// ruling: the workspace's durable session count — archived INCLUDED —
+// refuses creation at the hard cap. The active gate bounds concurrency
+// (0 active here — everything archived); the TOTAL gate bounds
+// accumulation: 512 durable rows (400 of them archived) refuse a new
+// creation with the archived-counts message. Born-RED against the
+// total gate's absence (the request proceeds to EnsureSession — the
+// accumulation that blinded the 1091-session workspace's presence
+// plane would return through the front door).
+func TestSessionsNew_TotalCap_CountsArchived(t *testing.T) {
+	wsID := "ws-total-cap"
+	gin.SetMode(gin.TestMode)
+	log, err := apilogger.New(false, "error", "json")
+	require.NoError(t, err)
+
+	auth := &imocks.MockAuthMiddlewareService{}
+	met := &imocks.MockMetricsService{}
+	ws := &imocks.MockWorkspaceService{}
+	met.On("RecordRequest", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	ws.On("ResolveWorkspace", mock.Anything, wsID).
+		Return(&types.WorkspaceMetadata{ID: wsID, UserID: "test-user"}, nil).Maybe()
+	ws.On("CheckOwnership", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	ws.On("EnsureSession", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(&types.EnsureSessionResponse{WorkspaceID: wsID, WorkspacePhase: "Active", SessionID: "ses-x"}, nil).Maybe()
+	auth.On("AuthMiddleware").Return(gin.HandlerFunc(func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+			return
+		}
+		c.Set("userID", "test-user")
+		c.Next()
+	}))
+	auth.On("GetUserID", mock.Anything).Return("test-user")
+
+	k8sMock := k8smocks.NewMockKubernetesClient()
+	llmMock := k8smocks.NewMockLLMSafespacesV1Interface()
+	wsInterface := k8smocks.NewMockWorkspaceInterface()
+	k8sMock.On("LlmsafespacesV1").Return(llmMock, nil).Maybe()
+	k8sMock.On("Clientset").Return(k8sfake.NewSimpleClientset()).Maybe()
+	llmMock.On("Workspaces", "default").Return(wsInterface)
+	// The READY workspace (the total gate fires on ready ones — the
+	// born-unbound pass-through owns the not-ready shape).
+	wsInterface.On("Get", mock.Anything, wsID, mock.Anything).Return(&v1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: wsID, Namespace: "default"},
+		Spec:       v1.WorkspaceSpec{MaxActiveSessions: 5},
+		Status: v1.WorkspaceStatus{
+			Phase: v1.WorkspacePhaseActive,
+			PodIP: "10.0.0.1",
+		},
+	}, nil).Maybe()
+
+	proxyHandler, err := handlers.NewProxyHandler(k8sMock, log, "default", nil, &nullTestAdapter{})
+	require.NoError(t, err)
+	// The durable count AT the cap: 512 rows, 400 of them archived (the
+	// count is the COUNT — the archived rows' inclusion is the query's
+	// WHERE, pinned PG-side in CountSessionIndex's test).
+	proxyHandler.SetSessionIndex(&totalCapIndex{count: proxyHandler.DefaultMaxTotalSessions()})
+
+	svc := &mockServices{auth: auth, metrics: met, workspace: ws}
+	router := NewRouter(svc, log, proxyHandler, RouterConfig{Debug: false})
+
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/"+wsID+"/sessions/new", nil)
 	req.Header.Set("Authorization", "Bearer token")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
-	// One clean 503 — the resolve's own failure shape (the not-ready
-	// workspace was the storm's own precondition: the gateway's truth
-	// plane was blind exactly because the workspace was not ready).
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code,
-		"the not-ready workspace's resolve failure surfaces as one clean 503")
-	// EnsureSession NEVER ran: the resolve's refusal gates the creation.
+	require.Equal(t, http.StatusTooManyRequests, rec.Code,
+		"the hard total cap refuses creation with archived rows counted: %s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "max total sessions reached",
+		"the refusal names the TOTAL cap (archived included — the owner's ruling)")
+	require.Contains(t, rec.Body.String(), "delete sessions to make room",
+		"the refusal carries the freeing lever (archiving does NOT free capacity)")
+	// EnsureSession never ran: the total gate gates the creation.
 	ws.AssertNotCalled(t, "EnsureSession", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-	// One JSON body — never a second appended to the committed error.
-	body := rec.Body.String()
-	require.Equal(t, 1, strings.Count(body, "{"), "exactly one JSON body — never a garbled concatenation")
 }

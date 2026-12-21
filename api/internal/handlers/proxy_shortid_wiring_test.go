@@ -25,6 +25,10 @@ type shortIDSeamIndex struct {
 	counts     map[string]int
 }
 
+func (s *shortIDSeamIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func newShortIDSeamIndex() *shortIDSeamIndex {
 	return &shortIDSeamIndex{minted: map[string]string{}, counts: map[string]int{}}
 }

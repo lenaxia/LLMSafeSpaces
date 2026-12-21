@@ -222,6 +222,10 @@ type apiKeyAwareDB struct {
 	apiKeys map[string]*types.APIKey
 }
 
+func (d *apiKeyAwareDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func (m *apiKeyAwareDB) GetUser(_ context.Context, id string) (*types.User, error) {
 	u := m.users[id]
 	if u == nil {

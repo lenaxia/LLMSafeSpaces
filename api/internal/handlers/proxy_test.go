@@ -900,6 +900,10 @@ type recordingDeleteSessionIndex struct {
 	sessionID   string
 }
 
+func (r *recordingDeleteSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func (r *recordingDeleteSessionIndex) RecordMessage(_, _, _ string, _ time.Time) {}
 func (r *recordingDeleteSessionIndex) ListByWorkspace(_ context.Context, _ string) ([]types.SessionListItem, error) {
 	return nil, nil
@@ -945,6 +949,10 @@ func (r *recordingDeleteSessionIndex) Start() error { return nil }
 func (r *recordingDeleteSessionIndex) Stop() error  { return nil }
 
 type failingDeleteSessionIndex struct{}
+
+func (f *failingDeleteSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
 
 func (f *failingDeleteSessionIndex) RecordMessage(_, _, _ string, _ time.Time) {}
 func (f *failingDeleteSessionIndex) ListByWorkspace(_ context.Context, _ string) ([]types.SessionListItem, error) {
@@ -1181,6 +1189,10 @@ type recordingActivitySessionIndex struct {
 	deleteCalled   bool
 	deleteWID      string
 	deleteSID      string
+}
+
+func (r *recordingActivitySessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
 }
 
 type upsertContextCall struct {

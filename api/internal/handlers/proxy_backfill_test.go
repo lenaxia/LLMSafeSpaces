@@ -26,6 +26,10 @@ type recordingSessionIndex struct {
 	titles  map[string]string
 }
 
+func (r *recordingSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func newRecordingSessionIndex() *recordingSessionIndex {
 	return &recordingSessionIndex{
 		parents: make(map[string]string),

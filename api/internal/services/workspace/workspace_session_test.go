@@ -24,6 +24,10 @@ type mockSessionIndex struct {
 	mock.Mock
 }
 
+func (m *mockSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func (m *mockSessionIndex) RecordMessage(workspaceID, sessionID, title string, at time.Time) {
 	m.Called(workspaceID, sessionID, title, at)
 }

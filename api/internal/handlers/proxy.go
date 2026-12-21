@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/api/internal/interfaces"
@@ -33,7 +35,14 @@ import (
 )
 
 const (
-	defaultMaxActiveSessions   = 5
+	defaultMaxActiveSessions = 5
+	// defaultMaxTotalSessions is the HARD accumulation cap's default
+	// (the owner's 2026-12-21 ruling): the workspace's durable session
+	// count — archived INCLUDED — refuses creation at the cap. 512
+	// gives headroom over the largest observed indexed workspace (416)
+	// while bounding the presence/pump/drain surfaces that scale with
+	// the stock. Dialable per-workspace when the CRD field lands.
+	defaultMaxTotalSessions    = 512
 	maxConnectionsPerWorkspace = 10
 	opencodePort               = agentd.AgentPort
 	retryAfterSec              = 10
@@ -542,6 +551,49 @@ func (h *ProxyHandler) DefaultMaxActiveSessions() int {
 	return defaultMaxActiveSessions
 }
 
+// DefaultMaxTotalSessions is the HARD accumulation cap's default (the
+// owner's 2026-12-21 ruling: archived sessions count against it — the
+// archive is a state, not a deletion). Exported for the pins.
+func (h *ProxyHandler) DefaultMaxTotalSessions() int {
+	return defaultMaxTotalSessions
+}
+
+// resolveWorkspaceForGate is the creation gate's CRD-only resolve: the
+// workspace record for the caps (maxSessions from the spec), WITHOUT
+// the adapter resolve's readiness refusal or connection acquisition —
+// a born-unbound workspace must pass through to the bind-once flow
+// (see EnforceMaxActiveSessionsOnCreate's pass-through comment). The
+// 404/refusal shapes match the adapter resolve's so the caller's error
+// contract is identical.
+func (h *ProxyHandler) resolveWorkspaceForGate(c *gin.Context, workspaceID string) (*v1.Workspace, bool, error) {
+	if workspaceID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "workspace ID required"})
+		return nil, false, nil
+	}
+	var workspace *v1.Workspace
+	if cached, exists := c.Get("workspace"); exists {
+		if sb, ok := cached.(*v1.Workspace); ok {
+			workspace = sb
+		}
+	}
+	if workspace == nil {
+		v1Client, v1Err := h.k8sClient.LlmsafespacesV1()
+		if v1Err != nil {
+			h.logger.Error("Failed to get LLMSafespacesV1 client", v1Err, "workspaceID", workspaceID)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+			return nil, false, v1Err
+		}
+		var err error
+		workspace, err = v1Client.Workspaces(h.namespace).Get(c.Request.Context(), workspaceID, metav1.GetOptions{})
+		if err != nil {
+			h.logger.Error("Failed to get workspace CRD", err, "workspaceID", workspaceID)
+			c.JSON(http.StatusNotFound, gin.H{"error": "workspace not found"})
+			return nil, false, err
+		}
+	}
+	return workspace, true, nil
+}
+
 // ReleaseAdapterConnection is the exported release seam (the creation
 // path's resolve acquires a connection slot — the route's own exit
 // releases it; the adapter handlers' defers are the same discipline).
@@ -564,14 +616,50 @@ func (h *ProxyHandler) ReleaseAdapterConnection(workspaceID string) {
 // ten creations brick the workspace's adapter routes until API restart
 // (the round-4 review's leak finding).
 func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspaceID string) bool {
-	workspace, resolved := h.ResolveWorkspaceForAdapter(c, workspaceID)
-	defer h.ReleaseAdapterConnection(workspaceID)
-	if !resolved {
-		return false
+	// THE BORN-UNBOUND PASS-THROUGH (the 2026-12-21 live deadlock's
+	// fix): the gate resolves the workspace CRD LENIENTLY — never the
+	// adapter's readiness resolve. A born-unbound workspace has NO POD
+	// by design (the controller parks it until the bind), and the
+	// bind-once flow inside EnsureSession is what releases Creating to
+	// build one. The adapter resolve's readiness refusal here deadlocked
+	// every new workspace: the 503 fired before the bind's spec write,
+	// the controller never saw a harness, the pod never existed — the
+	// operator's own new workspace, parked at Creating with harness:""
+	// while their picker's submit 503'd (the request in the api log).
+	// A pod-less workspace has zero active sessions — the gate's check
+	// passes trivially and the boot wait belongs to EnsureSession's
+	// waitForWorkspaceActive.
+	workspace, found, err := h.resolveWorkspaceForGate(c, workspaceID)
+	if err != nil || !found {
+		return false // the CRD is genuinely absent/unreadable — already responded
+	}
+	if workspace.Status.Phase != phaseActive || workspace.Status.PodIP == "" {
+		return true // the bind-once flow owns the boot; nothing active to gate
 	}
 	maxSessions := int(workspace.Spec.MaxActiveSessions)
 	if maxSessions <= 0 {
 		maxSessions = h.DefaultMaxActiveSessions()
+	}
+	// THE HARD TOTAL CAP (the owner's 2026-12-21 ruling): the workspace's
+	// durable session count — archived INCLUDED (the archive is a state,
+	// not a deletion; archiving never frees capacity), user-deleted
+	// excluded — refuses creation at the cap. The active gate bounds
+	// concurrency; THIS gate bounds accumulation, so a workspace can
+	// never grow to the 1091-session stock that blinded its presence
+	// plane. Freeing room means deleting sessions.
+	if h.sessionIndex != nil {
+		total, countErr := h.sessionIndex.CountByWorkspace(c.Request.Context(), workspaceID)
+		if countErr == nil && total >= h.DefaultMaxTotalSessions() {
+			c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"error":             "max total sessions reached — archived sessions count against the limit; delete sessions to make room",
+				"maxTotalSessions":  h.DefaultMaxTotalSessions(),
+				"totalSessions":     total,
+				"maxActiveSessions": maxSessions,
+				"retryAfter":        AdapterRetryAfterSec,
+			})
+			return false
+		}
 	}
 	if h.ActiveSessionCount(c.Request.Context(), workspaceID) >= maxSessions {
 		c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
