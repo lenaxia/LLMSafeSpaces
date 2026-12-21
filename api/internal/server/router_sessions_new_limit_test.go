@@ -112,7 +112,6 @@ func TestSessionsNew_MaxActiveSessions_AtCapRefuses429(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, rec.Code,
 		"born-red: the pre-fix shape created past the cap (the storm's 993-session workspace)")
 	require.Contains(t, rec.Body.String(), "max active sessions reached")
-	require.Contains(t, rec.Header().Get("Retry-After"), "")
 	assert.NotEmpty(t, rec.Header().Get("Retry-After"), "the 429 carries Retry-After (the #782 posture)")
 	// EnsureSession NEVER ran: the creation is the enforcement's gate.
 	ws.AssertNotCalled(t, "EnsureSession", mock.Anything, mock.Anything, mock.Anything, mock.Anything)

@@ -1967,8 +1967,11 @@ export function SessionActivityProvider({ children }: { children: ReactNode }) {
       for (const query of queryClient.getQueryCache().getAll()) {
         const key = query.queryKey;
         if (!Array.isArray(key) || key[0] !== "sessions" || typeof key[1] !== "string") continue;
-        const data = query.state.data;
-        if (Array.isArray(data) && (data as Array<{ id: string }>).some((s) => s.id === sessionId)) {
+        // The cache entry is the truth-state META shape: the rows come
+        // through the sessionsCache seam (the bare-array guard never
+        // matched — the read-suppression record lost its workspace).
+        const data = readSessionsRows(query.state.data);
+        if (data && data.some((s) => s.id === sessionId)) {
           wsId = key[1];
           break;
         }

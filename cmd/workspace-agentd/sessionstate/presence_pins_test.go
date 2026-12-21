@@ -708,11 +708,12 @@ func TestPin_0073_PublicationFailure_BookkeepingHolds(t *testing.T) {
 // backlog is the WHOLE harness session list — at the old batch (4/tick
 // on a 15s tick) a 768-session backlog flooded the truth plane with
 // unknown for ~48 minutes while the registry floor already answered
-// idle. The batch is 32/tick: a 40-session backlog drains in exactly
-// TWO passes (32 + 8), the drain completes, and the unknown flood's
-// lifetime is bounded by the batch constant — never by the backlog's
-// size. Born-RED: against the old constant the first pass re-derives 4
-// (the drain-count assert fails) and the backlog needs 10 passes.
+// idle. The batch is 128/tick with 8 parallel walkers: a 200-session
+// backlog drains in exactly TWO passes (128 + 72), the drain
+// completes, and the unknown flood's lifetime is bounded by the batch
+// constant — never by the backlog's size. Born-RED: against the old
+// constant the first pass re-derives 4 (the drain-count assert fails)
+// and the backlog needs 50 passes.
 //
 // The consults ride the file-scan evidence arm (never a fleet attach):
 // the drain does not compete with the workers' fleet arbitration.

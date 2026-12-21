@@ -38,16 +38,22 @@ function* walk(dir: string): Generator<string> {
 }
 
 // The forbidden patterns: direct cache access with the sessions key,
-// and raw entry-array assumptions on the query's data. (The provider's
-// queryCache.getAll() scanners ride readSessionsRows — any file that
-// scans the cache must import the seam and is whitelisted by that
-// import's presence plus its absence of the forbidden patterns.)
+// and raw entry-array assumptions on the query's data. The second rule
+// is the SCANNER shape (the reviewer's round-17 finding: the gate
+// could not see a getQueryCache().getAll() + state.data scan —
+// clearPendingUnread's resolver rode the raw Array.isArray(data) guard
+// while the production cache entry is the META shape): any production
+// file that scans the sessions query cache (key[0] ===/!== "sessions")
+// must unwrap through readSessionsRows(query.state.data) and must not
+// carry the raw Array.isArray(data) guard.
 const FORBIDDEN = [
   'getQueryData(["sessions"',
   'setQueryData(["sessions"',
   'getQueryData(sessionsKey',
   'setQueryData(sessionsKey',
 ];
+const SCANNER_KEY = '"sessions"';
+const SCANNER_FORBIDDEN = 'if (Array.isArray(data))';
 
 describe("sessions cache contract (the class gate)", () => {
   it("no production file touches the sessions cache outside the sessionsCache seam", () => {
@@ -59,6 +65,26 @@ describe("sessions cache contract (the class gate)", () => {
       for (const pattern of FORBIDDEN) {
         if (src.includes(pattern)) {
           violations.push(`${file}: ${pattern}`);
+        }
+      }
+      // The scanner-shape rule: a file that scans the sessions query
+      // cache must unwrap through the seam's readSessionsRows — never
+      // the raw Array.isArray(data) guard (the META shape is not an
+      // array; the guard silently skips every workspace). The COUNT
+      // discipline: every scanner site (key[0] !== "sessions" over
+      // getAll()) needs its own seam unwrap — a file-granular presence
+      // check is satisfied by ANY other scanner in the same file and
+      // misses the unconverted one (the reviewer's round-17 finding:
+      // clearPendingUnread rode the raw guard while its two siblings
+      // were converted).
+      if (src.includes(SCANNER_KEY) && src.includes("state.data")) {
+        const scannerSites = (src.match(/key\[0\] !== "sessions"/g) ?? []).length;
+        const seamUnwraps = (src.match(/readSessionsRows\(query\.state\.data\)/g) ?? []).length;
+        if (seamUnwraps < scannerSites) {
+          violations.push(`${file}: ${scannerSites - seamUnwraps} sessions cache scanner(s) not unwrapped through readSessionsRows`);
+        }
+        if (src.includes(SCANNER_FORBIDDEN)) {
+          violations.push(`${file}: raw Array.isArray(data) guard on a sessions cache scan`);
         }
       }
     }
