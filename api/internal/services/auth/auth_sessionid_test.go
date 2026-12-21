@@ -92,6 +92,10 @@ type mockDB struct {
 	users map[string]*mockUser
 }
 
+func (m *mockDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func (m *mockDB) GetUser(_ context.Context, userID string) (*types.User, error) {
 	u, ok := m.users[userID]
 	if !ok {

@@ -33,7 +33,14 @@ import (
 )
 
 const (
-	defaultMaxActiveSessions   = 5
+	defaultMaxActiveSessions = 5
+	// defaultMaxTotalSessions is the HARD accumulation cap's default
+	// (the owner's 2026-12-21 ruling): the workspace's durable session
+	// count — archived INCLUDED — refuses creation at the cap. 512
+	// gives headroom over the largest observed indexed workspace (416)
+	// while bounding the presence/pump/drain surfaces that scale with
+	// the stock. Dialable per-workspace when the CRD field lands.
+	defaultMaxTotalSessions    = 512
 	maxConnectionsPerWorkspace = 10
 	opencodePort               = agentd.AgentPort
 	retryAfterSec              = 10
@@ -532,6 +539,13 @@ func (h *ProxyHandler) DefaultMaxActiveSessions() int {
 	return defaultMaxActiveSessions
 }
 
+// DefaultMaxTotalSessions is the HARD accumulation cap's default (the
+// owner's 2026-12-21 ruling: archived sessions count against it — the
+// archive is a state, not a deletion). Exported for the pins.
+func (h *ProxyHandler) DefaultMaxTotalSessions() int {
+	return defaultMaxTotalSessions
+}
+
 // ReleaseAdapterConnection is the exported release seam (the creation
 // path's resolve acquires a connection slot — the route's own exit
 // releases it; the adapter handlers' defers are the same discipline).
@@ -587,6 +601,28 @@ func (h *ProxyHandler) EnforceMaxActiveSessionsOnCreate(c *gin.Context, workspac
 			"retryAfter":        AdapterRetryAfterSec,
 		})
 		return false
+	}
+	// THE HARD TOTAL CAP (the owner's 2026-12-21 ruling): the
+	// workspace's durable session count — archived INCLUDED (the
+	// archive is a state, not a deletion; archiving never frees
+	// capacity), user-deleted excluded — refuses creation at the cap.
+	// The active gate bounds concurrency; THIS gate bounds
+	// accumulation, so a workspace can never grow to the 1091-session
+	// stock that blinded its presence plane. Freeing room means
+	// deleting sessions.
+	if h.sessionIndex != nil {
+		total, countErr := h.sessionIndex.CountByWorkspace(c.Request.Context(), workspaceID)
+		if countErr == nil && total >= h.DefaultMaxTotalSessions() {
+			c.Header("Retry-After", fmt.Sprintf("%d", AdapterRetryAfterSec))
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"error":             "max total sessions reached — archived sessions count against the limit; delete sessions to make room",
+				"maxTotalSessions":  h.DefaultMaxTotalSessions(),
+				"totalSessions":     total,
+				"maxActiveSessions": maxSessions,
+				"retryAfter":        AdapterRetryAfterSec,
+			})
+			return false
+		}
 	}
 	if !ready {
 		h.logger.Info("sessions/new proceeding on a not-ready workspace — the creation carries the first-session harness bind and the service waits for Active",

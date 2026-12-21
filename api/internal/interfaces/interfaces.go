@@ -86,6 +86,12 @@ type DatabaseService interface {
 	CheckPermission(ctx context.Context, userID, resourceType, resourceID, action string) (bool, error)
 	CheckResourceOwnership(ctx context.Context, userID, resourceType, resourceID string) (bool, error)
 	ListSessionIndex(ctx context.Context, workspaceID string) ([]types.SessionListItem, error)
+	// CountSessionIndex is the hard total-cap's count source: every
+	// non-deleted index row — archived INCLUDED (the owner's
+	// 2026-12-21 ruling: archiving never frees capacity), the user's
+	// explicit delete excluded. Same WHERE shape as ListSessionIndex
+	// minus the payload.
+	CountSessionIndex(ctx context.Context, workspaceID string) (int, error)
 	// InsertSessionAlert appends one escalation record. facts (nil-able,
 	// #2047) is persisted as the row's JSON payload — the worker_silent
 	// arm's task facts (task short id, project, lease state) ride the
@@ -245,6 +251,13 @@ type SessionIndexService interface {
 	UpdateLastSeen(ctx context.Context, workspaceID, sessionID string) error
 	SetArchived(ctx context.Context, workspaceID, sessionID string, archived bool) error
 	IsArchived(ctx context.Context, workspaceID, sessionID string) (bool, error)
+	// CountByWorkspace is the hard total-cap's count source (the
+	// owner's 2026-12-21 ruling): the workspace's durable session rows
+	// — archived INCLUDED (the archive is a state, not a deletion;
+	// archiving never frees capacity), user-deleted excluded (the
+	// delete is the explicit "gone"). The creation gate refuses at the
+	// cap; freeing room means deleting sessions.
+	CountByWorkspace(ctx context.Context, workspaceID string) (int, error)
 	// Register is the registration seam's service wrapper (design
 	// 0066): idempotent mint-and-persist behind a known-registered LRU
 	// so the hot per-message path stays registration-free after first
