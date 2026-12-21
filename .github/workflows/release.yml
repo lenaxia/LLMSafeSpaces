@@ -171,8 +171,13 @@ jobs:
       - name: Install helm
         run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
       - name: Run tests with coverage
+        # The 900s ceiling matches the CI workflow's own (the #2420
+        # precedent: the pin families grew the suite past 600s — the
+        # release lane's 600s alarm fired at 600.714s on the v0.44.59
+        # run, budget exhaustion, not a hung test; 900s restores the
+        # ~50% headroom for the coverage+race mode).
         run: |
-          go test -timeout 600s -race -short \
+          go test -timeout 900s -race -short \
             -coverprofile=coverage.out \
             -covermode=atomic \
             -coverpkg=./... \
