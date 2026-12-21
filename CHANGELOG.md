@@ -72,6 +72,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The workspace pod's build-cache volume is eviction-safe** — the disk-backed emptyDir with the fixed 8Gi `SizeLimit` (the #1758 addendum trade) was enforced by kubelet EVICTION: a `GOCACHE` crossing the bound killed the pod mid-turn, and the volume's node-disk consumption fed kubelet's disk-pressure eviction (neighbors died too). The volume is now **MEMORY-backed tmpfs** (`Medium: Memory`) with a **derived** bound — `min(memoryLimit/4, ceiling)`, ceiling default 8Gi — so cache growth alone can never OOM the pod (tmpfs pages charge the memory cgroup), a bound crossing fails the BUILD (`ENOSPC` — regenerable, visible, recoverable in-turn via a cache prune) while the POD survives, and the node-disk pressure path is gone outright. The ceiling is operator-dialable (`controller.workspaceBuildCacheSizeLimit` → `--workspace-build-cache-size-limit`, chart render pinned); the dial can lower the bound but never lift it past the `memoryLimit/4` fraction, so the invariant is not dialable away. Chart 0.12.43.
 
+## [0.44.59] - 2026-12-21
+
+### Added — the session quota model (the owner's 2026-12-21 ruling: 75 top-level, 25 workers, dispatch never blocked, the reconciliation converges) (#2456)
+
+- **The top-level quota at creation (the accumulation bound):** 75 top-level sessions — active AND archived counted (the archive is a state, not a deletion; archiving never frees capacity), the children/workers excluded (their own caps), the user's delete the only "gone" — refuse creation at the cap with the freeing lever displayed. The count's WHERE pinned PG-side (born-RED: the parent filter's removal double-counts the families, the archived-exclusion is the archive escape hatch).
+- **The worker quota's eviction arm (dispatch never blocked):** at the 25-worker cap the dispatch EVICTS the oldest surplus worker — the claim cleared, the task backlogs with the attempts PRESERVED (the eviction is the quota's, never the worker's failure — no failure-episode burn), the session archived (reason quota_eviction). The reconciliation sweep arm enforces the quota EVENTUALLY (oldest-first, bounded bursts ≤10 per pass — the churn spread across sweeps; born-RED: the surplus arithmetic exact).
+- **The quota surface's API leg:** GET /workspaces/:id/session-quota — BOTH caps with their live counts and the creation-disabled flag; the count errors SURFACE (rule 3: the degraded marker + the warn — born-RED against the silent skip). The admin-configurable caps threaded from the chart (quotaMaxTopLevelSessions 75 / quotaMaxWorkerSessions 25) through the env to the gate and the surface — the display matches the enforcement (the divergence class closed at all three homes: the viper default, the chart default, the assembly's mirror).
+- **The exec-transport seam's swap race guarded:** the terminal WS harness's cleanup raced the WS goroutine's read (the race detector's catch) — the RWMutex accessor pair (the seam's discipline: the synchronized accessor pair, never a bare var).
+- **The worker cap's default 8 → 25** (the owner's number; the viper default, the chart default, and the code default aligned — the display/enforcement divergence's last home closed).
+
+### The historical note — old-wave-5's 1091-session stock
+
+The accumulation that motivated the ruling: 1091 agentd-tracked sessions vs 185 indexed (69 live charters + 116 user-archived + ~906 harness-internal sessions the index feed never carried) — the presence publisher's 1091-row batches against the api's 1024-row store cap went blind wholesale (the storm's own workspace, the storm's own blindness class). The chunks (#2452) + the quotas (this release) close both halves: the publisher delivers regardless of the stock, and the stock itself is bounded.
+
 ## [0.44.58] - 2026-12-21
 
 ### Fixed — the presence publication's blind-wholesale class + the session accumulation's hard cap + the creation gate's born-unbound deadlock (#2452)
