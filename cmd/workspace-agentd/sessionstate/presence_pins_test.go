@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
+
 	"github.com/lenaxia/llmsafespaces/cmd/workspace-agentd/sessionstate"
 	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 )
@@ -884,5 +886,129 @@ func TestPresence_BootBacklog_SyntheticSettleNeverPromotes(t *testing.T) {
 	}
 	if m := h.a.Metrics(); m.PresenceBootUnknown != 0 {
 		t.Fatalf("the backlog did not drain: %d sessions still unknown", m.PresenceBootUnknown)
+	}
+}
+
+// presenceSinkCapEnforcing is the fake sink that mirrors the api's wire
+// contract EXACTLY: a batch past agentd.PresencePublicationMaxBatch is
+// REFUSED (the 400's error text) — never truncated, never silently
+// split. The unchunked publisher cannot deliver past this line; the
+// chunked one can.
+type presenceSinkCapEnforcing struct {
+	mu         sync.Mutex
+	presences  [][]sessionstate.PresenceRow
+	batchSizes []int
+}
+
+func (s *presenceSinkCapEnforcing) PublishPresence(_ context.Context, rows []sessionstate.PresenceRow) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(rows) > agentd.PresencePublicationMaxBatch {
+		return fmt.Errorf("board: presence publication batch exceeds cap (got %d, cap %d)",
+			len(rows), agentd.PresencePublicationMaxBatch)
+	}
+	cp := make([]sessionstate.PresenceRow, len(rows))
+	copy(cp, rows)
+	s.presences = append(s.presences, cp)
+	s.batchSizes = append(s.batchSizes, len(rows))
+	return nil
+}
+
+func (s *presenceSinkCapEnforcing) PublishChannel(_ context.Context, _ int) error { return nil }
+
+func (s *presenceSinkCapEnforcing) deliveredIDs() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]int{}
+	for _, batch := range s.presences {
+		for _, r := range batch {
+			out[r.SessionID]++
+		}
+	}
+	return out
+}
+
+func (s *presenceSinkCapEnforcing) sizes() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int{}, s.batchSizes...)
+}
+
+// TestPresence_BootBacklog_PublicationChunksPastTheApiCap — the wire
+// contract's agentd half (the 2026-12-21 live class): a workspace whose
+// boot backlog crosses the api's publication cap (1024) cannot be
+// published in ONE batch — the unchunked whole-batch POST is refused
+// forever (the bookkeeping never commits, the next tick recomposes the
+// same oversized batch) and the presence plane goes blind wholesale.
+// LIVE EVIDENCE: 22 publications in 30 minutes from the 993+-session
+// workspace, every one a 400, the rows decaying to stale while the
+// api ran the very fix that watches this surface.
+//
+// The pin: 1100 seeded sessions → the boot reseed (all unknown, all
+// due) → ONE pass composes 1100 rows → the cap-enforcing sink accepts
+// them ONLY as cap-bounded chunks (1024 + 76), every id delivered
+// exactly once. Born-RED: the unchunked whole-batch POST is refused by
+// this sink's first line — zero delivered, the drain's own visibility
+// dead.
+//
+// The api half of the contract is pinned handler-side
+// (TestIntegrationBoardPresencePublish_RefusesPastTheCap): the
+// constant is ONE (pkg/agentd.PresencePublicationMaxBatch, imported by
+// both sides — never a drifted pair).
+func TestPresence_BootBacklog_PublicationChunksPastTheApiCap(t *testing.T) {
+	capSink := &presenceSinkCapEnforcing{}
+	h := newPresenceHarness(t, func(cfg *sessionstate.Config) {
+		cfg.PresenceSink = capSink
+	})
+	const backlog = 1100 // past the 1024 cap — the live class's shape
+	for i := 0; i < backlog; i++ {
+		sid := fmt.Sprintf("cap-%05d", i)
+		h.store.setSeed(sid, sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+		h.store.setCounts(sid, 0, 0)
+	}
+	if err := h.a.Reseed(context.Background(), sessionstate.ReseedReasonBoot); err != nil {
+		t.Fatalf("Reseed: %v", err)
+	}
+	if m := h.a.Metrics(); m.PresenceBootUnknown != backlog {
+		t.Fatalf("boot backlog = %d, want %d (the reseeds landed)", m.PresenceBootUnknown, backlog)
+	}
+
+	// ONE pass composes the whole backlog's unknown rows (the boot
+	// rule: unknown re-publishes) — 1100 rows, past the cap. The
+	// chunked publisher delivers them in cap-bounded chunks.
+	h.presencePass()
+
+	delivered := capSink.deliveredIDs()
+	if len(delivered) != backlog {
+		t.Fatalf("delivered %d distinct ids, want %d — born-red against the unchunked whole-batch POST (the sink refused it wholesale and the plane went blind)",
+			len(delivered), backlog)
+	}
+	for id, n := range delivered {
+		if n != 1 {
+			t.Fatalf("id %s delivered %d times, want exactly once (the bookkeeping committed per chunk)", id, n)
+		}
+	}
+	sizes := capSink.sizes()
+	if len(sizes) != 2 {
+		t.Fatalf("batches = %v (%d), want exactly 2 chunks (1024 + %d)", sizes, len(sizes), backlog-agentd.PresencePublicationMaxBatch)
+	}
+	if sizes[0] != agentd.PresencePublicationMaxBatch || sizes[1] != backlog-agentd.PresencePublicationMaxBatch {
+		t.Fatalf("chunk shapes = %v, want [%d %d] — every batch at-or-under the api's cap", sizes,
+			agentd.PresencePublicationMaxBatch, backlog-agentd.PresencePublicationMaxBatch)
+	}
+
+	// The bookkeeping committed per chunk: a second pass (no clock
+	// advance) publishes ONLY the drain's next 128 re-derivations —
+	// the delivered head never re-attests inside the window.
+	before := len(capSink.sizes())
+	h.presencePass()
+	after := capSink.sizes()
+	newRows := 0
+	for _, sz := range after[before:] {
+		newRows += sz
+	}
+	if newRows == 0 || newRows > 128 {
+		t.Fatalf("pass 2 published %d rows, want exactly the drain's next batch (128 — the shipped drain bound) — the delivered head re-attesting inside the window is a bookkeeping leak",
+			newRows)
 	}
 }
