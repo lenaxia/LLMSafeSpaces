@@ -162,6 +162,10 @@ type recordingDB struct {
 	users map[string]*recordingUser
 }
 
+func (d *recordingDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func (d *recordingDB) GetUser(_ context.Context, userID string) (*types.User, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -48,6 +48,10 @@ type mockSessionIndex struct {
 	mintSeq       int
 }
 
+func (m *mockSessionIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func newMockSessionIndex() *mockSessionIndex {
 	return &mockSessionIndex{
 		titles:        make(map[string]string),

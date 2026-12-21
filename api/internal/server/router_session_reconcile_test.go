@@ -90,6 +90,10 @@ type recordingIndex struct {
 	rebuilt map[string]int
 }
 
+func (r *recordingIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
+
 func newRecordingIndex() *recordingIndex {
 	return &recordingIndex{rows: map[string][]types.SessionListItem{}, deleted: map[string]bool{}, rebuilt: map[string]int{}}
 }

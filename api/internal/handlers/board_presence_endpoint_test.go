@@ -15,12 +15,15 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -195,4 +198,101 @@ func TestIntegrationBoardPresencePublish_ErrorMap(t *testing.T) {
 	w = post(t, h, presencePublicationBody(now))
 	require.Equal(t, http.StatusInternalServerError, w.Code, "a DB outage maps to 500: %s", w.Body.String())
 	require.Contains(t, w.Body.String(), "store_failure", "the 500 names the platform-failure class")
+}
+
+// TestIntegrationBoardPresencePublish_RefusesPastTheCap — the wire
+// contract's cap pin (design 0073 §3.2): ONE upsert transaction carries
+// at most agentd.PresencePublicationMaxBatch rows; a batch past the cap
+// is refused loud (400, the exact error) — never truncated, never
+// silently split, never accepted unlimited. Born-RED: removing the cap
+// check lets the 1025-row publication land 200 and the blind-wholesale
+// class returns through the other door (the api accepting what the
+// store cannot bound).
+//
+// The AGENTD side of this contract is the chunking pin
+// (TestPresence_BootBacklog_PublicationChunksPastTheApiCap): the
+// publisher splits its tick at the SAME exported constant —
+// PresencePublicationMaxBatch is the single source of truth both sides
+// import.
+func TestIntegrationBoardPresencePublish_RefusesPastTheCap(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://postgres:testpass@localhost:5433/llmsafespaces_test?sslmode=disable"
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Skipf("Skipping PG integration test: %v", err)
+	}
+	defer pool.Close()
+
+	ctx := context.Background()
+	_, err = pool.Exec(ctx, `
+		INSERT INTO users (id, username, email, password_hash, active, role)
+		VALUES ('user-7', 'user-7', 'board1701@example.com', 'hash', true, 'user')
+		ON CONFLICT (id) DO NOTHING`)
+	require.NoError(t, err, "seed users row")
+	_, err = pool.Exec(ctx, `
+		INSERT INTO workspaces (id, user_id, name, namespace)
+		VALUES ($1::uuid, 'user-7', $1::text, 'default')
+		ON CONFLICT (id) DO NOTHING`, wsPod)
+	require.NoError(t, err, "seed workspace row")
+
+	h := &PodAutomationHandler{
+		tokenReviewer: &fakeTokenReviewer{
+			username: "system:serviceaccount:" + testRenameNamespace + ":workspace-" + wsPod,
+		},
+		lookup:            &fakeBootstrapLookup{ws: &types.WorkspaceMetadata{ID: wsPod, UserID: "user-7"}},
+		expectedNamespace: testRenameNamespace,
+	}
+	h.SetPresenceStore(board.NewPresenceStore(pool))
+	r := newPresenceEndpointRouter(h)
+
+	capRows := func(n int, now time.Time) string {
+		var b strings.Builder
+		b.WriteString(`{"rows": [`)
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString(`{"sessionId": "ses-cap-` + fmt.Sprintf("%05d", i) + `", "state": "mid_turn", "stateSince": "` +
+				now.Add(-time.Minute).UTC().Format(time.RFC3339Nano) + `", "turnStartedAt": "` +
+				now.Add(-time.Minute).UTC().Format(time.RFC3339Nano) + `", "reactionSeq": 0, "turnSeq": 0, "askEpisodes": 0, "harness": "opencode"}`)
+		}
+		b.WriteString(`], "channel": {"agentdInstance": "agentd-cap-pin", "sessionsPublished": ` + fmt.Sprintf("%d", n) + `}}`)
+		return b.String()
+	}
+
+	now := time.Now().UTC()
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost,
+			"/internal/v1/automation/board/presence?workspaceID="+wsPod,
+			strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer presence-test-token")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// PAST the cap: refused loud with the exact error — the wholesale
+	// refusal that makes the agentd's chunking load-bearing.
+	w := post(capRows(agentd.PresencePublicationMaxBatch+1, now))
+	require.Equal(t, http.StatusBadRequest, w.Code,
+		"a publication past the cap is refused (400), never accepted unlimited: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "presence publication batch exceeds cap",
+		"the refusal names the cap (the operator's diagnosis starts here)")
+
+	// AT the cap: accepted whole (the boundary holds — the chunking's
+	// own shape, 1024-row chunks, always posts at-or-under this line).
+	w = post(capRows(agentd.PresencePublicationMaxBatch, now))
+	require.Equal(t, http.StatusOK, w.Code, "a publication AT the cap lands whole: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), fmt.Sprintf(`"published":%d`, agentd.PresencePublicationMaxBatch))
+
+	// Born-RED ledger: deleting the cap check in pkg/board/presence.go
+	// (the `if len(rows) > PresencePublicationMaxBatch` guard) turns the
+	// first POST 200 and this pin fails at the status assert — the
+	// unlimited-upsert class caught at the wire.
 }

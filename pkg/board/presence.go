@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/shortid"
 )
 
@@ -101,7 +102,6 @@ const (
 	MidTurnStaleEscalationDefault = 2 * time.Hour
 	AskEpisodeCapDefault          = 3
 	presenceReadBatchSize         = 512
-	presencePublicationMaxBatch   = 1024
 	presenceSessionIDMaxLen       = 128
 	presenceAgentdInstanceMaxLen  = 256
 )
@@ -257,7 +257,7 @@ func (s *PresenceStore) UpsertPresence(ctx context.Context, workspaceID string, 
 	if workspaceID == "" {
 		return errors.New("board: presence publication requires workspaceID")
 	}
-	if len(rows) > presencePublicationMaxBatch {
+	if len(rows) > agentd.PresencePublicationMaxBatch {
 		return ErrPresenceBatchTooLarge
 	}
 	now := time.Now().UTC()
@@ -509,7 +509,7 @@ type PresenceDeltaRow struct {
 // restart past 4096 rows) — one value everywhere so the store's LIMIT
 // and the watcher's drain detector can never drift. The drain's
 // termination is bounded by the writer: one publication POST carries
-// at most presencePublicationMaxBatch (1024) rows under one store
+// at most PresencePublicationMaxBatch (1024) rows under one store
 // stamp, so >PresenceWatchBatch rows can never share a published_at
 // — every full batch strictly advances the watermark, the drain is
 // finite, and a short batch proves the fleet read complete.
