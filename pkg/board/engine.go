@@ -994,6 +994,18 @@ func (s *Service) spawnFor(ctx context.Context, taskID, token string) {
 	// already loaded it onto t; the inherit-not-restart contract holds
 	// on every claim path).
 	c.Salvage = t.Salvage
+	// The model attach (design 0077 §5.1 step 1) — the PERSONA lane.
+	// spawnAfter carries the same attach for the worker lane; this lane
+	// was born without it, so every persona dispatch (in_review entry,
+	// reconciler re-arm, wrap-up reviewer) rode NO model key and the
+	// harness default applied — on a relay pod that is
+	// opencode-relay/big-pickle, whose exhausted free tier 429'd each
+	// reviewer's first turn while the reclaim loop burned the attempts
+	// into the failure terminus (the 2026-12-21 live exercise). Same
+	// contract as spawnAfter: best-effort — a stale ref degrades to nil
+	// + the claimModelFor WARN (never a failed spawn), an empty chain
+	// dispatches model-less (the honest-absence arm, byte-identical).
+	c.Model, c.ModelSource = s.claimModelFor(ctx, c)
 	if s.asyncSpawn {
 		go func() { //nolint:gosec,contextcheck // G118/contextcheck: deliberate — delivery outlives the caller's context (same rationale as the claim spawn); failures heal by lease lapse
 			sctx := context.Background()
