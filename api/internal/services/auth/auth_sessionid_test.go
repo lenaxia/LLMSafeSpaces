@@ -92,7 +92,7 @@ type mockDB struct {
 	users map[string]*mockUser
 }
 
-func (m *mockDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+func (m *mockDB) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 

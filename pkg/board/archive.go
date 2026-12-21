@@ -72,6 +72,13 @@ const (
 	// REVIEWER's claim ended (the implementer's continues: the fresh
 	// bounce claim keeps it census-alive).
 	ArchiveReasonBounce = "review_bounce"
+	// ArchiveReasonQuota: the worker quota's eviction (the owner's
+	// 2026-12-21 ruling — 25 workers kept, dispatch never blocked): the
+	// oldest surplus worker's session archived to make room. The task
+	// returns to backlog with its attempts PRESERVED (the eviction is
+	// the quota's, never the worker's failure) — the next dispatch
+	// re-runs it.
+	ArchiveReasonQuota = "quota_eviction"
 )
 
 // sessionArchive is one post-commit archive intent, captured at the

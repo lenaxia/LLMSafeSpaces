@@ -183,6 +183,11 @@ func (m *MockDatabaseService) CountSessionIndex(ctx context.Context, workspaceID
 	return args.Int(0), args.Error(1)
 }
 
+func (m *MockDatabaseService) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
+	args := m.Called(ctx, workspaceID)
+	return args.Int(0), args.Error(1)
+}
+
 func (m *MockDatabaseService) ListSessionIndex(ctx context.Context, workspaceID string) ([]types.SessionListItem, error) {
 	args := m.Called(ctx, workspaceID)
 	if args.Get(0) == nil {

@@ -340,6 +340,14 @@ func (s *BoardSuite) SetupTest() {
 	s.drift = &fakeDriftSource{prs: map[int]board.PRState{}}
 	s.pending = &fakePendingSource{pend: map[string]board.PendingInputState{}}
 	s.fps = newFailpoints()
+	s.buildService()
+}
+
+// buildService constructs the suite's service over s.cfg (the harness
+// fields reset first by SetupTest). The quota pins call it AGAIN after
+// mutating s.cfg (the UserClaimCap/WorkerCap overrides — the fleet
+// pins' shapes) so the caps bind at construction.
+func (s *BoardSuite) buildService() {
 	s.svc = board.NewService(s.pool, s.cfg,
 		board.WithWorkerSpawner(s.spawner.Spawn),
 		board.WithWorkerAborter(s.aborter.Abort),
@@ -524,15 +532,16 @@ type taskRow struct {
 	Attempts      int
 	ClaimIncr     bool
 	IsBlocked     bool
+	FailureCount  int32
 }
 
 func (s *BoardSuite) rawTask(id string) taskRow {
 	var r taskRow
 	err := s.pool.QueryRow(context.Background(),
 		`SELECT stage, pending_origin, pending_input, assignee_session, claim_token::text, lease_expires_at,
-		        attempts, claim_incremented_attempts, is_blocked
+		        attempts, claim_incremented_attempts, is_blocked, failure_count
 		 FROM tasks WHERE id=$1`, id).
-		Scan(&r.Stage, &r.PendingOrigin, &r.PendingInput, &r.Assignee, &r.ClaimToken, &r.LeaseExp, &r.Attempts, &r.ClaimIncr, &r.IsBlocked)
+		Scan(&r.Stage, &r.PendingOrigin, &r.PendingInput, &r.Assignee, &r.ClaimToken, &r.LeaseExp, &r.Attempts, &r.ClaimIncr, &r.IsBlocked, &r.FailureCount)
 	s.Require().NoError(err)
 	return r
 }

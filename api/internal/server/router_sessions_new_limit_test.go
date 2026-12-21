@@ -173,7 +173,7 @@ func TestSessionsNew_CreationDoesNotLeakConnectionSlots(t *testing.T) {
 // still refuses 429 on the same tracked set. The ready-path shapes
 // above are unchanged.
 
-// totalCapIndex is the partial session-index fake: ONLY CountByWorkspace
+// totalCapIndex is the partial session-index fake: ONLY CountTopLevelSessions
 // is answered (the total-cap gate's own seam) — any other call would hit
 // the nil-embedded interface and panic, so a wired-but-wrong path fails
 // loud instead of passing vacuously.
@@ -183,20 +183,22 @@ type totalCapIndex struct {
 	err   error
 }
 
-func (t *totalCapIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (t *totalCapIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return t.count, t.err
 }
 
-// TestSessionsNew_TotalCap_CountsArchived — the owner's 2026-12-21
-// ruling: the workspace's durable session count — archived INCLUDED —
-// refuses creation at the hard cap. The active gate bounds concurrency
-// (0 active here — everything archived); the TOTAL gate bounds
-// accumulation: 512 durable rows (400 of them archived) refuse a new
-// creation with the archived-counts message. Born-RED against the
-// total gate's absence (the request proceeds to EnsureSession — the
-// accumulation that blinded the 1091-session workspace's presence
-// plane would return through the front door).
-func TestSessionsNew_TotalCap_CountsArchived(t *testing.T) {
+// TestSessionsNew_TopLevelQuota_CountsArchived — the owner's
+// 2026-12-21 ruling: the workspace's TOP-LEVEL session count (the
+// children/workers ride their own caps) — active AND archived counted —
+// refuses creation at 75. The active gate bounds concurrency (0 active
+// here — everything archived); the TOP-LEVEL quota bounds
+// accumulation: 75 durable top-level rows (400 archived among them in
+// the real fleet — the count is the COUNT) refuse a new creation with
+// the archived-counts message. Born-RED against the quota gate's
+// absence (the request proceeds to EnsureSession — the accumulation
+// that blinded the 1091-session workspace's presence plane would
+// return through the front door).
+func TestSessionsNew_TopLevelQuota_CountsArchived(t *testing.T) {
 	wsID := "ws-total-cap"
 	gin.SetMode(gin.TestMode)
 	log, err := apilogger.New(false, "error", "json")
@@ -243,7 +245,7 @@ func TestSessionsNew_TotalCap_CountsArchived(t *testing.T) {
 	// The durable count AT the cap: 512 rows, 400 of them archived (the
 	// count is the COUNT — the archived rows' inclusion is the query's
 	// WHERE, pinned PG-side in CountSessionIndex's integration test).
-	proxyHandler.SetSessionIndex(&totalCapIndex{count: proxyHandler.DefaultMaxTotalSessions()})
+	proxyHandler.SetSessionIndex(&totalCapIndex{count: proxyHandler.DefaultMaxTopLevelSessions()})
 
 	svc := &mockServices{auth: auth, metrics: met, workspace: ws}
 	router := NewRouter(svc, log, proxyHandler, RouterConfig{Debug: false})
@@ -254,9 +256,9 @@ func TestSessionsNew_TotalCap_CountsArchived(t *testing.T) {
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusTooManyRequests, rec.Code,
-		"the hard total cap refuses creation with archived rows counted: %s", rec.Body.String())
-	require.Contains(t, rec.Body.String(), "max total sessions reached",
-		"the refusal names the TOTAL cap (archived included — the owner's ruling)")
+		"the top-level quota refuses creation with archived rows counted: %s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "max top-level sessions reached",
+		"the refusal names the TOP-LEVEL quota (archived included — the owner's ruling)")
 	require.Contains(t, rec.Body.String(), "delete sessions to make room",
 		"the refusal carries the freeing lever (archiving does NOT free capacity)")
 	// EnsureSession never ran: the total gate gates the creation.
@@ -297,7 +299,7 @@ func (c *capturingLogger) Sync() error { return nil }
 // and the warn MUST surface (the blind-window's marker — the operator
 // sees the gate went blind instead of silently losing the cap).
 // Born-RED against the silent-skip arm (the countErr == nil guard).
-func TestSessionsNew_TotalCap_CountErrorSurfaces(t *testing.T) {
+func TestSessionsNew_TopLevelQuota_CountErrorSurfaces(t *testing.T) {
 	wsID := "ws-count-err"
 	gin.SetMode(gin.TestMode)
 	log, err := apilogger.New(false, "error", "json")
@@ -359,7 +361,7 @@ func TestSessionsNew_TotalCap_CountErrorSurfaces(t *testing.T) {
 	capture.mu.Lock()
 	surfaced := false
 	for _, w := range capture.warns {
-		if strings.Contains(w, "the total-cap count failed") {
+		if strings.Contains(w, "the top-level quota count failed") {
 			surfaced = true
 		}
 	}

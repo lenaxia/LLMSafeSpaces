@@ -90,7 +90,7 @@ type recordingIndex struct {
 	rebuilt map[string]int
 }
 
-func (r *recordingIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (r *recordingIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 

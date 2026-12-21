@@ -272,6 +272,17 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	}
 	res.PhantomReaps = reaped
 
+	// --- the worker quota's reconciliation arm (the owner's
+	// 2026-12-21 ruling): the create-triggered prune's blind spot is a
+	// cap LOWERED after the fact or a worker created outside the spawn
+	// path — the sweep enforces the quota EVENTUALLY (oldest-first,
+	// bounded bursts per sweep). ---
+	evicted, err := s.rcQuotaEvictions(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.QuotaEvictions = evicted
+
 	// --- the lease→session→claim-token chain reconcile (the 2026-12-15
 	// dispatch-starvation fix) --------------------------------------------
 	// A live claim whose owning session shows NO live-process evidence

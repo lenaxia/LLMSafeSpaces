@@ -222,7 +222,7 @@ type apiKeyAwareDB struct {
 	apiKeys map[string]*types.APIKey
 }
 
-func (m *apiKeyAwareDB) CountSessionIndex(_ context.Context, _ string) (int, error) {
+func (m *apiKeyAwareDB) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 
@@ -371,6 +371,10 @@ func (m *apiKeyAwareDB) MarkSessionIndexDeleted(context.Context, string, string)
 	return nil
 }
 func (m *fullMockDB) MarkSessionIndexDeleted(context.Context, string, string) error { return nil }
+
+func (m *fullMockDB) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
 func (m *apiKeyAwareDB) UpsertSessionMessage(context.Context, string, string, time.Time) error {
 	return nil
 }

@@ -334,7 +334,7 @@ func DefaultEngineConfig() EngineConfig {
 		SweepInterval:           30 * time.Second,
 		UserClaimCap:            8,
 		GlobalClaimCap:          64,
-		WorkerCap:               8,
+		WorkerCap:               25,
 		MaxEdgesPerNode:         16,
 		MaxNodesPerEpic:         64,
 		WrapUpConsecutiveCap:    3,
@@ -440,9 +440,11 @@ func (c EngineConfig) phantomReapGraceOrDefault() time.Duration {
 }
 
 // DefaultBoardWorkerCap is the workspace fleet cap's code default
-// (design 0076 §4.4 — the UserClaimCap twin: 8 is the per-owner
-// precedent AND the incident's own configured-and-sustained load).
-const DefaultBoardWorkerCap = 8
+// (design 0076 §4.4 — the UserClaimCap twin; the owner's 2026-12-21
+// quota ruling: 25 workers kept per workspace — the oldest surplus
+// evicted at dispatch and by the reconciliation sweep, dispatch never
+// blocked).
+const DefaultBoardWorkerCap = 25
 
 // workerCapOrDefault renders the validated workspace fleet cap (#2265
 // M2, F4): a zero or negative cap clamps to the default at use — the

@@ -278,10 +278,11 @@ func (s *Service) ListByWorkspace(ctx context.Context, workspaceID string) ([]ty
 	return s.db.ListSessionIndex(ctx, workspaceID)
 }
 
-// CountByWorkspace is the hard total-cap's count source (the owner's
-// 2026-12-21 ruling): every non-deleted index row — archived included.
-func (s *Service) CountByWorkspace(ctx context.Context, workspaceID string) (int, error) {
-	return s.db.CountSessionIndex(ctx, workspaceID)
+// CountTopLevelSessions is the top-level quota's count source (the
+// owner's 2026-12-21 ruling): every non-deleted TOP-LEVEL index row —
+// active AND archived counted, the children/workers excluded.
+func (s *Service) CountTopLevelSessions(ctx context.Context, workspaceID string) (int, error) {
+	return s.db.CountTopLevelSessions(ctx, workspaceID)
 }
 
 // DeleteByWorkspace removes all session index entries for a workspace.

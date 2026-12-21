@@ -25,7 +25,7 @@ type shortIDSeamIndex struct {
 	counts     map[string]int
 }
 
-func (s *shortIDSeamIndex) CountByWorkspace(_ context.Context, _ string) (int, error) {
+func (s *shortIDSeamIndex) CountTopLevelSessions(_ context.Context, _ string) (int, error) {
 	return 0, nil
 }
 

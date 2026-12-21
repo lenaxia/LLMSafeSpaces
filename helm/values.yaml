@@ -2152,7 +2152,7 @@ board:
   # every claim-mint site. The real concurrency limit whatever the
   # project count; per-project worker_slots becomes a per-project
   # preference tier (project-selection order), never a wall.
-  workerCap: 8
+  workerCap: 25
   # #1747: DAG blast-radius bound — max dependency edges per task node.
   maxEdgesPerNode: 16
   # #1747: DAG blast-radius bound — max tasks per epic.
