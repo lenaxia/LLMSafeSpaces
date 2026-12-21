@@ -519,16 +519,6 @@ func (h *ProxyHandler) SetTimezonePush(p TimezonePusher, r UserTimezoneReader) {
 	h.userTimezones = r
 }
 
-// ResolveWorkspaceForAdapter is the exported resolve seam. NOT
-// read-only: the resolve ACQUIRES a connection slot (the adapter
-// crosscutting's own discipline) — every caller MUST release it on
-// every exit (ReleaseAdapterConnection), or the workspace's connection
-// cap bricks its adapter routes. The resolve's failures write their own
-// responses; the caller returns on !ok without a second write.
-func (h *ProxyHandler) ResolveWorkspaceForAdapter(c *gin.Context, workspaceID string) (*v1.Workspace, bool) {
-	return h.resolveWorkspaceForAdapter(c, workspaceID)
-}
-
 // ActiveSessionCount is the exported active-set count (the creation
 // path's MaxActiveSessions check counts the SAME set the write-op
 // checks enforce — one definition of "active", every consumer).

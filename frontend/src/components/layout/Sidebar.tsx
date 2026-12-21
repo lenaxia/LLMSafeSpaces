@@ -14,7 +14,6 @@ import { NewWorkspaceSplitButton } from "../workspace/NewWorkspaceSplitButton";
 import { WorkspaceSettingsDrawer } from "../workspace/WorkspaceSettingsDrawer";
 import { HarnessPickerDialog } from "../workspace/HarnessPickerDialog";
 import { HarnessBadge } from "../workspace/HarnessBadge";
-import { WorkspaceReadinessIndicator } from "../workspace/WorkspaceReadinessIndicator";
 import { FALLBACK_HARNESS_OPTIONS } from "../workspace/harnessMeta";
 import { RenameSessionDialog } from "../session/RenameSessionDialog";
 import { KebabMenu } from "../ui/KebabMenu";
@@ -575,6 +574,15 @@ function WorkspaceGroup({
             />
             <span className="flex-1 truncate">{workspace.name}</span>
             {workspace.harness && <HarnessBadge harness={workspace.harness} className="ml-1" />}
+            {workspace.phase && !isActive && (
+              <span
+                data-testid="workspace-readiness-indicator"
+                data-phase={workspace.phase}
+                className="ml-1 shrink-0 rounded bg-muted px-1 text-[10px] uppercase tracking-wide text-muted-foreground"
+              >
+                {workspace.phase}
+              </span>
+            )}
             {activating && <Spinner size="sm" />}
             {!activating && workspace.phase && !isActive && !isSuspended && (
               workspace.bindBlocked ? (
@@ -590,10 +598,7 @@ function WorkspaceGroup({
                   blocked on cluster CRD — operator action required
                 </span>
               ) : (
-                // #2446: the bare phase span is now the first-class
-                // readiness indicator — same vocabulary, same spot, the
-                // reason framing included.
-                <WorkspaceReadinessIndicator phase={workspace.phase} />
+                <span className="text-xs text-muted-foreground">{workspace.phase}</span>
               )
             )}
             {!expanded && busyCount > 0 && !hung && (
@@ -1021,11 +1026,6 @@ function WorkspaceSessionList({
 
   return (
     <div className="ml-5 pl-2 border-l border-border">
-      {/* #2446: the readiness phase renders where the selections happen —
-       * via the workspace header row's WorkspaceReadinessIndicator right
-       * above this list (the picker's own readiness surface; a second
-       * instance here would duplicate the phase text the #2092-adjacent
-       * row pins count on). */}
       {isLoading && (
         <div className="px-2 py-1 text-xs text-muted-foreground">Loading...</div>
       )}

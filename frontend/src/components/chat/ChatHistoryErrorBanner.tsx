@@ -83,8 +83,25 @@ export function ChatHistoryErrorBanner({
   }
 
   let message: string = "Unknown error";
+  const body = error instanceof ApiClientError ? error.body : undefined;
   const reason = error instanceof ApiClientError ? error.body?.reason : undefined;
-  const isRecovering = status === 503 && (reason === "agent_unreachable" || reason === "agent_restarting");
+  // #2446: the API's 503 readiness body carries the phase + retryAfter
+  // ({"error":"workspace not ready","phase","retryAfter"} —
+  // proxy_adapter_crosscutting.go:59). Pre-fix the banner discarded both
+  // (it keyed only on `reason`, a field NO producer emits on these
+  // routes) and rendered the destructive generic arm — the readiness
+  // truth never reached the user. The workspace-not-ready shape is a
+  // RECOVERING state (the pod is booting/refreshing), so it takes the
+  // yellow arm with the phase rendered verbatim and the API's own
+  // retry hint.
+  const notReadyPhase =
+    status === 503 && typeof body?.phase === "string" && body.phase.length > 0 && body.phase !== "Active"
+      ? body.phase
+      : undefined;
+  const retryAfter = body?.retryAfter;
+  const isRecovering =
+    (status === 503 && (reason === "agent_unreachable" || reason === "agent_restarting")) ||
+    notReadyPhase !== undefined;
 
   if (error instanceof ApiClientError) {
     // Prefer the API's structured `message` field (e.g. the 507
@@ -114,7 +131,13 @@ export function ChatHistoryErrorBanner({
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="font-medium">{isRecovering ? "Reconnecting…" : "Chat history unavailable"}</span>
+        <span className="font-medium">
+          {notReadyPhase
+            ? `Workspace is ${notReadyPhase.toLowerCase()} — not ready yet`
+            : isRecovering
+              ? "Reconnecting…"
+              : "Chat history unavailable"}
+        </span>
         <button
           type="button"
           onClick={onRetry}
@@ -123,10 +146,18 @@ export function ChatHistoryErrorBanner({
           Retry
         </button>
       </div>
+      {notReadyPhase && (
+        <p className="text-xs" data-testid="workspace-readiness-phase" data-phase={notReadyPhase}>
+          {notReadyPhase}
+          {typeof retryAfter === "number" && retryAfter > 0 ? ` — retry in ${retryAfter}s` : ""}
+        </p>
+      )}
       <details className="text-xs">
         <summary className="cursor-pointer">Details</summary>
         <div className="mt-1 space-y-0.5 font-mono">
           {status !== undefined && <div>HTTP {status}</div>}
+          {notReadyPhase && <div>Phase: {notReadyPhase}</div>}
+          {typeof retryAfter === "number" && retryAfter > 0 && <div>Retry-After: {retryAfter}s</div>}
           {reason && <div>Reason: {reason}</div>}
           <div>{message}</div>
           {ref && <div>Ref: {ref}</div>}

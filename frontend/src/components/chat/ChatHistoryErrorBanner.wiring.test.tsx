@@ -55,12 +55,18 @@ describe("history-error wiring: API-authored bodies → banner", () => {
     expect(screen.queryByText(/^undefined$/)).not.toBeInTheDocument();
   });
 
-  it("GET history 503: real not-ready body renders the red error state from API fields only", async () => {
+  it("GET history 503: real not-ready body renders the readiness arm with the phase — the API's own vocabulary (#2446)", async () => {
     // Exact body from proxy_adapter_crosscutting.go
     // resolveWorkspaceForAdapter: the only 503 the GET history route
-    // emits. No `message`, no `reason` — the banner's message comes
-    // from body.error, and the red (not "Reconnecting…") state renders
-    // because no recovery reason is present.
+    // emits. No `message`, no `reason`. Pre-#2446 this rendered the
+    // red generic arm (the phase was discarded — the banner keyed only
+    // on `reason`, a field no producer emits). The issue's required
+    // behavior: the phase IS the readiness state and must be visible —
+    // a workspace that is booting/refreshing/suspended is RECOVERING,
+    // not broken, so the yellow arm renders with the phase verbatim and
+    // the API's own retry hint. The 503-WITHOUT-a-phase body (a
+    // not-ready 503 stripped of its phase) keeps the red generic arm —
+    // pinned in ChatHistoryErrorBanner.2446.test.tsx.
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
@@ -83,7 +89,9 @@ describe("history-error wiring: API-authored bodies → banner", () => {
     expect(err.body.error).toBe("workspace not ready");
 
     render(<ChatHistoryErrorBanner error={err} onRetry={vi.fn()} />);
-    expect(screen.getByText("Chat history unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Workspace is suspended — not ready yet")).toBeInTheDocument();
+    expect(screen.getByTestId("workspace-readiness-phase")).toHaveTextContent("Suspended");
+    expect(screen.getByText(/retry in 10s/i)).toBeInTheDocument();
     fireEvent.click(screen.getByText("Details"));
     expect(screen.getByText("HTTP 503")).toBeInTheDocument();
     expect(screen.getByText("workspace not ready")).toBeInTheDocument();
