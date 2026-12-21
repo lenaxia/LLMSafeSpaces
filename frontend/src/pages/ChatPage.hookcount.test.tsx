@@ -168,7 +168,7 @@ const HOOK_CALL = /\buse[A-Z][A-Za-z0-9]*\s*[<(]/g;
 // intentionally add or remove a hook in ChatPage, update this number —
 // an unexpected change means hooks moved across the early-return guard
 // or the hook order was accidentally restructured.
-const EXPECTED_HOOK_CALLS = 84; // +useClearSessionBusy +fold-ref/useEffect (#1687 live-update bridge) +agentRestarted useState (#1760) +useIsMobile (#1845 mobile prompt presenter) +reconcileLandedUserMessage useCallback (queued-message ordering) +5 harness-selection audit D1/D3 (showHarnessPicker useState, harnessPickError useState, firstSessionMutation useMutation, alertedPickErrorRef useRef, alert-fallback useEffect) +useConfirmSessionBusy (session-view resume: the contract BUSY bridge)
+const EXPECTED_HOOK_CALLS = 85; // +useClearSessionBusy +fold-ref/useEffect (#1687 live-update bridge) +agentRestarted useState (#1760) +useIsMobile (#1845 mobile prompt presenter) +reconcileLandedUserMessage useCallback (queued-message ordering) +5 harness-selection audit D1/D3 (showHarnessPicker useState, harnessPickError useState, firstSessionMutation useMutation, alertedPickErrorRef useRef, alert-fallback useEffect) +useConfirmSessionBusy (session-view resume: the contract BUSY bridge) +useEffect (the #2446 retryAfter self-heal — the 503-not-ready history error re-applies the stored selection on the API's own retry cadence)
 
 describe("ChatPage hook count stability (React error #310 regression guard)", () => {
   beforeEach(() => {

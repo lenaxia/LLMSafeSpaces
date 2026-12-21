@@ -574,16 +574,6 @@ function WorkspaceGroup({
             />
             <span className="flex-1 truncate">{workspace.name}</span>
             {workspace.harness && <HarnessBadge harness={workspace.harness} className="ml-1" />}
-            {workspace.phase && !isActive && (
-              <span
-                data-testid="workspace-readiness-indicator"
-                data-phase={workspace.phase}
-                className="ml-1 shrink-0 rounded bg-muted px-1 text-[10px] uppercase tracking-wide text-muted-foreground"
-              >
-                {workspace.phase}
-              </span>
-            )}
-            {activating && <Spinner size="sm" />}
             {!activating && workspace.phase && !isActive && !isSuspended && (
               workspace.bindBlocked ? (
                 // #2092: binds on this unbound workspace are failing to
@@ -598,7 +588,7 @@ function WorkspaceGroup({
                   blocked on cluster CRD — operator action required
                 </span>
               ) : (
-                <span className="text-xs text-muted-foreground">{workspace.phase}</span>
+                <span className="text-xs text-muted-foreground" data-testid="workspace-readiness-indicator" data-phase={workspace.phase}>{workspace.phase}</span>
               )
             )}
             {!expanded && busyCount > 0 && !hung && (

@@ -147,7 +147,14 @@ describe("ChatPage", () => {
   it("shows transitioning state", async () => {
     (workspacesApi.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue({ phase: "Resuming" });
     renderChatPage("/chat/ws-1");
-    await waitFor(() => expect(screen.getByText(/resuming/i)).toBeInTheDocument());
+    // #2446: the panel also renders the phase as the first-class
+    // readiness indicator — scope the headline assertion.
+    await waitFor(() =>
+      expect(screen.getByText(/workspace is resuming/i)).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("workspace-readiness-indicator")).toHaveAttribute("data-phase", "Resuming"),
+    );
   });
 
   it("disables composer when workspace is suspended", async () => {
