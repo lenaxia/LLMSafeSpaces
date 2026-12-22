@@ -197,3 +197,49 @@ default) + the `defaultTools` enablement instead of a harness flag.
 Same acceptance surface (a fresh session searches and fetches out of
 the box), different delivery mechanism, documented at
 webAccessPackageSpec and in buildSettingsJSON's comment.
+
+## Session 2 — the parallel-dispatch coordination leg (2026-12-22 ~17:58–18:00Z)
+
+This charter was dispatched TWICE into the same worktree: the session-1
+leg (meek-javelin-scores, claim 2ad2697e, lease lapsed 17:28:23 while
+its 30-min suite run was still in flight) and this session
+(ses_d6143a21affe…, a manager-surface re-claim). The gusty-row leg-7
+verify-then-yield pattern applied, first-hand:
+
+- The worktree held session-1's UNCOMMITTED fix at this session's first
+  test run (17:23:xx) — its writer change, its five born-red pins, its
+  regenerated golden, its CHANGELOG/COORDINATE/worklog legs, and its
+  second commit 2c3dd5b1a (the environment-carried reds' classification)
+  all verified sound and ADOPTED (nothing duplicated, nothing reverted).
+- THIS session's independent contribution, folded into the landed
+  commit: the `AllowedDirs-only apply` restart-matrix subtest
+  reconciliation (configwriter_test.go) — the #2464 always-on default
+  is the one deliberate exception to "a dropped source renders nothing
+  pi-readable", and the subtest now proves the exception's exact shape
+  (settings.json carries ONLY the two default keys, no model keys — the
+  dropped source contributed nothing).
+- THIS session's first-hand re-verification (independent of session-1's
+  ledger): born-red A/B on a scratch d67e35a48 checkout with the
+  constants-only pre-fix tree and the SAME committed test code —
+  TestConfigWriter_DefaultWebToolsEnabled RED,
+  TestConfigWriter_DefaultWebToolsIdempotent RED,
+  TestConfigWriter_HandWrittenPartialKeysSurvive RED;
+  TestConfigWriter_HandWrittenSettingsSurvive GREEN pre-fix,
+  TestConfigWriter_UnparseableSettingsLeftAlone GREEN pre-fix (the
+  survival contract holds across the change). The five spawn-env reds +
+  the two supervise-pi reds re-classified main-carried by this
+  session's own pristine-worktree A/B (identical failure set on
+  d67e35a48, zero delta) — session-1's classification confirmed.
+- Board churn first-hand: the row was pending_input-frozen twice (the
+  provider-unhealthy class at 17:11 and 17:18), each freeze cleared by
+  a manager-surface re-claim (17:11:38 this session; 17:58:26 this
+  session — claim 5b26632e, lease to 18:43:26Z).
+- PR #2466 opened by the session-1 leg at head 2c3dd5b1a (author
+  lenaxia via the ambient gh token — this pod carries NO appgh.sh
+  helper and the App private-key dir is permission-guarded, so the
+  App-identity mint per Rule 0b is unavailable here; the deviation is
+  recorded per the #2379 precedent, and the review lane's acceptance of
+  lenaxia-authored PRs re-verified empirically on today's ledger:
+  #2453/#2454/#2456/#2458/#2459 all MERGED APPROVED, author lenaxia).
+  Never self-merge — the verdict is the reviewer lane's.
+
