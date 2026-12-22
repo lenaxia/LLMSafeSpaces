@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+## [0.44.64] - 2026-12-22
+
+### Added — Bedrock-via-IRSA credential support, both harnesses (#2444)
+
+- **The credential shape:** `LLMProviderData` gains `Region` and `IsIRSABacked` (an explicit field, not kind-sniffing on `"bedrock"`) so "is this account-identity-backed" is a real, testable fact, not inferred.
+- **Both harnesses, equal treatment:** real investigation of `earendil-works/pi`'s upstream source found genuine, documented native Bedrock support (including explicit IRSA recognition via `AWS_WEB_IDENTITY_TOKEN_FILE`), on par with opencode's own native `amazon-bedrock` provider. A real bug was caught and fixed in the process: both harnesses key their native Bedrock dispatch strictly on the literal provider ID `"amazon-bedrock"` — an earlier pass used an arbitrary slug that would have silently never engaged either harness's credential-chain logic.
+- **Admin enable flag**, off by default, following the existing `SeedWorkspaceCredentials`/`UpsertFreeTierCredential` seeding precedent.
+- **Auto-derived model allowlist** — one source of truth (the CDK repo's inference-profile ARN list), with an explicit flag that the two repos aren't automatically kept in lockstep.
+- IAM role (`BedrockInvokeRole`, wildcard `workspace-*` IRSA trust, scoped to `bedrock:InvokeModel*` on the account's two allowlisted Claude inference-profile ARNs) ships in `llmsafespaces-aws-cdk`.
+
+## [0.44.63] - 2026-12-22
+
+### Fixed — Tunnels sidecar: hardcode X-Forwarded-Proto in the API proxy (#2463)
+
+- `$scheme` reflected nginx's own plain-HTTP listener, not the real client-facing scheme Tunnels terminates — the API's security middleware (`SSLProxyHeaders`) only honors `X-Forwarded-Proto: https` literally, so every proxied request redirected instead of reaching the real handler. Caught live via a real failed registration attempt through the deployed tunnel.
+
+## [0.44.62] - 2026-12-22
+
+### Fixed — Tunnels sidecar: proxy /api/ to the real API Service (#2462)
+
+- The frontend's nginx has a deliberate tripwire (`location /api/ { return 502; }`) correct for the normal ALB Ingress path (where `/api/*` is routed around nginx entirely) — the Tunnels sidecar breaks that assumption by forwarding every path to the frontend with no separate routing layer in front of it. A new `docker-entrypoint.d` script, gated by `TUNNELS_SIDECAR_MODE=1` (set only when `frontend.tunnelsSidecar.enabled`), rewrites the tripwire into a real `proxy_pass` at container start, with a writable `emptyDir` + `initContainer` for `/etc/nginx/conf.d` (`readOnlyRootFilesystem` otherwise blocks the rewrite).
+
+## [0.44.61] - 2026-12-22
+
+### Fixed — don't default the Tunnels sidecar's allow-list to a personal alias (#2461)
+
+- This chart is public (`github.com/lenaxia/LLMSafeSpaces`); `frontend.tunnelsSidecar.allow` defaulted to a specific operator's alias in #2460. Changed the default to an empty string — no behavior change for any deployment that already sets its own real value in a private overlay.
+
+## [0.44.60] - 2026-12-22
+
+### Added — Tunnels (tunnels.lab.aws.dev) AWS-mode sidecar for Midway-gated personal access (#2460)
+
+- An alternative to the public ALB Ingress for personal/restricted access, requiring no Federate enrollment and no public DNS. A dedicated `llmsafespaces-frontend` ServiceAccount (the frontend previously ran under the namespace's implicit `default` SA, unlike every other component) carries the IRSA annotation for a new, independent `TunnelsSidecarRole` (ships in `llmsafespaces-aws-cdk`, scoped to exactly `execute-api:Invoke` on Tunnels' own API Gateway). An opt-in (`frontend.tunnelsSidecar.enabled`, default `false`) sidecar container runs `tunnel create 8080 --aws`, opening a tunnel to the frontend's own port in the same Pod network namespace — confirmed the only viable placement, since `tunnel create` (including `--aws` mode) only ever targets a local port or unix socket. Does not touch `frontend.ingress.enabled`.
+
 ### Fixed — the selection flow is workspace-readiness-aware: store-and-apply or gate with the phase visible, never a silent lost action (#2446)
 
 - **The defect (owner-reported, first-hand):** a selection made while the workspace is not ready failed with `{"error": "workspace not ready"}` — the action was lost and the only feedback was the post-failure `ChatHistoryErrorBanner`. The readiness state was already known to the API (the 503 carries `phase` + `retryAfter` — `proxy_adapter_crosscutting.go`), it just never reached the selection flow *before* the attempt.
