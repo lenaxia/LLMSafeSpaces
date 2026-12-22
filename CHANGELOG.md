@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added — pi harness web-search + web-fetch enabled by default (#2464)
+
+- The platform-rendered default pi settings.json now carries the web tools enabled out of the box: `packages: ["npm:pi-web-access@0.49.0"]` (the canonical pi web package — search + URL fetching, zero-config keyless providers; pinned exact per the platform's supply-chain posture) and `defaultTools: ["+web_search", "+fetch_content"]` (pi's "+name adds a tool" vocabulary, composed additively over pi's own defaults). pi v1.8.0 ships no built-in web tools, so the capability rides pi's package mechanism — the pi-side parity of the opencode leg's native websearch surface.
+- Fill-only-what-the-user-hasn't-set (the #2348 hand-written-settings contract): a hand-written `packages` or `defaultTools` key survives verbatim and owns the key; the platform default lands only where the key is absent. Neither default is an Apply source, so neither contributes to restartRequired.
+- Born-red pins in pkg/agent/pi/configwriter_webaccess_test.go: the delivered default without the tools reddens; the hand-written survival contract holds; the fill is idempotent; the unparseable-file leave-alone branch precedes the fill.
+
 ## [0.44.64] - 2026-12-22
 
 ### Added — Bedrock-via-IRSA credential support, both harnesses (#2444)

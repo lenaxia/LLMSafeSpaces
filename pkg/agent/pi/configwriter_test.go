@@ -176,12 +176,17 @@ func TestApply_HotVsRestartMatrix(t *testing.T) {
 		w, dir := newTestWriter(t)
 		restart, err := w.Apply(agent.AgentConfigInput{AllowedDirs: &agent.AllowedDirsChange{Dirs: []string{"/tmp/*"}}})
 		require.NoError(t, err)
-		assert.False(t, restart, "no pi-native permission surface — nothing changed")
+		assert.False(t, restart, "no pi-native permission surface — nothing restart-bounded changed")
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		// #2167 Am. 3b: the render manifest is platform bookkeeping (pi
 		// never reads it), as is the model-resolution marker — a dropped
-		// source renders no pi-READABLE file.
+		// source renders no pi-READABLE file FOR ITS OWN SOURCE SET. The
+		// #2464 web-access default is the one deliberate exception: the
+		// always-on platform default lands settings.json even with no
+		// Apply source (a fresh dir's delivered default is the point) —
+		// and it must carry ONLY the static default keys, proving the
+		// dropped source contributed nothing.
 		var piFiles []string
 		for _, e := range entries {
 			if e.Name() == renderManifestFile || e.Name() == modelResolutionWarningFile {
@@ -189,7 +194,13 @@ func TestApply_HotVsRestartMatrix(t *testing.T) {
 			}
 			piFiles = append(piFiles, e.Name())
 		}
-		assert.Empty(t, piFiles, "a dropped source renders nothing pi-readable")
+		assert.Equal(t, []string{"settings.json"}, piFiles,
+			"a dropped source renders nothing pi-readable beyond the #2464 always-on web-access default")
+		settings := readJSON(t, filepath.Join(dir, "settings.json"))
+		assert.Contains(t, settings, "packages", "the always-on default is present")
+		assert.Contains(t, settings, "defaultTools")
+		assert.NotContains(t, settings, "defaultProvider", "the dropped source contributed no model selection")
+		assert.NotContains(t, settings, "defaultModel")
 	})
 
 	t.Run("empty input is a restart-free no-op", func(t *testing.T) {
