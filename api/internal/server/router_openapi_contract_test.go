@@ -473,6 +473,7 @@ func newContractFixture(t *testing.T) *gin.Engine {
 		// impl→spec diff — nothing can hide behind an unwired handler
 		// (#1043).
 		AdminProviderCredentialsHandler: &handlers.AdminProviderCredentialsHandler{},
+		BedrockStatusHandler:            &handlers.BedrockStatusHandler{},
 		UserProviderCredentialsHandler:  &handlers.UserProviderCredentialsHandler{},
 		ImageFactoryHandler:             &handlers.ImageFactoryHandler{},
 		ImageFactoryAdminHandler:        &handlers.ImageFactoryAdminHandler{},

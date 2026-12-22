@@ -349,6 +349,26 @@ async def test_async_admin_provider_credentials_update():
     assert result.id == "cred-1"
 
 
+@respx.mock
+async def test_async_admin_provider_credentials_bedrock_status():
+    # Follow-up to #2444 ("configurable via UX/API/MCP/SDK").
+    respx.get(f"{BASE}/api/v1/admin/bedrock/status").respond(
+        json={
+            "enabled": True,
+            "credentialSeeded": True,
+            "region": "us-west-2",
+            "roleARN": "arn:aws:iam::572169125554:role/BedrockInvokeRole",
+            "modelAllowlist": ["anthropic.claude-sonnet-4-6"],
+            "slug": "amazon-bedrock",
+        }
+    )
+    async with AsyncLLMSafeSpaces(BASE, api_key="lsp_test") as c:
+        result = await c.admin_provider_credentials.bedrock_status()
+    assert result.enabled is True
+    assert result.credentialSeeded is True
+    assert result.slug == "amazon-bedrock"
+
+
 # ── Workspace model round-trips, async twins (PR #870) ────────────────────
 # async_client.py duplicates the parse paths (Workspace(**...),
 # WorkspaceListItem(**...)); these pin the full server payload against the

@@ -2921,6 +2921,36 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  # --- Bedrock-via-IRSA dedicated status (follow-up to #2444 —
+  # "configurable via UX/API/MCP/SDK"). Read-only: Bedrock is
+  # enabled/disabled via the generic admin settings endpoint
+  # (PUT /admin/settings/credentials.bedrockEnabled), not through this
+  # route. See api/internal/handlers/bedrock_status.go for the full
+  # design rationale.
+  /admin/bedrock/status:
+    get:
+      tags: [credentials]
+      summary: Get the platform's Bedrock-via-IRSA status
+      description: >
+        Reports whether Bedrock-via-IRSA is enabled, whether the admin
+        credential row is actually seeded right now, the allowlisted
+        model IDs, the AWS region, and the IRSA role ARN workspace pods
+        assume. Admin-only. CredentialSeeded can legitimately disagree
+        with Enabled for one restart cycle — enabling the flag does not
+        retroactively seed the credential until the next reconciliation.
+      operationId: getBedrockStatus
+      x-feature-gated: true
+      responses:
+        "200":
+          description: Bedrock-via-IRSA status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BedrockStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   # --- MCP Servers (Epic 53) ---
   /admin/mcp-servers:
     get:
@@ -12126,6 +12156,46 @@ components:
         bindWarning:
           type: string
           description: Present when the credential was created but its auto-bind failed
+    BedrockStatus:
+      type: object
+      description: >
+        The platform's Bedrock-via-IRSA configuration (follow-up to
+        #2444). CredentialSeeded can legitimately disagree with Enabled
+        for one restart cycle — see each field's description.
+      properties:
+        enabled:
+          type: boolean
+          description: Live value of the credentials.bedrockEnabled admin setting.
+        credentialSeeded:
+          type: boolean
+          description: >
+            Whether the admin-owned Bedrock credential row actually
+            exists right now. Does not necessarily equal Enabled:
+            flipping the flag to true does not seed the row until the
+            next reconciliation (today: next API process start).
+        region:
+          type: string
+          description: AWS region the seeded credential declares. Empty when never seeded.
+        roleARN:
+          type: string
+          description: >
+            IRSA role ARN workspace pods assume for Bedrock calls, when
+            known to the API process. Empty string (not omitted) when
+            unknown.
+        modelAllowlist:
+          type: array
+          items:
+            type: string
+          description: >
+            Bedrock model IDs the seeded credential allows, auto-derived
+            from the platform's single source of truth at seed time —
+            never independently editable.
+        slug:
+          type: string
+          description: >
+            Stable provider identity both harnesses key their native
+            Bedrock integration to ("amazon-bedrock" when seeded; empty
+            otherwise).
     McpServer:
       type: object
       required: [id, name, transport, hasSecret, enabled]

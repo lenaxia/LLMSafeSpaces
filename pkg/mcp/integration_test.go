@@ -93,10 +93,11 @@ func TestIntegration_FullWorkflow(t *testing.T) {
 	// wrap-up review tools (board_record_wrapup_verdict,
 	// board_ack_epic_wrapup) = 70, PLUS 1 board_adopt_project
 	// (#1747 amended 2026-12-13, issue #2309 — the ONE legal retarget
-	// path, orphan-only) = 71).
+	// path, orphan-only) = 71, PLUS 1 bedrock_status (follow-up to
+	// #2444 — "configurable via UX/API/MCP/SDK") = 72).
 	toolsResp, err := mcpClient.ListTools(ctx, mcp.ListToolsRequest{})
 	require.NoError(t, err)
-	assert.Len(t, toolsResp.Tools, 71)
+	assert.Len(t, toolsResp.Tools, 72)
 
 	toolNames := make(map[string]bool)
 	toolSchemas := make(map[string]mcp.Tool)

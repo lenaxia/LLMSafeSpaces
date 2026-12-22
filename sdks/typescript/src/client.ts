@@ -54,6 +54,7 @@ import type {
   UpdateUserPromptRequest,
   Message,
   ProviderCredential,
+  BedrockStatus,
   PromptAccepted,
   QueuedMessage,
   SecretResponse,
@@ -657,6 +658,17 @@ class AdminProviderCredentialsAPI {
   }
   deleteAutoApply(id: string, targetType: string, targetId: string) {
     return this.client.request<void>("DELETE", `/admin/provider-credentials/${id}/auto-apply/${targetType}/${targetId}`);
+  }
+
+  /**
+   * Report the platform's Bedrock-via-IRSA configuration (follow-up to
+   * #2444). Admin-only: GET /admin/bedrock/status. Read-only — enable
+   * or disable Bedrock via the generic admin settings endpoint
+   * (PUT /admin/settings/credentials.bedrockEnabled; not yet wrapped by
+   * this SDK), not through this method.
+   */
+  bedrockStatus() {
+    return this.client.request<BedrockStatus>("GET", "/admin/bedrock/status");
   }
 }
 

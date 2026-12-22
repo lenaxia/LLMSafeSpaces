@@ -415,7 +415,50 @@ func TestProviderCredentialsService_Create_OmitsEmptyBaseURL(t *testing.T) {
 	}
 }
 
-// TestAdminProviderCredentialsService_List_WireFormat exercises the
+// TestAdminProviderCredentialsService_BedrockStatus_WireFormat exercises
+// the GET /admin/bedrock/status decode path (follow-up to #2444 —
+// "configurable via UX/API/MCP/SDK").
+func TestAdminProviderCredentialsService_BedrockStatus_WireFormat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/admin/bedrock/status" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"enabled":          true,
+			"credentialSeeded": true,
+			"region":           "us-west-2",
+			"roleARN":          "arn:aws:iam::572169125554:role/BedrockInvokeRole",
+			"modelAllowlist":   []string{"anthropic.claude-sonnet-4-6"},
+			"slug":             "amazon-bedrock",
+		})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	status, err := c.AdminProviderCredentials.BedrockStatus(context.Background())
+	if err != nil {
+		t.Fatalf("BedrockStatus error: %v", err)
+	}
+	if !status.Enabled {
+		t.Error("Enabled: got false, want true")
+	}
+	if !status.CredentialSeeded {
+		t.Error("CredentialSeeded: got false, want true")
+	}
+	if status.Region != "us-west-2" {
+		t.Errorf("Region: got %q, want us-west-2", status.Region)
+	}
+	if status.RoleARN != "arn:aws:iam::572169125554:role/BedrockInvokeRole" {
+		t.Errorf("RoleARN: got %q", status.RoleARN)
+	}
+	if status.Slug != "amazon-bedrock" {
+		t.Errorf("Slug: got %q, want amazon-bedrock", status.Slug)
+	}
+	if len(status.ModelAllowlist) != 1 || status.ModelAllowlist[0] != "anthropic.claude-sonnet-4-6" {
+		t.Errorf("ModelAllowlist: got %v", status.ModelAllowlist)
+	}
+}
+
 // response decode path used by the canary scenario. Free-tier seed has
 // kind="opencode" and slug="opencode-free-tier"; the canary depends on
 // being able to find that exact pair in the list response.
