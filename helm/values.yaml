@@ -1509,11 +1509,18 @@ frontend:
   # set to the deployed TunnelsSidecarRole's ARN (llmsafespaces-aws-cdk PR #19)
   # so IRSA grants the sidecar's AWS SDK default credential chain the
   # execute-api:Invoke permission `tunnel aws policy` requires.
+  #
+  # `allow` names who the tunnel admits — a real identity, operator-
+  # specific. This chart is public (github.com/lenaxia/LLMSafeSpaces), so
+  # the default here is intentionally generic, not any one operator's
+  # alias. Set the real value in a private overlay (Secret-backed
+  # valuesFrom, not this file) — see llmsafespaces-ops-prod's
+  # llmsafespaces-tunnels-values Secret for this deployment's pattern.
   tunnelsSidecar:
     enabled: false
     name: "llmsafespaces"
     region: "us-west-2"
-    allow: "mikekao"
+    allow: ""
     image:
       # No published container image exists for the tunnel CLI; Toolbox
       # installs it at image-build time (see Dockerfile.tunnels-sidecar).
