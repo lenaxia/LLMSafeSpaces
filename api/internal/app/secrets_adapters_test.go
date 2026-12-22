@@ -278,6 +278,90 @@ func TestEnsureBedrockCredential_Enabled_PlaintextShape(t *testing.T) {
 		"Models must carry the same auto-derived allowlist")
 }
 
+// TestResolveBedrockInvokeModelIDs_DynamicEnv pins the dynamic-derivation
+// fix for the 2026-12-22 live incident (CDK's IAM allowlist and the
+// app's hardcoded secrets.BedrockInvokeModelIDs drifted across separate
+// deploy cadences): BEDROCK_INVOKE_MODEL_IDS, when set to a valid JSON
+// array, is honored VERBATIM — including a value that deliberately
+// differs from secrets.BedrockInvokeModelIDs, proving the env var is the
+// real source read, not just an alias for the hardcoded list.
+func TestResolveBedrockInvokeModelIDs_DynamicEnv(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", `["us.anthropic.claude-sonnet-5-5","us.anthropic.claude-opus-5-5"]`)
+	logger, _ := logger.NewObserved()
+
+	got := resolveBedrockInvokeModelIDs(logger)
+
+	assert.Equal(t, []string{"us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"}, got)
+	assert.NotEqual(t, secrets.BedrockInvokeModelIDs, got,
+		"this test's env value must differ from the hardcoded list, or it cannot distinguish "+
+			"'the dynamic path is wired' from 'the fallback happened to match'")
+}
+
+// TestResolveBedrockInvokeModelIDs_FallsBackWhenUnset pins the backward-
+// compatibility guarantee: a cluster whose ops-prod values predate this
+// change (no BEDROCK_INVOKE_MODEL_IDS in the ConfigMap at all) must not
+// silently lose Bedrock access.
+func TestResolveBedrockInvokeModelIDs_FallsBackWhenUnset(t *testing.T) {
+	logger, _ := logger.NewObserved()
+	got := resolveBedrockInvokeModelIDs(logger)
+	assert.Equal(t, secrets.BedrockInvokeModelIDs, got)
+}
+
+// TestResolveBedrockInvokeModelIDs_FallsBackOnUnparseableJSON pins
+// fail-safe behavior on a malformed ConfigMap value (e.g. a hand-edited
+// cluster-config ConfigMap, or a Flux postBuild substitution gone wrong)
+// — Bedrock must degrade to the known-good hardcoded list rather than
+// seed a credential with no models at all.
+func TestResolveBedrockInvokeModelIDs_FallsBackOnUnparseableJSON(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", "not valid json")
+	logger, _ := logger.NewObserved()
+	got := resolveBedrockInvokeModelIDs(logger)
+	assert.Equal(t, secrets.BedrockInvokeModelIDs, got)
+}
+
+// TestResolveBedrockInvokeModelIDs_FallsBackOnEmptyArray pins the same
+// fail-safe for a syntactically-valid but empty list — an empty
+// allowlist is indistinguishable from "Bedrock is misconfigured" and
+// must not silently disable every model.
+func TestResolveBedrockInvokeModelIDs_FallsBackOnEmptyArray(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", "[]")
+	logger, _ := logger.NewObserved()
+	got := resolveBedrockInvokeModelIDs(logger)
+	assert.Equal(t, secrets.BedrockInvokeModelIDs, got)
+}
+
+// TestEnsureBedrockCredential_UsesDynamicModelIDs proves the dynamic
+// value actually reaches the seeded credential's plaintext end to end
+// (not just resolveBedrockInvokeModelIDs in isolation) — the real
+// regression this change closes.
+func TestEnsureBedrockCredential_UsesDynamicModelIDs(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", `["us.anthropic.claude-haiku-5-5"]`)
+	seeder := &recordingBedrockSeeder{}
+	settingsSvc := &fakeBoolSettingsReader{value: true}
+	kek := make([]byte, 32)
+	for i := range kek {
+		kek[i] = byte(i + 1)
+	}
+	prov, err := secrets.NewStaticKeyProvider(kek)
+	require.NoError(t, err)
+	logger, _ := logger.NewObserved()
+
+	err = ensureBedrockCredential(context.Background(), seeder, settingsSvc, prov, logger)
+	require.NoError(t, err)
+	require.NotEmpty(t, seeder.upserted)
+
+	plain, err := prov.Decrypt(context.Background(), seeder.upserted)
+	require.NoError(t, err)
+	var pd secrets.LLMProviderData
+	require.NoError(t, json.Unmarshal(plain, &pd))
+
+	assert.Equal(t, []string{"us.anthropic.claude-haiku-5-5"}, pd.ModelAllowlist,
+		"the seeded credential's ModelAllowlist must come from BEDROCK_INVOKE_MODEL_IDS, "+
+			"not the hardcoded secrets.BedrockInvokeModelIDs, when the env var is set")
+	require.Len(t, pd.Models, 1)
+	assert.Equal(t, "us.anthropic.claude-haiku-5-5", pd.Models[0].ID)
+}
+
 // TestEnsureBedrockCredential_SettingsReadError_Propagates ensures a
 // failure to read the gating setting is surfaced, not silently treated
 // as disabled or enabled.

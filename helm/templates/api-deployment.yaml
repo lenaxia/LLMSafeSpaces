@@ -51,6 +51,8 @@ spec:
           env:
             - name: CONFIG_PATH
               value: /etc/llmsafespaces/config.yaml
+            - name: BEDROCK_INVOKE_MODEL_IDS
+              value: {{ .Values.bedrock.invokeModelIds | default "" | quote }}
             {{- with .Values.api.extraEnv }}
             {{- range . }}
             - name: {{ .name }}

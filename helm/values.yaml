@@ -1972,6 +1972,23 @@ bedrock:
   # manifest; see controller/internal/workspace/secrets.go's
   # ensureWorkspaceServiceAccount. Empty = no annotation added.
   invokeRoleArn: ""
+  # JSON array of model IDs the IRSA role is actually permitted to
+  # invoke (e.g. '["us.anthropic.claude-sonnet-5-5", ...]'). Sourced
+  # from llmsafespaces-aws-cdk's ClusterStack.bedrockInvokeModelIds
+  # output via the cluster-config ConfigMap's BEDROCK_INVOKE_MODEL_IDS
+  # key (same Flux postBuild mechanism as the other bedrock.* values).
+  # Read by the API (not the controller) at startup --
+  # api/internal/app/secrets_adapters.go's ensureBedrockCredential
+  # derives the seeded credential's ModelAllowlist/Models from this
+  # value, via the --bedrock-invoke-model-ids flag, instead of the
+  # hardcoded Go slice it used before. CDK/IAM is the single source of
+  # truth for which models are actually invokable (its policy's
+  # resource ARNs are the real, AWS-enforced boundary); this value is
+  # how the app derives its own allowlist from that, rather than
+  # keeping a second, hand-synced copy that can drift from what IAM
+  # actually permits. Empty = no models allowlisted, Bedrock unusable
+  # even if credentials.bedrockEnabled is on.
+  invokeModelIds: ""
 
 # Relay-only key delivery (Epic 72 / design 0058, US-72.2/72.3): LLM
 # provider keys never land in uid-1000 space — the controller seals them

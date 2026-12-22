@@ -1137,6 +1137,50 @@ const bedrockEnabledSettingKey = "credentials.bedrockEnabled"
 // harness's native SigV4/AWS-SDK-credential-chain logic would ever
 // engage, silently breaking Bedrock-via-IRSA for both harnesses despite
 // every other field being correct.
+// resolveBedrockInvokeModelIDs returns the real, currently-enabled Bedrock
+// model allowlist. CDK/IAM is the single source of truth for this list
+// (user decision 2026-12-22: it has to be defined somewhere, and the IAM
+// policy's resource ARNs are the real, AWS-enforced boundary) — this
+// function reads it from BEDROCK_INVOKE_MODEL_IDS, a JSON array the
+// cluster-config ConfigMap carries (llmsafespaces-aws-cdk's
+// ClusterStack.bedrockInvokeModelIds -> PlatformStack's ConfigMap write ->
+// helm/values.yaml's bedrock.invokeModelIds -> this env var), rather than
+// a second, hand-synced Go slice that can silently drift from what IAM
+// actually permits — exactly the failure mode a 2026-12-22 live incident
+// hit (the app's own BedrockInvokeModelIDs slice was updated in source
+// but the IAM-granting CDK change and the app's compiled binary landed on
+// different deploy cadences, so the two were briefly, invisibly
+// inconsistent).
+//
+// Falls back to secrets.BedrockInvokeModelIDs (the historical hardcoded
+// list) when the env var is unset or fails to parse — a cluster running
+// an ops-prod values file from before this change exists, or a local/dev
+// environment with no ConfigMap wiring at all, must not silently lose
+// Bedrock access. The fallback is logged at Warn so an operator notices
+// the ConfigMap wiring is missing, rather than assuming the dynamic path
+// is already in effect.
+func resolveBedrockInvokeModelIDs(logger pkginterfaces.LoggerInterface) []string {
+	raw := os.Getenv("BEDROCK_INVOKE_MODEL_IDS")
+	if raw == "" {
+		return secrets.BedrockInvokeModelIDs
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		if logger != nil {
+			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS unparseable; falling back to the hardcoded allowlist",
+				"error", err.Error())
+		}
+		return secrets.BedrockInvokeModelIDs
+	}
+	if len(ids) == 0 {
+		if logger != nil {
+			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS parsed to an empty list; falling back to the hardcoded allowlist")
+		}
+		return secrets.BedrockInvokeModelIDs
+	}
+	return ids
+}
+
 func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder, settingsSvc bedrockSettingsReader, provider secrets.RootKeyProvider, logger pkginterfaces.LoggerInterface) error {
 	enabled, err := settingsSvc.GetBool(ctx, bedrockEnabledSettingKey)
 	if err != nil {
@@ -1152,14 +1196,15 @@ func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder
 		return fmt.Errorf("admin RootKeyProvider not configured; skipping bedrock credential seed")
 	}
 
+	modelIDs := resolveBedrockInvokeModelIDs(logger)
 	pd := secrets.LLMProviderData{
 		Kind:           "bedrock",
 		Slug:           bedrockProviderSlug,
 		Region:         bedrockDefaultRegion,
 		IsIRSABacked:   true,
-		ModelAllowlist: append([]string(nil), secrets.BedrockInvokeModelIDs...),
+		ModelAllowlist: append([]string(nil), modelIDs...),
 	}
-	for _, id := range secrets.BedrockInvokeModelIDs {
+	for _, id := range modelIDs {
 		pd.Models = append(pd.Models, secrets.LLMModelConfig{ID: id})
 	}
 	if err := pd.Validate(); err != nil {
