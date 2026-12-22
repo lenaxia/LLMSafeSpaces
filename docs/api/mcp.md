@@ -131,6 +131,7 @@ Question request IDs start with `que_`; permission request IDs start with `per_`
 | `credential_delete` | `credential_id` | Delete a credential |
 | `model_list` | `workspace_id` | List available models (requires active workspace) |
 | `model_set` | `workspace_id`, `model` | Set the default model (e.g. `anthropic/claude-sonnet-4-5`) |
+| `bedrock_status` | _(none)_ | Admin-only. Read-only status for the platform's Bedrock-via-IRSA admin credential: whether `credentials.bedrockEnabled` is on, whether the credential is actually seeded, region, IAM role ARN, model allowlist, and the fixed `amazon-bedrock` slug. A non-admin caller gets the same 403 the REST `GET /api/v1/admin/bedrock/status` route gives. Enable/disable the feature via the generic admin settings endpoint (`PUT /api/v1/admin/settings/credentials.bedrockEnabled`) -- there is no separate write tool for this one boolean, by design (see the REST API doc's Bedrock section). |
 
 `kind` selects the adapter the agent loads. Valid kinds:
 
