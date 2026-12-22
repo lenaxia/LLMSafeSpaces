@@ -25,6 +25,7 @@ from .client import _late_answer_only
 from .types import (
     APIKey,
     AuthResponse,
+    BedrockStatus,
     CreateAgentRoleRequest,
     EnsureSessionResponse,
     FileUpload,
@@ -674,6 +675,17 @@ class _AsyncAdminProviderCredentialsAPI:
     async def get(self, cred_id: str) -> ProviderCredential:
         return ProviderCredential(
             **await self._c._request("GET", f"/admin/provider-credentials/{cred_id}")
+        )
+
+    async def bedrock_status(self) -> BedrockStatus:
+        """Report the platform's Bedrock-via-IRSA configuration
+        (follow-up to #2444). Admin-only: GET /admin/bedrock/status.
+        Read-only -- enable/disable Bedrock via the generic admin
+        settings endpoint (PUT /admin/settings/credentials.bedrockEnabled),
+        not through this method.
+        """
+        return BedrockStatus(
+            **await self._c._request("GET", "/admin/bedrock/status")
         )
 
     async def update(

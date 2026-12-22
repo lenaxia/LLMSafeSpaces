@@ -80,6 +80,14 @@ type APIClient interface {
 	DeleteCredential(ctx context.Context, credentialID string) error
 	BindCredential(ctx context.Context, workspaceID string, credentialIDs []string) error
 
+	// GetBedrockStatus reports the platform's Bedrock-via-IRSA
+	// configuration (follow-up to #2444 — "configurable via
+	// UX/API/MCP/SDK"). Admin-only: backed by
+	// GET /api/v1/admin/bedrock/status (api/internal/handlers/bedrock_status.go).
+	// A non-admin caller gets the same 403 the REST route itself would
+	// return — this tool does not loosen that guard, it proxies it.
+	GetBedrockStatus(ctx context.Context) (*BedrockStatusResp, error)
+
 	// Model management
 	ListModels(ctx context.Context, workspaceID string) (json.RawMessage, error)
 	SetModel(ctx context.Context, workspaceID, model string) error
@@ -240,6 +248,22 @@ type CredentialResp struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Type string `json:"type"`
+}
+
+// BedrockStatusResp mirrors api/internal/handlers.BedrockStatusResponse —
+// the dedicated Bedrock-via-IRSA status contract. Duplicated here rather
+// than imported because the MCP server binary deliberately does not
+// depend on api/internal/handlers (same separation this file already
+// keeps for every other response type); kept in sync by
+// TestBedrockStatusTool_RespShapeMatchesHandler
+// (pkg/mcp/bedrock_status_tool_test.go).
+type BedrockStatusResp struct {
+	Enabled          bool     `json:"enabled"`
+	CredentialSeeded bool     `json:"credentialSeeded"`
+	Region           string   `json:"region,omitempty"`
+	RoleARN          string   `json:"roleARN"`
+	ModelAllowlist   []string `json:"modelAllowlist"`
+	Slug             string   `json:"slug,omitempty"`
 }
 
 // --- Request/response body types (US-46.9: typed request structs) ---
@@ -980,6 +1004,16 @@ func (c *HTTPClient) BindCredential(ctx context.Context, workspaceID string, cre
 	}
 	body := map[string][]string{"secretIds": credentialIDs}
 	return c.doJSON(ctx, http.MethodPut, "/api/v1/workspaces/"+workspaceID+"/bindings", body, nil)
+}
+
+// GetBedrockStatus calls the dedicated, admin-only Bedrock-via-IRSA
+// status endpoint. See the APIClient interface doc comment above.
+func (c *HTTPClient) GetBedrockStatus(ctx context.Context) (*BedrockStatusResp, error) {
+	var resp BedrockStatusResp
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/admin/bedrock/status", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // --- Model management ---

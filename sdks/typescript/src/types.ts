@@ -431,6 +431,27 @@ export interface ProviderCredential {
   updatedAt: string;
 }
 
+/**
+ * The platform's Bedrock-via-IRSA configuration (follow-up to #2444 —
+ * "configurable via UX/API/MCP/SDK"). Mirrors the API's
+ * BedrockStatusResponse (api/internal/handlers/bedrock_status.go in the
+ * LLMSafeSpaces repo) field-for-field.
+ *
+ * `credentialSeeded` can legitimately disagree with `enabled` for one
+ * restart cycle: flipping the admin setting to true does not
+ * retroactively seed the admin credential row until the next
+ * reconciliation (today: next API process start). Poll
+ * `credentialSeeded`, do not infer it from `enabled`.
+ */
+export interface BedrockStatus {
+  enabled: boolean;
+  credentialSeeded: boolean;
+  region?: string;
+  roleARN: string;
+  modelAllowlist: string[];
+  slug?: string;
+}
+
 export interface CreateProviderCredentialRequest {
   name: string;
   kind: string;

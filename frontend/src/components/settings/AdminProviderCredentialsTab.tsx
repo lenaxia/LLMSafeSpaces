@@ -20,6 +20,7 @@ import { useToast } from "../../providers/ToastProvider";
 import { Spinner } from "../ui/Spinner";
 import { ModelConfigTable, type ModelRow } from "../shared/ModelConfigTable";
 import { MetaRow } from "./MetaRow";
+import { BedrockStatusPanel } from "./BedrockStatusPanel";
 import {
   Shield,
   Trash2,
@@ -120,6 +121,11 @@ export function AdminProviderCredentialsTab() {
           <Plus className="h-3 w-3" /> Add credential
         </button>
       </div>
+
+      {/* Bedrock-via-IRSA status (follow-up to #2444 — read-only; see
+          BedrockStatusPanel's header comment for why enable/disable
+          stays on the generic admin settings surface). */}
+      <BedrockStatusPanel />
 
       {/* Error banner */}
       {error && (

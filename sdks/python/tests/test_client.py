@@ -465,6 +465,48 @@ def test_admin_provider_credentials_get():
 
 
 @respx.mock
+def test_admin_provider_credentials_bedrock_status():
+    # Follow-up to #2444 ("configurable via UX/API/MCP/SDK").
+    respx.get(f"{BASE}/admin/bedrock/status").respond(
+        json={
+            "enabled": True,
+            "credentialSeeded": True,
+            "region": "us-west-2",
+            "roleARN": "arn:aws:iam::572169125554:role/BedrockInvokeRole",
+            "modelAllowlist": ["anthropic.claude-sonnet-4-6"],
+            "slug": "amazon-bedrock",
+        }
+    )
+    client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
+    result = client.admin_provider_credentials.bedrock_status()
+    assert result.enabled is True
+    assert result.credentialSeeded is True
+    assert result.region == "us-west-2"
+    assert result.roleARN == "arn:aws:iam::572169125554:role/BedrockInvokeRole"
+    assert result.slug == "amazon-bedrock"
+    assert result.modelAllowlist == ["anthropic.claude-sonnet-4-6"]
+
+
+@respx.mock
+def test_admin_provider_credentials_bedrock_status_disabled():
+    # CredentialSeeded can legitimately disagree with enabled for one
+    # restart cycle -- see BedrockStatus's docstring.
+    respx.get(f"{BASE}/admin/bedrock/status").respond(
+        json={
+            "enabled": False,
+            "credentialSeeded": False,
+            "roleARN": "",
+            "modelAllowlist": [],
+        }
+    )
+    client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
+    result = client.admin_provider_credentials.bedrock_status()
+    assert result.enabled is False
+    assert result.credentialSeeded is False
+    assert result.modelAllowlist == []
+
+
+@respx.mock
 def test_admin_provider_credentials_update():
     respx.put(f"{BASE}/admin/provider-credentials/cred-1").respond(
         json=_cred_json()

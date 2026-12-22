@@ -113,6 +113,13 @@ type RouterConfig struct {
 	// UserProviderCredentialsHandler handles user credential CRUD (optional)
 	UserProviderCredentialsHandler *handlers.UserProviderCredentialsHandler
 
+	// BedrockStatusHandler serves the dedicated Bedrock-via-IRSA status
+	// endpoint (optional; nil when Bedrock status reporting is not
+	// wired — never blocks startup). See
+	// api/internal/handlers/bedrock_status.go for why this is a
+	// separate, read-only surface from AdminProviderCredentialsHandler.
+	BedrockStatusHandler *handlers.BedrockStatusHandler
+
 	// ImageFactoryHandler serves the consumer-facing image-factory endpoints
 	// (catalog, configs). Optional; nil when image-factory is disabled.
 	ImageFactoryHandler *handlers.ImageFactoryHandler
@@ -717,6 +724,18 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 		adminCreds.POST("/:id/auto-apply", cfg.AdminProviderCredentialsHandler.CreateAutoApply)
 		adminCreds.GET("/:id/auto-apply", cfg.AdminProviderCredentialsHandler.ListAutoApply)
 		adminCreds.DELETE("/:id/auto-apply/:targetType/:targetId", cfg.AdminProviderCredentialsHandler.DeleteAutoApply)
+	}
+
+	// Bedrock-via-IRSA dedicated status route (follow-up to #2444 — see
+	// api/internal/handlers/bedrock_status.go's file header for why this
+	// is separate from the admin-provider-credentials CRUD surface
+	// above). Read-only; the enable/disable write path stays on the
+	// existing generic PUT /api/v1/admin/settings/credentials.bedrockEnabled.
+	if cfg.BedrockStatusHandler != nil {
+		bedrockStatus := router.Group("/api/v1/admin/bedrock")
+		bedrockStatus.Use(services.GetAuth().AuthMiddleware())
+		bedrockStatus.Use(middleware.AdminGuard())
+		bedrockStatus.GET("/status", cfg.BedrockStatusHandler.GetStatus)
 	}
 
 	// Anon credential probe — authenticated but credential-free.

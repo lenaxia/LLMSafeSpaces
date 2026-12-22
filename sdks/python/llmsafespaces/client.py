@@ -19,6 +19,7 @@ from .errors import (
 from .types import (
     APIKey,
     AuthResponse,
+    BedrockStatus,
     BindHarnessResult,
     Cost,
     CreateAgentRoleRequest,
@@ -1115,6 +1116,17 @@ class _AdminProviderCredentialsAPI:
     def list(self) -> list[ProviderCredential]:
         data = self._c._request("GET", "/admin/provider-credentials")
         return [ProviderCredential(**c) for c in data]
+
+    def bedrock_status(self) -> BedrockStatus:
+        """Report the platform's Bedrock-via-IRSA configuration
+        (follow-up to #2444). Admin-only: GET /admin/bedrock/status.
+        Read-only -- enable/disable Bedrock via the generic admin
+        settings endpoint (PUT /admin/settings/credentials.bedrockEnabled),
+        not through this method.
+        """
+        return BedrockStatus(
+            **self._c._request("GET", "/admin/bedrock/status")
+        )
 
     def get(self, cred_id: str) -> ProviderCredential:
         return ProviderCredential(

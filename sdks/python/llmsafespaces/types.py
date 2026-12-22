@@ -345,6 +345,28 @@ class ProviderCredential:
 
 
 @dataclass
+class BedrockStatus:
+    """The platform's Bedrock-via-IRSA configuration (follow-up to
+    #2444 -- "configurable via UX/API/MCP/SDK"). Mirrors the API's
+    BedrockStatusResponse (api/internal/handlers/bedrock_status.go in
+    the LLMSafeSpaces repo) field-for-field.
+
+    `credentialSeeded` can legitimately disagree with `enabled` for one
+    restart cycle: flipping the admin setting to true does not
+    retroactively seed the admin credential row until the next
+    reconciliation (today: next API process start). Poll
+    `credentialSeeded`, do not infer it from `enabled`.
+    """
+
+    enabled: bool
+    credentialSeeded: bool
+    roleARN: str
+    modelAllowlist: list[str]
+    region: str | None = None
+    slug: str | None = None
+
+
+@dataclass
 class UpdateProviderCredentialRequest:
     name: str | None = None
     apiKey: str | None = None

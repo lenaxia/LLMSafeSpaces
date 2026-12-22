@@ -42,6 +42,7 @@ func NewServer(client APIClient, defaultTimeout time.Duration) *server.MCPServer
 		server.ServerTool{Tool: credentialCreateTool, Handler: h.credentialCreate},
 		server.ServerTool{Tool: credentialListTool, Handler: h.credentialList},
 		server.ServerTool{Tool: credentialDeleteTool, Handler: h.credentialDelete},
+		server.ServerTool{Tool: bedrockStatusTool, Handler: h.bedrockStatus},
 		server.ServerTool{Tool: modelListTool, Handler: h.modelList},
 		server.ServerTool{Tool: modelSetTool, Handler: h.modelSet},
 	)
@@ -544,6 +545,10 @@ var credentialDeleteTool = mcp.NewTool("credential_delete",
 	mcp.WithString("credential_id", mcp.Required(), mcp.Description("Credential ID to delete")),
 )
 
+var bedrockStatusTool = mcp.NewTool("bedrock_status",
+	mcp.WithDescription("Report the platform's AWS Bedrock-via-IRSA configuration: whether it is enabled, whether the admin credential is currently seeded, the allowlisted model IDs, the AWS region, and the IRSA role ARN workspace pods assume. Admin-only — requires the caller's session to have the admin role; a non-admin caller gets the same 403 the underlying REST endpoint returns."),
+)
+
 var modelListTool = mcp.NewTool("model_list",
 	mcp.WithDescription("List available models for a workspace (requires workspace to be active)"),
 	mcp.WithString("workspace_id", mcp.Required(), mcp.Description("Workspace ID")),
@@ -603,6 +608,15 @@ func (h *handlers) credentialDelete(ctx context.Context, req mcp.CallToolRequest
 		return mcp.NewToolResultError(fmt.Sprintf("failed to delete credential: %v", err)), nil
 	}
 	return mcp.NewToolResultText(fmt.Sprintf("Credential %s deleted", credID)), nil
+}
+
+func (h *handlers) bedrockStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	status, err := h.client.GetBedrockStatus(ctx)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get bedrock status: %v", err)), nil
+	}
+	out, _ := json.Marshal(status)
+	return mcp.NewToolResultText(string(out)), nil
 }
 
 func (h *handlers) modelList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

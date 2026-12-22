@@ -396,6 +396,34 @@ func (s *PgSecretStore) GetCredential(ctx context.Context, ownerType, ownerID, c
 	return &r, nil
 }
 
+// GetCredentialBySlug returns a single credential by its per-owner unique
+// slug, scoped to (ownerType, ownerID), or nil if not found. Mirrors
+// GetCredential's shape exactly (same owner-scoping defense, same nil-vs-error
+// convention) but looks up by the slug column instead of id — added for
+// BedrockStatusHandler (api/internal/handlers/bedrock_status.go), which
+// only knows the admin Bedrock credential's stable slug ("amazon-bedrock"),
+// never its generated id.
+func (s *PgSecretStore) GetCredentialBySlug(ctx context.Context, ownerType, ownerID, slug string) (*CredentialRow, error) {
+	var r CredentialRow
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, owner_type, owner_id, name, kind, slug, ciphertext, key_version, version, model_allowlist, model_context_limits, model_output_limits, created_at, updated_at
+		FROM provider_credentials WHERE slug = $1 AND owner_type = $2 AND owner_id = $3
+	`, slug, ownerType, ownerID).Scan(&r.ID, &r.OwnerType, &r.OwnerID, &r.Name, &r.Kind, &r.Slug, &r.Ciphertext, &r.KeyVersion, &r.Version, &r.ModelAllowlist, &r.ModelContextLimits, &r.ModelOutputLimits, &r.CreatedAt, &r.UpdatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.ModelContextLimits == nil {
+		r.ModelContextLimits = map[string]int{}
+	}
+	if r.ModelOutputLimits == nil {
+		r.ModelOutputLimits = map[string]int{}
+	}
+	return &r, nil
+}
+
 // UpdateCredential updates an existing credential scoped to (ownerType, ownerID).
 //
 // It uses COALESCE for model_allowlist, model_context_limits, and

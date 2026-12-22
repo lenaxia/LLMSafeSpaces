@@ -348,6 +348,37 @@ describe("LLMSafeSpaces Client", () => {
       mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
       await client.adminProviderCredentials.deleteAutoApply("cred-1", "user", "u1");
     });
+
+    it("reports bedrock status (follow-up to #2444)", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        enabled: true,
+        credentialSeeded: true,
+        region: "us-west-2",
+        roleARN: "arn:aws:iam::572169125554:role/BedrockInvokeRole",
+        modelAllowlist: ["anthropic.claude-sonnet-4-6"],
+        slug: "amazon-bedrock",
+      }));
+      const result = await client.adminProviderCredentials.bedrockStatus();
+      expect(result.enabled).toBe(true);
+      expect(result.credentialSeeded).toBe(true);
+      expect(result.slug).toBe("amazon-bedrock");
+      expect(result.modelAllowlist).toEqual(["anthropic.claude-sonnet-4-6"]);
+    });
+
+    it("reports bedrock status when disabled and not seeded", async () => {
+      // credentialSeeded can legitimately disagree with enabled for one
+      // restart cycle — see the BedrockStatus type's doc comment.
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        enabled: false,
+        credentialSeeded: false,
+        roleARN: "",
+        modelAllowlist: [],
+      }));
+      const result = await client.adminProviderCredentials.bedrockStatus();
+      expect(result.enabled).toBe(false);
+      expect(result.credentialSeeded).toBe(false);
+      expect(result.modelAllowlist).toEqual([]);
+    });
   });
 
   describe("sessions queue (US-62.6)", () => {
