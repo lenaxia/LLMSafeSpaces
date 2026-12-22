@@ -53,6 +53,16 @@ spec:
             - name: TURNSTILE_SITE_KEY
               value: {{ .Values.turnstile.siteKey | quote }}
             {{- end }}
+            {{- if .Values.frontend.tunnelsSidecar.enabled }}
+            # Tells 41-tunnels-api-proxy.sh (docker-entrypoint.d) to rewrite
+            # nginx's /api/ location from its default tripwire (return 502
+            # -- correct for the normal ALB Ingress path, where /api/*
+            # should never reach this container at all) into a real
+            # proxy_pass. The Tunnels sidecar forwards every path here with
+            # no separate ingress routing layer in front of it.
+            - name: TUNNELS_SIDECAR_MODE
+              value: "1"
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /
@@ -81,6 +91,15 @@ spec:
             # so the entrypoint can write env.json at runtime.
             - name: nginx-html
               mountPath: /usr/share/nginx/html
+            {{- if .Values.frontend.tunnelsSidecar.enabled }}
+            # Same reasoning as nginx-html above: 41-tunnels-api-proxy.sh
+            # needs to rewrite /etc/nginx/conf.d/default.conf at startup,
+            # which readOnlyRootFilesystem otherwise blocks. The copy-
+            # nginx-conf initContainer seeds this from the image's
+            # baked-in config.
+            - name: nginx-conf-d
+              mountPath: /etc/nginx/conf.d
+            {{- end }}
         {{- if .Values.frontend.tunnelsSidecar.enabled }}
         # Tunnels (tunnels.lab.aws.dev) AWS-mode sidecar: opens a Midway-
         # gated HTTPS tunnel to localhost:8080 (this Pod's own frontend
@@ -132,6 +151,23 @@ spec:
           volumeMounts:
             - name: nginx-html
               mountPath: /html
+        {{- if .Values.frontend.tunnelsSidecar.enabled }}
+        - name: copy-nginx-conf
+          image: "{{ include "llmsafespaces.frontend.image" . }}"
+          command: ["/bin/sh", "-c", "cp -a /etc/nginx/conf.d/. /conf.d/"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 101
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: nginx-conf-d
+              mountPath: /conf.d
+        {{- end }}
       volumes:
         - name: nginx-cache
           emptyDir: {}
@@ -141,4 +177,8 @@ spec:
           emptyDir: {}
         - name: nginx-html
           emptyDir: {}
+        {{- if .Values.frontend.tunnelsSidecar.enabled }}
+        - name: nginx-conf-d
+          emptyDir: {}
+        {{- end }}
 {{- end }}
