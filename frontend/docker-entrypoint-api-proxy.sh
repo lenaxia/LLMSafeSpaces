@@ -22,7 +22,7 @@ API_UPSTREAM="${TUNNELS_API_UPSTREAM:-http://llmsafespaces-api.llmsafespaces.svc
 CONF=/etc/nginx/conf.d/default.conf
 
 awk -v upstream="$API_UPSTREAM" '
-  /location \/api\/ \{/ { print; print "        proxy_pass " upstream "/api/;"; print "        proxy_set_header Host $host;"; print "        proxy_set_header X-Real-IP $remote_addr;"; print "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"; print "        proxy_set_header X-Forwarded-Proto $scheme;"; in_block=1; next }
+  /location \/api\/ \{/ { print; print "        proxy_pass " upstream "/api/;"; print "        proxy_set_header Host $host;"; print "        proxy_set_header X-Real-IP $remote_addr;"; print "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"; print "        proxy_set_header X-Forwarded-Proto https;"; in_block=1; next }
   in_block && /return 502;/ { next }
   in_block && /\}/ { in_block=0 }
   { print }
