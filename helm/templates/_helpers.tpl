@@ -81,6 +81,24 @@ Service account names.
 {{- end }}
 {{- end }}
 
+{{- define "llmsafespaces.frontend.labels" -}}
+{{ include "llmsafespaces.labels" . }}
+app.kubernetes.io/component: frontend
+{{- end }}
+
+{{- define "llmsafespaces.frontend.selectorLabels" -}}
+{{ include "llmsafespaces.selectorLabels" . }}
+app.kubernetes.io/component: frontend
+{{- end }}
+
+{{- define "llmsafespaces.frontend.serviceAccountName" -}}
+{{- if .Values.serviceAccount.frontend.create }}
+{{- default (printf "%s-frontend" (include "llmsafespaces.fullname" .)) .Values.serviceAccount.frontend.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.frontend.name }}
+{{- end }}
+{{- end }}
+
 {{/*
 Resolve the name of the credentials secret.
 */}}
