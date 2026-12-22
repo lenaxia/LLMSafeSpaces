@@ -140,7 +140,7 @@ func (r *WorkspaceReconciler) ensureWorkspaceServiceAccount(ctx context.Context,
 	// create or track. Empty BedrockInvokeRoleArn omits the annotation
 	// entirely (today's behavior for installs without the CDK role).
 	if r.BedrockInvokeRoleArn != "" {
-		newSA.ObjectMeta.Annotations = map[string]string{
+		newSA.Annotations = map[string]string{
 			"eks.amazonaws.com/role-arn": r.BedrockInvokeRoleArn,
 		}
 	}
