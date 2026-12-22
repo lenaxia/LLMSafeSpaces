@@ -5,7 +5,11 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.65] - 2026-12-22
+
+### Changed — Bedrock-via-IRSA model allowlist: drop 4.6/4.8-generation, 5.5+ only
+
+- `secrets.BedrockInvokeModelIDs` no longer includes `us.anthropic.claude-sonnet-4-6`/`us.anthropic.claude-opus-4-8`. Replaced with every currently-ACTIVE 5.5+ Sonnet/Opus/Haiku inference profile: `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-sonnet-5-6`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-opus-5-6`, `us.anthropic.claude-haiku-5-5`. Per explicit operator instruction; MUST stay in lockstep with `llmsafespaces-aws-cdk`'s `BEDROCK_INVOKE_MODEL_IDS` IAM allowlist, updated in the same change there.
 
 ### Added — pi harness web-search + web-fetch enabled by default (#2464)
 
