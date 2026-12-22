@@ -19,6 +19,7 @@ spec:
         {{- include "llmsafespaces.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: frontend
     spec:
+      serviceAccountName: {{ include "llmsafespaces.frontend.serviceAccountName" . }}
       # Run as the unprivileged nginx user (UID 101). The frontend
       # container's nginx listens on 8080 (not 80) so it doesn't need
       # CAP_NET_BIND_SERVICE.
@@ -80,6 +81,41 @@ spec:
             # so the entrypoint can write env.json at runtime.
             - name: nginx-html
               mountPath: /usr/share/nginx/html
+        {{- if .Values.frontend.tunnelsSidecar.enabled }}
+        # Tunnels (tunnels.lab.aws.dev) AWS-mode sidecar: opens a Midway-
+        # gated HTTPS tunnel to localhost:8080 (this Pod's own frontend
+        # container, same network namespace) using the AWS SDK default
+        # credential chain, which IRSA satisfies via the ServiceAccount's
+        # eks.amazonaws.com/role-arn annotation. See values.yaml's
+        # frontend.tunnelsSidecar block for required setup (account
+        # onboarding, role ARN, image).
+        - name: tunnels-sidecar
+          image: "{{ .Values.frontend.tunnelsSidecar.image.repository }}:{{ .Values.frontend.tunnelsSidecar.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - tunnel
+          args:
+            - create
+            - "8080"
+            - --aws
+            - --name
+            - {{ .Values.frontend.tunnelsSidecar.name | quote }}
+            - --region
+            - {{ .Values.frontend.tunnelsSidecar.region | quote }}
+            - --allow
+            - {{ .Values.frontend.tunnelsSidecar.allow | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml .Values.frontend.tunnelsSidecar.resources | nindent 12 }}
+        {{- end }}
       initContainers:
         - name: copy-html
           image: "{{ include "llmsafespaces.frontend.image" . }}"
