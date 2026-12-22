@@ -113,3 +113,35 @@ func ValidateModelAllowlist(ids []string) error {
 	}
 	return nil
 }
+
+// BedrockInvokeModelIDs is the single source of truth for which Bedrock
+// models an IRSA-backed Bedrock credential's ModelAllowlist carries.
+//
+// Design decision (bedrock-irsa-design-sketch.md §2 "two allowlists"):
+// for Bedrock-via-IRSA, the IAM policy's ARN allowlist (the hard,
+// AWS-enforced boundary — see llmsafespaces-aws-cdk's
+// BEDROCK_INVOKE_MODEL_ARNS in lib/cluster-stack.ts) is treated as the
+// SOURCE OF TRUTH, and ModelAllowlist (the soft, app-enforced boundary
+// that decides what's offered to the user/opencode) is AUTO-DERIVED
+// from it rather than independently validated against it. Auto-derive
+// was chosen over validate-subset because there is exactly one producer
+// of this credential (ensureBedrockCredential, the admin/org seed path)
+// and no user-facing edit surface for an IRSA-backed credential's model
+// list (§2: "no APIKey stored... the pod's own IRSA identity is the
+// credential" — the same reasoning applies to the model list: nothing
+// end-user-editable exists to drift from the policy), so there is no
+// edit path a validate-subset check would need to guard. Auto-derive
+// means the two lists cannot drift by construction, not just by
+// discipline.
+//
+// These model IDs MUST stay in lockstep with
+// BEDROCK_INVOKE_MODEL_ARNS(account, region) in
+// llmsafespaces-aws-cdk/lib/cluster-stack.ts — changing one without the
+// other reopens the exact "two allowlists" drift this design closes.
+// There is no automated cross-repo pin for this (the two repos build
+// independently); change both together and say so in the commit
+// message, the same discipline the CDK file's own comment asks for.
+var BedrockInvokeModelIDs = []string{
+	"us.anthropic.claude-sonnet-4-6",
+	"us.anthropic.claude-opus-4-8",
+}

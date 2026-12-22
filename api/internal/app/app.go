@@ -709,6 +709,14 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			log.Warn("free-tier credential seeding skipped", "error", err.Error())
 		}
 
+		// Reconcile the Bedrock-via-IRSA admin credential against the
+		// credentials.bedrockEnabled instance setting (off by default —
+		// bedrock-irsa-design-sketch.md §2/§4). instanceSettings is
+		// already constructed above this point in New().
+		if err := ensureBedrockCredential(context.Background(), pgStore, instanceSettings, providerCredsProv, log); err != nil {
+			log.Warn("bedrock credential reconciliation skipped", "error", err.Error())
+		}
+
 		// Epic 64: Workflow + trigger handlers. The workflows.Store wraps the
 		// secrets pgxpool (same connection pool, different table set).
 		wfStore := workflows.NewStore(secretsPool)

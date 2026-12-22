@@ -312,6 +312,8 @@ func (m *mockSecretStore) EnsureRevision(_ context.Context, workspaceID, manifes
 }
 
 func (m *mockSecretStore) UpsertFreeTierCredential(_ context.Context, _ []byte) error { return nil }
+func (m *mockSecretStore) UpsertBedrockCredential(_ context.Context, _ []byte) error  { return nil }
+func (m *mockSecretStore) RemoveBedrockCredential(_ context.Context) error            { return nil }
 
 func (m *mockSecretStore) SeedWorkspaceCredentials(_ context.Context, _, _ string, _ *string) error {
 	return nil

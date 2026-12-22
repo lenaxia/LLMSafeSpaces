@@ -399,6 +399,8 @@ func (m *testSecretStore) GetWorkspaceCredentials(_ context.Context, workspaceID
 }
 
 func (m *testSecretStore) UpsertFreeTierCredential(_ context.Context, _ []byte) error { return nil }
+func (m *testSecretStore) UpsertBedrockCredential(_ context.Context, _ []byte) error  { return nil }
+func (m *testSecretStore) RemoveBedrockCredential(_ context.Context) error            { return nil }
 
 func (m *testSecretStore) SeedWorkspaceCredentials(_ context.Context, _, _ string, _ *string) error {
 	return nil

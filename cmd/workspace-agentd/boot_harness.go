@@ -546,10 +546,12 @@ func providerEntriesFromStaged(staged []sec.LLMProviderData) []agent.ProviderEnt
 	entries := make([]agent.ProviderEntry, 0, len(staged))
 	for _, p := range staged {
 		e := agent.ProviderEntry{
-			ID:      p.Slug,
-			APIKey:  p.APIKey,
-			BaseURL: p.BaseURL,
-			Default: p.Default,
+			ID:           p.Slug,
+			APIKey:       p.APIKey,
+			BaseURL:      p.BaseURL,
+			Default:      p.Default,
+			IsIRSABacked: p.IsIRSABacked,
+			Region:       p.Region,
 		}
 		if len(p.Models) > 0 {
 			e.Models = make([]agent.ProviderModelEntry, 0, len(p.Models))

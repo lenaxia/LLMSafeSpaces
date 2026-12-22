@@ -80,7 +80,7 @@ func TestEnvtestSetupWiring_EventbusArmsPodEnv(t *testing.T) {
 
 	const busAddr = "llmsafespaces-valkey.llmsafespaces.svc.cluster.local:6379"
 	require.NoError(t, controller.SetupControllers(mgr,
-		"", "", "", "", "", "",
+		"", "", "", "", "", "", "", "",
 		busAddr, "llmsafespaces-credentials", "redis-password",
 		workspace.UploadStagingConfig{},
 		controller.AgentdDelivery{Image: wiringAgentdImage, BinarySHA256AMD64: wiringAgentdSHAAMD, BinarySHA256ARM64: wiringAgentdSHAARM},

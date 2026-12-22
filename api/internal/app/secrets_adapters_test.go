@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -168,4 +169,125 @@ func (r *recordingFreeTierSeeder) UpsertFreeTierCredential(ctx context.Context, 
 }
 func (r *recordingFreeTierSeeder) BackfillFreeTierBindings(ctx context.Context) (int64, error) {
 	return 0, nil
+}
+
+// recordingBedrockSeeder is a bedrockCredentialSeeder that records calls
+// without touching any DB, for ensureBedrockCredential tests.
+type recordingBedrockSeeder struct {
+	upserted []byte
+	upserts  int
+	removes  int
+}
+
+func (r *recordingBedrockSeeder) UpsertBedrockCredential(_ context.Context, ct []byte) error {
+	r.upserted = ct
+	r.upserts++
+	return nil
+}
+func (r *recordingBedrockSeeder) RemoveBedrockCredential(_ context.Context) error {
+	r.removes++
+	return nil
+}
+
+// fakeBoolSettingsReader is a bedrockSettingsReader test double that
+// returns a fixed bool for the one key ensureBedrockCredential reads.
+type fakeBoolSettingsReader struct {
+	value bool
+	err   error
+}
+
+func (f *fakeBoolSettingsReader) GetBool(_ context.Context, key string) (bool, error) {
+	if key != bedrockEnabledSettingKey {
+		return false, fmt.Errorf("unexpected settings key %q", key)
+	}
+	return f.value, f.err
+}
+
+// TestEnsureBedrockCredential_Disabled_RemovesRatherThanUpserts pins the
+// off-by-default half of the enable-flag lifecycle
+// (bedrock-irsa-design-sketch.md §2 "Enable flag"): when
+// credentials.bedrockEnabled is false, ensureBedrockCredential must call
+// RemoveBedrockCredential (so flipping the flag back off actually
+// revokes the binding) and must NOT call UpsertBedrockCredential.
+func TestEnsureBedrockCredential_Disabled_RemovesRatherThanUpserts(t *testing.T) {
+	seeder := &recordingBedrockSeeder{}
+	settingsSvc := &fakeBoolSettingsReader{value: false}
+	kek := make([]byte, 32)
+	for i := range kek {
+		kek[i] = byte(i + 1)
+	}
+	prov, err := secrets.NewStaticKeyProvider(kek)
+	require.NoError(t, err)
+	logger, _ := logger.NewObserved()
+
+	err = ensureBedrockCredential(context.Background(), seeder, settingsSvc, prov, logger)
+	require.NoError(t, err)
+	assert.Equal(t, 1, seeder.removes, "disabled flag must call RemoveBedrockCredential")
+	assert.Equal(t, 0, seeder.upserts, "disabled flag must NOT call UpsertBedrockCredential")
+}
+
+// TestEnsureBedrockCredential_Enabled_PlaintextShape pins the seeded
+// plaintext's shape when credentials.bedrockEnabled is true: IsIRSABacked
+// true, no APIKey, a Region, and ModelAllowlist/Models auto-derived from
+// secrets.BedrockInvokeModelIDs (the §2 "two allowlists" auto-derive
+// decision) — it must also satisfy LLMProviderData.Validate() so
+// materialize never skips it with "kind is required"-style errors the
+// way TestEnsureFreeTierCredential_PlaintextHasKindAndSlug guards against
+// for the free-tier credential.
+func TestEnsureBedrockCredential_Enabled_PlaintextShape(t *testing.T) {
+	seeder := &recordingBedrockSeeder{}
+	settingsSvc := &fakeBoolSettingsReader{value: true}
+	kek := make([]byte, 32)
+	for i := range kek {
+		kek[i] = byte(i + 1)
+	}
+	prov, err := secrets.NewStaticKeyProvider(kek)
+	require.NoError(t, err)
+	logger, _ := logger.NewObserved()
+
+	err = ensureBedrockCredential(context.Background(), seeder, settingsSvc, prov, logger)
+	require.NoError(t, err)
+	require.Equal(t, 1, seeder.upserts, "enabled flag must call UpsertBedrockCredential exactly once")
+	assert.Equal(t, 0, seeder.removes, "enabled flag must NOT call RemoveBedrockCredential")
+	require.NotEmpty(t, seeder.upserted)
+
+	plain, err := prov.Decrypt(context.Background(), seeder.upserted)
+	require.NoError(t, err)
+
+	var pd secrets.LLMProviderData
+	require.NoError(t, json.Unmarshal(plain, &pd))
+
+	require.NoError(t, pd.Validate(),
+		"bedrock credential plaintext must satisfy LLMProviderData.Validate(); "+
+			"materialize will skip it otherwise")
+	assert.Equal(t, "bedrock", pd.Kind)
+	assert.Equal(t, "amazon-bedrock", pd.Slug,
+		"Slug MUST be the literal \"amazon-bedrock\" — both harnesses dispatch their "+
+			"native Bedrock provider only when the provider-map key matches this exact "+
+			"string (verified against pinned opencode and pi upstream source)")
+	assert.True(t, pd.IsIRSABacked, "must declare isIRSABacked=true")
+	assert.Empty(t, pd.APIKey, "must carry no stored apiKey — the pod's own IRSA identity is the credential")
+	assert.Equal(t, bedrockDefaultRegion, pd.Region)
+	assert.ElementsMatch(t, secrets.BedrockInvokeModelIDs, pd.ModelAllowlist,
+		"ModelAllowlist must be auto-derived from secrets.BedrockInvokeModelIDs (the two-allowlists decision)")
+	gotModelIDs := make([]string, len(pd.Models))
+	for i, m := range pd.Models {
+		gotModelIDs[i] = m.ID
+	}
+	assert.ElementsMatch(t, secrets.BedrockInvokeModelIDs, gotModelIDs,
+		"Models must carry the same auto-derived allowlist")
+}
+
+// TestEnsureBedrockCredential_SettingsReadError_Propagates ensures a
+// failure to read the gating setting is surfaced, not silently treated
+// as disabled or enabled.
+func TestEnsureBedrockCredential_SettingsReadError_Propagates(t *testing.T) {
+	seeder := &recordingBedrockSeeder{}
+	settingsSvc := &fakeBoolSettingsReader{err: fmt.Errorf("db unavailable")}
+	logger, _ := logger.NewObserved()
+
+	err := ensureBedrockCredential(context.Background(), seeder, settingsSvc, nil, logger)
+	require.Error(t, err)
+	assert.Equal(t, 0, seeder.upserts)
+	assert.Equal(t, 0, seeder.removes)
 }

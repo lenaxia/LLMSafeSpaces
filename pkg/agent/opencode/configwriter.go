@@ -1261,6 +1261,35 @@ func (w *ConfigWriter) setProvidersLocked(entries []agent.ProviderEntry) error {
 // render, shared shape (the struct tags in format.go are the wire
 // format; field order there is the emit order).
 func openCodeProviderFromEntry(e agent.ProviderEntry) *opencodeProvider {
+	if e.IsIRSABacked {
+		// Bedrock-via-IRSA (bedrock-irsa-design-sketch.md §2 "Adapter
+		// detection" / "Resolve the open verification item"): opencode's
+		// built-in `amazon-bedrock` provider authenticates via the AWS
+		// SDK's default credential provider chain — the same chain IRSA
+		// satisfies for free via AWS_ROLE_ARN/AWS_WEB_IDENTITY_TOKEN_FILE
+		// env vars on the pod, with zero plugin-side credential config.
+		// Confirmed from real upstream evidence, not guessed:
+		//   - github.com/anomalyco/opencode#31147 (opencode 1.16
+		//     regression report): the WORKING config shape for
+		//     amazon-bedrock is exactly {"options":{"region":"..."}} —
+		//     no apiKey, no accessKeyId/secretAccessKey — "along with
+		//     the proper AWS profile set up". The regression itself was
+		//     a Bun bundling bug breaking @aws-sdk/credential-providers'
+		//     fromNodeProviderChain (the AWS SDK default credential
+		//     chain) on dev builds; fixed by 1.16.2. This confirms the
+		//     INTENDED design is default-chain resolution with region
+		//     as the only required option, not that the field is
+		//     unsupported.
+		// No apiKey/baseURL block at all — rendering an empty
+		// options.apiKey would be worse than omitting it (a reader
+		// could mistake "" for a real, if-empty, credential field;
+		// omitting the key entirely matches "nothing to render" the
+		// same way AuthStoreDelivered's skip does for the zen kind).
+		return &opencodeProvider{
+			Options: opencodeOptions{Region: e.Region},
+		}
+	}
+
 	op := &opencodeProvider{
 		Options: opencodeOptions{
 			APIKey:  e.APIKey,

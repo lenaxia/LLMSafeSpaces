@@ -72,6 +72,27 @@ type CredentialStore interface {
 	// credential row and its auto-apply rule in a single transaction.
 	UpsertFreeTierCredential(ctx context.Context, ciphertext []byte) error
 
+	// UpsertBedrockCredential atomically upserts the platform
+	// Bedrock-via-IRSA admin credential row and its all-workspace
+	// auto-apply rule, mirroring UpsertFreeTierCredential's shape
+	// (admin-owned, target_type='all'). A distinct method rather than
+	// reusing UpsertFreeTierCredential: the two are different rows
+	// (different slug/kind), gated by a different admin setting
+	// (credentials.bedrockEnabled, off by default — see
+	// bedrock-irsa-design-sketch.md §2 "Enable flag"), and need an
+	// independent on/off lifecycle (RemoveBedrockCredential) the
+	// free-tier credential has no equivalent for.
+	UpsertBedrockCredential(ctx context.Context, ciphertext []byte) error
+
+	// RemoveBedrockCredential deletes the platform Bedrock-via-IRSA
+	// admin credential row (and, via ON DELETE CASCADE on
+	// workspace_credential_bindings / credential_auto_apply, every
+	// binding and auto-apply rule derived from it). Called when the
+	// admin setting is turned back off, so disabling the flag actually
+	// revokes workspaces' access rather than leaving a stale binding.
+	// A no-op (nil error) when no such row exists.
+	RemoveBedrockCredential(ctx context.Context) error
+
 	// SeedWorkspaceCredentials inserts credential bindings for a new workspace:
 	// admin auto-apply rules (all, user target types), user-owned credentials,
 	// and org auto-apply rules + org credentials when orgID is non-nil.

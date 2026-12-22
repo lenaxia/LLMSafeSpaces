@@ -67,7 +67,11 @@ package settings
 // (consumer-side union); pi is opt-in. New key; admin UI schema cache
 // must refresh. Canary twins updated in lockstep
 // (TestCanary_SchemaVersion_TwinParity).
-const SchemaVersion = 16
+// Bumped to 17 (2026-12-20): added credentials.bedrockEnabled (TypeBool,
+// default false) — the admin/org-level flag gating whether the platform
+// seeds the Bedrock-via-IRSA admin credential (bedrock-irsa-design-sketch.md
+// §2, §4). Off by default so Bedrock access is opt-in per the design.
+const SchemaVersion = 17
 
 // SettingType defines the data type of a setting.
 type SettingType string
@@ -151,6 +155,14 @@ func InstanceSettings() []SettingDef {
 
 		// Credentials
 		{Key: "credentials.autoProvision", Tier: 2, Type: TypeBool, Default: false, Category: "Credentials", Label: "Auto-Provision", Description: "Auto-copy default credential set to new workspaces"},
+		// credentials.bedrockEnabled: admin/org-level, off by default
+		// (bedrock-irsa-design-sketch.md §2 "Enable flag" — IRSA is a
+		// platform-identity concern, so availability is naturally an
+		// admin/org decision, not workspace- or user-level). Read by
+		// ensureBedrockCredential (api/internal/app/secrets_adapters.go)
+		// at API startup, which seeds/removes the admin-owned
+		// Bedrock-via-IRSA credential to match this setting's value.
+		{Key: "credentials.bedrockEnabled", Tier: 2, Type: TypeBool, Default: false, Category: "Credentials", Label: "Bedrock (IRSA) Enabled", Description: "Offer AWS Bedrock as an inference backend, authenticated via the workspace pod's own IRSA identity (no stored API key)"},
 
 		// Network
 		{Key: "workspace.defaultNetworkAccess.ingress", Tier: 2, Type: TypeBool, Default: false, Category: "Network", Label: "Default Ingress", Description: "Allow inbound by default"},

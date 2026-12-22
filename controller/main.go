@@ -295,6 +295,20 @@ func main() {
 		"Registrable domain for per-workspace dev-preview origins (Epic 66 Phase 1), e.g. safespaces.dev. "+
 			"When set, workspace pods receive PREVIEW_ORIGIN_BASE_DOMAIN and agentd's dev_preview_url "+
 			"tool emits the per-workspace-origin bootstrap URL. Empty keeps the path-based dev preview.")
+	var bedrockRegion string
+	flag.StringVar(&bedrockRegion, "bedrock-region", "",
+		"AWS region for Bedrock-via-IRSA inference (bedrock-irsa-design-sketch.md). "+
+			"When set, workspace pods receive AWS_REGION with this value, which opencode's and pi's "+
+			"native Bedrock providers read from the process environment (neither the EKS Pod Identity "+
+			"webhook nor either harness's config files set a region). Must match the region the "+
+			"BedrockInvokeRole's IAM policy ARNs are scoped to in llmsafespaces-aws-cdk. Empty = no "+
+			"AWS_REGION set.")
+	var bedrockInvokeRoleArn string
+	flag.StringVar(&bedrockInvokeRoleArn, "bedrock-invoke-role-arn", "",
+		"IAM role ARN every per-workspace ServiceAccount is annotated with "+
+			"(eks.amazonaws.com/role-arn) for Bedrock-via-IRSA inference. Sourced from "+
+			"llmsafespaces-aws-cdk's BedrockInvokeRole output. Empty = no annotation added (workspace "+
+			"pods cannot assume any Bedrock role).")
 	eventbusFlags := registerEventbusFlags()
 	var apiPublicURL string
 	flag.StringVar(&apiPublicURL, "api-public-url", "",
@@ -547,7 +561,7 @@ func main() {
 
 	// Set up controllers
 	uploadStaging := mustParseUploadStagingFlag(*uploadStagingFlag)
-	if err := controller.SetupControllers(mgr, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, eventbusFlags.addr, evbusPwName, evbusPwKey, uploadStaging, controller.AgentdDelivery{
+	if err := controller.SetupControllers(mgr, inferenceRelayURL, apiServiceURL, apiPublicURL, apiInternalToken, defaultRuntimeClass, previewOriginBaseDomain, bedrockRegion, bedrockInvokeRoleArn, eventbusFlags.addr, evbusPwName, evbusPwKey, uploadStaging, controller.AgentdDelivery{
 		Image:               agentdImage,
 		BinarySHA256AMD64:   *agentdHashAMD64,
 		BinarySHA256ARM64:   *agentdHashARM64,

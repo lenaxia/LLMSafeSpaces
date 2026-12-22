@@ -787,6 +787,20 @@ func (l *AsyncAuditLogger) UpsertFreeTierCredential(ctx context.Context, ciphert
 	return fmt.Errorf("inner store does not implement CredentialStore")
 }
 
+func (l *AsyncAuditLogger) UpsertBedrockCredential(ctx context.Context, ciphertext []byte) error {
+	if cs, ok := l.store.(CredentialStore); ok {
+		return cs.UpsertBedrockCredential(ctx, ciphertext)
+	}
+	return fmt.Errorf("inner store does not implement CredentialStore")
+}
+
+func (l *AsyncAuditLogger) RemoveBedrockCredential(ctx context.Context) error {
+	if cs, ok := l.store.(CredentialStore); ok {
+		return cs.RemoveBedrockCredential(ctx)
+	}
+	return fmt.Errorf("inner store does not implement CredentialStore")
+}
+
 func (l *AsyncAuditLogger) SeedWorkspaceCredentials(ctx context.Context, workspaceID, userID string, orgID *string) error {
 	if cs, ok := l.store.(CredentialStore); ok {
 		return cs.SeedWorkspaceCredentials(ctx, workspaceID, userID, orgID)
