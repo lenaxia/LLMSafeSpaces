@@ -165,10 +165,24 @@ tree vs post-fix tree, same test code)
   suites).
 - go test ./pkg/agent/configdelivery/ ./pkg/agent/... — ok (the
   delivery discipline package and the harness-agnostic seams).
-- cmd/workspace-agentd — the full suite is slow (>10 min aggregate);
-  the writer-adjacent suites and the named wedged-child test pass
-  first-hand (TestPiPolicyWedgedChildRestartedByHealthPoll ok 7.2s
-  alone; the full run re-driven with a raised timeout, logged).
+- cmd/workspace-agentd — the full suite (633s with a raised timeout):
+  exactly SEVEN failures, ALL classified environment-carried first-hand
+  by A/B on a pristine origin/main worktree in this same sandbox —
+  TestPiRefreshEnv_AppliesDeltaToChildEnv,
+  TestPiRefreshEnv_EmptyDeltaIsRevocation, TestPiRefreshEnv_
+  FailureKeepsLastGoodAndDegrades, TestPiRefreshEnv_PasswordKey-
+  ExcludedFromDerivedRev, TestPiSupervisor_SetSpawnEnvStores,
+  TestPiChildCmd_ParentWinsOnDeltaConflict (the #2245 spawn-env
+  exclusion tests — this sandbox's own parent env carries GH_TOKEN and
+  the keys the exclusion contract assumes absent from the supervisor
+  process) and TestSupervisePiSubprocess_GracefulShutdown /
+  TestSupervisePiSubprocess_RepeatSignalExitsAtOnce (the fake child's
+  boot-attach condition never satisfied in this sandbox). All seven
+  fail IDENTICALLY on pristine d67e35a48 with zero changes of this
+  lane — the same failing-test SET pre- and post-change, everything
+  else in the suite green; TestPiPolicyWedgedChildRestartedByHealthPoll
+  passes alone (ok 7.2s). The spawn-env/red-classification datum is
+  recorded for the reviewer: zero delta attributable to this branch.
 - gofmt -l pkg/agent/pi/ clean; go vet ./pkg/agent/pi/ clean.
 
 ## The parity note (opencode vs pi, documented in-code)
