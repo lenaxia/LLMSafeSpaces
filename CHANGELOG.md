@@ -22,12 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Events connect op delivered mid-turn deltas).
 - The emission seam now REPAIRS the miss: the warm worker's pull-only
   loop gains a register arm (POST /internal/v1/session-register — the
-  idempotent platform mint) before its pull, so a session the platform
-  index never learned (the #2470 registration-gap class) converges
-  within the warm window instead of never. The arm skips archived
-  sessions (the #1735 freshness-gated set — the ghost-row class stays
-  closed) and reuses the worker's bounded cadence (no goroutines, the
-  1s→30s per-id backoff unchanged).
+  idempotent platform mint) AFTER its pull (the pull cadence is the
+  worker's contract — the register never gates it; the next cycle's
+  pull converges), so a session the platform index never learned (the
+  #2470 registration-gap class) converges within the warm window
+  instead of never. The arm skips archived sessions (the #1735
+  freshness-gated set — the ghost-row class stays closed) and reuses
+  the worker's bounded cadence (no goroutines, the 1s→30s per-id
+  backoff unchanged).
 - The miss is never silent again: every unresolved emission frame is
   counted (`agentd_emission_unresolved_phrase_total`) and the session's
   first miss warns ONCE at WARN — the #2367 owning-pod lesson applied

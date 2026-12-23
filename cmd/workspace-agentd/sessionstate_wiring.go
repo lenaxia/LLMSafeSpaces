@@ -724,11 +724,13 @@ func newStateAuthority(client *OpenCodeClient, password, controlPlanePassword st
 // detector — a workspace whose whole live plane died to unresolved
 // ids must be diagnosable from the pod alone; the #2367 owning-pod
 // lesson applied at the emission seam). The miss also feeds the warm
-// worker's REGISTER arm (#2469): the worker now asks the platform to
-// register the session (the idempotent mint) before pulling, so a
-// session the index never learned (the #2470 registration-gap class —
-// board workers, adapter-created rows the accident mint never saw)
-// converges within the warm window instead of never.
+// worker's REGISTER arm (#2469): after the pull (the pull cadence is
+// the worker's contract — the register never gates it), the worker
+// asks the platform to register the session (the idempotent mint), so
+// the NEXT cycle's pull resolves the phrase and a session the index
+// never learned (the #2470 registration-gap class — board workers,
+// adapter-created rows the accident mint never saw) converges within
+// the warm window instead of never.
 func emissionIDTranslator(harnessID string) string {
 	phrase := currentSessionShortIDs().shortIDFor(harnessID)
 	if phrase == "" && harnessID != "" {

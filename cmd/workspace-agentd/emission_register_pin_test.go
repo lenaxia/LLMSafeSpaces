@@ -15,11 +15,13 @@ package main
 // the API's own index translation).
 //
 // The fix: the warm worker's miss path gains the REGISTER arm (the idempotent
-// platform mint — POST /internal/v1/session-register) before its pull, plus
-// the emission seam's own visibility (the agentd_emission_unresolved_phrase_total
-// counter + the loud-once warn — the #2367 owning-pod lesson at the emission
-// seam). The pins below redden against the pre-fix tree (no register call, no
-// convergence, no counter) and green post-fix.
+// platform mint — POST /internal/v1/session-register) AFTER the pull (the pull
+// cadence is the worker's contract — the register never gates it; the next
+// cycle's pull converges), plus the emission seam's own visibility (the
+// agentd_emission_unresolved_phrase_total counter + the loud-once warn — the
+// #2367 owning-pod lesson at the emission seam). The pins below redden against
+// the pre-fix tree (no register call, no convergence, no counter) and green
+// post-fix.
 
 import (
 	"context"
@@ -134,8 +136,8 @@ func pinERSetup(t *testing.T) *pinERPlatform {
 }
 
 // pinERDriveWorker runs ONE warm-worker cycle against the pin's own
-// context — the worker's internals (register-before-pull then settle),
-// not the process singleton, so the pin is deterministic. done reports
+// context — the worker's internals (pull → register → settle), not the
+// process singleton, so the pin is deterministic. done reports
 // the cycle's first settled state (the id resolved OR backoff-stamped).
 func pinERDriveWorker(t *testing.T, id string, waitFor func() bool) {
 	t.Helper()
@@ -183,7 +185,8 @@ func TestPin_ER_UnresolvedEmissionRegistersAndConverges(t *testing.T) {
 	phrase := emissionIDTranslator(harnessID)
 	require.Empty(t, phrase, "the cold replica must miss (the pre-fix shape's premise)")
 
-	// The warm worker's cycle: register-before-pull then settle.
+	// The warm worker's cycle: pull → register → settle (the register
+	// never gates the pull).
 	pinERDriveWorker(t, harnessID, func() bool {
 		return currentSessionShortIDs().shortIDFor(harnessID) != ""
 	})
