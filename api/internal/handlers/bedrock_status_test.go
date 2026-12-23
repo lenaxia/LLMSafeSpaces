@@ -86,7 +86,7 @@ func TestBedrockStatusHandler_Enabled_Seeded(t *testing.T) {
 		OwnerID:        "_platform",
 		Kind:           "bedrock",
 		Slug:           bedrockCredentialSlug,
-		ModelAllowlist: []string{"anthropic.claude-sonnet-4-6"},
+		ModelAllowlist: []string{"us.anthropic.claude-sonnet-5-5"},
 	}
 	h := NewBedrockStatusHandler(
 		&fakeBedrockCredentialReader{row: row},
@@ -101,7 +101,7 @@ func TestBedrockStatusHandler_Enabled_Seeded(t *testing.T) {
 	assert.True(t, resp.Enabled)
 	assert.True(t, resp.CredentialSeeded)
 	assert.Equal(t, "amazon-bedrock", resp.Slug)
-	assert.Equal(t, []string{"anthropic.claude-sonnet-4-6"}, resp.ModelAllowlist)
+	assert.Equal(t, []string{"us.anthropic.claude-sonnet-5-5"}, resp.ModelAllowlist)
 	assert.Equal(t, "arn:aws:iam::572169125554:role/BedrockInvokeRole", resp.RoleARN)
 	assert.Equal(t, "us-west-2", resp.Region)
 }

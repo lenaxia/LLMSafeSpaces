@@ -44,7 +44,7 @@ describe("BedrockStatusPanel", () => {
       credentialSeeded: true,
       region: "us-west-2",
       roleARN: "arn:aws:iam::572169125554:role/BedrockInvokeRole",
-      modelAllowlist: ["anthropic.claude-sonnet-4-6"],
+      modelAllowlist: ["us.anthropic.claude-sonnet-5-5"],
       slug: "amazon-bedrock",
     });
     render(<BedrockStatusPanel />);
@@ -53,7 +53,7 @@ describe("BedrockStatusPanel", () => {
     expect(screen.getByText("us-west-2")).toBeInTheDocument();
     expect(screen.getByText("arn:aws:iam::572169125554:role/BedrockInvokeRole")).toBeInTheDocument();
     expect(screen.getByText("amazon-bedrock")).toBeInTheDocument();
-    expect(screen.getByText("anthropic.claude-sonnet-4-6")).toBeInTheDocument();
+    expect(screen.getByText("us.anthropic.claude-sonnet-5-5")).toBeInTheDocument();
     // enabled === credentialSeeded here, so the disagreement warning must not render.
     expect(screen.queryByText(/Enabled and seeded disagree/)).not.toBeInTheDocument();
   });

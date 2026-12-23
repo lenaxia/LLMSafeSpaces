@@ -21,7 +21,7 @@ func TestBedrockStatusTool_Success(t *testing.T) {
 		CredentialSeeded: true,
 		Region:           "us-west-2",
 		RoleARN:          "arn:aws:iam::572169125554:role/BedrockInvokeRole",
-		ModelAllowlist:   []string{"anthropic.claude-sonnet-4-6"},
+		ModelAllowlist:   []string{"us.anthropic.claude-sonnet-5-5"},
 		Slug:             "amazon-bedrock",
 	}
 	m.On("GetBedrockStatus", context.Background()).Return(status, nil)

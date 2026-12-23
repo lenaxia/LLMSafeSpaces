@@ -358,7 +358,7 @@ async def test_async_admin_provider_credentials_bedrock_status():
             "credentialSeeded": True,
             "region": "us-west-2",
             "roleARN": "arn:aws:iam::572169125554:role/BedrockInvokeRole",
-            "modelAllowlist": ["anthropic.claude-sonnet-4-6"],
+            "modelAllowlist": ["us.anthropic.claude-sonnet-5-5"],
             "slug": "amazon-bedrock",
         }
     )

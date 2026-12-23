@@ -428,7 +428,7 @@ func TestAdminProviderCredentialsService_BedrockStatus_WireFormat(t *testing.T) 
 			"credentialSeeded": true,
 			"region":           "us-west-2",
 			"roleARN":          "arn:aws:iam::572169125554:role/BedrockInvokeRole",
-			"modelAllowlist":   []string{"anthropic.claude-sonnet-4-6"},
+			"modelAllowlist":   []string{"us.anthropic.claude-sonnet-5-5"},
 			"slug":             "amazon-bedrock",
 		})
 	}))
@@ -454,7 +454,7 @@ func TestAdminProviderCredentialsService_BedrockStatus_WireFormat(t *testing.T) 
 	if status.Slug != "amazon-bedrock" {
 		t.Errorf("Slug: got %q, want amazon-bedrock", status.Slug)
 	}
-	if len(status.ModelAllowlist) != 1 || status.ModelAllowlist[0] != "anthropic.claude-sonnet-4-6" {
+	if len(status.ModelAllowlist) != 1 || status.ModelAllowlist[0] != "us.anthropic.claude-sonnet-5-5" {
 		t.Errorf("ModelAllowlist: got %v", status.ModelAllowlist)
 	}
 }

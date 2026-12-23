@@ -355,14 +355,14 @@ describe("LLMSafeSpaces Client", () => {
         credentialSeeded: true,
         region: "us-west-2",
         roleARN: "arn:aws:iam::572169125554:role/BedrockInvokeRole",
-        modelAllowlist: ["anthropic.claude-sonnet-4-6"],
+        modelAllowlist: ["us.anthropic.claude-sonnet-5-5"],
         slug: "amazon-bedrock",
       }));
       const result = await client.adminProviderCredentials.bedrockStatus();
       expect(result.enabled).toBe(true);
       expect(result.credentialSeeded).toBe(true);
       expect(result.slug).toBe("amazon-bedrock");
-      expect(result.modelAllowlist).toEqual(["anthropic.claude-sonnet-4-6"]);
+      expect(result.modelAllowlist).toEqual(["us.anthropic.claude-sonnet-5-5"]);
     });
 
     it("reports bedrock status when disabled and not seeded", async () => {
