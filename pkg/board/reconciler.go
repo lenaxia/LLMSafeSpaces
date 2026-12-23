@@ -69,7 +69,11 @@ const (
 	fpPresenceDueMarkPre = "presence.due_mark.pre"
 	fpPersonaPre         = "persona.pre"
 	fpPersonaPost        = "persona.post"
-	fpPhantomPre         = "phantom.pre"
+	// fpIndexPre fires before the #2470 session-index gap sweep (the
+	// kill-test seam: a fault here aborts only its phase; the next
+	// sweep converges).
+	fpIndexPre   = "index.pre"
+	fpPhantomPre = "phantom.pre"
 	// fpResumePre fires before the chain reconcile's scan (the
 	// kill-test seam: a fault here aborts only its phase; the next
 	// sweep converges).
@@ -255,6 +259,24 @@ func (r *Reconciler) Sweep(ctx context.Context) (SweepResult, error) {
 	for _, n := range personaOut.spawns {
 		n.fire(ctx, s)
 	}
+
+	// --- #2470: the session-index gap sweep (board-claimed sessions) --
+	// The reconciler KNOWS the claims (the board's assignee ids); an
+	// index gap for exactly those ids is REPARABLE here — the mint-time
+	// registration (#2470 leg 1, board_spawner.go) makes it immediate,
+	// this sweep makes it EVENTUAL (a missed accident path, a degraded
+	// mint, a pre-fix spawn). Runs BEFORE the phantom reap: a repairable
+	// gap must heal before the reap judges the claim a phantom (the
+	// #2420 cascade's generation_unhealthy spam + ghost claims were
+	// exactly this state level-triggered per sweep).
+	if err := s.failAt(ctx, fpIndexPre); err != nil {
+		return res, err
+	}
+	indexRepairs, err := s.rcSessionIndexRepair(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.SessionIndexRepairs = indexRepairs
 
 	// --- claim-ledger integrity: phantom reap (the 2026-12-14 finding) --
 	// A live claim whose owning session does not resolve in the session

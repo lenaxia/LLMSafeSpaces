@@ -1,0 +1,289 @@
+// Copyright (C) 2026 Michael Kao
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//go:build integration
+
+package board_test
+
+// session_index_sweep_integration_test.go — the #2470 real-PG pins
+// (born-red per docs/testing/bug-to-pin-procedure.md, #2416): the
+// reconciler sweeps the index gap for EXACTLY the sessions the board
+// already claims, and a registered claim RESOLVES where the pre-fix
+// tree degraded.
+//
+// The three issue-named behaviors, pinned here because each one's truth
+// lives in the real index row the sweep mints:
+//
+//  1. A spawned worker's claim resolves to a 3-word name — the raw-id +
+//     assignee_session_deprecated-flag shape reddens pre-fix (the read
+//     edge consults session_index; a claim whose session has no row
+//     renders raw + flagged — the #2420/#2446 symptom).
+//  2. The Workers group lists the spawned workers — the sidebar is
+//     built from the session index; the pin asserts the repaired claim's
+//     session is LISTABLE (a live index row carrying the minted phrase —
+//     the exact shape the registry pull and the Workers folder ship).
+//  3. The claim-identity chain resolves for registered claims — a live
+//     claim whose session the index cannot resolve is the phantom reap's
+//     victim (the generation_unhealthy spam / ghost-claim cascade's
+//     verdict); post-sweep the SAME shape survives (0 reaps, the claim
+//     intact), and a claim whose row is DELETED (not repairable) is
+//     still the reap's jurisdiction (no resurrection).
+//
+// Born-red evidence: against the pre-fix tree the sweep phase did not
+// exist — pin 1 RED (the claim renders raw+flagged forever, the index
+// row never lands), pin 2 RED (nothing listable), pin 3's survive-leg
+// RED (the reap verdicts the live claim a phantom). First-hand A/B in
+// the worklog.
+//
+// The suite's fakeSpawner does NOT register (the pre-fix production
+// shape preserved deliberately — the pin must watch the SWEEP do the
+// repair, never do it itself). The suite's 200ms lease is renewed
+// before every sweep: a lapsed lease is RC1's reclaim, and the pins
+// need the claim LIVE through the pass (the phantom arm's
+// lease_expires_at >= now() predicate).
+
+import (
+	"context"
+	"sync"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lenaxia/llmsafespaces/pkg/board"
+	"github.com/lenaxia/llmsafespaces/pkg/shortid"
+)
+
+// sweepRegistrar is the pin's stand-in for the production
+// sessionindex.Service.Register wrapper — the SAME wire contract (the
+// best-effort ""-on-failure wrapper over the design-0066 mint), mints a
+// real 3-word phrase row in session_index. The mint discipline's own
+// pins live with the database service; this pin watches the SWEEP call
+// the seam and the row land.
+type sweepRegistrar struct {
+	pool  *pgxpool.Pool
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *sweepRegistrar) Register(ctx context.Context, workspaceID, sessionID, harnessType string) string {
+	r.mu.Lock()
+	r.calls = append(r.calls, sessionID)
+	r.mu.Unlock()
+	phrase, err := shortid.MintPhrase()
+	if err != nil {
+		return ""
+	}
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)
+		 VALUES ($1, $2, $3, 0, NOW())
+		 ON CONFLICT (workspace_id, session_id) DO NOTHING`,
+		workspaceID, sessionID, phrase); err != nil {
+		return ""
+	}
+	return phrase
+}
+
+func (r *sweepRegistrar) registeredCalls() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
+// indexPhraseFor reads the minted phrase for one session ("" = no live
+// row — the listability verdict the Workers group rides).
+func (s *BoardSuite) indexPhraseFor(ws, sessionID string) string {
+	var phrase *string
+	err := s.pool.QueryRow(context.Background(),
+		`SELECT short_id FROM session_index
+		 WHERE workspace_id=$1 AND session_id=$2 AND deleted_at IS NULL`,
+		ws, sessionID).Scan(&phrase)
+	if err != nil || phrase == nil {
+		return ""
+	}
+	return *phrase
+}
+
+// clearSessionIndex removes the workspace's index rows (the suite
+// truncate does not cover session_index — the board suites never wrote
+// it before #2470).
+func (s *BoardSuite) clearSessionIndex(ws string) {
+	_, err := s.pool.Exec(context.Background(), `DELETE FROM session_index WHERE workspace_id=$1`, ws)
+	s.Require().NoError(err)
+}
+
+// renewClaimLease keeps the claim LIVE through a sweep pass (the suite
+// lease is 200ms; a lapsed lease is RC1's reclaim, which would clear
+// the claim the pin is watching).
+func (s *BoardSuite) renewClaimLease(taskID string) {
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE tasks SET lease_expires_at = now() + interval '30 seconds' WHERE id=$1`, taskID)
+	s.Require().NoError(err)
+}
+
+// ageClaimPastPhantomGrace puts the claim's mint age outside the
+// phantom reap's grace (the clock seam — the reap scans claims older
+// than the grace only) so the phantom verdict is IN RANGE for the pin's
+// arms.
+func (s *BoardSuite) ageClaimPastPhantomGrace(taskID string) {
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE tasks SET last_progress_at = now() - interval '11 minutes' WHERE id=$1`, taskID)
+	s.Require().NoError(err)
+}
+
+// seedClaimedStory seeds workspace/project/epic/story and claims it
+// through the engine (the fakeSpawner stamps "sess-<short>" as the
+// assignee — the raw harness id, unregistered: the pre-fix production
+// shape). Returns the workspace id, the claim, and the stamped raw
+// assignee read from the row.
+func (s *BoardSuite) seedClaimedStory() (string, *board.Claim, string) {
+	ws := s.seedWorkspace()
+	p := s.seedProject(ws, 2)
+	e := s.seedEpic(p, board.EpicActive)
+	s.seedTask(e, "index-sweep-story", nil, false)
+	c := s.claimOrFail(ws)
+	row := s.rawTask(c.TaskID)
+	s.Require().NotNil(row.Assignee, "the spawn stamp landed")
+	return ws, c, *row.Assignee
+}
+
+// sweepReconWith builds the pin's reconciler with the registrar seam
+// (the #2470 option) and no spawn seam (the dispatch drive stays inert
+// — the default suite reconciler posture).
+func (s *BoardSuite) sweepReconWith(reg *sweepRegistrar) *board.Reconciler {
+	return board.NewReconciler(s.pool, s.cfg,
+		board.WithWorkerAborter(s.aborter.Abort),
+		board.WithSessionIndexRegistrar(reg),
+	)
+}
+
+// TestPin_IndexSweepRegistersUnindexedBoardClaims — the #2470 sweep's
+// core pin: a live board-claimed session absent from the index is
+// REGISTERED by the reconciler's pass (exactly-once — the second sweep
+// is a no-op), and the minted row is the 3-word phrase the registry
+// pull / Workers group ship. Born-red: pre-fix the sweep phase did not
+// exist and the gap persisted forever (the accident paths' corpse).
+func (s *BoardSuite) TestPin_IndexSweepRegistersUnindexedBoardClaims() {
+	ws, c, assignee := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+
+	// Pre-state: the claim's session has NO index row (the #2470 gap —
+	// the fakeSpawner preserves the pre-fix production shape: no
+	// registration at the mint). The row is the unaddressable state the
+	// accident paths used to paper over.
+	s.Require().Empty(s.indexPhraseFor(ws, assignee),
+		"pre-state: the claimed session is unregistered (the #2470 gap)")
+
+	reg := &sweepRegistrar{pool: s.pool}
+	recon := s.sweepReconWith(reg)
+	s.renewClaimLease(c.TaskID)
+	res, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(1, res.SessionIndexRepairs,
+		"the sweep repairs exactly the one board-claimed gap")
+
+	phrase := s.indexPhraseFor(ws, assignee)
+	s.Require().NotEmpty(phrase, "the repaired session carries a minted phrase")
+	s.Require().True(shortid.IsShortIDForm(phrase),
+		"the minted identity is the 3-word phrase form, got %q", phrase)
+	s.Require().Equal([]string{assignee}, reg.registeredCalls(),
+		"exactly the claimed session was minted for — never a phantom")
+
+	// Idempotent: the second sweep finds no gap (the convergence the
+	// accident paths never provided).
+	s.renewClaimLease(c.TaskID)
+	res2, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(0, res2.SessionIndexRepairs, "the repaired gap never re-repairs")
+}
+
+// TestPin_RegisteredClaimResolvesToThreeWordName — issue pin 1: a
+// spawned worker's claim resolves to a 3-word name on the read edge;
+// the raw-id + assignee_session_deprecated-flag shape is the pinned
+// pre-fix contrast (the born-red arm — pre-fix the flag never clears).
+// Issue pin 2 rides the same truth: the repaired row is LISTABLE (the
+// registry pull's shape) — the Workers group lists the spawned workers
+// because the index now carries them.
+func (s *BoardSuite) TestPin_RegisteredClaimResolvesToThreeWordName() {
+	ws, c, assignee := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+
+	// The pre-fix shape, pinned as the born-red arm: with no index row
+	// the read edge renders the RAW harness id + the deprecation flag.
+	t0, err := s.svc.GetTask(context.Background(), c.TaskID, "")
+	s.Require().NoError(err)
+	s.Require().NotNil(t0)
+	s.Require().Equal(assignee, t0.AssigneeSession,
+		"pre-state: the unregistered claim renders the raw harness id")
+	s.Require().True(t0.AssigneeSessionDeprecated,
+		"pre-state: the unregistered claim carries the deprecation flag (the #2420 symptom shape)")
+
+	reg := &sweepRegistrar{pool: s.pool}
+	recon := s.sweepReconWith(reg)
+	s.renewClaimLease(c.TaskID)
+	_, err = recon.Sweep(context.Background())
+	s.Require().NoError(err)
+
+	// Post-sweep: the claim resolves to the 3-word name — no flag.
+	t := s.reloadTask(c.TaskID)
+	s.Require().NotEmpty(t.AssigneeSession, "the claim carries its assignee")
+	s.Require().False(t.AssigneeSessionDeprecated,
+		"a registered claim's read edge renders the phrase, never the deprecation flag")
+	s.Require().True(shortid.IsShortIDForm(t.AssigneeSession),
+		"the resolved assignee is the 3-word phrase, got %q", t.AssigneeSession)
+	s.Require().NotEqual(assignee, t.AssigneeSession,
+		"the rendered identity is the minted phrase, never the raw id")
+
+	// Issue pin 2: the repaired session is LISTABLE from the index —
+	// the exact shape the Workers group / registry pull enumerate.
+	listed := s.indexPhraseFor(ws, assignee)
+	s.Require().NotEmpty(listed, "the spawned worker is listed (index row live with its phrase)")
+}
+
+// TestPin_RegisteredClaimSurvivesThePhantomVerdict — issue pin 3: the
+// claim-identity chain resolves for registered claims. A live claim
+// whose session is unresolvable is the phantom reap's victim (the
+// generation_unhealthy spam / ghost-claim cascade's verdict, level-
+// triggered every sweep); post-sweep the SAME claim survives with its
+// identity intact. The DELETED-row gap is still the reap's: the sweep
+// never resurrects (the mint cannot un-delete), the reap converges it.
+func (s *BoardSuite) TestPin_RegisteredClaimSurvivesThePhantomVerdict() {
+	ws, c, assignee := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+
+	// Age the claim past the mint-age grace (the clock seam — the reap
+	// scans claims older than the grace only) so the phantom verdict is
+	// IN RANGE for both arms.
+	s.ageClaimPastPhantomGrace(c.TaskID)
+
+	reg := &sweepRegistrar{pool: s.pool}
+	recon := s.sweepReconWith(reg)
+
+	// The FIXED arm: the sweep repairs the gap BEFORE the phantom phase
+	// reads it — 0 reaps, the claim survives (pre-fix this reaped: the
+	// born-red shape the cascade rode).
+	s.renewClaimLease(c.TaskID)
+	res, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(1, res.SessionIndexRepairs, "the gap was repairable and repaired")
+	s.Require().Equal(0, res.PhantomReaps,
+		"a repairable gap never reaches the phantom verdict (the #2420 cascade's root)")
+	row := s.rawTask(c.TaskID)
+	s.Require().NotNil(row.ClaimToken, "the live claim survives the sweep")
+	s.Require().Equal(c.ClaimToken, *row.ClaimToken)
+
+	// The DELETED-row arm: the same claim shape whose index row is
+	// deleted (a real death — pod refresh, operator delete) is NOT
+	// repaired by the sweep (no resurrection) and REMAINS the reap's
+	// jurisdiction: the next sweep reaps it, converging the row through
+	// the ordinary machinery.
+	_, err = s.pool.Exec(context.Background(),
+		`UPDATE session_index SET deleted_at = now() WHERE workspace_id=$1 AND session_id=$2`, ws, assignee)
+	s.Require().NoError(err)
+	s.ageClaimPastPhantomGrace(c.TaskID)
+	s.renewClaimLease(c.TaskID)
+	res2, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(0, res2.SessionIndexRepairs,
+		"a deleted row is never re-registered (no resurrection — the #1817 ghost-row class)")
+	s.Require().GreaterOrEqual(res2.PhantomReaps, 1,
+		"the genuinely-dead claim is the reap's verdict — the sweep never shields it")
+}
