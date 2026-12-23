@@ -8,11 +8,15 @@ import type { OrgResponse } from "../../api/orgs";
 const mockListOrgPolicies = vi.fn();
 const mockSetOrgPolicy = vi.fn();
 const mockOutletContext = vi.fn();
+const mockBedrockCandidateModels = vi.fn();
 
 vi.mock("../../api/policies", () => ({
   policiesApi: {
     listOrg: (id: string) => mockListOrgPolicies(id),
     setOrg: (id: string, key: string, value: unknown) => mockSetOrgPolicy(id, key, value),
+  },
+  bedrockPoliciesApi: {
+    candidateModels: (id: string) => mockBedrockCandidateModels(id),
   },
 }));
 
@@ -50,6 +54,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockListOrgPolicies.mockResolvedValue([]);
   mockSetOrgPolicy.mockResolvedValue(undefined);
+  mockBedrockCandidateModels.mockResolvedValue({ candidates: [], restricted: false });
 });
 
 describe("OrgAdminSettingsTab", () => {
@@ -114,6 +119,34 @@ describe("OrgAdminSettingsTab", () => {
     fireEvent.click(screen.getByText("Save Models"));
     await waitFor(() =>
       expect(mockSetOrgPolicy).toHaveBeenCalledWith("org-1", "allowed_models", ["gpt-4o", "claude-sonnet-4"]),
+    );
+  });
+
+  it("merges the Bedrock checkbox subset with the free-text models into one allowed_models write", async () => {
+    // This task, 2026-12-23: the free-text textarea and the Bedrock
+    // picker both feed the same allowed_models policy.
+    mockBedrockCandidateModels.mockResolvedValue({
+      candidates: ["us.anthropic.claude-sonnet-5-5"],
+      restricted: false,
+    });
+    renderTab();
+    await waitFor(() => expect(screen.getByText("Restrict allowed models")).toBeInTheDocument());
+
+    const switches = screen.getAllByRole("switch");
+    fireEvent.click(switches[0]!); // restrict models on
+
+    await waitFor(() => expect(screen.getByPlaceholderText(/gpt-4o/)).toBeInTheDocument());
+    fireEvent.change(screen.getByPlaceholderText(/gpt-4o/), { target: { value: "gpt-4o" } });
+
+    await waitFor(() => expect(screen.getByLabelText("us.anthropic.claude-sonnet-5-5")).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText("us.anthropic.claude-sonnet-5-5"));
+
+    fireEvent.click(screen.getByText("Save Models"));
+    await waitFor(() =>
+      expect(mockSetOrgPolicy).toHaveBeenCalledWith("org-1", "allowed_models", [
+        "gpt-4o",
+        "us.anthropic.claude-sonnet-5-5",
+      ]),
     );
   });
 

@@ -25,6 +25,8 @@ from .client import _late_answer_only
 from .types import (
     APIKey,
     AuthResponse,
+    BedrockStatus,
+    BedrockCandidateModels,
     CreateAgentRoleRequest,
     EnsureSessionResponse,
     FileUpload,
@@ -224,7 +226,16 @@ class AsyncLLMSafeSpaces:
                     retry_after=body.get("retryAfter", 10),
                 )
             case _:
-                raise LLMSafeSpacesError(msg, resp.status_code)
+                # Attach the decoded body when available (e.g. 400 from
+                # PUT /orgs/{id}/policies/allowed_models carries
+                # `rejected`/`invokableModels`/`detail` alongside
+                # `error` — see LLMSafeSpacesError.body's doc comment).
+                body = None
+                try:
+                    body = resp.json()
+                except Exception:
+                    pass
+                raise LLMSafeSpacesError(msg, resp.status_code, body=body)
 
 
 class _AsyncWorkspacesAPI:
@@ -674,6 +685,35 @@ class _AsyncAdminProviderCredentialsAPI:
     async def get(self, cred_id: str) -> ProviderCredential:
         return ProviderCredential(
             **await self._c._request("GET", f"/admin/provider-credentials/{cred_id}")
+        )
+
+    async def bedrock_status(self) -> BedrockStatus:
+        """Report the platform's Bedrock-via-IRSA configuration
+        (follow-up to #2444). Admin-only: GET /admin/bedrock/status.
+        Read-only -- enable/disable Bedrock via the generic admin
+        settings endpoint (PUT /admin/settings/credentials.bedrockEnabled),
+        not through this method.
+        """
+        return BedrockStatus(
+            **await self._c._request("GET", "/admin/bedrock/status")
+        )
+
+    async def bedrock_candidate_models(self, org_id: str) -> BedrockCandidateModels:
+        """List the Bedrock models an org could allow, and the org's
+        current allowed_models subset if one is configured. Org-admin:
+        GET /orgs/{org_id}/policies/bedrock-models.
+        """
+        return BedrockCandidateModels(
+            **await self._c._request("GET", f"/orgs/{org_id}/policies/bedrock-models")
+        )
+
+    async def set_org_bedrock_models(self, org_id: str, model_ids: list[str]) -> None:
+        """Set the org's Bedrock model subset through the existing,
+        generic org-policy PUT (allowed_models). See the sync client's
+        set_org_bedrock_models for the full rationale.
+        """
+        await self._c._request(
+            "PUT", f"/orgs/{org_id}/policies/allowed_models", json=model_ids
         )
 
     async def update(

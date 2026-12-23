@@ -431,6 +431,44 @@ export interface ProviderCredential {
   updatedAt: string;
 }
 
+/**
+ * The platform's Bedrock-via-IRSA configuration (follow-up to #2444 —
+ * "configurable via UX/API/MCP/SDK"). Mirrors the API's
+ * BedrockStatusResponse (api/internal/handlers/bedrock_status.go in the
+ * LLMSafeSpaces repo) field-for-field.
+ *
+ * `credentialSeeded` can legitimately disagree with `enabled` for one
+ * restart cycle: flipping the admin setting to true does not
+ * retroactively seed the admin credential row until the next
+ * reconciliation (today: next API process start). Poll
+ * `credentialSeeded`, do not infer it from `enabled`.
+ */
+export interface BedrockStatus {
+  enabled: boolean;
+  credentialSeeded: boolean;
+  region?: string;
+  roleARN: string;
+  modelAllowlist: string[];
+  slug?: string;
+}
+
+/**
+ * Response for GET /orgs/{id}/policies/bedrock-models (this task,
+ * 2026-12-23 — the write half of Bedrock configurability). Mirrors the
+ * API's BedrockCandidateModelsResponse field-for-field.
+ *
+ * `allowedSubset` is `undefined` when the org has no `allowed_models`
+ * policy set at all (unrestricted — every candidate is currently
+ * usable); a present, possibly-empty array means the org has an
+ * explicit subset (empty = every model explicitly disabled). `restricted`
+ * mirrors whether `allowedSubset` is present.
+ */
+export interface BedrockCandidateModels {
+  candidates: string[];
+  allowedSubset?: string[];
+  restricted: boolean;
+}
+
 export interface CreateProviderCredentialRequest {
   name: string;
   kind: string;

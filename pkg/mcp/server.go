@@ -42,6 +42,9 @@ func NewServer(client APIClient, defaultTimeout time.Duration) *server.MCPServer
 		server.ServerTool{Tool: credentialCreateTool, Handler: h.credentialCreate},
 		server.ServerTool{Tool: credentialListTool, Handler: h.credentialList},
 		server.ServerTool{Tool: credentialDeleteTool, Handler: h.credentialDelete},
+		server.ServerTool{Tool: bedrockStatusTool, Handler: h.bedrockStatus},
+		server.ServerTool{Tool: orgBedrockModelsListTool, Handler: h.orgBedrockModelsList},
+		server.ServerTool{Tool: orgBedrockModelsSetTool, Handler: h.orgBedrockModelsSet},
 		server.ServerTool{Tool: modelListTool, Handler: h.modelList},
 		server.ServerTool{Tool: modelSetTool, Handler: h.modelSet},
 	)
@@ -544,6 +547,22 @@ var credentialDeleteTool = mcp.NewTool("credential_delete",
 	mcp.WithString("credential_id", mcp.Required(), mcp.Description("Credential ID to delete")),
 )
 
+var bedrockStatusTool = mcp.NewTool("bedrock_status",
+	mcp.WithDescription("Report the platform's AWS Bedrock-via-IRSA configuration: whether it is enabled, whether the admin credential is currently seeded, the allowlisted model IDs, the AWS region, and the IRSA role ARN workspace pods assume. Admin-only — requires the caller's session to have the admin role; a non-admin caller gets the same 403 the underlying REST endpoint returns."),
+)
+
+var orgBedrockModelsListTool = mcp.NewTool("org_bedrock_models_list",
+	mcp.WithDescription("List the Bedrock model IDs an org could allow (the platform's real, CDK/IAM-derived invokable set), and the org's current allowed-model subset if one is configured. Pair with org_bedrock_models_set to narrow the set for an org. Org-admin — requires the caller's session to be an admin of the given org."),
+	mcp.WithString("org_id", mcp.Required(), mcp.Description("Org ID")),
+)
+
+var orgBedrockModelsSetTool = mcp.NewTool("org_bedrock_models_set",
+	mcp.WithDescription("Set the org's Bedrock model subset: which of the platform's real, CDK/IAM-derived invokable Bedrock models this org's members may use. Can only narrow within that set, never widen beyond it — a model ID outside the set is rejected with an error naming it. Writes through the org's generic allowed_models policy (the same mechanism org_bedrock_models_list reads candidates for), so this also replaces any NON-Bedrock entries previously set there; pass the full desired list, not a delta. An empty list disables every model for the org (explicit, not the same as 'no restriction'). Org-admin on a Business+ plan."),
+	mcp.WithString("org_id", mcp.Required(), mcp.Description("Org ID")),
+	mcp.WithArray("model_ids", mcp.Required(), mcp.WithStringItems(),
+		mcp.Description("Full desired list of allowed Bedrock model IDs (and any other allowed model IDs for the org, non-Bedrock included — this replaces the whole allowed_models policy value)")),
+)
+
 var modelListTool = mcp.NewTool("model_list",
 	mcp.WithDescription("List available models for a workspace (requires workspace to be active)"),
 	mcp.WithString("workspace_id", mcp.Required(), mcp.Description("Workspace ID")),
@@ -603,6 +622,65 @@ func (h *handlers) credentialDelete(ctx context.Context, req mcp.CallToolRequest
 		return mcp.NewToolResultError(fmt.Sprintf("failed to delete credential: %v", err)), nil
 	}
 	return mcp.NewToolResultText(fmt.Sprintf("Credential %s deleted", credID)), nil
+}
+
+func (h *handlers) bedrockStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	status, err := h.client.GetBedrockStatus(ctx)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get bedrock status: %v", err)), nil
+	}
+	out, _ := json.Marshal(status)
+	return mcp.NewToolResultText(string(out)), nil
+}
+
+func (h *handlers) orgBedrockModelsList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args := req.GetArguments()
+	orgID := strArg(args, "org_id")
+	if orgID == "" {
+		return mcp.NewToolResultError("org_id is required"), nil
+	}
+
+	resp, err := h.client.GetBedrockCandidateModels(ctx, orgID)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to list bedrock candidate models: %v", err)), nil
+	}
+	out, _ := json.Marshal(resp)
+	return mcp.NewToolResultText(string(out)), nil
+}
+
+func (h *handlers) orgBedrockModelsSet(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args := req.GetArguments()
+	orgID := strArg(args, "org_id")
+	if orgID == "" {
+		return mcp.NewToolResultError("org_id is required"), nil
+	}
+	rawModelIDs, ok := args["model_ids"].([]any)
+	if !ok {
+		return mcp.NewToolResultError("model_ids is required and must be an array of strings"), nil
+	}
+	modelIDs := make([]string, 0, len(rawModelIDs))
+	for _, v := range rawModelIDs {
+		s, ok := v.(string)
+		if !ok {
+			return mcp.NewToolResultError("model_ids must be an array of strings"), nil
+		}
+		modelIDs = append(modelIDs, s)
+	}
+
+	if err := h.client.SetOrgBedrockModels(ctx, orgID, modelIDs); err != nil {
+		// Surfaces the server's 400 body verbatim (error, rejected,
+		// invokableModels, detail — truncated at 512 bytes by
+		// doJSONHeaders' error-sanitization) when the caller tried to
+		// widen beyond the CDK-derived allowlist — this is the
+		// expected, actionable error shape for that case, not a bug.
+		// The richer fields (not just a bare "error" string) matter
+		// here: this is a user-facing admin action, so the response
+		// names the real invokable set directly rather than making the
+		// caller guess or re-query org_bedrock_models_list.
+		return mcp.NewToolResultError(fmt.Sprintf("failed to set org bedrock models: %v", err)), nil
+	}
+	out, _ := json.Marshal(map[string]any{"orgId": orgID, "allowedModels": modelIDs})
+	return mcp.NewToolResultText(string(out)), nil
 }
 
 func (h *handlers) modelList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

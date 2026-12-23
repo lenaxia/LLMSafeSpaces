@@ -345,6 +345,46 @@ class ProviderCredential:
 
 
 @dataclass
+class BedrockStatus:
+    """The platform's Bedrock-via-IRSA configuration (follow-up to
+    #2444 -- "configurable via UX/API/MCP/SDK"). Mirrors the API's
+    BedrockStatusResponse (api/internal/handlers/bedrock_status.go in
+    the LLMSafeSpaces repo) field-for-field.
+
+    `credentialSeeded` can legitimately disagree with `enabled` for one
+    restart cycle: flipping the admin setting to true does not
+    retroactively seed the admin credential row until the next
+    reconciliation (today: next API process start). Poll
+    `credentialSeeded`, do not infer it from `enabled`.
+    """
+
+    enabled: bool
+    credentialSeeded: bool
+    roleARN: str
+    modelAllowlist: list[str]
+    region: str | None = None
+    slug: str | None = None
+
+
+@dataclass
+class BedrockCandidateModels:
+    """Response for GET /orgs/{id}/policies/bedrock-models (this task,
+    2026-12-23 -- the write half of Bedrock configurability). Mirrors
+    the API's BedrockCandidateModelsResponse field-for-field.
+
+    `allowedSubset` is `None` when the org has no `allowed_models`
+    policy set at all (unrestricted -- every candidate is currently
+    usable); a present, possibly-empty list means the org has an
+    explicit subset (empty = every model explicitly disabled).
+    `restricted` mirrors whether `allowedSubset` is not None.
+    """
+
+    candidates: list[str]
+    restricted: bool
+    allowedSubset: list[str] | None = None
+
+
+@dataclass
 class UpdateProviderCredentialRequest:
     name: str | None = None
     apiKey: str | None = None

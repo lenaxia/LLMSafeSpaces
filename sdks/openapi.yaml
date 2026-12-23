@@ -2921,6 +2921,36 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  # --- Bedrock-via-IRSA dedicated status (follow-up to #2444 —
+  # "configurable via UX/API/MCP/SDK"). Read-only: Bedrock is
+  # enabled/disabled via the generic admin settings endpoint
+  # (PUT /admin/settings/credentials.bedrockEnabled), not through this
+  # route. See api/internal/handlers/bedrock_status.go for the full
+  # design rationale.
+  /admin/bedrock/status:
+    get:
+      tags: [credentials]
+      summary: Get the platform's Bedrock-via-IRSA status
+      description: >
+        Reports whether Bedrock-via-IRSA is enabled, whether the admin
+        credential row is actually seeded right now, the allowlisted
+        model IDs, the AWS region, and the IRSA role ARN workspace pods
+        assume. Admin-only. CredentialSeeded can legitimately disagree
+        with Enabled for one restart cycle — enabling the flag does not
+        retroactively seed the credential until the next reconciliation.
+      operationId: getBedrockStatus
+      x-feature-gated: true
+      responses:
+        "200":
+          description: Bedrock-via-IRSA status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BedrockStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   # --- MCP Servers (Epic 53) ---
   /admin/mcp-servers:
     get:
@@ -7852,6 +7882,23 @@ paths:
         (string <= 10000), allow_user_prompt (bool), allow_user_mcp_servers
         (bool), max_mcp_servers_per_workspace (int), default_runtime
         (string), allowed_image_configs (string[]).
+
+        For allowed_models specifically: any entry that looks like a
+        Bedrock model ID (an "anthropic." vendor-prefixed ID, optionally
+        with a region prefix like "us.") is additionally validated
+        against the platform's real, CDK/IAM-derived invokable Bedrock
+        model set — see GET /orgs/{id}/policies/bedrock-models for that
+        same candidate list. A Bedrock-shaped ID outside that set is
+        rejected with 400 and the richer
+        BedrockModelRejection body below (not the generic BadRequest
+        shape) — the response names which entries were rejected AND the
+        real invokable set they were checked against, since this is a
+        user-facing admin action and the whole reason this set is
+        dynamic is so a caller never has to guess at, or independently
+        track, what IAM actually permits; every non-Bedrock entry, and
+        any in-set Bedrock entry, is unaffected. This only lets an org
+        narrow the platform's Bedrock model set, never widen it beyond
+        what IAM actually permits to invoke.
       operationId: setOrgPolicy
       parameters:
         - $ref: "#/components/parameters/OrgId"
@@ -7877,7 +7924,16 @@ paths:
                     type: string
                     enum: [ok]
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: |
+            Invalid policy value, OR (allowed_models only) a Bedrock-shaped
+            model ID outside the platform's real invokable set — see
+            BedrockModelRejection.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Error"
+                  - $ref: "#/components/schemas/BedrockModelRejection"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -7914,6 +7970,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /orgs/{id}/policies/bedrock-models:
+    get:
+      tags: [orgs]
+      summary: List Bedrock models an org could allow, and its current subset (org admin)
+      description: |
+        Read-only companion to PUT /orgs/{id}/policies/allowed_models,
+        added for the Bedrock-via-IRSA org-model-subset UI. `candidates`
+        is the platform's real, CDK/IAM-derived invokable Bedrock model
+        list (the same set a write to allowed_models is validated
+        against for any Bedrock-shaped model ID it contains — see the
+        400 response on that PUT). `allowedSubset` is null when the org
+        has no allowed_models policy set at all (unrestricted — every
+        candidate is currently usable), or the org's current
+        allowed_models value when one is set (possibly empty, meaning
+        the org explicitly disabled every model); `restricted` mirrors
+        whether allowedSubset is non-null. Not feature-gated (unlike the
+        PUT) — members/admins can always see the candidate list and
+        current state even on a plan that can't change it.
+      operationId: getBedrockCandidateModels
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: Bedrock candidate models and the org's current subset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BedrockCandidateModels"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   # --- Org prompt & agent roles ---
   /orgs/{id}/prompt:
     get:
@@ -12126,6 +12214,107 @@ components:
         bindWarning:
           type: string
           description: Present when the credential was created but its auto-bind failed
+    BedrockStatus:
+      type: object
+      description: >
+        The platform's Bedrock-via-IRSA configuration (follow-up to
+        #2444). CredentialSeeded can legitimately disagree with Enabled
+        for one restart cycle — see each field's description.
+      properties:
+        enabled:
+          type: boolean
+          description: Live value of the credentials.bedrockEnabled admin setting.
+        credentialSeeded:
+          type: boolean
+          description: >
+            Whether the admin-owned Bedrock credential row actually
+            exists right now. Does not necessarily equal Enabled:
+            flipping the flag to true does not seed the row until the
+            next reconciliation (today: next API process start).
+        region:
+          type: string
+          description: AWS region the seeded credential declares. Empty when never seeded.
+        roleARN:
+          type: string
+          description: >
+            IRSA role ARN workspace pods assume for Bedrock calls, when
+            known to the API process. Empty string (not omitted) when
+            unknown.
+        modelAllowlist:
+          type: array
+          items:
+            type: string
+          description: >
+            Bedrock model IDs the seeded credential allows, auto-derived
+            from the platform's single source of truth at seed time —
+            never independently editable.
+        slug:
+          type: string
+          description: >
+            Stable provider identity both harnesses key their native
+            Bedrock integration to ("amazon-bedrock" when seeded; empty
+            otherwise).
+    BedrockCandidateModels:
+      type: object
+      description: >
+        Response for GET /orgs/{id}/policies/bedrock-models. See that
+        route's description for the nil-vs-empty-array meaning of
+        allowedSubset.
+      properties:
+        candidates:
+          type: array
+          items:
+            type: string
+          description: The platform's real, CDK/IAM-derived invokable Bedrock model IDs.
+        allowedSubset:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: >
+            The org's current allowed_models value, or null if the org
+            has no allowed_models policy set (unrestricted).
+        restricted:
+          type: boolean
+          description: True when the org has an explicit allowed_models policy set.
+    BedrockModelRejection:
+      type: object
+      description: >
+        400 body for PUT /orgs/{id}/policies/allowed_models when the
+        submitted value contains a Bedrock-shaped model ID outside the
+        platform's real invokable set. Deliberately richer than the
+        generic Error shape — a plain 400 would leave the caller to
+        guess what IS allowed; this names it directly so a human admin
+        (not just a script) can self-serve the fix without a second
+        GET /orgs/{id}/policies/bedrock-models round trip, though that
+        route reports the identical invokableModels list for a
+        pre-write check.
+      properties:
+        error:
+          type: string
+          example: allowed_models includes Bedrock model IDs that are not in the platform's invokable set
+        rejected:
+          type: array
+          items:
+            type: string
+          description: The submitted model IDs that were outside the invokable set.
+        invokableModels:
+          type: array
+          items:
+            type: string
+          description: >
+            The platform's full real, CDK/IAM-derived invokable Bedrock
+            model set at the moment of this write — the same list
+            GET /orgs/{id}/policies/bedrock-models's `candidates` field
+            reports. An org's allowed_models may be any subset of this,
+            never a superset.
+        detail:
+          type: string
+          description: >
+            Human-readable guidance: narrow to a subset of
+            invokableModels, or contact a platform admin if an expected
+            model is missing (it's added via IAM + the
+            BEDROCK_INVOKE_MODEL_IDS ConfigMap, not this endpoint).
     McpServer:
       type: object
       required: [id, name, transport, hasSecret, enabled]

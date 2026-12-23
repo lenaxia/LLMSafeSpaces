@@ -581,6 +581,74 @@ func (s *AdminProviderCredentialsService) List(ctx context.Context) ([]ProviderC
 	return result, err
 }
 
+// BedrockStatusResponse mirrors the API's dedicated Bedrock-via-IRSA
+// status contract (follow-up to #2444 — "configurable via
+// UX/API/MCP/SDK"; see api/internal/handlers/bedrock_status.go in the
+// LLMSafeSpaces repo for the full design). Region and RoleARN are
+// best-effort (see the API type's doc comment); CredentialSeeded can
+// legitimately disagree with Enabled for one restart cycle — poll it
+// rather than inferring it from Enabled.
+type BedrockStatusResponse struct {
+	Enabled          bool     `json:"enabled"`
+	CredentialSeeded bool     `json:"credentialSeeded"`
+	Region           string   `json:"region,omitempty"`
+	RoleARN          string   `json:"roleARN"`
+	ModelAllowlist   []string `json:"modelAllowlist"`
+	Slug             string   `json:"slug,omitempty"`
+}
+
+// BedrockStatus reports the platform's Bedrock-via-IRSA configuration.
+// Admin-only: GET /admin/bedrock/status. Read-only — Bedrock is
+// enabled/disabled via the generic admin settings endpoint
+// (PUT /admin/settings/credentials.bedrockEnabled; not yet wrapped by
+// this SDK), not through this service; this method exists because that
+// generic passthrough cannot report CredentialSeeded, Region, RoleARN
+// or ModelAllowlist without the caller re-deriving them itself.
+func (s *AdminProviderCredentialsService) BedrockStatus(ctx context.Context) (*BedrockStatusResponse, error) {
+	var result BedrockStatusResponse
+	err := s.c.do(ctx, "GET", "/admin/bedrock/status", nil, &result)
+	return &result, err
+}
+
+// BedrockCandidateModelsResponse mirrors the API's org-scoped Bedrock
+// candidate-model-list contract (this task, 2026-12-23 — the write
+// half of "configurable via UX/API/MCP/SDK"). AllowedSubset is nil when
+// the org has no allowed_models policy set (unrestricted); a non-nil,
+// possibly-empty slice means the org has an explicit subset (empty =
+// every model explicitly disabled).
+type BedrockCandidateModelsResponse struct {
+	Candidates    []string  `json:"candidates"`
+	AllowedSubset *[]string `json:"allowedSubset,omitempty"`
+	Restricted    bool      `json:"restricted"`
+}
+
+// BedrockCandidateModels lists the org-scoped Bedrock candidate models
+// and the org's current allowed_models subset. Org-admin:
+// GET /orgs/{orgID}/policies/bedrock-models. Read-only companion to
+// SetOrgBedrockModels below.
+func (s *AdminProviderCredentialsService) BedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResponse, error) {
+	var result BedrockCandidateModelsResponse
+	err := s.c.do(ctx, "GET", "/orgs/"+orgID+"/policies/bedrock-models", nil, &result)
+	return &result, err
+}
+
+// SetOrgBedrockModels writes the org's Bedrock model subset through the
+// existing, generic org-policy PUT (allowed_models) — NOT a new write
+// mechanism; this is a thin, Bedrock-flavored convenience over that
+// endpoint so the two can never drift from each other by construction.
+// modelIDs is the FULL desired allowed_models value (Bedrock IDs and
+// any other provider's model IDs the org allows) — it replaces the
+// existing value, it does not merge with it. A Bedrock-shaped ID
+// outside the platform's real, CDK/IAM-derived invokable set is
+// rejected server-side; that rejection surfaces as this call's error.
+// Org-admin, Business+ plan: PUT /orgs/{orgID}/policies/allowed_models.
+func (s *AdminProviderCredentialsService) SetOrgBedrockModels(ctx context.Context, orgID string, modelIDs []string) error {
+	if modelIDs == nil {
+		modelIDs = []string{}
+	}
+	return s.c.do(ctx, "PUT", "/orgs/"+orgID+"/policies/allowed_models", modelIDs, nil)
+}
+
 // UsageService handles usage and quota queries.
 type UsageService struct{ c *Client }
 

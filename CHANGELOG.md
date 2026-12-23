@@ -5,6 +5,43 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.66] - 2026-12-23
+
+### Added — Bedrock-via-IRSA write surface: org model subset (UX/API/MCP/SDK)
+
+- Follow-up to #2465 (read-only Bedrock status) and the open request for
+  an actual configure surface, not just a view. Settled three open
+  design questions against the real code rather than assuming:
+  - **Region**: not made configurable. `llmsafespaces-aws-cdk` deploys
+    exactly one region per CDK stage; there's no second region to
+    select between, so a runtime region setting would be a no-op.
+  - **Enable/disable**: stays on the existing
+    `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — #2465's
+    reasoning for not duplicating it was already correct.
+  - **Org model subset**: this was the real gap, and it turned out
+    `pkg/types/orgs_policy.go`'s generic `allowed_models` org policy
+    already lets an org narrow its member-visible model set — it just
+    had no validation against anything. Made additive, not a second
+    mechanism:
+    - `PUT /api/v1/orgs/:id/policies/allowed_models` now rejects a
+      Bedrock-shaped model ID that isn't in the platform's real,
+      CDK/IAM-derived invokable set (`resolveBedrockInvokeModelIDs`);
+      every non-Bedrock entry and any in-set Bedrock entry is
+      unaffected. An org can narrow within the set, never widen beyond
+      what IAM actually permits to invoke.
+    - New `GET /api/v1/orgs/:id/policies/bedrock-models` reports the
+      candidate set plus the org's current subset, so a UI can render
+      checkboxes before attempting a write.
+    - New MCP tools `org_bedrock_models_list` / `org_bedrock_models_set`
+      and matching Go/TypeScript/Python SDK methods mirror the existing
+      `bedrock_status` tool's read-only conventions for the write side.
+    - New `BedrockModelSubsetPanel` in the Platform LLM Provider
+      Credentials admin tab: checkboxes against the real candidate
+      list, wired to the new endpoints.
+- Tests: 16 new Go unit tests for the validation + candidate endpoint,
+  plus MCP tool, Go/TypeScript/Python SDK, and frontend component
+  tests for the new surfaces.
+
 ## [0.44.65] - 2026-12-22
 
 ### Changed — Bedrock-via-IRSA model allowlist: drop 4.6/4.8-generation, 5.5+ only

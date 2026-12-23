@@ -478,6 +478,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	var workspaceEnvHandler *handlers.WorkspaceEnvHandler
 	var unlockDEKHandler *handlers.UnlockDEKHandler
 	var adminProvCredHandler *handlers.AdminProviderCredentialsHandler
+	var bedrockStatusHandler *handlers.BedrockStatusHandler
 	var userProvCredHandler *handlers.UserProviderCredentialsHandler
 	var imageFactoryHandler *handlers.ImageFactoryHandler
 	var imageFactoryAdminHandler *handlers.ImageFactoryAdminHandler
@@ -716,6 +717,18 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		if err := ensureBedrockCredential(context.Background(), pgStore, instanceSettings, providerCredsProv, log); err != nil {
 			log.Warn("bedrock credential reconciliation skipped", "error", err.Error())
 		}
+
+		// Dedicated Bedrock-via-IRSA status surface (follow-up to
+		// #2444 — "configurable via UX/API/MCP/SDK"; see
+		// api/internal/handlers/bedrock_status.go for the design).
+		// BEDROCK_INVOKE_ROLE_ARN is optional and empty by default —
+		// today the role ARN reaches only the controller (as a
+		// --bedrock-invoke-role-arn flag, per helm/values.yaml's
+		// bedrock.invokeRoleArn comment); this env var lets the API
+		// process report the same ARN when a deployment chooses to
+		// also wire it here, without requiring that wiring to exist
+		// for this handler to function.
+		bedrockStatusHandler = handlers.NewBedrockStatusHandler(pgStore, instanceSettings, os.Getenv("BEDROCK_INVOKE_ROLE_ARN"))
 
 		// Epic 64: Workflow + trigger handlers. The workflows.Store wraps the
 		// secrets pgxpool (same connection pool, different table set).
@@ -1564,6 +1577,28 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	if pgOrgStore != nil {
 		policySvc = policy.New(pgOrgStore, svc.Cache)
 		policyHandler = handlers.NewPolicyHandler(pgOrgStore, policySvc, svc.GetAuth(), log)
+		// Wire the org allowed_models write path to the real,
+		// CDK/IAM-derived Bedrock allowlist (this task, 2026-12-23):
+		// rejects a request to widen an org's member-visible Bedrock
+		// model set beyond what the IRSA role's IAM policy actually
+		// permits to invoke, while leaving non-Bedrock model IDs and
+		// narrowing-within-the-set writes unaffected. See
+		// PolicyHandler.rejectedBedrockModelIDs's doc comment.
+		policyHandler.SetBedrockModelSource(func() []string {
+			return resolveBedrockInvokeModelIDs(log)
+		})
+		// GetBedrockCandidateModels (api/internal/handlers/bedrock_status.go)
+		// needs the same model source plus read access to org policies to
+		// show "candidates vs. current subset" — bedrockStatusHandler is
+		// constructed earlier (around the BEDROCK_INVOKE_ROLE_ARN wiring
+		// above) but only gains its org-policy dependency here, once
+		// pgOrgStore exists.
+		if bedrockStatusHandler != nil {
+			bedrockStatusHandler.SetBedrockModelSource(func() []string {
+				return resolveBedrockInvokeModelIDs(log)
+			})
+			bedrockStatusHandler.SetOrgPolicyReader(pgOrgStore)
+		}
 		promptSvc = prompt.New(pgOrgStore, svc.Cache)
 		promptHandler = handlers.NewPromptHandler(pgOrgStore, promptSvc, svc.GetAuth(), log)
 		roleSvc = role.New(pgOrgStore)
@@ -2490,6 +2525,7 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		SettingsHandler:                 settingsHandler,
 		InstanceSettings:                instanceSettings,
 		AdminProviderCredentialsHandler: adminProvCredHandler,
+		BedrockStatusHandler:            bedrockStatusHandler,
 		UserProviderCredentialsHandler:  userProvCredHandler,
 		ImageFactoryHandler:             imageFactoryHandler,
 		ImageFactoryAdminHandler:        imageFactoryAdminHandler,

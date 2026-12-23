@@ -17,6 +17,7 @@ const mockProbeModels = vi.fn();
 const mockListAutoApply = vi.fn();
 const mockCreateAutoApply = vi.fn();
 const mockDeleteAutoApply = vi.fn();
+const mockBedrockStatus = vi.fn();
 
 vi.mock("../../api/providerCredentials", () => ({
   adminProviderCredentialsApi: {
@@ -29,6 +30,14 @@ vi.mock("../../api/providerCredentials", () => ({
     createAutoApply: (id: string, req: unknown) => mockCreateAutoApply(id, req),
     deleteAutoApply: (id: string, targetType: string, targetId?: string) =>
       mockDeleteAutoApply(id, targetType, targetId),
+  },
+  // BedrockStatusPanel (follow-up to #2444) is rendered inside
+  // AdminProviderCredentialsTab and imports bedrockStatusApi from this
+  // same module — mock it here too so this file's tests don't hit a
+  // real network call. Defaults to a never-resolving promise's worth
+  // of "disabled, not seeded" unless a test overrides it.
+  bedrockStatusApi: {
+    get: () => mockBedrockStatus(),
   },
 }));
 
@@ -58,6 +67,13 @@ beforeEach(() => {
   mockListAutoApply.mockResolvedValue([]);
   // Default: probe returns empty model list (no models endpoint available)
   mockProbeModels.mockResolvedValue({ models: [], warning: "no baseURL configured" });
+  // Default: Bedrock disabled and not seeded (BedrockStatusPanel, #2444 follow-up)
+  mockBedrockStatus.mockResolvedValue({
+    enabled: false,
+    credentialSeeded: false,
+    roleARN: "",
+    modelAllowlist: [],
+  });
 });
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
