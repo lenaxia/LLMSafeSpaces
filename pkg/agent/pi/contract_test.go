@@ -96,8 +96,12 @@ func TestContract_GetSession_RecordedState(t *testing.T) {
 	if s.Model == nil || s.Model.ID != "fixture-model" || s.Model.Provider != "fixture" {
 		t.Fatalf("model: %+v", s.Model)
 	}
-	// Best-effort stats ride along: recorded contextUsage {111, 200000}.
-	if s.ContextUsage == nil || s.ContextUsage.Used != 111 || s.ContextUsage.Window != 200000 {
+	// Best-effort stats ride along: recorded contextUsage {118, 200000}.
+	// pi 1.10.0 estimates contextUsage.tokens from the total token count
+	// including output (the recorded 111/7 turn estimates 118); the
+	// 1.8.0-era capture recorded input-only 111 — a real stats semantic
+	// change of the bump, recorded in rpc_surface.json's notes.
+	if s.ContextUsage == nil || s.ContextUsage.Used != 118 || s.ContextUsage.Window != 200000 {
 		t.Fatalf("context usage: %+v", s.ContextUsage)
 	}
 }
@@ -565,14 +569,17 @@ done:
 		t.Fatalf("tool name: %q", toolEnd.Tool.Name)
 	}
 	// Output is the tool_execution_end result payload verbatim (the
-	// recorded shape: {"content":[{"type":"text","text":...}],"details":{}}).
+	// recorded shape: {"content":[{"type":"text","text":...}],
+	// "structuredContent":{...}} — pi 1.10.0 renamed details ->
+	// structuredContent on the final result (the partialResult keeps
+	// details) and keeps the command's trailing newline on the text).
 	var res struct {
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(toolEnd.Tool.Output, &res); err != nil || len(res.Content) == 0 || res.Content[0].Text != "fixture-file" {
+	if err := json.Unmarshal(toolEnd.Tool.Output, &res); err != nil || len(res.Content) == 0 || res.Content[0].Text != "fixture-file\n" {
 		t.Fatalf("tool output not the result content: %v (%s)", err, toolEnd.Tool.Output)
 	}
 	// Text deltas accumulated across two part.delta events.
