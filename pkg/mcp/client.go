@@ -88,6 +88,21 @@ type APIClient interface {
 	// return — this tool does not loosen that guard, it proxies it.
 	GetBedrockStatus(ctx context.Context) (*BedrockStatusResp, error)
 
+	// GetBedrockCandidateModels and SetOrgBedrockModels are the write
+	// half of Bedrock configurability (this task, 2026-12-23): an org
+	// admin can narrow — never widen beyond — the platform's real,
+	// CDK/IAM-derived Bedrock model set for their org. Backed by
+	// GET /api/v1/orgs/:id/policies/bedrock-models and the existing
+	// PUT /api/v1/orgs/:id/policies/allowed_models (which now validates
+	// any Bedrock-shaped entry against that same candidate list — see
+	// api/internal/handlers/policies.go's rejectedBedrockModelIDs).
+	// SetOrgBedrockModels does NOT invent a second write mechanism: it
+	// is a thin, Bedrock-flavored convenience over the generic org
+	// policy PUT, so the two can never drift from each other by
+	// construction.
+	GetBedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResp, error)
+	SetOrgBedrockModels(ctx context.Context, orgID string, modelIDs []string) error
+
 	// Model management
 	ListModels(ctx context.Context, workspaceID string) (json.RawMessage, error)
 	SetModel(ctx context.Context, workspaceID, model string) error
@@ -264,6 +279,18 @@ type BedrockStatusResp struct {
 	RoleARN          string   `json:"roleARN"`
 	ModelAllowlist   []string `json:"modelAllowlist"`
 	Slug             string   `json:"slug,omitempty"`
+}
+
+// BedrockCandidateModelsResp mirrors
+// api/internal/handlers.BedrockCandidateModelsResponse — same
+// duplication rationale as BedrockStatusResp above. AllowedSubset is a
+// pointer so nil (no allowed_models policy set — unrestricted) is
+// distinguishable from an empty-but-present slice (org explicitly
+// disabled every model).
+type BedrockCandidateModelsResp struct {
+	Candidates    []string  `json:"candidates"`
+	AllowedSubset *[]string `json:"allowedSubset,omitempty"`
+	Restricted    bool      `json:"restricted"`
 }
 
 // --- Request/response body types (US-46.9: typed request structs) ---
@@ -1014,6 +1041,38 @@ func (c *HTTPClient) GetBedrockStatus(ctx context.Context) (*BedrockStatusResp, 
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// GetBedrockCandidateModels calls the org-scoped Bedrock candidate-list
+// endpoint (this task, 2026-12-23). See the APIClient interface doc
+// comment above.
+func (c *HTTPClient) GetBedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResp, error) {
+	if err := validateID(orgID, "org_id"); err != nil {
+		return nil, err
+	}
+	var resp BedrockCandidateModelsResp
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/orgs/"+orgID+"/policies/bedrock-models", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// SetOrgBedrockModels writes the org's Bedrock model subset via the
+// existing, generic org-policy PUT (allowed_models) — see the
+// interface doc comment above for why this does not invent a second
+// write mechanism. The real validation (reject a model ID outside the
+// CDK-derived allowlist) lives server-side in
+// api/internal/handlers/policies.go; a 400 from that validation
+// surfaces here as this call's error, carrying the server's
+// {"error", "rejected"} body text.
+func (c *HTTPClient) SetOrgBedrockModels(ctx context.Context, orgID string, modelIDs []string) error {
+	if err := validateID(orgID, "org_id"); err != nil {
+		return err
+	}
+	if modelIDs == nil {
+		modelIDs = []string{}
+	}
+	return c.doJSON(ctx, http.MethodPut, "/api/v1/orgs/"+orgID+"/policies/allowed_models", modelIDs, nil)
 }
 
 // --- Model management ---

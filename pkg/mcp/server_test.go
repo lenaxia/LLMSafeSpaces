@@ -110,6 +110,18 @@ func (m *MockAPIClient) GetBedrockStatus(ctx context.Context) (*BedrockStatusRes
 	return args.Get(0).(*BedrockStatusResp), args.Error(1)
 }
 
+func (m *MockAPIClient) GetBedrockCandidateModels(ctx context.Context, orgID string) (*BedrockCandidateModelsResp, error) {
+	args := m.Called(ctx, orgID)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*BedrockCandidateModelsResp), args.Error(1)
+}
+
+func (m *MockAPIClient) SetOrgBedrockModels(ctx context.Context, orgID string, modelIDs []string) error {
+	return m.Called(ctx, orgID, modelIDs).Error(0)
+}
+
 func (m *MockAPIClient) BindCredential(ctx context.Context, workspaceID string, credentialIDs []string) error {
 	return m.Called(ctx, workspaceID, credentialIDs).Error(0)
 }
