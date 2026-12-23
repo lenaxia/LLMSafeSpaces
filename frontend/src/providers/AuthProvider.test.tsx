@@ -74,4 +74,45 @@ describe("AuthProvider", () => {
   it("throws when useAuth is used outside provider", () => {
     expect(() => render(<TestConsumer />)).toThrow("useAuth must be used within AuthProvider");
   });
+
+  it("refetches /auth/me on window focus when a user is already loaded", async () => {
+    (authApi.me as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ id: "u1", username: "alice", role: "user" })
+      .mockResolvedValueOnce({ id: "u1", username: "alice", role: "admin" });
+    render(<AuthProvider><TestConsumer /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("user").textContent).toBe("alice"));
+    expect(authApi.me).toHaveBeenCalledTimes(1);
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+
+    expect(authApi.me).toHaveBeenCalledTimes(2);
+    // Role isn't rendered by TestConsumer, but the refetch must have landed
+    // without clearing the existing user.
+    expect(screen.getByTestId("user").textContent).toBe("alice");
+  });
+
+  it("does not call /auth/me on window focus when no user is loaded", async () => {
+    (authApi.me as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("401"));
+    render(<AuthProvider><TestConsumer /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+    expect(authApi.me).toHaveBeenCalledTimes(1);
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+
+    // Still just the one mount-time call — an anonymous tab has nothing to refresh.
+    expect(authApi.me).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the existing user when a focus refetch fails", async () => {
+    (authApi.me as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ id: "u1", username: "alice", role: "user" })
+      .mockRejectedValueOnce(new Error("network blip"));
+    render(<AuthProvider><TestConsumer /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("user").textContent).toBe("alice"));
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+
+    // A transient failure on refetch must not log the tab out.
+    expect(screen.getByTestId("user").textContent).toBe("alice");
+  });
 });

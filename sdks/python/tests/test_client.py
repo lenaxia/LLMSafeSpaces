@@ -473,7 +473,7 @@ def test_admin_provider_credentials_bedrock_status():
             "credentialSeeded": True,
             "region": "us-west-2",
             "roleARN": "arn:aws:iam::572169125554:role/BedrockInvokeRole",
-            "modelAllowlist": ["anthropic.claude-sonnet-4-6"],
+            "modelAllowlist": ["us.anthropic.claude-sonnet-5-5"],
             "slug": "amazon-bedrock",
         }
     )
@@ -484,7 +484,7 @@ def test_admin_provider_credentials_bedrock_status():
     assert result.region == "us-west-2"
     assert result.roleARN == "arn:aws:iam::572169125554:role/BedrockInvokeRole"
     assert result.slug == "amazon-bedrock"
-    assert result.modelAllowlist == ["anthropic.claude-sonnet-4-6"]
+    assert result.modelAllowlist == ["us.anthropic.claude-sonnet-5-5"]
 
 
 @respx.mock
@@ -504,6 +504,85 @@ def test_admin_provider_credentials_bedrock_status_disabled():
     assert result.enabled is False
     assert result.credentialSeeded is False
     assert result.modelAllowlist == []
+
+
+@respx.mock
+def test_admin_provider_credentials_bedrock_candidate_models_restricted():
+    # This task, 2026-12-23 -- the write half of Bedrock configurability.
+    respx.get(f"{BASE}/orgs/org-1/policies/bedrock-models").respond(
+        json={
+            "candidates": ["us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"],
+            "allowedSubset": ["us.anthropic.claude-sonnet-5-5"],
+            "restricted": True,
+        }
+    )
+    client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
+    result = client.admin_provider_credentials.bedrock_candidate_models("org-1")
+    assert result.candidates == ["us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"]
+    assert result.allowedSubset == ["us.anthropic.claude-sonnet-5-5"]
+    assert result.restricted is True
+
+
+@respx.mock
+def test_admin_provider_credentials_bedrock_candidate_models_unrestricted():
+    # No allowed_models policy set -- allowedSubset must decode as
+    # None, not an empty list, so the two are distinguishable.
+    respx.get(f"{BASE}/orgs/org-1/policies/bedrock-models").respond(
+        json={
+            "candidates": ["us.anthropic.claude-sonnet-5-5"],
+            "restricted": False,
+        }
+    )
+    client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
+    result = client.admin_provider_credentials.bedrock_candidate_models("org-1")
+    assert result.allowedSubset is None
+    assert result.restricted is False
+
+
+@respx.mock
+def test_admin_provider_credentials_set_org_bedrock_models():
+    route = respx.put(f"{BASE}/orgs/org-1/policies/allowed_models").respond(
+        json={"status": "ok"}
+    )
+    client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
+    client.admin_provider_credentials.set_org_bedrock_models(
+        "org-1", ["us.anthropic.claude-sonnet-5-5"]
+    )
+    assert route.called
+    sent = route.calls[0].request
+    import json as _json
+
+    assert _json.loads(sent.content) == ["us.anthropic.claude-sonnet-5-5"]
+
+
+@respx.mock
+def test_admin_provider_credentials_set_org_bedrock_models_rejects_outside_allowlist():
+    # A Bedrock-shaped model ID outside the CDK-derived allowlist is a
+    # real 400 from the server; this must surface as a raised error,
+    # not a silent success, AND the richer body (rejected +
+    # invokableModels) must be reachable via the exception's `body`
+    # attribute, not discarded — this is a user-facing admin action
+    # (orchestrator ruling, 2026-12-23).
+    respx.put(f"{BASE}/orgs/org-1/policies/allowed_models").respond(
+        status_code=400,
+        json={
+            "error": "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
+            "rejected": ["us.anthropic.claude-sonnet-4-6"],
+            "invokableModels": ["us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"],
+            "detail": "ask a platform admin",
+        },
+    )
+    client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
+    with pytest.raises(LLMSafeSpacesError) as excinfo:
+        client.admin_provider_credentials.set_org_bedrock_models(
+            "org-1", ["us.anthropic.claude-sonnet-4-6"]
+        )
+    assert excinfo.value.body is not None
+    assert excinfo.value.body["rejected"] == ["us.anthropic.claude-sonnet-4-6"]
+    assert excinfo.value.body["invokableModels"] == [
+        "us.anthropic.claude-sonnet-5-5",
+        "us.anthropic.claude-opus-5-5",
+    ]
 
 
 @respx.mock

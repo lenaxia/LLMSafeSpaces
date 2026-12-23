@@ -17,6 +17,9 @@ vi.mock("../../api/policies", () => ({
     listOrg: (id: string) => mockListOrgPolicies(id),
     setOrg: vi.fn().mockResolvedValue(undefined),
   },
+  bedrockPoliciesApi: {
+    candidateModels: vi.fn().mockResolvedValue({ candidates: [], restricted: false }),
+  },
 }));
 
 const ORG: OrgResponse = {

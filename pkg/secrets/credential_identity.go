@@ -142,6 +142,26 @@ func ValidateModelAllowlist(ids []string) error {
 // independently); change both together and say so in the commit
 // message, the same discipline the CDK file's own comment asks for.
 var BedrockInvokeModelIDs = []string{
-	"us.anthropic.claude-sonnet-4-6",
-	"us.anthropic.claude-opus-4-8",
+	// Per explicit user instruction 2026-12-22: no 4.6/4.8-generation
+	// models anymore, only 5.5 or later. Per explicit user instruction
+	// 2026-12-23: the "global." cross-region profiles too, not just
+	// "us." -- a wider inference-profile capacity pool for the same
+	// models, granted alongside (not instead of) "us.". claude-opus-5-6
+	// removed 2026-12-23: confirmed BROKEN on Bedrock itself (a real
+	// ValidationException about the model's data-retention-mode
+	// requirement, reproduced directly via `aws bedrock-runtime
+	// converse`, independent of this platform's IAM/config), not
+	// something re-adding IAM access or any app-side fix could repair.
+	// MUST stay in lockstep with llmsafespaces-aws-cdk's
+	// BEDROCK_INVOKE_MODEL_IDS (cross-repo, no automated pin -- see
+	// that function's comment for the real destination-region
+	// verification this list depends on).
+	"us.anthropic.claude-sonnet-5-5",
+	"us.anthropic.claude-sonnet-5-6",
+	"us.anthropic.claude-opus-5-5",
+	"us.anthropic.claude-haiku-5-5",
+	"global.anthropic.claude-sonnet-5-5",
+	"global.anthropic.claude-sonnet-5-6",
+	"global.anthropic.claude-opus-5-5",
+	"global.anthropic.claude-haiku-5-5",
 }

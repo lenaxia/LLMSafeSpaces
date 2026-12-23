@@ -18,6 +18,14 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
+// bedrockModelsProviderID is the literal provider identity the live
+// Bedrock catalog reports (ModelsHandler's own copy of
+// api/internal/app/secrets_adapters.go's bedrockProviderSlug constant —
+// not imported directly to avoid a handlers->app import cycle, the same
+// reason PolicyHandler.BedrockModelSource is a function type rather than
+// an app.* reference). MUST equal "amazon-bedrock" exactly.
+const bedrockModelsProviderID = "amazon-bedrock"
+
 // ModelClient is the caller-shaped interface ModelsHandler needs from an
 // agent client: fetch the catalog and push config changes. Worklog 0377
 // H2-a: split from the fat AgentClient (5 methods) so the handler depends
@@ -59,6 +67,22 @@ type ModelsHandler struct {
 	relayActive     bool
 	relayChecker    RelayStateChecker
 	logger          pkginterfaces.LoggerInterface
+
+	// bedrockModels is optional (nil in tests that don't care about
+	// Bedrock) — mirrors PolicyHandler.bedrockModels (see
+	// policies.go's BedrockModelSource doc comment for why this is a
+	// function type rather than importing app directly). Wired by
+	// app.New via SetBedrockModelSource so ListModels can drop a
+	// Bedrock catalog entry the platform's IAM role cannot actually
+	// invoke (2026-12-23: the live catalog genuinely lists bare
+	// foundation-model IDs like "anthropic.claude-opus-5-5" alongside
+	// the invokable region-prefixed inference-profile ID
+	// "us.anthropic.claude-opus-5-5" — selecting the bare one is a
+	// real, selectable trap: SetModel persists it, agentd's boot
+	// resolver can't find it in the seeded credential's Models map,
+	// and the workspace shows "default model ... unavailable" despite
+	// looking like a normal catalog pick).
+	bedrockModels BedrockModelSource
 }
 
 // NewModelsHandler creates a ModelsHandler with the required ModelClient.
@@ -73,6 +97,16 @@ func NewModelsHandler(agentClient ModelClient) *ModelsHandler {
 func (h *ModelsHandler) SetAgentClient(ac ModelClient)       { h.agentClient = ac }
 func (h *ModelsHandler) SetModelStore(s ModelStore)          { h.wsUpdater = s }
 func (h *ModelsHandler) SetPolicyChecker(p OrgPolicyChecker) { h.policyChecker = p }
+
+// SetBedrockModelSource wires the CDK-derived Bedrock invokable-model
+// source so ListModels can drop a catalog entry the platform's IAM
+// role cannot actually invoke. Optional — a handler with no source
+// configured serves the catalog unfiltered, exactly as before this
+// change (same fail-open convention as PolicyHandler.SetBedrockModelSource).
+func (h *ModelsHandler) SetBedrockModelSource(src BedrockModelSource) {
+	h.bedrockModels = src
+}
+
 func (h *ModelsHandler) SetMetricsRecorder(r ModelSelectionRecorder) {
 	h.metricsRecorder = r
 }
@@ -196,6 +230,36 @@ func (h *ModelsHandler) ListModels(c *gin.Context) {
 		}
 	}
 	annotated = usable
+
+	// Filter Bedrock catalog entries the platform's IAM role cannot
+	// actually invoke (2026-12-23: the live Bedrock catalog lists both
+	// the invokable region-prefixed inference-profile ID and a bare
+	// foundation-model ID for the same model, e.g.
+	// "us.anthropic.claude-opus-5-5" alongside "anthropic.claude-opus-5-5"
+	// — only the former is in the IAM role's allowed ARNs, but both were
+	// previously served as equally-selectable catalog entries). Narrow
+	// on purpose: only drops amazon-bedrock entries, and only when
+	// SetBedrockModelSource was wired and returned a non-empty set —
+	// same fail-open convention as PolicyHandler.rejectedBedrockModelIDs,
+	// so a plumbing gap degrades to "unfiltered", never to "no models".
+	if h.bedrockModels != nil {
+		if invokable := h.bedrockModels(); len(invokable) > 0 {
+			allowed := make(map[string]struct{}, len(invokable))
+			for _, id := range invokable {
+				allowed[id] = struct{}{}
+			}
+			filtered := make([]annotatedModel, 0, len(annotated))
+			for _, m := range annotated {
+				if m.ProviderID == bedrockModelsProviderID {
+					if _, ok := allowed[m.ID]; !ok {
+						continue
+					}
+				}
+				filtered = append(filtered, m)
+			}
+			annotated = filtered
+		}
+	}
 
 	// US-43.8: Filter by org policy.
 	if h.policyChecker != nil && h.wsUpdater != nil {

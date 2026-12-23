@@ -27,6 +27,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     authApi.me().then(setUser).catch(() => setUser(null)).finally(() => setLoading(false));
   }, []);
 
+  // Refetch /auth/me whenever the tab regains focus. `user` is otherwise set
+  // once on mount and never updated except by an explicit login/register/
+  // logout in this tab, so a server-side profile change (e.g. an admin
+  // promoting the account's role) does not show up until a full reload.
+  // Only refetches for an already-authenticated tab — an anonymous tab
+  // (e.g. sitting on the login page) has nothing to refresh, and calling
+  // /auth/me there would just log a 401 for no benefit. A failed refetch
+  // (transient network blip) is swallowed rather than clearing `user`: losing
+  // focus briefly must not log an otherwise-valid session out.
+  useEffect(() => {
+    const onFocus = () => {
+      setUser((current) => {
+        if (current) {
+          authApi.me().then(setUser).catch(() => {});
+        }
+        return current;
+      });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
   const login = useCallback(async (username: string, password: string, rememberMe?: boolean) => {
     const res = await authApi.login({ email: username, password, rememberMe });
     setUser(res.user);

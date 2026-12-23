@@ -5,7 +5,203 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.71] - 2026-12-23
+
+### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
+
+- Merged from PR #2465 (originally from an earlier worker, never
+  previously released): a read-only status view for the platform's
+  Bedrock-via-IRSA admin credential, across every surface —
+  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
+  MCP tool, matching Go/TypeScript/Python SDK methods, and a
+  `BedrockStatusPanel` in the admin settings UI. Reports whether
+  `credentials.bedrockEnabled` is on, whether the credential is
+  actually seeded, the region, the IAM role ARN, and the current model
+  allowlist. Enable/disable stays on the existing generic
+  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
+  separate write tool for that one boolean, by design.
+- Merged 13 commits ahead onto current `main` (which already carries
+  #2468's write-side configurability work on the same files) rather
+  than merged stale — real file-level overlap existed (28 shared
+  files) and was resolved by combining both features' additions,
+  not by discarding either. Caught and fixed 5 real file-interleaving
+  mistakes from an early mechanical resolution pass (Python/TypeScript
+  syntax errors from two separate conflict regions in the same file
+  merging into each other) by re-verifying every touched file's real
+  syntax/build/test status before trusting any resolution, not just
+  the files `tsc`/`go build` happened to catch.
+- Re-confirmed fully green after the merge: Go (`go test ./... -short
+  -timeout 850s`, every package including `cmd/workspace-agentd`),
+  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
+  venv), and the full frontend suite (268 files, 3007 tests) — zero
+  regressions anywhere.
+
+## [0.44.70] - 2026-12-23
+
+### Fixed — claude-opus-5-6 removed: confirmed broken on Bedrock itself
+
+- `secrets.BedrockInvokeModelIDs` (the hardcoded fallback) no longer
+  lists `claude-opus-5-6` for either the `us.*` or `global.*` prefix.
+  Real, direct evidence via `aws bedrock-runtime converse`: both return
+  a genuine `ValidationException`, "data retention mode 'default' is
+  not available for this model" — independent of this platform's IAM,
+  network, credentials, or request shape (all ruled out with real
+  tests first). The companion `llmsafespaces-aws-cdk` IAM policy and
+  model-list change, already deployed live, removes the matching grant.
+
+### Fixed — a fresh workspace could race provider-credential loading
+
+- A workspace's pod passes Kubernetes readiness (the controller flips
+  `phase` to `Active`) well before agentd's own Bedrock/opencode
+  provider handshake completes — deliberately, by design: `readyz`
+  never blocks on that handshake (see
+  `cmd/workspace-agentd/server.go`'s `buildReadyzHandler` comment).
+  Live-reproduced: a message sent the instant the chat UI became
+  interactive could race that handshake by the full ~35-40s it takes,
+  surfacing as a real `"Missing auth credential: value"` provider
+  error instead of a normal send.
+- `ChatPage.tsx`'s `handleSend` now queues (the same mechanism already
+  used while a session is busy) rather than sending directly while
+  `agentHealth.providersConfigured` is explicitly `0`. A response with
+  no `agentHealth` at all (a status fetch still in flight, or an older
+  backend predating this field) is NOT read as zero providers and
+  does not block sending — only an explicit `0` does.
+- 2 new tests pin both directions (holds in queue at `0`, sends
+  directly once non-zero); the full frontend suite (268 files, 3007
+  tests) re-confirmed green with zero regressions.
+
+## [0.44.69] - 2026-12-23
+
+### Added — global.* cross-region inference profiles, alongside us.*
+
+- Per explicit user instruction: enable Bedrock's "global." cross-region
+  inference profiles too, not just "us.". Motivated by a real, live
+  chat failure (`generation produced no content (empty assistant
+  turn)`) that traced to a documented pre-existing silence class —
+  almost certainly a `us.*`-pool capacity/429 Bedrock swallows at the
+  harness translation layer without surfacing the real cause. A
+  second, wider inference-profile pool gives the request somewhere
+  else to route; both prefixes are additive, never a replacement.
+- `secrets.BedrockInvokeModelIDs` (the hardcoded fallback) now lists
+  both `us.*` and `global.*` for all 5 models. The companion
+  `llmsafespaces-aws-cdk` change widens `BedrockInvokeRole`'s IAM
+  policy and `ClusterStack.bedrockInvokeModelIds` to match — confirmed
+  the real `global.*` profile's destination ARN shape via `aws bedrock
+  get-inference-profile` rather than assumed (a region-less
+  foundation-model ARN plus the local region's, genuinely different
+  from the `us.*` profile's 3-enumerated-region fan-out).
+- Fixed a real, confirmed-live cosmetic bug while here: the
+  `bedrock_irsa_credential_seeded` startup log line referenced the
+  hardcoded `secrets.BedrockInvokeModelIDs` directly instead of the
+  resolved dynamic value already in scope — it kept reporting the
+  stale 5-entry list even once the real dynamic env var path was
+  seeding the correct, larger `global.*`-inclusive list. The seeded
+  credential itself was never affected; only this log line.
+
+## [0.44.68] - 2026-12-23
+
+### Fixed — BEDROCK_INVOKE_MODEL_IDS format: comma-separated, not JSON
+
+- Real, confirmed-live incident: the `BEDROCK_INVOKE_MODEL_IDS`
+  ConfigMap value, JSON.stringify'd in `llmsafespaces-aws-cdk`, was
+  substituted via Flux's `postBuild.substituteFrom` into the
+  HelmRelease's QUOTED `bedrock.invokeModelIds: "${BEDROCK_INVOKE_MODEL_IDS}"`
+  value. Flux substitution is a raw text replacement performed BEFORE
+  YAML parsing: substituting a `["a","b"]`-shaped string inside an
+  already-quoted YAML scalar produced a YAML flow SEQUENCE, not a
+  string. `.Values.bedrock.invokeModelIds` ended up a real
+  `[]interface{}`, and the deployment template's `| quote` rendered it
+  with Go's default `%v` formatting (`[us.anthropic... us.anthropic...]`,
+  space-separated, unquoted) — confirmed live via `kubectl logs`
+  showing `resolveBedrockInvokeModelIDs`'s `json.Unmarshal` correctly
+  rejecting that string and falling back to the hardcoded allowlist.
+  Fail-open, so this was never a user-visible Bedrock outage, but the
+  dynamic-derivation fix landed earlier today (#2468's companion
+  change) was silently inactive on the real cluster from the moment it
+  was deployed.
+- `resolveBedrockInvokeModelIDs` now parses a comma-separated list
+  instead of JSON (the ConfigMap/CDK side switches to
+  `.join(',')`), with an explicit check that rejects a value that
+  still looks JSON-array-shaped (`[`...`]`) rather than silently
+  comma-splitting it into quote-and-bracket-mangled garbage IDs.
+- 4 new/updated Go tests, 1 new CDK test proving the ConfigMap manifest
+  never contains a JSON-array-shaped value for this key.
+
+## [0.44.67] - 2026-12-23
+
+### Fixed — model picker offered Bedrock IDs the IAM role cannot actually invoke
+
+- Live-reproduced: the Bedrock catalog `GET /api/v1/workspaces/:id/models`
+  reports lists both a bare foundation-model ID (`anthropic.claude-opus-5-5`)
+  and its invokable, region-prefixed inference-profile ID
+  (`us.anthropic.claude-opus-5-5`) as separate, equally-selectable
+  catalog entries, but the platform's IAM role (`BedrockInvokeRole`)
+  only permits invoking the latter. Selecting the bare entry in the
+  model picker persisted it verbatim (`SetModel`'s fallback-to-flat
+  path has no qualified form to resolve an unrecognized catalog ID
+  to), and the workspace then showed `default model "..." unavailable
+  — using the agent default model`, because agentd's seeded credential
+  never had that exact ID in its `Models` map.
+- `ListModels` now drops a Bedrock catalog entry outside the real,
+  CDK/IAM-derived invokable set (`resolveBedrockInvokeModelIDs`,
+  the same source #2468's `allowed_models` policy validation already
+  uses) before it reaches the picker — the trap is removed at the
+  source rather than only rejected after the fact. Fail-open by the
+  same convention as #2468's validation: a handler with no
+  `SetBedrockModelSource` configured serves the catalog exactly as
+  before this change, never fewer models.
+- 2 new Go unit tests: the filter drops the non-invokable entry when
+  wired, and serves the catalog unfiltered when not.
+
+## [0.44.66] - 2026-12-23
+
+### Added — Bedrock-via-IRSA write surface: org model subset (UX/API/MCP/SDK)
+
+- Follow-up to #2465 (read-only Bedrock status) and the open request for
+  an actual configure surface, not just a view. Settled three open
+  design questions against the real code rather than assuming:
+  - **Region**: not made configurable. `llmsafespaces-aws-cdk` deploys
+    exactly one region per CDK stage; there's no second region to
+    select between, so a runtime region setting would be a no-op.
+  - **Enable/disable**: stays on the existing
+    `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — #2465's
+    reasoning for not duplicating it was already correct.
+  - **Org model subset**: this was the real gap, and it turned out
+    `pkg/types/orgs_policy.go`'s generic `allowed_models` org policy
+    already lets an org narrow its member-visible model set — it just
+    had no validation against anything. Made additive, not a second
+    mechanism:
+    - `PUT /api/v1/orgs/:id/policies/allowed_models` now rejects a
+      Bedrock-shaped model ID that isn't in the platform's real,
+      CDK/IAM-derived invokable set (`resolveBedrockInvokeModelIDs`);
+      every non-Bedrock entry and any in-set Bedrock entry is
+      unaffected. An org can narrow within the set, never widen beyond
+      what IAM actually permits to invoke.
+    - New `GET /api/v1/orgs/:id/policies/bedrock-models` reports the
+      candidate set plus the org's current subset, so a UI can render
+      checkboxes before attempting a write.
+    - New MCP tools `org_bedrock_models_list` / `org_bedrock_models_set`
+      and matching Go/TypeScript/Python SDK methods mirror the existing
+      `bedrock_status` tool's read-only conventions for the write side.
+    - New `BedrockModelSubsetPanel` in the Platform LLM Provider
+      Credentials admin tab: checkboxes against the real candidate
+      list, wired to the new endpoints.
+- Tests: 16 new Go unit tests for the validation + candidate endpoint,
+  plus MCP tool, Go/TypeScript/Python SDK, and frontend component
+  tests for the new surfaces.
+
+## [0.44.65] - 2026-12-22
+
+### Changed — Bedrock-via-IRSA model allowlist: drop 4.6/4.8-generation, 5.5+ only
+
+- `secrets.BedrockInvokeModelIDs` no longer includes `us.anthropic.claude-sonnet-4-6`/`us.anthropic.claude-opus-4-8`. Replaced with every currently-ACTIVE 5.5+ Sonnet/Opus/Haiku inference profile: `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-sonnet-5-6`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-opus-5-6`, `us.anthropic.claude-haiku-5-5`. Per explicit operator instruction; MUST stay in lockstep with `llmsafespaces-aws-cdk`'s `BEDROCK_INVOKE_MODEL_IDS` IAM allowlist, updated in the same change there.
+
+### Added — pi harness web-search + web-fetch enabled by default (#2464)
+
+- The platform-rendered default pi settings.json now carries the web tools enabled out of the box: `packages: ["npm:pi-web-access@0.49.0"]` (the canonical pi web package — search + URL fetching, zero-config keyless providers; pinned exact per the platform's supply-chain posture) and `defaultTools: ["+web_search", "+fetch_content"]` (pi's "+name adds a tool" vocabulary, composed additively over pi's own defaults). pi v1.8.0 ships no built-in web tools, so the capability rides pi's package mechanism — the pi-side parity of the opencode leg's native websearch surface.
+- Fill-only-what-the-user-hasn't-set (the #2348 hand-written-settings contract): a hand-written `packages` or `defaultTools` key survives verbatim and owns the key; the platform default lands only where the key is absent. Neither default is an Apply source, so neither contributes to restartRequired.
+- Born-red pins in pkg/agent/pi/configwriter_webaccess_test.go: the delivered default without the tools reddens; the hand-written survival contract holds; the fill is idempotent; the unparseable-file leave-alone branch precedes the fill.
+
 ## [0.44.64] - 2026-12-22
 
 ### Added — Bedrock-via-IRSA credential support, both harnesses (#2444)

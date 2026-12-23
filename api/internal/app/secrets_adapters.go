@@ -1137,6 +1137,88 @@ const bedrockEnabledSettingKey = "credentials.bedrockEnabled"
 // harness's native SigV4/AWS-SDK-credential-chain logic would ever
 // engage, silently breaking Bedrock-via-IRSA for both harnesses despite
 // every other field being correct.
+// resolveBedrockInvokeModelIDs returns the real, currently-enabled Bedrock
+// model allowlist. CDK/IAM is the single source of truth for this list
+// (user decision 2026-12-22: it has to be defined somewhere, and the IAM
+// policy's resource ARNs are the real, AWS-enforced boundary) — this
+// function reads it from BEDROCK_INVOKE_MODEL_IDS, a JSON array the
+// cluster-config ConfigMap carries (llmsafespaces-aws-cdk's
+// ClusterStack.bedrockInvokeModelIds -> PlatformStack's ConfigMap write ->
+// helm/values.yaml's bedrock.invokeModelIds -> this env var), rather than
+// a second, hand-synced Go slice that can silently drift from what IAM
+// actually permits — exactly the failure mode a 2026-12-22 live incident
+// hit (the app's own BedrockInvokeModelIDs slice was updated in source
+// but the IAM-granting CDK change and the app's compiled binary landed on
+// different deploy cadences, so the two were briefly, invisibly
+// inconsistent).
+//
+// Falls back to secrets.BedrockInvokeModelIDs (the historical hardcoded
+// list) when the env var is unset or fails to parse — a cluster running
+// an ops-prod values file from before this change exists, or a local/dev
+// environment with no ConfigMap wiring at all, must not silently lose
+// Bedrock access. The fallback is logged at Warn so an operator notices
+// the ConfigMap wiring is missing, rather than assuming the dynamic path
+// is already in effect.
+// resolveBedrockInvokeModelIDs reads the CDK/IAM-derived Bedrock model
+// allowlist from BEDROCK_INVOKE_MODEL_IDS, a comma-separated list of
+// model IDs (NOT JSON — see the 2026-12-23 incident this format change
+// fixes, below), falling back to the hardcoded secrets.BedrockInvokeModelIDs
+// slice when the env var is unset, empty, or every entry is blank.
+//
+// Comma-separated, not JSON: the ConfigMap value was originally
+// JSON.stringify'd in CDK (a genuinely valid JSON array string, e.g.
+// ["us.anthropic.claude-opus-5-5",...]), substituted into the
+// HelmRelease's quoted `invokeModelIds: "${BEDROCK_INVOKE_MODEL_IDS}"`
+// value via Flux's postBuild substituteFrom. Flux substitution is a raw
+// TEXT replacement performed BEFORE YAML parsing — substituting a
+// "[...]"-shaped string inside an already-quoted YAML scalar produced a
+// YAML flow SEQUENCE, not a string: Helm's `.Values.bedrock.invokeModelIds`
+// held an actual []interface{}, and its `| quote` template function
+// rendered that slice with Go's default %v formatting
+// ("[us.anthropic... us.anthropic...]", space-separated, unquoted) —
+// confirmed live via `kubectl logs` showing exactly that string failing
+// this function's json.Unmarshal with "invalid character 'u'". A
+// comma-separated plain string has no YAML-significant characters
+// ("[", "]", '"') to be reinterpreted by the substitution, so it
+// survives the HelmRelease's quoted scalar unchanged — same format
+// class as the already-working BEDROCK_INVOKE_ROLE_ARN (a single ARN
+// string, never hit this because it was never array-shaped).
+func resolveBedrockInvokeModelIDs(logger pkginterfaces.LoggerInterface) []string {
+	raw := os.Getenv("BEDROCK_INVOKE_MODEL_IDS")
+	if raw == "" {
+		return secrets.BedrockInvokeModelIDs
+	}
+	// Explicit rejection of a JSON-array-shaped value (not just "comma-
+	// split it and hope"): the 2026-12-22 format genuinely looked like
+	// this, and comma-splitting it verbatim would silently produce
+	// quote-and-bracket-mangled IDs ([\"us.anthropic...\" instead of
+	// us.anthropic...) that pass this function but are wrong in every
+	// consumer — a worse failure than falling back, because it looks
+	// superficially like 5 real entries instead of 0.
+	trimmedRaw := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmedRaw, "[") && strings.HasSuffix(trimmedRaw, "]") {
+		if logger != nil {
+			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS looks JSON-array-shaped (stale format or a YAML-substitution artifact); falling back to the hardcoded allowlist",
+				"raw", raw)
+		}
+		return secrets.BedrockInvokeModelIDs
+	}
+	var ids []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
+	if len(ids) == 0 {
+		if logger != nil {
+			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS parsed to an empty list; falling back to the hardcoded allowlist",
+				"raw", raw)
+		}
+		return secrets.BedrockInvokeModelIDs
+	}
+	return ids
+}
+
 func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder, settingsSvc bedrockSettingsReader, provider secrets.RootKeyProvider, logger pkginterfaces.LoggerInterface) error {
 	enabled, err := settingsSvc.GetBool(ctx, bedrockEnabledSettingKey)
 	if err != nil {
@@ -1152,14 +1234,15 @@ func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder
 		return fmt.Errorf("admin RootKeyProvider not configured; skipping bedrock credential seed")
 	}
 
+	modelIDs := resolveBedrockInvokeModelIDs(logger)
 	pd := secrets.LLMProviderData{
 		Kind:           "bedrock",
 		Slug:           bedrockProviderSlug,
 		Region:         bedrockDefaultRegion,
 		IsIRSABacked:   true,
-		ModelAllowlist: append([]string(nil), secrets.BedrockInvokeModelIDs...),
+		ModelAllowlist: append([]string(nil), modelIDs...),
 	}
-	for _, id := range secrets.BedrockInvokeModelIDs {
+	for _, id := range modelIDs {
 		pd.Models = append(pd.Models, secrets.LLMModelConfig{ID: id})
 	}
 	if err := pd.Validate(); err != nil {
@@ -1179,7 +1262,15 @@ func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder
 	if err := seeder.UpsertBedrockCredential(ctx, ciphertext); err != nil {
 		return fmt.Errorf("upsert bedrock credential: %w", err)
 	}
-	logger.Info("bedrock_irsa_credential_seeded", "models", secrets.BedrockInvokeModelIDs, "region", bedrockDefaultRegion)
+	// Log the REAL seeded list (modelIDs, from resolveBedrockInvokeModelIDs
+	// above), not the hardcoded secrets.BedrockInvokeModelIDs fallback --
+	// confirmed live (2026-12-23) that this line was misleadingly
+	// stale: the dynamic env var path was genuinely active and seeding
+	// the correct (larger, global.*-inclusive) list, while this log
+	// line kept reporting the hardcoded 5-entry list regardless,
+	// because it referenced the package var directly instead of the
+	// resolved value already in scope.
+	logger.Info("bedrock_irsa_credential_seeded", "models", modelIDs, "region", bedrockDefaultRegion)
 	return nil
 }
 

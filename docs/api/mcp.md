@@ -132,6 +132,8 @@ Question request IDs start with `que_`; permission request IDs start with `per_`
 | `model_list` | `workspace_id` | List available models (requires active workspace) |
 | `model_set` | `workspace_id`, `model` | Set the default model (e.g. `anthropic/claude-sonnet-4-5`) |
 | `bedrock_status` | _(none)_ | Admin-only. Read-only status for the platform's Bedrock-via-IRSA admin credential: whether `credentials.bedrockEnabled` is on, whether the credential is actually seeded, region, IAM role ARN, model allowlist, and the fixed `amazon-bedrock` slug. A non-admin caller gets the same 403 the REST `GET /api/v1/admin/bedrock/status` route gives. Enable/disable the feature via the generic admin settings endpoint (`PUT /api/v1/admin/settings/credentials.bedrockEnabled`) -- there is no separate write tool for this one boolean, by design (see the REST API doc's Bedrock section). |
+| `org_bedrock_models_list` | `org_id` | Org-admin. Lists the platform's real, CDK/IAM-derived invokable Bedrock model IDs, plus the org's current `allowed_models` subset if one is configured (`null` = unrestricted). Read-only companion to `org_bedrock_models_set`. |
+| `org_bedrock_models_set` | `org_id`, `model_ids` | Org-admin, Business+ plan. Sets the org's full `allowed_models` policy value to `model_ids` -- any Bedrock-shaped entry outside the real CDK-derived allowlist is rejected with an error naming it; an org can only narrow within that set, never widen beyond it. Writes through the existing generic org-policy PUT, so this also replaces any non-Bedrock entries previously set there -- pass the complete desired list, not a delta. |
 
 `kind` selects the adapter the agent loads. Valid kinds:
 

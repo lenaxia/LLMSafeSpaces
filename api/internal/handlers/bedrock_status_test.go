@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // fakeBedrockCredentialReader implements BedrockCredentialReader for testing.
@@ -86,7 +87,7 @@ func TestBedrockStatusHandler_Enabled_Seeded(t *testing.T) {
 		OwnerID:        "_platform",
 		Kind:           "bedrock",
 		Slug:           bedrockCredentialSlug,
-		ModelAllowlist: []string{"anthropic.claude-sonnet-4-6"},
+		ModelAllowlist: []string{"us.anthropic.claude-sonnet-5-5"},
 	}
 	h := NewBedrockStatusHandler(
 		&fakeBedrockCredentialReader{row: row},
@@ -101,7 +102,7 @@ func TestBedrockStatusHandler_Enabled_Seeded(t *testing.T) {
 	assert.True(t, resp.Enabled)
 	assert.True(t, resp.CredentialSeeded)
 	assert.Equal(t, "amazon-bedrock", resp.Slug)
-	assert.Equal(t, []string{"anthropic.claude-sonnet-4-6"}, resp.ModelAllowlist)
+	assert.Equal(t, []string{"us.anthropic.claude-sonnet-5-5"}, resp.ModelAllowlist)
 	assert.Equal(t, "arn:aws:iam::572169125554:role/BedrockInvokeRole", resp.RoleARN)
 	assert.Equal(t, "us-west-2", resp.Region)
 }
@@ -215,3 +216,107 @@ func TestPin_BedrockStatusHandler_DefaultRegionMatchesSeeder(t *testing.T) {
 type assertErr struct{}
 
 func (assertErr) Error() string { return "boom" }
+
+// --- GetBedrockCandidateModels (this task, 2026-12-23) ---
+
+// fakeOrgPolicyModelsReader implements orgPolicyModelsReader for testing.
+type fakeOrgPolicyModelsReader struct {
+	byOrg map[string][]*types.OrgPolicy
+	err   error
+}
+
+func (f *fakeOrgPolicyModelsReader) GetOrgPolicies(_ context.Context, orgID string) ([]*types.OrgPolicy, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.byOrg[orgID], nil
+}
+
+func performGetBedrockCandidateModels(h *BedrockStatusHandler, orgID string) *httptest.ResponseRecorder {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/orgs/"+orgID+"/policies/bedrock-models", nil)
+	c.Params = gin.Params{{Key: "id", Value: orgID}}
+	h.GetBedrockCandidateModels(c)
+	return w
+}
+
+func TestBedrockCandidateModels_Unrestricted_NoPolicySet(t *testing.T) {
+	h := NewBedrockStatusHandler(nil, nil, "")
+	h.SetBedrockModelSource(func() []string { return fakeBedrockInvokeModelIDs })
+	h.SetOrgPolicyReader(&fakeOrgPolicyModelsReader{byOrg: map[string][]*types.OrgPolicy{}})
+
+	w := performGetBedrockCandidateModels(h, "org-1")
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp BedrockCandidateModelsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, fakeBedrockInvokeModelIDs, resp.Candidates)
+	assert.Nil(t, resp.AllowedSubset)
+	assert.False(t, resp.Restricted)
+}
+
+func TestBedrockCandidateModels_Restricted_PolicySet(t *testing.T) {
+	h := NewBedrockStatusHandler(nil, nil, "")
+	h.SetBedrockModelSource(func() []string { return fakeBedrockInvokeModelIDs })
+	h.SetOrgPolicyReader(&fakeOrgPolicyModelsReader{byOrg: map[string][]*types.OrgPolicy{
+		"org-1": {
+			{OrgID: "org-1", Key: types.PolicyAllowedModels, Value: json.RawMessage(`["us.anthropic.claude-sonnet-5-5"]`)},
+		},
+	}})
+
+	w := performGetBedrockCandidateModels(h, "org-1")
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp BedrockCandidateModelsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotNil(t, resp.AllowedSubset)
+	assert.Equal(t, []string{"us.anthropic.claude-sonnet-5-5"}, *resp.AllowedSubset)
+	assert.True(t, resp.Restricted)
+}
+
+func TestBedrockCandidateModels_EmptyAllowlist_RestrictedToNothing(t *testing.T) {
+	h := NewBedrockStatusHandler(nil, nil, "")
+	h.SetBedrockModelSource(func() []string { return fakeBedrockInvokeModelIDs })
+	h.SetOrgPolicyReader(&fakeOrgPolicyModelsReader{byOrg: map[string][]*types.OrgPolicy{
+		"org-1": {
+			{OrgID: "org-1", Key: types.PolicyAllowedModels, Value: json.RawMessage(`[]`)},
+		},
+	}})
+
+	w := performGetBedrockCandidateModels(h, "org-1")
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp BedrockCandidateModelsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotNil(t, resp.AllowedSubset)
+	assert.Empty(t, *resp.AllowedSubset)
+	assert.True(t, resp.Restricted, "org explicitly disabled all models — must read as restricted, not unrestricted")
+}
+
+func TestBedrockCandidateModels_NilDeps_DoesNotPanic(t *testing.T) {
+	h := NewBedrockStatusHandler(nil, nil, "")
+	w := performGetBedrockCandidateModels(h, "org-1")
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp BedrockCandidateModelsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.NotNil(t, resp.Candidates)
+	assert.Empty(t, resp.Candidates)
+	assert.Nil(t, resp.AllowedSubset)
+}
+
+func TestBedrockCandidateModels_OrgPolicyReadError_FailsOpenToUnrestricted(t *testing.T) {
+	h := NewBedrockStatusHandler(nil, nil, "")
+	h.SetBedrockModelSource(func() []string { return fakeBedrockInvokeModelIDs })
+	h.SetOrgPolicyReader(&fakeOrgPolicyModelsReader{err: assertErr{}})
+
+	w := performGetBedrockCandidateModels(h, "org-1")
+	require.Equal(t, http.StatusOK, w.Code, "an org-policy lookup error must not fail the whole candidate-list read")
+
+	var resp BedrockCandidateModelsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, fakeBedrockInvokeModelIDs, resp.Candidates)
+	assert.Nil(t, resp.AllowedSubset)
+}

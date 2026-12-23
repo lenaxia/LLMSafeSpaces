@@ -221,11 +221,13 @@ func (c *Client) login(ctx context.Context) error {
 
 func parseError(resp *http.Response) error {
 	var errResp struct {
-		Error      string `json:"error"`
-		Message    string `json:"message"`
-		Reason     string `json:"reason"`
-		RetryAfter int    `json:"retryAfter"`
-		Phase      string `json:"phase"`
+		Error           string   `json:"error"`
+		Message         string   `json:"message"`
+		Reason          string   `json:"reason"`
+		RetryAfter      int      `json:"retryAfter"`
+		Phase           string   `json:"phase"`
+		Rejected        []string `json:"rejected"`
+		InvokableModels []string `json:"invokableModels"`
 	}
 	json.NewDecoder(resp.Body).Decode(&errResp)
 	msg := errResp.Message
@@ -236,10 +238,12 @@ func parseError(resp *http.Response) error {
 		msg = resp.Status
 	}
 	return &APIError{
-		Status:     resp.StatusCode,
-		Message:    msg,
-		Reason:     errResp.Reason,
-		RetryAfter: errResp.RetryAfter,
-		Phase:      errResp.Phase,
+		Status:          resp.StatusCode,
+		Message:         msg,
+		Reason:          errResp.Reason,
+		RetryAfter:      errResp.RetryAfter,
+		Phase:           errResp.Phase,
+		Rejected:        errResp.Rejected,
+		InvokableModels: errResp.InvokableModels,
 	}
 }

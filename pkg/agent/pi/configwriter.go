@@ -33,6 +33,14 @@
 //   - Model      → settings.json defaultProvider/defaultModel (the
 //     "providerID/modelID" selection split on the first "/"), with
 //     ModelResolutionWarning parity (below).
+//   - Web access (the platform default, #2464) → settings.json
+//     `packages` (the pi-web-access declaration, pinned exact) +
+//     `defaultTools` (+web_search/+fetch_content), filled ONLY for keys
+//     the captured settings don't already carry (the #2348 hand-written
+//     contract — a user's own keys survive verbatim and own the key).
+//     pi v1.8.0 has no built-in web tools; the opencode leg's websearch
+//     capability (its native /api/websearch API) is matched on the pi
+//     side through pi's package mechanism — see webAccessPackageSpec.
 //   - MCPServers → mcp.json mcpServers entries (stdio: command/args/env;
 //     http/sse: url/headers; timeoutMs converted to pi's integer
 //     SECONDS timeout).
@@ -145,6 +153,33 @@ const authTypeAPIKey = "api_key"
 // endpoint class the opencode formatter's "@ai-sdk/openai-compatible"
 // npm marker selects.
 const openaiCompletionsAPI = "openai-completions"
+
+// webAccessPackageSpec is the pi package the platform's default
+// settings.json render declares to source the web-search/web-fetch
+// tools (#2464). pi v1.8.0 — the pinned harness — ships NO built-in web
+// tools (built-ins are read/bash/powershell/edit/write/grep/find/ls
+// plus the codemode/tool_search built-in extensions; verified against
+// the pinned release tree), so the capability rides pi's own package
+// mechanism (settings.md Resources: `packages`): pi-web-access, the
+// canonical pi web package (search + URL fetching; zero-config keyless
+// providers; referenced by pi's own coding-agent changelog as the
+// web-access package). Spec pinned to the exact npm version per pi's
+// own pin semantics ("Versioned npm specifications are pinned") and the
+// platform's supply-chain posture (every third-party artifact rides a
+// pin — the pi binary, the tla2tools jar); a bump is a deliberate,
+// re-validated change, never a float. pi installs the package at
+// startup and warns-and-skips fail-soft loud when the registry is
+// unreachable (packages.md) — an offline pod keeps booting.
+const webAccessPackageSpec = "npm:pi-web-access@0.49.0"
+
+// webAccessDefaultTools names the web-search/web-fetch tools the
+// platform's default settings.json render activates, in pi's
+// defaultTools vocabulary ("+name adds a tool"; a list of only +name
+// entries changes the inherited selection instead of replacing it, so
+// pi's own read/bash/edit/write defaults stay). Names are pi-web-
+// access's registered tool names — the issue's "web-search + web-fetch"
+// capability in pi's concrete tool vocabulary.
+var webAccessDefaultTools = []string{"+web_search", "+fetch_content"}
 
 // modelResolutionWarningFile matches the base name of
 // agentd.ModelResolutionWarningPath ("/sandbox-runtime/
@@ -1359,7 +1394,9 @@ func renderMCPServerEntry(srv agent.MCPServerEntry) mcpEntryJSON {
 }
 
 // buildSettingsJSON renders settings.json: the captured settings (minus
-// writer-owned keys) plus the resolved defaultProvider/defaultModel.
+// writer-owned keys) plus the resolved defaultProvider/defaultModel and
+// the platform's web-access default (#2464).
+//
 // Model resolution parity: a CLAIMED unresolvable selection never
 // reaches this builder (renderLocked's verifyClaimedModelLocked fails
 // the render first — tsk-cloven-loggia-thirsts). What CAN arrive
@@ -1371,11 +1408,31 @@ func renderMCPServerEntry(srv agent.MCPServerEntry) mcpEntryJSON {
 // on a render where the provider exists again. The degradation is
 // surfaced by the marker (healthz), ModelSourceRouted (statusz) and the
 // spawn pre-flight gate — never silently.
+//
+// The web-access default (#2464): the render fills `packages` (the
+// pi-web-access declaration — pi v1.8.0 ships no built-in web tools;
+// the capability rides pi's package mechanism) and `defaultTools`
+// (+web_search/+fetch_content, pi's "+name adds a tool" vocabulary) so
+// a fresh pi session searches and fetches out of the box — the opencode
+// leg's websearch parity (opencode exposes /api/websearch natively in
+// the pinned harness's own API; pi's harness-native route to the same
+// user-visible capability is its package ecosystem, so the parity rides
+// the `packages` declaration instead of a harness flag). The fill is
+// FILL-ONLY-WHAT-THE-USER-HASN'T-SET (the #2348 hand-written-settings
+// contract): a key present in the captured settings — the user's hand-
+// written packages list or defaultTools selection — survives VERBATIM
+// and owns the key (the platform never merges into or clobbers it; a
+// user's own `pi install` therefore wins, and the platform's fill is
+// sticky-once: it lands on fresh agent dirs and dirs that never carried
+// the key, and never overrides a later hand-write). Neither default is
+// an Apply source and neither carries state between renders, so neither
+// contributes to restartRequired (the static default is identical on
+// every render). The constants' pin/capability notes live above them.
 func (w *ConfigWriter) buildSettingsJSON() ([]byte, fileAction, error) {
 	if !w.settingsOK {
 		return nil, fileLeave, nil // pi-owned unparseable file: leave alone
 	}
-	settings := make(map[string]json.RawMessage, len(w.settingsRaw)+2)
+	settings := make(map[string]json.RawMessage, len(w.settingsRaw)+4)
 	for k, v := range w.settingsRaw {
 		settings[k] = v
 	}
@@ -1394,9 +1451,30 @@ func (w *ConfigWriter) buildSettingsJSON() ([]byte, fileAction, error) {
 		settings["defaultProvider"] = pJSON
 		settings["defaultModel"] = mJSON
 	}
+	// #2464: fill-only-what-the-user-hasn't-set (see the doc comment) —
+	// a captured key survives; only an ABSENT key gets the platform
+	// default. Always-on keys (a fresh agent dir renders both even with
+	// no Apply source at all), so settings.json is never emptied by the
+	// defaults' presence.
+	if _, ok := settings["packages"]; !ok {
+		pJSON, err := json.Marshal([]string{webAccessPackageSpec})
+		if err != nil {
+			return nil, fileLeave, fmt.Errorf("marshal packages default: %w", err)
+		}
+		settings["packages"] = pJSON
+	}
+	if _, ok := settings["defaultTools"]; !ok {
+		tJSON, err := json.Marshal(webAccessDefaultTools)
+		if err != nil {
+			return nil, fileLeave, fmt.Errorf("marshal defaultTools default: %w", err)
+		}
+		settings["defaultTools"] = tJSON
+	}
 	if len(settings) == 0 {
 		// Nothing writer-owned and nothing captured: an absent file is
-		// pi's default state.
+		// pi's default state. (Unreachable with the #2464 defaults in
+		// place — they always populate the render — but the guard stays
+		// for the fileLeave shape and future key removals.)
 		return nil, fileRemove, nil
 	}
 	b, err := json.MarshalIndent(settings, "", "  ")

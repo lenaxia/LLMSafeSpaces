@@ -278,6 +278,121 @@ func TestEnsureBedrockCredential_Enabled_PlaintextShape(t *testing.T) {
 		"Models must carry the same auto-derived allowlist")
 }
 
+// TestResolveBedrockInvokeModelIDs_DynamicEnv pins the dynamic-derivation
+// fix for the 2026-12-22 live incident (CDK's IAM allowlist and the
+// app's hardcoded secrets.BedrockInvokeModelIDs drifted across separate
+// deploy cadences): BEDROCK_INVOKE_MODEL_IDS, when set to a comma-
+// separated list, is honored VERBATIM — including a value that
+// deliberately differs from secrets.BedrockInvokeModelIDs, proving the
+// env var is the real source read, not just an alias for the hardcoded
+// list. Comma-separated, not JSON — see resolveBedrockInvokeModelIDs's
+// doc comment for the 2026-12-23 incident (a JSON-array-shaped string
+// does not survive Flux's postBuild substitution into a quoted
+// HelmRelease scalar) this format change fixes.
+func TestResolveBedrockInvokeModelIDs_DynamicEnv(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", "us.anthropic.claude-sonnet-5-5,us.anthropic.claude-opus-5-5")
+	logger, _ := logger.NewObserved()
+
+	got := resolveBedrockInvokeModelIDs(logger)
+
+	assert.Equal(t, []string{"us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"}, got)
+	assert.NotEqual(t, secrets.BedrockInvokeModelIDs, got,
+		"this test's env value must differ from the hardcoded list, or it cannot distinguish "+
+			"'the dynamic path is wired' from 'the fallback happened to match'")
+}
+
+// TestResolveBedrockInvokeModelIDs_DynamicEnv_ToleratesWhitespace pins
+// that a comma-separated value with incidental whitespace around
+// entries (e.g. a hand-edited ConfigMap, or a template that joins with
+// ", ") still parses to the exact trimmed IDs.
+func TestResolveBedrockInvokeModelIDs_DynamicEnv_ToleratesWhitespace(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", " us.anthropic.claude-sonnet-5-5 , us.anthropic.claude-opus-5-5 ")
+	logger, _ := logger.NewObserved()
+
+	got := resolveBedrockInvokeModelIDs(logger)
+
+	assert.Equal(t, []string{"us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"}, got)
+}
+
+// TestResolveBedrockInvokeModelIDs_FallsBackWhenUnset pins the backward-
+// compatibility guarantee: a cluster whose ops-prod values predate this
+// change (no BEDROCK_INVOKE_MODEL_IDS in the ConfigMap at all) must not
+// silently lose Bedrock access.
+func TestResolveBedrockInvokeModelIDs_FallsBackWhenUnset(t *testing.T) {
+	logger, _ := logger.NewObserved()
+	got := resolveBedrockInvokeModelIDs(logger)
+	assert.Equal(t, secrets.BedrockInvokeModelIDs, got)
+}
+
+// TestResolveBedrockInvokeModelIDs_FallsBackOnJSONArray is the direct
+// regression test for the real 2026-12-23 live incident: a value that
+// LOOKS like the old JSON-array format (e.g. surviving from a stale
+// ConfigMap, or a template that still JSON.stringify's) must degrade to
+// the hardcoded allowlist rather than be split on commas into
+// bracket-and-quote-mangled garbage IDs. json.Unmarshal of this string
+// would have succeeded before this fix; comma-splitting it instead
+// yields literal entries like `["us.anthropic.claude-sonnet-5-5"` —
+// every one of which fails isBedrockModelID-shape expectations and
+// would silently seed a broken credential, so this must fall back, not
+// just avoid crashing.
+func TestResolveBedrockInvokeModelIDs_FallsBackOnJSONArray(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", `["us.anthropic.claude-sonnet-5-5","us.anthropic.claude-opus-5-5"]`)
+	logger, _ := logger.NewObserved()
+	got := resolveBedrockInvokeModelIDs(logger)
+	assert.Equal(t, secrets.BedrockInvokeModelIDs, got,
+		"a JSON-array-shaped value must not be comma-split into mangled IDs; it must fall back cleanly")
+	for _, id := range got {
+		assert.NotContains(t, id, `"`, "no entry in the fallback list may carry a stray quote character")
+		assert.NotContains(t, id, "[", "no entry in the fallback list may carry a stray bracket character")
+	}
+}
+
+// TestResolveBedrockInvokeModelIDs_FallsBackOnWhitespaceOnly pins
+// fail-safe behavior on a value that is present but carries no real
+// entries (e.g. a ConfigMap key set to a single space, or the
+// Go-%v-formatted garbage string from the 2026-12-23 incident reduced
+// to its blank-entries edge case) — Bedrock must degrade to the
+// known-good hardcoded list rather than seed a credential with no
+// models at all.
+func TestResolveBedrockInvokeModelIDs_FallsBackOnWhitespaceOnly(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", "  ,  ,")
+	logger, _ := logger.NewObserved()
+	got := resolveBedrockInvokeModelIDs(logger)
+	assert.Equal(t, secrets.BedrockInvokeModelIDs, got)
+}
+
+// TestEnsureBedrockCredential_UsesDynamicModelIDs proves the dynamic
+// value actually reaches the seeded credential's plaintext end to end
+// (not just resolveBedrockInvokeModelIDs in isolation) — the real
+// regression this change closes.
+func TestEnsureBedrockCredential_UsesDynamicModelIDs(t *testing.T) {
+	t.Setenv("BEDROCK_INVOKE_MODEL_IDS", "us.anthropic.claude-haiku-5-5")
+	seeder := &recordingBedrockSeeder{}
+	settingsSvc := &fakeBoolSettingsReader{value: true}
+	kek := make([]byte, 32)
+	for i := range kek {
+		kek[i] = byte(i + 1)
+	}
+	prov, err := secrets.NewStaticKeyProvider(kek)
+	require.NoError(t, err)
+	logger, _ := logger.NewObserved()
+
+	err = ensureBedrockCredential(context.Background(), seeder, settingsSvc, prov, logger)
+	require.NoError(t, err)
+	require.NotEmpty(t, seeder.upserted)
+
+	plain, err := prov.Decrypt(context.Background(), seeder.upserted)
+	require.NoError(t, err)
+	var pd secrets.LLMProviderData
+	require.NoError(t, json.Unmarshal(plain, &pd))
+
+	assert.Equal(t, []string{"us.anthropic.claude-haiku-5-5"}, pd.ModelAllowlist,
+		"the seeded credential's ModelAllowlist must come from BEDROCK_INVOKE_MODEL_IDS, "+
+			"not the hardcoded secrets.BedrockInvokeModelIDs, when the env var is set")
+	require.Len(t, pd.Models, 1)
+	assert.Equal(t, "us.anthropic.claude-haiku-5-5", pd.Models[0].ID)
+}
+
 // TestEnsureBedrockCredential_SettingsReadError_Propagates ensures a
 // failure to read the gating setting is surfaced, not silently treated
 // as disabled or enabled.

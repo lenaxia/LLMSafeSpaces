@@ -6,6 +6,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle } from "../ui";
 import { Toggle } from "../ui/Toggle";
 import { Spinner } from "../ui";
 import type { OrgResponse } from "../../api/orgs";
+import { BedrockModelPicker } from "./BedrockModelPicker";
 
 export function OrgAdminSettingsTab() {
   const { org } = useOutletContext<{ org: OrgResponse; isAdmin: boolean }>();
@@ -21,6 +22,12 @@ export function OrgAdminSettingsTab() {
   // Model/provider restrictions
   const [restrictModels, setRestrictModels] = useState(false);
   const [modelsText, setModelsText] = useState("");
+  // Bedrock-specific subset, kept separate from modelsText's free-form
+  // lines (this task, 2026-12-23) so the checkbox picker can toggle
+  // individual Bedrock IDs without the admin hand-editing a textarea;
+  // the two are merged back into one allowed_models write in
+  // saveModelRestrictions.
+  const [bedrockModels, setBedrockModels] = useState<string[]>([]);
   const [restrictProviders, setRestrictProviders] = useState(false);
   const [providersText, setProvidersText] = useState("");
 
@@ -43,7 +50,14 @@ export function OrgAdminSettingsTab() {
 
       const models = toStringArray(get("allowed_models"));
       setRestrictModels(models.length > 0);
-      setModelsText(models.join("\n"));
+      // Split Bedrock-shaped IDs into the checkbox picker's state and
+      // keep the rest as free-form textarea lines, so a round-trip
+      // (load -> save without touching anything) reproduces the exact
+      // same allowed_models value. isBedrockModelIdLike mirrors the
+      // backend's isBedrockModelID shape test loosely (good enough for
+      // UI routing; the backend is the real authority at write time).
+      setBedrockModels(models.filter(isBedrockModelIdLike));
+      setModelsText(models.filter((m) => !isBedrockModelIdLike(m)).join("\n"));
 
       const providers = toStringArray(get("allowed_providers"));
       setRestrictProviders(providers.length > 0);
@@ -92,9 +106,16 @@ export function OrgAdminSettingsTab() {
   }
 
   async function saveModelRestrictions() {
-    const list = restrictModels
+    // Merge the free-text non-Bedrock lines with the checkbox-picked
+    // Bedrock subset into one allowed_models write — see the
+    // bedrockModels state's doc comment above. When restrictModels is
+    // off, the whole policy is cleared (both halves), matching the
+    // pre-existing "unrestricted" semantics exactly.
+    const freeform = restrictModels
       ? modelsText.split("\n").map((s) => s.trim()).filter(Boolean)
       : [];
+    const bedrock = restrictModels ? bedrockModels : [];
+    const list = [...freeform, ...bedrock];
     await savePolicy("allowed_models", list, restrictModels ? "Model restrictions saved" : "Model restrictions cleared");
   }
 
@@ -202,12 +223,15 @@ export function OrgAdminSettingsTab() {
               <Toggle checked={restrictModels} onCheckedChange={setRestrictModels} />
             </div>
             {restrictModels && (
-              <textarea
-                className="w-full min-h-[100px] rounded-md border border-border bg-background px-3 py-2 text-sm font-mono"
-                placeholder={"gpt-4o\nclaude-sonnet-4-20250514\nglm-5.2"}
-                value={modelsText}
-                onChange={(e) => setModelsText(e.target.value)}
-              />
+              <>
+                <textarea
+                  className="w-full min-h-[100px] rounded-md border border-border bg-background px-3 py-2 text-sm font-mono"
+                  placeholder={"gpt-4o\nclaude-sonnet-5-5\nglm-5.2"}
+                  value={modelsText}
+                  onChange={(e) => setModelsText(e.target.value)}
+                />
+                <BedrockModelPicker orgId={org.id} selected={bedrockModels} onChange={setBedrockModels} />
+              </>
             )}
             <div className="flex justify-end">
               <Button onClick={saveModelRestrictions} disabled={saving} variant="outline">
@@ -337,4 +361,23 @@ function toInt(v: unknown, fallback: number): number {
 function toStringArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((x): x is string => typeof x === "string");
   return [];
+}
+
+// isBedrockModelIdLike is a loose, UI-side mirror of the backend's
+// isBedrockModelID (api/internal/handlers/policies.go) — good enough
+// to route a loaded allowed_models value between the free-text
+// textarea and the Bedrock checkbox picker. The backend's check is the
+// real authority at write time; this only decides which widget shows
+// which string.
+function isBedrockModelIdLike(id: string): boolean {
+  const parts = id.split(".");
+  if (parts.length === 2) {
+    const [vendor, rest] = parts;
+    return vendor === "anthropic" && !!rest;
+  }
+  if (parts.length === 3) {
+    const [region, vendor, rest] = parts;
+    return !!region && /^[a-z]{1,6}$/.test(region) && vendor === "anthropic" && !!rest;
+  }
+  return false;
 }

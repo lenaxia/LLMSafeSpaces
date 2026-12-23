@@ -4,10 +4,18 @@
 class LLMSafeSpacesError(Exception):
     """Base error for all API errors."""
 
-    def __init__(self, message: str, status: int = 0, code: str | None = None):
+    def __init__(self, message: str, status: int = 0, code: str | None = None, body: dict | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
+        # The full decoded JSON error body, when the server sent one and
+        # it parsed. Most call sites only need `message`; this exists so
+        # a richer error body (e.g. PUT /orgs/{id}/policies/allowed_models
+        # rejecting a Bedrock model ID: the body also carries `rejected`
+        # and `invokableModels`) isn't silently dropped on the generic
+        # error path just because this base class doesn't have a named
+        # field for every possible extra key every endpoint might add.
+        self.body = body
 
 
 class AuthError(LLMSafeSpacesError):

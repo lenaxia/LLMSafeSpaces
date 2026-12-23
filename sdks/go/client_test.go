@@ -428,7 +428,7 @@ func TestAdminProviderCredentialsService_BedrockStatus_WireFormat(t *testing.T) 
 			"credentialSeeded": true,
 			"region":           "us-west-2",
 			"roleARN":          "arn:aws:iam::572169125554:role/BedrockInvokeRole",
-			"modelAllowlist":   []string{"anthropic.claude-sonnet-4-6"},
+			"modelAllowlist":   []string{"us.anthropic.claude-sonnet-5-5"},
 			"slug":             "amazon-bedrock",
 		})
 	}))
@@ -454,8 +454,133 @@ func TestAdminProviderCredentialsService_BedrockStatus_WireFormat(t *testing.T) 
 	if status.Slug != "amazon-bedrock" {
 		t.Errorf("Slug: got %q, want amazon-bedrock", status.Slug)
 	}
-	if len(status.ModelAllowlist) != 1 || status.ModelAllowlist[0] != "anthropic.claude-sonnet-4-6" {
+	if len(status.ModelAllowlist) != 1 || status.ModelAllowlist[0] != "us.anthropic.claude-sonnet-5-5" {
 		t.Errorf("ModelAllowlist: got %v", status.ModelAllowlist)
+	}
+}
+
+// TestAdminProviderCredentialsService_BedrockCandidateModels_WireFormat
+// exercises GET /orgs/{id}/policies/bedrock-models (this task,
+// 2026-12-23).
+func TestAdminProviderCredentialsService_BedrockCandidateModels_WireFormat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/orgs/org-1/policies/bedrock-models" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"candidates":    []string{"us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"},
+			"allowedSubset": []string{"us.anthropic.claude-sonnet-5-5"},
+			"restricted":    true,
+		})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	resp, err := c.AdminProviderCredentials.BedrockCandidateModels(context.Background(), "org-1")
+	if err != nil {
+		t.Fatalf("BedrockCandidateModels error: %v", err)
+	}
+	if len(resp.Candidates) != 2 {
+		t.Errorf("Candidates: got %v", resp.Candidates)
+	}
+	if !resp.Restricted {
+		t.Error("Restricted: got false, want true")
+	}
+	if resp.AllowedSubset == nil || len(*resp.AllowedSubset) != 1 || (*resp.AllowedSubset)[0] != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("AllowedSubset: got %v", resp.AllowedSubset)
+	}
+}
+
+// TestAdminProviderCredentialsService_BedrockCandidateModels_UnrestrictedIsNilSubset
+// pins the nil-vs-empty-array convention: no allowed_models policy set
+// at all must decode AllowedSubset as nil, not an empty slice.
+func TestAdminProviderCredentialsService_BedrockCandidateModels_UnrestrictedIsNilSubset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []string{"us.anthropic.claude-sonnet-5-5"},
+			"restricted": false,
+		})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	resp, err := c.AdminProviderCredentials.BedrockCandidateModels(context.Background(), "org-1")
+	if err != nil {
+		t.Fatalf("BedrockCandidateModels error: %v", err)
+	}
+	if resp.AllowedSubset != nil {
+		t.Errorf("AllowedSubset: got %v, want nil (unrestricted)", resp.AllowedSubset)
+	}
+	if resp.Restricted {
+		t.Error("Restricted: got true, want false")
+	}
+}
+
+// TestAdminProviderCredentialsService_SetOrgBedrockModels_WireFormat
+// exercises PUT /orgs/{id}/policies/allowed_models — the raw array
+// body (no envelope), matching the existing setOrgPolicy wire
+// contract.
+func TestAdminProviderCredentialsService_SetOrgBedrockModels_WireFormat(t *testing.T) {
+	var capturedMethod, capturedPath string
+	var capturedBody []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedMethod = r.Method
+		capturedPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	err := c.AdminProviderCredentials.SetOrgBedrockModels(context.Background(), "org-1", []string{"us.anthropic.claude-sonnet-5-5"})
+	if err != nil {
+		t.Fatalf("SetOrgBedrockModels error: %v", err)
+	}
+	if capturedMethod != http.MethodPut {
+		t.Errorf("method: got %s, want PUT", capturedMethod)
+	}
+	if capturedPath != "/api/v1/orgs/org-1/policies/allowed_models" {
+		t.Errorf("path: got %s", capturedPath)
+	}
+	if len(capturedBody) != 1 || capturedBody[0] != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("body: got %v", capturedBody)
+	}
+}
+
+// TestAdminProviderCredentialsService_SetOrgBedrockModels_RejectionSurfacesAsError
+// pins that a server-side 400 (Bedrock ID outside the CDK-derived
+// allowlist) reaches the caller as an error, not a silent success, AND
+// that the richer body (rejected + invokableModels) is parsed into a
+// typed *APIError rather than discarded — this is a user-facing admin
+// action, so a bare error string would leave the caller to guess what
+// IS allowed (orchestrator ruling, 2026-12-23).
+func TestAdminProviderCredentialsService_SetOrgBedrockModels_RejectionSurfacesAsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{
+			"error":           "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
+			"rejected":        []string{"us.anthropic.claude-sonnet-4-6"},
+			"invokableModels": []string{"us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"},
+			"detail":          "ask a platform admin",
+		})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	err := c.AdminProviderCredentials.SetOrgBedrockModels(context.Background(), "org-1", []string{"us.anthropic.claude-sonnet-4-6"})
+	if err == nil {
+		t.Fatal("expected an error for a Bedrock model ID outside the CDK-derived allowlist, got nil")
+	}
+	apiErr, ok := err.(*APIError)
+	if !ok {
+		t.Fatalf("expected *APIError, got %T", err)
+	}
+	if len(apiErr.Rejected) != 1 || apiErr.Rejected[0] != "us.anthropic.claude-sonnet-4-6" {
+		t.Errorf("Rejected: got %v", apiErr.Rejected)
+	}
+	if len(apiErr.InvokableModels) != 2 {
+		t.Errorf("InvokableModels: got %v, want the real CDK-derived allowlist", apiErr.InvokableModels)
 	}
 }
 
