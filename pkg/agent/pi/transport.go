@@ -383,9 +383,9 @@ type piStatsData struct {
 }
 
 type piContextUsage struct {
-	Tokens        *int64 `json:"tokens"`
-	ContextWindow *int64 `json:"contextWindow"`
-	Percent       *int64 `json:"percent"`
+	Tokens        *int64   `json:"tokens"`
+	ContextWindow *int64   `json:"contextWindow"`
+	Percent       *float64 `json:"percent"` // fractional since 1.10.0 (was a rounded int in the 1.8.0-era capture)
 }
 
 // piModelObject is the full Model object every model command returns

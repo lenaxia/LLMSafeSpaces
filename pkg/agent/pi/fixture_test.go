@@ -459,7 +459,12 @@ func (fc *fixtureClient) Events(ctx context.Context) (<-chan EventRecord, error)
 	fc.ft.mu.Lock()
 	streamErr := fc.ft.streamError
 	fc.ft.mu.Unlock()
-	sub := &fixtureSub{ch: make(chan EventRecord, 64)}
+	// 128-slot buffer: the 1.10.0 capture's recorded script is 69
+	// records (the fuller single-run lifecycle) and the replay is
+	// synchronous non-blocking — the buffer must hold the whole script
+	// or the tail (the settle) drops on the floor. The 1.8.0-era
+	// capture fit 64; the refresh consciously outgrew it.
+	sub := &fixtureSub{ch: make(chan EventRecord, 128)}
 	if streamErr != nil {
 		go func() {
 			sub.ch <- EventRecord{Err: streamErr}
