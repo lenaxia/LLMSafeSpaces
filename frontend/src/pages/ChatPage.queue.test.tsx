@@ -258,6 +258,62 @@ describe("ChatPage message queue (backend-backed)", () => {
     expect(messagesApi.sendAsync).not.toHaveBeenCalled();
   });
 
+  // Regression test for a real live incident (2026-12-23): a fresh
+  // workspace's pod passes Kubernetes readiness (phase flips to
+  // Active) well before agentd's own Bedrock/opencode provider
+  // handshake completes — readyz deliberately never blocks on it.
+  // Sending the instant isReady flips true raced the provider
+  // handshake and surfaced as a real "Missing auth credential"
+  // provider error. The fix queues instead of sending direct while
+  // agentHealth.providersConfigured is explicitly 0.
+  it("holds message in queue when agentHealth reports zero providers configured", async () => {
+    const qc = makeQueryClient();
+    const user = userEvent.setup();
+    await renderReady(qc);
+    // renderReady/renderChat seed a default Active status with no
+    // agentHealth; overwrite it AFTER mount (matching how a live
+    // status poll would update it) so the component re-renders
+    // against the new value rather than having it clobbered by
+    // renderChat's own default setQueryData call.
+    act(() => {
+      qc.setQueryData(["workspace-status", "ws-1"], {
+        phase: "Active",
+        sessions: [{ id: "ses_1", status: "idle" }],
+        agentHealth: { status: "Unknown", providersConfigured: 0 },
+      });
+    });
+    await user.type(document.querySelector("textarea")!, "too early");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => {
+      expect(messagesApi.queueMessage).toHaveBeenCalledWith("ws-1", "ses_1", "too early", [] as string[], expect.any(String));
+    });
+    expect(messagesApi.sendAsync).not.toHaveBeenCalled();
+  });
+
+  // The same field, present but non-zero, must send directly, not
+  // queue — the steady-state case once providers connect.
+  it("sends directly once agentHealth reports at least one provider configured", async () => {
+    const qc = makeQueryClient();
+    const user = userEvent.setup();
+    await renderReady(qc);
+    act(() => {
+      qc.setQueryData(["workspace-status", "ws-1"], {
+        phase: "Active",
+        sessions: [{ id: "ses_1", status: "idle" }],
+        agentHealth: { status: "Healthy", providersConfigured: 1 },
+      });
+    });
+    await user.type(document.querySelector("textarea")!, "ready now");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => {
+      expect(messagesApi.sendAsync).toHaveBeenCalledWith("ws-1", "ses_1", {
+        parts: [{ type: "text", text: "ready now" }],
+        clientMessageID: expect.any(String),
+      });
+    });
+    expect(messagesApi.queueMessage).not.toHaveBeenCalled();
+  });
+
   it("holds message in queue when queue is non-empty, even after the session goes idle", async () => {
     // Regression: without checking queue.queuedMessages for pending
     // entries, a direct send races ahead of the draining queue when the

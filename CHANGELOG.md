@@ -5,6 +5,40 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.70] - 2026-12-23
+
+### Fixed — claude-opus-5-6 removed: confirmed broken on Bedrock itself
+
+- `secrets.BedrockInvokeModelIDs` (the hardcoded fallback) no longer
+  lists `claude-opus-5-6` for either the `us.*` or `global.*` prefix.
+  Real, direct evidence via `aws bedrock-runtime converse`: both return
+  a genuine `ValidationException`, "data retention mode 'default' is
+  not available for this model" — independent of this platform's IAM,
+  network, credentials, or request shape (all ruled out with real
+  tests first). The companion `llmsafespaces-aws-cdk` IAM policy and
+  model-list change, already deployed live, removes the matching grant.
+
+### Fixed — a fresh workspace could race provider-credential loading
+
+- A workspace's pod passes Kubernetes readiness (the controller flips
+  `phase` to `Active`) well before agentd's own Bedrock/opencode
+  provider handshake completes — deliberately, by design: `readyz`
+  never blocks on that handshake (see
+  `cmd/workspace-agentd/server.go`'s `buildReadyzHandler` comment).
+  Live-reproduced: a message sent the instant the chat UI became
+  interactive could race that handshake by the full ~35-40s it takes,
+  surfacing as a real `"Missing auth credential: value"` provider
+  error instead of a normal send.
+- `ChatPage.tsx`'s `handleSend` now queues (the same mechanism already
+  used while a session is busy) rather than sending directly while
+  `agentHealth.providersConfigured` is explicitly `0`. A response with
+  no `agentHealth` at all (a status fetch still in flight, or an older
+  backend predating this field) is NOT read as zero providers and
+  does not block sending — only an explicit `0` does.
+- 2 new tests pin both directions (holds in queue at `0`, sends
+  directly once non-zero); the full frontend suite (268 files, 3007
+  tests) re-confirmed green with zero regressions.
+
 ## [0.44.69] - 2026-12-23
 
 ### Added — global.* cross-region inference profiles, alongside us.*

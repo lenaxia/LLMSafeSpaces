@@ -1342,6 +1342,29 @@ export function ChatPage() {
       composerAttachments.clearAttached();
       return;
     }
+    // A fresh workspace's pod passes its Kubernetes readiness probe
+    // (and the controller flips phase to Active) well before agentd's
+    // own provider handshake with Bedrock/opencode completes — by
+    // design, readyz deliberately never blocks on that handshake (see
+    // cmd/workspace-agentd/server.go's buildReadyzHandler comment).
+    // Observed live (2026-12-23): sending the instant isReady flips
+    // true can race opencode's own credential load by ~35-40s,
+    // surfacing as a real "Missing auth credential" provider error
+    // instead of a normal send. Queue rather than send directly in
+    // that window — same mechanism as the busy-session queue above,
+    // so it drains automatically once providers connect (status
+    // already polls agentHealth.providersConfigured; no new fetch
+    // added here).
+    //
+    // Only blocks on an EXPLICIT providersConfigured === 0 — a
+    // response with no agentHealth at all (status fetch still
+    // in-flight, or an older backend that predates this field) must
+    // not be read as "zero providers" and must not block sending.
+    if (status?.agentHealth && status.agentHealth.providersConfigured === 0) {
+      queue.enqueue(text, files);
+      composerAttachments.clearAttached();
+      return;
+    }
     doSendNow(text, files);
     composerAttachments.clearAttached();
   };
