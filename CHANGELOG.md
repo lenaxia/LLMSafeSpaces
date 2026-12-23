@@ -5,6 +5,35 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.68] - 2026-12-23
+
+### Fixed — BEDROCK_INVOKE_MODEL_IDS format: comma-separated, not JSON
+
+- Real, confirmed-live incident: the `BEDROCK_INVOKE_MODEL_IDS`
+  ConfigMap value, JSON.stringify'd in `llmsafespaces-aws-cdk`, was
+  substituted via Flux's `postBuild.substituteFrom` into the
+  HelmRelease's QUOTED `bedrock.invokeModelIds: "${BEDROCK_INVOKE_MODEL_IDS}"`
+  value. Flux substitution is a raw text replacement performed BEFORE
+  YAML parsing: substituting a `["a","b"]`-shaped string inside an
+  already-quoted YAML scalar produced a YAML flow SEQUENCE, not a
+  string. `.Values.bedrock.invokeModelIds` ended up a real
+  `[]interface{}`, and the deployment template's `| quote` rendered it
+  with Go's default `%v` formatting (`[us.anthropic... us.anthropic...]`,
+  space-separated, unquoted) — confirmed live via `kubectl logs`
+  showing `resolveBedrockInvokeModelIDs`'s `json.Unmarshal` correctly
+  rejecting that string and falling back to the hardcoded allowlist.
+  Fail-open, so this was never a user-visible Bedrock outage, but the
+  dynamic-derivation fix landed earlier today (#2468's companion
+  change) was silently inactive on the real cluster from the moment it
+  was deployed.
+- `resolveBedrockInvokeModelIDs` now parses a comma-separated list
+  instead of JSON (the ConfigMap/CDK side switches to
+  `.join(',')`), with an explicit check that rejects a value that
+  still looks JSON-array-shaped (`[`...`]`) rather than silently
+  comma-splitting it into quote-and-bracket-mangled garbage IDs.
+- 4 new/updated Go tests, 1 new CDK test proving the ConfigMap manifest
+  never contains a JSON-array-shaped value for this key.
+
 ## [0.44.67] - 2026-12-23
 
 ### Fixed — model picker offered Bedrock IDs the IAM role cannot actually invoke

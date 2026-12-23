@@ -1159,22 +1159,60 @@ const bedrockEnabledSettingKey = "credentials.bedrockEnabled"
 // Bedrock access. The fallback is logged at Warn so an operator notices
 // the ConfigMap wiring is missing, rather than assuming the dynamic path
 // is already in effect.
+// resolveBedrockInvokeModelIDs reads the CDK/IAM-derived Bedrock model
+// allowlist from BEDROCK_INVOKE_MODEL_IDS, a comma-separated list of
+// model IDs (NOT JSON — see the 2026-12-23 incident this format change
+// fixes, below), falling back to the hardcoded secrets.BedrockInvokeModelIDs
+// slice when the env var is unset, empty, or every entry is blank.
+//
+// Comma-separated, not JSON: the ConfigMap value was originally
+// JSON.stringify'd in CDK (a genuinely valid JSON array string, e.g.
+// ["us.anthropic.claude-opus-5-5",...]), substituted into the
+// HelmRelease's quoted `invokeModelIds: "${BEDROCK_INVOKE_MODEL_IDS}"`
+// value via Flux's postBuild substituteFrom. Flux substitution is a raw
+// TEXT replacement performed BEFORE YAML parsing — substituting a
+// "[...]"-shaped string inside an already-quoted YAML scalar produced a
+// YAML flow SEQUENCE, not a string: Helm's `.Values.bedrock.invokeModelIds`
+// held an actual []interface{}, and its `| quote` template function
+// rendered that slice with Go's default %v formatting
+// ("[us.anthropic... us.anthropic...]", space-separated, unquoted) —
+// confirmed live via `kubectl logs` showing exactly that string failing
+// this function's json.Unmarshal with "invalid character 'u'". A
+// comma-separated plain string has no YAML-significant characters
+// ("[", "]", '"') to be reinterpreted by the substitution, so it
+// survives the HelmRelease's quoted scalar unchanged — same format
+// class as the already-working BEDROCK_INVOKE_ROLE_ARN (a single ARN
+// string, never hit this because it was never array-shaped).
 func resolveBedrockInvokeModelIDs(logger pkginterfaces.LoggerInterface) []string {
 	raw := os.Getenv("BEDROCK_INVOKE_MODEL_IDS")
 	if raw == "" {
 		return secrets.BedrockInvokeModelIDs
 	}
-	var ids []string
-	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+	// Explicit rejection of a JSON-array-shaped value (not just "comma-
+	// split it and hope"): the 2026-12-22 format genuinely looked like
+	// this, and comma-splitting it verbatim would silently produce
+	// quote-and-bracket-mangled IDs ([\"us.anthropic...\" instead of
+	// us.anthropic...) that pass this function but are wrong in every
+	// consumer — a worse failure than falling back, because it looks
+	// superficially like 5 real entries instead of 0.
+	trimmedRaw := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmedRaw, "[") && strings.HasSuffix(trimmedRaw, "]") {
 		if logger != nil {
-			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS unparseable; falling back to the hardcoded allowlist",
-				"error", err.Error())
+			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS looks JSON-array-shaped (stale format or a YAML-substitution artifact); falling back to the hardcoded allowlist",
+				"raw", raw)
 		}
 		return secrets.BedrockInvokeModelIDs
 	}
+	var ids []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
 	if len(ids) == 0 {
 		if logger != nil {
-			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS parsed to an empty list; falling back to the hardcoded allowlist")
+			logger.Warn("resolveBedrockInvokeModelIDs: BEDROCK_INVOKE_MODEL_IDS parsed to an empty list; falling back to the hardcoded allowlist",
+				"raw", raw)
 		}
 		return secrets.BedrockInvokeModelIDs
 	}
