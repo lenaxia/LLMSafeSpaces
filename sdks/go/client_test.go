@@ -550,13 +550,19 @@ func TestAdminProviderCredentialsService_SetOrgBedrockModels_WireFormat(t *testi
 
 // TestAdminProviderCredentialsService_SetOrgBedrockModels_RejectionSurfacesAsError
 // pins that a server-side 400 (Bedrock ID outside the CDK-derived
-// allowlist) reaches the caller as an error, not a silent success.
+// allowlist) reaches the caller as an error, not a silent success, AND
+// that the richer body (rejected + invokableModels) is parsed into a
+// typed *APIError rather than discarded — this is a user-facing admin
+// action, so a bare error string would leave the caller to guess what
+// IS allowed (orchestrator ruling, 2026-12-23).
 func TestAdminProviderCredentialsService_SetOrgBedrockModels_RejectionSurfacesAsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]any{
-			"error":    "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
-			"rejected": []string{"us.anthropic.claude-sonnet-4-6"},
+			"error":           "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
+			"rejected":        []string{"us.anthropic.claude-sonnet-4-6"},
+			"invokableModels": []string{"us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"},
+			"detail":          "ask a platform admin",
 		})
 	}))
 	defer srv.Close()
@@ -565,6 +571,16 @@ func TestAdminProviderCredentialsService_SetOrgBedrockModels_RejectionSurfacesAs
 	err := c.AdminProviderCredentials.SetOrgBedrockModels(context.Background(), "org-1", []string{"us.anthropic.claude-sonnet-4-6"})
 	if err == nil {
 		t.Fatal("expected an error for a Bedrock model ID outside the CDK-derived allowlist, got nil")
+	}
+	apiErr, ok := err.(*APIError)
+	if !ok {
+		t.Fatalf("expected *APIError, got %T", err)
+	}
+	if len(apiErr.Rejected) != 1 || apiErr.Rejected[0] != "us.anthropic.claude-sonnet-4-6" {
+		t.Errorf("Rejected: got %v", apiErr.Rejected)
+	}
+	if len(apiErr.InvokableModels) != 2 {
+		t.Errorf("InvokableModels: got %v, want the real CDK-derived allowlist", apiErr.InvokableModels)
 	}
 }
 

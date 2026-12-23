@@ -559,19 +559,30 @@ def test_admin_provider_credentials_set_org_bedrock_models():
 def test_admin_provider_credentials_set_org_bedrock_models_rejects_outside_allowlist():
     # A Bedrock-shaped model ID outside the CDK-derived allowlist is a
     # real 400 from the server; this must surface as a raised error,
-    # not a silent success.
+    # not a silent success, AND the richer body (rejected +
+    # invokableModels) must be reachable via the exception's `body`
+    # attribute, not discarded — this is a user-facing admin action
+    # (orchestrator ruling, 2026-12-23).
     respx.put(f"{BASE}/orgs/org-1/policies/allowed_models").respond(
         status_code=400,
         json={
             "error": "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
             "rejected": ["us.anthropic.claude-sonnet-4-6"],
+            "invokableModels": ["us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"],
+            "detail": "ask a platform admin",
         },
     )
     client = LLMSafeSpaces("http://localhost:8080", api_key="lsp_test")
-    with pytest.raises(Exception):
+    with pytest.raises(LLMSafeSpacesError) as excinfo:
         client.admin_provider_credentials.set_org_bedrock_models(
             "org-1", ["us.anthropic.claude-sonnet-4-6"]
         )
+    assert excinfo.value.body is not None
+    assert excinfo.value.body["rejected"] == ["us.anthropic.claude-sonnet-4-6"]
+    assert excinfo.value.body["invokableModels"] == [
+        "us.anthropic.claude-sonnet-5-5",
+        "us.anthropic.claude-opus-5-5",
+    ]
 
 
 @respx.mock

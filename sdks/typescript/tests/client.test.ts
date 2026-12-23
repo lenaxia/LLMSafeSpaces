@@ -424,13 +424,27 @@ describe("LLMSafeSpaces Client", () => {
     it("rejects setOrgBedrockModels when a model ID is outside the CDK-derived allowlist", async () => {
       mockFetch.mockResolvedValueOnce(
         jsonResponse(
-          { error: "allowed_models includes Bedrock model IDs that are not in the platform's invokable set", rejected: ["us.anthropic.claude-sonnet-4-6"] },
+          {
+            error: "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
+            rejected: ["us.anthropic.claude-sonnet-4-6"],
+            invokableModels: ["us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"],
+            detail: "ask a platform admin",
+          },
           400,
         ),
       );
+      // This is a user-facing admin action: the thrown error must carry
+      // the full body (rejected + invokableModels), not just the
+      // headline message, so a caller doesn't have to guess what IS
+      // allowed (orchestrator ruling, 2026-12-23).
       await expect(
         client.adminProviderCredentials.setOrgBedrockModels("org-1", ["us.anthropic.claude-sonnet-4-6"]),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        body: {
+          rejected: ["us.anthropic.claude-sonnet-4-6"],
+          invokableModels: ["us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"],
+        },
+      });
     });
   });
 

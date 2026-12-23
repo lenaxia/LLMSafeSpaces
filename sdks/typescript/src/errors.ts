@@ -4,6 +4,16 @@ export class LLMSafeSpacesError extends Error {
     message: string,
     public readonly status: number,
     public readonly code?: string,
+    /**
+     * The full decoded JSON error body, when the server sent one and it
+     * parsed. Most call sites only need `message`; this exists so a
+     * richer error body (e.g. PUT /orgs/{id}/policies/allowed_models
+     * rejecting a Bedrock model ID: the body also carries `rejected`
+     * and `invokableModels`) isn't silently dropped on the generic
+     * error path just because this base class doesn't have a named
+     * field for every possible extra key every endpoint might add.
+     */
+    public readonly body?: unknown,
   ) {
     super(message);
     this.name = "LLMSafeSpacesError";

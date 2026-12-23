@@ -267,14 +267,39 @@ func TestPolicyHandler_Put_AllowedModels_BedrockIDOutsideAllowlist_Rejected(t *t
 		t.Fatalf("expected 400 for a Bedrock ID outside the CDK-derived allowlist, got %d: %s", w.Code, w.Body.String())
 	}
 	var resp struct {
-		Error    string   `json:"error"`
-		Rejected []string `json:"rejected"`
+		Error           string   `json:"error"`
+		Rejected        []string `json:"rejected"`
+		InvokableModels []string `json:"invokableModels"`
+		Detail          string   `json:"detail"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
 	if len(resp.Rejected) != 1 || resp.Rejected[0] != "us.anthropic.claude-sonnet-4-6" {
 		t.Errorf("expected rejected=[us.anthropic.claude-sonnet-4-6], got %v", resp.Rejected)
+	}
+	// This is a user-facing admin action, not an internal API: a bare
+	// 400 would leave the caller to guess what IS allowed. The response
+	// must name the real invokable set directly (orchestrator ruling,
+	// 2026-12-23) so an admin can self-serve the fix without a second
+	// GET /orgs/:id/policies/bedrock-models round trip.
+	if len(resp.InvokableModels) == 0 {
+		t.Error("expected invokableModels to report the real CDK-derived allowlist, got empty")
+	}
+	for _, id := range fakeBedrockInvokeModelIDs {
+		found := false
+		for _, got := range resp.InvokableModels {
+			if got == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("invokableModels missing %q from the fake allowlist: %v", id, resp.InvokableModels)
+		}
+	}
+	if resp.Detail == "" {
+		t.Error("expected a human-readable detail message pointing at how to get a model added, got empty")
 	}
 	store.mu.Lock()
 	_, stored := store.policies["org-1"][types.PolicyAllowedModels]
@@ -349,11 +374,11 @@ func TestIsBedrockModelID(t *testing.T) {
 		{"us.anthropic.claude-sonnet-5-5", true},
 		{"eu.anthropic.claude-opus-5-6", true},
 		{"apac.anthropic.claude-haiku-5-5", true},
-		{"claude-sonnet-5-5", false},             // bare, no vendor prefix — direct Anthropic API shape
-		{"gpt-4o", false},                        // OpenAI
-		{"litellm/custom-model", false},          // custom endpoint, slash-shaped
-		{"openai_compatible.claude-5-5", false},  // not a real region prefix
-		{"anthropic.", false},                    // vendor prefix with nothing after
+		{"claude-sonnet-5-5", false},            // bare, no vendor prefix — direct Anthropic API shape
+		{"gpt-4o", false},                       // OpenAI
+		{"litellm/custom-model", false},         // custom endpoint, slash-shaped
+		{"openai_compatible.claude-5-5", false}, // not a real region prefix
+		{"anthropic.", false},                   // vendor prefix with nothing after
 		{"", false},
 	}
 	for _, tc := range cases {

@@ -204,7 +204,7 @@ export class LLMSafeSpaces {
           throw new ServiceUnavailableError(apiMessage, reason, retryAfter);
         }
         default:
-          throw new LLMSafeSpacesError(msg, res.status);
+          throw new LLMSafeSpacesError(msg, res.status, undefined, errBody);
       }
     }
 
@@ -262,7 +262,7 @@ export class LLMSafeSpaces {
       const msg = (errBody as { error?: string }).error ?? res.statusText;
       if (res.status === 401 || res.status === 403) throw new AuthError(msg, res.status);
       if (res.status === 404) throw new NotFoundError(msg);
-      throw new LLMSafeSpacesError(msg, res.status);
+      throw new LLMSafeSpacesError(msg, res.status, undefined, errBody);
     }
 
     let data: T;

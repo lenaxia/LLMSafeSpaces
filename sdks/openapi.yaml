@@ -7889,11 +7889,16 @@ paths:
         against the platform's real, CDK/IAM-derived invokable Bedrock
         model set — see GET /orgs/{id}/policies/bedrock-models for that
         same candidate list. A Bedrock-shaped ID outside that set is
-        rejected with 400 (the response's `rejected` array names the
-        offending entries); every non-Bedrock entry, and any in-set
-        Bedrock entry, is unaffected. This only lets an org narrow the
-        platform's Bedrock model set, never widen it beyond what IAM
-        actually permits to invoke.
+        rejected with 400 and the richer
+        BedrockModelRejection body below (not the generic BadRequest
+        shape) — the response names which entries were rejected AND the
+        real invokable set they were checked against, since this is a
+        user-facing admin action and the whole reason this set is
+        dynamic is so a caller never has to guess at, or independently
+        track, what IAM actually permits; every non-Bedrock entry, and
+        any in-set Bedrock entry, is unaffected. This only lets an org
+        narrow the platform's Bedrock model set, never widen it beyond
+        what IAM actually permits to invoke.
       operationId: setOrgPolicy
       parameters:
         - $ref: "#/components/parameters/OrgId"
@@ -7919,7 +7924,16 @@ paths:
                     type: string
                     enum: [ok]
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: |
+            Invalid policy value, OR (allowed_models only) a Bedrock-shaped
+            model ID outside the platform's real invokable set — see
+            BedrockModelRejection.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Error"
+                  - $ref: "#/components/schemas/BedrockModelRejection"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -12263,6 +12277,44 @@ components:
         restricted:
           type: boolean
           description: True when the org has an explicit allowed_models policy set.
+    BedrockModelRejection:
+      type: object
+      description: >
+        400 body for PUT /orgs/{id}/policies/allowed_models when the
+        submitted value contains a Bedrock-shaped model ID outside the
+        platform's real invokable set. Deliberately richer than the
+        generic Error shape — a plain 400 would leave the caller to
+        guess what IS allowed; this names it directly so a human admin
+        (not just a script) can self-serve the fix without a second
+        GET /orgs/{id}/policies/bedrock-models round trip, though that
+        route reports the identical invokableModels list for a
+        pre-write check.
+      properties:
+        error:
+          type: string
+          example: allowed_models includes Bedrock model IDs that are not in the platform's invokable set
+        rejected:
+          type: array
+          items:
+            type: string
+          description: The submitted model IDs that were outside the invokable set.
+        invokableModels:
+          type: array
+          items:
+            type: string
+          description: >
+            The platform's full real, CDK/IAM-derived invokable Bedrock
+            model set at the moment of this write — the same list
+            GET /orgs/{id}/policies/bedrock-models's `candidates` field
+            reports. An org's allowed_models may be any subset of this,
+            never a superset.
+        detail:
+          type: string
+          description: >
+            Human-readable guidance: narrow to a subset of
+            invokableModels, or contact a platform admin if an expected
+            model is missing (it's added via IAM + the
+            BEDROCK_INVOKE_MODEL_IDS ConfigMap, not this endpoint).
     McpServer:
       type: object
       required: [id, name, transport, hasSecret, enabled]

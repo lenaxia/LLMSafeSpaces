@@ -99,8 +99,10 @@ func (h *PolicyHandler) Put(c *gin.Context) {
 	if key == types.PolicyAllowedModels {
 		if rejected := h.rejectedBedrockModelIDs(body); len(rejected) > 0 {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":    "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
-				"rejected": rejected,
+				"error":           "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
+				"rejected":        rejected,
+				"invokableModels": h.bedrockModels(),
+				"detail":          "The invokable set is derived from the platform's live IAM configuration for Bedrock-via-IRSA (GET /api/v1/orgs/:id/policies/bedrock-models reports it the same way, for building a picker UI); an org can narrow allowed_models to any subset of it, but cannot widen beyond it. If a model you expect is missing, ask a platform admin — it's added by updating the IAM role's allowed inference-profile ARNs (llmsafespaces-aws-cdk) and the matching BEDROCK_INVOKE_MODEL_IDS ConfigMap value, not by this endpoint.",
 			})
 			return
 		}

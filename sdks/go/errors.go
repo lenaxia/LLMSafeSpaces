@@ -12,6 +12,16 @@ type APIError struct {
 	Reason     string // structured reason for 503s (not_ready, agent_unreachable, agent_restarting)
 	RetryAfter int    // seconds to wait before retrying (for 429/503)
 	Phase      string // current workspace phase on upload 409s (Epic 68 D5)
+
+	// Rejected and InvokableModels carry the richer 400 body from
+	// PUT /orgs/{id}/policies/allowed_models when a submitted
+	// Bedrock-shaped model ID is outside the platform's real,
+	// CDK/IAM-derived invokable set (this task, 2026-12-23). Empty on
+	// every other error — this is a user-facing admin action, so the
+	// plain Message string alone would leave a caller to guess what IS
+	// allowed; InvokableModels names the real set directly.
+	Rejected        []string
+	InvokableModels []string
 }
 
 func (e *APIError) Error() string {

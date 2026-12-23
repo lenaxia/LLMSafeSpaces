@@ -668,10 +668,15 @@ func (h *handlers) orgBedrockModelsSet(ctx context.Context, req mcp.CallToolRequ
 	}
 
 	if err := h.client.SetOrgBedrockModels(ctx, orgID, modelIDs); err != nil {
-		// Surfaces the server's 400 {"error","rejected"} body verbatim
-		// (truncated by doJSON's error-sanitization) when the caller
-		// tried to widen beyond the CDK-derived allowlist — this is the
+		// Surfaces the server's 400 body verbatim (error, rejected,
+		// invokableModels, detail — truncated at 512 bytes by
+		// doJSONHeaders' error-sanitization) when the caller tried to
+		// widen beyond the CDK-derived allowlist — this is the
 		// expected, actionable error shape for that case, not a bug.
+		// The richer fields (not just a bare "error" string) matter
+		// here: this is a user-facing admin action, so the response
+		// names the real invokable set directly rather than making the
+		// caller guess or re-query org_bedrock_models_list.
 		return mcp.NewToolResultError(fmt.Sprintf("failed to set org bedrock models: %v", err)), nil
 	}
 	out, _ := json.Marshal(map[string]any{"orgId": orgID, "allowedModels": modelIDs})

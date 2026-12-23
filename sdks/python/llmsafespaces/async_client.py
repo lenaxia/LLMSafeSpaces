@@ -226,7 +226,16 @@ class AsyncLLMSafeSpaces:
                     retry_after=body.get("retryAfter", 10),
                 )
             case _:
-                raise LLMSafeSpacesError(msg, resp.status_code)
+                # Attach the decoded body when available (e.g. 400 from
+                # PUT /orgs/{id}/policies/allowed_models carries
+                # `rejected`/`invokableModels`/`detail` alongside
+                # `error` — see LLMSafeSpacesError.body's doc comment).
+                body = None
+                try:
+                    body = resp.json()
+                except Exception:
+                    pass
+                raise LLMSafeSpacesError(msg, resp.status_code, body=body)
 
 
 class _AsyncWorkspacesAPI:
