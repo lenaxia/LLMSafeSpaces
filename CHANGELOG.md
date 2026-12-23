@@ -5,7 +5,7 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.71] - 2026-12-23
 
 ### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)
 
@@ -92,10 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-confirmed fully green after the merge: Go (`go test ./... -short
   -timeout 850s`, every package including `cmd/workspace-agentd`),
   TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
-  venv), and the full frontend suite (268 files, 3007 tests) — zero
+  venv), and the full frontend suite (270 files, 3014 tests) — zero
   regressions anywhere.
 
-## [0.44.71] - 2026-12-23
 
 ### Fixed — CVE-2026-144776 (es-toolkit 1.52.0, HIGH severity)
 
@@ -112,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Full frontend suite (268 files, 3007 tests, including the real
   Mermaid-diagram-rendering tests) and `npm run build` re-confirmed
   green with zero regressions.
+
+
+## [Unreleased]
 
 ## [0.44.70] - 2026-12-23
 
