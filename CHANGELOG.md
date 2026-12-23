@@ -5,6 +5,64 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)
+
+- Root-caused the owner-reported defect (streaming dead for opencode
+  sessions; new messages appearing only after the turn completed AND
+  the chat reloaded; question buttons arriving ~5 minutes late) to the
+  **emission id-join seam**: a contract-stream frame whose session id
+  the pod's phrase replica could not resolve left harness-keyed with no
+  additive internal id — a shape the phrase-keyed chat view can never
+  join (the alias map learns only pairs), so one unresolved id was a
+  whole-live-plane outage for that session. The transport machinery
+  itself was verified healthy end-to-end in-process first-hand (fake
+  opencode SSE → the production tracker/authority wiring → the real
+  Events connect op delivered mid-turn deltas).
+- The emission seam now REPAIRS the miss: the warm worker's pull-only
+  loop gains a register arm (POST /internal/v1/session-register — the
+  idempotent platform mint) AFTER its pull (the pull cadence is the
+  worker's contract — the register never gates it; the next cycle's
+  pull converges), so a session the platform index never learned (the
+  #2470 registration-gap class) converges within the warm window
+  instead of never. The arm skips archived sessions (the #1735
+  freshness-gated set — the ghost-row class stays closed) and reuses
+  the worker's bounded cadence (no goroutines, the 1s→30s per-id
+  backoff unchanged).
+- The miss is never silent again: every unresolved emission frame is
+  counted (`agentd_emission_unresolved_phrase_total`) and the session's
+  first miss warns ONCE at WARN — the #2367 owning-pod lesson applied
+  at the emission seam (a live plane dead to unresolved ids is visible
+  from the pod alone).
+- Frontend render shape (#2469 symptom 2): a question-shaped tool part
+  renders the STRUCTURED question card (header, question, option chips
+  — the QuestionPrompt's presentation vocabulary), never the ✗ + raw
+  JSON dump, on both the history and live render paths. Shape-keyed
+  (`questionsInputOf` — the bare array, the `{questions: [...]}` wrapper,
+  and the single bare object), never name-keyed: tool-name drift cannot
+  re-break the render.
+- The harness-behavior contract gains **B9 (live streaming render)** —
+  the enumeration gap that let this class through: the behavioral
+  harness's ceiling is the agentd↔harness seam; "tokens render live in
+  the chat" never entered the contract. B9 owns the whole path (L1 the
+  delta vocabulary → L2 the emission seam's repair → L3 the proxy → L4
+  the fold/alias render), with the pi-vs-opencode divergence documented
+  (the legs' live-path shapes differ upstream; they converge at the
+  emission seam — the fix is harness-agnostic by construction).
+- Pins (born-red, verified first-hand A/B):
+  `cmd/workspace-agentd/emission_register_pin_test.go` (the register arm
+  fires on the miss, the convergence, the resolved-session never
+  re-registers, the counted + warned-once visibility, the archived
+  ghost-guard — 2/4 RED pre-fix, 4/4 GREEN post-fix);
+  `frontend/src/hooks/useContractStream.2469.test.tsx` (the pair-bearing
+  heal, the unjoinable drop, the re-key);
+  `frontend/src/components/chat/MessagePart.2469.test.tsx` (2/4 RED
+  pre-fix, 4/4 GREEN post-fix); the e2e spec
+  `frontend/tests/e2e/contract-stream-live-render-2469.spec.ts` (tokens
+  arrive live without a reload; the ask's UI renders within the
+  streaming window; the unjoinable wire shape renders nothing — never a
+  wrong-key render). Worklog 1469_2026-12-23_2469-oc-live-streaming.md.
 ## [0.44.71] - 2026-12-23
 
 ### Fixed — CVE-2026-144776 (es-toolkit 1.52.0, HIGH severity)
