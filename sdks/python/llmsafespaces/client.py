@@ -20,6 +20,7 @@ from .types import (
     APIKey,
     AuthResponse,
     BedrockStatus,
+    BedrockCandidateModels,
     BindHarnessResult,
     Cost,
     CreateAgentRoleRequest,
@@ -1126,6 +1127,34 @@ class _AdminProviderCredentialsAPI:
         """
         return BedrockStatus(
             **self._c._request("GET", "/admin/bedrock/status")
+        )
+
+    def bedrock_candidate_models(self, org_id: str) -> BedrockCandidateModels:
+        """List the Bedrock models an org could allow (the platform's
+        real, CDK/IAM-derived invokable set), and the org's current
+        allowed_models subset if one is configured. Org-admin:
+        GET /orgs/{org_id}/policies/bedrock-models. Read-only companion
+        to set_org_bedrock_models below.
+        """
+        return BedrockCandidateModels(
+            **self._c._request("GET", f"/orgs/{org_id}/policies/bedrock-models")
+        )
+
+    def set_org_bedrock_models(self, org_id: str, model_ids: list[str]) -> None:
+        """Set the org's Bedrock model subset through the existing,
+        generic org-policy PUT (allowed_models) -- NOT a new write
+        mechanism; this is a thin, Bedrock-flavored convenience over
+        that endpoint so the two can never drift from each other by
+        construction. `model_ids` is the FULL desired allowed_models
+        value (Bedrock IDs and any other provider's model IDs the org
+        allows) -- it replaces the existing value, it does not merge
+        with it. A Bedrock-shaped ID outside the platform's real,
+        CDK/IAM-derived invokable set is rejected server-side (raises
+        an error). Org-admin, Business+ plan:
+        PUT /orgs/{org_id}/policies/allowed_models.
+        """
+        self._c._request(
+            "PUT", f"/orgs/{org_id}/policies/allowed_models", json=model_ids
         )
 
     def get(self, cred_id: str) -> ProviderCredential:

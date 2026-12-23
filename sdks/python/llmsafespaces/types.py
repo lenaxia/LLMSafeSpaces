@@ -367,6 +367,24 @@ class BedrockStatus:
 
 
 @dataclass
+class BedrockCandidateModels:
+    """Response for GET /orgs/{id}/policies/bedrock-models (this task,
+    2026-12-23 -- the write half of Bedrock configurability). Mirrors
+    the API's BedrockCandidateModelsResponse field-for-field.
+
+    `allowedSubset` is `None` when the org has no `allowed_models`
+    policy set at all (unrestricted -- every candidate is currently
+    usable); a present, possibly-empty list means the org has an
+    explicit subset (empty = every model explicitly disabled).
+    `restricted` mirrors whether `allowedSubset` is not None.
+    """
+
+    candidates: list[str]
+    restricted: bool
+    allowedSubset: list[str] | None = None
+
+
+@dataclass
 class UpdateProviderCredentialRequest:
     name: str | None = None
     apiKey: str | None = None

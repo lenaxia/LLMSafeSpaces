@@ -26,6 +26,7 @@ from .types import (
     APIKey,
     AuthResponse,
     BedrockStatus,
+    BedrockCandidateModels,
     CreateAgentRoleRequest,
     EnsureSessionResponse,
     FileUpload,
@@ -686,6 +687,24 @@ class _AsyncAdminProviderCredentialsAPI:
         """
         return BedrockStatus(
             **await self._c._request("GET", "/admin/bedrock/status")
+        )
+
+    async def bedrock_candidate_models(self, org_id: str) -> BedrockCandidateModels:
+        """List the Bedrock models an org could allow, and the org's
+        current allowed_models subset if one is configured. Org-admin:
+        GET /orgs/{org_id}/policies/bedrock-models.
+        """
+        return BedrockCandidateModels(
+            **await self._c._request("GET", f"/orgs/{org_id}/policies/bedrock-models")
+        )
+
+    async def set_org_bedrock_models(self, org_id: str, model_ids: list[str]) -> None:
+        """Set the org's Bedrock model subset through the existing,
+        generic org-policy PUT (allowed_models). See the sync client's
+        set_org_bedrock_models for the full rationale.
+        """
+        await self._c._request(
+            "PUT", f"/orgs/{org_id}/policies/allowed_models", json=model_ids
         )
 
     async def update(
