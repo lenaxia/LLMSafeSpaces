@@ -171,8 +171,20 @@ jobs:
       - name: Install helm
         run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
       - name: Run tests with coverage
+        # Timeout raised 600s -> 900s (2026-12-22), measured: 4 consecutive
+        # real CI runs of this exact command timed out at exactly ~600.7s
+        # wall-clock inside `cmd/workspace-agentd`, naming a DIFFERENT real
+        # test each time (TestModelPreflightGate_PiAgentDirMarker,
+        # TestWatchdogRespawnBootWindow_NeverKills_RealSubprocess) -- not
+        # one stuck test, the whole package's cumulative real-subprocess
+        # test time now exceeds 600s on a loaded runner. No code-level
+        # connection found to whatever triggered the investigation (the
+        # package doesn't import the code that was actually changed).
+        # Same remediation shape as #2436's tla-lane budget raise
+        # (600s->900s) for the same root cause class: measured growth, not
+        # a regression in this change.
         run: |
-          go test -timeout 600s -race -short \
+          go test -timeout 900s -race -short \
             -coverprofile=coverage.out \
             -covermode=atomic \
             -coverpkg=./... \
