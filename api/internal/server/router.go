@@ -945,7 +945,7 @@ func NewRouter(services interfaces.Services, logger *apilogger.Logger, proxyHand
 
 	// Org CRUD routes (Epic 11)
 	if cfg.OrgsHandler != nil {
-		registerOrgRoutes(router, services, cfg.OrgsHandler, cfg.OrgCredentialsHandler, cfg.InvitationsHandler, cfg.PolicyHandler, cfg.PromptHandler, cfg.AgentRoleHandler, cfg.AuditHandler, cfg.SSOHandler)
+		registerOrgRoutes(router, services, cfg.OrgsHandler, cfg.OrgCredentialsHandler, cfg.InvitationsHandler, cfg.PolicyHandler, cfg.PromptHandler, cfg.AgentRoleHandler, cfg.AuditHandler, cfg.SSOHandler, cfg.BedrockStatusHandler)
 	}
 	// Metrics endpoint.
 	//
@@ -2310,7 +2310,7 @@ func getMaxActiveSessions(ctx context.Context, instanceSettings *settings.Instan
 }
 
 // registerOrgRoutes adds all /api/v1/orgs routes.
-func registerOrgRoutes(router *gin.Engine, services interfaces.Services, h *handlers.OrgsHandler, credH *handlers.OrgCredentialsHandler, invH *handlers.InvitationsHandler, polH *handlers.PolicyHandler, promptH *handlers.PromptHandler, roleH *handlers.AgentRoleHandler, audH *handlers.AuditHandler, ssoH *handlers.SSOHandler) {
+func registerOrgRoutes(router *gin.Engine, services interfaces.Services, h *handlers.OrgsHandler, credH *handlers.OrgCredentialsHandler, invH *handlers.InvitationsHandler, polH *handlers.PolicyHandler, promptH *handlers.PromptHandler, roleH *handlers.AgentRoleHandler, audH *handlers.AuditHandler, ssoH *handlers.SSOHandler, bedrockH *handlers.BedrockStatusHandler) {
 	authMW := services.GetAuth().AuthMiddleware()
 
 	orgGroup := router.Group("/api/v1/orgs")
@@ -2369,6 +2369,18 @@ func registerOrgRoutes(router *gin.Engine, services interfaces.Services, h *hand
 		featurePolicy := orgAdminGroup.Group("", middleware.FeatureGuard(h, "policies"))
 		featurePolicy.PUT("/policies/:key", polH.Put)
 		featurePolicy.DELETE("/policies/:key", polH.Delete)
+	}
+
+	// Bedrock org-model-subset candidate list (this task, 2026-12-23):
+	// read-only, same admin guard as the rest of orgAdminGroup, open
+	// (not feature-gated) like polH.Get above — this is what the write
+	// UI needs to render checkboxes BEFORE a plan-restricted write is
+	// attempted, so the read must not itself require the "policies"
+	// feature. The write for the resulting subset still goes through
+	// the feature-gated PUT /policies/allowed_models above, which
+	// bedrockH validates Bedrock entries against.
+	if bedrockH != nil {
+		orgAdminGroup.GET("/policies/bedrock-models", bedrockH.GetBedrockCandidateModels)
 	}
 
 	if promptH != nil {

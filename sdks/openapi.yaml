@@ -7882,6 +7882,18 @@ paths:
         (string <= 10000), allow_user_prompt (bool), allow_user_mcp_servers
         (bool), max_mcp_servers_per_workspace (int), default_runtime
         (string), allowed_image_configs (string[]).
+
+        For allowed_models specifically: any entry that looks like a
+        Bedrock model ID (an "anthropic." vendor-prefixed ID, optionally
+        with a region prefix like "us.") is additionally validated
+        against the platform's real, CDK/IAM-derived invokable Bedrock
+        model set — see GET /orgs/{id}/policies/bedrock-models for that
+        same candidate list. A Bedrock-shaped ID outside that set is
+        rejected with 400 (the response's `rejected` array names the
+        offending entries); every non-Bedrock entry, and any in-set
+        Bedrock entry, is unaffected. This only lets an org narrow the
+        platform's Bedrock model set, never widen it beyond what IAM
+        actually permits to invoke.
       operationId: setOrgPolicy
       parameters:
         - $ref: "#/components/parameters/OrgId"
@@ -7944,6 +7956,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /orgs/{id}/policies/bedrock-models:
+    get:
+      tags: [orgs]
+      summary: List Bedrock models an org could allow, and its current subset (org admin)
+      description: |
+        Read-only companion to PUT /orgs/{id}/policies/allowed_models,
+        added for the Bedrock-via-IRSA org-model-subset UI. `candidates`
+        is the platform's real, CDK/IAM-derived invokable Bedrock model
+        list (the same set a write to allowed_models is validated
+        against for any Bedrock-shaped model ID it contains — see the
+        400 response on that PUT). `allowedSubset` is null when the org
+        has no allowed_models policy set at all (unrestricted — every
+        candidate is currently usable), or the org's current
+        allowed_models value when one is set (possibly empty, meaning
+        the org explicitly disabled every model); `restricted` mirrors
+        whether allowedSubset is non-null. Not feature-gated (unlike the
+        PUT) — members/admins can always see the candidate list and
+        current state even on a plan that can't change it.
+      operationId: getBedrockCandidateModels
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: Bedrock candidate models and the org's current subset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BedrockCandidateModels"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   # --- Org prompt & agent roles ---
   /orgs/{id}/prompt:
     get:
@@ -12196,6 +12240,29 @@ components:
             Stable provider identity both harnesses key their native
             Bedrock integration to ("amazon-bedrock" when seeded; empty
             otherwise).
+    BedrockCandidateModels:
+      type: object
+      description: >
+        Response for GET /orgs/{id}/policies/bedrock-models. See that
+        route's description for the nil-vs-empty-array meaning of
+        allowedSubset.
+      properties:
+        candidates:
+          type: array
+          items:
+            type: string
+          description: The platform's real, CDK/IAM-derived invokable Bedrock model IDs.
+        allowedSubset:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: >
+            The org's current allowed_models value, or null if the org
+            has no allowed_models policy set (unrestricted).
+        restricted:
+          type: boolean
+          description: True when the org has an explicit allowed_models policy set.
     McpServer:
       type: object
       required: [id, name, transport, hasSecret, enabled]

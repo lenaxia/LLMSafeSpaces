@@ -47,11 +47,13 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lenaxia/llmsafespaces/pkg/secrets"
+	"github.com/lenaxia/llmsafespaces/pkg/types"
 )
 
 // bedrockCredentialSlug mirrors pkg/secrets.PgSecretStore's unexported
@@ -146,6 +148,13 @@ type BedrockStatusHandler struct {
 	// was started with, when the deployment chooses to surface it here
 	// (see NewBedrockStatusHandler). Never mutated after construction.
 	roleARN string
+
+	// bedrockModels and orgPolicies back GetBedrockCandidateModels
+	// (the "configurability" additions below); both are optional (nil
+	// in callers that never hit that route) and wired by app.go via
+	// SetBedrockModelSource/SetOrgPolicyReader.
+	bedrockModels bedrockModelSource
+	orgPolicies   orgPolicyModelsReader
 }
 
 // NewBedrockStatusHandler creates a new handler. roleARN may be empty —
@@ -207,3 +216,136 @@ func (h *BedrockStatusHandler) buildStatus(ctx context.Context) BedrockStatusRes
 // read-only consumer here" reason as bedrockCredentialSlug above, and
 // pinned by the same cross-package test.
 const bedrockDefaultRegionForStatus = "us-west-2"
+
+// --- Configurability (this task, 2026-12-23) ---
+//
+// Everything below adds the write-side surface the task brief asks for,
+// on top of the read-only contract above. Two of the three candidate
+// write targets turned out, on inspection of the real code, not to need
+// new endpoints at all:
+//
+//   - Region: llmsafespaces-aws-cdk deploys exactly one region per CDK
+//     stage (lib/config.ts's `region: optional<string>(..., 'us-west-2')`);
+//     there is no multi-region deployment to select between. Not a
+//     runtime setting — a CDK deploy-time parameter. No write endpoint.
+//   - Enable/disable: stays on the existing, working
+//     PUT /api/v1/admin/settings/credentials.bedrockEnabled, per this
+//     file's own "deliberate scope boundary" section above — still
+//     correct, unchanged by this task.
+//
+// The third — "can an org narrow the CDK-derived model set to a
+// subset" — turned out to already exist as a GENERIC mechanism:
+// pkg/types/orgs_policy.go's PolicyAllowedModels / OrgPolicyValues.
+// AllowedModels, written via the existing
+// PUT /api/v1/orgs/:id/policies/allowed_models (api/internal/handlers/
+// policies.go) and enforced in models_handler.go/proxy_handlers.go.
+// That endpoint is NOT Bedrock-specific (any model ID string from any
+// provider goes in the same list) and until this task nothing validated
+// its contents against anything. The genuinely new, Bedrock-specific
+// pieces are:
+//
+//  1. Validation at the generic write path (policies.go's
+//     PolicyHandler.rejectedBedrockModelIDs / isBedrockModelID): reject
+//     a submitted allowed_models value that includes a Bedrock model ID
+//     NOT in resolveBedrockInvokeModelIDs()'s result, while leaving
+//     every non-Bedrock entry and in-set narrowing unaffected.
+//  2. This read endpoint (GetBedrockCandidateModels /
+//     GET /api/v1/orgs/:id/policies/bedrock-models): the UI needs to
+//     show an org admin checkboxes for "which of the CDK-derived
+//     Bedrock models does your org allow", which requires knowing both
+//     the candidate set (resolveBedrockInvokeModelIDs's result) and the
+//     org's current allowed_models value — the existing GET
+//     /orgs/:id/policies returns the latter but has no way to know the
+//     former (it is a generic key-value store, unaware that
+//     allowed_models might contain Bedrock IDs or what the real Bedrock
+//     universe is).
+type bedrockModelSource func() []string
+
+// orgPolicyModelsReader is the narrow interface this handler needs to
+// read one org's current allowed_models value, without pulling in the
+// write-side policyStore interface from policies.go (ownership stays
+// one-way: this read-only candidate endpoint depends on the same
+// generic org-policy store the write path uses, but does not gain any
+// write capability of its own).
+type orgPolicyModelsReader interface {
+	GetOrgPolicies(ctx context.Context, orgID string) ([]*types.OrgPolicy, error)
+}
+
+// BedrockCandidateModelsResponse answers "what Bedrock models COULD
+// this org allow, and which ones currently are" for the org
+// Bedrock-model-subset UI. Candidates is always
+// resolveBedrockInvokeModelIDs()'s result (the CDK/IAM-enforced
+// universe); AllowedSubset is nil when the org has no allowed_models
+// policy set at all (meaning: unrestricted — every candidate is
+// currently usable) versus non-nil-and-possibly-empty when the org has
+// an explicit allowed_models value (meaning: restricted to exactly
+// this intersection with Candidates) — mirrors
+// OrgPolicyValues.AllowedModels's own nil-means-unset convention so a
+// UI can render "no restriction configured" distinctly from "org
+// explicitly disabled all Bedrock models."
+type BedrockCandidateModelsResponse struct {
+	Candidates    []string  `json:"candidates"`
+	AllowedSubset *[]string `json:"allowedSubset,omitempty"`
+	Restricted    bool      `json:"restricted"`
+}
+
+// GetBedrockCandidateModels handles
+// GET /api/v1/orgs/:id/policies/bedrock-models (admin-only, same guard
+// as the generic org policy routes). Read-only; writing the subset
+// still goes through PUT /api/v1/orgs/:id/policies/allowed_models,
+// which now validates Bedrock entries against the same Candidates list
+// this returns (see PolicyHandler.rejectedBedrockModelIDs in
+// policies.go) — one source of truth for "what's really invokable",
+// read here for display and enforced there for writes.
+func (h *BedrockStatusHandler) GetBedrockCandidateModels(c *gin.Context) {
+	resp := BedrockCandidateModelsResponse{Candidates: []string{}}
+	if h.bedrockModels != nil {
+		resp.Candidates = h.bedrockModels()
+	}
+
+	orgID := c.Param("id")
+	if h.orgPolicies != nil && orgID != "" {
+		rows, err := h.orgPolicies.GetOrgPolicies(c.Request.Context(), orgID)
+		if err == nil {
+			for _, row := range rows {
+				if row.Key != types.PolicyAllowedModels {
+					continue
+				}
+				var subset []string
+				if json.Unmarshal(row.Value, &subset) == nil {
+					if subset == nil {
+						subset = []string{}
+					}
+					resp.AllowedSubset = &subset
+					resp.Restricted = true
+				}
+				break
+			}
+		}
+		// A lookup error is non-fatal, same graceful-degradation posture
+		// as buildStatus above: the candidate list is still useful on
+		// its own even if the org's current subset can't be read right
+		// now (DB blip) — AllowedSubset simply stays nil (reads as
+		// "unrestricted", the same as "policy not set", which is a safe
+		// default to show rather than failing the whole request).
+	}
+
+	c.JSON(http.StatusOK, resp)
+}
+
+// SetBedrockModelSource wires the CDK/IAM-derived Bedrock model
+// allowlist (resolveBedrockInvokeModelIDs) into this handler for
+// GetBedrockCandidateModels. Mirrors PolicyHandler.SetBedrockModelSource
+// in policies.go — both read from the same function, wired
+// independently by app.go because the two handlers have no shared base
+// type.
+func (h *BedrockStatusHandler) SetBedrockModelSource(src bedrockModelSource) {
+	h.bedrockModels = src
+}
+
+// SetOrgPolicyReader wires the org-policy store so
+// GetBedrockCandidateModels can report the org's current allowed_models
+// subset alongside the candidate list.
+func (h *BedrockStatusHandler) SetOrgPolicyReader(r orgPolicyModelsReader) {
+	h.orgPolicies = r
+}

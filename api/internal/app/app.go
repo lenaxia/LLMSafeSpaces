@@ -1577,6 +1577,28 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 	if pgOrgStore != nil {
 		policySvc = policy.New(pgOrgStore, svc.Cache)
 		policyHandler = handlers.NewPolicyHandler(pgOrgStore, policySvc, svc.GetAuth(), log)
+		// Wire the org allowed_models write path to the real,
+		// CDK/IAM-derived Bedrock allowlist (this task, 2026-12-23):
+		// rejects a request to widen an org's member-visible Bedrock
+		// model set beyond what the IRSA role's IAM policy actually
+		// permits to invoke, while leaving non-Bedrock model IDs and
+		// narrowing-within-the-set writes unaffected. See
+		// PolicyHandler.rejectedBedrockModelIDs's doc comment.
+		policyHandler.SetBedrockModelSource(func() []string {
+			return resolveBedrockInvokeModelIDs(log)
+		})
+		// GetBedrockCandidateModels (api/internal/handlers/bedrock_status.go)
+		// needs the same model source plus read access to org policies to
+		// show "candidates vs. current subset" — bedrockStatusHandler is
+		// constructed earlier (around the BEDROCK_INVOKE_ROLE_ARN wiring
+		// above) but only gains its org-policy dependency here, once
+		// pgOrgStore exists.
+		if bedrockStatusHandler != nil {
+			bedrockStatusHandler.SetBedrockModelSource(func() []string {
+				return resolveBedrockInvokeModelIDs(log)
+			})
+			bedrockStatusHandler.SetOrgPolicyReader(pgOrgStore)
+		}
 		promptSvc = prompt.New(pgOrgStore, svc.Cache)
 		promptHandler = handlers.NewPromptHandler(pgOrgStore, promptSvc, svc.GetAuth(), log)
 		roleSvc = role.New(pgOrgStore)
