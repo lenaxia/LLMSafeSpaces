@@ -459,6 +459,115 @@ func TestAdminProviderCredentialsService_BedrockStatus_WireFormat(t *testing.T) 
 	}
 }
 
+// TestAdminProviderCredentialsService_BedrockCandidateModels_WireFormat
+// exercises GET /orgs/{id}/policies/bedrock-models (this task,
+// 2026-12-23).
+func TestAdminProviderCredentialsService_BedrockCandidateModels_WireFormat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/orgs/org-1/policies/bedrock-models" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"candidates":    []string{"us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"},
+			"allowedSubset": []string{"us.anthropic.claude-sonnet-5-5"},
+			"restricted":    true,
+		})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	resp, err := c.AdminProviderCredentials.BedrockCandidateModels(context.Background(), "org-1")
+	if err != nil {
+		t.Fatalf("BedrockCandidateModels error: %v", err)
+	}
+	if len(resp.Candidates) != 2 {
+		t.Errorf("Candidates: got %v", resp.Candidates)
+	}
+	if !resp.Restricted {
+		t.Error("Restricted: got false, want true")
+	}
+	if resp.AllowedSubset == nil || len(*resp.AllowedSubset) != 1 || (*resp.AllowedSubset)[0] != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("AllowedSubset: got %v", resp.AllowedSubset)
+	}
+}
+
+// TestAdminProviderCredentialsService_BedrockCandidateModels_UnrestrictedIsNilSubset
+// pins the nil-vs-empty-array convention: no allowed_models policy set
+// at all must decode AllowedSubset as nil, not an empty slice.
+func TestAdminProviderCredentialsService_BedrockCandidateModels_UnrestrictedIsNilSubset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []string{"us.anthropic.claude-sonnet-5-5"},
+			"restricted": false,
+		})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	resp, err := c.AdminProviderCredentials.BedrockCandidateModels(context.Background(), "org-1")
+	if err != nil {
+		t.Fatalf("BedrockCandidateModels error: %v", err)
+	}
+	if resp.AllowedSubset != nil {
+		t.Errorf("AllowedSubset: got %v, want nil (unrestricted)", resp.AllowedSubset)
+	}
+	if resp.Restricted {
+		t.Error("Restricted: got true, want false")
+	}
+}
+
+// TestAdminProviderCredentialsService_SetOrgBedrockModels_WireFormat
+// exercises PUT /orgs/{id}/policies/allowed_models — the raw array
+// body (no envelope), matching the existing setOrgPolicy wire
+// contract.
+func TestAdminProviderCredentialsService_SetOrgBedrockModels_WireFormat(t *testing.T) {
+	var capturedMethod, capturedPath string
+	var capturedBody []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedMethod = r.Method
+		capturedPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	err := c.AdminProviderCredentials.SetOrgBedrockModels(context.Background(), "org-1", []string{"us.anthropic.claude-sonnet-5-5"})
+	if err != nil {
+		t.Fatalf("SetOrgBedrockModels error: %v", err)
+	}
+	if capturedMethod != http.MethodPut {
+		t.Errorf("method: got %s, want PUT", capturedMethod)
+	}
+	if capturedPath != "/api/v1/orgs/org-1/policies/allowed_models" {
+		t.Errorf("path: got %s", capturedPath)
+	}
+	if len(capturedBody) != 1 || capturedBody[0] != "us.anthropic.claude-sonnet-5-5" {
+		t.Errorf("body: got %v", capturedBody)
+	}
+}
+
+// TestAdminProviderCredentialsService_SetOrgBedrockModels_RejectionSurfacesAsError
+// pins that a server-side 400 (Bedrock ID outside the CDK-derived
+// allowlist) reaches the caller as an error, not a silent success.
+func TestAdminProviderCredentialsService_SetOrgBedrockModels_RejectionSurfacesAsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{
+			"error":    "allowed_models includes Bedrock model IDs that are not in the platform's invokable set",
+			"rejected": []string{"us.anthropic.claude-sonnet-4-6"},
+		})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, WithAPIKey("lsp_test"))
+	err := c.AdminProviderCredentials.SetOrgBedrockModels(context.Background(), "org-1", []string{"us.anthropic.claude-sonnet-4-6"})
+	if err == nil {
+		t.Fatal("expected an error for a Bedrock model ID outside the CDK-derived allowlist, got nil")
+	}
+}
+
 // response decode path used by the canary scenario. Free-tier seed has
 // kind="opencode" and slug="opencode-free-tier"; the canary depends on
 // being able to find that exact pair in the list response.
