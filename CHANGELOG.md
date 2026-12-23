@@ -5,6 +5,32 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.67] - 2026-12-23
+
+### Fixed — model picker offered Bedrock IDs the IAM role cannot actually invoke
+
+- Live-reproduced: the Bedrock catalog `GET /api/v1/workspaces/:id/models`
+  reports lists both a bare foundation-model ID (`anthropic.claude-opus-5-5`)
+  and its invokable, region-prefixed inference-profile ID
+  (`us.anthropic.claude-opus-5-5`) as separate, equally-selectable
+  catalog entries, but the platform's IAM role (`BedrockInvokeRole`)
+  only permits invoking the latter. Selecting the bare entry in the
+  model picker persisted it verbatim (`SetModel`'s fallback-to-flat
+  path has no qualified form to resolve an unrecognized catalog ID
+  to), and the workspace then showed `default model "..." unavailable
+  — using the agent default model`, because agentd's seeded credential
+  never had that exact ID in its `Models` map.
+- `ListModels` now drops a Bedrock catalog entry outside the real,
+  CDK/IAM-derived invokable set (`resolveBedrockInvokeModelIDs`,
+  the same source #2468's `allowed_models` policy validation already
+  uses) before it reaches the picker — the trap is removed at the
+  source rather than only rejected after the fact. Fail-open by the
+  same convention as #2468's validation: a handler with no
+  `SetBedrockModelSource` configured serves the catalog exactly as
+  before this change, never fewer models.
+- 2 new Go unit tests: the filter drops the non-invokable entry when
+  wired, and serves the catalog unfiltered when not.
+
 ## [0.44.66] - 2026-12-23
 
 ### Added — Bedrock-via-IRSA write surface: org model subset (UX/API/MCP/SDK)

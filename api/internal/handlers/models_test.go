@@ -161,6 +161,124 @@ func TestListModels_HappyPath(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"models"`)
 }
 
+// TestListModels_FiltersNonInvokableBedrockEntries is the regression test
+// for the real, live-reproduced bug (2026-12-23): the Bedrock catalog
+// lists both a bare foundation-model ID ("anthropic.claude-opus-5-5")
+// and its invokable region-prefixed inference-profile ID
+// ("us.anthropic.claude-opus-5-5") as separate, equally-selectable
+// entries, but the platform's IAM role only permits invoking the
+// latter. Selecting the bare entry persists it verbatim (SetModel's
+// fallback-to-flat path — the catalog has no qualified form to
+// resolve to) and the workspace later shows "default model ...
+// unavailable", because agentd's seeded credential never had that ID
+// in its Models map. ListModels must drop the non-invokable entry
+// before a user can select it, not merely refuse to persist it after
+// the fact.
+func TestListModels_FiltersNonInvokableBedrockEntries(t *testing.T) {
+	clearModelCache()
+	gin.SetMode(gin.TestMode)
+
+	const testPassword = "test-pw-bedrock-filter"
+	listener, err := net.Listen("tcp", "127.0.0.1:4096")
+	if err != nil {
+		t.Skip("port 4096 not available")
+	}
+	providerResp := `{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{` +
+		`"anthropic.claude-opus-5-5":{"id":"anthropic.claude-opus-5-5","name":"Claude Opus 5.5"},` +
+		`"us.anthropic.claude-opus-5-5":{"id":"us.anthropic.claude-opus-5-5","name":"Claude Opus 5.5 (US)"}` +
+		`}}]}`
+	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/info":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
+		case "/provider":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(providerResp))
+		default:
+			t.Errorf("models flow dialed an unexpected route: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	srv.Listener = listener
+	srv.Start()
+	defer srv.Close()
+
+	handler := newTestModelsHandler(testPassword)
+	handler.SetBedrockModelSource(func() []string {
+		return []string{"us.anthropic.claude-opus-5-5"}
+	})
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("userID", "user-1")
+		c.Next()
+	})
+	router.GET("/api/v1/workspaces/:id/models", handler.ListModels)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-1/models", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "us.anthropic.claude-opus-5-5")
+	require.NotContains(t, w.Body.String(), `"anthropic.claude-opus-5-5"`,
+		"the bare, non-invokable foundation-model ID must not be offered as a selectable entry")
+}
+
+// TestListModels_NoBedrockSourceWired_ServesCatalogUnfiltered confirms the
+// fail-open convention: a handler built without SetBedrockModelSource
+// (e.g. a deployment that hasn't picked up this wiring yet) must keep
+// serving the catalog exactly as before this change, never fewer models.
+func TestListModels_NoBedrockSourceWired_ServesCatalogUnfiltered(t *testing.T) {
+	clearModelCache()
+	gin.SetMode(gin.TestMode)
+
+	const testPassword = "test-pw-bedrock-nofilter"
+	listener, err := net.Listen("tcp", "127.0.0.1:4096")
+	if err != nil {
+		t.Skip("port 4096 not available")
+	}
+	providerResp := `{"connected":["amazon-bedrock"],"all":[{"id":"amazon-bedrock","models":{` +
+		`"anthropic.claude-opus-5-5":{"id":"anthropic.claude-opus-5-5","name":"Claude Opus 5.5"},` +
+		`"us.anthropic.claude-opus-5-5":{"id":"us.anthropic.claude-opus-5-5","name":"Claude Opus 5.5 (US)"}` +
+		`}}]}`
+	srv := httptest.NewUnstartedServer(authEnforcingHandler(testPassword, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/info":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<!doctype html><html><body>opencode</body></html>"))
+		case "/provider":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(providerResp))
+		default:
+			t.Errorf("models flow dialed an unexpected route: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	srv.Listener = listener
+	srv.Start()
+	defer srv.Close()
+
+	handler := newTestModelsHandler(testPassword) // no SetBedrockModelSource call
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("userID", "user-1")
+		c.Next()
+	})
+	router.GET("/api/v1/workspaces/:id/models", handler.ListModels)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-1/models", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "us.anthropic.claude-opus-5-5")
+	require.Contains(t, w.Body.String(), `"anthropic.claude-opus-5-5"`,
+		"with no Bedrock source wired, the catalog must be served exactly as before this change")
+}
+
 func TestListModels_NoPodRunning(t *testing.T) {
 	clearModelCache()
 	gin.SetMode(gin.TestMode)

@@ -676,6 +676,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 		}
 		modelsHandler.SetLogger(log)
 		modelsHandler.SetModelStore(dbSvc)
+		// Wire the Bedrock invokable-model filter (this task, 2026-12-23,
+		// follow-up to the allowed_models validation in policies.go):
+		// drops a live catalog entry the IRSA role's IAM policy does not
+		// actually permit invoking, e.g. the bare foundation-model ID
+		// Bedrock lists alongside its invokable region-prefixed
+		// inference-profile ID. See ModelsHandler.bedrockModels's doc
+		// comment for the real incident this fixes.
+		modelsHandler.SetBedrockModelSource(func() []string {
+			return resolveBedrockInvokeModelIDs(log)
+		})
 		// US-29.4: WorkspaceEnvHandler owns the env-var endpoints.
 		workspaceEnvHandler = handlers.NewWorkspaceEnvHandler(secretService)
 		workspaceEnvHandler.SetLogger(log)
