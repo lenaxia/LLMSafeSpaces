@@ -5,7 +5,7 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.71] - 2026-12-23
 
 ### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)
 
@@ -63,7 +63,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrive live without a reload; the ask's UI renders within the
   streaming window; the unjoinable wire shape renders nothing — never a
   wrong-key render). Worklog 1469_2026-12-23_2469-oc-live-streaming.md.
-## [0.44.71] - 2026-12-23
 
 ### Fixed — CVE-2026-144776 (es-toolkit 1.52.0, HIGH severity)
 
@@ -80,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Full frontend suite (268 files, 3007 tests, including the real
   Mermaid-diagram-rendering tests) and `npm run build` re-confirmed
   green with zero regressions.
+
+
+## [Unreleased]
 
 ## [0.44.70] - 2026-12-23
 
