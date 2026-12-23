@@ -1262,7 +1262,15 @@ func ensureBedrockCredential(ctx context.Context, seeder bedrockCredentialSeeder
 	if err := seeder.UpsertBedrockCredential(ctx, ciphertext); err != nil {
 		return fmt.Errorf("upsert bedrock credential: %w", err)
 	}
-	logger.Info("bedrock_irsa_credential_seeded", "models", secrets.BedrockInvokeModelIDs, "region", bedrockDefaultRegion)
+	// Log the REAL seeded list (modelIDs, from resolveBedrockInvokeModelIDs
+	// above), not the hardcoded secrets.BedrockInvokeModelIDs fallback --
+	// confirmed live (2026-12-23) that this line was misleadingly
+	// stale: the dynamic env var path was genuinely active and seeding
+	// the correct (larger, global.*-inclusive) list, while this log
+	// line kept reporting the hardcoded 5-entry list regardless,
+	// because it referenced the package var directly instead of the
+	// resolved value already in scope.
+	logger.Info("bedrock_irsa_credential_seeded", "models", modelIDs, "region", bedrockDefaultRegion)
 	return nil
 }
 

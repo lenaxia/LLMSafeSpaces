@@ -5,6 +5,34 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.69] - 2026-12-23
+
+### Added — global.* cross-region inference profiles, alongside us.*
+
+- Per explicit user instruction: enable Bedrock's "global." cross-region
+  inference profiles too, not just "us.". Motivated by a real, live
+  chat failure (`generation produced no content (empty assistant
+  turn)`) that traced to a documented pre-existing silence class —
+  almost certainly a `us.*`-pool capacity/429 Bedrock swallows at the
+  harness translation layer without surfacing the real cause. A
+  second, wider inference-profile pool gives the request somewhere
+  else to route; both prefixes are additive, never a replacement.
+- `secrets.BedrockInvokeModelIDs` (the hardcoded fallback) now lists
+  both `us.*` and `global.*` for all 5 models. The companion
+  `llmsafespaces-aws-cdk` change widens `BedrockInvokeRole`'s IAM
+  policy and `ClusterStack.bedrockInvokeModelIds` to match — confirmed
+  the real `global.*` profile's destination ARN shape via `aws bedrock
+  get-inference-profile` rather than assumed (a region-less
+  foundation-model ARN plus the local region's, genuinely different
+  from the `us.*` profile's 3-enumerated-region fan-out).
+- Fixed a real, confirmed-live cosmetic bug while here: the
+  `bedrock_irsa_credential_seeded` startup log line referenced the
+  hardcoded `secrets.BedrockInvokeModelIDs` directly instead of the
+  resolved dynamic value already in scope — it kept reporting the
+  stale 5-entry list even once the real dynamic env var path was
+  seeding the correct, larger `global.*`-inclusive list. The seeded
+  credential itself was never affected; only this log line.
+
 ## [0.44.68] - 2026-12-23
 
 ### Fixed — BEDROCK_INVOKE_MODEL_IDS format: comma-separated, not JSON
