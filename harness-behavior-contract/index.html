@@ -2368,6 +2368,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#b9-live-streaming-render-an-in-flight-turns-tokens-arrive-live-in-the-chat-new-messages-and-pending-asks-render-within-the-streaming-window-and-nothing-of-the-turn-requires-a-reload-2469" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B9 — Live streaming render: an in-flight turn's tokens arrive LIVE in the chat, new messages and pending asks render within the streaming window, and NOTHING of the turn requires a reload (#2469)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3153,9 +3164,60 @@
 <td>the pagination render arm</td>
 <td>Tier 1</td>
 </tr>
+<tr>
+<td><strong>B9</strong> live streaming render (#2469)</td>
+<td>an in-flight turn's deltas render LIVE (no reload); the ask's UI renders within the streaming window; a question tool-call renders the structured card, never the ✗+JSON dump; the unjoinable (harness-keyed, no pair) frame renders NOTHING — never a wrong-key render</td>
+<td>the pair-bearing wire is the join (the pod's emission seam owns the repair — B9's L2 arm); the question card is shape-keyed (<code>questionsInputOf</code>), never name-keyed</td>
+<td><code>useContractStream.2469.test.tsx</code> + <code>MessagePart.2469.test.tsx</code> + the e2e <code>contract-stream-live-render-2469.spec.ts</code></td>
+<td>Tier 1 + Tier &#8532; (the e2e spec)</td>
+</tr>
 </tbody>
 </table>
 <p><strong>The level's own regression family:</strong> <code>MessagePart.toolInputMatrix.test.tsx</code> + <code>MessagePart.test.tsx</code> — the tool-input matrix over BOTH generations of the input shape (1.x <code>filePath</code> / 2.4.5 <code>path</code>), born from #2318: a harness drift that renames a render-facing key renders RED here first, by construction. A harness upgrade that changes a render-facing shape is a B7 upgrade-edge whose L4 arm is THIS matrix.</p>
+<h3 id="b9-live-streaming-render-an-in-flight-turns-tokens-arrive-live-in-the-chat-new-messages-and-pending-asks-render-within-the-streaming-window-and-nothing-of-the-turn-requires-a-reload-2469">B9 — Live streaming render: an in-flight turn's tokens arrive LIVE in the chat, new messages and pending asks render within the streaming window, and NOTHING of the turn requires a reload (#2469)<a class="headerlink" href="#b9-live-streaming-render-an-in-flight-turns-tokens-arrive-live-in-the-chat-new-messages-and-pending-asks-render-within-the-streaming-window-and-nothing-of-the-turn-requires-a-reload-2469" title="Permanent link">&para;</a></h3>
+<p><strong>Statement.</strong> For an in-flight turn on any harness, the contract stream's part deltas render LIVE (a token emitted mid-turn is visible without waiting for the turn's completion), the turn's new messages (the assistant bubble, the landed user echo) appear live, and a pending ask's UI (the QuestionPrompt/PermissionPrompt) renders within the streaming window — none of the turn's live state ever waits for the turn's completion plus a chat reload. The live state is the CONTRACT STREAM's join: a frame whose session id the emitting pod could not resolve to the platform phrase leaves harness-keyed and the phrase-keyed chat view can NEVER join it (the alias map learns only pairs — wire ≠ internal), so an unresolved-id frame class is a WHOLE-LIVE-PLANE outage: no streaming, no live appearance, reload-required (reload works because REST history is phrase-keyed through the API's own index translation). The emission seam therefore owns the join's repair: an unresolved emission id must be REGISTERED with the platform (the idempotent mint) so the next frames carry the pair, counted (<code>agentd_emission_unresolved_phrase_total</code>), and warned ONCE per session — a live plane dead to unresolved ids must be visible from the pod alone.</p>
+<p><strong>Interface-level assertion.</strong> For harness H: a mid-turn delta burst on the contract stream renders incrementally in the viewed session (the streaming window), the ask's INPUT_REQUEST frame renders the ask UI within the same window, and the transcript completes without a document reload; a harness-keyed frame with no learned pair renders NOTHING in the phrase-keyed view (never a wrong-key render — the documented drop that keeps the render gate honest); and the pod's emission seam registers + converges an unresolved id (the pair rides the wire from convergence onward).</p>
+<p><strong>Pinned failure class.</strong> #2469 (the never-works shape — the owner's first-hand report: streaming dead for opencode sessions, messages appearing only after completion AND reload, the ask's buttons ~5 minutes late). The 2026-12-23 root-cause trace (worklog 1469_2026-12-23_2469-oc-live-streaming.md): the transport machinery was verified healthy end-to-end IN-PROCESS (fake-opencode SSE → the production tracker/authority wiring → the real Events connect op delivered mid-turn deltas); the failure owned at the EMISSION ID-JOIN seam — the replica-miss frame class the frontend can never join, with the repair loop dependent on the #2470 registration gap (sessions the index never learned have no phrase at all) and the #2367-mortal busy-gated lane for the accident mint.</p>
+<p><strong>Bounds.</strong> The register+pull convergence is the warm worker's own cadence (the 1s pull floor, the 1s→30s per-id backoff) — a newly-seen id converges within seconds, never a per-frame cost; the warned set rides the warm entries' TTL; the archived set guards the mint (the ghost-row class stays closed).</p>
+<p><strong>Seam-level ownership.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Owning layer</th>
+<th>The arm the level owes</th>
+<th>Tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td><code>pkg/agent/opencode</code> (+ the pi translator)</td>
+<td>the delta vocabulary emits the contract's PART_DELTA (both generations)</td>
+<td>Tier 1 (goldens)</td>
+</tr>
+<tr>
+<td>L2</td>
+<td><code>cmd/workspace-agentd/sessionstate</code> + the emission seam (<code>emissionIDTranslator</code>/the warm worker)</td>
+<td>every parsed frame fans out unfiltered; an unresolved emission id is counted + warned-once + REGISTERED (the mint) so the pair rides the wire</td>
+<td>Tier 1 (<code>emission_register_pin_test.go</code>)</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>API <code>contractstream</code> proxy + the SSE handler</td>
+<td>raw-frame forwarding, snapshot-first, reconnect-on-violation (verified pass-through — no filtering arm)</td>
+<td>Tier 1 (handler tests)</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>the frontend fold/alias + the render</td>
+<td>the pair-bearing wire heals the fold (translate → re-key → publish → onEvent); the unjoinable shape is the documented drop; the streaming window renders live</td>
+<td>Tier 1 (<code>useContractStream.2469.test.tsx</code>, <code>MessagePart.2469.test.tsx</code>) + Tier &#8532; (the e2e spec <code>contract-stream-live-render-2469.spec.ts</code>: tokens live without reload; the ask renders in the window; the unjoinable shape renders nothing)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Adapter translation witnesses.</strong> opencode: the emission miss is the replica's registry knowledge (design 0066 §4.3's pull-only population); pi: the SAME emission seam serves both legs (<code>IDTranslator</code> wired identically) — the fix is harness-agnostic by construction; the legs' live-path shapes differ upstream (pi's event pump vs opencode's SSE tracker) but converge at this seam.</p>
+<p><strong>Existing pins:</strong> the born-red family landed with #2469's fix — <code>cmd/workspace-agentd/emission_register_pin_test.go</code> (the register arm fires on the miss; the convergence; the resolved-session never re-registers; the counted + warned-once visibility; the archived ghost-guard — 2/4 RED pre-fix first-hand A/B, 4/4 GREEN post-fix), <code>frontend/src/hooks/useContractStream.2469.test.tsx</code> (the pair-bearing heal; the unjoinable drop; the re-key), <code>frontend/src/components/chat/MessagePart.2469.test.tsx</code> (the question tool-call renders the structured card, never the ✗+JSON dump — 2/4 RED pre-fix, 4/4 GREEN post-fix), and the e2e spec (the three render shapes above).</p>
 <hr />
 <h2 id="3-the-harness-behavior-matrix">3. The harness × behavior matrix<a class="headerlink" href="#3-the-harness-behavior-matrix" title="Permanent link">&para;</a></h2>
 <p>The directive's matrix: <strong>harness × behavior, not per-harness test files</strong>. Rows are the behaviors; columns are the harnesses (the two in-tree legs + the third-harness compliance column). Each cell reads: <strong>UNIVERSAL</strong> (the behavior holds with no harness-specific arm — the framework's assertion suffices) or the flag bindings (§1.3) the harness declares. A cell NEVER names a harness-specific test file — the suites are ONE implementation per behavior (§6); the adapters' translation pins live in the adapters' packages (the adapters' job).</p>
@@ -3557,7 +3619,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 19, 2026 11:22:52 UTC"><span class="timeago" datetime="2026-12-19T11:22:52+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 19, 2026 11:22:52 UTC">2026-12-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-timeago" title="December 23, 2026 11:57:03 UTC"><span class="timeago" datetime="2026-12-23T11:57:03+00:00" locale="en"></span></span><span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 23, 2026 11:57:03 UTC">2026-12-23</span>
   </span>
 
     
