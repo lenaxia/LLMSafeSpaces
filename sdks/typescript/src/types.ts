@@ -452,6 +452,23 @@ export interface BedrockStatus {
   slug?: string;
 }
 
+/**
+ * Response for GET /orgs/{id}/policies/bedrock-models (this task,
+ * 2026-12-23 — the write half of Bedrock configurability). Mirrors the
+ * API's BedrockCandidateModelsResponse field-for-field.
+ *
+ * `allowedSubset` is `undefined` when the org has no `allowed_models`
+ * policy set at all (unrestricted — every candidate is currently
+ * usable); a present, possibly-empty array means the org has an
+ * explicit subset (empty = every model explicitly disabled). `restricted`
+ * mirrors whether `allowedSubset` is present.
+ */
+export interface BedrockCandidateModels {
+  candidates: string[];
+  allowedSubset?: string[];
+  restricted: boolean;
+}
+
 export interface CreateProviderCredentialRequest {
   name: string;
   kind: string;

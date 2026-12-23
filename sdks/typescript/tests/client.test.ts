@@ -379,6 +379,59 @@ describe("LLMSafeSpaces Client", () => {
       expect(result.credentialSeeded).toBe(false);
       expect(result.modelAllowlist).toEqual([]);
     });
+
+    it("lists bedrock candidate models for an org, restricted", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        candidates: ["us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-opus-5-5"],
+        allowedSubset: ["us.anthropic.claude-sonnet-5-5"],
+        restricted: true,
+      }));
+      const result = await client.adminProviderCredentials.bedrockCandidateModels("org-1");
+      expect(result.candidates).toHaveLength(2);
+      expect(result.allowedSubset).toEqual(["us.anthropic.claude-sonnet-5-5"]);
+      expect(result.restricted).toBe(true);
+      expect(mockFetch).toHaveBeenCalledWith(
+        "http://localhost:8080/api/v1/orgs/org-1/policies/bedrock-models",
+        expect.objectContaining({ method: "GET" }),
+      );
+    });
+
+    it("lists bedrock candidate models for an org, unrestricted (no allowedSubset)", async () => {
+      // No allowed_models policy set — allowedSubset must be undefined,
+      // not an empty array, so a UI can tell "unrestricted" apart from
+      // "every model explicitly disabled".
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        candidates: ["us.anthropic.claude-sonnet-5-5"],
+        restricted: false,
+      }));
+      const result = await client.adminProviderCredentials.bedrockCandidateModels("org-1");
+      expect(result.allowedSubset).toBeUndefined();
+      expect(result.restricted).toBe(false);
+    });
+
+    it("sets the org's bedrock model subset via the generic allowed_models PUT", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ status: "ok" }));
+      await client.adminProviderCredentials.setOrgBedrockModels("org-1", ["us.anthropic.claude-sonnet-5-5"]);
+      expect(mockFetch).toHaveBeenCalledWith(
+        "http://localhost:8080/api/v1/orgs/org-1/policies/allowed_models",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify(["us.anthropic.claude-sonnet-5-5"]),
+        }),
+      );
+    });
+
+    it("rejects setOrgBedrockModels when a model ID is outside the CDK-derived allowlist", async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse(
+          { error: "allowed_models includes Bedrock model IDs that are not in the platform's invokable set", rejected: ["us.anthropic.claude-sonnet-4-6"] },
+          400,
+        ),
+      );
+      await expect(
+        client.adminProviderCredentials.setOrgBedrockModels("org-1", ["us.anthropic.claude-sonnet-4-6"]),
+      ).rejects.toThrow();
+    });
   });
 
   describe("sessions queue (US-62.6)", () => {

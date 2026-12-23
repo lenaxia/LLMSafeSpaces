@@ -55,6 +55,7 @@ import type {
   Message,
   ProviderCredential,
   BedrockStatus,
+  BedrockCandidateModels,
   PromptAccepted,
   QueuedMessage,
   SecretResponse,
@@ -669,6 +670,33 @@ class AdminProviderCredentialsAPI {
    */
   bedrockStatus() {
     return this.client.request<BedrockStatus>("GET", "/admin/bedrock/status");
+  }
+
+  /**
+   * List the Bedrock models an org could allow (the platform's real,
+   * CDK/IAM-derived invokable set), and the org's current
+   * allowed_models subset if one is configured. Org-admin:
+   * GET /orgs/{orgId}/policies/bedrock-models. Read-only companion to
+   * setOrgBedrockModels below.
+   */
+  bedrockCandidateModels(orgId: string) {
+    return this.client.request<BedrockCandidateModels>("GET", `/orgs/${orgId}/policies/bedrock-models`);
+  }
+
+  /**
+   * Set the org's Bedrock model subset through the existing, generic
+   * org-policy PUT (allowed_models) — NOT a new write mechanism; this
+   * is a thin, Bedrock-flavored convenience over that endpoint so the
+   * two can never drift from each other by construction. `modelIds` is
+   * the FULL desired allowed_models value (Bedrock IDs and any other
+   * provider's model IDs the org allows) — it replaces the existing
+   * value, it does not merge with it. A Bedrock-shaped ID outside the
+   * platform's real, CDK/IAM-derived invokable set is rejected
+   * server-side (the promise rejects). Org-admin, Business+ plan:
+   * PUT /orgs/{orgId}/policies/allowed_models.
+   */
+  setOrgBedrockModels(orgId: string, modelIds: string[]) {
+    return this.client.request<{ status: string }>("PUT", `/orgs/${orgId}/policies/allowed_models`, modelIds);
   }
 }
 
