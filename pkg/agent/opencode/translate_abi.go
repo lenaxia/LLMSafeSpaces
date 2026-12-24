@@ -549,23 +549,60 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 		}
 		return evt, true, nil
 
-	case "session.text.delta":
+	case "session.text.started", "session.text.delta", "session.text.ended":
+		// The 2.x flat text stream — captured VERBATIM on the pinned
+		// 2.4.5 AND 2.5.1 binaries (#2469 iteration 2, the runtime trace):
+		//
+		//   session.text.started {"sessionID","assistantMessageID","ordinal"}
+		//   session.text.delta  {"sessionID","assistantMessageID","ordinal","delta"}
+		//   session.text.ended  {"sessionID","assistantMessageID","ordinal","text"}
+		//
+		// The family addresses its events by assistantMessageID + ordinal
+		// and carries NO part id — unlike the 2.4.x-shaped
+		// session.next.text.* arms below, whose tx_ ids came from the
+		// wire. The contract's delta join needs a part id BOTH folds can
+		// key: the server projection's PART_DELTA arm (projection.go)
+		// appends to an EXISTING part by id, and the frontend fold
+		// (fold.ts / abiclient's reference) does the same — an unkeyed
+		// delta is dropped at both, and with the part never announced
+		// there is nothing to attach to AT ALL. The pre-fix shape
+		// (this arm emitting PartId:"" and started/ended untranslated)
+		// delivered every delta LIVE through Authority.Events and the
+		// /contract-events proxy — first-hand traced — and rendered
+		// NOTHING: the #2469 symptom (the response appears only once
+		// completed, via MESSAGE_END + the history fetch). Derive the
+		// part identity from exactly the wire's stable keys (the same
+		// reconstruction the session.next.* arms got for free), announce
+		// the part on started, key the deltas, and land the full text on
+		// ended — the lifecycle both folds render natively.
 		var p struct {
 			SessionID          string `json:"sessionID"`
 			AssistantMessageID string `json:"assistantMessageID"`
+			Ordinal            int    `json:"ordinal"`
 			Delta              string `json:"delta"`
+			Text               string `json:"text"`
 		}
 		if err := json.Unmarshal(env.Properties, &p); err != nil {
-			return nil, true, fmt.Errorf("session.text.delta: %w", err)
+			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
 		}
-		// 2.x text deltas are ordinal-keyed (no partID): the delta
-		// addresses the assistant MESSAGE; the contract's PartId stays
-		// empty (the projection tolerates message-level deltas).
-		evt.Type = abiv1.EventType_EVENT_TYPE_PART_DELTA
+		partID := derivedTextPartID(p.AssistantMessageID, p.Ordinal)
+		switch env.Type {
+		case "session.text.started":
+			evt.Type = abiv1.EventType_EVENT_TYPE_PART_START
+			evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TEXT, Payload: &abiv1.Part_Text{Text: ""}}
+		case "session.text.delta":
+			evt.Type = abiv1.EventType_EVENT_TYPE_PART_DELTA
+			evt.Delta = p.Delta
+		case "session.text.ended":
+			evt.Type = abiv1.EventType_EVENT_TYPE_PART_END
+			evt.Part = &abiv1.Part{Id: partID, Type: abiv1.PartType_PART_TYPE_TEXT, Payload: &abiv1.Part_Text{Text: p.Text}}
+		}
 		evt.SessionId = p.SessionID
 		evt.MessageId = p.AssistantMessageID
-		evt.Delta = p.Delta
-		return evt, evt.MessageId != "" || evt.Delta != "", nil
+		evt.PartId = partID
+		// Both keys are the identity's inputs: a frame missing either
+		// cannot derive a stable id — dropped (counted), not degenerate.
+		return evt, p.SessionID != "" && p.AssistantMessageID != "", nil
 
 	case "session.tool.input.started", "session.tool.called":
 		// input.delta/input.ended stay in the known-taxonomy drop below
@@ -1107,6 +1144,19 @@ type nextStreamIDs struct {
 }
 
 func (p *nextStreamIDs) messageID() string { return firstNonEmpty(p.AssistantMessageID, p.MessageID) }
+
+// derivedTextPartID reconstructs the text part's contract identity on
+// the 2.x flat wire (#2469 iteration 2): the session.text.* family
+// carries no part id, only assistantMessageID + ordinal. Deterministic
+// across started/delta/ended — all three derive the SAME id from the
+// SAME keys, which is the whole join — and unique per text section
+// (the ordinal distinguishes sections within one message, so a
+// text→tool→text turn yields two distinct parts). The txt_ prefix
+// cannot collide with harness-issued tool part ids (call_/part_
+// families) or the 2.4.x wire's own tx_/rs_ ids.
+func derivedTextPartID(assistantMessageID string, ordinal int) string {
+	return fmt.Sprintf("txt_%s_%d", assistantMessageID, ordinal)
+}
 
 func translateNextText(env sseEnvelope, evt *abiv1.Event) (*abiv1.Event, bool, error) {
 	var p nextStreamIDs

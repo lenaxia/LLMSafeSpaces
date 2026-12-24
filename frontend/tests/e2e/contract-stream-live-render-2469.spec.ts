@@ -5,6 +5,14 @@
  * battery pins the agentd↔harness seam and has no reach into the stream
  * lane → subscription → render).
  *
+ * Iteration 2 (the runtime trace): the fixtures carry the frames the
+ * PRODUCTION translator emits over the REAL binary's captured stream —
+ * the announced part (the derived txt_ id), the keyed deltas, the
+ * authoritative ended — not invented part-id-bearing deltas (the
+ * iteration-1 fixture shape masked the defect: the real 2.x wire's text
+ * family carries NO part id, and CI was green while the fleet rendered
+ * nothing).
+ *
  *   tokens_stream_live_no_reload_e2e — a chat with a streaming turn: the
  *       tokens arrive LIVE (visible while the turn still runs, history
  *       not yet caught up) and the transcript completes WITHOUT a reload
@@ -28,6 +36,10 @@ const WORKSPACE_ID = "ws-e2e-2469";
 const PHRASE_ID = "sess-e2e-2469";
 const HARNESS_ID = "ses_2469_defect";
 const API = "**/api/v1";
+// The derived part identity the production translator emits on the real
+// 2.x text stream (derivedTextPartID: assistantMessageID + the section
+// ordinal — the wire carries no part id; the translator reconstructs it).
+const DERIVED_PART_ID = "txt_msg_2469_stream_0";
 
 function userHistoryMessage(text: string): Record<string, unknown> {
   return { id: "msg_u1", type: "user", parts: [{ type: "text", text }] };
@@ -44,6 +56,12 @@ function eventFrame(seq: number, event: Record<string, unknown>): string {
 }
 function partDelta(seq: number, sessionId: string, partId: string, delta: string, messageId = "msg_a1"): string {
   return eventFrame(seq, { type: "EVENT_TYPE_PART_DELTA", sessionId, messageId, partId, delta });
+}
+function partStart(seq: number, sessionId: string, partId: string, text: string, messageId = "msg_a1"): string {
+  return eventFrame(seq, {
+    type: "EVENT_TYPE_PART_START", sessionId, messageId,
+    part: { id: partId, type: "PART_TYPE_TEXT", text },
+  });
 }
 function partEnd(seq: number, sessionId: string, partId: string, text: string, messageId = "msg_a1"): string {
   return eventFrame(seq, {
@@ -114,13 +132,18 @@ test.describe("#2469 streaming render (mocked backend)", () => {
     await page.route(`${API}/workspaces/${WORKSPACE_ID}/contract-events`, async (r: Route) => {
       connections++;
       if (connections === 1) {
-        // The pod's post-fix wire: the snapshot row carries the PAIR
-        // (phrase + internal); the streaming turn starts.
+        // The pod's post-fix wire over the REAL 2.x stream shape (#2469
+        // iteration 2): the frames are the ones the production translator
+        // emits for the binary's captured session.text.* family — the
+        // part ANNOUNCED on started (the derived txt_ id), the deltas
+        // KEYED (they join the announced part), the full text landed on
+        // ended. The snapshot row carries the PAIR (phrase + internal).
         const body = [
           snapshotFrame(7, [pairSnapshotRow()]),
           sessionStatus(8, PHRASE_ID, "SESSION_STATUS_BUSY"),
-          partDelta(9, PHRASE_ID, "part_1", "Hello "),
-          partDelta(10, PHRASE_ID, "part_1", "streaming world "),
+          partStart(9, PHRASE_ID, DERIVED_PART_ID, ""),
+          partDelta(10, PHRASE_ID, DERIVED_PART_ID, "Hello "),
+          partDelta(11, PHRASE_ID, DERIVED_PART_ID, "streaming world "),
         ].join("");
         await r.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" }, body });
         return;
@@ -130,8 +153,8 @@ test.describe("#2469 streaming render (mocked backend)", () => {
       turnOver = true;
       const body = [
         snapshotFrame(20, [pairSnapshotRow()]),
-        partDelta(21, PHRASE_ID, "part_1", "— still live"),
-        partEnd(22, PHRASE_ID, "part_1", "Hello streaming world — still live"),
+        partDelta(21, PHRASE_ID, DERIVED_PART_ID, "— still live"),
+        partEnd(22, PHRASE_ID, DERIVED_PART_ID, "Hello streaming world — still live"),
         sessionStatus(23, PHRASE_ID, "SESSION_STATUS_IDLE"),
       ].join("");
       await r.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" }, body });
