@@ -94,7 +94,7 @@ func TestBoardSpawn_ModelApplyFailedFailsSpawn(t *testing.T) {
 		{SessionID: "ses-modeled-1", ErrorCode: agentd.ErrorCodeModelApplyFailed,
 			Detail: "pi requires provider/model: model ref \"glm-5.3\" has no provider"},
 	}}
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.7"}, exe, nil, nil, nil)
 
 	id, err := spawner(context.Background(), modelClaim(board.StageInProgress))
 	require.Error(t, err, "a refused model apply FAILS the spawn — never a silently-unmodeled worker")

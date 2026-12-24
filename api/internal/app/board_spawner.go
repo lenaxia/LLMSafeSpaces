@@ -336,7 +336,19 @@ type spawnOriginRecorder interface {
 	DeleteSessionOrigin(ctx context.Context, sessionID string) error
 }
 
-func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins spawnOriginRecorder, retain func(ctx context.Context, workspaceID, podIP, keepSessionID string)) board.WorkerSpawner {
+// spawnSessionRegistrar is the #2470 narrow seam the spawner registers
+// the freshly-minted worker session through — the design-0066 §4.2
+// registration seam behind the sessionindex service's best-effort
+// Register wrapper (structurally satisfied by *sessionindex.Service;
+// EnsureSessionRegistered underneath is the ONE DB write path that can
+// create a short id, so the spawner never mints its own row). Nil ⇒
+// registration skipped (the same nil-tolerance as spawnOriginRecorder;
+// the reconciler's #2470 index-gap sweep converges either way).
+type spawnSessionRegistrar interface {
+	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
+}
+
+func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins spawnOriginRecorder, registrar spawnSessionRegistrar, retain func(ctx context.Context, workspaceID, podIP, keepSessionID string)) board.WorkerSpawner {
 	return func(ctx context.Context, c *board.Claim) (string, error) {
 		if c.WorkspaceID == "" {
 			return "", fmt.Errorf("board: spawn: claim carries no workspace (task %s)", c.TaskID)
@@ -424,6 +436,34 @@ func newBoardSpawner(activator spawnActivator, executor spawnDispatcher, origins
 		if resp.SessionID == "" {
 			return "", fmt.Errorf("board: spawn: agentd returned no session id (errorCode=%s detail=%s)",
 				resp.ErrorCode, resp.Detail)
+		}
+		// #2470: register the spawned session AT THE MINT — immediately
+		// after the session is created, BEFORE the claim is recorded
+		// (spawnAfter's assignee stamp runs after this closure returns)
+		// and BEFORE any surface reads it. This is the root-cause fix of
+		// the raw-ID claim cascade: the session index is what mints the
+		// 3-word name (EnsureSessionRegistered, short_session_ids.go:88)
+		// and the spawner was the ONE creation path that never called it
+		// — the spawned worker's claim resolved to its raw harness id +
+		// the assignee_session_deprecated flag, send_message routing
+		// failed for it ("session not found in this workspace"), the
+		// Workers group omitted it (the sidebar builds from
+		// ListSessionIndex), and the claim-integrity chain (the phantom
+		// reap, the generation tracking) saw an unresolvable identity.
+		// A worker got a name only BY ACCIDENT, when an unrelated path
+		// happened to see it (the context-usage updates streamed from
+		// the pod — proxy_usagestream.go:421 — the busy-status snapshot,
+		// a UI title read); #2367's usagestream lane tears kill that
+		// accident path, turning the symptom cluster from intermittent
+		// to constant. Best-effort like every registration call site
+		// (#1915 discipline): a failed registration logs and the spawn
+		// still succeeds — the reconciler's #2470 index-gap sweep
+		// converges the claim's session on its next pass.
+		if registrar != nil {
+			if phrase := registrar.Register(ctx, c.WorkspaceID, resp.SessionID, "opencode"); phrase == "" {
+				slog.WarnContext(ctx, "board: spawn: session-index registration degraded — the reconciler's index-gap sweep converges",
+					"workspaceID", c.WorkspaceID, "sessionId", resp.SessionID, "taskId", c.TaskID)
+			}
 		}
 		// #1966: stamp the worker-class origin mark so the sidebar's
 		// Workers folder can classify this session (presentation-only

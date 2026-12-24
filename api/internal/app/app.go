@@ -1952,6 +1952,16 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 			}(workerRetainer, boardClaimWorkspaces(boardPool, proxyHandler.GetAllKnownPhases))
 			spawnOpts := []board.Option{
 				board.WithLivenessSource(boardLivenessHub),
+				// #2470: the reconciler's index-gap sweep registers
+				// board-claimed sessions the index never saw (the
+				// mint-time registration above is the immediate leg;
+				// this is the eventual leg — a degraded mint, a missed
+				// accident path, or a pre-fix spawn heals within one
+				// sweep instead of level-triggering the phantom verdict
+				// forever). The SAME registration seam the spawner
+				// calls — the best-effort wrapper over the design-0066
+				// mint (never a board-side row write).
+				board.WithSessionIndexRegistrar(sessionIndexSvc),
 				// RC-C S2 (badge honesty + busy TTL): the read edge's
 				// busy seam — the SAME hub, pure (no cursors): a
 				// claimed row renders busy only while its assignee is
@@ -2017,6 +2027,19 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 					// board pool shares cfg.Database), its own pool; the
 					// mark write is best-effort like every #1915 mark.
 					workflows.NewStore(boardPool),
+					// #2470: the spawner registers the freshly-minted
+					// worker session AT THE MINT — immediately after the
+					// session is created, BEFORE the claim is recorded
+					// and before any surface reads it. The session index
+					// is what mints the 3-word name (design 0066 §4.2's
+					// single registration seam); the best-effort Register
+					// wrapper never fails the spawn — a degraded mint
+					// heals through the reconciler's index-gap sweep
+					// (WithSessionIndexRegistrar below). Registration
+					// precedes the origin mark on purpose: the index row
+					// must exist before ANY surface (the Workers folder's
+					// own lister included) can read the session.
+					sessionIndexSvc,
 					// #1966 owner ruling: the worker-session hard cap
 					// (default 50) — on-create prune hard-deletes the
 					// OLDEST worker sessions past it (the #1882

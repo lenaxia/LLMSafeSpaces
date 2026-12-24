@@ -702,23 +702,24 @@ type HeartbeatResult struct {
 
 // SweepResult summarizes one reconciler pass (health panel feed).
 type SweepResult struct {
-	Dispatched         int `json:"dispatched"`           // §4.4 sweep-backstop drive
-	Reclaims           int `json:"reclaims"`             // RC1
-	QuietWakes         int `json:"quiet_wakes"`          // the quiet-threshold wake (the 2026-12-16 starvation leg)
-	PhantomReaps       int `json:"phantom_reaps"`        // claim-ledger integrity: phantom owners reaped (phantom_reap.go)
-	QuotaEvictions     int `json:"quota_evictions"`      // the worker quota's reconciliation arm (the owner's 2026-12-21 ruling — the oldest surplus evicted oldest-first until the cap holds)
-	ResumeReaps        int `json:"resume_reaps"`         // the chain reconcile: stale lease holders reaped (resume_reconcile.go)
-	PersonaReclaims    int `json:"persona_reclaims"`     // stage-persona claim lapses/re-arms/escalations (in_review)
-	FailedSpawns       int `json:"failed_spawns"`        // #2124 failed fires minted (spawn-death scan)
-	DriftDone          int `json:"drift_done"`           // RC2 merged, criteria met
-	DriftReview        int `json:"drift_review"`         // RC2 merged, criteria unmet
-	DriftReentry       int `json:"drift_reentry"`        // RC2 closed-unmerged → in_progress
-	DepRepairs         int `json:"dep_repairs"`          // RC3 is_blocked recomputes
-	PendingStaged      int `json:"pending_staged"`       // pending-input auto-stage (worker origin)
-	Resumes            int `json:"resumes"`              // pending-input resolutions (lease re-armed)
-	AskLoopEscalations int `json:"ask_loop_escalations"` // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
-	EpicCompletions    int `json:"epic_completions"`     // RC4 net
-	SessionArchives    int `json:"session_archives"`     // RC6: terminal rows' sessions ARCHIVED (verb successes, not candidates examined — the census may defer; #2265 M1)
+	Dispatched          int `json:"dispatched"`            // §4.4 sweep-backstop drive
+	SessionIndexRepairs int `json:"session_index_repairs"` // #2470: the index-gap sweep (board-claimed sessions registered)
+	Reclaims            int `json:"reclaims"`              // RC1
+	QuietWakes          int `json:"quiet_wakes"`           // the quiet-threshold wake (the 2026-12-16 starvation leg)
+	PhantomReaps        int `json:"phantom_reaps"`         // claim-ledger integrity: phantom owners reaped (phantom_reap.go)
+	QuotaEvictions      int `json:"quota_evictions"`       // the worker quota's reconciliation arm (the owner's 2026-12-21 ruling — the oldest surplus evicted oldest-first until the cap holds)
+	ResumeReaps         int `json:"resume_reaps"`          // the chain reconcile: stale lease holders reaped (resume_reconcile.go)
+	PersonaReclaims     int `json:"persona_reclaims"`      // stage-persona claim lapses/re-arms/escalations (in_review)
+	FailedSpawns        int `json:"failed_spawns"`         // #2124 failed fires minted (spawn-death scan)
+	DriftDone           int `json:"drift_done"`            // RC2 merged, criteria met
+	DriftReview         int `json:"drift_review"`          // RC2 merged, criteria unmet
+	DriftReentry        int `json:"drift_reentry"`         // RC2 closed-unmerged → in_progress
+	DepRepairs          int `json:"dep_repairs"`           // RC3 is_blocked recomputes
+	PendingStaged       int `json:"pending_staged"`        // pending-input auto-stage (worker origin)
+	Resumes             int `json:"resumes"`               // pending-input resolutions (lease re-armed)
+	AskLoopEscalations  int `json:"ask_loop_escalations"`  // 0073 §3.3 F2: AskEpisodeCap parks (origin ask_loop — never silent, counted here too)
+	EpicCompletions     int `json:"epic_completions"`      // RC4 net
+	SessionArchives     int `json:"session_archives"`      // RC6: terminal rows' sessions ARCHIVED (verb successes, not candidates examined — the census may defer; #2265 M1)
 }
 
 // DeleteResult is the delete_task/delete_epic outcome (#1747 round 3:
