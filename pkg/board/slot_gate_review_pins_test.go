@@ -211,10 +211,18 @@ func (s *BoardSuite) TestSlotGate_PhantomReapControls() {
 	require.NotNil(s.T(), s.rawTask(idA).ClaimToken, "the claim survived")
 
 	// (b) A fresh mint is grace-protected (the stamp/register window).
-	_, idB := mk("fresh-mint")
+	wsB, idB := mk("fresh-mint")
 	s.refreshLease(idB)
 	require.Equal(s.T(), 0, reaps(), "the mint is inside the grace")
 	require.NotNil(s.T(), s.rawTask(idB).ClaimToken, "the claim survived")
+	// The grace is 500ms in this pin's config and (e)'s sweep counts
+	// the WHOLE sweep's reaps: an unregistered mint exits the grace
+	// window while the later arms run (the CI-timing flake this pin
+	// carried invisibly until the #2480 G4 gate made the slot-gate
+	// family CI-executed — run 51654602745). Register the mint now
+	// that (b)'s own assertions are done, so the later arms' global
+	// count stays 0 deterministically.
+	s.registerSession(wsB, *s.rawTask(idB).Assignee)
 
 	// (c) A fresh presence row vouches the owner alive (the false-reap
 	// guard: a registry lag must not reap a working session).

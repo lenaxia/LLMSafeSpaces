@@ -730,16 +730,9 @@ harness-behavior-tier1:
 	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/sendsettle/
 	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons + the pi/opencode translation matrices over the ONE classifier"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
-<<<<<<< HEAD
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslateAssistant|TestTranslateEntries'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestTranslateMessage|TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome'
 	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family + the phantom-busy heal matrix"
-=======
-	@echo "-- B2 (cont.): the adapters' zero-part/partial translation matrix (pi + opencode wires feeding the ONE classifier — born-red; #2480 audit's battery-completion leg)"
-	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslateAssistant_|TestTranslateEntries_'
-	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestTranslateMessage_ZeroPart|TestTranslateMessage_UserZeroParts|TestTranslateMessage_TurnFailureKinds|TestTranslateMessage_PartialStreamDeath|TestTranslateV2Message_ZeroPart|TestTranslateV2Message_TextPart|TestTranslateV2Message_FinishError|TestTranslateV2History_|TestApplyV2IdleOutcome_'
-	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family"
->>>>>>> fb72a2143 (audit(2480): the contract-vs-executed-pins coverage audit — the battery's per-behavior enumeration completed (the B9/B2-adapters/B8-API legs))
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_D9|TestCachedState'
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestReconcileSessionState'
 	@echo "-- B5 compaction completion: the seam compact-arm pins (the declared dispositions + the benign-verdict vocabulary)"
@@ -753,18 +746,10 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness|TestV2TurnResume'
 	@echo "-- B7 work-continuation: the restart-mid-work recovery suite's mocked legs (the continuation + the born-red failure-mode matrix)"
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
-<<<<<<< HEAD
 	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins + the API/opencode cursor-walk-to-empty-page pins"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages|TestVerifyDelivery'
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestGetHistory|TestPaginateContractHistory'
 	@echo "-- B9 live streaming render (#2469): the emission id-join seam + the translator's part lifecycle + the reference fold's mid-stream render"
-=======
-	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins"
-	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
-	@echo "-- B8 (cont.): the API cursor-walk pagination pins (the #987 class's L3 arm — #2480 audit's battery-completion leg)"
-	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestGetHistory_|TestPaginateContractHistory_'
-	@echo "-- B9 live streaming render (the CONTRACT's B9 — #2469): the emission-register pins + the real-wire text-stream translation + the reference-fold repair pins (#2480 audit's battery-completion leg; the real-binary pin rides ci.yml's origin-pin job — it needs the pinned binary)"
->>>>>>> fb72a2143 (audit(2480): the contract-vs-executed-pins coverage audit — the battery's per-behavior enumeration completed (the B9/B2-adapters/B8-API legs))
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_ER_'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestPin_2469_'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/abi/abiclient/ -run 'TestPin_2469_'
