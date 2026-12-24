@@ -89,6 +89,10 @@ The charter's conditional ("IF the root cause is the #1313 held-POST design: the
 
 The re-verified gates: the scoped pins 7/7 GREEN; ci.yml parse-clean; gofmt clean; the A/B count recorded (6 RED on pristine main).
 
+## 8b. Review round 1 (the AI reviewer's verdict: approve @ 610902d49, ledger-validated, lane full)
+
+All three round-0 findings verified fixed first-hand by the reviewer itself: the PIN_IS_2X disarm gate (ci.yml:831, the LEG4/LEG5 pattern, PIN_IS_2X latched by the same pin-detection step that arms LEG4/LEG5), the internal-package REAL-fold pin (abiclient.applyEvent's PART_DELTA arm's first direct coverage; `fold2469Visible` remains only as a view helper over SessionState), and the degrade-shape pins (the drop predicate + the (nil, true, err) contract). The reviewer reproduced the born-red A/B itself on a fresh pristine worktree at b3545795a: 6/7 RED (the no-self-heal pin pre-green by design, exactly as the worklog classifies) → 7/7 GREEN on this head; the scoped pins 7/7; the full pkg/abi/abiclient + pkg/agent/opencode suites green; vet/gofmt/build clean; ci.yml parse-clean. The ledger: resolves ci-827-realbinary-robustness, abiclient-fold-67-mirror-test-integrity, translate-abi-605-unhappy-test-integrity; "The PR is approved — the review lane owns the merge."
+
 ## 9. Bookkeeping
 
 CHANGELOG [Unreleased]; docs/harness-behavior-contract.md (the B9 row + the pinned-failure-class section's iteration-2 trace + the pins column); CI (the origin-pin job's real-binary step); COORDINATE.md claim row; this worklog (NNNN sentinel — the renumber bot owns the number). PR Refs #2469; AI reviewer to APPROVED; never self-merge.
