@@ -25,14 +25,14 @@ The pi leg shipped first (worklog 1468: `pkg/agent/pi/configwriter.go` `webAcces
 
 `PermissionRulesV2` appends, after the shell rules: `{action:"websearch",resource:"*",effect:"allow"}` and `{action:"webfetch",resource:"*",effect:"allow"}` (`webAccessGrantActionsV2`, render order websearch→webfetch). The grants' action patterns match ONLY their own action names (the matcher pattern-matches the rule's action against the asserted action), so they cannot interact with the external_directory or shell rules — appended last, they are the findLast winner only for websearch/webfetch asserts, and the credential-plane deny tier is untouched (a different action namespace). The doc comment carries the full first-hand record: the assert shapes, the upstream vocabulary, the LIVE VERDICTS block (the honest re-derivation — tool asserts default-allow; the consent form is the websearch gate), and the ordering-safety argument.
 
-### `pkg/agent/opencode/permissiontiers_webgrants_test.go` — born-red pins (per #2416)
+### `pkg/agent/opencode/permissiontiers_webgrants_test.go` — born-red pins (per #2416) and the floor-parity guard
 
-All reddened against the pre-grant render (verified: the append loop neutered → every pin red; restored → green):
+Born-red record, FIRST-HAND both directions (the append loop neutered → run → restored): **3 of the 4 pins redden** against the pre-grant render — `TestPermissionRulesV2_WebGrantsRender`, `TestPermissionRulesV2_WebGrantsUnblockWebActions`, `TestConfigWriter_RendersWebAccessGrants` — and `TestPermissionRulesV2_WebGrantsDoNotWeakenTheFloor` PASSES by construction: it asserts floor-verdict parity between the pre-grant and granted renders plus grant-assert disjointness, neither of which depends on the grants being rendered — it is the credential-plane GUARD (it reds under a different mutation class: a grant that leaks across the action namespace or a floor verdict that drifts), not a born-red pin. Re-recorded here per the review round 0's docs-truth finding (the reviewer reproduced the mutation; this lane re-verified the same 3/4 first-hand):
 
-- `TestPermissionRulesV2_WebGrantsRender` — both grants present, resource `*`, effect allow, AFTER the last shell rule, as the final two rules (the append-last contract).
-- `TestPermissionRulesV2_WebGrantsUnblockWebActions` — the ported 2.x resolver (findLast, ask fallback): the grantless shape ASKS for websearch/webfetch asserts (the premise, pinned in the model), the granted shape ALLOWS, and every pre-existing rule survives byte-identical.
-- `TestPermissionRulesV2_WebGrantsDoNotWeakenTheFloor` — the credential-plane parity: every deny-tier probe (etc/proc/ssh/secrets/git-credentials/rt/auth.json/#1777) resolves unchanged with the grants present; the grants match NO external_directory/shell/read assert (action-namespace disjointness).
-- `TestConfigWriter_RendersWebAccessGrants` — the full writer path: the rendered agent-config's `permissions` array carries the grants AND the credential floor; grants after the shell rules.
+- `TestPermissionRulesV2_WebGrantsRender` (RED pre-fix) — both grants present, resource `*`, effect allow, AFTER the last shell rule, as the final two rules (the append-last contract).
+- `TestPermissionRulesV2_WebGrantsUnblockWebActions` (RED pre-fix) — the ported 2.x resolver (findLast, ask fallback): the grantless shape ASKS for websearch/webfetch asserts (the premise, pinned in the model), the granted shape ALLOWS, and every pre-existing rule survives byte-identical.
+- `TestConfigWriter_RendersWebAccessGrants` (RED pre-fix) — the full writer path: the rendered agent-config's `permissions` array carries the grants AND the credential floor; grants after the shell rules.
+- `TestPermissionRulesV2_WebGrantsDoNotWeakenTheFloor` (GUARD, green both sides) — the credential-plane parity: every deny-tier probe (etc/proc/ssh/secrets/git-credentials/rt/auth.json/#1777) resolves unchanged with the grants present; the grants match NO external_directory/shell/read assert (action-namespace disjointness).
 
 ### `pkg/agent/opencode/permissiontiers_integration_test.go` — the live legs (tag-gated, `OPENCODE_BINARY`)
 
@@ -44,9 +44,10 @@ All reddened against the pre-grant render (verified: the append loop neutered �
 ## The evidence
 
 - Binary strings + live boots at BOTH pins (the full record above); the three live legs GREEN at 2.4.5 AND 2.5.1 (the verdicts are byte-equal across the pins).
-- Unit suite `./pkg/agent/opencode/` green; vet (incl. `-tags=integration`) + gofmt clean; the born-red red→green cycle demonstrated.
+- Unit suite `./pkg/agent/opencode/` green; vet (incl. `-tags=integration`) + gofmt clean; the born-red red→green cycle demonstrated (3/4 red — the record above, re-verified first-hand at review r0's demand).
+- Live legs after review r0's poller fix (the turnDone exit): the webfetch legs return in ~2s each (was the full 120s ctx burn per leg — the reviewer's wall-clock finding); the websearch leg's ~62s IS the pinned stall (the tool part holds "running" until the form settles — the mechanism under test, not poller dead time). Re-run green at 2.5.1 post-fix; the fix touches only the pollers' exit condition, so the 2.4.5 verdicts (byte-identical pre-fix) carry over.
 - The #2480 G4 coverage-completeness repolint gate passed pre-commit (18 behaviors × 81 executed pins, lane-included).
-- NOT run locally: the `-race` battery (the sandbox's 2G tmpfs cannot hold the race-instrumented build; CI runs it on the PR) and the agentd e2e lanes. `TestSupervisePiSubprocess_RepeatSignalExitsAtOnce` (cmd/workspace-agentd) fails on the CLEAN tree too (verified stashed) — pre-existing, unrelated (pi subprocess signals, not the opencode render).
+- NOT run locally: the `-race` battery (the sandbox's 2G tmpfs cannot hold the race-instrumented build; CI runs it on the PR) and the agentd e2e lanes. `TestSupervisePiSubprocess_RepeatSignalExitsAtOnce` (cmd/workspace-agentd) fails on the CLEAN tree too (verified stashed) — pre-existing, unrelated (pi subprocess signals, not the opencode render). The PR's first CI run's `Origin plugin freeze pin` failure is likewise MAIN-CARRIED infra (the runner image has no Playwright chromium for ubuntu26.04-x64 — main's own heads fc022224 and bd28594f conclude failure on the same leg; verified via the runs list).
 
 ## The residual (honest scope note for the follow-up lane)
 

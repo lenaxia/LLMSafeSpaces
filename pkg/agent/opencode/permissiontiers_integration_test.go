@@ -777,11 +777,14 @@ func TestPermissionTier_WebSearchGrantBootsTheTool(t *testing.T) {
 
 	asksSeen := []string{}
 	formSeen := false
+	turnDone := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
 			select {
+			case <-turnDone:
+				return
 			case <-ctx.Done():
 				return
 			default:
@@ -793,6 +796,8 @@ func TestPermissionTier_WebSearchGrantBootsTheTool(t *testing.T) {
 				formSeen = true
 			}
 			select {
+			case <-turnDone:
+				return
 			case <-ctx.Done():
 				return
 			case <-time.After(250 * time.Millisecond):
@@ -801,6 +806,7 @@ func TestPermissionTier_WebSearchGrantBootsTheTool(t *testing.T) {
 	}()
 
 	_, err = c.SessionSend(ctx, id, "search the web", "", nil)
+	close(turnDone)
 	require.NoError(t, err, "the turn must complete (the form's cancel on session settle unblocks it)")
 	<-done
 
@@ -849,12 +855,19 @@ func TestPermissionTier_WebFetchGrantAvoidsTheAsk(t *testing.T) {
 
 	// Poll the pending-permission list WHILE the turn runs — a grant
 	// that still asks would surface here (the ask precedes the fetch).
+	// The poller exits at TURN COMPLETION (turnDone), not at the ctx
+	// deadline: a settled session serves nothing, and a list request
+	// straddling the 120s deadline would be ctx-canceled INSIDE the
+	// goroutine (require.NoError off the test goroutine — invalid).
 	asksSeen := []string{}
+	turnDone := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
 			select {
+			case <-turnDone:
+				return
 			case <-ctx.Done():
 				return
 			default:
@@ -863,6 +876,8 @@ func TestPermissionTier_WebFetchGrantAvoidsTheAsk(t *testing.T) {
 				asksSeen = append(asksSeen, p.Action)
 			}
 			select {
+			case <-turnDone:
+				return
 			case <-ctx.Done():
 				return
 			case <-time.After(250 * time.Millisecond):
@@ -871,6 +886,7 @@ func TestPermissionTier_WebFetchGrantAvoidsTheAsk(t *testing.T) {
 	}()
 
 	_, err = c.SessionSend(ctx, id, "fetch the probe page", "", nil)
+	close(turnDone)
 	require.NoError(t, err, "the turn must complete — the webfetch grant must not stall it")
 	<-done
 
@@ -924,11 +940,14 @@ func TestPermissionTier_WebFetchGrantlessRunsUngated(t *testing.T) {
 	require.NoError(t, err)
 
 	asksSeen := []string{}
+	turnDone := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
 			select {
+			case <-turnDone:
+				return
 			case <-ctx.Done():
 				return
 			default:
@@ -937,6 +956,8 @@ func TestPermissionTier_WebFetchGrantlessRunsUngated(t *testing.T) {
 				asksSeen = append(asksSeen, p.Action)
 			}
 			select {
+			case <-turnDone:
+				return
 			case <-ctx.Done():
 				return
 			case <-time.After(250 * time.Millisecond):
@@ -945,6 +966,7 @@ func TestPermissionTier_WebFetchGrantlessRunsUngated(t *testing.T) {
 	}()
 
 	_, err = c.SessionSend(ctx, id, "fetch the probe page", "", nil)
+	close(turnDone)
 	require.NoError(t, err, "the turn must complete")
 	<-done
 

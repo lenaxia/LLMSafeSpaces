@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -106,7 +107,7 @@ func preGrantRender(extDir map[string]string) []PermissionRuleV2 {
 	for k := range extDir {
 		keys = append(keys, k)
 	}
-	sortStrings(keys)
+	sort.Strings(keys)
 	rules := make([]PermissionRuleV2, 0, 2*len(keys))
 	for _, k := range keys {
 		rules = append(rules, PermissionRuleV2{Action: "external_directory", Resource: k, Effect: extDir[k]})
@@ -115,14 +116,6 @@ func preGrantRender(extDir map[string]string) []PermissionRuleV2 {
 		rules = append(rules, PermissionRuleV2{Action: "shell", Resource: "*" + k + "*", Effect: extDir[k]})
 	}
 	return rules
-}
-
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
 }
 
 // TestPermissionRulesV2_WebGrantsRender is the born-red pin: the 2.x
