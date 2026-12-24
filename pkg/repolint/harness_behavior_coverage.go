@@ -137,6 +137,15 @@ var behaviorHeading = regexp.MustCompile(`(?m)^### (B[0-9]+) —`)
 // vocabulary but carries no `###` heading of its own.
 var behaviorStatement = regexp.MustCompile(`\*\*(B[0-9]+) —`)
 
+// renderClassStatement matches the §2.10 render-class inventory's
+// statement lines (`**RC-1 — the message appearance: …**`, contract
+// rev 4's G1 lane) — the render classes are the contract's OTHER
+// enumerated inventory, and the #2480 mist's layer-5 lesson is that
+// BOTH lists must be machine-held (a render class is exactly the kind
+// of item that entered the contract late in #2469 with no pin to
+// violate).
+var renderClassStatement = regexp.MustCompile(`\*\*(RC-[0-9]+) —`)
+
 // goTestFuncName matches a Go top-level test function
 // (`func TestX(`) — the suite RUNNER class (a `Suite/(...)` filter's
 // first component addresses exactly these).
@@ -184,6 +193,9 @@ func HarnessBehaviorCoverageCheck(root string) (BehaviorCoverageReport, error) {
 		enum[m[1]] = true
 	}
 	for _, m := range behaviorStatement.FindAllStringSubmatch(string(contractRaw), -1) {
+		enum[m[1]] = true
+	}
+	for _, m := range renderClassStatement.FindAllStringSubmatch(string(contractRaw), -1) {
 		enum[m[1]] = true
 	}
 	if len(enum) == 0 {

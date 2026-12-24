@@ -1,5 +1,5 @@
 {
-  "$doc": "The harness-behavior contract's per-behavior EXECUTED-pin manifest — the G4 coverage-completeness gate's second input (#2480). The contract (docs/harness-behavior-contract.md) enumerates the behaviors; THIS file declares, per behavior, the pin files that carry its assertions and the lane that EXECUTES them at PR time. The gate (pkg/repolint/harness_behavior_coverage.go, wired in cmd/repolint beside the changelog duplicate-heading checks) reddens when: an enumerated behavior has NO row here (the missing-pins detection — a new contract behavior without pins fails the PR, the #2469-class prevention); a row's pin file does not exist; a row's lane does not actually include the pin (the battery's -run selector no longer names the pin's tests, the CI lane's filter no longer carries it); or a manifest row names a behavior the contract no longer enumerates (stale row). Curation rule: a row's pins are contract-cited pin files VERIFIED in-tree — each cites the concrete file carrying the behavior's assertions (the behavior entry's 'Existing pins' / §6 tier-1 column / §2.9 render arms), never a prose summary. Adding a behavior: add the contract heading FIRST, then this row, in the same PR — the gate holds both to the same head.",
+  "$doc": "The harness-behavior contract's per-item EXECUTED-pin manifest — the G4 coverage-completeness gate's second input (#2480). The contract (docs/harness-behavior-contract.md) enumerates BOTH inventories — the behaviors B0–B9 (the `### B<n> —` headings + the meta-rule's bold statement) AND §2.10's render-class inventory RC-1–RC-6 (the `**RC-n —` statement lines, contract rev 4's G1 lane) — and THIS file declares, per enumerated item, the pin files that carry its assertions and the lane that EXECUTES them at PR time. The gate (pkg/repolint/harness_behavior_coverage.go, wired in cmd/repolint beside the changelog duplicate-heading checks) reddens when: an enumerated behavior has NO row here (the missing-pins detection — a new contract behavior without pins fails the PR, the #2469-class prevention); a row's pin file does not exist; a row's lane does not actually include the pin (the battery's -run selector no longer names the pin's tests, the CI lane's filter no longer carries it); or a manifest row names a behavior the contract no longer enumerates (stale row). Curation rule: a row's pins are contract-cited pin files VERIFIED in-tree — each cites the concrete file carrying the behavior's assertions (the behavior entry's 'Existing pins' / §6 tier-1 column / §2.9 render arms), never a prose summary. Adding a behavior: add the contract heading FIRST, then this row, in the same PR — the gate holds both to the same head.",
   "contract": "docs/harness-behavior-contract.md",
   "lanes": {
     "battery-tier1": "make harness-behavior-tier1 (the per-PR tier-1 battery, Makefile) — the pin's package must be a recipe line's package and, when the line carries -run, the selector must name ≥1 of the pin file's test funcs (go-test MatchString semantics, the half-dead-leg rule: a selector matching nothing reddens)",
@@ -100,6 +100,57 @@
         { "path": "frontend/src/components/chat/MessagePart.2469.test.tsx", "lane": "vitest", "note": "the question tool-call renders the structured card, never the ✗+JSON dump" },
         { "path": "frontend/src/session/fold.2469b.test.ts", "lane": "vitest", "note": "the fold's keyed-append / announced-part arms (the documented-guard family)" },
         { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "the e2e render shapes: tokens live without reload; the ask renders in the streaming window; the unjoinable shape renders nothing" }
+      ]
+    },
+    {
+      "id": "RC-1",
+      "pins": [
+        { "path": "frontend/src/hooks/useContractStream.2469.test.tsx", "lane": "vitest", "note": "§2.10 RC-1 (the message appearance): the pair-bearing heal + the unjoinable documented drop — a sent message renders immediately; a live turn's messages appear LIVE (the #2469 symptom-1 class)" },
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "tokens_stream_live_no_reload_e2e (the window marker proves the document never reloaded) + unjoinable_frames_never_render_e2e (never a wrong-key render)" }
+      ]
+    },
+    {
+      "id": "RC-2",
+      "pins": [
+        { "path": "frontend/src/components/chat/MessagePart.2469.test.tsx", "lane": "vitest", "note": "§2.10 RC-2 (the question render): the structured-card pins on BOTH render paths, shape-keyed questionsInputOf, never the ✗+JSON dump (the #2469 symptom-2 class)" },
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "question_ask_live_e2e — the ask's UI renders from the live stream" }
+      ]
+    },
+    {
+      "id": "RC-3",
+      "pins": [
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "§2.10 RC-3 (the buttons render): question_ask_live_e2e — the ask's actionable UI renders WITHIN the live window, before any completion (the delayed-buttons class)" },
+        { "path": "frontend/src/hooks/useContractStream.2469.test.tsx", "lane": "vitest", "note": "the fold's pendingInputs + the standing-prompt re-seed (the COMPONENT half; RC-2 owns WHAT renders, RC-3 owns WHEN)" }
+      ]
+    },
+    {
+      "id": "RC-4",
+      "pins": [
+        { "path": "frontend/src/components/chat/MessageBubble.turnFailure.test.tsx", "lane": "vitest", "note": "§2.10 RC-4 (the error render): the marker render arms — the failure the live stream showed survives a reload (the #2385 class, landed by #2417)" },
+        { "path": "frontend/src/api/messages.test.ts", "lane": "vitest", "note": "the transformHistory preservation pins (the zero-part error bearers kept, the envelope threaded verbatim)" },
+        { "path": "frontend/src/components/chat/MessageList.2385.test.tsx", "lane": "vitest", "note": "the golden fixture through the REAL render path" },
+        { "path": "frontend/tests/e2e/history-error-banner.spec.ts", "lane": "playwright", "note": "the e2e tier's original error-render spec" },
+        { "path": "pkg/agent/pi/turnfailure_pins_test.go", "lane": "battery-tier1", "selector": "TestTranslateAssistant|TestTranslateEntries", "note": "SUPPORTING, below the ceiling: the three-surface wire agreement's store half — never the render assertion" }
+      ]
+    },
+    {
+      "id": "RC-5",
+      "pins": [
+        { "path": "frontend/src/api/messages.2385.test.ts", "lane": "vitest", "note": "§2.10 RC-5 (the model-switch render): the keep-list survival contract + the error-class matrix + both history paths preserve the divider (the #2404 class, landed 2026-12-19)" },
+        { "path": "frontend/src/components/chat/MessageList.2385.test.tsx", "lane": "vitest", "note": "the divider renders through the REAL render path (data-testid=system-divider)" }
+      ]
+    },
+    {
+      "id": "RC-6",
+      "pins": [
+        { "path": "frontend/src/pages/ChatPage.2446.test.tsx", "lane": "vitest", "note": "§2.10 RC-6 (the ready-state render): the lost-selection self-heal on the API's own retryAfter; the Failed/Resuming panel vocabulary (the #2446 class)" },
+        { "path": "frontend/src/components/chat/QuestionPrompt.2446.test.tsx", "lane": "vitest", "note": "the gated replies with the phase visible, selections stored" },
+        { "path": "frontend/src/components/chat/PermissionPrompt.2446.test.tsx", "lane": "vitest", "note": "the permission gate's phase arm" },
+        { "path": "frontend/src/components/chat/ChatHistoryErrorBanner.2446.test.tsx", "lane": "vitest", "note": "the 503-with-phase readiness arm" },
+        { "path": "frontend/src/components/chat/ModelSelector.2446.test.tsx", "lane": "vitest", "note": "the indicator + the store-and-apply arm" },
+        { "path": "frontend/src/components/layout/Sidebar.2446.test.tsx", "lane": "vitest", "note": "the missing-indicator shape at the session picker" },
+        { "path": "frontend/src/components/layout/Sidebar.harness.test.tsx", "lane": "vitest", "note": "the bind-once picker's phase arm" },
+        { "path": "frontend/src/components/workspace/HarnessPickerDialog.test.tsx", "lane": "vitest", "note": "the bind-once picker's phase arm (the dialog)" }
       ]
     }
   ]

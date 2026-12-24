@@ -578,6 +578,23 @@ func writeCIFilter(t *testing.T, dir, filter string) {
 	require.NoError(t, os.WriteFile(ciPath, []byte(str), 0o644))
 }
 
+func TestHarnessBehaviorCoverage_RenderClassEnumerationReddens(t *testing.T) {
+	// The §2.10 render-class inventory (contract rev 4's G1 lane) is
+	// the contract's OTHER enumerated inventory — the #2469 mist's
+	// layer-5 class is exactly a render behavior entering late with no
+	// pin. The gate parses the `**RC-n —` statements and reddens when
+	// a render class has no manifest row.
+	dir := coverageFixture(t)
+	contractPath := filepath.Join(dir, "docs/harness-behavior-contract.md")
+	contract, err := os.ReadFile(contractPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(contractPath, append(contract, []byte("\n**RC-1 — the message appearance: a sent message renders immediately.**\n")...), 0o644))
+	rep, err := HarnessBehaviorCoverageCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, rep.OK(), "a render class enumerated without a manifest row must redden")
+	assert.Contains(t, strings.Join(rep.Violations, "\n"), "behavior RC-1")
+}
+
 func TestHarnessBehaviorCoverage_UnknownLaneReddens(t *testing.T) {
 	dir := coverageFixture(t)
 	manifestPath := filepath.Join(dir, "docs/harness-behavior-pins.json")
