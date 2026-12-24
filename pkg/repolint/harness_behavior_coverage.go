@@ -137,10 +137,15 @@ var behaviorHeading = regexp.MustCompile(`(?m)^### (B[0-9]+) —`)
 // vocabulary but carries no `###` heading of its own.
 var behaviorStatement = regexp.MustCompile(`\*\*(B[0-9]+) —`)
 
-// goTestName matches a Go test function OR a testify suite method
-// (`func TestX(` / `func (s *BoardSuite) TestX(`) — the suite-method
-// form is how the PG board lane's pins are named.
-var goTestName = regexp.MustCompile(`(?m)^func (?:\([^)]*\) )?(Test[A-Za-z0-9_]+)\(`)
+// goTestFuncName matches a Go top-level test function
+// (`func TestX(`) — the suite RUNNER class (a `Suite/(...)` filter's
+// first component addresses exactly these).
+var goTestFuncName = regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]+)\(`)
+
+// goTestMethodName matches a testify suite method
+// (`func (s *BoardSuite) TestX(`) — the subtest class a
+// `Suite/(...)` filter's second component addresses.
+var goTestMethodName = regexp.MustCompile(`(?m)^func \([^)]*\) (Test[A-Za-z0-9_]+)\(`)
 
 // makePackageToken matches a Go package argument in a recipe/run line
 // (`./pkg/agent/pi/`, `./tests/harness/sendsettle/`, `./pkg/abi/...`).
@@ -323,14 +328,26 @@ func pinDir(pinPath string, isDir bool) string {
 //     Makefile agreement; a silently-broadened leg is a conscious
 //     change).
 func verifyGoPinInLines(root, behaviorID string, pin behaviorPin, dir string, lines []string, goTestSemantics bool) []string {
-	decls := collectTestDecls(filepath.Join(root, dir))
+	// Review r1 (#2484): the pin's OWN declared path scopes the name
+	// check — a file pin's tests are its FILE's tests, not the whole
+	// package's (a same-package sibling must never satisfy the
+	// selector). Dir pins walk their tree. The package-level decl set
+	// is collected lazily for suite-addressed filters (the runner arm).
+	decls := collectTestDecls(filepath.Join(root, pin.Path))
+	var pkgDecls []goTestDecl
+	matchedPackage := false
+	matchedEligible := false
 	for _, line := range lines {
 		pkgs := packageTokens(line)
 		if !packageMatches(pkgs, dir) {
 			continue
 		}
+		matchedPackage = true
 		lineTags := extractLineTags(line)
 		eligible := eligibleDecls(decls, lineTags)
+		if len(eligible) > 0 {
+			matchedEligible = true
+		}
 		runRe := extractRunRegex(line)
 		if runRe == "" {
 			// The line runs the whole package: covered iff the
@@ -359,14 +376,46 @@ func verifyGoPinInLines(root, behaviorID string, pin behaviorPin, dir string, li
 			return nil
 		}
 		// ci filter lanes: the filter carries the selector AND the
-		// selector addresses a test the pin's eligible files declare
-		// (a renamed/removed pin test reddens even though the filter
-		// fragment still matches the string).
-		if strings.TrimSpace(pin.Selector) == "" {
+		// selector addresses a test the pin's eligible files declare.
+		if strings.TrimSpace(pin.Selector) == "" || !strings.Contains(runRe, pin.Selector) {
 			continue
 		}
-		if !strings.Contains(runRe, pin.Selector) {
-			continue
+		if suiteAddressed(runRe) {
+			// A `Suite/(...)` filter's LAST component addresses
+			// testify suite METHODS only — a top-level func with a
+			// colliding name is structurally unrunnable under it
+			// (review r1's A/B) — and the filter's FIRST component
+			// must name the suite runner, a top-level Test func in
+			// the pin's PACKAGE.
+			parts := strings.Split(runRe, "/")
+			methodOK := false
+			for _, d := range eligible {
+				if d.IsMethod {
+					if ok, _ := regexp.MatchString(parts[len(parts)-1], d.Name); ok {
+						methodOK = true
+						break
+					}
+				}
+			}
+			if !methodOK {
+				continue
+			}
+			if len(pkgDecls) == 0 {
+				pkgDecls = collectTestDecls(filepath.Join(root, dir))
+			}
+			runnerOK := false
+			for _, d := range eligibleDecls(pkgDecls, lineTags) {
+				if !d.IsMethod {
+					if ok, _ := regexp.MatchString(parts[0], d.Name); ok {
+						runnerOK = true
+						break
+					}
+				}
+			}
+			if !runnerOK {
+				continue
+			}
+			return nil
 		}
 		for _, d := range eligible {
 			if ok, _ := regexp.MatchString(pin.Selector, d.Name); ok {
@@ -375,20 +424,25 @@ func verifyGoPinInLines(root, behaviorID string, pin behaviorPin, dir string, li
 		}
 	}
 	// No line covered the pin: name WHY, so the fix lever is obvious.
-	allGated := len(eligibleDecls(decls, nil)) == 0 && len(decls) > 0
+	if !matchedPackage {
+		// No line even ran the pin's package: the leg is absent —
+		// or commented out (a disabled leg is not an executing leg,
+		// review r1 of #2484).
+		if goTestSemantics {
+			return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO %s recipe line runs its package %s — the battery's inclusion is the contract's per-PR execution (declare the leg — an uncommented one — or move the pin to the lane that runs it)", behaviorID, pin.Path, pin.Lane, laneTargetName(pin.Lane), dir)}
+		}
+		return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO ci.yml run line runs its package %s with a run-filter carrying the selector %q AND addressing ≥1 test the pin's files declare — the CI lane's inclusion is the pin's only real execution (extend the filter — an uncommented one — the #2420/#2470 precedent; or restore the pin's test names)", behaviorID, pin.Path, pin.Lane, dir, pin.Selector)}
+	}
 	if len(decls) == 0 {
 		return []string{fmt.Sprintf("behavior %s: pin %s declares NO test functions in the tree (lane %s, package %s) — the lane would run nothing even though the declaration is green; restore the pin's tests or retire the declaration consciously", behaviorID, pin.Path, pin.Lane, dir)}
 	}
+	if !matchedEligible {
+		return []string{fmt.Sprintf("behavior %s: pin %s's tests are ALL ineligible under its lane's (%s) tags — the green-empty leg: the line compiles to no test files (add -tags integration to the lane, or retag the pin)", behaviorID, pin.Path, pin.Lane)}
+	}
 	if goTestSemantics {
-		if allGated {
-			return []string{fmt.Sprintf("behavior %s: pin %s's tests are ALL build-tag-gated but its lane (%s) runs the package WITHOUT the tag — the green-empty leg: the line compiles to no test files (add -tags integration to the lane, or retag the pin)", behaviorID, pin.Path, pin.Lane)}
-		}
-		return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO %s recipe line runs its package %s with a selection naming ≥1 of the pin's test funcs — the battery's inclusion is the contract's per-PR execution (declare the leg, or move the pin to the lane that runs it)", behaviorID, pin.Path, pin.Lane, laneTargetName(pin.Lane), dir)}
+		return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but its %s recipe line's selection names none of the pin's test funcs — the battery's inclusion is the contract's per-PR execution (fix the -run selector, or move the pin to the lane that runs it)", behaviorID, pin.Path, pin.Lane, laneTargetName(pin.Lane))}
 	}
-	if allGated {
-		return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO ci.yml run line runs its package %s with a run-filter carrying the selector %q and addressing ≥1 test the pin's eligible files declare — the CI lane's inclusion is the pin's only real execution; note the pin's files are integration-gated, so the line must carry -tags integration too (extend the filter, the #2420/#2470 precedent; or restore the pin's test names)", behaviorID, pin.Path, pin.Lane, dir, pin.Selector)}
-	}
-	return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO ci.yml run line runs its package %s with a run-filter carrying the selector %q AND addressing ≥1 test the pin's files declare — the CI lane's inclusion is the pin's only real execution (extend the filter, the #2420/#2470 precedent; or restore the pin's test names)", behaviorID, pin.Path, pin.Lane, dir, pin.Selector)}
+	return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but its ci.yml run line's run-filter carrying the selector %q does not address ≥1 test the pin's eligible files declare — the CI lane's inclusion is the pin's only real execution (extend the filter, the #2420/#2470 precedent; or restore the pin's test names)", behaviorID, pin.Path, pin.Lane, pin.Selector)}
 }
 
 // eligibleDecls filters the pin's test declarations by the lane line's
@@ -458,7 +512,10 @@ func verifyLaneSurface(root, behaviorID string, pin behaviorPin, surface, laneDe
 const ciWorkflowPath = ".github/workflows/ci.yml"
 
 // makeTargetRecipes returns the recipe lines of a Makefile target
-// (the tab-prefixed block following `target:`).
+// (the tab-prefixed block following `target:`). Commented-out recipes
+// (a tab-prefixed `#` — the shell's own comment, a no-op line) are
+// skipped: a DISABLED leg is not an executing leg (review r1 of
+// #2484: a commented-out lane line must never satisfy the gate).
 func makeTargetRecipes(root, target string) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
@@ -477,25 +534,42 @@ func makeTargetRecipes(root, target string) ([]string, error) {
 			if trimmed == "" {
 				continue
 			}
-			if strings.HasPrefix(trimmed, "\t") {
-				out = append(out, strings.TrimPrefix(trimmed, "\t"))
-				continue
+			if !strings.HasPrefix(trimmed, "\t") {
+				break // the recipe block ended
 			}
-			break // the recipe block ended
+			body := strings.TrimPrefix(trimmed, "\t")
+			if strings.HasPrefix(strings.TrimSpace(body), "#") {
+				continue // a commented-out recipe runs nothing
+			}
+			out = append(out, body)
 		}
 	}
 	return out, nil
 }
 
-// ciRunLines returns every line of the CI workflow (any line may carry
-// a run command or its continuation).
+// ciRunLines returns the runnable command lines of the CI workflow.
+// YAML comment lines (leading `#`) are skipped — a DISABLED step is
+// not an executing step (review r1 of #2484: commenting a run line
+// out must redden, not silently satisfy the gate).
 func ciRunLines(root string) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(root, ciWorkflowPath))
 	if err != nil {
 		return nil, err
 	}
-	return strings.Split(string(data), "\n"), nil
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(strings.TrimRight(line, "\r")), "#") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out, nil
 }
+
+// suiteAddressed reports whether a -run regex addresses testify suite
+// subtests (`TestBoardSuite/TestSlotGate_` — any `/` means the first
+// component selects a top-level runner and the rest the subtests).
+func suiteAddressed(runRe string) bool { return strings.Contains(runRe, "/") }
 
 // extractRunRegex pulls the argument of a `-run` flag from a command
 // line, quoted or bare, `-run X` or `-run=X`. Make recipe lines carry
@@ -552,26 +626,38 @@ func packageMatches(tokens []string, dir string) bool {
 
 // goTestDecl is one test the pin's files declare, with its FILE's
 // build-constraint posture (a `//go:build integration` file's tests
-// run only under a lane line carrying the tag).
+// run only under a lane line carrying the tag) and its declaration
+// shape (a testify suite METHOD is addressable by a `Suite/(...)`
+// filter's subtest component; a top-level func never is — review r1 of
+// #2484: a same-package top-level func must not satisfy a suite
+// filter's name check).
 type goTestDecl struct {
 	Name                string
+	IsMethod            bool
 	RequiresIntegration bool
 	ExcludesIntegration bool
 }
 
 // collectTestDecls gathers every Go test (top-level funcs AND testify
 // suite methods) declared under path, each with the file's own build
-// tag posture. The walk is rooted via os.Root (the G122 posture: no
-// symlink-TOCTOU traversal out of the pin's own package tree).
+// tag posture and its declaration shape. The walk is rooted via
+// os.Root (the G122 posture: no symlink-TOCTOU traversal out of the
+// pin's own package tree).
 func collectTestDecls(path string) []goTestDecl {
 	var decls []goTestDecl
 	seen := map[string]bool{}
 	addFile := func(data []byte) {
 		requires, excludes := fileBuildTagPosture(data)
-		for _, m := range goTestName.FindAllStringSubmatch(string(data), -1) {
+		for _, m := range goTestFuncName.FindAllStringSubmatch(string(data), -1) {
 			if !seen[m[1]] {
 				seen[m[1]] = true
-				decls = append(decls, goTestDecl{Name: m[1], RequiresIntegration: requires, ExcludesIntegration: excludes})
+				decls = append(decls, goTestDecl{Name: m[1], IsMethod: false, RequiresIntegration: requires, ExcludesIntegration: excludes})
+			}
+		}
+		for _, m := range goTestMethodName.FindAllStringSubmatch(string(data), -1) {
+			if !seen[m[1]] {
+				seen[m[1]] = true
+				decls = append(decls, goTestDecl{Name: m[1], IsMethod: true, RequiresIntegration: requires, ExcludesIntegration: excludes})
 			}
 		}
 	}

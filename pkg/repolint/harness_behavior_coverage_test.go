@@ -169,7 +169,8 @@ func TestHarnessBehaviorCoverage_HalfDeadSelectorReddens(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, rep.OK(), "a battery leg that names none of the pin's tests must redden")
 	joined := strings.Join(rep.Violations, "\n")
-	assert.Contains(t, joined, "NO harness-behavior-tier1 recipe line runs its package pkg/agent", "the violation names the uncovered package")
+	assert.Contains(t, joined, "selection names none of the pin's test funcs", "the violation names the half-dead selection")
+	assert.Contains(t, joined, "pkg/agent", "the violation names the pin's package")
 }
 
 func TestHarnessBehaviorCoverage_SelectorDisagreementReddens(t *testing.T) {
@@ -374,6 +375,10 @@ func coverageCIFixture(t *testing.T) string {
 	dir := coverageFixture(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "pkg/board"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "pkg/board/slotgate_live_pins_test.go"), []byte("//go:build integration\n\npackage board_test\n\nfunc (s *BoardSuite) TestSlotGate_LapsedLeaseNeverResurrects() {}\n"), 0o644))
+	// The suite runner: a `TestBoardSuite/(...)` filter's FIRST
+	// component addresses this top-level func — the runner arm of the
+	// r1 fix requires it present in the pin's package.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pkg/board/board_suite_test.go"), []byte("package board_test\n\nimport \"testing\"\n\nfunc TestBoardSuite(t *testing.T) {}\n"), 0o644))
 	contractPath := filepath.Join(dir, "docs/harness-behavior-contract.md")
 	contract, err := os.ReadFile(contractPath)
 	require.NoError(t, err)
@@ -409,14 +414,81 @@ func TestHarnessBehaviorCoverage_CILaneHalfDeadSelectorReddens(t *testing.T) {
 	assert.False(t, rep.OK(), "a CI filter whose selector addresses no declared pin test must redden")
 	joined := strings.Join(rep.Violations, "\n")
 	assert.Contains(t, joined, "run-filter carrying the selector")
-	assert.Contains(t, joined, "addressing ≥1 test the pin's eligible files declare")
+	assert.Contains(t, joined, "does not address ≥1 test the pin's eligible files declare")
 }
 
-func TestHarnessBehaviorCoverage_GreenEmptyLegReddens(t *testing.T) {
-	// Review r0's no-selector escape (#2484): a battery leg running a
-	// package whose tests are ALL integration-tagged, WITHOUT -tags —
-	// the leg compiles to no test files and stays green. The tag
-	// eligibility rule reddens it.
+func TestHarnessBehaviorCoverage_PackageScopeSelectorReddens(t *testing.T) {
+	// Review r1's still-open r0 arm (#2484): the name check must be
+	// PIN-FILE-scoped, not package-scoped. A sibling TOP-LEVEL func
+	// whose name satisfies the selector must NOT rescue the pin: the
+	// TestBoardSuite/(...) filter structurally cannot run a top-level
+	// func (its first component selects suite subtests only).
+	dir := coverageCIFixture(t)
+	writeCIFilter(t, dir, "TestBoardSuite/(TestGenerationUnhealthy|TestSlotGate_)")
+	pinPath := filepath.Join(dir, "pkg/board/slotgate_live_pins_test.go")
+	body, err := os.ReadFile(pinPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(pinPath, []byte(strings.ReplaceAll(string(body), "TestSlotGate_LapsedLeaseNeverResurrects", "TestUnrelated_RenamedAway")), 0o644))
+	// The package-scope escape: a top-level func in a SIBLING file
+	// whose name contains the selector fragment.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pkg/board/internal_pins_test.go"), []byte("package board_test\n\nimport \"testing\"\n\nfunc TestSlotGate_BounceTxRefusesTerminalRowMint(t *testing.T) {}\n"), 0o644))
+
+	rep, err := HarnessBehaviorCoverageCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, rep.OK(), "a same-package top-level func must not satisfy a suite filter's name check")
+	joined := strings.Join(rep.Violations, "\n")
+	assert.Contains(t, joined, "run-filter carrying the selector")
+
+	// And the runner arm: rename the suite RUNNER away (the filter's
+	// first component addresses nothing) → RED even with the method
+	// present.
+	require.NoError(t, os.WriteFile(pinPath, body, 0o644)) // restore the pin's method
+	runnerPath := filepath.Join(dir, "pkg/board/board_suite_test.go")
+	runnerBody, err := os.ReadFile(runnerPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(runnerPath, []byte(strings.ReplaceAll(string(runnerBody), "func TestBoardSuite(", "func TestRenamedSuite(")), 0o644))
+	rep, err = HarnessBehaviorCoverageCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, rep.OK(), "a suite filter whose runner is gone must redden")
+	assert.Contains(t, strings.Join(rep.Violations, "\n"), "run-filter carrying the selector")
+}
+
+func TestHarnessBehaviorCoverage_CommentedRunLineReddens(t *testing.T) {
+	// Review r1's new finding (#2484): a commented-out lane line
+	// (ci.yml `# run: …` / a tab-prefixed Make recipe comment) must
+	// never count as execution.
+	dir := coverageCIFixture(t)
+	writeCIFilter(t, dir, "TestBoardSuite/(TestGenerationUnhealthy|TestSlotGate_)")
+	ciPath := filepath.Join(dir, ".github/workflows/ci.yml")
+	ci, err := os.ReadFile(ciPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(ciPath, []byte(strings.Replace(string(ci), "        run: go test -tags integration -run 'TestBoardSuite/(TestGenerationUnhealthy|TestSlotGate_)' ./pkg/board/", "        # run: go test -tags integration -run 'TestBoardSuite/(TestGenerationUnhealthy|TestSlotGate_)' ./pkg/board/  (disabled)", 1)), 0o644))
+	rep, err := HarnessBehaviorCoverageCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, rep.OK(), "a commented-out CI run line is not an executing lane")
+	assert.Contains(t, strings.Join(rep.Violations, "\n"), "run-filter carrying the selector")
+
+	// The Makefile arm: a tab-prefixed recipe comment is the shell's
+	// own no-op — not an executing leg (the fakesuite battery pin of
+	// the GreenEmptyLeg fixture demonstrates it).
+}
+
+func TestHarnessBehaviorCoverage_CommentedMakeRecipeReddens(t *testing.T) {
+	dir := greenEmptyLegFixture(t)
+	writeMakefileLegs(t, dir, []string{
+		`$(GOTEST) -count=1 ./pkg/agent/ -run 'TestProvider429$$|TestSend'`,
+		`# $(GOTEST) -tags integration -count=1 ./tests/harness/fakesuite/`,
+	})
+	rep, err := HarnessBehaviorCoverageCheck(dir)
+	require.NoError(t, err)
+	assert.False(t, rep.OK(), "a commented-out Make recipe is not an executing leg")
+	assert.Contains(t, strings.Join(rep.Violations, "\n"), "NO harness-behavior-tier1 recipe line")
+}
+
+// greenEmptyLegFixture is coverageFixture plus: an enumerated B3 whose
+// battery pin is a tag-gated suite dir (the no-selector battery shape).
+func greenEmptyLegFixture(t *testing.T) string {
+	t.Helper()
 	dir := coverageFixture(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "tests/harness/fakesuite"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tests/harness/fakesuite/suite_test.go"), []byte("//go:build integration\n\npackage fakesuite\n\nimport \"testing\"\n\nfunc TestFakeSuite_Totality(t *testing.T) {}\n"), 0o644))
@@ -435,6 +507,15 @@ func TestHarnessBehaviorCoverage_GreenEmptyLegReddens(t *testing.T) {
 	out, err := json.MarshalIndent(m, "", "  ")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(manifestPath, out, 0o644))
+	return dir
+}
+
+func TestHarnessBehaviorCoverage_GreenEmptyLegReddens(t *testing.T) {
+	// Review r0's no-selector escape (#2484): a battery leg running a
+	// package whose tests are ALL integration-tagged, WITHOUT -tags —
+	// the leg compiles to no test files and stays green. The tag
+	// eligibility rule reddens it.
+	dir := greenEmptyLegFixture(t)
 	writeMakefileLegs(t, dir, []string{
 		`$(GOTEST) -count=1 ./pkg/agent/ -run 'TestProvider429$$|TestSend'`,
 		`$(GOTEST) -count=1 ./tests/harness/fakesuite/`,
