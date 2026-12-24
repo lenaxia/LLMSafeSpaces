@@ -54,10 +54,13 @@ off origin/main @ ae2161865).
    fold, mid-turn); minimum bar: pi-chat-e2e.sh R4 gains a shape
    assertion.
 3. **F3 (MEDIUM) L2 × pi** — the standing authority/projection suites
-   replay opencode fixtures only; pi's authority-level coverage is the
-   matrix's single synthetic turn. Fix: a pi fixture-replay cell in the
-   projection suite (or an explicit matrix-scope note as the honest
-   minimum).
+   replay opencode fixtures only; pi's authority-level PART-pipeline
+   fold coverage is the matrix's single synthetic turn (the wiring
+   suite's fold pins — TestPiInterrupterInterruptsPiTurn,
+   TestPiNotifierWakeDelivers — are status-arm only, hand-injected
+   start/settle records, never a fixture replay). Fix: a pi
+   fixture-replay cell in the projection suite (or an explicit
+   matrix-scope note as the honest minimum).
 4. **F4 (LOW) L3 × pi** — `TestPiEventParserRecords` omits the
    text_start/text_delta/text_end arms (held transitively by the matrix +
    the contract test). Fix: three case rows.
@@ -73,3 +76,19 @@ layers the matrices deliberately do not hold: the render layer (F1) and
 the seam's real-binary reach (F2). Until F1 lands, a pi-shaped defect at
 the render layer has #2469's coverage topology: every layer green, the
 cell between them empty.
+
+## Review round 0 (github-actions[bot], CHANGES_REQUESTED — resolved)
+One docs-truth finding: the L2 pi cell's "ONLY authority-level pi fold
+test" claim was contradicted by the standing wiring suite's fold-level
+pi assertions (`TestPiInterrupterInterruptsPiTurn`'s busy/aborted-clear
+State() pins, `TestPiNotifierWakeDelivers`' busy→idle wake — verified
+first-hand at cmd/workspace-agentd/sessionstate_pi_wiring_test.go:657
+and :707 before correcting). The L2 pi cell reworded to scope the
+exclusivity to what is actually unique — the matrix's cell is the only
+test asserting the pi PART-pipeline fold (the mid-turn part receipt) —
+and the wiring suite's status-arm fold pins named and classified at L1.
+F3's fixture-leg conclusion re-anchored to the same scoping ("the
+wiring pins are hand-injected start/settle records, not fixture
+replays"); F3's conclusion and the L2 PARTIAL verdict unchanged. All
+other claims verified by the reviewer against the tree first-hand
+(both matrix-halves' test commands reproduced at this head).
