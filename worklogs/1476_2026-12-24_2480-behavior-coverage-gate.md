@@ -75,7 +75,7 @@ Born-red: `PackageScopeSelectorReddens` (the sibling top-level func must NOT res
 ## 8. Verification ledger
 
 - `go build ./cmd/repolint/ ./pkg/repolint/` clean; `gofmt -l` clean; `go vet ./pkg/repolint/ ./cmd/repolint/` clean; `golangci-lint run pkg/repolint/... cmd/repolint/...` clean (the r0-fix walk uses `os.Root` — the G122 posture — per the lint gate's own rule).
-- `go test ./pkg/repolint/` FULL package green (the 23 new pins + the pre-existing families; re-run green after every review round's fix).
+- `go test ./pkg/repolint/` FULL package green (the 24 new pins + the pre-existing families; re-run green after every review round's fix).
 - `make repolint` equivalent (`go run ./cmd/repolint`) — ALL checks passed on the landed tree, the coverage gate naming `10 enumerated behaviors × 42 executed pins` at the pre-rebase head, `16 enumerated items × 63 executed pins` at the rebased head (§10).
 - The 12 new battery legs green first-hand (§6); the born-red A/B §5 + §4a; the gate's unit pins §4 (24/24 green at the final head, every arm red-demonstrated).
 - `make harness-behavior-tier1` NOT run end-to-end in this sandbox (the full battery carries the tagged sendsettle leg + multi-minute suites; the touched legs individually green as listed above; CI runs the target per-PR and is the reproducible execution).
