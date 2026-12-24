@@ -113,7 +113,7 @@ func TestPin_CredReady_TimesOutLoudly(t *testing.T) {
 	require.Greater(t, resolver.calls.Load(), int32(1), "must have retried at least once before giving up")
 }
 
-// TestPin_CredReady_RespectsCallerContextCancel: a caller-cancelled
+// TestPin_CredReady_RespectsCallerContextCancel: a caller-canceled
 // ctx (shutdown mid-boot) must return promptly, not wait out the
 // full credentialReadinessTimeout.
 func TestPin_CredReady_RespectsCallerContextCancel(t *testing.T) {
@@ -133,7 +133,7 @@ func TestPin_CredReady_RespectsCallerContextCancel(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("cancelling the caller's ctx must stop the wait promptly")
+		t.Fatal("canceling the caller's ctx must stop the wait promptly")
 	}
 	require.False(t, gr.reached[gateCredentialsVerified])
 }
