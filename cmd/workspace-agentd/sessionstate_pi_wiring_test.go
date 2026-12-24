@@ -919,6 +919,31 @@ func TestPiEventParserRecords(t *testing.T) {
 		{"message_end carries the message", `{"type":"message_end","sessionId":"s1","message":{"role":"user","content":"Hi"}}`, func(e *abiv1.Event) bool {
 			return e.Type == abiv1.EventType_EVENT_TYPE_MESSAGE_END && e.MessageId != "" && e.Message != nil
 		}},
+		// The TEXT family's own arms (#2480 F4 — the parser table omits
+		// the message_update text rows; the family's contract was held
+		// transitively by the parity matrix + the adapter contract test,
+		// never at the parser's own layer). The shapes are the REAL
+		// capture's (events_stream.jsonl's message_update
+		// assistantMessageEvent rows verbatim). The parser above them is
+		// shared and stateful per session, in table order: the
+		// message_end row minted pi-msg-1, so the text family's part id
+		// is the deterministic content-index key pi-msg-1:c0 — the same
+		// key the parity matrix's pi leg and the frontend matrix's pi
+		// leg pin.
+		{"text_start announces the text part", `{"type":"message_update","sessionId":"s1","assistantMessageEvent":{"type":"text_start","contentIndex":0}}`, func(e *abiv1.Event) bool {
+			text, ok := e.GetPart().GetPayload().(*abiv1.Part_Text)
+			return ok && e.Type == abiv1.EventType_EVENT_TYPE_PART_START &&
+				e.GetPartId() == "pi-msg-1:c0" && text.Text == ""
+		}},
+		{"text_delta streams keyed", `{"type":"message_update","sessionId":"s1","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"hello "}}`, func(e *abiv1.Event) bool {
+			return e.Type == abiv1.EventType_EVENT_TYPE_PART_DELTA &&
+				e.GetPartId() == "pi-msg-1:c0" && e.GetDelta() == "hello "
+		}},
+		{"text_end is authoritative", `{"type":"message_update","sessionId":"s1","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"hello world"}}`, func(e *abiv1.Event) bool {
+			text, ok := e.GetPart().GetPayload().(*abiv1.Part_Text)
+			return ok && e.Type == abiv1.EventType_EVENT_TYPE_PART_END &&
+				e.GetPartId() == "pi-msg-1:c0" && text.Text == "hello world"
+		}},
 		{"tool_execution_end completes the tool part", `{"type":"tool_execution_end","sessionId":"s1","toolCallId":"call_1","toolName":"bash","result":"ok"}`, func(e *abiv1.Event) bool {
 			tool, ok := e.GetPart().GetPayload().(*abiv1.Part_Tool)
 			return ok && e.Type == abiv1.EventType_EVENT_TYPE_PART_END && tool.Tool.GetState().GetStatus() == abiv1.ToolStatus_TOOL_STATUS_COMPLETED
