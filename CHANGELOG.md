@@ -5,6 +5,48 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.72] - 2026-12-23
+
+### Fixed — SetModel's live push never reached an already-running session's own pinned model
+
+- Root cause, confirmed live: a workspace-level model change
+  (`PUT /workspaces/:id/model`) correctly persisted the new default
+  to Postgres and correctly pushed the harness's AGENT-level default
+  (`PatchConfig` → `PATCH /api/experimental/config`,
+  `agents.build.model`) — but an already-running session keeps its
+  OWN pinned model (set at session creation, or by any prior explicit
+  switch), and that per-session pin overrides the agent default. A
+  session stuck on a free-tier model the upstream relay had since
+  deprecated stayed stuck through every SetModel call forever, even
+  though the workspace default and the UI's "current model" both
+  correctly showed the new selection — confirmed by the message
+  history's own typed `410 ModelDeprecated` error repeating on every
+  retry, including the platform's own auto-resume.
+- `SetModel` now also pushes the SAME resolved model into every
+  already-running, non-archived session on the workspace via the
+  real per-session route (`POST /api/session/:id/model`,
+  `pkg/agent.Adapter.SetSessionModel` — already implemented for both
+  the opencode and pi harnesses; this fix adds no new adapter code,
+  only a new narrow `SessionModelPusher` seam
+  (`api/internal/handlers/models_handler.go`) so `ModelsHandler`
+  depends on exactly `ListSessions` + `SetSessionModel`, matching the
+  existing `ModelClient` split's own rationale). Wired from the
+  already-constructed shared `agent.Adapter` instance in `app.go` —
+  no second client built. A session already on the target model is
+  skipped; a push failure on one session is logged and never blocks
+  the others or fails the request (the workspace default and agent
+  config are already durably persisted by the time this runs).
+- Pinned by 4 new tests
+  (`api/internal/handlers/models_handler_session_push_test.go`): the
+  core fix (a session on a dead model gets pushed, an archived
+  session doesn't, a session already correct is skipped), the
+  nil-pusher no-op default, the best-effort contract on a
+  session-listing failure, and per-session failure isolation.
+- Verified live on the cluster: the one real session this surfaced
+  on (session `elder-engine-pricks`) was fixed by hand via the same
+  route this change now calls automatically, confirmed via its own
+  `GET /api/session/:id` echoing the new model back.
+
 ## [0.44.71] - 2026-12-23
 
 ### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)
