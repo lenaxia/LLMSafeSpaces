@@ -122,6 +122,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   discriminator muted; the options dropped; the pre-#2417 zero-part valve;
   the pre-#2385 model_switch valve) each redden exactly their own pin;
   reverted → 5/5 green; neighbors 23/23 green; full e2e tier green.
+- #2480 G3 — the per-harness × per-plane parity matrix over the
+  contract-stream pipeline. The #2469 mist's systemic fill (the issue's
+  mist 4): the harnesses (opencode, pi) × the planes (the internal
+  fold, the ABI wire, the SSE proxy, the frontend fold), each cell
+  asserting the harness's live text turn at the plane's boundary —
+  ONE table-driven implementation parameterized by harness × plane,
+  the harness legs carrying only the production parser seam (exactly
+  as the wiring legs construct it, fresh per cell), the REAL wire
+  shapes (opencode's 2.x flat session.text.* family; pi's json.md
+  records with the transport's sessionId injection) and the per-harness
+  expected emission. The Go matrix (`cmd/workspace-agentd/
+  parity_matrix_2480_test.go`, 6 cells) drives the production parser
+  seams through `sessionstate.New` and asserts: the internal fold's
+  receipt (the projection holds the mid-turn part + the busy/idle
+  status fold), the ABI wire's frame emission (the exact seq-ordered
+  emission at the `Stream()` boundary), the SSE proxy's relay (the
+  frames crossing the ABI connect surface the /contract-events
+  upstream consumes — `Authority.Handler()` + the generated client
+  over Basic auth, the `contractstream.ConnectStream` op verbatim —
+  plus the protojson data-line shape the browser decodes). The
+  frontend fold plane is the frontend's own matrix
+  (`frontend/src/session/parity-matrix-2480.test.ts`, 2 cells): each
+  harness's frames through the production decode boundary
+  (`fromJson(StreamFrameSchema)`) and the REAL fold (`applySequenced`),
+  the mid-turn delta accumulation keyed, the liveness pair closing.
+  BORN-RED first-hand (the missing-cell detection, #2416 discipline;
+  runs in worklog NNNN_2026-12-24_2480-parity-matrix.md): the
+  pre-#2475 absence (the opencode text family untranslated) reds all
+  three opencode cells while pi stays green; the pi delta arm muted
+  reds the mirror; the authority's fanout muted for PART_DELTA reds
+  the wire+proxy cells while the fold cells stay green (the planes
+  asserted at their OWN boundaries); the TS fold's delta arm muted
+  reds both frontend cells. A third harness lands one `pmTurns` row
+  and inherits every plane — the matrix is the check that asks "does
+  every harness convert into every plane?".
 
 ### Fixed
 
