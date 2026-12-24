@@ -109,6 +109,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (11/12 first-hand), and THE LIVE-FLEET VERIFICATION (1/12 present — #2420-5's
   opencode-leg LIVE MATCH; 11/12 MISSING). The findings put the
   live-verification gaps at P1, each with its required leg named.
+- Issue #2480 (the audit's D4) — the e2e tier's real-browser × real-binary
+  cell: the composition the #2469 incident actually lived on — the real
+  binary's stream → the real SSE → the real browser fold → the real render
+  — executed as ONE path (`frontend/tests/e2e/contract-real-binary-browser-
+  2480.spec.ts`, the #2469 origin-pin's TS twin). The audit found the cell
+  EMPTY across the entire e2e tier: every Playwright spec drives a
+  route-intercepted backend; the real binary appeared only in the Go
+  origin-pin (the reference fold, never the browser). The spec launches the
+  new bridge (`cmd/workspace-agentd/e2e_browser_bridge_2480_test.go`, a
+  package-main integration TEST so the production wiring is used
+  unexported-verbatim): the stub-relay provider (LLM_* minted, never
+  consulted), the REAL pinned binary (localspawn), the tracker's SSE
+  subscription → Authority.Ingest (production translator + the emission
+  phrase translation + the F3 delivery registration) → Authority.Events →
+  the /contract-events SSE leg (the ProxyHandler's exact upstream — the
+  connect Events op over Basic auth, protojson data: lines, the 25s
+  heartbeat), the prompt admitted through the PRODUCTION Deliver op, and
+  the history served by the PRODUCTION adapter read over the real binary.
+  The browser's ONLY interception is the host rewrite (a reverse proxy —
+  the wire's bytes are the chain's own; a fulfilled body would be the
+  fake-harness shape the #2469 iteration-1 lesson bans). The MID-TURN
+  proof is time-windowed (twelve 700ms stub deltas ≈8.4s of genuine turn:
+  a partial visible inside 5s can only be the live stream — a boundary
+  flush cannot exist before the last delta), the growth is pinned (a
+  second, longer prefix), and the no-reload proof is the honest marker
+  (the after-load flag + the main-frame navigation counter). The arm is
+  opt-in (E2E_REAL_BINARY=1 — the origin-pin job's new browser leg; the
+  default e2e lane skips loudly naming the gate, and an absent binary
+  skips the same way — never fakes the wire). Born-red A/B first-hand over
+  the pinned 2.5.1 binary: M1 the production translator's flat
+  session.text.* arm muted (the pre-#2475 shape) → RED at the mid-turn
+  expect (the render's absence in the browser); M2 the emission seam's
+  phrase registration muted (the unjoinable harness-keyed wire) → RED at
+  the same expect; restored → GREEN (twice, incl. the spec's own bridge
+  compile path). The G4 manifest gains the pin on B9 + RC-1 (the gate
+  re-verified: 16 behaviors × 65 pins, all lane-included).
+
 - Issue #2480 G2 — the e2e chat-live expansion: five born-red Playwright pins
   (`frontend/tests/e2e/contract-chat-live-render-2480.spec.ts`) for the chat's
   live render behaviors the e2e tier never covered (the tier was one
