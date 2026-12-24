@@ -98,6 +98,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/harness-behavior-contract.md` rev 4 — the render-class inventory (§2.10, RC-1–RC-6, issue #2480's G1): the chat's render behaviors enumerated harness-agnostically — the message appearance, the question render (never the ✗+JSON dump), the buttons render (within the live window), the error render, the model-switch render, the ready-state render — each with its definition, pinned incident, born-red shape, pins, and the pin layer named above the harness ceiling (the agentd↔harness seam; the render pins live at the component/e2e layers, never the harness layer). Freshness correction carried: the `model_switch` preservation arm recorded as LANDED (PR #2404, merged 2026-12-19 — the system-divider arm + the keep-list survival contract; born-red 22/28 RED pre-fix).
 ### Added
 
+- Issue #2480 AUDITOR-B — the pi-parity fill (the four pi-cell gaps the
+  layer-reach audit found): (1) **F1** the render tier's pi leg
+  (`frontend/tests/e2e/contract-chat-live-render-pi-2480.spec.ts`, four
+  born-red Playwright pins — the pi-shaped streaming render, the
+  optimistic send + reconcile, the provider-error render, the
+  unjoinable-frames guard — every frame sequence the production pi
+  translation's emission (the parity matrix's pi legs' shapes: the
+  `pi-msg-1:cN` keyed identity, the MESSAGE_START/END pair riding every
+  turn, the liveness pair); the honest scope notes: no ask leg (pi has
+  no ask surface, §1.5), the to-only model-switch record rides the 2480
+  spec's history leg). (2) **F2** the pi real-binary reach
+  (`tests/harness/localspawn`: the `PI_BINARY`/PATH/pinned-cache
+  resolution of the pinned 1.10.0 release tree — no one-file download
+  lane, pi's artifact is a directory tree;
+  `cmd/workspace-agentd/livestream_real_binary_pi_2480_test.go`: the
+  opencode pin's mirror — the REAL binary spawned by the supervisor's
+  own contract → the aggregator tap → the bridge's SSE hub → the
+  production pump (the sole Ingest feeder) → the production parser seam
+  → the mounted ABI surface → the fold, MID-TURN asserted, the provider
+  IS the stub relay, LLM_* never consulted, absent-binary skips LOUD
+  naming the gate). (3) **F3** the standing projection suite's pi
+  fixture leg (`cmd/workspace-agentd/projection_fixture_pi_2480_test.go`
+  — the full-lifecycle 1.10.0 capture replayed through the production
+  parser seam → real Ingest → State(): the keyed mid-turn accumulation,
+  the thinking family, the completed tool part's #2287 input memo, the
+  terminal idle + empty fold). (4) **F4** the parser table's text-family
+  arms (`TestPiEventParserRecords` gains the text_start/text_delta/
+  text_end rows the table omitted — the family's contract now held at
+  the parser's own layer). All four born-red per #2416 (the A/Bs
+  first-hand in the lane worklog); the F2 pin ran GREEN against the real
+  pinned binary first-hand.
 - Issue #2480 — the incident-class behaviors' regression audit (AUDITOR-C,
   `reports/audits/2480-incident-regression-coverage.md`): the twelve
   incident-fixed behaviors (#2420's six stability classes, #2446's readiness,
