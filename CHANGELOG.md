@@ -157,6 +157,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reds both frontend cells. A third harness lands one `pmTurns` row
   and inherits every plane — the matrix is the check that asks "does
   every harness convert into every plane?".
+- #2480 AUDITOR-D — the user-visible live-path behaviors' completeness
+  audit (the inventory + the coverage; worklog
+  `1477_2026-12-24_2480-auditor-d-live-path-completeness.md`, docs-only).
+  The chat's ten live-path behaviors (the send's immediate render, the
+  streaming render, the question render, the buttons render, the error
+  render, the model-switch render, the presence render, the history
+  render, the reload's reconciliation, the navigation's mid-turn state —
+  #2325's class) each audited across the four layers (the contract's
+  enumeration, the e2e spec, the component tests, the .71/.72/.73
+  live-fleet observations) at the post-G1/G2/G3 tree, as the
+  per-behavior coverage table. FINDINGS: D1 the navigation-mid-turn
+  class (#2325) is UNENUMERATED in the contract — zero references;
+  coverage exists (the born-red resume specs + the component wall), the
+  enumeration is the gap; D2 the presence render is covered only as
+  B3's L4 arm, never an RC row, though its failure shape (#2325's
+  stale-badge leg) is exactly the above-ceiling shape §2.10 owns; D3
+  G4 (the coverage-completeness gate) was NOT enforced on main at the
+  audit's baseline (ae2161865) — LANDED MID-AUDIT: PR #2484 merged as
+  c816c1ae2 (contract rev 5, the manifest + the repolint check, 63
+  executed pins) while this audit's PR cycle ran, so the audit's
+  manual table is the gate's precursor and the residual is the
+  manifest extension for whatever the D1/D2 amendment adds; D4 the
+  real-browser ×
+  real-binary e2e cell is EMPTY tier-wide — every Playwright spec is
+  route-intercepted and the real binary appears only in the Go
+  origin-pin through the reference fold, so the composed path (real
+  wire → emission → SSE → browser fold → render) is asserted nowhere
+  executed; D5 the incident-era behaviors (the question card, the
+  buttons, the error, the divider, the presence, the reconcile, the
+  navigation) carry pre-fix live observations but NO post-fix .73-era
+  fleet observation (only the streaming + immediate renders have the
+  full .71-negative → .72-trace → .73-origin-pin arc); D6 RC-6's e2e
+  cell is empty (component-only by charter). Each finding names its
+  fix's requirement: the §2.10 amendment PR (D1/D2/D6), the G4 gate
+  lane's landing with born-red (D3), the real-binary e2e lane OR the
+  ledgered real-binary-witness declaration (D4), and the per-RC-row
+  fleet-verification pass over .73+ (D5).
 
 - **The harness-behavior contract's coverage-completeness gate (#2480 G4)** — the contract's enumerated behaviors × the executed pins, asserted at PR time (rev 5: BOTH the B0–B9 behavior entries AND §2.10's RC-1–RC-6 render classes are covered). `docs/harness-behavior-pins.json` (NEW) declares, per enumerated item, the pin files that carry its assertions and the lane that executes them (the tier-1/tier-2 battery, the CI vitest/playwright lanes, the origin-pin job's real-binary step, the PG board lane); the repolint check `pkg/repolint/harness_behavior_coverage.go` (NEW, wired in `cmd/repolint` beside the changelog duplicate-heading guards) reddens when an enumerated item has NO manifest row (the missing-pins detection — the #2469-class prevention: an item entering the contract without executed pins fails the PR instead of surfacing post-incident), a pin file is missing, a declared lane no longer includes the pin (the half-dead-leg rule completed per review rounds r0+r1: the name check is PIN-PATH-scoped, suite-addressed filters require suite-method decls + a live suite runner, tag eligibility per test name makes the green-empty leg redden, and commented-out lane lines are never execution), or a manifest row outlives its enumeration. B0 is the one ledgered zero-pin row (the meta-rule restated by every suite). The gate's FIRST finding: the tier-1 battery's legs did not include every contract-cited pin family — the battery gained the B1 wake attempt-lease pin, the B2 pi/opencode turn-failure translation matrices, the B3 phantom-busy heal matrix, the B6 authority/ABI replay-resume pins, the B7 opencode turn-resume supervisor pins, the B8 API-history/opencode cursor-walk pins, and the B9 emission/translator/fold pins (all green first-hand); the CI PG board lane's run-filter gained `TestSlotGate_` (the #2420/#2470 filter-extension precedent) so the contract-cited slot-gate lapsed-lease pins execute by name. The contract (rev 5) carries the gate as §5 rule 8 + §6's closing note. Born-red first-hand (24 fixture pins + the real-tree A/Bs): the B9 row removed → RED, a pin path vanished → RED, the PG filter dropped → RED, every `TestSlotGate_` declaration renamed → RED, the suite methods renamed with a top-level collision left intact → RED (a suite filter can never run one), the PG run line commented out → RED; restored → GREEN (10 behaviors + 6 render classes × 63 executed pins). AI reviewer APPROVED (round 2 at 2fcf5da23; rounds 0–1 request-changes fixed same-session).
 
