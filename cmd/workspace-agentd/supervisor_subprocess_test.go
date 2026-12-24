@@ -190,6 +190,19 @@ func parseStatPPID(stat string) (int, error) {
 }
 
 // stop SIGTERMs the supervisor and waits for a CLEAN (0) exit.
+//
+// #main-2026-12-24: on the force-kill path (the supervisor didn't exit
+// within the 10s SIGTERM grace), this must still block until Wait()
+// itself returns — Kill() only requests termination; cmd.ProcessState
+// is set by Wait(), not by Kill(). Returning the instant the 10s timer
+// fires raced the Wait() goroutine: TestSupervisorSubprocess_
+// ShutdownReapsChild's very next line reads sp.cmd.ProcessState and
+// found it nil whenever this sandbox was slow enough to need the
+// force-kill branch at all (reproduced directly: 2/3 runs on pristine
+// main with zero other changes). Draining <-done after Kill() closes
+// that window — Kill() causes the process to die almost immediately,
+// so this adds negligible time on the already-slow path and none on
+// the common clean-exit path.
 func (sp *supervisorProc) stop() {
 	if sp.cmd.ProcessState != nil {
 		return
@@ -201,6 +214,7 @@ func (sp *supervisorProc) stop() {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		_ = sp.cmd.Process.Kill()
+		<-done
 	}
 }
 

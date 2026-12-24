@@ -58,6 +58,16 @@ func newReapFixture(t *testing.T, reap reapConfig, extraEnv ...string) *reapFixt
 		pollEvery: time.Hour,
 		childCap:  reap.childCap,
 	}
+	// #main-2026-12-24: Shutdown any child still attached at test end.
+	// TestIdleReap_UnarmedZeroConfigKeepsSemantics deliberately exercises
+	// the unarmed (zero-config) path, where ReapIdle reaps nothing by
+	// design — so without this, its attached child outlives the test
+	// and keeps writing into t.TempDir()'s directory after the test
+	// function returns, racing Go's own TempDir cleanup ("RemoveAll
+	// cleanup: ... directory not empty"). Matches the Shutdown-on-
+	// cleanup pattern already used by pi_bridge_dedupe_test.go and
+	// pi_fleet_cap_test.go; idempotent on a policy with no children.
+	t.Cleanup(func() { _ = policy.Shutdown(context.Background()) })
 	// The any-id script: prompt emits start+settle (the fake's any-id
 	// fallback — a prompted child writes its transcript then settles).
 	piFakeWriteFile(filepath.Join(fixture, "script"), "_default.script",
