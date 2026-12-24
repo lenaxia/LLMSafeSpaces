@@ -11,6 +11,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **opencode sessions: the live streaming render — the render-plane delta join (#2469, iteration 2).** The reopened owner symptom (responses appear only once completed, after the #2471 id-join fix) root-caused first-hand by the runtime trace over the REAL pinned binaries (2.4.5 AND 2.5.1) through the production chain: the real 2.x wire's text stream is the flat `session.text.started/delta/ended` family addressing events by assistant message + ordinal with **no part id** — its PART_DELTA frames carried an empty PartId and the text part was never announced, so BOTH folds (the server projection and the frontend/reference fold) dropped every delta: nothing rendered live, the text appearing only via the boundary's MESSAGE_END + history. The translator now reconstructs the part lifecycle (`session.text.started` → the announcing PART_START, the deltas keyed by the derived identity `derivedTextPartID` (assistantMessageID + ordinal — deterministic across the family), `session.text.ended` → the authoritative PART_END with the full text); the fold's join is unchanged. Born-red pins: the translator lifecycle pins + the reference-fold render pins (RED on the pre-fix tree, first-hand A/B) and the **real-binary livestream pin** (`cmd/workspace-agentd/livestream_real_binary_2469_test.go`, the origin-pin CI job): the pinned binary's own event stream through the production chain with the render asserted MID-TURN — 0 distinct text states pre-fix, 8 post-fix, over the real 2.5.1 wire. The deciding evidence also refuted the remaining candidates (the #1313 held-POST window and an emission-path filter): the deltas arrive live and phrase-keyed through Authority.Events AND the /contract-events proxy mid-turn; the e2e streaming fixtures now carry the frames the production translator actually emits (the announced part, keyed deltas, the authoritative ended).
 
+
+### Fixed — board workers register in the session index at the mint (#2470)
+
+- Root-caused the raw-ID-claim cascade (#2470): board workers were
+  created inside the workspace pod with nothing registering them in the
+  platform's session index — the index is what mints the 3-word name
+  (`EnsureSessionRegistered`), the spawner never called it, and the
+  background cleanup only fixed sessions already indexed
+  (`proxy_session_index.go`'s `backfillShortIDs` walks
+  `ListByWorkspace`, which cannot see a session with no row). A worker
+  got a name only by accident, when an unrelated path happened to see
+  it (the pod's context-usage updates, `proxy_usagestream.go` — the
+  accident the #2367 lane tears kill), making the cascade constant:
+  raw-ID claims + the `assignee_session_deprecated` flag, unroutable
+  `send_message`, the `generation_unhealthy` spam, ghost claims
+  blocking every manager verb, and a missing Workers group (the
+  sidebar is built from the index).
+- The spawner registers the freshly-minted worker session AT THE MINT
+  (`board_spawner.go`, via the sessionindex service's best-effort
+  `Register` wrapper over the design-0066 mint) — immediately after
+  the session is created, before the claim is recorded and before any
+  surface reads it (the origin mark included). Best-effort by
+  contract: a failed registration logs and the spawn still succeeds.
+- The reconciler's sweep gains the session-index gap arm
+  (`pkg/board/session_index_sweep.go`): the reconciler knows the
+  claims (the tasks' assignee ids), so the index gap for exactly those
+  ids is repaired by the sweep (budgeted, idempotent, both identity
+  forms mirroring the phantom reap's resolution, deleted rows never
+  resurrected) — the eventual leg beneath the mint-time
+  registration, running BEFORE the phantom phase so a repairable gap
+  heals instead of reaping a live worker.
+- Born-red pins per #2416: `api/internal/app/board_spawner_register_pin_test.go`
+  (the mint-time registration, the origin-mark ordering, the
+  best-effort degradation, the A8-degraded final session, the
+  session-less arms register nothing incl. the #1470 preserved-id arm
+  — 4 RED pre-fix first-hand A/B, mutation-verified, 9/9 GREEN
+  post-fix) and
+  `pkg/board/session_index_sweep_integration_test.go` (the real-PG
+  tier: the sweep repairs exactly the board-claimed gap and is
+  idempotent; a registered claim resolves to a 3-word name with no
+  deprecation flag while the raw+flag shape stays the pinned pre-fix
+  contrast; the repaired row is listable — the Workers group's shape;
+  a registered claim survives the phantom verdict while a deleted row
+  is never resurrected and stays the reap's jurisdiction; the
+  phrase-form guards pinned both ways — a rowless phrase-form claim is
+  never minted for (#1817) and a resolving phrase-form assignee is not
+  a gap), wired into the CI PG lane's run filter.
+
 ## [0.44.71] - 2026-12-23
 
 ### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)
@@ -86,55 +134,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mermaid-diagram-rendering tests) and `npm run build` re-confirmed
   green with zero regressions.
 
-
-## [Unreleased]
-
-### Fixed — board workers register in the session index at the mint (#2470)
-
-- Root-caused the raw-ID-claim cascade (#2470): board workers were
-  created inside the workspace pod with nothing registering them in the
-  platform's session index — the index is what mints the 3-word name
-  (`EnsureSessionRegistered`), the spawner never called it, and the
-  background cleanup only fixed sessions already indexed
-  (`proxy_session_index.go`'s `backfillShortIDs` walks
-  `ListByWorkspace`, which cannot see a session with no row). A worker
-  got a name only by accident, when an unrelated path happened to see
-  it (the pod's context-usage updates, `proxy_usagestream.go` — the
-  accident the #2367 lane tears kill), making the cascade constant:
-  raw-ID claims + the `assignee_session_deprecated` flag, unroutable
-  `send_message`, the `generation_unhealthy` spam, ghost claims
-  blocking every manager verb, and a missing Workers group (the
-  sidebar is built from the index).
-- The spawner registers the freshly-minted worker session AT THE MINT
-  (`board_spawner.go`, via the sessionindex service's best-effort
-  `Register` wrapper over the design-0066 mint) — immediately after
-  the session is created, before the claim is recorded and before any
-  surface reads it (the origin mark included). Best-effort by
-  contract: a failed registration logs and the spawn still succeeds.
-- The reconciler's sweep gains the session-index gap arm
-  (`pkg/board/session_index_sweep.go`): the reconciler knows the
-  claims (the tasks' assignee ids), so the index gap for exactly those
-  ids is repaired by the sweep (budgeted, idempotent, both identity
-  forms mirroring the phantom reap's resolution, deleted rows never
-  resurrected) — the eventual leg beneath the mint-time
-  registration, running BEFORE the phantom phase so a repairable gap
-  heals instead of reaping a live worker.
-- Born-red pins per #2416: `api/internal/app/board_spawner_register_pin_test.go`
-  (the mint-time registration, the origin-mark ordering, the
-  best-effort degradation, the A8-degraded final session, the
-  session-less arms register nothing incl. the #1470 preserved-id arm
-  — 4 RED pre-fix first-hand A/B, mutation-verified, 9/9 GREEN
-  post-fix) and
-  `pkg/board/session_index_sweep_integration_test.go` (the real-PG
-  tier: the sweep repairs exactly the board-claimed gap and is
-  idempotent; a registered claim resolves to a 3-word name with no
-  deprecation flag while the raw+flag shape stays the pinned pre-fix
-  contrast; the repaired row is listable — the Workers group's shape;
-  a registered claim survives the phantom verdict while a deleted row
-  is never resurrected and stays the reap's jurisdiction; the
-  phrase-form guards pinned both ways — a rowless phrase-form claim is
-  never minted for (#1817) and a resolving phrase-form assignee is not
-  a gap), wired into the CI PG lane's run filter.
 
 ## [0.44.70] - 2026-12-23
 
