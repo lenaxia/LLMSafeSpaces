@@ -1,0 +1,157 @@
+{
+  "$doc": "The harness-behavior contract's per-item EXECUTED-pin manifest — the G4 coverage-completeness gate's second input (#2480). The contract (docs/harness-behavior-contract.md) enumerates BOTH inventories — the behaviors B0–B9 (the `### B<n> —` headings + the meta-rule's bold statement) AND §2.10's render-class inventory RC-1–RC-6 (the `**RC-n —` statement lines, contract rev 4's G1 lane) — and THIS file declares, per enumerated item, the pin files that carry its assertions and the lane that EXECUTES them at PR time. The gate (pkg/repolint/harness_behavior_coverage.go, wired in cmd/repolint beside the changelog duplicate-heading checks) reddens when: an enumerated behavior has NO row here (the missing-pins detection — a new contract behavior without pins fails the PR, the #2469-class prevention); a row's pin file does not exist; a row's lane does not actually include the pin (the battery's -run selector no longer names the pin's tests, the CI lane's filter no longer carries it); or a manifest row names a behavior the contract no longer enumerates (stale row). Curation rule: a row's pins are contract-cited pin files VERIFIED in-tree — each cites the concrete file carrying the behavior's assertions (the behavior entry's 'Existing pins' / §6 tier-1 column / §2.9 render arms), never a prose summary. Adding a behavior: add the contract heading FIRST, then this row, in the same PR — the gate holds both to the same head.",
+  "contract": "docs/harness-behavior-contract.md",
+  "lanes": {
+    "battery-tier1": "make harness-behavior-tier1 (the per-PR tier-1 battery, Makefile) — the pin's package must be a recipe line's package and, when the line carries -run, the selector must name ≥1 of the pin file's test funcs (go-test MatchString semantics, the half-dead-leg rule: a selector matching nothing reddens)",
+    "battery-tier2": "make harness-behavior-tier2 (the real-LLM nightly battery, Makefile) — same matching rule",
+    "vitest": "the CI frontend unit lane (ci.yml's `npx vitest run`) — the pin must live under frontend/src (vitest's tree; tests/e2e is excluded)",
+    "playwright": "the CI e2e lane (ci.yml's `npx playwright test`, testDir frontend/tests/e2e) — the pin must live under frontend/tests/e2e",
+    "ci-origin-pin": "a ci.yml `run:` line naming the pin's Go package AND carrying the pin's selector inside its -run regex (the origin-pin job's real-binary lane)",
+    "ci-pg-board": "a ci.yml `run:` line for ./pkg/board/ whose TestBoardSuite run-filter carries the pin's selector (the PG lane's filter-extension precedent, #2420/#2470; the suite-method pins cannot run untagged)"
+  },
+  "behaviors": [
+    {
+      "id": "B0",
+      "meta": true,
+      "note": "The meta-rule — never silence (contract §0.2): B0 has NO pins of its own; it is restated by every other behavior's suite (the sendsettle ledger's zero-silence closure, the typed-failure matrices, the compaction never-silence arms). The ledgered absence: a dedicated B0 suite would duplicate every suite's silence arms; the gate holds B0 pinned THROUGH its restatements (B1–B9's rows must all exist for B0's posture to hold)."
+    },
+    {
+      "id": "B1",
+      "pins": [
+        { "path": "tests/harness/sendsettle/suite_test.go", "lane": "battery-tier1", "selector": "", "note": "the 11-cell × 2-leg × 2-retry totality suite (PR #2403) — the battery runs the package untagged" },
+        { "path": "cmd/workspace-agentd/admission_redelivery_2257_test.go", "lane": "battery-tier1", "selector": "TestPiRedeliveryAfterAnsweredTurnNoOps|TestAdmission", "note": "the keyed-admission redelivery matrix (#2257)" },
+        { "path": "pkg/agent/provider429_test.go", "lane": "battery-tier1", "selector": "TestProvider429", "note": "the ONE classifier + the retry loop's typed exhaustion" },
+        { "path": "pkg/agent/provider429_golden_test.go", "lane": "battery-tier1", "selector": "TestProvider429", "note": "the notice golden + the ABI shape" },
+        { "path": "api/internal/app/board_2118_pins_test.go", "lane": "battery-tier1", "selector": "TestPin_2118", "note": "the usagestream claim-scoped lane pins (#2118)" },
+        { "path": "api/internal/app/board_subscription_matcher_test.go", "lane": "battery-tier1", "selector": "TestBoardWakeWorker_AttemptLeaseSerializesReplicas", "note": "the wake attempt-lease pin — the gate's FIRST finding (#2480): the contract cites it for B1 but the battery's api/internal/app leg never ran it; the leg's selector now carries it" }
+      ]
+    },
+    {
+      "id": "B2",
+      "pins": [
+        { "path": "pkg/agent/pi/turnfailure_pins_test.go", "lane": "battery-tier1", "selector": "TestTranslateAssistant|TestTranslateEntries", "note": "the pi leg's zero-part/partial matrix over all failure kinds (born-red) — battery leg added by #2480" },
+        { "path": "pkg/agent/opencode/turnfailure_pins_test.go", "lane": "battery-tier1", "selector": "TestTranslateMessage|TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome", "note": "the opencode leg's matrix over the same ONE classifier — battery leg added by #2480" },
+        { "path": "pkg/session/turnfailure_test.go", "lane": "battery-tier1", "selector": "TestTurnFailure", "note": "the canonical reasons + abort preservation contract" },
+        { "path": "frontend/src/api/messages.test.ts", "lane": "vitest", "note": "the transformHistory history-preservation pins (#2417: the zero-part error bearers kept, the envelope threaded verbatim) — the class's OWNING L4 arm post-#2385" },
+        { "path": "frontend/src/components/chat/MessageBubble.turnFailure.test.tsx", "lane": "vitest", "note": "the history/live error-bubble parity render arms" }
+      ]
+    },
+    {
+      "id": "B3",
+      "pins": [
+        { "path": "cmd/workspace-agentd/session_status_vocab_test.go", "lane": "battery-tier1", "selector": "TestPin_D9", "note": "the ONE-vocabulary P-D9 matrix" },
+        { "path": "cmd/workspace-agentd/busy_settle_1722_test.go", "lane": "battery-tier1", "selector": "TestCachedState", "note": "the settle gate clears only against authority idle proof (#1722)" },
+        { "path": "api/internal/handlers/proxy_reconcile_state_test.go", "lane": "battery-tier1", "selector": "TestReconcileSessionState", "note": "the phantom-busy heal matrix (heals-absent/boot-window-kept/unknown-anchor-kept) — battery leg added by #2480" },
+        { "path": "pkg/board/slot_gate_live_pins_test.go", "lane": "ci-pg-board", "selector": "TestSlotGate_", "note": "the slot-gate lapsed-lease never-resurrect pins (BoardSuite methods, PG-gated) — the PG lane's run-filter gained TestSlotGate_ in #2480 (the #2420/#2470 filter-extension precedent)" },
+        { "path": "tests/harness/statusprop", "lane": "battery-tier1", "selector": "", "note": "HarnessStatusPropagationEdges — the tier-1 battery runs the suite's credential-free legs (real-LLM arms skip loudly, tier-2 nightly carries them)" }
+      ]
+    },
+    {
+      "id": "B4",
+      "pins": [
+        { "path": "tests/harness/longchain", "lane": "battery-tier1", "selector": "", "note": "HarnessLongchainEndurance — the tier-1 battery runs the mocked legs; the ≥200-turn real-LLM body rides tier 2 nightly / tier 3 release gate (the same suite, budget-capped)" }
+      ]
+    },
+    {
+      "id": "B5",
+      "pins": [
+        { "path": "pkg/agent/pi/seamclient_compact_test.go", "lane": "battery-tier1", "selector": "TestSeamClient_CompactionCapable|TestSeamClient_SessionSummarize|TestBridgeSessionClient_CompactRidesTheSlowDoer", "note": "the seam compact-arm pins (declared dispositions + budget floor + benign-verdict vocabulary)" },
+        { "path": "tests/harness/compaction", "lane": "battery-tier1", "selector": "", "note": "HarnessCompactionCompletion — tier-1 battery mocked legs; real threshold crossing rides tier 2/3" }
+      ]
+    },
+    {
+      "id": "B6",
+      "pins": [
+        { "path": "api/internal/services/eventbroker/user_broker_test.go", "lane": "battery-tier1", "selector": "TestUserBroker", "note": "the replay ring family (since/gap/resync)" },
+        { "path": "api/internal/services/eventbroker/message_integrity_test.go", "lane": "battery-tier1", "selector": "TestSSEReplayOrdering", "note": "the SSE replay-ordering integrity pins" },
+        { "path": "cmd/workspace-agentd/sessionstate/replay_test.go", "lane": "battery-tier1", "selector": "TestReplay", "note": "the authority's ordered fanout + durable-cursor replay pins — the battery's sessionstate leg gained TestReplay in #2480" },
+        { "path": "pkg/abi/abiclient/client_resume_test.go", "lane": "battery-tier1", "selector": "TestStreamResume|TestStreamReseed", "note": "the ABI client's stream-resume/replay pins (the L2↔L3 wire) — battery leg added by #2480" },
+        { "path": "tests/harness/ssereconnect", "lane": "battery-tier1", "selector": "", "note": "HarnessSSEReconnectBusyTruth — tier-1 battery mocked legs; forced-disconnect matrix rides tier 2/3" }
+      ]
+    },
+    {
+      "id": "B7",
+      "pins": [
+        { "path": "pkg/agent/pi/turntail_test.go", "lane": "battery-tier1", "selector": "TestClassifyTurnTail", "note": "the durable-tail interruption classifier (resume.evidence=jsonl_tail)" },
+        { "path": "cmd/workspace-agentd/turn_resume_v2_test.go", "lane": "battery-tier1", "selector": "TestV2TurnResume", "note": "the opencode turn-resume supervisor pins (resume.evidence=wire_unknown; the bounded single re-prompt) — battery leg added by #2480" },
+        { "path": "cmd/workspace-agentd/sessionstate/authority_orphan_sweep_test.go", "lane": "battery-tier1", "selector": "TestReseed", "note": "the reseed generation-change orphan sweep (TestReseed selector covers TestReseedGenerationChange_*)" },
+        { "path": "cmd/workspace-agentd/control_socket_parity_gate_test.go", "lane": "battery-tier1", "selector": "TestControlSocketHarnessParityGate", "note": "the control-socket parity gate (the §1.3 ledgered-absence enforcement)" },
+        { "path": "cmd/workspace-agentd/third_harness_proof_test.go", "lane": "battery-tier1", "selector": "TestThirdHarness", "note": "the third-harness embedding proof" },
+        { "path": "tests/harness/restartmidwork", "lane": "battery-tier1", "selector": "TestHarnessRestartMidWorkRecovery$|TestHarnessRestartMidWorkFailureModesBornRed", "note": "the restart-mid-work work-continuation suite (the 2026-12-16 owner directive leg)" }
+      ]
+    },
+    {
+      "id": "B8",
+      "pins": [
+        { "path": "pkg/agent/opencode/verifydelivery_test.go", "lane": "battery-tier1", "selector": "TestVerifyDelivery", "note": "the paged history walk to the empty page (the delivery-oracle cursor walk) — the battery's opencode B8 leg gained it in #2480" },
+        { "path": "pkg/agent/opencode/adapter_count_test.go", "lane": "battery-tier1", "selector": "TestAdapter_CountMessages", "note": "CountMessages-on-the-interface (the #1127 lesson)" },
+        { "path": "api/internal/handlers/proxy_history_pagination_test.go", "lane": "battery-tier1", "selector": "TestGetHistory", "note": "the API history cursor-walk pins — battery leg added by #2480" },
+        { "path": "api/internal/handlers/paginate_contract_history_test.go", "lane": "battery-tier1", "selector": "TestPaginateContractHistory", "note": "the contract-history paginator's explicit-end pins — same battery leg" }
+      ]
+    },
+    {
+      "id": "B9",
+      "pins": [
+        { "path": "cmd/workspace-agentd/emission_register_pin_test.go", "lane": "battery-tier1", "selector": "TestPin_ER_", "note": "the emission id-join seam's register arm (the miss registers + converges; counted + warned-once; the archived ghost-guard) — battery leg added by #2480" },
+        { "path": "pkg/agent/opencode/translate_text_stream_2469_test.go", "lane": "battery-tier1", "selector": "TestPin_2469_", "note": "the translator's part-lifecycle reconstruction (the announcing PART_START, the derived part id, the authoritative PART_END) — battery leg added by #2480" },
+        { "path": "pkg/abi/abiclient/fold_text_stream_2469_test.go", "lane": "battery-tier1", "selector": "TestPin_2469_", "note": "the reference fold's mid-stream render + authoritative repair — battery leg added by #2480" },
+        { "path": "cmd/workspace-agentd/livestream_real_binary_2469_test.go", "lane": "ci-origin-pin", "selector": "TestPin_2469_RealBinaryLivestream", "note": "the REAL-BINARY pin (the pinned opencode's own session.text.* stream through the production chain, render asserted MID-TURN) — the origin-pin job's real-binary step is its only honest execution (the iteration-1 fake-SSE lesson)" },
+        { "path": "frontend/src/hooks/useContractStream.2469.test.tsx", "lane": "vitest", "note": "the pair-bearing heal / the unjoinable documented drop / the re-key" },
+        { "path": "frontend/src/components/chat/MessagePart.2469.test.tsx", "lane": "vitest", "note": "the question tool-call renders the structured card, never the ✗+JSON dump" },
+        { "path": "frontend/src/session/fold.2469b.test.ts", "lane": "vitest", "note": "the fold's keyed-append / announced-part arms (the documented-guard family)" },
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "the e2e render shapes: tokens live without reload; the ask renders in the streaming window; the unjoinable shape renders nothing" }
+      ]
+    },
+    {
+      "id": "RC-1",
+      "pins": [
+        { "path": "frontend/src/hooks/useContractStream.2469.test.tsx", "lane": "vitest", "note": "§2.10 RC-1 (the message appearance): the pair-bearing heal + the unjoinable documented drop — a sent message renders immediately; a live turn's messages appear LIVE (the #2469 symptom-1 class)" },
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "tokens_stream_live_no_reload_e2e (the window marker proves the document never reloaded) + unjoinable_frames_never_render_e2e (never a wrong-key render)" }
+      ]
+    },
+    {
+      "id": "RC-2",
+      "pins": [
+        { "path": "frontend/src/components/chat/MessagePart.2469.test.tsx", "lane": "vitest", "note": "§2.10 RC-2 (the question render): the structured-card pins on BOTH render paths, shape-keyed questionsInputOf, never the ✗+JSON dump (the #2469 symptom-2 class)" },
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "question_ask_live_e2e — the ask's UI renders from the live stream" }
+      ]
+    },
+    {
+      "id": "RC-3",
+      "pins": [
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "§2.10 RC-3 (the buttons render): question_ask_live_e2e — the ask's actionable UI renders WITHIN the live window, before any completion (the delayed-buttons class)" },
+        { "path": "frontend/src/hooks/useContractStream.2469.test.tsx", "lane": "vitest", "note": "the fold's pendingInputs + the standing-prompt re-seed (the COMPONENT half; RC-2 owns WHAT renders, RC-3 owns WHEN)" }
+      ]
+    },
+    {
+      "id": "RC-4",
+      "pins": [
+        { "path": "frontend/src/components/chat/MessageBubble.turnFailure.test.tsx", "lane": "vitest", "note": "§2.10 RC-4 (the error render): the marker render arms — the failure the live stream showed survives a reload (the #2385 class, landed by #2417)" },
+        { "path": "frontend/src/api/messages.test.ts", "lane": "vitest", "note": "the transformHistory preservation pins (the zero-part error bearers kept, the envelope threaded verbatim)" },
+        { "path": "frontend/src/components/chat/MessageList.2385.test.tsx", "lane": "vitest", "note": "the golden fixture through the REAL render path" },
+        { "path": "frontend/tests/e2e/history-error-banner.spec.ts", "lane": "playwright", "note": "the e2e tier's original error-render spec" },
+        { "path": "pkg/agent/pi/turnfailure_pins_test.go", "lane": "battery-tier1", "selector": "TestTranslateAssistant|TestTranslateEntries", "note": "SUPPORTING, below the ceiling: the three-surface wire agreement's store half — never the render assertion" }
+      ]
+    },
+    {
+      "id": "RC-5",
+      "pins": [
+        { "path": "frontend/src/api/messages.2385.test.ts", "lane": "vitest", "note": "§2.10 RC-5 (the model-switch render): the keep-list survival contract + the error-class matrix + both history paths preserve the divider (the #2404 class, landed 2026-12-19)" },
+        { "path": "frontend/src/components/chat/MessageList.2385.test.tsx", "lane": "vitest", "note": "the divider renders through the REAL render path (data-testid=system-divider)" }
+      ]
+    },
+    {
+      "id": "RC-6",
+      "pins": [
+        { "path": "frontend/src/pages/ChatPage.2446.test.tsx", "lane": "vitest", "note": "§2.10 RC-6 (the ready-state render): the lost-selection self-heal on the API's own retryAfter; the Failed/Resuming panel vocabulary (the #2446 class)" },
+        { "path": "frontend/src/components/chat/QuestionPrompt.2446.test.tsx", "lane": "vitest", "note": "the gated replies with the phase visible, selections stored" },
+        { "path": "frontend/src/components/chat/PermissionPrompt.2446.test.tsx", "lane": "vitest", "note": "the permission gate's phase arm" },
+        { "path": "frontend/src/components/chat/ChatHistoryErrorBanner.2446.test.tsx", "lane": "vitest", "note": "the 503-with-phase readiness arm" },
+        { "path": "frontend/src/components/chat/ModelSelector.2446.test.tsx", "lane": "vitest", "note": "the indicator + the store-and-apply arm" },
+        { "path": "frontend/src/components/layout/Sidebar.2446.test.tsx", "lane": "vitest", "note": "the missing-indicator shape at the session picker" },
+        { "path": "frontend/src/components/layout/Sidebar.harness.test.tsx", "lane": "vitest", "note": "the bind-once picker's phase arm" },
+        { "path": "frontend/src/components/workspace/HarnessPickerDialog.test.tsx", "lane": "vitest", "note": "the bind-once picker's phase arm (the dialog)" }
+      ]
+    }
+  ]
+}
