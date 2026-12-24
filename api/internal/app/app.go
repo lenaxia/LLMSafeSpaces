@@ -1463,6 +1463,13 @@ func New(cfg *config.Config, log *logger.Logger) (*App, error) {
 				ipResolver,
 				log,
 			))
+			// Live per-session model push (found live 2026-12-23):
+			// agentAdapter already implements ListSessions +
+			// SetSessionModel for both harnesses (the same instance
+			// proxyHandler holds) — reuse it rather than building a
+			// second client. See SessionModelPusher's doc comment for
+			// why PatchConfig above is not enough on its own.
+			modelsHandler.SetSessionModelPusher(agentAdapter)
 			if relayURL := cfg.Server.InferenceRelayURL; relayURL != "" {
 				modelsHandler.SetRelayChecker(buildRelayChecker(ipResolver, func(ctx context.Context, wsID string) ([]string, error) {
 					pw, pwErr := pwGetter.WorkspacePassword(ctx, wsID)
