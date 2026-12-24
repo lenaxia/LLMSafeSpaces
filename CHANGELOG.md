@@ -106,22 +106,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming window; the unjoinable wire shape renders nothing — never a
   wrong-key render). Worklog 1469_2026-12-23_2469-oc-live-streaming.md.
 
-### Fixed — CVE-2026-144776 (es-toolkit 1.52.0, HIGH severity)
+## [0.44.73] - 2026-12-23
 
-- `es-toolkit` (a transitive dependency of `mermaid`, used for diagram
-  rendering) pinned to `1.53.1` via a `package.json` `overrides` entry
-  — the real minimal fixed release, not a broader range, per this
-  repo's own established convention for dependency CVE fixes.
-  `mermaid@12.2.0`'s own declared range (`^1.45.1`) already accepts
-  this version; no `mermaid` version bump needed (the real next major,
-  13.0.0, is a full package-architecture rewrite and out of scope for
-  a CVE fix). Confirmed pre-existing on `main` before this fix (newly
-  disclosed, not introduced by any work tonight) via Trivy's own scan
-  failing identically on `main`'s HEAD.
-- Full frontend suite (268 files, 3007 tests, including the real
-  Mermaid-diagram-rendering tests) and `npm run build` re-confirmed
-  green with zero regressions.
+### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
 
+- Merged from PR #2465 (originally from an earlier worker, never
+  previously released): a read-only status view for the platform's
+  Bedrock-via-IRSA admin credential, across every surface —
+  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
+  MCP tool, matching Go/TypeScript/Python SDK methods, and a
+  `BedrockStatusPanel` in the admin settings UI. Reports whether
+  `credentials.bedrockEnabled` is on, whether the credential is
+  actually seeded, the region, the IAM role ARN, and the current model
+  allowlist. Enable/disable stays on the existing generic
+  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
+  separate write tool for that one boolean, by design.
+- Merged 13 commits ahead onto current `main` (which already carries
+  #2468's write-side configurability work on the same files) rather
+  than merged stale — real file-level overlap existed (28 shared
+  files) and was resolved by combining both features' additions,
+  not by discarding either. Caught and fixed 5 real file-interleaving
+  mistakes from an early mechanical resolution pass (Python/TypeScript
+  syntax errors from two separate conflict regions in the same file
+  merging into each other) by re-verifying every touched file's real
+  syntax/build/test status before trusting any resolution, not just
+  the files `tsc`/`go build` happened to catch.
+- Re-confirmed fully green after the merge: Go (`go test ./... -short
+  -timeout 850s`, every package including `cmd/workspace-agentd`),
+  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
+  venv), and the full frontend suite (270 files, 3014 tests) — zero
+  regressions anywhere.
 
 ## [Unreleased]
 
