@@ -92,10 +92,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `docs/harness-behavior-contract.md` rev 4 — the render-class inventory (§2.10, RC-1–RC-6, issue #2480's G1): the chat's render behaviors enumerated harness-agnostically — the message appearance, the question render (never the ✗+JSON dump), the buttons render (within the live window), the error render, the model-switch render, the ready-state render — each with its definition, pinned incident, born-red shape, pins, and the pin layer named above the harness ceiling (the agentd↔harness seam; the render pins live at the component/e2e layers, never the harness layer). Freshness correction carried: the `model_switch` preservation arm recorded as LANDED (PR #2404, merged 2026-12-19 — the system-divider arm + the keep-list survival contract; born-red 22/28 RED pre-fix).
+
 ### Fixed
-
-
-
 
 ## [0.44.72] - 2026-12-23
 
