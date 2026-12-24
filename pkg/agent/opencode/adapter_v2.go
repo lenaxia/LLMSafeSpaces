@@ -827,6 +827,45 @@ func translateSSEEventV2(data []byte) (session.Event, bool) {
 		evt.Status = session.StatusError
 	}
 
+	// #2495: the session-record family's TITLE — the 2.x shapes' title
+	// extraction (the pi's EventSessionUpdated{Title} pattern mirrored
+	// on the opencode leg). session.updated carries the record itself
+	// (flat — {sessionID, title, …}, the 2.4.5 capture's shape) or an
+	// info wrapper, and session.renamed carries the minimal
+	// {sessionID, title}. The title rides the contract event's Session
+	// so the platform records sync live (the UX's session name — no
+	// reload, the #2469 repaired plane).
+	if evt.Type == session.EventSessionUpdated &&
+		(raw.Type == "session.updated" || raw.Type == "session.renamed") {
+		var rec struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			ParentID string `json:"parentID"`
+			Info     *struct {
+				ID       string `json:"id"`
+				Title    string `json:"title"`
+				ParentID string `json:"parentID"`
+			} `json:"info"`
+		}
+		if json.Unmarshal(raw.Data, &rec) == nil {
+			id, title, parentID := rec.ID, rec.Title, rec.ParentID
+			if rec.Info != nil {
+				id, title, parentID = rec.Info.ID, rec.Info.Title, rec.Info.ParentID
+			}
+			if title != "" {
+				if id == "" {
+					id = props.SessionID
+				}
+				if id != "" {
+					evt.Session = &session.Session{ID: id, Title: title, ParentID: parentID}
+					if evt.SessionID == "" {
+						evt.SessionID = id
+					}
+				}
+			}
+		}
+	}
+
 	// The compaction pair: the 2.x frames ride the compaction record's
 	// OWN id (started's inputID — live-probed 2026-12-18 on 2.4.5: the
 	// same id the compact route's inbox item, the walked record, and
@@ -923,7 +962,12 @@ func translateEventTypeV2(t string) session.EventType {
 	switch t {
 	case "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
 		return session.EventSessionStatus
-	case "session.usage.updated", "session.updated":
+	case "session.usage.updated", "session.updated",
+		// #2495: 2.x fires a title change as session.renamed ({sessionID,
+		// title} — the 2.4.5 spec's bus taxonomy), never session.updated;
+		// the title-bearing event must ride the same contract output or
+		// the session names go stale on the 2.x fleet.
+		"session.renamed":
 		return session.EventSessionUpdated
 	case "session.text.delta", "message.part.delta":
 		return session.EventPartDelta

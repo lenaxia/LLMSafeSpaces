@@ -357,7 +357,14 @@ func (r piStoreReader) SessionStates(ctx context.Context) (map[string]sessionsta
 	}
 	out := make(map[string]sessionstate.SessionSeed, len(sessions)+len(busy))
 	for _, s := range sessions {
-		seed := sessionstate.SessionSeed{Status: abiv1.SessionStatus_SESSION_STATUS_IDLE}
+		seed := sessionstate.SessionSeed{
+			// #2495: the scan's title rides the seed — ListSessions
+			// already assigned it (adapter.go's sum.title()), the seed
+			// was the drop point (the title-less record shape's fix,
+			// mirrored on both legs).
+			Status: abiv1.SessionStatus_SESSION_STATUS_IDLE,
+			Title:  s.Title,
+		}
 		if sessionStatusSaysBusy(busy[s.ID]) {
 			seed.Status = abiv1.SessionStatus_SESSION_STATUS_BUSY
 			seed.LiveBusy = true

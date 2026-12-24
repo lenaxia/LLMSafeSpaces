@@ -182,7 +182,14 @@ func (r opencodeStoreReader) SessionStates(ctx context.Context) (map[string]sess
 		// The live-turn verdict reads the lane-6 table
 		// (session_status_vocab.go) — the ONE raw-status vocabulary the
 		// statusz floor and MCP busy judge by (D9).
-		out[s.ID] = sessionstate.SessionSeed{Status: status, LiveBusy: liveUnknown || sessionStatusSaysBusy(registry[s.ID])}
+		// #2495: the list's title rides the seed — the read it already
+		// performed and dropped (the pi's ListSessions title assignment
+		// mirrored at the sync's seam; the title-less record shape's fix).
+		out[s.ID] = sessionstate.SessionSeed{
+			Status:   status,
+			Title:    s.Title,
+			LiveBusy: liveUnknown || sessionStatusSaysBusy(registry[s.ID]),
+		}
 	}
 	questions, qerr := r.fetchQuestionList(ctx)
 	if qerr != nil {

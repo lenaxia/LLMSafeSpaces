@@ -16,7 +16,16 @@ import (
 // still holds. Busy/streaming and in-flight parts are NEVER seeded — they
 // are live-turn state, rebuilt by events after the reseed.
 type SessionSeed struct {
-	Status        abiv1.SessionStatus
+	Status abiv1.SessionStatus
+	// Title is the store read's session title (#2495 — the title-less
+	// record shape's fix): the harness's own title, read by BOTH legs'
+	// store lists (opencode's GET /session | /api/session rows and pi's
+	// file scan — the pi's ListSessions title assignment mirrored) and
+	// assigned onto the projection record at the seed so a reseeded
+	// record is never title-less while the harness knows the title.
+	// Empty (honest absence) leaves the record's title to the live
+	// title-bearing events (session.updated / session.renamed).
+	Title         string
 	PendingInputs []*abiv1.InputRequest
 	// LiveBusy is the harness's LIVE turn-registry verdict for the
 	// session (#1722's settle gate): true while the registry itself
@@ -263,7 +272,17 @@ func (a *Authority) applyContractLocked(evt *abiv1.Event) {
 					}
 				}
 			}
-			rec.title = s.GetTitle()
+			// #2495 (the stale-title shape's survival rule): a session
+			// update WITHOUT a title never wipes the record's known one —
+			// the session-record family legitimately fires for
+			// status/cost/time-only updates (the usage family on 2.x, the
+			// info-bearing updates on V1), and an unconditional assignment
+			// would blank the title on every such frame. The API-side
+			// bridge already guards the same way (SessionTitle fires only
+			// for a non-empty title).
+			if t := s.GetTitle(); t != "" {
+				rec.title = t
+			}
 			// Session cost presence is display-only (Epic 33 consumers
 			// read cost from message events); the transcript itself stays
 			// on the adapter path (I12 stitch by ID).
@@ -421,6 +440,12 @@ func (a *Authority) registerToolDeadlineLocked(rec *sessionRecord, p *abiv1.Part
 // seedLocked rebuilds one session's record from store truth.
 func seedLocked(seed SessionSeed) *sessionRecord {
 	rec := newSessionRecord(seed.Status)
+	// #2495: the store read's title lands on the record AT THE SEED —
+	// the title-less record shape's fix (a reseeded record is never
+	// title-less while the harness knows the title; the pi's ListSessions
+	// title assignment mirrored at the sync's seam). Empty seeds nothing
+	// (honest absence — the live title-bearing events own the update).
+	rec.title = seed.Title
 	now := time.Now()
 	for _, in := range seed.PendingInputs {
 		if in != nil && in.GetId() != "" {

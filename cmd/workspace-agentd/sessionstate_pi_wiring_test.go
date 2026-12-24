@@ -1025,6 +1025,11 @@ func TestPiStoreReaderSeedsAndPresence(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, seeds, sid, "the file-scan list seeds the session row")
 	require.Equal(t, abiv1.SessionStatus_SESSION_STATUS_IDLE, seeds[sid].Status)
+	// #2495: the title-less record shape's fix, mirrored on the pi leg —
+	// the scan's title (the session_info name "Pin <sid>"; ListSessions'
+	// sum.title() assignment) rides the seed. RED pre-fix: the read
+	// carried the title and the seed dropped it.
+	require.Equal(t, "Pin "+sid, seeds[sid].Title, "the scan's title rides the seed (the pi's ListSessions title assignment mirrored)")
 
 	// Live busy from the injected source (the harness-status store's
 	// map — the [Am. 2c] single busy source).

@@ -168,6 +168,19 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 	d := &Dialect{}
 	d2 := &DialectV2{}
 
+	// The TITLE-BEARING session-record family (#2495 — the title sync's
+	// owning seam): the V1 STORE surface version-suffixes the created/
+	// updated pair ("session.updated.1" — the wire seam's documented
+	// tolerance), so the literal cases below would drop the suffixed
+	// frames' titles. Dispatch the suffixed forms ahead of the switch
+	// into the SAME arm body the unsuffixed names take (the live planes
+	// are unsuffixed on both generations; the suffix lives on the store
+	// replay).
+	if env.Type != "session.created" && env.Type != "session.updated" && env.Type != "session.renamed" &&
+		(wire.IsSessionCreated(env.Type) || wire.IsSessionUpdated(env.Type)) {
+		return translateSessionRecordEvent(env.Type, env.Properties, evt)
+	}
+
 	switch env.Type {
 	case "session.status":
 		sid, status, err := d.ParseSessionStatus(env.Properties)
@@ -191,28 +204,8 @@ func (t *ABITranslator) Parse(raw []byte) (*abiv1.Event, bool, error) {
 		evt.Status = abiv1.SessionStatus_SESSION_STATUS_IDLE
 		return evt, true, nil
 
-	case "session.created", "session.updated":
-		var p struct {
-			SessionID string          `json:"sessionID"`
-			Info      json.RawMessage `json:"info"`
-			Title     string          `json:"title"`
-		}
-		if err := json.Unmarshal(env.Properties, &p); err != nil {
-			return nil, true, fmt.Errorf("%s: %w", env.Type, err)
-		}
-		sess, err := translateSessionABI(p.Info)
-		if err != nil {
-			return nil, true, fmt.Errorf("%s info: %w", env.Type, err)
-		}
-		if sess == nil && p.SessionID != "" {
-			// The 2.x session.created payload is the record itself (no
-			// info wrapper): {sessionID, title, …}.
-			sess = &abiv1.Session{Id: p.SessionID, Title: p.Title}
-		}
-		evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_UPDATED
-		evt.SessionId = firstNonEmpty(p.SessionID, sess.GetId())
-		evt.Session = sess
-		return evt, sess != nil, nil
+	case "session.created", "session.updated", "session.renamed":
+		return translateSessionRecordEvent(env.Type, env.Properties, evt)
 
 	case "session.error":
 		var p struct {
@@ -860,6 +853,46 @@ type sessionInfo struct {
 		Updated int64 `json:"updated"`
 	} `json:"time"`
 	Directory string `json:"directory"`
+}
+
+// translateSessionRecordEvent is the TITLE-BEARING session-record
+// family's shared arm (#2495 — the title sync's owning seam, the pi's
+// EventSessionUpdated{Title} pattern mirrored on the opencode leg):
+// session.created / session.updated (both generations) and
+// session.renamed (2.x's title-change event — the 2.4.5 spec's bus
+// taxonomy fires a title change as renamed with {sessionID, title},
+// never session.updated) all carry the harness's own session title, and
+// all map onto the ONE ABI session-update event whose Session.Title the
+// projection records (rec.title) and the API's SessionTitle bridge
+// (the session index's UpsertTitle — the platform record's title)
+// consume. The payload shapes served verbatim:
+//   - V1: {sessionID, info:{id, title, …}} — the live /event stream and
+//     the store surface alike
+//   - 2.x session.created: the record itself, flat — {sessionID, title, …}
+//   - 2.x session.renamed: the minimal {sessionID, title}
+func translateSessionRecordEvent(eventType string, props json.RawMessage, evt *abiv1.Event) (*abiv1.Event, bool, error) {
+	var p struct {
+		SessionID string          `json:"sessionID"`
+		Info      json.RawMessage `json:"info"`
+		Title     string          `json:"title"`
+	}
+	if err := json.Unmarshal(props, &p); err != nil {
+		return nil, true, fmt.Errorf("%s: %w", eventType, err)
+	}
+	sess, err := translateSessionABI(p.Info)
+	if err != nil {
+		return nil, true, fmt.Errorf("%s info: %w", eventType, err)
+	}
+	if sess == nil && p.SessionID != "" {
+		// The 2.x created/renamed payloads carry no info wrapper: the
+		// record itself (created) or the minimal pair (renamed) — both
+		// read as {sessionID, title}.
+		sess = &abiv1.Session{Id: p.SessionID, Title: p.Title}
+	}
+	evt.Type = abiv1.EventType_EVENT_TYPE_SESSION_UPDATED
+	evt.SessionId = firstNonEmpty(p.SessionID, sess.GetId())
+	evt.Session = sess
+	return evt, sess != nil, nil
 }
 
 func translateSessionABI(info json.RawMessage) (*abiv1.Session, error) {

@@ -26,8 +26,10 @@ import (
 //     Part (snapshot: tool state, reasoning/text updates); a
 //     step-finish part instead yields EventSessionUpdated carrying
 //     ContextUsage (per-step occupancy semantics preserved)
-//   - session.updated               → EventSessionUpdated {Title,
-//     ParentID} — NEVER ContextUsage: its tokens are cumulative
+//   - session.created / session.updated / session.renamed →
+//     EventSessionUpdated {Title, ParentID} — NEVER ContextUsage: the
+//     record family's tokens are cumulative (#2495: the TITLE-BEARING
+//     family — 2.x fires a title change as session.renamed)
 //   - session.error, session.next.step.failed → EventError
 //
 // V2-queue turns (design 0052, opencode ≥1.18.15) emit ONLY the
@@ -49,8 +51,8 @@ func (a *Adapter) ClientEventsFromEvent(eventType string, rawData string) []sess
 		return a.clientEventsFromPartUpdate(eventType, rawData)
 	case wire.IsPartDelta(eventType):
 		return clientEventsFromPartDelta(eventType, rawData)
-	case wire.IsSessionUpdated(eventType):
-		return clientEventsFromSessionUpdated(rawData)
+	case wire.IsSessionUpdated(eventType) || wire.IsSessionCreated(eventType) || wire.IsSessionRenamed(eventType):
+		return clientEventsFromSessionRecord(rawData)
 	case eventType == "session.error" || eventType == "session.next.step.failed":
 		return clientEventsFromError(eventType, rawData)
 	case eventType == "session.next.text.delta":
@@ -171,33 +173,64 @@ func clientEventsFromPartDelta(eventType string, rawData string) []session.Event
 	}}
 }
 
-func clientEventsFromSessionUpdated(rawData string) []session.Event {
-	var env wire.Envelope
-	if json.Unmarshal([]byte(rawData), &env) != nil || len(env.Properties) == 0 {
+// clientEventsFromSessionRecord translates the TITLE-BEARING
+// session-record family (#2495 — the pi's EventSessionUpdated{Title}
+// pattern, generation-neutral): session.created / session.updated (both
+// generations, the store surface's version suffixes included) and
+// session.renamed (2.x's title-change event — {sessionID, title}, the
+// 2.4.5 spec's bus taxonomy) all map onto the ONE contract
+// session-update whose Session.Title the frontend fold joins into the
+// sidebar's live name (no reload — the #2469 repaired plane). The
+// payload shapes served verbatim:
+//   - V1: {sessionID, info:{id, title, parentID, …}}
+//   - 2.x session.created: the record itself, flat — {sessionID, title, …}
+//   - 2.x session.renamed: the minimal {sessionID, title}
+func clientEventsFromSessionRecord(rawData string) []session.Event {
+	var env struct {
+		Properties json.RawMessage `json:"properties"`
+		Data       json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal([]byte(rawData), &env) != nil {
+		return nil
+	}
+	props := env.Properties
+	if len(props) == 0 && len(env.Data) > 0 {
+		props = env.Data // the 2.x envelope carries the payload under data
+	}
+	if len(props) == 0 {
 		return nil
 	}
 	var p struct {
 		SessionID string `json:"sessionID"`
+		Title     string `json:"title"`
+		ParentID  string `json:"parentID"`
 		Info      *struct {
 			ID       string `json:"id"`
 			Title    string `json:"title"`
 			ParentID string `json:"parentID"`
 		} `json:"info"`
 	}
-	if json.Unmarshal(env.Properties, &p) != nil || p.Info == nil || p.Info.ID == "" {
+	if json.Unmarshal(props, &p) != nil {
 		return nil
 	}
-	if p.Info.Title == "" && p.Info.ParentID == "" {
+	id, title, parentID := p.SessionID, p.Title, p.ParentID
+	if p.Info != nil {
+		id, title, parentID = p.Info.ID, p.Info.Title, p.Info.ParentID
+	}
+	if id == "" {
 		return nil
+	}
+	if title == "" && parentID == "" {
+		return nil // nothing client-facing in the frame
 	}
 	return []session.Event{{
 		Type:      session.EventSessionUpdated,
 		Timestamp: time.Now().UTC(),
-		SessionID: p.Info.ID,
+		SessionID: id,
 		Session: &session.Session{
-			ID:       p.Info.ID,
-			Title:    p.Info.Title,
-			ParentID: p.Info.ParentID,
+			ID:       id,
+			Title:    title,
+			ParentID: parentID,
 		},
 	}}
 }
