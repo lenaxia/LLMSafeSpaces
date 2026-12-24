@@ -302,30 +302,50 @@ func pinDir(pinPath string, isDir bool) string {
 }
 
 // verifyGoPinInLines checks that ≥1 of the lane's lines runs the pin's
-// package in a way that includes the pin's tests. For battery lines
-// (goTestSemantics) the line's -run regex must MATCH one of the pin
-// file's own test names — the half-dead-leg rule: a selector that
-// names a test the file no longer declares reddens — and, when the
-// manifest declares a selector, the two regexes must agree. For ci.yml
-// filter lines (suite-method pins addressed as TestBoardSuite/TestSlotGate_
-// fragments) the manifest selector must appear inside the line's -run
-// regex — the filter-extension convention (#2420/#2470).
+// package in a way that includes the pin's tests. Three requirements,
+// ALL enforced in every branch (the half-dead-leg rule, review r0 of
+// #2484: a lane that selects nothing of the pin must redden):
+//
+//  1. TAG ELIGIBILITY — a pin file carrying a `//go:build integration`
+//     constraint runs ONLY under a line whose -tags carries
+//     integration; an untagged line over a tagged package compiles to
+//     "no test files" — the green-empty leg. Eligibility is per test
+//     name (a dir pin may mix tagged and untagged files).
+//  2. NAME EXISTENCE — the lane's selection must address ≥1 test the
+//     pin's files actually declare: battery lines without -run need
+//     the package non-empty of eligible tests; battery -run selectors
+//     must MatchString ≥1 eligible name; ci filter lines must BOTH
+//     contain the manifest selector (the filter-extension address
+//     form, #2420/#2470) AND have that selector MatchString ≥1
+//     eligible name.
+//  3. SELECTOR AGREEMENT — when the manifest declares a selector for
+//     battery lanes, the leg's regex must carry it (manifest ↔
+//     Makefile agreement; a silently-broadened leg is a conscious
+//     change).
 func verifyGoPinInLines(root, behaviorID string, pin behaviorPin, dir string, lines []string, goTestSemantics bool) []string {
-	names := collectTestNames(filepath.Join(root, dir))
+	decls := collectTestDecls(filepath.Join(root, dir))
 	for _, line := range lines {
 		pkgs := packageTokens(line)
 		if !packageMatches(pkgs, dir) {
 			continue
 		}
+		lineTags := extractLineTags(line)
+		eligible := eligibleDecls(decls, lineTags)
 		runRe := extractRunRegex(line)
 		if runRe == "" {
-			// The line runs the whole package — every test in it.
-			return nil
+			// The line runs the whole package: covered iff the
+			// package carries ≥1 test eligible under the line's
+			// tags (an empty or tag-mismatched package is the
+			// green-empty leg, never coverage).
+			if len(eligible) > 0 {
+				return nil
+			}
+			continue
 		}
 		if goTestSemantics {
 			matched := false
-			for _, n := range names {
-				if ok, _ := regexp.MatchString(runRe, n); ok {
+			for _, d := range eligible {
+				if ok, _ := regexp.MatchString(runRe, d.Name); ok {
 					matched = true
 					break
 				}
@@ -338,15 +358,62 @@ func verifyGoPinInLines(root, behaviorID string, pin behaviorPin, dir string, li
 			}
 			return nil
 		}
-		// ci filter lanes: containment of the declared selector.
-		if strings.TrimSpace(pin.Selector) != "" && strings.Contains(runRe, pin.Selector) {
-			return nil
+		// ci filter lanes: the filter carries the selector AND the
+		// selector addresses a test the pin's eligible files declare
+		// (a renamed/removed pin test reddens even though the filter
+		// fragment still matches the string).
+		if strings.TrimSpace(pin.Selector) == "" {
+			continue
+		}
+		if !strings.Contains(runRe, pin.Selector) {
+			continue
+		}
+		for _, d := range eligible {
+			if ok, _ := regexp.MatchString(pin.Selector, d.Name); ok {
+				return nil
+			}
 		}
 	}
-	if goTestSemantics {
-		return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO %s recipe line runs its package %s with a -run selector naming the pin's tests — the battery's inclusion is the contract's per-PR execution (declare the leg, or move the pin to the lane that runs it)", behaviorID, pin.Path, pin.Lane, laneTargetName(pin.Lane), dir)}
+	// No line covered the pin: name WHY, so the fix lever is obvious.
+	allGated := len(eligibleDecls(decls, nil)) == 0 && len(decls) > 0
+	if len(decls) == 0 {
+		return []string{fmt.Sprintf("behavior %s: pin %s declares NO test functions in the tree (lane %s, package %s) — the lane would run nothing even though the declaration is green; restore the pin's tests or retire the declaration consciously", behaviorID, pin.Path, pin.Lane, dir)}
 	}
-	return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO ci.yml run line runs its package %s with a run-filter carrying the selector %q — the CI lane's inclusion is the pin's only real execution (extend the filter, the #2420/#2470 precedent)", behaviorID, pin.Path, pin.Lane, dir, pin.Selector)}
+	if goTestSemantics {
+		if allGated {
+			return []string{fmt.Sprintf("behavior %s: pin %s's tests are ALL build-tag-gated but its lane (%s) runs the package WITHOUT the tag — the green-empty leg: the line compiles to no test files (add -tags integration to the lane, or retag the pin)", behaviorID, pin.Path, pin.Lane)}
+		}
+		return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO %s recipe line runs its package %s with a selection naming ≥1 of the pin's test funcs — the battery's inclusion is the contract's per-PR execution (declare the leg, or move the pin to the lane that runs it)", behaviorID, pin.Path, pin.Lane, laneTargetName(pin.Lane), dir)}
+	}
+	if allGated {
+		return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO ci.yml run line runs its package %s with a run-filter carrying the selector %q and addressing ≥1 test the pin's eligible files declare — the CI lane's inclusion is the pin's only real execution; note the pin's files are integration-gated, so the line must carry -tags integration too (extend the filter, the #2420/#2470 precedent; or restore the pin's test names)", behaviorID, pin.Path, pin.Lane, dir, pin.Selector)}
+	}
+	return []string{fmt.Sprintf("behavior %s: pin %s declares lane %s but NO ci.yml run line runs its package %s with a run-filter carrying the selector %q AND addressing ≥1 test the pin's files declare — the CI lane's inclusion is the pin's only real execution (extend the filter, the #2420/#2470 precedent; or restore the pin's test names)", behaviorID, pin.Path, pin.Lane, dir, pin.Selector)}
+}
+
+// eligibleDecls filters the pin's test declarations by the lane line's
+// -tags: a file whose //go:build constraint requires integration runs
+// only under a line carrying it; one excluding it runs only without.
+func eligibleDecls(decls []goTestDecl, lineTags []string) []goTestDecl {
+	has := func(tag string) bool {
+		for _, t := range lineTags {
+			if t == tag {
+				return true
+			}
+		}
+		return false
+	}
+	var out []goTestDecl
+	for _, d := range decls {
+		if d.RequiresIntegration && !has("integration") {
+			continue
+		}
+		if d.ExcludesIntegration && has("integration") {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 func laneTargetName(lane string) string {
@@ -483,25 +550,35 @@ func packageMatches(tokens []string, dir string) bool {
 	return false
 }
 
-// collectTestNames gathers every Go test name (top-level funcs AND
-// testify suite methods) declared under dir — a dir pin walks its
-// *_test.go files. The walk is rooted via os.Root (the G122 posture:
-// no symlink-TOCTOU traversal out of the pin's own package tree).
-func collectTestNames(dir string) []string {
-	var names []string
+// goTestDecl is one test the pin's files declare, with its FILE's
+// build-constraint posture (a `//go:build integration` file's tests
+// run only under a lane line carrying the tag).
+type goTestDecl struct {
+	Name                string
+	RequiresIntegration bool
+	ExcludesIntegration bool
+}
+
+// collectTestDecls gathers every Go test (top-level funcs AND testify
+// suite methods) declared under path, each with the file's own build
+// tag posture. The walk is rooted via os.Root (the G122 posture: no
+// symlink-TOCTOU traversal out of the pin's own package tree).
+func collectTestDecls(path string) []goTestDecl {
+	var decls []goTestDecl
 	seen := map[string]bool{}
-	add := func(data []byte) {
+	addFile := func(data []byte) {
+		requires, excludes := fileBuildTagPosture(data)
 		for _, m := range goTestName.FindAllStringSubmatch(string(data), -1) {
 			if !seen[m[1]] {
 				seen[m[1]] = true
-				names = append(names, m[1])
+				decls = append(decls, goTestDecl{Name: m[1], RequiresIntegration: requires, ExcludesIntegration: excludes})
 			}
 		}
 	}
-	if isDirPath(dir) {
-		root, err := os.OpenRoot(dir)
+	if isDirPath(path) {
+		root, err := os.OpenRoot(path)
 		if err != nil {
-			return names // the pin's existence was already verified upstream
+			return decls // the pin's existence was already verified upstream
 		}
 		defer root.Close() //nolint:errcheck // best-effort read-only scan
 		fsys := root.FS()
@@ -511,17 +588,79 @@ func collectTestNames(dir string) []string {
 			}
 			data, err := fs.ReadFile(fsys, rel)
 			if err == nil {
-				add(data)
+				addFile(data)
 			}
 			return nil
 		})
-		return names
+		return decls
 	}
-	data, err := os.ReadFile(dir)
+	data, err := os.ReadFile(path)
 	if err == nil {
-		add(data)
+		addFile(data)
 	}
-	return names
+	return decls
+}
+
+// fileBuildTagPosture reads the file's `//go:build` constraint (in the
+// header block before the package clause) and reports whether the file
+// REQUIRES or EXCLUDES the integration tag — only the integration axis
+// is load-bearing for lane eligibility here.
+func fileBuildTagPosture(data []byte) (requiresIntegration, excludesIntegration bool) {
+	for i, line := range strings.Split(string(data), "\n") {
+		if i >= 20 {
+			return // no constraint in the header block
+		}
+		trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if strings.HasPrefix(trimmed, "package ") {
+			return // the package clause: no build constraint
+		}
+		if constraint, ok := strings.CutPrefix(trimmed, "//go:build"); ok {
+			for _, tok := range strings.Fields(constraint) {
+				if t, ok := strings.CutPrefix(tok, "!"); ok && t == "integration" {
+					excludesIntegration = true
+					continue
+				}
+				if tok == "integration" {
+					requiresIntegration = true
+				}
+			}
+			return
+		}
+	}
+	return
+}
+
+// extractLineTags pulls the argument of a `-tags` flag (comma- or
+// space-separated, quoted or bare) so tag eligibility can be checked
+// against the lane line.
+func extractLineTags(line string) []string {
+	idx := strings.Index(line, "-tags")
+	if idx < 0 {
+		return nil
+	}
+	rest := strings.TrimPrefix(line[idx+len("-tags"):], "=")
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" {
+		return nil
+	}
+	arg := ""
+	if rest[0] == '\'' || rest[0] == '"' {
+		quote := rest[0]
+		if end := strings.IndexByte(rest[1:], quote); end >= 0 {
+			arg = rest[1 : 1+end]
+		}
+	} else if end := strings.IndexAny(rest, " \t"); end >= 0 {
+		arg = rest[:end]
+	} else {
+		arg = rest
+	}
+	var tags []string
+	for _, t := range strings.FieldsFunc(arg, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		if t != "" {
+			tags = append(tags, t)
+		}
+	}
+	return tags
 }
 
 // isDirPath reports whether dir looks like a directory (a suite

@@ -31,9 +31,21 @@ The second first-hand proof: authoring the B6 abiclient leg I initially wrote th
 
 ## 4. The pins (the gate's own, born-red per #2416)
 
-`pkg/repolint/harness_behavior_coverage_test.go` (NEW, 18 tests) — every detection arm demonstrated red on fixture trees, per `docs/testing/bug-to-pin-procedure.md`:
+`pkg/repolint/harness_behavior_coverage_test.go` (NEW, 21 tests) — every detection arm demonstrated red against fixture trees, per `docs/testing/bug-to-pin-procedure.md`:
 
-- CleanTree (3 behaviors × 2 pins green, the enumeration parses headings AND the bold statement, the report cites #2480) · MissingRowReddens (the #2469 class: an enumerated behavior with no manifest row) · MissingPinFileReddens · HalfDeadSelectorReddens (the battery leg names none of the pin's tests — the r0 review's class) · SelectorDisagreementReddens (manifest selector vs leg regex) · MakeDollarEscaping (the `$$` end-anchor honored: a renamed test no longer matches `TestProvider429$$`) · StaleRowReddens · MetaRowNeedsItsReason · MetaRowWithoutPinsIsFine · EmptyEnumerationIsAnError (the gate's own breakage is an ERROR, never a silent green) · VitestPinShapeAndSurface (outside frontend/src / surface gone) · PlaywrightPinShape (outside testDir) · CILaneSelectorInclusion (the filter carries → green; drops → red) · UnknownLaneReddens · DuplicateRowReddens · PinPathEscapeReddens · MissingManifestIsAnError (the manifest is load-bearing once the contract is landed) · SubtreePackageTokenMatches (`prefix/...` subtree form; bare `./...` matches nothing).
+- CleanTree (3 behaviors × 2 pins green, the enumeration parses headings AND the bold statement, the report cites #2480) · MissingRowReddens (the #2469 class: an enumerated behavior with no manifest row) · MissingPinFileReddens · HalfDeadSelectorReddens (the battery leg names none of the pin's tests — the r0 review's class) · SelectorDisagreementReddens (manifest selector vs leg regex) · MakeDollarEscaping (the `$$` end-anchor honored: a renamed test no longer matches `TestProvider429$$`) · StaleRowReddens · MetaRowNeedsItsReason · MetaRowWithoutPinsIsFine · EmptyEnumerationIsAnError (the gate's own breakage is an ERROR, never a silent green) · VitestPinShapeAndSurface (outside frontend/src / surface gone) · PlaywrightPinShape (outside testDir) · CILaneSelectorInclusion (the filter carries → green; drops → red) · **CILaneHalfDeadSelectorReddens (review r0's finding, #2484 — see §4a)** · **GreenEmptyLegReddens (review r0's no-selector escape, #2484 — see §4a)** · UnknownLaneReddens · DuplicateRowReddens · PinPathEscapeReddens · MissingManifestIsAnError (the manifest is load-bearing once the contract is landed) · SubtreePackageTokenMatches (`prefix/...` subtree form; bare `./...` matches nothing).
+
+### 4a. Review round 0's finding and the fix (the half-dead rule completed)
+
+The r0 AI review (request-changes @ b62ecb3d6, finding `ci-lane-half-dead-selector`) verified by trace that the half-dead-leg rule was implemented ONLY for battery legs carrying `-run`: the CI lanes (`ci-origin-pin`, `ci-pg-board`) verified inclusion by selector containment alone (the collected test names never consulted), and `-run`-less battery legs by package match alone (emptying the package's tests — or dropping the leg's `-tags integration` so a tagged package compiles to "no test files" — left the gate green). The exact shape the PR claimed to redden, unimplemented for 2 of the 6 lanes plus the `-run`-less legs — and the two pins whose ONLY execution is a CI lane (the B9 real-binary pin, the B3 slot-gate pins) were the exposed ones.
+
+THE FIX (this round): `verifyGoPinInLines` enforces name existence in EVERY branch —
+
+- **tag eligibility per test name**: each test inherits its FILE's `//go:build` posture (requires/excludes integration; a dir pin may mix — statusprop does); a line's `-tags` argument is extracted (both `-tags integration` and `-tags=integration`, comma- or space-separated); a lane line covers only tests ELIGIBLE under its tags — the green-empty leg (tagged package, untagged line) reddens with the lever named.
+- **name existence in every branch**: no-selector battery legs require ≥1 eligible test; battery `-run` selectors must MatchString ≥1 eligible name; ci filter lines must BOTH contain the manifest selector AND have it MatchString ≥1 eligible name (a rename OUTSIDE the selector's fragment reddens; a rename within it stays green honestly — go-test semantics say the lane still runs the test).
+- **precise diagnosis**: zero declared tests → "declares NO test functions"; all tests gated under a tagless lane → the green-empty message; else the lane-specific message.
+
+Born-red: the two new fixture pins (`CILaneHalfDeadSelectorReddens`, `GreenEmptyLegReddens` — 3 arms) + the real-tree A/B: every `TestSlotGate_` declaration renamed across pkg/board's four slot-gate files (the filter still carrying the fragment) → RED (`NO ci.yml run line runs its package pkg/board with a run-filter carrying the selector`); restored → GREEN. (First A/B attempt renamed only slot_gate_live_pins_test.go and stayed green — CORRECTLY: `slot_gate_review_pins_test.go`/`_internal_pins_test.go`/`slot_gate_test.go` still declare matching methods, so the lane would genuinely still run slot-gate pins; the gate's name-existence check is precise, not blanket.)
 
 ## 5. The born-red A/B on the REAL tree (first-hand, recorded)
 
@@ -52,10 +64,10 @@ The second first-hand proof: authoring the B6 abiclient leg I initially wrote th
 
 ## 8. Verification ledger
 
-- `go build ./cmd/repolint/ ./pkg/repolint/` clean; `gofmt -l` clean; `go vet ./pkg/repolint/ ./cmd/repolint/` clean.
-- `go test ./pkg/repolint/` FULL package green (118.0s — the 18 new pins + the pre-existing families).
+- `go build ./cmd/repolint/ ./pkg/repolint/` clean; `gofmt -l` clean; `go vet ./pkg/repolint/ ./cmd/repolint/` clean; `golangci-lint run pkg/repolint/... cmd/repolint/...` clean (the r0-fix walk uses `os.Root` — the G122 posture — per the lint gate's own rule).
+- `go test ./pkg/repolint/` FULL package green (71.5s post-fix; the 21 new pins + the pre-existing families).
 - `make repolint` equivalent (`go run ./cmd/repolint`) — ALL checks passed on the landed tree, the coverage gate naming `10 enumerated behaviors × 42 executed pins`.
-- The 12 new battery legs green first-hand (§6); the born-red A/B §5; the gate's unit pins §4 (18/18 green, every arm red-demonstrated).
+- The 12 new battery legs green first-hand (§6); the born-red A/B §5 + §4a; the gate's unit pins §4 (21/21 green, every arm red-demonstrated).
 - `make harness-behavior-tier1` NOT run end-to-end in this sandbox (the full battery carries the tagged sendsettle leg + multi-minute suites; the touched legs individually green as listed above; CI runs the target per-PR and is the reproducible execution).
 
 ## 9. Files
