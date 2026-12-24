@@ -1099,6 +1099,7 @@ func translateSSEEvent(data []byte) (session.Event, bool) {
 		Text      string          `json:"text"`
 		Status    json.RawMessage `json:"status"`
 		Error     json.RawMessage `json:"error"`
+		Info      json.RawMessage `json:"info"`
 	}
 	_ = json.Unmarshal(raw.Properties, &props)
 	evt.SessionID = props.SessionID
@@ -1128,6 +1129,32 @@ func translateSSEEvent(data []byte) (session.Event, bool) {
 			}
 			if json.Unmarshal(props.Error, &errObj) == nil {
 				evt.Error = &session.Error{Message: errObj.Message}
+			}
+		}
+	}
+
+	// #2495: the session-record family's TITLE — the pi's
+	// EventSessionUpdated{Title} pattern mirrored on the opencode leg.
+	// The V1 session-record frames carry the harness's own session
+	// record in properties.info; its title (and the child-session
+	// parent link) rides the contract event's Session so the platform
+	// records sync live (the UX's session name — no reload).
+	if translatedType == session.EventSessionUpdated && len(props.Info) > 0 {
+		var info struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			ParentID string `json:"parentID"`
+		}
+		if json.Unmarshal(props.Info, &info) == nil && info.Title != "" {
+			sid := info.ID
+			if sid == "" {
+				sid = props.SessionID
+			}
+			if sid != "" {
+				evt.Session = &session.Session{ID: sid, Title: info.Title, ParentID: info.ParentID}
+				if evt.SessionID == "" {
+					evt.SessionID = sid
+				}
 			}
 		}
 	}
@@ -1175,10 +1202,20 @@ func translateSSEEvent(data []byte) (session.Event, bool) {
 // types. Unknown types map to the empty string (the event is dropped
 // by the caller).
 func translateEventType(t string) session.EventType {
+	// #2495: the store surface version-suffixes the session-record
+	// family ("session.updated.1" — the wire seam's documented
+	// tolerance, IsSessionUpdated); a suffixed frame's title must not
+	// drop from the contract stream.
+	if wire.IsSessionUpdated(t) {
+		return session.EventSessionUpdated
+	}
 	switch t {
 	case "session.status":
 		return session.EventSessionStatus
-	case "session.updated":
+	case "session.created":
+		// The record's birth carries the initial title — the same
+		// title-bearing family as the update (the contract has one
+		// session-update event; the record's title rides it).
 		return session.EventSessionUpdated
 	case "message.part.delta":
 		return session.EventPartDelta
