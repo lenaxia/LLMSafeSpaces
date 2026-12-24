@@ -336,13 +336,64 @@ type PermissionRuleV2 struct {
 //     Best-effort, the same class of string gate the 1.x tripwire
 //     was: the file-read boundary above and the credential files'
 //     own permissions remain the load-bearing boundary.
+//   - web-access grants (#2464, the owner-reported "web search and web
+//     fetch seem to be DISABLED by default" on 2.4.5+/1.10+): TWO
+//     rules, {action "websearch", resource "*", effect "allow"} and
+//     {action "webfetch", resource "*", effect "allow"}, appended
+//     AFTER the shell rules. The action names are verified first-hand
+//     on the pinned binary (v2.5.1 and re-probed on the owner-reported
+//     2.4.5 — the shapes are the 2.x permission engine's, unchanged
+//     across the line): the websearch tool's execute opens with a
+//     permission assert carrying the TOOL NAME as the action
+//     ({action:"websearch",resources:[query],save:["*"]} — binary
+//     strings: the opencode.tool.websearch plugin's
+//     `s.assert({action:q0,...})` with `var q0="websearch"`), and the
+//     webfetch tool likewise asserts {action:"webfetch",resources:
+//     [url]}. The grants are the exact shapes upstream itself uses for
+//     web access — the binary's built-in subagent ruleset carries
+//     {action:"webfetch",resource:"*",effect:"allow"} and
+//     {action:"websearch",resource:"*",effect:"allow"} verbatim; the
+//     legacy permission map's schema enumerates websearch/webfetch as
+//     plain ask/allow/deny keys (in-tree:
+//     testdata/opencode-config.schema.json PermissionConfig; the live
+//     asks capture sse_events_2_4_5_asks_live.jsonl pins the
+//     permission.asked action=tool-name shape with "read").
+//     LIVE VERDICTS (the honest re-derivation, both pins probed): the
+//     2.x resolver's no-match fallback IS {effect:"ask"} (in the
+//     binary), but the TOOL asserts on these boots resolve ALLOW even
+//     ruleless — a grantless webfetch runs end-to-end, and websearch
+//     never produces a permission ask at all. The websearch "disabled"
+//     symptom's REAL mechanism is the websearch.provider CONSENT FORM
+//     (kind "websearch.provider" — "Allow OpenCode to search the web…?"
+//     allow/choose/disable) that no one answers on a headless pod; the
+//     permission-layer grant does not skip it (live-probed). The
+//     grants therefore pin the PERMISSION plane explicitly — in
+//     upstream's own vocabulary, load-bearing the moment the engine
+//     default or any later rule resolves a web action non-allow (under
+//     last-match-wins a later deny would otherwise win; the grants are
+//     appended last so the platform, not ambient engine defaults,
+//     owns the verdict) — while the consent form remains the ask-lane
+//     wiring's cure, not the config render's. Ordering safety: the
+//     grants' action patterns match ONLY their own action names (the
+//     matcher pattern-matches the rule's action against the asserted
+//     action), so they cannot interact with the external_directory or
+//     shell rules — appended last, they are the findLast winner only
+//     for websearch/webfetch asserts, and the credential-plane deny
+//     tier is untouched (a different action namespace; the parity pin
+//     lives in TestPermissionRulesV2_WebGrantsDoNotWeakenTheFloor).
+//     Web access is agent capability by design — the same posture as
+//     the pi leg (#2464: pkg/agent/pi/configwriter.go
+//     webAccessDefaultTools ships +web_search/+fetch_content in pi's
+//     defaultTools, and pi has no permission system to gate them) —
+//     the file-tool and shell boundaries above remain the
+//     load-bearing security plane.
 func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
 	keys := make([]string, 0, len(extDir))
 	for k := range extDir {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	rules := make([]PermissionRuleV2, 0, 2*len(keys))
+	rules := make([]PermissionRuleV2, 0, 2*len(keys)+len(webAccessGrantActionsV2))
 	for _, k := range keys {
 		rules = append(rules, PermissionRuleV2{
 			Action:   "external_directory",
@@ -357,5 +408,23 @@ func PermissionRulesV2(extDir map[string]string) []PermissionRuleV2 {
 			Effect:   extDir[k],
 		})
 	}
+	// The #2464 web-access grants, LAST: under last-match-wins a later
+	// rule wins its action, and the grants' actions intersect nothing
+	// above — append order is also precedence order here, so the
+	// grants are the plain findLast verdict for every websearch/
+	// webfetch assert.
+	for _, action := range webAccessGrantActionsV2 {
+		rules = append(rules, PermissionRuleV2{
+			Action:   action,
+			Resource: "*",
+			Effect:   "allow",
+		})
+	}
 	return rules
 }
+
+// webAccessGrantActionsV2 is the #2464 grant list, in render order: the
+// 2.x permission action names the websearch/webfetch tools assert
+// (verified first-hand on the pinned binary — the tools carry their
+// own names as the actions; see PermissionRulesV2's comment).
+var webAccessGrantActionsV2 = []string{"websearch", "webfetch"}
