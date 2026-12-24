@@ -95,6 +95,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `docs/harness-behavior-contract.md` rev 4 — the render-class inventory (§2.10, RC-1–RC-6, issue #2480's G1): the chat's render behaviors enumerated harness-agnostically — the message appearance, the question render (never the ✗+JSON dump), the buttons render (within the live window), the error render, the model-switch render, the ready-state render — each with its definition, pinned incident, born-red shape, pins, and the pin layer named above the harness ceiling (the agentd↔harness seam; the render pins live at the component/e2e layers, never the harness layer). Freshness correction carried: the `model_switch` preservation arm recorded as LANDED (PR #2404, merged 2026-12-19 — the system-divider arm + the keep-list survival contract; born-red 22/28 RED pre-fix).
+### Added
+
+- Issue #2480 G2 — the e2e chat-live expansion: five born-red Playwright pins
+  (`frontend/tests/e2e/contract-chat-live-render-2480.spec.ts`) for the chat's
+  live render behaviors the e2e tier never covered (the tier was one
+  streaming-render spec thin): the sent message renders immediately over a
+  hung POST round-trip and the landed echo reconciles to exactly one bubble;
+  the question-shaped tool part renders the structured question card — never
+  the ✗+raw-JSON dump — on both the live stream and history paths (the
+  owner's error-arm ask shape included); the ask's option buttons render
+  within the live window and answer it over the REAL reply route
+  (`/question/:id/reply`); the error-bearing turn renders both live (the
+  ⚠️ frame, verbatim reason) and post-reconcile (the TurnFailureMarker on
+  the zero-part envelope — never a clean empty completion); and the
+  model_switch record renders the system divider (both wire shapes, the pi
+  to-only included) through the stream-driven reconcile. Every fixture
+  speaks the production translator's real-wire emission shape (the #2469
+  iteration-2 lesson: the derived `txt_` part identity, keyed deltas, the
+  authoritative ended, the ask payload riding `ToolPart.input` as bytes,
+  the `session.error` → `{code, message}` envelope) — never invented
+  shapes. The no-reload proof is the honest marker (an after-load flag +
+  a main-frame navigation counter — an addInitScript marker re-arms on
+  reload and proves nothing). Mutation A/B first-hand per #2416: five
+  failure-shape mutations (the optimistic append muted; the question
+  discriminator muted; the options dropped; the pre-#2417 zero-part valve;
+  the pre-#2385 model_switch valve) each redden exactly their own pin;
+  reverted → 5/5 green; neighbors 23/23 green; full e2e tier green.
 
 ### Fixed
 
