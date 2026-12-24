@@ -98,6 +98,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/harness-behavior-contract.md` rev 4 — the render-class inventory (§2.10, RC-1–RC-6, issue #2480's G1): the chat's render behaviors enumerated harness-agnostically — the message appearance, the question render (never the ✗+JSON dump), the buttons render (within the live window), the error render, the model-switch render, the ready-state render — each with its definition, pinned incident, born-red shape, pins, and the pin layer named above the harness ceiling (the agentd↔harness seam; the render pins live at the component/e2e layers, never the harness layer). Freshness correction carried: the `model_switch` preservation arm recorded as LANDED (PR #2404, merged 2026-12-19 — the system-divider arm + the keep-list survival contract; born-red 22/28 RED pre-fix).
 ### Added
 
+- Issue #2480 — the incident-class behaviors' regression audit (AUDITOR-C,
+  `reports/audits/2480-incident-regression-coverage.md`): the twelve
+  incident-fixed behaviors (#2420's six stability classes, #2446's readiness,
+  #2464's defaults, #2469's streaming, #2470's registration, #2447's presence,
+  #2443's pending-input) walked on four dimensions — the pins' presence (11/12
+  in-repo; the litellm-storm class's pins live on talos-ops-prod #2975), the
+  pins' CI execution (12/12 where pins exist; the Board-suite PG filter and
+  the real-binary step carry the incident families by name), the born-red A/B
+  (11/12 first-hand), and THE LIVE-FLEET VERIFICATION (1/12 present — #2420-5's
+  opencode-leg LIVE MATCH; 11/12 MISSING). The findings put the
+  live-verification gaps at P1, each with its required leg named.
 - Issue #2480 G2 — the e2e chat-live expansion: five born-red Playwright pins
   (`frontend/tests/e2e/contract-chat-live-render-2480.spec.ts`) for the chat's
   live render behaviors the e2e tier never covered (the tier was one
