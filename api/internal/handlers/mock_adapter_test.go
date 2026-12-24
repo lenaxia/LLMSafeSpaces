@@ -24,6 +24,7 @@ type mockAdapter struct {
 	getSessionFn        func(ctx context.Context, userID, workspaceID, sessionID string) (*session.Session, error)
 	createSessionFn     func(ctx context.Context, userID, workspaceID, title string) (*session.Session, error)
 	listSessionsFn      func(ctx context.Context, userID, workspaceID string) ([]session.Session, error)
+	setSessionModelFn   func(ctx context.Context, userID, workspaceID, sessionID string, m *session.ModelRef) error
 	countMessagesFn     func(ctx context.Context, userID, workspaceID, sessionID string) (int, error)
 	renameSessionFn     func(ctx context.Context, userID, workspaceID, sessionID, title string) error
 	deleteSessionFn     func(ctx context.Context, userID, workspaceID, sessionID string) error
@@ -92,7 +93,10 @@ func (m *mockAdapter) SendAsync(ctx context.Context, uid, wid, sid, text string,
 	panic("mockAdapter.SendAsync not configured")
 }
 
-func (m *mockAdapter) SetSessionModel(_ context.Context, _, _, _ string, _ *session.ModelRef) error {
+func (m *mockAdapter) SetSessionModel(ctx context.Context, userID, workspaceID, sessionID string, ref *session.ModelRef) error {
+	if m.setSessionModelFn != nil {
+		return m.setSessionModelFn(ctx, userID, workspaceID, sessionID, ref)
+	}
 	return nil
 }
 

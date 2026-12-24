@@ -59,6 +59,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never minted for (#1817) and a resolving phrase-form assignee is not
   a gap), wired into the CI PG lane's run filter.
 
+## [0.44.73] - 2026-12-23
+
+### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
+
+- Merged from PR #2465 (originally from an earlier worker, never
+  previously released): a read-only status view for the platform's
+  Bedrock-via-IRSA admin credential, across every surface —
+  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
+  MCP tool, matching Go/TypeScript/Python SDK methods, and a
+  `BedrockStatusPanel` in the admin settings UI. Reports whether
+  `credentials.bedrockEnabled` is on, whether the credential is
+  actually seeded, the region, the IAM role ARN, and the current model
+  allowlist. Enable/disable stays on the existing generic
+  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
+  separate write tool for that one boolean, by design.
+- Merged 13 commits ahead onto current `main` (which already carries
+  #2468's write-side configurability work on the same files) rather
+  than merged stale — real file-level overlap existed (28 shared
+  files) and was resolved by combining both features' additions,
+  not by discarding either. Caught and fixed 5 real file-interleaving
+  mistakes from an early mechanical resolution pass (Python/TypeScript
+  syntax errors from two separate conflict regions in the same file
+  merging into each other) by re-verifying every touched file's real
+  syntax/build/test status before trusting any resolution, not just
+  the files `tsc`/`go build` happened to catch.
+- Re-confirmed fully green after the merge: Go (`go test ./... -short
+  -timeout 850s`, every package including `cmd/workspace-agentd`),
+  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
+  venv), and the full frontend suite (270 files, 3014 tests) — zero
+  regressions anywhere.
+
+## [0.44.72] - 2026-12-23
+
+### Fixed — SetModel's live push never reached an already-running session's own pinned model
+
+- Root cause, confirmed live: a workspace-level model change
+  (`PUT /workspaces/:id/model`) correctly persisted the new default
+  to Postgres and correctly pushed the harness's AGENT-level default
+  (`PatchConfig` → `PATCH /api/experimental/config`,
+  `agents.build.model`) — but an already-running session keeps its
+  OWN pinned model (set at session creation, or by any prior explicit
+  switch), and that per-session pin overrides the agent default. A
+  session stuck on a free-tier model the upstream relay had since
+  deprecated stayed stuck through every SetModel call forever, even
+  though the workspace default and the UI's "current model" both
+  correctly showed the new selection — confirmed by the message
+  history's own typed `410 ModelDeprecated` error repeating on every
+  retry, including the platform's own auto-resume.
+- `SetModel` now also pushes the SAME resolved model into every
+  already-running, non-archived session on the workspace via the
+  real per-session route (`POST /api/session/:id/model`,
+  `pkg/agent.Adapter.SetSessionModel` — already implemented for both
+  the opencode and pi harnesses; this fix adds no new adapter code,
+  only a new narrow `SessionModelPusher` seam
+  (`api/internal/handlers/models_handler.go`) so `ModelsHandler`
+  depends on exactly `ListSessions` + `SetSessionModel`, matching the
+  existing `ModelClient` split's own rationale). Wired from the
+  already-constructed shared `agent.Adapter` instance in `app.go` —
+  no second client built. A session already on the target model is
+  skipped; a push failure on one session is logged and never blocks
+  the others or fails the request (the workspace default and agent
+  config are already durably persisted by the time this runs).
+- Pinned by 4 new tests
+  (`api/internal/handlers/models_handler_session_push_test.go`): the
+  core fix (a session on a dead model gets pushed, an archived
+  session doesn't, a session already correct is skipped), the
+  nil-pusher no-op default, the best-effort contract on a
+  session-listing failure, and per-session failure isolation.
+- Verified live on the cluster: the one real session this surfaced
+  on (session `elder-engine-pricks`) was fixed by hand via the same
+  route this change now calls automatically, confirmed via its own
+  `GET /api/session/:id` echoing the new model back.
+
 ## [0.44.71] - 2026-12-23
 
 ### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)
@@ -117,23 +190,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrive live without a reload; the ask's UI renders within the
   streaming window; the unjoinable wire shape renders nothing — never a
   wrong-key render). Worklog 1469_2026-12-23_2469-oc-live-streaming.md.
-
-### Fixed — CVE-2026-144776 (es-toolkit 1.52.0, HIGH severity)
-
-- `es-toolkit` (a transitive dependency of `mermaid`, used for diagram
-  rendering) pinned to `1.53.1` via a `package.json` `overrides` entry
-  — the real minimal fixed release, not a broader range, per this
-  repo's own established convention for dependency CVE fixes.
-  `mermaid@12.2.0`'s own declared range (`^1.45.1`) already accepts
-  this version; no `mermaid` version bump needed (the real next major,
-  13.0.0, is a full package-architecture rewrite and out of scope for
-  a CVE fix). Confirmed pre-existing on `main` before this fix (newly
-  disclosed, not introduced by any work tonight) via Trivy's own scan
-  failing identically on `main`'s HEAD.
-- Full frontend suite (268 files, 3007 tests, including the real
-  Mermaid-diagram-rendering tests) and `npm run build` re-confirmed
-  green with zero regressions.
-
 
 ## [0.44.70] - 2026-12-23
 
