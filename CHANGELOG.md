@@ -43,36 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
-### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
-
-- Merged from PR #2465 (originally from an earlier worker, never
-  previously released): a read-only status view for the platform's
-  Bedrock-via-IRSA admin credential, across every surface —
-  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
-  MCP tool, matching Go/TypeScript/Python SDK methods, and a
-  `BedrockStatusPanel` in the admin settings UI. Reports whether
-  `credentials.bedrockEnabled` is on, whether the credential is
-  actually seeded, the region, the IAM role ARN, and the current model
-  allowlist. Enable/disable stays on the existing generic
-  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
-  separate write tool for that one boolean, by design.
-- Merged 13 commits ahead onto current `main` (which already carries
-  #2468's write-side configurability work on the same files) rather
-  than merged stale — real file-level overlap existed (28 shared
-  files) and was resolved by combining both features' additions,
-  not by discarding either. Caught and fixed 5 real file-interleaving
-  mistakes from an early mechanical resolution pass (Python/TypeScript
-  syntax errors from two separate conflict regions in the same file
-  merging into each other) by re-verifying every touched file's real
-  syntax/build/test status before trusting any resolution, not just
-  the files `tsc`/`go build` happened to catch.
-- Re-confirmed fully green after the merge: Go (`go test ./... -short
-  -timeout 850s`, every package including `cmd/workspace-agentd`),
-  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
-  venv), and the full frontend suite (270 files, 3014 tests) — zero
-  regressions anywhere.
-
-
 ## [Unreleased]
 
 ### Fixed
