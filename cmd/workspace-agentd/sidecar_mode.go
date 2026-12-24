@@ -227,6 +227,20 @@ func runSidecarCommand(_ []string) int {
 	deps.agentConfigWriter = agentConfigWriter
 	deps.interrupter = newSessionInterrupter(password)
 
+	// 2026-12-24: the sidecar twin of main.go's credential-readiness
+	// gate (credential_readiness.go). Confirmed live that the SAME
+	// race this closes in main.go's --supervise flow exists here too:
+	// this command's boot sequence (below) starts
+	// startPiTurnResumeSupervisor (the pi branch) or wires
+	// deps.sseTracker.onTurnEvent (the opencode-via-sidecar branch) —
+	// EITHER can fire a session's very first resumed-turn LLM call
+	// before the AWS SDK's own credential chain has resolved, exactly
+	// the opencode case already fixed in main.go. Gated here, once,
+	// before the piWorkspace branch below, so both arms are covered —
+	// neither branch had this gate before today; this command never
+	// called waitForCredentialsVerified at all.
+	waitForCredentialsVerified(bgCtx, nil, deps.gr, credentialReadinessGetenv)
+
 	// S5 harness branch: pi sidecars derive statusz/readyz from the
 	// supervise-pi harness-status poller (sidecar_pi.go) — and #2164
 	// scope 1 runs the session-state authority's PI leg (the

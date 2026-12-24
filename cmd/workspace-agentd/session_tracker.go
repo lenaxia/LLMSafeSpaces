@@ -106,6 +106,20 @@ type sessionStatusTracker struct {
 	// finishes). Called synchronously in processEvent; the supervisor's
 	// own resume action is bounded (admit-and-schedule prompt).
 	onTurnEvent func(eventType string, props []byte)
+
+	// connected closes the FIRST time connectAndRead's SSE stream
+	// opens successfully (HTTP 200, scanning about to start). 2026-12-
+	// 24: closing this race is the whole point — subscribe() runs as
+	// an independent background goroutine with its own 2s-30s backoff
+	// on connection failure, started roughly concurrently with
+	// opencode's own process launch; nothing previously let a caller
+	// (startBootTurnReplay) know when the stream actually opened, so a
+	// resumed turn's session.execution.failed event could be emitted
+	// and lost before the SSE subscriber had reconnected past its
+	// first connection-refused attempt. WaitConnected lets a caller
+	// block on the real signal instead of guessing a delay.
+	connectedOnce sync.Once
+	connected     chan struct{}
 }
 
 func newSessionStatusTracker() *sessionStatusTracker {
@@ -116,6 +130,22 @@ func newSessionStatusTracker() *sessionStatusTracker {
 		lastMessageAt:  make(map[string]time.Time),
 		promptTokens:   make(map[string]int64),
 		idleObservedAt: make(map[string]time.Time),
+		connected:      make(chan struct{}),
+	}
+}
+
+// WaitConnected blocks until the SSE stream has opened successfully
+// at least once, or ctx is done, whichever comes first. Returns
+// ctx.Err() on timeout/cancellation, nil once connected. Safe to call
+// before subscribe() has started its goroutine (the channel exists
+// from construction) and safe to call after connection has already
+// happened (closed channels always select immediately).
+func (t *sessionStatusTracker) WaitConnected(ctx context.Context) error {
+	select {
+	case <-t.connected:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -427,6 +457,13 @@ func isTimeoutError(err error) bool {
 // goroutine leaks from half-open sockets.
 var sseConnectionTimeout = 5 * time.Minute
 
+// sseBootConnectTimeout bounds how long main.go's boot sequence waits
+// for sseTracker.WaitConnected before firing the boot turn-replay
+// regardless. Generous relative to the real observed connect latency
+// (sub-second once opencode is actually listening) — this exists to
+// close a real race, not to model steady-state timing.
+var sseBootConnectTimeout = 10 * time.Second
+
 func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenCodeClient) error {
 	connCtx, cancel := context.WithTimeout(ctx, sseConnectionTimeout)
 	defer cancel()
@@ -462,6 +499,13 @@ func (t *sessionStatusTracker) connectAndRead(ctx context.Context, client *OpenC
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("SSE returned status %d", resp.StatusCode)
 	}
+
+	// The real "connected" moment: the stream is open, about to start
+	// scanning. sync.Once makes this safe across every reconnect this
+	// loop performs for the life of the process — only the FIRST
+	// successful open fires WaitConnected's waiters; reconnects after
+	// that are ordinary steady-state churn, not a boot race.
+	t.connectedOnce.Do(func() { close(t.connected) })
 
 	scanner := bufio.NewScanner(resp.Body)
 	// 16 MB buffer per line (was 64 KB). SSE events like

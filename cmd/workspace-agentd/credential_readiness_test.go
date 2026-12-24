@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+// credential_readiness_test.go — pins for the gate confirmed live
+// 2026-12-24: the boot turn-replay fired opencode's first-ever LLM
+// call before the AWS SDK's own credential chain had resolved, and
+// opencode's SessionRunner.drain() failed with "AI.Error.
+// Authentication: Missing auth credential: value" at the exact
+// second the boot replay's "turn auto-resume fired" line was logged.
+// waitForCredentialsVerified closes that race by giving agentd its
+// own, independent readiness signal before startBootTurnReplay fires.
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// fakeCredentialResolver is a scripted awsCredentialsResolver: fails
+// failUntil times, then succeeds. Also records every call for the
+// tests that assert on attempt counts.
+type fakeCredentialResolver struct {
+	failUntil int32
+	calls     atomic.Int32
+}
+
+func (f *fakeCredentialResolver) ResolveOnce(ctx context.Context) error {
+	n := f.calls.Add(1)
+	if n <= f.failUntil {
+		return errors.New("fake: credential chain not ready yet")
+	}
+	return nil
+}
+
+func withFastCredentialTimers(t *testing.T) {
+	t.Helper()
+	origTimeout := credentialReadinessTimeout
+	origRetry := credentialReadinessRetryDelay
+	credentialReadinessTimeout = 200 * time.Millisecond
+	credentialReadinessRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		credentialReadinessTimeout = origTimeout
+		credentialReadinessRetryDelay = origRetry
+	})
+}
+
+func fakeGetenv(values map[string]string) func(string) string {
+	return func(k string) string { return values[k] }
+}
+
+// TestPin_CredReady_SucceedsFirstTry: the common case — the chain is
+// already resolved (the steady-state fleet, not mid-race) — resolves
+// in exactly one call and records the gate.
+func TestPin_CredReady_SucceedsFirstTry(t *testing.T) {
+	withFastCredentialTimers(t)
+	resolver := &fakeCredentialResolver{failUntil: 0}
+	gr := newGateRecorder(time.Now(), agentdGateDurationSeconds, log)
+
+	waitForCredentialsVerified(context.Background(), resolver, gr, fakeGetenv(nil))
+
+	require.EqualValues(t, 1, resolver.calls.Load(), "one successful call, no retries needed")
+	require.True(t, gr.reached[gateCredentialsVerified], "the gate must be recorded on success")
+}
+
+// TestPin_CredReady_RetriesThenSucceeds: the race's real shape — the
+// first attempts genuinely fail (the SDK chain mid-resolution), and a
+// later attempt inside the same bounded wait succeeds. This is the
+// exact case that was UNHANDLED before this gate existed: the old
+// code had no readiness check at all and fired the replay regardless.
+func TestPin_CredReady_RetriesThenSucceeds(t *testing.T) {
+	withFastCredentialTimers(t)
+	resolver := &fakeCredentialResolver{failUntil: 3}
+	gr := newGateRecorder(time.Now(), agentdGateDurationSeconds, log)
+
+	start := time.Now()
+	waitForCredentialsVerified(context.Background(), resolver, gr, fakeGetenv(nil))
+	elapsed := time.Since(start)
+
+	require.EqualValues(t, 4, resolver.calls.Load(), "3 failures then the 4th call succeeds")
+	require.True(t, gr.reached[gateCredentialsVerified])
+	// 3 retry delays elapsed (10ms each) before the successful 4th call.
+	require.GreaterOrEqual(t, elapsed, 30*time.Millisecond)
+}
+
+// TestPin_CredReady_TimesOutLoudly: a persistently-failing chain must
+// NEVER hang boot indefinitely — the gate gives up at the bound and
+// the caller (startBootTurnReplay) still fires. The gate is a best-
+// effort readiness check, not a hard dependency: a real, persistent
+// IRSA/credential outage is a different, already-handled problem
+// (turn_resume.go's admission-timeout/wedge-suspect machinery), not
+// this gate's job to solve.
+func TestPin_CredReady_TimesOutLoudly(t *testing.T) {
+	withFastCredentialTimers(t)
+	resolver := &fakeCredentialResolver{failUntil: 1_000_000} // never succeeds within the test
+	gr := newGateRecorder(time.Now(), agentdGateDurationSeconds, log)
+
+	done := make(chan struct{})
+	go func() {
+		waitForCredentialsVerified(context.Background(), resolver, gr, fakeGetenv(nil))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("waitForCredentialsVerified must return once its bounded timeout elapses, even on a persistently-failing chain")
+	}
+	require.False(t, gr.reached[gateCredentialsVerified], "a never-resolved chain must not falsely record the gate")
+	require.Greater(t, resolver.calls.Load(), int32(1), "must have retried at least once before giving up")
+}
+
+// TestPin_CredReady_RespectsCallerContextCancel: a caller-canceled
+// ctx (shutdown mid-boot) must return promptly, not wait out the
+// full credentialReadinessTimeout.
+func TestPin_CredReady_RespectsCallerContextCancel(t *testing.T) {
+	withFastCredentialTimers(t)
+	credentialReadinessTimeout = 10 * time.Second // would hang the test if cancellation didn't work
+	resolver := &fakeCredentialResolver{failUntil: 1_000_000}
+	gr := newGateRecorder(time.Now(), agentdGateDurationSeconds, log)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		waitForCredentialsVerified(ctx, resolver, gr, fakeGetenv(nil))
+		close(done)
+	}()
+	time.Sleep(30 * time.Millisecond) // let it make a couple of attempts
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceling the caller's ctx must stop the wait promptly")
+	}
+	require.False(t, gr.reached[gateCredentialsVerified])
+}
+
+// TestPin_CredReady_DisabledByEnv: AGENTD_CREDENTIAL_READINESS_GATE=0
+// is the loud-rollback switch, matching AGENTD_TURN_AUTO_RESUME's
+// existing convention — the gate must become a true no-op (zero
+// resolver calls, gate never recorded), so a deployment that needs to
+// roll this back can, without a code change.
+func TestPin_CredReady_DisabledByEnv(t *testing.T) {
+	withFastCredentialTimers(t)
+	resolver := &fakeCredentialResolver{failUntil: 0}
+	gr := newGateRecorder(time.Now(), agentdGateDurationSeconds, log)
+
+	waitForCredentialsVerified(context.Background(), resolver, gr,
+		fakeGetenv(map[string]string{"AGENTD_CREDENTIAL_READINESS_GATE": "0"}))
+
+	require.EqualValues(t, 0, resolver.calls.Load(), "the disabled gate must never call the resolver")
+	require.False(t, gr.reached[gateCredentialsVerified])
+}
+
+// TestPin_CredReady_NilResolverDefaultsToSDK: a nil resolver (the
+// real production call shape from main.go) must default to the real
+// awsSDKCredentialsResolver rather than panic. This test does not
+// assert on the SDK's actual behavior (no live AWS environment in
+// this sandbox) -- only that construction and the nil check do not
+// panic before the first ResolveOnce call.
+func TestPin_CredReady_NilResolverDefaultsToSDK(t *testing.T) {
+	credentialReadinessTimeout = 50 * time.Millisecond
+	credentialReadinessRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		credentialReadinessTimeout = 5 * time.Second
+		credentialReadinessRetryDelay = 500 * time.Millisecond
+	})
+	require.NotPanics(t, func() {
+		waitForCredentialsVerified(context.Background(), nil, nil, fakeGetenv(nil))
+	})
+}
