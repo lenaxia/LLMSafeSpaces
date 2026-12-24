@@ -99,14 +99,16 @@
         { "path": "frontend/src/hooks/useContractStream.2469.test.tsx", "lane": "vitest", "note": "the pair-bearing heal / the unjoinable documented drop / the re-key" },
         { "path": "frontend/src/components/chat/MessagePart.2469.test.tsx", "lane": "vitest", "note": "the question tool-call renders the structured card, never the ✗+JSON dump" },
         { "path": "frontend/src/session/fold.2469b.test.ts", "lane": "vitest", "note": "the fold's keyed-append / announced-part arms (the documented-guard family)" },
-        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "the e2e render shapes: tokens live without reload; the ask renders in the streaming window; the unjoinable shape renders nothing" }
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "the e2e render shapes: tokens live without reload; the ask renders in the streaming window; the unjoinable shape renders nothing" },
+        { "path": "frontend/tests/e2e/contract-real-binary-browser-2480.spec.ts", "lane": "playwright", "note": "the REAL-BINARY × REAL-BROWSER cell (the #2480 audit D4): the pinned binary's stream through the PRODUCTION chain into the real browser fold, the render asserted MID-TURN without a reload — the origin-pin's TS twin; the arm is opt-in (E2E_REAL_BINARY=1, the origin-pin job's browser leg) and skips loudly naming the gate elsewhere" }
       ]
     },
     {
       "id": "RC-1",
       "pins": [
         { "path": "frontend/src/hooks/useContractStream.2469.test.tsx", "lane": "vitest", "note": "§2.10 RC-1 (the message appearance): the pair-bearing heal + the unjoinable documented drop — a sent message renders immediately; a live turn's messages appear LIVE (the #2469 symptom-1 class)" },
-        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "tokens_stream_live_no_reload_e2e (the window marker proves the document never reloaded) + unjoinable_frames_never_render_e2e (never a wrong-key render)" }
+        { "path": "frontend/tests/e2e/contract-stream-live-render-2469.spec.ts", "lane": "playwright", "note": "tokens_stream_live_no_reload_e2e (the window marker proves the document never reloaded) + unjoinable_frames_never_render_e2e (never a wrong-key render)" },
+        { "path": "frontend/tests/e2e/contract-real-binary-browser-2480.spec.ts", "lane": "playwright", "note": "the real-binary execution of RC-1's live arm: the tokens arrive LIVE in the real browser over the real binary's stream (mid-turn), never completion-plus-reload — the #2469 symptom-1 class over the REAL chain, not the route-intercepted harness" }
       ]
     },
     {

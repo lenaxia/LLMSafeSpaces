@@ -831,6 +831,29 @@ jobs:
         if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
 
+      # The #2480 audit's D4 fix: the e2e tier's real-browser × real-binary
+      # cell — the Playwright spec executing the REAL binary's stream → the
+      # real SSE → the real browser fold → the real render as ONE path
+      # (contract-real-binary-browser-2480.spec.ts, the #2469 livestream
+      # pin's TS twin; every other e2e spec drives a route-intercepted
+      # backend — the audit's finding was that this cell was EMPTY across
+      # the whole tier). The bridge
+      # (cmd/workspace-agentd/e2e_browser_bridge_2480_test.go) wires the
+      # production chain unexported-verbatim and serves the
+      # /contract-events leg the ProxyHandler wires; the provider IS the
+      # stub relay (LLM_* credentials are minted from it, never
+      # consulted), so the ONLY prerequisite is the binary above. Gated on
+      # the 2.x pin (the livestream pin's own disarm posture). Without
+      # E2E_REAL_BINARY the spec skips loudly naming the gate — the
+      # default e2e lane is the route-intercepted tier.
+      - name: "Run the #2480 D4 real-browser × real-binary cell (Playwright over the production chain)"
+        if: env.PIN_IS_2X == 'true'
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          E2E_REAL_BINARY=1 OPENCODE_BINARY="${OPENCODE_BINARY}" npx playwright test contract-real-binary-browser-2480
+
       # #1722: the abort-path busy-settle repro (real opencode + real
       # abort mid-tool + the clear burst dropped at the /event boundary)
       # is the one V1-wire freeze leg: raw V1 routes by design, so it
