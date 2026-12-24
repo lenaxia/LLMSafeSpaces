@@ -5,6 +5,12 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **opencode sessions: the live streaming render — the render-plane delta join (#2469, iteration 2).** The reopened owner symptom (responses appear only once completed, after the #2471 id-join fix) root-caused first-hand by the runtime trace over the REAL pinned binaries (2.4.5 AND 2.5.1) through the production chain: the real 2.x wire's text stream is the flat `session.text.started/delta/ended` family addressing events by assistant message + ordinal with **no part id** — its PART_DELTA frames carried an empty PartId and the text part was never announced, so BOTH folds (the server projection and the frontend/reference fold) dropped every delta: nothing rendered live, the text appearing only via the boundary's MESSAGE_END + history. The translator now reconstructs the part lifecycle (`session.text.started` → the announcing PART_START, the deltas keyed by the derived identity `derivedTextPartID` (assistantMessageID + ordinal — deterministic across the family), `session.text.ended` → the authoritative PART_END with the full text); the fold's join is unchanged. Born-red pins: the translator lifecycle pins + the reference-fold render pins (RED on the pre-fix tree, first-hand A/B) and the **real-binary livestream pin** (`cmd/workspace-agentd/livestream_real_binary_2469_test.go`, the origin-pin CI job): the pinned binary's own event stream through the production chain with the render asserted MID-TURN — 0 distinct text states pre-fix, 8 post-fix, over the real 2.5.1 wire. The deciding evidence also refuted the remaining candidates (the #1313 held-POST window and an emission-path filter): the deltas arrive live and phrase-keyed through Authority.Events AND the /contract-events proxy mid-turn; the e2e streaming fixtures now carry the frames the production translator actually emits (the announced part, keyed deltas, the authoritative ended).
+
 ## [0.44.71] - 2026-12-23
 
 ### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)

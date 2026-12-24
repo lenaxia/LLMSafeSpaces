@@ -815,6 +815,17 @@ jobs:
       - name: Run the origin e2e (real opencode at the Dockerfile pin + real agentd dispatch, generation-latched)
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestOriginE2E ./cmd/workspace-agentd/
 
+      # #2469 iteration 2: the REAL-BINARY livestream pin — the pinned
+      # binary's own event stream (the flat session.text.* family,
+      # captured verbatim) through the production chain (tracker →
+      # authority → Events → the fold), the render asserted MID-TURN.
+      # The iteration-1 pins ran over a fake SSE whose deltas carried
+      # part ids — a wire shape the real binaries never emit — and
+      # passed CI while the fleet's live path rendered nothing; this
+      # pin makes the real wire's stream shape the CI-observable.
+      - name: "Run the #2469 real-binary livestream pin (real opencode at the Dockerfile pin, mid-turn render)"
+        run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
+
       # #1722: the abort-path busy-settle repro (real opencode + real
       # abort mid-tool + the clear burst dropped at the /event boundary)
       # is the one V1-wire freeze leg: raw V1 routes by design, so it
