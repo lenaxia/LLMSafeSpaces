@@ -48,7 +48,7 @@ func TestBoardSpawner_ModelUnresolvedRefuses(t *testing.T) {
 		{ErrorCode: agentd.ErrorCodeModelUnresolved,
 			Detail: `model source "opencode-relay/big-pickle" does not resolve against the rendered provider set`},
 	}}
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.9"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.9"}, exe, nil, nil, nil)
 
 	id, err := spawner(context.Background(), c)
 	require.Empty(t, id, "a refused spawn mints no session")
@@ -80,7 +80,7 @@ func TestBoardSpawner_ModelRefusalBeforePersonaDegrade(t *testing.T) {
 	exe := &a8StubDispatcher{resps: []*apiwf.NodeExecResponse{
 		{ErrorCode: agentd.ErrorCodeModelUnresolved, Detail: "model leg unrouted"},
 	}}
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.9"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.9"}, exe, nil, nil, nil)
 
 	_, err := spawner(context.Background(), c)
 	require.Error(t, err)
@@ -106,7 +106,7 @@ func TestBoardSpawner_ModelNotInImageCatalogRefuses(t *testing.T) {
 		{ErrorCode: agentd.ErrorCodeModelNotInImageCatalog,
 			Detail: `model "acme/acme-large" resolves against the rendered provider config but is NOT served by the harness image's live catalog`},
 	}}
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.11"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.11"}, exe, nil, nil, nil)
 
 	id, err := spawner(context.Background(), c)
 	require.Empty(t, id)
@@ -132,7 +132,7 @@ func TestBoardSpawner_SessionlessOtherCodesStillFailPlain(t *testing.T) {
 	exe := &a8StubDispatcher{resps: []*apiwf.NodeExecResponse{
 		{ErrorCode: agentd.ErrorCodeAgentNotFound, Detail: `agent "x" not found`},
 	}}
-	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.9"}, exe, nil, nil)
+	spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.9"}, exe, nil, nil, nil)
 
 	_, err := spawner(context.Background(), c)
 	require.Error(t, err)

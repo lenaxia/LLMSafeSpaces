@@ -135,6 +135,25 @@ func WithPendingInputSource(src PendingInputSource) Option {
 	return func(s *Service) { s.pending = src }
 }
 
+// SessionIndexRegistrar is the #2470 repair seam the reconciler's
+// session-index sweep registers board-claimed sessions through — the
+// design-0066 §4.2 registration seam's best-effort wrapper (satisfied
+// structurally by the api's *sessionindex.Service: Register wraps
+// EnsureSessionRegistered behind the known-registered LRU and never
+// fails the caller's write; the sweep degrades to "" on a failed mint
+// and the next sweep re-scans). The board layer never mints its own
+// session_index row: ONE DB write path can create a short id.
+type SessionIndexRegistrar interface {
+	Register(ctx context.Context, workspaceID, sessionID, harnessType string) string
+}
+
+// WithSessionIndexRegistrar installs the #2470 index-gap repair seam
+// (session_index_sweep.go). Nil = the sweep is inert (the pre-#2470
+// semantics byte-identical).
+func WithSessionIndexRegistrar(r SessionIndexRegistrar) Option {
+	return func(s *Service) { s.sessionIndex = r }
+}
+
 // Service is the ONE canonical action layer (design §4.2): guards,
 // validation, idempotency, and audit live here; every projection is a thin
 // adapter. Safe for concurrent use (pgxpool arbitrates; Postgres is the
@@ -149,6 +168,10 @@ type Service struct {
 	aborter    WorkerAborter
 	drift      PRDriftSource
 	pending    PendingInputSource
+	// sessionIndex is the #2470 index-gap repair seam: the reconciler's
+	// sweep registers board-claimed sessions the index never saw. Nil =
+	// inert (the pre-#2470 semantics).
+	sessionIndex SessionIndexRegistrar
 	// turnEvidence is the #1832 WS4 stillborn guard's source: a
 	// session's actual message/output count. Nil = the guard is inert
 	// (today's timestamp-rule semantics).

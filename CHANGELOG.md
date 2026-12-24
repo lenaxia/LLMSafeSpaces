@@ -5,6 +5,48 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.72] - 2026-12-23
+
+### Fixed — SetModel's live push never reached an already-running session's own pinned model
+
+- Root cause, confirmed live: a workspace-level model change
+  (`PUT /workspaces/:id/model`) correctly persisted the new default
+  to Postgres and correctly pushed the harness's AGENT-level default
+  (`PatchConfig` → `PATCH /api/experimental/config`,
+  `agents.build.model`) — but an already-running session keeps its
+  OWN pinned model (set at session creation, or by any prior explicit
+  switch), and that per-session pin overrides the agent default. A
+  session stuck on a free-tier model the upstream relay had since
+  deprecated stayed stuck through every SetModel call forever, even
+  though the workspace default and the UI's "current model" both
+  correctly showed the new selection — confirmed by the message
+  history's own typed `410 ModelDeprecated` error repeating on every
+  retry, including the platform's own auto-resume.
+- `SetModel` now also pushes the SAME resolved model into every
+  already-running, non-archived session on the workspace via the
+  real per-session route (`POST /api/session/:id/model`,
+  `pkg/agent.Adapter.SetSessionModel` — already implemented for both
+  the opencode and pi harnesses; this fix adds no new adapter code,
+  only a new narrow `SessionModelPusher` seam
+  (`api/internal/handlers/models_handler.go`) so `ModelsHandler`
+  depends on exactly `ListSessions` + `SetSessionModel`, matching the
+  existing `ModelClient` split's own rationale). Wired from the
+  already-constructed shared `agent.Adapter` instance in `app.go` —
+  no second client built. A session already on the target model is
+  skipped; a push failure on one session is logged and never blocks
+  the others or fails the request (the workspace default and agent
+  config are already durably persisted by the time this runs).
+- Pinned by 4 new tests
+  (`api/internal/handlers/models_handler_session_push_test.go`): the
+  core fix (a session on a dead model gets pushed, an archived
+  session doesn't, a session already correct is skipped), the
+  nil-pusher no-op default, the best-effort contract on a
+  session-listing failure, and per-session failure isolation.
+- Verified live on the cluster: the one real session this surfaced
+  on (session `elder-engine-pricks`) was fixed by hand via the same
+  route this change now calls automatically, confirmed via its own
+  `GET /api/session/:id` echoing the new model back.
+
 ## [0.44.71] - 2026-12-23
 
 ### Fixed — opencode sessions' live path: streaming, live message appearance, and the ask UI no longer require the completion + reload (#2469)
@@ -114,6 +156,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ## [Unreleased]
+
+### Fixed — board workers register in the session index at the mint (#2470)
+
+- Root-caused the raw-ID-claim cascade (#2470): board workers were
+  created inside the workspace pod with nothing registering them in the
+  platform's session index — the index is what mints the 3-word name
+  (`EnsureSessionRegistered`), the spawner never called it, and the
+  background cleanup only fixed sessions already indexed
+  (`proxy_session_index.go`'s `backfillShortIDs` walks
+  `ListByWorkspace`, which cannot see a session with no row). A worker
+  got a name only by accident, when an unrelated path happened to see
+  it (the pod's context-usage updates, `proxy_usagestream.go` — the
+  accident the #2367 lane tears kill), making the cascade constant:
+  raw-ID claims + the `assignee_session_deprecated` flag, unroutable
+  `send_message`, the `generation_unhealthy` spam, ghost claims
+  blocking every manager verb, and a missing Workers group (the
+  sidebar is built from the index).
+- The spawner registers the freshly-minted worker session AT THE MINT
+  (`board_spawner.go`, via the sessionindex service's best-effort
+  `Register` wrapper over the design-0066 mint) — immediately after
+  the session is created, before the claim is recorded and before any
+  surface reads it (the origin mark included). Best-effort by
+  contract: a failed registration logs and the spawn still succeeds.
+- The reconciler's sweep gains the session-index gap arm
+  (`pkg/board/session_index_sweep.go`): the reconciler knows the
+  claims (the tasks' assignee ids), so the index gap for exactly those
+  ids is repaired by the sweep (budgeted, idempotent, both identity
+  forms mirroring the phantom reap's resolution, deleted rows never
+  resurrected) — the eventual leg beneath the mint-time
+  registration, running BEFORE the phantom phase so a repairable gap
+  heals instead of reaping a live worker.
+- Born-red pins per #2416: `api/internal/app/board_spawner_register_pin_test.go`
+  (the mint-time registration, the origin-mark ordering, the
+  best-effort degradation, the A8-degraded final session, the
+  session-less arms register nothing incl. the #1470 preserved-id arm
+  — 4 RED pre-fix first-hand A/B, mutation-verified, 9/9 GREEN
+  post-fix) and
+  `pkg/board/session_index_sweep_integration_test.go` (the real-PG
+  tier: the sweep repairs exactly the board-claimed gap and is
+  idempotent; a registered claim resolves to a 3-word name with no
+  deprecation flag while the raw+flag shape stays the pinned pre-fix
+  contrast; the repaired row is listable — the Workers group's shape;
+  a registered claim survives the phantom verdict while a deleted row
+  is never resurrected and stays the reap's jurisdiction; the
+  phrase-form guards pinned both ways — a rowless phrase-form claim is
+  never minted for (#1817) and a resolving phrase-form assignee is not
+  a gap), wired into the CI PG lane's run filter.
 
 ## [0.44.70] - 2026-12-23
 

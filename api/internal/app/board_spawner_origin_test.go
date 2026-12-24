@@ -59,7 +59,7 @@ func TestBoardSpawner_RecordsWorkerOriginMark(t *testing.T) {
 	var captured *apiwf.NodeExecRequest
 	exe := stubDispatcher{capture: &captured, session: "sess-fresh-1"}
 	rec := &stubOriginRecorder{}
-	spawner := newBoardSpawner(&act, &exe, rec, nil)
+	spawner := newBoardSpawner(&act, &exe, rec, nil, nil)
 
 	id, err := spawner(context.Background(), originTestClaim())
 	if err != nil || id != "sess-fresh-1" {
@@ -98,7 +98,7 @@ func TestBoardSpawner_OriginMarkFailureStillSpawns(t *testing.T) {
 	var captured *apiwf.NodeExecRequest
 	exe := stubDispatcher{capture: &captured, session: "sess-fresh-2"}
 	rec := &stubOriginRecorder{failWith: errors.New("db down")}
-	spawner := newBoardSpawner(&act, &exe, rec, nil)
+	spawner := newBoardSpawner(&act, &exe, rec, nil, nil)
 
 	id, err := spawner(context.Background(), originTestClaim())
 	if err != nil || id != "sess-fresh-2" {
@@ -113,7 +113,7 @@ func TestBoardSpawner_NilOriginRecorderSkipsMarking(t *testing.T) {
 	act := stubActivator{ip: "10.42.0.7"}
 	var captured *apiwf.NodeExecRequest
 	exe := stubDispatcher{capture: &captured, session: "sess-fresh-3"}
-	spawner := newBoardSpawner(&act, &exe, nil, nil)
+	spawner := newBoardSpawner(&act, &exe, nil, nil, nil)
 
 	id, err := spawner(context.Background(), originTestClaim())
 	if err != nil || id != "sess-fresh-3" {
@@ -128,7 +128,7 @@ func TestBoardSpawner_FailedSpawnRecordsNothing(t *testing.T) {
 	act := stubActivator{ip: "10.42.0.7"}
 	exe := failingDispatcher{}
 	rec := &stubOriginRecorder{}
-	spawner := newBoardSpawner(&act, &exe, rec, nil)
+	spawner := newBoardSpawner(&act, &exe, rec, nil, nil)
 
 	if _, err := spawner(context.Background(), originTestClaim()); err == nil {
 		t.Fatal("expected spawn error")
@@ -151,7 +151,7 @@ func TestBoardSpawner_TriggeredRetentionPrunesOnCreate(t *testing.T) {
 	retain := func(ctx context.Context, workspaceID, podIP, keepSessionID string) {
 		pruned <- []string{workspaceID, podIP, keepSessionID}
 	}
-	spawner := newBoardSpawner(&act, &exe, rec, retain)
+	spawner := newBoardSpawner(&act, &exe, rec, nil, retain)
 
 	id, err := spawner(context.Background(), originTestClaim())
 	if err != nil || id != "sess-fresh-4" {
