@@ -44,6 +44,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apiwf "github.com/lenaxia/llmsafespaces/api/internal/workflows"
+	"github.com/lenaxia/llmsafespaces/pkg/agentd"
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 	"github.com/lenaxia/llmsafespaces/pkg/workflows"
 )
@@ -202,7 +203,12 @@ func TestBoardSpawner_DegradedEpisodeRegistersTheFinalSession(t *testing.T) {
 // TestBoardSpawner_NoRegistrationWithoutASession — every session-less
 // arm (the model refusal, model_apply_failed, the empty envelope)
 // registers NOTHING: there is no session to name, and a phantom index
-// row would be the #1817 ghost-row class.
+// row would be the #1817 ghost-row class. The model_apply_failed
+// subtest is the #1470 shape: the envelope REPORTS the preserved
+// session id, but the refusal — not the id — is the verdict, so a
+// preserved id must never reach the registration seam (a registration
+// call hoisted above the refusal checks would mint an index row for a
+// refused, never-claimed session — this subtest reds that hoist).
 func TestBoardSpawner_NoRegistrationWithoutASession(t *testing.T) {
 	var events []pinRegEvent
 	reg := &pinRegistrar{events: &events}
@@ -216,6 +222,19 @@ func TestBoardSpawner_NoRegistrationWithoutASession(t *testing.T) {
 		_, err := spawner(context.Background(), registerPinClaim())
 		require.Error(t, err)
 		assert.Empty(t, events, "a refused spawn registers nothing")
+	})
+
+	t.Run("model_apply_failed_preserves_session_never_registers", func(t *testing.T) {
+		events = nil
+		exe := &a8StubDispatcher{resps: []*apiwf.NodeExecResponse{
+			{SessionID: "sess-preserved-by-refusal", ErrorCode: agentd.ErrorCodeModelApplyFailed, Detail: "apply refused"},
+		}}
+		spawner := newBoardSpawner(&stubActivator{ip: "10.42.0.9"}, exe, nil, reg, nil)
+		id, err := spawner(context.Background(), registerPinClaim())
+		require.Error(t, err, "the model-apply refusal fails the spawn")
+		require.Empty(t, id, "the refusal — not the preserved id — is the verdict (#1470)")
+		assert.Empty(t, events,
+			"the preserved session id NEVER reaches the registration seam — a hoisted register would mint an index row for a refused, never-claimed session")
 	})
 
 	t.Run("dispatch_error", func(t *testing.T) {

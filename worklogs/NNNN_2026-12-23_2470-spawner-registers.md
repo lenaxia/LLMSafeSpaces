@@ -38,7 +38,7 @@ Registration rides `SessionIndexRegistrar` (new Option `WithSessionIndexRegistra
 - `TestBoardSpawner_RegistrationPrecedesTheOriginMark` — ordering over ONE shared event log: registration lands before the origin mark (the issue's "the 3-word name exists before any surface reads it").
 - `TestBoardSpawner_RegistrationFailureNeverFailsTheSpawn` — best-effort: "" from the registrar, the spawn still returns the session id, the origin mark still lands.
 - `TestBoardSpawner_DegradedEpisodeRegistersTheFinalSession` — the A8 re-dispatch registers the FINAL session id, never the abandoned mint.
-- `TestBoardSpawner_NoRegistrationWithoutASession` — the model refusal, the dispatch error, and the empty envelope register NOTHING (no phantom rows).
+- `TestBoardSpawner_NoRegistrationWithoutASession` — the model refusal, the model-apply refusal (#1470: the envelope's PRESERVED session id never reaches the seam — the hoisted-register mutation reds exactly this subtest first-hand), the dispatch error, and the empty envelope register NOTHING (no phantom rows).
 - `TestBoardSpawner_NilRegistrarStillSpawns` — the nil-seam tolerance.
 
 ### 3b. Real-PG tier — `pkg/board/session_index_sweep_integration_test.go` (NEW, `//go:build integration`, BoardSuite)
@@ -71,6 +71,11 @@ The suite's fakeSpawner deliberately does NOT register (the pre-fix production s
 - COORDINATE.md — the claim row (files, status, never-self-merge).
 - No migration (the sweep writes through the existing index schema; no new tables/columns).
 
-## 6. Posture
+## 6. Review round 0 (github-actions, verdict request-changes @ 208fd59f4) — both findings FIXED
+
+- **Finding 1 (test-integrity, session_index_sweep.go:113)**: the phrase-form skip had no test. FIXED with two BoardSuite pins: `TestPin_PhraseFormRowlessClaimIsNeverMintedFor` (a claim whose assignee is the PHRASE form and rowless → repairs=0, the registrar never called with the phrase id, NO phrase-keyed row appears — the #1817 ghost-row class cannot materialize — and the reap verdicts the claim: a regression removing the guard reds BOTH assertions) and `TestPin_PhraseFormResolvedClaimIsNotAGap` (the durable-identity arm: a phrase-form assignee whose identity RESOLVES through the index is not a gap and survives the phantom verdict — the dual-form resolution pinned both ways). The integration tier's born-red rides CI (no PG in this sandbox): removing the guard makes the repair count tick and a phrase-keyed row appear, reding both assertions by construction.
+- **Finding 2 (test-integrity, board_spawner_register_pin_test.go:203)**: the doc comment named the `model_apply_failed` arm without a subtest. FIXED: `model_apply_failed_preserves_session_never_registers` — the #1470 shape (the envelope reports the preserved session id; the refusal is the verdict) asserts the preserved id NEVER reaches the registration seam. Born-red A/B first-hand: with the register call HOISTED above the refusal checks (the reviewer's named uncaught scenario), exactly this subtest REDs; reverted, all green.
+
+## 7. Posture
 
 PR `fix/2470-spawner-registers` Refs #2470, handed to the AI reviewer (APPROVED required); **never self-merge** — the review lane owns the merge.

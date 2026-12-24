@@ -287,3 +287,77 @@ func (s *BoardSuite) TestPin_RegisteredClaimSurvivesThePhantomVerdict() {
 	s.Require().GreaterOrEqual(res2.PhantomReaps, 1,
 		"the genuinely-dead claim is the reap's verdict — the sweep never shields it")
 }
+
+// TestPin_PhraseFormRowlessClaimIsNeverMintedFor — the sweep's
+// phrase-form guard, pinned (review r0, finding 1): a claim whose
+// assignee_session is PHRASE-shaped and has NO index row is never
+// minted for — Register(phrase) would create the #1817 phantom-row
+// class (a session row keyed by the phrase itself), with the repair
+// count even ticking. The rowless phrase-form claim remains the reap's
+// jurisdiction (a regression removing the guard reds BOTH assertions:
+// repairs would tick to 1 AND a phrase-keyed row would appear).
+func (s *BoardSuite) TestPin_PhraseFormRowlessClaimIsNeverMintedFor() {
+	ws, c, _ := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+
+	// The #1850 durable-identity shape: the stored assignee is the
+	// wire PHRASE (the row's identity was rewritten to the durable
+	// form), and the index row is GONE (the death the reap's machinery
+	// owns). A fixed 3-word phrase — the #1756 shape.
+	phraseID := "calm-quartz-hums"
+	_, err := s.pool.Exec(context.Background(),
+		`UPDATE tasks SET assignee_session=$1 WHERE id=$2`, phraseID, c.TaskID)
+	s.Require().NoError(err)
+	s.ageClaimPastPhantomGrace(c.TaskID)
+
+	reg := &sweepRegistrar{pool: s.pool}
+	recon := s.sweepReconWith(reg)
+	s.renewClaimLease(c.TaskID)
+	res, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(0, res.SessionIndexRepairs,
+		"a phrase-form rowless claim is NEVER minted for — the #1817 phantom-row class")
+	s.Require().Empty(reg.registeredCalls(),
+		"the registrar was never called with the phrase id")
+	s.Require().Empty(s.indexPhraseFor(ws, phraseID),
+		"no index row exists keyed by the phrase — the ghost-row class cannot appear")
+	s.Require().GreaterOrEqual(res.PhantomReaps, 1,
+		"the rowless phrase-form claim is the reap's jurisdiction — the sweep never shields it")
+}
+
+// TestPin_PhraseFormResolvedClaimIsNotAGap — the durable-identity
+// arm: a phrase-form assignee whose identity RESOLVES through the
+// index's phrase form (the #1850 rewrite with a live row) is not a
+// gap — no mint (the dual-form gap predicate matches), and the claim
+// survives the phantom verdict (the reap's own resolution shape
+// answers the phrase form).
+func (s *BoardSuite) TestPin_PhraseFormResolvedClaimIsNotAGap() {
+	ws, c, rawAssignee := s.seedClaimedStory()
+	defer s.clearSessionIndex(ws)
+
+	// Mint the session under its RAW id, then rewrite the stored
+	// assignee to the PHRASE form (the #1850 durable-identity shape
+	// with a live resolving row).
+	phrase, err := shortid.MintPhrase()
+	s.Require().NoError(err)
+	_, err = s.pool.Exec(context.Background(),
+		`INSERT INTO session_index (workspace_id, session_id, short_id, message_count, updated_at)
+		 VALUES ($1, $2, $3, 0, NOW())
+		 ON CONFLICT (workspace_id, session_id) DO NOTHING`, ws, rawAssignee, phrase)
+	s.Require().NoError(err)
+	_, err = s.pool.Exec(context.Background(),
+		`UPDATE tasks SET assignee_session=$1 WHERE id=$2`, phrase, c.TaskID)
+	s.Require().NoError(err)
+	s.ageClaimPastPhantomGrace(c.TaskID)
+
+	reg := &sweepRegistrar{pool: s.pool}
+	recon := s.sweepReconWith(reg)
+	s.renewClaimLease(c.TaskID)
+	res, err := recon.Sweep(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(0, res.SessionIndexRepairs,
+		"a phrase-form assignee whose identity resolves through the index is NOT a gap")
+	s.Require().Empty(reg.registeredCalls(), "no mint — the dual-form resolution answers")
+	s.Require().Equal(0, res.PhantomReaps,
+		"the resolving claim survives the phantom verdict (the reap answers the phrase form)")
+}

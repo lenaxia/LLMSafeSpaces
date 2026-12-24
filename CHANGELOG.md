@@ -116,16 +116,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Born-red pins per #2416: `api/internal/app/board_spawner_register_pin_test.go`
   (the mint-time registration, the origin-mark ordering, the
   best-effort degradation, the A8-degraded final session, the
-  session-less arms register nothing — 4 RED pre-fix first-hand A/B,
-  mutation-verified, 8/8 GREEN post-fix) and
+  session-less arms register nothing incl. the #1470 preserved-id arm
+  — 4 RED pre-fix first-hand A/B, mutation-verified, 9/9 GREEN
+  post-fix) and
   `pkg/board/session_index_sweep_integration_test.go` (the real-PG
   tier: the sweep repairs exactly the board-claimed gap and is
   idempotent; a registered claim resolves to a 3-word name with no
   deprecation flag while the raw+flag shape stays the pinned pre-fix
   contrast; the repaired row is listable — the Workers group's shape;
   a registered claim survives the phantom verdict while a deleted row
-  is never resurrected and stays the reap's jurisdiction), wired into
-  the CI PG lane's run filter.
+  is never resurrected and stays the reap's jurisdiction; the
+  phrase-form guards pinned both ways — a rowless phrase-form claim is
+  never minted for (#1817) and a resolving phrase-form assignee is not
+  a gap), wired into the CI PG lane's run filter.
 
 ## [0.44.70] - 2026-12-23
 
