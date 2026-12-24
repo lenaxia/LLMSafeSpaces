@@ -240,6 +240,8 @@ verify-then-yield pattern applied, first-hand:
   App-identity mint per Rule 0b is unavailable here; the deviation is
   recorded per the #2379 precedent, and the review lane's acceptance of
   lenaxia-authored PRs re-verified empirically on today's ledger:
-  #2453/#2454/#2456/#2458/#2459 all MERGED APPROVED, author lenaxia).
+  #2453/#2456/#2458/#2459 all MERGED APPROVED, author lenaxia; the
+  r0 correction: #2454 was closed UNMERGED — its content landed via
+  superseding #2455, which merged; API-verified per-PR).
   Never self-merge — the verdict is the reviewer lane's.
 
