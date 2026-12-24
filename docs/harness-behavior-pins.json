@@ -77,7 +77,9 @@
         { "path": "cmd/workspace-agentd/sessionstate/authority_orphan_sweep_test.go", "lane": "battery-tier1", "selector": "TestReseed", "note": "the reseed generation-change orphan sweep (TestReseed selector covers TestReseedGenerationChange_*)" },
         { "path": "cmd/workspace-agentd/control_socket_parity_gate_test.go", "lane": "battery-tier1", "selector": "TestControlSocketHarnessParityGate", "note": "the control-socket parity gate (the §1.3 ledgered-absence enforcement)" },
         { "path": "cmd/workspace-agentd/third_harness_proof_test.go", "lane": "battery-tier1", "selector": "TestThirdHarness", "note": "the third-harness embedding proof" },
-        { "path": "tests/harness/restartmidwork", "lane": "battery-tier1", "selector": "TestHarnessRestartMidWorkRecovery$|TestHarnessRestartMidWorkFailureModesBornRed", "note": "the restart-mid-work work-continuation suite (the 2026-12-16 owner directive leg)" }
+        { "path": "tests/harness/restartmidwork", "lane": "battery-tier1", "selector": "TestHarnessRestartMidWorkRecovery$|TestHarnessRestartMidWorkFailureModesBornRed", "note": "the restart-mid-work work-continuation suite (the 2026-12-16 owner directive leg)" },
+        { "path": "cmd/workspace-agentd/credential_readiness_test.go", "lane": "battery-tier1", "selector": "TestPin_CredReady_", "note": "the boot-replay credential-resolution gate (2026-12-24): an ACTIVE probe, independent of opencode's own self-reported providers_connected (which fires on CONFIGURED, not RESOLVED) — confirmed live, a correctly-decided bounded re-arm still failed on this exact gap" },
+        { "path": "cmd/workspace-agentd/session_tracker_connected_test.go", "lane": "battery-tier1", "selector": "TestPin_SSEConnected_", "note": "the boot-replay SSE-connect gate (2026-12-24): a real, observable WaitConnected signal for sessionStatusTracker.subscribe's own background-goroutine startup race, so a resumed turn's session.execution.failed event (the SAME self-heal turn_resume.go:330 already handles at steady state) is not lost to an unsubscribed stream" }
       ]
     },
     {

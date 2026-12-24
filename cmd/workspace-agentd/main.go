@@ -305,6 +305,15 @@ func main() {
 	// #1760: the supervisor-restart log — watchdog fires (this process
 	// runs the watchdog loop) plus the single-container crash observer.
 	restartLog := newAgentRestartLog()
+	// Hoisted ahead of its historical construction point (previously
+	// built just before serverDeps, well after startBootTurnReplay had
+	// already fired): the credential-readiness gate below needs a real
+	// gateRecorder to record gateCredentialsVerified's reached-at
+	// timing, and that gate must run BEFORE the boot replay, not after
+	// it. One instance, reused for serverDeps.gr further down — no
+	// second gateRecorder is constructed.
+	startedAt := time.Now()
+	gr := newGateRecorder(startedAt, agentdGateDurationSeconds, log)
 	proc := startManagedProcess(bgCtx, supervise, sseTracker, stateAuthority, servingHealthCache, restartLog)
 	if stateAuthority != nil {
 		startStateAuthorityReseed(bgCtx, stateAuthority, sessionstate.ReseedReasonBoot)
@@ -334,6 +343,37 @@ func main() {
 	if harnessZombieSweepArmed(os.Getenv) {
 		startHarnessZombieSweeper(bgCtx, client)
 	}
+
+	// 2026-12-24: close the credential-resolution race confirmed live
+	// on a real workspace pod (AI.Error.Authentication: Missing auth
+	// credential, opencode's SessionRunner.drain, exactly coincident
+	// with the boot replay's "turn auto-resume fired" line) — wait for
+	// agentd's OWN AWS SDK credential chain to resolve before firing
+	// opencode's first-ever LLM call. See credential_readiness.go for
+	// why providers_connected cannot stand in for this. Bounded
+	// (credentialReadinessTimeout); never blocks boot indefinitely.
+	waitForCredentialsVerified(bgCtx, nil, gr, credentialReadinessGetenv)
+
+	// 2026-12-24: close the SECOND race the same incident exposed —
+	// sseTracker.subscribe (server.go) runs as an independent
+	// background goroutine with its own 2s-30s reconnect backoff,
+	// started roughly concurrently with opencode's own process launch.
+	// If the boot replay's resumed turn fails BEFORE that goroutine's
+	// first successful SSE connection, the resulting
+	// session.execution.failed event is emitted and lost: nothing is
+	// subscribed yet to receive it, and turnResumeSup.Observe (the
+	// SAME event-driven self-heal that already re-fires correctly on
+	// this exact outcome at steady-state runtime, turn_resume.go:330)
+	// never sees it. Waiting here means the boot replay's own failure,
+	// if the credential gate above still missed the race, is at least
+	// visible to the self-heal path that already exists — this is the
+	// cheap, bounded half of the fix; the gate above is the real one.
+	sseConnectCtx, sseConnectCancel := context.WithTimeout(bgCtx, sseBootConnectTimeout)
+	if err := sseTracker.WaitConnected(sseConnectCtx); err != nil {
+		log.Warn("boot sequence: SSE subscriber did not connect within the bound — firing the boot replay anyway (never block boot indefinitely); a resumed turn's failure event may be missed by the self-heal path",
+			zap.Error(err))
+	}
+	sseConnectCancel()
 
 	// #2420 item 6 (design 0080 §6.2): the boot-time resume-replay —
 	// the ONE pass that re-drives a cut-interrupted turn through the
@@ -369,7 +409,11 @@ func main() {
 	runEventbusConsumers(bgCtx, &bgWg, workspaceBus, notifier, password, log)
 	startSessionNotifierLoops(bgCtx, &bgWg, notifier)
 
-	startedAt := time.Now()
+	// startedAt and gr are the instances hoisted above, before
+	// startManagedProcess — reused here, not re-constructed, so
+	// gateOpencodeUp/gateCredentialsVerified/gateProvidersConnected/
+	// gateReadyzFirst200 all share one boot-relative clock and one
+	// reached-set.
 	var ledgerInFlight func() int64
 	if stateAuthority != nil {
 		ledgerInFlight = stateAuthority.InFlightDeliveries
@@ -382,7 +426,7 @@ func main() {
 		ledgerInFlight:     ledgerInFlight,
 		pressureMonitor:    newMemoryPressureMonitor(),
 		healthCache:        servingHealthCache,
-		gr:                 newGateRecorder(startedAt, agentdGateDurationSeconds, log),
+		gr:                 gr,
 		proc:               proc,
 		password:           password,
 		resolvedAdminToken: bootAdminToken,

@@ -16,8 +16,13 @@ const (
 	gateOpencodeUp         = "opencode_up"
 	gateProvidersConnected = "providers_connected"
 	gateReadyzFirst200     = "readyz_first_200"
+	// gateCredentialsVerified: the AWS SDK's own default credential
+	// chain has resolved successfully. See credential_readiness.go for
+	// why this is a SEPARATE gate from gateProvidersConnected (that one
+	// fires on opencode reporting the provider merely CONFIGURED, which
+	// says nothing about whether its credential chain has resolved).
+	gateCredentialsVerified = "credentials_verified"
 )
-
 // gateRecorder fires exactly once per gate per agentd boot. It emits a
 // structured zap log line and a Prometheus histogram observation the first
 // time each gate transitions from "not yet reached" to "reached".
