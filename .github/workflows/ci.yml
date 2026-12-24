@@ -823,7 +823,12 @@ jobs:
       # part ids — a wire shape the real binaries never emit — and
       # passed CI while the fleet's live path rendered nothing; this
       # pin makes the real wire's stream shape the CI-observable.
+      # Gated on the 2.x pin (the LEG4/LEG5 disarm pattern): the pin's
+      # posture is 2.x-only (the /api/session create route, the
+      # generation latch) — at a 1.x Dockerfile pin the step disarms
+      # (red-by-design gates nothing).
       - name: "Run the #2469 real-binary livestream pin (real opencode at the Dockerfile pin, mid-turn render)"
+        if: env.PIN_IS_2X == 'true'
         run: OPENCODE_BINARY="${OPENCODE_BINARY}" go test -tags=integration -timeout 1500s -count=1 -run TestPin_2469_RealBinaryLivestream ./cmd/workspace-agentd/
 
       # #1722: the abort-path busy-settle repro (real opencode + real

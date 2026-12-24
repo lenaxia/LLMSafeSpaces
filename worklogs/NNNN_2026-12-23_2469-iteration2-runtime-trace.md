@@ -81,6 +81,14 @@ The charter's conditional ("IF the root cause is the #1313 held-POST design: the
 4. The frontend: `fold.2469b.test.ts` 5/5; the full suite + `tsc --noEmit` (results in the PR record).
 5. The scratch files (`api/internal/services/contractstream/zz_scratch_2469b_trace_test.go`, the stubrelay `ReasoningText` probe field) — deleted/reverted before the PR (never committed; the stubrelay extension is REVERTED — the probe served its purpose).
 
-## 8. Bookkeeping
+## 8. Review round 0 (the AI reviewer's verdict: request-changes @ 46048b5d, ledger-validated) — the three findings, answered
+
+1. **robustness (ci.yml:827)** — the real-binary step ran unconditionally while its prerequisite is version-agnostic (`BinaryAvailable` only stats the path) and the pin's posture is 2.x-only: at a 1.x Dockerfile pin the step would have run and deterministically reddened, violating the job's own disarm contract. FIXED: `if: env.PIN_IS_2X == 'true'` (the LEG4/LEG5 pattern), with the disarm ruling in the step comment. The yaml re-verified parse-clean.
+2. **test-integrity (the abiclient pin rode a mirror)** — `fold2469Visible` reimplemented the fold semantics instead of driving the REAL `abiclient.applyEvent` (the production fold the usagestream/canary/lane_tear consumers ride). FIXED: the pin rewritten as an INTERNAL-package test (`package abiclient`) driving `applyEvent` directly over the translated lifecycle — mid-stream accumulation, the authoritative ended repair, AND the no-self-heal drop (a keyed delta for an unannounced part still drops — the real fold's contract, now directly covered for the first time). Honest A/B re-run on the fresh pristine worktree: 6/7 RED (the no-self-heal pin is pre-green BY DESIGN — the real fold never self-healed on either side of the fix; the documented-guard class), 7/7 GREEN post-fix.
+3. **test-integrity (the arm's degrade shapes unpinned)** — FIXED: `TestPin_2469_TextStreamDegradedShapesDropLoudly` — a missing `sessionID` → ok=false (drop, counted); a missing `assistantMessageID` → ok=false; a malformed Properties payload → the `(nil, true, err)` contract (err governs over ok — the authority's recover wall owns it). RED pre-fix (the old arm accepted a delta with only a MessageId — the unkeyed shape — so the missing-key cases passed where they must drop), GREEN post-fix.
+
+The re-verified gates: the scoped pins 7/7 GREEN; ci.yml parse-clean; gofmt clean; the A/B count recorded (6 RED on pristine main).
+
+## 9. Bookkeeping
 
 CHANGELOG [Unreleased]; docs/harness-behavior-contract.md (the B9 row + the pinned-failure-class section's iteration-2 trace + the pins column); CI (the origin-pin job's real-binary step); COORDINATE.md claim row; this worklog (NNNN sentinel — the renumber bot owns the number). PR Refs #2469; AI reviewer to APPROVED; never self-merge.

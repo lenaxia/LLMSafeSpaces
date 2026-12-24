@@ -226,3 +226,43 @@ func TestPin_2469_TextEndedRepairsTheFold(t *testing.T) {
 		t.Fatalf("ended repairs the fold to the authoritative text (%q), got %q (a delta-accumulation leak)", pin2469FullText, parts[wantID])
 	}
 }
+
+// TestPin_2469_TextStreamDegradedShapesDropLoudly — the arm's designed
+// degrade shapes (the Parse contract: (nil, true, err) governs over ok;
+// a frame missing either identity key cannot derive a stable id and MUST
+// drop, counted — never degenerate): each id missing alone → ok=false;
+// a malformed Properties payload → the error path (the authority counts
+// it as a parser failure, never fatal).
+func TestPin_2469_TextStreamDegradedShapesDropLoudly(t *testing.T) {
+	tr := &ABITranslator{}
+
+	// A missing sessionID: the family's frames address one session — a
+	// frame without it cannot join anything.
+	_, ok, err := tr.Parse([]byte(`{"type":"session.text.delta","data":{"assistantMessageID":"` + pin2469MsgID + `","ordinal":0,"delta":"orphan"}}`))
+	if err != nil {
+		t.Fatalf("a missing sessionID takes the DROP path, not the error path: %v", err)
+	}
+	if ok {
+		t.Fatal("a session.text.* frame without sessionID must drop (ok=false) — the projection cannot key it")
+	}
+
+	// A missing assistantMessageID: the derived identity's other half —
+	// same verdict.
+	_, ok, err = tr.Parse([]byte(`{"type":"session.text.delta","data":{"sessionID":"` + pin2469SessionID + `","ordinal":0,"delta":"orphan"}}`))
+	if err != nil {
+		t.Fatalf("a missing assistantMessageID takes the DROP path, not the error path: %v", err)
+	}
+	if ok {
+		t.Fatal("a session.text.* frame without assistantMessageID must drop (ok=false) — no identity, no join")
+	}
+
+	// A malformed Properties payload: the (nil, true, err) contract — the
+	// authority treats err as governing (counted, never fatal).
+	_, ok, err = tr.Parse([]byte(`{"type":"session.text.delta","data":{"sessionID":123,"ordinal":"not-an-int"}}`))
+	if err == nil {
+		t.Fatal("a malformed session.text.* payload must take the error path (nil, true, err) — a silent drop would hide wire drift")
+	}
+	if !ok {
+		t.Fatal("the malformed payload must claim projectability in its error contract (ok=true with err — the authority's recover wall owns it)")
+	}
+}
