@@ -64,4 +64,4 @@ Post-revert: the 5/5 suite GREEN (21–27s per focused run, 27.0s final). The mu
 
 - `frontend/tests/e2e/contract-chat-live-render-2480.spec.ts` (NEW — the five pins above).
 - `CHANGELOG.md` ([Unreleased] block), `COORDINATE.md` (the claim), this worklog. NOTHING else — no frontend source, no contract doc, no CI file (the e2e lane runs the whole `tests/e2e` dir; no run-filter change needed).
-- Full e2e tier run: `npx playwright test --reporter=line` — RUNNING in the background at worklog-write time. RESULT: PENDING — filled below ONLY from the completed run's actual output.
+- Full e2e tier run: `npx playwright test --reporter=line` — **315 passed, 13 skipped, 0 failed** (13.6m, 328 tests collected incl. this lane's 5; workers 2, retries 1 — no flake needed a retry in this run). Recorded first-hand from the lane's completed full-tier run on this head, 2026-12-24.
