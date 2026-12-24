@@ -23,6 +23,7 @@ const (
 	// says nothing about whether its credential chain has resolved).
 	gateCredentialsVerified = "credentials_verified"
 )
+
 // gateRecorder fires exactly once per gate per agentd boot. It emits a
 // structured zap log line and a Prometheus histogram observation the first
 // time each gate transitions from "not yet reached" to "reached".
