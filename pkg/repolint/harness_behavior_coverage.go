@@ -319,9 +319,11 @@ func pinDir(pinPath string, isDir bool) string {
 }
 
 // verifyGoPinInLines checks that ≥1 of the lane's lines runs the pin's
-// package in a way that includes the pin's tests. Three requirements,
-// ALL enforced in every branch (the half-dead-leg rule, review r0 of
-// #2484: a lane that selects nothing of the pin must redden):
+// package in a way that includes the pin's tests. Three requirements —
+// requirements 1 and 2 in EVERY branch; requirement 3 on the
+// -run-bearing battery legs (a package-wide leg executes every test in
+// the package, so there is no selector to agree with there — review
+// r2 of #2484's docstring note):
 //
 //  1. TAG ELIGIBILITY — a pin file carrying a `//go:build integration`
 //     constraint runs ONLY under a line whose -tags carries
