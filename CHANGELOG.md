@@ -5,14 +5,46 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.73] - 2026-12-24
+
+### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
+
+- Merged from PR #2465 (originally from an earlier worker, never
+  previously released): a read-only status view for the platform's
+  Bedrock-via-IRSA admin credential, across every surface —
+  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
+  MCP tool, matching Go/TypeScript/Python SDK methods, and a
+  `BedrockStatusPanel` in the admin settings UI. Reports whether
+  `credentials.bedrockEnabled` is on, whether the credential is
+  actually seeded, the region, the IAM role ARN, and the current model
+  allowlist. Enable/disable stays on the existing generic
+  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
+  separate write tool for that one boolean, by design.
+- Merged 13 commits ahead onto current `main` (which already carries
+  #2468's write-side configurability work on the same files) rather
+  than merged stale — real file-level overlap existed (28 shared
+  files) and was resolved by combining both features' additions,
+  not by discarding either. Caught and fixed 5 real file-interleaving
+  mistakes from an early mechanical resolution pass (Python/TypeScript
+  syntax errors from two separate conflict regions in the same file
+  merging into each other) by re-verifying every touched file's real
+  syntax/build/test status before trusting any resolution, not just
+  the files `tsc`/`go build` happened to catch.
+- Re-confirmed fully green after the merge: Go (`go test ./... -short
+  -timeout 850s`, every package including `cmd/workspace-agentd`),
+  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
+  venv), and the full frontend suite (270 files, 3014 tests) — zero
+  regressions anywhere.
+
 
 ### Fixed
 
 - **opencode sessions: the live streaming render — the render-plane delta join (#2469, iteration 2).** The reopened owner symptom (responses appear only once completed, after the #2471 id-join fix) root-caused first-hand by the runtime trace over the REAL pinned binaries (2.4.5 AND 2.5.1) through the production chain: the real 2.x wire's text stream is the flat `session.text.started/delta/ended` family addressing events by assistant message + ordinal with **no part id** — its PART_DELTA frames carried an empty PartId and the text part was never announced, so BOTH folds (the server projection and the frontend/reference fold) dropped every delta: nothing rendered live, the text appearing only via the boundary's MESSAGE_END + history. The translator now reconstructs the part lifecycle (`session.text.started` → the announcing PART_START, the deltas keyed by the derived identity `derivedTextPartID` (assistantMessageID + ordinal — deterministic across the family), `session.text.ended` → the authoritative PART_END with the full text); the fold's join is unchanged. Born-red pins: the translator lifecycle pins + the reference-fold render pins (RED on the pre-fix tree, first-hand A/B) and the **real-binary livestream pin** (`cmd/workspace-agentd/livestream_real_binary_2469_test.go`, the origin-pin CI job): the pinned binary's own event stream through the production chain with the render asserted MID-TURN — 0 distinct text states pre-fix, 8 post-fix, over the real 2.5.1 wire. The deciding evidence also refuted the remaining candidates (the #1313 held-POST window and an emission-path filter): the deltas arrive live and phrase-keyed through Authority.Events AND the /contract-events proxy mid-turn; the e2e streaming fixtures now carry the frames the production translator actually emits (the announced part, keyed deltas, the authoritative ended).
 
 
+
 ### Fixed — board workers register in the session index at the mint (#2470)
+- The spawner registers the freshly-minted worker session AT THE MINT — immediately after the session is created, before the claim is recorded and before any surface reads it.
 
 - Root-caused the raw-ID-claim cascade (#2470): board workers were
   created inside the workspace pod with nothing registering them in the
@@ -28,7 +60,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `send_message`, the `generation_unhealthy` spam, ghost claims
   blocking every manager verb, and a missing Workers group (the
   sidebar is built from the index).
-- The spawner registers the freshly-minted worker session AT THE MINT
   (`board_spawner.go`, via the sessionindex service's best-effort
   `Register` wrapper over the design-0066 mint) — immediately after
   the session is created, before the claim is recorded and before any
@@ -59,36 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never minted for (#1817) and a resolving phrase-form assignee is not
   a gap), wired into the CI PG lane's run filter.
 
-## [0.44.73] - 2026-12-23
+## [Unreleased]
 
-### Added — read-only Bedrock-via-IRSA status surface (UX/API/MCP/SDK)
+### Fixed
 
-- Merged from PR #2465 (originally from an earlier worker, never
-  previously released): a read-only status view for the platform's
-  Bedrock-via-IRSA admin credential, across every surface —
-  `GET /api/v1/admin/bedrock/status` (admin-only), the `bedrock_status`
-  MCP tool, matching Go/TypeScript/Python SDK methods, and a
-  `BedrockStatusPanel` in the admin settings UI. Reports whether
-  `credentials.bedrockEnabled` is on, whether the credential is
-  actually seeded, the region, the IAM role ARN, and the current model
-  allowlist. Enable/disable stays on the existing generic
-  `PUT /api/v1/admin/settings/credentials.bedrockEnabled` — no
-  separate write tool for that one boolean, by design.
-- Merged 13 commits ahead onto current `main` (which already carries
-  #2468's write-side configurability work on the same files) rather
-  than merged stale — real file-level overlap existed (28 shared
-  files) and was resolved by combining both features' additions,
-  not by discarding either. Caught and fixed 5 real file-interleaving
-  mistakes from an early mechanical resolution pass (Python/TypeScript
-  syntax errors from two separate conflict regions in the same file
-  merging into each other) by re-verifying every touched file's real
-  syntax/build/test status before trusting any resolution, not just
-  the files `tsc`/`go build` happened to catch.
-- Re-confirmed fully green after the merge: Go (`go test ./... -short
-  -timeout 850s`, every package including `cmd/workspace-agentd`),
-  TypeScript SDK (99 tests), Python SDK (149 tests, real 3.15.1
-  venv), and the full frontend suite (270 files, 3014 tests) — zero
-  regressions anywhere.
+
+
 
 ## [0.44.72] - 2026-12-23
 
