@@ -157,6 +157,7 @@ func main() {
 	failures += runMergeConflictMarkers(root)
 	failures += runChangelogDuplicateHeadings(root)
 	failures += runChangelogDuplicateHeaders(root)
+	failures += runHarnessBehaviorCoverage(root)
 	failures += runAgentImport(root)
 	failures += runEventLiteral(root)
 	failures += runAgentIDPrefix(root)
@@ -708,6 +709,32 @@ func runSpecCouplingMarker(root string) int {
 		}
 	}
 	fmt.Printf("ok    spec coupling markers (%d known leak(s) tolerated)\n", leaks)
+	return 0
+}
+
+// runHarnessBehaviorCoverage is the G4 coverage-completeness gate
+// (issue #2480): the harness-behavior contract's enumerated behaviors
+// × the executed pins. It parses the contract's behavior enumeration
+// (docs/harness-behavior-contract.md) against the per-behavior pin
+// manifest (docs/harness-behavior-pins.json) and reddens when an
+// enumerated behavior lacks its pins — the pin files missing from the
+// tree, or the declared lane (the tier-1 battery, the CI frontend
+// lanes, the origin-pin job, the PG board lane) not actually executing
+// them at PR time. The #2469 class's machine detection: a behavior
+// enumerated without executed pins is a coverage gap no tier can see
+// until the incident — now a pre-merge failure. See
+// pkg/repolint/harness_behavior_coverage.go.
+func runHarnessBehaviorCoverage(root string) int {
+	rep, err := repolint.HarnessBehaviorCoverageCheck(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL  harness-behavior coverage gate: %v\n", err)
+		return 1
+	}
+	if !rep.OK() {
+		fmt.Fprintf(os.Stderr, "FAIL  harness-behavior coverage gate:\n%s", rep.String())
+		return 1
+	}
+	fmt.Println("ok    " + rep.String())
 	return 0
 }
 

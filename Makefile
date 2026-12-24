@@ -718,25 +718,34 @@ harness-behavior-tier1:
 	@echo "== harness-behavior tier 1: the per-behavior mocked pin families =="
 	@echo "-- B1 send/settle totality: the 2257 admission-redelivery family + the 2118 usagestream lane pins + the provider-429 exhaustion + the sendsettle taxonomy suite"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPiRedeliveryAfterAnsweredTurnNoOps|TestAdmission'
-	$(GOTEST) -count=1 -timeout 600s ./api/internal/app/ -run 'TestPin_2118'
+	$(GOTEST) -count=1 -timeout 600s ./api/internal/app/ -run 'TestPin_2118|TestBoardWakeWorker_AttemptLeaseSerializesReplicas'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/ -run 'TestProvider429'
 	$(GOTEST) -tags integration -count=1 -timeout 600s ./tests/harness/sendsettle/
-	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons"
+	@echo "-- B2 typed-failure fidelity: the turn-failure canonical reasons + the pi/opencode translation matrices over the ONE classifier"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/session/ -run 'TestTurnFailure'
-	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family"
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslateAssistant|TestTranslateEntries'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestTranslateMessage|TestTranslateV2Message|TestTranslateV2History|TestApplyV2IdleOutcome'
+	@echo "-- B3 status truth: the D9 vocab matrix + the busy-settle 1722 family + the phantom-busy heal matrix"
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_D9|TestCachedState'
+	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestReconcileSessionState'
 	@echo "-- B5 compaction completion: the seam compact-arm pins (the declared dispositions + the benign-verdict vocabulary)"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestSeamClient_CompactionCapable|TestSeamClient_SessionSummarize|TestBridgeSessionClient_CompactRidesTheSlowDoer'
-	@echo "-- B6 stream integrity: the eventbroker SSE-replay-ordering + user-broker ring family"
+	@echo "-- B6 stream integrity: the eventbroker SSE-replay-ordering + user-broker ring family + the authority/ABI replay-resume pins"
 	$(GOTEST) -count=1 -timeout 600s ./api/internal/services/eventbroker/ -run 'TestSSEReplayOrdering|TestUserBroker'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/abi/abiclient/ -run 'TestStreamResume|TestStreamReseed'
 	@echo "-- B7 lifecycle-edge recovery: the pi turntail taxonomy + the sessionstate reseed family + the parity gates + the third-harness embedding proof"
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestClassifyTurnTail'
-	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/sessionstate/ -run 'TestReseed'
-	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/sessionstate/ -run 'TestReseed|TestReplay'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestControlSocketHarnessParityGate|TestThirdHarness|TestV2TurnResume'
 	@echo "-- B7 work-continuation: the restart-mid-work recovery suite's mocked legs (the continuation + the born-red failure-mode matrix)"
 	$(GOTEST) -count=1 -timeout 600s ./tests/harness/restartmidwork/ -run 'TestHarnessRestartMidWorkRecovery$$|TestHarnessRestartMidWorkFailureModesBornRed'
-	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins"
-	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages'
+	@echo "-- B8 history completeness: the CountMessages cursor-walk convergence pins + the API/opencode cursor-walk-to-empty-page pins"
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapter_CountMessages|TestVerifyDelivery'
+	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestGetHistory|TestPaginateContractHistory'
+	@echo "-- B9 live streaming render (#2469): the emission id-join seam + the translator's part lifecycle + the reference fold's mid-stream render"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_ER_'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestPin_2469_'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/abi/abiclient/ -run 'TestPin_2469_'
 	@echo "-- B3/B4/B5/B6 suites: the credential-free fake-harness legs (the real-LLM arms skip loudly naming the missing credential)"
 	$(GOTEST) -count=1 -timeout 900s ./tests/harness/longchain/ ./tests/harness/compaction/ ./tests/harness/statusprop/ ./tests/harness/ssereconnect/
 	@echo "-- the REV-2 real-failure lane: the stub-relay wire pins (the scripted provider's own shapes — the arms' gate)"
