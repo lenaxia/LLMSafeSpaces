@@ -360,17 +360,25 @@ func (s *piTurnResumeSupervisor) noteStoreOK() {
 // contract. Kept as a separate method (not shared) because the two
 // supervisors have no common embedding and this is the simplest form
 // that avoids a wider refactor for a two-line check.
-func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness() {
+//
+// Unlike opencode's twin, pi's resume(ctx, sessionID) genuinely owns a
+// real caller ctx (the scan pass's own budget) -- threaded through
+// rather than fabricating a background one.
+func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness(ctx context.Context) {
 	getenv := s.credGetenv
 	if getenv == nil {
 		getenv = credentialReadinessGetenv
 	}
-	if runtimeCredentialsLikelyReady(s.credResolver, getenv) {
+	if runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
 		return
 	}
 	log.Warn("pi turn auto-resume: credential chain not ready — granting one short grace period before firing anyway (never drop a real interrupted turn's resume)")
-	time.Sleep(runtimeCredentialGraceDelay)
-	if !runtimeCredentialsLikelyReady(s.credResolver, getenv) {
+	select {
+	case <-time.After(runtimeCredentialGraceDelay):
+	case <-ctx.Done():
+		return
+	}
+	if !runtimeCredentialsLikelyReady(ctx, s.credResolver, getenv) {
 		log.Warn("pi turn auto-resume: credential chain still not ready after the grace period — firing anyway (the resume's own failure ledger is the backstop)")
 	}
 }
@@ -391,7 +399,7 @@ func (s *piTurnResumeSupervisor) awaitRuntimeCredentialReadiness() {
 // short, bounded check before firing; never drops the resume on a
 // failed check.
 func (s *piTurnResumeSupervisor) resume(ctx context.Context, sessionID string) {
-	s.awaitRuntimeCredentialReadiness()
+	s.awaitRuntimeCredentialReadiness(ctx)
 	now := s.now()
 	s.mu.Lock()
 	st := s.stateForLocked(sessionID)

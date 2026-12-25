@@ -178,16 +178,24 @@ var runtimeCredentialCheckTimeout = 750 * time.Millisecond
 // waitForCredentialsVerified honors), in which case this always
 // reports ready -- the runtime resume then fires exactly as it did
 // before this gate existed.
-func runtimeCredentialsLikelyReady(resolver awsCredentialsResolver, getenv func(string) string) bool {
+//
+// ctx threads the caller's own context (pi's resume(ctx, ...) has a
+// real one; opencode's resumeWithID genuinely does not -- Observe is
+// event-driven off the tracker's read loop with no caller ctx to
+// thread, the same shape resumeWithIDCtx's own //nolint:contextcheck
+// already documents, so that call site passes context.Background()
+// explicitly rather than fabricate a context this function would
+// then silently own).
+func runtimeCredentialsLikelyReady(ctx context.Context, resolver awsCredentialsResolver, getenv func(string) string) bool {
 	if getenv("AGENTD_CREDENTIAL_READINESS_GATE") == "0" {
 		return true
 	}
 	if resolver == nil {
 		resolver = awsSDKCredentialsResolver{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), runtimeCredentialCheckTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, runtimeCredentialCheckTimeout)
 	defer cancel()
-	err := resolver.ResolveOnce(ctx)
+	err := resolver.ResolveOnce(checkCtx)
 	if err != nil && log != nil {
 		log.Warn("runtime credential check: AWS SDK credential chain not resolving — deferring this live turn resume rather than risk the #2499-class race",
 			zap.Error(err))

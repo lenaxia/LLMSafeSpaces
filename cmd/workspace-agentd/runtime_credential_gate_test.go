@@ -28,7 +28,7 @@ func withFastRuntimeCredentialTimers(t *testing.T) {
 func TestPin_RuntimeCredReady_TrueOnSuccess(t *testing.T) {
 	withFastRuntimeCredentialTimers(t)
 	resolver := &fakeCredentialResolver{failUntil: 0}
-	ready := runtimeCredentialsLikelyReady(resolver, fakeGetenv(nil))
+	ready := runtimeCredentialsLikelyReady(context.Background(), resolver, fakeGetenv(nil))
 	require.True(t, ready)
 	require.Equal(t, int32(1), resolver.calls.Load())
 }
@@ -36,7 +36,7 @@ func TestPin_RuntimeCredReady_TrueOnSuccess(t *testing.T) {
 func TestPin_RuntimeCredReady_FalseOnFailure(t *testing.T) {
 	withFastRuntimeCredentialTimers(t)
 	resolver := &fakeCredentialResolver{failUntil: 1_000_000}
-	ready := runtimeCredentialsLikelyReady(resolver, fakeGetenv(nil))
+	ready := runtimeCredentialsLikelyReady(context.Background(), resolver, fakeGetenv(nil))
 	require.False(t, ready)
 	// Exactly ONE attempt: this is the fast, non-retried check the SSE
 	// read loop calls synchronously -- it must never loop internally.
@@ -46,7 +46,7 @@ func TestPin_RuntimeCredReady_FalseOnFailure(t *testing.T) {
 func TestPin_RuntimeCredReady_DisabledByEnv(t *testing.T) {
 	withFastRuntimeCredentialTimers(t)
 	resolver := &fakeCredentialResolver{failUntil: 1_000_000}
-	ready := runtimeCredentialsLikelyReady(resolver, fakeGetenv(map[string]string{
+	ready := runtimeCredentialsLikelyReady(context.Background(), resolver, fakeGetenv(map[string]string{
 		"AGENTD_CREDENTIAL_READINESS_GATE": "0",
 	}))
 	require.True(t, ready)
@@ -61,7 +61,7 @@ func TestPin_RuntimeCredReady_NilResolverDefaultsToSDK(t *testing.T) {
 	// the point of this pin is that it does not panic on a nil resolver,
 	// not that it succeeds.
 	require.NotPanics(t, func() {
-		runtimeCredentialsLikelyReady(nil, fakeGetenv(nil))
+		runtimeCredentialsLikelyReady(context.Background(), nil, fakeGetenv(nil))
 	})
 }
 
@@ -116,7 +116,7 @@ func TestPin_AwaitRuntimeCredentialReadiness_PiTwinFiresImmediatelyWhenReady(t *
 	resolver := &fakeCredentialResolver{failUntil: 0}
 	s := &piTurnResumeSupervisor{credResolver: resolver, credGetenv: fakeGetenv(nil)}
 	start := time.Now()
-	s.awaitRuntimeCredentialReadiness()
+	s.awaitRuntimeCredentialReadiness(context.Background())
 	elapsed := time.Since(start)
 	require.Less(t, elapsed, runtimeCredentialGraceDelay)
 	require.Equal(t, int32(1), resolver.calls.Load())
@@ -128,7 +128,7 @@ func TestPin_AwaitRuntimeCredentialReadiness_PiTwinWaitsOneGraceThenFiresAnyway(
 	s := &piTurnResumeSupervisor{credResolver: resolver, credGetenv: fakeGetenv(nil)}
 	done := make(chan struct{})
 	go func() {
-		s.awaitRuntimeCredentialReadiness()
+		s.awaitRuntimeCredentialReadiness(context.Background())
 		close(done)
 	}()
 	select {

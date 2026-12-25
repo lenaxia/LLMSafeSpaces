@@ -488,12 +488,14 @@ func (s *turnResumeSupervisor) awaitRuntimeCredentialReadiness() {
 	if getenv == nil {
 		getenv = credentialReadinessGetenv
 	}
-	if runtimeCredentialsLikelyReady(s.credResolver, getenv) {
+	//nolint:contextcheck // resumeWithID has no caller ctx to thread (Observe is event-driven off the tracker's read loop, the same shape resumeWithIDCtx's own nolint documents) -- context.Background() here is explicit and deliberate, not a fabricated substitute for a real one
+	if runtimeCredentialsLikelyReady(context.Background(), s.credResolver, getenv) {
 		return
 	}
 	log.Warn("turn auto-resume: credential chain not ready — granting one short grace period before firing anyway (never drop a real interrupted turn's resume)")
 	time.Sleep(runtimeCredentialGraceDelay)
-	if !runtimeCredentialsLikelyReady(s.credResolver, getenv) {
+	//nolint:contextcheck // same as above
+	if !runtimeCredentialsLikelyReady(context.Background(), s.credResolver, getenv) {
 		log.Warn("turn auto-resume: credential chain still not ready after the grace period — firing anyway (the resume's own admission-timeout path is the backstop)")
 	}
 }
