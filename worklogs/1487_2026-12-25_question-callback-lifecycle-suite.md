@@ -6,7 +6,7 @@ owner directive "what about questions/callbacks?": the pending_input flow is the
 platform's question/callback mechanism — and its lifecycle was UNTESTED at the
 behavioral level).
 **Branch:** `test/question-callback-lifecycle` (off origin/main)
-**PR:** opened on push — `test(harness): the pending_input lifecycle suite — the
+**PR:** #2516 — `test(harness): the pending_input lifecycle suite — the
 question/answer/resume legs, the wait-freeze, the slot/lease interaction — the class
 matrix × both harness legs, born-red (tsk-crimson-barn-sings)`
 
