@@ -5,6 +5,48 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Issue #2470 (the user-session variant) + #2469 — the user-created sessions'
+  index registration: the session-creation seams that minted harness sessions
+  with NO platform registration are closed at the mint. The #2474 fix
+  registered the spawner's worker sessions; the user-created class (the chat's
+  session-create flow riding the agentd's session-creation seam, and the
+  harness-native creations — the owner's chat sessions driven on the harness
+  directly, the harness's own subagent spawns) never registered at all, so the
+  session index had no row to mint a phrase from: every phrase-keyed join
+  missed and the streaming render could not reach the user's view (the #2469
+  streaming defect's root cause on exactly those sessions — verified first-hand
+  Dec 25, the owner's session `gilded-cadet-feels` rendering the raw harness id
+  + `id_deprecated` on session_metadata's listing because the index had no
+  row). Three seams now register at creation, all through the single mint
+  owner (`EnsureSessionRegistered`, `short_session_ids.go:88`, behind POST
+  `/internal/v1/session-register` — the #2474 spawner fix's shape): (1) the
+  agentd's session-creation seam (`opencodeActor.Act`'s `CreateSession` case,
+  both the 2.x and the V1 arms — the seam the API's session-create rides);
+  (2) the engine dispatch's creation (`createOpencodeSession` — idempotent
+  with the engine's own API-side registration); (3) the MCP `create_session`
+  round trip (refactored onto the shared `registerFreshSessionAtMint` seam).
+  Beyond the creation seams, the pod's FIRST OBSERVATION of a harness-native
+  session now enqueues it for the warm worker's #2469 register arm
+  (`sessionStatusTracker.noteActivity` — any SSE event carrying an unknown
+  session's id), so a session no creation seam ever minted converges at its
+  first observed event instead of waiting on the emission translator (which
+  only fires on contract-stream frames) or the usage bridge's accident path.
+  Born-red pins per #2416 (the raw-id + deprecated-flag shape reddens, the
+  registered session's phrase resolution greens): the mint-time registration
+  pin (`TestOpencodeActor_CreateSession_RegistersAtMint`), the observation-arm
+  pin (`TestSessionTracker_ObservationEnqueuesUnknownSessionForRegistration`),
+  the flagged-raw-id resolution pin
+  (`TestSessionMetadata_ListingRendersFlaggedRawID`), the degraded-mint
+  best-effort pin (`TestRegisterFreshSessionAtMint_DegradedPlatformLeavesCreationAlone`),
+  and the real-PG integration pin
+  (`TestIntegrationSessionWarm_UserCreatedSessionConvergesAtFirstObservation` —
+  the harness-native session's first observation mints the row and the next
+  pull resolves the phrase).
+
 ## [0.44.74] - 2026-12-24
 
 ### Fixed

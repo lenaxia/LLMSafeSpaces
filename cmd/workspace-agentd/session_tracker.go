@@ -190,6 +190,23 @@ func (t *sessionStatusTracker) noteActivity(sessionID string) {
 	t.mu.Lock()
 	t.lastEventAt[sessionID] = time.Now()
 	t.mu.Unlock()
+	// #2470 user-session variant: the pod's FIRST observation of a
+	// harness session is the registration opportunity for the sessions
+	// no platform seam ever minted — the harness-native creations (the
+	// owner's chat sessions driven on the harness directly, the
+	// harness's own subagent spawns) whose creation moment the platform
+	// never sees. A replica miss here enqueues the id for the warm
+	// worker's #2469 register arm (pull → the idempotent mint → the
+	// next pull resolves), so a harness-native session converges at its
+	// first observed event instead of riding the emission translator
+	// (which only fires on contract-stream frames) or the usage
+	// bridge's accident path — the verified gap window the phrase-keyed
+	// joins died in. One O(1) replica lookup per event; the pending set
+	// dedups, the backoff bounds the retries, and a known session costs
+	// the lookup alone.
+	if currentSessionShortIDs().shortIDFor(sessionID) == "" {
+		warmSessionShortIDsOnMiss(sessionID)
+	}
 }
 
 // noteMessage stamps MESSAGE-LEVEL progress (#1685): only the classifier
