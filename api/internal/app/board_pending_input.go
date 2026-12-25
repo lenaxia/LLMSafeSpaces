@@ -18,10 +18,6 @@ import (
 	"github.com/lenaxia/llmsafespaces/pkg/board"
 )
 
-// boardPendingInputSource is the app-side alias of the production source
-// (the compile-level pin lives in board_pending_input_test.go).
-type boardPendingInputSource = board.PendingInputSource
-
 // newBoardPendingInputSource builds the production source: the
 // seamless-lease adapter (the same delegate the worker-comms seams ride)
 // plus the platform phrase registry consult (boardPhraseLookupFor —

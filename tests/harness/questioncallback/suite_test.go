@@ -586,20 +586,6 @@ func (w *qcWorld) leaseAt() time.Time {
 	return *ts
 }
 
-func (w *qcWorld) eventTrail() []string {
-	rows, err := w.pool.Query(context.Background(),
-		`SELECT action FROM board_events WHERE item_id=$1 ORDER BY created_at, id`, w.task.ID)
-	require.NoError(w.t, err)
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var a string
-		require.NoError(w.t, rows.Scan(&a))
-		out = append(out, a)
-	}
-	return out
-}
-
 // trailCount counts one action's committed trail rows for the story.
 func (w *qcWorld) trailCount(action string) int {
 	w.t.Helper()
