@@ -259,3 +259,44 @@ func TestPin_OpencodeResume_UsesTheSameReusableGateHarness(t *testing.T) {
 	require.Equal(t, 1, probe.FireCount())
 	require.True(t, probe.GateRanBeforeFire())
 }
+
+// TestPin_Resume_FiresAnywayThroughARealDownstreamPathWhenCredentialsNeverResolve
+// exercises failingCredentialGateProbe end-to-end -- the one property
+// the isolated awaitRuntimeCredentialReadiness unit tests above prove
+// only in isolation: a persistently-failing credential chain must
+// still let a REAL interrupted turn's resume reach its real
+// downstream fire (opencode's ResumeTurn, pi's SendAsync) rather than
+// being silently swallowed, for BOTH harnesses, through the same
+// reusable probe.
+func TestPin_Resume_FiresAnywayThroughARealDownstreamPathWhenCredentialsNeverResolve(t *testing.T) {
+	withFastRuntimeCredentialTimers(t)
+
+	t.Run("opencode", func(t *testing.T) {
+		probe := failingCredentialGateProbe()
+		prompter := &credentialGateProbePrompter{probe: probe}
+		s := newTurnResumeSupervisor(prompter)
+		s.credResolver = probe.Resolver()
+		s.credGetenv = fakeGetenv(nil)
+
+		s.resumeWithID("sess-opencode-never-ready", "resume-id-never-ready")
+
+		require.Greater(t, probe.GateCallCount(), 0, "the gate must still have been consulted")
+		require.Equal(t, 1, probe.FireCount(), "a persistently-failing credential chain must never silently drop a real interrupted turn's resume")
+	})
+
+	t.Run("pi", func(t *testing.T) {
+		probe := failingCredentialGateProbe()
+		transport := &credentialGateProbePiTransport{probe: probe}
+		seam := &piAuthoritySeam{adapter: pi.NewAdapter(transport, nil)}
+		statusClient := pi.NewStatusClient("http://127.0.0.1:1", "unused", nil)
+		sup := newPiTurnResumeSupervisor(seam, "unused-bridge-password")
+		sup.status = statusClient
+		sup.credResolver = probe.Resolver()
+		sup.credGetenv = fakeGetenv(nil)
+
+		sup.resume(context.Background(), "sess-pi-never-ready")
+
+		require.Greater(t, probe.GateCallCount(), 0, "the gate must still have been consulted")
+		require.GreaterOrEqual(t, probe.FireCount(), 1, "a persistently-failing credential chain must never silently drop a real interrupted turn's resume")
+	})
+}
