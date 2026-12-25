@@ -5,7 +5,31 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.44.75] - 2026-12-25
+
+### Fixed
+
+- PR #2517 — the SAME boot-replay credential race (#2499) recurring
+  post-boot, for the ENTIRE lifetime of a pod: confirmed live on a
+  real v0.44.74 workspace that `turn_resume.go`'s `Observe` (the SSE
+  tracker's live, event-driven auto-resume classifier, which runs for
+  as long as the process does, not only at boot) fires a resume on
+  any browser-reconnect-triggered "roll-classified loss" with zero
+  credential-readiness protection -- confirmed via direct code search
+  that the entire call chain (`Observe` -> `resume`/`resumeWithID` ->
+  `resumeWithIDCtx`) carried no reference to `credential` anywhere,
+  and reproduced the identical `Missing auth credential: value`
+  failure roughly 6 minutes after a clean boot where #2499's own gate
+  had already passed. Pi's own poll-based `resume` carried the
+  identical gap. Fixed with a separate, intentionally lighter gate
+  (one bounded check, then one short grace wait and recheck before
+  firing regardless) rather than reusing #2499's multi-attempt boot
+  retry loop, since this runs synchronously on the hot SSE read loop
+  and must not be stalled. Built a reusable test harness
+  (`credentialGateProbe`) proving both the opencode and pi resume
+  paths actually invoke the gate, and that the gate's first check
+  precedes the first real fire -- both wiring proofs confirmed
+  born-red.
 
 ### Added
 
