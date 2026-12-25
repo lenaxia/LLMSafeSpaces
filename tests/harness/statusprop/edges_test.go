@@ -283,6 +283,30 @@ func TestHarnessStatusPropagationEdges_GenerationOrphanFold(t *testing.T) {
 	assert.False(t, post.Busy, "the post-boundary turn settled — the session continued coherently")
 }
 
+// TestHarnessStatusPropagationEdges_ConcurrentSessions: the charter's
+// SIXTH lifecycle edge (concurrent.go) — TWO live sessions on ONE
+// harness, each truth row answering its OWN phase. Runs for EVERY
+// registry harness (the handle list derives from agent.KnownHarnesses
+// — a third harness joins by registering, zero changes here). Without
+// credentials (tier-1, the per-PR lane); the real arm runs the same
+// ONE implementation over the real handle (the tier-2/3 lane's
+// "concurrent" subtest).
+func TestHarnessStatusPropagationEdges_ConcurrentSessions(t *testing.T) {
+	ctx := context.Background()
+	for _, id := range fakeRegistryIDs(t) {
+		t.Run(string(id), func(t *testing.T) {
+			h := newFakeHarness(t, id)
+			budget := fakeBudget()
+			budget.Start("concurrent[" + string(id) + "]")
+			started := time.Now()
+			note, err := cellConcurrentIsolation(ctx, t, h)
+			budget.Record("concurrent["+string(id)+"]", time.Since(started), "pass")
+			require.NoError(t, err, "the concurrent-sessions edge's arms must hold (both rows answer their own phase at every sampled point)")
+			t.Logf("leg concurrent: %s", note)
+		})
+	}
+}
+
 // AwaitSettleHelper is the legs' inline busy-await (named so the test
 // file reads flat).
 func AwaitSettleHelper(ctx context.Context, h HarnessHandle, s SessionRef, w Window, want func(TruthView) bool) error {

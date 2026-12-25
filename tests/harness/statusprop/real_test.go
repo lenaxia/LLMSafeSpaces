@@ -829,6 +829,40 @@ func TestHarnessStatusPropagationEdges_RealLLM(t *testing.T) {
 		}
 	}
 	t.Logf("%s", report.Render())
+
+	// The charter's SIXTH lifecycle edge — concurrent sessions — runs
+	// the SAME ONE implementation over the real handle (the tier-1 leg
+	// runs it over the fake; the two planes share every assertion).
+	// Budget- and janitor-accounted like every matrix leg.
+	t.Run("concurrent", func(t *testing.T) {
+		name := "concurrent"
+		if err := budget.CheckLeg("statusprop[" + string(env.id) + "]/" + name); err != nil {
+			t.Fatal(err) // the breach's error IS the loud dump (cap + partial ledger)
+		}
+		legCtx, cancel := timeoutCtx(ctx, &budget)
+		defer cancel()
+		// The per-leg fleet release (legFleetJanitor) — deferred so a
+		// failed leg releases too (the leg's own release arm covers the
+		// happy path; the janitor covers every earlier exit).
+		if j, ok := any(h).(legFleetJanitor); ok {
+			defer func() {
+				jctx, jcancel := context.WithTimeout(context.WithoutCancel(ctx), legReleaseBound)
+				defer jcancel()
+				if rerr := j.ReleaseLegSessions(jctx); rerr != nil {
+					t.Logf("leg %s: the per-leg fleet release failed (%v) — the fleet may stay hot; the next leg's spawn names it", name, rerr)
+				}
+			}()
+		}
+		started := time.Now()
+		note, err := cellConcurrentIsolation(legCtx, t, h)
+		spent := time.Since(started)
+		if err != nil {
+			budget.Record("statusprop["+string(env.id)+"]/"+name, spent, "FAIL")
+			t.Fatalf("leg %s [%s]: %v", name, HarnessSummary(h), err)
+		}
+		budget.Record("statusprop["+string(env.id)+"]/"+name, spent, "pass")
+		t.Logf("leg %s: %s", name, note)
+	})
 }
 
 // stubTruthAdapter answers the Truth readback with a settled idle
