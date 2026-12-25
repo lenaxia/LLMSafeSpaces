@@ -277,17 +277,24 @@ worktree, a clean scratch Postgres 15 on :5433, all 69 up-migrations applied in 
   invalid-ignored variant) — ALL GREEN on main.
 - `api/internal/services/wsstate` (the `Ping` outage-visibility addition) — GREEN.
 
-Composition status on main: the quiet-wake lane (tsk-windy-cyclone-weeds, #2428) landed
-AFTER this merge and rebased onto this lane's evolved config struct (its own words:
-"the #2391 reconciliation rebase onto main's evolved config struct") — the composition
+Composition status on main: the quiet-wake lane's reconciliation takeover leg
+(tsk-profound-trinket-prosper, #2428 — the successor to tsk-windy-cyclone-weeds' #2391,
+per #2428's own title) landed AFTER this merge and rebased onto this lane's evolved
+config struct (its own words: "the #2391 reconciliation rebase onto main's evolved config
+struct") — the composition
 holds in the shipped tree: the wake reaches live-idle holders, this arm reaps the ghosts
 no wake can reach, and both ride the same sweep. The full board suite going green at the
 tip with both lanes present is the post-merge composition evidence.
 
 Honest record: the PR head's check run had one failing gate — "SDK Integration (live API
-canaries)" (run 50468620273, 1m52s; the job log is no longer fetchable for a root cause)
-— 37 other checks green; the operator merged with that status visible. Nothing in this
-lane's surface (pkg/board, wsstate, config) participates in the live-API canary path.
+canaries)" (run 50468620273, 1m52s) — 37 other checks green; the operator merged with
+that status visible. The failed-step log FETCHES and names the root cause verbatim:
+`FAIL create-ws: no error: llmsafespaces: 429 login failed` — a live-provider 429 rate
+limit on login during the create-ws canary step, the known live-canary noise class; zero
+lane surface (nothing in this lane's pkg/board, wsstate, or config surface participates
+in the login/create-ws path). CORRECTION (review r0, finding canary-log-fetchable): the
+closure record originally marked this log as un-fetchable — wrong at record time; the
+root cause STRENGTHENS the disposition, so it is now cited in full.
 
 The lane is CLOSED: delivered, reviewed to APPROVED, merged, and re-verified on main.
 
