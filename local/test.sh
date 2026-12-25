@@ -228,30 +228,52 @@ POD=$(kc -n "${NS}" get workspace "${WORKSPACE_NAME}" -o jsonpath='{.status.podN
 [[ -n "${POD}" ]] || die "Workspace.status.podName is empty"
 ok "Workspace pod: ${POD}"
 
-# Hit /global/health on the workspace pod's opencode server (port 4096) via
-# kubectl exec + curl. opencode requires HTTP basic auth — username is
-# always "opencode", password lives in the workspace-pw-<name> Secret that
-# the controller's credential-setup init container mounts at
-# /workspace-cfg/password. We pull it from the K8s API for the test.
+# Hit the workspace pod's opencode server (port 4096) via kubectl exec +
+# curl. opencode requires HTTP basic auth — username is always "opencode",
+# password lives in the workspace-pw-<name> Secret that the controller's
+# credential-setup init container mounts at /workspace-cfg/password. We
+# pull it from the K8s API for the test.
+#
+# DUAL-STACK health probe (2026-12-25, the e2e-nightly red 12-23/12-24
+# runs 51384336140/51625545452): the opencode 2.4.5 → 2.5.1 bump (#2350)
+# deleted the V1 /global/health route — 2.x's web-app HTML catch-all
+# answers it with the SPA shell (a 200 that is NOT a health verdict), so
+# this row died on every 2.5.1 nightly with "opencode serve did not
+# respond healthy". The probe now mirrors the supervisor's own dispatch
+# (cmd/workspace-agentd/client.go IsHealthy, the 2.4.5 port #2238):
+#   2.x verdict — GET /api/info: 200 + strict-decodable JSON with a
+#                non-empty version string (the dead-route HTML shell
+#                fails the decode, exactly like the client's decodeStrict);
+#   V1 verdict — GET /global/health: {"healthy":true,...}
+# (the 1.18.35 rollback posture stays green — the mixed-fleet arm).
 log "  verifying opencode serve responds inside the workspace pod"
 PW_SECRET="workspace-pw-${WORKSPACE_NAME}"
 OC_PASSWORD=$(kc -n "${NS}" get secret "${PW_SECRET}" -o jsonpath='{.data.password}' 2>/dev/null \
     | base64 -d 2>/dev/null || true)
 [[ -n "${OC_PASSWORD}" ]] || die "secret ${PW_SECRET} missing or empty (controller did not generate workspace password)"
 
-HEALTH=$(kc -n "${NS}" exec "${POD}" -c workspace -- \
+INFO=$(kc -n "${NS}" exec "${POD}" -c workspace -- \
     curl -sfm 5 -u "opencode:${OC_PASSWORD}" \
-    http://127.0.0.1:4096/global/health 2>&1 || true)
-case "${HEALTH}" in
-    *healthy*true*)
-        ok "opencode /global/health: ${HEALTH}"
-        ;;
-    *)
-        warn "opencode /global/health unexpected response: ${HEALTH}"
-        kc -n "${NS}" logs "${POD}" -c workspace --tail=30 || true
-        die "opencode serve did not respond healthy"
-        ;;
-esac
+    http://127.0.0.1:4096/api/info 2>&1 || true)
+OC_VERSION=$(printf '%s' "${INFO}" | jq -re '.version // empty' 2>/dev/null || true)
+if [[ -n "${OC_VERSION}" ]]; then
+    ok "opencode /api/info healthy (v${OC_VERSION}) — the 2.x health verdict"
+else
+    # 1.x posture (or /api/info unavailable): the V1 health JSON.
+    HEALTH=$(kc -n "${NS}" exec "${POD}" -c workspace -- \
+        curl -sfm 5 -u "opencode:${OC_PASSWORD}" \
+        http://127.0.0.1:4096/global/health 2>&1 || true)
+    case "${HEALTH}" in
+        *healthy*true*)
+            ok "opencode /global/health: ${HEALTH} (the V1 health verdict)"
+            ;;
+        *)
+            warn "opencode health: /api/info='${INFO}' /global/health='${HEALTH}'"
+            kc -n "${NS}" logs "${POD}" -c workspace --tail=30 || true
+            die "opencode serve did not respond healthy (dual-stack: neither the 2.x /api/info verdict nor the V1 /global/health JSON)"
+            ;;
+    esac
+fi
 
 # -----------------------------------------------------------------------------
 # Test 5b: user-timezone channel (PR #1389) — CI-gated e2e

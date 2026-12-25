@@ -5,6 +5,44 @@ All notable changes to LLMSafeSpaces are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The e2e-nightly (kind) lane's 2026-12-21→24 red (runs 50875779497,
+  51114720536, 51384336140, 51625545452) — two distinct classes, both
+  diagnosed from the run logs (tsk-heavy-tourist-ambles):
+  - Bootstrap (12-21, 12-22; also 12-08, 12-17): the runtime-base image
+    build died building `runtimes/base/Dockerfile` step [3/13] — GitHub's
+    release-asset CDN answered the hosted-runner's gh-CLI tarball fetch
+    (cli/cli v2.74.1) with HTTP 403 on all six attempts (~15s window).
+    The fetch now walks a bounded exponential-backoff helper (`gh_fetch`:
+    8 attempts, ~3.5 min ceiling) while keeping the integrity contract
+    (per-attempt `--fail` + `--retry-all-errors`, the checksums.txt
+    comparison still gating the install).
+  - Test-stage (12-23, 12-24): the opencode 2.4.5 → 2.5.1 automated bump
+    (#2350, merged 2026-12-23 11:01 UTC) deleted the V1 GET
+    /global/health route — 2.x's web-app HTML catch-all answers it with
+    the SPA shell (a 200 that is NOT a health verdict), so
+    `local/test.sh`'s probe died on every 2.5.1 nightly with "opencode
+    serve did not respond healthy". The probe now mirrors the
+    supervisor's own dispatch (cmd/workspace-agentd/client.go IsHealthy):
+    2.x verdict = GET /api/info (200 + strict-decodable version), V1
+    verdict = GET /global/health stays for the mixed-fleet posture.
+  - And the long-red row underneath both: us-70 AC-1b
+    (`local/us-70-secret-delivery-e2e.sh`, red on every nightly since
+    #1575 shipped 2026-10-06 — observed live 11-14→12-24 across the
+    1.18.15/1.18.35/2.4.5/2.5.1 pins): the row created its stub
+    credential with an unreachable baseURL on the PRE-#1575 premise that
+    "the enricher's /models fetch fails and the allowlist render is the
+    model source". #1575's as-built contract is the opposite — no
+    synthesis on fetch failure; a custom-endpoint credential's model is
+    delivered iff the provider's live catalog vouches for it. The row
+    now binds against the mock upstream serving a live /v1/models
+    catalog (shared by AC-1b/1c/1d, deployed before AC-1b), keeping
+    every original assertion (XDG copy-not-symlink, the registry vs
+    lying-view distinction); AC-1c/1d ride the same reachable catalog.
+
 ## [0.44.74] - 2026-12-24
 
 ### Fixed
