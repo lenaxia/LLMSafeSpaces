@@ -51,7 +51,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`frontend/src/pages/ChatPage.compactionIndicator.2469.test.tsx`, five
   pins) run 4 RED / 1 guard-green pre-fix and 5/5 GREEN post-fix. The
   hook-count stability pin consciously bumped 85→86 (the new indicator
-  `useState`).
+  `useState`). (3) **The success notice no longer lies on the 2.x generation**
+  (review round 0's correctness finding): `SessionSummarize`'s 2.x arm
+  (`pkg/agent/opencode/loopback_v2.go sessionSummarizeV2`) returned nil after
+  `awaitTurnEndV2` observed the compaction TURN END — but the 2.x compaction
+  turn ends execution.succeeded even when the compaction itself failed (the
+  port spike §3), so the arms' "Session history compacted." fired on failures
+  too; the failure detail rides ONLY `session.compaction.failed` on the event
+  stream (the message layer the await polls never carries it). The 2.x arm
+  now pairs the await with a session-scoped event-stream watch
+  (`pkg/agent/opencode/compact_watch_v2.go watchCompactionFailureV2` NEW — the
+  same data:-only SSE framing and auth as the adapter's stream arm): the
+  failure frame overrides the turn-end verdict and surfaces as the method's
+  error, so ALL THREE compact arms' typed failure notices fire with the
+  verbatim detail instead of the false success. Best-effort by contract — a
+  watcher connect failure leaves the await verdict standing (the V1/pi arms
+  have no such stream). Pins: `pkg/agent/opencode/compact_watch_v2_test.go`
+  (NEW, five pins over the real client against a stubbed 2.x pod: the failure
+  frame wins over the resolved await, the failure arriving after the await
+  still wins through the bounded drain, the clean turn reports no failure,
+  another session's failure frame is ignored, the vocabulary constant is
+  pinned).
 
 ## [0.44.74] - 2026-12-24
 
