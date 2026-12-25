@@ -58,6 +58,12 @@ func (s *scriptedClient) Events(ctx context.Context) (<-chan EventRecord, error)
 	return ch, nil
 }
 
+// EventsNoAttach mirrors Events (the scripted client spawns nothing —
+// the monitoring surface of the SessionClient contract).
+func (s *scriptedClient) EventsNoAttach(ctx context.Context) (<-chan EventRecord, error) {
+	return s.Events(ctx)
+}
+
 // 1. The r1 ghost-leak repro: pi's rewind is a leaf MOVE over an
 // append-only file. After rewind-to-user + append, the delta's tail IS
 // the new leaf, so the pre-fix linear-trust shortcut extended the

@@ -329,7 +329,12 @@ func (a *Adapter) Send(ctx context.Context, userID, workspaceID, sessionID, text
 	}
 
 	// Subscribe BEFORE prompting (rpc.md: "Subscribe before sending a
-	// prompt to avoid missing a fast completion").
+	// prompt to avoid missing a fast completion"). The ATTACHING
+	// default rides this open deliberately — Send is a prompted
+	// caller (the settle gate wants the live child its prompt
+	// attaches); the MONITORING open is Stream's EventsNoAttach
+	// (tsk-early-podium-feels — the attach belongs to prompts, never
+	// to held observation streams).
 	events, err := c.Events(ctx)
 	if err != nil {
 		return nil, err
@@ -661,6 +666,14 @@ func (a *Adapter) GetHistoryPage(ctx context.Context, userID, workspaceID, sessi
 // to contract events. Unknown/malformed records are dropped silently;
 // a terminal stream failure surfaces as a final error event before the
 // channel closes (the scanner-error posture of the opencode SSE path).
+//
+// This is the MONITORING open (tsk-early-podium-feels): Stream holds a
+// session's event feed for observation, never for prompting, so the
+// open rides EventsNoAttach (`?attach=0`) — it spawns no child. Held
+// monitoring streams reconnect on their own cadence; a default-attach
+// there re-attached a child per reconnect (the 2026-12-12 incident's
+// ~70-child steady state). A prompt that needs the child attaches its
+// own (Send's /rpc attach); the monitor must not conjure one.
 func (a *Adapter) Stream(ctx context.Context, userID, workspaceID, sessionID string) (<-chan session.Event, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return nil, err
@@ -669,7 +682,7 @@ func (a *Adapter) Stream(ctx context.Context, userID, workspaceID, sessionID str
 	if err != nil {
 		return nil, err
 	}
-	raw, err := c.Events(ctx)
+	raw, err := c.EventsNoAttach(ctx)
 	if err != nil {
 		return nil, err
 	}
