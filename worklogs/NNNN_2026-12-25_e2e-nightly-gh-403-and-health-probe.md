@@ -30,7 +30,7 @@ The lane is far redder than the charter's window: **zero successes in the 200 mo
 
 ### 3. Failure B — FILED, not silenced
 
-GitHub issue filed on the repo naming the failing cell (nightly → "Run secret-delivery e2e rows" → AC-1b via `registry_admits` → `GET /api/model`), the product seams that read the same surface, the seven-variant first-hand reproduction, the upstream mechanism notes, and the fix direction. **AC-1b stays deliberately red until that defect closes** — it is the canary that caught the production registry omission; weakening it to provider-level admission would pass exactly the #1300 bug it guards. Consequence stated honestly: the nightly lane goes green only after the registry defect lands (this lane removes the OTHER two reds — the build 403s and the health probe — and every downstream row that the probe's early death was masking).
+GitHub issue [#2519](https://github.com/lenaxia/llmsafespaces/issues/2519) filed on the repo naming the failing cell (nightly → "Run secret-delivery e2e rows" → AC-1b via `registry_admits` → `GET /api/model`), the product seams that read the same surface, the seven-variant first-hand reproduction, the upstream mechanism notes, and the fix direction. **AC-1b stays deliberately red until that defect closes** — it is the canary that caught the production registry omission; weakening it to provider-level admission would pass exactly the #1300 bug it guards. Consequence stated honestly: the nightly lane goes green only after the registry defect lands (this lane removes the OTHER two reds — the build 403s and the health probe — and every downstream row that the probe's early death was masking).
 
 ## The evidence
 

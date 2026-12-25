@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known issues
 
-- The nightly's AC-1b secret-delivery row (`registry_admits` → `GET /api/model`) stays deliberately RED: opencode 2.4.5 omits config-declared custom-provider models from its model registry (`/api/model` `data:[]`, `opencode models` alike) while the provider itself loads and activates — first-hand reproduced seven config variants deep on the pinned binary (see the filed issue; the platform's own `ListModelsV2` catalog seam reads the same surface, so production workspace registries are equally empty for credential-bound models). The row is the #1300-class canary and is not weakened while model-level truth is unobtainable.
+- The nightly's AC-1b secret-delivery row (`registry_admits` → `GET /api/model`) stays deliberately RED: opencode 2.4.5 omits config-declared custom-provider models from its model registry (`/api/model` `data:[]`, `opencode models` alike) while the provider itself loads and activates — first-hand reproduced seven config variants deep on the pinned binary (issue #2519; the platform's own `ListModelsV2` catalog seam reads the same surface, so production workspace registries are equally empty for credential-bound models). The row is the #1300-class canary and is not weakened while model-level truth is unobtainable.
 
 ## [0.44.74] - 2026-12-24
 
