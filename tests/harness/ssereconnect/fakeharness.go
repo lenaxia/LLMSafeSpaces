@@ -92,12 +92,45 @@ func (contractIdentityParser) Parse(raw []byte) (evt *abiv1.Event, ok bool, err 
 	return &e, true, nil
 }
 
+// markDefect is the born-red A/B's scripted defect (contract rule 2: a
+// suite whose assertions cannot fail pins nothing — this knob drives the
+// DEFECT through the REAL pipeline, not merely at the comparator): WHICH
+// state mark the scripted harness suppresses. The harness's actual phase
+// (the busy-truth oracle) advances REGARDLESS — only the mark the
+// platform carries goes missing, which is exactly the incident shapes'
+// substrate: a harness whose truth the stream's consumers never learn.
+type markDefect int
+
+const (
+	markDefectNone markDefect = iota
+	// markDefectBusy suppresses the turn-open BUSY mark — the
+	// 2026-12-14 owner-observed reconnect-staleness shape ("not properly
+	// reconnect its sse stream to show busy status"): the harness IS
+	// mid-turn, the status mark never reaches the stream, and the
+	// reconnecting fold (the session-view surface) reads stale-idle
+	// while the turn runs. The authority's busy-from-data arm (#1574)
+	// independently covers its own surface — the fold's live path trusts
+	// the harness-attested mark by contract, so the fold is where this
+	// defect SURVIVES the pipeline; the suite's three-surface agreement
+	// is what catches it.
+	markDefectBusy
+	// markDefectIdle suppresses the turn-end IDLE declaration — the
+	// 2026-12-18 storm shape: the harness settled, every surface still
+	// answers busy (phantom busy — the settle witness landed, the
+	// declaration never did).
+	markDefectIdle
+)
+
 // fakeHarness is one scripted harness world's stream source.
 type fakeHarness struct {
 	t      *testing.T
 	h      Handle
 	auth   *sessionstate.Authority
 	ledger *foldLedger
+
+	// defect is the born-red A/B's scripted state-mark suppression
+	// (markDefectNone = the honest harness — every matrix cell runs it).
+	defect markDefect
 
 	mu       sync.Mutex
 	phases   map[string]Phase
@@ -168,14 +201,17 @@ func (f *fakeHarness) setPhase(sid string, p Phase) {
 // beginTurn opens turn k on sid: the busy mark (the ONE vocabulary's
 // in-flight value — only idle declares a turn ended), the message
 // start, and the streaming text part (busy-from-data: an in-flight
-// model stream).
+// model stream). Under markDefectBusy the busy mark is the suppressed
+// defect: the phase oracle advances, the mark never emits.
 func (f *fakeHarness) beginTurn(sid string) int {
 	f.mu.Lock()
 	f.turns[sid]++
 	k := f.turns[sid]
 	f.mu.Unlock()
-	f.emit(&abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: sid,
-		Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	if f.defect != markDefectBusy {
+		f.emit(&abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: sid,
+			Status: abiv1.SessionStatus_SESSION_STATUS_BUSY})
+	}
 	textPart := fmt.Sprintf("p%d.text", k)
 	f.emit(&abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_MESSAGE_START, SessionId: sid,
 		MessageId: fmt.Sprintf("m%d", k)})
@@ -234,6 +270,13 @@ func (f *fakeHarness) completeTool(sid, partID, callID string) {
 // declaration; opencode's synchronous response carries the settle
 // itself (the idle rides it). Either way the idle is declared ONLY
 // here — the settle contract the busy truth reads.
+// endTurn closes the turn per the handle's declared settle witness:
+// pi's agent_settled arrives as its own async record BEFORE the idle
+// declaration; opencode's synchronous response carries the settle
+// itself (the idle rides it). Either way the idle is declared ONLY
+// here — the settle contract the busy truth reads. Under markDefectIdle
+// the idle declaration is the suppressed defect: the witness (pi's)
+// still lands, the phase oracle settles, the declaration never emits.
 func (f *fakeHarness) endTurn(sid string) {
 	f.mu.Lock()
 	k := f.turns[sid]
@@ -251,8 +294,10 @@ func (f *fakeHarness) endTurn(sid string) {
 		// before the idle declaration.
 		f.emit(&abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_UPDATED, SessionId: sid})
 	}
-	f.emit(&abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: sid,
-		Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	if f.defect != markDefectIdle {
+		f.emit(&abiv1.Event{Type: abiv1.EventType_EVENT_TYPE_SESSION_STATUS, SessionId: sid,
+			Status: abiv1.SessionStatus_SESSION_STATUS_IDLE})
+	}
 	f.setPhase(sid, PhaseIdle)
 }
 
