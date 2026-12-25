@@ -123,7 +123,7 @@ None.
 
 ## Files Modified
 
-- `worklogs/NNNN_2026-12-25_longchain-endurance-closure-verify.md` (NEW — this file)
+- `worklogs/1490_2026-12-25_longchain-endurance-closure-verify.md` (NEW — this file)
 - `CHANGELOG.md` ([Unreleased] → the closure-verification entry)
 - `COORDINATE.md` (the tsk-glassy-sitar-snorts closure row)
 
