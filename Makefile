@@ -757,6 +757,16 @@ harness-behavior-tier1:
 	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestPin_ER_'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestPin_2469_'
 	$(GOTEST) -count=1 -timeout 600s ./pkg/abi/abiclient/ -run 'TestPin_2469_'
+	@echo "-- MA meta-action classes (#2503, §2.11): MA-1 the edit-execution class (the suite's apply/failure/history-parity legs over both harnesses + the adapters' edit-translation pins) + MA-2 the undo class (the registry-agreement leg — the undo arm skips loudly naming undo.revert)"
+	$(GOTEST) -tags integration -count=1 -timeout 300s ./tests/harness/metaaction/
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/pi/ -run 'TestTranslate_ToolFusion|TestToolExecutionEndPreservesInput|TestToolcallEndThenArglessStart'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestGetHistory_245EditToolStillDiffs|TestGetHistory_245WriteToolCarriesInput'
+	@echo "-- MA-3 the archive/delete class: the #1882 delete-propagation convergence family + the #1879 archive-visibility verdict family + the SSE archived/unarchived stream + the harness-side typed-miss delete"
+	$(GOTEST) -count=1 -timeout 600s ./api/internal/handlers/ -run 'TestPropagateSessionDeleted|TestApplySessionDeleteEffects|TestHardDeleteSession_UserRouteMarksDeletedAt|TestPublishSessionArchived'
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/ -run 'TestMCPSessionArchive|TestSessionList_StaleArchivedSet_StampedUnfiltered|TestSessionList_FreshArchivedSet_NoMarker'
+	$(GOTEST) -count=1 -timeout 600s ./pkg/agent/opencode/ -run 'TestAdapterV2Arms_DeleteSession'
+	@echo "-- MA-4 the clear class: the #1310 pending-input lease lifecycle (resolve-by-absence + the lease-diff clear)"
+	$(GOTEST) -count=1 -timeout 600s ./cmd/workspace-agentd/sessionstate/ -run 'TestAct_ResolveByAbsence|TestLeasePass_DiffMatrix|TestLeasePass_EmptyLiveEmpties'
 	@echo "-- B3/B4/B5/B6 suites: the credential-free fake-harness legs (the real-LLM arms skip loudly naming the missing credential)"
 	$(GOTEST) -count=1 -timeout 900s ./tests/harness/longchain/ ./tests/harness/compaction/ ./tests/harness/statusprop/ ./tests/harness/ssereconnect/
 	@echo "-- the REV-2 real-failure lane: the stub-relay wire pins (the scripted provider's own shapes — the arms' gate)"
