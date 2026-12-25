@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-25
 **Session:** tsk-sacred-corridor-pricks (tsk-sacred-corridor-pricks's closure leg after three exhausted attempts): the deliverable — the B6 `HarnessSSEReconnectBusyTruth` suite — was already landed on origin/main by the REV-2 lineage; this leg verified every acceptance criterion FIRST-HAND on the current tip, verified-and-superseded the salvage pointer, and produced the records the lane never got (no worklog and no COORDINATE row rode the landing PRs for THIS task).
-**Status:** Complete (verification + records; hand-off at PR open)
+**Status:** Complete (verification + records + the world-level born-red extension leg; hand-off at PR open)
 
 ---
 
@@ -57,7 +57,7 @@ The arm's availability gate (the pinned-cache binary) was cold in this environme
 1. **Forced mid-turn disconnect + reconnect restores CURRENT busy truth on both legs (not stale replay)** — MET. The matrix asserts, per reconnect on BOTH registered handles (the ONE registry's opencode + pi — a third harness registers in automatically): the reconnecting fold, the authority's projection, and a fresh GetSnapshot agree on the harness's ACTUAL scripted phase (busy mid-turn, the RUNNING tool in-flight mid-tool-call, idle only after the settle witness); the mid-turn timings additionally REQUIRE ring-replay restore (a snapshot-only restore reds the cell). Live proof on the opencode adapter leg (nightly 51572587158, PASS with 103 real stream events). The pi real arm is pod-gated — a DOCUMENTED absence (typed skip naming the supervise-pi bridge), not a forked test; the pi leg is fully asserted at the interface tier.
 2. **Missed-event accounting asserted across the gap (the fold/replay contract)** — MET. `assertGapReplayed`: the resume presents exactly the tear's cursor and the replayed set covers exactly the missed range `(dropCursor, serverSeq]` — no loss, no weaker snapshot-only restore where the ring could serve; the fold ledger's three-way disposition rule (applied-live / replayed / dropped-with-record) verifies across every episode, and its born-red matrix proves the accounting cannot green a loss/duplication/re-order/phantom/unexplained-tear.
 3. **5x disconnect/reconnect cycles hold the contract** — MET. Every matrix cell runs 5 forced cycles (the contract's number, owned as `reconnectCycles` in the suite); the storm leg drives 20 rapid re-attach cycles (the 2026-12-18 incident shape) with no wedged stream, no phantom busy, and clean subscriber accounting.
-4. **Mocked per-PR variant; born-red: the 2026-12-14 stale-busy-after-reconnect shape reddens it** — MET. The fake world (real authority + real ABI surface + real client fold, only the harness process scripted) runs credential-free on every `-short` pass and the tier-1 battery; the incident shape is red at BOTH layers — the assertion layer (`TestBusyTruthPin_StaleBusyAfterReconnectGoesRed`) and the real process layer (the IC-3 stub-relay arm reproducing design-0050 phantom-busy against a SIGKILLed real v2.4.5 harness, captured first-hand here and on the nightly runner).
+4. **Mocked per-PR variant; born-red: the 2026-12-14 stale-busy-after-reconnect shape reddens it** — MET. The fake world (real authority + real ABI surface + real client fold, only the harness process scripted) runs credential-free on every `-short` pass and the tier-1 battery; the incident shape is red at BOTH layers — the assertion layer (`TestBusyTruthPin_StaleBusyAfterReconnectGoesRed`) and the real process layer (the IC-3 stub-relay arm reproducing design-0050 phantom-busy against a SIGKILLed real v2.4.5 harness, captured first-hand here and on the nightly runner). **Extended by this session's continuation leg (see below): the shape now reds the SUITE through the REAL pipeline too** — `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` (the third layer: the world), verified + A/B'd first-hand.
 
 ## The board mechanics record (honest ledger)
 
@@ -67,7 +67,7 @@ The arm's availability gate (the pinned-cache binary) was cold in this environme
 
 ## CHANGELOG
 
-None added — verification-only leg (no runtime code, no tests touched). The suite's own entry already shipped in **[0.44.53] - 2026-12-18** (the #2410 landing). Precedent: the tsk-open-moonlight-strolls closure leg (PR #2504) added no CHANGELOG entry either.
+As written by the verification leg: none (verification-only). **Correction (the continuation leg): now one** — the world-level born-red pin is a NEW test, so a [Unreleased] Added bullet rides it (the suite's own entry already shipped in **[0.44.53] - 2026-12-18**, the #2410 landing).
 
 ## Artifacts
 
@@ -77,3 +77,53 @@ None added — verification-only leg (no runtime code, no tests touched). The su
 ## Hand-off
 
 PR open → review lane → APPROVED. The task moves to in_review with the PR as `evidenceUrl`; the AC evidence lives in this worklog + the nightly run 51572587158 + the runs recorded above.
+
+---
+
+## Addendum (same day, the re-drive leg): the born-red discipline's missing layer — the defect through the REAL pipeline
+
+The leg above closed the records gap and verified every criterion; a fresh charter (the live claim token, the serve loop's own assignment) re-verified the strong claims first-hand and closed the ONE born-red gap the evidence named but did not PERMANENTLY pin: the 2026-12-14 stale-busy-after-reconnect shape existed in the suite as a comparator pin (the assertion layer) and a live repro (the IC-3 arm) — never as a WORLD-LEVEL pin driving the defect through the production machinery. This addendum lands it:
+
+- `fakeharness.go` grows `markDefect` — the scripted state-mark suppression (the turn-open BUSY mark / the turn-end IDLE declaration) whose phase oracle advances REGARDLESS: exactly the incident substrate, a harness whose truth the stream's consumers never learn. The honest harness (`markDefectNone`) is what every matrix cell runs — the defect is opt-in.
+- `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` (both registered handles):
+  - **ARM 1 — the owner-observed shape** ("not properly reconnect its sse stream to show busy status"): the busy mark never reaches the stream; across a forced mid-turn disconnect + HONORED resume (the replay contract verified intact — the resume presents exactly the tear's cursor, the opening is the ring replay, not a snapshot), the reconnecting FOLD — the session-view surface whose live path trusts the harness-attested mark by contract — reads stale-idle mid-turn, and the suite's own comparator names the violation: "the platform reads NOT-busy mid-turn — the stale-idle-after-reconnect shape (the reconnect staleness incident class)". The authority's busy-from-data arm (#1574) independently covers its own surface — the fold is where this defect survives, and the suite's three-surface agreement is what catches it.
+  - **ARM 2 — the 2026-12-18 storm shape**: the idle declaration suppressed; the settle witness lands, the harness's ACTUAL phase settles, and EVERY surface (fold + authority projection + fresh GetSnapshot) still answers busy — phantom busy, red on all three with the named diagnosis. The episode's accounting still verifies clean (the defect suppresses a MARK, never the ledger).
+- The **full-cell A/B captured first-hand** (a temporary driver running the matrix cell's OWN assertion — `assertCurrentBusyTruth`, the exact `require.Eventually` the 5-cycle matrix runs — against the defect): **RED in 5.01s** — "born-red A/B: the mid-turn reconnect restored CURRENT busy truth: the reconnecting fold never converged to the harness's actual phase (turn-stream)" — then the driver was deleted; the permanent pin is the standing evidence.
+
+Re-runs on the tip after the pin: `-short` GREEN 9.785s; the full package + the red-proof set + the real legs' typed-skip paths GREEN 56.324s; `gofmt`/`go vet` clean. The r1 leg's strongest claims re-verified independently this leg: the IC-3 REAL process-tear arm **PASS 46.383s** (the pinned v2.4.5 binary the r1 leg provisioned), nightly **51572587158 re-verified `success`** via the API.
+
+CHANGELOG: the r1 leg added none (verification-only); this addendum touches the SUITE, so `[Unreleased]` carries the pin's entry.
+
+---
+
+# Continuation leg (2026-12-25, same day): the world-level born-red — the prior attempt's WIP verified, A/B'd, and landed
+
+The verification leg above closed the records gap, but the deposition had ALSO left unstaged work-in-progress in this worktree: the world-level born-red (`TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` + the scripted `markDefect` in `fakeharness.go` + the `doc.go` disclosure) — the prior session died mid-verification, leaving the code unverified and the `doc.go` claim ("First-hand A/B recorded in the suite's verification worklog") untrue. This leg closes that: the WIP verified first-hand, the A/B recorded, the records amended. Nothing rewritten — the WIP was already correctly built (compiles, `go vet` clean, `gofmt` clean) and its assertions are sound as deposited.
+
+## What the WIP adds (the third born-red layer: the WORLD)
+
+The two born-red layers the verification leg evidenced both live OUTSIDE the incident's path: `TestBusyTruthPin` feeds hand-built violations to the comparator (the assertion can red), and the IC-3 arm drives a REAL process kill (the real failure exists). The gap between them: does the 2026-12-14 shape SURVIVE the suite's real machinery into the surfaces the suite asserts? The WIP closes exactly that seam:
+
+- `fakeharness.go`'s `markDefect` is the scripted defect knob: `markDefectBusy` suppresses the turn-open BUSY mark (the owner-observed reconnect-staleness shape) and `markDefectIdle` suppresses the turn-end IDLE declaration (the 2026-12-18 storm shape) — while `f.setPhase` (the harness's ACTUAL phase, the busy-truth oracle) advances REGARDLESS. That is the incident substrate, faithfully: a harness whose truth the stream's consumers never learn.
+- `TestWorldBornRed_StaleBusyAfterReconnectRedsTheSuite` runs the defect through the REAL pipeline — the production `sessionstate.Authority`, its REAL ABI HTTP surface (`Events`/`GetSnapshot` behind the §D1 gate), and the REAL `abiclient` fold — and requires the suite's OWN busy-truth contract to name the violation:
+  - **Arm 1** (stale-idle): the suppressed busy mark + a forced mid-turn disconnect + the HONORED resume (the replay contract is explicitly not the defect's casualty — the gap replays, the ledger verifies clean) ⇒ the reconnecting fold reads stale-idle MID-TURN; the comparator names `stale-idle-after-reconnect` + the live-turn never-idle guard, on both registered handles (opencode, pi — a third harness registers in automatically).
+  - **Arm 2** (phantom busy): the suppressed idle declaration + the settle witness landed + the harness's ACTUAL phase settled ⇒ ALL THREE surfaces (fold, authority, fresh GetSnapshot) still answer busy; the comparator names phantom busy on each, both handles.
+- The episode accounting is asserted NOT to be the defect's casualty in either arm (`w.ledger.verify()` — the mark suppression is a MARK loss, not an accounting loss).
+
+## First-hand verification (this worktree, on the WIP as deposited)
+
+- `go vet ./tests/harness/ssereconnect/` — clean; `gofmt -l` — clean.
+- `go test -short -count=1 ./tests/harness/ssereconnect/` — **GREEN, 9.710s** (the pin rides the mocked per-PR variant; the `-short` wall is unaffected).
+- Full package, `-v`, no `-short`: **18/18 top-level PASS, 56.086s** (the matrix, the ledger red matrix, both born-red pins, the IC-3 arm at 46.37s — all green WITH the new pin in the run).
+
+## The born-red A/B (first-hand, recorded as `doc.go` claims)
+
+The pin asserts a violation IS named under the defect — its born-red proof is that an HONEST harness reds it (no violation ⇒ the `require.NotNil` fails). Both arms proven, scratch-mutation A/B, first-hand:
+
+- **A/B 1 (arm 1's red):** both defects → `markDefectNone` (the honest harness). RED at `ssereconnect_fake_test.go:363` on BOTH handles — exactly arm 1's violation-naming `require.NotNil` (`the suppressed busy mark MUST read as the stale-idle violation…`). The fold truth under the honest harness: `status=BUSY busy=true inFlight=1` — current truth, no violation, and the pin's red is therefore DEFECT-DRIVEN, not harness plumbing.
+- **A/B 2 (arm 2's red):** arm 1's defect restored (`markDefectBusy`), arm 2's → `markDefectNone`. RED at `ssereconnect_fake_test.go:395` on BOTH handles — exactly arm 2's violation-naming `require.NotNil` (`the suppressed idle declaration MUST read as the phantom-busy violation…`).
+- **Shipped (both defects armed): PASS on both handles** — the defects SURVIVE the real pipeline into the fold surface (arm 1) and all three surfaces (arm 2), and the suite's contract catches them. The `doc.go` claim is now true.
+
+## Disposition
+
+AC4 is now evidenced at THREE layers: the comparator (the assertion can red), the world (the shape survives the REAL pipeline and the suite catches it — this leg), and the real process (the IC-3 SIGKILL reproducer). The extension rides the same PR as the records (the branch's second and third commits); CHANGELOG [Unreleased] carries the pin's Added bullet; the COORDINATE row amended.
