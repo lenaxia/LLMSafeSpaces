@@ -9,9 +9,63 @@ import (
 
 	"go.uber.org/zap"
 
+	abiv1 "github.com/lenaxia/llmsafespaces/pkg/abi/v1"
 	"github.com/lenaxia/llmsafespaces/pkg/agent"
 	"github.com/lenaxia/llmsafespaces/pkg/agent/opencode"
 )
+
+// The typed compaction surface's part ids (#2469) — the frontend
+// indicator's keys. Upsert-stable per session (PublishNotice folds by
+// part id): a repeated compaction REPLACES the previous state part
+// rather than stacking transcript noise.
+const (
+	compactNoticeStart   = "compact-start"
+	compactNoticeDone    = "compact-done"
+	compactNoticeFailure = "compact-failure"
+)
+
+// compactNoticePublisher is the typed compaction surface's emission
+// seam (#2469): late-bound by the sessionstate wiring (both harness
+// legs, beside the provider-429 publisher's identical posture) to the
+// authority's PublishNotice — the ONE platform-authored typed emission
+// API (the 2026-12-13 429-retry-visibility incident's mechanism: a
+// platform fact the user must see lands as a live part frame on the
+// session surface, never a silent hang / swallowed WARN). Nil (the
+// authority never came up, or a test binds no publisher) degrades to
+// the pre-fix posture — the WARN stays the audit trail; the surface
+// never panics on a missing authority.
+//
+// WHY a notice part and not EVENT_TYPE_ERROR: the B2 typed-failure
+// vocabulary's ERROR arm is a SESSION-state transition — the fold
+// clears busy and marks the record SESSION_STATUS_ERROR (the settle
+// machinery would notify an ERROR settle for a turn that actually
+// succeeded). A compaction failure must not fabricate harness state
+// (the anti-#2040 emission-site rule PublishNotice's own contract
+// states) — the notice part carries the typed fact WITHOUT disturbing
+// the busy truth, exactly like the 429 retry wait it mirrors.
+var compactNoticePublisher func(sessionID string, part *abiv1.Part)
+
+// compactTypedNotice publishes ONE compaction-surface notice part
+// (id-keyed, text) onto the session's live projection + fanout. The
+// verbatim failure text rides INTACT (the NoticeText convention: the
+// harness's words are the diagnosis). Never blocks the caller's
+// verdict path: a nil publisher is inert.
+func compactTypedNotice(sessionID, id, text string) {
+	if compactNoticePublisher == nil || sessionID == "" || id == "" {
+		return
+	}
+	compactNoticePublisher(sessionID, &abiv1.Part{
+		Id:      id,
+		Type:    abiv1.PartType_PART_TYPE_TEXT,
+		Payload: &abiv1.Part_Text{Text: text},
+	})
+}
+
+// compactNoticeFailureText renders the failure surface's line: the
+// typed fact the user sees when a detached fire breaks its promise.
+func compactNoticeFailureText(err error) string {
+	return "⚠️ Compaction failed: " + err.Error()
+}
 
 // compact.go — #2145: THE ONE compaction mechanism. Both user surfaces
 // call compactSession:
@@ -170,17 +224,37 @@ func compactSession(ctx context.Context, client agent.SeamClient, sessionID, mod
 		// wait (the waiting turn may be the caller's own).
 		logger := log
 		go func() {
+			// #2469: the fire's outcome is a TYPED fact on the session
+			// surface, never a swallowed WARN. The start notice marks the
+			// compaction's happening (the frontend indicator's presence);
+			// the completion / failure notice clears it — the failure
+			// carries the verbatim error (the claret-persimmon lesson
+			// closed at the LAST swallow site: "scheduled" was already
+			// answered, so the user-facing surface is the only place this
+			// refusal could ever reach).
+			compactTypedNotice(target, compactNoticeStart, "Compacting session history…")
 			if err := client.SessionSummarize(context.WithoutCancel(ctx), target, providerID, modelID); err != nil {
 				logger.Warn("compact: background summarize failed",
 					zap.String("sessionID", sessionID), zap.Error(err))
+				compactTypedNotice(target, compactNoticeFailure, compactNoticeFailureText(err))
+				return
 			}
+			compactTypedNotice(target, compactNoticeDone, "Session history compacted.")
 		}()
 		return "scheduled", nil
 	}
 
+	// #2469: the idle branch's fire is synchronous — the caller waits —
+	// but the SAME typed lifecycle rides it: watchers other than the
+	// caller (the /compact route's other tabs, the MCP tool's operator)
+	// see the compaction's happening on the session surface, and the
+	// failure lands typed even though the caller also gets the error.
+	compactTypedNotice(target, compactNoticeStart, "Compacting session history…")
 	if err := client.SessionSummarize(ctx, target, providerID, modelID); err != nil {
+		compactTypedNotice(target, compactNoticeFailure, compactNoticeFailureText(err))
 		return "", err
 	}
+	compactTypedNotice(target, compactNoticeDone, "Session history compacted.")
 	return "compacted", nil
 }
 
@@ -241,8 +315,15 @@ func compactSessionPi(ctx context.Context, client agent.SeamClient, target, call
 		})
 		return "scheduled", nil
 	}
+	// #2469: the same typed lifecycle as the opencode leg's idle branch —
+	// the fire is synchronous here too (pi's compact RPC), so the caller
+	// waits, but every OTHER watcher of the session surface sees the
+	// compaction's happening, completion, or failure typed.
+	compactTypedNotice(target, compactNoticeStart, "Compacting session history…")
 	if err := client.SessionSummarize(ctx, target, "", ""); err != nil {
+		compactTypedNotice(target, compactNoticeFailure, compactNoticeFailureText(err))
 		return "", err
 	}
+	compactTypedNotice(target, compactNoticeDone, "Session history compacted.")
 	return "compacted", nil
 }

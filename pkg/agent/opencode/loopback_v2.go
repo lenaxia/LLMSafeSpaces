@@ -319,8 +319,10 @@ func (c *Client) promptRawV2(ctx context.Context, sessionID string, body []byte)
 // compaction turn's end. NOTE: compaction FAILURE detail (the
 // session.compaction.failed event) is not observable at the message
 // layer — the 2.x compaction turn ends execution.succeeded even when
-// compaction itself failed (spike §3); the consumer port's compact
-// gate reads the event stream for the failure detail.
+// compaction itself failed (spike §3) — so the await is paired with a
+// session-scoped event-stream watch (watchCompactionFailureV2): the
+// failure frame overrides the turn-end verdict and surfaces as this
+// method's error (the caller's typed failure surface).
 func (c *Client) sessionSummarizeV2(ctx context.Context, sessionID, providerID, modelID string) error {
 	if providerID != "" || modelID != "" {
 		if providerID == "" || modelID == "" {
@@ -334,8 +336,59 @@ func (c *Client) sessionSummarizeV2(ctx context.Context, sessionID, providerID, 
 	if err != nil {
 		return err
 	}
-	_, err = c.awaitTurnEndV2(ctx, sessionID, item.ID)
-	return err
+	// PR #2515 review's correctness finding: the await's turn-end is a
+	// FALSE success signal — the 2.x compaction turn ends
+	// execution.succeeded even when the compaction itself failed
+	// (spike §3), and the failure detail rides ONLY
+	// session.compaction.failed on the event stream. Watch the stream
+	// for the failure frame while awaiting; the failure overrides the
+	// turn-end verdict, and the caller's typed failure surface fires
+	// instead of the false "Session history compacted.".
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	failCh := c.watchCompactionFailureV2(watchCtx, sessionID)
+	type awaitRes struct {
+		err error
+	}
+	awaitCh := make(chan awaitRes, 1)
+	go func() {
+		_, err := c.awaitTurnEndV2(watchCtx, sessionID, item.ID)
+		awaitCh <- awaitRes{err: err}
+	}()
+	select {
+	case err := <-failCh:
+		// The failure frame beat the turn-end poll (or both landed
+		// together): the failure is the verdict.
+		if err != nil {
+			return err
+		}
+		return nil
+	case r := <-awaitCh:
+		if r.err != nil {
+			return r.err
+		}
+		// The turn-end beat the failure frame: bounded drain — an
+		// in-flight failed frame arriving with the turn end must
+		// still win over the false success (the ended and failed
+		// frames are mutually exclusive in practice; this window
+		// covers arrival-order jitter only).
+		if failCh != nil {
+			drain, drainCancel := context.WithTimeout(watchCtx, 250*time.Millisecond)
+			defer drainCancel()
+			select {
+			case err := <-failCh:
+				if err != nil {
+					return err
+				}
+				return nil
+			case <-drain.Done():
+				return nil
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("session %s: turn did not complete before context end: %w", sessionID, ctx.Err())
+	}
 }
 
 // sessionExistsV2: GET /api/session/{id} — 2xx exists, 404-typed absent.

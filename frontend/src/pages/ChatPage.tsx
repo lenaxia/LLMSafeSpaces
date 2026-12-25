@@ -583,6 +583,15 @@ export function ChatPage() {
   // prevContextUsedRef is always up-to-date before the next render's comparison.
   const prevContextUsedRef = useRef<number | undefined>(undefined);
   const [compactionDetected, setCompactionDetected] = useState(false);
+  // #2469: the compaction's EXECUTION indicator — the /compact notice
+  // ("Compaction requested") only ever marked the REQUEST; the
+  // compaction's happening itself was invisible (the owner's report:
+  // "sometimes I don't see any indication that compaction is happening").
+  // agentd publishes the execution as typed notice parts on the
+  // contract stream (compact-start / compact-done / compact-failure,
+  // the PublishNotice surface); this state rides their lifecycle:
+  // start → the banner is present, done/failure → it clears.
+  const [compactionInProgress, setCompactionInProgress] = useState(false);
   // D6 (#998): active hung-session alert (workspace.alert/session_hung).
   const [hungAlert, setHungAlert] = useState<WorkspaceAlertEvent | null>(null);
   useLayoutEffect(() => {
@@ -690,6 +699,11 @@ export function ChatPage() {
     // S36.4: Reset compaction state when navigating to a different session
     prevContextUsedRef.current = undefined;
     setCompactionDetected(false);
+    // #2469: the execution indicator is live-episode state for the
+    // viewed session — a switch starts a fresh view (a mid-compaction
+    // switch loses the banner; the completion's typed record still
+    // lands in the transcript when the history catches up).
+    setCompactionInProgress(false);
     // Stamp this view's mount time (auto-abort snapshot-evidence gate):
     // only a snapshot received AFTER this page started viewing the session
     // counts as evidence.
@@ -1126,6 +1140,35 @@ export function ChatPage() {
         if (evt.messageId && knownUserMessageIds.current.has(evt.messageId)) return;
         const part = evt.part;
         if (!part) return;
+        // #2469: the compaction surface's typed notice parts
+        // (agentd's PublishNotice emission) drive the execution
+        // indicator's lifecycle — start → present; done/failure →
+        // cleared, the failure ALSO surfaced on the session error
+        // surface (the ⚠️ arm, verbatim text intact). They must NOT
+        // fall through to the busy confirmation below: a notice on an
+        // idle session is not a turn, and latching busy here would
+        // re-create the false-busy class on every compaction notice.
+        if (part.id === "compact-start") {
+          setCompactionInProgress(true);
+          return;
+        }
+        if (part.id === "compact-done") {
+          setCompactionInProgress(false);
+          return;
+        }
+        if (part.id === "compact-failure") {
+          setCompactionInProgress(false);
+          // The verbatim failure text rides the part's text payload
+          // (the oneof accessor — payload.case === "text" carries the
+          // value); the fallback is the honest fixed line.
+          const failureText = part.payload.case === "text" ? part.payload.value : "";
+          setSessionErrors((prev) => [...prev, {
+            id: `error-${++idCounterRef.current}`,
+            role: "assistant",
+            parts: [{ type: "error" as const, text: failureText || "⚠️ Compaction failed." }],
+          }]);
+          return;
+        }
         // The session-view resume fix (contract BUSY bridge, delta leg):
         // parts streaming for the viewed session are live evidence the
         // turn runs — re-latch the provider's busy entry (half-lease
@@ -1595,6 +1638,18 @@ export function ChatPage() {
           recovering={sessionsTruth?.recovering}
           unknownFresh={sessionsTruth?.unknownFresh}
         />
+      )}
+
+      {compactionInProgress && (
+        <div
+          role="status"
+          aria-label="Compaction in progress"
+          data-testid="compaction-indicator"
+          className="flex items-center gap-2 border-b border-blue-500/30 bg-blue-500/10 px-4 py-2 text-xs text-blue-700 dark:text-blue-300"
+        >
+          <Spinner size="sm" className="text-blue-700 dark:text-blue-300" />
+          <span>Compacting session history…</span>
+        </div>
       )}
 
       {compactionDetected && (

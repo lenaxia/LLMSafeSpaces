@@ -81,6 +81,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the harness-native session's first observation mints the row and the next
   pull resolves the phrase).
 
+### Fixed
+
+- Issue #2469 (the /compact family) — two user-invisible compaction defects
+  closed at both ends of the pipe. (1) **The busy branch's detached fire no
+  longer fails silently to the user**: `cmd/workspace-agentd/compact.go`'s
+  busy arm fired `SessionSummarize` detached in a goroutine, and the fire's
+  failure surfaced ONLY as the sidecar WARN ('compact: background summarize
+  failed') while the caller's /compact had already been answered "scheduled" —
+  the 2026-12-07 claret-persimmon finding's exact shape (the refusal drowned
+  in a WARN; the comment itself warned about it). The fire's outcome is now a
+  TYPED fact on the session's live surface through the authority's
+  `PublishNotice` — the ONE platform-authored typed emission API (the
+  429-retry-visibility mechanism): `compact-start` marks the compaction's
+  happening, `compact-done` its completion, `compact-failure` carries the
+  verbatim error ("⚠️ Compaction failed: …") — never an `EVENT_TYPE_ERROR`
+  (that arm is a session-state transition: the fold would clear busy and mark
+  the record ERROR for a turn that actually succeeded, and the settle
+  machinery would notify an error settle — synthetic harness state the
+  PublishNotice contract forbids). The pi boundary watcher's fire
+  (`compact_pi_boundary.go` — the second swallow site) and both synchronous
+  idle branches ride the same lifecycle. Late-bound publisher wired in both
+  sessionstate wiring constructors beside the provider-429 publisher's
+  identical posture; nil publisher (the authority never came up) degrades to
+  the WARN-only posture, never a panic. (2) **The compaction's execution now
+  renders**: the frontend /compact notified "Compaction requested — runs when
+  the current turn ends" and NOTHING after — the compaction executed
+  invisibly (the owner's report: "sometimes I don't see any indication that
+  compaction is happening"; the request notice also auto-dismissed after 4s).
+  ChatPage now renders a compaction-execution indicator
+  (`data-testid="compaction-indicator"`, a spinner banner in the existing
+  banner stack, beside the S36.4 post-hoc compaction banner) keyed off the
+  contract stream's compact-* notice parts: start → present; done → cleared;
+  failure → cleared AND surfaced on the sessionErrors ⚠️ surface with the
+  verbatim reason (the B2 live failure arm's shape). The notice arms
+  early-return BEFORE `confirmSessionBusy` — a compaction notice on an idle
+  session is not a turn (the false-busy class). Born-red per #2416, executed
+  first-hand: the Go pins
+  (`cmd/workspace-agentd/compact_2469_test.go`, four pins over the real
+  loopback seam + the scripted pi boundary watcher) BUILD-FAIL pre-fix
+  (`undefined: compactNoticePublisher` — the emission seam's absence IS the
+  swallowed-WARN shape); the frontend pins
+  (`frontend/src/pages/ChatPage.compactionIndicator.2469.test.tsx`, five
+  pins) run 4 RED / 1 guard-green pre-fix and 5/5 GREEN post-fix. The
+  hook-count stability pin consciously bumped 85→86 (the new indicator
+  `useState`). (3) **The success notice no longer lies on the 2.x generation**
+  (review round 0's correctness finding): `SessionSummarize`'s 2.x arm
+  (`pkg/agent/opencode/loopback_v2.go sessionSummarizeV2`) returned nil after
+  `awaitTurnEndV2` observed the compaction TURN END — but the 2.x compaction
+  turn ends execution.succeeded even when the compaction itself failed (the
+  port spike §3), so the arms' "Session history compacted." fired on failures
+  too; the failure detail rides ONLY `session.compaction.failed` on the event
+  stream (the message layer the await polls never carries it). The 2.x arm
+  now pairs the await with a session-scoped event-stream watch
+  (`pkg/agent/opencode/compact_watch_v2.go watchCompactionFailureV2` NEW — the
+  same data:-only SSE framing and auth as the adapter's stream arm): the
+  failure frame overrides the turn-end verdict and surfaces as the method's
+  error, so ALL THREE compact arms' typed failure notices fire with the
+  verbatim detail instead of the false success. Best-effort by contract — a
+  watcher connect failure leaves the await verdict standing (the V1/pi arms
+  have no such stream). Pins: `pkg/agent/opencode/compact_watch_v2_test.go`
+  (NEW, five pins over the real client against a stubbed 2.x pod: the failure
+  frame wins over the resolved await, the failure arriving after the await
+  still wins through the bounded drain, the clean turn reports no failure,
+  another session's failure frame is ignored, the vocabulary constant is
+  pinned).
+
 ## [0.44.74] - 2026-12-24
 
 ### Fixed
