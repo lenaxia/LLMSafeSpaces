@@ -143,20 +143,40 @@ fails the caller); no integration-tier degraded-register pin ships.
 ## Verification gate
 
 - go build ./cmd/workspace-agentd — exit 0.
-- go vet ./cmd/workspace-agentd — clean.
+- go vet ./cmd/workspace-agentd — clean (unit + -tags integration).
 - gofmt -l cmd/workspace-agentd — clean.
+- golangci-lint run cmd/workspace-agentd — 0 issues (re-checked after the
+  review-r0 fixes).
 - The scoped unit run (the five new pins + the actor/admitter/short-id/
-  emission/workflow/metadata neighbors) — ok, 5.461s.
-- The full ./cmd/workspace-agentd package run — see the COORDINATE row's
-  final state (the sandbox's loaded-PVC timeout class recorded honestly if
-  it trips; the scoped runs are the executed evidence).
+  emission/workflow/metadata neighbors) — ok.
+- The review-r0 additions' A/B executed first-hand: the two new observing
+  pins (V1 arm, dispatch) each REDDEN when their own arm's register call is
+  muted (scratch mutation, reverted → GREEN) — the A/B evidence for legs
+  that had no observing pin in round 0.
+- The no-contamination scoped gate (my pins' families + the spawn-pull/
+  spawn-env/mux families that the full run reported) — ok, 10.674s: my
+  tests leave nothing behind that breaks the neighbors.
+- The full ./cmd/workspace-agentd package run on this sandbox FAILS on
+  PRE-EXISTING, environment-dependent grounds: the pi spawn-env family
+  (TestPiRefreshEnv_*, TestSupervisePiSubprocess_*) asserts child-env
+  deltas against the SANDBOX's ambient env (GH_TOKEN/WORKSPACE_ID ride the
+  pod's own environment) — VERIFIED failing on clean origin/main
+  (b8544d7fa, baseline worktree A/B executed first-hand); CI's clean
+  runners arbitrate (the recorded CI-load/sandbox class, the #2495 lane's
+  precedent). Not content.
 - yaml.safe_load on the amended ci.yml — clean (the #2411 colon lesson
   pre-checked).
 - SANDBOX NOTES: the default GOTMPDIR (/sandbox-cache/gotmp) is FULL and
   fails every Go compile with "no space left on device" — GOTMPDIR+GOCACHE
   redirected to /tmp/opencode/{gotmp,gocache} (the D4 lane's recorded
-  practice); `go clean -cache` ran first (the full-cache state it leaves
-  behind is recorded so the next lane doesn't rediscover it).
+  practice). The /tmp PVC filled twice during the full-package attempts
+  (two concurrent Go compile storms + 9 stale 78MB workspace-agentd-testbin-*
+  test binaries from prior runs) — cleaned (5.6G freed, 63%); ONE Go
+  process at a time on this PVC. A mid-lane infra event destroyed the
+  worktree directory — the branch + all three commits survived in the
+  shared object store (the pushes had landed; the re-attach was
+  `git worktree prune && worktree add` onto the same branch head), zero
+  work lost; the lesson recorded: push early, the worktree is disposable.
 
 ## Honest boundaries
 
